@@ -26,7 +26,10 @@ export async function extractTextFromPdf(data: ArrayBuffer | Uint8Array): Promis
 		pdfjsLib.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL("pdf.worker.min.mjs");
 	}
 	const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-	const loadingTask = pdfjsLib.getDocument({ data: bytes });
+	const loadingTask = pdfjsLib.getDocument({
+		data: bytes,
+		verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0,
+	});
 	const doc = await loadingTask.promise;
 
 	const pages: string[] = [];
