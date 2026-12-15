@@ -41,7 +41,7 @@ export function Modal({ open, title, onClose, footer, children }: ModalProps) {
 				aria-modal="true"
 				aria-labelledby={titleId}
 				tabIndex={-1}
-				className="m-0 w-full max-w-md rounded-[var(--radius-lg)] border border-border bg-surface p-0 shadow-[var(--shadow-overlay)] outline-none"
+				className="relative m-auto w-full max-w-md rounded-[var(--radius-lg)] border border-border bg-surface p-0 shadow-[var(--shadow-overlay)] outline-none"
 			>
 				<div className="flex items-center justify-between border-b border-border px-4 py-3">
 					<h2 id={titleId} className="text-sm font-semibold text-ink">

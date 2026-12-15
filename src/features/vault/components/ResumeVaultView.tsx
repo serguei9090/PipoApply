@@ -1,7 +1,7 @@
 import { FileText } from "lucide-react";
 import { useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
-import { Switch, Toast } from "../../../components/ui";
+import { Button, Modal, Switch, Toast } from "../../../components/ui";
 import type { ParsedResumeOutput } from "../../../core/ai";
 import type { ParseResumeAiMessage } from "../../../core/messaging/protocol";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
@@ -15,7 +15,7 @@ import {
 	applySelectedProfileDiff,
 	computeProfileDiff,
 } from "../utils/profileDiff";
-import { ProfileDiffModal } from "./ProfileDiffModal";
+import { ProfileDiffView } from "./ProfileDiffModal";
 import { ResumeUploadDropzone } from "./ResumeUploadDropzone";
 import { VariantCard } from "./VariantCard";
 
@@ -35,6 +35,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		variantName: string;
 		profilePatch: ProfilePatch;
 		diff: ProfileDiffResult;
+		step: "prompt" | "review";
 	} | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: "success" | "danger" } | null>(
 		null,
@@ -156,6 +157,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 						variantName: parsed.variant.name,
 						profilePatch: parsed.profilePatch,
 						diff,
+						step: "prompt",
 					});
 					return;
 				}
@@ -248,6 +250,17 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		setToast({ message: "Resume variant deleted.", variant: "success" });
 	};
 
+	if (pendingDiff?.step === "review") {
+		return (
+			<ProfileDiffView
+				variantName={pendingDiff.variantName}
+				diff={pendingDiff.diff}
+				onApply={(selection) => void handleApplyProfileDiff(selection)}
+				onKeepCurrent={handleKeepCurrentProfile}
+			/>
+		);
+	}
+
 	return (
 		<div className="space-y-5">
 			<PageHeader
@@ -304,15 +317,31 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				onCancel={() => setPendingDelete(null)}
 			/>
 
-			{pendingDiff ? (
-				<ProfileDiffModal
-					open={true}
-					variantName={pendingDiff.variantName}
-					diff={pendingDiff.diff}
-					onApply={(selection) => void handleApplyProfileDiff(selection)}
-					onKeepCurrent={handleKeepCurrentProfile}
-				/>
-			) : null}
+			<Modal
+				open={pendingDiff?.step === "prompt"}
+				title="Update Master Profile?"
+				onClose={handleKeepCurrentProfile}
+				footer={
+					<div className="flex flex-wrap items-center justify-end gap-2">
+						<Button variant="secondary" size="sm" onClick={handleKeepCurrentProfile}>
+							No, Keep Current Profile
+						</Button>
+						<Button
+							variant="primary"
+							size="sm"
+							onClick={() => setPendingDiff((prev) => (prev ? { ...prev, step: "review" } : null))}
+						>
+							Yes, Review Differences
+						</Button>
+					</div>
+				}
+			>
+				<p className="text-sm text-ink-secondary">
+					<span className="font-semibold text-ink">{pendingDiff?.variantName}</span> was added to
+					your Resume Vault. Differences from your current Master Profile were detected — would you
+					like to open the full-page diff view to review and select updates?
+				</p>
+			</Modal>
 		</div>
 	);
 }

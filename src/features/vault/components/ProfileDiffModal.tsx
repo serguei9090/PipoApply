@@ -1,40 +1,37 @@
+import { ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Badge, Button, Modal } from "../../../components/ui";
+import { Badge, Button, Card } from "../../../components/ui";
 import type {
 	PersonalFieldKey,
 	ProfileDiffResult,
 	ProfileDiffSelection,
 } from "../utils/profileDiff";
 
-export interface ProfileDiffModalProps {
-	open: boolean;
+export interface ProfileDiffViewProps {
 	variantName: string;
 	diff: ProfileDiffResult;
 	onApply: (selection: ProfileDiffSelection) => void;
 	onKeepCurrent: () => void;
 }
 
-export function ProfileDiffModal({
-	open,
+export function ProfileDiffView({
 	variantName,
 	diff,
 	onApply,
 	onKeepCurrent,
-}: ProfileDiffModalProps) {
+}: ProfileDiffViewProps) {
 	const [selectedPersonal, setSelectedPersonal] = useState<Set<PersonalFieldKey>>(new Set());
 	const [replaceExperience, setReplaceExperience] = useState(false);
 	const [replaceEducation, setReplaceEducation] = useState(false);
 
 	useEffect(() => {
-		if (!open) return;
-		// Pre-select newly discovered (previously empty) personal fields; leave overwrites opt-in.
 		const initialKeys = new Set<PersonalFieldKey>(
 			diff.personalDiffs.filter((d) => d.kind === "added").map((d) => d.key),
 		);
 		setSelectedPersonal(initialKeys);
 		setReplaceExperience(diff.experienceDiff.hasChanges && diff.experienceDiff.currentCount === 0);
 		setReplaceEducation(diff.educationDiff.hasChanges && diff.educationDiff.currentCount === 0);
-	}, [open, diff]);
+	}, [diff]);
 
 	const togglePersonalKey = (key: PersonalFieldKey) => {
 		setSelectedPersonal((prev) => {
@@ -48,8 +45,25 @@ export function ProfileDiffModal({
 		});
 	};
 
+	const totalSelectable =
+		diff.personalDiffs.length +
+		(diff.experienceDiff.hasChanges ? 1 : 0) +
+		(diff.educationDiff.hasChanges ? 1 : 0);
+
 	const selectedCount =
 		selectedPersonal.size + (replaceExperience ? 1 : 0) + (replaceEducation ? 1 : 0);
+
+	const handleToggleAll = () => {
+		if (selectedCount === totalSelectable) {
+			setSelectedPersonal(new Set());
+			setReplaceExperience(false);
+			setReplaceEducation(false);
+		} else {
+			setSelectedPersonal(new Set(diff.personalDiffs.map((d) => d.key)));
+			setReplaceExperience(diff.experienceDiff.hasChanges);
+			setReplaceEducation(diff.educationDiff.hasChanges);
+		}
+	};
 
 	const handleApply = () => {
 		onApply({
@@ -60,184 +74,226 @@ export function ProfileDiffModal({
 	};
 
 	return (
-		<Modal
-			open={open}
-			title="Review Master Profile Updates"
-			onClose={onKeepCurrent}
-			footer={
-				<div className="flex flex-wrap items-center justify-end gap-2">
+		<div className="space-y-5">
+			<div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+				<div className="space-y-1">
+					<button
+						type="button"
+						onClick={onKeepCurrent}
+						className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
+					>
+						<ArrowLeft className="h-3.5 w-3.5" />
+						Back to Resume Vault
+					</button>
+					<h1 className="text-xl font-semibold text-ink">Review Master Profile Updates</h1>
+					<p className="text-sm text-ink-secondary">
+						<span className="font-medium text-ink">{variantName}</span> was added to your Resume
+						Vault. Select any differences below to apply to your Master Profile.
+					</p>
+				</div>
+				<div className="flex flex-wrap items-center gap-2">
+					<Button variant="ghost" size="sm" onClick={handleToggleAll}>
+						{selectedCount === totalSelectable ? "Deselect All" : "Select All"}
+					</Button>
 					<Button variant="secondary" size="sm" onClick={onKeepCurrent}>
-						Keep Current Profile (Add Variant Only)
+						Keep Current Profile
 					</Button>
 					<Button variant="primary" size="sm" disabled={selectedCount === 0} onClick={handleApply}>
 						Apply Selected Updates{selectedCount > 0 ? ` (${selectedCount})` : ""}
 					</Button>
 				</div>
-			}
-		>
-			<div className="space-y-4">
-				<p className="text-xs text-ink-secondary">
-					<span className="font-medium text-ink">{variantName}</span> was added to your Resume
-					Vault. Select any differences below to update your Master Profile.
-				</p>
-
-				<div className="max-h-[55vh] space-y-4 overflow-y-auto pr-1">
-					{diff.personalDiffs.length > 0 ? (
-						<div className="space-y-2">
-							<div className="flex items-center justify-between">
-								<h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-									Personal Info
-								</h3>
-								<Badge variant="primary">{diff.personalDiffs.length} changes</Badge>
-							</div>
-							<div className="space-y-2">
-								{diff.personalDiffs.map((item) => {
-									const checked = selectedPersonal.has(item.key);
-									return (
-										<label
-											key={item.key}
-											className="flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-2.5 hover:bg-subtle/60"
-										>
-											<input
-												type="checkbox"
-												checked={checked}
-												onChange={() => togglePersonalKey(item.key)}
-												className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
-											/>
-											<div className="min-w-0 flex-1 space-y-1">
-												<div className="flex items-center justify-between gap-2">
-													<span className="text-xs font-semibold text-ink">{item.label}</span>
-													<Badge variant={item.kind === "added" ? "success" : "warning"}>
-														{item.kind === "added" ? "New" : "Changed"}
-													</Badge>
-												</div>
-												<div className="grid grid-cols-2 gap-2 text-xs">
-													<div className="min-w-0 rounded bg-surface p-1.5 border border-border/60">
-														<span className="block text-[10px] uppercase text-ink-muted">
-															Current
-														</span>
-														<span className="block truncate text-ink-secondary">
-															{item.currentValue || "—"}
-														</span>
-													</div>
-													<div className="min-w-0 rounded bg-surface p-1.5 border border-border/60">
-														<span className="block text-[10px] uppercase text-ink-muted">
-															New Resume
-														</span>
-														<span className="block truncate font-medium text-ink">
-															{item.incomingValue}
-														</span>
-													</div>
-												</div>
-											</div>
-										</label>
-									);
-								})}
-							</div>
-						</div>
-					) : null}
-
-					{diff.experienceDiff.hasChanges ? (
-						<div className="space-y-2">
-							<h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-								Experience Section
-							</h3>
-							<label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-2.5 hover:bg-subtle/60">
-								<input
-									type="checkbox"
-									checked={replaceExperience}
-									onChange={(e) => setReplaceExperience(e.target.checked)}
-									className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
-								/>
-								<div className="min-w-0 flex-1 space-y-1.5">
-									<div className="flex items-center justify-between gap-2">
-										<span className="text-xs font-semibold text-ink">Replace Experience</span>
-										<Badge variant={diff.experienceDiff.currentCount === 0 ? "success" : "warning"}>
-											{diff.experienceDiff.currentCount} → {diff.experienceDiff.incomingCount} roles
-										</Badge>
-									</div>
-									<div className="grid grid-cols-2 gap-2 text-xs">
-										<div className="min-w-0 rounded bg-surface p-1.5 border border-border/60">
-											<span className="block text-[10px] uppercase text-ink-muted">Current</span>
-											{diff.experienceDiff.currentPreview.length > 0 ? (
-												<ul className="mt-0.5 space-y-0.5 text-ink-secondary">
-													{diff.experienceDiff.currentPreview.map((line) => (
-														<li key={line} className="truncate">
-															{line}
-														</li>
-													))}
-												</ul>
-											) : (
-												<span className="text-ink-muted">None</span>
-											)}
-										</div>
-										<div className="min-w-0 rounded bg-surface p-1.5 border border-border/60">
-											<span className="block text-[10px] uppercase text-ink-muted">New Resume</span>
-											<ul className="mt-0.5 space-y-0.5 font-medium text-ink">
-												{diff.experienceDiff.incomingPreview.map((line) => (
-													<li key={line} className="truncate">
-														{line}
-													</li>
-												))}
-											</ul>
-										</div>
-									</div>
-								</div>
-							</label>
-						</div>
-					) : null}
-
-					{diff.educationDiff.hasChanges ? (
-						<div className="space-y-2">
-							<h3 className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-								Education Section
-							</h3>
-							<label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-2.5 hover:bg-subtle/60">
-								<input
-									type="checkbox"
-									checked={replaceEducation}
-									onChange={(e) => setReplaceEducation(e.target.checked)}
-									className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
-								/>
-								<div className="min-w-0 flex-1 space-y-1.5">
-									<div className="flex items-center justify-between gap-2">
-										<span className="text-xs font-semibold text-ink">Replace Education</span>
-										<Badge variant={diff.educationDiff.currentCount === 0 ? "success" : "warning"}>
-											{diff.educationDiff.currentCount} → {diff.educationDiff.incomingCount} entries
-										</Badge>
-									</div>
-									<div className="grid grid-cols-2 gap-2 text-xs">
-										<div className="min-w-0 rounded bg-surface p-1.5 border border-border/60">
-											<span className="block text-[10px] uppercase text-ink-muted">Current</span>
-											{diff.educationDiff.currentPreview.length > 0 ? (
-												<ul className="mt-0.5 space-y-0.5 text-ink-secondary">
-													{diff.educationDiff.currentPreview.map((line) => (
-														<li key={line} className="truncate">
-															{line}
-														</li>
-													))}
-												</ul>
-											) : (
-												<span className="text-ink-muted">None</span>
-											)}
-										</div>
-										<div className="min-w-0 rounded bg-surface p-1.5 border border-border/60">
-											<span className="block text-[10px] uppercase text-ink-muted">New Resume</span>
-											<ul className="mt-0.5 space-y-0.5 font-medium text-ink">
-												{diff.educationDiff.incomingPreview.map((line) => (
-													<li key={line} className="truncate">
-														{line}
-													</li>
-												))}
-											</ul>
-										</div>
-									</div>
-								</div>
-							</label>
-						</div>
-					) : null}
-				</div>
 			</div>
-		</Modal>
+
+			{diff.personalDiffs.length > 0 ? (
+				<Card
+					header={
+						<div className="flex items-center justify-between gap-2">
+							<h2 className="text-sm font-semibold text-ink">Personal Information</h2>
+							<Badge variant="primary">{diff.personalDiffs.length} differences</Badge>
+						</div>
+					}
+				>
+					<div className="space-y-3">
+						{diff.personalDiffs.map((item) => {
+							const checked = selectedPersonal.has(item.key);
+							return (
+								<label
+									key={item.key}
+									className="flex cursor-pointer items-start gap-3 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 hover:bg-subtle/60"
+								>
+									<input
+										type="checkbox"
+										checked={checked}
+										onChange={() => togglePersonalKey(item.key)}
+										className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
+									/>
+									<div className="min-w-0 flex-1 space-y-2">
+										<div className="flex items-center justify-between gap-2">
+											<span className="text-sm font-semibold text-ink">{item.label}</span>
+											<Badge variant={item.kind === "added" ? "success" : "warning"}>
+												{item.kind === "added" ? "New" : "Changed"}
+											</Badge>
+										</div>
+										<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+											<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
+												<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+													Current Profile
+												</span>
+												<p className="mt-1 break-words text-sm text-ink-secondary">
+													{item.currentValue || "—"}
+												</p>
+											</div>
+											<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
+												<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+													New Resume
+												</span>
+												<p className="mt-1 break-words text-sm font-medium text-ink">
+													{item.incomingValue}
+												</p>
+											</div>
+										</div>
+									</div>
+								</label>
+							);
+						})}
+					</div>
+				</Card>
+			) : null}
+
+			{diff.experienceDiff.hasChanges ? (
+				<Card
+					header={
+						<div className="flex items-center justify-between gap-2">
+							<h2 className="text-sm font-semibold text-ink">Experience Section</h2>
+							<Badge variant={diff.experienceDiff.currentCount === 0 ? "success" : "warning"}>
+								{diff.experienceDiff.currentCount} → {diff.experienceDiff.incomingCount} roles
+							</Badge>
+						</div>
+					}
+				>
+					<label className="flex cursor-pointer items-start gap-3">
+						<input
+							type="checkbox"
+							checked={replaceExperience}
+							onChange={(e) => setReplaceExperience(e.target.checked)}
+							className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
+						/>
+						<div className="min-w-0 flex-1 space-y-3">
+							<span className="text-sm font-semibold text-ink">
+								Replace Master Profile Experience with parsed roles from {variantName}
+							</span>
+							<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
+									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+										Current Profile ({diff.experienceDiff.currentCount})
+									</span>
+									{diff.experienceDiff.currentPreview.length > 0 ? (
+										<ul className="mt-2 space-y-2 text-sm text-ink-secondary">
+											{diff.experienceDiff.currentPreview.map((line, i) => (
+												<li
+													key={`cur-exp-${i}-${line}`}
+													className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
+												>
+													{line}
+												</li>
+											))}
+										</ul>
+									) : (
+										<p className="mt-2 text-sm text-ink-muted">No roles saved yet.</p>
+									)}
+								</div>
+								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
+									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+										New Resume ({diff.experienceDiff.incomingCount})
+									</span>
+									<ul className="mt-2 space-y-2 text-sm font-medium text-ink">
+										{diff.experienceDiff.incomingPreview.map((line, i) => (
+											<li
+												key={`inc-exp-${i}-${line}`}
+												className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
+											>
+												{line}
+											</li>
+										))}
+									</ul>
+								</div>
+							</div>
+						</div>
+					</label>
+				</Card>
+			) : null}
+
+			{diff.educationDiff.hasChanges ? (
+				<Card
+					header={
+						<div className="flex items-center justify-between gap-2">
+							<h2 className="text-sm font-semibold text-ink">Education Section</h2>
+							<Badge variant={diff.educationDiff.currentCount === 0 ? "success" : "warning"}>
+								{diff.educationDiff.currentCount} → {diff.educationDiff.incomingCount} entries
+							</Badge>
+						</div>
+					}
+				>
+					<label className="flex cursor-pointer items-start gap-3">
+						<input
+							type="checkbox"
+							checked={replaceEducation}
+							onChange={(e) => setReplaceEducation(e.target.checked)}
+							className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
+						/>
+						<div className="min-w-0 flex-1 space-y-3">
+							<span className="text-sm font-semibold text-ink">
+								Replace Master Profile Education with parsed entries from {variantName}
+							</span>
+							<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
+									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+										Current Profile ({diff.educationDiff.currentCount})
+									</span>
+									{diff.educationDiff.currentPreview.length > 0 ? (
+										<ul className="mt-2 space-y-2 text-sm text-ink-secondary">
+											{diff.educationDiff.currentPreview.map((line, i) => (
+												<li
+													key={`cur-edu-${i}-${line}`}
+													className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
+												>
+													{line}
+												</li>
+											))}
+										</ul>
+									) : (
+										<p className="mt-2 text-sm text-ink-muted">No education saved yet.</p>
+									)}
+								</div>
+								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
+									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+										New Resume ({diff.educationDiff.incomingCount})
+									</span>
+									<ul className="mt-2 space-y-2 text-sm font-medium text-ink">
+										{diff.educationDiff.incomingPreview.map((line, i) => (
+											<li
+												key={`inc-edu-${i}-${line}`}
+												className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
+											>
+												{line}
+											</li>
+										))}
+									</ul>
+								</div>
+							</div>
+						</div>
+					</label>
+				</Card>
+			) : null}
+
+			<div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
+				<Button variant="secondary" size="md" onClick={onKeepCurrent}>
+					Keep Current Profile (Add Variant Only)
+				</Button>
+				<Button variant="primary" size="md" disabled={selectedCount === 0} onClick={handleApply}>
+					Apply Selected Updates{selectedCount > 0 ? ` (${selectedCount})` : ""}
+				</Button>
+			</div>
+		</div>
 	);
 }
