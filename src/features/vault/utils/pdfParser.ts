@@ -285,12 +285,38 @@ function parseExperienceLines(lines: string[]): ExperienceEntry[] {
 	return entries;
 }
 
-function parseEducationLines(lines: string[]): EducationEntry[] {
-	const entries: EducationEntry[] = [];
-	for (const rawLine of lines) {
-		const line = rawLine.replace(/^[-*•▪◦]\s+/, "").trim();
-		if (!line) continue;
+function splitDegreeAndField(text: string): { degree: string; fieldOfStudy: string } {
+	const inMatch = text.match(/^(.+?)\s+in\s+(.+)$/i);
+	if (inMatch?.[1] && inMatch[2]) {
+		return {
+			degree: inMatch[1].trim(),
+			fieldOfStudy: inMatch[2].trim(),
+		};
+	}
+	if (text.includes(",")) {
+		const subParts = text.split(/\s*,\s*/).filter(Boolean);
+		return {
+			degree: subParts[0] ?? "",
+			fieldOfStudy: subParts.slice(1).join(", "),
+		};
+	}
+	return { degree: text, fieldOfStudy: "" };
+}
 
+function parseEducationLines(lines: string[]): EducationEntry[] {
+	const mergedLines: string[] = [];
+	for (const rawLine of lines) {
+		const cleanedLine = rawLine.replace(/^[-*•▪◦]\s+/, "").trim();
+		if (!cleanedLine) continue;
+		if (mergedLines.length > 0 && /^(?:[—–|]|\()/.test(cleanedLine)) {
+			mergedLines[mergedLines.length - 1] = `${mergedLines[mergedLines.length - 1]} ${cleanedLine}`;
+		} else {
+			mergedLines.push(cleanedLine);
+		}
+	}
+
+	const entries: EducationEntry[] = [];
+	for (const line of mergedLines) {
 		const dateMatch = line.match(DATE_RANGE_REGEX);
 		const yearMatch = !dateMatch ? line.match(/\b(19|20)\d{2}\b/) : null;
 		const startDate = dateMatch?.[1]?.trim() ?? "";
@@ -313,18 +339,24 @@ function parseEducationLines(lines: string[]): EducationEntry[] {
 		if (institutionIdx >= 0) {
 			school = parts[institutionIdx] ?? cleaned;
 			const remaining = parts.filter((_, idx) => idx !== institutionIdx);
-			if (remaining.length === 1 && remaining[0]?.includes(",")) {
-				const subParts = remaining[0].split(/\s*,\s*/).filter(Boolean);
-				degree = subParts[0] ?? "";
-				fieldOfStudy = subParts.slice(1).join(", ");
+			if (remaining.length === 1 && remaining[0]) {
+				const split = splitDegreeAndField(remaining[0]);
+				degree = split.degree;
+				fieldOfStudy = split.fieldOfStudy;
 			} else {
 				degree = remaining[0] ?? "";
 				fieldOfStudy = remaining[1] ?? "";
 			}
 		} else {
 			school = parts[0] ?? cleaned;
-			degree = parts[1] ?? "";
-			fieldOfStudy = parts[2] ?? "";
+			if (parts.length === 2 && parts[1]) {
+				const split = splitDegreeAndField(parts[1]);
+				degree = split.degree;
+				fieldOfStudy = split.fieldOfStudy;
+			} else {
+				degree = parts[1] ?? "";
+				fieldOfStudy = parts[2] ?? "";
+			}
 		}
 
 		entries.push({

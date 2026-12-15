@@ -154,6 +154,38 @@ describe("parseResumeText (PDF text heuristics)", () => {
 			endDate: "Jun 2016",
 		});
 	});
+
+	it('parses education lines using "in" separator and wrapped multi-line entries', () => {
+		const rawText = [
+			"Jane Doe",
+			"jane@example.com",
+			"",
+			"EDUCATION",
+			"Master's Degree, Education",
+			"— Universidad de Cienfuegos, Cuba",
+			"(Jan 2014 – Jun 2016)",
+			"Bachelor of Science (B.S.) in Computer Engineering",
+			"— Universidad de Cienfuegos, Cuba",
+			"(Sep 2006 – Jul 2011)",
+		].join("\n");
+
+		const { profilePatch } = parseResumeText(rawText, { fileName: "edu.pdf" });
+		expect(profilePatch.education?.length).toBe(2);
+		expect(profilePatch.education?.[0]).toMatchObject({
+			school: "Universidad de Cienfuegos, Cuba",
+			degree: "Master's Degree",
+			fieldOfStudy: "Education",
+			startDate: "Jan 2014",
+			endDate: "Jun 2016",
+		});
+		expect(profilePatch.education?.[1]).toMatchObject({
+			school: "Universidad de Cienfuegos, Cuba",
+			degree: "Bachelor of Science (B.S.)",
+			fieldOfStudy: "Computer Engineering",
+			startDate: "Sep 2006",
+			endDate: "Jul 2011",
+		});
+	});
 });
 
 describe("parseMarkdownResume", () => {
