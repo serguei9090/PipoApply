@@ -281,7 +281,8 @@ export class ContentOverlayController {
 		const shadow = host.attachShadow({ mode: "open" });
 
 		const tokensSheet = new CSSStyleSheet();
-		tokensSheet.replaceSync(tokensCss as unknown as string);
+		const sanitizedTokensCss = (tokensCss as unknown as string).replace(/@import\s+[^;]+;\s*/g, "");
+		tokensSheet.replaceSync(sanitizedTokensCss);
 		const overlaySheet = new CSSStyleSheet();
 		overlaySheet.replaceSync(overlayCss as unknown as string);
 		shadow.adoptedStyleSheets = [tokensSheet, overlaySheet];

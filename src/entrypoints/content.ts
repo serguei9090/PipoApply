@@ -482,6 +482,32 @@ export function initContentScript(): void {
 		}, 60);
 	};
 
+	const handleAshbyYesNoClick = (event: Event) => {
+		if (isFilling || isEventInsideOverlay(event)) return;
+		const target = event.target;
+		if (!(target instanceof HTMLElement)) return;
+		const btn = target.closest<HTMLButtonElement>("button");
+		if (!btn) return;
+		const text = btn.textContent?.trim() ?? "";
+		if (!/^(yes|no)$/i.test(text)) return;
+		const fieldWrapper = btn.closest<HTMLElement>(
+			".ashby-application-form-field-entry, .field, [class*='field']",
+		);
+		if (!fieldWrapper) return;
+		const labelEl = fieldWrapper.querySelector("label, legend, [class*='label']");
+		const label = labelEl?.textContent?.trim() ?? "";
+		if (!label) return;
+		activeSaveTargetElement = btn;
+		currentSaveChip = {
+			fieldId: btn.id || label,
+			label,
+			value: /^yes$/i.test(text) ? "Yes" : "No",
+			fieldType: "radio",
+			rect: toChipRect(btn.getBoundingClientRect()),
+		};
+		overlay.setSaveChip(currentSaveChip);
+	};
+
 	const repositionChips = () => {
 		if (activeAiTargetElement?.isConnected && currentAiChip) {
 			currentAiChip = {
@@ -503,6 +529,7 @@ export function initContentScript(): void {
 	document.addEventListener("input", handleUserEdit, true);
 	document.addEventListener("change", handleUserEdit, true);
 	document.addEventListener("click", handleComboboxOptionClick, true);
+	document.addEventListener("click", handleAshbyYesNoClick, true);
 	window.addEventListener("scroll", repositionChips, true);
 	window.addEventListener("resize", repositionChips);
 	document.addEventListener(
