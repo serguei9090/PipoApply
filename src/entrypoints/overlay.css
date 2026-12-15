@@ -128,9 +128,9 @@
 	flex-shrink: 0;
 	white-space: nowrap;
 	padding: 4px 10px;
-	background: var(--color-primary-soft);
-	color: var(--color-primary);
-	border: 1px solid var(--color-primary);
+	background: #ccfbf1;
+	color: #0f766e;
+	border: 1px solid #5eead4;
 	border-radius: var(--radius-full);
 	box-shadow: var(--shadow-md);
 	font-family: var(--font-sans);
@@ -138,7 +138,7 @@
 	font-weight: 600;
 	line-height: 1.2;
 	cursor: pointer;
-	transition: background-color 120ms ease, color 120ms ease;
+	transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .pipo-save-chip:hover {

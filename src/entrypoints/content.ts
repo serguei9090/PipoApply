@@ -377,11 +377,29 @@ export function initContentScript(): void {
 			return;
 		}
 
-		const anchorEl = isComboboxElement(target)
-			? (target.closest<HTMLElement>(
+		const rawRect = target.getBoundingClientRect();
+		const isHiddenOrZero = rawRect.width === 0 || rawRect.height === 0;
+		const isRadioOrCheckbox =
+			target instanceof HTMLInputElement && (target.type === "radio" || target.type === "checkbox");
+
+		let anchorEl: HTMLElement = target;
+		if (isComboboxElement(target)) {
+			anchorEl =
+				target.closest<HTMLElement>(
 					".select__control, .select-shell, [class*='select__control']",
-				) ?? target)
-			: target;
+				) ?? target;
+		} else if (isRadioOrCheckbox || isHiddenOrZero) {
+			anchorEl =
+				target.closest<HTMLElement>("label") ??
+				target.closest<HTMLElement>("fieldset, [class*='field'], .application-field") ??
+				target;
+		}
+
+		const anchorRect = anchorEl.getBoundingClientRect();
+		if (anchorRect.width === 0 && anchorRect.height === 0) {
+			clearSaveChip();
+			return;
+		}
 
 		activeSaveTargetElement = target;
 		currentSaveChip = {
@@ -389,7 +407,7 @@ export function initContentScript(): void {
 			label,
 			value,
 			fieldType,
-			rect: toChipRect(anchorEl.getBoundingClientRect()),
+			rect: toChipRect(anchorRect),
 		};
 		overlay.setSaveChip(currentSaveChip);
 	};
@@ -414,14 +432,18 @@ export function initContentScript(): void {
 		}
 
 		const target = event.target;
-		if (target instanceof HTMLElement && isComboboxElement(target)) {
-			const combobox =
-				target.getAttribute("role") === "combobox"
-					? target
-					: target.closest<HTMLElement>('[role="combobox"]');
-			activeComboboxElement = combobox;
-			if (combobox) {
-				showSaveChipForElement(combobox);
+		if (target instanceof HTMLElement) {
+			if (isComboboxElement(target)) {
+				const combobox =
+					target.getAttribute("role") === "combobox"
+						? target
+						: target.closest<HTMLElement>('[role="combobox"]');
+				activeComboboxElement = combobox;
+				if (combobox) {
+					showSaveChipForElement(combobox);
+				}
+			} else {
+				showSaveChipForElement(target);
 			}
 		}
 
