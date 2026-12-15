@@ -1,0 +1,93 @@
+import { z } from "zod";
+
+export const SCHEMA_VERSION = 1 as const;
+
+export const PersonalInfoSchema = z.object({
+	firstName: z.string().default(""),
+	lastName: z.string().default(""),
+	fullName: z.string().default(""),
+	email: z.string().default(""),
+	phone: z.string().default(""),
+	location: z.string().default(""),
+	city: z.string().default(""),
+	state: z.string().default(""),
+	country: z.string().default("United States"),
+	postalCode: z.string().default(""),
+	linkedinUrl: z.string().default(""),
+	githubUrl: z.string().default(""),
+	portfolioUrl: z.string().default(""),
+	websiteUrl: z.string().default(""),
+});
+
+export const WorkAuthorizationSchema = z.object({
+	authorizedInUS: z.boolean().default(true),
+	requiresSponsorship: z.boolean().default(false),
+	visaStatus: z.string().default(""),
+	willingToRelocate: z.boolean().default(false),
+	remotePreference: z.enum(["remote", "hybrid", "onsite", "any"]).default("remote"),
+	noticePeriod: z.string().default("2 weeks"),
+	salaryExpectation: z.string().default(""),
+});
+
+export const ExperienceEntrySchema = z.object({
+	id: z.string(),
+	company: z.string(),
+	title: z.string(),
+	location: z.string().default(""),
+	startDate: z.string().default(""),
+	endDate: z.string().default(""),
+	current: z.boolean().default(false),
+	summary: z.string().default(""),
+	bullets: z.array(z.string()).default([]),
+});
+
+export const EducationEntrySchema = z.object({
+	id: z.string(),
+	school: z.string(),
+	degree: z.string().default(""),
+	fieldOfStudy: z.string().default(""),
+	startDate: z.string().default(""),
+	endDate: z.string().default(""),
+	gpa: z.string().default(""),
+});
+
+export const EeoInfoSchema = z.object({
+	gender: z.string().default(""),
+	raceEthnicity: z.string().default(""),
+	veteranStatus: z.string().default(""),
+	disabilityStatus: z.string().default(""),
+	sexualOrientation: z.string().default(""),
+});
+
+export const ResumeVariantSchema = z.object({
+	id: z.string(),
+	name: z.string(),
+	blobKey: z.string().nullable().default(null),
+	fileName: z.string().default(""),
+	mimeType: z.string().default("application/pdf"),
+	fileSizeBytes: z.number().int().nonnegative().default(0),
+	summary: z.string().default(""),
+	skills: z.array(z.string()).default([]),
+	rawText: z.string().default(""),
+	createdAt: z.string(),
+	updatedAt: z.string(),
+});
+
+export const CandidateProfileSchema = z.object({
+	schemaVersion: z.literal(SCHEMA_VERSION).default(SCHEMA_VERSION),
+	personal: PersonalInfoSchema.default({}),
+	workAuthorization: WorkAuthorizationSchema.default({}),
+	experience: z.array(ExperienceEntrySchema).default([]),
+	education: z.array(EducationEntrySchema).default([]),
+	eeo: EeoInfoSchema.default({}),
+	variants: z.array(ResumeVariantSchema).default([]),
+	activeVariantId: z.string().nullable().default(null),
+});
+
+export type PersonalInfo = z.infer<typeof PersonalInfoSchema>;
+export type WorkAuthorization = z.infer<typeof WorkAuthorizationSchema>;
+export type ExperienceEntry = z.infer<typeof ExperienceEntrySchema>;
+export type EducationEntry = z.infer<typeof EducationEntrySchema>;
+export type EeoInfo = z.infer<typeof EeoInfoSchema>;
+export type ResumeVariant = z.infer<typeof ResumeVariantSchema>;
+export type CandidateProfile = z.infer<typeof CandidateProfileSchema>;

@@ -1,0 +1,59 @@
+import { z } from "zod";
+import { AtsPlatformSchema } from "./historySchema";
+
+export const FieldKindSchema = z.enum([
+	"text",
+	"email",
+	"tel",
+	"url",
+	"number",
+	"textarea",
+	"select",
+	"combobox",
+	"radio",
+	"checkbox",
+	"file",
+	"date",
+]);
+
+export const FillSourceSchema = z.enum(["none", "profile", "dictionary", "resume", "ai", "manual"]);
+
+export const DetectedFieldSchema = z.object({
+	fieldId: z.string(),
+	frameId: z.number().int().default(0),
+	name: z.string().default(""),
+	id: z.string().default(""),
+	label: z.string().default(""),
+	normalizedLabel: z.string().default(""),
+	placeholder: z.string().default(""),
+	ariaLabel: z.string().default(""),
+	kind: FieldKindSchema,
+	required: z.boolean().default(false),
+	maxLength: z.number().int().positive().nullable().default(null),
+	options: z.array(z.string()).default([]),
+	currentValue: z.string().default(""),
+	selector: z.string().default(""),
+	isEeo: z.boolean().default(false),
+	isOpenEnded: z.boolean().default(false),
+	filled: z.boolean().default(false),
+	fillSource: FillSourceSchema.default("none"),
+});
+
+export const FrameScanSummarySchema = z.object({
+	frameId: z.number().int().default(0),
+	url: z.string(),
+	atsPlatform: AtsPlatformSchema.default("custom"),
+	company: z.string().default(""),
+	role: z.string().default(""),
+	jobKey: z.string().default(""),
+	fieldCount: z.number().int().nonnegative().default(0),
+	requiredCount: z.number().int().nonnegative().default(0),
+	hasFileInput: z.boolean().default(false),
+	hasCaptcha: z.boolean().default(false),
+	fields: z.array(DetectedFieldSchema).default([]),
+});
+
+export type FieldKind = z.infer<typeof FieldKindSchema>;
+export type FillSource = z.infer<typeof FillSourceSchema>;
+export type DetectedField = z.infer<typeof DetectedFieldSchema>;
+export type FrameScanSummary = z.infer<typeof FrameScanSummarySchema>;

@@ -1,0 +1,142 @@
+import { z } from "zod";
+import {
+	ApplicationStatusSchema,
+	AtsPlatformSchema,
+	DetectedFieldSchema,
+	DictionaryFieldTypeSchema,
+	FrameScanSummarySchema,
+} from "../schema";
+
+export const ScanFrameMessageSchema = z.object({
+	type: z.literal("SCAN_FRAME"),
+	tabId: z.number().int().optional(),
+});
+
+export const ScanResultMessageSchema = z.object({
+	type: z.literal("SCAN_RESULT"),
+	summary: FrameScanSummarySchema,
+});
+
+export const FillFrameMessageSchema = z.object({
+	type: z.literal("FILL_FRAME"),
+	tabId: z.number().int().optional(),
+	frameId: z.number().int().optional(),
+	variantId: z.string().nullable().default(null),
+	overwriteExisting: z.boolean().default(false),
+});
+
+export const FillProgressMessageSchema = z.object({
+	type: z.literal("FILL_PROGRESS"),
+	tabId: z.number().int().optional(),
+	completed: z.number().int().nonnegative(),
+	total: z.number().int().nonnegative(),
+	currentLabel: z.string().default(""),
+});
+
+export const FillCompleteMessageSchema = z.object({
+	type: z.literal("FILL_COMPLETE"),
+	tabId: z.number().int().optional(),
+	frameId: z.number().int().default(0),
+	filledCount: z.number().int().nonnegative(),
+	totalCount: z.number().int().nonnegative(),
+	missingFields: z.array(DetectedFieldSchema).default([]),
+	cancelled: z.boolean().default(false),
+	hasCaptcha: z.boolean().default(false),
+	error: z.string().optional(),
+});
+
+export const CancelFillMessageSchema = z.object({
+	type: z.literal("CANCEL_FILL"),
+	tabId: z.number().int().optional(),
+	frameId: z.number().int().optional(),
+});
+
+export const FocusFieldMessageSchema = z.object({
+	type: z.literal("FOCUS_FIELD"),
+	tabId: z.number().int().optional(),
+	frameId: z.number().int().optional(),
+	fieldId: z.string(),
+	selector: z.string().optional(),
+});
+
+export const GetResumeFileMessageSchema = z.object({
+	type: z.literal("GET_RESUME_FILE"),
+	variantId: z.string().nullable().default(null),
+});
+
+export const ResumeFileResponseSchema = z.object({
+	type: z.literal("RESUME_FILE_RESPONSE"),
+	found: z.boolean(),
+	fileName: z.string().default(""),
+	mimeType: z.string().default("application/pdf"),
+	base64Chunks: z.array(z.string()).default([]),
+	error: z.string().optional(),
+});
+
+export const SaveDictionaryEntryMessageSchema = z.object({
+	type: z.literal("SAVE_DICTIONARY_ENTRY"),
+	label: z.string(),
+	answerValue: z.string(),
+	fieldType: DictionaryFieldTypeSchema.default("text"),
+	keywords: z.array(z.string()).default([]),
+});
+
+export const LogApplicationMessageSchema = z.object({
+	type: z.literal("LOG_APPLICATION"),
+	url: z.string(),
+	company: z.string().default(""),
+	role: z.string().default(""),
+	atsPlatform: AtsPlatformSchema.default("custom"),
+	jobKey: z.string().default(""),
+	resumeVariantId: z.string().nullable().default(null),
+	status: ApplicationStatusSchema.default("filled"),
+});
+
+export const UpdateApplicationStatusMessageSchema = z.object({
+	type: z.literal("UPDATE_APPLICATION_STATUS"),
+	entryId: z.string().optional(),
+	url: z.string().optional(),
+	status: ApplicationStatusSchema,
+	notes: z.string().optional(),
+});
+
+export const AskAiDraftMessageSchema = z.object({
+	type: z.literal("ASK_AI_DRAFT"),
+	fieldId: z.string(),
+	label: z.string(),
+	maxLength: z.number().int().positive().nullable().default(null),
+	jobTitle: z.string().default(""),
+	company: z.string().default(""),
+	jobDescriptionSnippet: z.string().default(""),
+});
+
+export const PipoMessageSchema = z.discriminatedUnion("type", [
+	ScanFrameMessageSchema,
+	ScanResultMessageSchema,
+	FillFrameMessageSchema,
+	FillProgressMessageSchema,
+	FillCompleteMessageSchema,
+	CancelFillMessageSchema,
+	FocusFieldMessageSchema,
+	GetResumeFileMessageSchema,
+	ResumeFileResponseSchema,
+	SaveDictionaryEntryMessageSchema,
+	LogApplicationMessageSchema,
+	UpdateApplicationStatusMessageSchema,
+	AskAiDraftMessageSchema,
+]);
+
+export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
+export type ScanResultMessage = z.infer<typeof ScanResultMessageSchema>;
+export type FillFrameMessage = z.infer<typeof FillFrameMessageSchema>;
+export type FillProgressMessage = z.infer<typeof FillProgressMessageSchema>;
+export type FillCompleteMessage = z.infer<typeof FillCompleteMessageSchema>;
+export type CancelFillMessage = z.infer<typeof CancelFillMessageSchema>;
+export type FocusFieldMessage = z.infer<typeof FocusFieldMessageSchema>;
+export type GetResumeFileMessage = z.infer<typeof GetResumeFileMessageSchema>;
+export type ResumeFileResponse = z.infer<typeof ResumeFileResponseSchema>;
+export type SaveDictionaryEntryMessage = z.infer<typeof SaveDictionaryEntryMessageSchema>;
+export type LogApplicationMessage = z.infer<typeof LogApplicationMessageSchema>;
+export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationStatusMessageSchema>;
+export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;
+export type PipoMessage = z.infer<typeof PipoMessageSchema>;

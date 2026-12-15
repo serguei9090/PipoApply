@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.cache/
+.env*
+!.env.example
+/scratch/
+*.exe
+*.dll
+*.pdb
+*.obj
