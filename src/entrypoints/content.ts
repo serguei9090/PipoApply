@@ -191,10 +191,15 @@ function extractComboboxValue(el: HTMLElement): string {
 
 	if (container) {
 		const singleValueEl = container.querySelector<HTMLElement>(
-			'.select__single-value, [class*="singleValue"]',
+			'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"]',
 		);
 		const singleValueText = singleValueEl?.textContent?.trim();
-		if (singleValueText) return singleValueText;
+		if (
+			singleValueText &&
+			!/^(?:select\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i.test(singleValueText)
+		) {
+			return singleValueText;
+		}
 	}
 
 	if (combobox instanceof HTMLInputElement) {

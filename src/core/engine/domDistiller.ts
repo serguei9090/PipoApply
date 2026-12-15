@@ -295,6 +295,35 @@ function extractOptions(el: Element, kind: FieldKind, doc: Document): string[] {
 	return [];
 }
 
+const PLACEHOLDER_VALUE_REGEX = /^(?:select\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i;
+
+export function readComboboxValue(el: Element): string {
+	const combobox =
+		el.getAttribute("role") === "combobox" ? el : (el.closest('[role="combobox"]') ?? el);
+	const container =
+		combobox.closest(
+			'.select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"]',
+		) ??
+		combobox.parentElement?.parentElement ??
+		combobox.parentElement;
+
+	if (container) {
+		const singleValueEl = container.querySelector(
+			'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"]',
+		);
+		const text = singleValueEl?.textContent?.trim() ?? "";
+		if (text && !PLACEHOLDER_VALUE_REGEX.test(text)) {
+			return text;
+		}
+	}
+
+	if ("value" in combobox && typeof (combobox as HTMLInputElement).value === "string") {
+		const val = (combobox as HTMLInputElement).value.trim();
+		if (val && !PLACEHOLDER_VALUE_REGEX.test(val)) return val;
+	}
+	return "";
+}
+
 function getCurrentValue(el: Element, kind: FieldKind): string {
 	if (kind === "checkbox") {
 		return (el as HTMLInputElement).checked ? "true" : "";
@@ -308,6 +337,9 @@ function getCurrentValue(el: Element, kind: FieldKind): string {
 		const selected = select.options[select.selectedIndex];
 		if (!selected || !selected.value) return "";
 		return selected.textContent?.trim() || selected.value;
+	}
+	if (kind === "combobox") {
+		return readComboboxValue(el);
 	}
 	if ("value" in el && typeof (el as HTMLInputElement).value === "string") {
 		return (el as HTMLInputElement).value.trim();
