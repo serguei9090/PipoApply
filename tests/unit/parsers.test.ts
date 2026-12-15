@@ -60,6 +60,100 @@ describe("parseResumeText (PDF text heuristics)", () => {
 		expect(variant.skills).toContain("Snowflake");
 		expect(variant.summary).toContain("Senior Data Analyst");
 	});
+
+	it("handles real-world PDF quirks: schemeless URLs, two-line headers, dropped bullets, degree-first education, and section boundaries", () => {
+		const realWorldText = [
+			"Cinthya Rodriguez, PhD",
+			"Miami, FL | cinthya@example.com | (305) 555-0199 | linkedin.com/in/cinthya-rodriguez | github.com/crhdez",
+			"",
+			"CORE COMPETENCIES & TECHNICAL STACK",
+			"Analytics: SQL (Snowflake), Python (Pandas), dbt, Looker, Hex",
+			"",
+			"PROFESSIONAL EXPERIENCE",
+			"Senior Data Analyst | Stillfront Group",
+			"Miami, FL | Oct 2021 – Oct 2024",
+			"Ad Monetization: Owned waterfall optimization and mediation testing at scale across",
+			"AppLovin MAX and LevelPlay, improving ARPDAU by 14%.",
+			"Collaborated with product teams at multiple studios to launch live-ops A/B tests and",
+			"automated executive dashboards in Looker.",
+			"",
+			"Associate Professor — Universidad de Cienfuegos",
+			"Cienfuegos, Cuba | Sep 2011 – Sep 2021",
+			"Led quantitative research methods courses and mentored graduate students at the faculty of education.",
+			"",
+			"EDUCATION",
+			"Doctor of Science (PhD) — Universidad de Cienfuegos, Cuba (Jan 2017 – Jun 2019)",
+			"Master's Degree, Education — Universidad de Cienfuegos, Cuba (Jan 2014 – Jun 2016)",
+			"",
+			"SELECTED CERTIFICATIONS",
+			"Snowflake SnowPro Core Certification (2024)",
+			"Google Data Analytics Professional Certificate",
+			"",
+			"AWARDS",
+			"National Science Research Award (2019)",
+			"",
+			"PROJECTS",
+			"Ad Monetization Analytics Dashboard — React & SQL",
+		].join("\n");
+
+		const { profilePatch, variant } = parseResumeText(realWorldText, {
+			fileName: "Cinthya_Rodriguez_Senior.pdf",
+		});
+
+		// Fix 6: schemeless LinkedIn and GitHub URLs get https:// prepended
+		expect(profilePatch.personal?.linkedinUrl).toBe("https://linkedin.com/in/cinthya-rodriguez");
+		expect(profilePatch.personal?.githubUrl).toBe("https://github.com/crhdez");
+
+		// Fix 5: CORE COMPETENCIES & TECHNICAL STACK maps to skills
+		expect(variant.skills).toContain("SQL (Snowflake)");
+		expect(variant.skills).toContain("dbt");
+		expect(variant.skills).toContain("Looker");
+
+		// Fixes 1, 2, 3: exactly 2 roles (no fake roles from " at " or line 2 metadata),
+		// two-line headers merged, and dropped-bullet lines preserved with wrapped continuations
+		expect(profilePatch.experience?.length).toBe(2);
+
+		const role1 = profilePatch.experience?.[0];
+		expect(role1?.title).toBe("Senior Data Analyst");
+		expect(role1?.company).toBe("Stillfront Group");
+		expect(role1?.location).toBe("Miami, FL");
+		expect(role1?.startDate).toBe("Oct 2021");
+		expect(role1?.endDate).toBe("Oct 2024");
+		expect(role1?.current).toBe(false);
+		expect(role1?.summary).toBe("");
+		expect(role1?.bullets).toEqual([
+			"Ad Monetization: Owned waterfall optimization and mediation testing at scale across AppLovin MAX and LevelPlay, improving ARPDAU by 14%.",
+			"Collaborated with product teams at multiple studios to launch live-ops A/B tests and automated executive dashboards in Looker.",
+		]);
+
+		const role2 = profilePatch.experience?.[1];
+		expect(role2?.title).toBe("Associate Professor");
+		expect(role2?.company).toBe("Universidad de Cienfuegos");
+		expect(role2?.location).toBe("Cienfuegos, Cuba");
+		expect(role2?.startDate).toBe("Sep 2011");
+		expect(role2?.endDate).toBe("Sep 2021");
+		expect(role2?.bullets).toEqual([
+			"Led quantitative research methods courses and mentored graduate students at the faculty of education.",
+		]);
+
+		// Fixes 4 & 5: degree-first education parsed cleanly without leftover "()",
+		// and certifications/awards/projects do not bleed into education
+		expect(profilePatch.education?.length).toBe(2);
+		expect(profilePatch.education?.[0]).toMatchObject({
+			school: "Universidad de Cienfuegos, Cuba",
+			degree: "Doctor of Science (PhD)",
+			fieldOfStudy: "",
+			startDate: "Jan 2017",
+			endDate: "Jun 2019",
+		});
+		expect(profilePatch.education?.[1]).toMatchObject({
+			school: "Universidad de Cienfuegos, Cuba",
+			degree: "Master's Degree",
+			fieldOfStudy: "Education",
+			startDate: "Jan 2014",
+			endDate: "Jun 2016",
+		});
+	});
 });
 
 describe("parseMarkdownResume", () => {

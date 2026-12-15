@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<title>Senior Data Analyst - Acme Games | Workday</title>
+</head>
+<body>
+	<div data-automation-id="workdayApplication">
+		<header>
+			<div data-automation-id="companyName">Acme Games</div>
+			<h1 data-automation-id="jobPostingHeader">Senior Data Analyst</h1>
+			<span data-automation-id="requisitionId">JR-20481</span>
+		</header>
+
+		<nav data-automation-id="progressBar" aria-label="Application Progress">
+			<ol>
+				<li data-automation-id="progressBarActiveStep" aria-current="step">My Information</li>
+				<li data-automation-id="progressBarInactiveStep">My Experience</li>
+				<li data-automation-id="progressBarInactiveStep">Application Questions</li>
+			</ol>
+		</nav>
+
+		<main data-automation-id="applyFlowPage">
+			<section id="step-1" data-automation-id="myInformationPage">
+				<h2 data-automation-id="headerTitle">My Information</h2>
+
+				<div data-automation-id="legalNameSection">
+					<label for="legalNameSection_firstName">First Name *</label>
+					<input
+						id="legalNameSection_firstName"
+						name="legalNameSection_firstName"
+						data-automation-id="legalNameSection_firstName"
+						type="text"
+						required
+					/>
+
+					<label for="legalNameSection_lastName">Last Name *</label>
+					<input
+						id="legalNameSection_lastName"
+						name="legalNameSection_lastName"
+						data-automation-id="legalNameSection_lastName"
+						type="text"
+						required
+					/>
+				</div>
+
+				<div>
+					<label for="email">Email Address *</label>
+					<input
+						id="email"
+						name="email"
+						data-automation-id="email"
+						type="email"
+						required
+					/>
+				</div>
+
+				<div>
+					<label for="phone-number">Phone Number *</label>
+					<input
+						id="phone-number"
+						name="phone-number"
+						data-automation-id="phone-number"
+						type="tel"
+						required
+					/>
+				</div>
+
+				<div data-automation-id="addressSection">
+					<label for="addressSection_city">City</label>
+					<input
+						id="addressSection_city"
+						name="addressSection_city"
+						data-automation-id="addressSection_city"
+						type="text"
+					/>
+
+					<label for="addressSection_countryRegion">State</label>
+					<button
+						id="addressSection_countryRegion"
+						type="button"
+						role="combobox"
+						aria-haspopup="listbox"
+						aria-label="State"
+						data-automation-id="addressSection_countryRegion"
+					>
+						Select One
+					</button>
+
+					<label for="addressSection_postalCode">Postal Code</label>
+					<input
+						id="addressSection_postalCode"
+						name="addressSection_postalCode"
+						data-automation-id="addressSection_postalCode"
+						type="text"
+					/>
+
+					<label for="countryDropdown">Country</label>
+					<button
+						id="countryDropdown"
+						type="button"
+						role="combobox"
+						aria-haspopup="listbox"
+						aria-label="Country"
+						data-automation-id="countryDropdown"
+					>
+						United States of America
+					</button>
+				</div>
+			</section>
+
+			<section id="step-2" data-automation-id="myExperiencePage" hidden>
+				<h2 data-automation-id="headerTitle">My Experience</h2>
+
+				<div data-automation-id="workExperienceSection">
+					<label for="workExperience-1--jobTitle">Job Title</label>
+					<input
+						id="workExperience-1--jobTitle"
+						name="workExperience-1--jobTitle"
+						data-automation-id="jobTitle"
+						type="text"
+					/>
+
+					<label for="workExperience-1--companyName">Company</label>
+					<input
+						id="workExperience-1--companyName"
+						name="workExperience-1--companyName"
+						data-automation-id="companyName"
+						type="text"
+					/>
+
+					<label for="availableStartDate">Earliest Start Date</label>
+					<input
+						id="availableStartDate"
+						name="dateSectionMonth-input"
+						data-automation-id="dateSectionMonth-input"
+						type="date"
+					/>
+				</div>
+
+				<div data-automation-id="educationSection">
+					<label for="education-1--school">School or University</label>
+					<input
+						id="education-1--school"
+						name="education-1--school"
+						data-automation-id="school"
+						type="text"
+					/>
+
+					<label for="education-1--degree">Degree</label>
+					<button
+						id="education-1--degree"
+						type="button"
+						role="combobox"
+						aria-haspopup="listbox"
+						aria-label="Degree"
+						data-automation-id="degree"
+					>
+						Select One
+					</button>
+				</div>
+
+				<div>
+					<label for="linkedinQuestion">LinkedIn</label>
+					<input
+						id="linkedinQuestion"
+						name="linkedinQuestion"
+						data-automation-id="linkedinQuestion"
+						type="url"
+					/>
+				</div>
+
+				<div data-automation-id="resumeSection">
+					<label for="file-upload-input-ref">Resume/CV</label>
+					<input
+						id="file-upload-input-ref"
+						name="file-upload-input-ref"
+						data-automation-id="file-upload-input-ref"
+						type="file"
+					/>
+				</div>
+			</section>
+		</main>
+	</div>
+</body>
+</html>

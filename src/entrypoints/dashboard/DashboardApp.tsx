@@ -19,10 +19,12 @@ import type {
 	HistoryStore,
 } from "../../core/schema";
 import { localStore } from "../../core/storage";
+import { AiProvidersView } from "../../features/ai/components";
 import { DictionaryView } from "../../features/dictionary/components/DictionaryView";
 import { HistoryView } from "../../features/history/components/HistoryView";
 import { AllowedSitesView } from "../../features/permissions/components/AllowedSitesView";
 import { ProfileForm } from "../../features/profile/components/ProfileForm";
+import { TabQueueView } from "../../features/queue/components";
 import { SettingsView } from "../../features/settings/components/SettingsView";
 import { ResumeVaultView } from "../../features/vault/components/ResumeVaultView";
 
@@ -50,8 +52,8 @@ const NAV_ITEMS: NavItem[] = [
 	{ id: "dictionary", label: "Dictionary", icon: <BookOpen className="h-4 w-4" /> },
 	{ id: "history", label: "History", icon: <History className="h-4 w-4" /> },
 	{ id: "permissions", label: "Allowed Sites", icon: <Globe className="h-4 w-4" /> },
-	{ id: "ai", label: "AI Providers", icon: <Sparkles className="h-4 w-4" />, badge: "P2" },
-	{ id: "queue", label: "Tab Queue", icon: <Layers className="h-4 w-4" />, badge: "P3" },
+	{ id: "ai", label: "AI Providers", icon: <Sparkles className="h-4 w-4" /> },
+	{ id: "queue", label: "Tab Queue", icon: <Layers className="h-4 w-4" /> },
 	{ id: "aggregator", label: "Job Aggregator", icon: <Radar className="h-4 w-4" />, badge: "P4" },
 	{ id: "settings", label: "Backup & Settings", icon: <Settings className="h-4 w-4" /> },
 ];
@@ -96,7 +98,9 @@ export function DashboardApp() {
 			case "profile":
 				return <ProfileForm profile={profile} onSaved={setProfile} />;
 			case "vault":
-				return <ResumeVaultView profile={profile} onProfileChange={setProfile} />;
+				return (
+					<ResumeVaultView profile={profile} settings={settings} onProfileChange={setProfile} />
+				);
 			case "dictionary":
 				return <DictionaryView dictionary={dictionary} onDictionaryChange={setDictionary} />;
 			case "history":
@@ -112,21 +116,9 @@ export function DashboardApp() {
 					/>
 				);
 			case "ai":
-				return (
-					<EmptyState
-						icon={<Sparkles className="h-5 w-5" />}
-						title="AI Providers — Coming in Phase 2"
-						description="Connect Gemini, OpenRouter, OpenAI-compatible, Ollama, or Anthropic for optional resume structuring and inline field drafting."
-					/>
-				);
+				return <AiProvidersView settings={settings} onSettingsChange={setSettings} />;
 			case "queue":
-				return (
-					<EmptyState
-						icon={<Layers className="h-5 w-5" />}
-						title="Tab Queue — Coming in Phase 3"
-						description="Batch-apply safely across grouped browser tabs with randomized per-domain cooldowns."
-					/>
-				);
+				return <TabQueueView />;
 			case "aggregator":
 				return (
 					<EmptyState

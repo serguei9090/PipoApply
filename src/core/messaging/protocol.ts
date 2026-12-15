@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+	AiProviderIdSchema,
 	ApplicationStatusSchema,
 	AtsPlatformSchema,
 	DetectedFieldSchema,
@@ -110,6 +111,53 @@ export const AskAiDraftMessageSchema = z.object({
 	jobDescriptionSnippet: z.string().default(""),
 });
 
+export const TestAiConnectionMessageSchema = z.object({
+	type: z.literal("TEST_AI_CONNECTION"),
+	provider: AiProviderIdSchema.optional(),
+	apiKey: z.string().optional(),
+	endpoint: z.string().optional(),
+	model: z.string().optional(),
+});
+
+export const ParseResumeAiMessageSchema = z.object({
+	type: z.literal("PARSE_RESUME_AI"),
+	rawText: z.string().min(1),
+});
+
+export const QueueUrlInputSchema = z.union([
+	z.string(),
+	z.object({
+		url: z.string(),
+		company: z.string().optional(),
+		role: z.string().optional(),
+	}),
+]);
+
+export const QueueAddUrlsMessageSchema = z.object({
+	type: z.literal("QUEUE_ADD_URLS"),
+	urls: z.array(QueueUrlInputSchema),
+});
+
+export const QueueStartMessageSchema = z.object({
+	type: z.literal("QUEUE_START"),
+});
+
+export const QueuePauseMessageSchema = z.object({
+	type: z.literal("QUEUE_PAUSE"),
+});
+
+export const QueueResumeMessageSchema = z.object({
+	type: z.literal("QUEUE_RESUME"),
+});
+
+export const QueueClearMessageSchema = z.object({
+	type: z.literal("QUEUE_CLEAR"),
+});
+
+export const QueueGetStateMessageSchema = z.object({
+	type: z.literal("QUEUE_GET_STATE"),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -124,6 +172,14 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	LogApplicationMessageSchema,
 	UpdateApplicationStatusMessageSchema,
 	AskAiDraftMessageSchema,
+	TestAiConnectionMessageSchema,
+	ParseResumeAiMessageSchema,
+	QueueAddUrlsMessageSchema,
+	QueueStartMessageSchema,
+	QueuePauseMessageSchema,
+	QueueResumeMessageSchema,
+	QueueClearMessageSchema,
+	QueueGetStateMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -139,4 +195,12 @@ export type SaveDictionaryEntryMessage = z.infer<typeof SaveDictionaryEntryMessa
 export type LogApplicationMessage = z.infer<typeof LogApplicationMessageSchema>;
 export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationStatusMessageSchema>;
 export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;
+export type TestAiConnectionMessage = z.infer<typeof TestAiConnectionMessageSchema>;
+export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
+export type QueueAddUrlsMessage = z.infer<typeof QueueAddUrlsMessageSchema>;
+export type QueueStartMessage = z.infer<typeof QueueStartMessageSchema>;
+export type QueuePauseMessage = z.infer<typeof QueuePauseMessageSchema>;
+export type QueueResumeMessage = z.infer<typeof QueueResumeMessageSchema>;
+export type QueueClearMessage = z.infer<typeof QueueClearMessageSchema>;
+export type QueueGetStateMessage = z.infer<typeof QueueGetStateMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

@@ -1,5 +1,13 @@
-import { type ResumeFilePayload, distillDom, fillForm, watchForConfirmation } from "../core/engine";
 import {
+	type ResumeFilePayload,
+	createMutationWatcher,
+	distillDom,
+	fillForm,
+	setNativeValue,
+	watchForConfirmation,
+} from "../core/engine";
+import {
+	type AskAiDraftMessage,
 	type FillCompleteMessage,
 	type FillFrameMessage,
 	type FillProgressMessage,
@@ -14,7 +22,9 @@ import {
 } from "../core/messaging/protocol";
 import type { DetectedField, DictionaryFieldType } from "../core/schema";
 import { localStore } from "../core/storage";
-import { ContentOverlayController, type SaveChipTarget } from "./contentOverlay";
+import { type AiChipTarget, ContentOverlayController, type SaveChipTarget } from "./contentOverlay";
+
+const AI_PORT_NAME = "pipoapply-ai";
 
 declare global {
 	interface Window {
@@ -100,7 +110,42 @@ export function initContentScript(): void {
 
 	let activeAbortController: AbortController | null = null;
 	let lastScannedFields: DetectedField[] = [];
+	let lastScanMeta = { company: "", role: "" };
+	let activeAiTargetElement: HTMLTextAreaElement | HTMLInputElement | null = null;
 	let isFilling = false;
+
+	function requestAiDraftOverPort(
+		message: AskAiDraftMessage,
+	): Promise<{ ok: boolean; text?: string; error?: string }> {
+		return new Promise((resolve) => {
+			try {
+				const port = chrome.runtime.connect({ name: AI_PORT_NAME });
+				let settled = false;
+				port.onMessage.addListener((response: { ok?: boolean; text?: string; error?: string }) => {
+					if (settled) return;
+					settled = true;
+					port.disconnect();
+					resolve({
+						ok: Boolean(response?.ok),
+						text: response?.text,
+						error: response?.error,
+					});
+				});
+				port.onDisconnect.addListener(() => {
+					if (!settled) {
+						settled = true;
+						resolve({ ok: false, error: "AI port disconnected." });
+					}
+				});
+				port.postMessage(message);
+			} catch (err) {
+				resolve({
+					ok: false,
+					error: err instanceof Error ? err.message : "Failed to connect to AI service.",
+				});
+			}
+		});
+	}
 
 	const overlay = new ContentOverlayController({
 		onJumpToField: (field) => {
@@ -121,7 +166,43 @@ export function initContentScript(): void {
 				return false;
 			}
 		},
+		onAskAiDraft: async (target: AiChipTarget) => {
+			const el = activeAiTargetElement;
+			if (!el) return { ok: false, error: "No active field." };
+			const msg: AskAiDraftMessage = {
+				type: "ASK_AI_DRAFT",
+				fieldId: target.fieldId,
+				label: target.label,
+				maxLength: target.maxLength,
+				jobTitle: lastScanMeta.role,
+				company: lastScanMeta.company,
+				jobDescriptionSnippet: (document.body?.innerText ?? "").slice(0, 1200),
+			};
+			const res = await requestAiDraftOverPort(msg);
+			if (res.ok && res.text) {
+				setNativeValue(el, res.text);
+				return { ok: true };
+			}
+			return { ok: false, error: res.error ?? "AI draft failed." };
+		},
 	});
+
+	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
+	if (document.body) {
+		createMutationWatcher(document.body, () => {
+			if (isFilling) return;
+			const summary = distillDom(document, window.location.href, 0);
+			lastScannedFields = summary.fields;
+			lastScanMeta = { company: summary.company, role: summary.role };
+			const response: ScanResultMessage = {
+				type: "SCAN_RESULT",
+				summary,
+			};
+			void chrome.runtime.sendMessage(response).catch(() => {
+				// Ignore if side panel / background is not listening.
+			});
+		});
+	}
 
 	// Passive confirmation detector: upgrades filled -> submitted on explicit confirmation signals
 	watchForConfirmation(
@@ -170,6 +251,35 @@ export function initContentScript(): void {
 		});
 	};
 
+	// Focused <textarea> / open-ended field "✨ Ask AI" chip
+	const handleFocusIn = (event: Event) => {
+		if (isFilling) return;
+		const target = event.target;
+		if (!(target instanceof HTMLTextAreaElement)) {
+			activeAiTargetElement = null;
+			overlay.setAiChip(null);
+			return;
+		}
+		activeAiTargetElement = target;
+		const label = resolveFieldLabel(target);
+		const maxLenAttr = target.getAttribute("maxlength");
+		const parsedMax = maxLenAttr ? Number.parseInt(maxLenAttr, 10) : Number.NaN;
+		const maxLength = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : null;
+		const rect = target.getBoundingClientRect();
+		overlay.setAiChip({
+			fieldId: target.id || target.getAttribute("name") || label || "textarea",
+			label: label || "Open-ended question",
+			maxLength,
+			rect: {
+				top: rect.top,
+				right: rect.right,
+				bottom: rect.bottom,
+				left: rect.left,
+			},
+		});
+	};
+
+	document.addEventListener("focusin", handleFocusIn, true);
 	document.addEventListener("input", handleUserEdit, true);
 	document.addEventListener("change", handleUserEdit, true);
 	document.addEventListener(
@@ -177,6 +287,7 @@ export function initContentScript(): void {
 		() => {
 			window.setTimeout(() => {
 				overlay.setSaveChip(null);
+				overlay.setAiChip(null);
 			}, 180);
 		},
 		true,
@@ -200,6 +311,7 @@ export function initContentScript(): void {
 
 			const preScan = distillDom(document, window.location.href, message.frameId ?? 0);
 			lastScannedFields = preScan.fields;
+			lastScanMeta = { company: preScan.company, role: preScan.role };
 
 			let resumeFile: ResumeFilePayload | null = null;
 			if (preScan.hasFileInput) {
@@ -312,6 +424,7 @@ export function initContentScript(): void {
 			case "SCAN_FRAME": {
 				const summary = distillDom(document, window.location.href, 0);
 				lastScannedFields = summary.fields;
+				lastScanMeta = { company: summary.company, role: summary.role };
 				const response: ScanResultMessage = {
 					type: "SCAN_RESULT",
 					summary,

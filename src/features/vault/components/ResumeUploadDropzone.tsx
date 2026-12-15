@@ -1,14 +1,20 @@
-import { FileUp } from "lucide-react";
+import { FileUp, Sparkles } from "lucide-react";
 import { type DragEvent, useRef, useState } from "react";
 import { Button } from "../../../components/ui";
 
 export interface ResumeUploadDropzoneProps {
 	loading?: boolean;
+	aiConfigured?: boolean;
+	enhanceWithAi?: boolean;
+	onEnhanceWithAiChange?: (next: boolean) => void;
 	onFileSelected: (file: File) => void;
 }
 
 export function ResumeUploadDropzone({
 	loading = false,
+	aiConfigured = false,
+	enhanceWithAi = false,
+	onEnhanceWithAiChange,
 	onFileSelected,
 }: ResumeUploadDropzoneProps) {
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -53,7 +59,7 @@ export function ResumeUploadDropzone({
 					e.target.value = "";
 				}}
 			/>
-			<div className="mt-3">
+			<div className="mt-3 flex flex-col items-center gap-2.5">
 				<Button
 					variant="secondary"
 					size="sm"
@@ -62,6 +68,19 @@ export function ResumeUploadDropzone({
 				>
 					{loading ? "Parsing..." : "Choose File"}
 				</Button>
+				{aiConfigured && onEnhanceWithAiChange ? (
+					<label className="inline-flex items-center gap-2 text-xs font-medium text-ink-secondary cursor-pointer select-none">
+						<input
+							type="checkbox"
+							checked={enhanceWithAi}
+							disabled={loading}
+							onChange={(e) => onEnhanceWithAiChange(e.target.checked)}
+							className="h-3.5 w-3.5 rounded border-border-strong accent-[var(--color-ai)]"
+						/>
+						<Sparkles className="h-3.5 w-3.5 text-[var(--color-ai)]" />
+						<span>Enhance with AI (extract structured fields via configured provider)</span>
+					</label>
+				) : null}
 			</div>
 		</div>
 	);

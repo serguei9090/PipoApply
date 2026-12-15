@@ -61,8 +61,10 @@ export async function extractTextFromPdf(data: ArrayBuffer | Uint8Array): Promis
 	return pages.join("\n\n").trim();
 }
 
+type SectionKey = "summary" | "experience" | "education" | "skills" | "other";
+
 const SECTION_PATTERNS: Array<{
-	key: "summary" | "experience" | "education" | "skills";
+	key: SectionKey;
 	regex: RegExp;
 }> = [
 	{
@@ -82,13 +84,16 @@ const SECTION_PATTERNS: Array<{
 	{
 		key: "skills",
 		regex:
-			/^(?:technical\s+skills|core\s+competencies|skills(?:\s*&\s*tools)?|technologies|proficiencies)\s*:?$/i,
+			/^(?:technical\s+skills|core\s+competencies(?:\s*(?:&|and)\s*technical\s+(?:stack|skills))?|skills(?:\s*(?:&|and)\s*tools)?|technologies|technical\s+stack|proficiencies)\s*:?$/i,
+	},
+	{
+		key: "other",
+		regex:
+			/^(?:(?:selected\s+)?certifications?(?:\s*(?:&|and)\s*(?:licenses?|training))?|awards?(?:\s*(?:&|and)\s*honors?)?|honors?(?:\s*(?:&|and)\s*awards?)?|(?:selected\s+)?projects?|publications?|languages?|volunteer(?:ing|\s+experience)?)\s*:?$/i,
 	},
 ];
 
-function matchSectionHeader(
-	line: string,
-): "summary" | "experience" | "education" | "skills" | null {
+function matchSectionHeader(line: string): SectionKey | null {
 	const cleaned = line
 		.replace(/^#+\s*/, "")
 		.replace(/\*\*/g, "")
@@ -138,14 +143,16 @@ function extractContactInfo(headerLines: string[]): Partial<PersonalInfo> {
 		personal.phone = phoneMatch[0].trim();
 	}
 
-	const linkedinMatch = text.match(/https?:\/\/(?:www\.)?linkedin\.com\/in\/[^\s|)\],]+/i);
+	const linkedinMatch = text.match(/(?:https?:\/\/)?(?:www\.)?linkedin\.com\/in\/[^\s|)\],]+/i);
 	if (linkedinMatch) {
-		personal.linkedinUrl = linkedinMatch[0];
+		const raw = linkedinMatch[0];
+		personal.linkedinUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
 	}
 
-	const githubMatch = text.match(/https?:\/\/(?:www\.)?github\.com\/[^\s|)\],]+/i);
+	const githubMatch = text.match(/(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s|)\],]+/i);
 	if (githubMatch) {
-		personal.githubUrl = githubMatch[0];
+		const raw = githubMatch[0];
+		personal.githubUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
 	}
 
 	const urlMatches = text.match(/https?:\/\/[^\s|)\],]+/gi) ?? [];
@@ -158,6 +165,33 @@ function extractContactInfo(headerLines: string[]): Partial<PersonalInfo> {
 	}
 
 	return personal;
+}
+
+const TOPIC_BULLET_REGEX = /^[A-Z][A-Za-z0-9\s&/+-]{1,40}:\s+\S/;
+const INSTITUTION_REGEX = /\b(?:University|Universidad|College|Institute|School|Academy)\b/i;
+
+function isLikelyRoleHeader(line: string, hasDate: boolean): boolean {
+	if (line.length > 110) return false;
+	if (TOPIC_BULLET_REGEX.test(line)) return false;
+	if (/\.\s*$/.test(line) && !/\b(?:Inc|LLC|Ltd|Corp|Co)\.\s*$/i.test(line)) {
+		return false;
+	}
+	return hasDate || /\s(?:\||—|–)\s/.test(line);
+}
+
+function appendOrStartBullet(bullets: string[], line: string, forceNew: boolean): void {
+	if (forceNew || bullets.length === 0) {
+		bullets.push(line);
+		return;
+	}
+	const prev = bullets[bullets.length - 1] ?? "";
+	const prevEndedSentence = /[.!?]$/.test(prev);
+	const startsNewSentence = /^[A-Z]/.test(line);
+	if (prevEndedSentence && startsNewSentence) {
+		bullets.push(line);
+	} else {
+		bullets[bullets.length - 1] = `${prev} ${line}`;
+	}
 }
 
 function parseExperienceLines(lines: string[]): ExperienceEntry[] {
@@ -178,14 +212,31 @@ function parseExperienceLines(lines: string[]): ExperienceEntry[] {
 		}
 
 		const dateMatch = line.match(DATE_RANGE_REGEX);
-		const looksLikeHeader =
-			dateMatch !== null ||
-			line.includes(" | ") ||
-			line.includes(" — ") ||
-			line.includes(" - ") ||
-			line.includes(" at ");
+		const isLocationDateSubheader =
+			current !== null &&
+			!current.startDate &&
+			!current.endDate &&
+			current.bullets.length === 0 &&
+			dateMatch !== null &&
+			line.length <= 110;
 
-		if (looksLikeHeader) {
+		if (isLocationDateSubheader && current && dateMatch) {
+			const startDate = dateMatch[1]?.trim() ?? "";
+			const endDate = dateMatch[2]?.trim() ?? "";
+			const remainingLocation = line
+				.replace(dateMatch[0], "")
+				.replace(/^[|—–,\s-]+|[|—–,\s-]+$/g, "")
+				.trim();
+			current.startDate = startDate;
+			current.endDate = endDate;
+			current.current = /present|current/i.test(endDate);
+			if (remainingLocation) {
+				current.location = remainingLocation;
+			}
+			continue;
+		}
+
+		if (isLikelyRoleHeader(line, dateMatch !== null)) {
 			if (current) entries.push(current);
 			const startDate = dateMatch?.[1]?.trim() ?? "";
 			const endDate = dateMatch?.[2]?.trim() ?? "";
@@ -194,7 +245,7 @@ function parseExperienceLines(lines: string[]): ExperienceEntry[] {
 
 			let title = cleaned;
 			let company = "";
-			const sepMatch = cleaned.match(/^(.+?)\s*(?:\||—|–|\s+-\s+|\s+at\s+)\s*(.+)$/i);
+			const sepMatch = cleaned.match(/^(.+?)\s*(?:\||—|–)\s*(.+)$/);
 			if (sepMatch) {
 				title = sepMatch[1]?.trim() ?? cleaned;
 				company = sepMatch[2]?.trim() ?? "";
@@ -212,10 +263,17 @@ function parseExperienceLines(lines: string[]): ExperienceEntry[] {
 				bullets: [],
 			};
 		} else if (current) {
-			if (!current.company && current.bullets.length === 0) {
+			const isTopicLine = TOPIC_BULLET_REGEX.test(line);
+			if (
+				!current.company &&
+				current.bullets.length === 0 &&
+				!isTopicLine &&
+				line.length <= 60 &&
+				!/[.!?]$/.test(line)
+			) {
 				current.company = line;
 			} else {
-				current.summary = current.summary ? `${current.summary} ${line}` : line;
+				appendOrStartBullet(current.bullets, line, isTopicLine);
 			}
 		}
 	}
@@ -237,15 +295,40 @@ function parseEducationLines(lines: string[]): EducationEntry[] {
 
 		const cleaned = line
 			.replace(dateMatch?.[0] ?? "", "")
+			.replace(/\(\s*\)/g, "")
 			.replace(/[|—–-]+$/, "")
 			.trim();
-		const parts = cleaned.split(/\s*(?:\||—|–|,)\s*/).filter(Boolean);
+
+		const primaryParts = cleaned.split(/\s*(?:\||—|–)\s*/).filter(Boolean);
+		const parts = primaryParts.length > 1 ? primaryParts : cleaned.split(/\s*,\s*/).filter(Boolean);
+
+		const institutionIdx = parts.findIndex((p) => INSTITUTION_REGEX.test(p));
+		let school = "";
+		let degree = "";
+		let fieldOfStudy = "";
+
+		if (institutionIdx >= 0) {
+			school = parts[institutionIdx] ?? cleaned;
+			const remaining = parts.filter((_, idx) => idx !== institutionIdx);
+			if (remaining.length === 1 && remaining[0]?.includes(",")) {
+				const subParts = remaining[0].split(/\s*,\s*/).filter(Boolean);
+				degree = subParts[0] ?? "";
+				fieldOfStudy = subParts.slice(1).join(", ");
+			} else {
+				degree = remaining[0] ?? "";
+				fieldOfStudy = remaining[1] ?? "";
+			}
+		} else {
+			school = parts[0] ?? cleaned;
+			degree = parts[1] ?? "";
+			fieldOfStudy = parts[2] ?? "";
+		}
 
 		entries.push({
 			id: `edu-${entries.length + 1}`,
-			school: parts[0] ?? cleaned,
-			degree: parts[1] ?? "",
-			fieldOfStudy: parts[2] ?? "",
+			school,
+			degree,
+			fieldOfStudy,
 			startDate,
 			endDate,
 			gpa: "",
@@ -278,12 +361,13 @@ export function parseResumeText(
 	fileMeta: ResumeFileMeta = {},
 ): ParsedResumeResult {
 	const lines = rawText.split(/\r?\n/);
-	const sections: Record<"header" | "summary" | "experience" | "education" | "skills", string[]> = {
+	const sections: Record<"header" | SectionKey, string[]> = {
 		header: [],
 		summary: [],
 		experience: [],
 		education: [],
 		skills: [],
+		other: [],
 	};
 
 	let activeSection: keyof typeof sections = "header";

@@ -1,17 +1,35 @@
 import {
+	AiProviderError,
+	ParsedResumeOutputSchema,
+	buildFieldDraftMessages,
+	buildResumeParseMessages,
+	chatCompletion,
+	structuredCompletion,
+	testConnection,
+} from "../core/ai";
+import {
+	type AskAiDraftMessage,
 	type CancelFillMessage,
 	type FillFrameMessage,
 	type FocusFieldMessage,
 	type GetResumeFileMessage,
 	type LogApplicationMessage,
+	type ParseResumeAiMessage,
 	PipoMessageSchema,
 	type ResumeFileResponse,
 	type SaveDictionaryEntryMessage,
 	type ScanFrameMessage,
 	type ScanResultMessage,
+	type TestAiConnectionMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import type { ApplicationHistoryEntry, DictionaryEntry, FrameScanSummary } from "../core/schema";
+import { QUEUE_ALARM_NAME, createTabQueueEngine } from "../core/queue";
+import type {
+	ApplicationHistoryEntry,
+	DictionaryEntry,
+	ExtensionSettings,
+	FrameScanSummary,
+} from "../core/schema";
 import { blobVault, localStore } from "../core/storage";
 import {
 	buildRoleFingerprint,
@@ -21,6 +39,8 @@ import {
 } from "../features/history/utils/historyDedup";
 
 const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
+const AI_PORT_NAME = "pipoapply-ai";
+const tabQueueEngine = createTabQueueEngine();
 
 interface ElectedFrameRecord {
 	frameId: number;
@@ -452,6 +472,130 @@ async function handleUpdateApplicationStatus(
 	return { ok: true, entry: updated };
 }
 
+async function handleTestAiConnection(message: TestAiConnectionMessage): Promise<{
+	ok: boolean;
+	message?: string;
+	error?: string;
+	code?: string;
+	status?: number;
+}> {
+	const stored = await localStore.getSettings();
+	const provider = message.provider ?? stored.aiProvider;
+	const effectiveSettings: ExtensionSettings = {
+		...stored,
+		aiProvider: provider,
+		apiKeys:
+			message.apiKey !== undefined && provider !== "none"
+				? { ...stored.apiKeys, [provider]: message.apiKey }
+				: stored.apiKeys,
+		endpoints:
+			message.endpoint !== undefined && provider !== "none"
+				? { ...stored.endpoints, [provider]: message.endpoint }
+				: stored.endpoints,
+		models:
+			message.model !== undefined && provider !== "none"
+				? { ...stored.models, [provider]: message.model }
+				: stored.models,
+	};
+
+	const result = await testConnection(effectiveSettings);
+	return {
+		ok: result.ok,
+		message: result.ok ? `${result.message} (${result.latencyMs}ms)` : undefined,
+		error: result.ok ? undefined : result.message,
+		code: result.errorCode,
+	};
+}
+
+async function handleParseResumeAi(message: ParseResumeAiMessage): Promise<{
+	ok: boolean;
+	data?: unknown;
+	error?: string;
+	code?: string;
+}> {
+	try {
+		const settings = await localStore.getSettings();
+		const messages = buildResumeParseMessages(message.rawText);
+		const data = await structuredCompletion(settings, messages, ParsedResumeOutputSchema);
+		return { ok: true, data };
+	} catch (err) {
+		if (err instanceof AiProviderError) {
+			return { ok: false, error: err.message, code: err.code };
+		}
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : "AI resume parsing failed.",
+		};
+	}
+}
+
+async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
+	ok: boolean;
+	fieldId: string;
+	text?: string;
+	error?: string;
+	code?: string;
+}> {
+	try {
+		const [settings, profile] = await Promise.all([
+			localStore.getSettings(),
+			localStore.getProfile(),
+		]);
+		const activeVariant =
+			profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
+		const jobContext = [message.company, message.jobTitle, message.jobDescriptionSnippet]
+			.filter(Boolean)
+			.join(" — ");
+		const messages = buildFieldDraftMessages({
+			fieldLabel: message.label,
+			maxLength: message.maxLength ?? undefined,
+			jobDescription: jobContext || undefined,
+			variant: activeVariant,
+			profile,
+		});
+		const text = await chatCompletion(settings, messages);
+		return { ok: true, fieldId: message.fieldId, text };
+	} catch (err) {
+		if (err instanceof AiProviderError) {
+			return { ok: false, fieldId: message.fieldId, error: err.message, code: err.code };
+		}
+		return {
+			ok: false,
+			fieldId: message.fieldId,
+			error: err instanceof Error ? err.message : "AI draft failed.",
+		};
+	}
+}
+
+chrome.alarms?.onAlarm?.addListener((alarm) => {
+	if (alarm.name === QUEUE_ALARM_NAME) {
+		void tabQueueEngine.processNextAlarm();
+	}
+});
+
+chrome.runtime.onConnect?.addListener((port) => {
+	if (port.name !== AI_PORT_NAME) return;
+	port.onMessage.addListener((rawMessage) => {
+		const parsed = PipoMessageSchema.safeParse(rawMessage);
+		if (!parsed.success) {
+			port.postMessage({ ok: false, error: "Invalid AI port message." });
+			return;
+		}
+		const message = parsed.data;
+		void (async () => {
+			if (message.type === "ASK_AI_DRAFT") {
+				port.postMessage(await handleAskAiDraft(message));
+			} else if (message.type === "PARSE_RESUME_AI") {
+				port.postMessage(await handleParseResumeAi(message));
+			} else if (message.type === "TEST_AI_CONNECTION") {
+				port.postMessage(await handleTestAiConnection(message));
+			} else {
+				port.postMessage({ ok: false, error: `Unsupported AI port message: ${message.type}` });
+			}
+		})();
+	});
+});
+
 chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 	const parsed = PipoMessageSchema.safeParse(rawMessage);
 	if (!parsed.success) {
@@ -496,6 +640,42 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 				}
 				case "UPDATE_APPLICATION_STATUS": {
 					sendResponse(await handleUpdateApplicationStatus(message));
+					break;
+				}
+				case "TEST_AI_CONNECTION": {
+					sendResponse(await handleTestAiConnection(message));
+					break;
+				}
+				case "PARSE_RESUME_AI": {
+					sendResponse(await handleParseResumeAi(message));
+					break;
+				}
+				case "ASK_AI_DRAFT": {
+					sendResponse(await handleAskAiDraft(message));
+					break;
+				}
+				case "QUEUE_ADD_URLS": {
+					sendResponse({ ok: true, state: await tabQueueEngine.addUrls(message.urls) });
+					break;
+				}
+				case "QUEUE_START": {
+					sendResponse({ ok: true, state: await tabQueueEngine.startQueue() });
+					break;
+				}
+				case "QUEUE_PAUSE": {
+					sendResponse({ ok: true, state: await tabQueueEngine.pauseQueue() });
+					break;
+				}
+				case "QUEUE_RESUME": {
+					sendResponse({ ok: true, state: await tabQueueEngine.resumeQueue() });
+					break;
+				}
+				case "QUEUE_CLEAR": {
+					sendResponse({ ok: true, state: await tabQueueEngine.clearQueue() });
+					break;
+				}
+				case "QUEUE_GET_STATE": {
+					sendResponse({ ok: true, state: await tabQueueEngine.getState() });
 					break;
 				}
 				case "FILL_PROGRESS":

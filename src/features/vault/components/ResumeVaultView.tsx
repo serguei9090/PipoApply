@@ -2,7 +2,9 @@ import { FileText } from "lucide-react";
 import { useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import { Switch, Toast } from "../../../components/ui";
-import type { CandidateProfile, ResumeVariant } from "../../../core/schema";
+import type { ParsedResumeOutput } from "../../../core/ai";
+import type { ParseResumeAiMessage } from "../../../core/messaging/protocol";
+import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
 import { blobVault, localStore } from "../../../core/storage";
 import { parseMarkdownResume } from "../utils/markdownParser";
 import { parsePdfResume } from "../utils/pdfParser";
@@ -11,12 +13,15 @@ import { VariantCard } from "./VariantCard";
 
 export interface ResumeVaultViewProps {
 	profile: CandidateProfile;
+	settings?: ExtensionSettings;
 	onProfileChange: (next: CandidateProfile) => void;
 }
 
-export function ResumeVaultView({ profile, onProfileChange }: ResumeVaultViewProps) {
+export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVaultViewProps) {
 	const [loading, setLoading] = useState(false);
 	const [mergeIntoProfile, setMergeIntoProfile] = useState(true);
+	const [enhanceWithAi, setEnhanceWithAi] = useState(false);
+	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const [pendingDelete, setPendingDelete] = useState<ResumeVariant | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: "success" | "danger" } | null>(
 		null,
@@ -65,6 +70,62 @@ export function ResumeVaultView({ profile, onProfileChange }: ResumeVaultViewPro
 					fileSizeBytes: file.size,
 					blobKey: null,
 				});
+			}
+
+			if (
+				enhanceWithAi &&
+				aiConfigured &&
+				parsed.variant.rawText.trim().length > 0 &&
+				typeof chrome !== "undefined" &&
+				chrome.runtime?.sendMessage
+			) {
+				try {
+					const aiMsg: ParseResumeAiMessage = {
+						type: "PARSE_RESUME_AI",
+						rawText: parsed.variant.rawText,
+					};
+					const aiRes = (await chrome.runtime.sendMessage(aiMsg)) as
+						| { ok?: boolean; data?: ParsedResumeOutput }
+						| undefined;
+					if (aiRes?.ok && aiRes.data) {
+						const aiData = aiRes.data;
+						parsed = {
+							variant: {
+								...parsed.variant,
+								summary: aiData.summary || parsed.variant.summary,
+								skills: aiData.skills.length > 0 ? aiData.skills : parsed.variant.skills,
+							},
+							profilePatch: {
+								personal: parsed.profilePatch.personal
+									? {
+											...parsed.profilePatch.personal,
+											...(Object.fromEntries(
+												Object.entries(aiData.personal ?? {}).filter(
+													([, v]) => typeof v === "string" && v.length > 0,
+												),
+											) as Partial<CandidateProfile["personal"]>),
+										}
+									: undefined,
+								experience:
+									aiData.experience.length > 0
+										? aiData.experience.map((e, idx) => ({
+												...e,
+												id: e.id || `exp-ai-${Date.now()}-${idx}`,
+											}))
+										: parsed.profilePatch.experience,
+								education:
+									aiData.education.length > 0
+										? aiData.education.map((e, idx) => ({
+												...e,
+												id: e.id || `edu-ai-${Date.now()}-${idx}`,
+											}))
+										: parsed.profilePatch.education,
+							},
+						};
+					}
+				} catch {
+					// Fall back to deterministic local parse on AI error.
+				}
 			}
 
 			const nextProfile: CandidateProfile = {
@@ -151,7 +212,13 @@ export function ResumeVaultView({ profile, onProfileChange }: ResumeVaultViewPro
 			) : null}
 
 			<div className="space-y-3">
-				<ResumeUploadDropzone loading={loading} onFileSelected={handleFileSelected} />
+				<ResumeUploadDropzone
+					loading={loading}
+					aiConfigured={aiConfigured}
+					enhanceWithAi={enhanceWithAi}
+					onEnhanceWithAiChange={setEnhanceWithAi}
+					onFileSelected={handleFileSelected}
+				/>
 				<Switch
 					label="Auto-fill empty profile fields from uploaded resume"
 					description="Populates missing contact info, experience, and education when importing."

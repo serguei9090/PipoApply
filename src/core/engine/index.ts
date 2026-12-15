@@ -6,6 +6,7 @@ export {
 } from "./adapters/generic";
 export { greenhouseAdapter } from "./adapters/greenhouse";
 export { leverAdapter } from "./adapters/lever";
+export { resolveWorkdayAutomationId, workdayAdapter } from "./adapters/workday";
 export {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -49,3 +50,8 @@ export {
 	resolveProfileValue,
 	setNativeValue,
 } from "./humanFiller";
+export {
+	computeFormStepSignature,
+	createMutationWatcher,
+	type MutationWatcherHandle,
+} from "./mutationWatcher";

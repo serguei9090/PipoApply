@@ -16,17 +16,26 @@ export interface SaveChipTarget {
 	rect: { top: number; right: number; bottom: number; left: number };
 }
 
+export interface AiChipTarget {
+	fieldId: string;
+	label: string;
+	maxLength: number | null;
+	rect: { top: number; right: number; bottom: number; left: number };
+}
+
 export interface OverlayState {
 	visible: boolean;
 	filledCount: number;
 	totalCount: number;
 	missingFields: DetectedField[];
 	saveChip: SaveChipTarget | null;
+	aiChip: AiChipTarget | null;
 }
 
 export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
 	onSaveDictionary: (target: SaveChipTarget) => Promise<boolean>;
+	onAskAiDraft?: (target: AiChipTarget) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function resolveTheme(mode: ThemeMode): "light" | "dark" {
@@ -54,12 +63,21 @@ function OverlayView({
 	const [expanded, setExpanded] = useState(false);
 	const [missingIndex, setMissingIndex] = useState(0);
 	const [savedFieldId, setSavedFieldId] = useState<string | null>(null);
+	const [aiDraftingFieldId, setAiDraftingFieldId] = useState<string | null>(null);
+	const [aiStatusText, setAiStatusText] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (!state.saveChip) {
 			setSavedFieldId(null);
 		}
 	}, [state.saveChip]);
+
+	useEffect(() => {
+		if (!state.aiChip) {
+			setAiDraftingFieldId(null);
+			setAiStatusText(null);
+		}
+	}, [state.aiChip]);
 
 	const requiredMissing = state.missingFields.filter((f) => f.required);
 	const missingList = requiredMissing.length > 0 ? requiredMissing : state.missingFields;
@@ -85,6 +103,26 @@ function OverlayView({
 		}
 	};
 
+	const handleAskAiClick = async () => {
+		if (!state.aiChip || !callbacks.onAskAiDraft) return;
+		const target = state.aiChip;
+		setAiDraftingFieldId(target.fieldId);
+		setAiStatusText(null);
+		const res = await callbacks.onAskAiDraft(target);
+		setAiDraftingFieldId(null);
+		if (res.ok) {
+			setAiStatusText("Drafted");
+			window.setTimeout(() => {
+				setAiStatusText(null);
+			}, 1500);
+		} else {
+			setAiStatusText(res.error ? "AI Error" : "Failed");
+			window.setTimeout(() => {
+				setAiStatusText(null);
+			}, 2500);
+		}
+	};
+
 	const chip = state.saveChip;
 	const showChip =
 		chip !== null &&
@@ -94,8 +132,31 @@ function OverlayView({
 	const chipTop = chip ? Math.max(8, chip.rect.top - 30) : 0;
 	const chipLeft = chip ? Math.min(window.innerWidth - 110, Math.max(8, chip.rect.right - 72)) : 0;
 
+	const aiChip = state.aiChip;
+	const aiTop = aiChip ? Math.max(8, aiChip.rect.top - 30) : 0;
+	const aiLeft = aiChip
+		? Math.min(window.innerWidth - 120, Math.max(8, aiChip.rect.right - 92))
+		: 0;
+	const isAiDrafting = aiChip !== null && aiDraftingFieldId === aiChip.fieldId;
+
 	return (
 		<>
+			{aiChip && callbacks.onAskAiDraft ? (
+				<button
+					type="button"
+					className="pipo-ai-chip"
+					style={{ top: `${aiTop}px`, left: `${aiLeft}px` }}
+					onMouseDown={(e) => {
+						e.preventDefault();
+					}}
+					onClick={() => void handleAskAiClick()}
+					disabled={isAiDrafting}
+					aria-label={`Draft answer for ${aiChip.label || "field"} with AI`}
+				>
+					{isAiDrafting ? "Drafting..." : (aiStatusText ?? "✨ Ask AI")}
+				</button>
+			) : null}
+
 			{showChip && chip ? (
 				<button
 					type="button"
@@ -169,6 +230,7 @@ export class ContentOverlayController {
 		totalCount: 0,
 		missingFields: [],
 		saveChip: null,
+		aiChip: null,
 	};
 	private themeMode: ThemeMode = "system";
 	private mediaQuery: MediaQueryList | null = null;
@@ -268,6 +330,14 @@ export class ContentOverlayController {
 			this.state = { ...this.state, saveChip: target };
 		}
 		if (this.state.saveChip) {
+			this.mount();
+		}
+		this.render();
+	}
+
+	setAiChip(target: AiChipTarget | null): void {
+		this.state = { ...this.state, aiChip: target };
+		if (target) {
 			this.mount();
 		}
 		this.render();

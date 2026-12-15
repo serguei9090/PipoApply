@@ -1,0 +1,470 @@
+import { type AtsPlatform, type QueueItem, type QueueState, QueueStateSchema } from "../schema";
+import { type LocalStore, localStore as defaultLocalStore } from "../storage/localStore";
+
+export const QUEUE_ALARM_NAME = "pipoapply-queue-next";
+export const QUEUE_TAB_GROUP_TITLE = "PipoApply Queue";
+export const QUEUE_TAB_GROUP_COLOR = "blue" as const;
+export const MIN_COOLDOWN_MS = 3_000;
+export const MAX_COOLDOWN_MS = 8_000;
+
+export type QueueTabGroupColor =
+	| "grey"
+	| "blue"
+	| "red"
+	| "yellow"
+	| "green"
+	| "pink"
+	| "purple"
+	| "cyan"
+	| "orange";
+
+export interface QueueChromeTabsApi {
+	create(createProperties: { url: string; active?: boolean }): Promise<{ id?: number }>;
+	group(options: { groupId?: number; tabIds: number | [number, ...number[]] }): Promise<number>;
+}
+
+export interface QueueChromeTabGroupsApi {
+	update(
+		groupId: number,
+		updateProperties: { title?: string; color?: QueueTabGroupColor },
+	): Promise<unknown>;
+}
+
+export interface QueueChromeAlarmsApi {
+	create(name: string, alarmInfo: { delayInMinutes?: number; when?: number }): Promise<void> | void;
+	clear(name?: string): Promise<boolean> | boolean;
+}
+
+export interface QueueChromeActionApi {
+	setBadgeText(details: { text: string }): Promise<void> | void;
+	setBadgeBackgroundColor?(details: { color: string }): Promise<void> | void;
+}
+
+export interface QueueChromeApi {
+	tabs: QueueChromeTabsApi;
+	tabGroups: QueueChromeTabGroupsApi;
+	alarms: QueueChromeAlarmsApi;
+	action: QueueChromeActionApi;
+}
+
+export interface QueueUrlInput {
+	url: string;
+	company?: string;
+	role?: string;
+	atsPlatform?: AtsPlatform;
+}
+
+export interface TabQueueEngineDeps {
+	store?: LocalStore;
+	chromeApi?: QueueChromeApi;
+	now?: () => number;
+	random?: () => number;
+	idGenerator?: () => string;
+}
+
+export interface TabQueueEngine {
+	getState(): Promise<QueueState>;
+	addUrls(inputs: Array<string | QueueUrlInput>): Promise<QueueState>;
+	startQueue(): Promise<QueueState>;
+	pauseQueue(): Promise<QueueState>;
+	resumeQueue(): Promise<QueueState>;
+	clearQueue(): Promise<QueueState>;
+	markTabNeedsUserCheck(tabIdOrItemId: number | string, reason: string): Promise<QueueState>;
+	markTabFilled(tabIdOrItemId: number | string): Promise<QueueState>;
+	processNextAlarm(): Promise<QueueState>;
+}
+
+function getDefaultChromeApi(): QueueChromeApi {
+	return {
+		tabs: {
+			create: (props) => chrome.tabs.create(props),
+			group: (opts) => chrome.tabs.group(opts),
+		},
+		tabGroups: {
+			update: (groupId, props) => chrome.tabGroups.update(groupId, props),
+		},
+		alarms: {
+			create: (name, info) => chrome.alarms.create(name, info),
+			clear: (name) => (name ? chrome.alarms.clear(name) : chrome.alarms.clear()),
+		},
+		action: {
+			setBadgeText: (details) => chrome.action.setBadgeText(details),
+			setBadgeBackgroundColor: (details) => chrome.action.setBadgeBackgroundColor(details),
+		},
+	};
+}
+
+function canonicalizeQueueUrl(rawUrl: string): string {
+	const trimmed = rawUrl.trim();
+	if (!trimmed) return "";
+	try {
+		const parsed = new URL(trimmed);
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+			return "";
+		}
+		parsed.hostname = parsed.hostname.toLowerCase();
+		parsed.hash = "";
+		let pathname = parsed.pathname.replace(/\/+$/, "");
+		if (!pathname) pathname = "/";
+		parsed.pathname = pathname;
+		const serialized = parsed.toString();
+		return serialized.endsWith("/") && parsed.search === "" ? serialized.slice(0, -1) : serialized;
+	} catch {
+		return "";
+	}
+}
+
+function detectAtsPlatform(url: string): AtsPlatform {
+	try {
+		const host = new URL(url).hostname.toLowerCase();
+		if (host.endsWith("greenhouse.io")) return "greenhouse";
+		if (host.endsWith("lever.co")) return "lever";
+		if (host.endsWith("ashbyhq.com")) return "ashby";
+		if (host.endsWith("myworkdayjobs.com")) return "workday";
+		return "custom";
+	} catch {
+		return "custom";
+	}
+}
+
+export function computeCooldownMs(randomFn: () => number = Math.random): number {
+	const clamped = Math.min(1, Math.max(0, randomFn()));
+	return Math.round(MIN_COOLDOWN_MS + clamped * (MAX_COOLDOWN_MS - MIN_COOLDOWN_MS));
+}
+
+function findItemIndex(items: QueueItem[], tabIdOrItemId: number | string): number {
+	if (typeof tabIdOrItemId === "number") {
+		return items.findIndex((item) => item.tabId === tabIdOrItemId);
+	}
+	return items.findIndex((item) => item.id === tabIdOrItemId);
+}
+
+function countNeedsUserCheck(items: QueueItem[]): number {
+	return items.filter((item) => item.status === "needs_user_check").length;
+}
+
+export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEngine {
+	const store = deps.store ?? defaultLocalStore;
+	const chromeApi = deps.chromeApi ?? getDefaultChromeApi();
+	const now = deps.now ?? (() => Date.now());
+	const random = deps.random ?? Math.random;
+	const idGenerator =
+		deps.idGenerator ??
+		(() =>
+			typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+				? crypto.randomUUID()
+				: `q-${now()}-${Math.floor(random() * 1_000_000)}`);
+
+	async function syncBadge(state: QueueState): Promise<void> {
+		const count = countNeedsUserCheck(state.items);
+		await chromeApi.action.setBadgeText({ text: count > 0 ? String(count) : "" });
+		if (count > 0 && chromeApi.action.setBadgeBackgroundColor) {
+			await chromeApi.action.setBadgeBackgroundColor({ color: "#D97706" });
+		}
+	}
+
+	async function scheduleNextPending(state: QueueState): Promise<QueueState> {
+		const nextPendingIdx = state.items.findIndex((item) => item.status === "pending");
+		if (nextPendingIdx === -1) {
+			await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+			const completedState: QueueState = {
+				...state,
+				status: state.items.length > 0 ? "completed" : "idle",
+				nextRunAt: null,
+			};
+			await store.setQueueState(completedState);
+			await syncBadge(completedState);
+			return completedState;
+		}
+
+		const cooldownMs = computeCooldownMs(random);
+		const delayInMinutes = cooldownMs / 60_000;
+		const nextRunAt = now() + cooldownMs;
+
+		const updatedState: QueueState = {
+			...state,
+			activeIndex: nextPendingIdx,
+			status: "running",
+			nextRunAt,
+		};
+		await store.setQueueState(updatedState);
+		await chromeApi.alarms.create(QUEUE_ALARM_NAME, { delayInMinutes });
+		await syncBadge(updatedState);
+		return updatedState;
+	}
+
+	async function openNextPendingItem(state: QueueState): Promise<QueueState> {
+		const nextPendingIdx = state.items.findIndex((item) => item.status === "pending");
+		if (nextPendingIdx === -1) {
+			await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+			const completedState: QueueState = {
+				...state,
+				status: state.items.length > 0 ? "completed" : "idle",
+				nextRunAt: null,
+			};
+			await store.setQueueState(completedState);
+			await syncBadge(completedState);
+			return completedState;
+		}
+
+		const targetItem = state.items[nextPendingIdx];
+		if (!targetItem) {
+			return state;
+		}
+
+		const createdTab = await chromeApi.tabs.create({ url: targetItem.url, active: false });
+		const tabId = typeof createdTab.id === "number" ? createdTab.id : null;
+
+		let groupId = state.groupId;
+		if (tabId !== null) {
+			if (groupId !== null) {
+				try {
+					groupId = await chromeApi.tabs.group({ groupId, tabIds: [tabId] });
+				} catch {
+					groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
+					await chromeApi.tabGroups.update(groupId, {
+						title: QUEUE_TAB_GROUP_TITLE,
+						color: QUEUE_TAB_GROUP_COLOR,
+					});
+				}
+			} else {
+				groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
+				await chromeApi.tabGroups.update(groupId, {
+					title: QUEUE_TAB_GROUP_TITLE,
+					color: QUEUE_TAB_GROUP_COLOR,
+				});
+			}
+		}
+
+		const timestamp = new Date(now()).toISOString();
+		const updatedItems = state.items.map((item, idx) =>
+			idx === nextPendingIdx
+				? {
+						...item,
+						tabId,
+						status: "opening" as const,
+						updatedAt: timestamp,
+					}
+				: item,
+		);
+
+		const nextState: QueueState = {
+			...state,
+			groupId,
+			items: updatedItems,
+			activeIndex: nextPendingIdx,
+			status: "running",
+			nextRunAt: null,
+		};
+
+		await store.setQueueState(nextState);
+		await syncBadge(nextState);
+		return nextState;
+	}
+
+	async function getState(): Promise<QueueState> {
+		return store.getQueueState();
+	}
+
+	async function addUrls(inputs: Array<string | QueueUrlInput>): Promise<QueueState> {
+		const state = await store.getQueueState();
+		const existingCanonical = new Set(
+			state.items.map((item) => item.canonicalUrl || canonicalizeQueueUrl(item.url)),
+		);
+		const timestamp = new Date(now()).toISOString();
+		const newItems: QueueItem[] = [];
+
+		for (const input of inputs) {
+			const rawUrl = typeof input === "string" ? input : input.url;
+			const canonicalUrl = canonicalizeQueueUrl(rawUrl);
+			if (!canonicalUrl || existingCanonical.has(canonicalUrl)) {
+				continue;
+			}
+			existingCanonical.add(canonicalUrl);
+
+			newItems.push({
+				id: idGenerator(),
+				url: rawUrl.trim(),
+				canonicalUrl,
+				company: typeof input === "string" ? "" : (input.company ?? ""),
+				role: typeof input === "string" ? "" : (input.role ?? ""),
+				atsPlatform:
+					typeof input === "string"
+						? detectAtsPlatform(canonicalUrl)
+						: (input.atsPlatform ?? detectAtsPlatform(canonicalUrl)),
+				tabId: null,
+				status: "pending",
+				reason: "",
+				updatedAt: timestamp,
+			});
+		}
+
+		if (newItems.length === 0) {
+			return state;
+		}
+
+		const nextStatus = state.status === "completed" ? "idle" : state.status;
+		const nextState: QueueState = {
+			...state,
+			items: [...state.items, ...newItems],
+			status: nextStatus,
+		};
+		await store.setQueueState(nextState);
+		return nextState;
+	}
+
+	async function startQueue(): Promise<QueueState> {
+		const state = await store.getQueueState();
+		const hasPending = state.items.some((item) => item.status === "pending");
+		if (!hasPending) {
+			const finalState: QueueState = {
+				...state,
+				status: state.items.length > 0 ? "completed" : "idle",
+				nextRunAt: null,
+			};
+			await store.setQueueState(finalState);
+			await syncBadge(finalState);
+			return finalState;
+		}
+
+		const runningState: QueueState = {
+			...state,
+			status: "running",
+		};
+		await store.setQueueState(runningState);
+		return openNextPendingItem(runningState);
+	}
+
+	async function pauseQueue(): Promise<QueueState> {
+		const state = await store.getQueueState();
+		await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+		const pausedState: QueueState = {
+			...state,
+			status: state.status === "running" ? "paused" : state.status,
+			nextRunAt: null,
+		};
+		await store.setQueueState(pausedState);
+		return pausedState;
+	}
+
+	async function resumeQueue(): Promise<QueueState> {
+		const state = await store.getQueueState();
+		if (state.status !== "paused") {
+			return state;
+		}
+
+		const hasInFlight = state.items.some(
+			(item) => item.status === "opening" || item.status === "filling",
+		);
+		if (hasInFlight) {
+			const runningState: QueueState = {
+				...state,
+				status: "running",
+			};
+			await store.setQueueState(runningState);
+			return runningState;
+		}
+
+		return scheduleNextPending({
+			...state,
+			status: "running",
+		});
+	}
+
+	async function clearQueue(): Promise<QueueState> {
+		await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+		const emptyState = QueueStateSchema.parse({});
+		await store.setQueueState(emptyState);
+		await syncBadge(emptyState);
+		return emptyState;
+	}
+
+	async function markTabNeedsUserCheck(
+		tabIdOrItemId: number | string,
+		reason: string,
+	): Promise<QueueState> {
+		const state = await store.getQueueState();
+		const idx = findItemIndex(state.items, tabIdOrItemId);
+		if (idx === -1) {
+			return state;
+		}
+
+		const timestamp = new Date(now()).toISOString();
+		const updatedItems = state.items.map((item, i) =>
+			i === idx
+				? {
+						...item,
+						status: "needs_user_check" as const,
+						reason: reason.trim(),
+						updatedAt: timestamp,
+					}
+				: item,
+		);
+
+		const updatedState: QueueState = {
+			...state,
+			items: updatedItems,
+		};
+
+		if (updatedState.status === "running") {
+			return scheduleNextPending(updatedState);
+		}
+
+		await store.setQueueState(updatedState);
+		await syncBadge(updatedState);
+		return updatedState;
+	}
+
+	async function markTabFilled(tabIdOrItemId: number | string): Promise<QueueState> {
+		const state = await store.getQueueState();
+		const idx = findItemIndex(state.items, tabIdOrItemId);
+		if (idx === -1) {
+			return state;
+		}
+
+		const timestamp = new Date(now()).toISOString();
+		const updatedItems = state.items.map((item, i) =>
+			i === idx
+				? {
+						...item,
+						status: "filled" as const,
+						reason: "",
+						updatedAt: timestamp,
+					}
+				: item,
+		);
+
+		const updatedState: QueueState = {
+			...state,
+			items: updatedItems,
+		};
+
+		if (updatedState.status === "running") {
+			return scheduleNextPending(updatedState);
+		}
+
+		await store.setQueueState(updatedState);
+		await syncBadge(updatedState);
+		return updatedState;
+	}
+
+	async function processNextAlarm(): Promise<QueueState> {
+		const state = await store.getQueueState();
+		if (state.status !== "running") {
+			return state;
+		}
+		return openNextPendingItem(state);
+	}
+
+	return {
+		getState,
+		addUrls,
+		startQueue,
+		pauseQueue,
+		resumeQueue,
+		clearQueue,
+		markTabNeedsUserCheck,
+		markTabFilled,
+		processNextAlarm,
+	};
+}

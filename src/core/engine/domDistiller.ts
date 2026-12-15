@@ -9,11 +9,13 @@ import { genericAdapter } from "./adapters/generic";
 import { greenhouseAdapter } from "./adapters/greenhouse";
 import { leverAdapter } from "./adapters/lever";
 import type { AtsAdapter } from "./adapters/types";
+import { workdayAdapter } from "./adapters/workday";
 
 const ADAPTERS: readonly AtsAdapter[] = [
 	greenhouseAdapter,
 	leverAdapter,
 	ashbyAdapter,
+	workdayAdapter,
 	genericAdapter,
 ];
 
