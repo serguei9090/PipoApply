@@ -123,3 +123,25 @@
 	--font-sans: var(--font-sans);
 	--font-mono: var(--font-mono);
 }
+
+/* Browser surface polish & reduced motion */
+::selection {
+	background-color: var(--color-primary-soft);
+	color: var(--text-primary);
+}
+
+input,
+textarea,
+select {
+	caret-color: var(--color-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		scroll-behavior: auto !important;
+		transition-duration: 0.01ms !important;
+		animation-duration: 0.01ms !important;
+	}
+}

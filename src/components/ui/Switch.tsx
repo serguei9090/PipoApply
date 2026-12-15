@@ -5,6 +5,7 @@ export interface SwitchProps {
 	onChange: (checked: boolean) => void;
 	label?: string;
 	description?: string;
+	variant?: "inline" | "card";
 	disabled?: boolean;
 	id?: string;
 }
@@ -14,41 +15,86 @@ export function Switch({
 	onChange,
 	label,
 	description,
+	variant = "inline",
 	disabled = false,
 	id,
 }: SwitchProps) {
 	const autoId = useId();
 	const switchId = id ?? autoId;
 
+	const track = (
+		<button
+			id={switchId}
+			type="button"
+			role="switch"
+			aria-checked={checked}
+			disabled={disabled}
+			onClick={() => onChange(!checked)}
+			className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-[var(--radius-full)] border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed ${
+				checked ? "bg-brand border-brand" : "bg-subtle border-border-strong"
+			}`}
+		>
+			<span
+				className={`inline-block h-4 w-4 transform rounded-[var(--radius-full)] bg-surface shadow-[var(--shadow-sm)] transition-transform ${
+					checked ? "translate-x-5" : "translate-x-1"
+				}`}
+			/>
+		</button>
+	);
+
+	if (variant === "card") {
+		return (
+			<div
+				className={`flex min-h-[44px] items-center justify-between gap-4 rounded-[var(--radius-md)] border px-3.5 py-2.5 transition-colors ${
+					checked
+						? "border-brand/40 bg-brand-soft/40"
+						: "border-border bg-subtle/25 hover:bg-subtle/50"
+				} ${disabled ? "opacity-60" : ""}`}
+			>
+				{label || description ? (
+					<div className="min-w-0 flex flex-col">
+						{label ? (
+							<label
+								htmlFor={switchId}
+								className="text-sm font-medium text-ink cursor-pointer select-none"
+							>
+								{label}
+							</label>
+						) : null}
+						{description ? (
+							<span className="mt-0.5 text-xs text-ink-muted">{description}</span>
+						) : null}
+					</div>
+				) : null}
+				<div className="flex shrink-0 items-center gap-2">
+					<span
+						aria-hidden="true"
+						className={`text-xs font-medium ${checked ? "text-brand" : "text-ink-muted"}`}
+					>
+						{checked ? "Yes" : "No"}
+					</span>
+					{track}
+				</div>
+			</div>
+		);
+	}
+
 	return (
-		<div className="flex items-start justify-between gap-3">
+		<div className="inline-flex min-h-[32px] items-center gap-3">
+			{track}
 			{label || description ? (
 				<div className="flex flex-col">
 					{label ? (
-						<label htmlFor={switchId} className="text-sm font-medium text-ink cursor-pointer">
+						<label
+							htmlFor={switchId}
+							className="text-sm font-medium text-ink cursor-pointer select-none"
+						>
 							{label}
 						</label>
 					) : null}
 					{description ? <span className="text-xs text-ink-muted">{description}</span> : null}
 				</div>
 			) : null}
-			<button
-				id={switchId}
-				type="button"
-				role="switch"
-				aria-checked={checked}
-				disabled={disabled}
-				onClick={() => onChange(!checked)}
-				className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-[var(--radius-full)] border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed ${
-					checked ? "bg-brand border-brand" : "bg-subtle border-border-strong"
-				}`}
-			>
-				<span
-					className={`inline-block h-3.5 w-3.5 transform rounded-[var(--radius-full)] bg-surface shadow-[var(--shadow-sm)] transition-transform ${
-						checked ? "translate-x-4" : "translate-x-0.5"
-					}`}
-				/>
-			</button>
 		</div>
 	);
 }

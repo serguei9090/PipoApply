@@ -1,5 +1,5 @@
-import { Save } from "lucide-react";
-import { useState } from "react";
+import { RotateCcw, Save } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { PageHeader } from "../../../components/common";
 import { Button, Card, Input, Select, Switch, Toast } from "../../../components/ui";
 import type {
@@ -29,6 +29,15 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 	const [draft, setDraft] = useState<CandidateProfile>(profile);
 	const [saving, setSaving] = useState(false);
 	const [toast, setToast] = useState<string | null>(null);
+
+	useEffect(() => {
+		setDraft(profile);
+	}, [profile]);
+
+	const isDirty = useMemo(
+		() => JSON.stringify(draft) !== JSON.stringify(profile),
+		[draft, profile],
+	);
 
 	const updatePersonal = (patch: Partial<PersonalInfo>) => {
 		setDraft((prev) => {
@@ -168,22 +177,25 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 				<div className="space-y-4">
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 						<Switch
+							variant="card"
 							label="Authorized to work in the US"
 							checked={draft.workAuthorization.authorizedInUS}
 							onChange={(checked) => updateWorkAuth({ authorizedInUS: checked })}
 						/>
 						<Switch
+							variant="card"
 							label="Requires visa sponsorship"
 							checked={draft.workAuthorization.requiresSponsorship}
 							onChange={(checked) => updateWorkAuth({ requiresSponsorship: checked })}
 						/>
 						<Switch
+							variant="card"
 							label="Willing to relocate"
 							checked={draft.workAuthorization.willingToRelocate}
 							onChange={(checked) => updateWorkAuth({ willingToRelocate: checked })}
 						/>
 					</div>
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 						<Select
 							label="Work Mode Preference"
 							value={draft.workAuthorization.remotePreference}
@@ -200,12 +212,6 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 							onChange={(e) => updateWorkAuth({ noticePeriod: e.target.value })}
 							placeholder="2 weeks"
 						/>
-						<Input
-							label="Salary Expectation"
-							value={draft.workAuthorization.salaryExpectation}
-							onChange={(e) => updateWorkAuth({ salaryExpectation: e.target.value })}
-							placeholder="$120,000"
-						/>
 					</div>
 				</div>
 			</Card>
@@ -221,8 +227,15 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 						/>
 						<Input
 							label="Compensation Expectations"
-							value={draft.applicationDefaults.salaryExpectation}
-							onChange={(e) => updateAppDefaults({ salaryExpectation: e.target.value })}
+							value={
+								draft.applicationDefaults.salaryExpectation ||
+								draft.workAuthorization.salaryExpectation
+							}
+							onChange={(e) => {
+								const nextVal = e.target.value;
+								updateAppDefaults({ salaryExpectation: nextVal });
+								updateWorkAuth({ salaryExpectation: nextVal });
+							}}
 							placeholder="$120,000"
 						/>
 						<Input
@@ -234,11 +247,13 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 					</div>
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 						<Switch
+							variant="card"
 							label="Under a non-compete agreement"
 							checked={draft.applicationDefaults.underNonCompete}
 							onChange={(checked) => updateAppDefaults({ underNonCompete: checked })}
 						/>
 						<Switch
+							variant="card"
 							label="Previously employed by company"
 							checked={draft.applicationDefaults.previouslyEmployed}
 							onChange={(checked) => updateAppDefaults({ previouslyEmployed: checked })}
@@ -258,6 +273,35 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 			/>
 
 			<EeoSection eeo={draft.eeo} onChange={(eeo) => setDraft((prev) => ({ ...prev, eeo }))} />
+
+			{isDirty ? (
+				<div
+					role="status"
+					aria-live="polite"
+					className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-brand/40 bg-surface px-4 py-3 shadow-[var(--shadow-overlay)]"
+				>
+					<span className="text-sm font-medium text-ink">You have unsaved profile changes.</span>
+					<div className="flex items-center gap-2">
+						<Button
+							variant="secondary"
+							size="sm"
+							leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+							onClick={() => setDraft(profile)}
+						>
+							Reset
+						</Button>
+						<Button
+							variant="primary"
+							size="sm"
+							disabled={saving}
+							leftIcon={<Save className="h-3.5 w-3.5" />}
+							onClick={handleSave}
+						>
+							{saving ? "Saving..." : "Save Profile"}
+						</Button>
+					</div>
+				</div>
+			) : null}
 		</div>
 	);
 }

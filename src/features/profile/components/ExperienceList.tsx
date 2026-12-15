@@ -111,6 +111,7 @@ export function ExperienceList({ items, onChange }: ExperienceListProps) {
 								</div>
 							</div>
 							<Switch
+								variant="inline"
 								label="Currently working here"
 								checked={item.current}
 								onChange={(checked) =>

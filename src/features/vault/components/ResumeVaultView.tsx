@@ -281,6 +281,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					onFileSelected={handleFileSelected}
 				/>
 				<Switch
+					variant="card"
 					label="Auto-fill empty profile fields from uploaded resume"
 					description="Populates missing contact info, experience, and education when importing."
 					checked={mergeIntoProfile}
