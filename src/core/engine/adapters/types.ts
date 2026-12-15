@@ -3,6 +3,7 @@ import type { AtsPlatform, DetectedField } from "../../schema";
 export type CanonicalFieldKey =
 	| "firstName"
 	| "lastName"
+	| "preferredName"
 	| "fullName"
 	| "email"
 	| "phone"
@@ -22,6 +23,10 @@ export type CanonicalFieldKey =
 	| "remotePreference"
 	| "noticePeriod"
 	| "salaryExpectation"
+	| "referralSource"
+	| "underNonCompete"
+	| "previouslyEmployed"
+	| "referredBy"
 	| "currentCompany"
 	| "currentTitle"
 	| "school"
@@ -57,6 +62,7 @@ export interface AtsAdapter {
 export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
 	firstName: ["first name", "given name", "fname"],
 	lastName: ["last name", "family name", "surname", "lname"],
+	preferredName: ["preferred name", "preferred first name", "nickname"],
 	fullName: ["full name", "your name", "name", "legal name"],
 	email: ["email", "email address", "e-mail"],
 	phone: ["phone", "phone number", "mobile", "telephone", "cell"],
@@ -89,6 +95,20 @@ export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
 		"expected salary",
 		"compensation expectations",
 	],
+	referralSource: [
+		"how did you hear about",
+		"how did you hear about us",
+		"where did you hear about",
+		"referral source",
+	],
+	underNonCompete: ["non-compete", "non compete", "noncompete", "non-compete agreement"],
+	previouslyEmployed: [
+		"previously been employed by",
+		"previously employed",
+		"former employee",
+		"worked for us before",
+	],
+	referredBy: ["referred by", "who referred you", "employee referral", "referrer name"],
 	currentCompany: ["current company", "current employer", "company", "organization"],
 	currentTitle: ["current title", "current role", "job title"],
 	school: ["school", "university", "college", "institution"],

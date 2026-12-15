@@ -8,6 +8,14 @@ import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../.
 import { blobVault, localStore } from "../../../core/storage";
 import { parseMarkdownResume } from "../utils/markdownParser";
 import { parsePdfResume } from "../utils/pdfParser";
+import {
+	type ProfileDiffResult,
+	type ProfileDiffSelection,
+	type ProfilePatch,
+	applySelectedProfileDiff,
+	computeProfileDiff,
+} from "../utils/profileDiff";
+import { ProfileDiffModal } from "./ProfileDiffModal";
 import { ResumeUploadDropzone } from "./ResumeUploadDropzone";
 import { VariantCard } from "./VariantCard";
 
@@ -23,6 +31,11 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const [enhanceWithAi, setEnhanceWithAi] = useState(false);
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const [pendingDelete, setPendingDelete] = useState<ResumeVariant | null>(null);
+	const [pendingDiff, setPendingDiff] = useState<{
+		variantName: string;
+		profilePatch: ProfilePatch;
+		diff: ProfileDiffResult;
+	} | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: "success" | "danger" } | null>(
 		null,
 	);
@@ -135,6 +148,18 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			};
 
 			if (mergeIntoProfile) {
+				const diff = computeProfileDiff(profile, parsed.profilePatch);
+				if (diff.isPopulatedProfile && diff.hasChanges) {
+					await localStore.setProfile(nextProfile);
+					onProfileChange(nextProfile);
+					setPendingDiff({
+						variantName: parsed.variant.name,
+						profilePatch: parsed.profilePatch,
+						diff,
+					});
+					return;
+				}
+
 				if (parsed.profilePatch.personal) {
 					nextProfile.personal = {
 						...nextProfile.personal,
@@ -177,6 +202,29 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		await localStore.setProfile(nextProfile);
 		onProfileChange(nextProfile);
 		setToast({ message: "Updated active default resume.", variant: "success" });
+	};
+
+	const handleApplyProfileDiff = async (selection: ProfileDiffSelection) => {
+		if (!pendingDiff) return;
+		const updated = applySelectedProfileDiff(profile, pendingDiff.profilePatch, selection);
+		await localStore.setProfile(updated);
+		onProfileChange(updated);
+		const name = pendingDiff.variantName;
+		setPendingDiff(null);
+		setToast({
+			message: `Added "${name}" and applied selected profile updates.`,
+			variant: "success",
+		});
+	};
+
+	const handleKeepCurrentProfile = () => {
+		if (!pendingDiff) return;
+		const name = pendingDiff.variantName;
+		setPendingDiff(null);
+		setToast({
+			message: `Added "${name}" to Resume Vault (Master Profile unchanged).`,
+			variant: "success",
+		});
 	};
 
 	const handleConfirmDelete = async () => {
@@ -255,6 +303,16 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				onConfirm={handleConfirmDelete}
 				onCancel={() => setPendingDelete(null)}
 			/>
+
+			{pendingDiff ? (
+				<ProfileDiffModal
+					open={true}
+					variantName={pendingDiff.variantName}
+					diff={pendingDiff.diff}
+					onApply={(selection) => void handleApplyProfileDiff(selection)}
+					onKeepCurrent={handleKeepCurrentProfile}
+				/>
+			) : null}
 		</div>
 	);
 }

@@ -14,6 +14,7 @@ interface HeuristicRule {
 
 const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{ key: "resumeFile", pattern: /\b(resume|cv|curriculum\s+vitae)\b/i, kinds: ["file"] },
+	{ key: "preferredName", pattern: /\b(preferred[\s_-]*(first[\s_-]*)?name|nickname)\b/i },
 	{ key: "firstName", pattern: /\b(first[\s_-]*name|given[\s_-]*name|fname)\b/i },
 	{ key: "lastName", pattern: /\b(last[\s_-]*name|family[\s_-]*name|surname|lname)\b/i },
 	{ key: "fullName", pattern: /^(full[\s_-]*name|your[\s_-]*name|legal[\s_-]*name|name)$/i },
@@ -40,6 +41,22 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		pattern: /\b(notice[\s_-]*period|start[\s_-]*date|when[\s_-]*can[\s_-]*you[\s_-]*start)\b/i,
 	},
 	{ key: "salaryExpectation", pattern: /\b(salary|compensation|pay[\s_-]*expectation)\b/i },
+	{
+		key: "referralSource",
+		pattern:
+			/\b(how[\s_-]*did[\s_-]*you[\s_-]*hear[\s_-]*about|where[\s_-]*did[\s_-]*you[\s_-]*hear[\s_-]*about|referral[\s_-]*source)\b/i,
+	},
+	{ key: "underNonCompete", pattern: /\b(non[\s_-]*compete)\b/i },
+	{
+		key: "previouslyEmployed",
+		pattern:
+			/\b(previously[\s_-]*(been[\s_-]*)?employed|former[\s_-]*employee|worked[\s_-]*(here|for[\s_-]*us)[\s_-]*before)\b/i,
+	},
+	{
+		key: "referredBy",
+		pattern:
+			/\b(referred[\s_-]*by|who[\s_-]*referred[\s_-]*you|referrer[\s_-]*name|employee[\s_-]*referral)\b/i,
+	},
 	{ key: "currentCompany", pattern: /\b(current[\s_-]*(company|employer)|^org$|organization)\b/i },
 	{ key: "currentTitle", pattern: /\b(current[\s_-]*(title|role)|job[\s_-]*title)\b/i },
 	{ key: "school", pattern: /\b(school|university|college|institution)\b/i },

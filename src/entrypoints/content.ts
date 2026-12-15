@@ -22,7 +22,12 @@ import {
 } from "../core/messaging/protocol";
 import type { DetectedField, DictionaryFieldType } from "../core/schema";
 import { localStore } from "../core/storage";
-import { type AiChipTarget, ContentOverlayController, type SaveChipTarget } from "./contentOverlay";
+import {
+	type AiChipTarget,
+	ContentOverlayController,
+	OVERLAY_HOST_ID,
+	type SaveChipTarget,
+} from "./contentOverlay";
 
 const AI_PORT_NAME = "pipoapply-ai";
 
@@ -67,7 +72,88 @@ function resolveFieldLabel(el: HTMLElement): string {
 	return el.getAttribute("name")?.trim() ?? "";
 }
 
+const NON_OPEN_ENDED_INPUT_TYPES = new Set([
+	"hidden",
+	"password",
+	"file",
+	"email",
+	"tel",
+	"url",
+	"date",
+	"search",
+	"submit",
+	"button",
+	"reset",
+	"checkbox",
+	"radio",
+	"number",
+	"color",
+	"range",
+	"time",
+	"datetime-local",
+	"month",
+	"week",
+	"image",
+]);
+
+function isNodeInOverlayHost(node: EventTarget | null): boolean {
+	if (!(node instanceof Node)) return false;
+	if (node instanceof HTMLElement && node.id === OVERLAY_HOST_ID) {
+		return true;
+	}
+	const root = node.getRootNode();
+	if (
+		root instanceof ShadowRoot &&
+		root.host instanceof HTMLElement &&
+		root.host.id === OVERLAY_HOST_ID
+	) {
+		return true;
+	}
+	if (node instanceof Element && node.closest(`#${OVERLAY_HOST_ID}`)) {
+		return true;
+	}
+	return false;
+}
+
+function isEventInsideOverlay(event: Event): boolean {
+	if (isNodeInOverlayHost(event.target)) return true;
+	if (event instanceof FocusEvent && isNodeInOverlayHost(event.relatedTarget)) return true;
+	if (typeof event.composedPath === "function") {
+		for (const item of event.composedPath()) {
+			if (isNodeInOverlayHost(item)) return true;
+		}
+	}
+	return false;
+}
+
+function isComboboxElement(el: HTMLElement): boolean {
+	return el.getAttribute("role") === "combobox" || el.closest('[role="combobox"]') !== null;
+}
+
+function isEligibleAiTarget(el: EventTarget | null): el is HTMLTextAreaElement | HTMLInputElement {
+	if (el instanceof HTMLTextAreaElement) {
+		return !el.disabled && !el.readOnly;
+	}
+	if (el instanceof HTMLInputElement) {
+		if (el.disabled || el.readOnly) return false;
+		if (isComboboxElement(el)) return false;
+		const type = (el.getAttribute("type") ?? "text").toLowerCase();
+		return !NON_OPEN_ENDED_INPUT_TYPES.has(type);
+	}
+	return false;
+}
+
+function toChipRect(rect: DOMRect) {
+	return {
+		top: rect.top,
+		right: rect.right,
+		bottom: rect.bottom,
+		left: rect.left,
+	};
+}
+
 function mapElementToDictionaryFieldType(el: HTMLElement): DictionaryFieldType | null {
+	if (isComboboxElement(el)) return "select";
 	const tag = el.tagName.toLowerCase();
 	if (tag === "select") return "select";
 	if (tag === "input") {
@@ -91,7 +177,36 @@ function mapElementToDictionaryFieldType(el: HTMLElement): DictionaryFieldType |
 	return null;
 }
 
+function extractComboboxValue(el: HTMLElement): string {
+	const combobox =
+		el.getAttribute("role") === "combobox"
+			? el
+			: (el.closest<HTMLElement>('[role="combobox"]') ?? el);
+	const container =
+		combobox.closest<HTMLElement>(
+			'.select__control, [class*="select__control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"]',
+		) ??
+		combobox.parentElement?.parentElement ??
+		combobox.parentElement;
+
+	if (container) {
+		const singleValueEl = container.querySelector<HTMLElement>(
+			'.select__single-value, [class*="singleValue"]',
+		);
+		const singleValueText = singleValueEl?.textContent?.trim();
+		if (singleValueText) return singleValueText;
+	}
+
+	if (combobox instanceof HTMLInputElement) {
+		return combobox.value.trim();
+	}
+	return combobox.textContent?.trim() ?? "";
+}
+
 function extractElementValue(el: HTMLElement): string {
+	if (isComboboxElement(el)) {
+		return extractComboboxValue(el);
+	}
 	if (el instanceof HTMLSelectElement) {
 		return el.options[el.selectedIndex]?.text?.trim() || el.value.trim();
 	}
@@ -112,6 +227,12 @@ export function initContentScript(): void {
 	let lastScannedFields: DetectedField[] = [];
 	let lastScanMeta = { company: "", role: "" };
 	let activeAiTargetElement: HTMLTextAreaElement | HTMLInputElement | null = null;
+	let currentAiChip: AiChipTarget | null = null;
+	let activeSaveTargetElement: HTMLElement | null = null;
+	let currentSaveChip: SaveChipTarget | null = null;
+	let activeComboboxElement: HTMLElement | null = null;
+	let focusOutTimer: number | null = null;
+	let isAiDrafting = false;
 	let isFilling = false;
 
 	function requestAiDraftOverPort(
@@ -169,21 +290,26 @@ export function initContentScript(): void {
 		onAskAiDraft: async (target: AiChipTarget) => {
 			const el = activeAiTargetElement;
 			if (!el) return { ok: false, error: "No active field." };
-			const msg: AskAiDraftMessage = {
-				type: "ASK_AI_DRAFT",
-				fieldId: target.fieldId,
-				label: target.label,
-				maxLength: target.maxLength,
-				jobTitle: lastScanMeta.role,
-				company: lastScanMeta.company,
-				jobDescriptionSnippet: (document.body?.innerText ?? "").slice(0, 1200),
-			};
-			const res = await requestAiDraftOverPort(msg);
-			if (res.ok && res.text) {
-				setNativeValue(el, res.text);
-				return { ok: true };
+			isAiDrafting = true;
+			try {
+				const msg: AskAiDraftMessage = {
+					type: "ASK_AI_DRAFT",
+					fieldId: target.fieldId,
+					label: target.label,
+					maxLength: target.maxLength,
+					jobTitle: lastScanMeta.role,
+					company: lastScanMeta.company,
+					jobDescriptionSnippet: (document.body?.innerText ?? "").slice(0, 1200),
+				};
+				const res = await requestAiDraftOverPort(msg);
+				if (res.ok && res.text) {
+					setNativeValue(el, res.text);
+					return { ok: true };
+				}
+				return { ok: false, error: res.error ?? "Configure AI in Dashboard" };
+			} finally {
+				isAiDrafting = false;
 			}
-			return { ok: false, error: res.error ?? "AI draft failed." };
 		},
 	});
 
@@ -220,74 +346,145 @@ export function initContentScript(): void {
 		},
 	);
 
-	// Focused/edited-field "+ Save" chip for short factual inputs (< 160 chars)
-	const handleUserEdit = (event: Event) => {
-		if (isFilling) return;
-		const target = event.target;
-		if (!(target instanceof HTMLElement)) return;
+	const clearSaveChip = () => {
+		activeSaveTargetElement = null;
+		currentSaveChip = null;
+		overlay.setSaveChip(null);
+	};
 
+	const clearAiChip = () => {
+		activeAiTargetElement = null;
+		currentAiChip = null;
+		overlay.setAiChip(null);
+	};
+
+	const showSaveChipForElement = (target: HTMLElement) => {
 		const fieldType = mapElementToDictionaryFieldType(target);
 		if (!fieldType) return;
 
 		const value = extractElementValue(target);
 		const label = resolveFieldLabel(target);
 		if (!value || !label || value.length >= 160) {
-			overlay.setSaveChip(null);
+			clearSaveChip();
 			return;
 		}
 
-		const rect = target.getBoundingClientRect();
-		overlay.setSaveChip({
+		activeSaveTargetElement = target;
+		currentSaveChip = {
 			fieldId: target.id || target.getAttribute("name") || label,
 			label,
 			value,
 			fieldType,
-			rect: {
-				top: rect.top,
-				right: rect.right,
-				bottom: rect.bottom,
-				left: rect.left,
-			},
-		});
+			rect: toChipRect(target.getBoundingClientRect()),
+		};
+		overlay.setSaveChip(currentSaveChip);
 	};
 
-	// Focused <textarea> / open-ended field "✨ Ask AI" chip
+	// Focused/edited-field "+ Save" chip for short factual inputs (< 160 chars)
+	const handleUserEdit = (event: Event) => {
+		if (isFilling || isEventInsideOverlay(event)) return;
+		const target = event.target;
+		if (!(target instanceof HTMLElement)) return;
+		showSaveChipForElement(target);
+	};
+
+	// Focused <textarea> / open-ended <input type="text"> "✨ Ask Pipo" chip
 	const handleFocusIn = (event: Event) => {
 		if (isFilling) return;
-		const target = event.target;
-		if (!(target instanceof HTMLTextAreaElement)) {
-			activeAiTargetElement = null;
-			overlay.setAiChip(null);
+		if (focusOutTimer !== null) {
+			window.clearTimeout(focusOutTimer);
+			focusOutTimer = null;
+		}
+		if (isEventInsideOverlay(event)) {
 			return;
 		}
+
+		const target = event.target;
+		if (target instanceof HTMLElement && isComboboxElement(target)) {
+			activeComboboxElement =
+				target.getAttribute("role") === "combobox"
+					? target
+					: target.closest<HTMLElement>('[role="combobox"]');
+		}
+
+		if (!isEligibleAiTarget(target)) {
+			if (!isAiDrafting) {
+				clearAiChip();
+			}
+			return;
+		}
+
 		activeAiTargetElement = target;
 		const label = resolveFieldLabel(target);
 		const maxLenAttr = target.getAttribute("maxlength");
 		const parsedMax = maxLenAttr ? Number.parseInt(maxLenAttr, 10) : Number.NaN;
 		const maxLength = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : null;
-		const rect = target.getBoundingClientRect();
-		overlay.setAiChip({
-			fieldId: target.id || target.getAttribute("name") || label || "textarea",
+		currentAiChip = {
+			fieldId: target.id || target.getAttribute("name") || label || "field",
 			label: label || "Open-ended question",
 			maxLength,
-			rect: {
-				top: rect.top,
-				right: rect.right,
-				bottom: rect.bottom,
-				left: rect.left,
-			},
-		});
+			rect: toChipRect(target.getBoundingClientRect()),
+		};
+		overlay.setAiChip(currentAiChip);
+	};
+
+	const handleComboboxOptionClick = (event: Event) => {
+		if (isFilling || isEventInsideOverlay(event)) return;
+		const target = event.target;
+		if (!(target instanceof HTMLElement)) return;
+		if (!target.closest('[role="option"], [class*="option"]')) return;
+		const combobox = activeComboboxElement;
+		if (!combobox || !combobox.isConnected) return;
+		window.setTimeout(() => {
+			if (!isFilling && combobox.isConnected) {
+				showSaveChipForElement(combobox);
+			}
+		}, 60);
+	};
+
+	const repositionChips = () => {
+		if (activeAiTargetElement?.isConnected && currentAiChip) {
+			currentAiChip = {
+				...currentAiChip,
+				rect: toChipRect(activeAiTargetElement.getBoundingClientRect()),
+			};
+			overlay.setAiChip(currentAiChip);
+		}
+		if (activeSaveTargetElement?.isConnected && currentSaveChip) {
+			currentSaveChip = {
+				...currentSaveChip,
+				rect: toChipRect(activeSaveTargetElement.getBoundingClientRect()),
+			};
+			overlay.setSaveChip(currentSaveChip);
+		}
 	};
 
 	document.addEventListener("focusin", handleFocusIn, true);
 	document.addEventListener("input", handleUserEdit, true);
 	document.addEventListener("change", handleUserEdit, true);
+	document.addEventListener("click", handleComboboxOptionClick, true);
+	window.addEventListener("scroll", repositionChips, true);
+	window.addEventListener("resize", repositionChips);
 	document.addEventListener(
 		"focusout",
-		() => {
-			window.setTimeout(() => {
-				overlay.setSaveChip(null);
-				overlay.setAiChip(null);
+		(event: FocusEvent) => {
+			if (isEventInsideOverlay(event)) return;
+			if (focusOutTimer !== null) {
+				window.clearTimeout(focusOutTimer);
+			}
+			focusOutTimer = window.setTimeout(() => {
+				focusOutTimer = null;
+				if (isNodeInOverlayHost(document.activeElement)) return;
+				if (activeSaveTargetElement && document.activeElement !== activeSaveTargetElement) {
+					clearSaveChip();
+				}
+				if (
+					!isAiDrafting &&
+					activeAiTargetElement &&
+					document.activeElement !== activeAiTargetElement
+				) {
+					clearAiChip();
+				}
 			}, 180);
 		},
 		true,
@@ -300,7 +497,7 @@ export function initContentScript(): void {
 		const controller = new AbortController();
 		activeAbortController = controller;
 		isFilling = true;
-		overlay.setSaveChip(null);
+		clearSaveChip();
 
 		try {
 			const [profile, dictionary, settings] = await Promise.all([

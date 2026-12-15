@@ -229,6 +229,7 @@ describe("promptBuilders", () => {
 			personal: {
 				firstName: "Ada",
 				lastName: "Lovelace",
+				preferredName: "",
 				fullName: "Ada Lovelace",
 				email: "ada@example.com",
 				phone: "",

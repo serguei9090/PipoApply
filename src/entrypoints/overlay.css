@@ -149,6 +149,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
+	max-width: 240px;
 	padding: 4px 10px;
 	background: var(--color-ai-soft, #eef2ff);
 	color: var(--color-ai, #4f46e5);
@@ -159,8 +160,11 @@
 	font-size: 12px;
 	font-weight: 600;
 	line-height: 1.2;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 	cursor: pointer;
-	transition: background-color 120ms ease, color 120ms ease;
+	transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .pipo-ai-chip:hover:not(:disabled) {
@@ -171,6 +175,17 @@
 .pipo-ai-chip:disabled {
 	opacity: 0.75;
 	cursor: wait;
+}
+
+.pipo-ai-chip--error {
+	background: var(--color-danger-soft, #fef2f2);
+	color: var(--color-danger, #dc2626);
+	border-color: var(--color-danger, #dc2626);
+}
+
+.pipo-ai-chip--error:hover:not(:disabled) {
+	background: var(--color-danger, #dc2626);
+	color: #ffffff;
 }
 
 @media (prefers-reduced-motion: reduce) {

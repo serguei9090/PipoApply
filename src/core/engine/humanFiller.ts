@@ -210,6 +210,7 @@ export function resolveProfileValue(
 ): string | null {
 	const p = profile.personal;
 	const w = profile.workAuthorization;
+	const d = profile.applicationDefaults;
 	const latestExp = profile.experience[0];
 	const latestEdu = profile.education[0];
 	const eeo = profile.eeo;
@@ -219,6 +220,8 @@ export function resolveProfileValue(
 			return p.firstName || p.fullName.split(/\s+/)[0] || null;
 		case "lastName":
 			return p.lastName || p.fullName.split(/\s+/).slice(1).join(" ") || null;
+		case "preferredName":
+			return p.preferredName || p.firstName || p.fullName.split(/\s+/)[0] || null;
 		case "fullName":
 			return p.fullName || [p.firstName, p.lastName].filter(Boolean).join(" ") || null;
 		case "email":
@@ -256,7 +259,15 @@ export function resolveProfileValue(
 		case "noticePeriod":
 			return w.noticePeriod || null;
 		case "salaryExpectation":
-			return w.salaryExpectation || null;
+			return d.salaryExpectation || w.salaryExpectation || null;
+		case "referralSource":
+			return d.referralSource || null;
+		case "underNonCompete":
+			return d.underNonCompete ? "Yes" : "No";
+		case "previouslyEmployed":
+			return d.previouslyEmployed ? "Yes" : "No";
+		case "referredBy":
+			return d.referredBy || null;
 		case "currentCompany":
 			return latestExp?.company || null;
 		case "currentTitle":

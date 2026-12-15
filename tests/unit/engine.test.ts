@@ -11,6 +11,7 @@ import {
 	fillForm,
 	greenhouseAdapter,
 	matchDictionaryEntry,
+	resolveProfileValue,
 	watchForConfirmation,
 } from "../../src/core/engine";
 import {
@@ -395,5 +396,132 @@ describe("confirmationWatcher", () => {
 		await new Promise((r) => setTimeout(r, 20));
 		stop();
 		expect(detectedReason).toBe("heading");
+	});
+});
+
+describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
+	test("provides backward-compatible schema defaults for preferredName and applicationDefaults", () => {
+		const parsed = CandidateProfileSchema.parse({});
+		expect(parsed.personal.preferredName).toBe("");
+		expect(parsed.applicationDefaults).toEqual({
+			referralSource: "LinkedIn",
+			salaryExpectation: "",
+			underNonCompete: false,
+			previouslyEmployed: false,
+			referredBy: "N/A",
+		});
+	});
+
+	test("resolves preferredName fallback, city/state location fallback, and applicationDefaults", () => {
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Cinthya",
+				lastName: "Rodriguez",
+				city: "Miami",
+				state: "FL",
+			},
+			workAuthorization: {
+				salaryExpectation: "$115,000",
+			},
+		});
+
+		expect(resolveProfileValue("preferredName", profile)).toBe("Cinthya");
+		expect(resolveProfileValue("location", profile)).toBe("Miami, FL");
+		expect(resolveProfileValue("referralSource", profile)).toBe("LinkedIn");
+		expect(resolveProfileValue("salaryExpectation", profile)).toBe("$115,000");
+		expect(resolveProfileValue("underNonCompete", profile)).toBe("No");
+		expect(resolveProfileValue("previouslyEmployed", profile)).toBe("No");
+		expect(resolveProfileValue("referredBy", profile)).toBe("N/A");
+
+		const customized = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Cinthya",
+				preferredName: "Cindy",
+			},
+			applicationDefaults: {
+				referralSource: "Company Website",
+				salaryExpectation: "$135,000",
+				underNonCompete: true,
+				previouslyEmployed: true,
+				referredBy: "Jane Doe",
+			},
+		});
+
+		expect(resolveProfileValue("preferredName", customized)).toBe("Cindy");
+		expect(resolveProfileValue("referralSource", customized)).toBe("Company Website");
+		expect(resolveProfileValue("salaryExpectation", customized)).toBe("$135,000");
+		expect(resolveProfileValue("underNonCompete", customized)).toBe("Yes");
+		expect(resolveProfileValue("previouslyEmployed", customized)).toBe("Yes");
+		expect(resolveProfileValue("referredBy", customized)).toBe("Jane Doe");
+	});
+
+	test("fills Greenhouse preferredName, location, and applicationDefaults fields", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/7654321";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="preferred_name">Preferred Name</label>
+					<input id="preferred_name" name="job_application[preferred_name]" type="text" />
+
+					<label for="candidate-location">Location</label>
+					<input id="candidate-location" name="job_application[location]" type="text" />
+
+					<label for="q_hear">How did you hear about this role?</label>
+					<input id="q_hear" name="question_1" type="text" />
+
+					<label for="q_comp">What are your compensation expectations?</label>
+					<input id="q_comp" name="question_2" type="text" />
+
+					<label for="q_nc">Are you currently under a non-compete agreement?</label>
+					<select id="q_nc" name="question_3">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+
+					<label for="q_prev">Have you previously been employed by Acme Games?</label>
+					<select id="q_prev" name="question_4">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+
+					<label for="q_ref">Were you referred by an Acme Games employee?</label>
+					<input id="q_ref" name="question_5" type="text" />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Cinthya",
+				lastName: "Rodriguez",
+				city: "Miami",
+				state: "FL",
+			},
+			applicationDefaults: {
+				referralSource: "LinkedIn",
+				salaryExpectation: "$130,000",
+				underNonCompete: false,
+				previouslyEmployed: false,
+				referredBy: "N/A",
+			},
+		});
+
+		const result = await fillForm(doc, url, {
+			profile,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(7);
+		expect((doc.getElementById("preferred_name") as HTMLInputElement).value).toBe("Cinthya");
+		expect((doc.getElementById("candidate-location") as HTMLInputElement).value).toBe("Miami, FL");
+		expect((doc.getElementById("q_hear") as HTMLInputElement).value).toBe("LinkedIn");
+		expect((doc.getElementById("q_comp") as HTMLInputElement).value).toBe("$130,000");
+		expect((doc.getElementById("q_nc") as HTMLSelectElement).value).toBe("no");
+		expect((doc.getElementById("q_prev") as HTMLSelectElement).value).toBe("no");
+		expect((doc.getElementById("q_ref") as HTMLInputElement).value).toBe("N/A");
 	});
 });

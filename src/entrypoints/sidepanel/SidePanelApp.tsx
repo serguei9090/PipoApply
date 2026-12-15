@@ -1,5 +1,6 @@
 import {
 	AlertCircle,
+	BookOpen,
 	CheckCircle2,
 	ExternalLink,
 	FileText,
@@ -55,6 +56,7 @@ function isBuiltinHost(rawUrl: string): boolean {
 
 export function SidePanelApp() {
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
+	const [dictionaryCount, setDictionaryCount] = useState(0);
 	const [history, setHistory] = useState<HistoryStore | null>(null);
 	const [settings, setSettings] = useState<ExtensionSettings | null>(null);
 	const [tabId, setTabId] = useState<number | null>(null);
@@ -76,12 +78,14 @@ export function SidePanelApp() {
 	} | null>(null);
 
 	const loadStores = useCallback(async () => {
-		const [p, h, s] = await Promise.all([
+		const [p, d, h, s] = await Promise.all([
 			localStore.getProfile(),
+			localStore.getDictionary(),
 			localStore.getHistory(),
 			localStore.getSettings(),
 		]);
 		setProfile(p);
+		setDictionaryCount(d.entries.length);
 		setHistory(h);
 		setSettings(s);
 		applyDocumentTheme(s.theme);
@@ -382,6 +386,16 @@ export function SidePanelApp() {
 						</div>
 					) : null}
 				</Card>
+
+				<Button
+					variant="secondary"
+					size="sm"
+					fullWidth
+					leftIcon={<BookOpen className="h-3.5 w-3.5" />}
+					onClick={handleOpenDashboard}
+				>
+					Dictionary ({dictionaryCount} saved)
+				</Button>
 
 				<div className="space-y-2">
 					{filling ? (

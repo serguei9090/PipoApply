@@ -5,8 +5,20 @@ import type { DetectedField, DictionaryFieldType, ThemeMode } from "../core/sche
 import tokensCss from "../styles/tokens.css";
 import overlayCss from "./overlay.css";
 
-const OVERLAY_HOST_ID = "pipoapply-overlay-host";
+export const OVERLAY_HOST_ID = "pipoapply-overlay-host";
 const MAX_FACTUAL_SAVE_LENGTH = 160;
+const AI_ERROR_DISPLAY_MS = 3000;
+
+function formatAiErrorFeedback(rawError?: string): string {
+	const trimmed = rawError?.trim() ?? "";
+	if (
+		!trimmed ||
+		/api[\s_-]?key|not configured|configure|provider|unauthorized|401|missing key/i.test(trimmed)
+	) {
+		return "Configure AI in Dashboard";
+	}
+	return trimmed.length > 48 ? `${trimmed.slice(0, 45)}...` : trimmed;
+}
 
 export interface SaveChipTarget {
 	fieldId: string;
@@ -65,6 +77,7 @@ function OverlayView({
 	const [savedFieldId, setSavedFieldId] = useState<string | null>(null);
 	const [aiDraftingFieldId, setAiDraftingFieldId] = useState<string | null>(null);
 	const [aiStatusText, setAiStatusText] = useState<string | null>(null);
+	const [aiStatusIsError, setAiStatusIsError] = useState(false);
 
 	useEffect(() => {
 		if (!state.saveChip) {
@@ -76,6 +89,7 @@ function OverlayView({
 		if (!state.aiChip) {
 			setAiDraftingFieldId(null);
 			setAiStatusText(null);
+			setAiStatusIsError(false);
 		}
 	}, [state.aiChip]);
 
@@ -108,18 +122,22 @@ function OverlayView({
 		const target = state.aiChip;
 		setAiDraftingFieldId(target.fieldId);
 		setAiStatusText(null);
+		setAiStatusIsError(false);
 		const res = await callbacks.onAskAiDraft(target);
 		setAiDraftingFieldId(null);
 		if (res.ok) {
 			setAiStatusText("Drafted");
+			setAiStatusIsError(false);
 			window.setTimeout(() => {
 				setAiStatusText(null);
 			}, 1500);
 		} else {
-			setAiStatusText(res.error ? "AI Error" : "Failed");
+			setAiStatusText(formatAiErrorFeedback(res.error));
+			setAiStatusIsError(true);
 			window.setTimeout(() => {
 				setAiStatusText(null);
-			}, 2500);
+				setAiStatusIsError(false);
+			}, AI_ERROR_DISPLAY_MS);
 		}
 	};
 
@@ -135,7 +153,7 @@ function OverlayView({
 	const aiChip = state.aiChip;
 	const aiTop = aiChip ? Math.max(8, aiChip.rect.top - 30) : 0;
 	const aiLeft = aiChip
-		? Math.min(window.innerWidth - 120, Math.max(8, aiChip.rect.right - 92))
+		? Math.min(window.innerWidth - 180, Math.max(8, aiChip.rect.right - 110))
 		: 0;
 	const isAiDrafting = aiChip !== null && aiDraftingFieldId === aiChip.fieldId;
 
@@ -144,16 +162,16 @@ function OverlayView({
 			{aiChip && callbacks.onAskAiDraft ? (
 				<button
 					type="button"
-					className="pipo-ai-chip"
+					className={`pipo-ai-chip ${aiStatusIsError ? "pipo-ai-chip--error" : ""}`}
 					style={{ top: `${aiTop}px`, left: `${aiLeft}px` }}
 					onMouseDown={(e) => {
 						e.preventDefault();
 					}}
 					onClick={() => void handleAskAiClick()}
 					disabled={isAiDrafting}
-					aria-label={`Draft answer for ${aiChip.label || "field"} with AI`}
+					aria-label={`Ask Pipo to draft answer for ${aiChip.label || "field"}`}
 				>
-					{isAiDrafting ? "Drafting..." : (aiStatusText ?? "✨ Ask AI")}
+					{isAiDrafting ? "Drafting..." : (aiStatusText ?? "✨ Ask Pipo")}
 				</button>
 			) : null}
 

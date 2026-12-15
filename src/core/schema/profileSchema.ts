@@ -5,6 +5,7 @@ export const SCHEMA_VERSION = 1 as const;
 export const PersonalInfoSchema = z.object({
 	firstName: z.string().default(""),
 	lastName: z.string().default(""),
+	preferredName: z.string().default(""),
 	fullName: z.string().default(""),
 	email: z.string().default(""),
 	phone: z.string().default(""),
@@ -59,6 +60,14 @@ export const EeoInfoSchema = z.object({
 	sexualOrientation: z.string().default(""),
 });
 
+export const ApplicationDefaultsSchema = z.object({
+	referralSource: z.string().default("LinkedIn"),
+	salaryExpectation: z.string().default(""),
+	underNonCompete: z.boolean().default(false),
+	previouslyEmployed: z.boolean().default(false),
+	referredBy: z.string().default("N/A"),
+});
+
 export const ResumeVariantSchema = z.object({
 	id: z.string(),
 	name: z.string(),
@@ -80,6 +89,7 @@ export const CandidateProfileSchema = z.object({
 	experience: z.array(ExperienceEntrySchema).default([]),
 	education: z.array(EducationEntrySchema).default([]),
 	eeo: EeoInfoSchema.default({}),
+	applicationDefaults: ApplicationDefaultsSchema.default({}),
 	variants: z.array(ResumeVariantSchema).default([]),
 	activeVariantId: z.string().nullable().default(null),
 });
@@ -89,5 +99,6 @@ export type WorkAuthorization = z.infer<typeof WorkAuthorizationSchema>;
 export type ExperienceEntry = z.infer<typeof ExperienceEntrySchema>;
 export type EducationEntry = z.infer<typeof EducationEntrySchema>;
 export type EeoInfo = z.infer<typeof EeoInfoSchema>;
+export type ApplicationDefaults = z.infer<typeof ApplicationDefaultsSchema>;
 export type ResumeVariant = z.infer<typeof ResumeVariantSchema>;
 export type CandidateProfile = z.infer<typeof CandidateProfileSchema>;

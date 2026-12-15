@@ -2,7 +2,12 @@ import { Save } from "lucide-react";
 import { useState } from "react";
 import { PageHeader } from "../../../components/common";
 import { Button, Card, Input, Select, Switch, Toast } from "../../../components/ui";
-import type { CandidateProfile, PersonalInfo, WorkAuthorization } from "../../../core/schema";
+import type {
+	ApplicationDefaults,
+	CandidateProfile,
+	PersonalInfo,
+	WorkAuthorization,
+} from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { EducationList } from "./EducationList";
 import { EeoSection } from "./EeoSection";
@@ -39,6 +44,13 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: { ...prev.workAuthorization, ...patch },
+		}));
+	};
+
+	const updateAppDefaults = (patch: Partial<ApplicationDefaults>) => {
+		setDraft((prev) => ({
+			...prev,
+			applicationDefaults: { ...prev.applicationDefaults, ...patch },
 		}));
 	};
 
@@ -84,6 +96,12 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 						label="Last Name"
 						value={draft.personal.lastName}
 						onChange={(e) => updatePersonal({ lastName: e.target.value })}
+					/>
+					<Input
+						label="Preferred Name"
+						value={draft.personal.preferredName ?? ""}
+						onChange={(e) => updatePersonal({ preferredName: e.target.value })}
+						placeholder="Optional (defaults to First Name)"
 					/>
 					<Input
 						label="Email"
@@ -187,6 +205,43 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 							value={draft.workAuthorization.salaryExpectation}
 							onChange={(e) => updateWorkAuth({ salaryExpectation: e.target.value })}
 							placeholder="$120,000"
+						/>
+					</div>
+				</div>
+			</Card>
+
+			<Card header={<h2 className="text-sm font-semibold text-ink">Application Defaults</h2>}>
+				<div className="space-y-4">
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+						<Input
+							label="Referral Source"
+							value={draft.applicationDefaults.referralSource}
+							onChange={(e) => updateAppDefaults({ referralSource: e.target.value })}
+							placeholder="LinkedIn"
+						/>
+						<Input
+							label="Compensation Expectations"
+							value={draft.applicationDefaults.salaryExpectation}
+							onChange={(e) => updateAppDefaults({ salaryExpectation: e.target.value })}
+							placeholder="$120,000"
+						/>
+						<Input
+							label="Referred By Default"
+							value={draft.applicationDefaults.referredBy}
+							onChange={(e) => updateAppDefaults({ referredBy: e.target.value })}
+							placeholder="N/A"
+						/>
+					</div>
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+						<Switch
+							label="Under a non-compete agreement"
+							checked={draft.applicationDefaults.underNonCompete}
+							onChange={(checked) => updateAppDefaults({ underNonCompete: checked })}
+						/>
+						<Switch
+							label="Previously employed by company"
+							checked={draft.applicationDefaults.previouslyEmployed}
+							onChange={(checked) => updateAppDefaults({ previouslyEmployed: checked })}
 						/>
 					</div>
 				</div>

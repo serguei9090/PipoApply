@@ -414,6 +414,7 @@ export function parseResumeText(
 		personal: {
 			firstName: personalPatch.firstName ?? "",
 			lastName: personalPatch.lastName ?? "",
+			preferredName: "",
 			fullName: personalPatch.fullName ?? "",
 			email: personalPatch.email ?? "",
 			phone: personalPatch.phone ?? "",

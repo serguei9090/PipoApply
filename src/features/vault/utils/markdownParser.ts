@@ -37,6 +37,7 @@ function extractPersonalFromMarkdown(headerLines: string[]): PersonalInfo {
 	const personal: PersonalInfo = {
 		firstName: "",
 		lastName: "",
+		preferredName: "",
 		fullName: "",
 		email: "",
 		phone: "",
