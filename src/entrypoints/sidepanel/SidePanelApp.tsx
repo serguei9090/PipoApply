@@ -33,7 +33,16 @@ import { localStore } from "../../core/storage";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import { findDuplicateApplication } from "../../features/history/utils/historyDedup";
 
-const BUILTIN_HOSTS = ["greenhouse.io", "lever.co", "ashbyhq.com"];
+const BUILTIN_HOSTS = ["greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com"];
+
+function isSupportedWebUrl(rawUrl: string): boolean {
+	try {
+		const parsed = new URL(rawUrl);
+		return parsed.protocol === "https:" || parsed.protocol === "http:";
+	} catch {
+		return false;
+	}
+}
 
 function getOriginPattern(rawUrl: string): string | null {
 	try {
@@ -91,52 +100,58 @@ export function SidePanelApp() {
 		applyDocumentTheme(s.theme);
 	}, []);
 
-	const scanActiveTab = useCallback(
-		async (targetTabId?: number) => {
-			if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
-			setScanning(true);
-			try {
-				let activeId = targetTabId;
-				let activeUrl = tabUrl;
-				if (!activeId) {
-					const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-					activeId = tab?.id;
-					activeUrl = tab?.url ?? "";
-					setTabId(activeId ?? null);
-					setTabUrl(activeUrl);
-				}
-				if (!activeId || !activeUrl) return;
+	const scanActiveTab = useCallback(async () => {
+		if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
+		setScanning(true);
+		setFilling(false);
+		try {
+			const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+			const activeId = tab?.id ?? null;
+			const activeUrl = tab?.url ?? "";
+			setTabId(activeId);
+			setTabUrl(activeUrl);
 
-				const originPattern = getOriginPattern(activeUrl);
-				setCustomOriginPattern(originPattern);
-
-				if (!isBuiltinHost(activeUrl) && originPattern && chrome.permissions?.contains) {
-					const hasPerm = await chrome.permissions.contains({ origins: [originPattern] });
-					if (!hasPerm) {
-						setNeedsPermission(true);
-						setScan(null);
-						return;
-					}
-				}
-
+			if (!activeId || !activeUrl || !isSupportedWebUrl(activeUrl)) {
+				setCustomOriginPattern(null);
 				setNeedsPermission(false);
-				const response = (await chrome.runtime.sendMessage({
-					type: "SCAN_FRAME",
-					tabId: activeId,
-				})) as PipoMessage | undefined;
-
-				if (response && response.type === "SCAN_RESULT") {
-					setScan(response.summary);
-					setMissingFields(response.summary.fields.filter((f) => f.required && !f.filled));
-				}
-			} catch {
 				setScan(null);
-			} finally {
-				setScanning(false);
+				setMissingFields([]);
+				return;
 			}
-		},
-		[tabUrl],
-	);
+
+			const originPattern = getOriginPattern(activeUrl);
+			setCustomOriginPattern(originPattern);
+
+			if (!isBuiltinHost(activeUrl) && originPattern && chrome.permissions?.contains) {
+				const hasPerm = await chrome.permissions.contains({ origins: [originPattern] });
+				if (!hasPerm) {
+					setNeedsPermission(true);
+					setScan(null);
+					setMissingFields([]);
+					return;
+				}
+			}
+
+			setNeedsPermission(false);
+			const response = (await chrome.runtime.sendMessage({
+				type: "SCAN_FRAME",
+				tabId: activeId,
+			})) as PipoMessage | undefined;
+
+			if (response && response.type === "SCAN_RESULT") {
+				setScan(response.summary);
+				setMissingFields(response.summary.fields.filter((f) => f.required && !f.filled));
+			} else {
+				setScan(null);
+				setMissingFields([]);
+			}
+		} catch {
+			setScan(null);
+			setMissingFields([]);
+		} finally {
+			setScanning(false);
+		}
+	}, []);
 
 	useEffect(() => {
 		void loadStores();
@@ -171,11 +186,29 @@ export function SidePanelApp() {
 			void loadStores();
 		};
 
+		const onTabActivated = () => {
+			void scanActiveTab();
+		};
+
+		const onTabUpdated = (
+			_id: number,
+			changeInfo: { status?: string; url?: string },
+			tab: chrome.tabs.Tab,
+		) => {
+			if (tab.active && (changeInfo.status === "complete" || typeof changeInfo.url === "string")) {
+				void scanActiveTab();
+			}
+		};
+
 		chrome.runtime?.onMessage?.addListener(onMessage);
 		chrome.storage?.onChanged?.addListener(onStorageChanged);
+		chrome.tabs?.onActivated?.addListener(onTabActivated);
+		chrome.tabs?.onUpdated?.addListener(onTabUpdated);
 		return () => {
 			chrome.runtime?.onMessage?.removeListener(onMessage);
 			chrome.storage?.onChanged?.removeListener(onStorageChanged);
+			chrome.tabs?.onActivated?.removeListener(onTabActivated);
+			chrome.tabs?.onUpdated?.removeListener(onTabUpdated);
 		};
 	}, [loadStores, scanActiveTab]);
 
@@ -219,7 +252,7 @@ export function SidePanelApp() {
 		chrome.permissions.request({ origins: [customOriginPattern] }).then((granted) => {
 			if (granted) {
 				setNeedsPermission(false);
-				void scanActiveTab(tabId ?? undefined);
+				void scanActiveTab();
 			}
 		});
 	};
@@ -232,17 +265,45 @@ export function SidePanelApp() {
 	};
 
 	const handleFillPage = async () => {
-		if (!tabId || typeof chrome === "undefined") return;
+		if (!tabId || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
+			setToast({
+				message: "Open a job application tab (Greenhouse, Lever, Ashby, Workday) before filling.",
+				variant: "info",
+			});
+			return;
+		}
 		setFilling(true);
 		setProgress({ completed: 0, total: scan?.fieldCount ?? 0, label: "Starting..." });
 		try {
-			await chrome.runtime.sendMessage({
+			const response = (await chrome.runtime.sendMessage({
 				type: "FILL_FRAME",
 				tabId,
 				frameId: scan?.frameId,
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
-			});
+			})) as PipoMessage | undefined;
+
+			if (response && response.type === "FILL_COMPLETE") {
+				setFilling(false);
+				setMissingFields(response.missingFields);
+				if (response.error) {
+					setToast({ message: response.error, variant: "danger" });
+				} else if (response.cancelled) {
+					setToast({ message: "Autofill cancelled.", variant: "info" });
+				} else {
+					setToast({
+						message: `Filled ${response.filledCount} of ${response.totalCount} fields.`,
+						variant: "success",
+					});
+					void loadStores();
+				}
+			} else if (!response) {
+				setFilling(false);
+				setToast({
+					message: "No fillable form responded on this tab. Click Refresh and try again.",
+					variant: "danger",
+				});
+			}
 		} catch (err) {
 			setFilling(false);
 			setToast({
