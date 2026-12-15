@@ -228,8 +228,11 @@ export function resolveProfileValue(
 			return p.email || null;
 		case "phone":
 			return p.phone || null;
-		case "location":
-			return p.location || [p.city, p.state].filter(Boolean).join(", ") || null;
+		case "location": {
+			const structured = [p.city, p.state, p.country].filter(Boolean).join(", ");
+			if (p.city || p.state) return structured;
+			return p.location || structured || null;
+		}
 		case "city":
 			return p.city || null;
 		case "state":
@@ -442,6 +445,7 @@ export async function fillForm(
 		if (field.kind === "combobox") {
 			const res = await fillCombobox(el as HTMLElement, valueToApply, {
 				timeoutMs: comboboxTimeoutMs,
+				preferFirstMatch: field.normalizedLabel.includes("location"),
 				signal,
 			});
 			if (res.status === "cancelled") {

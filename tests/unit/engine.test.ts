@@ -426,7 +426,7 @@ describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
 		});
 
 		expect(resolveProfileValue("preferredName", profile)).toBe("Cinthya");
-		expect(resolveProfileValue("location", profile)).toBe("Miami, FL");
+		expect(resolveProfileValue("location", profile)).toBe("Miami, FL, United States");
 		expect(resolveProfileValue("referralSource", profile)).toBe("LinkedIn");
 		expect(resolveProfileValue("salaryExpectation", profile)).toBe("$115,000");
 		expect(resolveProfileValue("underNonCompete", profile)).toBe("No");
@@ -517,7 +517,9 @@ describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
 
 		expect(result.filledCount).toBe(7);
 		expect((doc.getElementById("preferred_name") as HTMLInputElement).value).toBe("Cinthya");
-		expect((doc.getElementById("candidate-location") as HTMLInputElement).value).toBe("Miami, FL");
+		expect((doc.getElementById("candidate-location") as HTMLInputElement).value).toBe(
+			"Miami, FL, United States",
+		);
 		expect((doc.getElementById("q_hear") as HTMLInputElement).value).toBe("LinkedIn");
 		expect((doc.getElementById("q_comp") as HTMLInputElement).value).toBe("$130,000");
 		expect((doc.getElementById("q_nc") as HTMLSelectElement).value).toBe("no");

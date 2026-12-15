@@ -3,6 +3,7 @@ import { normalizeLabel } from "./domDistiller";
 export interface ComboboxFillOptions {
 	timeoutMs?: number;
 	minConfidence?: number;
+	preferFirstMatch?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -197,7 +198,7 @@ export async function fillCombobox(
 	targetValue: string,
 	options: ComboboxFillOptions = {},
 ): Promise<ComboboxFillResult> {
-	const { timeoutMs = 1500, minConfidence = 0.6, signal } = options;
+	const { timeoutMs = 1500, minConfidence = 0.6, preferFirstMatch = false, signal } = options;
 
 	if (signal?.aborted) {
 		return { status: "cancelled", matchedText: null, confidence: 0 };
@@ -249,11 +250,17 @@ export async function fillCombobox(
 	}
 
 	if (!bestOpt || bestScore < minConfidence) {
-		return {
-			status: "needs_manual",
-			matchedText: bestText || null,
-			confidence: Number(bestScore.toFixed(3)),
-		};
+		if (preferFirstMatch && optionEls[0]) {
+			bestOpt = optionEls[0];
+			bestText = bestOpt.textContent?.trim() ?? targetValue;
+			bestScore = Math.max(bestScore, minConfidence);
+		} else {
+			return {
+				status: "needs_manual",
+				matchedText: bestText || null,
+				confidence: Number(bestScore.toFixed(3)),
+			};
+		}
 	}
 
 	// 5. Select the matched option
