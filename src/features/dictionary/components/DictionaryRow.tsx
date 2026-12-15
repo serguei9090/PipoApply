@@ -1,0 +1,107 @@
+import { Check, Pencil, Trash2, X } from "lucide-react";
+import { useState } from "react";
+import { Badge, Button, Input } from "../../../components/ui";
+import type { DictionaryEntry } from "../../../core/schema";
+
+export interface DictionaryRowProps {
+	entry: DictionaryEntry;
+	onSave: (updated: DictionaryEntry) => void;
+	onDelete: (entry: DictionaryEntry) => void;
+}
+
+export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
+	const [editing, setEditing] = useState(false);
+	const [label, setLabel] = useState(entry.normalizedLabel);
+	const [answerValue, setAnswerValue] = useState(entry.answerValue);
+
+	const handleSave = () => {
+		const trimmedLabel = label.trim().toLowerCase();
+		const trimmedAnswer = answerValue.trim();
+		if (!trimmedLabel || !trimmedAnswer) return;
+		onSave({
+			...entry,
+			normalizedLabel: trimmedLabel,
+			answerValue: trimmedAnswer,
+			updatedAt: new Date().toISOString(),
+		});
+		setEditing(false);
+	};
+
+	const handleCancel = () => {
+		setLabel(entry.normalizedLabel);
+		setAnswerValue(entry.answerValue);
+		setEditing(false);
+	};
+
+	if (editing) {
+		return (
+			<div className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-brand/40 bg-surface p-3 sm:flex-row sm:items-end">
+				<div className="flex-1">
+					<Input
+						label="Normalized Question Label"
+						value={label}
+						onChange={(e) => setLabel(e.target.value)}
+					/>
+				</div>
+				<div className="flex-1">
+					<Input
+						label="Saved Answer"
+						value={answerValue}
+						onChange={(e) => setAnswerValue(e.target.value)}
+					/>
+				</div>
+				<div className="flex items-center gap-1.5">
+					<Button
+						variant="primary"
+						size="sm"
+						leftIcon={<Check className="h-3.5 w-3.5" />}
+						onClick={handleSave}
+					>
+						Save
+					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						leftIcon={<X className="h-3.5 w-3.5" />}
+						onClick={handleCancel}
+					>
+						Cancel
+					</Button>
+				</div>
+			</div>
+		);
+	}
+
+	return (
+		<div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-border bg-surface px-3.5 py-2.5">
+			<div className="min-w-0 flex-1">
+				<div className="flex items-center gap-2">
+					<span className="text-sm font-medium text-ink truncate">{entry.normalizedLabel}</span>
+					<Badge variant="neutral">{entry.fieldType}</Badge>
+					<span className="text-xs text-ink-muted">Used {entry.usageCount}×</span>
+				</div>
+				<p className="mt-0.5 text-xs text-ink-secondary truncate">{entry.answerValue}</p>
+			</div>
+			<div className="flex items-center gap-1 shrink-0">
+				<Button
+					variant="ghost"
+					size="sm"
+					aria-label={`Edit ${entry.normalizedLabel}`}
+					leftIcon={<Pencil className="h-3.5 w-3.5" />}
+					onClick={() => setEditing(true)}
+				>
+					Edit
+				</Button>
+				<Button
+					variant="ghost"
+					size="sm"
+					aria-label={`Delete ${entry.normalizedLabel}`}
+					leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+					onClick={() => onDelete(entry)}
+				>
+					Delete
+				</Button>
+			</div>
+		</div>
+	);
+}

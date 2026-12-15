@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<title>Product Data Analyst - Nimbus Tech</title>
+</head>
+<body>
+	<header class="main-header-logo">
+		<img src="logo.png" alt="Nimbus Tech" />
+	</header>
+
+	<div class="posting-headline">
+		<h2>Product Data Analyst</h2>
+	</div>
+
+	<form class="application-form" data-qa="application-form" action="https://jobs.lever.co/nimbustech/abc-123/apply" method="post">
+		<div class="application-question">
+			<label for="resume-upload">Resume/CV *</label>
+			<input id="resume-upload" name="resume" type="file" accept=".pdf" required />
+		</div>
+
+		<div class="application-question">
+			<label for="lever-name">Full name *</label>
+			<input id="lever-name" name="name" type="text" required />
+		</div>
+
+		<div class="application-question">
+			<label for="lever-email">Email *</label>
+			<input id="lever-email" name="email" type="email" required />
+		</div>
+
+		<div class="application-question">
+			<label for="lever-phone">Phone</label>
+			<input id="lever-phone" name="phone" type="tel" />
+		</div>
+
+		<div class="application-question">
+			<label for="lever-org">Current company</label>
+			<input id="lever-org" name="org" type="text" />
+		</div>
+
+		<div class="application-question">
+			<label for="lever-linkedin">LinkedIn URL</label>
+			<input id="lever-linkedin" name="urls[LinkedIn]" type="url" />
+		</div>
+
+		<div class="application-question">
+			<label for="lever-github">GitHub URL</label>
+			<input id="lever-github" name="urls[GitHub]" type="url" />
+		</div>
+
+		<div class="application-question">
+			<label for="lever-salary">Desired Salary</label>
+			<input id="lever-salary" name="cards[0][field0]" type="text" />
+		</div>
+
+		<button type="submit">Submit application</button>
+	</form>
+</body>
+</html>

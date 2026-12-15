@@ -1,0 +1,542 @@
+import type { CandidateProfile, DetectedField, DictionaryEntry, FillSource } from "../schema";
+import type { CanonicalFieldKey } from "./adapters/types";
+import { fillCombobox } from "./comboboxFiller";
+import { matchDictionaryEntry } from "./dictionaryMatcher";
+import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
+
+export interface ResumeFilePayload {
+	fileName: string;
+	mimeType: string;
+	base64Chunks: string[];
+}
+
+export interface FillProgressEvent {
+	completed: number;
+	total: number;
+	currentLabel: string;
+}
+
+export interface FieldFillOutcome {
+	fieldId: string;
+	label: string;
+	status: "filled" | "skipped" | "needs_manual" | "unmatched";
+	source: FillSource;
+	valueApplied?: string;
+}
+
+export interface FillFormOptions {
+	profile: CandidateProfile;
+	dictionary?: readonly DictionaryEntry[];
+	resumeFile?: ResumeFilePayload | null;
+	overwriteExisting?: boolean;
+	delayRangeMs?: [number, number];
+	comboboxTimeoutMs?: number;
+	signal?: AbortSignal;
+	frameId?: number;
+	onProgress?: (event: FillProgressEvent) => void;
+}
+
+export interface FillFormResult {
+	filledCount: number;
+	totalCount: number;
+	missingFields: DetectedField[];
+	cancelled: boolean;
+	hasCaptcha: boolean;
+	outcomes: FieldFillOutcome[];
+}
+
+function getWindow(el: Element): Window & typeof globalThis {
+	return (el.ownerDocument?.defaultView ?? globalThis) as unknown as Window & typeof globalThis;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+	if (ms <= 0) return Promise.resolve();
+	return new Promise((resolve) => {
+		if (signal?.aborted) {
+			resolve();
+			return;
+		}
+		const onAbort = () => {
+			clearTimeout(timer);
+			resolve();
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, ms);
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+function randomDelayMs(range: [number, number]): number {
+	const [min, max] = range;
+	if (max <= 0) return 0;
+	if (max <= min) return min;
+	return Math.floor(min + Math.random() * (max - min + 1));
+}
+
+/**
+ * React/Vue/Angular-safe native value setter.
+ * Non-focus-stealing: dispatches synthetic focus/input/change/blur without calling window.focus().
+ */
+export function setNativeValue(
+	element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+	value: string,
+): void {
+	const win = getWindow(element);
+	const tag = element.tagName.toLowerCase();
+
+	let proto: object = win.HTMLInputElement.prototype;
+	if (tag === "textarea") proto = win.HTMLTextAreaElement.prototype;
+	else if (tag === "select") proto = win.HTMLSelectElement.prototype;
+
+	element.dispatchEvent(new win.Event("focus", { bubbles: false }));
+
+	const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+	if (descriptor?.set) {
+		descriptor.set.call(element, value);
+	} else {
+		element.value = value;
+	}
+
+	element.dispatchEvent(new win.Event("input", { bubbles: true }));
+	element.dispatchEvent(new win.Event("change", { bubbles: true }));
+	element.dispatchEvent(new win.Event("blur", { bubbles: false }));
+}
+
+function setCheckboxValue(input: HTMLInputElement, checked: boolean): void {
+	const win = getWindow(input);
+	input.dispatchEvent(new win.Event("focus", { bubbles: false }));
+	const descriptor = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "checked");
+	if (descriptor?.set) {
+		descriptor.set.call(input, checked);
+	} else {
+		input.checked = checked;
+	}
+	input.dispatchEvent(new win.Event("input", { bubbles: true }));
+	input.dispatchEvent(new win.Event("change", { bubbles: true }));
+	input.dispatchEvent(new win.Event("blur", { bubbles: false }));
+}
+
+function selectBestOption(select: HTMLSelectElement, targetValue: string): string | null {
+	const normTarget = normalizeLabel(targetValue);
+	if (!normTarget) return null;
+
+	const options = Array.from(select.options);
+	// Exact value or text match
+	let match = options.find(
+		(opt) =>
+			normalizeLabel(opt.textContent ?? "") === normTarget ||
+			normalizeLabel(opt.value) === normTarget,
+	);
+	// StartsWith / Includes fallback
+	if (!match) {
+		match = options.find((opt) => {
+			const text = normalizeLabel(opt.textContent ?? "");
+			return text.length > 0 && (text.includes(normTarget) || normTarget.includes(text));
+		});
+	}
+
+	if (!match) return null;
+	setNativeValue(select, match.value);
+	return match.textContent?.trim() || match.value;
+}
+
+function selectRadioOption(doc: Document, groupName: string, targetValue: string): string | null {
+	const normTarget = normalizeLabel(targetValue);
+	if (!normTarget) return null;
+
+	const radios = Array.from(
+		doc.querySelectorAll<HTMLInputElement>(
+			`input[type="radio"][name="${groupName.replace(/"/g, '\\"')}"]`,
+		),
+	);
+
+	for (const radio of radios) {
+		const id = radio.getAttribute("id");
+		const labelText =
+			(id ? doc.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`)?.textContent : null) ??
+			radio.closest("label")?.textContent ??
+			radio.value;
+		const normOpt = normalizeLabel(labelText ?? "");
+		const normVal = normalizeLabel(radio.value);
+		if (
+			normOpt === normTarget ||
+			normVal === normTarget ||
+			(normOpt && (normOpt.includes(normTarget) || normTarget.includes(normOpt)))
+		) {
+			setCheckboxValue(radio, true);
+			return labelText?.trim() || radio.value;
+		}
+	}
+
+	return null;
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+	const binary = atob(base64);
+	const buffer = new ArrayBuffer(binary.length);
+	const bytes = new Uint8Array(buffer);
+	for (let i = 0; i < binary.length; i += 1) {
+		bytes[i] = binary.charCodeAt(i);
+	}
+	return bytes;
+}
+
+export function attachPdfFromBase64(input: HTMLInputElement, fileData: ResumeFilePayload): boolean {
+	const combined = fileData.base64Chunks.join("");
+	if (!combined) return false;
+
+	const win = getWindow(input);
+	const bytes = decodeBase64ToBytes(combined);
+	const FileCtor = win.File ?? File;
+	const DataTransferCtor = win.DataTransfer ?? DataTransfer;
+
+	const file = new FileCtor([bytes], fileData.fileName || "resume.pdf", {
+		type: fileData.mimeType || "application/pdf",
+	});
+	const dt = new DataTransferCtor();
+	dt.items.add(file);
+	input.files = dt.files;
+
+	input.dispatchEvent(new win.Event("input", { bubbles: true }));
+	input.dispatchEvent(new win.Event("change", { bubbles: true }));
+	return (input.files?.length ?? 0) > 0;
+}
+
+export function resolveProfileValue(
+	canonicalKey: CanonicalFieldKey,
+	profile: CandidateProfile,
+): string | null {
+	const p = profile.personal;
+	const w = profile.workAuthorization;
+	const latestExp = profile.experience[0];
+	const latestEdu = profile.education[0];
+	const eeo = profile.eeo;
+
+	switch (canonicalKey) {
+		case "firstName":
+			return p.firstName || p.fullName.split(/\s+/)[0] || null;
+		case "lastName":
+			return p.lastName || p.fullName.split(/\s+/).slice(1).join(" ") || null;
+		case "fullName":
+			return p.fullName || [p.firstName, p.lastName].filter(Boolean).join(" ") || null;
+		case "email":
+			return p.email || null;
+		case "phone":
+			return p.phone || null;
+		case "location":
+			return p.location || [p.city, p.state].filter(Boolean).join(", ") || null;
+		case "city":
+			return p.city || null;
+		case "state":
+			return p.state || null;
+		case "country":
+			return p.country || null;
+		case "postalCode":
+			return p.postalCode || null;
+		case "linkedinUrl":
+			return p.linkedinUrl || null;
+		case "githubUrl":
+			return p.githubUrl || null;
+		case "portfolioUrl":
+			return p.portfolioUrl || p.websiteUrl || null;
+		case "websiteUrl":
+			return p.websiteUrl || p.portfolioUrl || null;
+		case "authorizedInUS":
+			return w.authorizedInUS ? "Yes" : "No";
+		case "requiresSponsorship":
+			return w.requiresSponsorship ? "Yes" : "No";
+		case "visaStatus":
+			return w.visaStatus || null;
+		case "willingToRelocate":
+			return w.willingToRelocate ? "Yes" : "No";
+		case "remotePreference":
+			return w.remotePreference || null;
+		case "noticePeriod":
+			return w.noticePeriod || null;
+		case "salaryExpectation":
+			return w.salaryExpectation || null;
+		case "currentCompany":
+			return latestExp?.company || null;
+		case "currentTitle":
+			return latestExp?.title || null;
+		case "school":
+			return latestEdu?.school || null;
+		case "degree":
+			return latestEdu?.degree || null;
+		case "fieldOfStudy":
+			return latestEdu?.fieldOfStudy || null;
+		case "gender":
+			return eeo.gender || null;
+		case "raceEthnicity":
+			return eeo.raceEthnicity || null;
+		case "veteranStatus":
+			return eeo.veteranStatus || null;
+		case "disabilityStatus":
+			return eeo.disabilityStatus || null;
+		case "sexualOrientation":
+			return eeo.sexualOrientation || null;
+		case "resumeFile":
+			return null;
+	}
+}
+
+function parseBooleanString(value: string): boolean {
+	return /^(true|yes|1|checked|agree)$/i.test(value.trim());
+}
+
+/**
+ * Deterministically fills an ATS form using profile, dictionary, and resume file.
+ * Never auto-submits any form.
+ */
+export async function fillForm(
+	doc: Document,
+	url: string,
+	options: FillFormOptions,
+): Promise<FillFormResult> {
+	const {
+		profile,
+		dictionary = [],
+		resumeFile = null,
+		overwriteExisting = false,
+		delayRangeMs = [60, 140],
+		comboboxTimeoutMs = 1500,
+		signal,
+		frameId = 0,
+		onProgress,
+	} = options;
+
+	const summary = distillDom(doc, url, frameId);
+	const adapter = detectAdapter(url, doc);
+	const outcomes: FieldFillOutcome[] = [];
+	const missingFields: DetectedField[] = [];
+	let filledCount = 0;
+	let completed = 0;
+	const total = summary.fields.length;
+
+	for (const field of summary.fields) {
+		if (signal?.aborted) {
+			return {
+				filledCount,
+				totalCount: total,
+				missingFields,
+				cancelled: true,
+				hasCaptcha: summary.hasCaptcha,
+				outcomes,
+			};
+		}
+
+		onProgress?.({ completed, total, currentLabel: field.label || field.name });
+
+		// Respect existing values unless overwriteExisting is enabled
+		if (field.filled && !overwriteExisting) {
+			outcomes.push({
+				fieldId: field.fieldId,
+				label: field.label,
+				status: "skipped",
+				source: "manual",
+			});
+			completed += 1;
+			continue;
+		}
+
+		const el = field.selector ? doc.querySelector(field.selector) : null;
+		if (!el) {
+			if (field.required) missingFields.push(field);
+			outcomes.push({
+				fieldId: field.fieldId,
+				label: field.label,
+				status: "unmatched",
+				source: "none",
+			});
+			completed += 1;
+			continue;
+		}
+
+		// 1. File input handling (Resume PDF)
+		if (field.kind === "file") {
+			const canonicalKey = adapter.resolveCanonicalKey(field);
+			if (canonicalKey === "resumeFile" && resumeFile) {
+				const attached = attachPdfFromBase64(el as HTMLInputElement, resumeFile);
+				if (attached) {
+					filledCount += 1;
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "filled",
+						source: "resume",
+						valueApplied: resumeFile.fileName,
+					});
+				} else {
+					if (field.required) missingFields.push(field);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "needs_manual",
+						source: "none",
+					});
+				}
+			} else {
+				if (field.required) missingFields.push(field);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "unmatched",
+					source: "none",
+				});
+			}
+			completed += 1;
+			await sleep(randomDelayMs(delayRangeMs), signal);
+			continue;
+		}
+
+		// 2. Resolve value: Dictionary (3-tier) -> Adapter Canonical Profile
+		let valueToApply: string | null = null;
+		let source: FillSource = "none";
+
+		const dictMatch = matchDictionaryEntry(field, dictionary, adapter);
+		if (dictMatch) {
+			valueToApply = dictMatch.entry.answerValue;
+			source = "dictionary";
+		} else {
+			const canonicalKey = adapter.resolveCanonicalKey(field);
+			if (canonicalKey) {
+				const profileVal = resolveProfileValue(canonicalKey, profile);
+				if (profileVal !== null) {
+					valueToApply = profileVal;
+					source = "profile";
+				}
+			}
+		}
+
+		if (valueToApply === null || valueToApply === "") {
+			if (field.required) missingFields.push(field);
+			outcomes.push({
+				fieldId: field.fieldId,
+				label: field.label,
+				status: "unmatched",
+				source: "none",
+			});
+			completed += 1;
+			continue;
+		}
+
+		// Apply maxLength truncation if applicable
+		if (field.maxLength && valueToApply.length > field.maxLength) {
+			valueToApply = valueToApply.slice(0, field.maxLength);
+		}
+
+		// 3. Dispatch field-kind-specific fill
+		if (field.kind === "combobox") {
+			const res = await fillCombobox(el as HTMLElement, valueToApply, {
+				timeoutMs: comboboxTimeoutMs,
+				signal,
+			});
+			if (res.status === "cancelled") {
+				return {
+					filledCount,
+					totalCount: total,
+					missingFields,
+					cancelled: true,
+					hasCaptcha: summary.hasCaptcha,
+					outcomes,
+				};
+			}
+			if (res.status === "filled") {
+				filledCount += 1;
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "filled",
+					source,
+					valueApplied: res.matchedText ?? valueToApply,
+				});
+			} else {
+				if (field.required) missingFields.push(field);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "needs_manual",
+					source: "none",
+				});
+			}
+		} else if (field.kind === "select") {
+			const applied = selectBestOption(el as HTMLSelectElement, valueToApply);
+			if (applied) {
+				filledCount += 1;
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "filled",
+					source,
+					valueApplied: applied,
+				});
+			} else {
+				if (field.required) missingFields.push(field);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "needs_manual",
+					source: "none",
+				});
+			}
+		} else if (field.kind === "radio") {
+			const applied = selectRadioOption(doc, field.name, valueToApply);
+			if (applied) {
+				filledCount += 1;
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "filled",
+					source,
+					valueApplied: applied,
+				});
+			} else {
+				if (field.required) missingFields.push(field);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "needs_manual",
+					source: "none",
+				});
+			}
+		} else if (field.kind === "checkbox") {
+			setCheckboxValue(el as HTMLInputElement, parseBooleanString(valueToApply));
+			filledCount += 1;
+			outcomes.push({
+				fieldId: field.fieldId,
+				label: field.label,
+				status: "filled",
+				source,
+				valueApplied: valueToApply,
+			});
+		} else {
+			setNativeValue(el as HTMLInputElement | HTMLTextAreaElement, valueToApply);
+			filledCount += 1;
+			outcomes.push({
+				fieldId: field.fieldId,
+				label: field.label,
+				status: "filled",
+				source,
+				valueApplied: valueToApply,
+			});
+		}
+
+		completed += 1;
+		onProgress?.({ completed, total, currentLabel: field.label || field.name });
+
+		if (completed < total) {
+			await sleep(randomDelayMs(delayRangeMs), signal);
+		}
+	}
+
+	return {
+		filledCount,
+		totalCount: total,
+		missingFields,
+		cancelled: Boolean(signal?.aborted),
+		hasCaptcha: summary.hasCaptcha,
+		outcomes,
+	};
+}

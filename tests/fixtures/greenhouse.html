@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<title>Senior Data Analyst at Acme Games - Greenhouse</title>
+</head>
+<body>
+	<div id="grnhse_app">
+		<div class="job-post-header">
+			<h1 class="app-title">Senior Data Analyst</h1>
+			<span class="company-name">at Acme Games</span>
+		</div>
+
+		<form id="application_form" action="https://boards.greenhouse.io/acmegames/jobs/1234567" method="post">
+			<div class="field">
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="job_application[first_name]" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="last_name">Last Name *</label>
+				<input id="last_name" name="job_application[last_name]" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="email">Email *</label>
+				<input id="email" name="job_application[email]" type="email" required />
+			</div>
+
+			<div class="field">
+				<label for="phone">Phone</label>
+				<input id="phone" name="job_application[phone]" type="tel" />
+			</div>
+
+			<div class="field">
+				<label for="resume">Resume/CV *</label>
+				<input id="resume" name="job_application[resume]" type="file" accept=".pdf,.doc,.docx" style="display:none" required />
+			</div>
+
+			<div class="field">
+				<label for="linkedin_url">LinkedIn Profile</label>
+				<input id="linkedin_url" name="job_application[answers_attributes][0][text_value]" type="url" />
+			</div>
+
+			<div class="field select-shell">
+				<label for="react-select-country-input">Country of Residence *</label>
+				<div class="select__container">
+					<div class="select__control">
+						<input
+							id="react-select-country-input"
+							class="select__input"
+							role="combobox"
+							aria-expanded="false"
+							aria-controls="react-select-country-listbox"
+							aria-required="true"
+							type="text"
+						/>
+					</div>
+					<div id="react-select-country-listbox" role="listbox">
+						<div class="select__option" role="option" data-value="US">United States</div>
+						<div class="select__option" role="option" data-value="CA">Canada</div>
+						<div class="select__option" role="option" data-value="UK">United Kingdom</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="field">
+				<label for="work_auth">Are you legally authorized to work in the US? *</label>
+				<select id="work_auth" name="job_application[answers_attributes][1][boolean_value]" required>
+					<option value="">Select...</option>
+					<option value="1">Yes</option>
+					<option value="0">No</option>
+				</select>
+			</div>
+
+			<div class="field">
+				<label for="why_acme">Why do you want to work at Acme Games?</label>
+				<textarea id="why_acme" name="job_application[answers_attributes][2][text_value]" maxlength="500"></textarea>
+			</div>
+
+			<div class="field">
+				<label for="job_application_gender">Gender</label>
+				<select id="job_application_gender" name="job_application[gender]">
+					<option value="">Select...</option>
+					<option value="female">Female</option>
+					<option value="male">Male</option>
+					<option value="decline">Decline To Self Identify</option>
+				</select>
+			</div>
+
+			<button type="submit" id="submit_app">Submit Application</button>
+		</form>
+	</div>
+</body>
+</html>

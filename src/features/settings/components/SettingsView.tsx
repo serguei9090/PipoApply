@@ -1,0 +1,110 @@
+import { Trash2 } from "lucide-react";
+import { useState } from "react";
+import { ConfirmDialog, PageHeader, applyDocumentTheme } from "../../../components/common";
+import { Button, Card, Select, Switch, Toast } from "../../../components/ui";
+import type { ExtensionSettings, ThemeMode } from "../../../core/schema";
+import { blobVault, localStore } from "../../../core/storage";
+import { JsonBackupPanel } from "./JsonBackupPanel";
+
+export interface SettingsViewProps {
+	settings: ExtensionSettings;
+	onSettingsChange: (next: ExtensionSettings) => void;
+	onDataReloaded: () => Promise<void>;
+}
+
+const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
+	{ value: "system", label: "System Default" },
+	{ value: "light", label: "Light Mode" },
+	{ value: "dark", label: "Dark Mode" },
+];
+
+export function SettingsView({ settings, onSettingsChange, onDataReloaded }: SettingsViewProps) {
+	const [confirmClear, setConfirmClear] = useState(false);
+	const [toast, setToast] = useState<string | null>(null);
+
+	const updateSettings = async (patch: Partial<ExtensionSettings>) => {
+		const next: ExtensionSettings = { ...settings, ...patch };
+		await localStore.setSettings(next);
+		if (patch.theme) {
+			applyDocumentTheme(patch.theme);
+		}
+		onSettingsChange(next);
+		setToast("Settings saved.");
+	};
+
+	const handleClearAll = async () => {
+		await localStore.clear();
+		await blobVault.clear();
+		setConfirmClear(false);
+		await onDataReloaded();
+		setToast("All local PipoApply data cleared.");
+	};
+
+	return (
+		<div className="space-y-5">
+			<PageHeader
+				title="Backup & Settings"
+				subtitle="Appearance, autofill behavior, JSON backup, and local data controls."
+			/>
+
+			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
+
+			<Card header={<h2 className="text-sm font-semibold text-ink">Appearance & Behavior</h2>}>
+				<div className="space-y-4">
+					<div className="max-w-xs">
+						<Select
+							label="Theme"
+							value={settings.theme}
+							options={THEME_OPTIONS}
+							onChange={(e) => void updateSettings({ theme: e.target.value as ThemeMode })}
+						/>
+					</div>
+					<Switch
+						label="Auto-log applications on fill"
+						description="Automatically record a 'Filled' entry in Application History when filling a page."
+						checked={settings.autoLogOnFill}
+						onChange={(checked) => void updateSettings({ autoLogOnFill: checked })}
+					/>
+					<Switch
+						label="Show in-page Shadow DOM overlay"
+						description="Display the floating status pill and '+ Save' chips on ATS forms."
+						checked={settings.showOverlay}
+						onChange={(checked) => void updateSettings({ showOverlay: checked })}
+					/>
+				</div>
+			</Card>
+
+			<JsonBackupPanel onImported={onDataReloaded} />
+
+			<Card
+				header={<h2 className="text-sm font-semibold text-[var(--color-danger)]">Danger Zone</h2>}
+			>
+				<div className="flex flex-wrap items-center justify-between gap-3">
+					<div>
+						<p className="text-sm font-medium text-ink">Clear All Local Data</p>
+						<p className="text-xs text-ink-muted">
+							Permanently deletes your profile, resume PDFs, dictionary, and application history.
+						</p>
+					</div>
+					<Button
+						variant="danger"
+						size="sm"
+						leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+						onClick={() => setConfirmClear(true)}
+					>
+						Clear All Data
+					</Button>
+				</div>
+			</Card>
+
+			<ConfirmDialog
+				open={confirmClear}
+				title="Clear All Local Data"
+				message="This will permanently erase your profile, resume vault PDFs, Q&A dictionary, and application history. Export a JSON backup first if you want to keep a copy."
+				confirmLabel="Yes, Clear Everything"
+				onConfirm={handleClearAll}
+				onCancel={() => setConfirmClear(false)}
+			/>
+		</div>
+	);
+}

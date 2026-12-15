@@ -1,0 +1,44 @@
+import { Button } from "../ui/Button";
+import { Modal } from "../ui/Modal";
+
+export interface ConfirmDialogProps {
+	open: boolean;
+	title: string;
+	message: string;
+	confirmLabel?: string;
+	cancelLabel?: string;
+	danger?: boolean;
+	onConfirm: () => void;
+	onCancel: () => void;
+}
+
+export function ConfirmDialog({
+	open,
+	title,
+	message,
+	confirmLabel = "Confirm",
+	cancelLabel = "Cancel",
+	danger = true,
+	onConfirm,
+	onCancel,
+}: ConfirmDialogProps) {
+	return (
+		<Modal
+			open={open}
+			title={title}
+			onClose={onCancel}
+			footer={
+				<>
+					<Button variant="secondary" size="sm" onClick={onCancel}>
+						{cancelLabel}
+					</Button>
+					<Button variant={danger ? "danger" : "primary"} size="sm" onClick={onConfirm}>
+						{confirmLabel}
+					</Button>
+				</>
+			}
+		>
+			<p className="text-sm text-ink-secondary">{message}</p>
+		</Modal>
+	);
+}

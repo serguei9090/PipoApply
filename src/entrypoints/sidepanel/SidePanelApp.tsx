@@ -1,0 +1,475 @@
+import {
+	AlertCircle,
+	CheckCircle2,
+	ExternalLink,
+	FileText,
+	Globe,
+	Moon,
+	Play,
+	RefreshCw,
+	Square,
+	Sun,
+	SunMoon,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+	type PillStatus,
+	PrivacyBadge,
+	StatusPill,
+	applyDocumentTheme,
+	nextThemeMode,
+} from "../../components/common";
+import { Badge, Button, Card, Select, Toast } from "../../components/ui";
+import type { PipoMessage } from "../../core/messaging/protocol";
+import type {
+	CandidateProfile,
+	DetectedField,
+	ExtensionSettings,
+	FrameScanSummary,
+	HistoryStore,
+} from "../../core/schema";
+import { localStore } from "../../core/storage";
+import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
+import { findDuplicateApplication } from "../../features/history/utils/historyDedup";
+
+const BUILTIN_HOSTS = ["greenhouse.io", "lever.co", "ashbyhq.com"];
+
+function getOriginPattern(rawUrl: string): string | null {
+	try {
+		const parsed = new URL(rawUrl);
+		if (parsed.protocol !== "https:") return null;
+		return `https://${parsed.hostname}/*`;
+	} catch {
+		return null;
+	}
+}
+
+function isBuiltinHost(rawUrl: string): boolean {
+	try {
+		const host = new URL(rawUrl).hostname.toLowerCase();
+		return BUILTIN_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+	} catch {
+		return false;
+	}
+}
+
+export function SidePanelApp() {
+	const [profile, setProfile] = useState<CandidateProfile | null>(null);
+	const [history, setHistory] = useState<HistoryStore | null>(null);
+	const [settings, setSettings] = useState<ExtensionSettings | null>(null);
+	const [tabId, setTabId] = useState<number | null>(null);
+	const [tabUrl, setTabUrl] = useState<string>("");
+	const [customOriginPattern, setCustomOriginPattern] = useState<string | null>(null);
+	const [needsPermission, setNeedsPermission] = useState(false);
+	const [scan, setScan] = useState<FrameScanSummary | null>(null);
+	const [scanning, setScanning] = useState(false);
+	const [filling, setFilling] = useState(false);
+	const [progress, setProgress] = useState<{ completed: number; total: number; label: string }>({
+		completed: 0,
+		total: 0,
+		label: "",
+	});
+	const [missingFields, setMissingFields] = useState<DetectedField[]>([]);
+	const [toast, setToast] = useState<{
+		message: string;
+		variant: "info" | "success" | "danger";
+	} | null>(null);
+
+	const loadStores = useCallback(async () => {
+		const [p, h, s] = await Promise.all([
+			localStore.getProfile(),
+			localStore.getHistory(),
+			localStore.getSettings(),
+		]);
+		setProfile(p);
+		setHistory(h);
+		setSettings(s);
+		applyDocumentTheme(s.theme);
+	}, []);
+
+	const scanActiveTab = useCallback(
+		async (targetTabId?: number) => {
+			if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
+			setScanning(true);
+			try {
+				let activeId = targetTabId;
+				let activeUrl = tabUrl;
+				if (!activeId) {
+					const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+					activeId = tab?.id;
+					activeUrl = tab?.url ?? "";
+					setTabId(activeId ?? null);
+					setTabUrl(activeUrl);
+				}
+				if (!activeId || !activeUrl) return;
+
+				const originPattern = getOriginPattern(activeUrl);
+				setCustomOriginPattern(originPattern);
+
+				if (!isBuiltinHost(activeUrl) && originPattern && chrome.permissions?.contains) {
+					const hasPerm = await chrome.permissions.contains({ origins: [originPattern] });
+					if (!hasPerm) {
+						setNeedsPermission(true);
+						setScan(null);
+						return;
+					}
+				}
+
+				setNeedsPermission(false);
+				const response = (await chrome.runtime.sendMessage({
+					type: "SCAN_FRAME",
+					tabId: activeId,
+				})) as PipoMessage | undefined;
+
+				if (response && response.type === "SCAN_RESULT") {
+					setScan(response.summary);
+					setMissingFields(response.summary.fields.filter((f) => f.required && !f.filled));
+				}
+			} catch {
+				setScan(null);
+			} finally {
+				setScanning(false);
+			}
+		},
+		[tabUrl],
+	);
+
+	useEffect(() => {
+		void loadStores();
+		void scanActiveTab();
+
+		if (typeof chrome === "undefined") return;
+		const onMessage = (message: PipoMessage) => {
+			if (message.type === "FILL_PROGRESS") {
+				setProgress({
+					completed: message.completed,
+					total: message.total,
+					label: message.currentLabel,
+				});
+			} else if (message.type === "FILL_COMPLETE") {
+				setFilling(false);
+				setMissingFields(message.missingFields);
+				if (message.error) {
+					setToast({ message: message.error, variant: "danger" });
+				} else if (message.cancelled) {
+					setToast({ message: "Autofill cancelled.", variant: "info" });
+				} else {
+					setToast({
+						message: `Filled ${message.filledCount} of ${message.totalCount} fields.`,
+						variant: "success",
+					});
+					void loadStores();
+				}
+			}
+		};
+
+		const onStorageChanged = () => {
+			void loadStores();
+		};
+
+		chrome.runtime?.onMessage?.addListener(onMessage);
+		chrome.storage?.onChanged?.addListener(onStorageChanged);
+		return () => {
+			chrome.runtime?.onMessage?.removeListener(onMessage);
+			chrome.storage?.onChanged?.removeListener(onStorageChanged);
+		};
+	}, [loadStores, scanActiveTab]);
+
+	const duplicate = useMemo(() => {
+		if (!history || !tabUrl) {
+			return { matchType: "none" as const, matchedBy: null, matchedEntry: null };
+		}
+		return findDuplicateApplication(
+			{ url: tabUrl, company: scan?.company, role: scan?.role },
+			history.entries,
+		);
+	}, [history, tabUrl, scan]);
+
+	const activeVariant = useMemo(() => {
+		if (!profile) return null;
+		return (
+			profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null
+		);
+	}, [profile]);
+
+	const handleToggleTheme = async () => {
+		if (!settings) return;
+		const nextTheme = nextThemeMode(settings.theme);
+		const updated: ExtensionSettings = { ...settings, theme: nextTheme };
+		await localStore.setSettings(updated);
+		setSettings(updated);
+		applyDocumentTheme(nextTheme);
+	};
+
+	const handleOpenDashboard = () => {
+		if (typeof chrome !== "undefined" && chrome.tabs?.create && chrome.runtime?.getURL) {
+			void chrome.tabs.create({ url: chrome.runtime.getURL("dashboard.html") });
+		}
+	};
+
+	// Synchronously calls chrome.permissions.request before any await to preserve user gesture.
+	const handleAllowSite = () => {
+		if (!customOriginPattern || typeof chrome === "undefined" || !chrome.permissions?.request) {
+			return;
+		}
+		chrome.permissions.request({ origins: [customOriginPattern] }).then((granted) => {
+			if (granted) {
+				setNeedsPermission(false);
+				void scanActiveTab(tabId ?? undefined);
+			}
+		});
+	};
+
+	const handleVariantChange = async (variantId: string) => {
+		if (!profile) return;
+		const next: CandidateProfile = { ...profile, activeVariantId: variantId || null };
+		await localStore.setProfile(next);
+		setProfile(next);
+	};
+
+	const handleFillPage = async () => {
+		if (!tabId || typeof chrome === "undefined") return;
+		setFilling(true);
+		setProgress({ completed: 0, total: scan?.fieldCount ?? 0, label: "Starting..." });
+		try {
+			await chrome.runtime.sendMessage({
+				type: "FILL_FRAME",
+				tabId,
+				frameId: scan?.frameId,
+				variantId: activeVariant?.id ?? null,
+				overwriteExisting: false,
+			});
+		} catch (err) {
+			setFilling(false);
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to start autofill.",
+				variant: "danger",
+			});
+		}
+	};
+
+	const handleCancelFill = async () => {
+		if (!tabId || typeof chrome === "undefined") return;
+		await chrome.runtime.sendMessage({
+			type: "CANCEL_FILL",
+			tabId,
+			frameId: scan?.frameId,
+		});
+		setFilling(false);
+	};
+
+	const handleFocusField = async (field: DetectedField) => {
+		if (!tabId || typeof chrome === "undefined") return;
+		await chrome.runtime.sendMessage({
+			type: "FOCUS_FIELD",
+			tabId,
+			frameId: field.frameId ?? scan?.frameId,
+			fieldId: field.fieldId,
+			selector: field.selector,
+		});
+	};
+
+	const handleMarkSubmitted = async () => {
+		if (!tabUrl || typeof chrome === "undefined") return;
+		await chrome.runtime.sendMessage({
+			type: "UPDATE_APPLICATION_STATUS",
+			entryId: duplicate.matchedEntry?.id,
+			url: tabUrl,
+			status: "submitted",
+		});
+		await loadStores();
+		setToast({ message: "Marked application as Submitted.", variant: "success" });
+	};
+
+	const currentStatus: PillStatus = duplicate.matchedEntry?.status ?? "not_logged";
+	const ThemeIcon = settings?.theme === "dark" ? Moon : settings?.theme === "light" ? Sun : SunMoon;
+	const progressPct =
+		progress.total > 0 ? Math.min(100, Math.round((progress.completed / progress.total) * 100)) : 0;
+
+	return (
+		<div className="flex min-h-screen flex-col bg-canvas text-ink">
+			<header className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2.5">
+				<div className="flex items-center gap-2 min-w-0">
+					<span className="text-sm font-bold tracking-tight text-brand">PipoApply</span>
+					<PrivacyBadge aiProvider={settings?.aiProvider} />
+				</div>
+				<div className="flex items-center gap-1">
+					<Button
+						variant="ghost"
+						size="sm"
+						aria-label={`Theme: ${settings?.theme ?? "system"}`}
+						onClick={handleToggleTheme}
+					>
+						<ThemeIcon className="h-4 w-4" />
+					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
+						aria-label="Open Dashboard"
+						onClick={handleOpenDashboard}
+					>
+						<ExternalLink className="h-4 w-4" />
+					</Button>
+				</div>
+			</header>
+
+			<main className="flex-1 space-y-3 overflow-y-auto p-3">
+				{toast ? (
+					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+				) : null}
+
+				<Card padding="sm">
+					<div className="flex items-start justify-between gap-2">
+						<div className="min-w-0">
+							<div className="flex items-center gap-1.5">
+								<Badge variant={scan ? "primary" : "neutral"}>
+									{scan ? scan.atsPlatform.toUpperCase() : "CUSTOM SITE"}
+								</Badge>
+								{scan ? (
+									<span className="text-xs text-ink-muted">{scan.fieldCount} fields</span>
+								) : null}
+							</div>
+							<p className="mt-1.5 text-sm font-semibold text-ink truncate">
+								{scan?.role || "Job Application Page"}
+							</p>
+							<p className="text-xs text-ink-secondary truncate">
+								{scan?.company || tabUrl || "Open an ATS job application tab"}
+							</p>
+						</div>
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label="Rescan page"
+							disabled={scanning}
+							onClick={() => void scanActiveTab()}
+						>
+							<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+						</Button>
+					</div>
+
+					{needsPermission && customOriginPattern ? (
+						<div className="mt-3 border-t border-border pt-3">
+							<Button
+								variant="secondary"
+								size="sm"
+								fullWidth
+								leftIcon={<Globe className="h-3.5 w-3.5" />}
+								onClick={handleAllowSite}
+							>
+								Allow This Site & Scan
+							</Button>
+						</div>
+					) : null}
+				</Card>
+
+				<DuplicateWarningBanner duplicate={duplicate} />
+
+				<Card padding="sm">
+					<Select
+						label="Active Resume Variant"
+						value={activeVariant?.id ?? ""}
+						options={
+							profile && profile.variants.length > 0
+								? profile.variants.map((v) => ({ value: v.id, label: v.name }))
+								: [{ value: "", label: "No resume uploaded yet" }]
+						}
+						onChange={(e) => void handleVariantChange(e.target.value)}
+					/>
+					{activeVariant?.fileName ? (
+						<div className="mt-2 flex items-center gap-1.5 text-xs text-ink-muted">
+							<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
+							<span className="font-mono truncate">{activeVariant.fileName}</span>
+						</div>
+					) : null}
+				</Card>
+
+				<div className="space-y-2">
+					{filling ? (
+						<Card padding="sm">
+							<div aria-live="polite" className="space-y-2">
+								<div className="flex items-center justify-between text-xs">
+									<span className="font-medium text-ink">
+										Filling {progress.completed} / {progress.total} fields...
+									</span>
+									<span className="font-mono text-ink-muted">{progressPct}%</span>
+								</div>
+								<div className="h-1.5 w-full overflow-hidden rounded-[var(--radius-full)] bg-subtle">
+									<div
+										className="h-full bg-brand transition-all"
+										style={{ width: `${progressPct}%` }}
+									/>
+								</div>
+								{progress.label ? (
+									<p className="text-xs text-ink-muted truncate">{progress.label}</p>
+								) : null}
+								<Button
+									variant="secondary"
+									size="sm"
+									fullWidth
+									leftIcon={<Square className="h-3 w-3" />}
+									onClick={handleCancelFill}
+								>
+									Cancel
+								</Button>
+							</div>
+						</Card>
+					) : (
+						<Button
+							variant="primary"
+							size="md"
+							fullWidth
+							disabled={needsPermission || !tabId}
+							leftIcon={<Play className="h-4 w-4" />}
+							onClick={handleFillPage}
+						>
+							Fill Page
+						</Button>
+					)}
+				</div>
+
+				{missingFields.length > 0 ? (
+					<Card
+						padding="sm"
+						header={
+							<div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--color-warning)]">
+								<AlertCircle className="h-3.5 w-3.5" />
+								<span>Missing Required Fields ({missingFields.length})</span>
+							</div>
+						}
+					>
+						<ul className="space-y-1">
+							{missingFields.map((field) => (
+								<li key={field.fieldId}>
+									<button
+										type="button"
+										onClick={() => void handleFocusField(field)}
+										className="flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs text-ink hover:bg-subtle cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
+									>
+										<span className="truncate">{field.label || field.name || field.fieldId}</span>
+										<Badge variant="warning">{field.kind}</Badge>
+									</button>
+								</li>
+							))}
+						</ul>
+					</Card>
+				) : null}
+			</main>
+
+			<footer className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2.5">
+				<div className="flex items-center gap-2">
+					<span className="text-xs text-ink-muted">Status:</span>
+					<StatusPill status={currentStatus} />
+				</div>
+				<Button
+					variant="secondary"
+					size="sm"
+					disabled={!tabUrl || currentStatus === "submitted"}
+					leftIcon={<CheckCircle2 className="h-3.5 w-3.5" />}
+					onClick={handleMarkSubmitted}
+				>
+					Mark Submitted
+				</Button>
+			</footer>
+		</div>
+	);
+}

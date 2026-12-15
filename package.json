@@ -22,6 +22,7 @@
 	"devDependencies": {
 		"@biomejs/biome": "^1.9.4",
 		"@tailwindcss/vite": "^4.1.10",
+		"@types/bun": "^1.4.5",
 		"@types/chrome": "^0.0.327",
 		"@types/node": "^22.15.32",
 		"@types/react": "^19.1.8",

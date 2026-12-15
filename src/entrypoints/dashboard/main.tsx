@@ -1,12 +1,13 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "../../styles/tokens.css";
+import { DashboardApp } from "./DashboardApp";
 
 const rootElement = document.getElementById("root");
 if (rootElement) {
 	createRoot(rootElement).render(
 		<StrictMode>
-			<main className="p-6 text-sm text-ink">PipoApply Dashboard</main>
+			<DashboardApp />
 		</StrictMode>,
 	);
 }

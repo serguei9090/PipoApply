@@ -1,0 +1,103 @@
+import type { AtsPlatform, DetectedField } from "../../schema";
+
+export type CanonicalFieldKey =
+	| "firstName"
+	| "lastName"
+	| "fullName"
+	| "email"
+	| "phone"
+	| "location"
+	| "city"
+	| "state"
+	| "country"
+	| "postalCode"
+	| "linkedinUrl"
+	| "githubUrl"
+	| "portfolioUrl"
+	| "websiteUrl"
+	| "authorizedInUS"
+	| "requiresSponsorship"
+	| "visaStatus"
+	| "willingToRelocate"
+	| "remotePreference"
+	| "noticePeriod"
+	| "salaryExpectation"
+	| "currentCompany"
+	| "currentTitle"
+	| "school"
+	| "degree"
+	| "fieldOfStudy"
+	| "gender"
+	| "raceEthnicity"
+	| "veteranStatus"
+	| "disabilityStatus"
+	| "sexualOrientation"
+	| "resumeFile";
+
+export interface PageMetadata {
+	company: string;
+	role: string;
+	jobKey: string;
+}
+
+export type FieldIdentity = Pick<
+	DetectedField,
+	"name" | "id" | "label" | "normalizedLabel" | "ariaLabel" | "placeholder" | "kind"
+>;
+
+export interface AtsAdapter {
+	readonly platform: AtsPlatform;
+	matches(url: string, doc: Document): boolean;
+	extractMetadata(url: string, doc: Document): PageMetadata;
+	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null;
+	getCanonicalAliases?(key: CanonicalFieldKey): string[];
+	isReactSelect?(el: Element): boolean;
+}
+
+export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
+	firstName: ["first name", "given name", "fname"],
+	lastName: ["last name", "family name", "surname", "lname"],
+	fullName: ["full name", "your name", "name", "legal name"],
+	email: ["email", "email address", "e-mail"],
+	phone: ["phone", "phone number", "mobile", "telephone", "cell"],
+	location: ["location", "current location", "city state", "address"],
+	city: ["city", "town"],
+	state: ["state", "province", "region"],
+	country: ["country", "country of residence"],
+	postalCode: ["postal code", "zip", "zip code"],
+	linkedinUrl: ["linkedin", "linkedin profile", "linkedin url"],
+	githubUrl: ["github", "github profile", "github url"],
+	portfolioUrl: ["portfolio", "portfolio url", "personal portfolio"],
+	websiteUrl: ["website", "personal website", "other website", "homepage"],
+	authorizedInUS: [
+		"authorized to work in the us",
+		"work authorization",
+		"legally authorized to work",
+	],
+	requiresSponsorship: [
+		"require sponsorship",
+		"visa sponsorship",
+		"will you now or in the future require sponsorship",
+	],
+	visaStatus: ["visa status", "immigration status"],
+	willingToRelocate: ["willing to relocate", "open to relocation"],
+	remotePreference: ["remote preference", "work preference", "work arrangement"],
+	noticePeriod: ["notice period", "when can you start", "earliest start date", "availability"],
+	salaryExpectation: [
+		"salary expectation",
+		"desired salary",
+		"expected salary",
+		"compensation expectations",
+	],
+	currentCompany: ["current company", "current employer", "company", "organization"],
+	currentTitle: ["current title", "current role", "job title"],
+	school: ["school", "university", "college", "institution"],
+	degree: ["degree", "highest degree", "education level"],
+	fieldOfStudy: ["discipline", "major", "field of study"],
+	gender: ["gender", "gender identity"],
+	raceEthnicity: ["race", "ethnicity", "race ethnicity", "hispanic or latino"],
+	veteranStatus: ["veteran status", "protected veteran"],
+	disabilityStatus: ["disability status", "voluntary self identification of disability"],
+	sexualOrientation: ["sexual orientation"],
+	resumeFile: ["resume", "resume cv", "curriculum vitae", "attach resume"],
+};

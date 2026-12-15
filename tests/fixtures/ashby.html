@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="generator" content="Ashby" />
+	<title>Analytics Engineer - Nova Labs</title>
+</head>
+<body>
+	<h1 class="ashby-job-posting-heading">Analytics Engineer</h1>
+
+	<form class="ashby-application-form-container">
+		<div class="ashby-application-form-field-entry">
+			<label for="_systemfield_name">Name *</label>
+			<input id="_systemfield_name" name="_systemfield_name" type="text" required />
+		</div>
+
+		<div class="ashby-application-form-field-entry">
+			<label for="_systemfield_email">Email *</label>
+			<input id="_systemfield_email" name="_systemfield_email" type="email" required />
+		</div>
+
+		<div class="ashby-application-form-field-entry">
+			<label for="_systemfield_phone">Phone</label>
+			<input id="_systemfield_phone" name="_systemfield_phone" type="tel" />
+		</div>
+
+		<div class="ashby-application-form-field-entry">
+			<label for="_systemfield_location">Location</label>
+			<input id="_systemfield_location" name="_systemfield_location" type="text" />
+		</div>
+
+		<div class="ashby-application-form-field-entry">
+			<label for="_systemfield_resume">Resume *</label>
+			<input id="_systemfield_resume" name="_systemfield_resume" type="file" accept=".pdf" required />
+		</div>
+
+		<fieldset>
+			<legend>Will you now or in the future require sponsorship? *</legend>
+			<label><input type="radio" name="sponsorship_q" value="Yes" required /> Yes</label>
+			<label><input type="radio" name="sponsorship_q" value="No" required /> No</label>
+		</fieldset>
+
+		<div class="ashby-application-form-field-entry">
+			<label for="ashby-remote-combo">Work Preference</label>
+			<input
+				id="ashby-remote-combo"
+				role="combobox"
+				aria-controls="ashby-remote-listbox"
+				type="text"
+			/>
+			<ul id="ashby-remote-listbox" role="listbox">
+				<li role="option">Remote</li>
+				<li role="option">Hybrid</li>
+				<li role="option">Onsite</li>
+			</ul>
+		</div>
+
+		<button type="submit">Submit Application</button>
+	</form>
+</body>
+</html>

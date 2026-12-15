@@ -1,0 +1,151 @@
+:host {
+	all: initial;
+	font-family: var(--font-sans);
+	color: var(--text-primary);
+	box-sizing: border-box;
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+.pipo-pill-container {
+	position: fixed;
+	right: 16px;
+	bottom: 16px;
+	z-index: var(--z-overlay);
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 8px;
+	font-family: var(--font-sans);
+}
+
+.pipo-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 14px;
+	background: var(--bg-surface);
+	color: var(--text-primary);
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius-full);
+	box-shadow: var(--shadow-overlay);
+	font-size: 13px;
+	font-weight: 500;
+	line-height: 1.2;
+	cursor: pointer;
+	transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.pipo-pill:hover {
+	background: var(--bg-subtle);
+}
+
+.pipo-pill:focus-visible,
+.pipo-btn:focus-visible,
+.pipo-save-chip:focus-visible {
+	outline: 2px solid var(--color-focus-ring);
+	outline-offset: 2px;
+}
+
+.pipo-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: var(--radius-full);
+	background: var(--color-primary);
+	flex-shrink: 0;
+}
+
+.pipo-dot--warning {
+	background: var(--color-warning);
+}
+
+.pipo-dot--success {
+	background: var(--color-success);
+}
+
+.pipo-pill-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 8px;
+	background: var(--bg-surface);
+	border: 1px solid var(--border-default);
+	border-radius: var(--radius-md);
+	box-shadow: var(--shadow-overlay);
+}
+
+.pipo-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	padding: 5px 10px;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--border-default);
+	background: var(--bg-subtle);
+	color: var(--text-primary);
+	font-family: var(--font-sans);
+	font-size: 12px;
+	font-weight: 500;
+	cursor: pointer;
+	transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pipo-btn:hover {
+	background: var(--border-default);
+}
+
+.pipo-btn--primary {
+	background: var(--color-primary);
+	color: var(--color-primary-text);
+	border-color: var(--color-primary);
+}
+
+.pipo-btn--primary:hover {
+	background: var(--color-primary-hover);
+	border-color: var(--color-primary-hover);
+}
+
+.pipo-save-chip {
+	position: fixed;
+	z-index: var(--z-overlay);
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 10px;
+	background: var(--color-primary-soft);
+	color: var(--color-primary);
+	border: 1px solid var(--color-primary);
+	border-radius: var(--radius-full);
+	box-shadow: var(--shadow-md);
+	font-family: var(--font-sans);
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1.2;
+	cursor: pointer;
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+.pipo-save-chip:hover {
+	background: var(--color-primary);
+	color: var(--color-primary-text);
+}
+
+.pipo-save-chip--saved {
+	background: var(--color-success-soft);
+	color: var(--color-success);
+	border-color: var(--color-success-border);
+	cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.pipo-pill,
+	.pipo-btn,
+	.pipo-save-chip {
+		transition: none;
+	}
+}
