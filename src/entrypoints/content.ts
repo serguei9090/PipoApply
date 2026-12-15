@@ -311,6 +311,9 @@ export function initContentScript(): void {
 				isAiDrafting = false;
 			}
 		},
+		onOpenAiSettings: () => {
+			void chrome.runtime.sendMessage({ type: "OPEN_DASHBOARD", section: "ai" }).catch(() => {});
+		},
 	});
 
 	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
@@ -369,13 +372,19 @@ export function initContentScript(): void {
 			return;
 		}
 
+		const anchorEl = isComboboxElement(target)
+			? (target.closest<HTMLElement>(
+					".select__control, .select-shell, [class*='select__control']",
+				) ?? target)
+			: target;
+
 		activeSaveTargetElement = target;
 		currentSaveChip = {
 			fieldId: target.id || target.getAttribute("name") || label,
 			label,
 			value,
 			fieldType,
-			rect: toChipRect(target.getBoundingClientRect()),
+			rect: toChipRect(anchorEl.getBoundingClientRect()),
 		};
 		overlay.setSaveChip(currentSaveChip);
 	};
@@ -401,10 +410,14 @@ export function initContentScript(): void {
 
 		const target = event.target;
 		if (target instanceof HTMLElement && isComboboxElement(target)) {
-			activeComboboxElement =
+			const combobox =
 				target.getAttribute("role") === "combobox"
 					? target
 					: target.closest<HTMLElement>('[role="combobox"]');
+			activeComboboxElement = combobox;
+			if (combobox) {
+				showSaveChipForElement(combobox);
+			}
 		}
 
 		if (!isEligibleAiTarget(target)) {

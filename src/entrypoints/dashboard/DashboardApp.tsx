@@ -58,8 +58,14 @@ const NAV_ITEMS: NavItem[] = [
 	{ id: "settings", label: "Backup & Settings", icon: <Settings className="h-4 w-4" /> },
 ];
 
+function getInitialSectionFromHash(): NavSection {
+	if (typeof window === "undefined") return "profile";
+	const hash = window.location.hash.replace(/^#/, "").trim() as NavSection;
+	return NAV_ITEMS.some((item) => item.id === hash) ? hash : "profile";
+}
+
 export function DashboardApp() {
-	const [activeSection, setActiveSection] = useState<NavSection>("profile");
+	const [activeSection, setActiveSection] = useState<NavSection>(getInitialSectionFromHash);
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
 	const [dictionary, setDictionary] = useState<DictionaryStore | null>(null);
 	const [history, setHistory] = useState<HistoryStore | null>(null);

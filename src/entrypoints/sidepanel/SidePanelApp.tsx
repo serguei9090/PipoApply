@@ -238,9 +238,10 @@ export function SidePanelApp() {
 		applyDocumentTheme(nextTheme);
 	};
 
-	const handleOpenDashboard = () => {
+	const handleOpenDashboard = (section?: string) => {
 		if (typeof chrome !== "undefined" && chrome.tabs?.create && chrome.runtime?.getURL) {
-			void chrome.tabs.create({ url: chrome.runtime.getURL("dashboard.html") });
+			const hash = section ? `#${section}` : "";
+			void chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
 		}
 	};
 
@@ -371,7 +372,7 @@ export function SidePanelApp() {
 						variant="ghost"
 						size="sm"
 						aria-label="Open Dashboard"
-						onClick={handleOpenDashboard}
+						onClick={() => handleOpenDashboard()}
 					>
 						<ExternalLink className="h-4 w-4" />
 					</Button>
@@ -453,7 +454,7 @@ export function SidePanelApp() {
 					size="sm"
 					fullWidth
 					leftIcon={<BookOpen className="h-3.5 w-3.5" />}
-					onClick={handleOpenDashboard}
+					onClick={() => handleOpenDashboard("dictionary")}
 				>
 					Dictionary ({dictionaryCount} saved)
 				</Button>

@@ -111,9 +111,17 @@
 	border-color: var(--color-primary-hover);
 }
 
-.pipo-save-chip {
+.pipo-chip-group {
 	position: fixed;
 	z-index: var(--z-overlay);
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	transform: translateX(-100%);
+	font-family: var(--font-sans);
+}
+
+.pipo-save-chip {
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;
@@ -144,8 +152,6 @@
 }
 
 .pipo-ai-chip {
-	position: fixed;
-	z-index: var(--z-overlay);
 	display: inline-flex;
 	align-items: center;
 	gap: 4px;

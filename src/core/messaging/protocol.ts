@@ -158,6 +158,11 @@ export const QueueGetStateMessageSchema = z.object({
 	type: z.literal("QUEUE_GET_STATE"),
 });
 
+export const OpenDashboardMessageSchema = z.object({
+	type: z.literal("OPEN_DASHBOARD"),
+	section: z.string().optional(),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -180,6 +185,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	QueueResumeMessageSchema,
 	QueueClearMessageSchema,
 	QueueGetStateMessageSchema,
+	OpenDashboardMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -203,4 +209,5 @@ export type QueuePauseMessage = z.infer<typeof QueuePauseMessageSchema>;
 export type QueueResumeMessage = z.infer<typeof QueueResumeMessageSchema>;
 export type QueueClearMessage = z.infer<typeof QueueClearMessageSchema>;
 export type QueueGetStateMessage = z.infer<typeof QueueGetStateMessageSchema>;
+export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

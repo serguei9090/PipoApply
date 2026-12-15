@@ -678,6 +678,12 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 					sendResponse({ ok: true, state: await tabQueueEngine.getState() });
 					break;
 				}
+				case "OPEN_DASHBOARD": {
+					const hash = message.section ? `#${message.section}` : "";
+					await chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
+					sendResponse({ ok: true });
+					break;
+				}
 				case "FILL_PROGRESS":
 				case "FILL_COMPLETE": {
 					// Broadcast from content script; side panel listens directly on chrome.runtime.onMessage.

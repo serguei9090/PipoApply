@@ -16,6 +16,73 @@ function getWindow(el: Element): Window & typeof globalThis {
 	return (el.ownerDocument?.defaultView ?? globalThis) as unknown as Window & typeof globalThis;
 }
 
+const US_STATE_NAMES: Record<string, string> = {
+	al: "alabama",
+	ak: "alaska",
+	az: "arizona",
+	ar: "arkansas",
+	ca: "california",
+	co: "colorado",
+	ct: "connecticut",
+	de: "delaware",
+	fl: "florida",
+	ga: "georgia",
+	hi: "hawaii",
+	id: "idaho",
+	il: "illinois",
+	in: "indiana",
+	ia: "iowa",
+	ks: "kansas",
+	ky: "kentucky",
+	la: "louisiana",
+	me: "maine",
+	md: "maryland",
+	ma: "massachusetts",
+	mi: "michigan",
+	mn: "minnesota",
+	ms: "mississippi",
+	mo: "missouri",
+	mt: "montana",
+	ne: "nebraska",
+	nv: "nevada",
+	nh: "new hampshire",
+	nj: "new jersey",
+	nm: "new mexico",
+	ny: "new york",
+	nc: "north carolina",
+	nd: "north dakota",
+	oh: "ohio",
+	ok: "oklahoma",
+	or: "oregon",
+	pa: "pennsylvania",
+	ri: "rhode island",
+	sc: "south carolina",
+	sd: "south dakota",
+	tn: "tennessee",
+	tx: "texas",
+	ut: "utah",
+	vt: "vermont",
+	va: "virginia",
+	wa: "washington",
+	wv: "west virginia",
+	wi: "wisconsin",
+	wy: "wyoming",
+	dc: "district of columbia",
+};
+
+function expandLocationTokens(norm: string): Set<string> {
+	const tokens = new Set(norm.split(/\s+/).filter(Boolean));
+	for (const token of Array.from(tokens)) {
+		const expanded = US_STATE_NAMES[token];
+		if (expanded) {
+			for (const part of expanded.split(" ")) {
+				tokens.add(part);
+			}
+		}
+	}
+	return tokens;
+}
+
 function scoreOptionMatch(target: string, candidate: string): number {
 	const normTarget = normalizeLabel(target);
 	const normCand = normalizeLabel(candidate);
@@ -24,15 +91,18 @@ function scoreOptionMatch(target: string, candidate: string): number {
 	if (normCand.startsWith(normTarget) || normTarget.startsWith(normCand)) return 0.9;
 	if (normCand.includes(normTarget) || normTarget.includes(normCand)) return 0.8;
 
-	const targetTokens = new Set(normTarget.split(/\s+/));
-	const candTokens = new Set(normCand.split(/\s+/));
+	const targetTokens = expandLocationTokens(normTarget);
+	const candTokens = expandLocationTokens(normCand);
 	let overlap = 0;
 	for (const t of targetTokens) {
 		if (candTokens.has(t)) overlap += 1;
 	}
 	if (overlap === 0) return 0;
+	// If all target tokens (or expanded state tokens) appear inside a longer location string
+	// like "miami florida united states", boost confidence cleanly.
+	const targetCoverage = overlap / targetTokens.size;
 	const union = new Set([...targetTokens, ...candTokens]).size;
-	return overlap / union;
+	return Math.max(overlap / union, targetCoverage * 0.85);
 }
 
 function queryComboboxOptions(el: HTMLElement): HTMLElement[] {

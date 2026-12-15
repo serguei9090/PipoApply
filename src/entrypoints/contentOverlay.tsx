@@ -48,6 +48,7 @@ export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
 	onSaveDictionary: (target: SaveChipTarget) => Promise<boolean>;
 	onAskAiDraft?: (target: AiChipTarget) => Promise<{ ok: boolean; error?: string }>;
+	onOpenAiSettings?: () => void;
 }
 
 function resolveTheme(mode: ThemeMode): "light" | "dark" {
@@ -118,6 +119,10 @@ function OverlayView({
 	};
 
 	const handleAskAiClick = async () => {
+		if (aiStatusText === "Configure AI in Dashboard" && callbacks.onOpenAiSettings) {
+			callbacks.onOpenAiSettings();
+			return;
+		}
 		if (!state.aiChip || !callbacks.onAskAiDraft) return;
 		const target = state.aiChip;
 		setAiDraftingFieldId(target.fieldId);
@@ -147,49 +152,52 @@ function OverlayView({
 		chip.value.trim().length > 0 &&
 		chip.value.trim().length < MAX_FACTUAL_SAVE_LENGTH;
 
-	const chipTop = chip ? Math.max(8, chip.rect.top - 30) : 0;
-	const chipLeft = chip ? Math.min(window.innerWidth - 110, Math.max(8, chip.rect.right - 72)) : 0;
-
 	const aiChip = state.aiChip;
-	const aiTop = aiChip ? Math.max(8, aiChip.rect.top - 30) : 0;
-	const aiLeft = aiChip
-		? Math.min(window.innerWidth - 180, Math.max(8, aiChip.rect.right - 110))
-		: 0;
+	const showAiChip = aiChip !== null && Boolean(callbacks.onAskAiDraft);
 	const isAiDrafting = aiChip !== null && aiDraftingFieldId === aiChip.fieldId;
+
+	const anchorRect =
+		(showChip && chip ? chip.rect : null) ?? (showAiChip && aiChip ? aiChip.rect : null);
+	const groupTop = anchorRect ? Math.max(8, anchorRect.top - 32) : 0;
+	const groupLeft = anchorRect
+		? Math.min(window.innerWidth - 12, Math.max(120, anchorRect.right))
+		: 0;
 
 	return (
 		<>
-			{aiChip && callbacks.onAskAiDraft ? (
-				<button
-					type="button"
-					className={`pipo-ai-chip ${aiStatusIsError ? "pipo-ai-chip--error" : ""}`}
-					style={{ top: `${aiTop}px`, left: `${aiLeft}px` }}
-					onMouseDown={(e) => {
-						e.preventDefault();
-					}}
-					onClick={() => void handleAskAiClick()}
-					disabled={isAiDrafting}
-					aria-label={`Ask Pipo to draft answer for ${aiChip.label || "field"}`}
-				>
-					{isAiDrafting ? "Drafting..." : (aiStatusText ?? "✨ Ask Pipo")}
-				</button>
-			) : null}
+			{(showAiChip || showChip) && anchorRect ? (
+				<div className="pipo-chip-group" style={{ top: `${groupTop}px`, left: `${groupLeft}px` }}>
+					{showAiChip && aiChip ? (
+						<button
+							type="button"
+							className={`pipo-ai-chip ${aiStatusIsError ? "pipo-ai-chip--error" : ""}`}
+							onMouseDown={(e) => {
+								e.preventDefault();
+							}}
+							onClick={() => void handleAskAiClick()}
+							disabled={isAiDrafting}
+							aria-label={`Ask Pipo to draft answer for ${aiChip.label || "field"}`}
+						>
+							{isAiDrafting ? "Drafting..." : (aiStatusText ?? "✨ Ask Pipo")}
+						</button>
+					) : null}
 
-			{showChip && chip ? (
-				<button
-					type="button"
-					className={`pipo-save-chip ${savedFieldId === chip.fieldId ? "pipo-save-chip--saved" : ""}`}
-					style={{ top: `${chipTop}px`, left: `${chipLeft}px` }}
-					onMouseDown={(e) => {
-						// Prevent input blur before click fires
-						e.preventDefault();
-					}}
-					onClick={() => void handleSaveClick()}
-					disabled={savedFieldId === chip.fieldId}
-					aria-label={`Save answer for ${chip.label || "field"} to PipoApply dictionary`}
-				>
-					{savedFieldId === chip.fieldId ? "Saved" : "+ Save"}
-				</button>
+					{showChip && chip ? (
+						<button
+							type="button"
+							className={`pipo-save-chip ${savedFieldId === chip.fieldId ? "pipo-save-chip--saved" : ""}`}
+							onMouseDown={(e) => {
+								// Prevent input blur before click fires
+								e.preventDefault();
+							}}
+							onClick={() => void handleSaveClick()}
+							disabled={savedFieldId === chip.fieldId}
+							aria-label={`Save answer for ${chip.label || "field"} to PipoApply dictionary`}
+						>
+							{savedFieldId === chip.fieldId ? "Saved" : "+ Save"}
+						</button>
+					) : null}
+				</div>
 			) : null}
 
 			{state.visible && state.totalCount > 0 ? (
