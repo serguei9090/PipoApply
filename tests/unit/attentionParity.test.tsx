@@ -251,6 +251,7 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 		const { win, cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
 
+		const { createRoot } = await import("react-dom/client");
 		const container = win.document.createElement("div");
 		win.document.body.appendChild(container);
 		const { createRoot } = await import("react-dom/client");
