@@ -1,0 +1,484 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Window } from "happy-dom";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import { fillForm, resolveProfileValue } from "../../src/core/engine/humanFiller";
+import { handleExtensionInstalled } from "../../src/core/onboarding/installHandler";
+import { calculateProfileStrength } from "../../src/core/profile/profileStrength";
+import {
+	type CandidateProfile,
+	CandidateProfileSchema,
+	DictionaryStoreSchema,
+	ExtensionSettingsSchema,
+	HistoryStoreSchema,
+	SCHEMA_VERSION,
+} from "../../src/core/schema";
+import {
+	createLocalStore,
+	createMemoryStorageBackend,
+	localStore,
+	migrateStorageValue,
+} from "../../src/core/storage";
+import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
+import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
+
+function setInputValue(input: HTMLInputElement, value: string) {
+	const valueTracker = (input as unknown as { _valueTracker?: { setValue: (v: string) => void } })
+		._valueTracker;
+	const previousValue = input.value;
+	const nativeSetter = Object.getOwnPropertyDescriptor(
+		window.HTMLInputElement.prototype,
+		"value",
+	)?.set;
+	nativeSetter?.call(input, value);
+	if (valueTracker) {
+		valueTracker.setValue(previousValue);
+	}
+	input.dispatchEvent(new window.Event("input", { bubbles: true }));
+}
+
+function findInputByLabel(container: HTMLElement, labelText: string): HTMLInputElement {
+	const labels = Array.from(container.querySelectorAll("label"));
+	const label = labels.find((el) => el.textContent?.trim() === labelText);
+	if (!label) throw new Error(`Label not found: ${labelText}`);
+	const htmlFor = label.getAttribute("for");
+	const input = htmlFor
+		? container.querySelector<HTMLInputElement>(`#${CSS.escape(htmlFor)}`)
+		: label.querySelector<HTMLInputElement>("input");
+	if (!input) throw new Error(`Input not found for label: ${labelText}`);
+	return input;
+}
+
+function findButtonByText(container: HTMLElement, text: string): HTMLButtonElement {
+	const buttons = Array.from(container.querySelectorAll("button"));
+	const button = buttons.find((el) => el.textContent?.trim() === text);
+	if (!button) {
+		const available = buttons.map((b) => b.textContent?.trim()).join(", ");
+		throw new Error(`Button "${text}" not found. Available: ${available}`);
+	}
+	return button;
+}
+
+async function flushMicrotasks() {
+	await act(async () => {
+		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+}
+
+describe("safe cold-start defaults & autofill null handling", () => {
+	it("parses fresh empty profile with empty strings and null work-authorization booleans", () => {
+		const profile = CandidateProfileSchema.parse({});
+		expect(profile.schemaVersion).toBe(SCHEMA_VERSION);
+		expect(profile.onboardingCompleted).toBe(false);
+		expect(profile.personal.country).toBe("");
+		expect(profile.workAuthorization.noticePeriod).toBe("");
+		expect(profile.workAuthorization.authorizedInUS).toBeNull();
+		expect(profile.workAuthorization.requiresSponsorship).toBeNull();
+		expect(profile.workAuthorization.willingToRelocate).toBeNull();
+		expect(profile.applicationDefaults.referralSource).toBe("");
+		expect(profile.applicationDefaults.referredBy).toBe("");
+		expect(profile.applicationDefaults.underNonCompete).toBeNull();
+		expect(profile.applicationDefaults.previouslyEmployed).toBeNull();
+	});
+
+	it("returns null from resolveProfileValue and leaves unset job form fields untouched", async () => {
+		const emptyProfile = CandidateProfileSchema.parse({});
+		expect(resolveProfileValue("country", emptyProfile)).toBeNull();
+		expect(resolveProfileValue("authorizedInUS", emptyProfile)).toBeNull();
+		expect(resolveProfileValue("requiresSponsorship", emptyProfile)).toBeNull();
+		expect(resolveProfileValue("willingToRelocate", emptyProfile)).toBeNull();
+		expect(resolveProfileValue("noticePeriod", emptyProfile)).toBeNull();
+		expect(resolveProfileValue("referralSource", emptyProfile)).toBeNull();
+		expect(resolveProfileValue("referredBy", emptyProfile)).toBeNull();
+		expect(resolveProfileValue("underNonCompete", emptyProfile)).toBeNull();
+		expect(resolveProfileValue("previouslyEmployed", emptyProfile)).toBeNull();
+
+		const url = "https://boards.greenhouse.io/acme/jobs/11111";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="auth">Are you legally authorized to work in the United States?</label>
+					<select id="auth" name="question_auth">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+
+					<label for="spons">Will you now or in the future require sponsorship?</label>
+					<select id="spons" name="question_spons">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+
+					<label for="country">Country</label>
+					<input id="country" name="country" type="text" />
+
+					<label for="referral">How did you hear about this role?</label>
+					<input id="referral" name="referral" type="text" />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const result = await fillForm(doc, url, {
+			profile: emptyProfile,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(0);
+		expect((doc.getElementById("auth") as HTMLSelectElement).value).toBe("");
+		expect((doc.getElementById("spons") as HTMLSelectElement).value).toBe("");
+		expect((doc.getElementById("country") as HTMLInputElement).value).toBe("");
+		expect((doc.getElementById("referral") as HTMLInputElement).value).toBe("");
+		await win.close();
+	});
+});
+
+describe("schema v1 -> v2 migration & install lifecycle", () => {
+	it("migrates v1 profiles preserving prior values and marking onboardingCompleted true", () => {
+		const v1Profile = {
+			schemaVersion: 1,
+			personal: {
+				firstName: "Grace",
+				lastName: "Hopper",
+				email: "grace@navy.mil",
+				country: "Canada",
+			},
+			workAuthorization: {
+				authorizedInUS: false,
+				requiresSponsorship: true,
+			},
+			applicationDefaults: {
+				referralSource: "Conference",
+			},
+		};
+
+		const migrated = migrateStorageValue("profile", v1Profile);
+		expect(migrated.schemaVersion).toBe(SCHEMA_VERSION);
+		expect(migrated.onboardingCompleted).toBe(true);
+		expect(migrated.personal.country).toBe("Canada");
+		expect(migrated.workAuthorization.authorizedInUS).toBe(false);
+		expect(migrated.workAuthorization.requiresSponsorship).toBe(true);
+		// Omitted v1 fields preserve v1 defaults
+		expect(migrated.workAuthorization.noticePeriod).toBe("2 weeks");
+		expect(migrated.applicationDefaults.referralSource).toBe("Conference");
+		expect(migrated.applicationDefaults.referredBy).toBe("N/A");
+		expect(migrated.applicationDefaults.underNonCompete).toBe(false);
+	});
+
+	it("opens dashboard.html#onboarding and stores onboardingCompleted: false on fresh install", async () => {
+		const backend = createMemoryStorageBackend();
+		const store = createLocalStore(backend);
+		const openedUrls: string[] = [];
+
+		const res = await handleExtensionInstalled(
+			{ reason: "install" },
+			{
+				store,
+				getUrl: (path) => `chrome-extension://test-id/${path}`,
+				openTab: (url) => {
+					openedUrls.push(url);
+				},
+			},
+		);
+
+		expect(res.openedOnboarding).toBe(true);
+		expect(openedUrls).toEqual(["chrome-extension://test-id/dashboard.html#onboarding"]);
+		const stored = await store.getProfile();
+		expect(stored.onboardingCompleted).toBe(false);
+	});
+
+	it("does NOT open onboarding on update and migrates existing v1 profile silently", async () => {
+		const backend = createMemoryStorageBackend({
+			profile: {
+				schemaVersion: 1,
+				personal: { firstName: "Ada", lastName: "Lovelace", email: "ada@example.com" },
+			},
+		});
+		const store = createLocalStore(backend);
+		const openedUrls: string[] = [];
+
+		const res = await handleExtensionInstalled(
+			{ reason: "update" },
+			{
+				store,
+				getUrl: (path) => `chrome-extension://test-id/${path}`,
+				openTab: (url) => {
+					openedUrls.push(url);
+				},
+			},
+		);
+
+		expect(res.openedOnboarding).toBe(false);
+		expect(openedUrls).toEqual([]);
+		const migrated = await store.getProfile();
+		expect(migrated.onboardingCompleted).toBe(true);
+		expect(migrated.personal.country).toBe("United States");
+		expect(migrated.workAuthorization.authorizedInUS).toBe(true);
+	});
+});
+
+describe("calculateProfileStrength", () => {
+	it("computes completeness across all 5 sections and gates canFillPage on core fields", () => {
+		const empty = CandidateProfileSchema.parse({});
+		const emptyStrength = calculateProfileStrength(empty);
+		expect(emptyStrength.score).toBe(0);
+		expect(emptyStrength.canFillPage).toBe(false);
+		expect(emptyStrength.sections.length).toBe(5);
+
+		const contactOnly = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+			},
+		});
+		const contactOnlyStrength = calculateProfileStrength(contactOnly);
+		expect(contactOnlyStrength.score).toBe(25);
+		expect(contactOnlyStrength.canFillPage).toBe(false);
+
+		const coreReady = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+		const coreReadyStrength = calculateProfileStrength(coreReady);
+		expect(coreReadyStrength.score).toBe(50);
+		expect(coreReadyStrength.canFillPage).toBe(true);
+
+		const full = CandidateProfileSchema.parse({
+			onboardingCompleted: true,
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+				linkedinUrl: "https://linkedin.com/in/janedoe",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			experience: [{ id: "e1", company: "Acme", title: "Engineer" }],
+			variants: [
+				{
+					id: "v1",
+					name: "Main Resume",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+			activeVariantId: "v1",
+		});
+		const fullStrength = calculateProfileStrength(full);
+		expect(fullStrength.score).toBe(100);
+		expect(fullStrength.canFillPage).toBe(true);
+	});
+});
+
+describe("OnboardingWizard & SidePanelApp UI flows", () => {
+	let happyWindow: Window;
+	let container: HTMLDivElement;
+	let root: Root | null = null;
+	let createRootFn: typeof import("react-dom/client").createRoot;
+
+	const originalGlobals = {
+		window: globalThis.window,
+		document: globalThis.document,
+		navigator: globalThis.navigator,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		Event: globalThis.Event,
+		CSS: globalThis.CSS,
+		chrome: (globalThis as Record<string, unknown>).chrome,
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+	};
+
+	const originalLocalStore = {
+		getProfile: localStore.getProfile,
+		setProfile: localStore.setProfile,
+		getDictionary: localStore.getDictionary,
+		getHistory: localStore.getHistory,
+		getSettings: localStore.getSettings,
+	};
+
+	beforeEach(async () => {
+		happyWindow = new Window({ url: "https://example.com/dashboard.html#onboarding" });
+		Object.assign(globalThis, {
+			window: happyWindow,
+			document: happyWindow.document,
+			navigator: happyWindow.navigator,
+			HTMLElement: happyWindow.HTMLElement,
+			HTMLInputElement: happyWindow.HTMLInputElement,
+			Event: happyWindow.Event,
+			CSS: happyWindow.CSS ?? { escape: (v: string) => v },
+			IS_REACT_ACT_ENVIRONMENT: true,
+		});
+
+		const reactDomClient = await import("react-dom/client");
+		createRootFn = reactDomClient.createRoot;
+		container = document.createElement("div");
+		document.body.appendChild(container);
+	});
+
+	afterEach(async () => {
+		if (root) {
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+		}
+		container.remove();
+		await happyWindow.close();
+
+		localStore.getProfile = originalLocalStore.getProfile;
+		localStore.setProfile = originalLocalStore.setProfile;
+		localStore.getDictionary = originalLocalStore.getDictionary;
+		localStore.getHistory = originalLocalStore.getHistory;
+		localStore.getSettings = originalLocalStore.getSettings;
+		Object.assign(globalThis, originalGlobals);
+	});
+
+	it("guides a new user through the 3-step onboarding wizard and marks onboardingCompleted true", async () => {
+		let savedProfile = CandidateProfileSchema.parse({});
+		localStore.setProfile = async (next: CandidateProfile) => {
+			savedProfile = structuredClone(next);
+		};
+
+		let completedProfile: CandidateProfile | null = null;
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard
+					profile={savedProfile}
+					onProfileChange={(next) => {
+						savedProfile = next;
+					}}
+					onComplete={(next) => {
+						completedProfile = next;
+					}}
+				/>,
+			);
+		});
+
+		// Step 1 -> skip to Step 2
+		expect(container.textContent).toContain("Step 1: Import your resume");
+		await act(async () => {
+			findButtonByText(container, "Continue to Review").click();
+		});
+
+		// Step 2: attempting to continue without core fields shows validation alert
+		expect(container.textContent).toContain("Step 2: Confirm contact info & work authorization");
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Missing contact info",
+		);
+
+		// Fill core contact fields + work authorization
+		await act(async () => {
+			setInputValue(findInputByLabel(container, "First Name *"), "Jane");
+			setInputValue(findInputByLabel(container, "Last Name *"), "Doe");
+			setInputValue(findInputByLabel(container, "Email *"), "jane@example.com");
+			setInputValue(findInputByLabel(container, "Country *"), "United States");
+		});
+
+		const fieldsets = Array.from(container.querySelectorAll("fieldset"));
+		expect(fieldsets.length).toBeGreaterThanOrEqual(2);
+		const authYes = Array.from(fieldsets[0]?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Yes",
+		) as HTMLButtonElement;
+		const sponsNo = Array.from(fieldsets[1]?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "No",
+		) as HTMLButtonElement;
+
+		await act(async () => {
+			authYes.click();
+			sponsNo.click();
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		await flushMicrotasks();
+
+		// Step 3: readiness summary -> finish
+		expect(container.textContent).toContain("You're ready to start applying");
+		expect(container.textContent).toContain("Profile Strength");
+		await act(async () => {
+			findButtonByText(container, "Start Applying").click();
+		});
+		await flushMicrotasks();
+
+		expect(completedProfile).not.toBeNull();
+		expect(savedProfile.onboardingCompleted).toBe(true);
+		expect(savedProfile.personal.country).toBe("United States");
+		expect(savedProfile.workAuthorization.authorizedInUS).toBe(true);
+		expect(savedProfile.workAuthorization.requiresSponsorship).toBe(false);
+	});
+
+	it("shows Profile Strength checklist, resume CTA, and disables Fill Page in SidePanel when core fields are unset", async () => {
+		const openedUrls: string[] = [];
+		Object.assign(globalThis, {
+			chrome: {
+				tabs: {
+					query: async () => [{ id: 42, url: "https://boards.greenhouse.io/acme/jobs/12345" }],
+					create: async ({ url }: { url: string }) => {
+						openedUrls.push(url);
+					},
+					onActivated: { addListener: () => {}, removeListener: () => {} },
+					onUpdated: { addListener: () => {}, removeListener: () => {} },
+				},
+				runtime: {
+					getURL: (path: string) => `chrome-extension://id/${path}`,
+					sendMessage: async () => undefined,
+					onMessage: { addListener: () => {}, removeListener: () => {} },
+				},
+				storage: {
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+			},
+		});
+
+		localStore.getProfile = async () => CandidateProfileSchema.parse({});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Profile Strength");
+		expect(container.textContent).toContain("No resume uploaded yet");
+
+		const fillButton = findButtonByText(container, "Fill Page");
+		expect(fillButton.disabled).toBe(true);
+
+		// Clicking Upload Resume opens dashboard.html#vault
+		await act(async () => {
+			findButtonByText(container, "Upload Resume").click();
+		});
+		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#vault");
+
+		// Clicking Finish Setup Wizard opens dashboard.html#onboarding
+		await act(async () => {
+			findButtonByText(container, "Finish Setup Wizard").click();
+		});
+		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#onboarding");
+	});
+});
