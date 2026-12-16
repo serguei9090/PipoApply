@@ -3,6 +3,7 @@ import {
 	CheckCircle2,
 	ExternalLink,
 	FileText,
+	FileUp,
 	Globe,
 	Moon,
 	Play,
@@ -20,6 +21,7 @@ import {
 } from "../../components/common";
 import { Badge, Button, Card, Select, Toast } from "../../components/ui";
 import type { PipoMessage } from "../../core/messaging/protocol";
+import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
 	CandidateProfile,
 	DetectedField,
@@ -32,6 +34,7 @@ import type {
 import { localStore } from "../../core/storage";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import { findDuplicateApplication } from "../../features/history/utils/historyDedup";
+import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
 import { FieldAssistantCard } from "./FieldAssistantCard";
 
 const BUILTIN_HOSTS = ["greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com"];
@@ -239,6 +242,12 @@ export function SidePanelApp() {
 		);
 	}, [profile]);
 
+	const profileStrength = useMemo(
+		() => (profile ? calculateProfileStrength(profile) : null),
+		[profile],
+	);
+	const canFillProfile = Boolean(profileStrength?.canFillPage);
+
 	const handleToggleTheme = async () => {
 		if (!settings) return;
 		const nextTheme = nextThemeMode(settings.theme);
@@ -276,6 +285,13 @@ export function SidePanelApp() {
 	};
 
 	const handleFillPage = async () => {
+		if (!canFillProfile) {
+			setToast({
+				message: "Complete your contact info and work authorization in Setup before filling.",
+				variant: "info",
+			});
+			return;
+		}
 		if (!tabId || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
 			setToast({
 				message: "Open a job application tab (Greenhouse, Lever, Ashby, Workday) before filling.",
@@ -543,43 +559,80 @@ export function SidePanelApp() {
 
 				<DuplicateWarningBanner duplicate={duplicate} />
 
-				<Card padding="sm">
-					<Select
-						label="Active Resume Variant"
-						value={activeVariant?.id ?? ""}
-						options={
-							profile && profile.variants.length > 0
-								? profile.variants.map((v) => ({ value: v.id, label: v.name }))
-								: [{ value: "", label: "No resume uploaded yet" }]
-						}
-						onChange={(e) => void handleVariantChange(e.target.value)}
+				{profile && profileStrength && profileStrength.score < 100 ? (
+					<ProfileStrengthCard
+						profile={profile}
+						compact
+						strengthOverride={profileStrength}
+						onNavigate={(section) => handleOpenDashboard(section)}
 					/>
-					{activeVariant?.fileName ? (
-						<div className="mt-2 space-y-1.5">
-							<div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-								<div className="flex items-center gap-1.5 min-w-0">
-									<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
-									<span className="font-mono truncate">{activeVariant.fileName}</span>
-								</div>
-								{scan?.hasFileInput && !filling ? (
-									<Button
-										variant="ghost"
-										size="sm"
-										onClick={() => void handleFillPage()}
-										className="!px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
-									>
-										Swap on Page
-									</Button>
-								) : null}
-							</div>
-							{activeVariant.coverLetterFileName ? (
-								<div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-									<span className="font-medium text-ink-secondary">Cover:</span>
-									<span className="font-mono truncate">{activeVariant.coverLetterFileName}</span>
+				) : null}
+
+				<Card padding="sm">
+					{profile && profile.variants.length > 0 ? (
+						<>
+							<Select
+								label="Active Resume Variant"
+								value={activeVariant?.id ?? ""}
+								options={profile.variants.map((v) => ({ value: v.id, label: v.name }))}
+								onChange={(e) => void handleVariantChange(e.target.value)}
+							/>
+							{activeVariant?.fileName ? (
+								<div className="mt-2 space-y-1.5">
+									<div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+										<div className="flex items-center gap-1.5 min-w-0">
+											<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
+											<span className="font-mono truncate">{activeVariant.fileName}</span>
+										</div>
+										{scan?.hasFileInput && !filling && canFillProfile ? (
+											<Button
+												variant="ghost"
+												size="sm"
+												onClick={() => void handleFillPage()}
+												className="!px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
+											>
+												Swap on Page
+											</Button>
+										) : null}
+									</div>
+									{activeVariant.coverLetterFileName ? (
+										<div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+											<span className="font-medium text-ink-secondary">Cover:</span>
+											<span className="font-mono truncate">
+												{activeVariant.coverLetterFileName}
+											</span>
+										</div>
+									) : null}
 								</div>
 							) : null}
+						</>
+					) : (
+						<div className="space-y-2.5">
+							<div className="flex items-start gap-2">
+								<FileUp className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+								<div className="min-w-0">
+									<p className="text-xs font-semibold text-ink">No resume uploaded yet</p>
+									<p className="mt-0.5 text-[11px] text-ink-muted">
+										Upload a PDF or Markdown resume to attach it automatically and pre-fill your
+										profile.
+									</p>
+								</div>
+							</div>
+							<div className="flex flex-wrap gap-2">
+								<Button
+									variant="secondary"
+									size="sm"
+									leftIcon={<FileUp className="h-3.5 w-3.5" />}
+									onClick={() => handleOpenDashboard("vault")}
+								>
+									Upload Resume
+								</Button>
+								<Button variant="ghost" size="sm" onClick={() => handleOpenDashboard("onboarding")}>
+									Complete Setup
+								</Button>
+							</div>
 						</div>
-					) : null}
+					)}
 				</Card>
 
 				<Button
@@ -623,16 +676,31 @@ export function SidePanelApp() {
 							</div>
 						</Card>
 					) : (
-						<Button
-							variant="primary"
-							size="md"
-							fullWidth
-							disabled={needsPermission || !tabId}
-							leftIcon={<Play className="h-4 w-4" />}
-							onClick={handleFillPage}
-						>
-							Fill Page
-						</Button>
+						<>
+							<Button
+								variant="primary"
+								size="md"
+								fullWidth
+								disabled={needsPermission || !tabId || !canFillProfile}
+								leftIcon={<Play className="h-4 w-4" />}
+								onClick={handleFillPage}
+							>
+								Fill Page
+							</Button>
+							{profile && !canFillProfile ? (
+								<p className="text-center text-[11px] text-ink-muted">
+									Confirm contact details and work authorization in{" "}
+									<button
+										type="button"
+										onClick={() => handleOpenDashboard("onboarding")}
+										className="font-medium text-brand underline cursor-pointer"
+									>
+										Setup Wizard
+									</button>{" "}
+									to enable Fill Page.
+								</p>
+							) : null}
+						</>
 					)}
 				</div>
 

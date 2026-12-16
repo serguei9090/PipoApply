@@ -245,6 +245,16 @@ export function attachPdfFromBase64(input: HTMLInputElement, fileData: ResumeFil
 	return (input.files?.length ?? 0) > 0;
 }
 
+function resolveNullableBoolean(value: boolean | null): "Yes" | "No" | null {
+	if (value === null) return null;
+	return value ? "Yes" : "No";
+}
+
+function resolveNonEmptyString(value: string): string | null {
+	const trimmed = value.trim();
+	return trimmed.length > 0 ? trimmed : null;
+}
+
 export function resolveProfileValue(
 	canonicalKey: CanonicalFieldKey,
 	profile: CandidateProfile,
@@ -258,80 +268,97 @@ export function resolveProfileValue(
 
 	switch (canonicalKey) {
 		case "firstName":
-			return p.firstName || p.fullName.split(/\s+/)[0] || null;
+			return resolveNonEmptyString(p.firstName) || p.fullName.trim().split(/\s+/)[0] || null;
 		case "lastName":
-			return p.lastName || p.fullName.split(/\s+/).slice(1).join(" ") || null;
+			return (
+				resolveNonEmptyString(p.lastName) ||
+				p.fullName.trim().split(/\s+/).slice(1).join(" ") ||
+				null
+			);
 		case "preferredName":
-			return p.preferredName || p.firstName || p.fullName.split(/\s+/)[0] || null;
+			return (
+				resolveNonEmptyString(p.preferredName) ||
+				resolveNonEmptyString(p.firstName) ||
+				p.fullName.trim().split(/\s+/)[0] ||
+				null
+			);
 		case "fullName":
-			return p.fullName || [p.firstName, p.lastName].filter(Boolean).join(" ") || null;
+			return (
+				resolveNonEmptyString(p.fullName) ||
+				[p.firstName.trim(), p.lastName.trim()].filter(Boolean).join(" ") ||
+				null
+			);
 		case "email":
-			return p.email || null;
+			return resolveNonEmptyString(p.email);
 		case "phone":
-			return p.phone || null;
+			return resolveNonEmptyString(p.phone);
 		case "location": {
-			const structured = [p.city, p.state, p.country].filter(Boolean).join(", ");
-			if (p.city || p.state) return structured;
-			return p.location || structured || null;
+			const structured = [p.city.trim(), p.state.trim(), p.country.trim()]
+				.filter(Boolean)
+				.join(", ");
+			if (p.city.trim() || p.state.trim()) return structured;
+			return resolveNonEmptyString(p.location) || structured || null;
 		}
 		case "city":
-			return p.city || null;
+			return resolveNonEmptyString(p.city);
 		case "state":
-			return p.state || null;
+			return resolveNonEmptyString(p.state);
 		case "country":
-			return p.country || null;
+			return resolveNonEmptyString(p.country);
 		case "postalCode":
-			return p.postalCode || null;
+			return resolveNonEmptyString(p.postalCode);
 		case "linkedinUrl":
-			return p.linkedinUrl || null;
+			return resolveNonEmptyString(p.linkedinUrl);
 		case "githubUrl":
-			return p.githubUrl || null;
+			return resolveNonEmptyString(p.githubUrl);
 		case "portfolioUrl":
-			return p.portfolioUrl || p.websiteUrl || null;
+			return resolveNonEmptyString(p.portfolioUrl) || resolveNonEmptyString(p.websiteUrl);
 		case "websiteUrl":
-			return p.websiteUrl || p.portfolioUrl || null;
+			return resolveNonEmptyString(p.websiteUrl) || resolveNonEmptyString(p.portfolioUrl);
 		case "authorizedInUS":
-			return w.authorizedInUS ? "Yes" : "No";
+			return resolveNullableBoolean(w.authorizedInUS);
 		case "requiresSponsorship":
-			return w.requiresSponsorship ? "Yes" : "No";
+			return resolveNullableBoolean(w.requiresSponsorship);
 		case "visaStatus":
-			return w.visaStatus || null;
+			return resolveNonEmptyString(w.visaStatus);
 		case "willingToRelocate":
-			return w.willingToRelocate ? "Yes" : "No";
+			return resolveNullableBoolean(w.willingToRelocate);
 		case "remotePreference":
 			return w.remotePreference || null;
 		case "noticePeriod":
-			return w.noticePeriod || null;
+			return resolveNonEmptyString(w.noticePeriod);
 		case "salaryExpectation":
-			return d.salaryExpectation || w.salaryExpectation || null;
+			return (
+				resolveNonEmptyString(d.salaryExpectation) || resolveNonEmptyString(w.salaryExpectation)
+			);
 		case "referralSource":
-			return d.referralSource || null;
+			return resolveNonEmptyString(d.referralSource);
 		case "underNonCompete":
-			return d.underNonCompete ? "Yes" : "No";
+			return resolveNullableBoolean(d.underNonCompete);
 		case "previouslyEmployed":
-			return d.previouslyEmployed ? "Yes" : "No";
+			return resolveNullableBoolean(d.previouslyEmployed);
 		case "referredBy":
-			return d.referredBy || null;
+			return resolveNonEmptyString(d.referredBy);
 		case "currentCompany":
-			return latestExp?.company || null;
+			return latestExp ? resolveNonEmptyString(latestExp.company) : null;
 		case "currentTitle":
-			return latestExp?.title || null;
+			return latestExp ? resolveNonEmptyString(latestExp.title) : null;
 		case "school":
-			return latestEdu?.school || null;
+			return latestEdu ? resolveNonEmptyString(latestEdu.school) : null;
 		case "degree":
-			return latestEdu?.degree || null;
+			return latestEdu ? resolveNonEmptyString(latestEdu.degree) : null;
 		case "fieldOfStudy":
-			return latestEdu?.fieldOfStudy || null;
+			return latestEdu ? resolveNonEmptyString(latestEdu.fieldOfStudy) : null;
 		case "gender":
-			return eeo.gender || null;
+			return resolveNonEmptyString(eeo.gender);
 		case "raceEthnicity":
-			return eeo.raceEthnicity || null;
+			return resolveNonEmptyString(eeo.raceEthnicity);
 		case "veteranStatus":
-			return eeo.veteranStatus || null;
+			return resolveNonEmptyString(eeo.veteranStatus);
 		case "disabilityStatus":
-			return eeo.disabilityStatus || null;
+			return resolveNonEmptyString(eeo.disabilityStatus);
 		case "sexualOrientation":
-			return eeo.sexualOrientation || null;
+			return resolveNonEmptyString(eeo.sexualOrientation);
 		case "resumeFile":
 			return null;
 	}

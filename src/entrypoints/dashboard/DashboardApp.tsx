@@ -1,5 +1,6 @@
 import {
 	BookOpen,
+	Compass,
 	FileText,
 	Globe,
 	History,
@@ -12,6 +13,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState, applyDocumentTheme } from "../../components/common";
 import { Badge, Button, Modal } from "../../components/ui";
+import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
 	CandidateProfile,
 	DictionaryStore,
@@ -22,6 +24,8 @@ import { STORAGE_KEYS, localStore } from "../../core/storage";
 import { AiProvidersView } from "../../features/ai/components";
 import { DictionaryView } from "../../features/dictionary/components/DictionaryView";
 import { HistoryView } from "../../features/history/components/HistoryView";
+import { OnboardingWizard } from "../../features/onboarding/components/OnboardingWizard";
+import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
 import { AllowedSitesView } from "../../features/permissions/components/AllowedSitesView";
 import { ProfileForm, type ProfileFormHandle } from "../../features/profile/components/ProfileForm";
 import { TabQueueView } from "../../features/queue/components";
@@ -29,6 +33,7 @@ import { SettingsView } from "../../features/settings/components/SettingsView";
 import { ResumeVaultView } from "../../features/vault/components/ResumeVaultView";
 
 type NavSection =
+	| "onboarding"
 	| "profile"
 	| "vault"
 	| "dictionary"
@@ -47,6 +52,7 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+	{ id: "onboarding", label: "Setup Wizard", icon: <Compass className="h-4 w-4" /> },
 	{ id: "profile", label: "Profile", icon: <User className="h-4 w-4" /> },
 	{ id: "vault", label: "Resume Vault", icon: <FileText className="h-4 w-4" /> },
 	{ id: "dictionary", label: "Dictionary", icon: <BookOpen className="h-4 w-4" /> },
@@ -115,6 +121,15 @@ export function DashboardApp() {
 		return () => chrome.storage.onChanged.removeListener(listener);
 	}, [loadAll]);
 
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const onHashChange = () => {
+			setActiveSection(getInitialSectionFromHash());
+		};
+		window.addEventListener("hashchange", onHashChange);
+		return () => window.removeEventListener("hashchange", onHashChange);
+	}, []);
+
 	const handleSelectSection = (nextSection: NavSection) => {
 		if (nextSection === activeSection) return;
 		if (activeSection === "profile" && isProfileDirty) {
@@ -160,15 +175,41 @@ export function DashboardApp() {
 			return <p className="text-sm text-ink-muted">Loading local workspace...</p>;
 		}
 
+		const profileStrength = calculateProfileStrength(profile);
+
 		switch (activeSection) {
+			case "onboarding":
+				return (
+					<OnboardingWizard
+						profile={profile}
+						settings={settings}
+						onProfileChange={setProfile}
+						onComplete={(updated, target = "profile") => {
+							setProfile(updated);
+							setActiveSection(target);
+							if (typeof window !== "undefined") {
+								window.location.hash = `#${target}`;
+							}
+						}}
+					/>
+				);
 			case "profile":
 				return (
-					<ProfileForm
-						ref={profileFormRef}
-						profile={profile}
-						onSaved={setProfile}
-						onDirtyChange={setIsProfileDirty}
-					/>
+					<div className="space-y-5">
+						{profileStrength.score < 100 ? (
+							<ProfileStrengthCard
+								profile={profile}
+								strengthOverride={profileStrength}
+								onNavigate={(section) => handleSelectSection(section)}
+							/>
+						) : null}
+						<ProfileForm
+							ref={profileFormRef}
+							profile={profile}
+							onSaved={setProfile}
+							onDirtyChange={setIsProfileDirty}
+						/>
+					</div>
 				);
 			case "vault":
 				return (
