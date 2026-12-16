@@ -8,7 +8,7 @@ import {
 	type QueueState,
 	QueueStateSchema,
 } from "../../../core/schema";
-import { localStore } from "../../../core/storage";
+import { STORAGE_KEYS, localStore } from "../../../core/storage";
 
 export interface TabQueueViewProps {
 	queueState?: QueueState;
@@ -72,13 +72,25 @@ function formatUrlLabel(item: QueueItem): string {
 	}
 }
 
-async function sendQueueMessage(type: string, payload?: Record<string, unknown>) {
-	if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return;
+async function sendQueueMessage(
+	type: string,
+	payload?: Record<string, unknown>,
+): Promise<QueueState | null> {
+	if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return null;
 	try {
-		await chrome.runtime.sendMessage({ type, ...payload });
+		const response = (await chrome.runtime.sendMessage({ type, ...payload })) as
+			| { ok?: boolean; state?: unknown }
+			| undefined;
+		if (response?.ok && response.state) {
+			const parsed = QueueStateSchema.safeParse(response.state);
+			if (parsed.success) {
+				return parsed.data;
+			}
+		}
 	} catch {
 		// Background listener may not be active in standalone preview
 	}
+	return null;
 }
 
 export function TabQueueView({
@@ -101,16 +113,42 @@ export function TabQueueView({
 	useEffect(() => {
 		if (controlledState) return;
 		let active = true;
-		void localStore.getQueueState().then((loaded) => {
+		const loadState = async () => {
+			const fromBg = await sendQueueMessage("QUEUE_GET_STATE");
+			if (fromBg) {
+				if (active) setInternalState(fromBg);
+				return;
+			}
+			const loaded = await localStore.getQueueState();
 			if (active) setInternalState(loaded);
-		});
+		};
+		void loadState();
+		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+			return () => {
+				active = false;
+			};
+		}
+		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
+			if (areaName && areaName !== "local") return;
+			const change = changes[STORAGE_KEYS.queueState];
+			if (!change) return;
+			if (change.newValue !== undefined) {
+				const parsed = QueueStateSchema.safeParse(change.newValue);
+				if (parsed.success && active) {
+					setInternalState(parsed.data);
+					return;
+				}
+			}
+			void loadState();
+		};
+		chrome.storage.onChanged.addListener(listener);
 		return () => {
 			active = false;
+			chrome.storage.onChanged.removeListener(listener);
 		};
 	}, [controlledState]);
 
-	const commitState = async (next: QueueState) => {
-		await localStore.setQueueState(next);
+	const applyState = (next: QueueState) => {
 		if (!controlledState) setInternalState(next);
 		onQueueChange?.(next);
 	};
@@ -122,39 +160,54 @@ export function TabQueueView({
 			return;
 		}
 
-		const existingUrls = new Set(state.items.map((item) => item.url));
-		const now = new Date().toISOString();
-		const newItems: QueueItem[] = urls
-			.filter((url) => !existingUrls.has(url))
-			.map((url) => ({
-				id: crypto.randomUUID(),
-				url,
-				canonicalUrl: url,
-				company: "",
-				role: "",
-				atsPlatform: "custom",
-				tabId: null,
-				status: "pending",
-				reason: "",
-				updatedAt: now,
-			}));
-
-		if (newItems.length === 0) {
-			setToast({ message: "All pasted URLs are already in the queue.", variant: "warning" });
+		const updated = await sendQueueMessage("QUEUE_ADD_URLS", { urls });
+		if (updated) {
+			const addedCount = Math.max(0, updated.items.length - state.items.length);
+			applyState(updated);
+			if (addedCount === 0) {
+				setToast({ message: "All pasted URLs are already in the queue.", variant: "warning" });
+				return;
+			}
+			setUrlInput("");
+			setToast({
+				message: `Added ${addedCount} ${addedCount === 1 ? "job" : "jobs"} to queue.`,
+				variant: "success",
+			});
 			return;
 		}
 
-		const next: QueueState = {
-			...state,
-			items: [...state.items, ...newItems],
-			status: state.status === "completed" ? "idle" : state.status,
-		};
-		await commitState(next);
-		setUrlInput("");
-		setToast({
-			message: `Added ${newItems.length} ${newItems.length === 1 ? "job" : "jobs"} to queue.`,
-			variant: "success",
-		});
+		if (controlledState && onQueueChange) {
+			const existingUrls = new Set(state.items.map((item) => item.url));
+			const now = new Date().toISOString();
+			const newItems: QueueItem[] = urls
+				.filter((url) => !existingUrls.has(url))
+				.map((url) => ({
+					id: crypto.randomUUID(),
+					url,
+					canonicalUrl: url,
+					company: "",
+					role: "",
+					atsPlatform: "custom",
+					tabId: null,
+					status: "pending",
+					reason: "",
+					updatedAt: now,
+				}));
+			if (newItems.length === 0) {
+				setToast({ message: "All pasted URLs are already in the queue.", variant: "warning" });
+				return;
+			}
+			onQueueChange({
+				...state,
+				items: [...state.items, ...newItems],
+				status: state.status === "completed" ? "idle" : state.status,
+			});
+			setUrlInput("");
+			setToast({
+				message: `Added ${newItems.length} ${newItems.length === 1 ? "job" : "jobs"} to queue.`,
+				variant: "success",
+			});
+		}
 	};
 
 	const handleStart = async () => {
@@ -162,9 +215,8 @@ export function TabQueueView({
 			await onStart();
 			return;
 		}
-		const next: QueueState = { ...state, status: "running" };
-		await commitState(next);
-		await sendQueueMessage("QUEUE_START");
+		const updated = await sendQueueMessage("QUEUE_START");
+		if (updated) applyState(updated);
 	};
 
 	const handlePause = async () => {
@@ -172,9 +224,8 @@ export function TabQueueView({
 			await onPause();
 			return;
 		}
-		const next: QueueState = { ...state, status: "paused" };
-		await commitState(next);
-		await sendQueueMessage("QUEUE_PAUSE");
+		const updated = await sendQueueMessage("QUEUE_PAUSE");
+		if (updated) applyState(updated);
 	};
 
 	const handleResume = async () => {
@@ -182,9 +233,8 @@ export function TabQueueView({
 			await onResume();
 			return;
 		}
-		const next: QueueState = { ...state, status: "running" };
-		await commitState(next);
-		await sendQueueMessage("QUEUE_RESUME");
+		const updated = await sendQueueMessage("QUEUE_RESUME");
+		if (updated) applyState(updated);
 	};
 
 	const handleClear = async () => {
@@ -192,18 +242,25 @@ export function TabQueueView({
 			await onClear();
 			return;
 		}
-		const next = QueueStateSchema.parse({});
-		await commitState(next);
-		await sendQueueMessage("QUEUE_CLEAR");
-		setToast({ message: "Queue cleared.", variant: "success" });
+		const updated = await sendQueueMessage("QUEUE_CLEAR");
+		if (updated) {
+			applyState(updated);
+			setToast({ message: "Queue cleared.", variant: "success" });
+		}
 	};
 
 	const handleRemoveItem = async (id: string) => {
-		const next: QueueState = {
-			...state,
-			items: state.items.filter((item) => item.id !== id),
-		};
-		await commitState(next);
+		const updated = await sendQueueMessage("QUEUE_REMOVE_ITEM", { itemId: id });
+		if (updated) {
+			applyState(updated);
+			return;
+		}
+		if (controlledState && onQueueChange) {
+			onQueueChange({
+				...state,
+				items: state.items.filter((item) => item.id !== id),
+			});
+		}
 	};
 
 	const handleOpenTab = async (item: QueueItem) => {

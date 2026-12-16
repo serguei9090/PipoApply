@@ -156,6 +156,11 @@ export const QueueClearMessageSchema = z.object({
 	type: z.literal("QUEUE_CLEAR"),
 });
 
+export const QueueRemoveItemMessageSchema = z.object({
+	type: z.literal("QUEUE_REMOVE_ITEM"),
+	itemId: z.string().min(1),
+});
+
 export const QueueGetStateMessageSchema = z.object({
 	type: z.literal("QUEUE_GET_STATE"),
 });
@@ -201,6 +206,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	QueuePauseMessageSchema,
 	QueueResumeMessageSchema,
 	QueueClearMessageSchema,
+	QueueRemoveItemMessageSchema,
 	QueueGetStateMessageSchema,
 	OpenDashboardMessageSchema,
 	FillSingleFieldMessageSchema,
@@ -227,6 +233,7 @@ export type QueueStartMessage = z.infer<typeof QueueStartMessageSchema>;
 export type QueuePauseMessage = z.infer<typeof QueuePauseMessageSchema>;
 export type QueueResumeMessage = z.infer<typeof QueueResumeMessageSchema>;
 export type QueueClearMessage = z.infer<typeof QueueClearMessageSchema>;
+export type QueueRemoveItemMessage = z.infer<typeof QueueRemoveItemMessageSchema>;
 export type QueueGetStateMessage = z.infer<typeof QueueGetStateMessageSchema>;
 export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;

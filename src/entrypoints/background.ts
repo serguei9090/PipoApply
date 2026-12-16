@@ -26,7 +26,12 @@ import {
 	type TestAiConnectionMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import { QUEUE_ALARM_NAME, createTabQueueEngine } from "../core/queue";
+import {
+	QUEUE_ALARM_NAME,
+	QUEUE_TIMEOUT_ALARM_NAME,
+	createBackgroundQueueOrchestrator,
+	createTabQueueEngine,
+} from "../core/queue";
 import type {
 	ApplicationHistoryEntry,
 	DictionaryEntry,
@@ -44,6 +49,11 @@ import {
 const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
 const AI_PORT_NAME = "pipoapply-ai";
 const tabQueueEngine = createTabQueueEngine();
+const queueOrchestrator = createBackgroundQueueOrchestrator({
+	engine: tabQueueEngine,
+	scanTab: (tabId) => handleScanTab({ type: "SCAN_FRAME", tabId }),
+	forwardFillFrame: (message) => forwardToElectedFrame(message),
+});
 
 interface ElectedFrameRecord {
 	frameId: number;
@@ -109,7 +119,14 @@ async function getElectedFrameId(tabId: number): Promise<number> {
 	return map[String(tabId)]?.frameId ?? 0;
 }
 
+chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
+	if (changeInfo.status === "complete") {
+		void queueOrchestrator.handleTabUpdated(tabId, changeInfo);
+	}
+});
+
 chrome.tabs?.onRemoved?.addListener((tabId) => {
+	void queueOrchestrator.handleTabRemoved(tabId);
 	void (async () => {
 		if (!chrome.storage?.session) return;
 		const map = await getElectedFramesMap();
@@ -601,8 +618,8 @@ async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 }
 
 chrome.alarms?.onAlarm?.addListener((alarm) => {
-	if (alarm.name === QUEUE_ALARM_NAME) {
-		void tabQueueEngine.processNextAlarm();
+	if (alarm.name === QUEUE_ALARM_NAME || alarm.name === QUEUE_TIMEOUT_ALARM_NAME) {
+		void queueOrchestrator.handleAlarm(alarm.name);
 	}
 });
 
@@ -690,27 +707,31 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 					break;
 				}
 				case "QUEUE_ADD_URLS": {
-					sendResponse({ ok: true, state: await tabQueueEngine.addUrls(message.urls) });
+					sendResponse({ ok: true, state: await queueOrchestrator.addUrls(message.urls) });
 					break;
 				}
 				case "QUEUE_START": {
-					sendResponse({ ok: true, state: await tabQueueEngine.startQueue() });
+					sendResponse({ ok: true, state: await queueOrchestrator.startQueue() });
 					break;
 				}
 				case "QUEUE_PAUSE": {
-					sendResponse({ ok: true, state: await tabQueueEngine.pauseQueue() });
+					sendResponse({ ok: true, state: await queueOrchestrator.pauseQueue() });
 					break;
 				}
 				case "QUEUE_RESUME": {
-					sendResponse({ ok: true, state: await tabQueueEngine.resumeQueue() });
+					sendResponse({ ok: true, state: await queueOrchestrator.resumeQueue() });
 					break;
 				}
 				case "QUEUE_CLEAR": {
-					sendResponse({ ok: true, state: await tabQueueEngine.clearQueue() });
+					sendResponse({ ok: true, state: await queueOrchestrator.clearQueue() });
+					break;
+				}
+				case "QUEUE_REMOVE_ITEM": {
+					sendResponse({ ok: true, state: await queueOrchestrator.removeItem(message.itemId) });
 					break;
 				}
 				case "QUEUE_GET_STATE": {
-					sendResponse({ ok: true, state: await tabQueueEngine.getState() });
+					sendResponse({ ok: true, state: await queueOrchestrator.getState() });
 					break;
 				}
 				case "OPEN_DASHBOARD": {
@@ -719,9 +740,13 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 					sendResponse({ ok: true });
 					break;
 				}
-				case "FILL_PROGRESS":
-				case "FILL_COMPLETE": {
+				case "FILL_PROGRESS": {
 					// Broadcast from content script; side panel listens directly on chrome.runtime.onMessage.
+					sendResponse({ ok: true });
+					break;
+				}
+				case "FILL_COMPLETE": {
+					await queueOrchestrator.handleFillComplete(message, sender.tab?.id);
 					sendResponse({ ok: true });
 					break;
 				}

@@ -2,10 +2,12 @@ import { type AtsPlatform, type QueueItem, type QueueState, QueueStateSchema } f
 import { type LocalStore, localStore as defaultLocalStore } from "../storage/localStore";
 
 export const QUEUE_ALARM_NAME = "pipoapply-queue-next";
+export const QUEUE_TIMEOUT_ALARM_NAME = "pipoapply-queue-timeout";
 export const QUEUE_TAB_GROUP_TITLE = "PipoApply Queue";
 export const QUEUE_TAB_GROUP_COLOR = "blue" as const;
 export const MIN_COOLDOWN_MS = 3_000;
 export const MAX_COOLDOWN_MS = 8_000;
+export const DEFAULT_TAB_TIMEOUT_MS = 45_000;
 
 export type QueueTabGroupColor =
 	| "grey"
@@ -54,6 +56,12 @@ export interface QueueUrlInput {
 	atsPlatform?: AtsPlatform;
 }
 
+export interface QueueTabMetadata {
+	company?: string;
+	role?: string;
+	atsPlatform?: AtsPlatform;
+}
+
 export interface TabQueueEngineDeps {
 	store?: LocalStore;
 	chromeApi?: QueueChromeApi;
@@ -69,6 +77,8 @@ export interface TabQueueEngine {
 	pauseQueue(): Promise<QueueState>;
 	resumeQueue(): Promise<QueueState>;
 	clearQueue(): Promise<QueueState>;
+	removeItem(itemId: string): Promise<QueueState>;
+	markTabFilling(tabIdOrItemId: number | string, metadata?: QueueTabMetadata): Promise<QueueState>;
 	markTabNeedsUserCheck(tabIdOrItemId: number | string, reason: string): Promise<QueueState>;
 	markTabFilled(tabIdOrItemId: number | string): Promise<QueueState>;
 	processNextAlarm(): Promise<QueueState>;
@@ -379,6 +389,92 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		return emptyState;
 	}
 
+	async function removeItem(itemId: string): Promise<QueueState> {
+		const state = await store.getQueueState();
+		const idx = state.items.findIndex((item) => item.id === itemId);
+		if (idx === -1) {
+			return state;
+		}
+
+		const removedItem = state.items[idx];
+		const remainingItems = state.items.filter((item) => item.id !== itemId);
+
+		if (remainingItems.length === 0) {
+			await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+			const idleState: QueueState = {
+				...state,
+				items: [],
+				activeIndex: 0,
+				status: "idle",
+				nextRunAt: null,
+			};
+			await store.setQueueState(idleState);
+			await syncBadge(idleState);
+			return idleState;
+		}
+
+		const nextActiveIndex = Math.max(0, Math.min(state.activeIndex, remainingItems.length - 1));
+		const updatedState: QueueState = {
+			...state,
+			items: remainingItems,
+			activeIndex: nextActiveIndex,
+		};
+
+		const wasInFlight = removedItem?.status === "opening" || removedItem?.status === "filling";
+		if (wasInFlight && updatedState.status === "running") {
+			return scheduleNextPending(updatedState);
+		}
+
+		await store.setQueueState(updatedState);
+		await syncBadge(updatedState);
+		return updatedState;
+	}
+
+	async function markTabFilling(
+		tabIdOrItemId: number | string,
+		metadata?: QueueTabMetadata,
+	): Promise<QueueState> {
+		const state = await store.getQueueState();
+		const idx = findItemIndex(state.items, tabIdOrItemId);
+		if (idx === -1) {
+			return state;
+		}
+
+		const target = state.items[idx];
+		if (!target || target.status !== "opening") {
+			return state;
+		}
+
+		const timestamp = new Date(now()).toISOString();
+		const nextCompany = metadata?.company?.trim() || target.company;
+		const nextRole = metadata?.role?.trim() || target.role;
+		const nextAtsPlatform =
+			metadata?.atsPlatform && metadata.atsPlatform !== "custom"
+				? metadata.atsPlatform
+				: target.atsPlatform;
+
+		const updatedItems = state.items.map((item, i) =>
+			i === idx
+				? {
+						...item,
+						status: "filling" as const,
+						company: nextCompany,
+						role: nextRole,
+						atsPlatform: nextAtsPlatform,
+						reason: "",
+						updatedAt: timestamp,
+					}
+				: item,
+		);
+
+		const updatedState: QueueState = {
+			...state,
+			items: updatedItems,
+		};
+		await store.setQueueState(updatedState);
+		return updatedState;
+	}
+
 	async function markTabNeedsUserCheck(
 		tabIdOrItemId: number | string,
 		reason: string,
@@ -386,6 +482,11 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		const state = await store.getQueueState();
 		const idx = findItemIndex(state.items, tabIdOrItemId);
 		if (idx === -1) {
+			return state;
+		}
+
+		const target = state.items[idx];
+		if (!target || (target.status !== "opening" && target.status !== "filling")) {
 			return state;
 		}
 
@@ -419,6 +520,11 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		const state = await store.getQueueState();
 		const idx = findItemIndex(state.items, tabIdOrItemId);
 		if (idx === -1) {
+			return state;
+		}
+
+		const target = state.items[idx];
+		if (!target || (target.status !== "opening" && target.status !== "filling")) {
 			return state;
 		}
 
@@ -463,6 +569,8 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		pauseQueue,
 		resumeQueue,
 		clearQueue,
+		removeItem,
+		markTabFilling,
 		markTabNeedsUserCheck,
 		markTabFilled,
 		processNextAlarm,
