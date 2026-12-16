@@ -8,6 +8,8 @@ Provides extension appearance/behavior controls (theme, auto-logging, Shadow DOM
 - `SettingsView.tsx:SettingsViewProps` — props contract (`settings`, `onSettingsChange`, `onDataReloaded`).
 - `JsonBackupPanel.tsx:JsonBackupPanel` — card component for exporting a non-secret JSON backup file and importing/validating a backup JSON file.
 - `JsonBackupPanel.tsx:JsonBackupPanelProps` — props contract (`onImported`).
+- `QuarantineRecovery.tsx:STORAGE_KEY_LABELS`, `downloadQuarantineBackup` — display labels for storage keys and helper to download a quarantined JSON snapshot.
+- `QuarantineRecovery.tsx:QuarantineBanner`, `QuarantineBannerProps`, `QuarantineRecoverySection`, `QuarantineRecoverySectionProps` — alert banner and settings recovery section for inspecting, exporting, and dismissing quarantined storage snapshots.
 
 ## Invariants
 - Exported JSON backups exclude API keys (enforced by `exportBackupJson`).
