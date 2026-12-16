@@ -131,6 +131,12 @@ function detectAtsPlatform(url: string): AtsPlatform {
 		if (host.endsWith("lever.co")) return "lever";
 		if (host.endsWith("ashbyhq.com")) return "ashby";
 		if (host.endsWith("myworkdayjobs.com")) return "workday";
+		if (host.endsWith("icims.com")) return "icims";
+		if (host.endsWith("smartrecruiters.com")) return "smartrecruiters";
+		if (host.endsWith("bamboohr.com")) return "bamboohr";
+		if (host.endsWith("taleo.net")) return "taleo";
+		if (host === "ats.rippling.com" || host.endsWith(".ats.rippling.com")) return "rippling";
+		if (host.endsWith("workable.com")) return "workable";
 		return "custom";
 	} catch {
 		return "custom";

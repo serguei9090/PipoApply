@@ -119,6 +119,88 @@ export function extractJobKey(rawUrl: string): ExtractedJobIdentity {
 		return { atsPlatform: "workday", jobKey: "" };
 	}
 
+	// iCIMS: <tenant>.icims.com/jobs/<id>/...
+	if (host.endsWith("icims.com")) {
+		const jobsIdx = segments.findIndex((s) => s.toLowerCase() === "jobs");
+		const jobId = jobsIdx >= 0 ? segments[jobsIdx + 1] : undefined;
+		const tenant = host.split(".")[0] ?? "";
+		if (jobId) {
+			return { atsPlatform: "icims", jobKey: `icims:${tenant}/${jobId}` };
+		}
+		return { atsPlatform: "icims", jobKey: "" };
+	}
+
+	// SmartRecruiters: jobs.smartrecruiters.com/<org>/<id>-<slug> or /oneclick-ui/company/<org>/publication/<uuid>
+	if (host.endsWith("smartrecruiters.com")) {
+		const companyIdx = segments.findIndex((s) => s.toLowerCase() === "company");
+		if (companyIdx >= 0 && segments[companyIdx + 1]) {
+			const org = segments[companyIdx + 1]?.toLowerCase() ?? "";
+			const pubIdx = segments.findIndex((s) => s.toLowerCase() === "publication");
+			const jobId = pubIdx >= 0 ? segments[pubIdx + 1] : "";
+			return {
+				atsPlatform: "smartrecruiters",
+				jobKey: jobId ? `smartrecruiters:${org}/${jobId}` : "",
+			};
+		}
+		const org = segments[0]?.toLowerCase() ?? "";
+		const idMatch = (segments[1] ?? "").match(/^(\d+|[0-9a-f-]{8,})/i);
+		return {
+			atsPlatform: "smartrecruiters",
+			jobKey: org && idMatch?.[1] ? `smartrecruiters:${org}/${idMatch[1]}` : "",
+		};
+	}
+
+	// BambooHR: <tenant>.bamboohr.com/careers/<id> or /jobs/view.php?id=<id>
+	if (host.endsWith("bamboohr.com")) {
+		const tenant = host.split(".")[0] ?? "";
+		const careersIdx = segments.findIndex((s) => s.toLowerCase() === "careers");
+		const pathId = careersIdx >= 0 ? segments[careersIdx + 1] : undefined;
+		const jobId = pathId && /^\d+$/.test(pathId) ? pathId : (parsed.searchParams.get("id") ?? "");
+		return {
+			atsPlatform: "bamboohr",
+			jobKey: jobId ? `bamboohr:${tenant}/${jobId}` : "",
+		};
+	}
+
+	// Taleo: <tenant>.taleo.net/...?job=<id>
+	if (host.endsWith("taleo.net")) {
+		const tenant = host.split(".")[0] ?? "";
+		const jobId =
+			parsed.searchParams.get("job") ??
+			parsed.searchParams.get("requisition") ??
+			parsed.searchParams.get("reqId") ??
+			"";
+		return {
+			atsPlatform: "taleo",
+			jobKey: jobId ? `taleo:${tenant}/${jobId}` : "",
+		};
+	}
+
+	// Rippling: ats.rippling.com/(<locale>/)?<org>/jobs/<uuid>
+	if (host === "ats.rippling.com" || host.endsWith(".ats.rippling.com")) {
+		const jobsIdx = segments.findIndex((s) => s.toLowerCase() === "jobs");
+		const org = jobsIdx > 0 ? segments[jobsIdx - 1]?.toLowerCase() : undefined;
+		const jobId = jobsIdx >= 0 ? segments[jobsIdx + 1] : undefined;
+		return {
+			atsPlatform: "rippling",
+			jobKey: org && jobId ? `rippling:${org}/${jobId}` : "",
+		};
+	}
+
+	// Workable: apply.workable.com/<org>/j/<shortcode> or jobs.workable.com/view/<id>
+	if (host.endsWith("workable.com")) {
+		const jIdx = segments.findIndex((s) => s.toLowerCase() === "j");
+		if (jIdx > 0 && segments[jIdx + 1]) {
+			const org = segments[jIdx - 1]?.toLowerCase() ?? "";
+			return { atsPlatform: "workable", jobKey: `workable:${org}/${segments[jIdx + 1]}` };
+		}
+		const viewIdx = segments.findIndex((s) => s.toLowerCase() === "view");
+		if (viewIdx >= 0 && segments[viewIdx + 1]) {
+			return { atsPlatform: "workable", jobKey: `workable:${segments[viewIdx + 1]}` };
+		}
+		return { atsPlatform: "workable", jobKey: "" };
+	}
+
 	return { atsPlatform: "custom", jobKey: "" };
 }
 

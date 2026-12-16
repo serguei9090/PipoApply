@@ -37,7 +37,7 @@ import {
 	type ScanResultMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import type { DetectedField, FrameScanSummary } from "../core/schema";
+import { type DetectedField, ExtensionSettingsSchema, type FrameScanSummary } from "../core/schema";
 import { localStore } from "../core/storage";
 import { ContentOverlayController } from "./contentOverlay";
 
@@ -48,6 +48,7 @@ declare global {
 }
 
 const SCAN_PUSH_DEBOUNCE_MS = 450;
+const DEFAULT_SHOW_OVERLAY = ExtensionSettingsSchema.parse({}).showOverlay;
 
 export { shouldAutoLogApplication };
 
@@ -122,7 +123,8 @@ export function initContentScript(): void {
 	let lastScannedFields: DetectedField[] = [];
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
 	let isFilling = false;
-	let showOverlayEnabled = true;
+	let showOverlayEnabled = false;
+	let hasSettingsUpdateFromStorage = false;
 	let overlayDismissed = false;
 	let currentActiveVariantId: string | null = null;
 	let currentFrameId = 0;
@@ -143,7 +145,7 @@ export function initContentScript(): void {
 
 	const syncOverlayFromSummary = (summary: FrameScanSummary): void => {
 		if (!showOverlayEnabled) {
-			overlay.hide();
+			overlay.setEnabled(false);
 			return;
 		}
 		if (overlayDismissed || summary.fields.length === 0) return;
@@ -281,6 +283,7 @@ export function initContentScript(): void {
 			return { ok: false, error: "Could not insert drafted text." };
 		},
 	});
+	overlay.setEnabled(false);
 
 	const pushScanToSidePanel = (frameId = currentFrameId, tabId?: number) => {
 		if (isFilling) return;
@@ -453,6 +456,7 @@ export function initContentScript(): void {
 			]);
 
 			showOverlayEnabled = settings.showOverlay;
+			overlay.setEnabled(showOverlayEnabled);
 			const targetVariantId = message.variantId ?? profile.activeVariantId;
 			currentActiveVariantId = targetVariantId ?? profile.variants[0]?.id ?? null;
 			overlay.setVariants(
@@ -680,11 +684,15 @@ export function initContentScript(): void {
 			if (areaName !== "local") return;
 			if (changes.settings) {
 				const nextSettings = changes.settings.newValue as { showOverlay?: boolean } | undefined;
-				if (typeof nextSettings?.showOverlay === "boolean") {
-					showOverlayEnabled = nextSettings.showOverlay;
-					if (!showOverlayEnabled) {
-						overlay.hide();
-					} else if (!overlayDismissed && lastScannedFields.length > 0) {
+				const nextShowOverlay =
+					typeof nextSettings?.showOverlay === "boolean"
+						? nextSettings.showOverlay
+						: DEFAULT_SHOW_OVERLAY;
+				hasSettingsUpdateFromStorage = true;
+				showOverlayEnabled = nextShowOverlay;
+				overlay.setEnabled(showOverlayEnabled);
+				if (showOverlayEnabled && !overlayDismissed) {
+					if (lastScannedFields.length > 0) {
 						const filledCount = lastScannedFields.filter((f) => f.filled).length;
 						const attention = getAttentionSummary(lastScannedFields);
 						overlay.updateFillStatus(
@@ -693,6 +701,8 @@ export function initContentScript(): void {
 							attention.missingRequiredFields,
 							attention.uncertainFields,
 						);
+					} else {
+						syncOverlayFromSummary(buildEnrichedScan(0));
 					}
 				}
 			}
@@ -709,7 +719,10 @@ export function initContentScript(): void {
 				localStore.getSettings(),
 				syncProfileVariantsToOverlay(),
 			]);
-			showOverlayEnabled = settings.showOverlay;
+			if (!hasSettingsUpdateFromStorage) {
+				showOverlayEnabled = settings.showOverlay;
+				overlay.setEnabled(showOverlayEnabled);
+			}
 			if (!showOverlayEnabled || overlayDismissed) return;
 			const summary = buildEnrichedScan(currentFrameId);
 			syncOverlayFromSummary(summary);

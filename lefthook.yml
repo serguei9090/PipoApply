@@ -1,0 +1,10 @@
+# Cross-platform git hooks managed by Lefthook (https://lefthook.dev)
+# Installed automatically on `bun install` via the `prepare` script in package.json.
+pre-commit:
+  parallel: true
+  commands:
+    biome-check:
+      run: bunx biome check --staged --no-errors-on-unmatched
+    typecheck:
+      glob: "*.{ts,tsx}"
+      run: bun run lint

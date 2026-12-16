@@ -1,0 +1,96 @@
+{
+	"builtinAtsPortals": [
+		{
+			"platform": "greenhouse",
+			"label": "Greenhouse",
+			"hosts": ["greenhouse.io"],
+			"patterns": ["*://*.greenhouse.io/*"]
+		},
+		{
+			"platform": "lever",
+			"label": "Lever",
+			"hosts": ["lever.co"],
+			"patterns": ["*://*.lever.co/*"]
+		},
+		{
+			"platform": "ashby",
+			"label": "Ashby",
+			"hosts": ["ashbyhq.com"],
+			"patterns": ["*://*.ashbyhq.com/*"]
+		},
+		{
+			"platform": "workday",
+			"label": "Workday",
+			"hosts": ["myworkdayjobs.com"],
+			"patterns": ["*://*.myworkdayjobs.com/*"]
+		},
+		{
+			"platform": "icims",
+			"label": "iCIMS",
+			"hosts": ["icims.com"],
+			"patterns": ["*://*.icims.com/*"]
+		},
+		{
+			"platform": "smartrecruiters",
+			"label": "SmartRecruiters",
+			"hosts": ["smartrecruiters.com"],
+			"patterns": ["*://*.smartrecruiters.com/*"]
+		},
+		{
+			"platform": "bamboohr",
+			"label": "BambooHR",
+			"hosts": ["bamboohr.com"],
+			"patterns": ["*://*.bamboohr.com/*"]
+		},
+		{
+			"platform": "taleo",
+			"label": "Taleo",
+			"hosts": ["taleo.net"],
+			"patterns": ["*://*.taleo.net/*"]
+		},
+		{
+			"platform": "rippling",
+			"label": "Rippling",
+			"hosts": ["ats.rippling.com"],
+			"patterns": ["*://ats.rippling.com/*"]
+		},
+		{
+			"platform": "workable",
+			"label": "Workable",
+			"hosts": ["workable.com"],
+			"patterns": ["*://*.workable.com/*"]
+		}
+	],
+	"requiredAiOrigins": [
+		{
+			"id": "gemini",
+			"label": "Google Gemini",
+			"pattern": "https://generativelanguage.googleapis.com/*"
+		},
+		{
+			"id": "openrouter",
+			"label": "OpenRouter",
+			"pattern": "https://openrouter.ai/*"
+		},
+		{
+			"id": "openai",
+			"label": "OpenAI",
+			"pattern": "https://api.openai.com/*"
+		},
+		{
+			"id": "anthropic",
+			"label": "Anthropic",
+			"pattern": "https://api.anthropic.com/*"
+		},
+		{
+			"id": "ollama",
+			"label": "Ollama (Local)",
+			"pattern": "http://localhost:11434/*"
+		},
+		{
+			"id": "lmstudio",
+			"label": "LM Studio (Local)",
+			"pattern": "http://localhost:1234/*"
+		}
+	]
+}
