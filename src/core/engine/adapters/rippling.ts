@@ -121,6 +121,7 @@ export const ripplingAdapter: AtsAdapter = {
 			company,
 			role,
 			jobKey: jobId ? `rippling:${effectiveSlug ? `${effectiveSlug}/` : ""}${jobId}` : "",
+			jobDescription: fallback.jobDescription,
 		};
 	},
 

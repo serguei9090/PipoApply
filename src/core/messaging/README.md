@@ -4,15 +4,19 @@
 
 Runtime-validated Chrome extension message protocol connecting the background service worker, side panel, dashboard, and content scripts. Every message type is defined as a Zod schema and unified into a single discriminated union.
 
+See also [../README.md](../README.md), [../queue/README.md](../queue/README.md), [../../features/queue/README.md](../../features/queue/README.md), and [../../entrypoints/README.md](../../entrypoints/README.md).
+
 ## Interface
 
 All exports reside in `protocol.ts`:
 
 - **Frame Scanning & Filling**
   - `protocol.ts:ScanFrameMessageSchema` / `ScanFrameMessage` (`SCAN_FRAME`)
-  - `protocol.ts:ScanResultMessageSchema` / `ScanResultMessage` (`SCAN_RESULT`)
+  - `protocol.ts:ScanResultMessageSchema` / `ScanResultMessage` (`SCAN_RESULT`) — includes optional `editedFieldId` when triggered by a user edit
   - `protocol.ts:FillFrameMessageSchema` / `FillFrameMessage` (`FILL_FRAME`)
   - `protocol.ts:FillProgressMessageSchema` / `FillProgressMessage` (`FILL_PROGRESS`)
+  - `protocol.ts:FillCompletionStatusSchema` / `FillCompletionStatus`
+  - `protocol.ts:TruncatedFieldSchema` / `TruncatedField`
   - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`)
   - `protocol.ts:CancelFillMessageSchema` / `CancelFillMessage` (`CANCEL_FILL`)
   - `protocol.ts:FocusFieldMessageSchema` / `FocusFieldMessage` (`FOCUS_FIELD`)
@@ -20,7 +24,7 @@ All exports reside in `protocol.ts`:
   - `protocol.ts:ReadFieldValueMessageSchema` / `ReadFieldValueMessage` (`READ_FIELD_VALUE`)
   - `protocol.ts:ConfirmFieldReviewMessageSchema` / `ConfirmFieldReviewMessage` (`CONFIRM_FIELD_REVIEW`)
 - **Resume & Data Persistence**
-  - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`)
+  - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)
   - `protocol.ts:ResumeFileResponseSchema` / `ResumeFileResponse` (`RESUME_FILE_RESPONSE`)
   - `protocol.ts:SaveDictionaryEntryMessageSchema` / `SaveDictionaryEntryMessage` (`SAVE_DICTIONARY_ENTRY`)
   - `protocol.ts:LogApplicationMessageSchema` / `LogApplicationMessage` (`LOG_APPLICATION`)
@@ -44,7 +48,7 @@ All exports reside in `protocol.ts`:
 ## Invariants
 
 - Every message has a unique string literal `type` discriminator registered in `PipoMessageSchema`.
-- Shared domain enums and sub-schemas (`DetectedFieldSchema`, `FrameScanSummarySchema`, `AtsPlatformSchema`, `ApplicationStatusSchema`, `DictionaryFieldTypeSchema`, `AiProviderIdSchema`) are imported directly from `../schema` to prevent contract drift.
+- Shared domain enums and sub-schemas (`DetectedFieldSchema`, `FieldFillOutcomeSchema`, `FrameScanSummarySchema`, `AtsPlatformSchema`, `ApplicationStatusSchema`, `DictionaryFieldTypeSchema`, `AiProviderIdSchema`) are imported directly from `../schema` to prevent contract drift.
 
 ## Side Effects
 

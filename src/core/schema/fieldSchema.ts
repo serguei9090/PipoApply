@@ -66,6 +66,7 @@ export const FrameScanSummarySchema = z.object({
 	company: z.string().default(""),
 	role: z.string().default(""),
 	jobKey: z.string().default(""),
+	jobDescription: z.string().default(""),
 	fieldCount: z.number().int().nonnegative().default(0),
 	requiredCount: z.number().int().nonnegative().default(0),
 	hasFileInput: z.boolean().default(false),

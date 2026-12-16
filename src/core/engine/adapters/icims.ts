@@ -128,6 +128,7 @@ export const icimsAdapter: AtsAdapter = {
 			company,
 			role,
 			jobKey: jobId ? `icims:${effectiveTenant ? `${effectiveTenant}/` : ""}${jobId}` : "",
+			jobDescription: fallback.jobDescription,
 		};
 	},
 

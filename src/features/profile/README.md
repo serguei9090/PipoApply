@@ -4,8 +4,9 @@
 Domain feature module for editing and persisting the user's Master Candidate Profile used as the primary data source for ATS form autofill.
 
 ## Interface
-- `components/ProfileForm.tsx:ProfileForm` — master profile form with personal info, work authorization, application defaults, and sticky unsaved-changes bar.
-- `components/ProfileForm.tsx:ProfileFormProps` — props interface for `ProfileForm`.
+- `components/ProfileForm.tsx:ProfileForm` — `forwardRef` master profile form with personal info, work authorization, application defaults, dirty-state protection, external-update conflict banner, `beforeunload` guard, and sticky unsaved-changes bar.
+- `components/ProfileForm.tsx:ProfileFormHandle` — imperative ref handle (`{ save: () => Promise<boolean> }`) allowing parent navigation shells (`DashboardApp`) to save unsaved profile edits before switching sections.
+- `components/ProfileForm.tsx:ProfileFormProps` — props interface for `ProfileForm` (`profile`, `onSaved`, optional `onDirtyChange`).
 - `components/ExperienceList.tsx:ExperienceList` — work history list editor.
 - `components/EducationList.tsx:EducationList` — education history list editor.
 - `components/EeoSection.tsx:EeoSection` — local-only EEO disclosure fields.
@@ -13,10 +14,14 @@ Domain feature module for editing and persisting the user's Master Candidate Pro
 ## Invariants
 - `personal.fullName` stays derived from `firstName` and `lastName`.
 - Salary expectations stay mirrored between `applicationDefaults` and `workAuthorization`.
+- Dirty local edits in `ProfileForm` are never overwritten by external `profile` prop updates; instead, a conflict banner surfaces `Reload latest` and `Keep editing` actions.
+- Unsaved edits trigger `onDirtyChange(true)` for parent navigation guards and activate a browser `beforeunload` guard until saved or reset.
+- Save errors (`formatSaveError` handling `ZodError`, storage quota, and generic failures) keep local edits intact, show a persistent danger toast, and return `false` from `ProfileFormHandle.save()`.
 - EEO data is stored locally only and never sent to external AI providers.
 
 ## Side Effects
-- Persists `CandidateProfile` via `localStore.setProfile`.
+- Persists `CandidateProfile` via `localStore.setProfile` (with normalized experience bullets) and notifies `onSaved`.
+- Registers and removes a `window` `beforeunload` listener while unsaved edits exist, and reports dirty state via `onDirtyChange`.
 
 ## Verification
 ```bash

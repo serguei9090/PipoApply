@@ -115,6 +115,7 @@ export const workableAdapter: AtsAdapter = {
 			company,
 			role,
 			jobKey: jobId ? `workable:${effectiveSlug ? `${effectiveSlug}/` : ""}${jobId}` : "",
+			jobDescription: fallback.jobDescription,
 		};
 	},
 

@@ -12,12 +12,13 @@
 	"scripts": {
 		"dev": "vite",
 		"build": "vite build",
-		"build:extension": "node scripts/compile-extension.cjs",
+		"build:extension": "node scripts/compile-extension.js",
 		"lint": "tsc --noEmit",
 		"check": "biome check .",
 		"format": "biome check --write .",
 		"format:check": "biome format .",
-		"test": "bun test"
+		"test": "bun test",
+		"prepare": "lefthook install"
 	},
 	"dependencies": {
 		"lucide-react": "^0.511.0",
@@ -37,6 +38,7 @@
 		"@vitejs/plugin-react": "^4.5.2",
 		"esbuild": "^0.25.5",
 		"happy-dom": "^21.0.4",
+		"lefthook": "^2.3.3",
 		"tailwindcss": "^4.1.10",
 		"typescript": "^5.8.3",
 		"vite": "^6.3.5"

@@ -140,6 +140,7 @@ export const taleoAdapter: AtsAdapter = {
 			company,
 			role,
 			jobKey: jobId ? `taleo:${effectiveTenant ? `${effectiveTenant}/` : ""}${jobId}` : "",
+			jobDescription: fallback.jobDescription,
 		};
 	},
 

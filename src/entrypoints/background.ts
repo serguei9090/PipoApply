@@ -8,7 +8,7 @@ import {
 	structuredCompletion,
 	testConnection,
 } from "../core/ai";
-import { getAttentionSummary } from "../core/engine";
+import { MAX_JOB_DESCRIPTION_CHARS, getAttentionSummary } from "../core/engine";
 import { normalizeLabel } from "../core/engine/normalizeLabel";
 import {
 	type AskAiDraftMessage,
@@ -224,11 +224,15 @@ async function scanSingleFrame(tabId: number, frameId: number): Promise<FrameSca
 	try {
 		const response = (await chrome.tabs.sendMessage(
 			tabId,
-			{ type: "SCAN_FRAME", tabId } satisfies ScanFrameMessage,
+			{ type: "SCAN_FRAME", tabId, frameId } satisfies ScanFrameMessage,
 			{ frameId },
 		)) as ScanResultMessage | undefined;
 		if (response?.type === "SCAN_RESULT" && response.summary) {
-			return { ...response.summary, frameId };
+			return {
+				...response.summary,
+				frameId,
+				fields: response.summary.fields.map((field) => ({ ...field, frameId })),
+			};
 		}
 	} catch {
 		// Frame may not have content script loaded yet.
@@ -264,6 +268,7 @@ function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null 
 				isGenericLabel(winner.company) && topFrame.company ? topFrame.company : winner.company,
 			role: isGenericLabel(winner.role) && topFrame.role ? topFrame.role : winner.role,
 			jobKey: winner.jobKey || topFrame.jobKey,
+			jobDescription: winner.jobDescription || topFrame.jobDescription,
 		};
 	}
 
@@ -282,6 +287,7 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 				company: "",
 				role: "",
 				jobKey: "",
+				jobDescription: "",
 				fieldCount: 0,
 				requiredCount: 0,
 				hasFileInput: false,
@@ -331,6 +337,7 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 			company: "",
 			role: tab?.title ?? "",
 			jobKey: "",
+			jobDescription: "",
 			fieldCount: 0,
 			requiredCount: 0,
 			hasFileInput: false,
@@ -470,6 +477,14 @@ async function handleLogApplication(
 	const roleFingerprint = buildRoleFingerprint(message.company, message.role);
 	const now = new Date().toISOString();
 
+	const incomingJobDescription = (message.jobDescription ?? "")
+		.trim()
+		.slice(0, MAX_JOB_DESCRIPTION_CHARS);
+	const incomingMatchScore =
+		typeof message.matchScore === "number" && Number.isFinite(message.matchScore)
+			? Math.max(0, Math.min(100, Math.round(message.matchScore)))
+			: null;
+
 	const dup = findDuplicateApplication(
 		{
 			url: message.url,
@@ -484,12 +499,20 @@ async function handleLogApplication(
 		if (idx >= 0) {
 			const existing = history.entries[idx];
 			if (existing) {
+				const nextStatus =
+					existing.status === "submitted"
+						? "submitted"
+						: message.status === "archived" && existing.status !== "archived"
+							? existing.status
+							: message.status;
 				const updated: ApplicationHistoryEntry = {
 					...existing,
 					company: message.company || existing.company,
 					role: message.role || existing.role,
 					resumeVariantId: message.resumeVariantId ?? existing.resumeVariantId,
-					status: existing.status === "submitted" ? "submitted" : message.status,
+					status: nextStatus,
+					jobDescription: incomingJobDescription || existing.jobDescription,
+					matchScore: incomingMatchScore !== null ? incomingMatchScore : existing.matchScore,
 					updatedAt: now,
 				};
 				history.entries[idx] = updated;
@@ -513,6 +536,8 @@ async function handleLogApplication(
 		createdAt: now,
 		updatedAt: now,
 		notes: "",
+		jobDescription: incomingJobDescription,
+		matchScore: incomingMatchScore,
 	};
 
 	history.entries.unshift(entry);
@@ -520,7 +545,7 @@ async function handleLogApplication(
 	return { ok: true, entry };
 }
 
-async function handleUpdateApplicationStatus(
+export async function handleUpdateApplicationStatus(
 	message: UpdateApplicationStatusMessage,
 ): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
 	const history = await localStore.getHistory();
@@ -849,10 +874,20 @@ export function handleBackgroundMessage(
 				}
 				case "SCAN_RESULT": {
 					const targetTabId = sender.tab?.id ?? message.tabId;
-					await updateTabAttentionBadge(
-						targetTabId,
-						getAttentionSummary(message.summary.fields).attentionCount,
-					);
+					if (typeof targetTabId === "number") {
+						const electedMap = await getElectedFramesMap();
+						const elected = electedMap[String(targetTabId)];
+						const isNonElectedFrame =
+							elected !== undefined &&
+							typeof sender.frameId === "number" &&
+							elected.frameId !== sender.frameId;
+						if (!isNonElectedFrame) {
+							await updateTabAttentionBadge(
+								targetTabId,
+								getAttentionSummary(message.summary.fields).attentionCount,
+							);
+						}
+					}
 					sendResponse({ ok: true });
 					break;
 				}

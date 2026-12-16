@@ -120,6 +120,7 @@ export const bamboohrAdapter: AtsAdapter = {
 			company,
 			role,
 			jobKey: jobId ? `bamboohr:${effectiveTenant ? `${effectiveTenant}/` : ""}${jobId}` : "",
+			jobDescription: fallback.jobDescription,
 		};
 	},
 

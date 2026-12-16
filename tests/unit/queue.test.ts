@@ -313,6 +313,7 @@ function makeScanResult(overrides: Partial<ScanResultMessage["summary"]> = {}): 
 			company: "Acme Corp",
 			role: "Staff Engineer",
 			jobKey: "greenhouse:acme:1",
+			jobDescription: "",
 			fieldCount: 5,
 			requiredCount: 3,
 			hasFileInput: true,

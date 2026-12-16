@@ -58,6 +58,7 @@ function makeProfile(): CandidateProfile {
 function setupDomGlobals(): { win: Window; cleanup: () => void } {
 	const win = new Window({ url: "https://boards.greenhouse.io/acmecorp/jobs/4829102" });
 	const prev = {
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
 		window: globalThis.window,
 		document: globalThis.document,
 		navigator: globalThis.navigator,
@@ -67,7 +68,6 @@ function setupDomGlobals(): { win: Window; cleanup: () => void } {
 		Event: globalThis.Event,
 		CSSStyleSheet: globalThis.CSSStyleSheet,
 		matchMedia: globalThis.matchMedia,
-		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
 	};
 
 	Object.assign(globalThis, {

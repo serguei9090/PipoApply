@@ -1,4 +1,5 @@
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
+import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -6,6 +7,17 @@ import {
 	type FieldIdentity,
 	type PageMetadata,
 } from "./types";
+
+const LEVER_JD_MULTI_SELECTORS = [
+	'.section[data-qa="job-description"], .section[data-qa="closing-description"], .posting-requirements',
+	".section-wrapper .section",
+] as const;
+
+const LEVER_JD_SINGLE_SELECTORS = [
+	".posting-description",
+	'[data-qa="job-description"]',
+	".posting-page .content",
+] as const;
 
 const LEVER_NAME_MAP: Record<string, CanonicalFieldKey> = {
 	name: "fullName",
@@ -59,10 +71,19 @@ export const leverAdapter: AtsAdapter = {
 			urlCompany ||
 			fallback.company;
 
+		const jobDescription =
+			extractJobDescriptionBySelectors(doc, LEVER_JD_MULTI_SELECTORS, {
+				minLength: 30,
+				combineMultiple: true,
+			}) ||
+			extractJobDescriptionBySelectors(doc, LEVER_JD_SINGLE_SELECTORS, { minLength: 30 }) ||
+			fallback.jobDescription;
+
 		return {
 			company,
 			role,
 			jobKey: jobId ? `lever:${jobId}` : "",
+			jobDescription,
 		};
 	},
 

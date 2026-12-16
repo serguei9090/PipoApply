@@ -1,8 +1,8 @@
-const { execSync } = require("node:child_process");
-const fs = require("node:fs");
-const path = require("node:path");
+import { execSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
-const rootDir = path.resolve(__dirname, "..");
+const rootDir = path.resolve(import.meta.dirname, "..");
 const distDir = path.resolve(rootDir, "dist");
 
 console.log("Starting PipoApply MV3 extension build...");
@@ -24,11 +24,12 @@ try {
 		}
 	}
 
-	const pkg = require("../package.json");
-	const originRegistry = require("../src/core/permissions/originRegistry.json");
+	const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf-8"));
+	const originRegistry = JSON.parse(
+		fs.readFileSync(path.join(rootDir, "src/core/permissions/originRegistry.json"), "utf-8"),
+	);
 	const builtinAtsPatterns = originRegistry.builtinAtsPortals.flatMap((portal) => portal.patterns);
 	const requiredAiPatterns = originRegistry.requiredAiOrigins.map((origin) => origin.pattern);
-
 	const manifest = {
 		manifest_version: 3,
 		name: "PipoApply",

@@ -117,6 +117,7 @@ export const smartrecruitersAdapter: AtsAdapter = {
 			company,
 			role,
 			jobKey: jobId ? `smartrecruiters:${orgSlug ? `${orgSlug}/` : ""}${jobId}` : "",
+			jobDescription: fallback.jobDescription,
 		};
 	},
 

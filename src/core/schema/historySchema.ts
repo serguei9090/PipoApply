@@ -37,6 +37,8 @@ export const ApplicationHistoryEntrySchema = z.object({
 	createdAt: z.string(),
 	updatedAt: z.string(),
 	notes: z.string().default(""),
+	jobDescription: z.string().default(""),
+	matchScore: z.number().min(0).max(100).nullable().default(null),
 });
 
 export const HistoryStoreSchema = z.object({
