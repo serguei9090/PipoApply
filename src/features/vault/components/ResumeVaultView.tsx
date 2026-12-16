@@ -231,7 +231,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		<div className="space-y-5">
 			<PageHeader
 				title="Resume Vault"
-				subtitle="Manage role-tailored resumes and attached PDFs stored locally in IndexedDB."
+				subtitle="Manage role-tailored resumes and attached PDFs saved privately on this device."
 			/>
 
 			{toast ? (
@@ -280,7 +280,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			<ConfirmDialog
 				open={pendingDelete !== null}
 				title="Delete Resume Variant"
-				message={`Delete "${pendingDelete?.name ?? ""}" and its stored PDF blob? This cannot be undone.`}
+				message={`Delete "${pendingDelete?.name ?? ""}" and its attached PDF file? This cannot be undone.`}
 				confirmLabel="Delete"
 				onConfirm={handleConfirmDelete}
 				onCancel={() => setPendingDelete(null)}

@@ -3,7 +3,16 @@ import { useCallback, useEffect, useState } from "react";
 import { EmptyState, PageHeader } from "../../../components/common";
 import { Badge, Button, Card, Toast } from "../../../components/ui";
 
-const BUILTIN_HOSTS = ["*://*.greenhouse.io/*", "*://*.lever.co/*", "*://*.ashbyhq.com/*"];
+const BUILTIN_PLATFORMS = [
+	{ name: "Greenhouse", pattern: "*://*.greenhouse.io/*" },
+	{ name: "Lever", pattern: "*://*.lever.co/*" },
+	{ name: "Ashby", pattern: "*://*.ashbyhq.com/*" },
+	{ name: "Workday", pattern: "*://*.myworkdayjobs.com/*" },
+] as const;
+
+const BUILTIN_HOST_PATTERNS: ReadonlySet<string> = new Set(
+	BUILTIN_PLATFORMS.map((platform) => platform.pattern),
+);
 
 export function AllowedSitesView() {
 	const [origins, setOrigins] = useState<string[]>([]);
@@ -15,7 +24,7 @@ export function AllowedSitesView() {
 			return;
 		}
 		const perms = await chrome.permissions.getAll();
-		const granted = (perms.origins ?? []).filter((o) => !BUILTIN_HOSTS.includes(o));
+		const granted = (perms.origins ?? []).filter((o) => !BUILTIN_HOST_PATTERNS.has(o));
 		setOrigins(granted);
 	}, []);
 
@@ -36,16 +45,16 @@ export function AllowedSitesView() {
 		<div className="space-y-5">
 			<PageHeader
 				title="Allowed Sites"
-				subtitle="Manage optional host permissions granted to custom career domains."
+				subtitle="Manage the job boards PipoApply supports automatically and any custom career sites you have allowed."
 			/>
 
 			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
 
-			<Card header={<h2 className="text-sm font-semibold text-ink">Built-in ATS Portals</h2>}>
+			<Card header={<h2 className="text-sm font-semibold text-ink">Built-in Job Boards</h2>}>
 				<div className="flex flex-wrap gap-2">
-					{BUILTIN_HOSTS.map((host) => (
-						<Badge key={host} variant="primary">
-							{host}
+					{BUILTIN_PLATFORMS.map((platform) => (
+						<Badge key={platform.pattern} variant="primary">
+							{platform.name}
 						</Badge>
 					))}
 				</div>
