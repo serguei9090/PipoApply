@@ -612,3 +612,86 @@ describe("Workday step-change continuation guards", () => {
 		expect(controller.isActive()).toBe(false);
 	});
 });
+
+describe("Workday DOM distillation & data-automation-id regressions", () => {
+	test("propagates data-automation-id and resolves canonical keys even with randomized id and name", () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<label for="input-9941">Given</label>
+				<input
+					id="input-9941"
+					name="wd_rand_1"
+					data-automation-id="legalNameSection_firstName"
+					type="text"
+				/>
+				<label for="input-9942">Region</label>
+				<button
+					id="input-9942"
+					name="wd_rand_2"
+					type="button"
+					aria-haspopup="listbox"
+					data-automation-id="addressSection_countryRegion"
+				>
+					Select One
+				</button>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+		const summary = distillDom(doc, WORKDAY_URL);
+
+		const firstNameField = summary.fields.find((f) => f.id === "input-9941");
+		if (!firstNameField) throw new Error("Expected firstNameField");
+		expect(firstNameField.automationId).toBe("legalNameSection_firstName");
+		expect(workdayAdapter.resolveCanonicalKey(firstNameField)).toBe("firstName");
+
+		const stateField = summary.fields.find((f) => f.id === "input-9942");
+		if (!stateField) throw new Error("Expected stateField");
+		expect(stateField.automationId).toBe("addressSection_countryRegion");
+		expect(stateField.kind).toBe("combobox");
+		expect(stateField.filled).toBe(false);
+		expect(workdayAdapter.resolveCanonicalKey(stateField)).toBe("state");
+	});
+
+	test("hides Step 2 file input during Step 1 distillation and reads prefilled vs Select One comboboxes on workday.html", () => {
+		const { document } = loadFixture();
+		const step1Summary = distillDom(document, WORKDAY_URL);
+
+		expect(step1Summary.fields.some((f) => f.id === "file-upload-input-ref")).toBe(false);
+		expect(step1Summary.hasFileInput).toBe(false);
+
+		const stateField = step1Summary.fields.find((f) => f.id === "addressSection_countryRegion");
+		expect(stateField?.automationId).toBe("addressSection_countryRegion");
+		expect(stateField?.currentValue).toBe("");
+		expect(stateField?.filled).toBe(false);
+
+		const countryField = step1Summary.fields.find((f) => f.id === "countryDropdown");
+		expect(countryField?.automationId).toBe("countryDropdown");
+		expect(countryField?.currentValue).toBe("United States of America");
+		expect(countryField?.filled).toBe(true);
+
+		// Unhide Step 2 and hide Step 1 -> file input becomes visible
+		document.getElementById("step-1")?.setAttribute("hidden", "");
+		document.getElementById("step-2")?.removeAttribute("hidden");
+		const step2Summary = distillDom(document, WORKDAY_URL);
+		const resumeField = step2Summary.fields.find((f) => f.id === "file-upload-input-ref");
+		expect(resumeField).toBeDefined();
+		expect(resumeField?.automationId).toBe("file-upload-input-ref");
+		expect(step2Summary.hasFileInput).toBe(true);
+	});
+
+	test("excludes bare 'Start Date' on date inputs from noticePeriod", () => {
+		expect(
+			workdayAdapter.resolveCanonicalKey({
+				id: "workExperience-1--startDate",
+				name: "dateSectionMonth-input",
+				automationId: "dateSectionMonth-input",
+				label: "Start Date",
+				normalizedLabel: "start date",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "date",
+			}),
+		).toBeNull();
+	});
+});
