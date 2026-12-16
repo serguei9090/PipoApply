@@ -85,6 +85,7 @@ export function FieldAssistantCard({
 
 	const prevFilledRef = useRef<Map<string, boolean>>(new Map());
 	const lastFillGenRef = useRef<number>(fillGeneration);
+	const ignoreTransitionsUntilRef = useRef<number>(0);
 
 	const savedLabelSet = useMemo(() => {
 		const set = new Set<string>();
@@ -94,14 +95,20 @@ export function FieldAssistantCard({
 		return set;
 	}, [dictionaryEntries]);
 
-	// Track ONLY manual user edits (unfilled -> filled). Ignore transitions caused by Fill Page.
+	// Track ONLY manual user edits (unfilled -> filled). Ignore transitions during Fill Page and its 1.5s trailing scan window.
 	useEffect(() => {
-		const fillJustFinished = lastFillGenRef.current !== fillGeneration;
-		if (isAutoFilling || fillJustFinished) {
+		const now = Date.now();
+		if (isAutoFilling) {
+			ignoreTransitionsUntilRef.current = now + 1500;
+		} else if (lastFillGenRef.current !== fillGeneration) {
+			lastFillGenRef.current = fillGeneration;
+			ignoreTransitionsUntilRef.current = now + 1500;
+		}
+
+		if (isAutoFilling || now < ignoreTransitionsUntilRef.current) {
 			for (const field of fields) {
 				prevFilledRef.current.set(field.fieldId, field.filled);
 			}
-			lastFillGenRef.current = fillGeneration;
 			return;
 		}
 
@@ -142,15 +149,15 @@ export function FieldAssistantCard({
 		}
 	}
 
-	// Sort order: 1) Newly filled in this session (pinned to top!), 2) Required missing, 3) Optional unfilled.
+	// Sort order: 1) Empty required fields FIRST, 2) Newly manually-filled fields, 3) Optional empty fields.
 	primaryFields.sort((a, b) => {
-		const aNew = sessionTouchedIds.has(a.fieldId) && a.filled ? 0 : 1;
-		const bNew = sessionTouchedIds.has(b.fieldId) && b.filled ? 0 : 1;
-		if (aNew !== bNew) return aNew - bNew;
-
 		const aMissingReq = a.required && !a.filled ? 0 : 1;
 		const bMissingReq = b.required && !b.filled ? 0 : 1;
 		if (aMissingReq !== bMissingReq) return aMissingReq - bMissingReq;
+
+		const aNew = sessionTouchedIds.has(a.fieldId) && a.filled ? 0 : 1;
+		const bNew = sessionTouchedIds.has(b.fieldId) && b.filled ? 0 : 1;
+		if (aNew !== bNew) return aNew - bNew;
 
 		const aEmpty = !a.filled ? 0 : 1;
 		const bEmpty = !b.filled ? 0 : 1;
