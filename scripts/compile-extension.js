@@ -25,6 +25,11 @@ try {
 	}
 
 	const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf-8"));
+	const originRegistry = JSON.parse(
+		fs.readFileSync(path.join(rootDir, "src/core/permissions/originRegistry.json"), "utf-8"),
+	);
+	const builtinAtsPatterns = originRegistry.builtinAtsPortals.flatMap((portal) => portal.patterns);
+	const requiredAiPatterns = originRegistry.requiredAiOrigins.map((origin) => origin.pattern);
 	const manifest = {
 		manifest_version: 3,
 		name: "PipoApply",
@@ -63,27 +68,11 @@ try {
 			"alarms",
 			"scripting",
 		],
-		host_permissions: [
-			"*://*.greenhouse.io/*",
-			"*://*.lever.co/*",
-			"*://*.ashbyhq.com/*",
-			"*://*.myworkdayjobs.com/*",
-			"https://generativelanguage.googleapis.com/*",
-			"https://openrouter.ai/*",
-			"https://api.openai.com/*",
-			"https://api.anthropic.com/*",
-			"http://localhost:11434/*",
-			"http://localhost:1234/*",
-		],
+		host_permissions: [...builtinAtsPatterns, ...requiredAiPatterns],
 		optional_host_permissions: ["https://*/*"],
 		content_scripts: [
 			{
-				matches: [
-					"*://*.greenhouse.io/*",
-					"*://*.lever.co/*",
-					"*://*.ashbyhq.com/*",
-					"*://*.myworkdayjobs.com/*",
-				],
+				matches: builtinAtsPatterns,
 				js: ["content.js"],
 				all_frames: true,
 				run_at: "document_idle",
