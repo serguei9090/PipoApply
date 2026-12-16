@@ -962,7 +962,7 @@ export function SidePanelApp() {
 		<div className="flex min-h-screen flex-col bg-canvas text-ink">
 			<header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2.5">
 				<div className="flex flex-wrap items-center gap-2 min-w-0">
-					<span className="text-sm font-bold tracking-tight text-brand">PipoApply</span>
+					<h1 className="text-sm font-bold tracking-tight text-brand">PipoApply</h1>
 					<PrivacyBadge aiProvider={settings?.aiProvider} />
 				</div>
 				<div className="flex items-center gap-1">
@@ -1352,7 +1352,15 @@ export function SidePanelApp() {
 											</span>
 											<span className="font-mono text-ink-muted">{progressPct}%</span>
 										</div>
-										<div className="h-1.5 w-full overflow-hidden rounded-[var(--radius-full)] bg-subtle">
+										{/* biome-ignore lint/a11y/useFocusableInteractive: progressbar is a read-only status indicator */}
+										<div
+											role="progressbar"
+											aria-label="Autofill progress"
+											aria-valuenow={progressPct}
+											aria-valuemin={0}
+											aria-valuemax={100}
+											className="h-1.5 w-full overflow-hidden rounded-[var(--radius-full)] bg-subtle"
+										>
 											<div
 												className="h-full bg-brand transition-all"
 												style={{ width: `${progressPct}%` }}

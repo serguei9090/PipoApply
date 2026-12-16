@@ -64,6 +64,11 @@ export function EducationList({ items, onChange }: EducationListProps) {
 								<Button
 									variant="ghost"
 									size="sm"
+									aria-label={
+										item.school.trim()
+											? `Remove education ${idx + 1}: ${item.school.trim()}`
+											: `Remove education ${idx + 1}`
+									}
 									leftIcon={<Trash2 className="h-3.5 w-3.5" />}
 									onClick={() => handleRemove(item.id)}
 								>

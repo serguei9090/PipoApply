@@ -266,6 +266,7 @@ export function DashboardApp() {
 							<button
 								key={item.id}
 								type="button"
+								aria-current={active ? "page" : undefined}
 								onClick={() => handleSelectSection(item.id)}
 								className={`flex w-full items-center justify-between rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
 									active

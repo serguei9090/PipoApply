@@ -131,6 +131,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 			</Card>
 
 			<Input
+				aria-label="Search saved questions or answers"
 				placeholder="Search saved questions or answers..."
 				value={query}
 				onChange={(e) => setQuery(e.target.value)}

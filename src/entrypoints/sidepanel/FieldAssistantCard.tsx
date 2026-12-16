@@ -268,9 +268,9 @@ export function FieldAssistantCard({
 							type="button"
 							aria-label="Dismiss field prompt"
 							onClick={() => handleDismiss(field.fieldId)}
-							className="rounded p-0.5 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer"
+							className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded p-1 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 						>
-							<X className="h-3 w-3" />
+							<X className="h-3 w-3" aria-hidden="true" />
 						</button>
 					) : null}
 				</div>
@@ -439,14 +439,15 @@ export function FieldAssistantCard({
 				<div className="mt-2.5 border-t border-border pt-2">
 					<button
 						type="button"
+						aria-expanded={showSecondary}
 						onClick={() => setShowSecondary((prev) => !prev)}
-						className="flex w-full items-center justify-between text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
+						className="flex w-full items-center justify-between rounded text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 					>
 						<span>Show filled &amp; optional EEO ({secondaryFields.length})</span>
 						{showSecondary ? (
-							<ChevronDown className="h-3.5 w-3.5" />
+							<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
 						) : (
-							<ChevronRight className="h-3.5 w-3.5" />
+							<ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
 						)}
 					</button>
 					{showSecondary ? (

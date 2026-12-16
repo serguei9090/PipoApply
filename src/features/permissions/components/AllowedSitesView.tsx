@@ -123,6 +123,7 @@ export function AllowedSitesView() {
 								<Button
 									variant="ghost"
 									size="sm"
+									aria-label={`Revoke access for ${origin}`}
 									leftIcon={<Trash2 className="h-3.5 w-3.5" />}
 									onClick={() => void handleRevoke(origin)}
 								>

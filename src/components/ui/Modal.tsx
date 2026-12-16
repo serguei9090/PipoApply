@@ -12,37 +12,67 @@ export interface ModalProps {
 export function Modal({ open, title, onClose, footer, children }: ModalProps) {
 	const titleId = useId();
 	const dialogRef = useRef<HTMLDialogElement>(null);
+	const onCloseRef = useRef(onClose);
+	onCloseRef.current = onClose;
 
 	useEffect(() => {
 		if (!open) return;
-		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				event.preventDefault();
-				onClose();
+		const dialog = dialogRef.current;
+		if (!dialog) return;
+
+		const previousActive =
+			document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+		if (typeof dialog.showModal === "function") {
+			if (!dialog.open) {
+				dialog.showModal();
+			}
+		} else {
+			dialog.setAttribute("open", "");
+		}
+
+		if (!dialog.contains(document.activeElement)) {
+			dialog.focus();
+		}
+
+		const handleCancel = (event: Event) => {
+			event.preventDefault();
+			onCloseRef.current();
+		};
+
+		dialog.addEventListener("cancel", handleCancel);
+
+		return () => {
+			dialog.removeEventListener("cancel", handleCancel);
+			if (dialog.open) {
+				if (typeof dialog.close === "function") {
+					dialog.close();
+				} else {
+					dialog.removeAttribute("open");
+				}
+			}
+			if (previousActive?.isConnected) {
+				previousActive.focus();
 			}
 		};
-		window.addEventListener("keydown", handleKeyDown);
-		dialogRef.current?.focus();
-		return () => window.removeEventListener("keydown", handleKeyDown);
-	}, [open, onClose]);
+	}, [open]);
 
 	if (!open) return null;
 
 	return (
-		<div
-			className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+		<dialog
+			ref={dialogRef}
+			aria-modal="true"
+			aria-labelledby={titleId}
+			tabIndex={-1}
 			onMouseDown={(event) => {
-				if (event.target === event.currentTarget) onClose();
+				if (event.target === event.currentTarget) {
+					onCloseRef.current();
+				}
 			}}
+			className="m-auto w-[calc(100%-2rem)] max-w-md rounded-[var(--radius-lg)] border border-border bg-surface p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 		>
-			<dialog
-				ref={dialogRef}
-				open
-				aria-modal="true"
-				aria-labelledby={titleId}
-				tabIndex={-1}
-				className="relative m-auto w-full max-w-md rounded-[var(--radius-lg)] border border-border bg-surface p-0 shadow-[var(--shadow-overlay)] outline-none"
-			>
+			<div className="flex flex-col">
 				<div className="flex items-center justify-between border-b border-border px-4 py-3">
 					<h2 id={titleId} className="text-sm font-semibold text-ink">
 						{title}
@@ -51,9 +81,9 @@ export function Modal({ open, title, onClose, footer, children }: ModalProps) {
 						type="button"
 						onClick={onClose}
 						aria-label="Close dialog"
-						className="rounded p-1 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
+						className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 					>
-						<X className="h-4 w-4" />
+						<X className="h-4 w-4" aria-hidden="true" />
 					</button>
 				</div>
 				<div className="p-4 text-sm text-ink-secondary">{children}</div>
@@ -62,7 +92,7 @@ export function Modal({ open, title, onClose, footer, children }: ModalProps) {
 						{footer}
 					</div>
 				) : null}
-			</dialog>
-		</div>
+			</div>
+		</dialog>
 	);
 }

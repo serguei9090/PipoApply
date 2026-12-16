@@ -196,6 +196,7 @@ export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 				<div className="sm:col-span-2">
 					<Input
+						aria-label="Filter application history"
 						placeholder="Filter by company, role, URL, or ATS..."
 						value={query}
 						onChange={(e) => setQuery(e.target.value)}
