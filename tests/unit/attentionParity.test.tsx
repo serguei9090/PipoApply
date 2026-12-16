@@ -251,11 +251,8 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 		const { win, cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
 		const { createRoot } = await import("react-dom/client");
-
-		const { createRoot } = await import("react-dom/client");
 		const container = win.document.createElement("div");
 		win.document.body.appendChild(container);
-		const { createRoot } = await import("react-dom/client");
 		const root = createRoot(container as unknown as HTMLElement);
 
 		const initialFields: DetectedField[] = [
@@ -365,8 +362,6 @@ describe("ContentOverlayController unified count and dismissal persistence", () 
 	test("displays unified attention count and stays hidden after Dismiss across subsequent updates", async () => {
 		const { cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
-		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
-
 		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
 		const overlay = new ContentOverlayController({
 			onJumpToField: () => {},
