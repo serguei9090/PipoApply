@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, Eye, EyeOff, Lock, RefreshCw, XCircle } from "lucide-react";
+import { CircleCheck, CircleX, ExternalLink, Eye, EyeOff, Lock, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "../../../components/common";
 import { Button, Card, Input, Select, Toast } from "../../../components/ui";
@@ -446,9 +446,9 @@ export function AiProvidersView({
 									}`}
 								>
 									{testResult.ok ? (
-										<CheckCircle2 className="h-4 w-4 shrink-0" />
+										<CircleCheck className="h-4 w-4 shrink-0" />
 									) : (
-										<XCircle className="h-4 w-4 shrink-0" />
+										<CircleX className="h-4 w-4 shrink-0" />
 									)}
 									<span>{testResult.ok ? testResult.message : testResult.error}</span>
 								</output>

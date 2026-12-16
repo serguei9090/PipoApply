@@ -1,6 +1,6 @@
 import {
 	BookOpen,
-	CheckCircle2,
+	CircleCheck,
 	ExternalLink,
 	FileText,
 	FileUp,
@@ -773,7 +773,7 @@ export function SidePanelApp() {
 					variant="secondary"
 					size="sm"
 					disabled={!tabUrl || !isSupportedWebUrl(tabUrl) || currentStatus === "submitted"}
-					leftIcon={<CheckCircle2 className="h-3.5 w-3.5" />}
+					leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
 					onClick={handleMarkSubmitted}
 				>
 					Mark Submitted
