@@ -1,0 +1,321 @@
+import {
+	type FillCompleteMessage,
+	FillCompleteMessageSchema,
+	type FillFrameMessage,
+	type ScanResultMessage,
+} from "../messaging/protocol";
+import type { QueueItem, QueueState } from "../schema";
+import {
+	DEFAULT_TAB_TIMEOUT_MS,
+	QUEUE_ALARM_NAME,
+	QUEUE_TIMEOUT_ALARM_NAME,
+	type QueueChromeAlarmsApi,
+	type QueueUrlInput,
+	type TabQueueEngine,
+} from "./tabQueueEngine";
+
+export const DEFAULT_MAX_SCAN_RETRIES = 2;
+export const DEFAULT_SCAN_RETRY_DELAY_MS = 500;
+
+export interface BackgroundQueueOrchestratorDeps {
+	engine: TabQueueEngine;
+	scanTab: (tabId: number) => Promise<ScanResultMessage>;
+	forwardFillFrame: (message: FillFrameMessage) => Promise<unknown>;
+	alarms?: QueueChromeAlarmsApi;
+	tabTimeoutMs?: number;
+	maxScanRetries?: number;
+	scanRetryDelayMs?: number;
+	wait?: (ms: number) => Promise<void>;
+}
+
+export interface BackgroundQueueOrchestrator {
+	getState(): Promise<QueueState>;
+	addUrls(inputs: Array<string | QueueUrlInput>): Promise<QueueState>;
+	startQueue(): Promise<QueueState>;
+	pauseQueue(): Promise<QueueState>;
+	resumeQueue(): Promise<QueueState>;
+	clearQueue(): Promise<QueueState>;
+	removeItem(itemId: string): Promise<QueueState>;
+	handleTabUpdated(tabId: number, changeInfo: { status?: string }): Promise<void>;
+	handleTabRemoved(tabId: number): Promise<void>;
+	handleFillComplete(message: FillCompleteMessage, senderTabId?: number): Promise<void>;
+	handleAlarm(alarmName: string): Promise<void>;
+}
+
+function getDefaultAlarmsApi(): QueueChromeAlarmsApi {
+	return {
+		create: (name, info) => chrome.alarms?.create(name, info),
+		clear: (name) =>
+			chrome.alarms ? (name ? chrome.alarms.clear(name) : chrome.alarms.clear()) : false,
+	};
+}
+
+function defaultWait(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function findInFlightItem(state: QueueState): QueueItem | undefined {
+	const active = state.items[state.activeIndex];
+	if (active && (active.status === "opening" || active.status === "filling")) {
+		return active;
+	}
+	return state.items.find((item) => item.status === "opening" || item.status === "filling");
+}
+
+function formatMissingFieldsReason(message: FillCompleteMessage): string {
+	const labels = message.missingFields
+		.map((field) => field.label.trim() || field.name.trim() || field.id)
+		.filter(Boolean);
+	const count = message.missingFields.length;
+	if (labels.length === 0) {
+		return `Missing ${count} required ${count === 1 ? "field" : "fields"}`;
+	}
+	const preview = labels.slice(0, 3).join(", ");
+	const suffix = labels.length > 3 ? ", ..." : "";
+	return `Missing required fields (${count}): ${preview}${suffix}`;
+}
+
+export function createBackgroundQueueOrchestrator(
+	deps: BackgroundQueueOrchestratorDeps,
+): BackgroundQueueOrchestrator {
+	const { engine, scanTab, forwardFillFrame } = deps;
+	const alarms = deps.alarms ?? getDefaultAlarmsApi();
+	const tabTimeoutMs = deps.tabTimeoutMs ?? DEFAULT_TAB_TIMEOUT_MS;
+	const maxScanRetries = deps.maxScanRetries ?? DEFAULT_MAX_SCAN_RETRIES;
+	const scanRetryDelayMs = deps.scanRetryDelayMs ?? DEFAULT_SCAN_RETRY_DELAY_MS;
+	const wait = deps.wait ?? defaultWait;
+
+	// Prevents concurrent duplicate tabs.onUpdated("complete") scans for the same opening tab.
+	const processingTabIds = new Set<number>();
+
+	async function armTimeoutAlarm(): Promise<void> {
+		await alarms.create(QUEUE_TIMEOUT_ALARM_NAME, {
+			delayInMinutes: tabTimeoutMs / 60_000,
+		});
+	}
+
+	async function clearTimeoutAlarm(): Promise<void> {
+		await alarms.clear(QUEUE_TIMEOUT_ALARM_NAME);
+	}
+
+	async function syncTimeoutAlarmForState(state: QueueState): Promise<void> {
+		const inFlight = findInFlightItem(state);
+		if (state.status === "running" && inFlight) {
+			await armTimeoutAlarm();
+		} else {
+			await clearTimeoutAlarm();
+		}
+	}
+
+	async function isTabStillOpening(tabId: number): Promise<boolean> {
+		const state = await engine.getState();
+		return state.items.some((item) => item.tabId === tabId && item.status === "opening");
+	}
+
+	async function handleFillComplete(
+		message: FillCompleteMessage,
+		senderTabId?: number,
+	): Promise<void> {
+		const tabId =
+			typeof message.tabId === "number"
+				? message.tabId
+				: typeof senderTabId === "number"
+					? senderTabId
+					: null;
+		if (tabId === null) {
+			return;
+		}
+
+		const state = await engine.getState();
+		const item = state.items.find((entry) => entry.tabId === tabId);
+		if (!item || (item.status !== "opening" && item.status !== "filling")) {
+			return;
+		}
+
+		let nextState: QueueState;
+		if (message.error) {
+			nextState = await engine.markTabNeedsUserCheck(tabId, message.error);
+		} else if (message.hasCaptcha) {
+			nextState = await engine.markTabNeedsUserCheck(tabId, "CAPTCHA detected");
+		} else if (message.cancelled) {
+			nextState = await engine.markTabNeedsUserCheck(tabId, "Autofill cancelled");
+		} else if (message.missingFields.length > 0) {
+			nextState = await engine.markTabNeedsUserCheck(tabId, formatMissingFieldsReason(message));
+		} else {
+			nextState = await engine.markTabFilled(tabId);
+		}
+
+		await syncTimeoutAlarmForState(nextState);
+	}
+
+	async function handleTabUpdated(tabId: number, changeInfo: { status?: string }): Promise<void> {
+		if (changeInfo.status !== "complete") {
+			return;
+		}
+		if (processingTabIds.has(tabId)) {
+			return;
+		}
+		if (!(await isTabStillOpening(tabId))) {
+			return;
+		}
+
+		processingTabIds.add(tabId);
+		try {
+			let scanResult = await scanTab(tabId);
+			let attempt = 0;
+
+			while (
+				!scanResult.summary.hasCaptcha &&
+				scanResult.summary.fieldCount === 0 &&
+				attempt < maxScanRetries
+			) {
+				attempt += 1;
+				if (scanRetryDelayMs > 0) {
+					await wait(scanRetryDelayMs);
+				}
+				if (!(await isTabStillOpening(tabId))) {
+					return;
+				}
+				scanResult = await scanTab(tabId);
+			}
+
+			if (!(await isTabStillOpening(tabId))) {
+				return;
+			}
+
+			const { summary } = scanResult;
+			if (summary.hasCaptcha) {
+				const nextState = await engine.markTabNeedsUserCheck(tabId, "CAPTCHA detected");
+				await syncTimeoutAlarmForState(nextState);
+				return;
+			}
+
+			if (summary.fieldCount === 0) {
+				const nextState = await engine.markTabNeedsUserCheck(
+					tabId,
+					"No fillable form fields detected",
+				);
+				await syncTimeoutAlarmForState(nextState);
+				return;
+			}
+
+			const fillingState = await engine.markTabFilling(tabId, {
+				company: summary.company,
+				role: summary.role,
+				atsPlatform: summary.atsPlatform,
+			});
+			await syncTimeoutAlarmForState(fillingState);
+
+			const fillMessage: FillFrameMessage = {
+				type: "FILL_FRAME",
+				tabId,
+				frameId: summary.frameId,
+				variantId: null,
+				overwriteExisting: false,
+			};
+
+			try {
+				const response = await forwardFillFrame(fillMessage);
+				const parsedComplete = FillCompleteMessageSchema.safeParse(response);
+				if (parsedComplete.success) {
+					await handleFillComplete(parsedComplete.data, tabId);
+				}
+			} catch (err) {
+				const reason = err instanceof Error ? err.message : "Failed to start autofill on tab";
+				const nextState = await engine.markTabNeedsUserCheck(tabId, reason);
+				await syncTimeoutAlarmForState(nextState);
+			}
+		} finally {
+			processingTabIds.delete(tabId);
+		}
+	}
+
+	async function handleTabRemoved(tabId: number): Promise<void> {
+		const state = await engine.getState();
+		const item = state.items.find((entry) => entry.tabId === tabId);
+		if (!item || (item.status !== "opening" && item.status !== "filling")) {
+			return;
+		}
+		const nextState = await engine.markTabNeedsUserCheck(
+			tabId,
+			"Tab closed before autofill completed",
+		);
+		await syncTimeoutAlarmForState(nextState);
+	}
+
+	async function handleTimeoutAlarm(): Promise<void> {
+		const state = await engine.getState();
+		const inFlight = findInFlightItem(state);
+		if (!inFlight) {
+			await clearTimeoutAlarm();
+			return;
+		}
+		const reason =
+			inFlight.status === "opening"
+				? "Timed out waiting for job page to load"
+				: "Timed out waiting for autofill to complete";
+		const nextState = await engine.markTabNeedsUserCheck(inFlight.id, reason);
+		await syncTimeoutAlarmForState(nextState);
+	}
+
+	async function handleAlarm(alarmName: string): Promise<void> {
+		if (alarmName === QUEUE_ALARM_NAME) {
+			const nextState = await engine.processNextAlarm();
+			await syncTimeoutAlarmForState(nextState);
+			return;
+		}
+		if (alarmName === QUEUE_TIMEOUT_ALARM_NAME) {
+			await handleTimeoutAlarm();
+		}
+	}
+
+	async function getState(): Promise<QueueState> {
+		return engine.getState();
+	}
+
+	async function addUrls(inputs: Array<string | QueueUrlInput>): Promise<QueueState> {
+		return engine.addUrls(inputs);
+	}
+
+	async function startQueue(): Promise<QueueState> {
+		const nextState = await engine.startQueue();
+		await syncTimeoutAlarmForState(nextState);
+		return nextState;
+	}
+
+	async function pauseQueue(): Promise<QueueState> {
+		await clearTimeoutAlarm();
+		return engine.pauseQueue();
+	}
+
+	async function resumeQueue(): Promise<QueueState> {
+		const nextState = await engine.resumeQueue();
+		await syncTimeoutAlarmForState(nextState);
+		return nextState;
+	}
+
+	async function clearQueue(): Promise<QueueState> {
+		await clearTimeoutAlarm();
+		return engine.clearQueue();
+	}
+
+	async function removeItem(itemId: string): Promise<QueueState> {
+		const nextState = await engine.removeItem(itemId);
+		await syncTimeoutAlarmForState(nextState);
+		return nextState;
+	}
+
+	return {
+		getState,
+		addUrls,
+		startQueue,
+		pauseQueue,
+		resumeQueue,
+		clearQueue,
+		removeItem,
+		handleTabUpdated,
+		handleTabRemoved,
+		handleFillComplete,
+		handleAlarm,
+	};
+}
