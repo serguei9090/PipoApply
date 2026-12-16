@@ -1049,3 +1049,303 @@ describe("normalizeLabel", () => {
 		expect(normalizeLabel).toBe(normalizeLabelFromLeaf);
 	});
 });
+
+describe("word-boundary matching & scoped combobox lookups", () => {
+	test("selects exact Male radio even when Female appears earlier and rejects substring-only radio collisions", async () => {
+		const url = "https://example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset>
+						<legend>Gender</legend>
+						<label><input type="radio" name="gender" value="Female" /> Female</label>
+						<label><input type="radio" name="gender" value="Male" /> Male</label>
+					</fieldset>
+					<fieldset>
+						<legend>Will you now or in the future require sponsorship?</legend>
+						<label><input type="radio" name="sponsorship" value="Non-applicable" /> Non-applicable</label>
+						<label><input type="radio" name="sponsorship" value="Unknown" /> Unknown</label>
+						<label><input type="radio" name="sponsorship" value="No" /> No</label>
+					</fieldset>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const profile = CandidateProfileSchema.parse({
+			workAuthorization: { requiresSponsorship: false },
+			eeo: { gender: "Male" },
+		});
+
+		const result = await fillForm(doc, url, { profile, delayRangeMs: [0, 0] });
+		expect(result.filledCount).toBe(2);
+
+		const checkedGender = doc.querySelector<HTMLInputElement>('input[name="gender"]:checked');
+		const checkedSponsorship = doc.querySelector<HTMLInputElement>(
+			'input[name="sponsorship"]:checked',
+		);
+		expect(checkedGender?.value).toBe("Male");
+		expect(checkedSponsorship?.value).toBe("No");
+
+		// Whole-word fallback matches "No, I do not require sponsorship" while skipping Non-applicable/Unknown
+		const win2 = new Window({ url });
+		win2.document.write(`
+			<html><body>
+				<form>
+					<fieldset>
+						<legend>Gender</legend>
+						<label><input type="radio" name="gender" value="Female" /> Female</label>
+						<label><input type="radio" name="gender" value="Other" /> Other</label>
+					</fieldset>
+					<fieldset>
+						<legend>Will you now or in the future require sponsorship?</legend>
+						<label><input type="radio" name="sponsorship" value="na" /> Non-applicable</label>
+						<label><input type="radio" name="sponsorship" value="unk" /> Unknown</label>
+						<label><input type="radio" name="sponsorship" value="no_spon" /> No, I do not require sponsorship</label>
+					</fieldset>
+				</form>
+			</body></html>
+		`);
+		const doc2 = win2.document as unknown as Document;
+
+		const result2 = await fillForm(doc2, url, { profile, delayRangeMs: [0, 0] });
+		expect(doc2.querySelector<HTMLInputElement>('input[name="gender"]:checked')).toBeNull();
+		expect(doc2.querySelector<HTMLInputElement>('input[name="sponsorship"]:checked')?.value).toBe(
+			"no_spon",
+		);
+		expect(result2.outcomes.find((o) => o.label === "Gender")?.status).toBe("needs_manual");
+	});
+
+	test("native select enforces word-boundary fallback and rejects substring collisions", async () => {
+		const url = "https://example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="gender_sel">Gender</label>
+					<select id="gender_sel" name="gender">
+						<option value="">Select...</option>
+						<option value="female">Female</option>
+						<option value="other">Other</option>
+					</select>
+
+					<label for="spon_sel">Will you now or in the future require sponsorship?</label>
+					<select id="spon_sel" name="sponsorship">
+						<option value="">Select...</option>
+						<option value="na">Non-applicable</option>
+						<option value="unk">Unknown</option>
+						<option value="no_spon">No, I do not require sponsorship</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const profile = CandidateProfileSchema.parse({
+			workAuthorization: { requiresSponsorship: false },
+			eeo: { gender: "Male" },
+		});
+
+		const result = await fillForm(doc, url, { profile, delayRangeMs: [0, 0] });
+		expect((doc.getElementById("gender_sel") as HTMLSelectElement).value).toBe("");
+		expect((doc.getElementById("spon_sel") as HTMLSelectElement).value).toBe("no_spon");
+		expect(result.outcomes.find((o) => o.label === "Gender")?.status).toBe("needs_manual");
+	});
+
+	test("combobox rejects unanchored substring collisions and matches whole-word labels", async () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="gender-combo" role="combobox" aria-controls="gender-list" />
+					<div id="gender-list" role="listbox">
+						<div role="option">Female</div>
+						<div role="option">Decline to self-identify</div>
+					</div>
+				</div>
+				<div class="select__container">
+					<input id="spon-combo" role="combobox" aria-controls="spon-list" />
+					<div id="spon-list" role="listbox">
+						<div role="option">Non-applicable</div>
+						<div role="option">Unknown</div>
+						<div role="option">No, I do not require sponsorship</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const genderRes = await fillCombobox(
+			doc.getElementById("gender-combo") as HTMLElement,
+			"Male",
+			{
+				timeoutMs: 100,
+			},
+		);
+		expect(genderRes.status).toBe("needs_manual");
+
+		const sponRes = await fillCombobox(doc.getElementById("spon-combo") as HTMLElement, "No", {
+			timeoutMs: 100,
+		});
+		expect(sponRes.status).toBe("filled");
+		expect(sponRes.matchedText).toBe("No, I do not require sponsorship");
+		expect(sponRes.confidence).toBe(0.9);
+	});
+
+	test("location preferFirstMatch refuses zero-score options and preserves location token expansion", async () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="select__container">
+						<label for="loc-unmatched">Location</label>
+						<input id="loc-unmatched" role="combobox" aria-controls="loc-unmatched-list" />
+						<div id="loc-unmatched-list" role="listbox">
+							<div role="option">Austin, Texas</div>
+							<div role="option">Seattle, Washington</div>
+						</div>
+					</div>
+					<div class="select__container">
+						<label for="loc-zero-first">Location Zero First</label>
+						<input id="loc-zero-first" role="combobox" aria-controls="loc-zero-first-list" />
+						<div id="loc-zero-first-list" role="listbox">
+							<div role="option">Austin, Texas</div>
+							<div role="option">Miami, Florida, United States</div>
+						</div>
+					</div>
+					<div class="select__container">
+						<label for="loc-expanded">Location Expanded</label>
+						<input id="loc-expanded" role="combobox" aria-controls="loc-expanded-list" />
+						<div id="loc-expanded-list" role="listbox">
+							<div role="option">Miami, Florida, United States</div>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const unmatchedRes = await fillCombobox(
+			doc.getElementById("loc-unmatched") as HTMLElement,
+			"Miami, FL, United States",
+			{ timeoutMs: 100, preferFirstMatch: true },
+		);
+		expect(unmatchedRes.status).toBe("needs_manual");
+		expect(unmatchedRes.confidence).toBe(0);
+
+		// When option[0] has score 0 even though option[1] has a sub-threshold positive score, preferFirstMatch must not pick option[0]
+		const zeroFirstRes = await fillCombobox(
+			doc.getElementById("loc-zero-first") as HTMLElement,
+			"Miami, FL",
+			{ timeoutMs: 100, preferFirstMatch: true },
+		);
+		expect(zeroFirstRes.status).toBe("needs_manual");
+
+		// Location token expansion ("FL" -> "Florida") still matches cleanly without preferFirstMatch
+		const expandedRes = await fillCombobox(
+			doc.getElementById("loc-expanded") as HTMLElement,
+			"Miami, FL, United States",
+			{ timeoutMs: 100, preferFirstMatch: false },
+		);
+		expect(expandedRes.status).toBe("filled");
+		expect(expandedRes.matchedText).toBe("Miami, Florida, United States");
+
+		// Positive-scoring first option is still accepted under preferFirstMatch
+		const positiveFirstRes = await fillCombobox(
+			doc.getElementById("loc-expanded") as HTMLElement,
+			"Miami, FL",
+			{ timeoutMs: 100, preferFirstMatch: true },
+		);
+		expect(positiveFirstRes.status).toBe("filled");
+		expect(positiveFirstRes.matchedText).toBe("Miami, Florida, United States");
+	});
+
+	test("isolates comboboxes from pre-existing options while supporting multi-ID aria-controls, aria-labelledby, and body portals", async () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<div id="other-combo-wrap">
+					<input id="other-combo" role="combobox" aria-controls="other-list" />
+					<div id="other-list" role="listbox">
+						<div role="option">United States</div>
+					</div>
+				</div>
+
+				<div id="empty-combo-wrap">
+					<input id="empty-combo" role="combobox" aria-controls="empty-list" />
+					<div id="empty-list" role="listbox"></div>
+				</div>
+
+				<div id="multi-id-wrap">
+					<input id="multi-id-combo" role="combobox" aria-controls="multi-status multi-list" />
+					<div id="multi-status" role="status">1 result</div>
+					<div id="multi-list" role="listbox">
+						<div role="option">Canada</div>
+					</div>
+				</div>
+
+				<div id="labelled-wrap">
+					<label id="country-lbl" for="labelled-combo">Country</label>
+					<input id="labelled-combo" role="combobox" />
+				</div>
+				<div role="listbox" aria-labelledby="country-lbl">
+					<div role="option">United Kingdom</div>
+				</div>
+
+				<div id="portal-wrap">
+					<input id="portal-combo" role="combobox" />
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		// 1. Empty combobox must NOT leak "United States" from other-list
+		const isolatedRes = await fillCombobox(
+			doc.getElementById("empty-combo") as HTMLElement,
+			"United States",
+			{ timeoutMs: 40 },
+		);
+		expect(isolatedRes.status).toBe("needs_manual");
+
+		// 2. Multi-ID aria-controls resolves options from the second referenced ID
+		const multiRes = await fillCombobox(
+			doc.getElementById("multi-id-combo") as HTMLElement,
+			"Canada",
+			{ timeoutMs: 100 },
+		);
+		expect(multiRes.status).toBe("filled");
+		expect(multiRes.matchedText).toBe("Canada");
+
+		// 3. Matching aria-labelledby listbox resolves options
+		const labelledRes = await fillCombobox(
+			doc.getElementById("labelled-combo") as HTMLElement,
+			"United Kingdom",
+			{ timeoutMs: 100 },
+		);
+		expect(labelledRes.status).toBe("filled");
+		expect(labelledRes.matchedText).toBe("United Kingdom");
+
+		// 4. Newly mounted portal at document.body resolves on click while ignoring pre-existing options
+		const portalInput = doc.getElementById("portal-combo") as HTMLElement;
+		let portalClicked = "";
+		portalInput.addEventListener("click", () => {
+			const portal = doc.createElement("div");
+			portal.setAttribute("role", "listbox");
+			const opt = doc.createElement("div");
+			opt.setAttribute("role", "option");
+			opt.textContent = "Germany";
+			opt.addEventListener("click", () => {
+				portalClicked = "Germany";
+			});
+			portal.appendChild(opt);
+			doc.body.appendChild(portal);
+		});
+
+		const portalRes = await fillCombobox(portalInput, "Germany", { timeoutMs: 100 });
+		expect(portalRes.status).toBe("filled");
+		expect(portalRes.matchedText).toBe("Germany");
+		expect(portalClicked).toBe("Germany");
+	});
+});
+

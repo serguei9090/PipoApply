@@ -1,6 +1,6 @@
 import type { CandidateProfile, DetectedField, DictionaryEntry, FillSource } from "../schema";
 import type { CanonicalFieldKey } from "./adapters/types";
-import { fillCombobox } from "./comboboxFiller";
+import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
 import { getWindow } from "./domUtils";
@@ -132,11 +132,11 @@ function selectBestOption(select: HTMLSelectElement, targetValue: string): strin
 			normalizeLabel(opt.textContent ?? "") === normTarget ||
 			normalizeLabel(opt.value) === normTarget,
 	);
-	// StartsWith / Includes fallback
+	// Word-boundary fallback
 	if (!match) {
 		match = options.find((opt) => {
 			const text = normalizeLabel(opt.textContent ?? "");
-			return text.length > 0 && (text.includes(normTarget) || normTarget.includes(text));
+			return matchesWholeWord(text, normTarget);
 		});
 	}
 
@@ -155,28 +155,31 @@ function selectRadioOption(doc: Document, groupName: string, targetValue: string
 		),
 	);
 
-	for (const radio of radios) {
+	const candidates = radios.map((radio) => {
 		const id = radio.getAttribute("id");
 		const labelText =
 			(id ? doc.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`)?.textContent : null) ??
 			radio.closest("label")?.textContent ??
 			radio.value;
-		const normOpt = normalizeLabel(labelText ?? "");
-		const normVal = normalizeLabel(radio.value);
-		if (
-			normOpt === normTarget ||
-			normVal === normTarget ||
-			(normOpt && (normOpt.includes(normTarget) || normTarget.includes(normOpt)))
-		) {
-			radio.click();
-			if (!radio.checked) {
-				setCheckboxValue(radio, true);
-			}
-			return labelText?.trim() || radio.value;
-		}
-	}
+		return {
+			radio,
+			labelText,
+			normOpt: normalizeLabel(labelText ?? ""),
+			normVal: normalizeLabel(radio.value),
+		};
+	});
 
-	return null;
+	const match =
+		candidates.find((c) => c.normOpt === normTarget || c.normVal === normTarget) ??
+		candidates.find((c) => matchesWholeWord(c.normOpt, normTarget));
+
+	if (!match) return null;
+
+	match.radio.click();
+	if (!match.radio.checked) {
+		setCheckboxValue(match.radio, true);
+	}
+	return match.labelText?.trim() || match.radio.value;
 }
 
 function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
