@@ -2,35 +2,47 @@
 
 ## Overview
 
-MV3-resilient sequential tab-queue engine that opens queued job application URLs one at a time inside a dedicated Chrome Tab Group (`PipoApply Queue`), enforces randomized inter-tab cooldowns via `chrome.alarms`, and updates the extension action badge with the count of tabs requiring user attention.
+MV3-resilient sequential tab-queue engine and single-writer background orchestrator that opens queued job application URLs one at a time inside a dedicated Chrome Tab Group (`PipoApply Queue`), enforces randomized inter-tab cooldowns and per-tab timeouts via `chrome.alarms`, coordinates tab-load scanning and autofill dispatch, and updates the extension action badge with the count of tabs requiring user attention.
+
+See also [../README.md](../README.md), [../messaging/README.md](../messaging/README.md), [../../features/queue/README.md](../../features/queue/README.md), and [../../entrypoints/README.md](../../entrypoints/README.md).
 
 ## Interface
 
-Barrel re-exports in `index.ts` expose the public API from `tabQueueEngine.ts`:
+Barrel re-exports in `index.ts` expose the public API from `tabQueueEngine.ts` and `backgroundQueueOrchestrator.ts`:
 
 - **Constants**
   - `tabQueueEngine.ts:QUEUE_ALARM_NAME` (`"pipoapply-queue-next"`)
+  - `tabQueueEngine.ts:QUEUE_TIMEOUT_ALARM_NAME` (`"pipoapply-queue-timeout"`)
   - `tabQueueEngine.ts:QUEUE_TAB_GROUP_TITLE` (`"PipoApply Queue"`)
   - `tabQueueEngine.ts:QUEUE_TAB_GROUP_COLOR` (`"blue"`)
   - `tabQueueEngine.ts:MIN_COOLDOWN_MS` (`3_000`) / `tabQueueEngine.ts:MAX_COOLDOWN_MS` (`8_000`)
+  - `tabQueueEngine.ts:DEFAULT_TAB_TIMEOUT_MS` (`45_000`)
+  - `backgroundQueueOrchestrator.ts:DEFAULT_MAX_SCAN_RETRIES` (`2`)
+  - `backgroundQueueOrchestrator.ts:DEFAULT_SCAN_RETRY_DELAY_MS` (`500`)
 - **Types**
   - `tabQueueEngine.ts:QueueTabGroupColor`, `QueueChromeTabsApi`, `QueueChromeTabGroupsApi`, `QueueChromeAlarmsApi`, `QueueChromeActionApi`, `QueueChromeApi` — Injectable Chrome API surface.
-  - `tabQueueEngine.ts:QueueUrlInput`, `TabQueueEngineDeps`, `TabQueueEngine` — Queue input, dependency injection, and engine method contracts.
+  - `tabQueueEngine.ts:QueueUrlInput`, `QueueTabMetadata`, `TabQueueEngineDeps`, `TabQueueEngine` — Queue input, tab metadata, dependency injection, and engine method contracts.
+  - `backgroundQueueOrchestrator.ts:BackgroundQueueOrchestratorDeps`, `BackgroundQueueOrchestrator` — Dependency injection and background lifecycle orchestration contracts.
 - **Functions**
   - `tabQueueEngine.ts:computeCooldownMs(randomFn?): number` — Clamps `randomFn()` to `[0, 1]` and returns an integer delay in `[MIN_COOLDOWN_MS, MAX_COOLDOWN_MS]`.
-  - `tabQueueEngine.ts:createTabQueueEngine(deps?): TabQueueEngine` — Factory returning `getState`, `addUrls`, `startQueue`, `pauseQueue`, `resumeQueue`, `clearQueue`, `markTabNeedsUserCheck`, `markTabFilled`, and `processNextAlarm`.
+  - `tabQueueEngine.ts:createTabQueueEngine(deps?): TabQueueEngine` — Factory returning `getState`, `addUrls`, `startQueue`, `pauseQueue`, `resumeQueue`, `clearQueue`, `removeItem`, `markTabFilling`, `markTabNeedsUserCheck`, `markTabFilled`, and `processNextAlarm`.
+  - `backgroundQueueOrchestrator.ts:createBackgroundQueueOrchestrator(deps): BackgroundQueueOrchestrator` — Single-writer orchestrator factory wrapping `TabQueueEngine` and returning `getState`, `addUrls`, `startQueue`, `pauseQueue`, `resumeQueue`, `clearQueue`, `removeItem`, `handleTabUpdated`, `handleTabRemoved`, `handleFillComplete`, and `handleAlarm`.
 
 ## Invariants
 
+- **Single-Writer State Ownership:** All `queueState` mutations flow through `backgroundQueueOrchestrator.ts` and `tabQueueEngine.ts` inside the background service worker; UI views read state and dispatch `QUEUE_*` runtime messages instead of writing `queueState` directly.
 - **URL Deduplication & Validation:** `addUrls` canonicalizes URLs (lowercase host, stripped hash and trailing slash, `http:`/`https:` only) and silently skips invalid or already-queued URLs.
-- **Sequential Pacing:** Only one pending item is opened per step (`active: false`); the next pending item is scheduled via `chrome.alarms` only after the current tab is marked `filled` or `needs_user_check`.
+- **Sequential Pacing:** Only one pending item is opened per step (`active: false`); the next pending item is scheduled via `chrome.alarms` (`QUEUE_ALARM_NAME`) only after the current tab is marked `filled`, `needs_user_check`, or removed while in flight.
+- **Duplicate Scan Prevention & Retry:** `handleTabUpdated` guards against concurrent `tabs.onUpdated("complete")` events for the same opening tab via an in-memory `processingTabIds` set, retries zero-field scans up to `DEFAULT_MAX_SCAN_RETRIES` with `DEFAULT_SCAN_RETRY_DELAY_MS` backoff, enriches item metadata via `markTabFilling`, and forwards `FILL_FRAME` to the elected frame.
+- **Timeout Guardrail:** `backgroundQueueOrchestrator.ts` arms `QUEUE_TIMEOUT_ALARM_NAME` (`DEFAULT_TAB_TIMEOUT_MS`) whenever the queue is `"running"` with an `"opening"` or `"filling"` item and clears it otherwise; firing the alarm marks the stuck item `needs_user_check` and advances the queue.
 - **Stale Tab Group Recovery:** If `chrome.tabs.group` fails with an existing `groupId` (e.g., the user closed the group), `openNextPendingItem` creates a fresh tab group and re-applies the title and color.
 - **State Persistence:** Every state transition is persisted to `LocalStore` (`queueState`) so MV3 service worker suspension never loses queue progress.
 
 ## Side Effects
 
 - Reads and writes `queueState` in `LocalStore` (`chrome.storage.local` or injected memory backend).
-- Creates background tabs (`chrome.tabs.create`), groups tabs (`chrome.tabs.group`, `chrome.tabGroups.update`), creates/clears `chrome.alarms`, and updates the extension toolbar badge (`chrome.action.setBadgeText`, `setBadgeBackgroundColor`).
+- Creates background tabs (`chrome.tabs.create`), groups tabs (`chrome.tabs.group`, `chrome.tabGroups.update`), creates/clears `chrome.alarms` (`QUEUE_ALARM_NAME` and `QUEUE_TIMEOUT_ALARM_NAME`), and updates the extension toolbar badge (`chrome.action.setBadgeText`, `setBadgeBackgroundColor`).
+- Triggers tab scanning (`scanTab`) and autofill dispatch (`forwardFillFrame`) via injected dependencies in `backgroundQueueOrchestrator.ts`.
 
 ## Verification
 
