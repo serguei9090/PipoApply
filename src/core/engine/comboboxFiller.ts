@@ -1,4 +1,5 @@
 import { normalizeLabel } from "./domDistiller";
+import { getWindow } from "./domUtils";
 
 export interface ComboboxFillOptions {
 	timeoutMs?: number;
@@ -11,10 +12,6 @@ export interface ComboboxFillResult {
 	status: "filled" | "needs_manual" | "cancelled";
 	matchedText: string | null;
 	confidence: number;
-}
-
-function getWindow(el: Element): Window & typeof globalThis {
-	return (el.ownerDocument?.defaultView ?? globalThis) as unknown as Window & typeof globalThis;
 }
 
 const US_STATE_NAMES: Record<string, string> = {
