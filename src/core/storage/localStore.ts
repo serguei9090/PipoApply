@@ -355,6 +355,12 @@ function salvageSettings(
 		"showOverlay",
 		issues,
 	);
+	const autoSaveAnswers = salvageLeafField(
+		ExtensionSettingsSchema.shape.autoSaveAnswers,
+		record.autoSaveAnswers,
+		"autoSaveAnswers",
+		issues,
+	);
 
 	return ExtensionSettingsSchema.parse({
 		schemaVersion: SCHEMA_VERSION,
@@ -365,6 +371,7 @@ function salvageSettings(
 		apiKeys,
 		autoLogOnFill,
 		showOverlay,
+		autoSaveAnswers,
 	});
 }
 

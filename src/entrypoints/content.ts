@@ -7,6 +7,7 @@ import {
 	clearFieldHighlights,
 	computeFormStepSignature,
 	createMutationWatcher,
+	createSessionAnswerTracker,
 	createStepContinuationController,
 	detectCaptchaOrLoginWall,
 	distillDom,
@@ -15,6 +16,7 @@ import {
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isComboboxElement,
+	isSubmitButtonElement,
 	readFieldValue,
 	scoreResumeAgainstJd,
 	setNativeValue,
@@ -24,6 +26,7 @@ import {
 } from "../core/engine";
 import {
 	type ConfirmFieldReviewMessage,
+	type DictionaryBatchUndoItem,
 	type FillCompleteMessage,
 	type FillFrameMessage,
 	type FillProgressMessage,
@@ -34,7 +37,9 @@ import {
 	PipoMessageSchema,
 	type ReadFieldValueMessage,
 	type ResumeFileResponse,
+	type SaveDictionaryBatchMessage,
 	type ScanResultMessage,
+	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
 import { type DetectedField, ExtensionSettingsSchema, type FrameScanSummary } from "../core/schema";
@@ -124,19 +129,25 @@ export function initContentScript(): void {
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
 	let isFilling = false;
 	let showOverlayEnabled = false;
+	let autoSaveAnswersEnabled = true;
 	let hasSettingsUpdateFromStorage = false;
 	let overlayDismissed = false;
 	let currentActiveVariantId: string | null = null;
 	let currentFrameId = 0;
+	let lastKnownCompany = "";
 	let scanPushTimer: number | null = null;
 	let pendingEditedFieldId: string | undefined;
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
+	const sessionAnswerTracker = createSessionAnswerTracker();
 	const stepContinuation = createStepContinuationController<FillFrameMessage>();
 
 	const buildEnrichedScan = (frameId = currentFrameId): FrameScanSummary => {
 		const raw = distillDom(document, window.location.href, frameId);
 		const enrichedFields = applyFieldMetadata(raw.fields, fieldMetadataByKey);
 		lastScannedFields = enrichedFields;
+		if (raw.company) {
+			lastKnownCompany = raw.company;
+		}
 		return {
 			...raw,
 			fields: enrichedFields,
@@ -162,6 +173,9 @@ export function initContentScript(): void {
 
 	const findFieldForElement = (el: EventTarget | null): DetectedField | null => {
 		if (!(el instanceof HTMLElement)) return null;
+		if (lastScannedFields.length === 0) {
+			buildEnrichedScan(currentFrameId);
+		}
 		const elName = "name" in el ? String((el as HTMLInputElement).name || "") : "";
 		const elId = el.id || "";
 		for (const field of lastScannedFields) {
@@ -176,6 +190,115 @@ export function initContentScript(): void {
 			}
 		}
 		return null;
+	};
+
+	const readLiveValueForField = (field: DetectedField, fallbackEl?: EventTarget | null): string => {
+		let targetEl: Element | null = null;
+		if (field.selector) {
+			try {
+				targetEl = document.querySelector(field.selector);
+			} catch {
+				targetEl = null;
+			}
+		}
+		if (!targetEl && fallbackEl instanceof Element) {
+			targetEl = fallbackEl;
+		}
+		if (!targetEl) return field.currentValue ?? "";
+		return readFieldValue(targetEl, {
+			checkboxFormat: "yesNo",
+			comboboxTextFallback: true,
+		});
+	};
+
+	const trackUserFieldEdit = (
+		field: DetectedField,
+		targetEl?: EventTarget | null,
+		deferRefresh = false,
+	): void => {
+		pendingEditedFieldId = field.fieldId;
+		const element = targetEl instanceof Element ? targetEl : null;
+		const liveValue = readLiveValueForField(field, element);
+		sessionAnswerTracker.recordEdit(field, liveValue, {
+			company: lastKnownCompany,
+			element,
+		});
+		if (deferRefresh) {
+			const fieldKey = getFieldMetadataKey(field);
+			window.setTimeout(() => {
+				sessionAnswerTracker.refreshFieldValue(document, fieldKey);
+			}, 0);
+		}
+	};
+
+	const flushAutoSaveAnswers = (): void => {
+		if (!autoSaveAnswersEnabled) return;
+		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
+		const items = sessionAnswerTracker.drainEligibleItems(document, lastKnownCompany);
+		if (items.length === 0) return;
+
+		const batchMsg: SaveDictionaryBatchMessage = {
+			type: "SAVE_DICTIONARY_BATCH",
+			items,
+		};
+
+		try {
+			void chrome.runtime
+				.sendMessage(batchMsg)
+				.then(
+					(
+						res:
+							| {
+									ok?: boolean;
+									savedCount?: number;
+									undoItems?: DictionaryBatchUndoItem[];
+							  }
+							| undefined,
+					) => {
+						if (!res?.ok || !res.savedCount || res.savedCount <= 0) return;
+						const count = res.savedCount;
+						const undoItems = res.undoItems ?? [];
+						const label =
+							count === 1
+								? "Saved 1 custom answer to Dictionary"
+								: `Saved ${count} custom answers to Dictionary`;
+
+						overlay.showSaveToast(label, {
+							durationMs: 8000,
+							onUndo:
+								undoItems.length > 0
+									? async () => {
+											const undoMsg: UndoDictionaryBatchMessage = {
+												type: "UNDO_DICTIONARY_BATCH",
+												undoItems,
+											};
+											try {
+												const undoRes = (await chrome.runtime.sendMessage(undoMsg)) as
+													| { ok?: boolean; revertedCount?: number }
+													| undefined;
+												if (undoRes?.ok) {
+													const reverted = undoRes.revertedCount ?? undoItems.length;
+													overlay.showSaveToast(
+														reverted === 1
+															? "Reverted 1 saved answer"
+															: `Reverted ${reverted} saved answers`,
+														{ durationMs: 3000 },
+													);
+												}
+											} catch {
+												// Ignore if background is unavailable.
+											}
+										}
+									: undefined,
+						});
+					},
+				)
+				.catch(() => {
+					// Ignore if background is unavailable.
+				});
+		} catch {
+			// Ignore if extension context was invalidated.
+		}
 	};
 
 	const isTextLikeField = (field: DetectedField): boolean =>
@@ -276,7 +399,7 @@ export function initContentScript(): void {
 			}
 			const ok = await fillSingleField(field.selector, res.text);
 			if (ok) {
-				pendingEditedFieldId = field.fieldId;
+				trackUserFieldEdit(field);
 				pushScanToSidePanel();
 				return { ok: true };
 			}
@@ -330,9 +453,12 @@ export function initContentScript(): void {
 				clearFieldHighlightForElement(event.target);
 				const field = findFieldForElement(event.target);
 				if (field) {
-					pendingEditedFieldId = field.fieldId;
+					trackUserFieldEdit(field, event.target, false);
 				}
 			} else if (event.type === "click" && event.target instanceof HTMLElement) {
+				if (isSubmitButtonElement(event.target)) {
+					flushAutoSaveAnswers();
+				}
 				const yesnoGroup = event.target.closest(
 					'.ashby-application-form-input-yesno, [class*="yesno"]',
 				);
@@ -340,13 +466,13 @@ export function initContentScript(): void {
 				if (yesnoInput) {
 					clearFieldHighlightForElement(yesnoGroup);
 					const field = findFieldForElement(yesnoInput);
-					if (field) pendingEditedFieldId = field.fieldId;
+					if (field) trackUserFieldEdit(field, yesnoInput, true);
 				} else if (event.target.closest(".react-datepicker")) {
 					const dateField = lastScannedFields.find(
 						(f) => f.kind === "date" || /date/i.test(f.label || f.selector),
 					);
 					if (dateField) {
-						pendingEditedFieldId = dateField.fieldId;
+						trackUserFieldEdit(dateField, undefined, true);
 						if (dateField.selector) {
 							try {
 								clearFieldHighlightForElement(document.querySelector(dateField.selector));
@@ -363,7 +489,7 @@ export function initContentScript(): void {
 					if (firstRadio) {
 						clearFieldHighlightForElement(firstRadio);
 						const field = findFieldForElement(firstRadio);
-						if (field) pendingEditedFieldId = field.fieldId;
+						if (field) trackUserFieldEdit(field, firstRadio, true);
 					}
 				}
 			}
@@ -409,12 +535,24 @@ export function initContentScript(): void {
 	document.addEventListener("change", schedulePushScan, true);
 	document.addEventListener("click", schedulePushScan, true);
 
+	// Non-blocking submit capture: auto-save eligible custom answers without delaying native submission.
+	document.addEventListener(
+		"submit",
+		() => {
+			if (!isFilling) {
+				flushAutoSaveAnswers();
+			}
+		},
+		true,
+	);
+
 	// Passive confirmation detector: upgrades filled -> submitted on explicit confirmation signals
 	const stopConfirmationWatcher = watchForConfirmation(
 		document,
 		() => window.location.href,
 		() => {
 			stepContinuation.pause();
+			flushAutoSaveAnswers();
 			const msg: UpdateApplicationStatusMessage = {
 				type: "UPDATE_APPLICATION_STATUS",
 				url: window.location.href,
@@ -456,6 +594,7 @@ export function initContentScript(): void {
 			]);
 
 			showOverlayEnabled = settings.showOverlay;
+			autoSaveAnswersEnabled = settings.autoSaveAnswers;
 			overlay.setEnabled(showOverlayEnabled);
 			const targetVariantId = message.variantId ?? profile.activeVariantId;
 			currentActiveVariantId = targetVariantId ?? profile.variants[0]?.id ?? null;
@@ -666,6 +805,7 @@ export function initContentScript(): void {
 				totalCount: result.totalCount,
 				missingFields: attention.missingRequiredFields,
 				outcomes: result.outcomes,
+				matchedDictionaryEntryIds: result.matchedDictionaryEntryIds,
 				summary: postScan,
 				truncatedFields: result.truncatedFields,
 				completionStatus: result.completionStatus,
@@ -715,11 +855,16 @@ export function initContentScript(): void {
 		chrome.storage.onChanged.addListener((changes, areaName) => {
 			if (areaName !== "local") return;
 			if (changes.settings) {
-				const nextSettings = changes.settings.newValue as { showOverlay?: boolean } | undefined;
+				const nextSettings = changes.settings.newValue as
+					| { showOverlay?: boolean; autoSaveAnswers?: boolean }
+					| undefined;
 				const nextShowOverlay =
 					typeof nextSettings?.showOverlay === "boolean"
 						? nextSettings.showOverlay
 						: DEFAULT_SHOW_OVERLAY;
+				if (typeof nextSettings?.autoSaveAnswers === "boolean") {
+					autoSaveAnswersEnabled = nextSettings.autoSaveAnswers;
+				}
 				hasSettingsUpdateFromStorage = true;
 				showOverlayEnabled = nextShowOverlay;
 				overlay.setEnabled(showOverlayEnabled);
@@ -753,6 +898,7 @@ export function initContentScript(): void {
 			]);
 			if (!hasSettingsUpdateFromStorage) {
 				showOverlayEnabled = settings.showOverlay;
+				autoSaveAnswersEnabled = settings.autoSaveAnswers;
 				overlay.setEnabled(showOverlayEnabled);
 			}
 			if (!showOverlayEnabled || overlayDismissed) return;
