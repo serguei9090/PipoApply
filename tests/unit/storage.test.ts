@@ -2,14 +2,17 @@ import { describe, expect, it } from "bun:test";
 import { SCHEMA_VERSION } from "../../src/core/schema";
 import {
 	MAX_RESUME_BLOB_BYTES,
+	type StorageBackend,
 	createLocalStore,
 	createMemoryBlobVault,
 	createMemoryStorageBackend,
 	decodeBase64ChunksToBytes,
 	encodeBytesToBase64Chunks,
 	exportBackupJson,
+	getQuarantineStorageKey,
 	importBackupJson,
 	migrateStorageValue,
+	migrateStorageValueWithMetadata,
 	parseBackupJson,
 } from "../../src/core/storage";
 
@@ -141,5 +144,320 @@ describe("backupJson", () => {
 	it("rejects malformed JSON and invalid schemas", () => {
 		expect(parseBackupJson("{not-json").ok).toBe(false);
 		expect(parseBackupJson(JSON.stringify({ schemaVersion: 999 })).ok).toBe(false);
+	});
+});
+
+describe("schema salvage and quarantine", () => {
+	it("salvages valid fields and array items in profile and reconciles activeVariantId", () => {
+		const rawProfile = {
+			schemaVersion: SCHEMA_VERSION,
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				email: 12345, // invalid: should fall back to ""
+				country: "United Kingdom",
+			},
+			workAuthorization: {
+				authorizedInUS: false,
+				remotePreference: "teleport", // invalid enum: should fall back to "remote"
+				noticePeriod: "4 weeks",
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Analytical Engines",
+					title: "Chief Programmer",
+					bullets: ["Wrote the first algorithm"],
+				},
+				{
+					id: "exp-bad",
+					company: 999, // invalid: dropped
+				},
+			],
+			education: [
+				{ id: "edu-1", school: "University of London", degree: "BSc" },
+				{ id: 42 }, // invalid: dropped
+			],
+			eeo: {
+				gender: "Female",
+				veteranStatus: true, // invalid: should fall back to ""
+			},
+			applicationDefaults: {
+				referralSource: "Conference",
+				underNonCompete: "yes", // invalid boolean: should fall back to false
+			},
+			variants: [
+				{
+					id: "var-valid",
+					name: "Backend Resume",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "var-corrupt",
+					name: "Broken Variant",
+					fileSizeBytes: -10, // invalid nonnegative int: dropped
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+			activeVariantId: "var-corrupt",
+		};
+
+		const result = migrateStorageValueWithMetadata("profile", rawProfile);
+		expect(result.salvaged).toBe(true);
+		expect(result.rawPayload).toEqual(rawProfile);
+		expect(result.issues.length).toBeGreaterThan(0);
+
+		expect(result.data.personal.firstName).toBe("Ada");
+		expect(result.data.personal.lastName).toBe("Lovelace");
+		expect(result.data.personal.country).toBe("United Kingdom");
+		expect(result.data.personal.email).toBe("");
+
+		expect(result.data.workAuthorization.authorizedInUS).toBe(false);
+		expect(result.data.workAuthorization.remotePreference).toBe("remote");
+		expect(result.data.workAuthorization.noticePeriod).toBe("4 weeks");
+
+		expect(result.data.experience).toHaveLength(1);
+		expect(result.data.experience[0]?.company).toBe("Analytical Engines");
+
+		expect(result.data.education).toHaveLength(1);
+		expect(result.data.education[0]?.school).toBe("University of London");
+
+		expect(result.data.eeo.gender).toBe("Female");
+		expect(result.data.eeo.veteranStatus).toBe("");
+
+		expect(result.data.applicationDefaults.referralSource).toBe("Conference");
+		expect(result.data.applicationDefaults.underNonCompete).toBe(false);
+
+		expect(result.data.variants).toHaveLength(1);
+		expect(result.data.variants[0]?.id).toBe("var-valid");
+		expect(result.data.activeVariantId).toBe("var-valid");
+	});
+
+	it("resets activeVariantId to null when all variants are dropped", () => {
+		const result = migrateStorageValueWithMetadata("profile", {
+			schemaVersion: SCHEMA_VERSION,
+			variants: [{ id: "broken", name: 123 }],
+			activeVariantId: "broken",
+		});
+
+		expect(result.salvaged).toBe(true);
+		expect(result.data.variants).toEqual([]);
+		expect(result.data.activeVariantId).toBeNull();
+	});
+
+	it("salvages valid settings fields and map entries when sibling fields are invalid", () => {
+		const rawSettings = {
+			schemaVersion: SCHEMA_VERSION,
+			theme: "solarized", // invalid enum -> "system"
+			aiProvider: "gemini",
+			models: {
+				gemini: "gemini-2.5-flash",
+				broken: 123, // dropped
+			},
+			endpoints: {
+				ollama: "http://localhost:11434",
+			},
+			apiKeys: {
+				gemini: "sk-valid-key",
+				bad: null, // dropped
+			},
+			autoLogOnFill: false,
+			showOverlay: "not-a-bool", // invalid -> true
+		};
+
+		const result = migrateStorageValueWithMetadata("settings", rawSettings);
+		expect(result.salvaged).toBe(true);
+		expect(result.data.theme).toBe("system");
+		expect(result.data.aiProvider).toBe("gemini");
+		expect(result.data.models).toEqual({ gemini: "gemini-2.5-flash" });
+		expect(result.data.endpoints).toEqual({ ollama: "http://localhost:11434" });
+		expect(result.data.apiKeys).toEqual({ gemini: "sk-valid-key" });
+		expect(result.data.autoLogOnFill).toBe(false);
+		expect(result.data.showOverlay).toBe(true);
+	});
+
+	it("salvages valid array entries in dictionary, history, and queueState while dropping malformed items", () => {
+		const dictResult = migrateStorageValueWithMetadata("dictionary", {
+			schemaVersion: SCHEMA_VERSION,
+			entries: [
+				{
+					id: "d-1",
+					normalizedLabel: "work authorization",
+					answerValue: "Yes",
+					createdAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "d-bad",
+					normalizedLabel: "broken",
+					fieldType: "invalid-type",
+					answerValue: "No",
+					createdAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		expect(dictResult.salvaged).toBe(true);
+		expect(dictResult.data.entries).toHaveLength(1);
+		expect(dictResult.data.entries[0]?.id).toBe("d-1");
+
+		const historyResult = migrateStorageValueWithMetadata("history", {
+			schemaVersion: SCHEMA_VERSION,
+			entries: [
+				{
+					id: "h-1",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/1",
+					company: "Acme",
+					role: "Staff Engineer",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "h-bad",
+					canonicalUrl: 404,
+				},
+			],
+		});
+		expect(historyResult.salvaged).toBe(true);
+		expect(historyResult.data.entries).toHaveLength(1);
+		expect(historyResult.data.entries[0]?.company).toBe("Acme");
+
+		const queueResult = migrateStorageValueWithMetadata("queueState", {
+			schemaVersion: SCHEMA_VERSION,
+			groupId: 77,
+			status: "paused",
+			activeIndex: 5,
+			items: [
+				{
+					id: "q-1",
+					url: "https://jobs.lever.co/acme/123",
+					status: "pending",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "q-bad",
+					url: "https://jobs.lever.co/acme/456",
+					status: "unknown-status",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		expect(queueResult.salvaged).toBe(true);
+		expect(queueResult.data.groupId).toBe(77);
+		expect(queueResult.data.status).toBe("paused");
+		expect(queueResult.data.items).toHaveLength(1);
+		expect(queueResult.data.items[0]?.id).toBe("q-1");
+		expect(queueResult.data.activeIndex).toBe(1);
+	});
+
+	it("writes quarantine snapshot BEFORE persisting salvaged record on createLocalStore.get()", async () => {
+		const rawCorruptProfile = {
+			schemaVersion: 0,
+			personal: {
+				firstName: "Grace",
+				email: 999,
+			},
+		};
+		const innerBackend = createMemoryStorageBackend({
+			profile: rawCorruptProfile,
+		});
+		const setOrder: string[] = [];
+		const trackedBackend: StorageBackend = {
+			get: (keys) => innerBackend.get(keys),
+			set: async (items) => {
+				setOrder.push(...Object.keys(items));
+				await innerBackend.set(items);
+			},
+			remove: (keys) => innerBackend.remove(keys),
+			clear: () => innerBackend.clear(),
+		};
+
+		const store = createLocalStore(trackedBackend);
+		const profile = await store.getProfile();
+
+		expect(profile.personal.firstName).toBe("Grace");
+		expect(profile.personal.email).toBe("");
+		expect(setOrder).toEqual([getQuarantineStorageKey("profile"), "profile"]);
+
+		const quarantine = await store.getQuarantine("profile");
+		expect(quarantine).not.toBeNull();
+		expect(quarantine?.key).toBe("profile");
+		expect(quarantine?.rawPayload).toEqual(rawCorruptProfile);
+		expect(quarantine?.issues.length).toBeGreaterThan(0);
+	});
+
+	it("does not overwrite an existing unacknowledged quarantine snapshot on a second validation error", async () => {
+		const firstRaw = {
+			schemaVersion: SCHEMA_VERSION,
+			entries: [
+				{
+					id: "first-valid",
+					canonicalUrl: "https://example.com/1",
+					createdAt: "2026-01-01",
+					updatedAt: "2026-01-01",
+				},
+				{ id: "first-bad", canonicalUrl: 123 },
+			],
+		};
+		const backend = createMemoryStorageBackend({
+			history: firstRaw,
+		});
+		const store = createLocalStore(backend);
+
+		await store.getHistory();
+		const firstSnapshot = await store.getQuarantine("history");
+		expect(firstSnapshot?.rawPayload).toEqual(firstRaw);
+
+		// Simulate a second corruption before the user dismisses the original quarantine notice
+		const secondRaw = {
+			schemaVersion: SCHEMA_VERSION,
+			entries: "completely-broken",
+		};
+		await backend.set({ history: secondRaw });
+		await store.getHistory();
+
+		const afterSecondError = await store.getQuarantine("history");
+		expect(afterSecondError?.rawPayload).toEqual(firstRaw);
+		expect(afterSecondError?.quarantinedAt).toBe(firstSnapshot?.quarantinedAt);
+	});
+
+	it("exports quarantined settings with apiKeys stripped by default and deletes snapshot on dismiss", async () => {
+		const backend = createMemoryStorageBackend({
+			settings: {
+				schemaVersion: SCHEMA_VERSION,
+				theme: "invalid-theme",
+				aiProvider: "openrouter",
+				apiKeys: {
+					openrouter: "sk-or-secret-999",
+				},
+			},
+		});
+		const store = createLocalStore(backend);
+
+		const salvaged = await store.getSettings();
+		expect(salvaged.aiProvider).toBe("openrouter");
+		expect(salvaged.apiKeys).toEqual({ openrouter: "sk-or-secret-999" });
+
+		const list = await store.listQuarantines();
+		expect(list).toHaveLength(1);
+		expect(list[0]?.key).toBe("settings");
+
+		const sanitizedJson = await store.exportQuarantineJson("settings");
+		expect(sanitizedJson).not.toBeNull();
+		expect(sanitizedJson).not.toContain("sk-or-secret-999");
+
+		const parsedSanitized = JSON.parse(sanitizedJson ?? "{}") as {
+			rawPayload: { apiKeys: Record<string, string>; theme: string };
+		};
+		expect(parsedSanitized.rawPayload.theme).toBe("invalid-theme");
+		expect(parsedSanitized.rawPayload.apiKeys).toEqual({});
+
+		// Explicit opt-in can still include secrets if requested
+		const rawWithSecrets = await store.exportQuarantineJson("settings", { includeSecrets: true });
+		expect(rawWithSecrets).toContain("sk-or-secret-999");
+
+		await store.dismissQuarantine("settings");
+		expect(await store.getQuarantine("settings")).toBeNull();
+		expect(await store.listQuarantines()).toEqual([]);
 	});
 });

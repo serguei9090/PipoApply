@@ -18,13 +18,19 @@ import type {
 	ExtensionSettings,
 	HistoryStore,
 } from "../../core/schema";
-import { STORAGE_KEYS, localStore } from "../../core/storage";
+import {
+	QUARANTINE_KEY_PREFIX,
+	type QuarantineSnapshot,
+	STORAGE_KEYS,
+	localStore,
+} from "../../core/storage";
 import { AiProvidersView } from "../../features/ai/components";
 import { DictionaryView } from "../../features/dictionary/components/DictionaryView";
 import { HistoryView } from "../../features/history/components/HistoryView";
 import { AllowedSitesView } from "../../features/permissions/components/AllowedSitesView";
 import { ProfileForm, type ProfileFormHandle } from "../../features/profile/components/ProfileForm";
 import { TabQueueView } from "../../features/queue/components";
+import { QuarantineBanner } from "../../features/settings/components/QuarantineRecovery";
 import { SettingsView } from "../../features/settings/components/SettingsView";
 import { ResumeVaultView } from "../../features/vault/components/ResumeVaultView";
 
@@ -70,11 +76,17 @@ export function DashboardApp() {
 	const [dictionary, setDictionary] = useState<DictionaryStore | null>(null);
 	const [history, setHistory] = useState<HistoryStore | null>(null);
 	const [settings, setSettings] = useState<ExtensionSettings | null>(null);
+	const [quarantines, setQuarantines] = useState<QuarantineSnapshot[]>([]);
 	const [isProfileDirty, setIsProfileDirty] = useState(false);
 	const [pendingSection, setPendingSection] = useState<NavSection | null>(null);
 	const [savingBeforeNav, setSavingBeforeNav] = useState(false);
 
 	const profileFormRef = useRef<ProfileFormHandle>(null);
+
+	const loadQuarantines = useCallback(async () => {
+		const list = await localStore.listQuarantines();
+		setQuarantines(list);
+	}, []);
 
 	const loadAll = useCallback(async () => {
 		const [p, d, h, s] = await Promise.all([
@@ -83,10 +95,12 @@ export function DashboardApp() {
 			localStore.getHistory(),
 			localStore.getSettings(),
 		]);
+		const q = await localStore.listQuarantines();
 		setProfile(p);
 		setDictionary(d);
 		setHistory(h);
 		setSettings(s);
+		setQuarantines(q);
 		applyDocumentTheme(s.theme);
 	}, []);
 
@@ -110,10 +124,13 @@ export function DashboardApp() {
 					applyDocumentTheme(s.theme);
 				});
 			}
+			if (Object.keys(changes).some((key) => key.startsWith(QUARANTINE_KEY_PREFIX))) {
+				void loadQuarantines();
+			}
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => chrome.storage.onChanged.removeListener(listener);
-	}, [loadAll]);
+	}, [loadAll, loadQuarantines]);
 
 	const handleSelectSection = (nextSection: NavSection) => {
 		if (nextSection === activeSection) return;
@@ -186,6 +203,8 @@ export function DashboardApp() {
 						settings={settings}
 						onSettingsChange={setSettings}
 						onDataReloaded={loadAll}
+						quarantines={quarantines}
+						onQuarantinesChanged={loadQuarantines}
 					/>
 				);
 			case "ai":
@@ -236,7 +255,16 @@ export function DashboardApp() {
 			</aside>
 
 			<main className="flex-1 overflow-y-auto px-6 py-6">
-				<div className="mx-auto max-w-[1040px]">{renderContent()}</div>
+				<div className="mx-auto max-w-[1040px]">
+					{activeSection !== "settings" ? (
+						<QuarantineBanner
+							quarantines={quarantines}
+							onQuarantinesChanged={loadQuarantines}
+							onOpenSettings={() => handleSelectSection("settings")}
+						/>
+					) : null}
+					{renderContent()}
+				</div>
 			</main>
 
 			<Modal
