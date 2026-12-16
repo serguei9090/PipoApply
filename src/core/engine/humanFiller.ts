@@ -3,6 +3,7 @@ import type { CanonicalFieldKey } from "./adapters/types";
 import { fillCombobox } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
+import { getWindow } from "./domUtils";
 
 export interface ResumeFilePayload {
 	fileName: string;
@@ -44,10 +45,6 @@ export interface FillFormResult {
 	cancelled: boolean;
 	hasCaptcha: boolean;
 	outcomes: FieldFillOutcome[];
-}
-
-function getWindow(el: Element): Window & typeof globalThis {
-	return (el.ownerDocument?.defaultView ?? globalThis) as unknown as Window & typeof globalThis;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

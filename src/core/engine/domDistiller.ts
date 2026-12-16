@@ -10,6 +10,7 @@ import { greenhouseAdapter } from "./adapters/greenhouse";
 import { leverAdapter } from "./adapters/lever";
 import type { AtsAdapter } from "./adapters/types";
 import { workdayAdapter } from "./adapters/workday";
+import { isElementVisible } from "./domUtils";
 
 const ADAPTERS: readonly AtsAdapter[] = [
 	greenhouseAdapter,
@@ -145,35 +146,12 @@ export function buildUniqueSelector(el: Element, doc: Document): string {
 	return parts.join(" > ");
 }
 
-function isElementVisible(el: Element, isFileInput: boolean): boolean {
+function isControlVisible(el: Element, isFileInput: boolean): boolean {
 	// File inputs are frequently visually hidden behind custom upload buttons on ATS forms
 	if (isFileInput) {
 		return !el.hasAttribute("disabled");
 	}
-	if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") {
-		return false;
-	}
-	const htmlEl = el as HTMLElement;
-	const inlineDisplay = htmlEl.style?.display;
-	const inlineVisibility = htmlEl.style?.visibility;
-	if (inlineDisplay === "none" || inlineVisibility === "hidden") {
-		return false;
-	}
-
-	// Check ancestor hidden state
-	let parent = el.parentElement;
-	while (parent) {
-		if (
-			parent.hasAttribute("hidden") ||
-			parent.getAttribute("aria-hidden") === "true" ||
-			(parent as HTMLElement).style?.display === "none"
-		) {
-			return false;
-		}
-		parent = parent.parentElement;
-	}
-
-	return true;
+	return isElementVisible(el, { checkAncestorVisibility: false });
 }
 
 function resolveFieldLabel(el: Element, doc: Document): string {
@@ -382,7 +360,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 
 		const kind = inferFieldKind(el, adapter);
 		if (!kind) continue;
-		if (!isElementVisible(el, kind === "file")) continue;
+		if (!isControlVisible(el, kind === "file")) continue;
 		if ((el as HTMLInputElement).disabled) continue;
 
 		// Deduplicate radio groups by name
