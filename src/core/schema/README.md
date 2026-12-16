@@ -25,7 +25,10 @@ Barrel re-exports in `index.ts` expose all schemas and types from six domain mod
 - **DOM Fields & Frame Scans (`fieldSchema.ts`)**
   - `fieldSchema.ts:FieldKindSchema` / `FieldKind`
   - `fieldSchema.ts:FillSourceSchema` / `FillSource`
+  - `fieldSchema.ts:MatchTierSchema` / `MatchTier`
+  - `fieldSchema.ts:ReviewStatusSchema` / `ReviewStatus`
   - `fieldSchema.ts:DetectedFieldSchema` / `DetectedField`
+  - `fieldSchema.ts:FieldFillOutcomeSchema`
   - `fieldSchema.ts:FrameScanSummarySchema` / `FrameScanSummary`
 - **Application History (`historySchema.ts`)**
   - `historySchema.ts:AtsPlatformSchema` / `AtsPlatform` (`"greenhouse" | "lever" | "ashby" | "workday" | "custom"`)

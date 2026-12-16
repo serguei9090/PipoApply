@@ -13,6 +13,7 @@
 		"dev": "vite",
 		"build": "vite build",
 		"build:extension": "node scripts/compile-extension.js",
+		"check:docs": "node scripts/check-egm-docs.cjs",
 		"lint": "tsc --noEmit",
 		"check": "biome check .",
 		"format": "biome check --write .",

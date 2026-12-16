@@ -1,13 +1,15 @@
 # Settings Feature Components (`src/features/settings/components`)
 
 ## Overview
-Provides extension appearance/behavior controls (theme, auto-logging, Shadow DOM overlay), portable JSON backup export/import, and a Danger Zone to wipe all local data.
+Provides extension appearance/behavior controls (theme, auto-logging, Shadow DOM overlay), portable JSON backup export/import, a Supported Platforms & Disclaimer card (ATS platform coverage and human-in-the-loop responsibility), and a Danger Zone to wipe all local data.
 
 ## Interface
-- `SettingsView.tsx:SettingsView` — main settings screen with theme selector, behavior toggles, `JsonBackupPanel`, and confirmed clear-all-data action.
+- `SettingsView.tsx:SettingsView` — main settings screen with theme selector, behavior toggles, `JsonBackupPanel`, the Supported Platforms & Disclaimer card (Greenhouse and Ashby tested coverage, built-in Lever and Workday adapters, opt-in generic autofill for custom career sites, and human-in-the-loop responsibility stating PipoApply never auto-submits applications or bypasses CAPTCHAs and users must review autofilled answers, AI-drafted responses, attached files, and consent checkboxes before submitting), and confirmed clear-all-data action.
 - `SettingsView.tsx:SettingsViewProps` — props contract (`settings`, `onSettingsChange`, `onDataReloaded`).
 - `JsonBackupPanel.tsx:JsonBackupPanel` — card component for exporting a non-secret JSON backup file and importing/validating a backup JSON file.
 - `JsonBackupPanel.tsx:JsonBackupPanelProps` — props contract (`onImported`).
+- `QuarantineRecovery.tsx:STORAGE_KEY_LABELS`, `downloadQuarantineBackup` — display labels for storage keys and helper to download a quarantined JSON snapshot.
+- `QuarantineRecovery.tsx:QuarantineBanner`, `QuarantineBannerProps`, `QuarantineRecoverySection`, `QuarantineRecoverySectionProps` — alert banner and settings recovery section for inspecting, exporting, and dismissing quarantined storage snapshots.
 
 ## Invariants
 - Exported JSON backups exclude API keys (enforced by `exportBackupJson`).
