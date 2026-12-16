@@ -177,6 +177,7 @@ function OverlayView({
 	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
 	const showPill = state.visible && state.totalCount > 0;
 	const showSaveToast = Boolean(state.saveToast);
+	const pillLabel = formatPillLabel(state, attentionCount);
 
 	if (!showPill && !showSaveToast) {
 		return null;
@@ -184,6 +185,12 @@ function OverlayView({
 
 	return (
 		<section className="pipo-pill-container" aria-label="PipoApply status">
+			{showPill ? (
+				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" ensures consistent live-region announcements across ATs
+				<div role="status" aria-live="polite" aria-atomic="true" className="pipo-sr-only">
+					{pillLabel}
+				</div>
+			) : null}
 			{state.saveToast ? (
 				<output className="pipo-save-toast" aria-live="polite" data-testid="pipo-save-toast">
 					<span className="pipo-dot pipo-dot--success" />
@@ -286,7 +293,7 @@ function OverlayView({
 						</div>
 					) : null}
 
-					<output className="pipo-pill" aria-live="polite">
+					<div className="pipo-pill">
 						<button
 							type="button"
 							className="pipo-pill-status"
@@ -304,7 +311,7 @@ function OverlayView({
 												: ""
 								}`}
 							/>
-							<span>{formatPillLabel(state, attentionCount)}</span>
+							<span>{pillLabel}</span>
 						</button>
 						<span className="pipo-pill-divider" aria-hidden="true" />
 						<span className="pipo-pill-inline-actions">
@@ -321,7 +328,7 @@ function OverlayView({
 								Dismiss
 							</button>
 						</span>
-					</output>
+					</div>
 				</>
 			) : null}
 		</section>

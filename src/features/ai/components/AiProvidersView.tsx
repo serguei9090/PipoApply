@@ -324,18 +324,20 @@ export function AiProvidersView({
 					{PROVIDERS.map((provider) => {
 						const selected = activeProvider === provider.id;
 						return (
-							<button
+							<div
 								key={provider.id}
-								type="button"
-								onClick={() => void handleSelectProvider(provider.id)}
-								className={`flex flex-col justify-between rounded-[var(--radius-lg)] border p-4 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
+								className={`flex flex-col justify-between rounded-[var(--radius-lg)] border p-4 text-left transition-colors ${
 									selected
 										? "border-[var(--color-ai)] bg-[var(--color-ai-soft)]"
 										: "border-border bg-surface hover:border-border-strong"
 								}`}
-								aria-pressed={selected}
 							>
-								<div className="space-y-1.5">
+								<button
+									type="button"
+									onClick={() => void handleSelectProvider(provider.id)}
+									aria-pressed={selected}
+									className="space-y-1.5 rounded text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+								>
 									<div className="flex items-center justify-between gap-2">
 										<span className="text-sm font-semibold text-ink">{provider.name}</span>
 										{selected ? (
@@ -343,20 +345,19 @@ export function AiProvidersView({
 										) : null}
 									</div>
 									<p className="text-xs text-ink-secondary">{provider.description}</p>
-								</div>
+								</button>
 								<div className="mt-3 flex items-center justify-between text-xs">
 									<a
 										href={provider.keyUrl}
 										target="_blank"
 										rel="noreferrer"
-										onClick={(e) => e.stopPropagation()}
-										className="inline-flex items-center gap-1 font-medium text-[var(--color-ai)] hover:underline"
+										className="inline-flex items-center gap-1 rounded font-medium text-[var(--color-ai)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 									>
 										{provider.keyLabel}
 										<ExternalLink className="h-3 w-3" aria-hidden="true" />
 									</a>
 								</div>
-							</button>
+							</div>
 						);
 					})}
 				</div>

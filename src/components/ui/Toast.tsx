@@ -46,9 +46,9 @@ export function Toast({ message, variant = "info", onDismiss, durationMs }: Toas
 					type="button"
 					onClick={onDismiss}
 					aria-label="Dismiss notification"
-					className="mt-0.5 shrink-0 rounded p-0.5 hover:opacity-75 cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
+					className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded p-1 hover:opacity-75 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 				>
-					<X className="h-3.5 w-3.5" />
+					<X className="h-3.5 w-3.5" aria-hidden="true" />
 				</button>
 			) : null}
 		</div>

@@ -21,11 +21,16 @@ export function Select({
 	id,
 	className = "",
 	children,
+	"aria-describedby": ariaDescribedBy,
 	...props
 }: SelectProps) {
 	const autoId = useId();
 	const selectId = id ?? autoId;
 	const errorId = `${selectId}-error`;
+	const hintId = `${selectId}-hint`;
+	const describedBy =
+		[ariaDescribedBy, error ? errorId : hint ? hintId : undefined].filter(Boolean).join(" ") ||
+		undefined;
 
 	return (
 		<div className="flex flex-col gap-1">
@@ -37,7 +42,7 @@ export function Select({
 			<select
 				id={selectId}
 				aria-invalid={error ? true : undefined}
-				aria-describedby={error ? errorId : undefined}
+				aria-describedby={describedBy}
 				className={`h-9 w-full rounded-[var(--radius-md)] border bg-surface px-2.5 text-sm text-ink transition-colors focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] disabled:bg-subtle disabled:opacity-60 ${
 					error ? "border-[var(--color-danger)]" : "border-border-strong hover:border-ink-muted"
 				} ${className}`}
@@ -56,7 +61,9 @@ export function Select({
 					{error}
 				</p>
 			) : hint ? (
-				<p className="text-xs text-ink-muted">{hint}</p>
+				<p id={hintId} className="text-xs text-ink-muted">
+					{hint}
+				</p>
 			) : null}
 		</div>
 	);

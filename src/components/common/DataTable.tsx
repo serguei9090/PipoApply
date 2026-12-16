@@ -64,28 +64,43 @@ export function DataTable<T>({
 			<table className="w-full border-collapse text-left text-sm">
 				<thead>
 					<tr className="border-b border-border bg-subtle/60 text-xs font-medium text-ink-secondary">
-						{columns.map((col) => (
-							<th key={col.key} className={`px-3 py-2.5 whitespace-nowrap ${col.className ?? ""}`}>
-								{col.sortable && col.sortValue ? (
-									<button
-										type="button"
-										onClick={() => handleSort(col.key)}
-										className="inline-flex items-center gap-1 hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
-									>
-										<span>{col.header}</span>
-										{sortKey === col.key ? (
-											sortDir === "asc" ? (
-												<ArrowUp className="h-3 w-3" />
-											) : (
-												<ArrowDown className="h-3 w-3" />
-											)
-										) : null}
-									</button>
-								) : (
-									col.header
-								)}
-							</th>
-						))}
+						{columns.map((col) => {
+							const isSortable = Boolean(col.sortable && col.sortValue);
+							const ariaSort = isSortable
+								? sortKey === col.key
+									? sortDir === "asc"
+										? "ascending"
+										: "descending"
+									: "none"
+								: undefined;
+							return (
+								<th
+									key={col.key}
+									scope="col"
+									aria-sort={ariaSort}
+									className={`px-3 py-2.5 whitespace-nowrap ${col.className ?? ""}`}
+								>
+									{isSortable ? (
+										<button
+											type="button"
+											onClick={() => handleSort(col.key)}
+											className="inline-flex items-center gap-1 hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+										>
+											<span>{col.header}</span>
+											{sortKey === col.key ? (
+												sortDir === "asc" ? (
+													<ArrowUp className="h-3 w-3" aria-hidden="true" />
+												) : (
+													<ArrowDown className="h-3 w-3" aria-hidden="true" />
+												)
+											) : null}
+										</button>
+									) : (
+										col.header
+									)}
+								</th>
+							);
+						})}
 					</tr>
 				</thead>
 				<tbody className="divide-y divide-border">

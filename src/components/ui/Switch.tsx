@@ -8,6 +8,7 @@ export interface SwitchProps {
 	variant?: "inline" | "card";
 	disabled?: boolean;
 	id?: string;
+	"aria-describedby"?: string;
 }
 
 export function Switch({
@@ -18,9 +19,14 @@ export function Switch({
 	variant = "inline",
 	disabled = false,
 	id,
+	"aria-describedby": ariaDescribedBy,
 }: SwitchProps) {
 	const autoId = useId();
 	const switchId = id ?? autoId;
+	const descriptionId = `${switchId}-description`;
+	const describedBy =
+		[ariaDescribedBy, description ? descriptionId : undefined].filter(Boolean).join(" ") ||
+		undefined;
 
 	const track = (
 		<button
@@ -28,6 +34,7 @@ export function Switch({
 			type="button"
 			role="switch"
 			aria-checked={checked}
+			aria-describedby={describedBy}
 			disabled={disabled}
 			onClick={() => onChange(!checked)}
 			className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-[var(--radius-full)] border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed ${
@@ -62,7 +69,9 @@ export function Switch({
 							</label>
 						) : null}
 						{description ? (
-							<span className="mt-0.5 text-xs text-ink-muted">{description}</span>
+							<span id={descriptionId} className="mt-0.5 text-xs text-ink-muted">
+								{description}
+							</span>
 						) : null}
 					</div>
 				) : null}
@@ -92,7 +101,11 @@ export function Switch({
 							{label}
 						</label>
 					) : null}
-					{description ? <span className="text-xs text-ink-muted">{description}</span> : null}
+					{description ? (
+						<span id={descriptionId} className="text-xs text-ink-muted">
+							{description}
+						</span>
+					) : null}
 				</div>
 			) : null}
 		</div>
