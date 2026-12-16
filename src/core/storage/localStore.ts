@@ -147,10 +147,6 @@ function getSchemaForKey<K extends StorageKey>(key: K) {
 	}
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function pushIssue(issues: MigrationIssue[], path: string, message: string): void {
 	if (issues.length >= MAX_RECORDED_ISSUES) return;
 	issues.push({ path: path || "root", message });
