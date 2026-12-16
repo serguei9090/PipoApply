@@ -1,7 +1,8 @@
 import type { ParsedResumeOutput } from "../../../core/ai";
 import type { ParseResumeAiMessage } from "../../../core/messaging/protocol";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
-import { type BlobVault, blobVault } from "../../../core/storage";
+import { type BlobVault, assertWithinSizeLimit, blobVault } from "../../../core/storage";
+import { DOCX_MIME_TYPE, parseDocxResume } from "./docxParser";
 import { parseMarkdownResume } from "./markdownParser";
 import { parsePdfResume } from "./pdfParser";
 import type { ProfilePatch } from "./profileDiff";
@@ -27,19 +28,23 @@ export async function importResumeFile(
 
 	const lowerName = file.name.toLowerCase();
 	const isPdf = lowerName.endsWith(".pdf") || file.type === "application/pdf";
+	const isDocx = lowerName.endsWith(".docx") || file.type === DOCX_MIME_TYPE;
 	const isMd =
 		lowerName.endsWith(".md") || lowerName.endsWith(".markdown") || file.type === "text/markdown";
 
-	if (!isPdf && !isMd) {
-		throw new Error("Unsupported file type. Upload a .pdf or .md resume.");
+	if (!isPdf && !isDocx && !isMd) {
+		throw new Error("Unsupported file type. Upload a .pdf, .docx, or .md resume.");
 	}
 
+	assertWithinSizeLimit(file.size);
+
 	const variantId = `var-${Date.now()}`;
+	const blobKey = `resume:${variantId}`;
 	let parsed: Awaited<ReturnType<typeof parsePdfResume>>;
 
 	if (isPdf) {
 		const buffer = await file.arrayBuffer();
-		const blobKey = `resume:${variantId}`;
+		assertWithinSizeLimit(buffer.byteLength);
 		await vault.put(blobKey, buffer, { fileName: file.name, mimeType: "application/pdf" });
 		parsed = await parsePdfResume(buffer, {
 			id: variantId,
@@ -48,14 +53,28 @@ export async function importResumeFile(
 			fileSizeBytes: buffer.byteLength,
 			blobKey,
 		});
+	} else if (isDocx) {
+		const buffer = await file.arrayBuffer();
+		assertWithinSizeLimit(buffer.byteLength);
+		parsed = await parseDocxResume(buffer, {
+			id: variantId,
+			fileName: file.name,
+			mimeType: DOCX_MIME_TYPE,
+			fileSizeBytes: buffer.byteLength,
+			blobKey,
+		});
+		await vault.put(blobKey, buffer, { fileName: file.name, mimeType: DOCX_MIME_TYPE });
 	} else {
 		const text = await file.text();
+		const bytes = new TextEncoder().encode(text);
+		assertWithinSizeLimit(bytes.byteLength);
+		await vault.put(blobKey, bytes, { fileName: file.name, mimeType: "text/markdown" });
 		parsed = parseMarkdownResume(text, {
 			id: variantId,
 			fileName: file.name,
 			mimeType: "text/markdown",
-			fileSizeBytes: file.size,
-			blobKey: null,
+			fileSizeBytes: bytes.byteLength,
+			blobKey,
 		});
 	}
 

@@ -57,15 +57,16 @@ export function ResumeUploadDropzone({
 					? enhanceWithAi
 						? "Parsing & enhancing resume with AI..."
 						: "Parsing resume..."
-					: "Drop a resume (.pdf or .md) here"}
+					: "Drop a resume (.pdf, .docx, or .md) here"}
 			</p>
 			<p className="mt-1 text-xs text-ink-muted">
-				PDFs are read on this device and saved privately in your browser (max 15 MB).
+				DOCX, Markdown, and PDFs are read on this device and saved privately in your browser (max 15
+				MB).
 			</p>
 			<input
 				ref={inputRef}
 				type="file"
-				accept=".pdf,.md,.markdown,application/pdf,text/markdown"
+				accept=".pdf,.docx,.md,.markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/markdown"
 				className="hidden"
 				onChange={(e) => {
 					const file = e.target.files?.[0];

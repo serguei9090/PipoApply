@@ -1,6 +1,6 @@
 import { Download, Upload } from "lucide-react";
 import { useRef, useState } from "react";
-import { Button, Card, Toast } from "../../../components/ui";
+import { Button, Card, Toast, type ToastVariant } from "../../../components/ui";
 import { exportBackupJson, importBackupJson } from "../../../core/storage";
 
 export interface JsonBackupPanelProps {
@@ -10,9 +10,7 @@ export interface JsonBackupPanelProps {
 export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const [busy, setBusy] = useState(false);
-	const [toast, setToast] = useState<{ message: string; variant: "success" | "danger" } | null>(
-		null,
-	);
+	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 
 	const handleExport = async () => {
 		setBusy(true);
@@ -46,7 +44,14 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 				return;
 			}
 			await onImported();
-			setToast({ message: "Backup imported and validated successfully.", variant: "success" });
+			if (result.warnings && result.warnings.length > 0) {
+				setToast({
+					message: `Backup imported with warnings: ${result.warnings.join(" ")}`,
+					variant: "warning",
+				});
+			} else {
+				setToast({ message: "Backup imported and validated successfully.", variant: "success" });
+			}
 		} catch (err) {
 			setToast({
 				message: err instanceof Error ? err.message : "Import failed.",
@@ -63,7 +68,8 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 				<div>
 					<h2 className="text-sm font-semibold text-ink">Portable JSON Backup</h2>
 					<p className="text-xs text-ink-muted">
-						Export or restore your Profile, Dictionary, History, and non-secret Settings.
+						Export or restore your Profile, Resume files, Dictionary, History, and non-secret
+						Settings.
 					</p>
 				</div>
 			}

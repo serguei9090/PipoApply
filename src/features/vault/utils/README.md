@@ -1,9 +1,11 @@
 # Vault Feature Utilities (`src/features/vault/utils`)
 
 ## Overview
-Local resume parsing utilities for PDF (`pdfjs-dist`) and Markdown files, plus pure Master Profile diffing and selective patch application.
+Local resume parsing utilities for PDF (`pdfjs-dist`), DOCX (`word/document.xml`), and Markdown files, zero-dependency ZIP reading, plus pure Master Profile diffing and selective patch application.
 
 ## Interface
+- `zipReader.ts:ZipEntry`, `zipReader.ts:readZipEntries` — zero-dependency ZIP archive reader supporting Stored and Deflate entries, encrypted/OLE2 archive detection, and 15 MB size guards.
+- `docxParser.ts:DOCX_MIME_TYPE`, `docxParser.ts:extractTextFromWordXml`, `docxParser.ts:extractTextFromDocx`, `docxParser.ts:parseDocxResume` — local `.docx` parser that extracts paragraph text from `word/document.xml` and delegates to `parseResumeText`.
 - `resumeParserCommon.ts:ResumeFileMeta`, `resumeParserCommon.ts:ParsedResumeResult`, `resumeParserCommon.ts:ExtractContactOptions`, `resumeParserCommon.ts:ResumeFormatDefaults`, `resumeParserCommon.ts:BuildParsedResumeInput` — shared metadata, contact extraction, format default, and parsed output types owned by `resumeParserCommon.ts`.
 - `resumeParserCommon.ts:DATE_RANGE_REGEX` — shared regular expression for matching employment and education date ranges.
 - `resumeParserCommon.ts:splitFullName` — splits a full name string into `{ fullName, firstName, lastName }`.

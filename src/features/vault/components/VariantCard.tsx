@@ -18,6 +18,24 @@ function formatBytes(bytes: number): string {
 	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export function getAttachmentBadgeLabel(variant: ResumeVariant): string {
+	const mime = variant.mimeType.toLowerCase();
+	const lowerName = variant.fileName.toLowerCase();
+	if (mime === "application/pdf" || lowerName.endsWith(".pdf")) {
+		return "PDF Attached";
+	}
+	if (
+		mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+		lowerName.endsWith(".docx")
+	) {
+		return "DOCX Attached";
+	}
+	if (mime === "text/markdown" || lowerName.endsWith(".md") || lowerName.endsWith(".markdown")) {
+		return "Markdown Attached";
+	}
+	return "File Attached";
+}
+
 export function VariantCard({
 	variant,
 	isActive,
@@ -43,7 +61,9 @@ export function VariantCard({
 									Active Default
 								</Badge>
 							) : null}
-							{variant.blobKey ? <Badge variant="success">PDF Attached</Badge> : null}
+							{variant.blobKey ? (
+								<Badge variant="success">{getAttachmentBadgeLabel(variant)}</Badge>
+							) : null}
 						</div>
 						<p className="mt-0.5 font-mono text-xs text-ink-muted truncate">
 							{variant.fileName || "No file"} · {formatBytes(variant.fileSizeBytes)}

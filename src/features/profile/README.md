@@ -4,7 +4,8 @@
 Domain feature module for editing and persisting the user's Master Candidate Profile used as the primary data source for ATS form autofill.
 
 ## Interface
-- `components/ProfileForm.tsx:ProfileForm` — `forwardRef` master profile form with personal info, work authorization, application defaults, inline `Import from Resume` banner when no resume variants exist, dirty-state protection, external-update conflict banner, `beforeunload` guard, and sticky unsaved-changes bar.
+- `components/ProfileForm.tsx:ProfileForm` — `forwardRef` master profile form with personal info, work authorization, application defaults, `Import from LinkedIn` (.pdf / .zip) diff merge flow, inline `Import from Resume` banner when no resume variants exist, dirty-state protection, external-update conflict banner, `beforeunload` guard, and sticky unsaved-changes bar.
+- `utils/linkedinImport.ts:parseLinkedInImportFile` — parses LinkedIn Save to PDF exports and LinkedIn data archive ZIPs (`Profile.csv`, `Positions.csv`, `Education.csv`) into a `ProfilePatch`.
 - `components/ProfileForm.tsx:ProfileFormHandle` — imperative ref handle (`{ save: () => Promise<boolean> }`) allowing parent navigation shells (`DashboardApp`) to save unsaved profile edits before switching sections.
 - `components/ProfileForm.tsx:ProfileFormProps` — props interface for `ProfileForm` (`profile`, `onSaved`, optional `onDirtyChange`, optional `onImportResume`).
 - `components/ExperienceList.tsx:ExperienceList` — work history list editor.

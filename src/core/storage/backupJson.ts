@@ -7,7 +7,22 @@ import {
 	HistoryStoreSchema,
 	SCHEMA_VERSION,
 } from "../schema";
+import {
+	type BlobVault,
+	blobVault,
+	decodeBase64ChunksToBytes,
+	encodeBytesToBase64Chunks,
+} from "./blobVault";
 import { type LocalStore, localStore, migrateStorageValue } from "./localStore";
+
+export const BackupBlobEntrySchema = z.object({
+	fileName: z.string(),
+	mimeType: z.string(),
+	base64Chunks: z.array(z.string()),
+	updatedAt: z.string().optional(),
+});
+
+export type BackupBlobEntry = z.infer<typeof BackupBlobEntrySchema>;
 
 export const BackupPayloadSchema = z.object({
 	schemaVersion: z.literal(SCHEMA_VERSION),
@@ -16,6 +31,7 @@ export const BackupPayloadSchema = z.object({
 	dictionary: DictionaryStoreSchema,
 	history: HistoryStoreSchema,
 	settings: ExtensionSettingsSchema,
+	blobs: z.record(z.string(), BackupBlobEntrySchema).optional(),
 });
 
 export type BackupPayload = z.infer<typeof BackupPayloadSchema>;
@@ -23,6 +39,7 @@ export type BackupPayload = z.infer<typeof BackupPayloadSchema>;
 export interface BackupParseSuccess {
 	ok: true;
 	data: BackupPayload;
+	warnings?: string[];
 }
 
 export interface BackupParseFailure {
@@ -39,13 +56,47 @@ function stripSecretsFromSettings(settings: ExtensionSettings): ExtensionSetting
 	};
 }
 
-export async function exportBackupPayload(store: LocalStore = localStore): Promise<BackupPayload> {
+function collectReferencedBlobKeys(profile: BackupPayload["profile"]): string[] {
+	const keys = new Set<string>();
+	for (const variant of profile.variants) {
+		if (variant.blobKey) {
+			keys.add(variant.blobKey);
+		}
+		if (variant.coverLetterBlobKey) {
+			keys.add(variant.coverLetterBlobKey);
+		}
+	}
+	return Array.from(keys);
+}
+
+export async function exportBackupPayload(
+	store: LocalStore = localStore,
+	vault: BlobVault = blobVault,
+): Promise<BackupPayload> {
 	const [profile, dictionary, history, settings] = await Promise.all([
 		store.getProfile(),
 		store.getDictionary(),
 		store.getHistory(),
 		store.getSettings(),
 	]);
+
+	const referencedKeys = collectReferencedBlobKeys(profile);
+	const blobs: Record<string, BackupBlobEntry> = {};
+
+	for (const key of referencedKeys) {
+		try {
+			const record = await vault.get(key);
+			if (!record) continue;
+			blobs[key] = {
+				fileName: record.fileName,
+				mimeType: record.mimeType,
+				base64Chunks: encodeBytesToBase64Chunks(record.data),
+				updatedAt: record.updatedAt,
+			};
+		} catch {
+			// Skip unreadable or oversized blob records so structured backup still succeeds
+		}
+	}
 
 	return BackupPayloadSchema.parse({
 		schemaVersion: SCHEMA_VERSION,
@@ -54,11 +105,15 @@ export async function exportBackupPayload(store: LocalStore = localStore): Promi
 		dictionary,
 		history,
 		settings: stripSecretsFromSettings(settings),
+		blobs,
 	});
 }
 
-export async function exportBackupJson(store: LocalStore = localStore): Promise<string> {
-	const payload = await exportBackupPayload(store);
+export async function exportBackupJson(
+	store: LocalStore = localStore,
+	vault: BlobVault = blobVault,
+): Promise<string> {
+	const payload = await exportBackupPayload(store, vault);
 	return JSON.stringify(payload, null, 2);
 }
 
@@ -115,6 +170,7 @@ export function parseBackupJson(rawJson: string): BackupParseResult {
 export async function importBackupJson(
 	rawJson: string,
 	store: LocalStore = localStore,
+	vault: BlobVault = blobVault,
 ): Promise<BackupParseResult> {
 	const parsed = parseBackupJson(rawJson);
 	if (!parsed.ok) {
@@ -135,5 +191,36 @@ export async function importBackupJson(
 		store.setSettings(mergedSettings),
 	]);
 
-	return parsed;
+	const warnings: string[] = [];
+	const restoredKeys = new Set<string>();
+	const failedKeys = new Set<string>();
+	const embeddedBlobs = parsed.data.blobs ?? {};
+
+	for (const [key, entry] of Object.entries(embeddedBlobs)) {
+		try {
+			const bytes = decodeBase64ChunksToBytes(entry.base64Chunks);
+			await vault.put(key, bytes, {
+				fileName: entry.fileName,
+				mimeType: entry.mimeType,
+			});
+			restoredKeys.add(key);
+		} catch (err) {
+			failedKeys.add(key);
+			const reason = err instanceof Error ? err.message : "invalid file data";
+			warnings.push(`Skipped file "${entry.fileName || key}" (${reason}).`);
+		}
+	}
+
+	const referencedKeys = collectReferencedBlobKeys(parsed.data.profile);
+	const absentKeys = referencedKeys.filter((key) => !restoredKeys.has(key) && !failedKeys.has(key));
+	if (absentKeys.length > 0) {
+		warnings.push(
+			`${absentKeys.length} attached resume or cover letter ${absentKeys.length === 1 ? "file was" : "files were"} not included in this backup. Re-upload ${absentKeys.length === 1 ? "it" : "them"} in the Resume Vault if needed.`,
+		);
+	}
+
+	return {
+		...parsed,
+		...(warnings.length > 0 ? { warnings } : {}),
+	};
 }
