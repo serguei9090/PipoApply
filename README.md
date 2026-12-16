@@ -35,6 +35,26 @@ bun run build:extension
 
 ## Quickstart (Load Unpacked in Chrome)
 
+### Option 1: Install from GitHub Releases (Recommended)
+
+1. Download `pipoapply-v<version>-mv3.zip` and `pipoapply-v<version>-mv3.zip.sha256` from the [GitHub Releases](https://github.com/serguei9090/PipoApply/releases) page.
+2. Verify the SHA-256 checksum and GitHub build provenance attestation:
+
+```bash
+# Verify SHA-256 checksum (on macOS, use: shasum -a 256 -c pipoapply-v<version>-mv3.zip.sha256)
+sha256sum -c pipoapply-v<version>-mv3.zip.sha256
+
+# Verify build provenance attestation (requires GitHub CLI: https://cli.github.com/)
+gh attestation verify pipoapply-v<version>-mv3.zip --repo serguei9090/PipoApply
+```
+
+3. Unzip `pipoapply-v<version>-mv3.zip` into a folder (for example, `pipoapply-v<version>-mv3/`).
+4. Open `chrome://extensions` and enable **Developer mode**.
+5. Click **Load unpacked** and select the extracted folder.
+6. Click the **PipoApply** icon to open the Side Panel, or open the **Dashboard** to upload your PDF/Markdown resume and configure optional AI providers.
+
+### Option 2: Build Locally from Source
+
 ```bash
 bun install
 bun run build:extension
