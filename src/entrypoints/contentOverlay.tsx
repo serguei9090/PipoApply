@@ -333,6 +333,7 @@ export class ContentOverlayController {
 	private root: Root | null = null;
 	private callbacks: OverlayCallbacks;
 	private dismissed = false;
+	private enabled = true;
 	private state: OverlayState = {
 		visible: false,
 		filledCount: 0,
@@ -453,7 +454,7 @@ export class ContentOverlayController {
 	): void {
 		const requiredMissingCount = missingFields.filter((f) => f.required).length;
 		const attentionCount = requiredMissingCount + uncertainFields.length;
-		const shouldShow = !this.dismissed && totalCount > 0;
+		const shouldShow = this.enabled && !this.dismissed && totalCount > 0;
 		this.state = {
 			...this.state,
 			visible: shouldShow,
@@ -499,8 +500,10 @@ export class ContentOverlayController {
 		};
 		if (filling && this.state.totalCount > 0) {
 			this.dismissed = false;
-			this.state = { ...this.state, visible: true };
-			this.mount();
+			if (this.enabled) {
+				this.state = { ...this.state, visible: true };
+				this.mount();
+			}
 		}
 		if (this.host) {
 			this.render();
@@ -598,6 +601,29 @@ export class ContentOverlayController {
 		if (this.host) {
 			this.render();
 		}
+	}
+
+	setEnabled(enabled: boolean): void {
+		this.enabled = enabled;
+		if (!enabled) {
+			this.state = { ...this.state, visible: false };
+			if (this.root) {
+				this.render();
+			}
+			return;
+		}
+		const shouldShow = !this.dismissed && this.state.totalCount > 0;
+		this.state = { ...this.state, visible: shouldShow };
+		if (shouldShow) {
+			this.mount();
+		}
+		if (this.root) {
+			this.render();
+		}
+	}
+
+	isEnabled(): boolean {
+		return this.enabled;
 	}
 
 	hide(): void {

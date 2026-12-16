@@ -42,7 +42,7 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import type { DetectedField, FrameScanSummary } from "../core/schema";
+import { type DetectedField, ExtensionSettingsSchema, type FrameScanSummary } from "../core/schema";
 import { localStore } from "../core/storage";
 import { ContentOverlayController } from "./contentOverlay";
 
@@ -53,6 +53,7 @@ declare global {
 }
 
 const SCAN_PUSH_DEBOUNCE_MS = 450;
+const DEFAULT_SHOW_OVERLAY = ExtensionSettingsSchema.parse({}).showOverlay;
 
 export { shouldAutoLogApplication };
 
@@ -127,8 +128,9 @@ export function initContentScript(): void {
 	let lastScannedFields: DetectedField[] = [];
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
 	let isFilling = false;
-	let showOverlayEnabled = true;
+	let showOverlayEnabled = false;
 	let autoSaveAnswersEnabled = true;
+	let hasSettingsUpdateFromStorage = false;
 	let overlayDismissed = false;
 	let currentActiveVariantId: string | null = null;
 	let currentFrameId = 0;
@@ -154,7 +156,7 @@ export function initContentScript(): void {
 
 	const syncOverlayFromSummary = (summary: FrameScanSummary): void => {
 		if (!showOverlayEnabled) {
-			overlay.hide();
+			overlay.setEnabled(false);
 			return;
 		}
 		if (overlayDismissed || summary.fields.length === 0) return;
@@ -165,7 +167,7 @@ export function initContentScript(): void {
 			summary.fields.length,
 			attention.missingRequiredFields,
 			attention.uncertainFields,
-			{ hasCaptcha: summary.hasCaptcha },
+			{ hasCaptcha: summary.hasCaptcha || summary.hasLoginWall },
 		);
 	};
 
@@ -404,6 +406,7 @@ export function initContentScript(): void {
 			return { ok: false, error: "Could not insert drafted text." };
 		},
 	});
+	overlay.setEnabled(false);
 
 	const pushScanToSidePanel = (frameId = currentFrameId, tabId?: number) => {
 		if (isFilling) return;
@@ -592,6 +595,7 @@ export function initContentScript(): void {
 
 			showOverlayEnabled = settings.showOverlay;
 			autoSaveAnswersEnabled = settings.autoSaveAnswers;
+			overlay.setEnabled(showOverlayEnabled);
 			const targetVariantId = message.variantId ?? profile.activeVariantId;
 			currentActiveVariantId = targetVariantId ?? profile.variants[0]?.id ?? null;
 			overlay.setVariants(
@@ -609,6 +613,34 @@ export function initContentScript(): void {
 			const frameId = message.frameId ?? currentFrameId;
 			const preScan = distillDom(document, window.location.href, frameId);
 			lastScannedFields = preScan.fields;
+
+			if (preScan.hasCaptcha || preScan.hasLoginWall) {
+				const attention = getAttentionSummary(preScan.fields);
+				syncOverlayFromSummary(preScan);
+				stepContinuation.pause();
+				const blockedMsg: FillCompleteMessage = {
+					type: "FILL_COMPLETE",
+					tabId: message.tabId,
+					fillRunId,
+					frameId,
+					filledCount: 0,
+					totalCount: preScan.fieldCount,
+					missingFields: attention.missingRequiredFields,
+					outcomes: [],
+					summary: preScan,
+					truncatedFields: [],
+					completionStatus: "blocked_captcha",
+					cancelled: false,
+					hasCaptcha: preScan.hasCaptcha,
+					hasLoginWall: preScan.hasLoginWall,
+					blockedByGate: true,
+				};
+				void chrome.runtime.sendMessage(blockedMsg).catch(() => {
+					// Ignore when side panel is closed.
+				});
+				return blockedMsg;
+			}
+
 			const fieldKeyById = new Map<string, string>();
 			for (const field of preScan.fields) {
 				fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
@@ -759,7 +791,7 @@ export function initContentScript(): void {
 				userInitiated,
 				request: message,
 				cancelled: result.cancelled,
-				hasCaptcha: result.hasCaptcha,
+				hasCaptcha: result.hasCaptcha || postScan.hasLoginWall,
 				preSignature,
 				postSignature,
 			});
@@ -780,6 +812,8 @@ export function initContentScript(): void {
 				warnings: warnings.length > 0 ? warnings : undefined,
 				cancelled: result.cancelled,
 				hasCaptcha: result.hasCaptcha,
+				hasLoginWall: postScan.hasLoginWall,
+				blockedByGate: false,
 			};
 
 			void chrome.runtime.sendMessage(completeMsg).catch(() => {
@@ -801,6 +835,8 @@ export function initContentScript(): void {
 				completionStatus: "empty",
 				cancelled: false,
 				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
 				error: err instanceof Error ? err.message : "Failed to fill form.",
 			};
 		} finally {
@@ -822,14 +858,18 @@ export function initContentScript(): void {
 				const nextSettings = changes.settings.newValue as
 					| { showOverlay?: boolean; autoSaveAnswers?: boolean }
 					| undefined;
+				const nextShowOverlay =
+					typeof nextSettings?.showOverlay === "boolean"
+						? nextSettings.showOverlay
+						: DEFAULT_SHOW_OVERLAY;
 				if (typeof nextSettings?.autoSaveAnswers === "boolean") {
 					autoSaveAnswersEnabled = nextSettings.autoSaveAnswers;
 				}
-				if (typeof nextSettings?.showOverlay === "boolean") {
-					showOverlayEnabled = nextSettings.showOverlay;
-					if (!showOverlayEnabled) {
-						overlay.hide();
-					} else if (!overlayDismissed && lastScannedFields.length > 0) {
+				hasSettingsUpdateFromStorage = true;
+				showOverlayEnabled = nextShowOverlay;
+				overlay.setEnabled(showOverlayEnabled);
+				if (showOverlayEnabled && !overlayDismissed) {
+					if (lastScannedFields.length > 0) {
 						const filledCount = lastScannedFields.filter((f) => f.filled).length;
 						const attention = getAttentionSummary(lastScannedFields);
 						overlay.updateFillStatus(
@@ -838,6 +878,8 @@ export function initContentScript(): void {
 							attention.missingRequiredFields,
 							attention.uncertainFields,
 						);
+					} else {
+						syncOverlayFromSummary(buildEnrichedScan(0));
 					}
 				}
 			}
@@ -854,10 +896,13 @@ export function initContentScript(): void {
 				localStore.getSettings(),
 				syncProfileVariantsToOverlay(),
 			]);
-			showOverlayEnabled = settings.showOverlay;
-			autoSaveAnswersEnabled = settings.autoSaveAnswers;
-			const summary = buildEnrichedScan(currentFrameId);
+			if (!hasSettingsUpdateFromStorage) {
+				showOverlayEnabled = settings.showOverlay;
+				autoSaveAnswersEnabled = settings.autoSaveAnswers;
+				overlay.setEnabled(showOverlayEnabled);
+			}
 			if (!showOverlayEnabled || overlayDismissed) return;
+			const summary = buildEnrichedScan(currentFrameId);
 			syncOverlayFromSummary(summary);
 		} catch {
 			// Ignore initialization errors if storage is unavailable.

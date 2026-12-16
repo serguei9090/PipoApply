@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import {
 	createSessionAnswerTracker,
 	distillDom,
@@ -458,6 +457,7 @@ describe("fillForm dictionary usage tracking and DictionaryRow display", () => {
 		expect(result.matchedDictionaryEntryIds).toEqual(["dict-notice-1"]);
 
 		// Render DictionaryRow with incremented usageCount
+		const { createRoot } = await import("react-dom/client");
 		const container = env.doc.createElement("div");
 		env.doc.body.appendChild(container);
 		const root = createRoot(container);
@@ -493,6 +493,7 @@ describe("autoSaveAnswers setting and ContentOverlayController save toast", () =
 		const defaults = ExtensionSettingsSchema.parse({});
 		expect(defaults.autoSaveAnswers).toBe(true);
 
+		const { createRoot } = await import("react-dom/client");
 		const container = env.doc.createElement("div");
 		env.doc.body.appendChild(container);
 		const root = createRoot(container);

@@ -10,10 +10,10 @@ function mv3ExtensionPlugin(): Plugin {
 		name: "pipoapply-mv3-bundle",
 		apply: "build",
 		async closeBundle() {
-			const distDir = path.resolve(__dirname, "dist");
+			const distDir = path.resolve(import.meta.dirname, "dist");
 
 			await esbuild.build({
-				entryPoints: [path.resolve(__dirname, "src/entrypoints/background.ts")],
+				entryPoints: [path.resolve(import.meta.dirname, "src/entrypoints/background.ts")],
 				outfile: path.join(distDir, "background.js"),
 				bundle: true,
 				format: "iife",
@@ -23,7 +23,7 @@ function mv3ExtensionPlugin(): Plugin {
 			this.info("bundled dist/background.js");
 
 			await esbuild.build({
-				entryPoints: [path.resolve(__dirname, "src/entrypoints/content.ts")],
+				entryPoints: [path.resolve(import.meta.dirname, "src/entrypoints/content.ts")],
 				outfile: path.join(distDir, "content.js"),
 				bundle: true,
 				format: "iife",
@@ -34,7 +34,7 @@ function mv3ExtensionPlugin(): Plugin {
 			this.info("bundled dist/content.js");
 
 			const pdfWorkerSrc = path.resolve(
-				__dirname,
+				import.meta.dirname,
 				"node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
 			);
 			const pdfWorkerDest = path.join(distDir, "pdf.worker.min.mjs");
@@ -51,7 +51,7 @@ export default defineConfig({
 	plugins: [react(), tailwindcss(), mv3ExtensionPlugin()],
 	resolve: {
 		alias: {
-			"@": path.resolve(__dirname, "src"),
+			"@": path.resolve(import.meta.dirname, "src"),
 		},
 	},
 	build: {
@@ -59,8 +59,8 @@ export default defineConfig({
 		emptyOutDir: true,
 		rollupOptions: {
 			input: {
-				sidepanel: path.resolve(__dirname, "sidepanel.html"),
-				dashboard: path.resolve(__dirname, "dashboard.html"),
+				sidepanel: path.resolve(import.meta.dirname, "sidepanel.html"),
+				dashboard: path.resolve(import.meta.dirname, "dashboard.html"),
 			},
 		},
 	},

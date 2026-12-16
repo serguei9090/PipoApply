@@ -35,6 +35,11 @@ import {
 } from "../core/messaging/protocol";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
+	registerCustomOriginScript,
+	syncCustomOriginContentScripts,
+	unregisterCustomOriginScript,
+} from "../core/permissions/dynamicScripts";
+import {
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
 	createBackgroundQueueOrchestrator,
@@ -95,6 +100,24 @@ function configureSidePanelBehavior(): void {
 chrome.runtime?.onInstalled?.addListener((details) => {
 	configureSidePanelBehavior();
 	void handleExtensionInstalled(details);
+	void syncCustomOriginContentScripts();
+});
+
+chrome.runtime?.onStartup?.addListener(() => {
+	configureSidePanelBehavior();
+	void syncCustomOriginContentScripts();
+});
+
+chrome.permissions?.onAdded?.addListener((permissions) => {
+	for (const origin of permissions.origins ?? []) {
+		void registerCustomOriginScript(origin);
+	}
+});
+
+chrome.permissions?.onRemoved?.addListener((permissions) => {
+	for (const origin of permissions.origins ?? []) {
+		void unregisterCustomOriginScript(origin);
+	}
 });
 
 configureSidePanelBehavior();
@@ -272,6 +295,8 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 				requiredCount: 0,
 				hasFileInput: false,
 				hasCaptcha: false,
+				hasLoginWall: false,
+				gateReasons: [],
 				fields: [],
 			},
 		};
@@ -322,6 +347,8 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 			requiredCount: 0,
 			hasFileInput: false,
 			hasCaptcha: false,
+			hasLoginWall: false,
+			gateReasons: [],
 			fields: [],
 		},
 	};
@@ -1041,6 +1068,14 @@ export function handleBackgroundMessage(
 				}
 				case "QUEUE_GET_STATE": {
 					sendResponse({ ok: true, state: await queueOrchestrator.getState() });
+					break;
+				}
+				case "REGISTER_CUSTOM_ORIGIN_SCRIPT": {
+					sendResponse(await registerCustomOriginScript(message.origin));
+					break;
+				}
+				case "UNREGISTER_CUSTOM_ORIGIN_SCRIPT": {
+					sendResponse(await unregisterCustomOriginScript(message.origin));
 					break;
 				}
 				case "SCAN_RESULT": {

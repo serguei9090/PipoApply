@@ -11,6 +11,7 @@ import {
 	Flag,
 	Globe,
 	Moon,
+	Pause,
 	Play,
 	RefreshCw,
 	Square,
@@ -40,6 +41,7 @@ import {
 	scoreResumeAgainstJd,
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
+import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
 	CandidateProfile,
@@ -58,10 +60,10 @@ import {
 } from "../../features/history/utils/historyDedup";
 import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
 import { FieldAssistantCard } from "./FieldAssistantCard";
+import { GateAlertBanner } from "./GateAlertBanner";
+import { ProfileQuickCopyCard } from "./ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
 import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
-
-const BUILTIN_HOSTS = ["greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com"];
 
 const GENERIC_SCAN_TITLES = new Set([
 	"",
@@ -143,12 +145,7 @@ function getOriginPattern(rawUrl: string): string | null {
 }
 
 function isBuiltinHost(rawUrl: string): boolean {
-	try {
-		const host = new URL(rawUrl).hostname.toLowerCase();
-		return BUILTIN_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
-	} catch {
-		return false;
-	}
+	return isBuiltinAtsUrl(rawUrl);
 }
 
 function formatFieldLabelPreview(labels: readonly string[]): string {
@@ -176,11 +173,22 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	const warnings = (message.warnings ?? []).map((w) => w.trim()).filter(Boolean);
 	const isZeroFill = message.filledCount === 0;
 	const isCaptcha = message.hasCaptcha;
+	const isLoginWall = message.hasLoginWall;
+	const isBlockedByGate = message.blockedByGate || isCaptcha || isLoginWall;
 
-	if (isCaptcha || missingCount > 0 || truncatedCount > 0 || warnings.length > 0 || isZeroFill) {
+	if (
+		isBlockedByGate ||
+		missingCount > 0 ||
+		truncatedCount > 0 ||
+		warnings.length > 0 ||
+		isZeroFill
+	) {
 		const issues: string[] = [];
 		if (isCaptcha) {
 			issues.push("CAPTCHA detected");
+		}
+		if (isLoginWall) {
+			issues.push("Sign-in required");
 		}
 		if (missingCount > 0) {
 			const missingPreview = formatFieldLabelPreview(
@@ -529,6 +537,7 @@ export function SidePanelApp() {
 		[profile],
 	);
 	const canFillProfile = Boolean(profileStrength?.canFillPage);
+	const isBlockedByGate = Boolean(scan?.hasCaptcha || scan?.hasLoginWall);
 
 	const handleToggleTheme = async () => {
 		if (!settings) return;
@@ -588,9 +597,18 @@ export function SidePanelApp() {
 		if (!customOriginPattern || typeof chrome === "undefined" || !chrome.permissions?.request) {
 			return;
 		}
-		chrome.permissions.request({ origins: [customOriginPattern] }).then((granted) => {
+		const originToGrant = customOriginPattern;
+		chrome.permissions.request({ origins: [originToGrant] }).then(async (granted) => {
 			if (granted) {
 				setNeedsPermission(false);
+				try {
+					await chrome.runtime.sendMessage({
+						type: "REGISTER_CUSTOM_ORIGIN_SCRIPT",
+						origin: originToGrant,
+					});
+				} catch {
+					// Background permissions.onAdded listener will also handle registration.
+				}
 				void scanActiveTab();
 			}
 		});
@@ -604,6 +622,9 @@ export function SidePanelApp() {
 	};
 
 	const handleFillPage = async () => {
+		if (isBlockedByGate) {
+			return;
+		}
 		if (!canFillProfile) {
 			setToast({
 				message: "Complete your contact info and work authorization in Setup before filling.",
@@ -613,7 +634,7 @@ export function SidePanelApp() {
 		}
 		if (!tabId || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
 			setToast({
-				message: "Open a job application tab (Greenhouse, Lever, Ashby, Workday) before filling.",
+				message: "Open a supported job application tab before filling.",
 				variant: "info",
 			});
 			return;
@@ -1081,6 +1102,13 @@ export function SidePanelApp() {
 							) : null}
 						</Card>
 
+						<GateAlertBanner
+							hasCaptcha={Boolean(scan?.hasCaptcha)}
+							hasLoginWall={Boolean(scan?.hasLoginWall)}
+							scanning={scanning}
+							onRescan={() => void scanActiveTab()}
+						/>
+
 						<DuplicateWarningBanner duplicate={duplicate} />
 
 						{profile && profileStrength && profileStrength.score < 100 ? (
@@ -1210,6 +1238,7 @@ export function SidePanelApp() {
 													<Button
 														variant="ghost"
 														size="sm"
+														disabled={isBlockedByGate}
 														onClick={() => void handleFillPage()}
 														className="!px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
 													>
@@ -1307,11 +1336,13 @@ export function SidePanelApp() {
 										variant="primary"
 										size="md"
 										fullWidth
-										disabled={needsPermission || !tabId || !canFillProfile}
-										leftIcon={<Play className="h-4 w-4" />}
+										disabled={needsPermission || !tabId || !canFillProfile || isBlockedByGate}
+										leftIcon={
+											isBlockedByGate ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />
+										}
 										onClick={handleFillPage}
 									>
-										Fill Page
+										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
 									{profile && !canFillProfile ? (
 										<p className="text-center text-[11px] text-ink-muted">
@@ -1343,6 +1374,14 @@ export function SidePanelApp() {
 							onAskPipo={handleAskPipoField}
 							onSaveField={handleSaveFieldToDictionary}
 							onOpenAiSettings={() => handleOpenDashboard("ai")}
+						/>
+
+						<ProfileQuickCopyCard
+							profile={profile}
+							defaultExpanded={
+								needsPermission || !isSupportedWebUrl(tabUrl) || !scan || scan.fieldCount === 0
+							}
+							onOpenProfile={() => handleOpenDashboard("profile")}
 						/>
 					</>
 				)}

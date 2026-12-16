@@ -1,18 +1,13 @@
-import { Globe, Trash2 } from "lucide-react";
+import { Globe, Lock, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { EmptyState, PageHeader } from "../../../components/common";
 import { Badge, Button, Card, Toast } from "../../../components/ui";
-
-const BUILTIN_PLATFORMS = [
-	{ name: "Greenhouse", pattern: "*://*.greenhouse.io/*" },
-	{ name: "Lever", pattern: "*://*.lever.co/*" },
-	{ name: "Ashby", pattern: "*://*.ashbyhq.com/*" },
-	{ name: "Workday", pattern: "*://*.myworkdayjobs.com/*" },
-] as const;
-
-const BUILTIN_HOST_PATTERNS: ReadonlySet<string> = new Set(
-	BUILTIN_PLATFORMS.map((platform) => platform.pattern),
-);
+import { unregisterCustomOriginScript } from "../../../core/permissions/dynamicScripts";
+import {
+	BUILTIN_ATS_PORTALS,
+	REQUIRED_AI_ORIGINS,
+	filterCustomGrantedOrigins,
+} from "../../../core/permissions/originRegistry";
 
 export function AllowedSitesView() {
 	const [origins, setOrigins] = useState<string[]>([]);
@@ -24,7 +19,7 @@ export function AllowedSitesView() {
 			return;
 		}
 		const perms = await chrome.permissions.getAll();
-		const granted = (perms.origins ?? []).filter((o) => !BUILTIN_HOST_PATTERNS.has(o));
+		const granted = filterCustomGrantedOrigins(perms.origins ?? []);
 		setOrigins(granted);
 	}, []);
 
@@ -36,6 +31,21 @@ export function AllowedSitesView() {
 		if (typeof chrome === "undefined" || !chrome.permissions?.remove) return;
 		const removed = await chrome.permissions.remove({ origins: [origin] });
 		if (removed) {
+			let unregisteredViaBackground = false;
+			if (typeof chrome.runtime?.sendMessage === "function") {
+				try {
+					await chrome.runtime.sendMessage({
+						type: "UNREGISTER_CUSTOM_ORIGIN_SCRIPT",
+						origin,
+					});
+					unregisteredViaBackground = true;
+				} catch {
+					// Fall back to direct chrome.scripting unregistration below.
+				}
+			}
+			if (!unregisteredViaBackground) {
+				await unregisterCustomOriginScript(origin);
+			}
 			setToast(`Revoked access for ${origin}`);
 			await loadOrigins();
 		}
@@ -50,11 +60,46 @@ export function AllowedSitesView() {
 
 			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
 
-			<Card header={<h2 className="text-sm font-semibold text-ink">Built-in Job Boards</h2>}>
+			<Card
+				header={
+					<div className="flex items-center justify-between gap-2">
+						<h2 className="text-sm font-semibold text-ink">Built-in ATS Portals</h2>
+						<Badge variant="neutral">Auto-enabled ({BUILTIN_ATS_PORTALS.length})</Badge>
+					</div>
+				}
+			>
+				<p className="mb-3 text-xs text-ink-muted">
+					PipoApply automatically detects and autofills applications on these built-in ATS domains
+					without requiring manual site permissions.
+				</p>
 				<div className="flex flex-wrap gap-2">
-					{BUILTIN_PLATFORMS.map((platform) => (
-						<Badge key={platform.pattern} variant="primary">
-							{platform.name}
+					{BUILTIN_ATS_PORTALS.map((portal) => (
+						<Badge key={portal.platform} variant="primary" title={portal.patterns.join(", ")}>
+							{portal.label} ({portal.hosts.join(", ")})
+						</Badge>
+					))}
+				</div>
+			</Card>
+
+			<Card
+				header={
+					<div className="flex items-center justify-between gap-2">
+						<div className="flex items-center gap-1.5">
+							<Lock className="h-3.5 w-3.5 text-ink-muted" />
+							<h2 className="text-sm font-semibold text-ink">Required AI API Origins</h2>
+						</div>
+						<Badge variant="neutral">Required by manifest</Badge>
+					</div>
+				}
+			>
+				<p className="mb-3 text-xs text-ink-muted">
+					Declared in the extension manifest for optional AI drafting and resume parsing. These
+					system origins cannot be revoked individually.
+				</p>
+				<div className="flex flex-wrap gap-2">
+					{REQUIRED_AI_ORIGINS.map((origin) => (
+						<Badge key={origin.id} variant="neutral" title={origin.pattern}>
+							{origin.label}
 						</Badge>
 					))}
 				</div>
@@ -79,7 +124,7 @@ export function AllowedSitesView() {
 									variant="ghost"
 									size="sm"
 									leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-									onClick={() => handleRevoke(origin)}
+									onClick={() => void handleRevoke(origin)}
 								>
 									Revoke
 								</Button>

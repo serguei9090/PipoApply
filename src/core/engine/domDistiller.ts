@@ -5,10 +5,16 @@ import {
 	FrameScanSummarySchema,
 } from "../schema";
 import { ashbyAdapter } from "./adapters/ashby";
+import { bamboohrAdapter } from "./adapters/bamboohr";
 import { genericAdapter } from "./adapters/generic";
 import { greenhouseAdapter } from "./adapters/greenhouse";
+import { icimsAdapter } from "./adapters/icims";
 import { leverAdapter } from "./adapters/lever";
+import { ripplingAdapter } from "./adapters/rippling";
+import { smartrecruitersAdapter } from "./adapters/smartrecruiters";
+import { taleoAdapter } from "./adapters/taleo";
 import type { AtsAdapter } from "./adapters/types";
+import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
 import { isElementVisible } from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
@@ -18,6 +24,12 @@ const ADAPTERS: readonly AtsAdapter[] = [
 	leverAdapter,
 	ashbyAdapter,
 	workdayAdapter,
+	icimsAdapter,
+	smartrecruitersAdapter,
+	bamboohrAdapter,
+	taleoAdapter,
+	ripplingAdapter,
+	workableAdapter,
 	genericAdapter,
 ];
 
@@ -667,7 +679,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		fieldCount: fields.length,
 		requiredCount: fields.filter((f) => f.required).length,
 		hasFileInput: fields.some((f) => f.kind === "file"),
-		hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
+		hasCaptcha: gate.hasCaptcha,
+		hasLoginWall: gate.hasLoginWall,
+		gateReasons: gate.reasons,
 		fields,
 	});
 }

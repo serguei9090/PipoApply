@@ -17,6 +17,8 @@ function makeSummary(overrides: Partial<FrameScanSummary> = {}): FrameScanSummar
 		requiredCount: 1,
 		hasFileInput: false,
 		hasCaptcha: false,
+		hasLoginWall: false,
+		gateReasons: [],
 		fields: [
 			{
 				fieldId: `f-${frameId}-1`,
