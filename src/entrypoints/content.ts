@@ -277,7 +277,7 @@ export function initContentScript(): void {
 		},
 	});
 
-	const pushScanToSidePanel = () => {
+	const pushScanToSidePanel = (frameId = 0, tabId?: number) => {
 		if (isFilling) return;
 		const editedFieldId = pendingEditedFieldId;
 		pendingEditedFieldId = undefined;
@@ -298,11 +298,12 @@ export function initContentScript(): void {
 			}
 		}
 
-		const summary = buildEnrichedScan(0);
+		const summary = buildEnrichedScan(frameId);
 		syncOverlayFromSummary(summary);
 		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
 		const response: ScanResultMessage = {
 			type: "SCAN_RESULT",
+			...(typeof tabId === "number" ? { tabId } : {}),
 			summary,
 			...(editedFieldId ? { editedFieldId } : {}),
 		};
@@ -428,6 +429,10 @@ export function initContentScript(): void {
 		const controller = new AbortController();
 		activeAbortController = controller;
 		isFilling = true;
+		const fillRunId =
+			typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+				? crypto.randomUUID()
+				: `fill-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 		const preSignature = document.body ? computeFormStepSignature(document.body).signature : "";
 		overlayDismissed = false;
 		lastFillSnapshots = [];
@@ -583,6 +588,7 @@ export function initContentScript(): void {
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
+				fillRunId,
 				frameId,
 				filledCount: result.filledCount,
 				totalCount: result.totalCount,
@@ -604,6 +610,7 @@ export function initContentScript(): void {
 			return {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
+				fillRunId,
 				frameId: message.frameId ?? 0,
 				filledCount: 0,
 				totalCount: 0,
@@ -622,6 +629,7 @@ export function initContentScript(): void {
 				activeAbortController = null;
 			}
 			stopConfirmationWatcher.flushPending();
+			pushScanToSidePanel(message.frameId ?? 0, message.tabId);
 		}
 	}
 
@@ -682,6 +690,7 @@ export function initContentScript(): void {
 				const summary = buildEnrichedScan(0);
 				const response: ScanResultMessage = {
 					type: "SCAN_RESULT",
+					...(typeof message.tabId === "number" ? { tabId: message.tabId } : {}),
 					summary,
 				};
 				sendResponse(response);
@@ -756,6 +765,7 @@ export function initContentScript(): void {
 				syncOverlayFromSummary(summary);
 				const scanMsg: ScanResultMessage = {
 					type: "SCAN_RESULT",
+					...(typeof confirmMsg.tabId === "number" ? { tabId: confirmMsg.tabId } : {}),
 					summary,
 				};
 				try {

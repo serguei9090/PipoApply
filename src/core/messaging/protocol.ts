@@ -16,6 +16,7 @@ export const ScanFrameMessageSchema = z.object({
 
 export const ScanResultMessageSchema = z.object({
 	type: z.literal("SCAN_RESULT"),
+	tabId: z.number().int().optional(),
 	summary: FrameScanSummarySchema,
 	editedFieldId: z.string().optional(),
 });
@@ -53,6 +54,7 @@ export const TruncatedFieldSchema = z.object({
 export const FillCompleteMessageSchema = z.object({
 	type: z.literal("FILL_COMPLETE"),
 	tabId: z.number().int().optional(),
+	fillRunId: z.string().optional(),
 	frameId: z.number().int().default(0),
 	filledCount: z.number().int().nonnegative(),
 	totalCount: z.number().int().nonnegative(),

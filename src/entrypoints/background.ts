@@ -293,13 +293,14 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 	if (elected) {
 		await setElectedFrame(tabId, elected);
 		void updateTabAttentionBadge(tabId, getAttentionSummary(elected.fields).attentionCount);
-		return { type: "SCAN_RESULT", summary: elected };
+		return { type: "SCAN_RESULT", tabId, summary: elected };
 	}
 
 	void updateTabAttentionBadge(tabId, 0);
 	const tab = await chrome.tabs.get(tabId).catch(() => null);
 	return {
 		type: "SCAN_RESULT",
+		tabId,
 		summary: {
 			frameId: 0,
 			url: tab?.url ?? "",
@@ -816,7 +817,7 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "SCAN_RESULT": {
-					const targetTabId = sender.tab?.id;
+					const targetTabId = sender.tab?.id ?? message.tabId;
 					await updateTabAttentionBadge(
 						targetTabId,
 						getAttentionSummary(message.summary.fields).attentionCount,
