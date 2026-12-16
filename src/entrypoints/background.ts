@@ -722,7 +722,7 @@ chrome.commands?.onCommand?.addListener((command, tab) => {
 	}
 });
 
-export function handleRuntimeMessage(
+export function handleBackgroundMessage(
 	rawMessage: unknown,
 	sender: chrome.runtime.MessageSender,
 	sendResponse: (response?: unknown) => void,
@@ -851,4 +851,4 @@ export function handleRuntimeMessage(
 	return true;
 }
 
-chrome.runtime?.onMessage?.addListener(handleRuntimeMessage);
+chrome.runtime?.onMessage?.addListener(handleBackgroundMessage);

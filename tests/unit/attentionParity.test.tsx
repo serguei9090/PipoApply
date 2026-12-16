@@ -60,18 +60,25 @@ function setupDomGlobals(): { win: Window; cleanup: () => void } {
 	const prev = {
 		window: globalThis.window,
 		document: globalThis.document,
+		navigator: globalThis.navigator,
 		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
 		Node: globalThis.Node,
+		Event: globalThis.Event,
 		CSSStyleSheet: globalThis.CSSStyleSheet,
 		matchMedia: globalThis.matchMedia,
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
 	};
 
 	Object.assign(globalThis, {
 		IS_REACT_ACT_ENVIRONMENT: true,
 		window: win,
 		document: win.document,
+		navigator: win.navigator,
 		HTMLElement: win.HTMLElement,
+		HTMLInputElement: win.HTMLInputElement,
 		Node: win.Node,
+		Event: win.Event,
 		CSSStyleSheet: win.CSSStyleSheet,
 		matchMedia: () => ({
 			matches: false,
@@ -245,8 +252,10 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 		activeCleanup = cleanup;
 		const { createRoot } = await import("react-dom/client");
 
+		const { createRoot } = await import("react-dom/client");
 		const container = win.document.createElement("div");
 		win.document.body.appendChild(container);
+		const { createRoot } = await import("react-dom/client");
 		const root = createRoot(container as unknown as HTMLElement);
 
 		const initialFields: DetectedField[] = [
@@ -358,6 +367,7 @@ describe("ContentOverlayController unified count and dismissal persistence", () 
 		activeCleanup = cleanup;
 		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
 
+		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
 		const overlay = new ContentOverlayController({
 			onJumpToField: () => {},
 		});
