@@ -1,0 +1,45 @@
+# `src/core`
+
+## Overview
+
+Core domain layer for the PipoApply Chrome extension. Contains all runtime-agnostic business logic: Zod data contracts, local-first storage, typed extension messaging, deterministic ATS DOM scanning and form filling, sequential tab-queue orchestration, and BYOK AI integration.
+
+### Submodules
+
+| Submodule | Responsibility |
+| :--- | :--- |
+| [./schema/README.md](./schema/README.md) | Zod schemas, defaults, `SCHEMA_VERSION`, and inferred TypeScript types for profiles, dictionaries, fields, history, queue state, and settings. |
+| [./storage/README.md](./storage/README.md) | Versioned `chrome.storage.local` wrapper (`localStore`), IndexedDB binary resume vault with base64 chunking (`blobVault`), and secret-stripped JSON backup/restore (`backupJson`). |
+| [./messaging/README.md](./messaging/README.md) | Discriminated-union Zod message protocol (`PipoMessageSchema`) for background, side panel, dashboard, and content script IPC. |
+| [./engine/README.md](./engine/README.md) | ATS DOM distillation, 3-tier dictionary matching, framework-safe form & combobox filling, wizard step mutation watching, confirmation detection, and [ATS adapters](./engine/adapters/README.md). |
+| [./queue/README.md](./queue/README.md) | MV3-resilient sequential tab-queue engine using Chrome Tab Groups, randomized `chrome.alarms` cooldowns, and toolbar badge counters. |
+| [./ai/README.md](./ai/README.md) | BYOK multi-provider LLM client (OpenAI-compatible & Anthropic), EEO-sanitized prompt builders, exponential backoff retries, and resilient JSON extraction. |
+
+## Interface
+
+Each submodule exposes a barrel `index.ts` (or `protocol.ts` for `messaging`) re-exporting its public API:
+
+- `schema/index.ts` — `SCHEMA_VERSION`, `CandidateProfileSchema`, `DictionaryStoreSchema`, `DetectedFieldSchema`, `FrameScanSummarySchema`, `HistoryStoreSchema`, `QueueStateSchema`, `ExtensionSettingsSchema`, and all inferred types.
+- `storage/index.ts` — `localStore`, `createLocalStore`, `createMemoryStorageBackend`, `migrateStorageValue`, `blobVault`, `createIndexedDbBlobVault`, `createMemoryBlobVault`, `encodeBytesToBase64Chunks`, `decodeBase64ChunksToBytes`, `exportBackupJson`, `importBackupJson`.
+- `messaging/protocol.ts` — `PipoMessageSchema`, `PipoMessage`, and all 24 individual message schemas/types.
+- `engine/index.ts` — `distillDom`, `detectAdapter`, `detectCaptchaOrLoginWall`, `matchDictionaryEntry`, `fillForm`, `fillCombobox`, `setNativeValue`, `attachPdfFromBase64`, `createMutationWatcher`, `watchForConfirmation`, and all ATS adapters (`greenhouseAdapter`, `leverAdapter`, `ashbyAdapter`, `workdayAdapter`, `genericAdapter`).
+- `queue/index.ts` — `createTabQueueEngine`, `computeCooldownMs`, `QUEUE_ALARM_NAME`, `QUEUE_TAB_GROUP_TITLE`, `QUEUE_TAB_GROUP_COLOR`.
+- `ai/index.ts` — `chatCompletion`, `structuredCompletion`, `testConnection`, `fetchAvailableModels`, `resolveProviderConfig`, `withRetry`, `AiProviderError`, `buildResumeParseMessages`, `buildFieldDraftMessages`, `cleanAndParseJson`, `parseJsonWithSchema`.
+
+## Invariants
+
+- **Single Schema Authority:** All persistence, IPC messages, engine outputs, and AI structured responses validate against Zod schemas rooted in `src/core/schema` (`SCHEMA_VERSION = 1`).
+- **Privacy & Safety Boundaries:** `src/core/ai` never sends `profile.eeo` to LLMs; `src/core/storage` strips `settings.apiKeys` from portable backups; `src/core/engine` never auto-submits forms or steals OS window focus.
+- **Testability via Dependency Injection:** Storage backends (`StorageBackend`), IndexedDB factories, Chrome APIs (`QueueChromeApi`), clocks/RNGs, and `fetchFn` are all injectable so `src/core` runs cleanly in `bun test` without a live Chrome runtime.
+
+## Side Effects
+
+- **DOM & Observers:** `src/core/engine` mutates form inputs, attaches files, dispatches synthetic events, and registers `MutationObserver` / `setTimeout` handles.
+- **Browser Storage & APIs:** `src/core/storage` reads/writes `chrome.storage.local` and IndexedDB (`pipoapply-vault`); `src/core/queue` manages `chrome.tabs`, `chrome.tabGroups`, `chrome.alarms`, and `chrome.action` badges.
+- **Network:** `src/core/ai` performs outbound `fetch` requests to user-configured LLM endpoints.
+
+## Verification
+
+```bash
+bun test
+```

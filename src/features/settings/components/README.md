@@ -1,0 +1,26 @@
+# Settings Feature Components (`src/features/settings/components`)
+
+## Overview
+Provides extension appearance/behavior controls (theme, auto-logging, Shadow DOM overlay), portable JSON backup export/import, and a Danger Zone to wipe all local data.
+
+## Interface
+- `SettingsView.tsx:SettingsView` — main settings screen with theme selector, behavior toggles, `JsonBackupPanel`, and confirmed clear-all-data action.
+- `SettingsView.tsx:SettingsViewProps` — props contract (`settings`, `onSettingsChange`, `onDataReloaded`).
+- `JsonBackupPanel.tsx:JsonBackupPanel` — card component for exporting a non-secret JSON backup file and importing/validating a backup JSON file.
+- `JsonBackupPanel.tsx:JsonBackupPanelProps` — props contract (`onImported`).
+
+## Invariants
+- Exported JSON backups exclude API keys (enforced by `exportBackupJson`).
+- Changing `theme` immediately applies the theme to the document via `applyDocumentTheme` in addition to persisting settings.
+- Clearing all local data is gated behind `ConfirmDialog` and clears both `localStore` and `blobVault` before calling `onDataReloaded`.
+- Import errors from `importBackupJson` surface as danger toasts without invoking `onImported`.
+
+## Side Effects
+- Writes `ExtensionSettings` via `localStore.setSettings` and mutates document theme attributes via `applyDocumentTheme`.
+- Triggers browser file download (`URL.createObjectURL` / `a.click()` / `URL.revokeObjectURL`) on export and reads uploaded `.json` files via `importBackupJson`.
+- Wipes `localStore.clear()` and `blobVault.clear()` on confirmed clear-all.
+
+## Verification
+```bash
+bun test
+```

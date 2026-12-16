@@ -1,0 +1,27 @@
+# History Feature (`src/features/history`)
+
+## Overview
+Domain feature module for tracking job applications, updating application statuses, and preventing duplicate submissions via URL/ATS-key and company+role deduplication.
+
+## Interface
+- `components/HistoryView.tsx:HistoryView` — application history table with filtering, sorting, status updates, and deletion.
+- `components/HistoryView.tsx:HistoryViewProps` — props interface for `HistoryView`.
+- `components/DuplicateWarningBanner.tsx:DuplicateWarningBanner` — alert banner for exact or soft duplicate matches.
+- `components/DuplicateWarningBanner.tsx:DuplicateWarningBannerProps` — props interface for `DuplicateWarningBanner`.
+- `utils/historyDedup.ts:normalizeCanonicalUrl` — canonical URL normalizer stripping tracking parameters.
+- `utils/historyDedup.ts:extractJobKey` — ATS platform and canonical job ID extractor.
+- `utils/historyDedup.ts:buildRoleFingerprint` — normalized `company::role` fingerprint builder.
+- `utils/historyDedup.ts:findDuplicateApplication` — 3-tier duplicate detector (`jobKey` -> `canonicalUrl` -> `roleFingerprint`).
+
+## Invariants
+- Deduplication utilities are pure and resilient to malformed URLs.
+- Exact URL/job-key matches always outrank soft company+role matches.
+- Status updates and deletions persist to `localStore` and gate deletion behind `ConfirmDialog`.
+
+## Side Effects
+- `HistoryView` writes updated `HistoryStore` records to `localStore.setHistory`.
+
+## Verification
+```bash
+bun test
+```

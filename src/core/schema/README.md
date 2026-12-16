@@ -1,0 +1,57 @@
+# `src/core/schema`
+
+## Overview
+
+Single source of truth for all PipoApply domain data contracts, Zod runtime validation schemas, default values, and inferred TypeScript types. All persisted root stores share `SCHEMA_VERSION = 1`.
+
+## Interface
+
+Barrel re-exports in `index.ts` expose all schemas and types from six domain modules:
+
+- **Candidate Profile (`profileSchema.ts`)**
+  - `profileSchema.ts:SCHEMA_VERSION` (`1`)
+  - `profileSchema.ts:PersonalInfoSchema` / `PersonalInfo`
+  - `profileSchema.ts:WorkAuthorizationSchema` / `WorkAuthorization`
+  - `profileSchema.ts:ExperienceEntrySchema` / `ExperienceEntry`
+  - `profileSchema.ts:EducationEntrySchema` / `EducationEntry`
+  - `profileSchema.ts:EeoInfoSchema` / `EeoInfo`
+  - `profileSchema.ts:ApplicationDefaultsSchema` / `ApplicationDefaults`
+  - `profileSchema.ts:ResumeVariantSchema` / `ResumeVariant`
+  - `profileSchema.ts:CandidateProfileSchema` / `CandidateProfile`
+- **Answer Dictionary (`dictionarySchema.ts`)**
+  - `dictionarySchema.ts:DictionaryFieldTypeSchema` / `DictionaryFieldType`
+  - `dictionarySchema.ts:DictionaryEntrySchema` / `DictionaryEntry`
+  - `dictionarySchema.ts:DictionaryStoreSchema` / `DictionaryStore`
+- **DOM Fields & Frame Scans (`fieldSchema.ts`)**
+  - `fieldSchema.ts:FieldKindSchema` / `FieldKind`
+  - `fieldSchema.ts:FillSourceSchema` / `FillSource`
+  - `fieldSchema.ts:DetectedFieldSchema` / `DetectedField`
+  - `fieldSchema.ts:FrameScanSummarySchema` / `FrameScanSummary`
+- **Application History (`historySchema.ts`)**
+  - `historySchema.ts:AtsPlatformSchema` / `AtsPlatform` (`"greenhouse" | "lever" | "ashby" | "workday" | "custom"`)
+  - `historySchema.ts:ApplicationStatusSchema` / `ApplicationStatus`
+  - `historySchema.ts:ApplicationHistoryEntrySchema` / `ApplicationHistoryEntry`
+  - `historySchema.ts:HistoryStoreSchema` / `HistoryStore`
+- **Tab Queue (`queueSchema.ts`)**
+  - `queueSchema.ts:QueueItemStatusSchema` / `QueueItemStatus`
+  - `queueSchema.ts:QueueItemSchema` / `QueueItem`
+  - `queueSchema.ts:QueueStateSchema` / `QueueState`
+- **Extension Settings (`settingsSchema.ts`)**
+  - `settingsSchema.ts:ThemeModeSchema` / `ThemeMode`
+  - `settingsSchema.ts:AiProviderIdSchema` / `AiProviderId`
+  - `settingsSchema.ts:ExtensionSettingsSchema` / `ExtensionSettings`
+
+## Invariants
+
+- All five root store schemas (`CandidateProfileSchema`, `DictionaryStoreSchema`, `HistoryStoreSchema`, `QueueStateSchema`, `ExtensionSettingsSchema`) pin `schemaVersion: z.literal(SCHEMA_VERSION).default(SCHEMA_VERSION)` and can be parsed from `{}` to produce valid empty defaults.
+- All inferred TypeScript types are derived directly via `z.infer<typeof ...>` to guarantee compile-time and runtime parity.
+
+## Side Effects
+
+None. Pure Zod schema and TypeScript type definitions.
+
+## Verification
+
+```bash
+bun test
+```

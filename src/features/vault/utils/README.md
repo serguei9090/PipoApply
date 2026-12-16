@@ -1,0 +1,29 @@
+# Vault Feature Utilities (`src/features/vault/utils`)
+
+## Overview
+Local resume parsing utilities for PDF (`pdfjs-dist`) and Markdown files, plus pure Master Profile diffing and selective patch application.
+
+## Interface
+- `pdfParser.ts:extractTextFromPdf` — extracts plain text from a PDF `ArrayBuffer | Uint8Array` using `pdfjs-dist` (configured with `chrome.runtime.getURL("pdf.worker.min.mjs")` when in extension context).
+- `pdfParser.ts:parseResumeText` — deterministically parses raw resume text into `{ profilePatch, variant }` (contact info, summary, experience, education, skills).
+- `pdfParser.ts:parsePdfResume` — combines `extractTextFromPdf` and `parseResumeText`.
+- `pdfParser.ts:ResumeFileMeta`, `pdfParser.ts:ParsedResumeResult` — shared metadata and parsed output types.
+- `markdownParser.ts:parseMarkdownResume` — parses structured Markdown resumes (`# Name`, `##` sections, `###` roles, bullet lists) into `ParsedResumeResult`.
+- `profileDiff.ts:hasPopulatedProfile` — checks whether a `CandidateProfile` has any experience, education, or non-empty personal field (excluding default `country`).
+- `profileDiff.ts:computeProfileDiff` — computes `ProfileDiffResult` comparing `currentProfile` against an incoming `ProfilePatch`.
+- `profileDiff.ts:applySelectedProfileDiff` — returns a new `CandidateProfile` applying only the user-selected `ProfileDiffSelection` fields/sections.
+- `profileDiff.ts:PersonalFieldKey`, `profileDiff.ts:ProfilePatch`, `profileDiff.ts:PersonalFieldDiff`, `profileDiff.ts:SectionDiffSummary`, `profileDiff.ts:ProfileDiffResult`, `profileDiff.ts:ProfileDiffSelection` — diff types.
+
+## Invariants
+- `parseResumeText`, `parseMarkdownResume`, `hasPopulatedProfile`, `computeProfileDiff`, and `applySelectedProfileDiff` are pure and do not mutate input objects.
+- `extractTextFromPdf` always destroys the `pdfjs-dist` document handle in a `finally` block.
+- `computeProfileDiff` ignores empty/blank incoming values so missing parsed fields never overwrite populated Master Profile fields.
+- `hasPopulatedProfile` ignores `personal.country` because it defaults to `"United States"` on empty profiles.
+
+## Side Effects
+- `extractTextFromPdf` dynamically imports `pdfjs-dist` and sets `pdfjsLib.GlobalWorkerOptions.workerSrc` when `chrome.runtime.getURL` is available.
+
+## Verification
+```bash
+bun test
+```

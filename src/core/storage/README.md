@@ -1,0 +1,43 @@
+# `src/core/storage`
+
+## Overview
+
+Local-first persistence layer for PipoApply: schema-validated `chrome.storage.local` access with versioned migration (`localStore.ts`), IndexedDB binary resume storage with MV3 base64 chunking (`blobVault.ts`), and secret-stripped portable JSON backup/restore (`backupJson.ts`).
+
+## Interface
+
+Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `blobVault.ts`, and `backupJson.ts`:
+
+- **Structured Local Store (`localStore.ts`)**
+  - `localStore.ts:STORAGE_KEYS`, `StorageKey`, `StorageSchemaMap`, `StorageBackend`, `LocalStore` — Key constants and typed store contracts for `profile`, `dictionary`, `history`, `settings`, and `queueState`.
+  - `localStore.ts:migrateStorageValue<K>(key: K, raw: unknown): StorageSchemaMap[K]` — Runs sequential schema migrators up to `SCHEMA_VERSION`, validates with Zod, and falls back to safe defaults on corruption.
+  - `localStore.ts:createMemoryStorageBackend(initialData?): StorageBackend` — In-memory `StorageBackend` using `structuredClone` for tests and non-extension environments.
+  - `localStore.ts:createLocalStore(backend?): LocalStore` / `localStore.ts:localStore` — Factory and default singleton wrapping `chrome.storage.local` (or memory fallback).
+- **Binary Resume Vault (`blobVault.ts`)**
+  - `blobVault.ts:BLOB_VAULT_DB_NAME` (`"pipoapply-vault"`), `BLOB_VAULT_STORE_NAME` (`"resumes"`), `BLOB_VAULT_DB_VERSION` (`1`), `BASE64_CHUNK_THRESHOLD_BYTES` (4 MB), `MAX_RESUME_BLOB_BYTES` (15 MB).
+  - `blobVault.ts:ResumeBlobRecord`, `ResumeFilePayload`, `BlobVault` — Record and vault interfaces.
+  - `blobVault.ts:assertWithinSizeLimit(byteLength: number): void` — Throws if `byteLength > MAX_RESUME_BLOB_BYTES`.
+  - `blobVault.ts:encodeBytesToBase64Chunks(input, chunkSizeBytes?): string[]` / `blobVault.ts:decodeBase64ChunksToBytes(chunks): Uint8Array` — 3-byte-aligned base64 chunking and reassembly for MV3 message passing.
+  - `blobVault.ts:createMemoryBlobVault(): BlobVault`, `blobVault.ts:createIndexedDbBlobVault(idbFactory?): BlobVault`, `blobVault.ts:blobVault` — In-memory and IndexedDB implementations plus default singleton.
+- **Portable JSON Backup (`backupJson.ts`)**
+  - `backupJson.ts:BackupPayloadSchema` / `BackupPayload`, `BackupParseSuccess`, `BackupParseFailure`, `BackupParseResult`.
+  - `backupJson.ts:exportBackupPayload(store?)` / `backupJson.ts:exportBackupJson(store?)` — Exports `profile`, `dictionary`, `history`, and `settings` with `apiKeys` stripped.
+  - `backupJson.ts:parseBackupJson(rawJson)` — Parses and validates a backup JSON string, stripping any `apiKeys`.
+  - `backupJson.ts:importBackupJson(rawJson, store?)` — Validates and restores backup data while preserving existing local `settings.apiKeys`.
+
+## Invariants
+
+- **Secret Protection:** `backupJson.ts` strips `settings.apiKeys` on both export and parse, and `importBackupJson` preserves the local store's existing `apiKeys` so portable backups never leak or clobber credentials.
+- **15 MB Resume Ceiling:** `blobVault.ts` enforces `MAX_RESUME_BLOB_BYTES` on `put`, `encodeBytesToBase64Chunks`, and `decodeBase64ChunksToBytes`. Chunks are aligned to multiples of 3 bytes so each base64 chunk is independently valid.
+- **Schema Safety:** `localStore.ts:get` automatically migrates older `schemaVersion` payloads and persists the upgraded shape; `localStore.ts:set` validates via Zod before writing.
+
+## Side Effects
+
+- Reads/writes `chrome.storage.local` via `localStore` (persists migrated values on read when `schemaVersion` differs).
+- Opens, transacts against, and closes IndexedDB database `pipoapply-vault` on each `blobVault` operation.
+
+## Verification
+
+```bash
+bun test
+```
