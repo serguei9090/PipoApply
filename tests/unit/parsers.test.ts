@@ -232,6 +232,69 @@ describe("parseMarkdownResume", () => {
 		expect(variant.skills).toEqual(["SQL", "Python", "dbt", "Airflow"]);
 		expect(variant.mimeType).toBe("text/markdown");
 	});
+
+	it("extracts scheme-less LinkedIn and GitHub links identically to PDF imports", () => {
+		const md = [
+			"# Alex Rivera",
+			"alex@example.com | (415) 555-0142 | linkedin.com/in/alex-rivera | www.github.com/arivera",
+			"",
+			"## Skills",
+			"- TypeScript, React, SQL",
+		].join("\n");
+
+		const pdfText = [
+			"Alex Rivera",
+			"alex@example.com | (415) 555-0142 | linkedin.com/in/alex-rivera | www.github.com/arivera",
+			"",
+			"SKILLS",
+			"TypeScript, React, SQL",
+		].join("\n");
+
+		const mdResult = parseMarkdownResume(md, { fileName: "alex.md" });
+		const pdfResult = parseResumeText(pdfText, { fileName: "alex.pdf" });
+
+		expect(mdResult.profilePatch.personal?.linkedinUrl).toBe("https://linkedin.com/in/alex-rivera");
+		expect(mdResult.profilePatch.personal?.githubUrl).toBe("https://www.github.com/arivera");
+		expect(mdResult.profilePatch.personal?.linkedinUrl).toBe(
+			pdfResult.profilePatch.personal?.linkedinUrl,
+		);
+		expect(mdResult.profilePatch.personal?.githubUrl).toBe(
+			pdfResult.profilePatch.personal?.githubUrl,
+		);
+	});
+
+	it("populates all PersonalInfoSchema defaults and uses TextEncoder byte length for fallback size", () => {
+		const multiByteMd = "# José García\n## Summary\nAnalista de datos — España";
+		const multiBytePdf = "José García\nSUMMARY\nAnalista de datos — España";
+
+		const mdResult = parseMarkdownResume(multiByteMd);
+		const pdfResult = parseResumeText(multiBytePdf);
+
+		const expectedDefaults = {
+			firstName: "José",
+			lastName: "García",
+			preferredName: "",
+			fullName: "José García",
+			email: "",
+			phone: "",
+			location: "",
+			city: "",
+			state: "",
+			country: "United States",
+			postalCode: "",
+			linkedinUrl: "",
+			githubUrl: "",
+			portfolioUrl: "",
+			websiteUrl: "",
+		};
+
+		expect(mdResult.profilePatch.personal).toEqual(expectedDefaults);
+		expect(pdfResult.profilePatch.personal).toEqual(expectedDefaults);
+
+		expect(mdResult.variant.fileSizeBytes).toBe(new TextEncoder().encode(multiByteMd).byteLength);
+		expect(pdfResult.variant.fileSizeBytes).toBe(new TextEncoder().encode(multiBytePdf).byteLength);
+		expect(pdfResult.variant.fileSizeBytes).toBeGreaterThan(multiBytePdf.length);
+	});
 });
 
 describe("historyDedup", () => {

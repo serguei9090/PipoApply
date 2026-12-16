@@ -1,15 +1,14 @@
-import type {
-	CandidateProfile,
-	EducationEntry,
-	ExperienceEntry,
-	PersonalInfo,
-	ResumeVariant,
-} from "../../../core/schema";
-import type { ParsedResumeResult, ResumeFileMeta } from "./pdfParser";
+import type { EducationEntry, ExperienceEntry, PersonalInfo } from "../../../core/schema";
+import {
+	DATE_RANGE_REGEX,
+	type ParsedResumeResult,
+	type ResumeFileMeta,
+	buildParsedResumeResult,
+	extractContactDetails,
+	parseSkillsList,
+} from "./resumeParserCommon";
 
 const MD_LINK_REGEX = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
-const DATE_RANGE_REGEX =
-	/((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|\d{4})\s*(?:-|–|—|to)\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|\d{4}|Present|Current)/i;
 
 function stripMarkdownFormatting(text: string): string {
 	return text
@@ -34,74 +33,23 @@ function classifyHeading(
 }
 
 function extractPersonalFromMarkdown(headerLines: string[]): PersonalInfo {
-	const personal: PersonalInfo = {
-		firstName: "",
-		lastName: "",
-		preferredName: "",
-		fullName: "",
-		email: "",
-		phone: "",
-		location: "",
-		city: "",
-		state: "",
-		country: "United States",
-		postalCode: "",
-		linkedinUrl: "",
-		githubUrl: "",
-		portfolioUrl: "",
-		websiteUrl: "",
-	};
-
 	const joined = headerLines.join("\n");
 
-	// Extract # Name
+	let fullName: string | undefined;
 	for (const line of headerLines) {
 		const h1Match = line.match(/^#\s+(.+)$/);
 		if (h1Match?.[1]) {
-			const cleanName = stripMarkdownFormatting(h1Match[1]);
-			personal.fullName = cleanName;
-			const parts = cleanName.split(/\s+/);
-			if (parts.length >= 2) {
-				personal.firstName = parts[0] ?? "";
-				personal.lastName = parts.slice(1).join(" ");
-			}
+			fullName = stripMarkdownFormatting(h1Match[1]);
 			break;
 		}
 	}
 
-	const emailMatch = joined.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-	if (emailMatch) {
-		personal.email = emailMatch[0];
-	}
-
-	const phoneMatch = joined.match(/(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/);
-	if (phoneMatch) {
-		personal.phone = phoneMatch[0].trim();
-	}
-
-	// Extract links from markdown [label](url) or raw URLs
-	const urls: string[] = [];
+	const extraUrls: string[] = [];
 	for (const match of joined.matchAll(MD_LINK_REGEX)) {
-		if (match[2]) urls.push(match[2]);
-	}
-	for (const match of joined.matchAll(/https?:\/\/[^\s|)\],]+/gi)) {
-		if (match[0] && !urls.includes(match[0])) {
-			urls.push(match[0]);
-		}
+		if (match[2]) extraUrls.push(match[2]);
 	}
 
-	for (const url of urls) {
-		const lower = url.toLowerCase();
-		if (lower.includes("linkedin.com")) {
-			personal.linkedinUrl = personal.linkedinUrl || url;
-		} else if (lower.includes("github.com")) {
-			personal.githubUrl = personal.githubUrl || url;
-		} else if (!personal.portfolioUrl) {
-			personal.portfolioUrl = url;
-		}
-	}
-
-	return personal;
+	return extractContactDetails(joined, { fullName, extraUrls });
 }
 
 function parseExperienceBlock(lines: string[]): ExperienceEntry[] {
@@ -205,22 +153,6 @@ function parseEducationBlock(lines: string[]): EducationEntry[] {
 	return entries;
 }
 
-function parseSkillsBlock(lines: string[]): string[] {
-	const skills = new Set<string>();
-	for (const rawLine of lines) {
-		const trimmed = rawLine.replace(/^[-*+]\s+/, "").trim();
-		if (!trimmed) continue;
-		const cleanLine = stripMarkdownFormatting(trimmed).replace(/^[^:]{1,35}:\s*/, "");
-		for (const token of cleanLine.split(/[,|•;/]+/)) {
-			const clean = token.trim();
-			if (clean.length > 0 && clean.length <= 50) {
-				skills.add(clean);
-			}
-		}
-	}
-	return Array.from(skills);
-}
-
 export function parseMarkdownResume(
 	markdown: string,
 	fileMeta: ResumeFileMeta = {},
@@ -253,35 +185,24 @@ export function parseMarkdownResume(
 	const personal = extractPersonalFromMarkdown(headerLines);
 	const experience = parseExperienceBlock(sections.experience);
 	const education = parseEducationBlock(sections.education);
-	const skills = parseSkillsBlock(sections.skills);
+	const skills = parseSkillsList(sections.skills, stripMarkdownFormatting);
 	const summary = sections.summary
 		.map((l) => stripMarkdownFormatting(l))
 		.filter(Boolean)
 		.join(" ");
 
-	const now = new Date().toISOString();
-	const fileName = fileMeta.fileName ?? "resume.md";
-	const defaultName = fileName.replace(/\.[^.]+$/, "") || "Markdown Resume";
-
-	const variant: ResumeVariant = {
-		id: fileMeta.id ?? `var-${Date.now()}`,
-		name: fileMeta.name ?? defaultName,
-		blobKey: fileMeta.blobKey ?? null,
-		fileName,
-		mimeType: fileMeta.mimeType ?? "text/markdown",
-		fileSizeBytes: fileMeta.fileSizeBytes ?? new TextEncoder().encode(markdown).byteLength,
-		summary,
-		skills,
+	return buildParsedResumeResult({
 		rawText: markdown,
-		createdAt: now,
-		updatedAt: now,
-	};
-
-	const profilePatch: Partial<CandidateProfile> = {
+		fileMeta,
+		defaults: {
+			defaultFileName: "resume.md",
+			fallbackName: "Markdown Resume",
+			defaultMimeType: "text/markdown",
+		},
 		personal,
 		experience,
 		education,
-	};
-
-	return { profilePatch, variant };
+		summary,
+		skills,
+	});
 }

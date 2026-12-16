@@ -1,24 +1,14 @@
-import type {
-	CandidateProfile,
-	EducationEntry,
-	ExperienceEntry,
-	PersonalInfo,
-	ResumeVariant,
-} from "../../../core/schema";
+import type { EducationEntry, ExperienceEntry, PersonalInfo } from "../../../core/schema";
+import {
+	DATE_RANGE_REGEX,
+	type ParsedResumeResult,
+	type ResumeFileMeta,
+	buildParsedResumeResult,
+	extractContactDetails,
+	parseSkillsList,
+} from "./resumeParserCommon";
 
-export interface ResumeFileMeta {
-	id?: string;
-	name?: string;
-	fileName?: string;
-	mimeType?: string;
-	fileSizeBytes?: number;
-	blobKey?: string | null;
-}
-
-export interface ParsedResumeResult {
-	profilePatch: Partial<CandidateProfile>;
-	variant: ResumeVariant;
-}
+export type { ParsedResumeResult, ResumeFileMeta };
 
 export async function extractTextFromPdf(data: ArrayBuffer | Uint8Array): Promise<string> {
 	const pdfjsLib = await import("pdfjs-dist");
@@ -110,64 +100,23 @@ function matchSectionHeader(line: string): SectionKey | null {
 	return null;
 }
 
-const DATE_RANGE_REGEX =
-	/((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|\d{4})\s*(?:-|–|—|to)\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}|\d{4}|Present|Current)/i;
-
-function extractContactInfo(headerLines: string[]): Partial<PersonalInfo> {
+function extractContactInfo(headerLines: string[]): PersonalInfo {
 	const text = headerLines.join("\n");
-	const personal: Partial<PersonalInfo> = {};
-
 	const firstLine = headerLines.find((l) => l.trim().length > 0)?.trim() ?? "";
+	let fullName: string | undefined;
 	if (
 		firstLine &&
 		!firstLine.includes("@") &&
 		!firstLine.includes("http") &&
 		firstLine.split(/\s+/).length <= 5
 	) {
-		const cleanName = firstLine
+		fullName = firstLine
 			.replace(/^#+\s*/, "")
 			.replace(/\*\*/g, "")
 			.trim();
-		personal.fullName = cleanName;
-		const parts = cleanName.split(/\s+/);
-		if (parts.length >= 2) {
-			personal.firstName = parts[0] ?? "";
-			personal.lastName = parts.slice(1).join(" ");
-		}
 	}
 
-	const emailMatch = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-	if (emailMatch) {
-		personal.email = emailMatch[0];
-	}
-
-	const phoneMatch = text.match(/(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/);
-	if (phoneMatch) {
-		personal.phone = phoneMatch[0].trim();
-	}
-
-	const linkedinMatch = text.match(/(?:https?:\/\/)?(?:www\.)?linkedin\.com\/in\/[^\s|)\],]+/i);
-	if (linkedinMatch) {
-		const raw = linkedinMatch[0];
-		personal.linkedinUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-	}
-
-	const githubMatch = text.match(/(?:https?:\/\/)?(?:www\.)?github\.com\/[^\s|)\],]+/i);
-	if (githubMatch) {
-		const raw = githubMatch[0];
-		personal.githubUrl = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-	}
-
-	const urlMatches = text.match(/https?:\/\/[^\s|)\],]+/gi) ?? [];
-	for (const url of urlMatches) {
-		const lower = url.toLowerCase();
-		if (!lower.includes("linkedin.com") && !lower.includes("github.com")) {
-			personal.portfolioUrl = url;
-			break;
-		}
-	}
-
-	return personal;
+	return extractContactDetails(text, { fullName });
 }
 
 const TOPIC_BULLET_REGEX = /^[A-Z][A-Za-z0-9\s&/+-]{1,40}:\s+\S/;
@@ -372,25 +321,6 @@ function parseEducationLines(lines: string[]): EducationEntry[] {
 	return entries;
 }
 
-function parseSkillsLines(lines: string[]): string[] {
-	const skills = new Set<string>();
-	for (const rawLine of lines) {
-		const withoutPrefix = rawLine
-			.replace(/^[-*•▪◦]\s+/, "")
-			.replace(/^[^:]{1,35}:\s*/, "")
-			.trim();
-		if (!withoutPrefix) continue;
-		const tokens = withoutPrefix.split(/[,|•;/]+/);
-		for (const token of tokens) {
-			const clean = token.replace(/\*\*/g, "").trim();
-			if (clean.length > 0 && clean.length <= 50) {
-				skills.add(clean);
-			}
-		}
-	}
-	return Array.from(skills);
-}
-
 export function parseResumeText(
 	rawText: string,
 	fileMeta: ResumeFileMeta = {},
@@ -415,56 +345,29 @@ export function parseResumeText(
 		sections[activeSection].push(line);
 	}
 
-	const personalPatch = extractContactInfo(sections.header);
+	const personal = extractContactInfo(sections.header);
 	const experience = parseExperienceLines(sections.experience);
 	const education = parseEducationLines(sections.education);
-	const skills = parseSkillsLines(sections.skills);
+	const skills = parseSkillsList(sections.skills);
 	const summary = sections.summary
 		.map((l) => l.trim())
 		.filter(Boolean)
 		.join(" ");
 
-	const now = new Date().toISOString();
-	const fileName = fileMeta.fileName ?? "resume.pdf";
-	const defaultName = fileName.replace(/\.[^.]+$/, "") || "Imported Resume";
-
-	const variant: ResumeVariant = {
-		id: fileMeta.id ?? `var-${Date.now()}`,
-		name: fileMeta.name ?? defaultName,
-		blobKey: fileMeta.blobKey ?? null,
-		fileName,
-		mimeType: fileMeta.mimeType ?? "application/pdf",
-		fileSizeBytes: fileMeta.fileSizeBytes ?? rawText.length,
-		summary,
-		skills,
+	return buildParsedResumeResult({
 		rawText,
-		createdAt: now,
-		updatedAt: now,
-	};
-
-	const profilePatch: Partial<CandidateProfile> = {
-		personal: {
-			firstName: personalPatch.firstName ?? "",
-			lastName: personalPatch.lastName ?? "",
-			preferredName: "",
-			fullName: personalPatch.fullName ?? "",
-			email: personalPatch.email ?? "",
-			phone: personalPatch.phone ?? "",
-			location: personalPatch.location ?? "",
-			city: "",
-			state: "",
-			country: "United States",
-			postalCode: "",
-			linkedinUrl: personalPatch.linkedinUrl ?? "",
-			githubUrl: personalPatch.githubUrl ?? "",
-			portfolioUrl: personalPatch.portfolioUrl ?? "",
-			websiteUrl: "",
+		fileMeta,
+		defaults: {
+			defaultFileName: "resume.pdf",
+			fallbackName: "Imported Resume",
+			defaultMimeType: "application/pdf",
 		},
+		personal,
 		experience,
 		education,
-	};
-
-	return { profilePatch, variant };
+		summary,
+		skills,
+	});
 }
 
 export async function parsePdfResume(
