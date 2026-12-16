@@ -40,6 +40,12 @@ export {
 	detectCaptchaOrLoginWall,
 	distillDom,
 	type GateDetectionResult,
+	isComboboxElement,
+	type ReadComboboxValueOptions,
+	type ReadFieldValueOptions,
+	readComboboxValue,
+	readFieldValue,
+	readRadioGroupValue,
 } from "./domDistiller";
 export {
 	type ApplyFieldHighlightsOptions,

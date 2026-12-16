@@ -3,6 +3,7 @@ import type { CanonicalFieldKey } from "./adapters/types";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
+import { getWindow } from "./domUtils";
 import { applyFieldHighlights, clearFieldHighlights } from "./fieldHighlights";
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
 
@@ -49,10 +50,6 @@ export interface FillFormResult {
 	hasCaptcha: boolean;
 	outcomes: FieldFillOutcome[];
 	undoSnapshots: FieldUndoSnapshot[];
-}
-
-function getWindow(el: Element): Window & typeof globalThis {
-	return (el.ownerDocument?.defaultView ?? globalThis) as unknown as Window & typeof globalThis;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
