@@ -5,6 +5,7 @@ import {
 	AtsPlatformSchema,
 	DetectedFieldSchema,
 	DictionaryFieldTypeSchema,
+	FieldFillOutcomeSchema,
 	FrameScanSummarySchema,
 } from "../schema";
 
@@ -42,6 +43,8 @@ export const FillCompleteMessageSchema = z.object({
 	filledCount: z.number().int().nonnegative(),
 	totalCount: z.number().int().nonnegative(),
 	missingFields: z.array(DetectedFieldSchema).default([]),
+	outcomes: z.array(FieldFillOutcomeSchema).optional(),
+	summary: FrameScanSummarySchema.optional(),
 	cancelled: z.boolean().default(false),
 	hasCaptcha: z.boolean().default(false),
 	error: z.string().optional(),
@@ -185,6 +188,14 @@ export const ReadFieldValueMessageSchema = z.object({
 	selector: z.string().min(1),
 });
 
+export const ConfirmFieldReviewMessageSchema = z.object({
+	type: z.literal("CONFIRM_FIELD_REVIEW"),
+	tabId: z.number().int().nonnegative().optional(),
+	frameId: z.number().int().nonnegative().optional(),
+	fieldId: z.string().min(1),
+	selector: z.string().optional(),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -211,6 +222,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	OpenDashboardMessageSchema,
 	FillSingleFieldMessageSchema,
 	ReadFieldValueMessageSchema,
+	ConfirmFieldReviewMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -238,4 +250,5 @@ export type QueueGetStateMessage = z.infer<typeof QueueGetStateMessageSchema>;
 export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
 export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
+export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

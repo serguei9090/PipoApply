@@ -12,6 +12,8 @@ export interface OverlayState {
 	filledCount: number;
 	totalCount: number;
 	missingFields: DetectedField[];
+	uncertainFields: DetectedField[];
+	attentionCount: number;
 	focusedTextField: DetectedField | null;
 }
 
@@ -40,21 +42,22 @@ function OverlayView({
 	callbacks: OverlayCallbacks;
 	onDismiss: () => void;
 }) {
-	const [expanded, setExpanded] = useState(false);
-	const [missingIndex, setMissingIndex] = useState(0);
+	const [attentionIndex, setAttentionIndex] = useState(0);
 	const [drafting, setDrafting] = useState(false);
 	const [draftNote, setDraftNote] = useState<string | null>(null);
 
 	const requiredMissing = state.missingFields.filter((f) => f.required);
-	const missingList = requiredMissing.length > 0 ? requiredMissing : state.missingFields;
-	const hasMissing = missingList.length > 0;
+	const attentionList = [...state.uncertainFields, ...requiredMissing];
+	const attentionCount = state.attentionCount;
+	const hasAttention = attentionList.length > 0;
 
-	const handleJumpNext = () => {
-		if (missingList.length === 0) return;
-		const target = missingList[missingIndex % missingList.length];
+	const handleReviewNext = () => {
+		const targets = hasAttention ? attentionList : state.missingFields;
+		if (targets.length === 0) return;
+		const target = targets[attentionIndex % targets.length];
 		if (target) {
 			callbacks.onJumpToField(target);
-			setMissingIndex((prev) => (prev + 1) % missingList.length);
+			setAttentionIndex((prev) => (prev + 1) % targets.length);
 		}
 	};
 
@@ -82,56 +85,53 @@ function OverlayView({
 		<>
 			{state.visible && state.totalCount > 0 ? (
 				<section className="pipo-pill-container" aria-label="PipoApply status">
-					{expanded ? (
+					{showAskPipo ? (
 						<div className="pipo-pill-actions">
-							{showAskPipo ? (
-								<button
-									type="button"
-									className="pipo-btn"
-									disabled={drafting}
-									onMouseDown={(e) => e.preventDefault()}
-									onClick={() => void handleAskPipo()}
-								>
-									{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
-								</button>
-							) : null}
-							{hasMissing ? (
-								<button
-									type="button"
-									className="pipo-btn pipo-btn--primary"
-									onClick={handleJumpNext}
-								>
-									Jump to Next Missing
-								</button>
-							) : null}
-							<button type="button" className="pipo-btn" onClick={onDismiss}>
-								Dismiss
+							<button
+								type="button"
+								className="pipo-btn"
+								disabled={drafting}
+								onMouseDown={(e) => e.preventDefault()}
+								onClick={() => void handleAskPipo()}
+							>
+								{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
 							</button>
 						</div>
 					) : null}
 
-					<button
-						type="button"
-						className="pipo-pill"
-						onClick={() => setExpanded((prev) => !prev)}
-						aria-expanded={expanded}
-						aria-live="polite"
-					>
-						<span
-							className={`pipo-dot ${
-								requiredMissing.length > 0
-									? "pipo-dot--warning"
-									: state.filledCount > 0
-										? "pipo-dot--success"
-										: ""
-							}`}
-						/>
-						<span>
-							{requiredMissing.length > 0
-								? `PipoApply: ${state.filledCount}/${state.totalCount} filled (${requiredMissing.length} required left)`
-								: `PipoApply: ${state.filledCount}/${state.totalCount} filled`}
+					<output className="pipo-pill" aria-live="polite">
+						<span className="pipo-pill-status">
+							<span
+								className={`pipo-dot ${
+									attentionCount > 0
+										? "pipo-dot--warning"
+										: state.filledCount > 0
+											? "pipo-dot--success"
+											: ""
+								}`}
+							/>
+							<span>
+								{attentionCount > 0
+									? `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`
+									: `PipoApply: ${state.filledCount}/${state.totalCount} filled`}
+							</span>
 						</span>
-					</button>
+						<span className="pipo-pill-divider" aria-hidden="true" />
+						<span className="pipo-pill-inline-actions">
+							{hasAttention ? (
+								<button
+									type="button"
+									className="pipo-pill-link pipo-pill-link--primary"
+									onClick={handleReviewNext}
+								>
+									Review
+								</button>
+							) : null}
+							<button type="button" className="pipo-pill-link" onClick={onDismiss}>
+								Dismiss
+							</button>
+						</span>
+					</output>
 				</section>
 			) : null}
 		</>
@@ -142,11 +142,14 @@ export class ContentOverlayController {
 	private host: HTMLDivElement | null = null;
 	private root: Root | null = null;
 	private callbacks: OverlayCallbacks;
+	private dismissed = false;
 	private state: OverlayState = {
 		visible: false,
 		filledCount: 0,
 		totalCount: 0,
 		missingFields: [],
+		uncertainFields: [],
+		attentionCount: 0,
 		focusedTextField: null,
 	};
 	private themeMode: ThemeMode = "system";
@@ -225,16 +228,30 @@ export class ContentOverlayController {
 		this.mediaQuery.addEventListener("change", this.mediaListener);
 	}
 
-	updateFillStatus(filledCount: number, totalCount: number, missingFields: DetectedField[]): void {
+	updateFillStatus(
+		filledCount: number,
+		totalCount: number,
+		missingFields: DetectedField[],
+		uncertainFields: DetectedField[] = [],
+	): void {
+		const requiredMissingCount = missingFields.filter((f) => f.required).length;
+		const attentionCount = requiredMissingCount + uncertainFields.length;
+		const shouldShow = !this.dismissed && totalCount > 0;
 		this.state = {
 			...this.state,
-			visible: totalCount > 0,
+			visible: shouldShow,
 			filledCount,
 			totalCount,
 			missingFields,
+			uncertainFields,
+			attentionCount,
 		};
-		this.mount();
-		this.render();
+		if (shouldShow) {
+			this.mount();
+		}
+		if (this.root) {
+			this.render();
+		}
 	}
 
 	setFocusedTextField(field: DetectedField | null): void {
@@ -245,9 +262,27 @@ export class ContentOverlayController {
 		}
 	}
 
-	dismiss(): void {
+	hide(): void {
 		this.state = { ...this.state, visible: false };
-		this.render();
+		if (this.root) {
+			this.render();
+		}
+	}
+
+	dismiss(): void {
+		this.dismissed = true;
+		this.state = { ...this.state, visible: false };
+		if (this.root) {
+			this.render();
+		}
+	}
+
+	isDismissed(): boolean {
+		return this.dismissed;
+	}
+
+	getState(): OverlayState {
+		return this.state;
 	}
 
 	unmount(): void {

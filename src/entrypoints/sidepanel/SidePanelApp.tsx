@@ -19,6 +19,7 @@ import {
 	nextThemeMode,
 } from "../../components/common";
 import { Badge, Button, Card, Select, Toast } from "../../components/ui";
+import { isMissingRequiredField } from "../../core/engine";
 import type { PipoMessage } from "../../core/messaging/protocol";
 import type {
 	CandidateProfile,
@@ -177,7 +178,12 @@ export function SidePanelApp() {
 				});
 			} else if (message.type === "FILL_COMPLETE") {
 				setFilling(false);
-				setMissingFields(message.missingFields);
+				if (message.summary) {
+					setScan(message.summary);
+					setMissingFields(message.summary.fields.filter(isMissingRequiredField));
+				} else {
+					setMissingFields(message.missingFields);
+				}
 				if (message.error) {
 					setToast({ message: message.error, variant: "danger" });
 				} else if (message.cancelled) {
@@ -296,7 +302,12 @@ export function SidePanelApp() {
 
 			if (response && response.type === "FILL_COMPLETE") {
 				setFilling(false);
-				setMissingFields(response.missingFields);
+				if (response.summary) {
+					setScan(response.summary);
+					setMissingFields(response.summary.fields.filter(isMissingRequiredField));
+				} else {
+					setMissingFields(response.missingFields);
+				}
 				if (response.error) {
 					setToast({ message: response.error, variant: "danger" });
 				} else if (response.cancelled) {
@@ -343,6 +354,35 @@ export function SidePanelApp() {
 			fieldId: field.fieldId,
 			selector: field.selector,
 		});
+	};
+
+	const handleConfirmFieldReview = async (field: DetectedField) => {
+		setScan((prev) => {
+			if (!prev) return prev;
+			return {
+				...prev,
+				fields: prev.fields.map((f) =>
+					f.fieldId === field.fieldId ? { ...f, needsReview: false, reviewStatus: "confirmed" } : f,
+				),
+			};
+		});
+
+		if (!tabId || typeof chrome === "undefined") return;
+		try {
+			const res = (await chrome.runtime.sendMessage({
+				type: "CONFIRM_FIELD_REVIEW",
+				tabId,
+				frameId: field.frameId ?? scan?.frameId,
+				fieldId: field.fieldId,
+				selector: field.selector,
+			})) as { ok?: boolean; summary?: FrameScanSummary } | undefined;
+			if (res?.ok && res.summary) {
+				setScan(res.summary);
+				setMissingFields(res.summary.fields.filter(isMissingRequiredField));
+			}
+		} catch {
+			// Optimistic update already applied.
+		}
 	};
 
 	const handleAskPipoField = async (
@@ -644,6 +684,7 @@ export function SidePanelApp() {
 					lastEditedFieldId={lastEditedFieldId}
 					lastEditedTick={lastEditedTick}
 					onFocusField={(field) => void handleFocusField(field)}
+					onConfirmField={(field) => void handleConfirmFieldReview(field)}
 					onAskPipo={handleAskPipoField}
 					onSaveField={handleSaveFieldToDictionary}
 					onOpenAiSettings={() => handleOpenDashboard("ai")}

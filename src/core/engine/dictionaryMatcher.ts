@@ -1,8 +1,14 @@
-import type { DetectedField, DictionaryEntry, DictionaryFieldType, FieldKind } from "../schema";
+import type {
+	DetectedField,
+	DictionaryEntry,
+	DictionaryFieldType,
+	FieldKind,
+	MatchTier,
+} from "../schema";
 import { type AtsAdapter, CANONICAL_ALIASES } from "./adapters/types";
 import { normalizeLabel } from "./domDistiller";
 
-export type MatchTier = "exact" | "alias" | "keyword";
+export type { MatchTier };
 
 export interface DictionaryMatchResult {
 	entry: DictionaryEntry;

@@ -1,5 +1,12 @@
-import type { CandidateProfile, DetectedField, DictionaryEntry, FillSource } from "../schema";
+import type {
+	CandidateProfile,
+	DetectedField,
+	DictionaryEntry,
+	FillSource,
+	MatchTier,
+} from "../schema";
 import type { CanonicalFieldKey } from "./adapters/types";
+import { isUncertainMatch } from "./attention";
 import { fillCombobox } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
@@ -22,6 +29,9 @@ export interface FieldFillOutcome {
 	status: "filled" | "skipped" | "needs_manual" | "unmatched";
 	source: FillSource;
 	valueApplied?: string;
+	matchTier?: MatchTier | null;
+	matchConfidence?: number | null;
+	needsReview?: boolean;
 }
 
 export interface FillFormOptions {
@@ -509,11 +519,17 @@ export async function fillForm(
 		// 2. Resolve value: Dictionary (3-tier) -> Adapter Canonical Profile
 		let valueToApply: string | null = null;
 		let source: FillSource = "none";
+		let matchTier: MatchTier | null = null;
+		let matchConfidence: number | null = null;
+		let needsReview = false;
 
 		const dictMatch = matchDictionaryEntry(field, dictionary, adapter);
 		if (dictMatch) {
 			valueToApply = dictMatch.entry.answerValue;
 			source = "dictionary";
+			matchTier = dictMatch.tier;
+			matchConfidence = dictMatch.confidence;
+			needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
 		} else {
 			const canonicalKey = adapter.resolveCanonicalKey(field);
 			if (canonicalKey) {
@@ -521,6 +537,8 @@ export async function fillForm(
 				if (profileVal !== null) {
 					valueToApply = profileVal;
 					source = "profile";
+					matchConfidence = 1.0;
+					needsReview = false;
 				}
 			}
 		}
@@ -567,6 +585,9 @@ export async function fillForm(
 					status: "filled",
 					source,
 					valueApplied: res.matchedText ?? valueToApply,
+					matchTier,
+					matchConfidence,
+					needsReview,
 				});
 			} else {
 				if (field.required) missingFields.push(field);
@@ -587,6 +608,9 @@ export async function fillForm(
 					status: "filled",
 					source,
 					valueApplied: applied,
+					matchTier,
+					matchConfidence,
+					needsReview,
 				});
 			} else {
 				if (field.required) missingFields.push(field);
@@ -607,6 +631,9 @@ export async function fillForm(
 					status: "filled",
 					source,
 					valueApplied: applied,
+					matchTier,
+					matchConfidence,
+					needsReview,
 				});
 			} else {
 				if (field.required) missingFields.push(field);
@@ -646,6 +673,9 @@ export async function fillForm(
 				status: "filled",
 				source,
 				valueApplied: valueToApply,
+				matchTier,
+				matchConfidence,
+				needsReview,
 			});
 		} else {
 			setNativeValue(el as HTMLInputElement | HTMLTextAreaElement, valueToApply);
@@ -656,6 +686,9 @@ export async function fillForm(
 				status: "filled",
 				source,
 				valueApplied: valueToApply,
+				matchTier,
+				matchConfidence,
+				needsReview,
 			});
 		}
 

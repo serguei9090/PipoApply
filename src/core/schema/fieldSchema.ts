@@ -18,6 +18,21 @@ export const FieldKindSchema = z.enum([
 
 export const FillSourceSchema = z.enum(["none", "profile", "dictionary", "resume", "ai", "manual"]);
 
+export const MatchTierSchema = z.enum(["exact", "alias", "keyword"]);
+
+export const ReviewStatusSchema = z.enum(["none", "pending", "confirmed"]);
+
+export const FieldFillOutcomeSchema = z.object({
+	fieldId: z.string(),
+	label: z.string(),
+	status: z.enum(["filled", "skipped", "needs_manual", "unmatched"]),
+	source: FillSourceSchema,
+	valueApplied: z.string().optional(),
+	matchTier: MatchTierSchema.nullable().optional(),
+	matchConfidence: z.number().min(0).max(1).nullable().optional(),
+	needsReview: z.boolean().optional(),
+});
+
 export const DetectedFieldSchema = z.object({
 	fieldId: z.string(),
 	frameId: z.number().int().default(0),
@@ -37,6 +52,10 @@ export const DetectedFieldSchema = z.object({
 	isOpenEnded: z.boolean().default(false),
 	filled: z.boolean().default(false),
 	fillSource: FillSourceSchema.default("none"),
+	matchConfidence: z.number().min(0).max(1).nullable().optional(),
+	matchTier: MatchTierSchema.nullable().optional(),
+	needsReview: z.boolean().optional(),
+	reviewStatus: ReviewStatusSchema.optional(),
 });
 
 export const FrameScanSummarySchema = z.object({
@@ -55,5 +74,7 @@ export const FrameScanSummarySchema = z.object({
 
 export type FieldKind = z.infer<typeof FieldKindSchema>;
 export type FillSource = z.infer<typeof FillSourceSchema>;
+export type MatchTier = z.infer<typeof MatchTierSchema>;
+export type ReviewStatus = z.infer<typeof ReviewStatusSchema>;
 export type DetectedField = z.infer<typeof DetectedFieldSchema>;
 export type FrameScanSummary = z.infer<typeof FrameScanSummarySchema>;
