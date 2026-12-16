@@ -7,7 +7,7 @@ import {
 	HistoryStoreSchema,
 	SCHEMA_VERSION,
 } from "../schema";
-import { type LocalStore, localStore } from "./localStore";
+import { type LocalStore, localStore, migrateStorageValue } from "./localStore";
 
 export const BackupPayloadSchema = z.object({
 	schemaVersion: z.literal(SCHEMA_VERSION),
@@ -73,7 +73,25 @@ export function parseBackupJson(rawJson: string): BackupParseResult {
 		};
 	}
 
-	const result = BackupPayloadSchema.safeParse(parsedJson);
+	let candidate: unknown = parsedJson;
+	if (
+		parsedJson !== null &&
+		typeof parsedJson === "object" &&
+		!Array.isArray(parsedJson) &&
+		(parsedJson as Record<string, unknown>).schemaVersion === 1
+	) {
+		const raw = parsedJson as Record<string, unknown>;
+		candidate = {
+			...raw,
+			schemaVersion: SCHEMA_VERSION,
+			profile: migrateStorageValue("profile", raw.profile),
+			dictionary: migrateStorageValue("dictionary", raw.dictionary),
+			history: migrateStorageValue("history", raw.history),
+			settings: migrateStorageValue("settings", raw.settings),
+		};
+	}
+
+	const result = BackupPayloadSchema.safeParse(candidate);
 	if (!result.success) {
 		const summary = result.error.issues
 			.slice(0, 5)

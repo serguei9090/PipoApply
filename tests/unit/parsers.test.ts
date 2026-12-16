@@ -280,7 +280,7 @@ describe("parseMarkdownResume", () => {
 			location: "",
 			city: "",
 			state: "",
-			country: "United States",
+			country: "",
 			postalCode: "",
 			linkedinUrl: "",
 			githubUrl: "",

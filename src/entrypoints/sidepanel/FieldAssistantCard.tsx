@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card } from "../../components/ui";
+import { normalizeLabel } from "../../core/engine/normalizeLabel";
 import type { DetectedField, DictionaryEntry } from "../../core/schema";
 
 const STANDARD_PROFILE_LABEL_RE =
@@ -21,15 +22,6 @@ const OPTIONAL_EEO_LABEL_RE =
 	/\b(gender|hispanic|latino|race|ethnicity|veteran|disability|self[- ]?identification|pronouns?|sexual\s*orientation)\b/i;
 
 const TEXT_INPUT_KINDS = new Set<DetectedField["kind"]>(["text", "textarea", "number"]);
-
-function normalizeQuestionLabel(label: string): string {
-	return label
-		.toLowerCase()
-		.replace(/\*/g, "")
-		.replace(/[^a-z0-9\s]/g, " ")
-		.replace(/\s+/g, " ")
-		.trim();
-}
 
 export function isCustomAssistantField(field: DetectedField): boolean {
 	if (field.kind === "file") return false;
@@ -206,7 +198,7 @@ export function FieldAssistantCard({
 		const needsAiConfig = aiConfigErrorId === field.fieldId;
 		const isSessionFilled = isPrimary && field.filled && sessionTouchedIds.has(field.fieldId);
 
-		const normLabel = normalizeQuestionLabel(field.label || field.name || "");
+		const normLabel = normalizeLabel(field.label || field.name || "");
 		const existsInDictionary = Boolean(normLabel && savedLabelSet.has(normLabel));
 		const isNewUnstored = isSessionFilled && !existsInDictionary && !savedState;
 

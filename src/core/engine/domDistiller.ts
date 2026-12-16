@@ -11,6 +11,7 @@ import { leverAdapter } from "./adapters/lever";
 import type { AtsAdapter } from "./adapters/types";
 import { workdayAdapter } from "./adapters/workday";
 import { isElementVisible } from "./domUtils";
+import { normalizeLabel } from "./normalizeLabel";
 
 const ADAPTERS: readonly AtsAdapter[] = [
 	greenhouseAdapter,
@@ -35,14 +36,7 @@ export function detectAdapter(url: string, doc: Document): AtsAdapter {
 	return genericAdapter;
 }
 
-export function normalizeLabel(raw: string): string {
-	return raw
-		.toLowerCase()
-		.replace(/\*/g, " ")
-		.replace(/[^a-z0-9\s]/g, " ")
-		.replace(/\s+/g, " ")
-		.trim();
-}
+export { normalizeLabel };
 
 export interface GateDetectionResult {
 	hasCaptcha: boolean;

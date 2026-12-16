@@ -1,15 +1,26 @@
+import { z } from "zod";
 import {
+	ApplicationDefaultsSchema,
+	ApplicationHistoryEntrySchema,
 	type CandidateProfile,
 	CandidateProfileSchema,
+	DictionaryEntrySchema,
 	type DictionaryStore,
 	DictionaryStoreSchema,
+	EducationEntrySchema,
+	EeoInfoSchema,
+	ExperienceEntrySchema,
 	type ExtensionSettings,
 	ExtensionSettingsSchema,
 	type HistoryStore,
 	HistoryStoreSchema,
+	PersonalInfoSchema,
+	QueueItemSchema,
 	type QueueState,
 	QueueStateSchema,
+	ResumeVariantSchema,
 	SCHEMA_VERSION,
+	WorkAuthorizationSchema,
 } from "../schema";
 
 export const STORAGE_KEYS = {
@@ -21,6 +32,45 @@ export const STORAGE_KEYS = {
 } as const;
 
 export type StorageKey = keyof typeof STORAGE_KEYS;
+
+export const ALL_STORAGE_KEYS: readonly StorageKey[] = [
+	"profile",
+	"dictionary",
+	"history",
+	"settings",
+	"queueState",
+];
+
+export const QUARANTINE_KEY_PREFIX = "quarantine:";
+
+export function getQuarantineStorageKey(key: StorageKey): string {
+	return `${QUARANTINE_KEY_PREFIX}${key}`;
+}
+
+export interface MigrationIssue {
+	path: string;
+	message: string;
+}
+
+export interface StorageMigrationResult<T> {
+	data: T;
+	salvaged: boolean;
+	upgraded: boolean;
+	rawPayload: unknown;
+	issues: MigrationIssue[];
+}
+
+export interface QuarantineSnapshot {
+	key: StorageKey;
+	quarantinedAt: string;
+	schemaVersion: number;
+	rawPayload: unknown;
+	issues: MigrationIssue[];
+}
+
+export interface QuarantineExportOptions {
+	includeSecrets?: boolean;
+}
 
 export interface StorageSchemaMap {
 	profile: CandidateProfile;
@@ -39,9 +89,48 @@ export interface StorageBackend {
 
 type MigratorFn = (raw: Record<string, unknown>) => Record<string, unknown>;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function migrateProfileV1ToV2(raw: Record<string, unknown>): Record<string, unknown> {
+	const personal = isPlainRecord(raw.personal) ? raw.personal : {};
+	const workAuthorization = isPlainRecord(raw.workAuthorization) ? raw.workAuthorization : {};
+	const applicationDefaults = isPlainRecord(raw.applicationDefaults) ? raw.applicationDefaults : {};
+
+	return {
+		...raw,
+		// Existing v1 profiles bypass the first-install onboarding wizard automatically.
+		onboardingCompleted:
+			typeof raw.onboardingCompleted === "boolean" ? raw.onboardingCompleted : true,
+		personal: {
+			country: "United States",
+			...personal,
+		},
+		workAuthorization: {
+			authorizedInUS: true,
+			requiresSponsorship: false,
+			willingToRelocate: false,
+			noticePeriod: "2 weeks",
+			...workAuthorization,
+		},
+		applicationDefaults: {
+			referralSource: "LinkedIn",
+			underNonCompete: false,
+			previouslyEmployed: false,
+			referredBy: "N/A",
+			...applicationDefaults,
+		},
+	};
+}
+
 const MIGRATORS: Partial<Record<StorageKey, Record<number, MigratorFn>>> = {
-	// Future schema migrations (e.g., 1 -> 2) register here per root key.
+	profile: {
+		1: migrateProfileV1ToV2,
+	},
 };
+
+const MAX_RECORDED_ISSUES = 20;
 
 function getSchemaForKey<K extends StorageKey>(key: K) {
 	switch (key) {
@@ -58,17 +147,318 @@ function getSchemaForKey<K extends StorageKey>(key: K) {
 	}
 }
 
-export function migrateStorageValue<K extends StorageKey>(
-	key: K,
-	raw: unknown,
-): StorageSchemaMap[K] {
-	const schema = getSchemaForKey(key);
-	if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
-		return schema.parse({}) as StorageSchemaMap[K];
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function pushIssue(issues: MigrationIssue[], path: string, message: string): void {
+	if (issues.length >= MAX_RECORDED_ISSUES) return;
+	issues.push({ path: path || "root", message });
+}
+
+function appendZodIssues(issues: MigrationIssue[], basePath: string, zodError: z.ZodError): void {
+	for (const issue of zodError.issues) {
+		if (issues.length >= MAX_RECORDED_ISSUES) return;
+		const suffix = issue.path.map(String).join(".");
+		const fullPath = basePath && suffix ? `${basePath}.${suffix}` : basePath || suffix || "root";
+		pushIssue(issues, fullPath, issue.message);
+	}
+}
+
+function salvageLeafField<T extends z.ZodTypeAny>(
+	fieldSchema: T,
+	rawValue: unknown,
+	path: string,
+	issues: MigrationIssue[],
+): z.infer<T> {
+	const parsed = fieldSchema.safeParse(rawValue);
+	if (parsed.success) {
+		return parsed.data;
+	}
+	appendZodIssues(issues, path, parsed.error);
+	return fieldSchema.parse(undefined);
+}
+
+function salvageStringRecord(
+	rawValue: unknown,
+	path: string,
+	issues: MigrationIssue[],
+): Record<string, string> {
+	if (rawValue === undefined) {
+		return {};
+	}
+	if (!isPlainRecord(rawValue)) {
+		pushIssue(issues, path, "Expected object map of string values");
+		return {};
+	}
+	const result: Record<string, string> = {};
+	for (const [entryKey, entryVal] of Object.entries(rawValue)) {
+		if (typeof entryVal === "string") {
+			result[entryKey] = entryVal;
+		} else {
+			pushIssue(issues, `${path}.${entryKey}`, "Expected string, received invalid value");
+		}
+	}
+	return result;
+}
+
+function salvageObjectSection<T extends z.ZodRawShape>(
+	objectSchema: z.ZodObject<T>,
+	rawValue: unknown,
+	basePath: string,
+	issues: MigrationIssue[],
+): z.infer<z.ZodObject<T>> {
+	if (rawValue === undefined) {
+		return objectSchema.parse({});
+	}
+	if (!isPlainRecord(rawValue)) {
+		pushIssue(issues, basePath, "Expected object section");
+		return objectSchema.parse({});
+	}
+	const salvaged: Record<string, unknown> = {};
+	for (const [fieldKey, fieldSchema] of Object.entries(objectSchema.shape)) {
+		const fieldPath = basePath ? `${basePath}.${fieldKey}` : fieldKey;
+		salvaged[fieldKey] = salvageLeafField(
+			fieldSchema as z.ZodTypeAny,
+			rawValue[fieldKey],
+			fieldPath,
+			issues,
+		);
+	}
+	return objectSchema.parse(salvaged);
+}
+
+function salvageArrayItems<T extends z.ZodTypeAny>(
+	itemSchema: T,
+	rawValue: unknown,
+	basePath: string,
+	issues: MigrationIssue[],
+): Array<z.infer<T>> {
+	if (rawValue === undefined) {
+		return [];
+	}
+	if (!Array.isArray(rawValue)) {
+		pushIssue(issues, basePath, "Expected array");
+		return [];
+	}
+	const validItems: Array<z.infer<T>> = [];
+	for (let i = 0; i < rawValue.length; i += 1) {
+		const parsed = itemSchema.safeParse(rawValue[i]);
+		if (parsed.success) {
+			validItems.push(parsed.data);
+		} else {
+			appendZodIssues(issues, `${basePath}[${i}]`, parsed.error);
+		}
+	}
+	return validItems;
+}
+
+function salvageProfile(
+	record: Record<string, unknown>,
+	issues: MigrationIssue[],
+): CandidateProfile {
+	const personal = salvageObjectSection(PersonalInfoSchema, record.personal, "personal", issues);
+	const workAuthorization = salvageObjectSection(
+		WorkAuthorizationSchema,
+		record.workAuthorization,
+		"workAuthorization",
+		issues,
+	);
+	const experience = salvageArrayItems(
+		ExperienceEntrySchema,
+		record.experience,
+		"experience",
+		issues,
+	);
+	const education = salvageArrayItems(EducationEntrySchema, record.education, "education", issues);
+	const eeo = salvageObjectSection(EeoInfoSchema, record.eeo, "eeo", issues);
+	const applicationDefaults = salvageObjectSection(
+		ApplicationDefaultsSchema,
+		record.applicationDefaults,
+		"applicationDefaults",
+		issues,
+	);
+	const variants = salvageArrayItems(ResumeVariantSchema, record.variants, "variants", issues);
+	let activeVariantId = salvageLeafField(
+		CandidateProfileSchema.shape.activeVariantId,
+		record.activeVariantId,
+		"activeVariantId",
+		issues,
+	);
+
+	// Reconcile cross-field reference if the active variant was dropped or does not exist
+	if (activeVariantId !== null && !variants.some((variant) => variant.id === activeVariantId)) {
+		activeVariantId = variants[0]?.id ?? null;
 	}
 
-	let record: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
-	let version = typeof record.schemaVersion === "number" ? record.schemaVersion : 0;
+	return CandidateProfileSchema.parse({
+		schemaVersion: SCHEMA_VERSION,
+		personal,
+		workAuthorization,
+		experience,
+		education,
+		eeo,
+		applicationDefaults,
+		variants,
+		activeVariantId,
+	});
+}
+
+function salvageDictionary(
+	record: Record<string, unknown>,
+	issues: MigrationIssue[],
+): DictionaryStore {
+	const entries = salvageArrayItems(DictionaryEntrySchema, record.entries, "entries", issues);
+	return DictionaryStoreSchema.parse({
+		schemaVersion: SCHEMA_VERSION,
+		entries,
+	});
+}
+
+function salvageHistory(record: Record<string, unknown>, issues: MigrationIssue[]): HistoryStore {
+	const entries = salvageArrayItems(
+		ApplicationHistoryEntrySchema,
+		record.entries,
+		"entries",
+		issues,
+	);
+	return HistoryStoreSchema.parse({
+		schemaVersion: SCHEMA_VERSION,
+		entries,
+	});
+}
+
+function salvageSettings(
+	record: Record<string, unknown>,
+	issues: MigrationIssue[],
+): ExtensionSettings {
+	const theme = salvageLeafField(
+		ExtensionSettingsSchema.shape.theme,
+		record.theme,
+		"theme",
+		issues,
+	);
+	const aiProvider = salvageLeafField(
+		ExtensionSettingsSchema.shape.aiProvider,
+		record.aiProvider,
+		"aiProvider",
+		issues,
+	);
+	const models = salvageStringRecord(record.models, "models", issues);
+	const endpoints = salvageStringRecord(record.endpoints, "endpoints", issues);
+	const apiKeys = salvageStringRecord(record.apiKeys, "apiKeys", issues);
+	const autoLogOnFill = salvageLeafField(
+		ExtensionSettingsSchema.shape.autoLogOnFill,
+		record.autoLogOnFill,
+		"autoLogOnFill",
+		issues,
+	);
+	const showOverlay = salvageLeafField(
+		ExtensionSettingsSchema.shape.showOverlay,
+		record.showOverlay,
+		"showOverlay",
+		issues,
+	);
+
+	return ExtensionSettingsSchema.parse({
+		schemaVersion: SCHEMA_VERSION,
+		theme,
+		aiProvider,
+		models,
+		endpoints,
+		apiKeys,
+		autoLogOnFill,
+		showOverlay,
+	});
+}
+
+function salvageQueueState(record: Record<string, unknown>, issues: MigrationIssue[]): QueueState {
+	const groupId = salvageLeafField(
+		QueueStateSchema.shape.groupId,
+		record.groupId,
+		"groupId",
+		issues,
+	);
+	const items = salvageArrayItems(QueueItemSchema, record.items, "items", issues);
+	let activeIndex = salvageLeafField(
+		QueueStateSchema.shape.activeIndex,
+		record.activeIndex,
+		"activeIndex",
+		issues,
+	);
+	const status = salvageLeafField(QueueStateSchema.shape.status, record.status, "status", issues);
+	const nextRunAt = salvageLeafField(
+		QueueStateSchema.shape.nextRunAt,
+		record.nextRunAt,
+		"nextRunAt",
+		issues,
+	);
+
+	// Reconcile activeIndex against surviving queue items
+	if (items.length === 0) {
+		activeIndex = 0;
+	} else if (activeIndex > items.length) {
+		activeIndex = items.length;
+	}
+
+	return QueueStateSchema.parse({
+		schemaVersion: SCHEMA_VERSION,
+		groupId,
+		items,
+		activeIndex,
+		status,
+		nextRunAt,
+	});
+}
+
+function salvageByKey<K extends StorageKey>(
+	key: K,
+	record: Record<string, unknown>,
+	issues: MigrationIssue[],
+): StorageSchemaMap[K] {
+	switch (key) {
+		case "profile":
+			return salvageProfile(record, issues) as StorageSchemaMap[K];
+		case "dictionary":
+			return salvageDictionary(record, issues) as StorageSchemaMap[K];
+		case "history":
+			return salvageHistory(record, issues) as StorageSchemaMap[K];
+		case "settings":
+			return salvageSettings(record, issues) as StorageSchemaMap[K];
+		case "queueState":
+			return salvageQueueState(record, issues) as StorageSchemaMap[K];
+	}
+}
+
+export function migrateStorageValueWithMetadata<K extends StorageKey>(
+	key: K,
+	raw: unknown,
+): StorageMigrationResult<StorageSchemaMap[K]> {
+	const schema = getSchemaForKey(key);
+	if (raw === undefined) {
+		return {
+			data: schema.parse({}) as StorageSchemaMap[K],
+			salvaged: false,
+			upgraded: false,
+			rawPayload: raw,
+			issues: [],
+		};
+	}
+
+	if (!isPlainRecord(raw)) {
+		return {
+			data: schema.parse({}) as StorageSchemaMap[K],
+			salvaged: true,
+			upgraded: false,
+			rawPayload: raw,
+			issues: [{ path: "root", message: "Expected object record in storage" }],
+		};
+	}
+
+	let record: Record<string, unknown> = { ...raw };
+	const originalVersion = record.schemaVersion;
+	let version = typeof originalVersion === "number" ? originalVersion : 0;
+	let upgraded = false;
 
 	if (version < SCHEMA_VERSION) {
 		const keyMigrators = MIGRATORS[key];
@@ -80,14 +470,71 @@ export function migrateStorageValue<K extends StorageKey>(
 			version += 1;
 		}
 		record.schemaVersion = SCHEMA_VERSION;
+		upgraded = true;
+	} else if (originalVersion !== SCHEMA_VERSION) {
+		upgraded = true;
 	}
 
 	const parsed = schema.safeParse(record);
 	if (parsed.success) {
-		return parsed.data as StorageSchemaMap[K];
+		return {
+			data: parsed.data as StorageSchemaMap[K],
+			salvaged: false,
+			upgraded,
+			rawPayload: raw,
+			issues: [],
+		};
 	}
 
-	return schema.parse({}) as StorageSchemaMap[K];
+	const issues: MigrationIssue[] = [];
+	const salvagedData = salvageByKey(key, record, issues);
+	if (issues.length === 0) {
+		appendZodIssues(issues, "", parsed.error);
+	}
+
+	return {
+		data: salvagedData,
+		salvaged: true,
+		upgraded,
+		rawPayload: raw,
+		issues,
+	};
+}
+
+export function migrateStorageValue<K extends StorageKey>(
+	key: K,
+	raw: unknown,
+): StorageSchemaMap[K] {
+	return migrateStorageValueWithMetadata(key, raw).data;
+}
+
+const QuarantineSnapshotSchema = z.object({
+	key: z.enum(["profile", "dictionary", "history", "settings", "queueState"]),
+	quarantinedAt: z.string(),
+	schemaVersion: z.number(),
+	rawPayload: z.unknown(),
+	issues: z
+		.array(
+			z.object({
+				path: z.string(),
+				message: z.string(),
+			}),
+		)
+		.default([]),
+});
+
+function sanitizeQuarantinedPayload(
+	key: StorageKey,
+	rawPayload: unknown,
+	includeSecrets: boolean,
+): unknown {
+	if (key !== "settings" || includeSecrets || !isPlainRecord(rawPayload)) {
+		return rawPayload;
+	}
+	return {
+		...rawPayload,
+		apiKeys: {},
+	};
 }
 
 export function createMemoryStorageBackend(
@@ -150,24 +597,39 @@ export interface LocalStore {
 	setSettings(settings: ExtensionSettings): Promise<void>;
 	getQueueState(): Promise<QueueState>;
 	setQueueState(queueState: QueueState): Promise<void>;
+	getQuarantine(key: StorageKey): Promise<QuarantineSnapshot | null>;
+	listQuarantines(): Promise<QuarantineSnapshot[]>;
+	exportQuarantineJson(key: StorageKey, options?: QuarantineExportOptions): Promise<string | null>;
+	dismissQuarantine(key: StorageKey): Promise<void>;
 }
 
 export function createLocalStore(backend: StorageBackend = getDefaultBackend()): LocalStore {
 	async function get<K extends StorageKey>(key: K): Promise<StorageSchemaMap[K]> {
 		const rawMap = await backend.get(key);
 		const rawValue = rawMap[key];
-		const migrated = migrateStorageValue(key, rawValue);
+		const result = migrateStorageValueWithMetadata(key, rawValue);
 
-		// Persist migrated shape if an older version was upgraded
-		if (
-			rawValue &&
-			typeof rawValue === "object" &&
-			(rawValue as Record<string, unknown>).schemaVersion !== SCHEMA_VERSION
-		) {
-			await backend.set({ [key]: migrated });
+		// Save an immutable raw quarantine snapshot BEFORE persisting any salvaged or upgraded value.
+		if (result.salvaged) {
+			const quarantineKey = getQuarantineStorageKey(key);
+			const existingMap = await backend.get(quarantineKey);
+			if (existingMap[quarantineKey] === undefined || existingMap[quarantineKey] === null) {
+				const snapshot: QuarantineSnapshot = {
+					key,
+					quarantinedAt: new Date().toISOString(),
+					schemaVersion: SCHEMA_VERSION,
+					rawPayload: result.rawPayload,
+					issues: result.issues,
+				};
+				await backend.set({ [quarantineKey]: snapshot });
+			}
 		}
 
-		return migrated;
+		if (rawValue !== undefined && (result.salvaged || result.upgraded)) {
+			await backend.set({ [key]: result.data });
+		}
+
+		return result.data;
 	}
 
 	async function set<K extends StorageKey>(key: K, value: StorageSchemaMap[K]): Promise<void> {
@@ -177,6 +639,62 @@ export function createLocalStore(backend: StorageBackend = getDefaultBackend()):
 			schemaVersion: SCHEMA_VERSION,
 		});
 		await backend.set({ [key]: validated });
+	}
+
+	function parseQuarantineSnapshot(rawSnapshot: unknown): QuarantineSnapshot | null {
+		if (rawSnapshot === undefined || rawSnapshot === null) {
+			return null;
+		}
+		const parsed = QuarantineSnapshotSchema.safeParse(rawSnapshot);
+		if (!parsed.success) {
+			return null;
+		}
+		return {
+			key: parsed.data.key,
+			quarantinedAt: parsed.data.quarantinedAt,
+			schemaVersion: parsed.data.schemaVersion,
+			rawPayload: parsed.data.rawPayload,
+			issues: parsed.data.issues,
+		};
+	}
+
+	async function getQuarantine(key: StorageKey): Promise<QuarantineSnapshot | null> {
+		const quarantineKey = getQuarantineStorageKey(key);
+		const rawMap = await backend.get(quarantineKey);
+		return parseQuarantineSnapshot(rawMap[quarantineKey]);
+	}
+
+	async function listQuarantines(): Promise<QuarantineSnapshot[]> {
+		const keys = ALL_STORAGE_KEYS.map((key) => getQuarantineStorageKey(key));
+		const rawMap = await backend.get(keys);
+		const snapshots: QuarantineSnapshot[] = [];
+		for (const key of ALL_STORAGE_KEYS) {
+			const snapshot = parseQuarantineSnapshot(rawMap[getQuarantineStorageKey(key)]);
+			if (snapshot) {
+				snapshots.push(snapshot);
+			}
+		}
+		return snapshots;
+	}
+
+	async function exportQuarantineJson(
+		key: StorageKey,
+		options?: QuarantineExportOptions,
+	): Promise<string | null> {
+		const snapshot = await getQuarantine(key);
+		if (!snapshot) {
+			return null;
+		}
+		const includeSecrets = options?.includeSecrets === true;
+		const exportPayload: QuarantineSnapshot = {
+			...snapshot,
+			rawPayload: sanitizeQuarantinedPayload(key, snapshot.rawPayload, includeSecrets),
+		};
+		return JSON.stringify(exportPayload, null, 2);
+	}
+
+	async function dismissQuarantine(key: StorageKey): Promise<void> {
+		await backend.remove(getQuarantineStorageKey(key));
 	}
 
 	return {
@@ -194,6 +712,10 @@ export function createLocalStore(backend: StorageBackend = getDefaultBackend()):
 		setSettings: (settings) => set("settings", settings),
 		getQueueState: () => get("queueState"),
 		setQueueState: (queueState) => set("queueState", queueState),
+		getQuarantine,
+		listQuarantines,
+		exportQuarantineJson,
+		dismissQuarantine,
 	};
 }
 
