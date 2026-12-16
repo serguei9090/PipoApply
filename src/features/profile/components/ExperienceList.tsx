@@ -7,6 +7,20 @@ export interface ExperienceListProps {
 	onChange: (items: ExperienceEntry[]) => void;
 }
 
+export function parseRawBullets(value: string): string[] {
+	if (value === "") return [];
+	return value.split("\n");
+}
+
+export function normalizeBullets(bullets: string[]): string[] {
+	return bullets.map((line) => line.trim()).filter(Boolean);
+}
+
+function areBulletsEqual(a: string[], b: string[]): boolean {
+	if (a.length !== b.length) return false;
+	return a.every((line, index) => line === b[index]);
+}
+
 export function ExperienceList({ items, onChange }: ExperienceListProps) {
 	const handleAdd = () => {
 		const next: ExperienceEntry = {
@@ -127,12 +141,15 @@ export function ExperienceList({ items, onChange }: ExperienceListProps) {
 								value={item.bullets.join("\n")}
 								onChange={(e) =>
 									handleUpdate(item.id, {
-										bullets: e.target.value
-											.split("\n")
-											.map((l) => l.trim())
-											.filter(Boolean),
+										bullets: parseRawBullets(e.target.value),
 									})
 								}
+								onBlur={() => {
+									const normalized = normalizeBullets(item.bullets);
+									if (!areBulletsEqual(item.bullets, normalized)) {
+										handleUpdate(item.id, { bullets: normalized });
+									}
+								}}
 								placeholder="Led analytics pipelines..."
 							/>
 						</div>
