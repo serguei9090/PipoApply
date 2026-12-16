@@ -10,7 +10,7 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 | Path | Contract | Purpose |
 | :--- | :--- | :--- |
-| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.cjs`). |
+| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.js`). |
 | `src/` | [src/README.md](./src/README.md) | Core engine, 3-layer React/Tailwind UI, design tokens (`styles/`), domain features, and MV3 entrypoints. |
 | `tests/` | [tests/README.md](./tests/README.md) | Bun unit test suite (`tests/unit/`) and deterministic ATS HTML fixtures (`tests/fixtures/`). |
 | `.github/workflows/` | [.github/workflows/README.md](./.github/workflows/README.md) | GitHub Actions CI (`ci.yml`) and tagged MV3 release packaging/attestation (`release.yml`). |
@@ -31,7 +31,7 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 ## Verification
 
-> **Prerequisites:** Bun `1.4.5` (pinned in [`.bun-version`](./.bun-version)) and Node.js `22+` (required alongside Bun by `scripts/compile-extension.cjs` for MV3 extension builds).
+> **Prerequisites:** Bun `1.4.5` (pinned in [`.bun-version`](./.bun-version)) and Node.js `22+` (required alongside Bun by `scripts/compile-extension.js` for MV3 extension builds).
 
 ```bash
 bun install --frozen-lockfile
