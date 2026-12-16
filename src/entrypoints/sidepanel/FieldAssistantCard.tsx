@@ -12,6 +12,11 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card } from "../../components/ui";
+import {
+	getAttentionSummary,
+	isFieldNeedingReview,
+	isMissingRequiredField,
+} from "../../core/engine";
 import { normalizeLabel } from "../../core/engine/normalizeLabel";
 import type { DetectedField, DictionaryEntry } from "../../core/schema";
 
@@ -24,10 +29,11 @@ const OPTIONAL_EEO_LABEL_RE =
 const TEXT_INPUT_KINDS = new Set<DetectedField["kind"]>(["text", "textarea", "number"]);
 
 export function isCustomAssistantField(field: DetectedField): boolean {
+	if (isFieldNeedingReview(field)) return true;
+	if (isMissingRequiredField(field)) return true;
 	if (field.kind === "file") return false;
 	const label = (field.label || field.name || "").replace(/\*/g, "").trim();
-	if (!label) return field.required && !field.filled;
-	if (field.required && !field.filled) return true;
+	if (!label) return false;
 	return !STANDARD_PROFILE_LABEL_RE.test(label);
 }
 
@@ -43,6 +49,14 @@ function mentionsCompany(text: string, company?: string): boolean {
 	return text.toLowerCase().includes(cleanCompany.toLowerCase());
 }
 
+function formatReviewReason(field: DetectedField): string {
+	if (field.matchTier === "keyword") return "keyword match";
+	if (typeof field.matchConfidence === "number") {
+		return `${Math.round(field.matchConfidence * 100)}% match`;
+	}
+	return "low confidence";
+}
+
 interface FieldAssistantCardProps {
 	fields: DetectedField[];
 	company?: string;
@@ -51,6 +65,7 @@ interface FieldAssistantCardProps {
 	lastEditedFieldId?: string | null;
 	lastEditedTick?: number;
 	onFocusField: (field: DetectedField) => void;
+	onConfirmField?: (field: DetectedField) => void;
 	onAskPipo: (field: DetectedField) => Promise<{ ok: boolean; text?: string; error?: string }>;
 	onSaveField: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
 	onOpenAiSettings: () => void;
@@ -64,6 +79,7 @@ export function FieldAssistantCard({
 	lastEditedFieldId = null,
 	lastEditedTick = 0,
 	onFocusField,
+	onConfirmField,
 	onAskPipo,
 	onSaveField,
 	onOpenAiSettings,
@@ -112,20 +128,26 @@ export function FieldAssistantCard({
 
 	for (const field of customFields) {
 		const isEeo = isOptionalEeoField(field);
+		const needsReview = isFieldNeedingReview(field);
+		const missingRequired = isMissingRequiredField(field);
 		const isSessionActive =
 			sessionTouchedIds.has(field.fieldId) && !dismissedIds.has(field.fieldId);
 
-		if ((!field.filled && !isEeo) || isSessionActive) {
+		if (needsReview || missingRequired || (!field.filled && !isEeo) || isSessionActive) {
 			primaryFields.push(field);
 		} else {
 			secondaryFields.push(field);
 		}
 	}
 
-	// Sort order: 1) Empty required fields FIRST, 2) Newly manually-filled fields, 3) Optional empty fields.
+	// Sort order: 1) Uncertain fills needing review FIRST, 2) Missing required fields (incl. files), 3) Newly manually-filled fields, 4) Optional empty fields.
 	primaryFields.sort((a, b) => {
-		const aMissingReq = a.required && !a.filled ? 0 : 1;
-		const bMissingReq = b.required && !b.filled ? 0 : 1;
+		const aReview = isFieldNeedingReview(a) ? 0 : 1;
+		const bReview = isFieldNeedingReview(b) ? 0 : 1;
+		if (aReview !== bReview) return aReview - bReview;
+
+		const aMissingReq = isMissingRequiredField(a) ? 0 : 1;
+		const bMissingReq = isMissingRequiredField(b) ? 0 : 1;
 		if (aMissingReq !== bMissingReq) return aMissingReq - bMissingReq;
 
 		const aNew = sessionTouchedIds.has(a.fieldId) && a.filled ? 0 : 1;
@@ -137,7 +159,8 @@ export function FieldAssistantCard({
 		return aEmpty - bEmpty;
 	});
 
-	const missingRequiredCount = primaryFields.filter((f) => f.required && !f.filled).length;
+	const attention = getAttentionSummary(fields);
+	const attentionCount = attention.attentionCount;
 
 	const handleAskClick = async (field: DetectedField) => {
 		setDraftingId(field.fieldId);
@@ -188,6 +211,9 @@ export function FieldAssistantCard({
 
 	const renderFieldRow = (field: DetectedField, isPrimary: boolean) => {
 		const isTextLike = TEXT_INPUT_KINDS.has(field.kind);
+		const needsReview = isFieldNeedingReview(field);
+		const missingRequired = isMissingRequiredField(field);
+		const isMissingFile = missingRequired && field.kind === "file";
 		const draftedText = draftedTextById[field.fieldId];
 		const wasDrafted = typeof draftedText === "string";
 		const showAskPipo = isTextLike && !field.filled && !wasDrafted;
@@ -196,7 +222,8 @@ export function FieldAssistantCard({
 		const isSaving = savingId === field.fieldId;
 		const savedState = savedStateById[field.fieldId];
 		const needsAiConfig = aiConfigErrorId === field.fieldId;
-		const isSessionFilled = isPrimary && field.filled && sessionTouchedIds.has(field.fieldId);
+		const isSessionFilled =
+			isPrimary && field.filled && !needsReview && sessionTouchedIds.has(field.fieldId);
 
 		const normLabel = normalizeLabel(field.label || field.name || "");
 		const existsInDictionary = Boolean(normLabel && savedLabelSet.has(normLabel));
@@ -208,7 +235,7 @@ export function FieldAssistantCard({
 		return (
 			<li
 				key={field.fieldId}
-				className={`rounded-[var(--radius-sm)] border p-2 space-y-1.5 transition-colors ${
+				className={`rounded-[var(--radius-sm)] border p-2.5 space-y-2 transition-colors ${
 					isSessionFilled
 						? "border-brand/40 bg-[var(--color-primary-soft)]"
 						: "border-border bg-subtle/40"
@@ -224,14 +251,23 @@ export function FieldAssistantCard({
 							{field.label || field.name || field.fieldId}
 						</span>
 						<div className="flex shrink-0 items-center gap-1">
-							{isNewUnstored ? <Badge variant="primary">New</Badge> : null}
-							{savedState === "saved" ? <Badge variant="success">Saved</Badge> : null}
-							{savedState === "updated" ? <Badge variant="success">Updated</Badge> : null}
-							{!isNewUnstored && !savedState ? (
-								<Badge variant={field.filled ? "success" : field.required ? "warning" : "neutral"}>
+							{needsReview ? (
+								<Badge variant="warning">Needs review</Badge>
+							) : isMissingFile ? (
+								<Badge variant="warning">Required file</Badge>
+							) : missingRequired ? (
+								<Badge variant="warning">Required</Badge>
+							) : isNewUnstored ? (
+								<Badge variant="primary">New</Badge>
+							) : savedState === "saved" ? (
+								<Badge variant="success">Saved</Badge>
+							) : savedState === "updated" ? (
+								<Badge variant="success">Updated</Badge>
+							) : (
+								<Badge variant={field.filled ? "success" : "neutral"}>
 									{field.filled ? "filled" : field.kind}
 								</Badge>
-							) : null}
+							)}
 						</div>
 					</button>
 					{isSessionFilled ? (
@@ -246,94 +282,137 @@ export function FieldAssistantCard({
 					) : null}
 				</div>
 
-				{isCompanySpecific && (field.filled || wasDrafted) ? (
+				{needsReview ? (
+					<p className="text-[11px] text-ink-secondary">
+						Filled: <span className="font-medium text-ink">{field.currentValue || "—"}</span> (
+						{formatReviewReason(field)})
+					</p>
+				) : null}
+
+				{isCompanySpecific && (field.filled || wasDrafted) && !needsReview ? (
 					<p className="text-[11px] text-[var(--color-warning)]">
 						Company-specific ({company}) — avoid saving if not reusable.
 					</p>
 				) : null}
 
 				<div className="flex flex-wrap items-center gap-1.5">
-					{showAskPipo ? (
-						needsAiConfig ? (
+					{needsReview ? (
+						<>
+							{onConfirmField ? (
+								<Button
+									variant="primary"
+									size="sm"
+									onClick={() => onConfirmField(field)}
+									className="!h-7 !px-2.5 !text-[11px]"
+								>
+									Confirm
+								</Button>
+							) : null}
 							<Button
 								variant="secondary"
 								size="sm"
-								onClick={onOpenAiSettings}
-								className="!px-2 !py-1 !text-[11px] !text-[var(--color-danger)] !border-[var(--color-danger-border)]"
+								onClick={() => onFocusField(field)}
+								className="!h-7 !px-2.5 !text-[11px]"
 							>
-								Configure AI
+								Edit
 							</Button>
-						) : (
-							<Button
-								variant="secondary"
-								size="sm"
-								disabled={isDrafting}
-								leftIcon={
-									isDrafting ? (
-										<LoaderCircle className="h-3 w-3 animate-spin text-[var(--color-ai)]" />
-									) : (
-										<Sparkles className="h-3 w-3 text-[var(--color-ai)]" />
-									)
-								}
-								onClick={() => void handleAskClick(field)}
-								className="!px-2 !py-1 !text-[11px]"
-							>
-								{isDrafting ? "Thinking..." : "Ask Pipo"}
-							</Button>
-						)
-					) : null}
-
-					{showRedraft ? (
-						<Button
-							variant="secondary"
-							size="sm"
-							disabled={isDrafting}
-							leftIcon={
-								isDrafting ? (
-									<LoaderCircle className="h-3 w-3 animate-spin text-[var(--color-ai)]" />
+						</>
+					) : (
+						<>
+							{showAskPipo ? (
+								needsAiConfig ? (
+									<Button
+										variant="secondary"
+										size="sm"
+										onClick={onOpenAiSettings}
+										className="!h-7 !px-2.5 !text-[11px] !text-[var(--color-danger)] !border-[var(--color-danger-border)]"
+									>
+										Configure AI
+									</Button>
 								) : (
-									<RotateCcw className="h-3 w-3 text-[var(--color-ai)]" />
+									<Button
+										variant="ai"
+										size="sm"
+										disabled={isDrafting}
+										leftIcon={
+											isDrafting ? (
+												<LoaderCircle className="h-3 w-3 animate-spin" />
+											) : (
+												<Sparkles className="h-3 w-3" />
+											)
+										}
+										onClick={() => void handleAskClick(field)}
+										className="!h-7 !px-2.5 !text-[11px]"
+									>
+										{isDrafting ? "Thinking..." : "Ask Pipo"}
+									</Button>
 								)
-							}
-							onClick={() => void handleAskClick(field)}
-							className="!px-2 !py-1 !text-[11px]"
-						>
-							{isDrafting ? "Thinking..." : "Redraft"}
-						</Button>
-					) : null}
+							) : null}
 
-					{field.filled ? (
-						<Button
-							variant={isSessionFilled && !savedState ? "primary" : "secondary"}
-							size="sm"
-							disabled={isSaving}
-							leftIcon={
-								isSaving ? (
-									<LoaderCircle className="h-3 w-3 animate-spin" />
-								) : savedState ? (
-									<Check className="h-3 w-3 text-[var(--color-success)]" />
-								) : existsInDictionary ? (
-									<RefreshCw className="h-3 w-3" />
-								) : (
-									<BookmarkPlus className="h-3 w-3" />
-								)
-							}
-							onClick={() => void handleSaveClick(field, existsInDictionary)}
-							className="!px-2 !py-1 !text-[11px]"
-						>
-							{isSaving
-								? existsInDictionary
-									? "Updating..."
-									: "Saving..."
-								: savedState === "updated"
-									? "Updated"
-									: savedState === "saved"
-										? "Saved"
-										: existsInDictionary
-											? "Update"
-											: "+ Save"}
-						</Button>
-					) : null}
+							{showRedraft ? (
+								<Button
+									variant="secondary"
+									size="sm"
+									disabled={isDrafting}
+									leftIcon={
+										isDrafting ? (
+											<LoaderCircle className="h-3 w-3 animate-spin text-[var(--color-ai)]" />
+										) : (
+											<RotateCcw className="h-3 w-3 text-[var(--color-ai)]" />
+										)
+									}
+									onClick={() => void handleAskClick(field)}
+									className="!h-7 !px-2.5 !text-[11px]"
+								>
+									{isDrafting ? "Thinking..." : "Redraft"}
+								</Button>
+							) : null}
+
+							{missingRequired ? (
+								<Button
+									variant="secondary"
+									size="sm"
+									onClick={() => onFocusField(field)}
+									className="!h-7 !px-2.5 !text-[11px]"
+								>
+									Jump to field
+								</Button>
+							) : null}
+
+							{field.filled && field.kind !== "file" ? (
+								<Button
+									variant={isSessionFilled && !savedState ? "primary" : "secondary"}
+									size="sm"
+									disabled={isSaving}
+									leftIcon={
+										isSaving ? (
+											<LoaderCircle className="h-3 w-3 animate-spin" />
+										) : savedState ? (
+											<Check className="h-3 w-3 text-[var(--color-success)]" />
+										) : existsInDictionary ? (
+											<RefreshCw className="h-3 w-3" />
+										) : (
+											<BookmarkPlus className="h-3 w-3" />
+										)
+									}
+									onClick={() => void handleSaveClick(field, existsInDictionary)}
+									className="!h-7 !px-2.5 !text-[11px]"
+								>
+									{isSaving
+										? existsInDictionary
+											? "Updating..."
+											: "Saving..."
+										: savedState === "updated"
+											? "Updated"
+											: savedState === "saved"
+												? "Saved"
+												: existsInDictionary
+													? "Update"
+													: "+ Save"}
+								</Button>
+							) : null}
+						</>
+					)}
 				</div>
 			</li>
 		);
@@ -347,8 +426,8 @@ export function FieldAssistantCard({
 					<div className="flex items-center gap-1.5 text-[var(--color-warning)]">
 						<CircleAlert className="h-3.5 w-3.5 shrink-0" />
 						<span>
-							{missingRequiredCount > 0
-								? `Needs Attention (${missingRequiredCount} required)`
+							{attentionCount > 0
+								? `Needs Attention (${attentionCount})`
 								: primaryFields.length > 0
 									? `Unmatched Fields (${primaryFields.length})`
 									: "All Required Fields Filled"}

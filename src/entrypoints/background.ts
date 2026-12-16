@@ -8,10 +8,13 @@ import {
 	structuredCompletion,
 	testConnection,
 } from "../core/ai";
+import { getAttentionSummary } from "../core/engine";
 import { normalizeLabel } from "../core/engine/normalizeLabel";
 import {
 	type AskAiDraftMessage,
 	type CancelFillMessage,
+	type ConfirmFieldReviewMessage,
+	type FillCompleteMessage,
 	type FillFrameMessage,
 	type FillSingleFieldMessage,
 	type FocusFieldMessage,
@@ -87,7 +90,7 @@ function configureSidePanelBehavior(): void {
 	});
 }
 
-chrome.runtime.onInstalled.addListener((details) => {
+chrome.runtime?.onInstalled?.addListener((details) => {
 	configureSidePanelBehavior();
 	void handleExtensionInstalled(details);
 });
@@ -124,7 +127,36 @@ async function getElectedFrameId(tabId: number): Promise<number> {
 	return map[String(tabId)]?.frameId ?? 0;
 }
 
+export async function updateTabAttentionBadge(
+	tabId: number | undefined,
+	count: number,
+): Promise<void> {
+	if (typeof tabId !== "number" || !chrome.action?.setBadgeText) return;
+	const text = count > 0 ? String(count) : "";
+	try {
+		await chrome.action.setBadgeText({ tabId, text });
+		if (count > 0 && chrome.action.setBadgeBackgroundColor) {
+			await chrome.action.setBadgeBackgroundColor({ tabId, color: "#D97706" });
+		}
+	} catch {
+		// Ignore if tab was closed before badge update completed.
+	}
+}
+
+function computeFillCompleteAttentionCount(message: FillCompleteMessage): number {
+	if (message.summary) {
+		return getAttentionSummary(message.summary.fields).attentionCount;
+	}
+	const uncertainCount = (message.outcomes ?? []).filter(
+		(outcome) => outcome.status === "filled" && outcome.needsReview,
+	).length;
+	return message.missingFields.length + uncertainCount;
+}
+
 chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
+	if (changeInfo.status === "loading" || typeof changeInfo.url === "string") {
+		void updateTabAttentionBadge(tabId, 0);
+	}
 	if (changeInfo.status === "complete") {
 		void queueOrchestrator.handleTabUpdated(tabId, changeInfo);
 	}
@@ -261,9 +293,11 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 	const elected = electBestFrame(summaries);
 	if (elected) {
 		await setElectedFrame(tabId, elected);
+		void updateTabAttentionBadge(tabId, getAttentionSummary(elected.fields).attentionCount);
 		return { type: "SCAN_RESULT", summary: elected };
 	}
 
+	void updateTabAttentionBadge(tabId, 0);
 	const tab = await chrome.tabs.get(tabId).catch(() => null);
 	return {
 		type: "SCAN_RESULT",
@@ -288,7 +322,8 @@ type ForwardableMessage =
 	| CancelFillMessage
 	| FocusFieldMessage
 	| FillSingleFieldMessage
-	| ReadFieldValueMessage;
+	| ReadFieldValueMessage
+	| ConfirmFieldReviewMessage;
 
 async function forwardToElectedFrame(message: ForwardableMessage): Promise<unknown> {
 	const tabId = await resolveTargetTabId(message.tabId);
@@ -709,7 +744,7 @@ chrome.commands?.onCommand?.addListener((command, tab) => {
 	}
 });
 
-chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
+chrome.runtime?.onMessage?.addListener((rawMessage, sender, sendResponse) => {
 	const parsed = PipoMessageSchema.safeParse(rawMessage);
 	if (!parsed.success) {
 		return false;
@@ -733,7 +768,8 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 				case "CANCEL_FILL":
 				case "FOCUS_FIELD":
 				case "FILL_SINGLE_FIELD":
-				case "READ_FIELD_VALUE": {
+				case "READ_FIELD_VALUE":
+				case "CONFIRM_FIELD_REVIEW": {
 					if (!isFromTab) {
 						sendResponse(await forwardToElectedFrame(message));
 					} else {
@@ -803,12 +839,23 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 					sendResponse({ ok: true });
 					break;
 				}
+				case "SCAN_RESULT": {
+					const targetTabId = sender.tab?.id;
+					await updateTabAttentionBadge(
+						targetTabId,
+						getAttentionSummary(message.summary.fields).attentionCount,
+					);
+					sendResponse({ ok: true });
+					break;
+				}
 				case "FILL_PROGRESS": {
 					// Broadcast from content script; side panel listens directly on chrome.runtime.onMessage.
 					sendResponse({ ok: true });
 					break;
 				}
 				case "FILL_COMPLETE": {
+					const targetTabId = message.tabId ?? sender.tab?.id;
+					await updateTabAttentionBadge(targetTabId, computeFillCompleteAttentionCount(message));
 					await queueOrchestrator.handleFillComplete(message, sender.tab?.id);
 					sendResponse({ ok: true });
 					break;

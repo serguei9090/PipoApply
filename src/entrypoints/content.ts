@@ -1,7 +1,9 @@
 import {
+	type FieldReviewMetadata,
 	type FieldUndoSnapshot,
 	type FillFormResult,
 	type ResumeFilePayload,
+	applyFieldMetadata,
 	clearFieldHighlightForElement,
 	clearFieldHighlights,
 	computeFormStepSignature,
@@ -11,6 +13,8 @@ import {
 	distillDom,
 	fillCombobox,
 	fillForm,
+	getAttentionSummary,
+	getFieldMetadataKey,
 	isComboboxElement,
 	readFieldValue,
 	setNativeValue,
@@ -18,6 +22,7 @@ import {
 	watchForConfirmation,
 } from "../core/engine";
 import {
+	type ConfirmFieldReviewMessage,
 	type FillCompleteMessage,
 	type FillFrameMessage,
 	type FillProgressMessage,
@@ -31,7 +36,7 @@ import {
 	type ScanResultMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import type { DetectedField } from "../core/schema";
+import type { DetectedField, FrameScanSummary } from "../core/schema";
 import { localStore } from "../core/storage";
 import { ContentOverlayController } from "./contentOverlay";
 
@@ -132,7 +137,35 @@ export function initContentScript(): void {
 	let currentActiveVariantId: string | null = null;
 	let scanPushTimer: number | null = null;
 	let pendingEditedFieldId: string | undefined;
+	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
 	const stepContinuation = createStepContinuationController<FillFrameMessage>();
+
+	const buildEnrichedScan = (frameId = 0): FrameScanSummary => {
+		const raw = distillDom(document, window.location.href, frameId);
+		const enrichedFields = applyFieldMetadata(raw.fields, fieldMetadataByKey);
+		lastScannedFields = enrichedFields;
+		return {
+			...raw,
+			fields: enrichedFields,
+		};
+	};
+
+	const syncOverlayFromSummary = (summary: FrameScanSummary): void => {
+		if (!showOverlayEnabled) {
+			overlay.hide();
+			return;
+		}
+		if (overlayDismissed || summary.fields.length === 0) return;
+		const filledCount = summary.fields.filter((f) => f.filled).length;
+		const attention = getAttentionSummary(summary.fields);
+		overlay.updateFillStatus(
+			filledCount,
+			summary.fields.length,
+			attention.missingRequiredFields,
+			attention.uncertainFields,
+			{ hasCaptcha: summary.hasCaptcha },
+		);
+	};
 
 	const findFieldForElement = (el: EventTarget | null): DetectedField | null => {
 		if (!(el instanceof HTMLElement)) return null;
@@ -213,6 +246,7 @@ export function initContentScript(): void {
 			if (lastFillSnapshots.length === 0) return;
 			const undoResult = undoFillRun(document, lastFillSnapshots);
 			lastFillSnapshots = [];
+			fieldMetadataByKey.clear();
 			overlay.setCanUndo(false);
 			clearFieldHighlights(document);
 
@@ -256,20 +290,28 @@ export function initContentScript(): void {
 
 	const pushScanToSidePanel = () => {
 		if (isFilling) return;
-		const summary = distillDom(document, window.location.href, 0);
-		lastScannedFields = summary.fields;
-		const filledCount = summary.fields.filter((f) => f.filled).length;
-		const missing = summary.fields.filter((f) => f.required && !f.filled);
-		if (showOverlayEnabled && !overlayDismissed && summary.fields.length > 0) {
-			overlay.updateFillStatus(filledCount, summary.fields.length, missing, {
-				hasCaptcha: summary.hasCaptcha,
-			});
-		} else if (!showOverlayEnabled) {
-			overlay.hide();
-		}
-		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
 		const editedFieldId = pendingEditedFieldId;
 		pendingEditedFieldId = undefined;
+
+		if (editedFieldId) {
+			const editedField = lastScannedFields.find((f) => f.fieldId === editedFieldId);
+			if (editedField) {
+				const key = getFieldMetadataKey(editedField);
+				const existing = fieldMetadataByKey.get(key);
+				if (existing) {
+					fieldMetadataByKey.set(key, {
+						...existing,
+						fillSource: "manual",
+						needsReview: false,
+						reviewStatus: "confirmed",
+					});
+				}
+			}
+		}
+
+		const summary = buildEnrichedScan(0);
+		syncOverlayFromSummary(summary);
+		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
 		const response: ScanResultMessage = {
 			type: "SCAN_RESULT",
 			summary,
@@ -423,8 +465,13 @@ export function initContentScript(): void {
 				currentActiveVariantId,
 			);
 
-			const preScan = distillDom(document, window.location.href, message.frameId ?? 0);
+			const frameId = message.frameId ?? 0;
+			const preScan = distillDom(document, window.location.href, frameId);
 			lastScannedFields = preScan.fields;
+			const fieldKeyById = new Map<string, string>();
+			for (const field of preScan.fields) {
+				fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
+			}
 			if (showOverlayEnabled && preScan.fields.length > 0) {
 				overlay.setFilling(true, preScan.fields.length);
 			}
@@ -492,18 +539,28 @@ export function initContentScript(): void {
 				},
 			});
 
+			for (const outcome of result.outcomes) {
+				if (outcome.status === "filled") {
+					const key = fieldKeyById.get(outcome.fieldId) ?? outcome.fieldId;
+					const needsReview = Boolean(outcome.needsReview);
+					fieldMetadataByKey.set(key, {
+						fillSource: outcome.source,
+						matchTier: outcome.matchTier ?? null,
+						matchConfidence: outcome.matchConfidence ?? null,
+						needsReview,
+						reviewStatus: needsReview ? "pending" : "none",
+						valueApplied: outcome.valueApplied,
+					});
+				}
+			}
+
 			lastFillSnapshots = result.undoSnapshots;
 			overlay.setCanUndo(lastFillSnapshots.length > 0);
 			overlay.setFilling(false);
 
-			if (showOverlayEnabled) {
-				overlay.updateFillStatus(result.filledCount, result.totalCount, result.missingFields, {
-					hasCaptcha: result.hasCaptcha,
-					truncatedCount: result.truncatedFields.length,
-				});
-			} else {
-				overlay.hide();
-			}
+			const postScan = buildEnrichedScan(frameId);
+			const attention = getAttentionSummary(postScan.fields);
+			syncOverlayFromSummary(postScan);
 
 			if (shouldAutoLogApplication(result, settings.autoLogOnFill)) {
 				const logMsg: LogApplicationMessage = {
@@ -537,10 +594,12 @@ export function initContentScript(): void {
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
-				frameId: message.frameId ?? 0,
+				frameId,
 				filledCount: result.filledCount,
 				totalCount: result.totalCount,
-				missingFields: result.missingFields,
+				missingFields: attention.missingRequiredFields,
+				outcomes: result.outcomes,
+				summary: postScan,
 				truncatedFields: result.truncatedFields,
 				completionStatus: result.completionStatus,
 				cancelled: result.cancelled,
@@ -560,6 +619,7 @@ export function initContentScript(): void {
 				filledCount: 0,
 				totalCount: 0,
 				missingFields: [],
+				outcomes: [],
 				truncatedFields: [],
 				completionStatus: "empty",
 				cancelled: false,
@@ -588,8 +648,13 @@ export function initContentScript(): void {
 						overlay.hide();
 					} else if (!overlayDismissed && lastScannedFields.length > 0) {
 						const filledCount = lastScannedFields.filter((f) => f.filled).length;
-						const missing = lastScannedFields.filter((f) => f.required && !f.filled);
-						overlay.updateFillStatus(filledCount, lastScannedFields.length, missing);
+						const attention = getAttentionSummary(lastScannedFields);
+						overlay.updateFillStatus(
+							filledCount,
+							lastScannedFields.length,
+							attention.missingRequiredFields,
+							attention.uncertainFields,
+						);
 					}
 				}
 			}
@@ -608,15 +673,8 @@ export function initContentScript(): void {
 			]);
 			showOverlayEnabled = settings.showOverlay;
 			if (!showOverlayEnabled || overlayDismissed) return;
-			const summary = distillDom(document, window.location.href, 0);
-			lastScannedFields = summary.fields;
-			if (summary.fields.length > 0) {
-				const filledCount = summary.fields.filter((f) => f.filled).length;
-				const missing = summary.fields.filter((f) => f.required && !f.filled);
-				overlay.updateFillStatus(filledCount, summary.fields.length, missing, {
-					hasCaptcha: summary.hasCaptcha,
-				});
-			}
+			const summary = buildEnrichedScan(0);
+			syncOverlayFromSummary(summary);
 		} catch {
 			// Ignore initialization errors if storage is unavailable.
 		}
@@ -632,8 +690,7 @@ export function initContentScript(): void {
 
 		switch (message.type) {
 			case "SCAN_FRAME": {
-				const summary = distillDom(document, window.location.href, 0);
-				lastScannedFields = summary.fields;
+				const summary = buildEnrichedScan(0);
 				const response: ScanResultMessage = {
 					type: "SCAN_RESULT",
 					summary,
@@ -685,6 +742,41 @@ export function initContentScript(): void {
 					lastScannedFields.find((f) => f.fieldId === focusMsg.fieldId)?.selector;
 				const focused = focusElementBySelector(selector);
 				sendResponse({ ok: focused });
+				return false;
+			}
+			case "CONFIRM_FIELD_REVIEW": {
+				const confirmMsg = message as ConfirmFieldReviewMessage;
+				const targetField = lastScannedFields.find(
+					(f) =>
+						f.fieldId === confirmMsg.fieldId ||
+						(confirmMsg.selector && f.selector === confirmMsg.selector),
+				);
+				const key =
+					confirmMsg.selector ||
+					(targetField ? getFieldMetadataKey(targetField) : confirmMsg.fieldId);
+				const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(confirmMsg.fieldId);
+				fieldMetadataByKey.set(key, {
+					fillSource: existing?.fillSource ?? targetField?.fillSource ?? "dictionary",
+					matchTier: existing?.matchTier ?? targetField?.matchTier ?? null,
+					matchConfidence: existing?.matchConfidence ?? targetField?.matchConfidence ?? null,
+					needsReview: false,
+					reviewStatus: "confirmed",
+					valueApplied: existing?.valueApplied ?? targetField?.currentValue,
+				});
+				const summary = buildEnrichedScan(0);
+				syncOverlayFromSummary(summary);
+				const scanMsg: ScanResultMessage = {
+					type: "SCAN_RESULT",
+					summary,
+				};
+				try {
+					void chrome.runtime.sendMessage(scanMsg).catch(() => {
+						// Ignore if background / side panel is not listening.
+					});
+				} catch {
+					// Ignore if extension context was invalidated.
+				}
+				sendResponse({ ok: true, summary });
 				return false;
 			}
 			default:

@@ -24,6 +24,8 @@ export interface OverlayState {
 	filledCount: number;
 	totalCount: number;
 	missingFields: DetectedField[];
+	uncertainFields: DetectedField[];
+	attentionCount: number;
 	focusedTextField: DetectedField | null;
 	hasCaptcha: boolean;
 	truncatedCount: number;
@@ -41,7 +43,7 @@ export interface OverlayCallbacks {
 	onFillPage?: () => Promise<void> | void;
 	onCancelFill?: () => void;
 	onSelectVariant?: (variantId: string) => Promise<void> | void;
-	onUndoLastFill?: () => Promise<string | void> | string | void;
+	onUndoLastFill?: () => Promise<string | undefined> | string | undefined;
 	onDismiss?: () => void;
 }
 
@@ -59,13 +61,15 @@ function applyThemeToHost(host: HTMLElement, mode: ThemeMode): void {
 	host.setAttribute("data-theme", resolveTheme(mode));
 }
 
-function formatPillLabel(state: OverlayState, requiredMissingCount: number): string {
+function formatPillLabel(state: OverlayState, attentionCount: number): string {
 	if (state.filling) {
 		const completed = state.progress?.completed ?? 0;
 		const total = state.progress?.total ?? state.totalCount;
 		const rawLabel = state.progress?.currentLabel?.trim() ?? "";
 		const shortLabel = rawLabel.length > 22 ? `${rawLabel.slice(0, 21)}…` : rawLabel;
-		return shortLabel ? `Filling ${completed}/${total} · ${shortLabel}` : `Filling ${completed}/${total}...`;
+		return shortLabel
+			? `Filling ${completed}/${total} · ${shortLabel}`
+			: `Filling ${completed}/${total}...`;
 	}
 	if (state.statusNotice) {
 		return `PipoApply: ${state.statusNotice}`;
@@ -73,16 +77,19 @@ function formatPillLabel(state: OverlayState, requiredMissingCount: number): str
 	if (state.hasCaptcha) {
 		return `PipoApply: CAPTCHA detected (${state.filledCount}/${state.totalCount} filled)`;
 	}
-	const statusParts: string[] = [];
-	if (requiredMissingCount > 0) {
-		statusParts.push(`${requiredMissingCount} required left`);
+	if (attentionCount > 0 && state.filledCount > 0) {
+		return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
 	}
+	const statusParts: string[] = [];
 	if (state.truncatedCount > 0) {
 		statusParts.push(`${state.truncatedCount} truncated`);
 	}
 	const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
 	if (state.filledCount > 0) {
 		return `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
+	}
+	if (attentionCount > 0) {
+		return `PipoApply: ${state.totalCount} fields ready (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
 	}
 	return `PipoApply: ${state.totalCount} fields ready`;
 }
@@ -97,21 +104,23 @@ function OverlayView({
 	onDismiss: () => void;
 }) {
 	const [expanded, setExpanded] = useState(false);
-	const [missingIndex, setMissingIndex] = useState(0);
+	const [attentionIndex, setAttentionIndex] = useState(0);
 	const [drafting, setDrafting] = useState(false);
 	const [draftNote, setDraftNote] = useState<string | null>(null);
 	const [undoing, setUndoing] = useState(false);
 
 	const requiredMissing = state.missingFields.filter((f) => f.required);
-	const missingList = requiredMissing.length > 0 ? requiredMissing : state.missingFields;
-	const hasMissing = missingList.length > 0;
+	const attentionList = [...state.uncertainFields, ...requiredMissing];
+	const attentionCount = state.attentionCount;
+	const hasAttention = attentionList.length > 0;
 
-	const handleJumpNext = () => {
-		if (missingList.length === 0) return;
-		const target = missingList[missingIndex % missingList.length];
+	const handleReviewNext = () => {
+		const targets = hasAttention ? attentionList : state.missingFields;
+		if (targets.length === 0) return;
+		const target = targets[attentionIndex % targets.length];
 		if (target) {
 			callbacks.onJumpToField(target);
-			setMissingIndex((prev) => (prev + 1) % missingList.length);
+			setAttentionIndex((prev) => (prev + 1) % targets.length);
 		}
 	};
 
@@ -145,17 +154,14 @@ function OverlayView({
 
 	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft && !state.filling);
 	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
-	const hasWarning =
-		state.hasCaptcha ||
-		(state.filledCount > 0 && (requiredMissing.length > 0 || state.truncatedCount > 0));
 
 	return (
 		<>
 			{state.visible && state.totalCount > 0 ? (
 				<section className="pipo-pill-container" aria-label="PipoApply status">
-					{expanded ? (
+					{expanded || showAskPipo ? (
 						<div className="pipo-pill-actions">
-							{callbacks.onSelectVariant ? (
+							{expanded && callbacks.onSelectVariant ? (
 								<select
 									className="pipo-select"
 									aria-label="Resume variant"
@@ -177,7 +183,7 @@ function OverlayView({
 								</select>
 							) : null}
 
-							{state.filling ? (
+							{expanded && state.filling ? (
 								callbacks.onCancelFill ? (
 									<button
 										type="button"
@@ -187,7 +193,7 @@ function OverlayView({
 										Cancel
 									</button>
 								) : null
-							) : callbacks.onFillPage ? (
+							) : expanded && callbacks.onFillPage ? (
 								<button
 									type="button"
 									className="pipo-btn pipo-btn--primary"
@@ -197,7 +203,7 @@ function OverlayView({
 								</button>
 							) : null}
 
-							{state.canUndo && !state.filling && callbacks.onUndoLastFill ? (
+							{expanded && state.canUndo && !state.filling && callbacks.onUndoLastFill ? (
 								<button
 									type="button"
 									className="pipo-btn"
@@ -220,38 +226,50 @@ function OverlayView({
 								</button>
 							) : null}
 
-							{hasMissing && !state.filling ? (
-								<button type="button" className="pipo-btn" onClick={handleJumpNext}>
-									Jump to Next Missing
+							{expanded && hasAttention && !state.filling ? (
+								<button type="button" className="pipo-btn" onClick={handleReviewNext}>
+									Review Next
 								</button>
 							) : null}
-
-							<button type="button" className="pipo-btn" onClick={onDismiss}>
-								Dismiss
-							</button>
 						</div>
 					) : null}
 
-					<button
-						type="button"
-						className="pipo-pill"
-						onClick={() => setExpanded((prev) => !prev)}
-						aria-expanded={expanded}
-						aria-live="polite"
-					>
-						<span
-							className={`pipo-dot ${
-								state.filling
-									? "pipo-dot--filling"
-									: hasWarning
-										? "pipo-dot--warning"
-										: state.filledCount > 0
-											? "pipo-dot--success"
-											: ""
-							}`}
-						/>
-						<span>{formatPillLabel(state, requiredMissing.length)}</span>
-					</button>
+					<output className="pipo-pill" aria-live="polite">
+						<button
+							type="button"
+							className="pipo-pill-status"
+							onClick={() => setExpanded((prev) => !prev)}
+							aria-expanded={expanded}
+						>
+							<span
+								className={`pipo-dot ${
+									state.filling
+										? "pipo-dot--filling"
+										: attentionCount > 0 || state.hasCaptcha || state.truncatedCount > 0
+											? "pipo-dot--warning"
+											: state.filledCount > 0
+												? "pipo-dot--success"
+												: ""
+								}`}
+							/>
+							<span>{formatPillLabel(state, attentionCount)}</span>
+						</button>
+						<span className="pipo-pill-divider" aria-hidden="true" />
+						<span className="pipo-pill-inline-actions">
+							{hasAttention && !state.filling ? (
+								<button
+									type="button"
+									className="pipo-pill-link pipo-pill-link--primary"
+									onClick={handleReviewNext}
+								>
+									Review
+								</button>
+							) : null}
+							<button type="button" className="pipo-pill-link" onClick={onDismiss}>
+								Dismiss
+							</button>
+						</span>
+					</output>
 				</section>
 			) : null}
 		</>
@@ -262,11 +280,14 @@ export class ContentOverlayController {
 	private host: HTMLDivElement | null = null;
 	private root: Root | null = null;
 	private callbacks: OverlayCallbacks;
+	private dismissed = false;
 	private state: OverlayState = {
 		visible: false,
 		filledCount: 0,
 		totalCount: 0,
 		missingFields: [],
+		uncertainFields: [],
+		attentionCount: 0,
 		focusedTextField: null,
 		hasCaptcha: false,
 		truncatedCount: 0,
@@ -372,21 +393,29 @@ export class ContentOverlayController {
 		filledCount: number,
 		totalCount: number,
 		missingFields: DetectedField[],
+		uncertainFields: DetectedField[] = [],
 		options?: { hasCaptcha?: boolean; truncatedCount?: number },
 	): void {
+		const requiredMissingCount = missingFields.filter((f) => f.required).length;
+		const attentionCount = requiredMissingCount + uncertainFields.length;
+		const shouldShow = !this.dismissed && totalCount > 0;
 		this.state = {
 			...this.state,
-			visible: totalCount > 0,
+			visible: shouldShow,
 			filledCount,
 			totalCount,
 			missingFields,
+			uncertainFields,
+			attentionCount,
 			hasCaptcha: options?.hasCaptcha ?? this.state.hasCaptcha,
 			truncatedCount: options?.truncatedCount ?? this.state.truncatedCount,
 		};
-		if (totalCount > 0) {
+		if (shouldShow) {
 			this.mount();
 		}
-		this.render();
+		if (this.root) {
+			this.render();
+		}
 	}
 
 	setVariants(variants: OverlayResumeVariant[], activeVariantId: string | null): void {
@@ -414,6 +443,7 @@ export class ContentOverlayController {
 				: null,
 		};
 		if (filling && this.state.totalCount > 0) {
+			this.dismissed = false;
 			this.state = { ...this.state, visible: true };
 			this.mount();
 		}
@@ -471,15 +501,28 @@ export class ContentOverlayController {
 		}
 	}
 
-	dismiss(): void {
+	hide(): void {
 		this.state = { ...this.state, visible: false };
-		this.render();
+		if (this.root) {
+			this.render();
+		}
+	}
+
+	dismiss(): void {
+		this.dismissed = true;
+		this.state = { ...this.state, visible: false };
+		if (this.root) {
+			this.render();
+		}
 		this.callbacks.onDismiss?.();
 	}
 
-	hide(): void {
-		this.state = { ...this.state, visible: false };
-		this.render();
+	isDismissed(): boolean {
+		return this.dismissed;
+	}
+
+	getState(): OverlayState {
+		return this.state;
 	}
 
 	unmount(): void {

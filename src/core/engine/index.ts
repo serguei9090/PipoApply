@@ -1,3 +1,15 @@
+export {
+	type AttentionSummary,
+	type FieldReviewMetadata,
+	REVIEW_CONFIDENCE_THRESHOLD,
+	applyFieldMetadata,
+	getAttentionSummary,
+	getFieldMetadataKey,
+	isFieldNeedingAttention,
+	isFieldNeedingReview,
+	isMissingRequiredField,
+	isUncertainMatch,
+} from "./attention";
 export { ashbyAdapter } from "./adapters/ashby";
 export {
 	extractGenericMetadata,
