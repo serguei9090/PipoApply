@@ -14,7 +14,9 @@
 		"build": "vite build",
 		"build:extension": "node scripts/compile-extension.cjs",
 		"lint": "tsc --noEmit",
+		"check": "biome check .",
 		"format": "biome check --write .",
+		"format:check": "biome format .",
 		"test": "bun test"
 	},
 	"dependencies": {
