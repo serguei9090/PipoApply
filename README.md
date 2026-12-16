@@ -27,7 +27,10 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 ## Verification
 
+> **Prerequisites:** Bun `1.4.5` (pinned in [`.bun-version`](./.bun-version)) and Node.js `22+` (required by `scripts/compile-extension.cjs`).
+
 ```bash
+bun install --frozen-lockfile
 bun test
 bun run lint
 bun run build:extension
