@@ -1,15 +1,15 @@
 # Vault Feature Components (`src/features/vault/components`)
 
 ## Overview
-Provides the Resume Vault UI for uploading PDF/Markdown resumes, optionally enhancing extraction via the configured AI provider, reviewing and selectively applying Master Profile diffs, and managing stored resume variants.
+Provides the Resume Vault UI for uploading PDF/Markdown resumes, optionally enhancing extraction via the configured AI provider, reviewing and selectively applying Master Profile diffs, attaching paired cover letters, and managing stored resume variants.
 
 ## Interface
-- `ResumeVaultView.tsx:ResumeVaultView` — main vault view orchestrating file upload, local/AI parsing, diff prompt/review flow, active variant switching, and confirmed deletion.
+- `ResumeVaultView.tsx:ResumeVaultView` — main vault view orchestrating file upload, local/AI parsing, diff prompt/review flow, active variant switching, paired cover letter attachment/removal (`cover-${variantId}` in `blobVault`), and confirmed deletion.
 - `ResumeVaultView.tsx:ResumeVaultViewProps` — props contract (`profile`, optional `settings`, `onProfileChange`).
 - `ResumeUploadDropzone.tsx:ResumeUploadDropzone` — drag-and-drop and file-picker dropzone for `.pdf` and `.md` resumes with optional AI enhancement checkbox.
 - `ResumeUploadDropzone.tsx:ResumeUploadDropzoneProps` — props contract (`loading?`, `aiConfigured?`, `enhanceWithAi?`, `onEnhanceWithAiChange?`, `onFileSelected`).
-- `VariantCard.tsx:VariantCard` — card displaying a `ResumeVariant` (name, active badge, PDF badge, file size, up to 8 skill badges, Set Active and Delete actions).
-- `VariantCard.tsx:VariantCardProps` — props contract (`variant`, `isActive`, `onSetActive`, `onDelete`).
+- `VariantCard.tsx:VariantCard` — card displaying a `ResumeVariant` (name, active badge, PDF badge, file size, up to 8 skill badges, Set Active and Delete actions, plus optional paired cover letter attachment, replacement, and removal controls).
+- `VariantCard.tsx:VariantCardProps` — props contract (`variant`, `isActive`, `onSetActive`, `onDelete`, `onAttachCoverLetter?`, `onRemoveCoverLetter?`).
 - `ProfileDiffModal.tsx:ProfileDiffView` — full-page diff review view for selectively applying personal info, experience, and education updates from an uploaded resume to the Master Profile.
 - `ProfileDiffModal.tsx:ProfileDiffViewProps` — props contract (`variantName`, `diff`, `onApply`, `onKeepCurrent`).
 
@@ -18,10 +18,11 @@ Provides the Resume Vault UI for uploading PDF/Markdown resumes, optionally enha
 - If `mergeIntoProfile` is enabled and the Master Profile is already populated with detected differences, the variant is saved first and the user is prompted (`Modal` -> `ProfileDiffView`) before any Master Profile fields are overwritten.
 - In `ProfileDiffView`, newly added personal fields (and experience/education when current count is 0) are pre-selected by default; existing non-empty values are not pre-selected.
 - AI enhancement (`PARSE_RESUME_AI`) is strictly optional and falls back to the deterministic local parse on any runtime error.
-- Deleting the currently active variant promotes the next remaining variant (or `null` if none remain) as `activeVariantId`, and removes its IndexedDB blob if `blobKey` is present.
+- Paired cover letters are stored in `blobVault` under `cover-${variantId}` and their `coverLetterBlobKey` is deleted from `blobVault` when the cover letter is removed.
+- Deleting the currently active variant promotes the next remaining variant (or `null` if none remain) as `activeVariantId`, and removes both its IndexedDB resume blob (`blobKey`) and paired cover letter blob (`coverLetterBlobKey`) when present.
 
 ## Side Effects
-- Reads/writes PDF binary blobs in IndexedDB via `blobVault.put` and `blobVault.delete`.
+- Reads/writes/deletes resume PDF blobs and paired cover letter blobs (`cover-${variantId}`) in IndexedDB via `blobVault.put` and `blobVault.delete`.
 - Persists `CandidateProfile` updates via `localStore.setProfile`.
 - Sends `PARSE_RESUME_AI` messages via `chrome.runtime.sendMessage` when AI enhancement is enabled.
 

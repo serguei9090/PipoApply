@@ -4,10 +4,16 @@
 Local resume parsing utilities for PDF (`pdfjs-dist`) and Markdown files, plus pure Master Profile diffing and selective patch application.
 
 ## Interface
+- `resumeParserCommon.ts:ResumeFileMeta`, `resumeParserCommon.ts:ParsedResumeResult`, `resumeParserCommon.ts:ExtractContactOptions`, `resumeParserCommon.ts:ResumeFormatDefaults`, `resumeParserCommon.ts:BuildParsedResumeInput` — shared metadata, contact extraction, format default, and parsed output types owned by `resumeParserCommon.ts`.
+- `resumeParserCommon.ts:DATE_RANGE_REGEX` — shared regular expression for matching employment and education date ranges.
+- `resumeParserCommon.ts:splitFullName` — splits a full name string into `{ fullName, firstName, lastName }`.
+- `resumeParserCommon.ts:extractContactDetails` — extracts normalized email, phone, LinkedIn, GitHub, and portfolio URLs from resume header text into a validated `PersonalInfo`.
+- `resumeParserCommon.ts:parseSkillsList` — parses bulleted or delimited skill lines into a deduplicated string list with optional per-line normalization.
+- `resumeParserCommon.ts:buildParsedResumeResult` — builds a normalized `ParsedResumeResult` (`{ profilePatch, variant }`) from parsed sections, file metadata, and format defaults.
 - `pdfParser.ts:extractTextFromPdf` — extracts plain text from a PDF `ArrayBuffer | Uint8Array` using `pdfjs-dist` (configured with `chrome.runtime.getURL("pdf.worker.min.mjs")` when in extension context).
 - `pdfParser.ts:parseResumeText` — deterministically parses raw resume text into `{ profilePatch, variant }` (contact info, summary, experience, education, skills).
 - `pdfParser.ts:parsePdfResume` — combines `extractTextFromPdf` and `parseResumeText`.
-- `pdfParser.ts:ResumeFileMeta`, `pdfParser.ts:ParsedResumeResult` — shared metadata and parsed output types.
+- `pdfParser.ts:ResumeFileMeta`, `pdfParser.ts:ParsedResumeResult` — re-exports of the shared types defined in `resumeParserCommon.ts`.
 - `markdownParser.ts:parseMarkdownResume` — parses structured Markdown resumes (`# Name`, `##` sections, `###` roles, bullet lists) into `ParsedResumeResult`.
 - `profileDiff.ts:hasPopulatedProfile` — checks whether a `CandidateProfile` has any experience, education, or non-empty personal field (excluding default `country`).
 - `profileDiff.ts:computeProfileDiff` — computes `ProfileDiffResult` comparing `currentProfile` against an incoming `ProfilePatch`.
@@ -17,7 +23,7 @@ Local resume parsing utilities for PDF (`pdfjs-dist`) and Markdown files, plus p
 - `resumeParserCommon.ts:ExtractContactOptions`, `resumeParserCommon.ts:ResumeFormatDefaults`, `resumeParserCommon.ts:BuildParsedResumeInput`, `resumeParserCommon.ts:DATE_RANGE_REGEX`, `resumeParserCommon.ts:splitFullName`, `resumeParserCommon.ts:extractContactDetails`, `resumeParserCommon.ts:parseSkillsList`, `resumeParserCommon.ts:buildParsedResumeResult` — shared contact extraction, name splitting, date-range matching, skills tokenization, and parsed resume assembly helpers used by both PDF and Markdown parsers.
 
 ## Invariants
-- `parseResumeText`, `parseMarkdownResume`, `hasPopulatedProfile`, `computeProfileDiff`, and `applySelectedProfileDiff` are pure and do not mutate input objects.
+- Shared parser helpers in `resumeParserCommon.ts` (`splitFullName`, `extractContactDetails`, `parseSkillsList`, `buildParsedResumeResult`) as well as `parseResumeText`, `parseMarkdownResume`, `hasPopulatedProfile`, `computeProfileDiff`, and `applySelectedProfileDiff` are pure and do not mutate input objects.
 - `extractTextFromPdf` always destroys the `pdfjs-dist` document handle in a `finally` block.
 - `computeProfileDiff` ignores empty/blank incoming values so missing parsed fields never overwrite populated Master Profile fields.
 - `hasPopulatedProfile` ignores `personal.country` because it defaults to `"United States"` on empty profiles.
