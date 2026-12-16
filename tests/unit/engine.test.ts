@@ -9,6 +9,7 @@ import {
 	distillDom,
 	fillCombobox,
 	fillForm,
+	getVisibleText,
 	greenhouseAdapter,
 	matchDictionaryEntry,
 	resolveProfileValue,
@@ -387,15 +388,247 @@ describe("confirmationWatcher", () => {
 			(sig) => {
 				detectedReason = sig.reason;
 			},
+			{ debounceMs: 10 },
 		);
 
 		const h2 = doc.createElement("h2");
 		h2.textContent = "Application received";
 		doc.getElementById("root")?.appendChild(h2);
 
-		await new Promise((r) => setTimeout(r, 20));
+		await new Promise((r) => setTimeout(r, 40));
 		stop();
 		expect(detectedReason).toBe("heading");
+	});
+
+	test("getVisibleText performs zero cloneNode calls and skips script, style, noscript, and template subtrees", () => {
+		const win = new Window({ url: "https://jobs.example.com/status" });
+		win.document.write(`
+			<html><body>
+				<div id="content">
+					<p>  Thank   you\n\tfor applying! </p>
+					<script>const msg = "Application submitted in script";</script>
+					<style>.hidden { content: "We have received your application"; }</style>
+					<noscript>Your application was submitted</noscript>
+					<template><div>Thanks for applying template</div></template>
+					<span>We will be in touch.</span>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		let cloneCalls = 0;
+		const origClone = win.Node.prototype.cloneNode;
+		win.Node.prototype.cloneNode = function (...args: unknown[]) {
+			cloneCalls++;
+			return origClone.apply(this, args as [boolean?]);
+		};
+
+		const text = getVisibleText(doc.body);
+		expect(cloneCalls).toBe(0);
+		expect(text).toBe("Thank you for applying! We will be in touch.");
+
+		// Verify body confirmation detection does not trigger on script/style/noscript/template noise
+		const noiseWin = new Window({ url: "https://jobs.example.com/status" });
+		noiseWin.document.write(`
+			<html><body>
+				<p>In progress</p>
+				<script>const x = "Thank you for applying";</script>
+				<style>.x { content: "Application received"; }</style>
+				<noscript>Your application was submitted</noscript>
+				<template><p>We have received your application</p></template>
+			</body></html>
+		`);
+		const noiseDoc = noiseWin.document as unknown as Document;
+		expect(detectConfirmation("https://jobs.example.com/status", noiseDoc).confirmed).toBe(false);
+	});
+
+	test("detectConfirmation treats visible non-form email/file inputs on Workday as active form and ignores hidden or disabled inputs", () => {
+		const workdayUrl =
+			"https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Senior-Data-Analyst_JR-20481/apply";
+		const { document: workdayDoc } = loadFixture("workday.html", workdayUrl);
+
+		// Inject confirmation-like body text (non-heading) to prove body scan is skipped when active form exists
+		const bodyNote = workdayDoc.createElement("p");
+		bodyNote.textContent = "Thank you for applying to Acme Games.";
+		workdayDoc.body.appendChild(bodyNote);
+
+		expect(detectConfirmation(workdayUrl, workdayDoc).confirmed).toBe(false);
+
+		// Hide step-1 (email) and unhide step-2 (file) -> still an active form via visible file input
+		workdayDoc.getElementById("step-1")?.setAttribute("hidden", "");
+		workdayDoc.getElementById("step-2")?.removeAttribute("hidden");
+		expect(detectConfirmation(workdayUrl, workdayDoc).confirmed).toBe(false);
+
+		// Hide step-2 as well -> no visible enabled email/file inputs remain, so body confirmation is detected
+		workdayDoc.getElementById("step-2")?.setAttribute("hidden", "");
+		const afterHide = detectConfirmation(workdayUrl, workdayDoc);
+		expect(afterHide.confirmed).toBe(true);
+		expect(afterHide.reason).toBe("body");
+
+		// Disabled or hidden remnants on confirmation views must not suppress body confirmation
+		const remnantWin = new Window({ url: "https://jobs.example.com/apply" });
+		remnantWin.document.write(`
+			<html><body>
+				<input type="email" disabled />
+				<input type="file" style="display: none" />
+				<div aria-hidden="true"><input type="email" /></div>
+				<fieldset disabled><input type="email" /></fieldset>
+				<div style="visibility: hidden"><input type="file" /></div>
+				<p>We have received your application.</p>
+			</body></html>
+		`);
+		const remnantSignal = detectConfirmation(
+			"https://jobs.example.com/apply",
+			remnantWin.document as unknown as Document,
+		);
+		expect(remnantSignal.confirmed).toBe(true);
+		expect(remnantSignal.reason).toBe("body");
+	});
+
+	test("watchForConfirmation coalesces 100 rapid mutation batches into at most 1 debounced scan without cloneNode and clears timers on stop", async () => {
+		const win = new Window({ url: "https://jobs.example.com/apply" });
+		win.document.write("<html><body><div id='root'>Applying...</div></body></html>");
+		const doc = win.document as unknown as Document;
+
+		let triggerMutation: (() => void) | null = null;
+		const winRecord = win as unknown as {
+			MutationObserver: new (
+				cb: () => void,
+			) => {
+				observe: () => void;
+				disconnect: () => void;
+			};
+		};
+		winRecord.MutationObserver = class {
+			constructor(cb: () => void) {
+				triggerMutation = cb;
+			}
+			observe() {}
+			disconnect() {}
+		};
+
+		let cloneCalls = 0;
+		const origClone = win.Node.prototype.cloneNode;
+		win.Node.prototype.cloneNode = function (...args: unknown[]) {
+			cloneCalls++;
+			return origClone.apply(this, args as [boolean?]);
+		};
+
+		let urlChecks = 0;
+		let confirmedCount = 0;
+		const stop = watchForConfirmation(
+			doc,
+			() => {
+				urlChecks++;
+				return "https://jobs.example.com/apply";
+			},
+			() => {
+				confirmedCount++;
+			},
+			{ debounceMs: 25 },
+		);
+
+		// Reset after initial synchronous check
+		expect(urlChecks).toBe(1);
+		urlChecks = 0;
+
+		const emitBatch = triggerMutation as (() => void) | null;
+		if (!emitBatch) throw new Error("Expected MutationObserver callback");
+
+		for (let i = 0; i < 100; i++) {
+			emitBatch();
+		}
+		// Zero synchronous scans during the 100 rapid mutation batches
+		expect(urlChecks).toBe(0);
+		expect(cloneCalls).toBe(0);
+
+		await new Promise((r) => setTimeout(r, 50));
+		expect(urlChecks).toBe(1);
+		expect(cloneCalls).toBe(0);
+
+		// Trigger another mutation then stop() before debounce fires -> pending timer is cleared
+		const p = doc.createElement("p");
+		p.textContent = "Thank you for applying!";
+		doc.getElementById("root")?.appendChild(p);
+		emitBatch();
+		stop();
+
+		await new Promise((r) => setTimeout(r, 50));
+		expect(urlChecks).toBe(1);
+		expect(confirmedCount).toBe(0);
+	});
+
+	test("watchForConfirmation pauses while isPaused is true and runs one deferred check via flushPending", async () => {
+		const win = new Window({ url: "https://jobs.example.com/apply" });
+		win.document.write("<html><body><div id='root'>Applying...</div></body></html>");
+		const doc = win.document as unknown as Document;
+
+		let triggerMutation: (() => void) | null = null;
+		const winRecord = win as unknown as {
+			MutationObserver: new (
+				cb: () => void,
+			) => {
+				observe: () => void;
+				disconnect: () => void;
+			};
+		};
+		winRecord.MutationObserver = class {
+			constructor(cb: () => void) {
+				triggerMutation = cb;
+			}
+			observe() {}
+			disconnect() {}
+		};
+
+		let paused = true;
+		let urlChecks = 0;
+		const signals: string[] = [];
+
+		const stop = watchForConfirmation(
+			doc,
+			() => {
+				urlChecks++;
+				return "https://jobs.example.com/apply";
+			},
+			(sig) => {
+				signals.push(sig.reason);
+			},
+			{ debounceMs: 15, isPaused: () => paused },
+		);
+
+		// Reset after initial check
+		urlChecks = 0;
+
+		const emitBatch = triggerMutation as (() => void) | null;
+		if (!emitBatch) throw new Error("Expected MutationObserver callback");
+
+		// Calling flushPending before any mutation arrived while paused should be a no-op
+		paused = false;
+		stop.flushPending();
+		await new Promise((r) => setTimeout(r, 35));
+		expect(urlChecks).toBe(0);
+
+		// Pause again (simulating autofill), deliver mutations including confirmation text
+		paused = true;
+		const p = doc.createElement("p");
+		p.textContent = "Thank you for applying!";
+		doc.getElementById("root")?.appendChild(p);
+		for (let i = 0; i < 20; i++) {
+			emitBatch();
+		}
+
+		await new Promise((r) => setTimeout(r, 35));
+		expect(urlChecks).toBe(0);
+		expect(signals).toEqual([]);
+
+		// Resume and flushPending -> runs one deferred check and detects confirmation
+		paused = false;
+		stop.flushPending();
+		await new Promise((r) => setTimeout(r, 35));
+		expect(urlChecks).toBe(1);
+		expect(signals).toEqual(["body"]);
+
+		stop();
 	});
 });
 

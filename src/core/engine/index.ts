@@ -21,7 +21,10 @@ export {
 } from "./comboboxFiller";
 export {
 	type ConfirmationSignal,
+	type ConfirmationWatcherCleanup,
 	detectConfirmation,
+	getVisibleText,
+	type WatchForConfirmationOptions,
 	watchForConfirmation,
 } from "./confirmationWatcher";
 export {

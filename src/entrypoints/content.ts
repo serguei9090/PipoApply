@@ -330,7 +330,7 @@ export function initContentScript(): void {
 	document.addEventListener("click", schedulePushScan, true);
 
 	// Passive confirmation detector: upgrades filled -> submitted on explicit confirmation signals
-	watchForConfirmation(
+	const stopConfirmationWatcher = watchForConfirmation(
 		document,
 		() => window.location.href,
 		() => {
@@ -343,6 +343,7 @@ export function initContentScript(): void {
 				// Ignore if background is unavailable.
 			});
 		},
+		{ isPaused: () => isFilling },
 	);
 
 	async function handleFillFrame(message: FillFrameMessage): Promise<FillCompleteMessage> {
@@ -475,6 +476,7 @@ export function initContentScript(): void {
 			if (activeAbortController === controller) {
 				activeAbortController = null;
 			}
+			stopConfirmationWatcher.flushPending();
 		}
 	}
 
