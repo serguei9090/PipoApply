@@ -482,15 +482,45 @@ export function SidePanelApp() {
 	};
 
 	const handleMarkSubmitted = async () => {
-		if (!tabUrl || typeof chrome === "undefined") return;
-		await chrome.runtime.sendMessage({
-			type: "UPDATE_APPLICATION_STATUS",
-			entryId: duplicate.matchedEntry?.id,
-			url: tabUrl,
-			status: "submitted",
-		});
-		await loadStores();
-		setToast({ message: "Marked application as Submitted.", variant: "success" });
+		if (!tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") return;
+		const existingEntryId = duplicate.matchedEntry?.id;
+		const message: PipoMessage = existingEntryId
+			? {
+					type: "UPDATE_APPLICATION_STATUS",
+					entryId: existingEntryId,
+					url: tabUrl,
+					status: "submitted",
+				}
+			: {
+					type: "LOG_APPLICATION",
+					url: tabUrl,
+					company: scan?.company ?? "",
+					role: scan?.role ?? "",
+					atsPlatform: scan?.atsPlatform ?? "custom",
+					jobKey: scan?.jobKey ?? "",
+					resumeVariantId: activeVariant?.id ?? null,
+					status: "submitted",
+				};
+
+		try {
+			const response = (await chrome.runtime.sendMessage(message)) as
+				| { ok?: boolean; error?: string }
+				| undefined;
+			if (response?.ok) {
+				await loadStores();
+				setToast({ message: "Marked application as Submitted.", variant: "success" });
+				return;
+			}
+			setToast({
+				message: response?.error ?? "Failed to mark application as Submitted.",
+				variant: "danger",
+			});
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to mark application as Submitted.",
+				variant: "danger",
+			});
+		}
 	};
 
 	const currentStatus: PillStatus = duplicate.matchedEntry?.status ?? "not_logged";
@@ -742,7 +772,7 @@ export function SidePanelApp() {
 				<Button
 					variant="secondary"
 					size="sm"
-					disabled={!tabUrl || currentStatus === "submitted"}
+					disabled={!tabUrl || !isSupportedWebUrl(tabUrl) || currentStatus === "submitted"}
 					leftIcon={<CheckCircle2 className="h-3.5 w-3.5" />}
 					onClick={handleMarkSubmitted}
 				>

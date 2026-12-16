@@ -464,7 +464,7 @@ async function handleLogApplication(
 
 async function handleUpdateApplicationStatus(
 	message: UpdateApplicationStatusMessage,
-): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry }> {
+): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
 	const history = await localStore.getHistory();
 	const now = new Date().toISOString();
 
@@ -480,11 +480,13 @@ async function handleUpdateApplicationStatus(
 	}
 
 	if (idx < 0) {
-		return { ok: false };
+		return { ok: false, error: "No matching application entry found." };
 	}
 
 	const existing = history.entries[idx];
-	if (!existing) return { ok: false };
+	if (!existing) {
+		return { ok: false, error: "No matching application entry found." };
+	}
 
 	const updated: ApplicationHistoryEntry = {
 		...existing,
