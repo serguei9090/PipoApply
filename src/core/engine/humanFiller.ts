@@ -166,7 +166,10 @@ function selectRadioOption(doc: Document, groupName: string, targetValue: string
 			normVal === normTarget ||
 			(normOpt && (normOpt.includes(normTarget) || normTarget.includes(normOpt)))
 		) {
-			setCheckboxValue(radio, true);
+			radio.click();
+			if (!radio.checked) {
+				setCheckboxValue(radio, true);
+			}
 			return labelText?.trim() || radio.value;
 		}
 	}

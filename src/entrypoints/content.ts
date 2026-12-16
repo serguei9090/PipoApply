@@ -89,6 +89,25 @@ function extractElementValue(el: HTMLElement): string {
 		return el.options[el.selectedIndex]?.text?.trim() || el.value.trim();
 	}
 	if (el instanceof HTMLInputElement) {
+		if (el.type === "radio") {
+			const group = el.name
+				? Array.from(
+						document.querySelectorAll<HTMLInputElement>(
+							`input[type="radio"][name="${CSS.escape(el.name)}"]`,
+						),
+					)
+				: [el];
+			const checked = group.find((r) => r.checked);
+			if (!checked) return "";
+			if (checked.id) {
+				const lbl = document.querySelector<HTMLLabelElement>(
+					`label[for="${CSS.escape(checked.id)}"]`,
+				);
+				const lblText = lbl?.textContent?.trim();
+				if (lblText) return lblText;
+			}
+			return checked.closest("label")?.textContent?.trim() || checked.value.trim();
+		}
 		if (el.type === "checkbox") {
 			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
 			if (yesnoGroup) {
@@ -259,8 +278,20 @@ export function initContentScript(): void {
 				const yesnoInput = yesnoGroup?.querySelector<HTMLInputElement>('input[type="checkbox"]');
 				if (yesnoInput) {
 					const field = findFieldForElement(yesnoInput);
-					if (field) {
-						pendingEditedFieldId = field.fieldId;
+					if (field) pendingEditedFieldId = field.fieldId;
+				} else if (event.target.closest(".react-datepicker")) {
+					const dateField = lastScannedFields.find(
+						(f) => f.kind === "date" || /date/i.test(f.label || f.selector),
+					);
+					if (dateField) pendingEditedFieldId = dateField.fieldId;
+				} else {
+					const radioGroup = event.target.closest(
+						".ashby-application-form-input-radio-group, fieldset",
+					);
+					const firstRadio = radioGroup?.querySelector<HTMLInputElement>('input[type="radio"]');
+					if (firstRadio) {
+						const field = findFieldForElement(firstRadio);
+						if (field) pendingEditedFieldId = field.fieldId;
 					}
 				}
 			}
