@@ -1,7 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
 import type {
 	FillCompleteMessage,
 	FillFrameMessage,
@@ -711,6 +710,7 @@ describe("TabQueueView single-writer and storage.onChanged integration", () => {
 			},
 		};
 
+		const { createRoot } = await import("react-dom/client");
 		const container = happyWindow.document.createElement("div");
 		happyWindow.document.body.appendChild(container);
 		const root = createRoot(container as unknown as Element);

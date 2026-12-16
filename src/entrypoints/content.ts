@@ -4,7 +4,10 @@ import {
 	type ResumeFilePayload,
 	clearFieldHighlightForElement,
 	clearFieldHighlights,
+	computeFormStepSignature,
 	createMutationWatcher,
+	createStepContinuationController,
+	detectCaptchaOrLoginWall,
 	distillDom,
 	fillCombobox,
 	fillForm,
@@ -129,6 +132,7 @@ export function initContentScript(): void {
 	let currentActiveVariantId: string | null = null;
 	let scanPushTimer: number | null = null;
 	let pendingEditedFieldId: string | undefined;
+	const stepContinuation = createStepContinuationController<FillFrameMessage>();
 
 	const findFieldForElement = (el: EventTarget | null): DetectedField | null => {
 		if (!(el instanceof HTMLElement)) return null;
@@ -200,6 +204,7 @@ export function initContentScript(): void {
 			});
 		},
 		onCancelFill: () => {
+			stepContinuation.pause();
 			if (activeAbortController) {
 				activeAbortController.abort();
 			}
@@ -334,7 +339,19 @@ export function initContentScript(): void {
 
 	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
 	if (document.body) {
-		createMutationWatcher(document.body, () => schedulePushScan());
+		createMutationWatcher(document.body, (event) => {
+			schedulePushScan();
+			const gate = detectCaptchaOrLoginWall(document);
+			const nextRequest = stepContinuation.shouldContinue({
+				currentSignature: event.currentSignature,
+				fieldCount: event.fieldCount,
+				isFilling,
+				hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
+			});
+			if (nextRequest) {
+				void handleFillFrame(nextRequest, false);
+			}
+		});
 	}
 
 	// Track focused text/textarea/number fields for the bottom-right pill's "Ask Pipo" button.
@@ -357,6 +374,7 @@ export function initContentScript(): void {
 		document,
 		() => window.location.href,
 		() => {
+			stepContinuation.pause();
 			const msg: UpdateApplicationStatusMessage = {
 				type: "UPDATE_APPLICATION_STATUS",
 				url: window.location.href,
@@ -369,13 +387,17 @@ export function initContentScript(): void {
 		{ isPaused: () => isFilling },
 	);
 
-	async function handleFillFrame(message: FillFrameMessage): Promise<FillCompleteMessage> {
+	async function handleFillFrame(
+		message: FillFrameMessage,
+		userInitiated = true,
+	): Promise<FillCompleteMessage> {
 		if (activeAbortController) {
 			activeAbortController.abort();
 		}
 		const controller = new AbortController();
 		activeAbortController = controller;
 		isFilling = true;
+		const preSignature = document.body ? computeFormStepSignature(document.body).signature : "";
 		overlayDismissed = false;
 		lastFillSnapshots = [];
 		overlay.setCanUndo(false);
@@ -499,6 +521,19 @@ export function initContentScript(): void {
 				});
 			}
 
+			const postSignature = document.body
+				? computeFormStepSignature(document.body).signature
+				: preSignature;
+			stepContinuation.onFillComplete({
+				atsPlatform: preScan.atsPlatform,
+				userInitiated,
+				request: message,
+				cancelled: result.cancelled,
+				hasCaptcha: result.hasCaptcha,
+				preSignature,
+				postSignature,
+			});
+
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
@@ -607,10 +642,11 @@ export function initContentScript(): void {
 				return false;
 			}
 			case "FILL_FRAME": {
-				void handleFillFrame(message).then(sendResponse);
+				void handleFillFrame(message, true).then(sendResponse);
 				return true;
 			}
 			case "CANCEL_FILL": {
+				stepContinuation.pause();
 				if (activeAbortController) {
 					activeAbortController.abort();
 				}

@@ -271,7 +271,8 @@ function extractOptions(el: Element, kind: FieldKind, doc: Document): string[] {
 	return [];
 }
 
-const PLACEHOLDER_VALUE_REGEX = /^(?:select\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i;
+const PLACEHOLDER_VALUE_REGEX =
+	/^(?:select(?:\s+one)?\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i;
 
 export interface ReadComboboxValueOptions {
 	fallbackToTextContent?: boolean;
@@ -289,7 +290,8 @@ export interface ReadFieldValueOptions {
 export function isComboboxElement(el: Element): boolean {
 	return (
 		el.getAttribute("role")?.toLowerCase() === "combobox" ||
-		el.closest('[role="combobox"]') !== null
+		el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox" ||
+		el.closest('[role="combobox"], button[aria-haspopup="listbox"]') !== null
 	);
 }
 
@@ -298,9 +300,10 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 	const filterInputPlaceholder = options?.filterInputPlaceholder ?? true;
 
 	const combobox =
-		el.getAttribute("role")?.toLowerCase() === "combobox"
+		el.getAttribute("role")?.toLowerCase() === "combobox" ||
+		el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox"
 			? el
-			: (el.closest('[role="combobox"]') ?? el);
+			: (el.closest('[role="combobox"], button[aria-haspopup="listbox"]') ?? el);
 	const container =
 		combobox.closest(
 			'.select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"]',
@@ -316,6 +319,14 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 		if (text && !PLACEHOLDER_VALUE_REGEX.test(text)) {
 			return text;
 		}
+	}
+
+	if (combobox.tagName.toLowerCase() === "button") {
+		const text = combobox.textContent?.trim() ?? "";
+		if (text && !PLACEHOLDER_VALUE_REGEX.test(text)) {
+			return text;
+		}
+		return "";
 	}
 
 	if ("value" in combobox && typeof (combobox as HTMLInputElement).value === "string") {
@@ -457,7 +468,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 	const gate = detectCaptchaOrLoginWall(doc);
 
 	const rawControls = Array.from(
-		doc.querySelectorAll('input, textarea, select, [role="combobox"], [role="checkbox"]'),
+		doc.querySelectorAll(
+			'input, textarea, select, [role="combobox"], [role="checkbox"], button[aria-haspopup="listbox"]',
+		),
 	);
 
 	const fields: DetectedField[] = [];
