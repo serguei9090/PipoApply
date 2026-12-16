@@ -187,7 +187,7 @@ describe("schema salvage and quarantine", () => {
 			},
 			applicationDefaults: {
 				referralSource: "Conference",
-				underNonCompete: "yes", // invalid boolean: should fall back to false
+				underNonCompete: "yes", // invalid boolean: should fall back to null
 			},
 			variants: [
 				{
@@ -231,7 +231,7 @@ describe("schema salvage and quarantine", () => {
 		expect(result.data.eeo.veteranStatus).toBe("");
 
 		expect(result.data.applicationDefaults.referralSource).toBe("Conference");
-		expect(result.data.applicationDefaults.underNonCompete).toBe(false);
+		expect(result.data.applicationDefaults.underNonCompete).toBeNull();
 
 		expect(result.data.variants).toHaveLength(1);
 		expect(result.data.variants[0]?.id).toBe("var-valid");
