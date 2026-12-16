@@ -44,6 +44,24 @@ bun run build:extension
 2. Click **Load unpacked** and select the `dist/` folder.
 3. Click the **PipoApply** icon to open the Side Panel, or open the **Dashboard** to upload your PDF/Markdown resume and configure optional AI providers.
 
+## Supported & Tested ATS Platforms
+
+| Platform | Status | Notes |
+| :--- | :--- | :--- |
+| **Greenhouse** (`greenhouse.io`, `my.greenhouse.io`) | Tested & Supported | React-Select comboboxes, Resume/CV & Cover Letter PDF upload, custom questions, EEO. |
+| **Ashby** (`ashbyhq.com`) | Tested & Supported | Yes/No button groups, radio groups, datepickers, ARIA comboboxes, PDF upload. |
+| **Lever** (`lever.co`) | Supported | Standard contact, links, resume upload, and custom questions. |
+| **Workday** (`myworkdayjobs.com`) | Supported | Multi-step SPA mutation watcher, `data-automation-id` fields, dropdowns. |
+| **Custom ATS Sites** | Generic Fallback | Opt-in per-site permission via Side Panel (`Allow This Site & Scan`). |
+
+## Disclaimer & User Responsibility
+
+PipoApply is a **human-in-the-loop** productivity tool designed to speed up repetitive form entry while keeping you in full control:
+
+- **No Auto-Submit & No CAPTCHA Bypass:** PipoApply never submits applications on your behalf and never attempts to bypass CAPTCHAs or login walls.
+- **Review Before Submitting:** You are solely responsible for reviewing every autofilled field, AI-drafted response, attached resume/cover letter, and legal or consent checkbox (such as *"I agree"*, privacy notices, or terms of service) before submitting any job application.
+- **No Liability:** PipoApply is provided "as is" under the MIT License without warranty of any kind. The authors are not responsible for inaccurate answers, missed fields, or outcomes of job applications submitted using this extension.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).

@@ -192,7 +192,11 @@ export function initContentScript(): void {
 
 	const findFieldForElement = (el: EventTarget | null): DetectedField | null => {
 		if (!(el instanceof HTMLElement)) return null;
+		const elName = "name" in el ? String((el as HTMLInputElement).name || "") : "";
+		const elId = el.id || "";
 		for (const field of lastScannedFields) {
+			if (elId && field.id && field.id === elId) return field;
+			if (elName && field.name && field.name === elName) return field;
 			try {
 				if (el.matches(field.selector) || el.closest(field.selector)) {
 					return field;

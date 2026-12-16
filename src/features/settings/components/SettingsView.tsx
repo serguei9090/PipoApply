@@ -77,6 +77,34 @@ export function SettingsView({ settings, onSettingsChange, onDataReloaded }: Set
 			<JsonBackupPanel onImported={onDataReloaded} />
 
 			<Card
+				header={
+					<h2 className="text-sm font-semibold text-ink">Supported Platforms &amp; Disclaimer</h2>
+				}
+			>
+				<div className="space-y-3 text-xs text-ink-secondary">
+					<div>
+						<p className="font-medium text-ink">Supported &amp; Tested ATS Platforms</p>
+						<p className="mt-0.5">
+							Tested on <strong className="text-ink">Greenhouse</strong> and{" "}
+							<strong className="text-ink">Ashby</strong>; built-in adapters for{" "}
+							<strong className="text-ink">Lever</strong> and{" "}
+							<strong className="text-ink">Workday</strong>, plus opt-in generic autofill for custom
+							career sites.
+						</p>
+					</div>
+					<div className="border-t border-border pt-2.5">
+						<p className="font-medium text-ink">Human-in-the-Loop Responsibility</p>
+						<p className="mt-0.5">
+							PipoApply never auto-submits applications or bypasses CAPTCHAs. You are responsible
+							for reviewing all autofilled answers, AI-drafted responses, attached files, and
+							consent checkboxes (such as &ldquo;I agree&rdquo; or terms acknowledgments) before
+							submitting any application. Provided &ldquo;as is&rdquo; under the MIT License.
+						</p>
+					</div>
+				</div>
+			</Card>
+
+			<Card
 				header={<h2 className="text-sm font-semibold text-[var(--color-danger)]">Danger Zone</h2>}
 			>
 				<div className="flex flex-wrap items-center justify-between gap-3">
