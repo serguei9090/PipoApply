@@ -2,7 +2,9 @@
 
 ## Workspace Boundaries
 
-* **Read-Only Directory (`Carrer-Ops`):** `i:\01-Master_Code\General\Carrer-Ops` is strictly **read-only** for all work in this workspace.
-  * You may read files from `Carrer-Ops` for reference only.
-  * **NEVER** create, modify, move, rename, or delete any file inside `i:\01-Master_Code\General\Carrer-Ops`, and **NEVER** run scripts or commands that write to or mutate its contents (e.g., `job_db.py import`, `md_to_pdf.py` targeting paths inside `Carrer-Ops`, etc.).
-* **Writable Directory:** All new files, edits, scripts, and build outputs for PipoApply must be written exclusively inside `i:\01-Master_Code\Apps\PipoApply`.
+- **Repository-Scoped Writes:** All file edits, generated scripts, and build outputs (`dist/`) must remain strictly inside this repository root. Do not read from or write to sibling directories or external local paths outside the checked-out workspace.
+- **Documentation & Navigation:** Start from the repository blueprint in [`README.md`](./README.md) and read the local EGM v0.2.0 `README.md` contract for any directory before editing files inside it.
+
+## Canonical Contributor & Agent Guidelines
+
+Follow [`AGENTS.md`](./AGENTS.md) as the single source of truth for runtime prerequisites, local setup, Biome formatting, CI-matched verification commands, and EGM v0.2.0 documentation synchronization rules.

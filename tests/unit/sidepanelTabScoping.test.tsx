@@ -1,0 +1,725 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Window } from "happy-dom";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import {
+	type FillCompleteMessage,
+	FillCompleteMessageSchema,
+	type PipoMessage,
+	ScanResultMessageSchema,
+} from "../../src/core/messaging/protocol";
+import {
+	CandidateProfileSchema,
+	type DetectedField,
+	DetectedFieldSchema,
+	DictionaryStoreSchema,
+	ExtensionSettingsSchema,
+	type FrameScanSummary,
+	FrameScanSummarySchema,
+	HistoryStoreSchema,
+} from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
+import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
+
+type RuntimeMessageListener = (
+	message: PipoMessage,
+	sender?: chrome.runtime.MessageSender,
+	sendResponse?: (response?: unknown) => void,
+) => unknown;
+
+type TabActivatedListener = (activeInfo: chrome.tabs.TabActiveInfo) => void;
+type TabUpdatedListener = (
+	tabId: number,
+	changeInfo: { status?: string; url?: string },
+	tab: chrome.tabs.Tab,
+) => void;
+
+function makeField(overrides: Partial<DetectedField> = {}): DetectedField {
+	return DetectedFieldSchema.parse({
+		fieldId: "f-0-1",
+		frameId: 0,
+		label: "Why do you want to work here?",
+		name: "why_here",
+		id: "why_here",
+		kind: "textarea",
+		required: true,
+		filled: false,
+		selector: "#why_here",
+		...overrides,
+	});
+}
+
+function makeSummary(
+	url: string,
+	company: string,
+	role: string,
+	fields: DetectedField[],
+): FrameScanSummary {
+	return FrameScanSummarySchema.parse({
+		frameId: 0,
+		url,
+		atsPlatform: "greenhouse",
+		company,
+		role,
+		jobKey: `greenhouse:${company.toLowerCase()}/1`,
+		fieldCount: fields.length,
+		requiredCount: fields.filter((f) => f.required).length,
+		hasFileInput: fields.some((f) => f.kind === "file"),
+		hasCaptcha: false,
+		fields,
+	});
+}
+
+function findButtonByText(container: HTMLElement, text: string): HTMLButtonElement {
+	const buttons = Array.from(container.querySelectorAll("button"));
+	const button = buttons.find((el) => el.textContent?.trim() === text);
+	if (!button) {
+		const available = buttons.map((b) => b.textContent?.trim()).join(", ");
+		throw new Error(`Button "${text}" not found. Available: ${available}`);
+	}
+	return button;
+}
+
+async function flushMicrotasks() {
+	await act(async () => {
+		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+}
+
+describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FILL_COMPLETE dedup", () => {
+	let happyWindow: Window;
+	let container: HTMLDivElement;
+	let root: Root | null = null;
+	let createRootFn: typeof import("react-dom/client").createRoot;
+
+	let activeTab: { id: number; url: string };
+	let scanByTabId: Map<number, FrameScanSummary>;
+	let runtimeListeners: Set<RuntimeMessageListener>;
+	let tabActivatedListeners: Set<TabActivatedListener>;
+	let tabUpdatedListeners: Set<TabUpdatedListener>;
+	let customSendMessage: ((message: PipoMessage) => Promise<unknown>) | null;
+	let loadProfileCalls: number;
+	let loadHistoryCalls: number;
+
+	const originalGlobals = {
+		window: globalThis.window,
+		document: globalThis.document,
+		navigator: globalThis.navigator,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
+		HTMLSelectElement: globalThis.HTMLSelectElement,
+		Event: globalThis.Event,
+		CSS: globalThis.CSS,
+		chrome: (globalThis as Record<string, unknown>).chrome,
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+	};
+
+	const originalLocalStore = {
+		getProfile: localStore.getProfile,
+		setProfile: localStore.setProfile,
+		getDictionary: localStore.getDictionary,
+		getHistory: localStore.getHistory,
+		setHistory: localStore.setHistory,
+		getSettings: localStore.getSettings,
+	};
+
+	beforeEach(async () => {
+		happyWindow = new Window({ url: "https://example.com/sidepanel.html" });
+		runtimeListeners = new Set();
+		tabActivatedListeners = new Set();
+		tabUpdatedListeners = new Set();
+		customSendMessage = null;
+		loadProfileCalls = 0;
+		loadHistoryCalls = 0;
+
+		const tabAUrl = "https://boards.greenhouse.io/alpha/jobs/101";
+		const tabBUrl = "https://boards.greenhouse.io/beta/jobs/202";
+		activeTab = { id: 101, url: tabAUrl };
+
+		scanByTabId = new Map([
+			[
+				101,
+				makeSummary(tabAUrl, "Alpha Corp", "Staff Engineer", [
+					makeField({
+						fieldId: "f-0-1",
+						label: "Why Alpha Corp?",
+						filled: false,
+						required: true,
+					}),
+				]),
+			],
+			[
+				202,
+				makeSummary(tabBUrl, "Beta Labs", "Frontend Lead", [
+					makeField({
+						fieldId: "f-0-1",
+						label: "Why Beta Labs?",
+						filled: false,
+						required: true,
+					}),
+				]),
+			],
+		]);
+
+		const noop = () => {};
+		Object.assign(globalThis, {
+			window: happyWindow,
+			document: happyWindow.document,
+			navigator: happyWindow.navigator,
+			HTMLElement: happyWindow.HTMLElement,
+			HTMLInputElement: happyWindow.HTMLInputElement,
+			HTMLTextAreaElement: happyWindow.HTMLTextAreaElement,
+			HTMLSelectElement: happyWindow.HTMLSelectElement,
+			Event: happyWindow.Event,
+			CSS: happyWindow.CSS ?? { escape: (v: string) => v },
+			IS_REACT_ACT_ENVIRONMENT: true,
+			chrome: {
+				tabs: {
+					query: async () => [{ id: activeTab.id, url: activeTab.url, active: true }],
+					onActivated: {
+						addListener: (fn: TabActivatedListener) => tabActivatedListeners.add(fn),
+						removeListener: (fn: TabActivatedListener) => tabActivatedListeners.delete(fn),
+					},
+					onUpdated: {
+						addListener: (fn: TabUpdatedListener) => tabUpdatedListeners.add(fn),
+						removeListener: (fn: TabUpdatedListener) => tabUpdatedListeners.delete(fn),
+					},
+				},
+				permissions: {
+					contains: async () => true,
+				},
+				storage: {
+					onChanged: { addListener: noop, removeListener: noop },
+				},
+				runtime: {
+					id: "test-extension-id",
+					onMessage: {
+						addListener: (fn: RuntimeMessageListener) => runtimeListeners.add(fn),
+						removeListener: (fn: RuntimeMessageListener) => runtimeListeners.delete(fn),
+					},
+					getURL: (path: string) => `chrome-extension://test/${path}`,
+					sendMessage: async (message: PipoMessage) => {
+						if (customSendMessage) {
+							return customSendMessage(message);
+						}
+						if (message.type === "SCAN_FRAME") {
+							const targetId = message.tabId ?? activeTab.id;
+							const summary = scanByTabId.get(targetId);
+							return summary ? { type: "SCAN_RESULT", tabId: targetId, summary } : undefined;
+						}
+						if (message.type === "ASK_AI_DRAFT") {
+							return { ok: true, fieldId: message.fieldId, text: "Custom AI answer" };
+						}
+						if (message.type === "FILL_SINGLE_FIELD") {
+							return { ok: true };
+						}
+						if (message.type === "READ_FIELD_VALUE") {
+							return { ok: true, value: "Custom AI answer" };
+						}
+						if (message.type === "SAVE_DICTIONARY_ENTRY") {
+							return { ok: true };
+						}
+						return { ok: true };
+					},
+				},
+			},
+		});
+
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+				phone: "+1-555-0100",
+				location: "San Francisco, CA",
+				city: "San Francisco",
+				state: "CA",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			activeVariantId: "var-primary",
+			variants: [
+				{
+					id: "var-primary",
+					name: "Primary Resume",
+					fileName: "ada-resume.pdf",
+					blobKey: "blob-1",
+					mimeType: "application/pdf",
+					sizeBytes: 1024,
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		localStore.getProfile = async () => {
+			loadProfileCalls += 1;
+			return profile;
+		};
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+		localStore.getHistory = async () => {
+			loadHistoryCalls += 1;
+			return HistoryStoreSchema.parse({ entries: [] });
+		};
+
+		const reactDomClient = await import("react-dom/client");
+		createRootFn = reactDomClient.createRoot;
+
+		container = document.createElement("div");
+		document.body.appendChild(container);
+	});
+
+	afterEach(async () => {
+		if (root) {
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+		}
+		container.remove();
+		await happyWindow.close();
+
+		localStore.getProfile = originalLocalStore.getProfile;
+		localStore.setProfile = originalLocalStore.setProfile;
+		localStore.getDictionary = originalLocalStore.getDictionary;
+		localStore.getHistory = originalLocalStore.getHistory;
+		localStore.setHistory = originalLocalStore.setHistory;
+		localStore.getSettings = originalLocalStore.getSettings;
+
+		Object.assign(globalThis, originalGlobals);
+	});
+
+	async function mountSidePanel() {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+	}
+
+	async function emitRuntimeMessage(message: PipoMessage, sender?: chrome.runtime.MessageSender) {
+		await act(async () => {
+			for (const listener of runtimeListeners) {
+				listener(message, sender);
+			}
+		});
+		await flushMicrotasks();
+	}
+
+	async function switchActiveTab(nextTabId: number, nextUrl: string) {
+		activeTab = { id: nextTabId, url: nextUrl };
+		await act(async () => {
+			for (const listener of tabActivatedListeners) {
+				listener({ tabId: nextTabId, windowId: 1 });
+			}
+		});
+		await flushMicrotasks();
+	}
+
+	it("accepts optional tabId on ScanResultMessageSchema and fillRunId on FillCompleteMessageSchema", () => {
+		const scanMsg = ScanResultMessageSchema.parse({
+			type: "SCAN_RESULT",
+			tabId: 101,
+			summary: scanByTabId.get(101),
+		});
+		expect(scanMsg.tabId).toBe(101);
+
+		const fillMsg = FillCompleteMessageSchema.parse({
+			type: "FILL_COMPLETE",
+			tabId: 101,
+			fillRunId: "run-123",
+			frameId: 0,
+			filledCount: 3,
+			totalCount: 3,
+			missingFields: [],
+			cancelled: false,
+			hasCaptcha: false,
+		});
+		expect(fillMsg.fillRunId).toBe("run-123");
+	});
+
+	it("drops SCAN_RESULT, FILL_PROGRESS, and FILL_COMPLETE messages from inactive tabs", async () => {
+		await mountSidePanel();
+		expect(container.textContent).toContain("Alpha Corp");
+		expect(container.textContent).toContain("Why Alpha Corp?");
+
+		const initialHistoryCalls = loadHistoryCalls;
+
+		// Send SCAN_RESULT from inactive Tab B (202) via sender.tab.id
+		const tabBSummary = scanByTabId.get(202);
+		if (!tabBSummary) throw new Error("Expected Tab B summary");
+		await emitRuntimeMessage(
+			{ type: "SCAN_RESULT", summary: tabBSummary, editedFieldId: "f-0-1" },
+			{ tab: { id: 202 } as chrome.tabs.Tab },
+		);
+
+		expect(container.textContent).toContain("Alpha Corp");
+		expect(container.textContent).toContain("Why Alpha Corp?");
+		expect(container.textContent).not.toContain("Beta Labs");
+		expect(container.textContent).not.toContain("Why Beta Labs?");
+
+		// Send FILL_PROGRESS from inactive Tab B via payload tabId
+		await emitRuntimeMessage({
+			type: "FILL_PROGRESS",
+			tabId: 202,
+			completed: 2,
+			total: 5,
+			currentLabel: "Beta Field",
+		});
+		expect(container.textContent).not.toContain("Beta Field");
+
+		// Send FILL_COMPLETE from inactive Tab B via sender.tab.id
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 202,
+				fillRunId: "run-tab-b",
+				frameId: 0,
+				filledCount: 5,
+				totalCount: 5,
+				missingFields: [],
+				summary: tabBSummary,
+				cancelled: false,
+				hasCaptcha: false,
+			},
+			{ tab: { id: 202 } as chrome.tabs.Tab },
+		);
+
+		// Zero state change, zero toast, zero store reload
+		expect(container.querySelector('[role="status"]')).toBeNull();
+		expect(container.textContent).toContain("Alpha Corp");
+		expect(container.textContent).not.toContain("Beta Labs");
+		expect(loadHistoryCalls).toBe(initialHistoryCalls);
+	});
+
+	it("remounts FieldAssistantCard and clears drafts, saved badges, touched indicators, and dismissals on tab switch even when both tabs share f-0-1", async () => {
+		await mountSidePanel();
+		expect(container.textContent).toContain("Why Alpha Corp?");
+
+		// Trigger Ask Pipo draft on Tab A's f-0-1 -> sets draftedTextById & sessionTouchedIds ("Redraft")
+		const askBtn = findButtonByText(container, "Ask Pipo");
+		await act(async () => {
+			askBtn.click();
+		});
+		await flushMicrotasks();
+		expect(container.textContent).toContain("Redraft");
+
+		// Push updated scan on Tab A marking f-0-1 filled & edited so "+ Save" and "Dismiss" appear
+		const filledTabASummary = makeSummary(
+			"https://boards.greenhouse.io/alpha/jobs/101",
+			"Alpha Corp",
+			"Staff Engineer",
+			[
+				makeField({
+					fieldId: "f-0-1",
+					label: "Why Alpha Corp?",
+					filled: true,
+					required: true,
+					currentValue: "Custom AI answer",
+				}),
+			],
+		);
+		await emitRuntimeMessage(
+			{ type: "SCAN_RESULT", summary: filledTabASummary, editedFieldId: "f-0-1" },
+			{ tab: { id: 101 } as chrome.tabs.Tab },
+		);
+		expect(container.textContent).toContain("+ Save");
+
+		// Save to dictionary -> sets savedStateById["f-0-1"] = "saved"
+		const saveBtn = findButtonByText(container, "+ Save");
+		await act(async () => {
+			saveBtn.click();
+		});
+		await flushMicrotasks();
+		expect(container.textContent).toContain("Saved");
+
+		// Dismiss the field prompt -> sets dismissedIds.add("f-0-1")
+		const dismissBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Dismiss field prompt"]',
+		);
+		expect(dismissBtn).not.toBeNull();
+		await act(async () => {
+			dismissBtn?.click();
+		});
+		await flushMicrotasks();
+
+		// Now switch to Tab B which ALSO uses fieldId "f-0-1" (unfilled)
+		await switchActiveTab(202, "https://boards.greenhouse.io/beta/jobs/202");
+
+		expect(container.textContent).toContain("Beta Labs");
+		expect(container.textContent).toContain("Why Beta Labs?");
+		// Drafted ("Redraft") and Saved badges from Tab A must NOT leak to Tab B's f-0-1
+		expect(container.textContent).not.toContain("Redraft");
+		expect(container.textContent).toContain("Ask Pipo");
+		expect(container.querySelector('button[aria-label="Dismiss field prompt"]')).toBeNull();
+	});
+
+	it("preserves FieldAssistantCard state during SPA updates on the same canonical URL", async () => {
+		await mountSidePanel();
+
+		const askBtn = findButtonByText(container, "Ask Pipo");
+		await act(async () => {
+			askBtn.click();
+		});
+		await flushMicrotasks();
+		expect(container.textContent).toContain("Redraft");
+
+		// Simulate SPA hash/tracking update on the same tab & canonical URL
+		activeTab = {
+			id: 101,
+			url: "https://boards.greenhouse.io/alpha/jobs/101?utm_source=linkedin#step-2",
+		};
+		await act(async () => {
+			for (const listener of tabUpdatedListeners) {
+				listener(101, { url: activeTab.url }, {
+					id: 101,
+					url: activeTab.url,
+					active: true,
+				} as chrome.tabs.Tab);
+			}
+		});
+		await flushMicrotasks();
+
+		// Local draft state ("Redraft") must remain intact because canonical URL did not change
+		expect(container.textContent).toContain("Redraft");
+	});
+
+	it("guards in-flight scanActiveTab requests so a slow Tab A scan never overwrites Tab B", async () => {
+		let resolveTabAScan: ((value: unknown) => void) | null = null;
+		const tabASummary = scanByTabId.get(101);
+		const tabBSummary = scanByTabId.get(202);
+		if (!tabASummary || !tabBSummary) throw new Error("Expected Tab A and B summaries");
+
+		customSendMessage = (message: PipoMessage) => {
+			if (message.type === "SCAN_FRAME" && message.tabId === 101) {
+				return new Promise((resolve) => {
+					resolveTabAScan = resolve;
+				});
+			}
+			if (message.type === "SCAN_FRAME" && message.tabId === 202) {
+				return Promise.resolve({ type: "SCAN_RESULT", tabId: 202, summary: tabBSummary });
+			}
+			return Promise.resolve({ ok: true });
+		};
+
+		// Mount on Tab A (its SCAN_FRAME stays in flight)
+		await mountSidePanel();
+		expect(resolveTabAScan).not.toBeNull();
+
+		// Rapidly switch to Tab B before Tab A's scan resolves
+		await switchActiveTab(202, "https://boards.greenhouse.io/beta/jobs/202");
+		expect(container.textContent).toContain("Beta Labs");
+		expect(container.textContent).toContain("Why Beta Labs?");
+
+		// Now resolve the stale Tab A scan
+		await act(async () => {
+			resolveTabAScan?.({ type: "SCAN_RESULT", tabId: 101, summary: tabASummary });
+		});
+		await flushMicrotasks();
+
+		// Tab B must still be displayed; Tab A's stale scan must not overwrite it
+		expect(container.textContent).toContain("Beta Labs");
+		expect(container.textContent).toContain("Why Beta Labs?");
+		expect(container.textContent).not.toContain("Alpha Corp");
+	});
+
+	it("deduplicates FILL_COMPLETE across broadcast and sendResponse, calls loadStores once, and refreshes scan.fields immediately", async () => {
+		const filledSummary = makeSummary(
+			"https://boards.greenhouse.io/alpha/jobs/101",
+			"Alpha Corp",
+			"Staff Engineer",
+			[
+				makeField({
+					fieldId: "f-0-1",
+					label: "Why Alpha Corp?",
+					filled: true,
+					required: true,
+					currentValue: "Great mission",
+				}),
+			],
+		);
+
+		const completeMsg: FillCompleteMessage = {
+			type: "FILL_COMPLETE",
+			tabId: 101,
+			fillRunId: "fill-run-unique-1",
+			frameId: 0,
+			filledCount: 1,
+			totalCount: 1,
+			missingFields: [],
+			summary: filledSummary,
+			cancelled: false,
+			hasCaptcha: false,
+		};
+
+		customSendMessage = async (message: PipoMessage) => {
+			if (message.type === "SCAN_FRAME") {
+				return { type: "SCAN_RESULT", tabId: 101, summary: scanByTabId.get(101) };
+			}
+			if (message.type === "FILL_FRAME") {
+				// Simulate content.ts broadcasting FILL_COMPLETE AND returning it via sendResponse
+				for (const listener of runtimeListeners) {
+					listener(completeMsg, { tab: { id: 101 } as chrome.tabs.Tab });
+				}
+				return completeMsg;
+			}
+			return { ok: true };
+		};
+
+		await mountSidePanel();
+		expect(container.textContent).toContain("Needs Attention (1)");
+		const profileCallsBeforeFill = loadProfileCalls;
+
+		const fillBtn = findButtonByText(container, "Fill Page");
+		await act(async () => {
+			fillBtn.click();
+		});
+		await flushMicrotasks();
+
+		// Exactly one completion toast
+		const toasts = container.querySelectorAll('[role="status"]');
+		expect(toasts.length).toBe(1);
+		expect(toasts[0]?.textContent).toContain("Filled 1 of 1 fields.");
+
+		// loadStores() invoked exactly once
+		expect(loadProfileCalls).toBe(profileCallsBeforeFill + 1);
+
+		// scan.fields refreshed immediately so filled field left the primary missing list
+		expect(container.textContent).toContain("All Required Fields Filled");
+		expect(container.textContent).toContain("No unfilled custom fields remaining on this page.");
+	});
+});
+
+describe("content.ts FILL_COMPLETE fillRunId and post-fill SCAN_RESULT refresh", () => {
+	const originalGlobals = {
+		window: globalThis.window,
+		document: globalThis.document,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
+		HTMLSelectElement: globalThis.HTMLSelectElement,
+		Node: globalThis.Node,
+		Event: globalThis.Event,
+		CSS: globalThis.CSS,
+		CSSStyleSheet: globalThis.CSSStyleSheet,
+		chrome: (globalThis as Record<string, unknown>).chrome,
+	};
+
+	const originalLocalStore = {
+		getProfile: localStore.getProfile,
+		getDictionary: localStore.getDictionary,
+		getSettings: localStore.getSettings,
+	};
+
+	afterEach(() => {
+		localStore.getProfile = originalLocalStore.getProfile;
+		localStore.getDictionary = originalLocalStore.getDictionary;
+		localStore.getSettings = originalLocalStore.getSettings;
+		Object.assign(globalThis, originalGlobals);
+	});
+
+	it("emits fillRunId on FILL_COMPLETE and pushes a post-fill SCAN_RESULT in finally", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/alpha/jobs/101" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+
+		const broadcastedMessages: PipoMessage[] = [];
+		let contentOnMessage: RuntimeMessageListener | null = null;
+
+		Object.assign(globalThis, {
+			window: win,
+			document: win.document,
+			HTMLElement: win.HTMLElement,
+			HTMLInputElement: win.HTMLInputElement,
+			HTMLTextAreaElement: win.HTMLTextAreaElement,
+			HTMLSelectElement: win.HTMLSelectElement,
+			Node: win.Node,
+			Event: win.Event,
+			CSS: win.CSS ?? { escape: (v: string) => v },
+			CSSStyleSheet: win.CSSStyleSheet,
+			chrome: {
+				runtime: {
+					id: "test-ext",
+					onMessage: {
+						addListener: (fn: RuntimeMessageListener) => {
+							contentOnMessage = fn;
+						},
+					},
+					sendMessage: async (msg: PipoMessage) => {
+						broadcastedMessages.push(msg);
+						return { ok: true };
+					},
+				},
+				storage: {
+					onChanged: { addListener: () => {} },
+				},
+			},
+		});
+
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					fullName: "Ada Lovelace",
+					email: "ada@example.com",
+				},
+			});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getSettings = async () =>
+			ExtensionSettingsSchema.parse({ showOverlay: false, autoLogOnFill: false });
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+		expect(contentOnMessage).not.toBeNull();
+
+		const fillResponse = await new Promise<FillCompleteMessage>((resolve) => {
+			contentOnMessage?.(
+				{
+					type: "FILL_FRAME",
+					tabId: 55,
+					frameId: 0,
+					variantId: null,
+					overwriteExisting: false,
+				},
+				{},
+				(res) => resolve(res as FillCompleteMessage),
+			);
+		});
+
+		// Wait a tick for finally block to finish pushing SCAN_RESULT
+		await new Promise((resolve) => setTimeout(resolve, 10));
+
+		expect(fillResponse.type).toBe("FILL_COMPLETE");
+		expect(typeof fillResponse.fillRunId).toBe("string");
+		expect(fillResponse.fillRunId?.length).toBeGreaterThan(0);
+
+		const broadcastComplete = broadcastedMessages.find(
+			(m): m is FillCompleteMessage => m.type === "FILL_COMPLETE",
+		);
+		expect(broadcastComplete?.fillRunId).toBe(fillResponse.fillRunId);
+
+		const postFillScan = broadcastedMessages.find((m) => m.type === "SCAN_RESULT");
+		expect(postFillScan).toBeDefined();
+		if (postFillScan?.type === "SCAN_RESULT") {
+			expect(postFillScan.tabId).toBe(55);
+			expect(postFillScan.summary.fields.some((f) => f.filled)).toBe(true);
+		}
+
+		await win.close();
+	});
+});
