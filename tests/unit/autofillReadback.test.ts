@@ -16,7 +16,6 @@ import {
 	type DetectedField,
 	type DictionaryEntry,
 } from "../../src/core/schema";
-import { shouldAutoLogApplication } from "../../src/entrypoints/content";
 import { buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
 
 function makeProfile(overrides: Partial<CandidateProfile> = {}): CandidateProfile {
@@ -384,7 +383,33 @@ describe("protocol schema, history logging gating, and SidePanelApp toast consol
 		expect(parsed.truncatedFields).toHaveLength(1);
 	});
 
-	test("shouldAutoLogApplication suppresses history logging on cancelled, captcha, missing required fields, or zero fills", () => {
+	test("shouldAutoLogApplication suppresses history logging on cancelled, captcha, missing required fields, or zero fills", async () => {
+		const loadShouldAutoLog = async () => {
+			const hadWindow = typeof globalThis.window !== "undefined";
+			const prevWindow = globalThis.window;
+			const prevDocument = globalThis.document;
+			const tempWin = hadWindow ? null : new Window({ url: "https://example.com" });
+			if (tempWin) {
+				Object.assign(globalThis, {
+					window: tempWin,
+					document: tempWin.document,
+				});
+			}
+			try {
+				const mod = await import("../../src/entrypoints/content");
+				return mod.shouldAutoLogApplication;
+			} finally {
+				if (tempWin) {
+					Object.assign(globalThis, {
+						window: prevWindow,
+						document: prevDocument,
+					});
+					await tempWin.close();
+				}
+			}
+		};
+		const shouldAutoLogApplication = await loadShouldAutoLog();
+
 		expect(
 			shouldAutoLogApplication(
 				{ filledCount: 5, cancelled: false, hasCaptcha: false, missingFields: [] },

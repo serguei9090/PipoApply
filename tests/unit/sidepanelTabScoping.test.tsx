@@ -19,7 +19,6 @@ import {
 	HistoryStoreSchema,
 } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
-import { initContentScript } from "../../src/entrypoints/content";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 
 type RuntimeMessageListener = (
@@ -684,6 +683,7 @@ describe("content.ts FILL_COMPLETE fillRunId and post-fill SCAN_RESULT refresh",
 		localStore.getSettings = async () =>
 			ExtensionSettingsSchema.parse({ showOverlay: false, autoLogOnFill: false });
 
+		const { initContentScript } = await import("../../src/entrypoints/content");
 		initContentScript();
 		expect(contentOnMessage).not.toBeNull();
 
