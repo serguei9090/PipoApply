@@ -65,7 +65,9 @@ export {
 } from "./fillUndo";
 export {
 	attachPdfFromBase64,
+	computeCompletionStatus,
 	type FieldFillOutcome,
+	type FillCompletionStatus,
 	type FillFormOptions,
 	type FillFormResult,
 	type FillProgressEvent,
@@ -73,6 +75,8 @@ export {
 	type ResumeFilePayload,
 	resolveProfileValue,
 	setNativeValue,
+	type TruncatedFieldInfo,
+	valuesMatchAfterFill,
 } from "./humanFiller";
 export {
 	computeFormStepSignature,

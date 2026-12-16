@@ -1,0 +1,506 @@
+import { describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import {
+	computeCompletionStatus,
+	fillCombobox,
+	fillForm,
+	valuesMatchAfterFill,
+} from "../../src/core/engine";
+import {
+	type FillCompleteMessage,
+	FillCompleteMessageSchema,
+} from "../../src/core/messaging/protocol";
+import {
+	type CandidateProfile,
+	CandidateProfileSchema,
+	type DetectedField,
+	type DictionaryEntry,
+} from "../../src/core/schema";
+import { shouldAutoLogApplication } from "../../src/entrypoints/content";
+import { buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
+
+function makeProfile(overrides: Partial<CandidateProfile> = {}): CandidateProfile {
+	return CandidateProfileSchema.parse({
+		personal: {
+			firstName: "Cinthya",
+			lastName: "Rodriguez",
+			fullName: "Cinthya Rodriguez",
+			email: "cinthya@example.com",
+			phone: "+1-555-019-9999",
+			location: "Miami, FL",
+			city: "Miami",
+			state: "FL",
+			country: "United States",
+			linkedinUrl: "https://linkedin.com/in/cinthya",
+		},
+		workAuthorization: {
+			authorizedInUS: true,
+			requiresSponsorship: false,
+			noticePeriod: "2 weeks",
+		},
+		...overrides,
+	});
+}
+
+function makeDetectedField(overrides: Partial<DetectedField> = {}): DetectedField {
+	return {
+		fieldId: "f-0-1",
+		frameId: 0,
+		name: "start_date",
+		id: "start_date",
+		label: "Start Date",
+		normalizedLabel: "start date",
+		placeholder: "",
+		ariaLabel: "",
+		kind: "date",
+		required: true,
+		maxLength: null,
+		options: [],
+		currentValue: "",
+		selector: "#start_date",
+		isEeo: false,
+		isOpenEnded: false,
+		filled: false,
+		fillSource: "none",
+		...overrides,
+	};
+}
+
+describe("per-control DOM readback & valuesMatchAfterFill", () => {
+	test("rejects browser-rejected HTML5 date input ('2 weeks') as needs_manual and includes it in missingFields", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9001";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+
+					<label for="start_date">Notice Period *</label>
+					<input id="start_date" name="notice_period" type="date" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		const dateInput = doc.getElementById("start_date") as HTMLInputElement;
+		expect(dateInput.value).toBe("");
+
+		const dateOutcome = result.outcomes.find((o) => o.label.includes("Notice Period"));
+		expect(dateOutcome?.status).toBe("needs_manual");
+		expect(result.filledCount).toBe(1);
+		expect(result.missingFields.map((f) => f.id)).toContain("start_date");
+		expect(result.completionStatus).toBe("partial");
+	});
+
+	test("tolerates harmless formatting (whitespace trimming and phone punctuation masks)", async () => {
+		expect(valuesMatchAfterFill("  Cinthya  ", "Cinthya", "text")).toBe(true);
+		expect(valuesMatchAfterFill("+1-555-019-9999", "(555) 019-9999", "tel")).toBe(true);
+		expect(valuesMatchAfterFill("$120,000", "120000", "number")).toBe(true);
+		expect(
+			valuesMatchAfterFill(
+				"https://linkedin.com/in/cinthya/",
+				"https://linkedin.com/in/cinthya",
+				"url",
+			),
+		).toBe(true);
+		expect(valuesMatchAfterFill("2 weeks", "", "date")).toBe(false);
+		expect(valuesMatchAfterFill("Cinthya", "Completely Different", "text")).toBe(false);
+
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9002";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="phone">Phone *</label>
+					<input id="phone" name="phone" type="tel" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const phoneEl = doc.getElementById("phone") as HTMLInputElement;
+		// Simulate an ATS input mask reformatting "+1-555-019-9999" -> "(555) 019-9999"
+		phoneEl.addEventListener("input", () => {
+			phoneEl.value = "(555) 019-9999";
+		});
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(1);
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
+	});
+
+	test("verifies checkbox, role=checkbox, and Ashby yes/no toggle readback and downgrades failures", async () => {
+		const url = "https://jobs.ashbyhq.com/novalabs/uuid-123/application";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="ashby-application-form-input-yesno">
+						<label for="auth_cb">Authorized to work in the US *</label>
+						<input id="auth_cb" type="checkbox" required />
+						<button type="button" data-option="yes" aria-pressed="false">Yes</button>
+						<button type="button" data-option="no" aria-pressed="false">No</button>
+					</div>
+
+					<div id="custom_cb" role="checkbox" aria-checked="false" aria-label="Agree to terms" aria-required="true"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const dict: DictionaryEntry[] = [
+			{
+				id: "d-agree",
+				normalizedLabel: "agree to terms",
+				keywords: ["agree", "terms"],
+				answerValue: "Yes",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		// Without click handlers updating aria-pressed / aria-checked, both readbacks must fail -> needs_manual
+		const failResult = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			delayRangeMs: [0, 0],
+		});
+		expect(failResult.filledCount).toBe(0);
+		expect(failResult.outcomes.every((o) => o.status === "needs_manual")).toBe(true);
+		expect(failResult.missingFields.length).toBe(2);
+		expect(failResult.completionStatus).toBe("empty");
+
+		// Now wire handlers that properly update aria-pressed and aria-checked
+		const yesBtn = doc.querySelector<HTMLElement>('button[data-option="yes"]');
+		yesBtn?.addEventListener("click", () => {
+			yesBtn.setAttribute("aria-pressed", "true");
+		});
+		const customCb = doc.getElementById("custom_cb") as HTMLElement;
+		customCb.addEventListener("click", () => {
+			customCb.setAttribute("aria-checked", "true");
+		});
+
+		const passResult = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			delayRangeMs: [0, 0],
+		});
+		expect(passResult.filledCount).toBe(2);
+		expect(passResult.missingFields).toHaveLength(0);
+		expect(passResult.completionStatus).toBe("complete");
+	});
+});
+
+describe("maxLength truncation tracking", () => {
+	test("records truncated flag, originalLength, and truncatedFields when maxLength slices value", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9003";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="short_name">Full Name *</label>
+					<input id="short_name" name="name" type="text" maxlength="10" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(), // "Cinthya Rodriguez" = 17 chars
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(1);
+		expect(result.outcomes[0]?.status).toBe("filled");
+		expect(result.outcomes[0]?.truncated).toBe(true);
+		expect(result.outcomes[0]?.originalLength).toBe(17);
+		expect(result.outcomes[0]?.maxLength).toBe(10);
+		expect(result.truncatedFields).toEqual([
+			{
+				fieldId: result.outcomes[0]?.fieldId ?? "",
+				label: "Full Name *",
+				originalLength: 17,
+				maxLength: 10,
+			},
+		]);
+		expect(result.completionStatus).toBe("partial");
+	});
+});
+
+describe("comboboxFiller readback & fallback Enter", () => {
+	test("skips keydown(Enter) when clicking bestOpt persists selection", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acmegames/jobs/9004" });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<div class="select__control">
+						<div class="select__single-value"></div>
+						<input id="rs-input" class="select__input" role="combobox" aria-controls="rs-list" />
+					</div>
+					<div id="rs-list" role="listbox">
+						<div role="option" id="opt-us">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("rs-input") as HTMLInputElement;
+		const singleValue = doc.querySelector(".select__single-value") as HTMLElement;
+		const opt = doc.getElementById("opt-us") as HTMLElement;
+
+		let enterCount = 0;
+		input.addEventListener("keydown", (ev) => {
+			if ((ev as KeyboardEvent).key === "Enter") enterCount += 1;
+		});
+		opt.addEventListener("click", () => {
+			input.value = "";
+			singleValue.textContent = "United States";
+		});
+
+		const res = await fillCombobox(input, "United States", { timeoutMs: 200 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("United States");
+		expect(enterCount).toBe(0);
+	});
+
+	test("dispatches keydown(Enter) as fallback when click does not persist, and returns needs_manual if still empty", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acmegames/jobs/9005" });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<div class="select__control">
+						<div class="select__single-value"></div>
+						<input id="rs-input" class="select__input" role="combobox" aria-controls="rs-list" />
+					</div>
+					<div id="rs-list" role="listbox">
+						<div role="option" id="opt-remote">Remote</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("rs-input") as HTMLInputElement;
+		const singleValue = doc.querySelector(".select__single-value") as HTMLElement;
+		const opt = doc.getElementById("opt-remote") as HTMLElement;
+
+		// Clicking clears input without setting singleValue (simulating click ignored)
+		opt.addEventListener("click", () => {
+			input.value = "";
+		});
+
+		let enterCount = 0;
+		input.addEventListener("keydown", (ev) => {
+			if ((ev as KeyboardEvent).key === "Enter") {
+				enterCount += 1;
+			}
+		});
+
+		// Case 1: Enter also fails to persist -> needs_manual
+		const failRes = await fillCombobox(input, "Remote", { timeoutMs: 200 });
+		expect(enterCount).toBe(1);
+		expect(failRes.status).toBe("needs_manual");
+
+		// Case 2: Enter persists selection -> filled
+		input.addEventListener("keydown", (ev) => {
+			if ((ev as KeyboardEvent).key === "Enter") {
+				singleValue.textContent = "Remote";
+			}
+		});
+		const passRes = await fillCombobox(input, "Remote", { timeoutMs: 200 });
+		expect(enterCount).toBe(2);
+		expect(passRes.status).toBe("filled");
+		expect(passRes.matchedText).toBe("Remote");
+	});
+});
+
+describe("post-fill distillDom audit & CAPTCHA detection", () => {
+	test("downgrades field reverted by later framework validation and recomputes missingFields & hasCaptcha", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9006";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+
+					<div class="g-recaptcha" data-sitekey="xyz"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const firstName = doc.getElementById("first_name") as HTMLInputElement;
+		const email = doc.getElementById("email") as HTMLInputElement;
+
+		// Simulate framework validation clearing first_name when email is subsequently blurred
+		email.addEventListener("blur", () => {
+			firstName.value = "";
+		});
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.outcomes.find((o) => o.label.includes("First Name"))?.status).toBe(
+			"needs_manual",
+		);
+		expect(result.outcomes.find((o) => o.label.includes("Email"))?.status).toBe("filled");
+		expect(result.filledCount).toBe(1);
+		expect(result.missingFields.map((f) => f.id)).toContain("first_name");
+		expect(result.hasCaptcha).toBe(true);
+		expect(result.completionStatus).toBe("blocked_captcha");
+	});
+});
+
+describe("protocol schema, history logging gating, and SidePanelApp toast consolidation", () => {
+	test("FillCompleteMessageSchema validates completionStatus and truncatedFields", () => {
+		const parsed = FillCompleteMessageSchema.parse({
+			type: "FILL_COMPLETE",
+			filledCount: 3,
+			totalCount: 4,
+			missingFields: [],
+			truncatedFields: [
+				{ fieldId: "f-0-1", label: "Full Name", originalLength: 25, maxLength: 10 },
+			],
+			completionStatus: "partial",
+			cancelled: false,
+			hasCaptcha: false,
+		});
+		expect(parsed.completionStatus).toBe("partial");
+		expect(parsed.truncatedFields).toHaveLength(1);
+	});
+
+	test("shouldAutoLogApplication suppresses history logging on cancelled, captcha, missing required fields, or zero fills", () => {
+		expect(
+			shouldAutoLogApplication(
+				{ filledCount: 5, cancelled: false, hasCaptcha: false, missingFields: [] },
+				true,
+			),
+		).toBe(true);
+
+		expect(
+			shouldAutoLogApplication(
+				{ filledCount: 5, cancelled: false, hasCaptcha: false, missingFields: [] },
+				false,
+			),
+		).toBe(false);
+
+		expect(
+			shouldAutoLogApplication(
+				{ filledCount: 0, cancelled: false, hasCaptcha: false, missingFields: [] },
+				true,
+			),
+		).toBe(false);
+
+		expect(
+			shouldAutoLogApplication(
+				{ filledCount: 5, cancelled: true, hasCaptcha: false, missingFields: [] },
+				true,
+			),
+		).toBe(false);
+
+		expect(
+			shouldAutoLogApplication(
+				{ filledCount: 5, cancelled: false, hasCaptcha: true, missingFields: [] },
+				true,
+			),
+		).toBe(false);
+
+		expect(
+			shouldAutoLogApplication(
+				{
+					filledCount: 4,
+					cancelled: false,
+					hasCaptcha: false,
+					missingFields: [makeDetectedField()],
+				},
+				true,
+			),
+		).toBe(false);
+	});
+
+	test("buildFillCompleteToast reserves success strictly for verified complete fills and shows warning otherwise", () => {
+		const base: FillCompleteMessage = {
+			type: "FILL_COMPLETE",
+			frameId: 0,
+			filledCount: 5,
+			totalCount: 5,
+			missingFields: [],
+			truncatedFields: [],
+			completionStatus: "complete",
+			cancelled: false,
+			hasCaptcha: false,
+		};
+
+		// Verified complete -> success
+		expect(buildFillCompleteToast(base).variant).toBe("success");
+
+		// Missing required fields -> warning
+		const partialToast = buildFillCompleteToast({
+			...base,
+			filledCount: 4,
+			missingFields: [makeDetectedField({ label: "Start Date" })],
+			completionStatus: "partial",
+		});
+		expect(partialToast.variant).toBe("warning");
+		expect(partialToast.message).toContain("Start Date");
+
+		// Truncated fields -> warning
+		const truncToast = buildFillCompleteToast({
+			...base,
+			truncatedFields: [
+				{ fieldId: "f-0-1", label: "Cover Note", originalLength: 600, maxLength: 500 },
+			],
+			completionStatus: "partial",
+		});
+		expect(truncToast.variant).toBe("warning");
+		expect(truncToast.message).toContain("Cover Note");
+
+		// Zero fields filled -> warning
+		const zeroToast = buildFillCompleteToast({
+			...base,
+			filledCount: 0,
+			completionStatus: "empty",
+		});
+		expect(zeroToast.variant).toBe("warning");
+
+		// CAPTCHA detected -> warning
+		const captchaToast = buildFillCompleteToast({
+			...base,
+			hasCaptcha: true,
+			completionStatus: "blocked_captcha",
+		});
+		expect(captchaToast.variant).toBe("warning");
+		expect(captchaToast.message).toContain("CAPTCHA");
+
+		// Cancelled -> info
+		expect(buildFillCompleteToast({ ...base, cancelled: true }).variant).toBe("info");
+
+		// Error -> danger
+		expect(buildFillCompleteToast({ ...base, error: "Boom" }).variant).toBe("danger");
+
+		// computeCompletionStatus sanity check
+		expect(
+			computeCompletionStatus({
+				filledCount: 3,
+				missingCount: 0,
+				truncatedCount: 0,
+				hasCaptcha: false,
+			}),
+		).toBe("complete");
+	});
+});

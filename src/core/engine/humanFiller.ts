@@ -1,4 +1,10 @@
-import type { CandidateProfile, DetectedField, DictionaryEntry, FillSource } from "../schema";
+import type {
+	CandidateProfile,
+	DetectedField,
+	DictionaryEntry,
+	FieldKind,
+	FillSource,
+} from "../schema";
 import type { CanonicalFieldKey } from "./adapters/types";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
@@ -25,7 +31,19 @@ export interface FieldFillOutcome {
 	status: "filled" | "skipped" | "needs_manual" | "unmatched";
 	source: FillSource;
 	valueApplied?: string;
+	truncated?: boolean;
+	originalLength?: number;
+	maxLength?: number;
 }
+
+export interface TruncatedFieldInfo {
+	fieldId: string;
+	label: string;
+	originalLength: number;
+	maxLength: number;
+}
+
+export type FillCompletionStatus = "complete" | "partial" | "blocked_captcha" | "empty";
 
 export interface FillFormOptions {
 	profile: CandidateProfile;
@@ -46,6 +64,8 @@ export interface FillFormResult {
 	filledCount: number;
 	totalCount: number;
 	missingFields: DetectedField[];
+	truncatedFields: TruncatedFieldInfo[];
+	completionStatus: FillCompletionStatus;
 	cancelled: boolean;
 	hasCaptcha: boolean;
 	outcomes: FieldFillOutcome[];
@@ -142,6 +162,7 @@ function selectBestOption(select: HTMLSelectElement, targetValue: string): strin
 
 	if (!match) return null;
 	setNativeValue(select, match.value);
+	if (select.value !== match.value) return null;
 	return match.textContent?.trim() || match.value;
 }
 
@@ -178,6 +199,9 @@ function selectRadioOption(doc: Document, groupName: string, targetValue: string
 	match.radio.click();
 	if (!match.radio.checked) {
 		setCheckboxValue(match.radio, true);
+	}
+	if (!match.radio.checked) {
+		return null;
 	}
 	return match.labelText?.trim() || match.radio.value;
 }
@@ -374,6 +398,114 @@ function parseBooleanString(value: string): boolean {
 }
 
 /**
+ * Compares an intended value against the live DOM readback value, tolerating
+ * harmless formatting such as trimmed/collapsed whitespace, case normalization,
+ * phone punctuation masks, and numeric formatting.
+ */
+export function valuesMatchAfterFill(expected: string, actual: string, kind: FieldKind): boolean {
+	const exp = expected.trim();
+	const act = actual.trim();
+	if (!exp) return true;
+	if (!act) return false;
+	if (act === exp) return true;
+	if (act.toLowerCase() === exp.toLowerCase()) return true;
+
+	const expCollapsed = exp.replace(/\s+/g, " ");
+	const actCollapsed = act.replace(/\s+/g, " ");
+	if (expCollapsed.toLowerCase() === actCollapsed.toLowerCase()) return true;
+
+	if (kind === "number") {
+		const expNum = Number(exp.replace(/[^0-9.-]/g, ""));
+		const actNum = Number(act.replace(/[^0-9.-]/g, ""));
+		if (Number.isFinite(expNum) && Number.isFinite(actNum) && expNum === actNum) {
+			return true;
+		}
+		return false;
+	}
+
+	if (kind === "date") {
+		const expTime = Date.parse(exp);
+		const actTime = Date.parse(act);
+		if (Number.isFinite(expTime) && Number.isFinite(actTime) && expTime === actTime) {
+			return true;
+		}
+		return false;
+	}
+
+	const expDigits = exp.replace(/\D/g, "");
+	const actDigits = act.replace(/\D/g, "");
+	if (kind === "tel" || (expDigits.length >= 4 && /^[\d\s()+\-.,$]+$/.test(exp))) {
+		if (expDigits.length > 0 && actDigits.length > 0) {
+			if (expDigits === actDigits) return true;
+			if (
+				Math.min(expDigits.length, actDigits.length) >= 7 &&
+				(expDigits.endsWith(actDigits) || actDigits.endsWith(expDigits))
+			) {
+				return true;
+			}
+		}
+	}
+
+	if (kind === "url") {
+		const normUrl = (u: string) => u.toLowerCase().replace(/\/+$/, "");
+		if (normUrl(exp) === normUrl(act)) return true;
+	}
+
+	return false;
+}
+
+function collectTruncatedFields(outcomes: readonly FieldFillOutcome[]): TruncatedFieldInfo[] {
+	const truncated: TruncatedFieldInfo[] = [];
+	for (const outcome of outcomes) {
+		if (
+			outcome.status === "filled" &&
+			outcome.truncated &&
+			typeof outcome.originalLength === "number" &&
+			typeof outcome.maxLength === "number"
+		) {
+			truncated.push({
+				fieldId: outcome.fieldId,
+				label: outcome.label,
+				originalLength: outcome.originalLength,
+				maxLength: outcome.maxLength,
+			});
+		}
+	}
+	return truncated;
+}
+
+export function computeCompletionStatus(params: {
+	filledCount: number;
+	missingCount: number;
+	truncatedCount: number;
+	hasCaptcha: boolean;
+}): FillCompletionStatus {
+	if (params.hasCaptcha) return "blocked_captcha";
+	if (params.filledCount === 0) return "empty";
+	if (params.missingCount > 0 || params.truncatedCount > 0) return "partial";
+	return "complete";
+}
+
+function findMatchingPostField(
+	original: DetectedField,
+	postFields: readonly DetectedField[],
+): DetectedField | undefined {
+	if (original.selector) {
+		const bySelector = postFields.find((f) => f.selector === original.selector);
+		if (bySelector) return bySelector;
+	}
+	if (original.id) {
+		const byId = postFields.find((f) => f.id === original.id);
+		if (byId) return byId;
+	}
+	if (original.name) {
+		const byName = postFields.find((f) => f.name === original.name && f.kind === original.kind);
+		if (byName) return byName;
+	}
+	return postFields.find((f) => f.fieldId === original.fieldId);
+}
+
+/**
  * Deterministically fills an ATS form using profile, dictionary, and resume file.
  * Never auto-submits any form.
  */
@@ -453,21 +585,43 @@ export async function fillForm(
 	const adapter = detectAdapter(url, doc);
 	const outcomes: FieldFillOutcome[] = [];
 	const missingFields: DetectedField[] = [];
+	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
+	const yesnoFieldIds = new Set<string>();
 	const undoSnapshots: FieldUndoSnapshot[] = [];
 	const filledSelectors: string[] = [];
 	let filledCount = 0;
 	let completed = 0;
 	const total = summary.fields.length;
 
-	const finalizeResult = (cancelled: boolean): FillFormResult => {
-		if (applyHighlights && (filledSelectors.length > 0 || missingFields.length > 0)) {
+	const finalizeResult = (
+		cancelled: boolean,
+		overrides?: {
+			filledCount: number;
+			missingFields: DetectedField[];
+			hasCaptcha: boolean;
+			filledSelectors: string[];
+		},
+	): FillFormResult => {
+		const finalFilledCount = overrides ? overrides.filledCount : filledCount;
+		const finalMissingFields = overrides ? overrides.missingFields : missingFields;
+		const finalHasCaptcha = overrides ? overrides.hasCaptcha : summary.hasCaptcha;
+		const finalFilledSelectors = overrides ? overrides.filledSelectors : filledSelectors;
+		const truncatedFields = collectTruncatedFields(outcomes);
+		const completionStatus = computeCompletionStatus({
+			filledCount: finalFilledCount,
+			missingCount: finalMissingFields.length,
+			truncatedCount: truncatedFields.length,
+			hasCaptcha: finalHasCaptcha,
+		});
+
+		if (applyHighlights && (finalFilledSelectors.length > 0 || finalMissingFields.length > 0)) {
 			applyFieldHighlights(doc, {
-				filledSelectors,
-				missingSelectors: missingFields.map((f) => f.selector),
+				filledSelectors: finalFilledSelectors,
+				missingSelectors: finalMissingFields.map((f) => f.selector),
 			});
 		}
-		if (scrollToFirstMissing && !cancelled && missingFields.length > 0) {
-			const firstMissing = missingFields[0];
+		if (scrollToFirstMissing && !cancelled && finalMissingFields.length > 0) {
+			const firstMissing = finalMissingFields[0];
 			if (firstMissing?.selector) {
 				try {
 					const targetEl = doc.querySelector<HTMLElement>(firstMissing.selector);
@@ -480,11 +634,13 @@ export async function fillForm(
 			}
 		}
 		return {
-			filledCount,
+			filledCount: finalFilledCount,
 			totalCount: total,
-			missingFields,
+			missingFields: finalMissingFields,
+			truncatedFields,
+			completionStatus,
 			cancelled,
-			hasCaptcha: summary.hasCaptcha,
+			hasCaptcha: finalHasCaptcha,
 			outcomes,
 			undoSnapshots,
 		};
@@ -604,12 +760,20 @@ export async function fillForm(
 			continue;
 		}
 
-		// Apply maxLength truncation if applicable
+		// Apply maxLength truncation if applicable and track truncation metadata
+		let truncated = false;
+		let originalLength: number | undefined;
 		if (field.maxLength && valueToApply.length > field.maxLength) {
+			originalLength = valueToApply.length;
 			valueToApply = valueToApply.slice(0, field.maxLength);
+			truncated = true;
 		}
+		const truncationMeta =
+			truncated && originalLength !== undefined && field.maxLength
+				? { truncated: true, originalLength, maxLength: field.maxLength }
+				: {};
 
-		// 3. Dispatch field-kind-specific fill
+		// 3. Dispatch field-kind-specific fill with per-control DOM readback
 		const snapshot = captureFieldSnapshot(doc, field, el);
 		if (field.kind === "combobox") {
 			const res = await fillCombobox(el as HTMLElement, valueToApply, {
@@ -630,6 +794,7 @@ export async function fillForm(
 					status: "filled",
 					source,
 					valueApplied: res.matchedText ?? valueToApply,
+					...truncationMeta,
 				});
 			} else {
 				if (field.required) missingFields.push(field);
@@ -652,6 +817,7 @@ export async function fillForm(
 					status: "filled",
 					source,
 					valueApplied: applied,
+					...truncationMeta,
 				});
 			} else {
 				if (field.required) missingFields.push(field);
@@ -674,6 +840,7 @@ export async function fillForm(
 					status: "filled",
 					source,
 					valueApplied: applied,
+					...truncationMeta,
 				});
 			} else {
 				if (field.required) missingFields.push(field);
@@ -690,13 +857,17 @@ export async function fillForm(
 			const yesnoBtn = yesnoGroup?.querySelector<HTMLElement>(
 				`button[data-option="${boolVal ? "yes" : "no"}"]`,
 			);
+			let verified = false;
 			if (yesnoBtn) {
+				yesnoFieldIds.add(field.fieldId);
 				yesnoBtn.click();
+				verified = yesnoBtn.getAttribute("aria-pressed") === "true";
 			} else if (el.getAttribute("role") === "checkbox") {
 				const isChecked = el.getAttribute("aria-checked") === "true";
 				if (isChecked !== boolVal) {
 					(el as HTMLElement).click();
 				}
+				verified = (el.getAttribute("aria-checked") === "true") === boolVal;
 			} else {
 				const cb = el as HTMLInputElement;
 				if (cb.checked !== boolVal) {
@@ -705,29 +876,55 @@ export async function fillForm(
 				if (cb.checked !== boolVal) {
 					setCheckboxValue(cb, boolVal);
 				}
+				verified = cb.checked === boolVal;
 			}
-			filledCount += 1;
-			undoSnapshots.push(snapshot);
-			filledSelectors.push(field.selector);
-			outcomes.push({
-				fieldId: field.fieldId,
-				label: field.label,
-				status: "filled",
-				source,
-				valueApplied: valueToApply,
-			});
+
+			if (verified) {
+				filledCount += 1;
+				undoSnapshots.push(snapshot);
+				filledSelectors.push(field.selector);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "filled",
+					source,
+					valueApplied: valueToApply,
+					...truncationMeta,
+				});
+			} else {
+				if (field.required) missingFields.push(field);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "needs_manual",
+					source: "none",
+				});
+			}
 		} else {
-			setNativeValue(el as HTMLInputElement | HTMLTextAreaElement, valueToApply);
-			filledCount += 1;
-			undoSnapshots.push(snapshot);
-			filledSelectors.push(field.selector);
-			outcomes.push({
-				fieldId: field.fieldId,
-				label: field.label,
-				status: "filled",
-				source,
-				valueApplied: valueToApply,
-			});
+			const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
+			setNativeValue(inputEl, valueToApply);
+			const domValue = inputEl.value;
+			if (valuesMatchAfterFill(valueToApply, domValue, field.kind)) {
+				filledCount += 1;
+				undoSnapshots.push(snapshot);
+				filledSelectors.push(field.selector);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "filled",
+					source,
+					valueApplied: valueToApply,
+					...truncationMeta,
+				});
+			} else {
+				if (field.required) missingFields.push(field);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "needs_manual",
+					source: "none",
+				});
+			}
 		}
 
 		completed += 1;
@@ -738,5 +935,61 @@ export async function fillForm(
 		}
 	}
 
-	return finalizeResult(Boolean(signal?.aborted));
+	if (signal?.aborted) {
+		return finalizeResult(true);
+	}
+
+	// 4. Post-fill distillDom audit: downgrade fields reverted by framework validation
+	// and recompute filledCount, missingFields, and hasCaptcha from the live DOM.
+	const postScan = distillDom(doc, url, frameId);
+	for (const outcome of outcomes) {
+		if (outcome.status !== "filled") continue;
+		const origField = fieldById.get(outcome.fieldId);
+		if (!origField) continue;
+
+		const postField = findMatchingPostField(origField, postScan.fields);
+		if (!postField) continue;
+
+		// Native / ARIA checkboxes intentionally set to false read back as empty in distillDom.
+		const isIntentionallyUncheckedCheckbox =
+			origField.kind === "checkbox" &&
+			!yesnoFieldIds.has(origField.fieldId) &&
+			outcome.valueApplied !== undefined &&
+			!parseBooleanString(outcome.valueApplied);
+
+		if (isIntentionallyUncheckedCheckbox) {
+			if (postField.filled) {
+				outcome.status = "needs_manual";
+				outcome.source = "none";
+				outcome.valueApplied = undefined;
+				outcome.truncated = undefined;
+				outcome.originalLength = undefined;
+				outcome.maxLength = undefined;
+			}
+			continue;
+		}
+
+		if (!postField.filled) {
+			outcome.status = "needs_manual";
+			outcome.source = "none";
+			outcome.valueApplied = undefined;
+			outcome.truncated = undefined;
+			outcome.originalLength = undefined;
+			outcome.maxLength = undefined;
+		}
+	}
+
+	const auditedFilledCount = outcomes.filter((o) => o.status === "filled").length;
+	const auditedMissingFields = postScan.fields.filter((f) => f.required && !f.filled);
+	const auditedFilledSelectors = outcomes
+		.filter((o) => o.status === "filled")
+		.map((o) => fieldById.get(o.fieldId)?.selector)
+		.filter((selector): selector is string => Boolean(selector));
+
+	return finalizeResult(false, {
+		filledCount: auditedFilledCount,
+		missingFields: auditedMissingFields,
+		hasCaptcha: postScan.hasCaptcha,
+		filledSelectors: auditedFilledSelectors,
+	});
 }
