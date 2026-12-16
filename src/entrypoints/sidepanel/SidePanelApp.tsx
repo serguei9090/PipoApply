@@ -341,7 +341,7 @@ export function SidePanelApp() {
 
 	const handleAskPipoField = async (
 		field: DetectedField,
-	): Promise<{ ok: boolean; error?: string }> => {
+	): Promise<{ ok: boolean; text?: string; error?: string }> => {
 		if (!tabId || typeof chrome === "undefined") {
 			return { ok: false, error: "No active tab." };
 		}
@@ -375,7 +375,7 @@ export function SidePanelApp() {
 					message: `Pipo drafted "${field.label || field.fieldId}".`,
 					variant: "success",
 				});
-				return { ok: true };
+				return { ok: true, text: aiRes.text };
 			}
 			return { ok: false, error: "Could not fill drafted text into page field." };
 		} catch (err) {
@@ -612,6 +612,7 @@ export function SidePanelApp() {
 
 				<FieldAssistantCard
 					fields={scan?.fields ?? missingFields}
+					company={scan?.company}
 					onFocusField={(field) => void handleFocusField(field)}
 					onAskPipo={handleAskPipoField}
 					onSaveField={handleSaveFieldToDictionary}
