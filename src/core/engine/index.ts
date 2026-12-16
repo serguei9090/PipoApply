@@ -97,6 +97,7 @@ export {
 	type ResumeFilePayload,
 	resolveProfileValue,
 	setNativeValue,
+	shouldAutoLogApplication,
 	type TruncatedFieldInfo,
 	valuesMatchAfterFill,
 } from "./humanFiller";
