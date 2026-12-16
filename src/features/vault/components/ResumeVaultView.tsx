@@ -1,7 +1,7 @@
 import { FileText } from "lucide-react";
 import { useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
-import { Button, Modal, Switch, Toast } from "../../../components/ui";
+import { Button, Modal, Switch, Toast, type ToastVariant } from "../../../components/ui";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
 import { blobVault, localStore } from "../../../core/storage";
 import {
@@ -34,9 +34,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		diff: ProfileDiffResult;
 		step: "prompt" | "review";
 	} | null>(null);
-	const [toast, setToast] = useState<{ message: string; variant: "success" | "danger" } | null>(
-		null,
-	);
+	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 
 	const handleFileSelected = async (file: File) => {
 		setLoading(true);
@@ -58,6 +56,9 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				if (diff.isPopulatedProfile && diff.hasChanges) {
 					await localStore.setProfile(nextProfile);
 					onProfileChange(nextProfile);
+					if (parsed.aiWarning) {
+						setToast({ message: parsed.aiWarning, variant: "warning" });
+					}
 					setPendingDiff({
 						variantName: parsed.variant.name,
 						profilePatch: parsed.profilePatch,
@@ -93,7 +94,14 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 
 			await localStore.setProfile(nextProfile);
 			onProfileChange(nextProfile);
-			setToast({ message: `Added "${parsed.variant.name}" to Resume Vault.`, variant: "success" });
+			if (parsed.aiWarning) {
+				setToast({ message: parsed.aiWarning, variant: "warning" });
+			} else {
+				setToast({
+					message: `Added "${parsed.variant.name}" to Resume Vault.`,
+					variant: "success",
+				});
+			}
 		} catch (err) {
 			setToast({
 				message: err instanceof Error ? err.message : "Failed to parse resume file.",
@@ -231,7 +239,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		<div className="space-y-5">
 			<PageHeader
 				title="Resume Vault"
-				subtitle="Manage role-tailored resumes and attached PDFs stored locally in IndexedDB."
+				subtitle="Manage role-tailored resumes and attached PDFs saved privately on this device."
 			/>
 
 			{toast ? (
@@ -280,7 +288,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			<ConfirmDialog
 				open={pendingDelete !== null}
 				title="Delete Resume Variant"
-				message={`Delete "${pendingDelete?.name ?? ""}" and its stored PDF blob? This cannot be undone.`}
+				message={`Delete "${pendingDelete?.name ?? ""}" and its attached PDF file? This cannot be undone.`}
 				confirmLabel="Delete"
 				onConfirm={handleConfirmDelete}
 				onCancel={() => setPendingDelete(null)}

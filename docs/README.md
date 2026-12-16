@@ -18,7 +18,7 @@ Repository reference documentation directory holding PipoApply's UI design syste
 
 ## Side Effects
 
-- None. Files in `docs/` are not read by `vite.config.ts`, `scripts/compile-extension.cjs`, or the Chrome MV3 runtime.
+- None. Files in `docs/` are not read by `vite.config.ts`, `scripts/compile-extension.js`, or the Chrome MV3 runtime.
 
 ## Verification
 

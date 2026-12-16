@@ -47,6 +47,7 @@ function makeDetectedField(overrides: Partial<DetectedField> = {}): DetectedFiel
 		frameId: 0,
 		name: "start_date",
 		id: "start_date",
+		automationId: "",
 		label: "Start Date",
 		normalizedLabel: "start date",
 		placeholder: "",
@@ -384,19 +385,22 @@ describe("protocol schema, history logging gating, and SidePanelApp toast consol
 	});
 
 	test("shouldAutoLogApplication suppresses history logging on cancelled, captcha, missing required fields, or zero fills", async () => {
-		const hadWindow = "window" in globalThis && globalThis.window !== undefined;
 		const prevWindow = globalThis.window;
 		const prevDocument = globalThis.document;
+		const needsDom = typeof globalThis.document === "undefined";
+		const tempWin = needsDom
+			? new Window({ url: "https://boards.greenhouse.io/acme/jobs/1" })
+			: null;
+		if (tempWin) {
+			Object.assign(globalThis, { window: tempWin, document: tempWin.document });
+		}
 		const loadContentModule = async () => {
-			if (!hadWindow) {
-				const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/1" });
-				Object.assign(globalThis, { window: win, document: win.document });
-			}
 			try {
 				return await import("../../src/entrypoints/content");
 			} finally {
-				if (!hadWindow) {
+				if (tempWin) {
 					Object.assign(globalThis, { window: prevWindow, document: prevDocument });
+					await tempWin.close();
 				}
 			}
 		};

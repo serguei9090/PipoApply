@@ -285,7 +285,7 @@ export function AiProvidersView({
 		<div className="space-y-5">
 			<PageHeader
 				title="AI Providers"
-				subtitle="Optional BYOK or local LLM configuration for open-ended application questions."
+				subtitle="Connect your own AI provider key or local model to draft open-ended application answers."
 			/>
 
 			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
@@ -297,10 +297,10 @@ export function AiProvidersView({
 						aria-hidden="true"
 					/>
 					<p>
-						<strong className="text-ink">Local-only key storage:</strong> Your API keys and
-						endpoints are saved strictly in <code className="font-mono">chrome.storage.local</code>{" "}
-						on this device. PipoApply has no backend server and only calls your selected provider
-						when you click <span className="font-medium text-[var(--color-ai)]">Ask Pipo</span>.
+						<strong className="text-ink">Saved privately on this device:</strong> Your personal API
+						keys and provider settings are stored only in your browser on this device. PipoApply has
+						no backend server and only contacts your selected provider when you click{" "}
+						<span className="font-medium text-[var(--color-ai)]">Ask Pipo</span>.
 					</p>
 				</div>
 			</Card>
