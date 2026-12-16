@@ -40,7 +40,13 @@ export {
 	detectCaptchaOrLoginWall,
 	distillDom,
 	type GateDetectionResult,
+	isComboboxElement,
 	normalizeLabel,
+	type ReadComboboxValueOptions,
+	type ReadFieldValueOptions,
+	readComboboxValue,
+	readFieldValue,
+	readRadioGroupValue,
 } from "./domDistiller";
 export {
 	attachPdfFromBase64,

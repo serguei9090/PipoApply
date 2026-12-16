@@ -4,6 +4,8 @@ import {
 	distillDom,
 	fillCombobox,
 	fillForm,
+	isComboboxElement,
+	readFieldValue,
 	setNativeValue,
 	watchForConfirmation,
 } from "../core/engine";
@@ -44,90 +46,6 @@ function focusElementBySelector(selector?: string): boolean {
 	} catch {
 		return false;
 	}
-}
-
-function isComboboxElement(el: HTMLElement): boolean {
-	return el.getAttribute("role") === "combobox" || el.closest('[role="combobox"]') !== null;
-}
-
-function extractComboboxValue(el: HTMLElement): string {
-	const combobox =
-		el.getAttribute("role") === "combobox"
-			? el
-			: (el.closest<HTMLElement>('[role="combobox"]') ?? el);
-	const container =
-		combobox.closest<HTMLElement>(
-			'.select__control, [class*="select__control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"]',
-		) ??
-		combobox.parentElement?.parentElement ??
-		combobox.parentElement;
-
-	if (container) {
-		const singleValueEl = container.querySelector<HTMLElement>(
-			'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"]',
-		);
-		const singleValueText = singleValueEl?.textContent?.trim();
-		if (
-			singleValueText &&
-			!/^(?:select\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i.test(singleValueText)
-		) {
-			return singleValueText;
-		}
-	}
-
-	if (combobox instanceof HTMLInputElement) {
-		return combobox.value.trim();
-	}
-	return combobox.textContent?.trim() ?? "";
-}
-
-function extractElementValue(el: HTMLElement): string {
-	if (isComboboxElement(el)) {
-		return extractComboboxValue(el);
-	}
-	if (el instanceof HTMLSelectElement) {
-		return el.options[el.selectedIndex]?.text?.trim() || el.value.trim();
-	}
-	if (el instanceof HTMLInputElement) {
-		if (el.type === "radio") {
-			const group = el.name
-				? Array.from(
-						document.querySelectorAll<HTMLInputElement>(
-							`input[type="radio"][name="${CSS.escape(el.name)}"]`,
-						),
-					)
-				: [el];
-			const checked = group.find((r) => r.checked);
-			if (!checked) return "";
-			if (checked.id) {
-				const lbl = document.querySelector<HTMLLabelElement>(
-					`label[for="${CSS.escape(checked.id)}"]`,
-				);
-				const lblText = lbl?.textContent?.trim();
-				if (lblText) return lblText;
-			}
-			return checked.closest("label")?.textContent?.trim() || checked.value.trim();
-		}
-		if (el.type === "checkbox") {
-			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
-			if (yesnoGroup) {
-				const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
-				if (pressed) {
-					return (
-						pressed.textContent?.trim() ||
-						(pressed.getAttribute("data-option") === "yes" ? "Yes" : "No")
-					);
-				}
-				return "";
-			}
-			return el.checked ? "Yes" : "No";
-		}
-		return el.value.trim();
-	}
-	if (el instanceof HTMLTextAreaElement) {
-		return el.value.trim();
-	}
-	return "";
 }
 
 /** Sets a single field's value from the Side Panel (text, textarea, select, radio group, combobox). */
@@ -523,7 +441,12 @@ export function initContentScript(): void {
 				let value = "";
 				try {
 					const el = document.querySelector<HTMLElement>(readMsg.selector);
-					value = el ? extractElementValue(el) : "";
+					value = el
+						? readFieldValue(el, {
+								checkboxFormat: "yesNo",
+								comboboxTextFallback: true,
+							})
+						: "";
 				} catch {
 					value = "";
 				}
