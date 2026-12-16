@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import {
 	applyFieldMetadata,
 	distillDom,
@@ -21,7 +20,6 @@ import {
 	DetectedFieldSchema,
 	type DictionaryEntry,
 } from "../../src/core/schema";
-import { ContentOverlayController } from "../../src/entrypoints/contentOverlay";
 import {
 	FieldAssistantCard,
 	isCustomAssistantField,
@@ -246,6 +244,7 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 		const { win, cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
 
+		const { createRoot } = await import("react-dom/client");
 		const container = win.document.createElement("div");
 		win.document.body.appendChild(container);
 		const root = createRoot(container as unknown as HTMLElement);
@@ -358,6 +357,7 @@ describe("ContentOverlayController unified count and dismissal persistence", () 
 		const { cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
 
+		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
 		const overlay = new ContentOverlayController({
 			onJumpToField: () => {},
 		});

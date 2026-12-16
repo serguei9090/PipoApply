@@ -8,10 +8,14 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 ## Interface (Repository Blueprint)
 
-| Directory | Contract | Purpose |
+| Path | Contract | Purpose |
 | :--- | :--- | :--- |
 | `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.cjs`). |
-| `src/` | [src/README.md](./src/README.md) | Core engine, 3-layer React/Tailwind UI, domain features, and MV3 entrypoints. |
+| `src/` | [src/README.md](./src/README.md) | Core engine, 3-layer React/Tailwind UI, design tokens (`styles/`), domain features, and MV3 entrypoints. |
+| `tests/` | [tests/README.md](./tests/README.md) | Bun unit test suite (`tests/unit/`) and deterministic ATS HTML fixtures (`tests/fixtures/`). |
+| `.github/workflows/` | [.github/workflows/README.md](./.github/workflows/README.md) | GitHub Actions CI (`ci.yml`) and tagged MV3 release packaging/attestation (`release.yml`). |
+| `docs/` | [docs/README.md](./docs/README.md) | Design system specification and historical architecture documents (`docs/designs/`). |
+| `AGENTS.md` | [AGENTS.md](./AGENTS.md) | Canonical contributor and AI agent guidelines (prerequisites, verification, formatting, and EGM v0.2.0 rules). |
 
 ## Invariants
 
@@ -27,14 +31,20 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 ## Verification
 
-> **Prerequisites:** Bun `1.4.5` (pinned in [`.bun-version`](./.bun-version)) and Node.js `22+` (required by `scripts/compile-extension.cjs`).
+> **Prerequisites:** Bun `1.4.5` (pinned in [`.bun-version`](./.bun-version)) and Node.js `22+` (required alongside Bun by `scripts/compile-extension.cjs` for MV3 extension builds).
 
 ```bash
 bun install --frozen-lockfile
 bun test
 bun run lint
+bun run format
 bun run build:extension
 ```
+
+- `bun test` — Runs the Bun unit test suite (`tests/unit/`).
+- `bun run lint` — Executes strict TypeScript typechecking (`tsc --noEmit`).
+- `bun run format` — Formats and checks code with Biome (`biome check --write .`, configured in [`biome.json`](./biome.json)).
+- `bun run build:extension` — Compiles the Chrome MV3 bundle into `dist/` and generates `dist/manifest.json`.
 
 ## Quickstart (Load Unpacked in Chrome)
 
@@ -58,8 +68,10 @@ gh attestation verify pipoapply-v<version>-mv3.zip --repo serguei9090/PipoApply
 
 ### Option 2: Build Locally from Source
 
+Requires Bun `1.4.5` and Node.js `22+`:
+
 ```bash
-bun install
+bun install --frozen-lockfile
 bun run build:extension
 ```
 
