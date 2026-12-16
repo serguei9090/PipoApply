@@ -615,7 +615,16 @@ export async function fillForm(
 				});
 			}
 		} else if (field.kind === "checkbox") {
-			setCheckboxValue(el as HTMLInputElement, parseBooleanString(valueToApply));
+			const boolVal = parseBooleanString(valueToApply);
+			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+			const yesnoBtn = yesnoGroup?.querySelector<HTMLElement>(
+				`button[data-option="${boolVal ? "yes" : "no"}"]`,
+			);
+			if (yesnoBtn) {
+				yesnoBtn.click();
+			} else {
+				setCheckboxValue(el as HTMLInputElement, boolVal);
+			}
 			filledCount += 1;
 			outcomes.push({
 				fieldId: field.fieldId,

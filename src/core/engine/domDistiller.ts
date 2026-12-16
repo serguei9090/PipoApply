@@ -326,6 +326,14 @@ export function readComboboxValue(el: Element): string {
 
 function getCurrentValue(el: Element, kind: FieldKind): string {
 	if (kind === "checkbox") {
+		const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+		if (yesnoGroup) {
+			const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
+			if (pressed) {
+				return pressed.textContent?.trim() || pressed.getAttribute("data-option") || "true";
+			}
+			return "";
+		}
 		return (el as HTMLInputElement).checked ? "true" : "";
 	}
 	if (kind === "file") {

@@ -90,6 +90,17 @@ function extractElementValue(el: HTMLElement): string {
 	}
 	if (el instanceof HTMLInputElement) {
 		if (el.type === "checkbox") {
+			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+			if (yesnoGroup) {
+				const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
+				if (pressed) {
+					return (
+						pressed.textContent?.trim() ||
+						(pressed.getAttribute("data-option") === "yes" ? "Yes" : "No")
+					);
+				}
+				return "";
+			}
 			return el.checked ? "Yes" : "No";
 		}
 		return el.value.trim();
@@ -235,15 +246,23 @@ export function initContentScript(): void {
 	};
 
 	const schedulePushScan = (event?: Event) => {
-		if (
-			!isFilling &&
-			event &&
-			event.isTrusted &&
-			(event.type === "input" || event.type === "change")
-		) {
-			const field = findFieldForElement(event.target);
-			if (field) {
-				pendingEditedFieldId = field.fieldId;
+		if (!isFilling && event && event.isTrusted) {
+			if (event.type === "input" || event.type === "change") {
+				const field = findFieldForElement(event.target);
+				if (field) {
+					pendingEditedFieldId = field.fieldId;
+				}
+			} else if (event.type === "click" && event.target instanceof HTMLElement) {
+				const yesnoGroup = event.target.closest(
+					'.ashby-application-form-input-yesno, [class*="yesno"]',
+				);
+				const yesnoInput = yesnoGroup?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+				if (yesnoInput) {
+					const field = findFieldForElement(yesnoInput);
+					if (field) {
+						pendingEditedFieldId = field.fieldId;
+					}
+				}
 			}
 		}
 		if (scanPushTimer !== null) {
