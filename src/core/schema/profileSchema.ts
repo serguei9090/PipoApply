@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const SCHEMA_VERSION = 1 as const;
+export const SCHEMA_VERSION = 2 as const;
 
 export const PersonalInfoSchema = z.object({
 	firstName: z.string().default(""),
@@ -12,7 +12,7 @@ export const PersonalInfoSchema = z.object({
 	location: z.string().default(""),
 	city: z.string().default(""),
 	state: z.string().default(""),
-	country: z.string().default("United States"),
+	country: z.string().default(""),
 	postalCode: z.string().default(""),
 	linkedinUrl: z.string().default(""),
 	githubUrl: z.string().default(""),
@@ -21,12 +21,12 @@ export const PersonalInfoSchema = z.object({
 });
 
 export const WorkAuthorizationSchema = z.object({
-	authorizedInUS: z.boolean().default(true),
-	requiresSponsorship: z.boolean().default(false),
+	authorizedInUS: z.boolean().nullable().default(null),
+	requiresSponsorship: z.boolean().nullable().default(null),
 	visaStatus: z.string().default(""),
-	willingToRelocate: z.boolean().default(false),
+	willingToRelocate: z.boolean().nullable().default(null),
 	remotePreference: z.enum(["remote", "hybrid", "onsite", "any"]).default("remote"),
-	noticePeriod: z.string().default("2 weeks"),
+	noticePeriod: z.string().default(""),
 	salaryExpectation: z.string().default(""),
 });
 
@@ -61,11 +61,11 @@ export const EeoInfoSchema = z.object({
 });
 
 export const ApplicationDefaultsSchema = z.object({
-	referralSource: z.string().default("LinkedIn"),
+	referralSource: z.string().default(""),
 	salaryExpectation: z.string().default(""),
-	underNonCompete: z.boolean().default(false),
-	previouslyEmployed: z.boolean().default(false),
-	referredBy: z.string().default("N/A"),
+	underNonCompete: z.boolean().nullable().default(null),
+	previouslyEmployed: z.boolean().nullable().default(null),
+	referredBy: z.string().default(""),
 });
 
 export const ResumeVariantSchema = z.object({
@@ -88,6 +88,7 @@ export const ResumeVariantSchema = z.object({
 
 export const CandidateProfileSchema = z.object({
 	schemaVersion: z.literal(SCHEMA_VERSION).default(SCHEMA_VERSION),
+	onboardingCompleted: z.boolean().default(false),
 	personal: PersonalInfoSchema.default({}),
 	workAuthorization: WorkAuthorizationSchema.default({}),
 	experience: z.array(ExperienceEntrySchema).default([]),

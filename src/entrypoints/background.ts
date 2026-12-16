@@ -27,6 +27,7 @@ import {
 	type TestAiConnectionMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
+import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
@@ -86,8 +87,9 @@ function configureSidePanelBehavior(): void {
 	});
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
 	configureSidePanelBehavior();
+	void handleExtensionInstalled(details);
 });
 
 configureSidePanelBehavior();

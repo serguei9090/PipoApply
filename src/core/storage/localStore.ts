@@ -39,8 +39,45 @@ export interface StorageBackend {
 
 type MigratorFn = (raw: Record<string, unknown>) => Record<string, unknown>;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function migrateProfileV1ToV2(raw: Record<string, unknown>): Record<string, unknown> {
+	const personal = isPlainRecord(raw.personal) ? raw.personal : {};
+	const workAuthorization = isPlainRecord(raw.workAuthorization) ? raw.workAuthorization : {};
+	const applicationDefaults = isPlainRecord(raw.applicationDefaults) ? raw.applicationDefaults : {};
+
+	return {
+		...raw,
+		// Existing v1 profiles bypass the first-install onboarding wizard automatically.
+		onboardingCompleted:
+			typeof raw.onboardingCompleted === "boolean" ? raw.onboardingCompleted : true,
+		personal: {
+			country: "United States",
+			...personal,
+		},
+		workAuthorization: {
+			authorizedInUS: true,
+			requiresSponsorship: false,
+			willingToRelocate: false,
+			noticePeriod: "2 weeks",
+			...workAuthorization,
+		},
+		applicationDefaults: {
+			referralSource: "LinkedIn",
+			underNonCompete: false,
+			previouslyEmployed: false,
+			referredBy: "N/A",
+			...applicationDefaults,
+		},
+	};
+}
+
 const MIGRATORS: Partial<Record<StorageKey, Record<number, MigratorFn>>> = {
-	// Future schema migrations (e.g., 1 -> 2) register here per root key.
+	profile: {
+		1: migrateProfileV1ToV2,
+	},
 };
 
 function getSchemaForKey<K extends StorageKey>(key: K) {

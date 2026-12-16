@@ -635,15 +635,20 @@ describe("confirmationWatcher", () => {
 });
 
 describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
-	test("provides backward-compatible schema defaults for preferredName and applicationDefaults", () => {
+	test("provides safe empty/null schema defaults for preferredName and applicationDefaults", () => {
 		const parsed = CandidateProfileSchema.parse({});
 		expect(parsed.personal.preferredName).toBe("");
+		expect(parsed.personal.country).toBe("");
+		expect(parsed.workAuthorization.noticePeriod).toBe("");
+		expect(parsed.workAuthorization.authorizedInUS).toBeNull();
+		expect(parsed.workAuthorization.requiresSponsorship).toBeNull();
+		expect(parsed.workAuthorization.willingToRelocate).toBeNull();
 		expect(parsed.applicationDefaults).toEqual({
-			referralSource: "LinkedIn",
+			referralSource: "",
 			salaryExpectation: "",
-			underNonCompete: false,
-			previouslyEmployed: false,
-			referredBy: "N/A",
+			underNonCompete: null,
+			previouslyEmployed: null,
+			referredBy: "",
 		});
 	});
 
@@ -661,12 +666,12 @@ describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
 		});
 
 		expect(resolveProfileValue("preferredName", profile)).toBe("Cinthya");
-		expect(resolveProfileValue("location", profile)).toBe("Miami, FL, United States");
-		expect(resolveProfileValue("referralSource", profile)).toBe("LinkedIn");
+		expect(resolveProfileValue("location", profile)).toBe("Miami, FL");
+		expect(resolveProfileValue("referralSource", profile)).toBeNull();
 		expect(resolveProfileValue("salaryExpectation", profile)).toBe("$115,000");
-		expect(resolveProfileValue("underNonCompete", profile)).toBe("No");
-		expect(resolveProfileValue("previouslyEmployed", profile)).toBe("No");
-		expect(resolveProfileValue("referredBy", profile)).toBe("N/A");
+		expect(resolveProfileValue("underNonCompete", profile)).toBeNull();
+		expect(resolveProfileValue("previouslyEmployed", profile)).toBeNull();
+		expect(resolveProfileValue("referredBy", profile)).toBeNull();
 
 		const customized = CandidateProfileSchema.parse({
 			personal: {
@@ -735,6 +740,7 @@ describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
 				lastName: "Rodriguez",
 				city: "Miami",
 				state: "FL",
+				country: "United States",
 			},
 			applicationDefaults: {
 				referralSource: "LinkedIn",

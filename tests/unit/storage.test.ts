@@ -23,7 +23,10 @@ describe("localStore", () => {
 		const queue = await store.getQueueState();
 
 		expect(profile.schemaVersion).toBe(SCHEMA_VERSION);
-		expect(profile.personal.country).toBe("United States");
+		expect(profile.onboardingCompleted).toBe(false);
+		expect(profile.personal.country).toBe("");
+		expect(profile.workAuthorization.authorizedInUS).toBeNull();
+		expect(profile.workAuthorization.requiresSponsorship).toBeNull();
 		expect(dict.entries).toEqual([]);
 		expect(history.entries).toEqual([]);
 		expect(settings.theme).toBe("system");
