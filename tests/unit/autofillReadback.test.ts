@@ -4,6 +4,7 @@ import {
 	computeCompletionStatus,
 	fillCombobox,
 	fillForm,
+	shouldAutoLogApplication,
 	valuesMatchAfterFill,
 } from "../../src/core/engine";
 import {
@@ -16,7 +17,6 @@ import {
 	type DetectedField,
 	type DictionaryEntry,
 } from "../../src/core/schema";
-import { shouldAutoLogApplication } from "../../src/entrypoints/content";
 import { buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
 
 function makeProfile(overrides: Partial<CandidateProfile> = {}): CandidateProfile {
