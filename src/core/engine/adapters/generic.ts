@@ -31,7 +31,7 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{
 		key: "authorizedInUS",
 		pattern:
-			/\b(authorized[\s_-]*to[\s_-]*work|work[\s_-]*authorization|legally[\s_-]*authorized)\b/i,
+			/\b(authorized[\s_-]*to[\s_-]*work|work[\s_-]*authorization|legally[\s_-]*authorized|eligible[\s_-]*to[\s_-]*work)\b/i,
 	},
 	{ key: "visaStatus", pattern: /\b(visa[\s_-]*status|immigration[\s_-]*status)\b/i },
 	{ key: "willingToRelocate", pattern: /\b(relocat(e|ion))\b/i },
