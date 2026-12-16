@@ -1,8 +1,10 @@
 # PipoApply — Local-First Chrome MV3 Resume Autofill & Job Application Extension
 
+> **Historical Snapshot:** This document is a pre-build architectural brief preserved for design rationale and historical context. Live repository structure and runtime contracts are governed by [`README.md`](./README.md) and [`src/README.md`](./src/README.md). Notable drifts from this snapshot include `src/features/autofill/` and `src/features/aggregator/`, which were not shipped, and the move of custom-field save/AI actions into the Side Panel rather than inline page chips.
+
 * **Author:** serguei9090
 * **Date:** 2026-12-15
-* **Review Note:** Synthesized across all 7 Goldfish lenses (`egm-design`, `egm-codebase-details`, `egm-zoom-out`, `egm-comprehension`, `egm-implementation-readiness`, `egm-structural`, `egm-inventive-catalyst`) by `egm-synthesizer` in-process (subagent nesting unavailable in this harness), grounded against `d:\Downloads\extension_architecture_specification.md` and `I:\01-Master_Code\Apps\AI-Bookmark-Manager` (read-only reference).
+* **Review Note:** Synthesized across all 7 Goldfish lenses (`egm-design`, `egm-codebase-details`, `egm-zoom-out`, `egm-comprehension`, `egm-implementation-readiness`, `egm-structural`, `egm-inventive-catalyst`) by `egm-synthesizer` in-process (subagent nesting unavailable in this harness), grounded against the external extension architecture specification and the `AI-Bookmark-Manager` reference project (read-only reference).
 
 ---
 
@@ -63,7 +65,7 @@ Greenhouse, Lever, and Ashby forms are frequently embedded inside cross-origin `
 * **Reconciled Repo Layout:**
   * `src/core/` — pure schemas (`Zod`), storage, messaging protocol, AI adapters, ATS adapters (`adapters/{greenhouse,lever,ashby,generic}.ts`), zero React imports.
   * `src/components/ui/` & `src/components/common/` — 3-layer shared React primitives and composites.
-  * `src/features/<feature>/` — vertical slices (`vault/`, `profile/`, `dictionary/`, `history/`, `autofill/`, `ai/`, `queue/`, `aggregator/`).
+  * `src/features/<feature>/` — vertical slices (`vault/`, `profile/`, `dictionary/`, `history/`, `autofill/` *(not shipped)*, `ai/`, `queue/`, `aggregator/` *(not shipped)*).
   * `src/entrypoints/` — thin shells (`sidepanel/`, `dashboard/`, `background.ts`, `content.ts`, `contentOverlay.tsx`).
   * `src/styles/tokens.css` — single color & design-token source of truth.
 
