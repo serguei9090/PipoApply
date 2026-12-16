@@ -250,6 +250,7 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 	test("renders uncertain fills at top with Confirm/Edit, required file with Jump to field, and decrements on Confirm", async () => {
 		const { win, cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
+		const { createRoot } = await import("react-dom/client");
 
 		const { createRoot } = await import("react-dom/client");
 		const container = win.document.createElement("div");
@@ -364,6 +365,7 @@ describe("ContentOverlayController unified count and dismissal persistence", () 
 	test("displays unified attention count and stays hidden after Dismiss across subsequent updates", async () => {
 		const { cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
+		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
 
 		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
 		const overlay = new ContentOverlayController({
