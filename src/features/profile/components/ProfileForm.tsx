@@ -1,7 +1,24 @@
-import { RotateCcw, Save } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle, RefreshCw, RotateCcw, Save } from "lucide-react";
+import {
+	forwardRef,
+	useCallback,
+	useEffect,
+	useImperativeHandle,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { ZodError } from "zod";
 import { PageHeader } from "../../../components/common";
-import { Button, Card, Input, Select, Switch, Toast } from "../../../components/ui";
+import {
+	Button,
+	Card,
+	Input,
+	Select,
+	Switch,
+	Toast,
+	type ToastVariant,
+} from "../../../components/ui";
 import type {
 	ApplicationDefaults,
 	CandidateProfile,
@@ -13,9 +30,19 @@ import { EducationList } from "./EducationList";
 import { EeoSection } from "./EeoSection";
 import { ExperienceList } from "./ExperienceList";
 
+export interface ProfileFormHandle {
+	save: () => Promise<boolean>;
+}
+
 export interface ProfileFormProps {
 	profile: CandidateProfile;
 	onSaved: (next: CandidateProfile) => void;
+	onDirtyChange?: (isDirty: boolean) => void;
+}
+
+interface ToastState {
+	message: string;
+	variant: ToastVariant;
 }
 
 const REMOTE_OPTIONS = [
@@ -25,19 +52,73 @@ const REMOTE_OPTIONS = [
 	{ value: "any", label: "Any" },
 ];
 
-export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
+function formatSaveError(error: unknown): string {
+	if (error instanceof ZodError) {
+		return "Some profile fields are invalid. Please review your entries and try saving again.";
+	}
+	if (error instanceof Error && /quota/i.test(error.message)) {
+		return "Browser storage is full. Free up space and try saving your profile again.";
+	}
+	return "Couldn't save your profile. Your edits are still here — please try again.";
+}
+
+export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(function ProfileForm(
+	{ profile, onSaved, onDirtyChange },
+	ref,
+) {
 	const [draft, setDraft] = useState<CandidateProfile>(profile);
 	const [saving, setSaving] = useState(false);
-	const [toast, setToast] = useState<string | null>(null);
+	const [toast, setToast] = useState<ToastState | null>(null);
+	const [hasExternalUpdate, setHasExternalUpdate] = useState(false);
+
+	const draftRef = useRef<CandidateProfile>(draft);
+	draftRef.current = draft;
+	const lastSyncedProfileRef = useRef<CandidateProfile>(profile);
 
 	useEffect(() => {
-		setDraft(profile);
+		const nextSerialized = JSON.stringify(profile);
+		const lastSyncedSerialized = JSON.stringify(lastSyncedProfileRef.current);
+		const draftSerialized = JSON.stringify(draftRef.current);
+
+		if (nextSerialized === lastSyncedSerialized) {
+			return;
+		}
+
+		const wasDirty = draftSerialized !== lastSyncedSerialized;
+		if (!wasDirty || nextSerialized === draftSerialized) {
+			setDraft(profile);
+			lastSyncedProfileRef.current = profile;
+			setHasExternalUpdate(false);
+			return;
+		}
+
+		setHasExternalUpdate(true);
 	}, [profile]);
 
 	const isDirty = useMemo(
 		() => JSON.stringify(draft) !== JSON.stringify(profile),
 		[draft, profile],
 	);
+
+	useEffect(() => {
+		onDirtyChange?.(isDirty);
+	}, [isDirty, onDirtyChange]);
+
+	useEffect(() => {
+		return () => {
+			onDirtyChange?.(false);
+		};
+	}, [onDirtyChange]);
+
+	useEffect(() => {
+		if (!isDirty) return;
+		const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+			event.preventDefault();
+			event.returnValue = "";
+		};
+		window.addEventListener("beforeunload", handleBeforeUnload);
+		return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+	}, [isDirty]);
 
 	const updatePersonal = (patch: Partial<PersonalInfo>) => {
 		setDraft((prev) => {
@@ -63,16 +144,42 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 		}));
 	};
 
-	const handleSave = async () => {
+	const handleReloadExternalProfile = () => {
+		setDraft(profile);
+		lastSyncedProfileRef.current = profile;
+		setHasExternalUpdate(false);
+	};
+
+	const handleKeepEditing = () => {
+		lastSyncedProfileRef.current = profile;
+		setHasExternalUpdate(false);
+	};
+
+	const handleSave = useCallback(async (): Promise<boolean> => {
+		const currentDraft = draftRef.current;
 		setSaving(true);
 		try {
-			await localStore.setProfile(draft);
-			onSaved(draft);
-			setToast("Profile saved locally.");
+			await localStore.setProfile(currentDraft);
+			lastSyncedProfileRef.current = currentDraft;
+			setHasExternalUpdate(false);
+			onSaved(currentDraft);
+			setToast({ message: "Profile saved locally.", variant: "success" });
+			return true;
+		} catch (error) {
+			setToast({ message: formatSaveError(error), variant: "danger" });
+			return false;
 		} finally {
 			setSaving(false);
 		}
-	};
+	}, [onSaved]);
+
+	useImperativeHandle(
+		ref,
+		() => ({
+			save: handleSave,
+		}),
+		[handleSave],
+	);
 
 	return (
 		<div className="space-y-5">
@@ -85,14 +192,50 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 						size="sm"
 						disabled={saving}
 						leftIcon={<Save className="h-3.5 w-3.5" />}
-						onClick={handleSave}
+						onClick={() => {
+							void handleSave();
+						}}
 					>
 						{saving ? "Saving..." : "Save Profile"}
 					</Button>
 				}
 			/>
 
-			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
+			{toast ? (
+				<Toast
+					message={toast.message}
+					variant={toast.variant}
+					durationMs={toast.variant === "danger" ? 0 : 3500}
+					onDismiss={() => setToast(null)}
+				/>
+			) : null}
+
+			{hasExternalUpdate ? (
+				<output
+					aria-live="polite"
+					className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3.5 py-2.5 text-xs text-[var(--color-warning)]"
+				>
+					<div className="flex items-center gap-2 min-w-0">
+						<AlertTriangle className="h-4 w-4 shrink-0" />
+						<span className="font-medium">
+							Profile data was updated in the background. Your unsaved edits are still intact.
+						</span>
+					</div>
+					<div className="flex items-center gap-2 shrink-0">
+						<Button
+							variant="secondary"
+							size="sm"
+							leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+							onClick={handleReloadExternalProfile}
+						>
+							Reload latest
+						</Button>
+						<Button variant="ghost" size="sm" onClick={handleKeepEditing}>
+							Keep editing
+						</Button>
+					</div>
+				</output>
+			) : null}
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Personal Information</h2>}>
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -275,8 +418,7 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 			<EeoSection eeo={draft.eeo} onChange={(eeo) => setDraft((prev) => ({ ...prev, eeo }))} />
 
 			{isDirty ? (
-				<div
-					role="status"
+				<output
 					aria-live="polite"
 					className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-brand/40 bg-surface px-4 py-3 shadow-[var(--shadow-overlay)]"
 				>
@@ -286,7 +428,7 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 							variant="secondary"
 							size="sm"
 							leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
-							onClick={() => setDraft(profile)}
+							onClick={handleReloadExternalProfile}
 						>
 							Reset
 						</Button>
@@ -295,13 +437,15 @@ export function ProfileForm({ profile, onSaved }: ProfileFormProps) {
 							size="sm"
 							disabled={saving}
 							leftIcon={<Save className="h-3.5 w-3.5" />}
-							onClick={handleSave}
+							onClick={() => {
+								void handleSave();
+							}}
 						>
 							{saving ? "Saving..." : "Save Profile"}
 						</Button>
 					</div>
-				</div>
+				</output>
 			) : null}
 		</div>
 	);
-}
+});
