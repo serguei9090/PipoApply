@@ -38,6 +38,7 @@ export const DetectedFieldSchema = z.object({
 	frameId: z.number().int().default(0),
 	name: z.string().default(""),
 	id: z.string().default(""),
+	automationId: z.string().default(""),
 	label: z.string().default(""),
 	normalizedLabel: z.string().default(""),
 	placeholder: z.string().default(""),

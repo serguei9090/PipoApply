@@ -63,10 +63,14 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	},
 	{ key: "visaStatus", pattern: /\b(visa[\s_-]*status|immigration[\s_-]*status)\b/i },
 	{ key: "willingToRelocate", pattern: /\b(relocat(e|ion))\b/i },
-	{ key: "remotePreference", pattern: /\b(remote[\s_-]*preference|work[\s_-]*arrangement)\b/i },
+	{
+		key: "remotePreference",
+		pattern: /\b(remote[\s_-]*preference|work[\s_-]*preference|work[\s_-]*arrangement)\b/i,
+	},
 	{
 		key: "noticePeriod",
-		pattern: /\b(notice[\s_-]*period|start[\s_-]*date|when[\s_-]*can[\s_-]*you[\s_-]*start)\b/i,
+		pattern:
+			/\b(notice[\s_-]*period|(?:earliest|available)[\s_-]*start[\s_-]*date|when[\s_-]*can[\s_-]*you[\s_-]*start)\b/i,
 	},
 	{ key: "salaryExpectation", pattern: /\b(salary|compensation|pay[\s_-]*expectation)\b/i },
 	{

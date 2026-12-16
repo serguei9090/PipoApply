@@ -517,6 +517,7 @@ describe("backgroundQueueOrchestrator integration", () => {
 						fieldId: "f1",
 						frameId: 0,
 						id: "f1",
+						automationId: "",
 						selector: "#work-auth",
 						kind: "select",
 						label: "Work Authorization",

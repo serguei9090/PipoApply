@@ -61,8 +61,11 @@ function setupDomGlobals(): { win: Window; cleanup: () => void } {
 		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
 		window: globalThis.window,
 		document: globalThis.document,
+		navigator: globalThis.navigator,
 		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
 		Node: globalThis.Node,
+		Event: globalThis.Event,
 		CSSStyleSheet: globalThis.CSSStyleSheet,
 		matchMedia: globalThis.matchMedia,
 	};
@@ -71,8 +74,11 @@ function setupDomGlobals(): { win: Window; cleanup: () => void } {
 		IS_REACT_ACT_ENVIRONMENT: true,
 		window: win,
 		document: win.document,
+		navigator: win.navigator,
 		HTMLElement: win.HTMLElement,
+		HTMLInputElement: win.HTMLInputElement,
 		Node: win.Node,
+		Event: win.Event,
 		CSSStyleSheet: win.CSSStyleSheet,
 		matchMedia: () => ({
 			matches: false,
@@ -244,7 +250,6 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 	test("renders uncertain fills at top with Confirm/Edit, required file with Jump to field, and decrements on Confirm", async () => {
 		const { win, cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
-
 		const { createRoot } = await import("react-dom/client");
 		const container = win.document.createElement("div");
 		win.document.body.appendChild(container);
@@ -357,7 +362,6 @@ describe("ContentOverlayController unified count and dismissal persistence", () 
 	test("displays unified attention count and stays hidden after Dismiss across subsequent updates", async () => {
 		const { cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
-
 		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
 		const overlay = new ContentOverlayController({
 			onJumpToField: () => {},

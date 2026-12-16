@@ -249,15 +249,22 @@ export const workdayAdapter: AtsAdapter = {
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		for (const candidate of [field.id, field.name]) {
+		for (const candidate of [field.automationId, field.id, field.name]) {
 			if (!candidate) continue;
 			const resolved = resolveWorkdayAutomationId(candidate);
 			if (resolved) return resolved;
 		}
 
 		// Workday date inputs often have generic IDs (e.g. dateSectionMonth-input) with semantic labels
-		if (field.kind === "date" || /datesection/i.test(`${field.id} ${field.name}`)) {
-			if (/\b(start\s+date|availab|notice)\b/i.test(field.normalizedLabel || field.label)) {
+		if (
+			field.kind === "date" ||
+			/datesection/i.test(`${field.automationId ?? ""} ${field.id} ${field.name}`)
+		) {
+			if (
+				/\b((?:earliest|available)\s+start\s+date|availab|notice)\b/i.test(
+					field.normalizedLabel || field.label,
+				)
+			) {
 				return "noticePeriod";
 			}
 		}
@@ -266,7 +273,7 @@ export const workdayAdapter: AtsAdapter = {
 	},
 
 	resolveRepeaterIndex(field: FieldIdentity): number | null {
-		for (const candidate of [field.id, field.name]) {
+		for (const candidate of [field.automationId, field.id, field.name]) {
 			if (!candidate) continue;
 			const idx = resolveWorkdayRepeaterIndex(candidate);
 			if (idx !== null) return idx;
