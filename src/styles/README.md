@@ -1,0 +1,42 @@
+# `src/styles`
+
+## Overview
+
+Single-source styling layer for the PipoApply Chrome Manifest V3 extension. Holds `tokens.css`, which defines all semantic color, typography, radius, elevation, and z-index CSS custom properties for Light and Dark modes, bridges them into Tailwind CSS v4 utility tokens, and ensures visual parity across the Side Panel, full-page Dashboard, and in-page Shadow DOM Overlay.
+
+## Interface
+
+- `tokens.css` — Canonical stylesheet imported by UI entrypoints:
+  - `@import "tailwindcss";` — Loads Tailwind CSS v4 utilities for the Side Panel and Dashboard.
+  - `:root, :host` — Default Light theme custom properties:
+    - Cool Slate neutrals (`--bg-canvas`, `--bg-surface`, `--bg-subtle`, `--border-default`, `--border-strong`, `--text-primary`, `--text-secondary`, `--text-muted`).
+    - Deep Teal brand primary (`--color-primary`, `--color-primary-hover`, `--color-primary-soft`, `--color-primary-text`).
+    - Semantic states: Emerald success (`--color-success*`), Amber warning (`--color-warning*`), Rose danger (`--color-danger*`), and Indigo AI-only accent (`--color-ai*`).
+    - Focus, elevation, typography, radii, and layering (`--color-focus-ring`, `--shadow-sm`, `--shadow-md`, `--shadow-overlay`, `--font-sans`, `--font-mono`, `--radius-sm`, `--radius-md`, `--radius-lg`, `--radius-full`, `--z-overlay`).
+  - `[data-theme="dark"], :host([data-theme="dark"])` — Dark theme overrides for all neutral, brand, semantic, focus, and shadow tokens.
+  - `@theme` — Tailwind v4 bridge mapping CSS custom properties to utility tokens (`--color-canvas`, `--color-surface`, `--color-subtle`, `--color-border`, `--color-border-strong`, `--color-ink`, `--color-ink-secondary`, `--color-ink-muted`, `--color-brand`, `--color-brand-hover`, `--color-brand-soft`, `--color-ok`, `--color-warn`, `--color-err`, `--color-ai-accent`, `--font-sans`, `--font-mono`).
+  - Global browser polish — `::selection` highlight, `input`/`textarea`/`select` `caret-color`, and `@media (prefers-reduced-motion: reduce)` motion reduction rules.
+
+Consumers:
+- `src/entrypoints/sidepanel/main.tsx` (direct CSS import)
+- `src/entrypoints/dashboard/main.tsx` (direct CSS import)
+- `src/entrypoints/contentOverlay.tsx` (imported as CSS text and adopted into the Shadow DOM host with `@import` directives stripped)
+
+## Invariants
+
+- **Single Source of Truth:** All UI surfaces consume design tokens from `src/styles/tokens.css` rather than duplicating palette hex values across components.
+- **Dual-Scope Compatibility:** Every theme variable is declared on both `:root` (document surfaces) and `:host` (Shadow DOM overlay), with matching `[data-theme="dark"]` and `:host([data-theme="dark"])` dark-mode selectors.
+- **Local vs. AI Visual Separation:** Deterministic local actions use `--color-primary` (Teal), while AI-assisted actions use `--color-ai` (Indigo).
+- **Accessibility:** Respects `prefers-reduced-motion: reduce` by collapsing transitions, animations, and smooth scrolling.
+
+## Side Effects
+
+- Importing `tokens.css` in `sidepanel/main.tsx` and `dashboard/main.tsx` injects global CSS custom properties, Tailwind v4 utilities, selection/caret styles, and reduced-motion rules into those extension pages.
+- Adopting `tokens.css` inside `ContentOverlayController` scopes styles to the Shadow DOM root without leaking into host ATS pages.
+
+## Verification
+
+```bash
+bun run lint
+bun run build:extension
+```

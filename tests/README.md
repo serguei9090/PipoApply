@@ -1,0 +1,50 @@
+# `tests`
+
+## Overview
+
+Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run under Bun's native test runner (`bun test`) with `happy-dom` and dependency-injected browser/storage/network mocks to verify core schemas, storage, ATS DOM adapters, form filling, undo/overlay behavior, AI providers, tab queue orchestration, and React UI flows without a live Chrome runtime.
+
+## Interface
+
+### `tests/unit/`
+
+- `ai.test.ts` — AI provider client, retry/error handling, prompt EEO sanitization, and JSON response parsing.
+- `attentionParity.test.tsx` — Parity between Side Panel attention checklist items and in-page field highlights.
+- `autofillReadback.test.ts` — Post-fill readback verification and gated status reporting.
+- `domUtils.test.ts` — DOM traversal, visibility, label extraction, and element helper utilities.
+- `engine.test.ts` — DOM distillation, dictionary matching, human-like form filling, combobox filling, and ATS adapters.
+- `experienceBullets.test.tsx` — Resume/profile experience bullet editing and rendering behavior.
+- `markSubmitted.test.tsx` — Manual and detected application submission marking flows.
+- `onboarding.test.tsx` — First-run onboarding flows and install handling.
+- `overlayAndUndo.test.ts` — Shadow DOM content overlay lifecycle and field-level fill undo behavior.
+- `parsers.test.ts` — Resume and structured data parser behavior.
+- `profileDiff.test.ts` — Profile diff computation for resume-to-profile merge previews.
+- `profileDraftGuard.test.tsx` — Unsaved profile draft guard and dirty-state protection.
+- `quarantineUi.test.tsx` — Unrecognized/quarantined field review UI flows.
+- `queue.test.ts` — Sequential tab-queue state machine, cooldown timing, and background orchestration.
+- `storage.test.ts` — `localStore` migrations (`schemaVersion: 1`), `blobVault` chunking, and secret-stripped backup JSON export/import.
+- `workday.test.ts` — Workday multi-step SPA adapter, listboxes, repeaters, and step continuation.
+
+### `tests/fixtures/`
+
+- `ashby.html` — Representative Ashby job application form markup.
+- `greenhouse.html` — Representative Greenhouse job application form markup.
+- `lever.html` — Representative Lever job application form markup.
+- `workday.html` — Representative Workday job application form markup.
+
+## Invariants
+
+- **Offline & Deterministic:** All tests run via `bun test` with injected in-memory storage, mock Chrome APIs, and mocked `fetch` functions; no test makes live network calls or depends on a running Chrome browser.
+- **Fixture Stability:** HTML files in `tests/fixtures/` are read-only test inputs modeling real ATS DOM structures and are not bundled into the extension `dist/` output.
+- **CI Parity:** The `test` job in `.github/workflows/ci.yml` executes `bun test` directly against this directory.
+
+## Side Effects
+
+- Mutates in-memory `happy-dom` document trees and ephemeral mock stores during test execution.
+- Performs no writes to user browser profiles, `dist/`, or external services.
+
+## Verification
+
+```bash
+bun test
+```
