@@ -43,6 +43,66 @@ import { FieldAssistantCard } from "./FieldAssistantCard";
 
 const BUILTIN_HOSTS = ["greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com"];
 
+const GENERIC_SCAN_TITLES = new Set([
+	"",
+	"application",
+	"job application",
+	"apply",
+	"careers",
+	"jobs",
+	"greenhouse",
+	"lever",
+	"ashby",
+]);
+
+function isGenericScanTitle(value: string): boolean {
+	return GENERIC_SCAN_TITLES.has(value.trim().toLowerCase());
+}
+
+export function mergePushedScanResult(params: {
+	currentScan: FrameScanSummary | null;
+	activeTabId: number | null;
+	incoming: FrameScanSummary;
+	senderTabId?: number;
+	senderFrameId?: number;
+}): FrameScanSummary | null {
+	const { currentScan, activeTabId, incoming, senderTabId, senderFrameId } = params;
+
+	if (typeof senderTabId === "number" && activeTabId !== null && senderTabId !== activeTabId) {
+		return null;
+	}
+
+	const resolvedFrameId = typeof senderFrameId === "number" ? senderFrameId : incoming.frameId;
+
+	if (currentScan !== null && currentScan.frameId !== resolvedFrameId) {
+		return null;
+	}
+
+	const stampedFields = incoming.fields.map((field) => ({
+		...field,
+		frameId: resolvedFrameId,
+	}));
+
+	const company =
+		currentScan && isGenericScanTitle(incoming.company) && currentScan.company
+			? currentScan.company
+			: incoming.company;
+	const role =
+		currentScan && isGenericScanTitle(incoming.role) && currentScan.role
+			? currentScan.role
+			: incoming.role;
+	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
+
+	return {
+		...incoming,
+		frameId: resolvedFrameId,
+		company,
+		role,
+		jobKey,
+		fields: stampedFields,
+	};
+}
+
 function isSupportedWebUrl(rawUrl: string): boolean {
 	try {
 		const parsed = new URL(rawUrl);
@@ -160,15 +220,20 @@ export function SidePanelApp() {
 		label: "",
 	});
 	const [missingFields, setMissingFields] = useState<DetectedField[]>([]);
+	const activeTabIdRef = useRef<number | null>(null);
+	const scanRef = useRef<FrameScanSummary | null>(null);
+	const activeCanonicalUrlRef = useRef<string>("");
+	const scanRequestIdRef = useRef(0);
+	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
 	const [toast, setToast] = useState<{
 		message: string;
 		variant: ToastVariant;
 	} | null>(null);
 
-	const activeTabIdRef = useRef<number | null>(null);
-	const activeCanonicalUrlRef = useRef<string>("");
-	const scanRequestIdRef = useRef(0);
-	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
+	const updateScan = useCallback((next: FrameScanSummary | null) => {
+		scanRef.current = next;
+		setScan(next);
+	}, []);
 
 	const loadStores = useCallback(async () => {
 		const [p, d, h, s] = await Promise.all([
@@ -194,7 +259,7 @@ export function SidePanelApp() {
 			}
 			setFilling(false);
 			if (message.summary) {
-				setScan(message.summary);
+				updateScan(message.summary);
 				setMissingFields(message.summary.fields.filter(isMissingRequiredField));
 			} else {
 				setMissingFields(message.missingFields);
@@ -205,7 +270,7 @@ export function SidePanelApp() {
 				void loadStores();
 			}
 		},
-		[loadStores],
+		[loadStores, updateScan],
 	);
 
 	const scanActiveTab = useCallback(async () => {
@@ -233,14 +298,14 @@ export function SidePanelApp() {
 				setLastEditedTick(0);
 				setProgress({ completed: 0, total: 0, label: "" });
 				setFilling(false);
-				setScan(null);
+				updateScan(null);
 				setMissingFields([]);
 			}
 
 			if (!activeId || !activeUrl || !isSupportedWebUrl(activeUrl)) {
 				setCustomOriginPattern(null);
 				setNeedsPermission(false);
-				setScan(null);
+				updateScan(null);
 				setMissingFields([]);
 				return;
 			}
@@ -253,7 +318,7 @@ export function SidePanelApp() {
 				if (isStale()) return;
 				if (!hasPerm) {
 					setNeedsPermission(true);
-					setScan(null);
+					updateScan(null);
 					setMissingFields([]);
 					return;
 				}
@@ -271,22 +336,22 @@ export function SidePanelApp() {
 				response.type === "SCAN_RESULT" &&
 				(typeof response.tabId !== "number" || response.tabId === activeId)
 			) {
-				setScan(response.summary);
+				updateScan(response.summary);
 				setMissingFields(response.summary.fields.filter(isMissingRequiredField));
 			} else {
-				setScan(null);
+				updateScan(null);
 				setMissingFields([]);
 			}
 		} catch {
 			if (isStale()) return;
-			setScan(null);
+			updateScan(null);
 			setMissingFields([]);
 		} finally {
 			if (!isStale()) {
 				setScanning(false);
 			}
 		}
-	}, []);
+	}, [updateScan]);
 
 	useEffect(() => {
 		void loadStores();
@@ -311,8 +376,16 @@ export function SidePanelApp() {
 			}
 
 			if (message.type === "SCAN_RESULT") {
-				setScan(message.summary);
-				setMissingFields(message.summary.fields.filter(isMissingRequiredField));
+				const merged = mergePushedScanResult({
+					currentScan: scanRef.current,
+					activeTabId: activeTabIdRef.current,
+					incoming: message.summary,
+					senderTabId: sender?.tab?.id ?? message.tabId,
+					senderFrameId: sender?.frameId,
+				});
+				if (!merged) return;
+				updateScan(merged);
+				setMissingFields(merged.fields.filter(isMissingRequiredField));
 				if (message.editedFieldId) {
 					setLastEditedFieldId(message.editedFieldId);
 					setLastEditedTick((t) => t + 1);
@@ -372,7 +445,7 @@ export function SidePanelApp() {
 			chrome.tabs?.onUpdated?.removeListener(onTabUpdated);
 			sidePanelPort?.disconnect();
 		};
-	}, [handleFillComplete, loadStores, scanActiveTab]);
+	}, [handleFillComplete, loadStores, scanActiveTab, updateScan]);
 
 	const duplicate = useMemo(() => {
 		if (!history || !tabUrl) {
@@ -505,12 +578,16 @@ export function SidePanelApp() {
 	const handleConfirmFieldReview = async (field: DetectedField) => {
 		setScan((prev) => {
 			if (!prev) return prev;
-			return {
+			const next = {
 				...prev,
 				fields: prev.fields.map((f) =>
-					f.fieldId === field.fieldId ? { ...f, needsReview: false, reviewStatus: "confirmed" } : f,
+					f.fieldId === field.fieldId
+						? { ...f, needsReview: false, reviewStatus: "confirmed" as const }
+						: f,
 				),
 			};
+			scanRef.current = next;
+			return next;
 		});
 
 		if (!tabId || typeof chrome === "undefined") return;
@@ -525,7 +602,7 @@ export function SidePanelApp() {
 			})) as { ok?: boolean; summary?: FrameScanSummary } | undefined;
 			if (activeTabIdRef.current !== targetTabId) return;
 			if (res?.ok && res.summary) {
-				setScan(res.summary);
+				updateScan(res.summary);
 				setMissingFields(res.summary.fields.filter(isMissingRequiredField));
 			}
 		} catch {

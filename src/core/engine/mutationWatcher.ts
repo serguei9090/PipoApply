@@ -1,3 +1,4 @@
+import { FORM_CONTROL_SELECTOR } from "./domDistiller";
 import { getWindow, isElementVisible } from "./domUtils";
 
 export interface StepChangeEvent {
@@ -28,9 +29,6 @@ const STEP_HEADER_SELECTORS = [
 	"h1",
 ];
 
-const CONTROL_SELECTOR =
-	'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]), textarea, select, [role="combobox"], button[aria-haspopup="listbox"]';
-
 function isVisibleControl(el: Element): boolean {
 	if (el.hasAttribute("disabled")) return false;
 	const isFile = el.tagName.toLowerCase() === "input" && el.getAttribute("type") === "file";
@@ -47,9 +45,12 @@ function isVisibleControl(el: Element): boolean {
 
 function extractStepHeader(root: ParentNode): string {
 	for (const selector of STEP_HEADER_SELECTORS) {
-		const el = root.querySelector(selector);
-		const text = el?.textContent?.trim();
-		if (text) return text;
+		const matches = root.querySelectorAll(selector);
+		for (const el of matches) {
+			if (!isElementVisible(el)) continue;
+			const text = el.textContent?.trim();
+			if (text) return text;
+		}
 	}
 	return "";
 }
@@ -70,7 +71,9 @@ function getControlToken(el: Element): string {
 
 export function computeFormStepSignature(root: ParentNode): StepSnapshot {
 	const stepHeader = extractStepHeader(root);
-	const controls = Array.from(root.querySelectorAll(CONTROL_SELECTOR)).filter(isVisibleControl);
+	const controls = Array.from(root.querySelectorAll(FORM_CONTROL_SELECTOR)).filter(
+		isVisibleControl,
+	);
 	const tokens = controls.map(getControlToken);
 	const signature = `${stepHeader.toLowerCase()}|${tokens.join(",")}`;
 
@@ -126,8 +129,17 @@ export function createMutationWatcher(
 	observer.observe(root, {
 		childList: true,
 		subtree: true,
+		characterData: true,
 		attributes: true,
-		attributeFilter: ["hidden", "style", "class", "aria-current", "data-automation-id", "disabled"],
+		attributeFilter: [
+			"hidden",
+			"aria-hidden",
+			"style",
+			"class",
+			"aria-current",
+			"data-automation-id",
+			"disabled",
+		],
 	});
 
 	return {

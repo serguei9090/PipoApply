@@ -486,16 +486,15 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 	return "";
 }
 
+export const FORM_CONTROL_SELECTOR =
+	'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select, [role="combobox"], [role="checkbox"], [role="radiogroup"], button[aria-haspopup="listbox"]';
+
 export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSummary {
 	const adapter = detectAdapter(url, doc);
 	const metadata = adapter.extractMetadata(url, doc);
 	const gate = detectCaptchaOrLoginWall(doc);
 
-	const rawControls = Array.from(
-		doc.querySelectorAll(
-			'input, textarea, select, [role="combobox"], [role="checkbox"], [role="radiogroup"], button[aria-haspopup="listbox"]',
-		),
-	);
+	const rawControls = Array.from(doc.querySelectorAll(FORM_CONTROL_SELECTOR));
 
 	const fields: DetectedField[] = [];
 	const seenRadioNames = new Set<string>();

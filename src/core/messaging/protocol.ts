@@ -12,6 +12,7 @@ import {
 export const ScanFrameMessageSchema = z.object({
 	type: z.literal("SCAN_FRAME"),
 	tabId: z.number().int().optional(),
+	frameId: z.number().int().optional(),
 });
 
 export const ScanResultMessageSchema = z.object({

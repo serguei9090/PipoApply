@@ -124,12 +124,13 @@ export function initContentScript(): void {
 	let showOverlayEnabled = true;
 	let overlayDismissed = false;
 	let currentActiveVariantId: string | null = null;
+	let currentFrameId = 0;
 	let scanPushTimer: number | null = null;
 	let pendingEditedFieldId: string | undefined;
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
 	const stepContinuation = createStepContinuationController<FillFrameMessage>();
 
-	const buildEnrichedScan = (frameId = 0): FrameScanSummary => {
+	const buildEnrichedScan = (frameId = currentFrameId): FrameScanSummary => {
 		const raw = distillDom(document, window.location.href, frameId);
 		const enrichedFields = applyFieldMetadata(raw.fields, fieldMetadataByKey);
 		lastScannedFields = enrichedFields;
@@ -221,6 +222,7 @@ export function initContentScript(): void {
 		onFillPage: async () => {
 			await handleFillFrame({
 				type: "FILL_FRAME",
+				frameId: currentFrameId,
 				variantId: currentActiveVariantId,
 				overwriteExisting: false,
 			});
@@ -255,7 +257,7 @@ export function initContentScript(): void {
 			if (typeof chrome === "undefined" || !chrome.runtime?.id) {
 				return { ok: false, error: "Extension reloaded — refresh tab." };
 			}
-			const summary = distillDom(document, window.location.href, 0);
+			const summary = distillDom(document, window.location.href, currentFrameId);
 			const res = (await chrome.runtime.sendMessage({
 				type: "ASK_AI_DRAFT",
 				fieldId: field.fieldId,
@@ -277,7 +279,7 @@ export function initContentScript(): void {
 		},
 	});
 
-	const pushScanToSidePanel = (frameId = 0, tabId?: number) => {
+	const pushScanToSidePanel = (frameId = currentFrameId, tabId?: number) => {
 		if (isFilling) return;
 		const editedFieldId = pendingEditedFieldId;
 		pendingEditedFieldId = undefined;
@@ -459,7 +461,10 @@ export function initContentScript(): void {
 				currentActiveVariantId,
 			);
 
-			const frameId = message.frameId ?? 0;
+			if (typeof message.frameId === "number") {
+				currentFrameId = message.frameId;
+			}
+			const frameId = message.frameId ?? currentFrameId;
 			const preScan = distillDom(document, window.location.href, frameId);
 			lastScannedFields = preScan.fields;
 			const fieldKeyById = new Map<string, string>();
@@ -513,7 +518,7 @@ export function initContentScript(): void {
 				coverLetterFile,
 				overwriteExisting: message.overwriteExisting,
 				signal: controller.signal,
-				frameId: message.frameId ?? 0,
+				frameId,
 				applyHighlights: true,
 				scrollToFirstMissing: true,
 				onProgress: (event) => {
@@ -532,6 +537,13 @@ export function initContentScript(): void {
 					});
 				},
 			});
+
+			const rawPostScan = distillDom(document, window.location.href, frameId);
+			for (const field of rawPostScan.fields) {
+				if (!fieldKeyById.has(field.fieldId)) {
+					fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
+				}
+			}
 
 			for (const outcome of result.outcomes) {
 				if (outcome.status === "filled") {
@@ -611,7 +623,7 @@ export function initContentScript(): void {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
 				fillRunId,
-				frameId: message.frameId ?? 0,
+				frameId: message.frameId ?? currentFrameId,
 				filledCount: 0,
 				totalCount: 0,
 				missingFields: [],
@@ -629,7 +641,7 @@ export function initContentScript(): void {
 				activeAbortController = null;
 			}
 			stopConfirmationWatcher.flushPending();
-			pushScanToSidePanel(message.frameId ?? 0, message.tabId);
+			pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId);
 		}
 	}
 
@@ -670,7 +682,7 @@ export function initContentScript(): void {
 			]);
 			showOverlayEnabled = settings.showOverlay;
 			if (!showOverlayEnabled || overlayDismissed) return;
-			const summary = buildEnrichedScan(0);
+			const summary = buildEnrichedScan(currentFrameId);
 			syncOverlayFromSummary(summary);
 		} catch {
 			// Ignore initialization errors if storage is unavailable.
@@ -687,7 +699,10 @@ export function initContentScript(): void {
 
 		switch (message.type) {
 			case "SCAN_FRAME": {
-				const summary = buildEnrichedScan(0);
+				if (typeof message.frameId === "number") {
+					currentFrameId = message.frameId;
+				}
+				const summary = buildEnrichedScan(currentFrameId);
 				const response: ScanResultMessage = {
 					type: "SCAN_RESULT",
 					...(typeof message.tabId === "number" ? { tabId: message.tabId } : {}),
@@ -744,6 +759,9 @@ export function initContentScript(): void {
 			}
 			case "CONFIRM_FIELD_REVIEW": {
 				const confirmMsg = message as ConfirmFieldReviewMessage;
+				if (typeof confirmMsg.frameId === "number") {
+					currentFrameId = confirmMsg.frameId;
+				}
 				const targetField = lastScannedFields.find(
 					(f) =>
 						f.fieldId === confirmMsg.fieldId ||
@@ -761,7 +779,7 @@ export function initContentScript(): void {
 					reviewStatus: "confirmed",
 					valueApplied: existing?.valueApplied ?? targetField?.currentValue,
 				});
-				const summary = buildEnrichedScan(0);
+				const summary = buildEnrichedScan(currentFrameId);
 				syncOverlayFromSummary(summary);
 				const scanMsg: ScanResultMessage = {
 					type: "SCAN_RESULT",
