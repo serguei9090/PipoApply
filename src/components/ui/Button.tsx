@@ -19,8 +19,8 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 	ghost:
 		"bg-transparent text-ink-secondary hover:bg-subtle hover:text-ink border border-transparent",
 	danger:
-		"bg-[var(--color-danger)] text-white hover:opacity-90 border border-transparent shadow-[var(--shadow-sm)]",
-	ai: "bg-[var(--color-ai)] text-white hover:bg-[var(--color-ai-hover)] border border-transparent shadow-[var(--shadow-sm)]",
+		"bg-[var(--color-danger)] text-[var(--color-danger-text)] hover:opacity-90 border border-transparent shadow-[var(--shadow-sm)]",
+	ai: "bg-[var(--color-ai)] text-[var(--color-ai-text)] hover:bg-[var(--color-ai-hover)] border border-transparent shadow-[var(--shadow-sm)]",
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {

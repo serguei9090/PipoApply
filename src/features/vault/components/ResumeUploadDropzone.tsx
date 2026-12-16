@@ -43,7 +43,9 @@ export function ResumeUploadDropzone({
 		>
 			<div
 				className={`mb-2 flex h-10 w-10 items-center justify-center rounded-[var(--radius-full)] ${
-					loading ? "bg-[var(--color-ai-soft)] text-[var(--color-ai)]" : "bg-brand-soft text-brand"
+					loading && enhanceWithAi
+						? "bg-[var(--color-ai-soft)] text-[var(--color-ai)]"
+						: "bg-brand-soft text-brand"
 				}`}
 			>
 				{loading ? (

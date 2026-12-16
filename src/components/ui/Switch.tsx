@@ -80,7 +80,7 @@ export function Switch({
 	}
 
 	return (
-		<div className="inline-flex min-h-[32px] items-center gap-3">
+		<div className="flex min-h-[32px] items-center gap-3">
 			{track}
 			{label || description ? (
 				<div className="flex flex-col">
