@@ -35,16 +35,26 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 ```bash
 bun install --frozen-lockfile
-bun test
+bunx biome check .
 bun run lint
-bun run format
+bun test
 bun run build:extension
 ```
 
-- `bun test` — Runs the Bun unit test suite (`tests/unit/`).
+- `bunx biome check .` (or `bun run check`) — Runs strict Biome linting and formatting checks across the repository (configured in [`biome.json`](./biome.json)).
 - `bun run lint` — Executes strict TypeScript typechecking (`tsc --noEmit`).
+- `bun test` — Runs the Bun unit test suite (`tests/unit/`).
 - `bun run format` — Formats and checks code with Biome (`biome check --write .`, configured in [`biome.json`](./biome.json)).
 - `bun run build:extension` — Compiles the Chrome MV3 bundle into `dist/` and generates `dist/manifest.json`.
+
+### Pre-Commit Hooks
+
+Running `bun install` automatically installs cross-platform [Lefthook](./lefthook.yml) git pre-commit hooks via the `prepare` script (`lefthook install`). On every `git commit`, Lefthook runs two checks in parallel:
+
+- **Biome (`biome-check`)**: `bunx biome check --staged --no-errors-on-unmatched` (strict lint & format check on staged files).
+- **TypeScript (`typecheck`)**: `bun run lint` (`tsc --noEmit`), triggered when any `*.{ts,tsx}` files are staged.
+
+To manually reinstall hooks at any time, run `bunx lefthook install`. To run the checks locally across the entire repository, run `bunx biome check .` and `bun run lint`.
 
 ## Quickstart (Load Unpacked in Chrome)
 
