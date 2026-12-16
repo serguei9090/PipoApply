@@ -55,6 +55,8 @@ interface FieldAssistantCardProps {
 	fields: DetectedField[];
 	company?: string;
 	dictionaryEntries?: DictionaryEntry[];
+	isAutoFilling?: boolean;
+	fillGeneration?: number;
 	onFocusField: (field: DetectedField) => void;
 	onAskPipo: (field: DetectedField) => Promise<{ ok: boolean; text?: string; error?: string }>;
 	onSaveField: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
@@ -65,6 +67,8 @@ export function FieldAssistantCard({
 	fields,
 	company,
 	dictionaryEntries = [],
+	isAutoFilling = false,
+	fillGeneration = 0,
 	onFocusField,
 	onAskPipo,
 	onSaveField,
@@ -80,6 +84,7 @@ export function FieldAssistantCard({
 	const [showSecondary, setShowSecondary] = useState(false);
 
 	const prevFilledRef = useRef<Map<string, boolean>>(new Map());
+	const lastFillGenRef = useRef<number>(fillGeneration);
 
 	const savedLabelSet = useMemo(() => {
 		const set = new Set<string>();
@@ -89,8 +94,17 @@ export function FieldAssistantCard({
 		return set;
 	}, [dictionaryEntries]);
 
-	// Track fields that transition from unfilled -> filled during this session so "New" + "+ Save" stays pinned at top.
+	// Track ONLY manual user edits (unfilled -> filled). Ignore transitions caused by Fill Page.
 	useEffect(() => {
+		const fillJustFinished = lastFillGenRef.current !== fillGeneration;
+		if (isAutoFilling || fillJustFinished) {
+			for (const field of fields) {
+				prevFilledRef.current.set(field.fieldId, field.filled);
+			}
+			lastFillGenRef.current = fillGeneration;
+			return;
+		}
+
 		const newlyFilled: string[] = [];
 		for (const field of fields) {
 			const prev = prevFilledRef.current.get(field.fieldId);
@@ -106,7 +120,7 @@ export function FieldAssistantCard({
 				return next;
 			});
 		}
-	}, [fields]);
+	}, [fields, isAutoFilling, fillGeneration]);
 
 	const customFields = fields.filter(isCustomAssistantField);
 	if (customFields.length === 0) {
