@@ -384,7 +384,25 @@ describe("protocol schema, history logging gating, and SidePanelApp toast consol
 		expect(parsed.truncatedFields).toHaveLength(1);
 	});
 
-	test("shouldAutoLogApplication suppresses history logging on cancelled, captcha, missing required fields, or zero fills", () => {
+	test("shouldAutoLogApplication suppresses history logging on cancelled, captcha, missing required fields, or zero fills", async () => {
+		const hadWindow = "window" in globalThis && globalThis.window !== undefined;
+		const prevWindow = globalThis.window;
+		const prevDocument = globalThis.document;
+		const loadContentModule = async () => {
+			if (!hadWindow) {
+				const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/1" });
+				Object.assign(globalThis, { window: win, document: win.document });
+			}
+			try {
+				return await import("../../src/entrypoints/content");
+			} finally {
+				if (!hadWindow) {
+					Object.assign(globalThis, { window: prevWindow, document: prevDocument });
+				}
+			}
+		};
+		const { shouldAutoLogApplication } = await loadContentModule();
+
 		expect(
 			shouldAutoLogApplication(
 				{ filledCount: 5, cancelled: false, hasCaptcha: false, missingFields: [] },

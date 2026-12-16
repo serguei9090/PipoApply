@@ -18,6 +18,7 @@ All exports reside in `protocol.ts`:
   - `protocol.ts:FocusFieldMessageSchema` / `FocusFieldMessage` (`FOCUS_FIELD`)
   - `protocol.ts:FillSingleFieldMessageSchema` / `FillSingleFieldMessage` (`FILL_SINGLE_FIELD`)
   - `protocol.ts:ReadFieldValueMessageSchema` / `ReadFieldValueMessage` (`READ_FIELD_VALUE`)
+  - `protocol.ts:ConfirmFieldReviewMessageSchema` / `ConfirmFieldReviewMessage` (`CONFIRM_FIELD_REVIEW`)
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`)
   - `protocol.ts:ResumeFileResponseSchema` / `ResumeFileResponse` (`RESUME_FILE_RESPONSE`)
@@ -28,17 +29,17 @@ All exports reside in `protocol.ts`:
   - `protocol.ts:AskAiDraftMessageSchema` / `AskAiDraftMessage` (`ASK_AI_DRAFT`)
   - `protocol.ts:TestAiConnectionMessageSchema` / `TestAiConnectionMessage` (`TEST_AI_CONNECTION`)
   - `protocol.ts:ParseResumeAiMessageSchema` / `ParseResumeAiMessage` (`PARSE_RESUME_AI`)
-- **Tab Queue & Navigation**
+- **Tab Queue**
   - `protocol.ts:QueueUrlInputSchema`
-  - `protocol.ts:QueueAddUrlsMessageSchema` / `QueueAddUrlsMessage` (`QUEUE_ADD_URLS`)
-  - `protocol.ts:QueueStartMessageSchema` / `QueueStartMessage` (`QUEUE_START`)
-  - `protocol.ts:QueuePauseMessageSchema` / `QueuePauseMessage` (`QUEUE_PAUSE`)
-  - `protocol.ts:QueueResumeMessageSchema` / `QueueResumeMessage` (`QUEUE_RESUME`)
-  - `protocol.ts:QueueClearMessageSchema` / `QueueClearMessage` (`QUEUE_CLEAR`)
-  - `protocol.ts:QueueGetStateMessageSchema` / `QueueGetStateMessage` (`QUEUE_GET_STATE`)
-  - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`)
+  - `protocol.ts:QueueAddUrlsMessageSchema` (`QUEUE_ADD_URLS`)
+  - `protocol.ts:QueueStartMessageSchema` (`QUEUE_START`)
+  - `protocol.ts:QueuePauseMessageSchema` (`QUEUE_PAUSE`)
+  - `protocol.ts:QueueResumeMessageSchema` (`QUEUE_RESUME`)
+  - `protocol.ts:QueueClearMessageSchema` (`QUEUE_CLEAR`)
+  - `protocol.ts:QueueRemoveItemMessageSchema` (`QUEUE_REMOVE_ITEM`)
+  - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
-  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 24 message schemas discriminated on `type`.
+  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 25 message schemas discriminated on `type`.
 
 ## Invariants
 
