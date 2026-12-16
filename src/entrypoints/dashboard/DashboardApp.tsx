@@ -10,7 +10,7 @@ import {
 	User,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { EmptyState, PrivacyBadge, applyDocumentTheme } from "../../components/common";
+import { EmptyState, applyDocumentTheme } from "../../components/common";
 import { Badge } from "../../components/ui";
 import type {
 	CandidateProfile,
@@ -139,9 +139,8 @@ export function DashboardApp() {
 	return (
 		<div className="flex min-h-screen bg-canvas text-ink">
 			<aside className="flex w-[220px] shrink-0 flex-col border-r border-border bg-surface p-3">
-				<div className="mb-4 px-2 pt-1 space-y-1.5">
+				<div className="mb-4 px-2 pt-1">
 					<div className="text-base font-bold tracking-tight text-brand">PipoApply</div>
-					<PrivacyBadge aiProvider={settings?.aiProvider} />
 				</div>
 
 				<nav aria-label="Dashboard sections" className="flex-1 space-y-1">

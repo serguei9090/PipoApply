@@ -405,3 +405,207 @@ export async function testConnection(
 		};
 	}
 }
+
+export interface FetchModelsResult {
+	ok: boolean;
+	provider: string;
+	models: string[];
+	latencyMs: number;
+	message?: string;
+	error?: string;
+	code?: string;
+	status?: number;
+}
+
+/**
+ * Pings the provider and fetches available models for the configured API key / endpoint.
+ */
+export async function fetchAvailableModels(
+	settings: ExtensionSettings,
+	fetchFn: FetchLike = fetch,
+): Promise<FetchModelsResult> {
+	const startedAt = Date.now();
+	const provider = settings.aiProvider;
+	if (provider === "none") {
+		return { ok: false, provider, models: [], latencyMs: 0, error: "AI provider is disabled." };
+	}
+
+	try {
+		const config = resolveProviderConfig(settings);
+
+		if (provider === "gemini") {
+			const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(config.apiKey)}`;
+			const res = await fetchFn(url, { method: "GET" });
+			if (!res.ok) {
+				const errText = await readErrorBody(res);
+				throw new AiProviderError(
+					"HTTP_ERROR",
+					`Gemini error (${res.status}): ${errText || res.statusText}`,
+					res.status,
+				);
+			}
+			const payload = (await res.json()) as {
+				models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+			};
+			const models = (payload.models ?? [])
+				.filter((m) => {
+					const name = (m.name ?? "").replace(/^models\//, "");
+					const supportsGen =
+						!m.supportedGenerationMethods ||
+						m.supportedGenerationMethods.includes("generateContent");
+					return supportsGen && /^(gemini|gemma)/i.test(name);
+				})
+				.map((m) => (m.name ?? "").replace(/^models\//, ""))
+				.filter(Boolean)
+				.sort();
+
+			return {
+				ok: true,
+				provider,
+				models,
+				latencyMs: Date.now() - startedAt,
+				message: `Connected — ${models.length} Gemini/Gemma models available`,
+			};
+		}
+
+		if (provider === "ollama") {
+			const baseRoot = config.endpoint
+				.replace(/\/v1\/chat\/completions\/?$/, "")
+				.replace(/\/v1\/?$/, "")
+				.replace(/\/+$/, "");
+			const res = await fetchFn(`${baseRoot}/api/tags`, { method: "GET" });
+			if (res.status === 403) {
+				throw new AiProviderError(
+					"OLLAMA_CORS_ERROR",
+					'Ollama rejected the extension origin (HTTP 403). Set OLLAMA_ORIGINS="chrome-extension://*" and restart Ollama.',
+					403,
+				);
+			}
+			if (!res.ok) {
+				const errText = await readErrorBody(res);
+				throw new AiProviderError(
+					"HTTP_ERROR",
+					`Ollama error (${res.status}): ${errText || res.statusText}`,
+					res.status,
+				);
+			}
+			const payload = (await res.json()) as { models?: Array<{ name?: string }> };
+			const models = (payload.models ?? [])
+				.map((m) => m.name ?? "")
+				.filter(Boolean)
+				.sort();
+			return {
+				ok: true,
+				provider,
+				models,
+				latencyMs: Date.now() - startedAt,
+				message: `Connected — ${models.length} local Ollama models found`,
+			};
+		}
+
+		if (provider === "anthropic") {
+			const res = await fetchFn("https://api.anthropic.com/v1/models", {
+				method: "GET",
+				headers: {
+					"x-api-key": config.apiKey,
+					"anthropic-version": "2023-06-01",
+					"anthropic-dangerous-direct-browser-access": "true",
+				},
+			});
+			if (!res.ok) {
+				const errText = await readErrorBody(res);
+				throw new AiProviderError(
+					"HTTP_ERROR",
+					`Anthropic error (${res.status}): ${errText || res.statusText}`,
+					res.status,
+				);
+			}
+			const payload = (await res.json()) as { data?: Array<{ id?: string }> };
+			const models = (payload.data ?? [])
+				.map((m) => m.id ?? "")
+				.filter(Boolean)
+				.sort();
+			return {
+				ok: true,
+				provider,
+				models,
+				latencyMs: Date.now() - startedAt,
+				message: `Connected — ${models.length} Claude models available`,
+			};
+		}
+
+		if (provider === "openrouter") {
+			const keyRes = await fetchFn("https://openrouter.ai/api/v1/auth/key", {
+				method: "GET",
+				headers: { Authorization: `Bearer ${config.apiKey}` },
+			});
+			if (!keyRes.ok) {
+				const errText = await readErrorBody(keyRes);
+				throw new AiProviderError(
+					"HTTP_ERROR",
+					`OpenRouter key invalid (${keyRes.status}): ${errText || keyRes.statusText}`,
+					keyRes.status,
+				);
+			}
+			const modelsRes = await fetchFn("https://openrouter.ai/api/v1/models", {
+				method: "GET",
+				headers: { Authorization: `Bearer ${config.apiKey}` },
+			});
+			const payload = modelsRes.ok
+				? ((await modelsRes.json()) as { data?: Array<{ id?: string }> })
+				: { data: [] };
+			const models = (payload.data ?? [])
+				.map((m) => m.id ?? "")
+				.filter(Boolean)
+				.slice(0, 150)
+				.sort();
+			return {
+				ok: true,
+				provider,
+				models,
+				latencyMs: Date.now() - startedAt,
+				message: `Connected — ${models.length} OpenRouter models loaded`,
+			};
+		}
+
+		// openai-compat / LM Studio
+		const headers: Record<string, string> = {};
+		if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
+		const baseEndpoint = config.endpoint.replace(/\/chat\/completions\/?$/, "").replace(/\/+$/, "");
+		const res = await fetchFn(`${baseEndpoint}/models`, {
+			method: "GET",
+			headers,
+		});
+		if (!res.ok) {
+			const errText = await readErrorBody(res);
+			throw new AiProviderError(
+				"HTTP_ERROR",
+				`Endpoint error (${res.status}): ${errText || res.statusText}`,
+				res.status,
+			);
+		}
+		const payload = (await res.json()) as { data?: Array<{ id?: string }> };
+		const models = (payload.data ?? [])
+			.map((m) => m.id ?? "")
+			.filter(Boolean)
+			.sort();
+		return {
+			ok: true,
+			provider,
+			models,
+			latencyMs: Date.now() - startedAt,
+			message: `Connected — ${models.length} models available`,
+		};
+	} catch (err) {
+		const aiErr = err instanceof AiProviderError ? err : null;
+		return {
+			ok: false,
+			provider,
+			models: [],
+			latencyMs: Date.now() - startedAt,
+			error: err instanceof Error ? err.message : String(err),
+			code: aiErr?.code,
+			status: aiErr?.status,
+		};
+	}
+}

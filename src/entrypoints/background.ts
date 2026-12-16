@@ -4,6 +4,7 @@ import {
 	buildFieldDraftMessages,
 	buildResumeParseMessages,
 	chatCompletion,
+	fetchAvailableModels,
 	structuredCompletion,
 	testConnection,
 } from "../core/ai";
@@ -485,6 +486,7 @@ async function handleTestAiConnection(message: TestAiConnectionMessage): Promise
 	error?: string;
 	code?: string;
 	status?: number;
+	models?: string[];
 }> {
 	const stored = await localStore.getSettings();
 	const provider = message.provider ?? stored.aiProvider;
@@ -505,12 +507,33 @@ async function handleTestAiConnection(message: TestAiConnectionMessage): Promise
 				: stored.models,
 	};
 
-	const result = await testConnection(effectiveSettings);
+	const modelsResult = await fetchAvailableModels(effectiveSettings);
+	if (modelsResult.ok) {
+		return {
+			ok: true,
+			message: `${modelsResult.message ?? "Connected"} (${modelsResult.latencyMs}ms)`,
+			models: modelsResult.models,
+		};
+	}
+
+	// Fallback to testConnection only if /models endpoint isn't supported on a custom endpoint (e.g. 404).
+	if (provider === "openai-compat" && modelsResult.status === 404) {
+		const result = await testConnection(effectiveSettings);
+		return {
+			ok: result.ok,
+			message: result.ok ? `${result.message} (${result.latencyMs}ms)` : undefined,
+			error: result.ok ? undefined : result.message,
+			code: result.errorCode,
+			models: [],
+		};
+	}
+
 	return {
-		ok: result.ok,
-		message: result.ok ? `${result.message} (${result.latencyMs}ms)` : undefined,
-		error: result.ok ? undefined : result.message,
-		code: result.errorCode,
+		ok: false,
+		error: modelsResult.error ?? "Connection test failed.",
+		code: modelsResult.code,
+		status: modelsResult.status,
+		models: [],
 	};
 }
 

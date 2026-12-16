@@ -1,7 +1,7 @@
-import { CheckCircle2, ExternalLink, Eye, EyeOff, Lock, Sparkles, XCircle } from "lucide-react";
-import { useState } from "react";
-import { PageHeader, PrivacyBadge } from "../../../components/common";
-import { Badge, Button, Card, Input, Toast } from "../../../components/ui";
+import { CheckCircle2, ExternalLink, Eye, EyeOff, Lock, RefreshCw, XCircle } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { PageHeader } from "../../../components/common";
+import { Button, Card, Input, Select, Toast } from "../../../components/ui";
 import type { AiProviderId, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { OllamaCorsHelper } from "./OllamaCorsHelper";
@@ -12,6 +12,7 @@ export interface AiTestConnectionResult {
 	error?: string;
 	code?: string;
 	status?: number;
+	models?: string[];
 }
 
 export interface AiProvidersViewProps {
@@ -26,7 +27,6 @@ export interface AiProvidersViewProps {
 interface ProviderMeta {
 	id: Exclude<AiProviderId, "none">;
 	name: string;
-	badge: string;
 	description: string;
 	keyUrl: string;
 	keyLabel: string;
@@ -39,9 +39,8 @@ interface ProviderMeta {
 const PROVIDERS: ProviderMeta[] = [
 	{
 		id: "gemini",
-		name: "Gemini Free Tier",
-		badge: "Free Tier",
-		description: "Google AI Studio API with generous free daily quota.",
+		name: "Google Gemini",
+		description: "Google AI Studio API for Gemini and Gemma models.",
 		keyUrl: "https://aistudio.google.com/apikey",
 		keyLabel: "Get Gemini API Key",
 		defaultModel: "gemini-2.0-flash",
@@ -51,8 +50,7 @@ const PROVIDERS: ProviderMeta[] = [
 	{
 		id: "openrouter",
 		name: "OpenRouter",
-		badge: "Multi-Model",
-		description: "Single API key for Gemini, Claude, Llama, and free community models.",
+		description: "Single API key for Gemini, Claude, Llama, and community models.",
 		keyUrl: "https://openrouter.ai/keys",
 		keyLabel: "Get OpenRouter Key",
 		defaultModel: "google/gemini-2.0-flash-001",
@@ -62,7 +60,6 @@ const PROVIDERS: ProviderMeta[] = [
 	{
 		id: "openai-compat",
 		name: "OpenAI-Compatible / LM Studio",
-		badge: "Custom",
 		description: "OpenAI API, LM Studio, vLLM, or any OpenAI-compatible endpoint.",
 		keyUrl: "https://platform.openai.com/api-keys",
 		keyLabel: "OpenAI API Keys",
@@ -74,8 +71,7 @@ const PROVIDERS: ProviderMeta[] = [
 	{
 		id: "ollama",
 		name: "Local Ollama",
-		badge: "100% Local",
-		description: "Run open-weight models locally on your machine with zero cloud calls.",
+		description: "Run open-weight models locally on your machine.",
 		keyUrl: "https://ollama.com/download",
 		keyLabel: "Install Ollama",
 		defaultModel: "llama3.2",
@@ -86,7 +82,6 @@ const PROVIDERS: ProviderMeta[] = [
 	{
 		id: "anthropic",
 		name: "Anthropic",
-		badge: "Claude",
 		description: "Direct Claude API access for concise, high-quality application drafts.",
 		keyUrl: "https://console.anthropic.com/settings/keys",
 		keyLabel: "Get Anthropic Key",
@@ -146,16 +141,88 @@ export function AiProvidersView({
 	const [showKey, setShowKey] = useState(false);
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<AiTestConnectionResult | null>(null);
+	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
 	const [toast, setToast] = useState<string | null>(null);
 
+	const autoPingTimerRef = useRef<number | null>(null);
 	const activeProvider = settings.aiProvider;
 	const activeMeta = PROVIDERS.find((p) => p.id === activeProvider) ?? null;
 
-	const persistSettings = async (next: ExtensionSettings, notice?: string) => {
-		await localStore.setSettings(next);
-		onSettingsChange(next);
-		if (notice) setToast(notice);
-	};
+	const persistSettings = useCallback(
+		async (next: ExtensionSettings, notice?: string) => {
+			await localStore.setSettings(next);
+			onSettingsChange(next);
+			if (notice) setToast(notice);
+		},
+		[onSettingsChange],
+	);
+
+	const runPingAndFetchModels = useCallback(
+		async (provider: AiProviderId, effectiveSettings: ExtensionSettings) => {
+			if (provider === "none") return;
+			const meta = PROVIDERS.find((p) => p.id === provider);
+			const key = (effectiveSettings.apiKeys[provider] ?? "").trim();
+			if (meta?.requiresApiKey && !key) {
+				setTestResult(null);
+				return;
+			}
+
+			setTesting(true);
+			setTestResult(null);
+			try {
+				const res = onTestConnection
+					? await onTestConnection(provider, effectiveSettings)
+					: await sendRuntimeTestConnection(provider, effectiveSettings);
+				setTestResult(res);
+
+				if (res.ok && res.models && res.models.length > 0) {
+					setAvailableModels((prev) => ({ ...prev, [provider]: res.models as string[] }));
+					const currentModel = effectiveSettings.models[provider] ?? "";
+					if (!currentModel || !res.models.includes(currentModel)) {
+						const preferred =
+							res.models.find((m) => m === meta?.defaultModel) ??
+							res.models.find((m) => /flash|haiku|mini|llama/i.test(m)) ??
+							res.models[0];
+						if (preferred) {
+							await persistSettings({
+								...effectiveSettings,
+								models: { ...effectiveSettings.models, [provider]: preferred },
+							});
+						}
+					}
+				}
+			} catch (err) {
+				setTestResult({
+					ok: false,
+					error: err instanceof Error ? err.message : "Connection test failed.",
+				});
+			} finally {
+				setTesting(false);
+			}
+		},
+		[onTestConnection, persistSettings],
+	);
+
+	const scheduleAutoPing = useCallback(
+		(provider: AiProviderId, nextSettings: ExtensionSettings) => {
+			if (autoPingTimerRef.current !== null) {
+				window.clearTimeout(autoPingTimerRef.current);
+			}
+			autoPingTimerRef.current = window.setTimeout(() => {
+				autoPingTimerRef.current = null;
+				void runPingAndFetchModels(provider, nextSettings);
+			}, 700);
+		},
+		[runPingAndFetchModels],
+	);
+
+	useEffect(() => {
+		return () => {
+			if (autoPingTimerRef.current !== null) {
+				window.clearTimeout(autoPingTimerRef.current);
+			}
+		};
+	}, []);
 
 	const handleSelectProvider = async (providerId: AiProviderId) => {
 		setTestResult(null);
@@ -171,48 +238,47 @@ export function AiProvidersView({
 			}
 		}
 
+		const nextSettings: ExtensionSettings = {
+			...settings,
+			aiProvider: providerId,
+			models: nextModels,
+			endpoints: nextEndpoints,
+		};
+
 		await persistSettings(
-			{
-				...settings,
-				aiProvider: providerId,
-				models: nextModels,
-				endpoints: nextEndpoints,
-			},
-			providerId === "none" ? "AI disabled (100% local mode)." : `Selected ${meta?.name}.`,
+			nextSettings,
+			providerId === "none" ? "AI disabled." : `Selected ${meta?.name}.`,
 		);
+
+		if (providerId !== "none") {
+			const hasKey = Boolean((nextSettings.apiKeys[providerId] ?? "").trim());
+			if (!meta?.requiresApiKey || hasKey) {
+				void runPingAndFetchModels(providerId, nextSettings);
+			}
+		}
 	};
 
 	const handleFieldChange = async (field: "apiKeys" | "endpoints" | "models", value: string) => {
 		if (activeProvider === "none") return;
-		setTestResult(null);
-		await persistSettings({
+		const nextSettings: ExtensionSettings = {
 			...settings,
 			[field]: {
 				...settings[field],
 				[activeProvider]: value,
 			},
-		});
-	};
+		};
+		await persistSettings(nextSettings);
 
-	const handleTest = async () => {
-		if (activeProvider === "none") return;
-		setTesting(true);
-		setTestResult(null);
-		try {
-			const res = onTestConnection
-				? await onTestConnection(activeProvider, settings)
-				: await sendRuntimeTestConnection(activeProvider, settings);
-			setTestResult(res);
-		} catch (err) {
-			setTestResult({
-				ok: false,
-				error: err instanceof Error ? err.message : "Connection test failed.",
-			});
-		} finally {
-			setTesting(false);
+		if (field === "apiKeys" || field === "endpoints") {
+			setTestResult(null);
+			scheduleAutoPing(activeProvider, nextSettings);
 		}
 	};
 
+	const fetchedModels = activeProvider !== "none" ? (availableModels[activeProvider] ?? []) : [];
+	const currentModelValue = activeMeta
+		? (settings.models[activeMeta.id] ?? activeMeta.defaultModel)
+		: "";
 	const showCorsHelper = isOllamaCorsFailure(activeProvider, testResult);
 
 	return (
@@ -220,7 +286,6 @@ export function AiProvidersView({
 			<PageHeader
 				title="AI Providers"
 				subtitle="Optional BYOK or local LLM configuration for open-ended application questions."
-				actions={<PrivacyBadge aiProvider={activeProvider} />}
 			/>
 
 			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
@@ -235,8 +300,7 @@ export function AiProvidersView({
 						<strong className="text-ink">Local-only key storage:</strong> Your API keys and
 						endpoints are saved strictly in <code className="font-mono">chrome.storage.local</code>{" "}
 						on this device. PipoApply has no backend server and only calls your selected provider
-						when you explicitly click{" "}
-						<span className="font-medium text-[var(--color-ai)]">Ask AI</span>.
+						when you click <span className="font-medium text-[var(--color-ai)]">Ask Pipo</span>.
 					</p>
 				</div>
 			</Card>
@@ -251,7 +315,7 @@ export function AiProvidersView({
 							size="sm"
 							onClick={() => void handleSelectProvider("none")}
 						>
-							Disable AI (100% Local)
+							Disable AI
 						</Button>
 					) : null}
 				</div>
@@ -264,7 +328,7 @@ export function AiProvidersView({
 								key={provider.id}
 								type="button"
 								onClick={() => void handleSelectProvider(provider.id)}
-								className={`flex flex-col justify-between rounded-[var(--radius-lg)] border p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
+								className={`flex flex-col justify-between rounded-[var(--radius-lg)] border p-4 text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
 									selected
 										? "border-[var(--color-ai)] bg-[var(--color-ai-soft)]"
 										: "border-border bg-surface hover:border-border-strong"
@@ -274,7 +338,9 @@ export function AiProvidersView({
 								<div className="space-y-1.5">
 									<div className="flex items-center justify-between gap-2">
 										<span className="text-sm font-semibold text-ink">{provider.name}</span>
-										<Badge variant={selected ? "ai" : "neutral"}>{provider.badge}</Badge>
+										{selected ? (
+											<span className="text-xs font-medium text-[var(--color-ai)]">Active</span>
+										) : null}
 									</div>
 									<p className="text-xs text-ink-secondary">{provider.description}</p>
 								</div>
@@ -289,9 +355,6 @@ export function AiProvidersView({
 										{provider.keyLabel}
 										<ExternalLink className="h-3 w-3" aria-hidden="true" />
 									</a>
-									{selected ? (
-										<span className="font-medium text-[var(--color-ai)]">Active</span>
-									) : null}
 								</div>
 							</button>
 						);
@@ -302,10 +365,7 @@ export function AiProvidersView({
 			{activeMeta ? (
 				<Card
 					header={
-						<div className="flex items-center justify-between gap-2">
-							<h2 className="text-sm font-semibold text-ink">{activeMeta.name} Configuration</h2>
-							<Badge variant="ai">{activeMeta.id}</Badge>
-						</div>
+						<h2 className="text-sm font-semibold text-ink">{activeMeta.name} Configuration</h2>
 					}
 				>
 					<div className="space-y-4">
@@ -316,7 +376,7 @@ export function AiProvidersView({
 										label={activeMeta.requiresApiKey ? "API Key" : "API Key (Optional)"}
 										type={showKey ? "text" : "password"}
 										className="font-mono"
-										placeholder="Paste your API key"
+										placeholder="Paste your API key — auto-saves & fetches models"
 										value={settings.apiKeys[activeMeta.id] ?? ""}
 										onChange={(e) => void handleFieldChange("apiKeys", e.target.value)}
 									/>
@@ -343,55 +403,62 @@ export function AiProvidersView({
 							/>
 						) : null}
 
-						<Input
-							label="Model"
-							className="font-mono"
-							placeholder={activeMeta.defaultModel}
-							value={settings.models[activeMeta.id] ?? activeMeta.defaultModel}
-							onChange={(e) => void handleFieldChange("models", e.target.value)}
-						/>
+						{fetchedModels.length > 0 ? (
+							<Select
+								label={`Model (${fetchedModels.length} available)`}
+								value={currentModelValue}
+								options={
+									fetchedModels.includes(currentModelValue)
+										? fetchedModels.map((m) => ({ value: m, label: m }))
+										: [
+												{ value: currentModelValue, label: currentModelValue },
+												...fetchedModels.map((m) => ({ value: m, label: m })),
+											]
+								}
+								onChange={(e) => void handleFieldChange("models", e.target.value)}
+							/>
+						) : (
+							<Input
+								label="Model"
+								className="font-mono"
+								placeholder={activeMeta.defaultModel}
+								value={currentModelValue}
+								onChange={(e) => void handleFieldChange("models", e.target.value)}
+							/>
+						)}
 
-						<div className="flex flex-wrap items-center gap-3 pt-1">
+						<div className="flex flex-wrap items-center gap-3">
 							<Button
 								type="button"
-								variant="ai"
-								size="md"
+								variant="secondary"
+								size="sm"
 								disabled={testing}
-								leftIcon={<Sparkles className="h-4 w-4" />}
-								onClick={() => void handleTest()}
+								leftIcon={<RefreshCw className={`h-3.5 w-3.5 ${testing ? "animate-spin" : ""}`} />}
+								onClick={() => void runPingAndFetchModels(activeProvider, settings)}
 							>
-								{testing ? "Testing..." : "Test Connection"}
+								{testing ? "Checking & Fetching Models..." : "Test & Refresh Models"}
 							</Button>
-							<span className="text-xs text-ink-muted">Changes are saved automatically.</span>
+
+							{testResult ? (
+								<output
+									className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+										testResult.ok ? "text-[var(--color-success)]" : "text-[var(--color-danger)]"
+									}`}
+								>
+									{testResult.ok ? (
+										<CheckCircle2 className="h-4 w-4 shrink-0" />
+									) : (
+										<XCircle className="h-4 w-4 shrink-0" />
+									)}
+									<span>{testResult.ok ? testResult.message : testResult.error}</span>
+								</output>
+							) : null}
 						</div>
 
-						{testResult ? (
-							<div
-								role={testResult.ok ? "status" : "alert"}
-								aria-live="polite"
-								className={`flex items-start gap-2 rounded-[var(--radius-md)] border px-3 py-2 text-xs ${
-									testResult.ok
-										? "border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success)]"
-										: "border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] text-[var(--color-danger)]"
-								}`}
-							>
-								{testResult.ok ? (
-									<CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-								) : (
-									<XCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-								)}
-								<span>
-									{testResult.ok
-										? (testResult.message ?? "Connection succeeded.")
-										: (testResult.error ?? testResult.message ?? "Connection failed.")}
-								</span>
-							</div>
-						) : null}
+						{showCorsHelper ? <OllamaCorsHelper /> : null}
 					</div>
 				</Card>
 			) : null}
-
-			{showCorsHelper ? <OllamaCorsHelper errorDetail={testResult?.error} /> : null}
 		</div>
 	);
 }
