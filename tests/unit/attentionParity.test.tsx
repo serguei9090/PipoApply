@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import {
 	applyFieldMetadata,
 	distillDom,
@@ -21,7 +20,6 @@ import {
 	DetectedFieldSchema,
 	type DictionaryEntry,
 } from "../../src/core/schema";
-import { ContentOverlayController } from "../../src/entrypoints/contentOverlay";
 import {
 	FieldAssistantCard,
 	isCustomAssistantField,
@@ -62,16 +60,19 @@ function setupDomGlobals(): { win: Window; cleanup: () => void } {
 	const prev = {
 		window: globalThis.window,
 		document: globalThis.document,
+		navigator: globalThis.navigator,
 		HTMLElement: globalThis.HTMLElement,
 		Node: globalThis.Node,
 		CSSStyleSheet: globalThis.CSSStyleSheet,
 		matchMedia: globalThis.matchMedia,
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
 	};
 
 	Object.assign(globalThis, {
 		IS_REACT_ACT_ENVIRONMENT: true,
 		window: win,
 		document: win.document,
+		navigator: win.navigator,
 		HTMLElement: win.HTMLElement,
 		Node: win.Node,
 		CSSStyleSheet: win.CSSStyleSheet,
@@ -246,6 +247,7 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 		const { win, cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
 
+		const { createRoot } = await import("react-dom/client");
 		const container = win.document.createElement("div");
 		win.document.body.appendChild(container);
 		const root = createRoot(container as unknown as HTMLElement);
@@ -358,6 +360,7 @@ describe("ContentOverlayController unified count and dismissal persistence", () 
 		const { cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
 
+		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
 		const overlay = new ContentOverlayController({
 			onJumpToField: () => {},
 		});
