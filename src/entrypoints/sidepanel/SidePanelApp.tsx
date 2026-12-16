@@ -61,6 +61,7 @@ import {
 import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
 import { FieldAssistantCard } from "./FieldAssistantCard";
 import { GateAlertBanner } from "./GateAlertBanner";
+import { ProfileQuickCopyCard } from "./ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
 import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
 
@@ -1373,6 +1374,14 @@ export function SidePanelApp() {
 							onAskPipo={handleAskPipoField}
 							onSaveField={handleSaveFieldToDictionary}
 							onOpenAiSettings={() => handleOpenDashboard("ai")}
+						/>
+
+						<ProfileQuickCopyCard
+							profile={profile}
+							defaultExpanded={
+								needsPermission || !isSupportedWebUrl(tabUrl) || !scan || scan.fieldCount === 0
+							}
+							onOpenProfile={() => handleOpenDashboard("profile")}
 						/>
 					</>
 				)}
