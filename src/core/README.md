@@ -12,8 +12,10 @@ Core domain layer for the PipoApply Chrome extension. Contains all runtime-agnos
 | [./storage/README.md](./storage/README.md) | Versioned `chrome.storage.local` wrapper (`localStore`), IndexedDB binary resume vault with base64 chunking (`blobVault`), and secret-stripped JSON backup/restore (`backupJson`). |
 | [./messaging/README.md](./messaging/README.md) | Discriminated-union Zod message protocol (`PipoMessageSchema`) for background, side panel, dashboard, and content script IPC. |
 | [./engine/README.md](./engine/README.md) | ATS DOM distillation, 3-tier dictionary matching, framework-safe form & combobox filling, wizard step mutation watching, confirmation detection, and [ATS adapters](./engine/adapters/README.md). |
-| [./queue/README.md](./queue/README.md) | MV3-resilient sequential tab-queue engine using Chrome Tab Groups, randomized `chrome.alarms` cooldowns, and toolbar badge counters. |
+| [./queue/README.md](./queue/README.md) | MV3-resilient sequential tab-queue engine and single-writer background orchestrator using Chrome Tab Groups, randomized `chrome.alarms` cooldowns, per-tab timeout alarms, and toolbar badge counters. |
 | [./ai/README.md](./ai/README.md) | BYOK multi-provider LLM client (OpenAI-compatible & Anthropic), EEO-sanitized prompt builders, exponential backoff retries, and resilient JSON extraction. |
+
+For end-to-end single-writer queue wiring across UI and background surfaces, see [../features/queue/README.md](../features/queue/README.md) and [../entrypoints/README.md](../entrypoints/README.md).
 
 ## Interface
 
@@ -21,9 +23,9 @@ Each submodule exposes a barrel `index.ts` (or `protocol.ts` for `messaging`) re
 
 - `schema/index.ts` — `SCHEMA_VERSION`, `CandidateProfileSchema`, `DictionaryStoreSchema`, `DetectedFieldSchema`, `FrameScanSummarySchema`, `HistoryStoreSchema`, `QueueStateSchema`, `ExtensionSettingsSchema`, and all inferred types.
 - `storage/index.ts` — `localStore`, `createLocalStore`, `createMemoryStorageBackend`, `migrateStorageValue`, `blobVault`, `createIndexedDbBlobVault`, `createMemoryBlobVault`, `encodeBytesToBase64Chunks`, `decodeBase64ChunksToBytes`, `exportBackupJson`, `importBackupJson`.
-- `messaging/protocol.ts` — `PipoMessageSchema`, `PipoMessage`, and all 24 individual message schemas/types.
+- `messaging/protocol.ts` — `PipoMessageSchema`, `PipoMessage`, and all 26 individual message schemas/types (including `QUEUE_REMOVE_ITEM`, `editedFieldId` on `SCAN_RESULT`, `kind` on `GET_RESUME_FILE`, and `CONFIRM_FIELD_REVIEW`).
 - `engine/index.ts` — `distillDom`, `detectAdapter`, `detectCaptchaOrLoginWall`, `matchDictionaryEntry`, `fillForm`, `fillCombobox`, `setNativeValue`, `attachPdfFromBase64`, `createMutationWatcher`, `watchForConfirmation`, and all ATS adapters (`greenhouseAdapter`, `leverAdapter`, `ashbyAdapter`, `workdayAdapter`, `genericAdapter`).
-- `queue/index.ts` — `createTabQueueEngine`, `computeCooldownMs`, `QUEUE_ALARM_NAME`, `QUEUE_TAB_GROUP_TITLE`, `QUEUE_TAB_GROUP_COLOR`.
+- `queue/index.ts` — `createTabQueueEngine`, `createBackgroundQueueOrchestrator`, `computeCooldownMs`, `QUEUE_ALARM_NAME`, `QUEUE_TIMEOUT_ALARM_NAME`, `DEFAULT_TAB_TIMEOUT_MS`, `QUEUE_TAB_GROUP_TITLE`, `QUEUE_TAB_GROUP_COLOR`.
 - `ai/index.ts` — `chatCompletion`, `structuredCompletion`, `testConnection`, `fetchAvailableModels`, `resolveProviderConfig`, `withRetry`, `AiProviderError`, `buildResumeParseMessages`, `buildFieldDraftMessages`, `cleanAndParseJson`, `parseJsonWithSchema`.
 
 ## Invariants
