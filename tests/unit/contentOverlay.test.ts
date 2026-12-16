@@ -3,8 +3,24 @@ import { Window } from "happy-dom";
 import { act } from "react";
 import { DetectedFieldSchema, ExtensionSettingsSchema } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
-import { initContentScript } from "../../src/entrypoints/content";
-import { ContentOverlayController, OVERLAY_HOST_ID } from "../../src/entrypoints/contentOverlay";
+import type * as ContentModule from "../../src/entrypoints/content";
+import type * as ContentOverlayModule from "../../src/entrypoints/contentOverlay";
+
+let initContentScript!: typeof ContentModule.initContentScript;
+let ContentOverlayController!: typeof ContentOverlayModule.ContentOverlayController;
+let OVERLAY_HOST_ID!: typeof ContentOverlayModule.OVERLAY_HOST_ID;
+
+async function ensureOverlayModulesLoaded(): Promise<void> {
+	if (!initContentScript || !ContentOverlayController) {
+		const [contentMod, overlayMod] = await Promise.all([
+			import("../../src/entrypoints/content"),
+			import("../../src/entrypoints/contentOverlay"),
+		]);
+		initContentScript = contentMod.initContentScript;
+		ContentOverlayController = overlayMod.ContentOverlayController;
+		OVERLAY_HOST_ID = overlayMod.OVERLAY_HOST_ID;
+	}
+}
 
 type StorageChangeListener = (
 	changes: Record<string, chrome.storage.StorageChange>,
@@ -161,6 +177,7 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 	test("dismiss keeps the overlay hidden across subsequent updateFillStatus calls while storing updated counts", async () => {
 		const { cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
+		await ensureOverlayModulesLoaded();
 
 		const overlay = new ContentOverlayController({
 			onJumpToField: () => {},
@@ -204,6 +221,7 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 	test("setEnabled(false) blocks mounting on updateFillStatus and setFilling, and hides an active pill immediately", async () => {
 		const { cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
+		await ensureOverlayModulesLoaded();
 
 		const overlay = new ContentOverlayController({
 			onJumpToField: () => {},
@@ -275,6 +293,7 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 			</form>
 		`);
 		activeCleanup = cleanup;
+		await ensureOverlayModulesLoaded();
 
 		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
 		const chromeMock = installChromeMock();
@@ -314,6 +333,7 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 			</form>
 		`);
 		activeCleanup = cleanup;
+		await ensureOverlayModulesLoaded();
 
 		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: true }));
 		const chromeMock = installChromeMock();
@@ -393,6 +413,7 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 			</form>
 		`);
 		activeCleanup = cleanup;
+		await ensureOverlayModulesLoaded();
 
 		// Ensure settings key is absent in storage (should fall back to schema default: true)
 		await localStore.clear();

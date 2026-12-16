@@ -55,7 +55,7 @@ export function AllowedSitesView() {
 		<div className="space-y-5">
 			<PageHeader
 				title="Allowed Sites"
-				subtitle="Manage optional host permissions granted to custom career domains."
+				subtitle="Manage built-in job boards and optional site access granted to custom career domains."
 			/>
 
 			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
