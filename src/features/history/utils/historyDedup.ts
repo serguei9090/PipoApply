@@ -1,3 +1,4 @@
+import { normalizeLabel } from "../../../core/engine/normalizeLabel";
 import type { ApplicationHistoryEntry, AtsPlatform } from "../../../core/schema";
 
 const TRACKING_PARAM_PREFIXES = ["utm_", "rx_", "mc_"];
@@ -121,17 +122,9 @@ export function extractJobKey(rawUrl: string): ExtractedJobIdentity {
 	return { atsPlatform: "custom", jobKey: "" };
 }
 
-function normalizeToken(value: string): string {
-	return value
-		.toLowerCase()
-		.replace(/[^a-z0-9\s]/g, " ")
-		.replace(/\s+/g, " ")
-		.trim();
-}
-
 export function buildRoleFingerprint(company: string, role: string): string {
-	const normCompany = normalizeToken(company);
-	const normRole = normalizeToken(role);
+	const normCompany = normalizeLabel(company);
+	const normRole = normalizeLabel(role);
 	if (!normCompany || !normRole) return "";
 	return `${normCompany}::${normRole}`;
 }
