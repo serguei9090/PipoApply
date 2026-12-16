@@ -15,6 +15,7 @@ export interface ResumeImportOptions {
 export interface ResumeImportResult {
 	variant: ResumeVariant;
 	profilePatch: ProfilePatch;
+	aiWarning?: string;
 }
 
 export async function importResumeFile(
@@ -58,6 +59,8 @@ export async function importResumeFile(
 		});
 	}
 
+	let aiWarning: string | undefined;
+
 	if (
 		enhanceWithAi &&
 		aiConfigured &&
@@ -71,7 +74,7 @@ export async function importResumeFile(
 				rawText: parsed.variant.rawText,
 			};
 			const aiRes = (await chrome.runtime.sendMessage(aiMsg)) as
-				| { ok?: boolean; data?: ParsedResumeOutput }
+				| { ok?: boolean; data?: ParsedResumeOutput; error?: string }
 				| undefined;
 			if (aiRes?.ok && aiRes.data) {
 				const aiData = aiRes.data;
@@ -108,15 +111,22 @@ export async function importResumeFile(
 								: parsed.profilePatch.education,
 					},
 				};
+			} else {
+				const reason = aiRes?.error?.trim();
+				aiWarning = reason
+					? `AI resume parsing failed (${reason}). Used local parser instead.`
+					: "AI resume parsing failed. Used local parser instead.";
 			}
-		} catch {
-			// Fall back to deterministic local parse on AI error.
+		} catch (err) {
+			const reason = err instanceof Error ? err.message : "Unexpected AI error";
+			aiWarning = `AI resume parsing failed (${reason}). Used local parser instead.`;
 		}
 	}
 
 	return {
 		variant: parsed.variant,
 		profilePatch: parsed.profilePatch,
+		aiWarning,
 	};
 }
 

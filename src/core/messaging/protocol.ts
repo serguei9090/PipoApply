@@ -61,6 +61,7 @@ export const FillCompleteMessageSchema = z.object({
 	summary: FrameScanSummarySchema.optional(),
 	truncatedFields: z.array(TruncatedFieldSchema).optional(),
 	completionStatus: FillCompletionStatusSchema.optional(),
+	warnings: z.array(z.string()).optional(),
 	cancelled: z.boolean().default(false),
 	hasCaptcha: z.boolean().default(false),
 	error: z.string().optional(),
