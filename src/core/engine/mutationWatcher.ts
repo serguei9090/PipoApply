@@ -1,3 +1,5 @@
+import { getWindow, isElementVisible } from "./domUtils";
+
 export interface StepChangeEvent {
 	previousSignature: string;
 	currentSignature: string;
@@ -32,29 +34,15 @@ const CONTROL_SELECTOR =
 function isVisibleControl(el: Element): boolean {
 	if (el.hasAttribute("disabled")) return false;
 	const isFile = el.tagName.toLowerCase() === "input" && el.getAttribute("type") === "file";
-
-	let current: Element | null = el;
-	while (current) {
-		if (
-			!isFile &&
-			(current.hasAttribute("hidden") ||
-				current.getAttribute("aria-hidden") === "true" ||
-				(current as HTMLElement).style?.display === "none" ||
-				(current as HTMLElement).style?.visibility === "hidden")
-		) {
-			return false;
-		}
+	if (isFile) {
 		// File inputs may be visually hidden themselves, but not if an ancestor step container is hidden
-		if (
-			isFile &&
-			current !== el &&
-			(current.hasAttribute("hidden") || (current as HTMLElement).style?.display === "none")
-		) {
-			return false;
-		}
-		current = current.parentElement;
+		return isElementVisible(el, {
+			checkSelf: false,
+			checkAriaHidden: false,
+			checkAncestorVisibility: false,
+		});
 	}
-	return true;
+	return isElementVisible(el);
 }
 
 function extractStepHeader(root: ParentNode): string {
@@ -128,11 +116,8 @@ export function createMutationWatcher(
 		timer = setTimeout(evaluate, debounceMs);
 	};
 
-	const ownerWindow =
-		(root as Document).defaultView ??
-		root.ownerDocument?.defaultView ??
-		(typeof globalThis !== "undefined" ? globalThis : null);
-	const ObserverCtor = ownerWindow?.MutationObserver ?? MutationObserver;
+	const ownerWindow = getWindow(root);
+	const ObserverCtor = ownerWindow.MutationObserver ?? MutationObserver;
 
 	const observer = new ObserverCtor(() => {
 		scheduleEvaluate();

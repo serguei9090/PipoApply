@@ -6,9 +6,10 @@ import type {
 	FillSource,
 } from "../schema";
 import type { CanonicalFieldKey } from "./adapters/types";
-import { fillCombobox } from "./comboboxFiller";
+import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
+import { getWindow } from "./domUtils";
 import { applyFieldHighlights, clearFieldHighlights } from "./fieldHighlights";
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
 
@@ -69,10 +70,6 @@ export interface FillFormResult {
 	hasCaptcha: boolean;
 	outcomes: FieldFillOutcome[];
 	undoSnapshots: FieldUndoSnapshot[];
-}
-
-function getWindow(el: Element): Window & typeof globalThis {
-	return (el.ownerDocument?.defaultView ?? globalThis) as unknown as Window & typeof globalThis;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -155,11 +152,11 @@ function selectBestOption(select: HTMLSelectElement, targetValue: string): strin
 			normalizeLabel(opt.textContent ?? "") === normTarget ||
 			normalizeLabel(opt.value) === normTarget,
 	);
-	// StartsWith / Includes fallback
+	// Word-boundary fallback
 	if (!match) {
 		match = options.find((opt) => {
 			const text = normalizeLabel(opt.textContent ?? "");
-			return text.length > 0 && (text.includes(normTarget) || normTarget.includes(text));
+			return matchesWholeWord(text, normTarget);
 		});
 	}
 
@@ -179,31 +176,34 @@ function selectRadioOption(doc: Document, groupName: string, targetValue: string
 		),
 	);
 
-	for (const radio of radios) {
+	const candidates = radios.map((radio) => {
 		const id = radio.getAttribute("id");
 		const labelText =
 			(id ? doc.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`)?.textContent : null) ??
 			radio.closest("label")?.textContent ??
 			radio.value;
-		const normOpt = normalizeLabel(labelText ?? "");
-		const normVal = normalizeLabel(radio.value);
-		if (
-			normOpt === normTarget ||
-			normVal === normTarget ||
-			(normOpt && (normOpt.includes(normTarget) || normTarget.includes(normOpt)))
-		) {
-			radio.click();
-			if (!radio.checked) {
-				setCheckboxValue(radio, true);
-			}
-			if (!radio.checked) {
-				return null;
-			}
-			return labelText?.trim() || radio.value;
-		}
-	}
+		return {
+			radio,
+			labelText,
+			normOpt: normalizeLabel(labelText ?? ""),
+			normVal: normalizeLabel(radio.value),
+		};
+	});
 
-	return null;
+	const match =
+		candidates.find((c) => c.normOpt === normTarget || c.normVal === normTarget) ??
+		candidates.find((c) => matchesWholeWord(c.normOpt, normTarget));
+
+	if (!match) return null;
+
+	match.radio.click();
+	if (!match.radio.checked) {
+		setCheckboxValue(match.radio, true);
+	}
+	if (!match.radio.checked) {
+		return null;
+	}
+	return match.labelText?.trim() || match.radio.value;
 }
 
 function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {

@@ -1,4 +1,4 @@
-import { AlertTriangle, Download, X } from "lucide-react";
+import { Download, TriangleAlert, X } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 import { type QuarantineSnapshot, type StorageKey, localStore } from "../../../core/storage";
@@ -92,7 +92,7 @@ export function QuarantineBanner({
 		>
 			<div className="flex flex-wrap items-start justify-between gap-3">
 				<div className="flex min-w-0 flex-1 items-start gap-2.5">
-					<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-warning)]" />
+					<TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-warning)]" />
 					<div className="space-y-1 min-w-0">
 						<h2 className="text-sm font-semibold text-ink">
 							Data recovered from a storage schema issue
@@ -216,7 +216,7 @@ export function QuarantineRecoverySection({
 		<Card
 			header={
 				<div className="flex items-center gap-2">
-					<AlertTriangle className="h-4 w-4 shrink-0 text-[var(--color-warning)]" />
+					<TriangleAlert className="h-4 w-4 shrink-0 text-[var(--color-warning)]" />
 					<div>
 						<h2 className="text-sm font-semibold text-ink">Quarantined Data Recovery</h2>
 						<p className="text-xs text-ink-muted">

@@ -1,3 +1,5 @@
+import { getWindow, isElementVisible } from "./domUtils";
+
 export interface ConfirmationSignal {
 	confirmed: boolean;
 	reason: "url" | "heading" | "body" | "none";
@@ -73,21 +75,7 @@ function isVisibleEnabledInput(el: Element): boolean {
 		return false;
 	}
 
-	let current: Element | null = el;
-	while (current) {
-		if (
-			current.hasAttribute("hidden") ||
-			current.getAttribute("aria-hidden") === "true" ||
-			(current as HTMLElement).style?.display === "none" ||
-			(current as HTMLElement).style?.visibility === "hidden" ||
-			(current.tagName.toUpperCase() === "FIELDSET" && current.hasAttribute("disabled"))
-		) {
-			return false;
-		}
-		current = current.parentElement;
-	}
-
-	return true;
+	return isElementVisible(el, { checkDisabledFieldset: true });
 }
 
 function hasActiveForm(doc: Document): boolean {
@@ -154,7 +142,7 @@ export function watchForConfirmation(
 
 	const debounceMs = Math.max(0, options?.debounceMs ?? DEFAULT_DEBOUNCE_MS);
 	const isPaused = options?.isPaused;
-	const win = (doc.defaultView ?? globalThis) as unknown as Window & typeof globalThis;
+	const win = getWindow(doc);
 	const ObserverCtor = win.MutationObserver ?? MutationObserver;
 
 	let fired = false;

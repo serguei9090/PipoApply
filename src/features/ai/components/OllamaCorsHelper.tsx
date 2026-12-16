@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Copy } from "lucide-react";
+import { Check, Copy, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 
@@ -27,7 +27,7 @@ export function OllamaCorsHelper({ errorDetail }: OllamaCorsHelperProps) {
 			header={
 				<div className="flex items-center justify-between gap-2">
 					<div className="flex items-center gap-2">
-						<AlertTriangle className="h-4 w-4 text-[var(--color-warning)]" aria-hidden="true" />
+						<TriangleAlert className="h-4 w-4 text-[var(--color-warning)]" aria-hidden="true" />
 						<h3 className="text-sm font-semibold text-ink">
 							Ollama Blocked Extension Origin (HTTP 403)
 						</h3>
