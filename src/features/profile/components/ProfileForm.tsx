@@ -1,4 +1,4 @@
-import { RefreshCw, RotateCcw, Save, TriangleAlert } from "lucide-react";
+import { FileUp, RefreshCw, RotateCcw, Save, TriangleAlert } from "lucide-react";
 import {
 	forwardRef,
 	useCallback,
@@ -38,6 +38,7 @@ export interface ProfileFormProps {
 	profile: CandidateProfile;
 	onSaved: (next: CandidateProfile) => void;
 	onDirtyChange?: (isDirty: boolean) => void;
+	onImportResume?: () => void;
 }
 
 interface ToastState {
@@ -63,7 +64,7 @@ function formatSaveError(error: unknown): string {
 }
 
 export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(function ProfileForm(
-	{ profile, onSaved, onDirtyChange },
+	{ profile, onSaved, onDirtyChange, onImportResume },
 	ref,
 ) {
 	const [draft, setDraft] = useState<CandidateProfile>(profile);
@@ -155,6 +156,16 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 		setHasExternalUpdate(false);
 	};
 
+	const handleImportResume = () => {
+		if (onImportResume) {
+			onImportResume();
+			return;
+		}
+		if (typeof window !== "undefined") {
+			window.location.hash = "#vault";
+		}
+	};
+
 	const handleSave = useCallback(async (): Promise<boolean> => {
 		const currentDraft = draftRef.current;
 		const normalizedProfile: CandidateProfile = {
@@ -243,6 +254,34 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 						</Button>
 					</div>
 				</output>
+			) : null}
+
+			{profile.variants.length === 0 ? (
+				<section
+					aria-label="Import from Resume"
+					className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-brand/30 bg-brand-soft/40 px-4 py-3"
+				>
+					<div className="flex items-start gap-2.5 min-w-0">
+						<FileUp className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+						<div className="min-w-0">
+							<p className="text-sm font-semibold text-ink">
+								Skip manual typing — import your resume
+							</p>
+							<p className="mt-0.5 text-xs text-ink-secondary">
+								Drop a PDF or Markdown resume in the Resume Vault to auto-fill these fields in one
+								step.
+							</p>
+						</div>
+					</div>
+					<Button
+						variant="primary"
+						size="sm"
+						leftIcon={<FileUp className="h-3.5 w-3.5" />}
+						onClick={handleImportResume}
+					>
+						Import from Resume
+					</Button>
+				</section>
 			) : null}
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Personal Information</h2>}>

@@ -5,14 +5,13 @@ import {
 	Globe,
 	History,
 	Layers,
-	Radar,
 	Settings,
 	Sparkles,
 	User,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { EmptyState, applyDocumentTheme } from "../../components/common";
-import { Badge, Button, Modal } from "../../components/ui";
+import { applyDocumentTheme } from "../../components/common";
+import { Button, Modal } from "../../components/ui";
 import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
 	CandidateProfile,
@@ -47,14 +46,12 @@ type NavSection =
 	| "permissions"
 	| "ai"
 	| "queue"
-	| "aggregator"
 	| "settings";
 
 interface NavItem {
 	id: NavSection;
 	label: string;
 	icon: ReactNode;
-	badge?: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -66,7 +63,6 @@ const NAV_ITEMS: NavItem[] = [
 	{ id: "permissions", label: "Allowed Sites", icon: <Globe className="h-4 w-4" /> },
 	{ id: "ai", label: "AI Providers", icon: <Sparkles className="h-4 w-4" /> },
 	{ id: "queue", label: "Tab Queue", icon: <Layers className="h-4 w-4" /> },
-	{ id: "aggregator", label: "Job Aggregator", icon: <Radar className="h-4 w-4" />, badge: "P4" },
 	{ id: "settings", label: "Backup & Settings", icon: <Settings className="h-4 w-4" /> },
 ];
 
@@ -225,6 +221,7 @@ export function DashboardApp() {
 							profile={profile}
 							onSaved={setProfile}
 							onDirtyChange={setIsProfileDirty}
+							onImportResume={() => handleSelectSection("vault")}
 						/>
 					</div>
 				);
@@ -252,14 +249,6 @@ export function DashboardApp() {
 				return <AiProvidersView settings={settings} onSettingsChange={setSettings} />;
 			case "queue":
 				return <TabQueueView />;
-			case "aggregator":
-				return (
-					<EmptyState
-						icon={<Radar className="h-5 w-5" />}
-						title="Job Aggregator — Coming in Phase 4"
-						description="Discover jobs from public ATS boards, score skill overlap locally, and send matches straight to your Tab Queue."
-					/>
-				);
 		}
 	};
 
@@ -288,7 +277,6 @@ export function DashboardApp() {
 									{item.icon}
 									<span className="truncate">{item.label}</span>
 								</span>
-								{item.badge ? <Badge variant="neutral">{item.badge}</Badge> : null}
 							</button>
 						);
 					})}
