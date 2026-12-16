@@ -47,6 +47,22 @@ export {
 	readComboboxValue,
 } from "./domDistiller";
 export {
+	type ApplyFieldHighlightsOptions,
+	FIELD_HIGHLIGHT_ATTR,
+	FIELD_HIGHLIGHT_STYLE_ID,
+	type FieldHighlightStatus,
+	applyFieldHighlights,
+	clearFieldHighlightForElement,
+	clearFieldHighlights,
+	resolveHighlightTarget,
+} from "./fieldHighlights";
+export {
+	type FieldUndoSnapshot,
+	type UndoFillResult,
+	captureFieldSnapshot,
+	undoFillRun,
+} from "./fillUndo";
+export {
 	attachPdfFromBase64,
 	type FieldFillOutcome,
 	type FillFormOptions,

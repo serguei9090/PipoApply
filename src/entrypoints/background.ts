@@ -27,6 +27,7 @@ import {
 	type TestAiConnectionMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
+import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
@@ -49,6 +50,8 @@ import {
 
 const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
 const AI_PORT_NAME = "pipoapply-ai";
+const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
+const openSidePanelPorts = new Set<chrome.runtime.Port>();
 const tabQueueEngine = createTabQueueEngine();
 const queueOrchestrator = createBackgroundQueueOrchestrator({
 	engine: tabQueueEngine,
@@ -84,8 +87,9 @@ function configureSidePanelBehavior(): void {
 	});
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
 	configureSidePanelBehavior();
+	void handleExtensionInstalled(details);
 });
 
 configureSidePanelBehavior();
@@ -460,7 +464,7 @@ async function handleLogApplication(
 
 async function handleUpdateApplicationStatus(
 	message: UpdateApplicationStatusMessage,
-): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry }> {
+): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
 	const history = await localStore.getHistory();
 	const now = new Date().toISOString();
 
@@ -476,11 +480,13 @@ async function handleUpdateApplicationStatus(
 	}
 
 	if (idx < 0) {
-		return { ok: false };
+		return { ok: false, error: "No matching application entry found." };
 	}
 
 	const existing = history.entries[idx];
-	if (!existing) return { ok: false };
+	if (!existing) {
+		return { ok: false, error: "No matching application entry found." };
+	}
 
 	const updated: ApplicationHistoryEntry = {
 		...existing,
@@ -617,6 +623,13 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
 });
 
 chrome.runtime.onConnect?.addListener((port) => {
+	if (port.name === SIDEPANEL_PORT_NAME) {
+		openSidePanelPorts.add(port);
+		port.onDisconnect.addListener(() => {
+			openSidePanelPorts.delete(port);
+		});
+		return;
+	}
 	if (port.name !== AI_PORT_NAME) return;
 	port.onMessage.addListener((rawMessage) => {
 		const parsed = PipoMessageSchema.safeParse(rawMessage);
@@ -637,6 +650,63 @@ chrome.runtime.onConnect?.addListener((port) => {
 			}
 		})();
 	});
+});
+
+async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void> {
+	const tabId = await resolveTargetTabId(tab?.id);
+	if (tabId === null) return;
+
+	const electedMap = await getElectedFramesMap();
+	if (!(String(tabId) in electedMap)) {
+		await handleScanTab({ type: "SCAN_FRAME", tabId });
+	}
+
+	const profile = await localStore.getProfile();
+	await forwardToElectedFrame({
+		type: "FILL_FRAME",
+		tabId,
+		variantId: profile.activeVariantId ?? null,
+		overwriteExisting: false,
+	});
+}
+
+chrome.commands?.onCommand?.addListener((command, tab) => {
+	if (command === "fill-page") {
+		void handleFillPageCommand(tab).catch(() => {
+			// Ignore if active tab does not have a fillable frame.
+		});
+		return;
+	}
+
+	if (command === "toggle-sidepanel") {
+		if (openSidePanelPorts.size > 0) {
+			for (const port of openSidePanelPorts) {
+				try {
+					port.postMessage({ type: "CLOSE_SIDEPANEL" });
+				} catch {
+					openSidePanelPorts.delete(port);
+				}
+			}
+			return;
+		}
+
+		// Preserve synchronous user gesture for chrome.sidePanel.open
+		if (typeof tab?.windowId === "number") {
+			void chrome.sidePanel?.open({ windowId: tab.windowId }).catch(() => {
+				// Ignore if sidePanel API is unavailable.
+			});
+		} else if (typeof tab?.id === "number") {
+			void chrome.sidePanel?.open({ tabId: tab.id }).catch(() => {
+				// Ignore if sidePanel API is unavailable.
+			});
+		} else {
+			void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([activeTab]) => {
+				if (typeof activeTab?.windowId === "number") {
+					void chrome.sidePanel?.open({ windowId: activeTab.windowId }).catch(() => {});
+				}
+			});
+		}
+	}
 });
 
 chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {

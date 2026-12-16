@@ -1,0 +1,82 @@
+import { useId } from "react";
+
+export interface NullableBooleanFieldProps {
+	value: boolean | null;
+	onChange: (next: boolean | null) => void;
+	label: string;
+	description?: string;
+	required?: boolean;
+	disabled?: boolean;
+	allowUnset?: boolean;
+	id?: string;
+}
+
+export function NullableBooleanField({
+	value,
+	onChange,
+	label,
+	description,
+	required = false,
+	disabled = false,
+	allowUnset = true,
+	id,
+}: NullableBooleanFieldProps) {
+	const autoId = useId();
+	const groupId = id ?? autoId;
+	const labelId = `${groupId}-label`;
+
+	const options: Array<{ key: string; label: string; optionValue: boolean | null }> = [
+		...(allowUnset ? [{ key: "unset", label: "Not set", optionValue: null }] : []),
+		{ key: "yes", label: "Yes", optionValue: true },
+		{ key: "no", label: "No", optionValue: false },
+	];
+
+	return (
+		<div
+			className={`flex min-h-[48px] flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border px-3.5 py-2.5 transition-colors ${
+				value !== null
+					? "border-brand/40 bg-brand-soft/30"
+					: required
+						? "border-[var(--color-warning-border)] bg-[var(--color-warning-soft)]/50"
+						: "border-border bg-subtle/25"
+			} ${disabled ? "opacity-60" : ""}`}
+		>
+			<div className="min-w-0 flex-1">
+				<div id={labelId} className="flex items-center gap-1.5 text-sm font-medium text-ink">
+					<span>{label}</span>
+					{required && value === null ? (
+						<span className="text-[11px] font-semibold text-[var(--color-warning)]">Required</span>
+					) : null}
+				</div>
+				{description ? <p className="mt-0.5 text-xs text-ink-muted">{description}</p> : null}
+			</div>
+
+			<fieldset
+				aria-labelledby={labelId}
+				className="inline-flex shrink-0 items-center rounded-[var(--radius-md)] border border-border-strong bg-surface p-0.5"
+			>
+				{options.map((opt) => {
+					const selected = value === opt.optionValue;
+					return (
+						<button
+							key={opt.key}
+							type="button"
+							aria-pressed={selected}
+							disabled={disabled}
+							onClick={() => onChange(opt.optionValue)}
+							className={`rounded-[calc(var(--radius-md)-2px)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed ${
+								selected
+									? opt.optionValue === null
+										? "bg-subtle text-ink"
+										: "bg-brand text-white"
+									: "text-ink-secondary hover:bg-subtle hover:text-ink"
+							}`}
+						>
+							{opt.label}
+						</button>
+					);
+				})}
+			</fieldset>
+		</div>
+	);
+}
