@@ -14,6 +14,7 @@ import {
 	type AskAiDraftMessage,
 	type CancelFillMessage,
 	type ConfirmFieldReviewMessage,
+	type DictionaryBatchUndoItem,
 	type FillCompleteMessage,
 	type FillFrameMessage,
 	type FillSingleFieldMessage,
@@ -24,10 +25,12 @@ import {
 	PipoMessageSchema,
 	type ReadFieldValueMessage,
 	type ResumeFileResponse,
+	type SaveDictionaryBatchMessage,
 	type SaveDictionaryEntryMessage,
 	type ScanFrameMessage,
 	type ScanResultMessage,
 	type TestAiConnectionMessage,
+	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
@@ -469,6 +472,197 @@ async function handleSaveDictionaryEntry(
 	return { ok: true, entry: savedEntry };
 }
 
+export interface SaveDictionaryBatchResult {
+	ok: boolean;
+	createdCount: number;
+	updatedCount: number;
+	savedCount: number;
+	undoItems: DictionaryBatchUndoItem[];
+}
+
+export async function handleSaveDictionaryBatch(
+	message: SaveDictionaryBatchMessage,
+): Promise<SaveDictionaryBatchResult> {
+	if (message.items.length === 0) {
+		return { ok: true, createdCount: 0, updatedCount: 0, savedCount: 0, undoItems: [] };
+	}
+
+	// Deduplicate incoming items by (normalizedLabel, fieldType) keeping the latest value.
+	const deduped = new Map<
+		string,
+		{
+			normalized: string;
+			answerValue: string;
+			fieldType: DictionaryEntry["fieldType"];
+			keywords: string[];
+		}
+	>();
+	for (const item of message.items) {
+		const normalized = normalizeLabel(item.label);
+		const trimmedValue = item.answerValue.trim();
+		if (!normalized || !trimmedValue) continue;
+		const key = `${normalized}::${item.fieldType}`;
+		deduped.set(key, {
+			normalized,
+			answerValue: trimmedValue,
+			fieldType: item.fieldType,
+			keywords: item.keywords,
+		});
+	}
+
+	if (deduped.size === 0) {
+		return { ok: true, createdCount: 0, updatedCount: 0, savedCount: 0, undoItems: [] };
+	}
+
+	const store = await localStore.getDictionary();
+	const now = new Date().toISOString();
+	let createdCount = 0;
+	let updatedCount = 0;
+	const undoItems: DictionaryBatchUndoItem[] = [];
+
+	for (const item of deduped.values()) {
+		const existingIndex = store.entries.findIndex(
+			(e) => e.normalizedLabel === item.normalized && e.fieldType === item.fieldType,
+		);
+
+		if (existingIndex >= 0) {
+			const existing = store.entries[existingIndex];
+			if (!existing) continue;
+			if (existing.answerValue.trim() === item.answerValue) {
+				continue;
+			}
+			const updatedEntry: DictionaryEntry = {
+				...existing,
+				answerValue: item.answerValue,
+				keywords:
+					item.keywords.length > 0
+						? Array.from(new Set([...existing.keywords, ...item.keywords]))
+						: existing.keywords,
+				updatedAt: now,
+			};
+			store.entries[existingIndex] = updatedEntry;
+			updatedCount += 1;
+			undoItems.push({
+				entryId: existing.id,
+				action: "updated",
+				previousEntry: existing,
+			});
+		} else {
+			const keywords =
+				item.keywords.length > 0
+					? item.keywords
+					: item.normalized.split(" ").filter((w) => w.length > 2);
+			const createdEntry: DictionaryEntry = {
+				id: crypto.randomUUID(),
+				normalizedLabel: item.normalized,
+				keywords,
+				answerValue: item.answerValue,
+				fieldType: item.fieldType,
+				createdAt: now,
+				updatedAt: now,
+				usageCount: 0,
+			};
+			store.entries.unshift(createdEntry);
+			createdCount += 1;
+			undoItems.push({
+				entryId: createdEntry.id,
+				action: "created",
+			});
+		}
+	}
+
+	const savedCount = createdCount + updatedCount;
+	if (savedCount > 0) {
+		await localStore.setDictionary(store);
+	}
+
+	return {
+		ok: true,
+		createdCount,
+		updatedCount,
+		savedCount,
+		undoItems,
+	};
+}
+
+export async function handleUndoDictionaryBatch(
+	message: UndoDictionaryBatchMessage,
+): Promise<{ ok: boolean; revertedCount: number }> {
+	if (message.undoItems.length === 0) {
+		return { ok: true, revertedCount: 0 };
+	}
+
+	const store = await localStore.getDictionary();
+	const createdIdsToRemove = new Set<string>();
+	const restoredById = new Map<string, DictionaryEntry>();
+
+	for (const undo of message.undoItems) {
+		if (undo.action === "created") {
+			createdIdsToRemove.add(undo.entryId);
+		} else if (undo.action === "updated" && undo.previousEntry) {
+			restoredById.set(undo.entryId, undo.previousEntry);
+		}
+	}
+
+	let revertedCount = 0;
+	const nextEntries: DictionaryEntry[] = [];
+	for (const entry of store.entries) {
+		if (createdIdsToRemove.has(entry.id)) {
+			revertedCount += 1;
+			continue;
+		}
+		const prev = restoredById.get(entry.id);
+		if (prev) {
+			nextEntries.push(prev);
+			revertedCount += 1;
+			continue;
+		}
+		nextEntries.push(entry);
+	}
+
+	if (revertedCount > 0) {
+		await localStore.setDictionary({
+			...store,
+			entries: nextEntries,
+		});
+	}
+
+	return { ok: true, revertedCount };
+}
+
+export async function handleIncrementDictionaryUsage(
+	entryIds?: readonly string[],
+): Promise<{ ok: boolean; incrementedCount: number }> {
+	if (!entryIds || entryIds.length === 0) {
+		return { ok: true, incrementedCount: 0 };
+	}
+
+	const uniqueIds = new Set(entryIds.filter((id) => id.length > 0));
+	if (uniqueIds.size === 0) {
+		return { ok: true, incrementedCount: 0 };
+	}
+
+	const store = await localStore.getDictionary();
+	let incrementedCount = 0;
+	const nextEntries = store.entries.map((entry) => {
+		if (!uniqueIds.has(entry.id)) return entry;
+		incrementedCount += 1;
+		return {
+			...entry,
+			usageCount: (entry.usageCount ?? 0) + 1,
+		};
+	});
+
+	if (incrementedCount > 0) {
+		await localStore.setDictionary({
+			...store,
+			entries: nextEntries,
+		});
+	}
+
+	return { ok: true, incrementedCount };
+}
+
 async function handleLogApplication(
 	message: LogApplicationMessage,
 ): Promise<{ ok: boolean; entry: ApplicationHistoryEntry }> {
@@ -820,6 +1014,14 @@ export function handleBackgroundMessage(
 					sendResponse(await handleSaveDictionaryEntry(message));
 					break;
 				}
+				case "SAVE_DICTIONARY_BATCH": {
+					sendResponse(await handleSaveDictionaryBatch(message));
+					break;
+				}
+				case "UNDO_DICTIONARY_BATCH": {
+					sendResponse(await handleUndoDictionaryBatch(message));
+					break;
+				}
 				case "LOG_APPLICATION": {
 					sendResponse(await handleLogApplication(message));
 					break;
@@ -902,6 +1104,7 @@ export function handleBackgroundMessage(
 				}
 				case "FILL_COMPLETE": {
 					const targetTabId = message.tabId ?? sender.tab?.id;
+					await handleIncrementDictionaryUsage(message.matchedDictionaryEntryIds);
 					await updateTabAttentionBadge(targetTabId, computeFillCompleteAttentionCount(message));
 					await queueOrchestrator.handleFillComplete(message, sender.tab?.id);
 					sendResponse({ ok: true });
