@@ -19,6 +19,11 @@ export interface OverlayFillProgress {
 	currentLabel: string;
 }
 
+export interface OverlaySaveToast {
+	message: string;
+	canUndo: boolean;
+}
+
 export interface OverlayState {
 	visible: boolean;
 	filledCount: number;
@@ -35,6 +40,7 @@ export interface OverlayState {
 	progress: OverlayFillProgress | null;
 	canUndo: boolean;
 	statusNotice: string | null;
+	saveToast: OverlaySaveToast | null;
 }
 
 export interface OverlayCallbacks {
@@ -98,16 +104,21 @@ function OverlayView({
 	state,
 	callbacks,
 	onDismiss,
+	onUndoSaveToast,
+	onDismissSaveToast,
 }: {
 	state: OverlayState;
 	callbacks: OverlayCallbacks;
 	onDismiss: () => void;
+	onUndoSaveToast: () => Promise<void> | void;
+	onDismissSaveToast: () => void;
 }) {
 	const [expanded, setExpanded] = useState(false);
 	const [attentionIndex, setAttentionIndex] = useState(0);
 	const [drafting, setDrafting] = useState(false);
 	const [draftNote, setDraftNote] = useState<string | null>(null);
 	const [undoing, setUndoing] = useState(false);
+	const [undoingSaveToast, setUndoingSaveToast] = useState(false);
 
 	const requiredMissing = state.missingFields.filter((f) => f.required);
 	const attentionList = [...state.uncertainFields, ...requiredMissing];
@@ -152,13 +163,54 @@ function OverlayView({
 		}
 	};
 
+	const handleUndoSaveToast = async () => {
+		if (undoingSaveToast) return;
+		setUndoingSaveToast(true);
+		try {
+			await onUndoSaveToast();
+		} finally {
+			setUndoingSaveToast(false);
+		}
+	};
+
 	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft && !state.filling);
 	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
+	const showPill = state.visible && state.totalCount > 0;
+	const showSaveToast = Boolean(state.saveToast);
+
+	if (!showPill && !showSaveToast) {
+		return null;
+	}
 
 	return (
-		<>
-			{state.visible && state.totalCount > 0 ? (
-				<section className="pipo-pill-container" aria-label="PipoApply status">
+		<section className="pipo-pill-container" aria-label="PipoApply status">
+			{state.saveToast ? (
+				<output className="pipo-save-toast" aria-live="polite" data-testid="pipo-save-toast">
+					<span className="pipo-dot pipo-dot--success" />
+					<span className="pipo-save-toast-msg">{state.saveToast.message}</span>
+					{state.saveToast.canUndo ? (
+						<button
+							type="button"
+							className="pipo-pill-link pipo-pill-link--primary"
+							disabled={undoingSaveToast}
+							onClick={() => void handleUndoSaveToast()}
+						>
+							{undoingSaveToast ? "Undoing..." : "Undo"}
+						</button>
+					) : null}
+					<button
+						type="button"
+						className="pipo-pill-link"
+						aria-label="Dismiss save notification"
+						onClick={onDismissSaveToast}
+					>
+						×
+					</button>
+				</output>
+			) : null}
+
+			{showPill ? (
+				<>
 					{expanded || showAskPipo ? (
 						<div className="pipo-pill-actions">
 							{expanded && callbacks.onSelectVariant ? (
@@ -270,9 +322,9 @@ function OverlayView({
 							</button>
 						</span>
 					</output>
-				</section>
+				</>
 			) : null}
-		</>
+		</section>
 	);
 }
 
@@ -297,6 +349,7 @@ export class ContentOverlayController {
 		progress: null,
 		canUndo: false,
 		statusNotice: null,
+		saveToast: null,
 	};
 	private themeMode: ThemeMode = "system";
 	private mediaQuery: MediaQueryList | null = null;
@@ -305,6 +358,8 @@ export class ContentOverlayController {
 		| null = null;
 	private mediaListener: ((event: MediaQueryListEvent) => void) | null = null;
 	private noticeTimer: number | null = null;
+	private saveToastTimer: number | null = null;
+	private saveToastUndoHandler: (() => Promise<void> | void) | null = null;
 
 	constructor(callbacks: OverlayCallbacks) {
 		this.callbacks = callbacks;
@@ -493,6 +548,50 @@ export class ContentOverlayController {
 		}
 	}
 
+	showSaveToast(
+		message: string,
+		options?: { onUndo?: () => Promise<void> | void; durationMs?: number },
+	): void {
+		if (this.saveToastTimer !== null) {
+			window.clearTimeout(this.saveToastTimer);
+			this.saveToastTimer = null;
+		}
+		this.saveToastUndoHandler = options?.onUndo ?? null;
+		this.state = {
+			...this.state,
+			saveToast: {
+				message,
+				canUndo: Boolean(options?.onUndo),
+			},
+		};
+		this.mount();
+		this.render();
+
+		const durationMs = options?.durationMs ?? 8000;
+		if (durationMs > 0) {
+			this.saveToastTimer = window.setTimeout(() => {
+				this.saveToastTimer = null;
+				this.saveToastUndoHandler = null;
+				this.state = { ...this.state, saveToast: null };
+				if (this.host) {
+					this.render();
+				}
+			}, durationMs);
+		}
+	}
+
+	dismissSaveToast(): void {
+		if (this.saveToastTimer !== null) {
+			window.clearTimeout(this.saveToastTimer);
+			this.saveToastTimer = null;
+		}
+		this.saveToastUndoHandler = null;
+		this.state = { ...this.state, saveToast: null };
+		if (this.root) {
+			this.render();
+		}
+	}
+
 	setFocusedTextField(field: DetectedField | null): void {
 		if (this.state.focusedTextField?.fieldId === field?.fieldId) return;
 		this.state = { ...this.state, focusedTextField: field };
@@ -530,6 +629,11 @@ export class ContentOverlayController {
 			window.clearTimeout(this.noticeTimer);
 			this.noticeTimer = null;
 		}
+		if (this.saveToastTimer !== null) {
+			window.clearTimeout(this.saveToastTimer);
+			this.saveToastTimer = null;
+		}
+		this.saveToastUndoHandler = null;
 		if (this.storageListener && typeof chrome !== "undefined" && chrome.storage?.onChanged) {
 			chrome.storage.onChanged.removeListener(this.storageListener);
 		}
@@ -549,6 +653,13 @@ export class ContentOverlayController {
 				state={this.state}
 				callbacks={this.callbacks}
 				onDismiss={() => this.dismiss()}
+				onUndoSaveToast={async () => {
+					const handler = this.saveToastUndoHandler;
+					if (!handler) return;
+					this.saveToastUndoHandler = null;
+					await handler();
+				}}
+				onDismissSaveToast={() => this.dismissSaveToast()}
 			/>,
 		);
 	}
