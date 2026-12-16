@@ -13,7 +13,7 @@ import {
 	Sun,
 	SunMoon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	type PillStatus,
 	StatusPill,
@@ -35,7 +35,10 @@ import type {
 } from "../../core/schema";
 import { localStore } from "../../core/storage";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
-import { findDuplicateApplication } from "../../features/history/utils/historyDedup";
+import {
+	findDuplicateApplication,
+	normalizeCanonicalUrl,
+} from "../../features/history/utils/historyDedup";
 import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
 import { FieldAssistantCard } from "./FieldAssistantCard";
 import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
@@ -170,6 +173,11 @@ export function SidePanelApp() {
 	} | null>(null);
 	const [activeTab, setActiveTab] = useState<"autofill" | "profile">("autofill");
 
+	const activeTabIdRef = useRef<number | null>(null);
+	const activeCanonicalUrlRef = useRef<string>("");
+	const scanRequestIdRef = useRef(0);
+	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
+
 	const loadStores = useCallback(async () => {
 		const [p, d, h, s] = await Promise.all([
 			localStore.getProfile(),
@@ -186,6 +194,12 @@ export function SidePanelApp() {
 
 	const handleFillComplete = useCallback(
 		(message: FillCompleteMessage) => {
+			if (message.fillRunId) {
+				if (handledFillRunIdsRef.current.has(message.fillRunId)) {
+					return;
+				}
+				handledFillRunIdsRef.current.add(message.fillRunId);
+			}
 			setFilling(false);
 			if (message.summary) {
 				setScan(message.summary);
@@ -204,14 +218,32 @@ export function SidePanelApp() {
 
 	const scanActiveTab = useCallback(async () => {
 		if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
+		const requestId = ++scanRequestIdRef.current;
+		const isStale = () => requestId !== scanRequestIdRef.current;
 		setScanning(true);
-		setFilling(false);
 		try {
 			const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+			if (isStale()) return;
+
 			const activeId = tab?.id ?? null;
 			const activeUrl = tab?.url ?? "";
+			const canonicalUrl = activeUrl ? normalizeCanonicalUrl(activeUrl) : "";
+			const tabContextChanged =
+				activeTabIdRef.current !== activeId || activeCanonicalUrlRef.current !== canonicalUrl;
+
+			activeTabIdRef.current = activeId;
+			activeCanonicalUrlRef.current = canonicalUrl;
 			setTabId(activeId);
 			setTabUrl(activeUrl);
+
+			if (tabContextChanged) {
+				setLastEditedFieldId(null);
+				setLastEditedTick(0);
+				setProgress({ completed: 0, total: 0, label: "" });
+				setFilling(false);
+				setScan(null);
+				setMissingFields([]);
+			}
 
 			if (!activeId || !activeUrl || !isSupportedWebUrl(activeUrl)) {
 				setCustomOriginPattern(null);
@@ -226,6 +258,7 @@ export function SidePanelApp() {
 
 			if (!isBuiltinHost(activeUrl) && originPattern && chrome.permissions?.contains) {
 				const hasPerm = await chrome.permissions.contains({ origins: [originPattern] });
+				if (isStale()) return;
 				if (!hasPerm) {
 					setNeedsPermission(true);
 					setScan(null);
@@ -239,19 +272,27 @@ export function SidePanelApp() {
 				type: "SCAN_FRAME",
 				tabId: activeId,
 			})) as PipoMessage | undefined;
+			if (isStale()) return;
 
-			if (response && response.type === "SCAN_RESULT") {
+			if (
+				response &&
+				response.type === "SCAN_RESULT" &&
+				(typeof response.tabId !== "number" || response.tabId === activeId)
+			) {
 				setScan(response.summary);
-				setMissingFields(response.summary.fields.filter((f) => f.required && !f.filled));
+				setMissingFields(response.summary.fields.filter(isMissingRequiredField));
 			} else {
 				setScan(null);
 				setMissingFields([]);
 			}
 		} catch {
+			if (isStale()) return;
 			setScan(null);
 			setMissingFields([]);
 		} finally {
-			setScanning(false);
+			if (!isStale()) {
+				setScanning(false);
+			}
 		}
 	}, []);
 
@@ -260,10 +301,26 @@ export function SidePanelApp() {
 		void scanActiveTab();
 
 		if (typeof chrome === "undefined") return;
-		const onMessage = (message: PipoMessage) => {
+		const onMessage = (message: PipoMessage, sender?: chrome.runtime.MessageSender) => {
+			if (!message || typeof message !== "object") return;
+			if (
+				message.type === "SCAN_RESULT" ||
+				message.type === "FILL_PROGRESS" ||
+				message.type === "FILL_COMPLETE"
+			) {
+				const messageTabId = sender?.tab?.id ?? message.tabId;
+				if (
+					typeof messageTabId !== "number" ||
+					activeTabIdRef.current === null ||
+					messageTabId !== activeTabIdRef.current
+				) {
+					return;
+				}
+			}
+
 			if (message.type === "SCAN_RESULT") {
 				setScan(message.summary);
-				setMissingFields(message.summary.fields.filter((f) => f.required && !f.filled));
+				setMissingFields(message.summary.fields.filter(isMissingRequiredField));
 				if (message.editedFieldId) {
 					setLastEditedFieldId(message.editedFieldId);
 					setLastEditedTick((t) => t + 1);
@@ -436,16 +493,19 @@ export function SidePanelApp() {
 			});
 			return;
 		}
+		const targetTabId = tabId;
 		setFilling(true);
 		setProgress({ completed: 0, total: scan?.fieldCount ?? 0, label: "Starting..." });
 		try {
 			const response = (await chrome.runtime.sendMessage({
 				type: "FILL_FRAME",
-				tabId,
+				tabId: targetTabId,
 				frameId: scan?.frameId,
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
 			})) as PipoMessage | undefined;
+
+			if (activeTabIdRef.current !== targetTabId) return;
 
 			if (response && response.type === "FILL_COMPLETE") {
 				handleFillComplete(response);
@@ -457,6 +517,7 @@ export function SidePanelApp() {
 				});
 			}
 		} catch (err) {
+			if (activeTabIdRef.current !== targetTabId) return;
 			setFilling(false);
 			setToast({
 				message: err instanceof Error ? err.message : "Failed to start autofill.",
@@ -498,14 +559,16 @@ export function SidePanelApp() {
 		});
 
 		if (!tabId || typeof chrome === "undefined") return;
+		const targetTabId = tabId;
 		try {
 			const res = (await chrome.runtime.sendMessage({
 				type: "CONFIRM_FIELD_REVIEW",
-				tabId,
+				tabId: targetTabId,
 				frameId: field.frameId ?? scan?.frameId,
 				fieldId: field.fieldId,
 				selector: field.selector,
 			})) as { ok?: boolean; summary?: FrameScanSummary } | undefined;
+			if (activeTabIdRef.current !== targetTabId) return;
 			if (res?.ok && res.summary) {
 				setScan(res.summary);
 				setMissingFields(res.summary.fields.filter(isMissingRequiredField));
@@ -521,6 +584,7 @@ export function SidePanelApp() {
 		if (!tabId || typeof chrome === "undefined") {
 			return { ok: false, error: "No active tab." };
 		}
+		const targetTabId = tabId;
 		try {
 			const aiRes = (await chrome.runtime.sendMessage({
 				type: "ASK_AI_DRAFT",
@@ -532,13 +596,15 @@ export function SidePanelApp() {
 
 			if (!aiRes?.ok || !aiRes.text) {
 				const err = aiRes?.error ?? "AI drafting failed.";
-				setToast({ message: err, variant: "danger" });
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({ message: err, variant: "danger" });
+				}
 				return { ok: false, error: err };
 			}
 
 			const fillRes = (await chrome.runtime.sendMessage({
 				type: "FILL_SINGLE_FIELD",
-				tabId,
+				tabId: targetTabId,
 				frameId: field.frameId ?? scan?.frameId,
 				fieldId: field.fieldId,
 				selector: field.selector,
@@ -546,16 +612,20 @@ export function SidePanelApp() {
 			})) as { ok?: boolean } | undefined;
 
 			if (fillRes?.ok) {
-				setToast({
-					message: `Pipo drafted "${field.label || field.fieldId}".`,
-					variant: "success",
-				});
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({
+						message: `Pipo drafted "${field.label || field.fieldId}".`,
+						variant: "success",
+					});
+				}
 				return { ok: true, text: aiRes.text };
 			}
 			return { ok: false, error: "Could not fill drafted text into page field." };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "AI drafting failed.";
-			setToast({ message: msg, variant: "danger" });
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({ message: msg, variant: "danger" });
+			}
 			return { ok: false, error: msg };
 		}
 	};
@@ -566,10 +636,11 @@ export function SidePanelApp() {
 		if (!tabId || typeof chrome === "undefined") {
 			return { ok: false, error: "No active tab." };
 		}
+		const targetTabId = tabId;
 		try {
 			const readRes = (await chrome.runtime.sendMessage({
 				type: "READ_FIELD_VALUE",
-				tabId,
+				tabId: targetTabId,
 				frameId: field.frameId ?? scan?.frameId,
 				fieldId: field.fieldId,
 				selector: field.selector,
@@ -578,7 +649,9 @@ export function SidePanelApp() {
 			const liveValue = readRes?.value?.trim() ?? "";
 			if (!liveValue) {
 				const msg = "Fill or select an answer on the page first before saving.";
-				setToast({ message: msg, variant: "info" });
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({ message: msg, variant: "info" });
+				}
 				return { ok: false, error: msg };
 			}
 
@@ -606,15 +679,21 @@ export function SidePanelApp() {
 
 			if (saveRes?.ok) {
 				await loadStores();
-				setToast({ message: "Saved answer to Dictionary.", variant: "success" });
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({ message: "Saved answer to Dictionary.", variant: "success" });
+				}
 				return { ok: true };
 			}
 			const errMsg = saveRes?.error ?? "Failed to save to Dictionary.";
-			setToast({ message: errMsg, variant: "danger" });
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({ message: errMsg, variant: "danger" });
+			}
 			return { ok: false, error: errMsg };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Failed to save to Dictionary.";
-			setToast({ message: msg, variant: "danger" });
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({ message: msg, variant: "danger" });
+			}
 			return { ok: false, error: msg };
 		}
 	};
@@ -661,6 +740,8 @@ export function SidePanelApp() {
 		}
 	};
 
+	const canonicalTabUrl = useMemo(() => (tabUrl ? normalizeCanonicalUrl(tabUrl) : ""), [tabUrl]);
+	const fieldAssistantKey = `${tabId ?? "none"}:${canonicalTabUrl}`;
 	const currentStatus: PillStatus = duplicate.matchedEntry?.status ?? "not_logged";
 	const ThemeIcon = settings?.theme === "dark" ? Moon : settings?.theme === "light" ? Sun : SunMoon;
 	const progressPct =
@@ -949,6 +1030,7 @@ export function SidePanelApp() {
 						</div>
 
 						<FieldAssistantCard
+							key={fieldAssistantKey}
 							fields={scan?.fields ?? missingFields}
 							company={scan?.company}
 							dictionaryEntries={dictionaryEntries}

@@ -121,10 +121,8 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 				onChanged: { addListener: noop, removeListener: noop },
 			},
 		};
-		const backgroundModule = await import("../../src/entrypoints/background");
-		if (!backgroundOnMessage) {
-			backgroundOnMessage = backgroundModule.handleBackgroundRuntimeMessage;
-		}
+		const { handleBackgroundMessage } = await import("../../src/entrypoints/background");
+		backgroundOnMessage = backgroundOnMessage ?? handleBackgroundMessage;
 	});
 
 	beforeEach(async () => {
