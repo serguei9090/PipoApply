@@ -215,6 +215,16 @@ export const ConfirmFieldReviewMessageSchema = z.object({
 	selector: z.string().optional(),
 });
 
+export const RegisterCustomOriginScriptMessageSchema = z.object({
+	type: z.literal("REGISTER_CUSTOM_ORIGIN_SCRIPT"),
+	origin: z.string().min(1),
+});
+
+export const UnregisterCustomOriginScriptMessageSchema = z.object({
+	type: z.literal("UNREGISTER_CUSTOM_ORIGIN_SCRIPT"),
+	origin: z.string().min(1),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -241,6 +251,8 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	FillSingleFieldMessageSchema,
 	ReadFieldValueMessageSchema,
 	ConfirmFieldReviewMessageSchema,
+	RegisterCustomOriginScriptMessageSchema,
+	UnregisterCustomOriginScriptMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -263,4 +275,10 @@ export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
 export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
 export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessageSchema>;
+export type RegisterCustomOriginScriptMessage = z.infer<
+	typeof RegisterCustomOriginScriptMessageSchema
+>;
+export type UnregisterCustomOriginScriptMessage = z.infer<
+	typeof UnregisterCustomOriginScriptMessageSchema
+>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

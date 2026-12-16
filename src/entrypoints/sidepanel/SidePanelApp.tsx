@@ -41,6 +41,7 @@ import {
 	scoreResumeAgainstJd,
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
+import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
 	CandidateProfile,
@@ -62,8 +63,6 @@ import { FieldAssistantCard } from "./FieldAssistantCard";
 import { GateAlertBanner } from "./GateAlertBanner";
 import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
 import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
-
-const BUILTIN_HOSTS = ["greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com"];
 
 const GENERIC_SCAN_TITLES = new Set([
 	"",
@@ -145,12 +144,7 @@ function getOriginPattern(rawUrl: string): string | null {
 }
 
 function isBuiltinHost(rawUrl: string): boolean {
-	try {
-		const host = new URL(rawUrl).hostname.toLowerCase();
-		return BUILTIN_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
-	} catch {
-		return false;
-	}
+	return isBuiltinAtsUrl(rawUrl);
 }
 
 function formatFieldLabelPreview(labels: readonly string[]): string {
@@ -602,9 +596,18 @@ export function SidePanelApp() {
 		if (!customOriginPattern || typeof chrome === "undefined" || !chrome.permissions?.request) {
 			return;
 		}
-		chrome.permissions.request({ origins: [customOriginPattern] }).then((granted) => {
+		const originToGrant = customOriginPattern;
+		chrome.permissions.request({ origins: [originToGrant] }).then(async (granted) => {
 			if (granted) {
 				setNeedsPermission(false);
+				try {
+					await chrome.runtime.sendMessage({
+						type: "REGISTER_CUSTOM_ORIGIN_SCRIPT",
+						origin: originToGrant,
+					});
+				} catch {
+					// Background permissions.onAdded listener will also handle registration.
+				}
 				void scanActiveTab();
 			}
 		});
@@ -630,7 +633,7 @@ export function SidePanelApp() {
 		}
 		if (!tabId || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
 			setToast({
-				message: "Open a job application tab (Greenhouse, Lever, Ashby, Workday) before filling.",
+				message: "Open a supported job application tab before filling.",
 				variant: "info",
 			});
 			return;
