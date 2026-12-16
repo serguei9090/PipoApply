@@ -51,6 +51,7 @@ export {
 	tokenize,
 } from "./dictionaryMatcher";
 export {
+	FORM_CONTROL_SELECTOR,
 	buildUniqueSelector,
 	detectAdapter,
 	detectCaptchaOrLoginWall,

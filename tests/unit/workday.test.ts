@@ -202,6 +202,85 @@ describe("createMutationWatcher", () => {
 		await wait(60);
 		expect(events.length).toBe(1);
 	});
+
+	test("skips hidden step headers and aligns control tokens with domDistiller (includes role=checkbox, excludes input[type=image])", () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div id="root">
+				<h2 hidden>Hidden Step</h2>
+				<h2 aria-hidden="true">Aria Hidden Step</h2>
+				<h2 style="display: none">Display None Step</h2>
+				<h2>Visible Step</h2>
+				<input type="image" id="submit-img" alt="Submit" />
+				<div role="checkbox" id="agree-terms" aria-checked="false">Agree</div>
+				<input type="text" id="first-name" />
+			</div>
+		`);
+		const root = win.document.getElementById("root") as unknown as Element;
+		const snapshot = computeFormStepSignature(root);
+
+		expect(snapshot.stepHeader).toBe("Visible Step");
+		expect(snapshot.fieldCount).toBe(2);
+		expect(snapshot.signature).toContain("id:agree-terms");
+		expect(snapshot.signature).toContain("id:first-name");
+		expect(snapshot.signature).not.toContain("id:submit-img");
+	});
+
+	test("observes aria-hidden toggles and characterData heading updates", async () => {
+		// 1. aria-hidden toggle on a step container
+		const ariaWin = new Window({ url: WORKDAY_URL });
+		ariaWin.document.write(`
+			<div id="root">
+				<div id="panel-a">
+					<h2>Step One</h2>
+					<input id="field-a" type="text" />
+				</div>
+				<div id="panel-b" aria-hidden="true">
+					<h2>Step Two</h2>
+					<input id="field-b" type="text" />
+				</div>
+			</div>
+		`);
+		const ariaRoot = ariaWin.document.getElementById("root") as unknown as Element;
+		const ariaEvents: StepChangeEvent[] = [];
+		const ariaWatcher = createMutationWatcher(ariaRoot, (ev) => ariaEvents.push(ev), 15);
+
+		(ariaWin.document.getElementById("panel-a") as unknown as Element).setAttribute(
+			"aria-hidden",
+			"true",
+		);
+		(ariaWin.document.getElementById("panel-b") as unknown as Element).removeAttribute(
+			"aria-hidden",
+		);
+
+		await wait(50);
+		ariaWatcher.disconnect();
+		expect(ariaEvents.length).toBe(1);
+		expect(ariaEvents[0]?.stepHeader).toBe("Step Two");
+
+		// 2. characterData update on an existing heading text node
+		const textWin = new Window({ url: WORKDAY_URL });
+		textWin.document.write(`
+			<div id="root">
+				<h2 id="step-heading">My Information</h2>
+				<input id="field-1" type="text" />
+			</div>
+		`);
+		const textRoot = textWin.document.getElementById("root") as unknown as Element;
+		const textEvents: StepChangeEvent[] = [];
+		const textWatcher = createMutationWatcher(textRoot, (ev) => textEvents.push(ev), 15);
+
+		const heading = textWin.document.getElementById("step-heading");
+		const textNode = heading?.firstChild;
+		if (textNode) {
+			textNode.nodeValue = "My Experience";
+		}
+
+		await wait(50);
+		textWatcher.disconnect();
+		expect(textEvents.length).toBe(1);
+		expect(textEvents[0]?.stepHeader).toBe("My Experience");
+	});
 });
 
 describe("Workday listbox dropdown discovery & filling", () => {
