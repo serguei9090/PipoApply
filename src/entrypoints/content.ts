@@ -158,10 +158,53 @@ export function initContentScript(): void {
 	let lastScannedFields: DetectedField[] = [];
 	let isFilling = false;
 	let scanPushTimer: number | null = null;
+	let pendingEditedFieldId: string | undefined;
+
+	const findFieldForElement = (el: EventTarget | null): DetectedField | null => {
+		if (!(el instanceof HTMLElement)) return null;
+		for (const field of lastScannedFields) {
+			try {
+				if (el.matches(field.selector) || el.closest(field.selector)) {
+					return field;
+				}
+			} catch {
+				// Ignore invalid selector
+			}
+		}
+		return null;
+	};
+
+	const isTextLikeField = (field: DetectedField): boolean =>
+		field.kind === "text" || field.kind === "textarea" || field.kind === "number";
 
 	const overlay = new ContentOverlayController({
 		onJumpToField: (field) => {
 			focusElementBySelector(field.selector);
+			overlay.setFocusedTextField(isTextLikeField(field) ? field : null);
+		},
+		onAskAiDraft: async (field) => {
+			if (typeof chrome === "undefined" || !chrome.runtime?.id) {
+				return { ok: false, error: "Extension reloaded — refresh tab." };
+			}
+			const summary = distillDom(document, window.location.href, 0);
+			const res = (await chrome.runtime.sendMessage({
+				type: "ASK_AI_DRAFT",
+				fieldId: field.fieldId,
+				label: field.label || field.name || field.fieldId,
+				jobTitle: summary.role ?? "",
+				company: summary.company ?? "",
+			})) as { ok?: boolean; text?: string; error?: string } | undefined;
+
+			if (!res?.ok || !res.text) {
+				return { ok: false, error: res?.error ?? "AI drafting failed." };
+			}
+			const ok = await fillSingleField(field.selector, res.text);
+			if (ok) {
+				pendingEditedFieldId = field.fieldId;
+				pushScanToSidePanel();
+				return { ok: true };
+			}
+			return { ok: false, error: "Could not insert drafted text." };
 		},
 	});
 
@@ -175,9 +218,12 @@ export function initContentScript(): void {
 		if (summary.fields.length > 0) {
 			overlay.updateFillStatus(filledCount, summary.fields.length, missing);
 		}
+		const editedFieldId = pendingEditedFieldId;
+		pendingEditedFieldId = undefined;
 		const response: ScanResultMessage = {
 			type: "SCAN_RESULT",
 			summary,
+			...(editedFieldId ? { editedFieldId } : {}),
 		};
 		try {
 			void chrome.runtime.sendMessage(response).catch(() => {
@@ -188,7 +234,13 @@ export function initContentScript(): void {
 		}
 	};
 
-	const schedulePushScan = () => {
+	const schedulePushScan = (event?: Event) => {
+		if (!isFilling && event && (event.type === "input" || event.type === "change")) {
+			const field = findFieldForElement(event.target);
+			if (field) {
+				pendingEditedFieldId = field.fieldId;
+			}
+		}
 		if (scanPushTimer !== null) {
 			window.clearTimeout(scanPushTimer);
 		}
@@ -200,8 +252,18 @@ export function initContentScript(): void {
 
 	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
 	if (document.body) {
-		createMutationWatcher(document.body, schedulePushScan);
+		createMutationWatcher(document.body, () => schedulePushScan());
 	}
+
+	// Track focused text/textarea/number fields for the bottom-right pill's "Ask Pipo" button.
+	document.addEventListener(
+		"focusin",
+		(event) => {
+			const field = findFieldForElement(event.target);
+			overlay.setFocusedTextField(field && isTextLikeField(field) ? field : null);
+		},
+		true,
+	);
 
 	// Keep the Side Panel's field list in sync as the user types or picks answers.
 	document.addEventListener("input", schedulePushScan, true);

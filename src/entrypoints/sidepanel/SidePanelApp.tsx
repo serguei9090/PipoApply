@@ -77,6 +77,8 @@ export function SidePanelApp() {
 	const [scanning, setScanning] = useState(false);
 	const [filling, setFilling] = useState(false);
 	const [fillGeneration, setFillGeneration] = useState(0);
+	const [lastEditedFieldId, setLastEditedFieldId] = useState<string | null>(null);
+	const [lastEditedTick, setLastEditedTick] = useState(0);
 	const [progress, setProgress] = useState<{ completed: number; total: number; label: string }>({
 		completed: 0,
 		total: 0,
@@ -164,6 +166,10 @@ export function SidePanelApp() {
 			if (message.type === "SCAN_RESULT") {
 				setScan(message.summary);
 				setMissingFields(message.summary.fields.filter((f) => f.required && !f.filled));
+				if (message.editedFieldId) {
+					setLastEditedFieldId(message.editedFieldId);
+					setLastEditedTick((t) => t + 1);
+				}
 			} else if (message.type === "FILL_PROGRESS") {
 				setProgress({
 					completed: message.completed,
@@ -619,6 +625,8 @@ export function SidePanelApp() {
 					dictionaryEntries={dictionaryEntries}
 					isAutoFilling={filling}
 					fillGeneration={fillGeneration}
+					lastEditedFieldId={lastEditedFieldId}
+					lastEditedTick={lastEditedTick}
 					onFocusField={(field) => void handleFocusField(field)}
 					onAskPipo={handleAskPipoField}
 					onSaveField={handleSaveFieldToDictionary}

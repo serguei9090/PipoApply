@@ -57,6 +57,8 @@ interface FieldAssistantCardProps {
 	dictionaryEntries?: DictionaryEntry[];
 	isAutoFilling?: boolean;
 	fillGeneration?: number;
+	lastEditedFieldId?: string | null;
+	lastEditedTick?: number;
 	onFocusField: (field: DetectedField) => void;
 	onAskPipo: (field: DetectedField) => Promise<{ ok: boolean; text?: string; error?: string }>;
 	onSaveField: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
@@ -69,6 +71,8 @@ export function FieldAssistantCard({
 	dictionaryEntries = [],
 	isAutoFilling = false,
 	fillGeneration = 0,
+	lastEditedFieldId = null,
+	lastEditedTick = 0,
 	onFocusField,
 	onAskPipo,
 	onSaveField,
@@ -128,6 +132,24 @@ export function FieldAssistantCard({
 			});
 		}
 	}, [fields, isAutoFilling, fillGeneration]);
+
+	// Surface manually edited already-filled custom fields in the Side Panel for Update / + Save.
+	useEffect(() => {
+		if (!lastEditedFieldId || lastEditedTick === 0) return;
+		if (isAutoFilling || Date.now() < ignoreTransitionsUntilRef.current) return;
+		setSessionTouchedIds((prev) => new Set(prev).add(lastEditedFieldId));
+		setDismissedIds((prev) => {
+			const next = new Set(prev);
+			next.delete(lastEditedFieldId);
+			return next;
+		});
+		setSavedStateById((prev) => {
+			if (!prev[lastEditedFieldId]) return prev;
+			const next = { ...prev };
+			delete next[lastEditedFieldId];
+			return next;
+		});
+	}, [lastEditedFieldId, lastEditedTick, isAutoFilling]);
 
 	const customFields = fields.filter(isCustomAssistantField);
 	if (customFields.length === 0) {

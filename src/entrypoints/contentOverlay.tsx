@@ -12,10 +12,12 @@ export interface OverlayState {
 	filledCount: number;
 	totalCount: number;
 	missingFields: DetectedField[];
+	focusedTextField: DetectedField | null;
 }
 
 export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
+	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function resolveTheme(mode: ThemeMode): "light" | "dark" {
@@ -40,6 +42,8 @@ function OverlayView({
 }) {
 	const [expanded, setExpanded] = useState(false);
 	const [missingIndex, setMissingIndex] = useState(0);
+	const [drafting, setDrafting] = useState(false);
+	const [draftNote, setDraftNote] = useState<string | null>(null);
 
 	const requiredMissing = state.missingFields.filter((f) => f.required);
 	const missingList = requiredMissing.length > 0 ? requiredMissing : state.missingFields;
@@ -54,12 +58,43 @@ function OverlayView({
 		}
 	};
 
+	const handleAskPipo = async () => {
+		if (!state.focusedTextField || !callbacks.onAskAiDraft || drafting) return;
+		setDrafting(true);
+		setDraftNote(null);
+		try {
+			const res = await callbacks.onAskAiDraft(state.focusedTextField);
+			if (res.ok) {
+				setDraftNote("Drafted!");
+				window.setTimeout(() => setDraftNote(null), 1800);
+			} else {
+				setDraftNote(res.error ? res.error.slice(0, 36) : "AI error");
+				window.setTimeout(() => setDraftNote(null), 3000);
+			}
+		} finally {
+			setDrafting(false);
+		}
+	};
+
+	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft);
+
 	return (
 		<>
 			{state.visible && state.totalCount > 0 ? (
 				<section className="pipo-pill-container" aria-label="PipoApply status">
 					{expanded ? (
 						<div className="pipo-pill-actions">
+							{showAskPipo ? (
+								<button
+									type="button"
+									className="pipo-btn"
+									disabled={drafting}
+									onMouseDown={(e) => e.preventDefault()}
+									onClick={() => void handleAskPipo()}
+								>
+									{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
+								</button>
+							) : null}
 							{hasMissing ? (
 								<button
 									type="button"
@@ -74,6 +109,7 @@ function OverlayView({
 							</button>
 						</div>
 					) : null}
+
 					<button
 						type="button"
 						className="pipo-pill"
@@ -111,13 +147,14 @@ export class ContentOverlayController {
 		filledCount: 0,
 		totalCount: 0,
 		missingFields: [],
+		focusedTextField: null,
 	};
 	private themeMode: ThemeMode = "system";
 	private mediaQuery: MediaQueryList | null = null;
 	private storageListener:
 		| ((changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void)
 		| null = null;
-	private mediaListener: (() => void) | null = null;
+	private mediaListener: ((event: MediaQueryListEvent) => void) | null = null;
 
 	constructor(callbacks: OverlayCallbacks) {
 		this.callbacks = callbacks;
@@ -135,10 +172,10 @@ export class ContentOverlayController {
 		const shadow = host.attachShadow({ mode: "open" });
 
 		const tokensSheet = new CSSStyleSheet();
-		const sanitizedTokensCss = (tokensCss as unknown as string).replace(/@import\s+[^;]+;\s*/g, "");
+		const sanitizedTokensCss = String(tokensCss).replace(/@import\s+[^;]+;\s*/g, "");
 		tokensSheet.replaceSync(sanitizedTokensCss);
 		const overlaySheet = new CSSStyleSheet();
-		overlaySheet.replaceSync(overlayCss as unknown as string);
+		overlaySheet.replaceSync(String(overlayCss));
 		shadow.adoptedStyleSheets = [tokensSheet, overlaySheet];
 
 		const container = document.createElement("div");
@@ -147,7 +184,6 @@ export class ContentOverlayController {
 
 		this.host = host;
 		this.root = createRoot(container);
-
 		this.initThemeSync();
 		this.render();
 	}
@@ -199,6 +235,14 @@ export class ContentOverlayController {
 		};
 		this.mount();
 		this.render();
+	}
+
+	setFocusedTextField(field: DetectedField | null): void {
+		if (this.state.focusedTextField?.fieldId === field?.fieldId) return;
+		this.state = { ...this.state, focusedTextField: field };
+		if (this.host) {
+			this.render();
+		}
 	}
 
 	dismiss(): void {

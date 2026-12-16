@@ -16,6 +16,7 @@ export const ScanFrameMessageSchema = z.object({
 export const ScanResultMessageSchema = z.object({
 	type: z.literal("SCAN_RESULT"),
 	summary: FrameScanSummarySchema,
+	editedFieldId: z.string().optional(),
 });
 
 export const FillFrameMessageSchema = z.object({
