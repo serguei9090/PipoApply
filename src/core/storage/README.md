@@ -9,8 +9,9 @@ Local-first persistence layer for PipoApply: schema-validated `chrome.storage.lo
 Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `blobVault.ts`, and `backupJson.ts`:
 
 - **Structured Local Store (`localStore.ts`)**
-  - `localStore.ts:STORAGE_KEYS`, `StorageKey`, `StorageSchemaMap`, `StorageBackend`, `LocalStore` — Key constants and typed store contracts for `profile`, `dictionary`, `history`, `settings`, and `queueState`.
-  - `localStore.ts:migrateStorageValue<K>(key: K, raw: unknown): StorageSchemaMap[K]` — Runs sequential schema migrators up to `SCHEMA_VERSION`, validates with Zod, and falls back to safe defaults on corruption.
+  - `localStore.ts:STORAGE_KEYS`, `ALL_STORAGE_KEYS`, `QUARANTINE_KEY_PREFIX`, `getQuarantineStorageKey`, `StorageKey`, `StorageSchemaMap`, `StorageBackend`, `LocalStore` — Key constants, quarantine key helpers, and typed store contracts for `profile`, `dictionary`, `history`, `settings`, and `queueState`.
+  - `localStore.ts:MigrationIssue`, `StorageMigrationResult`, `QuarantineSnapshot`, `QuarantineExportOptions` — Migration diagnostic and quarantined snapshot export contracts.
+  - `localStore.ts:migrateStorageValue<K>(key: K, raw: unknown): StorageSchemaMap[K]` / `localStore.ts:migrateStorageValueWithMetadata<K>(key: K, raw: unknown): StorageMigrationResult<StorageSchemaMap[K]>` — Runs sequential schema migrators up to `SCHEMA_VERSION`, validates with Zod, records migration issues/quarantine metadata, and falls back to safe defaults on corruption.
   - `localStore.ts:createMemoryStorageBackend(initialData?): StorageBackend` — In-memory `StorageBackend` using `structuredClone` for tests and non-extension environments.
   - `localStore.ts:createLocalStore(backend?): LocalStore` / `localStore.ts:localStore` — Factory and default singleton wrapping `chrome.storage.local` (or memory fallback).
 - **Binary Resume Vault (`blobVault.ts`)**

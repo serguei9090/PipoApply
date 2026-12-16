@@ -10,6 +10,7 @@ GitHub Actions automation for continuous integration and verifiable Chrome MV3 r
   - `typecheck` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run lint` (`tsc --noEmit`).
   - `test` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun test`.
   - `build-extension` — Sets up Bun and Node.js `22`, installs dependencies with `bun install --frozen-lockfile`, and runs `bun run build:extension`.
+  - `docs-check` — Sets up Bun and Node.js `22` and runs `bun run check:docs` (`node scripts/check-egm-docs.cjs`) to enforce EGM v0.2.0 documentation synchronization.
 - `release.yml` (`name: Release`) — Triggered on `push` of `v*` tags:
   - `build-and-package` — Validates semver tag format (`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$`) against `package.json`, installs dependencies with `bun install --frozen-lockfile`, runs `bun test`, `bun run lint`, and `bun run build:extension`, validates `dist/manifest.json` version parity, packages `dist/` into `pipoapply-v<version>-mv3.zip` with `pipoapply-v<version>-mv3.zip.sha256`, and uploads the versioned workflow artifact.
   - `publish-release` — Downloads the packaged artifact, verifies its SHA-256 checksum, generates a GitHub build provenance attestation via `actions/attest-build-provenance@v2`, and publishes the GitHub Release via `gh release create --verify-tag`.
@@ -35,4 +36,5 @@ bun install --frozen-lockfile
 bun run lint
 bun test
 bun run build:extension
+bun run check:docs
 ```
