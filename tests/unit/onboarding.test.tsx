@@ -19,7 +19,12 @@ import {
 	localStore,
 	migrateStorageValue,
 } from "../../src/core/storage";
-import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
+import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
+import {
+	SidePanelApp,
+	buildFillCompleteToast,
+	isEmptyProfile,
+} from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
 
 function setInputValue(input: HTMLInputElement, value: string) {
@@ -464,7 +469,14 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		await flushMicrotasks();
 
 		expect(container.textContent).toContain("Profile Strength");
-		expect(container.textContent).toContain("No resume uploaded yet");
+		expect(container.textContent).toContain("Set up autofill in one step");
+		expect(container.textContent).toContain(
+			"Upload a resume or add profile info to enable autofill.",
+		);
+
+		// Header Dashboard button has visible label
+		const dashboardBtn = findButtonByText(container, "Dashboard");
+		expect(dashboardBtn.getAttribute("aria-label")).toBe("Open Dashboard");
 
 		const fillButton = findButtonByText(container, "Fill Page");
 		expect(fillButton.disabled).toBe(true);
@@ -475,10 +487,169 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		});
 		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#vault");
 
+		// Clicking Enter profile manually opens dashboard.html#profile
+		await act(async () => {
+			findButtonByText(container, "Enter profile manually").click();
+		});
+		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#profile");
+
 		// Clicking Finish Setup Wizard opens dashboard.html#onboarding
 		await act(async () => {
 			findButtonByText(container, "Finish Setup Wizard").click();
 		});
 		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#onboarding");
+	});
+
+	it("swaps SidePanel from inline setup card to Active Resume Variant selector on storage change", async () => {
+		let currentProfile = CandidateProfileSchema.parse({});
+		const storageListeners: Array<() => void> = [];
+
+		Object.assign(globalThis, {
+			chrome: {
+				tabs: {
+					query: async () => [{ id: 42, url: "https://boards.greenhouse.io/acme/jobs/12345" }],
+					create: async () => {},
+					onActivated: { addListener: () => {}, removeListener: () => {} },
+					onUpdated: { addListener: () => {}, removeListener: () => {} },
+				},
+				runtime: {
+					getURL: (path: string) => `chrome-extension://id/${path}`,
+					sendMessage: async () => undefined,
+					onMessage: { addListener: () => {}, removeListener: () => {} },
+				},
+				storage: {
+					onChanged: {
+						addListener: (fn: () => void) => {
+							storageListeners.push(fn);
+						},
+						removeListener: () => {},
+					},
+				},
+			},
+		});
+
+		localStore.getProfile = async () => currentProfile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(isEmptyProfile(currentProfile)).toBe(true);
+		expect(container.textContent).toContain("Set up autofill in one step");
+		expect(findButtonByText(container, "Fill Page").disabled).toBe(true);
+
+		// Simulate uploading a resume + saving core details in Dashboard
+		currentProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			variants: [
+				{
+					id: "v1",
+					name: "Main Resume",
+					fileName: "jane-doe.pdf",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+			activeVariantId: "v1",
+		});
+
+		await act(async () => {
+			for (const listener of storageListeners) listener();
+		});
+		await flushMicrotasks();
+
+		expect(isEmptyProfile(currentProfile)).toBe(false);
+		expect(container.textContent).not.toContain("Set up autofill in one step");
+		expect(container.textContent).toContain("Active Resume Variant");
+		expect(container.textContent).toContain("jane-doe.pdf");
+		expect(findButtonByText(container, "Fill Page").disabled).toBe(false);
+	});
+
+	it("emits a warning toast with recovery copy when FILL_COMPLETE has filledCount === 0", () => {
+		const toast = buildFillCompleteToast({
+			type: "FILL_COMPLETE",
+			frameId: 0,
+			filledCount: 0,
+			totalCount: 6,
+			missingFields: [],
+			cancelled: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
+		});
+
+		expect(toast.variant).toBe("warning");
+		expect(toast.message).toContain("0 of 6");
+		expect(toast.message).toContain("Profile or Dictionary");
+		expect(toast.shouldReloadStores).toBe(false);
+	});
+
+	it("shows Import from Resume banner in Dashboard Profile view when no resume exists and omits Job Aggregator from sidebar", async () => {
+		happyWindow.location.hash = "#profile";
+		localStore.getProfile = async () => CandidateProfileSchema.parse({});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DashboardApp />);
+		});
+		await flushMicrotasks();
+
+		const navText = container.querySelector("nav")?.textContent ?? "";
+		expect(navText).not.toContain("Job Aggregator");
+		expect(navText).not.toContain("P4");
+		expect(container.textContent).toContain("Skip manual typing — import your resume");
+
+		// Clicking Import from Resume routes to Resume Vault
+		await act(async () => {
+			findButtonByText(container, "Import from Resume").click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Resume Vault");
+	});
+
+	it("hides Import from Resume banner in Dashboard Profile view when a resume variant already exists", async () => {
+		happyWindow.location.hash = "#profile";
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: { firstName: "Jane", email: "jane@example.com" },
+				variants: [
+					{
+						id: "v1",
+						name: "Main Resume",
+						createdAt: "2026-01-01T00:00:00Z",
+						updatedAt: "2026-01-01T00:00:00Z",
+					},
+				],
+				activeVariantId: "v1",
+			});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DashboardApp />);
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).not.toContain("Skip manual typing — import your resume");
 	});
 });

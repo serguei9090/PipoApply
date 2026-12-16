@@ -155,6 +155,15 @@ function formatFieldLabelPreview(labels: readonly string[]): string {
 	return clean.length > 2 ? `${preview}, +${clean.length - 2} more` : preview;
 }
 
+export function isEmptyProfile(profile: CandidateProfile | null): boolean {
+	if (!profile) return false;
+	return (
+		profile.variants.length === 0 &&
+		profile.personal.firstName.trim() === "" &&
+		profile.personal.email.trim() === ""
+	);
+}
+
 export function buildFillCompleteToast(message: FillCompleteMessage): {
 	message: string;
 	variant: ToastVariant;
@@ -215,7 +224,7 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 		const summaryText = isZeroFill
 			? issues.length > 0
 				? `No fields filled — ${issues.join("; ")}.`
-				: `No fields were filled (0 of ${message.totalCount}).`
+				: `No fields matched (0 of ${message.totalCount}). Update your Profile or Dictionary in the Dashboard and try again.`
 			: `Filled ${message.filledCount} of ${message.totalCount} fields — ${issues.join("; ")}.`;
 
 		return {
@@ -536,6 +545,7 @@ export function SidePanelApp() {
 		() => (profile ? calculateProfileStrength(profile) : null),
 		[profile],
 	);
+	const emptyProfile = useMemo(() => isEmptyProfile(profile), [profile]);
 	const canFillProfile = Boolean(profileStrength?.canFillPage);
 	const isBlockedByGate = Boolean(scan?.hasCaptcha || scan?.hasLoginWall);
 
@@ -972,12 +982,13 @@ export function SidePanelApp() {
 						<ThemeIcon className="h-4 w-4" />
 					</Button>
 					<Button
-						variant="ghost"
+						variant="secondary"
 						size="sm"
 						aria-label="Open Dashboard"
+						rightIcon={<ExternalLink className="h-3.5 w-3.5" />}
 						onClick={() => handleOpenDashboard()}
 					>
-						<ExternalLink className="h-4 w-4" />
+						Dashboard
 					</Button>
 				</div>
 			</header>
@@ -1111,7 +1122,7 @@ export function SidePanelApp() {
 
 						<DuplicateWarningBanner duplicate={duplicate} />
 
-						{profile && profileStrength && profileStrength.score < 100 ? (
+						{profile && !emptyProfile && profileStrength && profileStrength.score < 100 ? (
 							<ProfileStrengthCard
 								profile={profile}
 								compact
@@ -1120,7 +1131,7 @@ export function SidePanelApp() {
 							/>
 						) : null}
 
-						<Card padding="sm">
+						<Card padding={emptyProfile ? "md" : "sm"}>
 							{profile && profile.variants.length > 0 ? (
 								<>
 									<Select
@@ -1257,6 +1268,35 @@ export function SidePanelApp() {
 										</div>
 									) : null}
 								</>
+							) : emptyProfile ? (
+								<div className="space-y-3.5">
+									<div className="space-y-1">
+										<h2 className="text-sm font-semibold text-ink">Set up autofill in one step</h2>
+										<p className="text-xs leading-relaxed text-ink-muted">
+											Upload a PDF or Markdown resume to auto-populate your profile.
+										</p>
+									</div>
+									<div className="space-y-2.5">
+										<Button
+											variant="primary"
+											size="md"
+											fullWidth
+											leftIcon={<FileUp className="h-4 w-4" />}
+											onClick={() => handleOpenDashboard("vault")}
+										>
+											Upload Resume
+										</Button>
+										<div className="text-center">
+											<button
+												type="button"
+												onClick={() => handleOpenDashboard("profile")}
+												className="text-xs font-medium text-ink-muted underline underline-offset-2 hover:text-brand transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+											>
+												Enter profile manually
+											</button>
+										</div>
+									</div>
+								</div>
 							) : (
 								<div className="space-y-2.5">
 									<div className="flex items-start gap-2">
@@ -1336,7 +1376,13 @@ export function SidePanelApp() {
 										variant="primary"
 										size="md"
 										fullWidth
-										disabled={needsPermission || !tabId || !canFillProfile || isBlockedByGate}
+										disabled={
+											needsPermission ||
+											!tabId ||
+											emptyProfile ||
+											!canFillProfile ||
+											isBlockedByGate
+										}
 										leftIcon={
 											isBlockedByGate ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />
 										}
@@ -1344,7 +1390,11 @@ export function SidePanelApp() {
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
-									{profile && !canFillProfile ? (
+									{emptyProfile ? (
+										<p className="text-center text-[11px] text-ink-muted">
+											Upload a resume or add profile info to enable autofill.
+										</p>
+									) : profile && !canFillProfile ? (
 										<p className="text-center text-[11px] text-ink-muted">
 											Confirm contact details and work authorization in{" "}
 											<button
@@ -1360,6 +1410,15 @@ export function SidePanelApp() {
 								</>
 							)}
 						</div>
+
+						{profile && emptyProfile && profileStrength && profileStrength.score < 100 ? (
+							<ProfileStrengthCard
+								profile={profile}
+								compact
+								strengthOverride={profileStrength}
+								onNavigate={(section) => handleOpenDashboard(section)}
+							/>
+						) : null}
 
 						<FieldAssistantCard
 							key={fieldAssistantKey}
