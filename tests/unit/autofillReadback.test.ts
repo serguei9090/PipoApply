@@ -4,6 +4,7 @@ import {
 	computeCompletionStatus,
 	fillCombobox,
 	fillForm,
+	shouldAutoLogApplication,
 	valuesMatchAfterFill,
 } from "../../src/core/engine";
 import {
