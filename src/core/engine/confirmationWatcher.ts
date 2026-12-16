@@ -1,3 +1,4 @@
+import { FORM_CONTROL_SELECTOR } from "./domDistiller";
 import { getWindow, isElementVisible } from "./domUtils";
 
 export interface ConfirmationSignal {
@@ -39,6 +40,7 @@ const TEXT_CONFIRMATION_PATTERNS: readonly RegExp[] = [
 export function getVisibleText(root: Element | null): string {
 	if (!root) return "";
 	if (IGNORED_TEXT_TAGS.has(root.tagName.toUpperCase())) return "";
+	if (!isElementVisible(root)) return "";
 
 	const parts: string[] = [];
 	const stack: Node[] = [];
@@ -57,8 +59,12 @@ export function getVisibleText(root: Element | null): string {
 				parts.push(value);
 			}
 		} else if (node.nodeType === 1) {
-			const tag = (node as Element).tagName.toUpperCase();
+			const el = node as Element;
+			const tag = el.tagName.toUpperCase();
 			if (IGNORED_TEXT_TAGS.has(tag)) {
+				continue;
+			}
+			if (!isElementVisible(el, { checkAncestors: false })) {
 				continue;
 			}
 			for (let child = node.lastChild; child !== null; child = child.previousSibling) {
@@ -70,8 +76,12 @@ export function getVisibleText(root: Element | null): string {
 	return parts.join("").replace(/\s+/g, " ").trim();
 }
 
-function isVisibleEnabledInput(el: Element): boolean {
-	if (el.hasAttribute("disabled") || (el as HTMLInputElement).disabled) {
+function isVisibleEnabledControl(el: Element): boolean {
+	if (
+		el.hasAttribute("disabled") ||
+		(el as HTMLInputElement).disabled ||
+		el.getAttribute("aria-disabled") === "true"
+	) {
 		return false;
 	}
 
@@ -79,9 +89,9 @@ function isVisibleEnabledInput(el: Element): boolean {
 }
 
 function hasActiveForm(doc: Document): boolean {
-	const inputs = doc.querySelectorAll('input[type="email"], input[type="file"]');
-	for (const input of inputs) {
-		if (isVisibleEnabledInput(input)) {
+	const controls = doc.querySelectorAll(FORM_CONTROL_SELECTOR);
+	for (const control of controls) {
+		if (isVisibleEnabledControl(control)) {
 			return true;
 		}
 	}
@@ -99,10 +109,12 @@ export function detectConfirmation(url: string, doc: Document): ConfirmationSign
 		}
 	}
 
-	// 2. Check prominent headings first (high precision)
+	// 2. Check prominent visible headings first (high precision)
 	const headings = Array.from(doc.querySelectorAll("h1, h2, h3, [role='alert'], [role='status']"));
 	for (const heading of headings) {
-		const text = heading.textContent?.trim() ?? "";
+		if (!isElementVisible(heading)) continue;
+		const text = getVisibleText(heading);
+		if (!text) continue;
 		for (const pattern of TEXT_CONFIRMATION_PATTERNS) {
 			if (pattern.test(text)) {
 				return { confirmed: true, reason: "heading", matchedPattern: pattern.source };
@@ -110,7 +122,7 @@ export function detectConfirmation(url: string, doc: Document): ConfirmationSign
 		}
 	}
 
-	// 3. Check body text only when no active application form with visible email/file inputs is present
+	// 3. Check body text only when no active application form with visible enabled controls is present
 	if (!hasActiveForm(doc)) {
 		const bodyText = getVisibleText(doc.body);
 		for (const pattern of TEXT_CONFIRMATION_PATTERNS) {
