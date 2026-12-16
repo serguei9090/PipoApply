@@ -10,7 +10,7 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 | Directory | Contract | Purpose |
 | :--- | :--- | :--- |
-| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.cjs`). |
+| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.js`). |
 | `src/` | [src/README.md](./src/README.md) | Core engine, 3-layer React/Tailwind UI, domain features, and MV3 entrypoints. |
 
 ## Invariants
@@ -27,7 +27,7 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 ## Verification
 
-> **Prerequisites:** Bun `1.4.5` (pinned in [`.bun-version`](./.bun-version)) and Node.js `22+` (required by `scripts/compile-extension.cjs`).
+> **Prerequisites:** Bun `1.4.5` (pinned in [`.bun-version`](./.bun-version)) and Node.js `22+` (required by `scripts/compile-extension.js`).
 
 ```bash
 bun install --frozen-lockfile

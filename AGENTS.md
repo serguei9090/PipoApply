@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - **Bun** (for dependency installation, typechecking, unit tests, and Vite builds)
-- **Node.js 22** (required alongside Bun by `scripts/compile-extension.cjs` for building the Chrome MV3 extension)
+- **Node.js 22** (required alongside Bun by `scripts/compile-extension.js` for building the Chrome MV3 extension)
 
 ## Local Setup
 
@@ -25,4 +25,4 @@ bun run build:extension
 
 - `bun run lint` — Runs strict TypeScript typechecking (`tsc --noEmit`).
 - `bun test` — Runs the Bun unit test suite.
-- `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.cjs` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.
+- `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.js` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.

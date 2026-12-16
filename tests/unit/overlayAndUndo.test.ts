@@ -219,9 +219,9 @@ describe("transient fill undo snapshots", () => {
 });
 
 describe("MV3 manifest keyboard commands", () => {
-	test("compile-extension.cjs registers fill-page and toggle-sidepanel commands", () => {
+	test("compile-extension.js registers fill-page and toggle-sidepanel commands", () => {
 		const scriptSrc = readFileSync(
-			resolve(import.meta.dir, "../../scripts/compile-extension.cjs"),
+			resolve(import.meta.dir, "../../scripts/compile-extension.js"),
 			"utf-8",
 		);
 		expect(scriptSrc).toContain('"fill-page"');
