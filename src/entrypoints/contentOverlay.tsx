@@ -7,6 +7,18 @@ import overlayCss from "./overlay.css";
 
 export const OVERLAY_HOST_ID = "pipoapply-overlay-host";
 
+export interface OverlayResumeVariant {
+	id: string;
+	name: string;
+	fileName?: string;
+}
+
+export interface OverlayFillProgress {
+	completed: number;
+	total: number;
+	currentLabel: string;
+}
+
 export interface OverlayState {
 	visible: boolean;
 	filledCount: number;
@@ -15,22 +27,61 @@ export interface OverlayState {
 	uncertainFields: DetectedField[];
 	attentionCount: number;
 	focusedTextField: DetectedField | null;
+	variants: OverlayResumeVariant[];
+	activeVariantId: string | null;
+	filling: boolean;
+	progress: OverlayFillProgress | null;
+	canUndo: boolean;
+	statusNotice: string | null;
 }
 
 export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
 	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
+	onFillPage?: () => Promise<void> | void;
+	onCancelFill?: () => void;
+	onSelectVariant?: (variantId: string) => Promise<void> | void;
+	onUndoLastFill?: () => Promise<string | undefined> | string | undefined;
+	onDismiss?: () => void;
 }
 
 function resolveTheme(mode: ThemeMode): "light" | "dark" {
 	if (mode === "light" || mode === "dark") {
 		return mode;
 	}
-	return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+	if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+		return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+	}
+	return "light";
 }
 
 function applyThemeToHost(host: HTMLElement, mode: ThemeMode): void {
 	host.setAttribute("data-theme", resolveTheme(mode));
+}
+
+function formatPillLabel(state: OverlayState, attentionCount: number): string {
+	if (state.filling) {
+		const completed = state.progress?.completed ?? 0;
+		const total = state.progress?.total ?? state.totalCount;
+		const rawLabel = state.progress?.currentLabel?.trim() ?? "";
+		const shortLabel = rawLabel.length > 22 ? `${rawLabel.slice(0, 21)}…` : rawLabel;
+		return shortLabel
+			? `Filling ${completed}/${total} · ${shortLabel}`
+			: `Filling ${completed}/${total}...`;
+	}
+	if (state.statusNotice) {
+		return `PipoApply: ${state.statusNotice}`;
+	}
+	if (attentionCount > 0 && state.filledCount > 0) {
+		return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
+	}
+	if (state.filledCount > 0) {
+		return `PipoApply: ${state.filledCount}/${state.totalCount} filled`;
+	}
+	if (attentionCount > 0) {
+		return `PipoApply: ${state.totalCount} fields ready (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
+	}
+	return `PipoApply: ${state.totalCount} fields ready`;
 }
 
 function OverlayView({
@@ -42,9 +93,11 @@ function OverlayView({
 	callbacks: OverlayCallbacks;
 	onDismiss: () => void;
 }) {
+	const [expanded, setExpanded] = useState(false);
 	const [attentionIndex, setAttentionIndex] = useState(0);
 	const [drafting, setDrafting] = useState(false);
 	const [draftNote, setDraftNote] = useState<string | null>(null);
+	const [undoing, setUndoing] = useState(false);
 
 	const requiredMissing = state.missingFields.filter((f) => f.required);
 	const attentionList = [...state.uncertainFields, ...requiredMissing];
@@ -79,46 +132,121 @@ function OverlayView({
 		}
 	};
 
-	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft);
+	const handleUndo = async () => {
+		if (!callbacks.onUndoLastFill || undoing || state.filling) return;
+		setUndoing(true);
+		try {
+			await callbacks.onUndoLastFill();
+		} finally {
+			setUndoing(false);
+		}
+	};
+
+	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft && !state.filling);
+	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
 
 	return (
 		<>
 			{state.visible && state.totalCount > 0 ? (
 				<section className="pipo-pill-container" aria-label="PipoApply status">
-					{showAskPipo ? (
+					{expanded || showAskPipo ? (
 						<div className="pipo-pill-actions">
-							<button
-								type="button"
-								className="pipo-btn"
-								disabled={drafting}
-								onMouseDown={(e) => e.preventDefault()}
-								onClick={() => void handleAskPipo()}
-							>
-								{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
-							</button>
+							{expanded && callbacks.onSelectVariant ? (
+								<select
+									className="pipo-select"
+									aria-label="Resume variant"
+									value={selectedVariantId}
+									disabled={state.filling || state.variants.length === 0}
+									onChange={(e) => {
+										void callbacks.onSelectVariant?.(e.target.value);
+									}}
+								>
+									{state.variants.length === 0 ? (
+										<option value="">No resumes saved</option>
+									) : (
+										state.variants.map((variant) => (
+											<option key={variant.id} value={variant.id}>
+												{variant.name || variant.fileName || "Resume"}
+											</option>
+										))
+									)}
+								</select>
+							) : null}
+
+							{expanded && state.filling ? (
+								callbacks.onCancelFill ? (
+									<button
+										type="button"
+										className="pipo-btn pipo-btn--danger"
+										onClick={() => callbacks.onCancelFill?.()}
+									>
+										Cancel
+									</button>
+								) : null
+							) : expanded && callbacks.onFillPage ? (
+								<button
+									type="button"
+									className="pipo-btn pipo-btn--primary"
+									onClick={() => void callbacks.onFillPage?.()}
+								>
+									Fill Page
+								</button>
+							) : null}
+
+							{expanded && state.canUndo && !state.filling && callbacks.onUndoLastFill ? (
+								<button
+									type="button"
+									className="pipo-btn"
+									disabled={undoing}
+									onClick={() => void handleUndo()}
+								>
+									{undoing ? "Undoing..." : "Undo Last Fill"}
+								</button>
+							) : null}
+
+							{showAskPipo ? (
+								<button
+									type="button"
+									className="pipo-btn"
+									disabled={drafting}
+									onMouseDown={(e) => e.preventDefault()}
+									onClick={() => void handleAskPipo()}
+								>
+									{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
+								</button>
+							) : null}
+
+							{expanded && hasAttention && !state.filling ? (
+								<button type="button" className="pipo-btn" onClick={handleReviewNext}>
+									Review Next
+								</button>
+							) : null}
 						</div>
 					) : null}
 
 					<output className="pipo-pill" aria-live="polite">
-						<span className="pipo-pill-status">
+						<button
+							type="button"
+							className="pipo-pill-status"
+							onClick={() => setExpanded((prev) => !prev)}
+							aria-expanded={expanded}
+						>
 							<span
 								className={`pipo-dot ${
-									attentionCount > 0
-										? "pipo-dot--warning"
-										: state.filledCount > 0
-											? "pipo-dot--success"
-											: ""
+									state.filling
+										? "pipo-dot--filling"
+										: attentionCount > 0
+											? "pipo-dot--warning"
+											: state.filledCount > 0
+												? "pipo-dot--success"
+												: ""
 								}`}
 							/>
-							<span>
-								{attentionCount > 0
-									? `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`
-									: `PipoApply: ${state.filledCount}/${state.totalCount} filled`}
-							</span>
-						</span>
+							<span>{formatPillLabel(state, attentionCount)}</span>
+						</button>
 						<span className="pipo-pill-divider" aria-hidden="true" />
 						<span className="pipo-pill-inline-actions">
-							{hasAttention ? (
+							{hasAttention && !state.filling ? (
 								<button
 									type="button"
 									className="pipo-pill-link pipo-pill-link--primary"
@@ -151,6 +279,12 @@ export class ContentOverlayController {
 		uncertainFields: [],
 		attentionCount: 0,
 		focusedTextField: null,
+		variants: [],
+		activeVariantId: null,
+		filling: false,
+		progress: null,
+		canUndo: false,
+		statusNotice: null,
 	};
 	private themeMode: ThemeMode = "system";
 	private mediaQuery: MediaQueryList | null = null;
@@ -158,6 +292,7 @@ export class ContentOverlayController {
 		| ((changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void)
 		| null = null;
 	private mediaListener: ((event: MediaQueryListEvent) => void) | null = null;
+	private noticeTimer: number | null = null;
 
 	constructor(callbacks: OverlayCallbacks) {
 		this.callbacks = callbacks;
@@ -174,12 +309,24 @@ export class ContentOverlayController {
 		host.id = OVERLAY_HOST_ID;
 		const shadow = host.attachShadow({ mode: "open" });
 
-		const tokensSheet = new CSSStyleSheet();
 		const sanitizedTokensCss = String(tokensCss).replace(/@import\s+[^;]+;\s*/g, "");
-		tokensSheet.replaceSync(sanitizedTokensCss);
-		const overlaySheet = new CSSStyleSheet();
-		overlaySheet.replaceSync(String(overlayCss));
-		shadow.adoptedStyleSheets = [tokensSheet, overlaySheet];
+		const rawOverlayCss = String(overlayCss);
+
+		if (
+			typeof CSSStyleSheet !== "undefined" &&
+			typeof CSSStyleSheet.prototype.replaceSync === "function" &&
+			"adoptedStyleSheets" in shadow
+		) {
+			const tokensSheet = new CSSStyleSheet();
+			tokensSheet.replaceSync(sanitizedTokensCss);
+			const overlaySheet = new CSSStyleSheet();
+			overlaySheet.replaceSync(rawOverlayCss);
+			shadow.adoptedStyleSheets = [tokensSheet, overlaySheet];
+		} else {
+			const styleEl = document.createElement("style");
+			styleEl.textContent = `${sanitizedTokensCss}\n${rawOverlayCss}`;
+			shadow.appendChild(styleEl);
+		}
 
 		const container = document.createElement("div");
 		shadow.appendChild(container);
@@ -216,16 +363,18 @@ export class ContentOverlayController {
 					}
 				}
 			};
-			chrome.storage.onChanged.addListener(this.storageListener);
+			chrome.storage.onChanged?.addListener(this.storageListener);
 		}
 
-		this.mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-		this.mediaListener = () => {
-			if (this.themeMode === "system" && this.host) {
-				applyThemeToHost(this.host, "system");
-			}
-		};
-		this.mediaQuery.addEventListener("change", this.mediaListener);
+		if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+			this.mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+			this.mediaListener = () => {
+				if (this.themeMode === "system" && this.host) {
+					applyThemeToHost(this.host, "system");
+				}
+			};
+			this.mediaQuery.addEventListener("change", this.mediaListener);
+		}
 	}
 
 	updateFillStatus(
@@ -254,6 +403,81 @@ export class ContentOverlayController {
 		}
 	}
 
+	setVariants(variants: OverlayResumeVariant[], activeVariantId: string | null): void {
+		this.state = {
+			...this.state,
+			variants,
+			activeVariantId,
+		};
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setFilling(filling: boolean, totalCount?: number): void {
+		this.state = {
+			...this.state,
+			filling,
+			totalCount: typeof totalCount === "number" ? totalCount : this.state.totalCount,
+			progress: filling
+				? {
+						completed: 0,
+						total: typeof totalCount === "number" ? totalCount : this.state.totalCount,
+						currentLabel: "",
+					}
+				: null,
+		};
+		if (filling && this.state.totalCount > 0) {
+			this.dismissed = false;
+			this.state = { ...this.state, visible: true };
+			this.mount();
+		}
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setFillProgress(completed: number, total: number, currentLabel: string): void {
+		this.state = {
+			...this.state,
+			filling: true,
+			progress: { completed, total, currentLabel },
+		};
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setCanUndo(canUndo: boolean): void {
+		this.state = {
+			...this.state,
+			canUndo,
+		};
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setStatusNotice(message: string | null, durationMs = 3000): void {
+		if (this.noticeTimer !== null) {
+			window.clearTimeout(this.noticeTimer);
+			this.noticeTimer = null;
+		}
+		this.state = { ...this.state, statusNotice: message };
+		if (this.host) {
+			this.render();
+		}
+		if (message && durationMs > 0) {
+			this.noticeTimer = window.setTimeout(() => {
+				this.noticeTimer = null;
+				this.state = { ...this.state, statusNotice: null };
+				if (this.host) {
+					this.render();
+				}
+			}, durationMs);
+		}
+	}
+
 	setFocusedTextField(field: DetectedField | null): void {
 		if (this.state.focusedTextField?.fieldId === field?.fieldId) return;
 		this.state = { ...this.state, focusedTextField: field };
@@ -275,6 +499,7 @@ export class ContentOverlayController {
 		if (this.root) {
 			this.render();
 		}
+		this.callbacks.onDismiss?.();
 	}
 
 	isDismissed(): boolean {
@@ -286,6 +511,10 @@ export class ContentOverlayController {
 	}
 
 	unmount(): void {
+		if (this.noticeTimer !== null) {
+			window.clearTimeout(this.noticeTimer);
+			this.noticeTimer = null;
+		}
 		if (this.storageListener && typeof chrome !== "undefined" && chrome.storage?.onChanged) {
 			chrome.storage.onChanged.removeListener(this.storageListener);
 		}

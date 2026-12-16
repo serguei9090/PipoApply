@@ -1,7 +1,10 @@
 import {
 	type FieldReviewMetadata,
+	type FieldUndoSnapshot,
 	type ResumeFilePayload,
 	applyFieldMetadata,
+	clearFieldHighlightForElement,
+	clearFieldHighlights,
 	createMutationWatcher,
 	distillDom,
 	fillCombobox,
@@ -9,6 +12,7 @@ import {
 	getAttentionSummary,
 	getFieldMetadataKey,
 	setNativeValue,
+	undoFillRun,
 	watchForConfirmation,
 } from "../core/engine";
 import {
@@ -191,36 +195,14 @@ export function initContentScript(): void {
 
 	let activeAbortController: AbortController | null = null;
 	let lastScannedFields: DetectedField[] = [];
+	let lastFillSnapshots: FieldUndoSnapshot[] = [];
 	let isFilling = false;
+	let showOverlayEnabled = true;
+	let overlayDismissed = false;
+	let currentActiveVariantId: string | null = null;
 	let scanPushTimer: number | null = null;
 	let pendingEditedFieldId: string | undefined;
-	let showOverlaySetting = true;
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
-
-	void localStore
-		.getSettings()
-		.then((s) => {
-			showOverlaySetting = s.showOverlay;
-			if (!showOverlaySetting) {
-				overlay.hide();
-			}
-		})
-		.catch(() => {
-			// Default to true if settings cannot be read.
-		});
-
-	if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
-		chrome.storage.onChanged.addListener((changes, areaName) => {
-			if (areaName !== "local" || !changes.settings) return;
-			const next = changes.settings.newValue as { showOverlay?: boolean } | undefined;
-			if (typeof next?.showOverlay === "boolean") {
-				showOverlaySetting = next.showOverlay;
-				if (!showOverlaySetting) {
-					overlay.hide();
-				}
-			}
-		});
-	}
 
 	const buildEnrichedScan = (frameId = 0): FrameScanSummary => {
 		const raw = distillDom(document, window.location.href, frameId);
@@ -233,11 +215,11 @@ export function initContentScript(): void {
 	};
 
 	const syncOverlayFromSummary = (summary: FrameScanSummary): void => {
-		if (!showOverlaySetting) {
+		if (!showOverlayEnabled) {
 			overlay.hide();
 			return;
 		}
-		if (summary.fields.length === 0) return;
+		if (overlayDismissed || summary.fields.length === 0) return;
 		const filledCount = summary.fields.filter((f) => f.filled).length;
 		const attention = getAttentionSummary(summary.fields);
 		overlay.updateFillStatus(
@@ -269,10 +251,78 @@ export function initContentScript(): void {
 	const isTextLikeField = (field: DetectedField): boolean =>
 		field.kind === "text" || field.kind === "textarea" || field.kind === "number";
 
+	const syncProfileVariantsToOverlay = async () => {
+		try {
+			const profile = await localStore.getProfile();
+			const effectiveVariantId = profile.activeVariantId ?? profile.variants[0]?.id ?? null;
+			currentActiveVariantId = effectiveVariantId;
+			overlay.setVariants(
+				profile.variants.map((v) => ({
+					id: v.id,
+					name: v.name,
+					fileName: v.fileName,
+				})),
+				effectiveVariantId,
+			);
+		} catch {
+			// Ignore storage read errors if extension context was invalidated.
+		}
+	};
+
 	const overlay = new ContentOverlayController({
 		onJumpToField: (field) => {
 			focusElementBySelector(field.selector);
 			overlay.setFocusedTextField(isTextLikeField(field) ? field : null);
+		},
+		onSelectVariant: async (variantId) => {
+			const nextId = variantId || null;
+			currentActiveVariantId = nextId;
+			try {
+				const profile = await localStore.getProfile();
+				await localStore.setProfile({ ...profile, activeVariantId: nextId });
+				overlay.setVariants(
+					profile.variants.map((v) => ({
+						id: v.id,
+						name: v.name,
+						fileName: v.fileName,
+					})),
+					nextId,
+				);
+			} catch {
+				// Ignore storage write errors.
+			}
+		},
+		onFillPage: async () => {
+			await handleFillFrame({
+				type: "FILL_FRAME",
+				variantId: currentActiveVariantId,
+				overwriteExisting: false,
+			});
+		},
+		onCancelFill: () => {
+			if (activeAbortController) {
+				activeAbortController.abort();
+			}
+		},
+		onUndoLastFill: () => {
+			if (lastFillSnapshots.length === 0) return;
+			const undoResult = undoFillRun(document, lastFillSnapshots);
+			lastFillSnapshots = [];
+			fieldMetadataByKey.clear();
+			overlay.setCanUndo(false);
+			clearFieldHighlights(document);
+
+			const notice =
+				undoResult.skippedCount > 0
+					? `Undid ${undoResult.restoredCount}/${undoResult.totalCount} (${undoResult.skippedCount} skipped)`
+					: `Undid ${undoResult.restoredCount} field${undoResult.restoredCount === 1 ? "" : "s"}`;
+			overlay.setStatusNotice(notice);
+			pushScanToSidePanel();
+			return notice;
+		},
+		onDismiss: () => {
+			overlayDismissed = true;
+			clearFieldHighlights(document);
 		},
 		onAskAiDraft: async (field) => {
 			if (typeof chrome === "undefined" || !chrome.runtime?.id) {
@@ -302,7 +352,6 @@ export function initContentScript(): void {
 
 	const pushScanToSidePanel = () => {
 		if (isFilling) return;
-		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
 		const editedFieldId = pendingEditedFieldId;
 		pendingEditedFieldId = undefined;
 
@@ -324,6 +373,7 @@ export function initContentScript(): void {
 
 		const summary = buildEnrichedScan(0);
 		syncOverlayFromSummary(summary);
+		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
 		const response: ScanResultMessage = {
 			type: "SCAN_RESULT",
 			summary,
@@ -341,6 +391,7 @@ export function initContentScript(): void {
 	const schedulePushScan = (event?: Event) => {
 		if (!isFilling && event && event.isTrusted) {
 			if (event.type === "input" || event.type === "change") {
+				clearFieldHighlightForElement(event.target);
 				const field = findFieldForElement(event.target);
 				if (field) {
 					pendingEditedFieldId = field.fieldId;
@@ -351,19 +402,30 @@ export function initContentScript(): void {
 				);
 				const yesnoInput = yesnoGroup?.querySelector<HTMLInputElement>('input[type="checkbox"]');
 				if (yesnoInput) {
+					clearFieldHighlightForElement(yesnoGroup);
 					const field = findFieldForElement(yesnoInput);
 					if (field) pendingEditedFieldId = field.fieldId;
 				} else if (event.target.closest(".react-datepicker")) {
 					const dateField = lastScannedFields.find(
 						(f) => f.kind === "date" || /date/i.test(f.label || f.selector),
 					);
-					if (dateField) pendingEditedFieldId = dateField.fieldId;
+					if (dateField) {
+						pendingEditedFieldId = dateField.fieldId;
+						if (dateField.selector) {
+							try {
+								clearFieldHighlightForElement(document.querySelector(dateField.selector));
+							} catch {
+								// Ignore invalid selector
+							}
+						}
+					}
 				} else {
 					const radioGroup = event.target.closest(
 						".ashby-application-form-input-radio-group, fieldset",
 					);
 					const firstRadio = radioGroup?.querySelector<HTMLInputElement>('input[type="radio"]');
 					if (firstRadio) {
+						clearFieldHighlightForElement(firstRadio);
 						const field = findFieldForElement(firstRadio);
 						if (field) pendingEditedFieldId = field.fieldId;
 					}
@@ -423,6 +485,11 @@ export function initContentScript(): void {
 		const controller = new AbortController();
 		activeAbortController = controller;
 		isFilling = true;
+		overlayDismissed = false;
+		lastFillSnapshots = [];
+		overlay.setCanUndo(false);
+		overlay.setStatusNotice(null, 0);
+		clearFieldHighlights(document);
 
 		try {
 			const [profile, dictionary, settings] = await Promise.all([
@@ -431,7 +498,18 @@ export function initContentScript(): void {
 				localStore.getSettings(),
 			]);
 
-			showOverlaySetting = settings.showOverlay;
+			showOverlayEnabled = settings.showOverlay;
+			const targetVariantId = message.variantId ?? profile.activeVariantId;
+			currentActiveVariantId = targetVariantId ?? profile.variants[0]?.id ?? null;
+			overlay.setVariants(
+				profile.variants.map((v) => ({
+					id: v.id,
+					name: v.name,
+					fileName: v.fileName,
+				})),
+				currentActiveVariantId,
+			);
+
 			const frameId = message.frameId ?? 0;
 			const preScan = distillDom(document, window.location.href, frameId);
 			lastScannedFields = preScan.fields;
@@ -439,12 +517,14 @@ export function initContentScript(): void {
 			for (const field of preScan.fields) {
 				fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
 			}
+			if (showOverlayEnabled && preScan.fields.length > 0) {
+				overlay.setFilling(true, preScan.fields.length);
+			}
 
 			let resumeFile: ResumeFilePayload | null = null;
 			let coverLetterFile: ResumeFilePayload | null = null;
 			if (preScan.hasFileInput) {
 				try {
-					const targetVariantId = message.variantId ?? profile.activeVariantId;
 					const [fileRes, coverRes] = (await Promise.all([
 						chrome.runtime.sendMessage({
 							type: "GET_RESUME_FILE",
@@ -485,7 +565,12 @@ export function initContentScript(): void {
 				overwriteExisting: message.overwriteExisting,
 				signal: controller.signal,
 				frameId: message.frameId ?? 0,
+				applyHighlights: true,
+				scrollToFirstMissing: true,
 				onProgress: (event) => {
+					if (showOverlayEnabled) {
+						overlay.setFillProgress(event.completed, event.total, event.currentLabel);
+					}
 					const progressMsg: FillProgressMessage = {
 						type: "FILL_PROGRESS",
 						tabId: message.tabId,
@@ -513,6 +598,10 @@ export function initContentScript(): void {
 					});
 				}
 			}
+
+			lastFillSnapshots = result.undoSnapshots;
+			overlay.setCanUndo(lastFillSnapshots.length > 0);
+			overlay.setFilling(false);
 
 			const postScan = buildEnrichedScan(frameId);
 			const attention = getAttentionSummary(postScan.fields);
@@ -567,12 +656,57 @@ export function initContentScript(): void {
 			};
 		} finally {
 			isFilling = false;
+			overlay.setFilling(false);
 			if (activeAbortController === controller) {
 				activeAbortController = null;
 			}
 			stopConfirmationWatcher.flushPending();
 		}
 	}
+
+	// Keep overlay visibility and resume variants synced with local storage updates.
+	if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
+		chrome.storage.onChanged.addListener((changes, areaName) => {
+			if (areaName !== "local") return;
+			if (changes.settings) {
+				const nextSettings = changes.settings.newValue as { showOverlay?: boolean } | undefined;
+				if (typeof nextSettings?.showOverlay === "boolean") {
+					showOverlayEnabled = nextSettings.showOverlay;
+					if (!showOverlayEnabled) {
+						overlay.hide();
+					} else if (!overlayDismissed && lastScannedFields.length > 0) {
+						const filledCount = lastScannedFields.filter((f) => f.filled).length;
+						const attention = getAttentionSummary(lastScannedFields);
+						overlay.updateFillStatus(
+							filledCount,
+							lastScannedFields.length,
+							attention.missingRequiredFields,
+							attention.uncertainFields,
+						);
+					}
+				}
+			}
+			if (changes.profile) {
+				void syncProfileVariantsToOverlay();
+			}
+		});
+	}
+
+	// Initial form detection: mount floating pill on load when overlay setting is enabled.
+	void (async () => {
+		try {
+			const [settings] = await Promise.all([
+				localStore.getSettings(),
+				syncProfileVariantsToOverlay(),
+			]);
+			showOverlayEnabled = settings.showOverlay;
+			if (!showOverlayEnabled || overlayDismissed) return;
+			const summary = buildEnrichedScan(0);
+			syncOverlayFromSummary(summary);
+		} catch {
+			// Ignore initialization errors if storage is unavailable.
+		}
+	})();
 
 	chrome.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
 		const parsed = PipoMessageSchema.safeParse(rawMessage);
