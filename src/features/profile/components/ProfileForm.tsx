@@ -1,4 +1,4 @@
-import { AlertTriangle, RefreshCw, RotateCcw, Save } from "lucide-react";
+import { RefreshCw, RotateCcw, Save, TriangleAlert } from "lucide-react";
 import {
 	forwardRef,
 	useCallback,
@@ -28,7 +28,7 @@ import type {
 import { localStore } from "../../../core/storage";
 import { EducationList } from "./EducationList";
 import { EeoSection } from "./EeoSection";
-import { ExperienceList } from "./ExperienceList";
+import { ExperienceList, normalizeBullets } from "./ExperienceList";
 
 export interface ProfileFormHandle {
 	save: () => Promise<boolean>;
@@ -157,12 +157,20 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 
 	const handleSave = useCallback(async (): Promise<boolean> => {
 		const currentDraft = draftRef.current;
+		const normalizedProfile: CandidateProfile = {
+			...currentDraft,
+			experience: currentDraft.experience.map((entry) => ({
+				...entry,
+				bullets: normalizeBullets(entry.bullets),
+			})),
+		};
 		setSaving(true);
 		try {
-			await localStore.setProfile(currentDraft);
-			lastSyncedProfileRef.current = currentDraft;
+			await localStore.setProfile(normalizedProfile);
+			setDraft(normalizedProfile);
+			lastSyncedProfileRef.current = normalizedProfile;
 			setHasExternalUpdate(false);
-			onSaved(currentDraft);
+			onSaved(normalizedProfile);
 			setToast({ message: "Profile saved locally.", variant: "success" });
 			return true;
 		} catch (error) {
@@ -216,7 +224,7 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 					className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3.5 py-2.5 text-xs text-[var(--color-warning)]"
 				>
 					<div className="flex items-center gap-2 min-w-0">
-						<AlertTriangle className="h-4 w-4 shrink-0" />
+						<TriangleAlert className="h-4 w-4 shrink-0" />
 						<span className="font-medium">
 							Profile data was updated in the background. Your unsaved edits are still intact.
 						</span>

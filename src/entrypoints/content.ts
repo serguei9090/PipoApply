@@ -1,5 +1,6 @@
 import {
 	type FieldUndoSnapshot,
+	type FillFormResult,
 	type ResumeFilePayload,
 	clearFieldHighlightForElement,
 	clearFieldHighlights,
@@ -10,7 +11,8 @@ import {
 	distillDom,
 	fillCombobox,
 	fillForm,
-	readComboboxValue,
+	isComboboxElement,
+	readFieldValue,
 	setNativeValue,
 	undoFillRun,
 	watchForConfirmation,
@@ -41,6 +43,19 @@ declare global {
 
 const SCAN_PUSH_DEBOUNCE_MS = 450;
 
+export function shouldAutoLogApplication(
+	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields">,
+	autoLogOnFill: boolean,
+): boolean {
+	return (
+		autoLogOnFill &&
+		result.filledCount > 0 &&
+		!result.cancelled &&
+		!result.hasCaptcha &&
+		result.missingFields.length === 0
+	);
+}
+
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;
 	try {
@@ -52,67 +67,6 @@ function focusElementBySelector(selector?: string): boolean {
 	} catch {
 		return false;
 	}
-}
-
-function isComboboxElement(el: HTMLElement): boolean {
-	return (
-		el.getAttribute("role") === "combobox" ||
-		el.getAttribute("aria-haspopup") === "listbox" ||
-		el.closest('[role="combobox"], button[aria-haspopup="listbox"]') !== null
-	);
-}
-
-function extractComboboxValue(el: HTMLElement): string {
-	return readComboboxValue(el);
-}
-
-function extractElementValue(el: HTMLElement): string {
-	if (isComboboxElement(el)) {
-		return extractComboboxValue(el);
-	}
-	if (el instanceof HTMLSelectElement) {
-		return el.options[el.selectedIndex]?.text?.trim() || el.value.trim();
-	}
-	if (el instanceof HTMLInputElement) {
-		if (el.type === "radio") {
-			const group = el.name
-				? Array.from(
-						document.querySelectorAll<HTMLInputElement>(
-							`input[type="radio"][name="${CSS.escape(el.name)}"]`,
-						),
-					)
-				: [el];
-			const checked = group.find((r) => r.checked);
-			if (!checked) return "";
-			if (checked.id) {
-				const lbl = document.querySelector<HTMLLabelElement>(
-					`label[for="${CSS.escape(checked.id)}"]`,
-				);
-				const lblText = lbl?.textContent?.trim();
-				if (lblText) return lblText;
-			}
-			return checked.closest("label")?.textContent?.trim() || checked.value.trim();
-		}
-		if (el.type === "checkbox") {
-			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
-			if (yesnoGroup) {
-				const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
-				if (pressed) {
-					return (
-						pressed.textContent?.trim() ||
-						(pressed.getAttribute("data-option") === "yes" ? "Yes" : "No")
-					);
-				}
-				return "";
-			}
-			return el.checked ? "Yes" : "No";
-		}
-		return el.value.trim();
-	}
-	if (el instanceof HTMLTextAreaElement) {
-		return el.value.trim();
-	}
-	return "";
 }
 
 /** Sets a single field's value from the Side Panel (text, textarea, select, radio group, combobox). */
@@ -307,7 +261,9 @@ export function initContentScript(): void {
 		const filledCount = summary.fields.filter((f) => f.filled).length;
 		const missing = summary.fields.filter((f) => f.required && !f.filled);
 		if (showOverlayEnabled && !overlayDismissed && summary.fields.length > 0) {
-			overlay.updateFillStatus(filledCount, summary.fields.length, missing);
+			overlay.updateFillStatus(filledCount, summary.fields.length, missing, {
+				hasCaptcha: summary.hasCaptcha,
+			});
 		} else if (!showOverlayEnabled) {
 			overlay.hide();
 		}
@@ -541,12 +497,15 @@ export function initContentScript(): void {
 			overlay.setFilling(false);
 
 			if (showOverlayEnabled) {
-				overlay.updateFillStatus(result.filledCount, result.totalCount, result.missingFields);
+				overlay.updateFillStatus(result.filledCount, result.totalCount, result.missingFields, {
+					hasCaptcha: result.hasCaptcha,
+					truncatedCount: result.truncatedFields.length,
+				});
 			} else {
 				overlay.hide();
 			}
 
-			if (result.filledCount > 0 && settings.autoLogOnFill) {
+			if (shouldAutoLogApplication(result, settings.autoLogOnFill)) {
 				const logMsg: LogApplicationMessage = {
 					type: "LOG_APPLICATION",
 					url: window.location.href,
@@ -582,6 +541,8 @@ export function initContentScript(): void {
 				filledCount: result.filledCount,
 				totalCount: result.totalCount,
 				missingFields: result.missingFields,
+				truncatedFields: result.truncatedFields,
+				completionStatus: result.completionStatus,
 				cancelled: result.cancelled,
 				hasCaptcha: result.hasCaptcha,
 			};
@@ -599,6 +560,8 @@ export function initContentScript(): void {
 				filledCount: 0,
 				totalCount: 0,
 				missingFields: [],
+				truncatedFields: [],
+				completionStatus: "empty",
 				cancelled: false,
 				hasCaptcha: false,
 				error: err instanceof Error ? err.message : "Failed to fill form.",
@@ -650,7 +613,9 @@ export function initContentScript(): void {
 			if (summary.fields.length > 0) {
 				const filledCount = summary.fields.filter((f) => f.filled).length;
 				const missing = summary.fields.filter((f) => f.required && !f.filled);
-				overlay.updateFillStatus(filledCount, summary.fields.length, missing);
+				overlay.updateFillStatus(filledCount, summary.fields.length, missing, {
+					hasCaptcha: summary.hasCaptcha,
+				});
 			}
 		} catch {
 			// Ignore initialization errors if storage is unavailable.
@@ -701,7 +666,12 @@ export function initContentScript(): void {
 				let value = "";
 				try {
 					const el = document.querySelector<HTMLElement>(readMsg.selector);
-					value = el ? extractElementValue(el) : "";
+					value = el
+						? readFieldValue(el, {
+								checkboxFormat: "yesNo",
+								comboboxTextFallback: true,
+							})
+						: "";
 				} catch {
 					value = "";
 				}
@@ -723,4 +693,11 @@ export function initContentScript(): void {
 	});
 }
 
-initContentScript();
+if (
+	typeof window !== "undefined" &&
+	typeof document !== "undefined" &&
+	typeof chrome !== "undefined" &&
+	chrome.runtime?.onMessage
+) {
+	initContentScript();
+}

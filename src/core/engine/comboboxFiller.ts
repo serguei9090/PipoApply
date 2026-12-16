@@ -1,4 +1,5 @@
-import { normalizeLabel } from "./domDistiller";
+import { normalizeLabel, readComboboxValue } from "./domDistiller";
+import { getWindow } from "./domUtils";
 
 export interface ComboboxFillOptions {
 	timeoutMs?: number;
@@ -11,10 +12,6 @@ export interface ComboboxFillResult {
 	status: "filled" | "needs_manual" | "cancelled";
 	matchedText: string | null;
 	confidence: number;
-}
-
-function getWindow(el: Element): Window & typeof globalThis {
-	return (el.ownerDocument?.defaultView ?? globalThis) as unknown as Window & typeof globalThis;
 }
 
 const US_STATE_NAMES: Record<string, string> = {
@@ -87,13 +84,31 @@ function expandLocationTokens(norm: string): Set<string> {
 	return tokens;
 }
 
+const OPTION_SELECTOR = '[role="option"], .select__option';
+
+export function startsWithWholeWord(text: string, prefix: string): boolean {
+	return text.length > 0 && prefix.length > 0 && (text === prefix || text.startsWith(`${prefix} `));
+}
+
+export function containsWholeWord(text: string, phrase: string): boolean {
+	return text.length > 0 && phrase.length > 0 && ` ${text} `.includes(` ${phrase} `);
+}
+
+export function matchesWholeWord(a: string, b: string): boolean {
+	return containsWholeWord(a, b) || containsWholeWord(b, a);
+}
+
 function scoreOptionMatch(target: string, candidate: string): number {
 	const normTarget = normalizeLabel(target);
 	const normCand = normalizeLabel(candidate);
 	if (!normTarget || !normCand) return 0;
 	if (normTarget === normCand) return 1.0;
-	if (normCand.startsWith(normTarget) || normTarget.startsWith(normCand)) return 0.9;
-	if (normCand.includes(normTarget) || normTarget.includes(normCand)) return 0.8;
+	if (startsWithWholeWord(normCand, normTarget) || startsWithWholeWord(normTarget, normCand)) {
+		return 0.9;
+	}
+	if (containsWholeWord(normCand, normTarget) || containsWholeWord(normTarget, normCand)) {
+		return 0.8;
+	}
 
 	const targetTokens = expandLocationTokens(normTarget);
 	const candTokens = expandLocationTokens(normCand);
@@ -109,36 +124,105 @@ function scoreOptionMatch(target: string, candidate: string): number {
 	return Math.max(overlap / union, targetCoverage * 0.85);
 }
 
-function queryComboboxOptions(el: HTMLElement): HTMLElement[] {
-	const doc = el.ownerDocument;
-	const controlsId = el.getAttribute("aria-controls") ?? el.getAttribute("aria-owns");
-	if (controlsId) {
-		const listbox = doc.getElementById(controlsId);
-		if (listbox) {
-			const opts = Array.from(
-				listbox.querySelectorAll<HTMLElement>('[role="option"], .select__option'),
-			);
-			if (opts.length > 0) return opts;
+function collectOptionsFromElement(
+	root: HTMLElement,
+	seen: Set<HTMLElement>,
+	out: HTMLElement[],
+): void {
+	if (root.matches(OPTION_SELECTOR) && !seen.has(root)) {
+		seen.add(root);
+		out.push(root);
+	}
+	for (const opt of Array.from(root.querySelectorAll<HTMLElement>(OPTION_SELECTOR))) {
+		if (!seen.has(opt)) {
+			seen.add(opt);
+			out.push(opt);
 		}
+	}
+}
+
+function getComboboxLabelIds(el: HTMLElement, doc: Document): Set<string> {
+	const ids = new Set<string>();
+	const elId = el.getAttribute("id")?.trim();
+	if (elId) {
+		ids.add(elId);
+		const labels = Array.from(
+			doc.querySelectorAll<HTMLLabelElement>(`label[for="${elId.replace(/"/g, '\\"')}"]`),
+		);
+		for (const label of labels) {
+			const labelId = label.getAttribute("id")?.trim();
+			if (labelId) ids.add(labelId);
+		}
+	}
+	const labelledBy = el.getAttribute("aria-labelledby");
+	if (labelledBy) {
+		for (const id of labelledBy.split(/\s+/)) {
+			if (id) ids.add(id);
+		}
+	}
+	return ids;
+}
+
+function queryComboboxOptions(
+	el: HTMLElement,
+	preExistingOptions?: ReadonlySet<HTMLElement>,
+): HTMLElement[] {
+	const doc = el.ownerDocument;
+	const controlledIds = [
+		...(el.getAttribute("aria-controls")?.split(/\s+/) ?? []),
+		...(el.getAttribute("aria-owns")?.split(/\s+/) ?? []),
+	].filter(Boolean);
+
+	if (controlledIds.length > 0) {
+		const controlledOpts: HTMLElement[] = [];
+		const seen = new Set<HTMLElement>();
+		for (const id of controlledIds) {
+			const target = doc.getElementById(id);
+			if (target) {
+				collectOptionsFromElement(target, seen, controlledOpts);
+			}
+		}
+		if (controlledOpts.length > 0) return controlledOpts;
+	}
+
+	const labelIds = getComboboxLabelIds(el, doc);
+	if (labelIds.size > 0) {
+		const labelledOpts: HTMLElement[] = [];
+		const seen = new Set<HTMLElement>();
+		const listboxes = Array.from(
+			doc.querySelectorAll<HTMLElement>('[role="listbox"][aria-labelledby]'),
+		);
+		for (const listbox of listboxes) {
+			const lbIds = listbox.getAttribute("aria-labelledby")?.split(/\s+/).filter(Boolean) ?? [];
+			if (lbIds.some((id) => labelIds.has(id))) {
+				collectOptionsFromElement(listbox, seen, labelledOpts);
+			}
+		}
+		if (labelledOpts.length > 0) return labelledOpts;
 	}
 
 	const container = el.closest(".select__container, .select-shell, .select, [class*='select']");
 	if (container) {
-		const opts = Array.from(
-			container.querySelectorAll<HTMLElement>('[role="option"], .select__option'),
-		);
+		const opts = Array.from(container.querySelectorAll<HTMLElement>(OPTION_SELECTOR));
 		if (opts.length > 0) return opts;
 	}
 
-	return Array.from(doc.querySelectorAll<HTMLElement>('[role="option"], .select__option'));
+	if (preExistingOptions) {
+		return Array.from(doc.querySelectorAll<HTMLElement>(OPTION_SELECTOR)).filter(
+			(opt) => !preExistingOptions.has(opt),
+		);
+	}
+
+	return [];
 }
 
 function waitForOptions(
 	el: HTMLElement,
 	timeoutMs: number,
 	signal?: AbortSignal,
+	preExistingOptions?: ReadonlySet<HTMLElement>,
 ): Promise<HTMLElement[]> {
-	const immediate = queryComboboxOptions(el);
+	const immediate = queryComboboxOptions(el, preExistingOptions);
 	if (immediate.length > 0) {
 		return Promise.resolve(immediate);
 	}
@@ -167,7 +251,7 @@ function waitForOptions(
 		signal?.addEventListener("abort", onAbort, { once: true });
 
 		const observer = new ObserverCtor(() => {
-			const opts = queryComboboxOptions(el);
+			const opts = queryComboboxOptions(el, preExistingOptions);
 			if (opts.length > 0) {
 				finish(opts);
 			}
@@ -180,7 +264,7 @@ function waitForOptions(
 		});
 
 		const timer = setTimeout(() => {
-			finish(queryComboboxOptions(el));
+			finish(queryComboboxOptions(el, preExistingOptions));
 		}, timeoutMs);
 	});
 }
@@ -208,6 +292,9 @@ export async function fillCombobox(
 	}
 
 	const win = getWindow(element);
+	const preExistingOptions = new Set(
+		Array.from(element.ownerDocument.querySelectorAll<HTMLElement>(OPTION_SELECTOR)),
+	);
 
 	// 1. Open/activate the combobox without stealing OS window focus
 	const control = element.closest<HTMLElement>(".select__control") ?? element;
@@ -227,7 +314,7 @@ export async function fillCombobox(
 	}
 
 	// 3. Wait for [role="option"] / .select__option via MutationObserver
-	const optionEls = await waitForOptions(element, timeoutMs, signal);
+	const optionEls = await waitForOptions(element, timeoutMs, signal, preExistingOptions);
 
 	if (signal?.aborted) {
 		return { status: "cancelled", matchedText: null, confidence: 0 };
@@ -253,10 +340,13 @@ export async function fillCombobox(
 	}
 
 	if (!bestOpt || bestScore < minConfidence) {
-		if (preferFirstMatch && optionEls[0]) {
-			bestOpt = optionEls[0];
-			bestText = bestOpt.textContent?.trim() ?? targetValue;
-			bestScore = Math.max(bestScore, minConfidence);
+		const firstOpt = optionEls[0];
+		const firstText = firstOpt?.textContent?.trim() ?? "";
+		const firstScore = firstOpt ? scoreOptionMatch(targetValue, firstText) : 0;
+		if (preferFirstMatch && firstOpt && bestScore > 0 && firstScore > 0) {
+			bestOpt = firstOpt;
+			bestText = firstText || targetValue;
+			bestScore = Math.max(firstScore, minConfidence);
 		} else {
 			return {
 				status: "needs_manual",
@@ -266,17 +356,32 @@ export async function fillCombobox(
 		}
 	}
 
-	// 5. Select the matched option
+	// 5. Select the matched option and verify readback before dispatching Enter fallback
 	bestOpt.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
 	bestOpt.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true }));
 	bestOpt.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
 
-	if (inputEl) {
-		inputEl.dispatchEvent(
+	let persistedValue = readComboboxValue(element);
+	if (!persistedValue) {
+		const enterTarget = inputEl ?? element;
+		enterTarget.dispatchEvent(
 			new win.KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }),
 		);
+		persistedValue = readComboboxValue(element);
+	}
+
+	if (inputEl) {
 		inputEl.dispatchEvent(new win.Event("change", { bubbles: true }));
 		inputEl.dispatchEvent(new win.Event("blur", { bubbles: false }));
+		persistedValue = readComboboxValue(element);
+	}
+
+	if (!persistedValue) {
+		return {
+			status: "needs_manual",
+			matchedText: null,
+			confidence: Number(bestScore.toFixed(3)),
+		};
 	}
 
 	return {

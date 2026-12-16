@@ -10,6 +10,7 @@ import { greenhouseAdapter } from "./adapters/greenhouse";
 import { leverAdapter } from "./adapters/lever";
 import type { AtsAdapter } from "./adapters/types";
 import { workdayAdapter } from "./adapters/workday";
+import { isElementVisible } from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
 
 const ADAPTERS: readonly AtsAdapter[] = [
@@ -139,35 +140,12 @@ export function buildUniqueSelector(el: Element, doc: Document): string {
 	return parts.join(" > ");
 }
 
-function isElementVisible(el: Element, isFileInput: boolean): boolean {
+function isControlVisible(el: Element, isFileInput: boolean): boolean {
 	// File inputs are frequently visually hidden behind custom upload buttons on ATS forms
 	if (isFileInput) {
 		return !el.hasAttribute("disabled");
 	}
-	if (el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true") {
-		return false;
-	}
-	const htmlEl = el as HTMLElement;
-	const inlineDisplay = htmlEl.style?.display;
-	const inlineVisibility = htmlEl.style?.visibility;
-	if (inlineDisplay === "none" || inlineVisibility === "hidden") {
-		return false;
-	}
-
-	// Check ancestor hidden state
-	let parent = el.parentElement;
-	while (parent) {
-		if (
-			parent.hasAttribute("hidden") ||
-			parent.getAttribute("aria-hidden") === "true" ||
-			(parent as HTMLElement).style?.display === "none"
-		) {
-			return false;
-		}
-		parent = parent.parentElement;
-	}
-
-	return true;
+	return isElementVisible(el, { checkAncestorVisibility: false });
 }
 
 function resolveFieldLabel(el: Element, doc: Document): string {
@@ -296,9 +274,34 @@ function extractOptions(el: Element, kind: FieldKind, doc: Document): string[] {
 const PLACEHOLDER_VALUE_REGEX =
 	/^(?:select(?:\s+one)?\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i;
 
-export function readComboboxValue(el: Element): string {
+export interface ReadComboboxValueOptions {
+	fallbackToTextContent?: boolean;
+	filterInputPlaceholder?: boolean;
+}
+
+export interface ReadFieldValueOptions {
+	kind?: FieldKind;
+	doc?: Document;
+	checkboxFormat?: "boolean" | "yesNo";
+	comboboxTextFallback?: boolean;
+	ignoreEmptySelectValue?: boolean;
+}
+
+export function isComboboxElement(el: Element): boolean {
+	return (
+		el.getAttribute("role")?.toLowerCase() === "combobox" ||
+		el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox" ||
+		el.closest('[role="combobox"], button[aria-haspopup="listbox"]') !== null
+	);
+}
+
+export function readComboboxValue(el: Element, options?: ReadComboboxValueOptions): string {
+	const fallbackToTextContent = options?.fallbackToTextContent ?? false;
+	const filterInputPlaceholder = options?.filterInputPlaceholder ?? true;
+
 	const combobox =
-		el.getAttribute("role") === "combobox" || el.getAttribute("aria-haspopup") === "listbox"
+		el.getAttribute("role")?.toLowerCase() === "combobox" ||
+		el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox"
 			? el
 			: (el.closest('[role="combobox"], button[aria-haspopup="listbox"]') ?? el);
 	const container =
@@ -328,43 +331,135 @@ export function readComboboxValue(el: Element): string {
 
 	if ("value" in combobox && typeof (combobox as HTMLInputElement).value === "string") {
 		const val = (combobox as HTMLInputElement).value.trim();
-		if (val && !PLACEHOLDER_VALUE_REGEX.test(val)) return val;
+		if (val && (!filterInputPlaceholder || !PLACEHOLDER_VALUE_REGEX.test(val))) {
+			return val;
+		}
+		return "";
 	}
+
+	if (fallbackToTextContent) {
+		const text = combobox.textContent?.trim() ?? "";
+		if (text && (!filterInputPlaceholder || !PLACEHOLDER_VALUE_REGEX.test(text))) {
+			return text;
+		}
+	}
+
 	return "";
 }
 
-function getCurrentValue(el: Element, kind: FieldKind): string {
-	if (kind === "checkbox") {
-		if (el.getAttribute("role") === "checkbox") {
-			return el.getAttribute("aria-checked") === "true" ? "true" : "";
+export function readRadioGroupValue(el: Element, doc: Document | null = el.ownerDocument): string {
+	const radioEl = el as HTMLInputElement;
+	const groupName = el.getAttribute("name") ?? "";
+	const radios =
+		groupName && doc
+			? Array.from(
+					doc.querySelectorAll<HTMLInputElement>(
+						`input[type="radio"][name="${escapeCssIdent(groupName)}"]`,
+					),
+				)
+			: [radioEl];
+	const checked = radios.find((r) => r.checked);
+	if (!checked) return "";
+
+	const checkedId = checked.getAttribute("id");
+	if (checkedId && doc) {
+		const labelFor = doc.querySelector<HTMLLabelElement>(
+			`label[for="${escapeCssIdent(checkedId)}"]`,
+		);
+		const labelText = labelFor?.textContent?.trim();
+		if (labelText) return labelText;
+	}
+
+	const wrappingLabel = checked.closest("label");
+	if (wrappingLabel) {
+		const clone = wrappingLabel.cloneNode(true) as Element;
+		for (const ctrl of clone.querySelectorAll("input, select, textarea, button")) {
+			ctrl.remove();
+		}
+		const text = clone.textContent?.trim();
+		if (text) return text;
+	}
+
+	if (doc) {
+		const ariaLabelledBy = checked.getAttribute("aria-labelledby");
+		const ariaLabel = checked.getAttribute("aria-label")?.trim();
+		if (ariaLabelledBy || ariaLabel) {
+			const resolved = resolveFieldLabel(checked, doc);
+			if (resolved) return resolved;
+		}
+	}
+
+	return checked.value.trim();
+}
+
+export function readFieldValue(el: Element, options?: ReadFieldValueOptions): string {
+	const kind = options?.kind;
+	const doc = options?.doc ?? el.ownerDocument;
+	const checkboxFormat = options?.checkboxFormat ?? "boolean";
+	const comboboxTextFallback = options?.comboboxTextFallback ?? false;
+	const ignoreEmptySelectValue = options?.ignoreEmptySelectValue ?? true;
+
+	const tag = el.tagName.toLowerCase();
+	const role = el.getAttribute("role")?.toLowerCase();
+	const inputType = tag === "input" ? (el.getAttribute("type") ?? "text").toLowerCase() : "";
+
+	if (kind === "combobox" || (!kind && isComboboxElement(el))) {
+		return readComboboxValue(el, { fallbackToTextContent: comboboxTextFallback });
+	}
+
+	if (kind === "checkbox" || (!kind && (role === "checkbox" || inputType === "checkbox"))) {
+		if (role === "checkbox") {
+			const isChecked = el.getAttribute("aria-checked") === "true";
+			if (checkboxFormat === "yesNo") {
+				return isChecked ? "Yes" : "No";
+			}
+			return isChecked ? "true" : "";
 		}
 		const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
 		if (yesnoGroup) {
 			const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
 			if (pressed) {
-				return pressed.textContent?.trim() || pressed.getAttribute("data-option") || "true";
+				const pressedText = pressed.textContent?.trim();
+				if (pressedText) return pressedText;
+				const dataOption = pressed.getAttribute("data-option");
+				if (checkboxFormat === "yesNo") {
+					return dataOption === "yes" ? "Yes" : "No";
+				}
+				return dataOption || "true";
 			}
 			return "";
 		}
-		return (el as HTMLInputElement).checked ? "true" : "";
+		const isChecked = (el as HTMLInputElement).checked;
+		if (checkboxFormat === "yesNo") {
+			return isChecked ? "Yes" : "No";
+		}
+		return isChecked ? "true" : "";
 	}
-	if (kind === "file") {
+
+	if (kind === "radio" || (!kind && inputType === "radio")) {
+		return readRadioGroupValue(el, doc);
+	}
+
+	if (kind === "file" || (!kind && inputType === "file")) {
 		const files = (el as HTMLInputElement).files;
 		return files && files.length > 0 ? (files[0]?.name ?? "") : "";
 	}
-	if (kind === "select") {
+
+	if (kind === "select" || (!kind && tag === "select")) {
 		const select = el as HTMLSelectElement;
 		const selected = select.options[select.selectedIndex];
-		if (!selected || !selected.value) return "";
-		return selected.textContent?.trim() || selected.value;
+		if (!selected) {
+			return ignoreEmptySelectValue ? "" : select.value.trim();
+		}
+		if (ignoreEmptySelectValue && !selected.value) return "";
+		return selected.textContent?.trim() || selected.value.trim();
 	}
-	if (kind === "combobox") {
-		return readComboboxValue(el);
-	}
+
 	if ("value" in el && typeof (el as HTMLInputElement).value === "string") {
 		return (el as HTMLInputElement).value.trim();
 	}
-	return el.textContent?.trim() ?? "";
+
+	return "";
 }
 
 export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSummary {
@@ -389,7 +484,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 
 		const kind = inferFieldKind(el, adapter);
 		if (!kind) continue;
-		if (!isElementVisible(el, kind === "file")) continue;
+		if (!isControlVisible(el, kind === "file")) continue;
 		if ((el as HTMLInputElement).disabled) continue;
 
 		// Deduplicate radio groups by name
@@ -403,14 +498,13 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			const radios = groupName
 				? Array.from(
 						doc.querySelectorAll<HTMLInputElement>(
-							`input[type="radio"][name="${groupName.replace(/"/g, '\\"')}"]`,
+							`input[type="radio"][name="${escapeCssIdent(groupName)}"]`,
 						),
 					)
 				: [el as HTMLInputElement];
 
 			const options = radios.map((r) => resolveFieldLabel(r, doc) || r.value).filter(Boolean);
-			const checked = radios.find((r) => r.checked);
-			const currentValue = checked ? resolveFieldLabel(checked, doc) || checked.value : "";
+			const currentValue = readRadioGroupValue(el, doc);
 
 			const fieldsetLegend =
 				el.closest("fieldset")?.querySelector("legend")?.textContent?.trim() ??
@@ -463,7 +557,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const maxLength = Number.isFinite(parsedMaxLen) && parsedMaxLen > 0 ? parsedMaxLen : null;
 
 		const options = extractOptions(el, kind, doc);
-		const currentValue = getCurrentValue(el, kind);
+		const currentValue = readFieldValue(el, { kind, doc });
 		const combinedText = `${label} ${name} ${id}`;
 		const isEeo = EEO_PATTERN.test(combinedText);
 		const isOpenEnded = !isEeo && (kind === "textarea" || OPEN_ENDED_PATTERN.test(label));

@@ -25,6 +25,8 @@ export interface OverlayState {
 	totalCount: number;
 	missingFields: DetectedField[];
 	focusedTextField: DetectedField | null;
+	hasCaptcha: boolean;
+	truncatedCount: number;
 	variants: OverlayResumeVariant[];
 	activeVariantId: string | null;
 	filling: boolean;
@@ -68,11 +70,19 @@ function formatPillLabel(state: OverlayState, requiredMissingCount: number): str
 	if (state.statusNotice) {
 		return `PipoApply: ${state.statusNotice}`;
 	}
-	if (state.filledCount > 0 && requiredMissingCount > 0) {
-		return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${requiredMissingCount} required left)`;
+	if (state.hasCaptcha) {
+		return `PipoApply: CAPTCHA detected (${state.filledCount}/${state.totalCount} filled)`;
 	}
+	const statusParts: string[] = [];
+	if (requiredMissingCount > 0) {
+		statusParts.push(`${requiredMissingCount} required left`);
+	}
+	if (state.truncatedCount > 0) {
+		statusParts.push(`${state.truncatedCount} truncated`);
+	}
+	const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
 	if (state.filledCount > 0) {
-		return `PipoApply: ${state.filledCount}/${state.totalCount} filled`;
+		return `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
 	}
 	return `PipoApply: ${state.totalCount} fields ready`;
 }
@@ -135,6 +145,9 @@ function OverlayView({
 
 	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft && !state.filling);
 	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
+	const hasWarning =
+		state.hasCaptcha ||
+		(state.filledCount > 0 && (requiredMissing.length > 0 || state.truncatedCount > 0));
 
 	return (
 		<>
@@ -230,7 +243,7 @@ function OverlayView({
 							className={`pipo-dot ${
 								state.filling
 									? "pipo-dot--filling"
-									: requiredMissing.length > 0 && state.filledCount > 0
+									: hasWarning
 										? "pipo-dot--warning"
 										: state.filledCount > 0
 											? "pipo-dot--success"
@@ -255,6 +268,8 @@ export class ContentOverlayController {
 		totalCount: 0,
 		missingFields: [],
 		focusedTextField: null,
+		hasCaptcha: false,
+		truncatedCount: 0,
 		variants: [],
 		activeVariantId: null,
 		filling: false,
@@ -353,13 +368,20 @@ export class ContentOverlayController {
 		}
 	}
 
-	updateFillStatus(filledCount: number, totalCount: number, missingFields: DetectedField[]): void {
+	updateFillStatus(
+		filledCount: number,
+		totalCount: number,
+		missingFields: DetectedField[],
+		options?: { hasCaptcha?: boolean; truncatedCount?: number },
+	): void {
 		this.state = {
 			...this.state,
 			visible: totalCount > 0,
 			filledCount,
 			totalCount,
 			missingFields,
+			hasCaptcha: options?.hasCaptcha ?? this.state.hasCaptcha,
+			truncatedCount: options?.truncatedCount ?? this.state.truncatedCount,
 		};
 		if (totalCount > 0) {
 			this.mount();
