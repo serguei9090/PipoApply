@@ -310,20 +310,35 @@ export function initContentScript(): void {
 			lastScannedFields = preScan.fields;
 
 			let resumeFile: ResumeFilePayload | null = null;
+			let coverLetterFile: ResumeFilePayload | null = null;
 			if (preScan.hasFileInput) {
 				try {
-					const fileReq: GetResumeFileMessage = {
-						type: "GET_RESUME_FILE",
-						variantId: message.variantId ?? profile.activeVariantId,
-					};
-					const fileRes = (await chrome.runtime.sendMessage(fileReq)) as
-						| ResumeFileResponse
-						| undefined;
+					const targetVariantId = message.variantId ?? profile.activeVariantId;
+					const [fileRes, coverRes] = (await Promise.all([
+						chrome.runtime.sendMessage({
+							type: "GET_RESUME_FILE",
+							variantId: targetVariantId,
+							kind: "resume",
+						} as GetResumeFileMessage),
+						chrome.runtime.sendMessage({
+							type: "GET_RESUME_FILE",
+							variantId: targetVariantId,
+							kind: "cover_letter",
+						} as GetResumeFileMessage),
+					])) as [ResumeFileResponse | undefined, ResumeFileResponse | undefined];
+
 					if (fileRes?.found && fileRes.base64Chunks.length > 0) {
 						resumeFile = {
 							fileName: fileRes.fileName,
 							mimeType: fileRes.mimeType,
 							base64Chunks: fileRes.base64Chunks,
+						};
+					}
+					if (coverRes?.found && coverRes.base64Chunks.length > 0) {
+						coverLetterFile = {
+							fileName: coverRes.fileName,
+							mimeType: coverRes.mimeType,
+							base64Chunks: coverRes.base64Chunks,
 						};
 					}
 				} catch {
@@ -335,6 +350,7 @@ export function initContentScript(): void {
 				profile,
 				dictionary: dictionary.entries,
 				resumeFile,
+				coverLetterFile,
 				overwriteExisting: message.overwriteExisting,
 				signal: controller.signal,
 				frameId: message.frameId ?? 0,

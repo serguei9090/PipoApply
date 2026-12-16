@@ -64,6 +64,7 @@ export const FocusFieldMessageSchema = z.object({
 export const GetResumeFileMessageSchema = z.object({
 	type: z.literal("GET_RESUME_FILE"),
 	variantId: z.string().nullable().default(null),
+	kind: z.enum(["resume", "cover_letter"]).default("resume"),
 });
 
 export const ResumeFileResponseSchema = z.object({

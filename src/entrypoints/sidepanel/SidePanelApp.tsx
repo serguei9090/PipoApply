@@ -555,9 +555,29 @@ export function SidePanelApp() {
 						onChange={(e) => void handleVariantChange(e.target.value)}
 					/>
 					{activeVariant?.fileName ? (
-						<div className="mt-2 flex items-center gap-1.5 text-xs text-ink-muted">
-							<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
-							<span className="font-mono truncate">{activeVariant.fileName}</span>
+						<div className="mt-2 space-y-1.5">
+							<div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+								<div className="flex items-center gap-1.5 min-w-0">
+									<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
+									<span className="font-mono truncate">{activeVariant.fileName}</span>
+								</div>
+								{scan?.hasFileInput && !filling ? (
+									<Button
+										variant="ghost"
+										size="sm"
+										onClick={() => void handleFillPage()}
+										className="!px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
+									>
+										Swap on Page
+									</Button>
+								) : null}
+							</div>
+							{activeVariant.coverLetterFileName ? (
+								<div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+									<span className="font-medium text-ink-secondary">Cover:</span>
+									<span className="font-mono truncate">{activeVariant.coverLetterFileName}</span>
+								</div>
+							) : null}
 						</div>
 					) : null}
 				</Card>

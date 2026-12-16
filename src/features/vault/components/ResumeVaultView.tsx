@@ -229,10 +229,71 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		});
 	};
 
+	const handleAttachCoverLetter = async (variantId: string, file: File) => {
+		try {
+			const coverKey = `cover-${variantId}`;
+			const buffer = await file.arrayBuffer();
+			await blobVault.put(coverKey, buffer, {
+				fileName: file.name,
+				mimeType: file.type || "application/pdf",
+			});
+			const nextProfile: CandidateProfile = {
+				...profile,
+				variants: profile.variants.map((v) =>
+					v.id === variantId
+						? {
+								...v,
+								coverLetterBlobKey: coverKey,
+								coverLetterFileName: file.name,
+								coverLetterMimeType: file.type || "application/pdf",
+								coverLetterSizeBytes: file.size,
+								updatedAt: new Date().toISOString(),
+							}
+						: v,
+				),
+			};
+			await localStore.setProfile(nextProfile);
+			onProfileChange(nextProfile);
+			setToast({ message: `Attached cover letter "${file.name}".`, variant: "success" });
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to attach cover letter.",
+				variant: "danger",
+			});
+		}
+	};
+
+	const handleRemoveCoverLetter = async (variantId: string) => {
+		const target = profile.variants.find((v) => v.id === variantId);
+		if (target?.coverLetterBlobKey) {
+			await blobVault.delete(target.coverLetterBlobKey);
+		}
+		const nextProfile: CandidateProfile = {
+			...profile,
+			variants: profile.variants.map((v) =>
+				v.id === variantId
+					? {
+							...v,
+							coverLetterBlobKey: null,
+							coverLetterFileName: "",
+							coverLetterSizeBytes: 0,
+							updatedAt: new Date().toISOString(),
+						}
+					: v,
+			),
+		};
+		await localStore.setProfile(nextProfile);
+		onProfileChange(nextProfile);
+		setToast({ message: "Removed paired cover letter.", variant: "success" });
+	};
+
 	const handleConfirmDelete = async () => {
 		if (!pendingDelete) return;
 		if (pendingDelete.blobKey) {
 			await blobVault.delete(pendingDelete.blobKey);
+		}
+		if (pendingDelete.coverLetterBlobKey) {
+			await blobVault.delete(pendingDelete.coverLetterBlobKey);
 		}
 		const remaining = profile.variants.filter((v) => v.id !== pendingDelete.id);
 		const nextActive =
@@ -304,6 +365,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							isActive={profile.activeVariantId === variant.id}
 							onSetActive={handleSetActive}
 							onDelete={setPendingDelete}
+							onAttachCoverLetter={(id, file) => void handleAttachCoverLetter(id, file)}
+							onRemoveCoverLetter={(id) => void handleRemoveCoverLetter(id)}
 						/>
 					))}
 				</div>

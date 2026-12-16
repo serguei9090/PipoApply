@@ -28,6 +28,7 @@ export interface FillFormOptions {
 	profile: CandidateProfile;
 	dictionary?: readonly DictionaryEntry[];
 	resumeFile?: ResumeFilePayload | null;
+	coverLetterFile?: ResumeFilePayload | null;
 	overwriteExisting?: boolean;
 	delayRangeMs?: [number, number];
 	comboboxTimeoutMs?: number;
@@ -183,6 +184,43 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
+export async function replaceOrAttachFile(
+	input: HTMLInputElement,
+	fileData: ResumeFilePayload,
+	signal?: AbortSignal,
+): Promise<"attached" | "already_same" | "failed"> {
+	const targetName = (fileData.fileName || "resume.pdf").trim().toLowerCase();
+	const currentInputFile = input.files?.[0]?.name?.trim().toLowerCase();
+	if (currentInputFile && currentInputFile === targetName) {
+		return "already_same";
+	}
+
+	const container =
+		input.closest(
+			'.field, [class*="file"], [class*="upload"], [class*="attachment"], fieldset, .application-field',
+		) ?? input.parentElement;
+
+	if (container) {
+		const containerText = (container.textContent ?? "").toLowerCase();
+		if (containerText.includes(targetName)) {
+			return "already_same";
+		}
+
+		const hasOtherFile = Boolean(currentInputFile) || /\.[a-z0-9]{2,4}\b/i.test(containerText);
+		if (hasOtherFile) {
+			const removeBtn = container.querySelector<HTMLElement>(
+				'button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="clear" i], .remove-attachment, [class*="remove"]',
+			);
+			if (removeBtn) {
+				removeBtn.click();
+				await sleep(150, signal);
+			}
+		}
+	}
+
+	return attachPdfFromBase64(input, fileData) ? "attached" : "failed";
+}
+
 export function attachPdfFromBase64(input: HTMLInputElement, fileData: ResumeFilePayload): boolean {
 	const combined = fileData.base64Chunks.join("");
 	if (!combined) return false;
@@ -313,6 +351,7 @@ export async function fillForm(
 		profile,
 		dictionary = [],
 		resumeFile = null,
+		coverLetterFile = null,
 		overwriteExisting = false,
 		delayRangeMs = [60, 140],
 		comboboxTimeoutMs = 1500,
@@ -343,8 +382,8 @@ export async function fillForm(
 
 		onProgress?.({ completed, total, currentLabel: field.label || field.name });
 
-		// Respect existing values unless overwriteExisting is enabled
-		if (field.filled && !overwriteExisting) {
+		// Respect existing values unless overwriteExisting is enabled (file inputs check filename match below)
+		if (field.filled && !overwriteExisting && field.kind !== "file") {
 			outcomes.push({
 				fieldId: field.fieldId,
 				label: field.label,
@@ -368,19 +407,30 @@ export async function fillForm(
 			continue;
 		}
 
-		// 1. File input handling (Resume PDF)
+		// 1. File input handling (Resume PDF & paired Cover Letter — smart swap on variant change)
 		if (field.kind === "file") {
 			const canonicalKey = adapter.resolveCanonicalKey(field);
-			if (canonicalKey === "resumeFile" && resumeFile) {
-				const attached = attachPdfFromBase64(el as HTMLInputElement, resumeFile);
-				if (attached) {
+			const isCoverLetter = field.normalizedLabel.includes("cover letter");
+			const targetPayload =
+				canonicalKey === "resumeFile" ? resumeFile : isCoverLetter ? coverLetterFile : null;
+
+			if (targetPayload) {
+				const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal);
+				if (fileRes === "attached") {
 					filledCount += 1;
 					outcomes.push({
 						fieldId: field.fieldId,
 						label: field.label,
 						status: "filled",
 						source: "resume",
-						valueApplied: resumeFile.fileName,
+						valueApplied: targetPayload.fileName,
+					});
+				} else if (fileRes === "already_same") {
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "skipped",
+						source: "resume",
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -391,7 +441,7 @@ export async function fillForm(
 						source: "none",
 					});
 				}
-			} else {
+			} else if (!field.filled) {
 				if (field.required) missingFields.push(field);
 				outcomes.push({
 					fieldId: field.fieldId,

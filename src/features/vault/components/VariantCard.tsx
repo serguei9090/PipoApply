@@ -1,4 +1,5 @@
-import { CheckCircle2, FileText, Trash2 } from "lucide-react";
+import { CheckCircle2, FilePlus2, FileText, Paperclip, RefreshCw, Trash2, X } from "lucide-react";
+import { useRef } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 import type { ResumeVariant } from "../../../core/schema";
 
@@ -7,6 +8,8 @@ export interface VariantCardProps {
 	isActive: boolean;
 	onSetActive: (id: string) => void;
 	onDelete: (variant: ResumeVariant) => void;
+	onAttachCoverLetter?: (variantId: string, file: File) => void;
+	onRemoveCoverLetter?: (variantId: string) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -15,7 +18,16 @@ function formatBytes(bytes: number): string {
 	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function VariantCard({ variant, isActive, onSetActive, onDelete }: VariantCardProps) {
+export function VariantCard({
+	variant,
+	isActive,
+	onSetActive,
+	onDelete,
+	onAttachCoverLetter,
+	onRemoveCoverLetter,
+}: VariantCardProps) {
+	const coverInputRef = useRef<HTMLInputElement>(null);
+
 	return (
 		<Card className={isActive ? "border-brand ring-1 ring-brand/30" : ""} padding="md">
 			<div className="flex flex-wrap items-start justify-between gap-3">
@@ -68,6 +80,64 @@ export function VariantCard({ variant, isActive, onSetActive, onDelete }: Varian
 					</Button>
 				</div>
 			</div>
+
+			{onAttachCoverLetter ? (
+				<div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
+					<input
+						ref={coverInputRef}
+						type="file"
+						accept=".pdf,.doc,.docx,.txt,.md,application/pdf,text/plain,text/markdown"
+						className="hidden"
+						onChange={(e) => {
+							const file = e.target.files?.[0];
+							if (file) onAttachCoverLetter(variant.id, file);
+							e.target.value = "";
+						}}
+					/>
+
+					{variant.coverLetterBlobKey && variant.coverLetterFileName ? (
+						<>
+							<div className="flex items-center gap-1.5 min-w-0 text-xs text-ink-secondary">
+								<Paperclip className="h-3.5 w-3.5 shrink-0 text-brand" />
+								<span className="font-medium text-ink">Cover Letter:</span>
+								<span className="font-mono truncate">{variant.coverLetterFileName}</span>
+								<span className="text-ink-muted shrink-0">
+									· {formatBytes(variant.coverLetterSizeBytes ?? 0)}
+								</span>
+							</div>
+							<div className="flex items-center gap-1 shrink-0">
+								<Button
+									variant="ghost"
+									size="sm"
+									leftIcon={<RefreshCw className="h-3 w-3" />}
+									onClick={() => coverInputRef.current?.click()}
+								>
+									Replace
+								</Button>
+								{onRemoveCoverLetter ? (
+									<Button
+										variant="ghost"
+										size="sm"
+										aria-label={`Remove cover letter from ${variant.name}`}
+										onClick={() => onRemoveCoverLetter(variant.id)}
+									>
+										<X className="h-3.5 w-3.5" />
+									</Button>
+								) : null}
+							</div>
+						</>
+					) : (
+						<Button
+							variant="ghost"
+							size="sm"
+							leftIcon={<FilePlus2 className="h-3.5 w-3.5 text-brand" />}
+							onClick={() => coverInputRef.current?.click()}
+						>
+							+ Attach Cover Letter
+						</Button>
+					)}
+				</div>
+			) : null}
 		</Card>
 	);
 }

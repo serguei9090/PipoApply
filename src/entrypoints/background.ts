@@ -284,7 +284,10 @@ async function handleGetResumeFile(message: GetResumeFileMessage): Promise<Resum
 	const variant =
 		profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
 
-	if (!variant?.blobKey) {
+	const isCoverLetter = message.kind === "cover_letter";
+	const targetBlobKey = isCoverLetter ? variant?.coverLetterBlobKey : variant?.blobKey;
+
+	if (!variant || !targetBlobKey) {
 		return {
 			type: "RESUME_FILE_RESPONSE",
 			found: false,
@@ -295,7 +298,7 @@ async function handleGetResumeFile(message: GetResumeFileMessage): Promise<Resum
 	}
 
 	try {
-		const payload = await blobVault.getFilePayload(variant.blobKey);
+		const payload = await blobVault.getFilePayload(targetBlobKey);
 		if (!payload) {
 			return {
 				type: "RESUME_FILE_RESPONSE",
