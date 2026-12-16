@@ -361,27 +361,50 @@ export async function fillForm(
 	} = options;
 
 	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
-	// click the remove button first when the attached filename differs from the selected resumeFile.
+	// locate the attached filename text directly (class-name-agnostic) and click its nearby remove button.
 	if (resumeFile?.fileName) {
 		const targetName = resumeFile.fileName.trim().toLowerCase();
-		const resumeGroups = Array.from(
-			doc.querySelectorAll<HTMLElement>(
-				'.field, [class*="file-upload"], [class*="attachment"], fieldset, [data-field="resume"]',
-			),
-		);
-		for (const group of resumeGroups) {
-			const text = (group.textContent ?? "").toLowerCase();
-			if (!/\bresume\b|\bcv\b/.test(text)) continue;
-			if (text.includes(targetName)) break;
-			if (!/\.(pdf|docx?|txt|rtf)\b/i.test(text)) continue;
-			const removeBtn = group.querySelector<HTMLElement>(
-				'button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="clear" i], .remove-attachment, [class*="remove"], button',
-			);
-			if (removeBtn && !/attach|upload|google drive|dropbox|enter manually/i.test(removeBtn.textContent ?? "")) {
-				removeBtn.click();
-				await sleep(200, signal);
-				break;
+		const candidates = Array.from(doc.querySelectorAll<HTMLElement>("span, p, div, a, li"));
+		for (const node of candidates) {
+			if (node.children.length > 2) continue;
+			const ownText = (node.textContent ?? "").trim();
+			if (!ownText || ownText.length > 140) continue;
+			if (!/\.(pdf|docx?|txt|rtf)$/i.test(ownText)) continue;
+			if (ownText.toLowerCase().includes(targetName)) break;
+
+			// Walk up to 4 ancestors to confirm this is the Resume/CV section and find the "×" remove button
+			let ancestor: HTMLElement | null = node.parentElement;
+			let clicked = false;
+			for (let depth = 0; depth < 4 && ancestor; depth += 1) {
+				const ctxText = (ancestor.textContent ?? "").toLowerCase();
+				if (/\bresume\b|\bcv\b/.test(ctxText)) {
+					const buttons = Array.from(
+						ancestor.querySelectorAll<HTMLElement>('button, [role="button"]'),
+					);
+					const removeBtn = buttons.find((btn) => {
+						const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`
+							.trim()
+							.toLowerCase();
+						if (/attach|upload|google drive|dropbox|enter manually|choose/.test(label)) {
+							return false;
+						}
+						return (
+							label === "" ||
+							label === "×" ||
+							label === "x" ||
+							/remove|delete|clear|close/.test(label)
+						);
+					});
+					if (removeBtn) {
+						removeBtn.click();
+						await sleep(250, signal);
+						clicked = true;
+						break;
+					}
+				}
+				ancestor = ancestor.parentElement;
 			}
+			if (clicked) break;
 		}
 	}
 
