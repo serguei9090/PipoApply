@@ -163,6 +163,21 @@ export const OpenDashboardMessageSchema = z.object({
 	section: z.string().optional(),
 });
 
+export const FillSingleFieldMessageSchema = z.object({
+	type: z.literal("FILL_SINGLE_FIELD"),
+	tabId: z.number().int().nonnegative().optional(),
+	frameId: z.number().int().nonnegative().optional(),
+	selector: z.string().min(1),
+	value: z.string(),
+});
+
+export const ReadFieldValueMessageSchema = z.object({
+	type: z.literal("READ_FIELD_VALUE"),
+	tabId: z.number().int().nonnegative().optional(),
+	frameId: z.number().int().nonnegative().optional(),
+	selector: z.string().min(1),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -186,6 +201,8 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	QueueClearMessageSchema,
 	QueueGetStateMessageSchema,
 	OpenDashboardMessageSchema,
+	FillSingleFieldMessageSchema,
+	ReadFieldValueMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -210,4 +227,6 @@ export type QueueResumeMessage = z.infer<typeof QueueResumeMessageSchema>;
 export type QueueClearMessage = z.infer<typeof QueueClearMessageSchema>;
 export type QueueGetStateMessage = z.infer<typeof QueueGetStateMessageSchema>;
 export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
+export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
+export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

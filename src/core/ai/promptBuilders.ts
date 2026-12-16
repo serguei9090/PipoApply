@@ -106,6 +106,7 @@ export function buildFieldDraftMessages(params: FieldDraftParams): ChatMessage[]
 				name: variant.name,
 				summary: variant.summary,
 				skills: variant.skills.slice(0, 30),
+				resumeExcerpt: variant.rawText ? variant.rawText.slice(0, 6000) : "",
 			}
 		: null;
 

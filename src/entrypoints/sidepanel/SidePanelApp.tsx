@@ -1,5 +1,4 @@
 import {
-	AlertCircle,
 	BookOpen,
 	CheckCircle2,
 	ExternalLink,
@@ -25,6 +24,7 @@ import type { PipoMessage } from "../../core/messaging/protocol";
 import type {
 	CandidateProfile,
 	DetectedField,
+	DictionaryFieldType,
 	ExtensionSettings,
 	FrameScanSummary,
 	HistoryStore,
@@ -32,6 +32,7 @@ import type {
 import { localStore } from "../../core/storage";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import { findDuplicateApplication } from "../../features/history/utils/historyDedup";
+import { FieldAssistantCard } from "./FieldAssistantCard";
 
 const BUILTIN_HOSTS = ["greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com"];
 
@@ -159,7 +160,10 @@ export function SidePanelApp() {
 
 		if (typeof chrome === "undefined") return;
 		const onMessage = (message: PipoMessage) => {
-			if (message.type === "FILL_PROGRESS") {
+			if (message.type === "SCAN_RESULT") {
+				setScan(message.summary);
+				setMissingFields(message.summary.fields.filter((f) => f.required && !f.filled));
+			} else if (message.type === "FILL_PROGRESS") {
 				setProgress({
 					completed: message.completed,
 					total: message.total,
@@ -335,6 +339,109 @@ export function SidePanelApp() {
 		});
 	};
 
+	const handleAskPipoField = async (
+		field: DetectedField,
+	): Promise<{ ok: boolean; error?: string }> => {
+		if (!tabId || typeof chrome === "undefined") {
+			return { ok: false, error: "No active tab." };
+		}
+		try {
+			const aiRes = (await chrome.runtime.sendMessage({
+				type: "ASK_AI_DRAFT",
+				fieldId: field.fieldId,
+				question: field.label || field.name || field.fieldId,
+				jobRole: scan?.role ?? "",
+				jobCompany: scan?.company ?? "",
+				variantId: activeVariant?.id ?? null,
+			})) as { ok?: boolean; text?: string; error?: string } | undefined;
+
+			if (!aiRes?.ok || !aiRes.text) {
+				const err = aiRes?.error ?? "AI drafting failed.";
+				setToast({ message: err, variant: "danger" });
+				return { ok: false, error: err };
+			}
+
+			const fillRes = (await chrome.runtime.sendMessage({
+				type: "FILL_SINGLE_FIELD",
+				tabId,
+				frameId: field.frameId ?? scan?.frameId,
+				fieldId: field.fieldId,
+				selector: field.selector,
+				value: aiRes.text,
+			})) as { ok?: boolean } | undefined;
+
+			if (fillRes?.ok) {
+				setToast({
+					message: `Pipo drafted "${field.label || field.fieldId}".`,
+					variant: "success",
+				});
+				return { ok: true };
+			}
+			return { ok: false, error: "Could not fill drafted text into page field." };
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "AI drafting failed.";
+			setToast({ message: msg, variant: "danger" });
+			return { ok: false, error: msg };
+		}
+	};
+
+	const handleSaveFieldToDictionary = async (
+		field: DetectedField,
+	): Promise<{ ok: boolean; error?: string }> => {
+		if (!tabId || typeof chrome === "undefined") {
+			return { ok: false, error: "No active tab." };
+		}
+		try {
+			const readRes = (await chrome.runtime.sendMessage({
+				type: "READ_FIELD_VALUE",
+				tabId,
+				frameId: field.frameId ?? scan?.frameId,
+				fieldId: field.fieldId,
+				selector: field.selector,
+			})) as { ok?: boolean; value?: string } | undefined;
+
+			const liveValue = readRes?.value?.trim() ?? "";
+			if (!liveValue) {
+				const msg = "Fill or select an answer on the page first before saving.";
+				setToast({ message: msg, variant: "info" });
+				return { ok: false, error: msg };
+			}
+
+			const fieldTypeMap: Record<DetectedField["kind"], DictionaryFieldType> = {
+				text: "text",
+				textarea: "textarea",
+				select: "select",
+				combobox: "combobox",
+				radio: "radio",
+				checkbox: "checkbox",
+				number: "number",
+				date: "date",
+				tel: "text",
+				url: "text",
+				email: "text",
+				file: "text",
+			};
+
+			const saveRes = (await chrome.runtime.sendMessage({
+				type: "SAVE_DICTIONARY_ENTRY",
+				questionLabel: field.label || field.name || field.fieldId,
+				answer: liveValue,
+				fieldType: fieldTypeMap[field.kind] ?? "text",
+			})) as { ok?: boolean } | undefined;
+
+			if (saveRes?.ok) {
+				await loadStores();
+				setToast({ message: "Saved answer to Dictionary.", variant: "success" });
+				return { ok: true };
+			}
+			return { ok: false, error: "Failed to save to Dictionary." };
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Failed to save to Dictionary.";
+			setToast({ message: msg, variant: "danger" });
+			return { ok: false, error: msg };
+		}
+	};
+
 	const handleMarkSubmitted = async () => {
 		if (!tabUrl || typeof chrome === "undefined") return;
 		await chrome.runtime.sendMessage({
@@ -503,32 +610,13 @@ export function SidePanelApp() {
 					)}
 				</div>
 
-				{missingFields.length > 0 ? (
-					<Card
-						padding="sm"
-						header={
-							<div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--color-warning)]">
-								<AlertCircle className="h-3.5 w-3.5" />
-								<span>Missing Required Fields ({missingFields.length})</span>
-							</div>
-						}
-					>
-						<ul className="space-y-1">
-							{missingFields.map((field) => (
-								<li key={field.fieldId}>
-									<button
-										type="button"
-										onClick={() => void handleFocusField(field)}
-										className="flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs text-ink hover:bg-subtle cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
-									>
-										<span className="truncate">{field.label || field.name || field.fieldId}</span>
-										<Badge variant="warning">{field.kind}</Badge>
-									</button>
-								</li>
-							))}
-						</ul>
-					</Card>
-				) : null}
+				<FieldAssistantCard
+					fields={scan?.fields ?? missingFields}
+					onFocusField={(field) => void handleFocusField(field)}
+					onAskPipo={handleAskPipoField}
+					onSaveField={handleSaveFieldToDictionary}
+					onOpenAiSettings={() => handleOpenDashboard("ai")}
+				/>
 			</main>
 
 			<footer className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2.5">

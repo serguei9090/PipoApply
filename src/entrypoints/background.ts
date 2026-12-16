@@ -11,11 +11,13 @@ import {
 	type AskAiDraftMessage,
 	type CancelFillMessage,
 	type FillFrameMessage,
+	type FillSingleFieldMessage,
 	type FocusFieldMessage,
 	type GetResumeFileMessage,
 	type LogApplicationMessage,
 	type ParseResumeAiMessage,
 	PipoMessageSchema,
+	type ReadFieldValueMessage,
 	type ResumeFileResponse,
 	type SaveDictionaryEntryMessage,
 	type ScanFrameMessage,
@@ -258,9 +260,14 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 	};
 }
 
-async function forwardToElectedFrame(
-	message: FillFrameMessage | CancelFillMessage | FocusFieldMessage,
-): Promise<unknown> {
+type ForwardableMessage =
+	| FillFrameMessage
+	| CancelFillMessage
+	| FocusFieldMessage
+	| FillSingleFieldMessage
+	| ReadFieldValueMessage;
+
+async function forwardToElectedFrame(message: ForwardableMessage): Promise<unknown> {
 	const tabId = await resolveTargetTabId(message.tabId);
 	if (tabId === null) {
 		return { error: "No active tab found." };
@@ -618,7 +625,9 @@ chrome.runtime.onMessage.addListener((rawMessage, sender, sendResponse) => {
 				}
 				case "FILL_FRAME":
 				case "CANCEL_FILL":
-				case "FOCUS_FIELD": {
+				case "FOCUS_FIELD":
+				case "FILL_SINGLE_FIELD":
+				case "READ_FIELD_VALUE": {
 					if (!isFromTab) {
 						sendResponse(await forwardToElectedFrame(message));
 					} else {
