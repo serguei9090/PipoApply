@@ -15,7 +15,7 @@ import { Badge, Button, Card } from "../../components/ui";
 import type { DetectedField, DictionaryEntry } from "../../core/schema";
 
 const STANDARD_PROFILE_LABEL_RE =
-	/^(first\s*name|last\s*name|full\s*name|legal\s*name|email|e-mail|phone|mobile|telephone|country\s*code|location|city|address|resume|cv|cover\s*letter|linkedin|github|portfolio|website)\b/i;
+	/^(first\s*name|last\s*name|full\s*name|legal\s*name|email|e-mail|phone|mobile|telephone|country\s*code|selected\s*country|search(\s+for\s+.*)?|location|city|address|resume|cv|cover\s*letter|linkedin|github|portfolio|website)\b/i;
 
 const OPTIONAL_EEO_LABEL_RE =
 	/\b(gender|hispanic|latino|race|ethnicity|veteran|disability|self[- ]?identification|pronouns?|sexual\s*orientation)\b/i;
