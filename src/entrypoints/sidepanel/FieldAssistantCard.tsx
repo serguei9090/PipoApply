@@ -10,7 +10,7 @@ import {
 	Sparkles,
 	X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card } from "../../components/ui";
 import type { DetectedField, DictionaryEntry } from "../../core/schema";
 
@@ -56,7 +56,6 @@ interface FieldAssistantCardProps {
 	company?: string;
 	dictionaryEntries?: DictionaryEntry[];
 	isAutoFilling?: boolean;
-	fillGeneration?: number;
 	lastEditedFieldId?: string | null;
 	lastEditedTick?: number;
 	onFocusField: (field: DetectedField) => void;
@@ -70,7 +69,6 @@ export function FieldAssistantCard({
 	company,
 	dictionaryEntries = [],
 	isAutoFilling = false,
-	fillGeneration = 0,
 	lastEditedFieldId = null,
 	lastEditedTick = 0,
 	onFocusField,
@@ -87,10 +85,6 @@ export function FieldAssistantCard({
 	const [aiConfigErrorId, setAiConfigErrorId] = useState<string | null>(null);
 	const [showSecondary, setShowSecondary] = useState(false);
 
-	const prevFilledRef = useRef<Map<string, boolean>>(new Map());
-	const lastFillGenRef = useRef<number>(fillGeneration);
-	const ignoreTransitionsUntilRef = useRef<number>(0);
-
 	const savedLabelSet = useMemo(() => {
 		const set = new Set<string>();
 		for (const entry of dictionaryEntries) {
@@ -99,44 +93,9 @@ export function FieldAssistantCard({
 		return set;
 	}, [dictionaryEntries]);
 
-	// Track ONLY manual user edits (unfilled -> filled). Ignore transitions during Fill Page and its 1.5s trailing scan window.
+	// Surface ONLY real human edits (event.isTrusted === true) in the Side Panel for Update / + Save.
 	useEffect(() => {
-		const now = Date.now();
-		if (isAutoFilling) {
-			ignoreTransitionsUntilRef.current = now + 1500;
-		} else if (lastFillGenRef.current !== fillGeneration) {
-			lastFillGenRef.current = fillGeneration;
-			ignoreTransitionsUntilRef.current = now + 1500;
-		}
-
-		if (isAutoFilling || now < ignoreTransitionsUntilRef.current) {
-			for (const field of fields) {
-				prevFilledRef.current.set(field.fieldId, field.filled);
-			}
-			return;
-		}
-
-		const newlyFilled: string[] = [];
-		for (const field of fields) {
-			const prev = prevFilledRef.current.get(field.fieldId);
-			if (prev === false && field.filled) {
-				newlyFilled.push(field.fieldId);
-			}
-			prevFilledRef.current.set(field.fieldId, field.filled);
-		}
-		if (newlyFilled.length > 0) {
-			setSessionTouchedIds((prev) => {
-				const next = new Set(prev);
-				for (const id of newlyFilled) next.add(id);
-				return next;
-			});
-		}
-	}, [fields, isAutoFilling, fillGeneration]);
-
-	// Surface manually edited already-filled custom fields in the Side Panel for Update / + Save.
-	useEffect(() => {
-		if (!lastEditedFieldId || lastEditedTick === 0) return;
-		if (isAutoFilling || Date.now() < ignoreTransitionsUntilRef.current) return;
+		if (!lastEditedFieldId || lastEditedTick === 0 || isAutoFilling) return;
 		setSessionTouchedIds((prev) => new Set(prev).add(lastEditedFieldId));
 		setDismissedIds((prev) => {
 			const next = new Set(prev);

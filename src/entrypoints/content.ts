@@ -235,7 +235,12 @@ export function initContentScript(): void {
 	};
 
 	const schedulePushScan = (event?: Event) => {
-		if (!isFilling && event && (event.type === "input" || event.type === "change")) {
+		if (
+			!isFilling &&
+			event &&
+			event.isTrusted &&
+			(event.type === "input" || event.type === "change")
+		) {
 			const field = findFieldForElement(event.target);
 			if (field) {
 				pendingEditedFieldId = field.fieldId;

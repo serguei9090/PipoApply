@@ -76,7 +76,6 @@ export function SidePanelApp() {
 	const [scan, setScan] = useState<FrameScanSummary | null>(null);
 	const [scanning, setScanning] = useState(false);
 	const [filling, setFilling] = useState(false);
-	const [fillGeneration, setFillGeneration] = useState(0);
 	const [lastEditedFieldId, setLastEditedFieldId] = useState<string | null>(null);
 	const [lastEditedTick, setLastEditedTick] = useState(0);
 	const [progress, setProgress] = useState<{ completed: number; total: number; label: string }>({
@@ -178,7 +177,6 @@ export function SidePanelApp() {
 				});
 			} else if (message.type === "FILL_COMPLETE") {
 				setFilling(false);
-				setFillGeneration((g) => g + 1);
 				setMissingFields(message.missingFields);
 				if (message.error) {
 					setToast({ message: message.error, variant: "danger" });
@@ -298,7 +296,6 @@ export function SidePanelApp() {
 
 			if (response && response.type === "FILL_COMPLETE") {
 				setFilling(false);
-				setFillGeneration((g) => g + 1);
 				setMissingFields(response.missingFields);
 				if (response.error) {
 					setToast({ message: response.error, variant: "danger" });
@@ -624,7 +621,6 @@ export function SidePanelApp() {
 					company={scan?.company}
 					dictionaryEntries={dictionaryEntries}
 					isAutoFilling={filling}
-					fillGeneration={fillGeneration}
 					lastEditedFieldId={lastEditedFieldId}
 					lastEditedTick={lastEditedTick}
 					onFocusField={(field) => void handleFocusField(field)}
