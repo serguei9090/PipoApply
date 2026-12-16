@@ -344,14 +344,14 @@ export function FieldAssistantCard({
 
 							{showRedraft ? (
 								<Button
-									variant="secondary"
+									variant="ai"
 									size="sm"
 									disabled={isDrafting}
 									leftIcon={
 										isDrafting ? (
-											<LoaderCircle className="h-3 w-3 animate-spin text-[var(--color-ai)]" />
+											<LoaderCircle className="h-3 w-3 animate-spin" />
 										) : (
-											<RotateCcw className="h-3 w-3 text-[var(--color-ai)]" />
+											<RotateCcw className="h-3 w-3" />
 										)
 									}
 									onClick={() => void handleAskClick(field)}

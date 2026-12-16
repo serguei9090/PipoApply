@@ -90,18 +90,21 @@ export function SettingsView({
 						/>
 					</div>
 					<Switch
+						variant="card"
 						label="Auto-log applications on fill"
 						description="Automatically record a 'Filled' entry in Application History when filling a page."
 						checked={settings.autoLogOnFill}
 						onChange={(checked) => void updateSettings({ autoLogOnFill: checked })}
 					/>
 					<Switch
+						variant="card"
 						label="Show floating assistant badge on application pages"
 						description="Display the floating status badge and '+ Save' chips on supported job application forms."
 						checked={settings.showOverlay}
 						onChange={(checked) => void updateSettings({ showOverlay: checked })}
 					/>
 					<Switch
+						variant="card"
 						label="Auto-save custom answers on submit"
 						description="Automatically save newly answered custom questions to your Q&A Dictionary when submitting an application."
 						checked={settings.autoSaveAnswers}
