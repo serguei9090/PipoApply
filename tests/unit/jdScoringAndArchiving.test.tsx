@@ -374,6 +374,7 @@ describe("SidePanelApp match scoring, Save JD, and Ask Pipo jobDescriptionSnippe
 
 		happyWindow = new Window({ url: "https://pipoapply.test/sidepanel.html" });
 		for (const key of [
+			"IS_REACT_ACT_ENVIRONMENT",
 			"window",
 			"document",
 			"navigator",
