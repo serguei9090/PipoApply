@@ -1,4 +1,5 @@
 import {
+	type FillFormResult,
 	type ResumeFilePayload,
 	createMutationWatcher,
 	distillDom,
@@ -32,6 +33,19 @@ declare global {
 }
 
 const SCAN_PUSH_DEBOUNCE_MS = 450;
+
+export function shouldAutoLogApplication(
+	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields">,
+	autoLogOnFill: boolean,
+): boolean {
+	return (
+		autoLogOnFill &&
+		result.filledCount > 0 &&
+		!result.cancelled &&
+		!result.hasCaptcha &&
+		result.missingFields.length === 0
+	);
+}
 
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;
@@ -250,7 +264,9 @@ export function initContentScript(): void {
 		const filledCount = summary.fields.filter((f) => f.filled).length;
 		const missing = summary.fields.filter((f) => f.required && !f.filled);
 		if (summary.fields.length > 0) {
-			overlay.updateFillStatus(filledCount, summary.fields.length, missing);
+			overlay.updateFillStatus(filledCount, summary.fields.length, missing, {
+				hasCaptcha: summary.hasCaptcha,
+			});
 		}
 		const editedFieldId = pendingEditedFieldId;
 		pendingEditedFieldId = undefined;
@@ -424,10 +440,13 @@ export function initContentScript(): void {
 			});
 
 			if (settings.showOverlay) {
-				overlay.updateFillStatus(result.filledCount, result.totalCount, result.missingFields);
+				overlay.updateFillStatus(result.filledCount, result.totalCount, result.missingFields, {
+					hasCaptcha: result.hasCaptcha,
+					truncatedCount: result.truncatedFields.length,
+				});
 			}
 
-			if (result.filledCount > 0 && settings.autoLogOnFill) {
+			if (shouldAutoLogApplication(result, settings.autoLogOnFill)) {
 				const logMsg: LogApplicationMessage = {
 					type: "LOG_APPLICATION",
 					url: window.location.href,
@@ -450,6 +469,8 @@ export function initContentScript(): void {
 				filledCount: result.filledCount,
 				totalCount: result.totalCount,
 				missingFields: result.missingFields,
+				truncatedFields: result.truncatedFields,
+				completionStatus: result.completionStatus,
 				cancelled: result.cancelled,
 				hasCaptcha: result.hasCaptcha,
 			};
@@ -467,6 +488,8 @@ export function initContentScript(): void {
 				filledCount: 0,
 				totalCount: 0,
 				missingFields: [],
+				truncatedFields: [],
+				completionStatus: "empty",
 				cancelled: false,
 				hasCaptcha: false,
 				error: err instanceof Error ? err.message : "Failed to fill form.",
@@ -545,4 +568,11 @@ export function initContentScript(): void {
 	});
 }
 
-initContentScript();
+if (
+	typeof window !== "undefined" &&
+	typeof document !== "undefined" &&
+	typeof chrome !== "undefined" &&
+	chrome.runtime?.onMessage
+) {
+	initContentScript();
+}

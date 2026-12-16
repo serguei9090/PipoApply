@@ -1,4 +1,4 @@
-import { normalizeLabel } from "./domDistiller";
+import { normalizeLabel, readComboboxValue } from "./domDistiller";
 
 export interface ComboboxFillOptions {
 	timeoutMs?: number;
@@ -266,17 +266,32 @@ export async function fillCombobox(
 		}
 	}
 
-	// 5. Select the matched option
+	// 5. Select the matched option and verify readback before dispatching Enter fallback
 	bestOpt.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
 	bestOpt.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true }));
 	bestOpt.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
 
-	if (inputEl) {
-		inputEl.dispatchEvent(
+	let persistedValue = readComboboxValue(element);
+	if (!persistedValue) {
+		const enterTarget = inputEl ?? element;
+		enterTarget.dispatchEvent(
 			new win.KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }),
 		);
+		persistedValue = readComboboxValue(element);
+	}
+
+	if (inputEl) {
 		inputEl.dispatchEvent(new win.Event("change", { bubbles: true }));
 		inputEl.dispatchEvent(new win.Event("blur", { bubbles: false }));
+		persistedValue = readComboboxValue(element);
+	}
+
+	if (!persistedValue) {
+		return {
+			status: "needs_manual",
+			matchedText: null,
+			confidence: Number(bestScore.toFixed(3)),
+		};
 	}
 
 	return {

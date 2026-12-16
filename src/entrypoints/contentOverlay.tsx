@@ -13,6 +13,8 @@ export interface OverlayState {
 	totalCount: number;
 	missingFields: DetectedField[];
 	focusedTextField: DetectedField | null;
+	hasCaptcha: boolean;
+	truncatedCount: number;
 }
 
 export interface OverlayCallbacks {
@@ -77,6 +79,23 @@ function OverlayView({
 	};
 
 	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft);
+	const hasWarning =
+		state.hasCaptcha ||
+		requiredMissing.length > 0 ||
+		state.truncatedCount > 0 ||
+		state.filledCount === 0;
+
+	const statusParts: string[] = [];
+	if (requiredMissing.length > 0) {
+		statusParts.push(`${requiredMissing.length} required left`);
+	}
+	if (state.truncatedCount > 0) {
+		statusParts.push(`${state.truncatedCount} truncated`);
+	}
+	const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
+	const pillLabel = state.hasCaptcha
+		? `PipoApply: CAPTCHA detected (${state.filledCount}/${state.totalCount} filled)`
+		: `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
 
 	return (
 		<>
@@ -119,18 +138,10 @@ function OverlayView({
 					>
 						<span
 							className={`pipo-dot ${
-								requiredMissing.length > 0
-									? "pipo-dot--warning"
-									: state.filledCount > 0
-										? "pipo-dot--success"
-										: ""
+								hasWarning ? "pipo-dot--warning" : state.filledCount > 0 ? "pipo-dot--success" : ""
 							}`}
 						/>
-						<span>
-							{requiredMissing.length > 0
-								? `PipoApply: ${state.filledCount}/${state.totalCount} filled (${requiredMissing.length} required left)`
-								: `PipoApply: ${state.filledCount}/${state.totalCount} filled`}
-						</span>
+						<span>{pillLabel}</span>
 					</button>
 				</section>
 			) : null}
@@ -148,6 +159,8 @@ export class ContentOverlayController {
 		totalCount: 0,
 		missingFields: [],
 		focusedTextField: null,
+		hasCaptcha: false,
+		truncatedCount: 0,
 	};
 	private themeMode: ThemeMode = "system";
 	private mediaQuery: MediaQueryList | null = null;
@@ -225,13 +238,20 @@ export class ContentOverlayController {
 		this.mediaQuery.addEventListener("change", this.mediaListener);
 	}
 
-	updateFillStatus(filledCount: number, totalCount: number, missingFields: DetectedField[]): void {
+	updateFillStatus(
+		filledCount: number,
+		totalCount: number,
+		missingFields: DetectedField[],
+		options?: { hasCaptcha?: boolean; truncatedCount?: number },
+	): void {
 		this.state = {
 			...this.state,
 			visible: totalCount > 0,
 			filledCount,
 			totalCount,
 			missingFields,
+			hasCaptcha: options?.hasCaptcha ?? this.state.hasCaptcha,
+			truncatedCount: options?.truncatedCount ?? this.state.truncatedCount,
 		};
 		this.mount();
 		this.render();
