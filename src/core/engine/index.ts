@@ -28,8 +28,22 @@ export {
 	CANONICAL_ALIASES,
 	type CanonicalFieldKey,
 	type FieldIdentity,
+	MAX_JOB_DESCRIPTION_CHARS,
 	type PageMetadata,
 } from "./adapters/types";
+export {
+	extractCleanElementText,
+	extractJobDescriptionBySelectors,
+	normalizeJobDescriptionText,
+} from "./adapters/jdExtractor";
+export {
+	type MatchScoreBand,
+	type ResumeMatchResult,
+	type ScoreableResumeVariant,
+	extractJobKeywords,
+	getMatchScoreBand,
+	scoreResumeAgainstJd,
+} from "./jdScorer";
 export {
 	type ComboboxFillOptions,
 	type ComboboxFillResult,
@@ -51,6 +65,7 @@ export {
 	tokenize,
 } from "./dictionaryMatcher";
 export {
+	FORM_CONTROL_SELECTOR,
 	buildUniqueSelector,
 	detectAdapter,
 	detectCaptchaOrLoginWall,
@@ -91,6 +106,7 @@ export {
 	type ResumeFilePayload,
 	resolveProfileValue,
 	setNativeValue,
+	shouldAutoLogApplication,
 	type TruncatedFieldInfo,
 	valuesMatchAfterFill,
 } from "./humanFiller";

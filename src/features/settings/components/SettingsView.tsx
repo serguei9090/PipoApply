@@ -96,8 +96,8 @@ export function SettingsView({
 						onChange={(checked) => void updateSettings({ autoLogOnFill: checked })}
 					/>
 					<Switch
-						label="Show in-page Shadow DOM overlay"
-						description="Display the floating status pill and '+ Save' chips on ATS forms."
+						label="Show floating assistant badge on application pages"
+						description="Display the floating status badge and '+ Save' chips on supported job application forms."
 						checked={settings.showOverlay}
 						onChange={(checked) => void updateSettings({ showOverlay: checked })}
 					/>

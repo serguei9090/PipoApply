@@ -1,3 +1,4 @@
+import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -5,6 +6,33 @@ import {
 	type FieldIdentity,
 	type PageMetadata,
 } from "./types";
+
+const GENERIC_JD_SELECTORS = [
+	'[data-testid="job-description"]',
+	'[data-qa="job-description"]',
+	'[itemprop="description"]',
+	"#job-description",
+	"#jobDescription",
+	".job-description",
+	".jobDescription",
+	'[class*="job-description"]',
+	'[class*="jobDescription"]',
+	'[id*="job-description"]',
+	'[id*="jobDescription"]',
+] as const;
+
+const GENERIC_FALLBACK_SELECTORS = ["article", "main", '[role="main"]'] as const;
+
+export function extractGenericJobDescription(doc: Document): string {
+	const explicit = extractJobDescriptionBySelectors(doc, GENERIC_JD_SELECTORS, {
+		minLength: 30,
+	});
+	if (explicit) return explicit;
+
+	return extractJobDescriptionBySelectors(doc, GENERIC_FALLBACK_SELECTORS, {
+		minLength: 120,
+	});
+}
 
 interface HeuristicRule {
 	key: CanonicalFieldKey;
@@ -35,10 +63,14 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	},
 	{ key: "visaStatus", pattern: /\b(visa[\s_-]*status|immigration[\s_-]*status)\b/i },
 	{ key: "willingToRelocate", pattern: /\b(relocat(e|ion))\b/i },
-	{ key: "remotePreference", pattern: /\b(remote[\s_-]*preference|work[\s_-]*arrangement)\b/i },
+	{
+		key: "remotePreference",
+		pattern: /\b(remote[\s_-]*preference|work[\s_-]*preference|work[\s_-]*arrangement)\b/i,
+	},
 	{
 		key: "noticePeriod",
-		pattern: /\b(notice[\s_-]*period|start[\s_-]*date|when[\s_-]*can[\s_-]*you[\s_-]*start)\b/i,
+		pattern:
+			/\b(notice[\s_-]*period|(?:earliest|available)[\s_-]*start[\s_-]*date|when[\s_-]*can[\s_-]*you[\s_-]*start)\b/i,
 	},
 	{ key: "salaryExpectation", pattern: /\b(salary|compensation|pay[\s_-]*expectation)\b/i },
 	{
@@ -128,10 +160,13 @@ export function extractGenericMetadata(url: string, doc: Document): PageMetadata
 	const role = h1Text || title.split(/[-|–—]/)[0]?.trim() || "";
 	const company = ogSite || hostCompany;
 
+	const jobDescription = extractGenericJobDescription(doc);
+
 	return {
 		company,
 		role,
 		jobKey: "",
+		jobDescription,
 	};
 }
 

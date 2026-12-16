@@ -1,4 +1,5 @@
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
+import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -6,6 +7,12 @@ import {
 	type FieldIdentity,
 	type PageMetadata,
 } from "./types";
+
+const WORKDAY_JD_SELECTORS = [
+	'[data-automation-id="jobPostingDescription"]',
+	'[data-automation-id="job-posting-details"]',
+	'[data-automation-id="jobDescription"]',
+] as const;
 
 const WORKDAY_AUTOMATION_MAP: Record<string, CanonicalFieldKey> = {
 	// Legal name
@@ -229,23 +236,35 @@ export const workdayAdapter: AtsAdapter = {
 				.replace(/[^a-z0-9]+/g, "-")
 				.replace(/^-|-$/g, "");
 
+		const jobDescription =
+			extractJobDescriptionBySelectors(doc, WORKDAY_JD_SELECTORS, { minLength: 30 }) ||
+			fallback.jobDescription;
+
 		return {
 			company,
 			role,
 			jobKey: jobId && effectiveTenant ? `workday:${effectiveTenant}/${jobId}` : "",
+			jobDescription,
 		};
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		for (const candidate of [field.id, field.name]) {
+		for (const candidate of [field.automationId, field.id, field.name]) {
 			if (!candidate) continue;
 			const resolved = resolveWorkdayAutomationId(candidate);
 			if (resolved) return resolved;
 		}
 
 		// Workday date inputs often have generic IDs (e.g. dateSectionMonth-input) with semantic labels
-		if (field.kind === "date" || /datesection/i.test(`${field.id} ${field.name}`)) {
-			if (/\b(start\s+date|availab|notice)\b/i.test(field.normalizedLabel || field.label)) {
+		if (
+			field.kind === "date" ||
+			/datesection/i.test(`${field.automationId ?? ""} ${field.id} ${field.name}`)
+		) {
+			if (
+				/\b((?:earliest|available)\s+start\s+date|availab|notice)\b/i.test(
+					field.normalizedLabel || field.label,
+				)
+			) {
 				return "noticePeriod";
 			}
 		}
@@ -254,7 +273,7 @@ export const workdayAdapter: AtsAdapter = {
 	},
 
 	resolveRepeaterIndex(field: FieldIdentity): number | null {
-		for (const candidate of [field.id, field.name]) {
+		for (const candidate of [field.automationId, field.id, field.name]) {
 			if (!candidate) continue;
 			const idx = resolveWorkdayRepeaterIndex(candidate);
 			if (idx !== null) return idx;

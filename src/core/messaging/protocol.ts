@@ -12,10 +12,12 @@ import {
 export const ScanFrameMessageSchema = z.object({
 	type: z.literal("SCAN_FRAME"),
 	tabId: z.number().int().optional(),
+	frameId: z.number().int().optional(),
 });
 
 export const ScanResultMessageSchema = z.object({
 	type: z.literal("SCAN_RESULT"),
+	tabId: z.number().int().optional(),
 	summary: FrameScanSummarySchema,
 	editedFieldId: z.string().optional(),
 });
@@ -53,6 +55,7 @@ export const TruncatedFieldSchema = z.object({
 export const FillCompleteMessageSchema = z.object({
 	type: z.literal("FILL_COMPLETE"),
 	tabId: z.number().int().optional(),
+	fillRunId: z.string().optional(),
 	frameId: z.number().int().default(0),
 	filledCount: z.number().int().nonnegative(),
 	totalCount: z.number().int().nonnegative(),
@@ -61,6 +64,7 @@ export const FillCompleteMessageSchema = z.object({
 	summary: FrameScanSummarySchema.optional(),
 	truncatedFields: z.array(TruncatedFieldSchema).optional(),
 	completionStatus: FillCompletionStatusSchema.optional(),
+	warnings: z.array(z.string()).optional(),
 	cancelled: z.boolean().default(false),
 	hasCaptcha: z.boolean().default(false),
 	error: z.string().optional(),
@@ -112,6 +116,8 @@ export const LogApplicationMessageSchema = z.object({
 	jobKey: z.string().default(""),
 	resumeVariantId: z.string().nullable().default(null),
 	status: ApplicationStatusSchema.default("filled"),
+	jobDescription: z.string().optional(),
+	matchScore: z.number().min(0).max(100).nullable().optional(),
 });
 
 export const UpdateApplicationStatusMessageSchema = z.object({
@@ -184,11 +190,6 @@ export const QueueGetStateMessageSchema = z.object({
 	type: z.literal("QUEUE_GET_STATE"),
 });
 
-export const OpenDashboardMessageSchema = z.object({
-	type: z.literal("OPEN_DASHBOARD"),
-	section: z.string().optional(),
-});
-
 export const FillSingleFieldMessageSchema = z.object({
 	type: z.literal("FILL_SINGLE_FIELD"),
 	tabId: z.number().int().nonnegative().optional(),
@@ -235,7 +236,6 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	QueueClearMessageSchema,
 	QueueRemoveItemMessageSchema,
 	QueueGetStateMessageSchema,
-	OpenDashboardMessageSchema,
 	FillSingleFieldMessageSchema,
 	ReadFieldValueMessageSchema,
 	ConfirmFieldReviewMessageSchema,
@@ -258,14 +258,6 @@ export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationSta
 export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;
 export type TestAiConnectionMessage = z.infer<typeof TestAiConnectionMessageSchema>;
 export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
-export type QueueAddUrlsMessage = z.infer<typeof QueueAddUrlsMessageSchema>;
-export type QueueStartMessage = z.infer<typeof QueueStartMessageSchema>;
-export type QueuePauseMessage = z.infer<typeof QueuePauseMessageSchema>;
-export type QueueResumeMessage = z.infer<typeof QueueResumeMessageSchema>;
-export type QueueClearMessage = z.infer<typeof QueueClearMessageSchema>;
-export type QueueRemoveItemMessage = z.infer<typeof QueueRemoveItemMessageSchema>;
-export type QueueGetStateMessage = z.infer<typeof QueueGetStateMessageSchema>;
-export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
 export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
 export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessageSchema>;
