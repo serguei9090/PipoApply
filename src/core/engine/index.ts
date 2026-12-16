@@ -40,7 +40,6 @@ export {
 	detectCaptchaOrLoginWall,
 	distillDom,
 	type GateDetectionResult,
-	normalizeLabel,
 } from "./domDistiller";
 export {
 	attachPdfFromBase64,
@@ -58,3 +57,4 @@ export {
 	createMutationWatcher,
 	type MutationWatcherHandle,
 } from "./mutationWatcher";
+export { normalizeLabel } from "./normalizeLabel";

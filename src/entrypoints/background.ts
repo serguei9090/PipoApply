@@ -8,6 +8,7 @@ import {
 	structuredCompletion,
 	testConnection,
 } from "../core/ai";
+import { normalizeLabel } from "../core/engine/normalizeLabel";
 import {
 	type AskAiDraftMessage,
 	type CancelFillMessage,
@@ -343,14 +344,6 @@ async function handleGetResumeFile(message: GetResumeFileMessage): Promise<Resum
 			error: err instanceof Error ? err.message : "Failed to read resume PDF.",
 		};
 	}
-}
-
-function normalizeLabel(label: string): string {
-	return label
-		.toLowerCase()
-		.replace(/[^a-z0-9\s]/g, " ")
-		.replace(/\s+/g, " ")
-		.trim();
 }
 
 async function handleSaveDictionaryEntry(

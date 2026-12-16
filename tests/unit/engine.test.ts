@@ -12,9 +12,11 @@ import {
 	getVisibleText,
 	greenhouseAdapter,
 	matchDictionaryEntry,
+	normalizeLabel,
 	resolveProfileValue,
 	watchForConfirmation,
 } from "../../src/core/engine";
+import { normalizeLabel as normalizeLabelFromLeaf } from "../../src/core/engine/normalizeLabel";
 import {
 	type CandidateProfile,
 	CandidateProfileSchema,
@@ -758,5 +760,36 @@ describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
 		expect((doc.getElementById("q_nc") as HTMLSelectElement).value).toBe("no");
 		expect((doc.getElementById("q_prev") as HTMLSelectElement).value).toBe("no");
 		expect((doc.getElementById("q_ref") as HTMLInputElement).value).toBe("N/A");
+	});
+});
+
+describe("normalizeLabel", () => {
+	test("replaces inline asterisks with spaces to separate tokens", () => {
+		expect(normalizeLabel("Years*of*Experience")).toBe("years of experience");
+		expect(normalizeLabel("First*Name")).toBe("first name");
+	});
+
+	test("strips trailing and leading asterisks cleanly", () => {
+		expect(normalizeLabel("Full Name *")).toBe("full name");
+		expect(normalizeLabel("Email*")).toBe("email");
+		expect(normalizeLabel("*Required Field*")).toBe("required field");
+	});
+
+	test("replaces punctuation with spaces and handles punctuation-only labels", () => {
+		expect(normalizeLabel("What's your salary expectation ($/yr)?")).toBe(
+			"what s your salary expectation yr",
+		);
+		expect(normalizeLabel("LinkedIn URL (https://...)")).toBe("linkedin url https");
+		expect(normalizeLabel("*** --- ??? !!!")).toBe("");
+	});
+
+	test("collapses whitespace, lowercases, and handles empty strings", () => {
+		expect(normalizeLabel("  First\t\n  Name   ")).toBe("first name");
+		expect(normalizeLabel("   ")).toBe("");
+		expect(normalizeLabel("")).toBe("");
+	});
+
+	test("re-exports the same leaf function from the engine barrel", () => {
+		expect(normalizeLabel).toBe(normalizeLabelFromLeaf);
 	});
 });
