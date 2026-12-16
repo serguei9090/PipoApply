@@ -1,4 +1,5 @@
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
+import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -6,6 +7,12 @@ import {
 	type FieldIdentity,
 	type PageMetadata,
 } from "./types";
+
+const WORKDAY_JD_SELECTORS = [
+	'[data-automation-id="jobPostingDescription"]',
+	'[data-automation-id="job-posting-details"]',
+	'[data-automation-id="jobDescription"]',
+] as const;
 
 const WORKDAY_AUTOMATION_MAP: Record<string, CanonicalFieldKey> = {
 	// Legal name
@@ -229,10 +236,15 @@ export const workdayAdapter: AtsAdapter = {
 				.replace(/[^a-z0-9]+/g, "-")
 				.replace(/^-|-$/g, "");
 
+		const jobDescription =
+			extractJobDescriptionBySelectors(doc, WORKDAY_JD_SELECTORS, { minLength: 30 }) ||
+			fallback.jobDescription;
+
 		return {
 			company,
 			role,
 			jobKey: jobId && effectiveTenant ? `workday:${effectiveTenant}/${jobId}` : "",
+			jobDescription,
 		};
 	},
 

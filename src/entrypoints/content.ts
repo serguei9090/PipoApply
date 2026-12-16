@@ -16,6 +16,7 @@ import {
 	getFieldMetadataKey,
 	isComboboxElement,
 	readFieldValue,
+	scoreResumeAgainstJd,
 	setNativeValue,
 	shouldAutoLogApplication,
 	undoFillRun,
@@ -262,8 +263,10 @@ export function initContentScript(): void {
 				type: "ASK_AI_DRAFT",
 				fieldId: field.fieldId,
 				label: field.label || field.name || field.fieldId,
+				maxLength: field.maxLength ?? null,
 				jobTitle: summary.role ?? "",
 				company: summary.company ?? "",
+				jobDescriptionSnippet: summary.jobDescription ?? "",
 			})) as { ok?: boolean; text?: string; error?: string } | undefined;
 
 			if (!res?.ok || !res.text) {
@@ -589,6 +592,9 @@ export function initContentScript(): void {
 			syncOverlayFromSummary(postScan);
 
 			if (shouldAutoLogApplication(result, settings.autoLogOnFill)) {
+				const selectedVariant =
+					profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+				const matchResult = scoreResumeAgainstJd(preScan.jobDescription, selectedVariant);
 				const logMsg: LogApplicationMessage = {
 					type: "LOG_APPLICATION",
 					url: window.location.href,
@@ -598,6 +604,8 @@ export function initContentScript(): void {
 					jobKey: preScan.jobKey,
 					resumeVariantId: message.variantId ?? profile.activeVariantId,
 					status: "filled",
+					...(preScan.jobDescription ? { jobDescription: preScan.jobDescription } : {}),
+					...(matchResult.score !== null ? { matchScore: matchResult.score } : {}),
 				};
 				void chrome.runtime.sendMessage(logMsg).catch(() => {
 					// Ignore background error.

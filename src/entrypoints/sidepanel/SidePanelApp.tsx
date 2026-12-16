@@ -1,5 +1,9 @@
 import {
 	BookOpen,
+	Bookmark,
+	BookmarkCheck,
+	ChevronDown,
+	ChevronUp,
 	CircleCheck,
 	ExternalLink,
 	FileText,
@@ -20,8 +24,21 @@ import {
 	applyDocumentTheme,
 	nextThemeMode,
 } from "../../components/common";
-import { Badge, Button, Card, Select, Toast, type ToastVariant } from "../../components/ui";
-import { isMissingRequiredField } from "../../core/engine";
+import {
+	Badge,
+	type BadgeVariant,
+	Button,
+	Card,
+	Select,
+	Toast,
+	type ToastVariant,
+} from "../../components/ui";
+import {
+	type MatchScoreBand,
+	type ResumeMatchResult,
+	isMissingRequiredField,
+	scoreResumeAgainstJd,
+} from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
 import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
@@ -207,6 +224,19 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	};
 }
 
+function getMatchBadgeVariant(band: MatchScoreBand): BadgeVariant {
+	switch (band) {
+		case "high":
+			return "success";
+		case "medium":
+			return "warning";
+		case "low":
+			return "danger";
+		default:
+			return "neutral";
+	}
+}
+
 export function SidePanelApp() {
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
 	const [dictionaryEntries, setDictionaryEntries] = useState<DictionaryEntry[]>([]);
@@ -227,6 +257,8 @@ export function SidePanelApp() {
 		label: "",
 	});
 	const [missingFields, setMissingFields] = useState<DetectedField[]>([]);
+	const [keywordsExpanded, setKeywordsExpanded] = useState(false);
+	const [savingJd, setSavingJd] = useState(false);
 	const activeTabIdRef = useRef<number | null>(null);
 	const scanRef = useRef<FrameScanSummary | null>(null);
 	const activeCanonicalUrlRef = useRef<string>("");
@@ -472,6 +504,26 @@ export function SidePanelApp() {
 		);
 	}, [profile]);
 
+	const matchByVariantId = useMemo(() => {
+		const map = new Map<string, ResumeMatchResult>();
+		if (!profile) return map;
+		const jd = scan?.jobDescription ?? "";
+		for (const variant of profile.variants) {
+			map.set(variant.id, scoreResumeAgainstJd(jd, variant));
+		}
+		return map;
+	}, [profile, scan?.jobDescription]);
+
+	const activeVariantMatch = useMemo<ResumeMatchResult | null>(() => {
+		if (!activeVariant) return null;
+		return (
+			matchByVariantId.get(activeVariant.id) ??
+			scoreResumeAgainstJd(scan?.jobDescription ?? "", activeVariant)
+		);
+	}, [activeVariant, matchByVariantId, scan?.jobDescription]);
+
+	const hasSavedJd = Boolean(duplicate.matchedEntry?.jobDescription?.trim());
+
 	const profileStrength = useMemo(
 		() => (profile ? calculateProfileStrength(profile) : null),
 		[profile],
@@ -667,8 +719,10 @@ export function SidePanelApp() {
 				type: "ASK_AI_DRAFT",
 				fieldId: field.fieldId,
 				label: field.label || field.name || field.fieldId,
+				maxLength: field.maxLength ?? null,
 				jobTitle: scan?.role ?? "",
 				company: scan?.company ?? "",
+				jobDescriptionSnippet: scan?.jobDescription ?? "",
 			})) as { ok?: boolean; text?: string; error?: string } | undefined;
 
 			if (!aiRes?.ok || !aiRes.text) {
@@ -775,6 +829,50 @@ export function SidePanelApp() {
 		}
 	};
 
+	const handleSaveJd = async () => {
+		const jd = scan?.jobDescription?.trim() ?? "";
+		if (!jd || !tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
+			setToast({
+				message: "No job description detected on this page to archive.",
+				variant: "info",
+			});
+			return;
+		}
+		setSavingJd(true);
+		try {
+			const response = (await chrome.runtime.sendMessage({
+				type: "LOG_APPLICATION",
+				url: tabUrl,
+				company: scan?.company ?? "",
+				role: scan?.role ?? "",
+				atsPlatform: scan?.atsPlatform ?? "custom",
+				jobKey: scan?.jobKey ?? "",
+				resumeVariantId: activeVariant?.id ?? null,
+				status: duplicate.matchedEntry?.status ?? "archived",
+				jobDescription: jd,
+				...(activeVariantMatch?.score !== null && activeVariantMatch?.score !== undefined
+					? { matchScore: activeVariantMatch.score }
+					: {}),
+			})) as { ok?: boolean; error?: string } | undefined;
+			if (response?.ok) {
+				await loadStores();
+				setToast({ message: "Job description archived to History.", variant: "success" });
+				return;
+			}
+			setToast({
+				message: response?.error ?? "Failed to archive job description.",
+				variant: "danger",
+			});
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to archive job description.",
+				variant: "danger",
+			});
+		} finally {
+			setSavingJd(false);
+		}
+	};
+
 	const handleMarkSubmitted = async () => {
 		if (!tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") return;
 		const existingEntryId = duplicate.matchedEntry?.id;
@@ -794,6 +892,10 @@ export function SidePanelApp() {
 					jobKey: scan?.jobKey ?? "",
 					resumeVariantId: activeVariant?.id ?? null,
 					status: "submitted",
+					...(scan?.jobDescription ? { jobDescription: scan.jobDescription } : {}),
+					...(activeVariantMatch?.score !== null && activeVariantMatch?.score !== undefined
+						? { matchScore: activeVariantMatch.score }
+						: {}),
 				};
 
 		try {
@@ -929,15 +1031,39 @@ export function SidePanelApp() {
 										{scan?.company || tabUrl || "Open an ATS job application tab"}
 									</p>
 								</div>
-								<Button
-									variant="ghost"
-									size="sm"
-									aria-label="Rescan page"
-									disabled={scanning}
-									onClick={() => void scanActiveTab()}
-								>
-									<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-								</Button>
+								<div className="flex items-center gap-1 shrink-0">
+									<Button
+										variant={hasSavedJd ? "secondary" : "ghost"}
+										size="sm"
+										disabled={
+											savingJd || !scan?.jobDescription || !tabUrl || !isSupportedWebUrl(tabUrl)
+										}
+										leftIcon={
+											hasSavedJd ? (
+												<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
+											) : (
+												<Bookmark className="h-3.5 w-3.5" />
+											)
+										}
+										onClick={() => void handleSaveJd()}
+										title={
+											scan?.jobDescription
+												? "Archive this job description to Application History"
+												: "No job description detected on this page"
+										}
+									>
+										{hasSavedJd ? "JD Saved" : "Save JD"}
+									</Button>
+									<Button
+										variant="ghost"
+										size="sm"
+										aria-label="Rescan page"
+										disabled={scanning}
+										onClick={() => void scanActiveTab()}
+									>
+										<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+									</Button>
+								</div>
 							</div>
 
 							{needsPermission && customOriginPattern ? (
@@ -972,9 +1098,107 @@ export function SidePanelApp() {
 									<Select
 										label="Active Resume Variant"
 										value={activeVariant?.id ?? ""}
-										options={profile.variants.map((v) => ({ value: v.id, label: v.name }))}
+										options={profile.variants.map((v) => {
+											const match = matchByVariantId.get(v.id);
+											const scoreSuffix = match && match.score !== null ? ` (${match.score}%)` : "";
+											return { value: v.id, label: `${v.name}${scoreSuffix}` };
+										})}
 										onChange={(e) => void handleVariantChange(e.target.value)}
 									/>
+									{activeVariantMatch ? (
+										<div className="mt-2.5 rounded-[var(--radius-sm)] border border-border bg-subtle/40 p-2">
+											{activeVariantMatch.score !== null ? (
+												<>
+													<div className="flex items-center justify-between gap-2">
+														<div className="flex items-center gap-1.5 min-w-0">
+															<Badge
+																variant={getMatchBadgeVariant(activeVariantMatch.band)}
+																data-match-band={activeVariantMatch.band}
+															>
+																{activeVariantMatch.band === "low"
+																	? `${activeVariantMatch.score}% Low Match`
+																	: `${activeVariantMatch.score}% Match`}
+															</Badge>
+															<span className="text-[11px] text-ink-muted truncate">
+																{activeVariantMatch.matchedKeywords.length}/
+																{activeVariantMatch.totalKeywords} keywords
+															</span>
+														</div>
+														<button
+															type="button"
+															aria-expanded={keywordsExpanded}
+															onClick={() => setKeywordsExpanded((prev) => !prev)}
+															className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-subtle hover:text-ink cursor-pointer"
+														>
+															<span>Keywords</span>
+															{keywordsExpanded ? (
+																<ChevronUp className="h-3 w-3" />
+															) : (
+																<ChevronDown className="h-3 w-3" />
+															)}
+														</button>
+													</div>
+													{keywordsExpanded ? (
+														<div className="mt-2 space-y-2 border-t border-border pt-2">
+															<div>
+																<p className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
+																	Matched ({activeVariantMatch.matchedKeywords.length})
+																</p>
+																{activeVariantMatch.matchedKeywords.length > 0 ? (
+																	<div className="mt-1 flex flex-wrap gap-1">
+																		{activeVariantMatch.matchedKeywords.map((kw) => (
+																			<span
+																				key={`matched-${kw}`}
+																				className="inline-flex items-center rounded-[var(--radius-full)] border border-[var(--color-success-border)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-success)]"
+																			>
+																				{kw}
+																			</span>
+																		))}
+																	</div>
+																) : (
+																	<p className="mt-0.5 text-[11px] text-ink-muted">
+																		No matching keywords found.
+																	</p>
+																)}
+															</div>
+															<div>
+																<p className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
+																	Missing ({activeVariantMatch.missingKeywords.length})
+																</p>
+																{activeVariantMatch.missingKeywords.length > 0 ? (
+																	<div className="mt-1 flex flex-wrap gap-1">
+																		{activeVariantMatch.missingKeywords.map((kw) => (
+																			<span
+																				key={`missing-${kw}`}
+																				className="inline-flex items-center rounded-[var(--radius-full)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-danger)]"
+																			>
+																				{kw}
+																			</span>
+																		))}
+																	</div>
+																) : (
+																	<p className="mt-0.5 text-[11px] text-ink-muted">
+																		All detected keywords matched.
+																	</p>
+																)}
+															</div>
+														</div>
+													) : null}
+												</>
+											) : (
+												<div className="flex items-center gap-2">
+													<Badge variant="neutral" data-match-band="unavailable">
+														No Score
+													</Badge>
+													<span className="text-[11px] text-ink-muted">
+														{activeVariantMatch.reason === "no_resume_text"
+															? "Add or re-upload resume text to calculate match score."
+															: "No job description detected on this page."}
+													</span>
+												</div>
+											)}
+										</div>
+									) : null}
 									{activeVariant?.fileName ? (
 										<div className="mt-2 space-y-1.5">
 											<div className="flex items-center justify-between gap-2 text-xs text-ink-muted">

@@ -1,4 +1,5 @@
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
+import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -6,6 +7,14 @@ import {
 	type FieldIdentity,
 	type PageMetadata,
 } from "./types";
+
+const GREENHOUSE_JD_SELECTORS = [
+	".job__description",
+	".job-post-content",
+	"#content .body",
+	'[class*="job-description"]',
+	"#content",
+] as const;
 
 const GREENHOUSE_ID_MAP: Record<string, CanonicalFieldKey> = {
 	first_name: "firstName",
@@ -73,10 +82,15 @@ export const greenhouseAdapter: AtsAdapter = {
 			urlCompany ||
 			fallback.company;
 
+		const jobDescription =
+			extractJobDescriptionBySelectors(doc, GREENHOUSE_JD_SELECTORS, { minLength: 30 }) ||
+			fallback.jobDescription;
+
 		return {
 			company: companyText,
 			role,
 			jobKey: jobId ? `greenhouse:${jobId}` : "",
+			jobDescription,
 		};
 	},
 

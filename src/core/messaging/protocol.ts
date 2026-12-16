@@ -116,6 +116,8 @@ export const LogApplicationMessageSchema = z.object({
 	jobKey: z.string().default(""),
 	resumeVariantId: z.string().nullable().default(null),
 	status: ApplicationStatusSchema.default("filled"),
+	jobDescription: z.string().optional(),
+	matchScore: z.number().min(0).max(100).nullable().optional(),
 });
 
 export const UpdateApplicationStatusMessageSchema = z.object({

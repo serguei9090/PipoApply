@@ -13,6 +13,7 @@ function makeSummary(overrides: Partial<FrameScanSummary> = {}): FrameScanSummar
 		role: "Senior Data Analyst",
 		jobKey: "greenhouse:1234567",
 		fieldCount: 1,
+		jobDescription: "",
 		requiredCount: 1,
 		hasFileInput: false,
 		hasCaptcha: false,

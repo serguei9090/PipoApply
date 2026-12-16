@@ -663,6 +663,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		company: metadata.company,
 		role: metadata.role,
 		jobKey: metadata.jobKey,
+		jobDescription: metadata.jobDescription,
 		fieldCount: fields.length,
 		requiredCount: fields.filter((f) => f.required).length,
 		hasFileInput: fields.some((f) => f.kind === "file"),
