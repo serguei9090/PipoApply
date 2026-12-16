@@ -501,7 +501,7 @@ async function handleLogApplication(
 	return { ok: true, entry };
 }
 
-async function handleUpdateApplicationStatus(
+export async function handleUpdateApplicationStatus(
 	message: UpdateApplicationStatusMessage,
 ): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
 	const history = await localStore.getHistory();

@@ -477,7 +477,10 @@ export function initContentScript(): void {
 
 			let resumeFile: ResumeFilePayload | null = null;
 			let coverLetterFile: ResumeFilePayload | null = null;
+			const warnings: string[] = [];
 			if (preScan.hasFileInput) {
+				const targetVariant =
+					profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
 				try {
 					const [fileRes, coverRes] = (await Promise.all([
 						chrome.runtime.sendMessage({
@@ -498,16 +501,33 @@ export function initContentScript(): void {
 							mimeType: fileRes.mimeType,
 							base64Chunks: fileRes.base64Chunks,
 						};
+					} else if (fileRes?.error) {
+						warnings.push(fileRes.error);
+					} else if (fileRes?.found && fileRes.base64Chunks.length === 0) {
+						warnings.push("Resume PDF file was empty and could not be attached.");
+					} else if (targetVariant?.blobKey) {
+						warnings.push("Resume PDF blob not found in local vault.");
+					} else {
+						warnings.push("No resume PDF found to attach — attach manually or upload in Vault.");
 					}
+
 					if (coverRes?.found && coverRes.base64Chunks.length > 0) {
 						coverLetterFile = {
 							fileName: coverRes.fileName,
 							mimeType: coverRes.mimeType,
 							base64Chunks: coverRes.base64Chunks,
 						};
+					} else if (coverRes?.error) {
+						warnings.push(`Cover letter: ${coverRes.error}`);
+					} else if (targetVariant?.coverLetterBlobKey) {
+						warnings.push("Cover letter file not found in local vault.");
 					}
-				} catch {
-					// Proceed without file attachment if vault fetch fails.
+				} catch (err) {
+					warnings.push(
+						err instanceof Error
+							? `Failed to load resume file: ${err.message}`
+							: "Failed to load resume file from local vault.",
+					);
 				}
 			}
 
@@ -609,6 +629,7 @@ export function initContentScript(): void {
 				summary: postScan,
 				truncatedFields: result.truncatedFields,
 				completionStatus: result.completionStatus,
+				warnings: warnings.length > 0 ? warnings : undefined,
 				cancelled: result.cancelled,
 				hasCaptcha: result.hasCaptcha,
 			};
