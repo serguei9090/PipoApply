@@ -1,4 +1,5 @@
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
+import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -6,6 +7,14 @@ import {
 	type FieldIdentity,
 	type PageMetadata,
 } from "./types";
+
+const ASHBY_JD_SELECTORS = [
+	'[class*="ashby-job-posting-brief-description"]',
+	'[data-testid="job-description"]',
+	'[class*="job-posting-description"]',
+	".ashby-job-posting-left-pane",
+	'[class*="ashby-job-posting"]',
+] as const;
 
 const ASHBY_SYSTEM_MAP: Record<string, CanonicalFieldKey> = {
 	_systemfield_name: "fullName",
@@ -51,10 +60,15 @@ export const ashbyAdapter: AtsAdapter = {
 			doc.querySelector("h1.ashby-job-posting-heading, h1")?.textContent?.trim() || fallback.role;
 		const company = urlCompany || fallback.company;
 
+		const jobDescription =
+			extractJobDescriptionBySelectors(doc, ASHBY_JD_SELECTORS, { minLength: 30 }) ||
+			fallback.jobDescription;
+
 		return {
 			company,
 			role,
 			jobKey: jobId ? `ashby:${jobId}` : "",
+			jobDescription,
 		};
 	},
 

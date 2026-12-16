@@ -1,3 +1,4 @@
+import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -5,6 +6,33 @@ import {
 	type FieldIdentity,
 	type PageMetadata,
 } from "./types";
+
+const GENERIC_JD_SELECTORS = [
+	'[data-testid="job-description"]',
+	'[data-qa="job-description"]',
+	'[itemprop="description"]',
+	"#job-description",
+	"#jobDescription",
+	".job-description",
+	".jobDescription",
+	'[class*="job-description"]',
+	'[class*="jobDescription"]',
+	'[id*="job-description"]',
+	'[id*="jobDescription"]',
+] as const;
+
+const GENERIC_FALLBACK_SELECTORS = ["article", "main", '[role="main"]'] as const;
+
+export function extractGenericJobDescription(doc: Document): string {
+	const explicit = extractJobDescriptionBySelectors(doc, GENERIC_JD_SELECTORS, {
+		minLength: 30,
+	});
+	if (explicit) return explicit;
+
+	return extractJobDescriptionBySelectors(doc, GENERIC_FALLBACK_SELECTORS, {
+		minLength: 120,
+	});
+}
 
 interface HeuristicRule {
 	key: CanonicalFieldKey;
@@ -128,10 +156,13 @@ export function extractGenericMetadata(url: string, doc: Document): PageMetadata
 	const role = h1Text || title.split(/[-|–—]/)[0]?.trim() || "";
 	const company = ogSite || hostCompany;
 
+	const jobDescription = extractGenericJobDescription(doc);
+
 	return {
 		company,
 		role,
 		jobKey: "",
+		jobDescription,
 	};
 }
 

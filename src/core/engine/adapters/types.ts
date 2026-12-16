@@ -39,10 +39,13 @@ export type CanonicalFieldKey =
 	| "sexualOrientation"
 	| "resumeFile";
 
+export const MAX_JOB_DESCRIPTION_CHARS = 8_000;
+
 export interface PageMetadata {
 	company: string;
 	role: string;
 	jobKey: string;
+	jobDescription: string;
 }
 
 export type FieldIdentity = Pick<
