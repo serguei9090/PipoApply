@@ -141,9 +141,11 @@ export function buildUniqueSelector(el: Element, doc: Document): string {
 }
 
 function isControlVisible(el: Element, isFileInput: boolean): boolean {
-	// File inputs are frequently visually hidden behind custom upload buttons on ATS forms
+	// File inputs are frequently visually hidden behind custom upload buttons on ATS forms,
+	// so skip self-level hidden/display:none checks, but still enforce disabled and ancestor visibility.
 	if (isFileInput) {
-		return !el.hasAttribute("disabled");
+		if (el.hasAttribute("disabled")) return false;
+		return isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false });
 	}
 	return isElementVisible(el, { checkAncestorVisibility: false });
 }
@@ -204,6 +206,10 @@ function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 
 	if (role === "combobox" || adapter.isReactSelect?.(el)) {
 		return "combobox";
+	}
+
+	if (role === "radiogroup") {
+		return "radio";
 	}
 
 	if (tag === "textarea") return "textarea";
@@ -347,7 +353,25 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 	return "";
 }
 
+function extractAriaRadioLabel(el: Element): string {
+	return (
+		el.textContent?.trim() ||
+		el.getAttribute("aria-label")?.trim() ||
+		el.getAttribute("data-value")?.trim() ||
+		""
+	);
+}
+
 export function readRadioGroupValue(el: Element, doc: Document | null = el.ownerDocument): string {
+	if (
+		el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
+		!el.querySelector('input[type="radio"]')
+	) {
+		const ariaRadios = Array.from(el.querySelectorAll('[role="radio"]'));
+		const checked = ariaRadios.find((r) => r.getAttribute("aria-checked") === "true");
+		return checked ? extractAriaRadioLabel(checked) : "";
+	}
+
 	const radioEl = el as HTMLInputElement;
 	const groupName = el.getAttribute("name") ?? "";
 	const radios =
@@ -436,7 +460,7 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 		return isChecked ? "true" : "";
 	}
 
-	if (kind === "radio" || (!kind && inputType === "radio")) {
+	if (kind === "radio" || (!kind && (inputType === "radio" || role === "radiogroup"))) {
 		return readRadioGroupValue(el, doc);
 	}
 
@@ -463,7 +487,7 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 }
 
 export const FORM_CONTROL_SELECTOR =
-	'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select, [role="combobox"], [role="checkbox"], button[aria-haspopup="listbox"]';
+	'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select, [role="combobox"], [role="checkbox"], [role="radiogroup"], button[aria-haspopup="listbox"]';
 
 export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSummary {
 	const adapter = detectAdapter(url, doc);
@@ -486,8 +510,51 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		if (!isControlVisible(el, kind === "file")) continue;
 		if ((el as HTMLInputElement).disabled) continue;
 
-		// Deduplicate radio groups by name
+		// Deduplicate radio groups by name and support ARIA radiogroups
 		if (kind === "radio") {
+			const isAriaRadioGroup = el.getAttribute("role")?.toLowerCase() === "radiogroup";
+			if (isAriaRadioGroup) {
+				// If the radiogroup wraps native radio inputs, let those inputs emit a single deduplicated field
+				if (el.querySelector('input[type="radio"]')) {
+					continue;
+				}
+
+				const ariaRadios = Array.from(el.querySelectorAll('[role="radio"]'));
+				const options = ariaRadios.map((r) => extractAriaRadioLabel(r)).filter(Boolean);
+				const currentValue = readRadioGroupValue(el, doc);
+				const groupName = el.getAttribute("name") ?? "";
+				const groupLabel = resolveFieldLabel(el, doc) || groupName;
+				const normalizedLabel = normalizeLabel(groupLabel);
+				const required =
+					el.getAttribute("aria-required") === "true" ||
+					ariaRadios.some((r) => r.getAttribute("aria-required") === "true") ||
+					groupLabel.includes("*");
+
+				counter += 1;
+				fields.push({
+					fieldId: `f-${frameId}-${counter}`,
+					frameId,
+					name: groupName,
+					id: el.getAttribute("id") ?? "",
+					automationId: el.getAttribute("data-automation-id") ?? "",
+					label: groupLabel,
+					normalizedLabel,
+					placeholder: "",
+					ariaLabel: el.getAttribute("aria-label") ?? "",
+					kind: "radio",
+					required,
+					maxLength: null,
+					options,
+					currentValue,
+					selector: buildUniqueSelector(el, doc),
+					isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
+					isOpenEnded: false,
+					filled: currentValue.length > 0,
+					fillSource: "none",
+				});
+				continue;
+			}
+
 			const groupName = el.getAttribute("name") ?? "";
 			if (groupName && seenRadioNames.has(groupName)) {
 				continue;
@@ -505,12 +572,14 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			const options = radios.map((r) => resolveFieldLabel(r, doc) || r.value).filter(Boolean);
 			const currentValue = readRadioGroupValue(el, doc);
 
+			const wrappingRadioGroup = el.closest('[role="radiogroup"]');
 			const fieldsetLegend =
-				el.closest("fieldset")?.querySelector("legend")?.textContent?.trim() ??
+				el.closest("fieldset")?.querySelector("legend")?.textContent?.trim() ||
 				el
 					.closest(".field, .application-question, [class*='field']")
 					?.querySelector("label, [class*='label']")
-					?.textContent?.trim() ??
+					?.textContent?.trim() ||
+				(wrappingRadioGroup ? resolveFieldLabel(wrappingRadioGroup, doc) : "") ||
 				groupName;
 
 			const normalizedLabel = normalizeLabel(fieldsetLegend);
@@ -522,6 +591,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				frameId,
 				name: groupName,
 				id: el.getAttribute("id") ?? "",
+				automationId: el.getAttribute("data-automation-id") ?? "",
 				label: fieldsetLegend,
 				normalizedLabel,
 				placeholder: "",
@@ -544,6 +614,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const normalizedLabel = normalizeLabel(label);
 		const name = el.getAttribute("name") ?? "";
 		const id = el.getAttribute("id") ?? "";
+		const automationId = el.getAttribute("data-automation-id") ?? "";
 		const placeholder = el.getAttribute("placeholder") ?? "";
 		const ariaLabel = el.getAttribute("aria-label") ?? "";
 		const required =
@@ -567,6 +638,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			frameId,
 			name,
 			id,
+			automationId,
 			label,
 			normalizedLabel,
 			placeholder,

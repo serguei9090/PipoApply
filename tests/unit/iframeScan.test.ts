@@ -22,6 +22,7 @@ function makeSummary(overrides: Partial<FrameScanSummary> = {}): FrameScanSummar
 				frameId,
 				name: "email",
 				id: "email",
+				automationId: "",
 				label: "Email",
 				normalizedLabel: "email",
 				placeholder: "",

@@ -635,6 +635,19 @@ export function computeCompletionStatus(params: {
 	return "complete";
 }
 
+export function shouldAutoLogApplication(
+	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields">,
+	autoLogOnFill: boolean,
+): boolean {
+	return (
+		autoLogOnFill &&
+		result.filledCount > 0 &&
+		!result.cancelled &&
+		!result.hasCaptcha &&
+		result.missingFields.length === 0
+	);
+}
+
 function findMatchingPostField(
 	original: DetectedField,
 	postFields: readonly DetectedField[],
