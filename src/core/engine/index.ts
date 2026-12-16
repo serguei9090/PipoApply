@@ -1,4 +1,16 @@
 export {
+	STANDARD_PROFILE_LABEL_RE,
+	type SessionAnswerTracker,
+	type TrackedSessionAnswer,
+	createSessionAnswerTracker,
+	isAutoSaveEligibleField,
+	isPasswordField,
+	isStandardProfileField,
+	isSubmitButtonElement,
+	mapFieldKindToDictionaryFieldType,
+	mentionsCompany,
+} from "./autoSaveAnswers";
+export {
 	type AttentionSummary,
 	type FieldReviewMetadata,
 	REVIEW_CONFIDENCE_THRESHOLD,

@@ -13,15 +13,14 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card } from "../../components/ui";
 import {
+	STANDARD_PROFILE_LABEL_RE,
 	getAttentionSummary,
 	isFieldNeedingReview,
 	isMissingRequiredField,
+	mentionsCompany,
 } from "../../core/engine";
 import { normalizeLabel } from "../../core/engine/normalizeLabel";
 import type { DetectedField, DictionaryEntry } from "../../core/schema";
-
-const STANDARD_PROFILE_LABEL_RE =
-	/^(first\s*name|last\s*name|full\s*name|legal\s*name|email|e-mail|phone|mobile|telephone|country\s*code|selected\s*country|search(\s+for\s+.*)?|location|city|address|resume|cv|cover\s*letter|linkedin|github|portfolio|website)\b/i;
 
 const OPTIONAL_EEO_LABEL_RE =
 	/\b(gender|hispanic|latino|race|ethnicity|veteran|disability|self[- ]?identification|pronouns?|sexual\s*orientation)\b/i;
@@ -41,12 +40,6 @@ function isOptionalEeoField(field: DetectedField): boolean {
 	if (field.required) return false;
 	const label = (field.label || field.name || "").trim();
 	return OPTIONAL_EEO_LABEL_RE.test(label);
-}
-
-function mentionsCompany(text: string, company?: string): boolean {
-	const cleanCompany = (company ?? "").trim();
-	if (cleanCompany.length < 3) return false;
-	return text.toLowerCase().includes(cleanCompany.toLowerCase());
 }
 
 function formatReviewReason(field: DetectedField): string {

@@ -31,6 +31,7 @@ export const FieldFillOutcomeSchema = z.object({
 	matchTier: MatchTierSchema.nullable().optional(),
 	matchConfidence: z.number().min(0).max(1).nullable().optional(),
 	needsReview: z.boolean().optional(),
+	dictionaryEntryId: z.string().optional(),
 });
 
 export const DetectedFieldSchema = z.object({

@@ -3,8 +3,6 @@ import { Window } from "happy-dom";
 import { act } from "react";
 import { DetectedFieldSchema, ExtensionSettingsSchema } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
-import { initContentScript } from "../../src/entrypoints/content";
-import { ContentOverlayController, OVERLAY_HOST_ID } from "../../src/entrypoints/contentOverlay";
 
 type StorageChangeListener = (
 	changes: Record<string, chrome.storage.StorageChange>,
@@ -161,6 +159,9 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 	test("dismiss keeps the overlay hidden across subsequent updateFillStatus calls while storing updated counts", async () => {
 		const { cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
 
 		const overlay = new ContentOverlayController({
 			onJumpToField: () => {},
@@ -204,6 +205,9 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 	test("setEnabled(false) blocks mounting on updateFillStatus and setFilling, and hides an active pill immediately", async () => {
 		const { cleanup } = setupDomGlobals();
 		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
 
 		const overlay = new ContentOverlayController({
 			onJumpToField: () => {},
@@ -278,6 +282,8 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 
 		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
 		const chromeMock = installChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
 
 		await act(async () => {
 			initContentScript();
@@ -317,6 +323,8 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 
 		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: true }));
 		const chromeMock = installChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
 
 		await act(async () => {
 			initContentScript();
@@ -397,6 +405,8 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 		// Ensure settings key is absent in storage (should fall back to schema default: true)
 		await localStore.clear();
 		const chromeMock = installChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
 
 		let resolveSettings!: (value: ReturnType<typeof ExtensionSettingsSchema.parse>) => void;
 		const origGetSettings = localStore.getSettings;

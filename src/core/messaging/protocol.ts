@@ -4,6 +4,7 @@ import {
 	ApplicationStatusSchema,
 	AtsPlatformSchema,
 	DetectedFieldSchema,
+	DictionaryEntrySchema,
 	DictionaryFieldTypeSchema,
 	FieldFillOutcomeSchema,
 	FrameScanSummarySchema,
@@ -61,6 +62,7 @@ export const FillCompleteMessageSchema = z.object({
 	totalCount: z.number().int().nonnegative(),
 	missingFields: z.array(DetectedFieldSchema).default([]),
 	outcomes: z.array(FieldFillOutcomeSchema).optional(),
+	matchedDictionaryEntryIds: z.array(z.string()).optional(),
 	summary: FrameScanSummarySchema.optional(),
 	truncatedFields: z.array(TruncatedFieldSchema).optional(),
 	completionStatus: FillCompletionStatusSchema.optional(),
@@ -107,6 +109,29 @@ export const SaveDictionaryEntryMessageSchema = z.object({
 	answerValue: z.string(),
 	fieldType: DictionaryFieldTypeSchema.default("text"),
 	keywords: z.array(z.string()).default([]),
+});
+
+export const DictionaryBatchItemSchema = z.object({
+	label: z.string(),
+	answerValue: z.string(),
+	fieldType: DictionaryFieldTypeSchema.default("text"),
+	keywords: z.array(z.string()).default([]),
+});
+
+export const SaveDictionaryBatchMessageSchema = z.object({
+	type: z.literal("SAVE_DICTIONARY_BATCH"),
+	items: z.array(DictionaryBatchItemSchema),
+});
+
+export const DictionaryBatchUndoItemSchema = z.object({
+	entryId: z.string(),
+	action: z.enum(["created", "updated"]),
+	previousEntry: DictionaryEntrySchema.optional(),
+});
+
+export const UndoDictionaryBatchMessageSchema = z.object({
+	type: z.literal("UNDO_DICTIONARY_BATCH"),
+	undoItems: z.array(DictionaryBatchUndoItemSchema),
 });
 
 export const LogApplicationMessageSchema = z.object({
@@ -236,6 +261,8 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	GetResumeFileMessageSchema,
 	ResumeFileResponseSchema,
 	SaveDictionaryEntryMessageSchema,
+	SaveDictionaryBatchMessageSchema,
+	UndoDictionaryBatchMessageSchema,
 	LogApplicationMessageSchema,
 	UpdateApplicationStatusMessageSchema,
 	AskAiDraftMessageSchema,
@@ -267,6 +294,10 @@ export type FocusFieldMessage = z.infer<typeof FocusFieldMessageSchema>;
 export type GetResumeFileMessage = z.infer<typeof GetResumeFileMessageSchema>;
 export type ResumeFileResponse = z.infer<typeof ResumeFileResponseSchema>;
 export type SaveDictionaryEntryMessage = z.infer<typeof SaveDictionaryEntryMessageSchema>;
+export type DictionaryBatchItem = z.infer<typeof DictionaryBatchItemSchema>;
+export type SaveDictionaryBatchMessage = z.infer<typeof SaveDictionaryBatchMessageSchema>;
+export type DictionaryBatchUndoItem = z.infer<typeof DictionaryBatchUndoItemSchema>;
+export type UndoDictionaryBatchMessage = z.infer<typeof UndoDictionaryBatchMessageSchema>;
 export type LogApplicationMessage = z.infer<typeof LogApplicationMessageSchema>;
 export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationStatusMessageSchema>;
 export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;

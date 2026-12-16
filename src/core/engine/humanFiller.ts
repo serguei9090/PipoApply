@@ -36,6 +36,7 @@ export interface FieldFillOutcome {
 	matchTier?: MatchTier | null;
 	matchConfidence?: number | null;
 	needsReview?: boolean;
+	dictionaryEntryId?: string;
 	truncated?: boolean;
 	originalLength?: number;
 	maxLength?: number;
@@ -74,6 +75,7 @@ export interface FillFormResult {
 	cancelled: boolean;
 	hasCaptcha: boolean;
 	outcomes: FieldFillOutcome[];
+	matchedDictionaryEntryIds: string[];
 	undoSnapshots: FieldUndoSnapshot[];
 }
 
@@ -756,6 +758,7 @@ export async function fillForm(
 				cancelled: true,
 				hasCaptcha: summary.hasCaptcha,
 				outcomes: [],
+				matchedDictionaryEntryIds: [],
 				truncatedFields: [],
 				completionStatus: summary.hasCaptcha ? "blocked_captcha" : "empty",
 				undoSnapshots: [],
@@ -817,6 +820,19 @@ export async function fillForm(
 				}
 			}
 		}
+		const matchedDictionaryEntryIds = Array.from(
+			new Set(
+				outcomes
+					.filter(
+						(outcome) =>
+							outcome.status === "filled" &&
+							outcome.source === "dictionary" &&
+							typeof outcome.dictionaryEntryId === "string" &&
+							outcome.dictionaryEntryId.length > 0,
+					)
+					.map((outcome) => outcome.dictionaryEntryId as string),
+			),
+		);
 		return {
 			filledCount: finalFilledCount,
 			totalCount: total,
@@ -826,6 +842,7 @@ export async function fillForm(
 			cancelled,
 			hasCaptcha: finalHasCaptcha,
 			outcomes,
+			matchedDictionaryEntryIds,
 			undoSnapshots,
 		};
 	};
@@ -927,6 +944,7 @@ export async function fillForm(
 			let matchTier: MatchTier | null = null;
 			let matchConfidence: number | null = null;
 			let needsReview = false;
+			let matchedDictionaryEntryId: string | undefined;
 
 			const dictMatch = matchDictionaryEntry(field, dictionary, adapter);
 			if (dictMatch) {
@@ -935,6 +953,7 @@ export async function fillForm(
 				matchTier = dictMatch.tier;
 				matchConfidence = dictMatch.confidence;
 				needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
+				matchedDictionaryEntryId = dictMatch.entry.id;
 			} else {
 				const canonicalKey = adapter.resolveCanonicalKey(field);
 				if (canonicalKey) {
@@ -1000,6 +1019,7 @@ export async function fillForm(
 						matchTier,
 						matchConfidence,
 						needsReview,
+						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
 					});
 				} else {
@@ -1027,6 +1047,7 @@ export async function fillForm(
 						matchTier,
 						matchConfidence,
 						needsReview,
+						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
 					});
 				} else {
@@ -1054,6 +1075,7 @@ export async function fillForm(
 						matchTier,
 						matchConfidence,
 						needsReview,
+						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
 					});
 				} else {
@@ -1107,6 +1129,7 @@ export async function fillForm(
 						matchTier,
 						matchConfidence,
 						needsReview,
+						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
 					});
 				} else {
@@ -1136,6 +1159,7 @@ export async function fillForm(
 						matchTier,
 						matchConfidence,
 						needsReview,
+						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
 					});
 				} else {
@@ -1224,6 +1248,7 @@ export async function fillForm(
 				outcome.status = "needs_manual";
 				outcome.source = "none";
 				outcome.valueApplied = undefined;
+				outcome.dictionaryEntryId = undefined;
 				outcome.truncated = undefined;
 				outcome.originalLength = undefined;
 				outcome.maxLength = undefined;
@@ -1235,6 +1260,7 @@ export async function fillForm(
 			outcome.status = "needs_manual";
 			outcome.source = "none";
 			outcome.valueApplied = undefined;
+			outcome.dictionaryEntryId = undefined;
 			outcome.truncated = undefined;
 			outcome.originalLength = undefined;
 			outcome.maxLength = undefined;

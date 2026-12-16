@@ -101,6 +101,12 @@ export function SettingsView({
 						checked={settings.showOverlay}
 						onChange={(checked) => void updateSettings({ showOverlay: checked })}
 					/>
+					<Switch
+						label="Auto-save custom answers on submit"
+						description="Automatically save newly answered custom questions to your Q&A Dictionary when submitting an application."
+						checked={settings.autoSaveAnswers}
+						onChange={(checked) => void updateSettings({ autoSaveAnswers: checked })}
+					/>
 				</div>
 			</Card>
 
