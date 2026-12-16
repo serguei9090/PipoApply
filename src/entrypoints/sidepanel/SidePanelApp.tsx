@@ -1,6 +1,6 @@
 import {
 	BookOpen,
-	CheckCircle2,
+	CircleCheck,
 	ExternalLink,
 	FileText,
 	FileUp,
@@ -19,9 +19,9 @@ import {
 	applyDocumentTheme,
 	nextThemeMode,
 } from "../../components/common";
-import { Badge, Button, Card, Select, Toast } from "../../components/ui";
+import { Badge, Button, Card, Select, Toast, type ToastVariant } from "../../components/ui";
 import { isMissingRequiredField } from "../../core/engine";
-import type { PipoMessage } from "../../core/messaging/protocol";
+import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
 import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
 	CandidateProfile,
@@ -68,6 +68,75 @@ function isBuiltinHost(rawUrl: string): boolean {
 	}
 }
 
+function formatFieldLabelPreview(labels: readonly string[]): string {
+	const clean = labels.map((l) => l.trim()).filter(Boolean);
+	if (clean.length === 0) return "";
+	const preview = clean.slice(0, 2).join(", ");
+	return clean.length > 2 ? `${preview}, +${clean.length - 2} more` : preview;
+}
+
+export function buildFillCompleteToast(message: FillCompleteMessage): {
+	message: string;
+	variant: ToastVariant;
+	shouldReloadStores: boolean;
+} {
+	if (message.error) {
+		return { message: message.error, variant: "danger", shouldReloadStores: false };
+	}
+	if (message.cancelled) {
+		return { message: "Autofill cancelled.", variant: "info", shouldReloadStores: false };
+	}
+
+	const missingCount = message.missingFields.length;
+	const truncatedFields = message.truncatedFields ?? [];
+	const truncatedCount = truncatedFields.length;
+	const isZeroFill = message.filledCount === 0;
+	const isCaptcha = message.hasCaptcha;
+
+	if (isCaptcha || missingCount > 0 || truncatedCount > 0 || isZeroFill) {
+		const issues: string[] = [];
+		if (isCaptcha) {
+			issues.push("CAPTCHA detected");
+		}
+		if (missingCount > 0) {
+			const missingPreview = formatFieldLabelPreview(
+				message.missingFields.map((f) => f.label || f.name || f.id),
+			);
+			issues.push(
+				missingPreview
+					? `${missingCount} required missing (${missingPreview})`
+					: `${missingCount} required missing`,
+			);
+		}
+		if (truncatedCount > 0) {
+			const truncPreview = formatFieldLabelPreview(truncatedFields.map((f) => f.label));
+			issues.push(
+				truncPreview
+					? `${truncatedCount} truncated (${truncPreview})`
+					: `${truncatedCount} truncated`,
+			);
+		}
+
+		const summaryText = isZeroFill
+			? issues.length > 0
+				? `No fields filled — ${issues.join("; ")}.`
+				: `No fields were filled (0 of ${message.totalCount}).`
+			: `Filled ${message.filledCount} of ${message.totalCount} fields — ${issues.join("; ")}.`;
+
+		return {
+			message: summaryText,
+			variant: "warning",
+			shouldReloadStores: message.filledCount > 0,
+		};
+	}
+
+	return {
+		message: `Filled ${message.filledCount} of ${message.totalCount} fields.`,
+		variant: "success",
+		shouldReloadStores: true,
+	};
+}
+
 export function SidePanelApp() {
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
 	const [dictionaryEntries, setDictionaryEntries] = useState<DictionaryEntry[]>([]);
@@ -90,7 +159,7 @@ export function SidePanelApp() {
 	const [missingFields, setMissingFields] = useState<DetectedField[]>([]);
 	const [toast, setToast] = useState<{
 		message: string;
-		variant: "info" | "success" | "danger";
+		variant: ToastVariant;
 	} | null>(null);
 
 	const loadStores = useCallback(async () => {
@@ -106,6 +175,24 @@ export function SidePanelApp() {
 		setSettings(s);
 		applyDocumentTheme(s.theme);
 	}, []);
+
+	const handleFillComplete = useCallback(
+		(message: FillCompleteMessage) => {
+			setFilling(false);
+			if (message.summary) {
+				setScan(message.summary);
+				setMissingFields(message.summary.fields.filter(isMissingRequiredField));
+			} else {
+				setMissingFields(message.missingFields);
+			}
+			const nextToast = buildFillCompleteToast(message);
+			setToast({ message: nextToast.message, variant: nextToast.variant });
+			if (nextToast.shouldReloadStores) {
+				void loadStores();
+			}
+		},
+		[loadStores],
+	);
 
 	const scanActiveTab = useCallback(async () => {
 		if (typeof chrome === "undefined" || !chrome.tabs?.query) return;
@@ -180,24 +267,7 @@ export function SidePanelApp() {
 					label: message.currentLabel,
 				});
 			} else if (message.type === "FILL_COMPLETE") {
-				setFilling(false);
-				if (message.summary) {
-					setScan(message.summary);
-					setMissingFields(message.summary.fields.filter(isMissingRequiredField));
-				} else {
-					setMissingFields(message.missingFields);
-				}
-				if (message.error) {
-					setToast({ message: message.error, variant: "danger" });
-				} else if (message.cancelled) {
-					setToast({ message: "Autofill cancelled.", variant: "info" });
-				} else {
-					setToast({
-						message: `Filled ${message.filledCount} of ${message.totalCount} fields.`,
-						variant: "success",
-					});
-					void loadStores();
-				}
+				handleFillComplete(message);
 			}
 		};
 
@@ -245,7 +315,7 @@ export function SidePanelApp() {
 			chrome.tabs?.onUpdated?.removeListener(onTabUpdated);
 			sidePanelPort?.disconnect();
 		};
-	}, [loadStores, scanActiveTab]);
+	}, [handleFillComplete, loadStores, scanActiveTab]);
 
 	const duplicate = useMemo(() => {
 		if (!history || !tabUrl) {
@@ -333,24 +403,7 @@ export function SidePanelApp() {
 			})) as PipoMessage | undefined;
 
 			if (response && response.type === "FILL_COMPLETE") {
-				setFilling(false);
-				if (response.summary) {
-					setScan(response.summary);
-					setMissingFields(response.summary.fields.filter(isMissingRequiredField));
-				} else {
-					setMissingFields(response.missingFields);
-				}
-				if (response.error) {
-					setToast({ message: response.error, variant: "danger" });
-				} else if (response.cancelled) {
-					setToast({ message: "Autofill cancelled.", variant: "info" });
-				} else {
-					setToast({
-						message: `Filled ${response.filledCount} of ${response.totalCount} fields.`,
-						variant: "success",
-					});
-					void loadStores();
-				}
+				handleFillComplete(response);
 			} else if (!response) {
 				setFilling(false);
 				setToast({
@@ -522,15 +575,45 @@ export function SidePanelApp() {
 	};
 
 	const handleMarkSubmitted = async () => {
-		if (!tabUrl || typeof chrome === "undefined") return;
-		await chrome.runtime.sendMessage({
-			type: "UPDATE_APPLICATION_STATUS",
-			entryId: duplicate.matchedEntry?.id,
-			url: tabUrl,
-			status: "submitted",
-		});
-		await loadStores();
-		setToast({ message: "Marked application as Submitted.", variant: "success" });
+		if (!tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") return;
+		const existingEntryId = duplicate.matchedEntry?.id;
+		const message: PipoMessage = existingEntryId
+			? {
+					type: "UPDATE_APPLICATION_STATUS",
+					entryId: existingEntryId,
+					url: tabUrl,
+					status: "submitted",
+				}
+			: {
+					type: "LOG_APPLICATION",
+					url: tabUrl,
+					company: scan?.company ?? "",
+					role: scan?.role ?? "",
+					atsPlatform: scan?.atsPlatform ?? "custom",
+					jobKey: scan?.jobKey ?? "",
+					resumeVariantId: activeVariant?.id ?? null,
+					status: "submitted",
+				};
+
+		try {
+			const response = (await chrome.runtime.sendMessage(message)) as
+				| { ok?: boolean; error?: string }
+				| undefined;
+			if (response?.ok) {
+				await loadStores();
+				setToast({ message: "Marked application as Submitted.", variant: "success" });
+				return;
+			}
+			setToast({
+				message: response?.error ?? "Failed to mark application as Submitted.",
+				variant: "danger",
+			});
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to mark application as Submitted.",
+				variant: "danger",
+			});
+		}
 	};
 
 	const currentStatus: PillStatus = duplicate.matchedEntry?.status ?? "not_logged";
@@ -783,8 +866,8 @@ export function SidePanelApp() {
 				<Button
 					variant="secondary"
 					size="sm"
-					disabled={!tabUrl || currentStatus === "submitted"}
-					leftIcon={<CheckCircle2 className="h-3.5 w-3.5" />}
+					disabled={!tabUrl || !isSupportedWebUrl(tabUrl) || currentStatus === "submitted"}
+					leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
 					onClick={handleMarkSubmitted}
 				>
 					Mark Submitted

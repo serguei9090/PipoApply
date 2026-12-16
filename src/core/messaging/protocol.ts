@@ -36,6 +36,20 @@ export const FillProgressMessageSchema = z.object({
 	currentLabel: z.string().default(""),
 });
 
+export const FillCompletionStatusSchema = z.enum([
+	"complete",
+	"partial",
+	"blocked_captcha",
+	"empty",
+]);
+
+export const TruncatedFieldSchema = z.object({
+	fieldId: z.string(),
+	label: z.string(),
+	originalLength: z.number().int().positive(),
+	maxLength: z.number().int().positive(),
+});
+
 export const FillCompleteMessageSchema = z.object({
 	type: z.literal("FILL_COMPLETE"),
 	tabId: z.number().int().optional(),
@@ -45,6 +59,8 @@ export const FillCompleteMessageSchema = z.object({
 	missingFields: z.array(DetectedFieldSchema).default([]),
 	outcomes: z.array(FieldFillOutcomeSchema).optional(),
 	summary: FrameScanSummarySchema.optional(),
+	truncatedFields: z.array(TruncatedFieldSchema).optional(),
+	completionStatus: FillCompletionStatusSchema.optional(),
 	cancelled: z.boolean().default(false),
 	hasCaptcha: z.boolean().default(false),
 	error: z.string().optional(),
@@ -229,6 +245,8 @@ export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
 export type ScanResultMessage = z.infer<typeof ScanResultMessageSchema>;
 export type FillFrameMessage = z.infer<typeof FillFrameMessageSchema>;
 export type FillProgressMessage = z.infer<typeof FillProgressMessageSchema>;
+export type FillCompletionStatus = z.infer<typeof FillCompletionStatusSchema>;
+export type TruncatedField = z.infer<typeof TruncatedFieldSchema>;
 export type FillCompleteMessage = z.infer<typeof FillCompleteMessageSchema>;
 export type CancelFillMessage = z.infer<typeof CancelFillMessageSchema>;
 export type FocusFieldMessage = z.infer<typeof FocusFieldMessageSchema>;

@@ -1,7 +1,7 @@
 import {
 	ArrowLeft,
 	ArrowRight,
-	CheckCircle2,
+	CircleCheck,
 	FileText,
 	ShieldCheck,
 	Sparkles,
@@ -207,7 +207,7 @@ export function OnboardingWizard({
 											: "bg-subtle text-ink-secondary"
 								}`}
 							>
-								{isDone ? <CheckCircle2 className="h-4 w-4" /> : item.step}
+								{isDone ? <CircleCheck className="h-4 w-4" /> : item.step}
 							</div>
 							<div className="min-w-0">
 								<div className="truncate text-xs font-semibold">{item.title}</div>
@@ -246,7 +246,7 @@ export function OnboardingWizard({
 						{importedSummary || draft.variants.length > 0 ? (
 							<div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-success)]/30 bg-[var(--color-success-soft,var(--color-brand-soft))] px-3.5 py-2.5 text-xs">
 								<div className="flex items-center gap-2 text-ink">
-									<CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--color-success)]" />
+									<CircleCheck className="h-4 w-4 shrink-0 text-[var(--color-success)]" />
 									<span>
 										<strong>
 											{importedSummary?.fileName ??

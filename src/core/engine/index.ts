@@ -18,7 +18,11 @@ export {
 } from "./adapters/generic";
 export { greenhouseAdapter } from "./adapters/greenhouse";
 export { leverAdapter } from "./adapters/lever";
-export { resolveWorkdayAutomationId, workdayAdapter } from "./adapters/workday";
+export {
+	resolveWorkdayAutomationId,
+	resolveWorkdayRepeaterIndex,
+	workdayAdapter,
+} from "./adapters/workday";
 export {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -52,6 +56,12 @@ export {
 	detectCaptchaOrLoginWall,
 	distillDom,
 	type GateDetectionResult,
+	isComboboxElement,
+	type ReadComboboxValueOptions,
+	type ReadFieldValueOptions,
+	readComboboxValue,
+	readFieldValue,
+	readRadioGroupValue,
 } from "./domDistiller";
 export {
 	type ApplyFieldHighlightsOptions,
@@ -71,7 +81,9 @@ export {
 } from "./fillUndo";
 export {
 	attachPdfFromBase64,
+	computeCompletionStatus,
 	type FieldFillOutcome,
+	type FillCompletionStatus,
 	type FillFormOptions,
 	type FillFormResult,
 	type FillProgressEvent,
@@ -79,6 +91,8 @@ export {
 	type ResumeFilePayload,
 	resolveProfileValue,
 	setNativeValue,
+	type TruncatedFieldInfo,
+	valuesMatchAfterFill,
 } from "./humanFiller";
 export {
 	computeFormStepSignature,
@@ -86,3 +100,9 @@ export {
 	type MutationWatcherHandle,
 } from "./mutationWatcher";
 export { normalizeLabel } from "./normalizeLabel";
+export {
+	createStepContinuationController,
+	type StepContinuationCheckInput,
+	type StepContinuationController,
+	type StepContinuationFillCompleteInput,
+} from "./stepContinuation";

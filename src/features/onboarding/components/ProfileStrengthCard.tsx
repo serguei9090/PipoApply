@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowRight, CheckCircle2, Circle, ShieldAlert, Sparkles } from "lucide-react";
+import { ArrowRight, Circle, CircleAlert, CircleCheck, ShieldAlert, Sparkles } from "lucide-react";
 import { Badge, Button, Card } from "../../../components/ui";
 import {
 	type ProfileStrengthResult,
@@ -88,9 +88,9 @@ export function ProfileStrengthCard({
 						>
 							<div className="flex min-w-0 items-start gap-2">
 								{section.complete ? (
-									<CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
+									<CircleCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
 								) : section.requiredForFill ? (
-									<AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-warning)]" />
+									<CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-warning)]" />
 								) : (
 									<Circle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
 								)}

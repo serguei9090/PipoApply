@@ -2,12 +2,24 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Window } from "happy-dom";
-import { resolveWorkdayAutomationId, workdayAdapter } from "../../src/core/engine/adapters/workday";
+import {
+	createStepContinuationController,
+	distillDom,
+	fillForm,
+	readComboboxValue,
+	resolveProfileValue,
+} from "../../src/core/engine";
+import {
+	resolveWorkdayAutomationId,
+	resolveWorkdayRepeaterIndex,
+	workdayAdapter,
+} from "../../src/core/engine/adapters/workday";
 import {
 	type StepChangeEvent,
 	computeFormStepSignature,
 	createMutationWatcher,
 } from "../../src/core/engine/mutationWatcher";
+import { type CandidateProfile, CandidateProfileSchema } from "../../src/core/schema";
 
 const FIXTURE_PATH = join(import.meta.dir, "..", "fixtures", "workday.html");
 const WORKDAY_URL =
@@ -22,6 +34,49 @@ function loadFixture(): { window: Window; document: Document } {
 
 function wait(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function makeMultiEntryProfile(): CandidateProfile {
+	return CandidateProfileSchema.parse({
+		personal: {
+			firstName: "Cinthya",
+			lastName: "Rodriguez",
+			fullName: "Cinthya Rodriguez",
+			email: "cinthya@example.com",
+			phone: "+1-555-0199",
+			city: "Miami",
+			state: "Florida",
+			country: "United States of America",
+			postalCode: "33101",
+			linkedinUrl: "https://linkedin.com/in/cinthya",
+		},
+		experience: [
+			{
+				id: "exp-1",
+				company: "Stillfront Group",
+				title: "Senior Data Analyst",
+			},
+			{
+				id: "exp-2",
+				company: "Acme Analytics",
+				title: "Data Analyst",
+			},
+		],
+		education: [
+			{
+				id: "edu-1",
+				school: "University of Florida",
+				degree: "Master of Science",
+				fieldOfStudy: "Data Science",
+			},
+			{
+				id: "edu-2",
+				school: "Florida International University",
+				degree: "Bachelor of Science",
+				fieldOfStudy: "Statistics",
+			},
+		],
+	});
 }
 
 describe("workdayAdapter", () => {
@@ -146,5 +201,414 @@ describe("createMutationWatcher", () => {
 		}
 		await wait(60);
 		expect(events.length).toBe(1);
+	});
+});
+
+describe("Workday listbox dropdown discovery & filling", () => {
+	test("distillDom discovers button[aria-haspopup='listbox'] with or without role='combobox' and treats Select One as empty", () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<label for="addressSection_countryRegion">State</label>
+				<button
+					id="addressSection_countryRegion"
+					type="button"
+					aria-haspopup="listbox"
+					aria-label="State"
+					data-automation-id="addressSection_countryRegion"
+				>
+					Select One
+				</button>
+
+				<label for="countryDropdown">Country</label>
+				<button
+					id="countryDropdown"
+					type="button"
+					aria-haspopup="listbox"
+					aria-label="Country"
+					data-automation-id="countryDropdown"
+				>
+					United States of America
+				</button>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, WORKDAY_URL);
+		const stateField = summary.fields.find((f) => f.id === "addressSection_countryRegion");
+		const countryField = summary.fields.find((f) => f.id === "countryDropdown");
+
+		expect(stateField).toBeDefined();
+		expect(stateField?.kind).toBe("combobox");
+		expect(stateField?.currentValue).toBe("");
+		expect(stateField?.filled).toBe(false);
+
+		expect(countryField).toBeDefined();
+		expect(countryField?.kind).toBe("combobox");
+		expect(countryField?.currentValue).toBe("United States of America");
+		expect(countryField?.filled).toBe(true);
+
+		expect(readComboboxValue(doc.getElementById("addressSection_countryRegion") as Element)).toBe(
+			"",
+		);
+		expect(readComboboxValue(doc.getElementById("countryDropdown") as Element)).toBe(
+			"United States of America",
+		);
+	});
+
+	test("fillForm fills Workday button[aria-haspopup='listbox'] dropdowns via listbox options", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<label for="addressSection_countryRegion">State</label>
+				<button
+					id="addressSection_countryRegion"
+					type="button"
+					aria-haspopup="listbox"
+					aria-label="State"
+					aria-controls="state-listbox"
+					data-automation-id="addressSection_countryRegion"
+				>
+					Select One
+				</button>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+		const stateBtn = doc.getElementById("addressSection_countryRegion") as HTMLButtonElement;
+
+		stateBtn.addEventListener("click", () => {
+			if (doc.getElementById("state-listbox")) return;
+			const ul = doc.createElement("ul");
+			ul.id = "state-listbox";
+			ul.setAttribute("role", "listbox");
+			for (const stateName of ["California", "Florida", "Texas"]) {
+				const li = doc.createElement("li");
+				li.setAttribute("role", "option");
+				li.textContent = stateName;
+				li.addEventListener("click", () => {
+					stateBtn.textContent = stateName;
+					ul.remove();
+				});
+				ul.appendChild(li);
+			}
+			doc.body.appendChild(ul);
+		});
+
+		const result = await fillForm(doc, WORKDAY_URL, {
+			profile: makeMultiEntryProfile(),
+			delayRangeMs: [0, 0],
+			comboboxTimeoutMs: 300,
+		});
+
+		expect(result.filledCount).toBe(1);
+		expect(stateBtn.textContent?.trim()).toBe("Florida");
+		expect(readComboboxValue(stateBtn)).toBe("Florida");
+	});
+
+	test("non-Workday pages do not classify plain button[aria-haspopup='listbox'] without role='combobox' as form fields", () => {
+		const win = new Window({ url: "https://example.com/jobs/1" });
+		win.document.write(`
+			<form>
+				<button id="menu-btn" type="button" aria-haspopup="listbox">Actions</button>
+				<input id="email" name="email" type="email" />
+			</form>
+		`);
+		const summary = distillDom(win.document as unknown as Document, "https://example.com/jobs/1");
+		expect(summary.fields.map((f) => f.id)).toEqual(["email"]);
+	});
+});
+
+describe("Workday indexed repeaters & Add expansion", () => {
+	test("parses 1-based workExperience-N-- and education-N-- repeater indices into 0-based indices", () => {
+		expect(resolveWorkdayRepeaterIndex("workExperience-1--jobTitle")).toBe(0);
+		expect(resolveWorkdayRepeaterIndex("workExperience-2--companyName")).toBe(1);
+		expect(resolveWorkdayRepeaterIndex("education-2--school")).toBe(1);
+		expect(resolveWorkdayRepeaterIndex("input-4-education-3--degree")).toBe(2);
+		expect(resolveWorkdayRepeaterIndex("legalNameSection_firstName")).toBeNull();
+
+		expect(
+			workdayAdapter.resolveRepeaterIndex?.({
+				id: "workExperience-2--jobTitle",
+				name: "workExperience-2--jobTitle",
+				label: "Job Title",
+				normalizedLabel: "job title",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "text",
+			}),
+		).toBe(1);
+
+		const profile = makeMultiEntryProfile();
+		expect(resolveProfileValue("currentCompany", profile, 0)).toBe("Stillfront Group");
+		expect(resolveProfileValue("currentTitle", profile, 0)).toBe("Senior Data Analyst");
+		expect(resolveProfileValue("currentCompany", profile, 1)).toBe("Acme Analytics");
+		expect(resolveProfileValue("currentTitle", profile, 1)).toBe("Data Analyst");
+		expect(resolveProfileValue("school", profile, 1)).toBe("Florida International University");
+		expect(resolveProfileValue("degree", profile, 1)).toBe("Bachelor of Science");
+		expect(resolveProfileValue("fieldOfStudy", profile, 1)).toBe("Statistics");
+
+		// Out-of-range indices must return null instead of duplicating index 0
+		expect(resolveProfileValue("currentCompany", profile, 2)).toBeNull();
+		expect(resolveProfileValue("currentTitle", profile, 2)).toBeNull();
+		expect(resolveProfileValue("school", profile, 2)).toBeNull();
+		expect(resolveProfileValue("degree", profile, 2)).toBeNull();
+		expect(resolveProfileValue("fieldOfStudy", profile, 2)).toBeNull();
+	});
+
+	test("expands Workday workExperience and education repeaters via Add buttons and fills all rows by index", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<div data-automation-id="workExperienceSection">
+					<div class="work-rows">
+						<label for="workExperience-1--jobTitle">Job Title</label>
+						<input id="workExperience-1--jobTitle" name="workExperience-1--jobTitle" type="text" />
+						<label for="workExperience-1--companyName">Company</label>
+						<input id="workExperience-1--companyName" name="workExperience-1--companyName" type="text" />
+					</div>
+					<button id="add-work" type="button" data-automation-id="Add Another">Add Another</button>
+				</div>
+
+				<div data-automation-id="educationSection">
+					<div class="edu-rows">
+						<label for="education-1--school">School</label>
+						<input id="education-1--school" name="education-1--school" type="text" />
+						<label for="education-1--fieldOfStudy">Field of Study</label>
+						<input id="education-1--fieldOfStudy" name="education-1--fieldOfStudy" type="text" />
+					</div>
+					<button id="add-edu" type="button" data-automation-id="Add">Add</button>
+				</div>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+
+		let workRows = 1;
+		let workAddClicks = 0;
+		(doc.getElementById("add-work") as HTMLButtonElement).addEventListener("click", () => {
+			workAddClicks += 1;
+			workRows += 1;
+			const container = doc.querySelector(".work-rows") as HTMLElement;
+			const wrapper = doc.createElement("div");
+			wrapper.innerHTML = `
+				<label for="workExperience-${workRows}--jobTitle">Job Title</label>
+				<input id="workExperience-${workRows}--jobTitle" name="workExperience-${workRows}--jobTitle" type="text" />
+				<label for="workExperience-${workRows}--companyName">Company</label>
+				<input id="workExperience-${workRows}--companyName" name="workExperience-${workRows}--companyName" type="text" />
+			`;
+			container.appendChild(wrapper);
+		});
+
+		let eduRows = 1;
+		let eduAddClicks = 0;
+		(doc.getElementById("add-edu") as HTMLButtonElement).addEventListener("click", () => {
+			eduAddClicks += 1;
+			eduRows += 1;
+			const container = doc.querySelector(".edu-rows") as HTMLElement;
+			const wrapper = doc.createElement("div");
+			wrapper.innerHTML = `
+				<label for="education-${eduRows}--school">School</label>
+				<input id="education-${eduRows}--school" name="education-${eduRows}--school" type="text" />
+				<label for="education-${eduRows}--fieldOfStudy">Field of Study</label>
+				<input id="education-${eduRows}--fieldOfStudy" name="education-${eduRows}--fieldOfStudy" type="text" />
+			`;
+			container.appendChild(wrapper);
+		});
+
+		const result = await fillForm(doc, WORKDAY_URL, {
+			profile: makeMultiEntryProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(workAddClicks).toBe(1);
+		expect(eduAddClicks).toBe(1);
+		expect(result.filledCount).toBe(8);
+		expect((doc.getElementById("workExperience-1--jobTitle") as HTMLInputElement).value).toBe(
+			"Senior Data Analyst",
+		);
+		expect((doc.getElementById("workExperience-1--companyName") as HTMLInputElement).value).toBe(
+			"Stillfront Group",
+		);
+		expect((doc.getElementById("workExperience-2--jobTitle") as HTMLInputElement).value).toBe(
+			"Data Analyst",
+		);
+		expect((doc.getElementById("workExperience-2--companyName") as HTMLInputElement).value).toBe(
+			"Acme Analytics",
+		);
+		expect((doc.getElementById("education-1--school") as HTMLInputElement).value).toBe(
+			"University of Florida",
+		);
+		expect((doc.getElementById("education-1--fieldOfStudy") as HTMLInputElement).value).toBe(
+			"Data Science",
+		);
+		expect((doc.getElementById("education-2--school") as HTMLInputElement).value).toBe(
+			"Florida International University",
+		);
+		expect((doc.getElementById("education-2--fieldOfStudy") as HTMLInputElement).value).toBe(
+			"Statistics",
+		);
+	});
+
+	test("does not duplicate index 0 on extra rows and stops Add clicks when row creation is blocked", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<div data-automation-id="workExperienceSection">
+					<input id="workExperience-1--companyName" name="workExperience-1--companyName" type="text" />
+					<input id="workExperience-2--companyName" name="workExperience-2--companyName" type="text" />
+					<input id="workExperience-3--companyName" name="workExperience-3--companyName" type="text" />
+				</div>
+				<div data-automation-id="educationSection">
+					<input id="education-1--school" name="education-1--school" type="text" />
+					<button id="blocked-add" type="button" data-automation-id="Add">Add</button>
+				</div>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+
+		let blockedClicks = 0;
+		(doc.getElementById("blocked-add") as HTMLButtonElement).addEventListener("click", () => {
+			blockedClicks += 1;
+			// Intentionally do not append a new row (simulates Workday blocking row creation)
+		});
+
+		await fillForm(doc, WORKDAY_URL, {
+			profile: makeMultiEntryProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		expect((doc.getElementById("workExperience-1--companyName") as HTMLInputElement).value).toBe(
+			"Stillfront Group",
+		);
+		expect((doc.getElementById("workExperience-2--companyName") as HTMLInputElement).value).toBe(
+			"Acme Analytics",
+		);
+		expect((doc.getElementById("workExperience-3--companyName") as HTMLInputElement).value).toBe(
+			"",
+		);
+		expect(blockedClicks).toBe(1);
+	});
+});
+
+describe("Workday step-change continuation guards", () => {
+	test("continues across unfilled Workday steps, deduplicates signatures, and pauses on CAPTCHA, cancel, or submission", () => {
+		const controller = createStepContinuationController<{ tabId: number; frameId: number }>();
+		const req = { tabId: 7, frameId: 0 };
+
+		// Inactive before a user-initiated fill
+		expect(
+			controller.shouldContinue({
+				currentSignature: "my experience|aid:jobTitle",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toBeNull();
+
+		// Non-Workday fill must not arm auto-continuation
+		controller.onFillComplete({
+			atsPlatform: "greenhouse",
+			userInitiated: true,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "apply|id:first_name",
+			postSignature: "apply|id:first_name",
+		});
+		expect(controller.isActive()).toBe(false);
+
+		// User-initiated Workday fill arms continuation and records pre/post signatures
+		controller.onFillComplete({
+			atsPlatform: "workday",
+			userInitiated: true,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "my information|aid:firstName",
+			postSignature: "my information|aid:firstName,aid:lastName",
+		});
+		expect(controller.isActive()).toBe(true);
+
+		// Already-filled signature (including post-expansion signature) does not re-trigger
+		expect(
+			controller.shouldContinue({
+				currentSignature: "my information|aid:firstName,aid:lastName",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toBeNull();
+
+		// Does not trigger while another fill is in progress
+		expect(
+			controller.shouldContinue({
+				currentSignature: "my experience|aid:jobTitle",
+				fieldCount: 2,
+				isFilling: true,
+				hasCaptcha: false,
+			}),
+		).toBeNull();
+
+		// New unfilled step triggers continuation once and deduplicates subsequent mutations
+		expect(
+			controller.shouldContinue({
+				currentSignature: "my experience|aid:jobTitle",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toEqual(req);
+		expect(
+			controller.shouldContinue({
+				currentSignature: "my experience|aid:jobTitle",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toBeNull();
+
+		// CAPTCHA pauses continuation
+		expect(
+			controller.shouldContinue({
+				currentSignature: "application questions|aid:q1",
+				fieldCount: 1,
+				isFilling: false,
+				hasCaptcha: true,
+			}),
+		).toBeNull();
+		expect(controller.isActive()).toBe(false);
+
+		// Re-arm via user-initiated fill, then pause on CANCEL_FILL / confirmation
+		controller.onFillComplete({
+			atsPlatform: "workday",
+			userInitiated: true,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "application questions|aid:q1",
+			postSignature: "application questions|aid:q1",
+		});
+		expect(controller.isActive()).toBe(true);
+		controller.pause();
+		expect(controller.isActive()).toBe(false);
+		expect(
+			controller.shouldContinue({
+				currentSignature: "review|aid:submit",
+				fieldCount: 1,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toBeNull();
+
+		// Cancelled fill result also disarms continuation
+		controller.onFillComplete({
+			atsPlatform: "workday",
+			userInitiated: true,
+			request: req,
+			cancelled: true,
+			hasCaptcha: false,
+			preSignature: "review|aid:submit",
+			postSignature: "review|aid:submit",
+		});
+		expect(controller.isActive()).toBe(false);
 	});
 });

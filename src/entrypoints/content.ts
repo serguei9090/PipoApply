@@ -1,16 +1,22 @@
 import {
 	type FieldReviewMetadata,
 	type FieldUndoSnapshot,
+	type FillFormResult,
 	type ResumeFilePayload,
 	applyFieldMetadata,
 	clearFieldHighlightForElement,
 	clearFieldHighlights,
+	computeFormStepSignature,
 	createMutationWatcher,
+	createStepContinuationController,
+	detectCaptchaOrLoginWall,
 	distillDom,
 	fillCombobox,
 	fillForm,
 	getAttentionSummary,
 	getFieldMetadataKey,
+	isComboboxElement,
+	readFieldValue,
 	setNativeValue,
 	undoFillRun,
 	watchForConfirmation,
@@ -42,6 +48,19 @@ declare global {
 
 const SCAN_PUSH_DEBOUNCE_MS = 450;
 
+export function shouldAutoLogApplication(
+	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields">,
+	autoLogOnFill: boolean,
+): boolean {
+	return (
+		autoLogOnFill &&
+		result.filledCount > 0 &&
+		!result.cancelled &&
+		!result.hasCaptcha &&
+		result.missingFields.length === 0
+	);
+}
+
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;
 	try {
@@ -53,90 +72,6 @@ function focusElementBySelector(selector?: string): boolean {
 	} catch {
 		return false;
 	}
-}
-
-function isComboboxElement(el: HTMLElement): boolean {
-	return el.getAttribute("role") === "combobox" || el.closest('[role="combobox"]') !== null;
-}
-
-function extractComboboxValue(el: HTMLElement): string {
-	const combobox =
-		el.getAttribute("role") === "combobox"
-			? el
-			: (el.closest<HTMLElement>('[role="combobox"]') ?? el);
-	const container =
-		combobox.closest<HTMLElement>(
-			'.select__control, [class*="select__control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"]',
-		) ??
-		combobox.parentElement?.parentElement ??
-		combobox.parentElement;
-
-	if (container) {
-		const singleValueEl = container.querySelector<HTMLElement>(
-			'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"]',
-		);
-		const singleValueText = singleValueEl?.textContent?.trim();
-		if (
-			singleValueText &&
-			!/^(?:select\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i.test(singleValueText)
-		) {
-			return singleValueText;
-		}
-	}
-
-	if (combobox instanceof HTMLInputElement) {
-		return combobox.value.trim();
-	}
-	return combobox.textContent?.trim() ?? "";
-}
-
-function extractElementValue(el: HTMLElement): string {
-	if (isComboboxElement(el)) {
-		return extractComboboxValue(el);
-	}
-	if (el instanceof HTMLSelectElement) {
-		return el.options[el.selectedIndex]?.text?.trim() || el.value.trim();
-	}
-	if (el instanceof HTMLInputElement) {
-		if (el.type === "radio") {
-			const group = el.name
-				? Array.from(
-						document.querySelectorAll<HTMLInputElement>(
-							`input[type="radio"][name="${CSS.escape(el.name)}"]`,
-						),
-					)
-				: [el];
-			const checked = group.find((r) => r.checked);
-			if (!checked) return "";
-			if (checked.id) {
-				const lbl = document.querySelector<HTMLLabelElement>(
-					`label[for="${CSS.escape(checked.id)}"]`,
-				);
-				const lblText = lbl?.textContent?.trim();
-				if (lblText) return lblText;
-			}
-			return checked.closest("label")?.textContent?.trim() || checked.value.trim();
-		}
-		if (el.type === "checkbox") {
-			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
-			if (yesnoGroup) {
-				const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
-				if (pressed) {
-					return (
-						pressed.textContent?.trim() ||
-						(pressed.getAttribute("data-option") === "yes" ? "Yes" : "No")
-					);
-				}
-				return "";
-			}
-			return el.checked ? "Yes" : "No";
-		}
-		return el.value.trim();
-	}
-	if (el instanceof HTMLTextAreaElement) {
-		return el.value.trim();
-	}
-	return "";
 }
 
 /** Sets a single field's value from the Side Panel (text, textarea, select, radio group, combobox). */
@@ -203,6 +138,7 @@ export function initContentScript(): void {
 	let scanPushTimer: number | null = null;
 	let pendingEditedFieldId: string | undefined;
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
+	const stepContinuation = createStepContinuationController<FillFrameMessage>();
 
 	const buildEnrichedScan = (frameId = 0): FrameScanSummary => {
 		const raw = distillDom(document, window.location.href, frameId);
@@ -227,6 +163,7 @@ export function initContentScript(): void {
 			summary.fields.length,
 			attention.missingRequiredFields,
 			attention.uncertainFields,
+			{ hasCaptcha: summary.hasCaptcha },
 		);
 	};
 
@@ -300,6 +237,7 @@ export function initContentScript(): void {
 			});
 		},
 		onCancelFill: () => {
+			stepContinuation.pause();
 			if (activeAbortController) {
 				activeAbortController.abort();
 			}
@@ -443,7 +381,19 @@ export function initContentScript(): void {
 
 	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
 	if (document.body) {
-		createMutationWatcher(document.body, () => schedulePushScan());
+		createMutationWatcher(document.body, (event) => {
+			schedulePushScan();
+			const gate = detectCaptchaOrLoginWall(document);
+			const nextRequest = stepContinuation.shouldContinue({
+				currentSignature: event.currentSignature,
+				fieldCount: event.fieldCount,
+				isFilling,
+				hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
+			});
+			if (nextRequest) {
+				void handleFillFrame(nextRequest, false);
+			}
+		});
 	}
 
 	// Track focused text/textarea/number fields for the bottom-right pill's "Ask Pipo" button.
@@ -466,6 +416,7 @@ export function initContentScript(): void {
 		document,
 		() => window.location.href,
 		() => {
+			stepContinuation.pause();
 			const msg: UpdateApplicationStatusMessage = {
 				type: "UPDATE_APPLICATION_STATUS",
 				url: window.location.href,
@@ -478,13 +429,17 @@ export function initContentScript(): void {
 		{ isPaused: () => isFilling },
 	);
 
-	async function handleFillFrame(message: FillFrameMessage): Promise<FillCompleteMessage> {
+	async function handleFillFrame(
+		message: FillFrameMessage,
+		userInitiated = true,
+	): Promise<FillCompleteMessage> {
 		if (activeAbortController) {
 			activeAbortController.abort();
 		}
 		const controller = new AbortController();
 		activeAbortController = controller;
 		isFilling = true;
+		const preSignature = document.body ? computeFormStepSignature(document.body).signature : "";
 		overlayDismissed = false;
 		lastFillSnapshots = [];
 		overlay.setCanUndo(false);
@@ -607,7 +562,7 @@ export function initContentScript(): void {
 			const attention = getAttentionSummary(postScan.fields);
 			syncOverlayFromSummary(postScan);
 
-			if (result.filledCount > 0 && settings.autoLogOnFill) {
+			if (shouldAutoLogApplication(result, settings.autoLogOnFill)) {
 				const logMsg: LogApplicationMessage = {
 					type: "LOG_APPLICATION",
 					url: window.location.href,
@@ -623,6 +578,19 @@ export function initContentScript(): void {
 				});
 			}
 
+			const postSignature = document.body
+				? computeFormStepSignature(document.body).signature
+				: preSignature;
+			stepContinuation.onFillComplete({
+				atsPlatform: preScan.atsPlatform,
+				userInitiated,
+				request: message,
+				cancelled: result.cancelled,
+				hasCaptcha: result.hasCaptcha,
+				preSignature,
+				postSignature,
+			});
+
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
@@ -632,6 +600,8 @@ export function initContentScript(): void {
 				missingFields: attention.missingRequiredFields,
 				outcomes: result.outcomes,
 				summary: postScan,
+				truncatedFields: result.truncatedFields,
+				completionStatus: result.completionStatus,
 				cancelled: result.cancelled,
 				hasCaptcha: result.hasCaptcha,
 			};
@@ -650,6 +620,8 @@ export function initContentScript(): void {
 				totalCount: 0,
 				missingFields: [],
 				outcomes: [],
+				truncatedFields: [],
+				completionStatus: "empty",
 				cancelled: false,
 				hasCaptcha: false,
 				error: err instanceof Error ? err.message : "Failed to fill form.",
@@ -727,10 +699,11 @@ export function initContentScript(): void {
 				return false;
 			}
 			case "FILL_FRAME": {
-				void handleFillFrame(message).then(sendResponse);
+				void handleFillFrame(message, true).then(sendResponse);
 				return true;
 			}
 			case "CANCEL_FILL": {
+				stepContinuation.pause();
 				if (activeAbortController) {
 					activeAbortController.abort();
 				}
@@ -750,7 +723,12 @@ export function initContentScript(): void {
 				let value = "";
 				try {
 					const el = document.querySelector<HTMLElement>(readMsg.selector);
-					value = el ? extractElementValue(el) : "";
+					value = el
+						? readFieldValue(el, {
+								checkboxFormat: "yesNo",
+								comboboxTextFallback: true,
+							})
+						: "";
 				} catch {
 					value = "";
 				}
@@ -807,4 +785,11 @@ export function initContentScript(): void {
 	});
 }
 
-initContentScript();
+if (
+	typeof window !== "undefined" &&
+	typeof document !== "undefined" &&
+	typeof chrome !== "undefined" &&
+	chrome.runtime?.onMessage
+) {
+	initContentScript();
+}

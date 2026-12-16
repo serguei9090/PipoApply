@@ -27,6 +27,8 @@ export interface OverlayState {
 	uncertainFields: DetectedField[];
 	attentionCount: number;
 	focusedTextField: DetectedField | null;
+	hasCaptcha: boolean;
+	truncatedCount: number;
 	variants: OverlayResumeVariant[];
 	activeVariantId: string | null;
 	filling: boolean;
@@ -72,11 +74,19 @@ function formatPillLabel(state: OverlayState, attentionCount: number): string {
 	if (state.statusNotice) {
 		return `PipoApply: ${state.statusNotice}`;
 	}
+	if (state.hasCaptcha) {
+		return `PipoApply: CAPTCHA detected (${state.filledCount}/${state.totalCount} filled)`;
+	}
 	if (attentionCount > 0 && state.filledCount > 0) {
 		return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
 	}
+	const statusParts: string[] = [];
+	if (state.truncatedCount > 0) {
+		statusParts.push(`${state.truncatedCount} truncated`);
+	}
+	const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
 	if (state.filledCount > 0) {
-		return `PipoApply: ${state.filledCount}/${state.totalCount} filled`;
+		return `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
 	}
 	if (attentionCount > 0) {
 		return `PipoApply: ${state.totalCount} fields ready (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
@@ -235,7 +245,7 @@ function OverlayView({
 								className={`pipo-dot ${
 									state.filling
 										? "pipo-dot--filling"
-										: attentionCount > 0
+										: attentionCount > 0 || state.hasCaptcha || state.truncatedCount > 0
 											? "pipo-dot--warning"
 											: state.filledCount > 0
 												? "pipo-dot--success"
@@ -279,6 +289,8 @@ export class ContentOverlayController {
 		uncertainFields: [],
 		attentionCount: 0,
 		focusedTextField: null,
+		hasCaptcha: false,
+		truncatedCount: 0,
 		variants: [],
 		activeVariantId: null,
 		filling: false,
@@ -382,6 +394,7 @@ export class ContentOverlayController {
 		totalCount: number,
 		missingFields: DetectedField[],
 		uncertainFields: DetectedField[] = [],
+		options?: { hasCaptcha?: boolean; truncatedCount?: number },
 	): void {
 		const requiredMissingCount = missingFields.filter((f) => f.required).length;
 		const attentionCount = requiredMissingCount + uncertainFields.length;
@@ -394,6 +407,8 @@ export class ContentOverlayController {
 			missingFields,
 			uncertainFields,
 			attentionCount,
+			hasCaptcha: options?.hasCaptcha ?? this.state.hasCaptcha,
+			truncatedCount: options?.truncatedCount ?? this.state.truncatedCount,
 		};
 		if (shouldShow) {
 			this.mount();

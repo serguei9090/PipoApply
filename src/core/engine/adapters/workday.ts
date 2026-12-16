@@ -106,6 +106,16 @@ const WORKDAY_DOM_SELECTOR = [
 const WORKDAY_REPEATER_PREFIX =
 	/^(?:workexperience|education|language|certification|website|socialnetwork)-\d+--/i;
 
+const WORKDAY_PROFILE_REPEATER_INDEX = /^(?:input-\d+-)?(?:workexperience|education)-(\d+)--/i;
+
+export function resolveWorkdayRepeaterIndex(raw: string): number | null {
+	const match = raw.trim().match(WORKDAY_PROFILE_REPEATER_INDEX);
+	if (!match?.[1]) return null;
+	const parsed = Number.parseInt(match[1], 10);
+	if (!Number.isFinite(parsed) || parsed < 1) return null;
+	return parsed - 1;
+}
+
 function normalizeAutomationToken(raw: string): string {
 	return raw
 		.trim()
@@ -241,6 +251,15 @@ export const workdayAdapter: AtsAdapter = {
 		}
 
 		return resolveGenericCanonicalKey(field);
+	},
+
+	resolveRepeaterIndex(field: FieldIdentity): number | null {
+		for (const candidate of [field.id, field.name]) {
+			if (!candidate) continue;
+			const idx = resolveWorkdayRepeaterIndex(candidate);
+			if (idx !== null) return idx;
+		}
+		return null;
 	},
 
 	getCanonicalAliases(key: CanonicalFieldKey): string[] {
