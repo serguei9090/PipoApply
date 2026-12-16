@@ -9,21 +9,21 @@ import {
 	Sparkles,
 	User,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { EmptyState, applyDocumentTheme } from "../../components/common";
-import { Badge } from "../../components/ui";
+import { Badge, Button, Modal } from "../../components/ui";
 import type {
 	CandidateProfile,
 	DictionaryStore,
 	ExtensionSettings,
 	HistoryStore,
 } from "../../core/schema";
-import { localStore } from "../../core/storage";
+import { STORAGE_KEYS, localStore } from "../../core/storage";
 import { AiProvidersView } from "../../features/ai/components";
 import { DictionaryView } from "../../features/dictionary/components/DictionaryView";
 import { HistoryView } from "../../features/history/components/HistoryView";
 import { AllowedSitesView } from "../../features/permissions/components/AllowedSitesView";
-import { ProfileForm } from "../../features/profile/components/ProfileForm";
+import { ProfileForm, type ProfileFormHandle } from "../../features/profile/components/ProfileForm";
 import { TabQueueView } from "../../features/queue/components";
 import { SettingsView } from "../../features/settings/components/SettingsView";
 import { ResumeVaultView } from "../../features/vault/components/ResumeVaultView";
@@ -70,6 +70,11 @@ export function DashboardApp() {
 	const [dictionary, setDictionary] = useState<DictionaryStore | null>(null);
 	const [history, setHistory] = useState<HistoryStore | null>(null);
 	const [settings, setSettings] = useState<ExtensionSettings | null>(null);
+	const [isProfileDirty, setIsProfileDirty] = useState(false);
+	const [pendingSection, setPendingSection] = useState<NavSection | null>(null);
+	const [savingBeforeNav, setSavingBeforeNav] = useState(false);
+
+	const profileFormRef = useRef<ProfileFormHandle>(null);
 
 	const loadAll = useCallback(async () => {
 		const [p, d, h, s] = await Promise.all([
@@ -88,12 +93,67 @@ export function DashboardApp() {
 	useEffect(() => {
 		void loadAll();
 		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) return;
-		const listener = () => {
-			void loadAll();
+		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+			if (areaName !== "local") return;
+			if (STORAGE_KEYS.profile in changes) {
+				void localStore.getProfile().then(setProfile);
+			}
+			if (STORAGE_KEYS.dictionary in changes) {
+				void localStore.getDictionary().then(setDictionary);
+			}
+			if (STORAGE_KEYS.history in changes) {
+				void localStore.getHistory().then(setHistory);
+			}
+			if (STORAGE_KEYS.settings in changes) {
+				void localStore.getSettings().then((s) => {
+					setSettings(s);
+					applyDocumentTheme(s.theme);
+				});
+			}
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => chrome.storage.onChanged.removeListener(listener);
 	}, [loadAll]);
+
+	const handleSelectSection = (nextSection: NavSection) => {
+		if (nextSection === activeSection) return;
+		if (activeSection === "profile" && isProfileDirty) {
+			setPendingSection(nextSection);
+			return;
+		}
+		setActiveSection(nextSection);
+	};
+
+	const handleStayOnProfile = () => {
+		if (savingBeforeNav) return;
+		setPendingSection(null);
+	};
+
+	const handleDiscardAndSwitch = () => {
+		if (savingBeforeNav || !pendingSection) return;
+		const target = pendingSection;
+		setPendingSection(null);
+		setIsProfileDirty(false);
+		setActiveSection(target);
+	};
+
+	const handleSaveAndSwitch = async () => {
+		if (savingBeforeNav || !pendingSection) return;
+		const target = pendingSection;
+		setSavingBeforeNav(true);
+		try {
+			const saved = (await profileFormRef.current?.save()) ?? false;
+			if (saved) {
+				setPendingSection(null);
+				setIsProfileDirty(false);
+				setActiveSection(target);
+			} else {
+				setPendingSection(null);
+			}
+		} finally {
+			setSavingBeforeNav(false);
+		}
+	};
 
 	const renderContent = () => {
 		if (!profile || !dictionary || !history || !settings) {
@@ -102,7 +162,14 @@ export function DashboardApp() {
 
 		switch (activeSection) {
 			case "profile":
-				return <ProfileForm profile={profile} onSaved={setProfile} />;
+				return (
+					<ProfileForm
+						ref={profileFormRef}
+						profile={profile}
+						onSaved={setProfile}
+						onDirtyChange={setIsProfileDirty}
+					/>
+				);
 			case "vault":
 				return (
 					<ResumeVaultView profile={profile} settings={settings} onProfileChange={setProfile} />
@@ -150,7 +217,7 @@ export function DashboardApp() {
 							<button
 								key={item.id}
 								type="button"
-								onClick={() => setActiveSection(item.id)}
+								onClick={() => handleSelectSection(item.id)}
 								className={`flex w-full items-center justify-between rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
 									active
 										? "bg-brand-soft text-brand"
@@ -171,6 +238,47 @@ export function DashboardApp() {
 			<main className="flex-1 overflow-y-auto px-6 py-6">
 				<div className="mx-auto max-w-[1040px]">{renderContent()}</div>
 			</main>
+
+			<Modal
+				open={pendingSection !== null}
+				title="Unsaved profile changes"
+				onClose={handleStayOnProfile}
+				footer={
+					<>
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={savingBeforeNav}
+							onClick={handleStayOnProfile}
+						>
+							Stay on Profile
+						</Button>
+						<Button
+							variant="danger"
+							size="sm"
+							disabled={savingBeforeNav}
+							onClick={handleDiscardAndSwitch}
+						>
+							Discard & Switch
+						</Button>
+						<Button
+							variant="primary"
+							size="sm"
+							disabled={savingBeforeNav}
+							onClick={() => {
+								void handleSaveAndSwitch();
+							}}
+						>
+							{savingBeforeNav ? "Saving..." : "Save & Switch"}
+						</Button>
+					</>
+				}
+			>
+				<p>
+					You have unsaved changes to your candidate profile. Save them before switching sections,
+					or discard them to continue.
+				</p>
+			</Modal>
 		</div>
 	);
 }
