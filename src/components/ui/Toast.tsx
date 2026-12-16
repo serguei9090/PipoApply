@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
 import { useEffect } from "react";
 
 export type ToastVariant = "info" | "success" | "warning" | "danger";
@@ -27,7 +27,7 @@ export function Toast({ message, variant = "info", onDismiss, durationMs = 3500 
 		return () => window.clearTimeout(timer);
 	}, [onDismiss, durationMs]);
 
-	const Icon = variant === "success" ? CheckCircle2 : variant === "info" ? Info : AlertCircle;
+	const Icon = variant === "success" ? CircleCheck : variant === "info" ? Info : CircleAlert;
 
 	return (
 		<div

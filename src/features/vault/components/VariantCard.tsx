@@ -1,4 +1,4 @@
-import { CheckCircle2, FilePlus2, FileText, Paperclip, RefreshCw, Trash2, X } from "lucide-react";
+import { CircleCheck, FilePlus2, FileText, Paperclip, RefreshCw, Trash2, X } from "lucide-react";
 import { useRef } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 import type { ResumeVariant } from "../../../core/schema";
@@ -39,7 +39,7 @@ export function VariantCard({
 						<div className="flex items-center gap-2 flex-wrap">
 							<h3 className="text-sm font-semibold text-ink truncate">{variant.name}</h3>
 							{isActive ? (
-								<Badge variant="primary" icon={<CheckCircle2 className="h-3 w-3" />}>
+								<Badge variant="primary" icon={<CircleCheck className="h-3 w-3" />}>
 									Active Default
 								</Badge>
 							) : null}

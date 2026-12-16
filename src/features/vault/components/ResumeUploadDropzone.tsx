@@ -1,4 +1,4 @@
-import { FileUp, Loader2, Sparkles } from "lucide-react";
+import { FileUp, LoaderCircle, Sparkles } from "lucide-react";
 import { type DragEvent, useRef, useState } from "react";
 import { Button } from "../../../components/ui";
 
@@ -46,7 +46,11 @@ export function ResumeUploadDropzone({
 					loading ? "bg-[var(--color-ai-soft)] text-[var(--color-ai)]" : "bg-brand-soft text-brand"
 				}`}
 			>
-				{loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <FileUp className="h-5 w-5" />}
+				{loading ? (
+					<LoaderCircle className="h-5 w-5 animate-spin" />
+				) : (
+					<FileUp className="h-5 w-5" />
+				)}
 			</div>
 			<p className="text-sm font-medium text-ink">
 				{loading
@@ -74,7 +78,7 @@ export function ResumeUploadDropzone({
 					variant="secondary"
 					size="sm"
 					disabled={loading}
-					leftIcon={loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : undefined}
+					leftIcon={loading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : undefined}
 					onClick={() => inputRef.current?.click()}
 				>
 					{loading ? "Parsing..." : "Choose File"}

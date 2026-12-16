@@ -1,10 +1,10 @@
 import {
-	AlertCircle,
 	BookmarkPlus,
 	Check,
 	ChevronDown,
 	ChevronRight,
-	Loader2,
+	CircleAlert,
+	LoaderCircle,
 	RefreshCw,
 	RotateCcw,
 	Sparkles,
@@ -270,7 +270,7 @@ export function FieldAssistantCard({
 								disabled={isDrafting}
 								leftIcon={
 									isDrafting ? (
-										<Loader2 className="h-3 w-3 animate-spin text-[var(--color-ai)]" />
+										<LoaderCircle className="h-3 w-3 animate-spin text-[var(--color-ai)]" />
 									) : (
 										<Sparkles className="h-3 w-3 text-[var(--color-ai)]" />
 									)
@@ -290,7 +290,7 @@ export function FieldAssistantCard({
 							disabled={isDrafting}
 							leftIcon={
 								isDrafting ? (
-									<Loader2 className="h-3 w-3 animate-spin text-[var(--color-ai)]" />
+									<LoaderCircle className="h-3 w-3 animate-spin text-[var(--color-ai)]" />
 								) : (
 									<RotateCcw className="h-3 w-3 text-[var(--color-ai)]" />
 								)
@@ -309,7 +309,7 @@ export function FieldAssistantCard({
 							disabled={isSaving}
 							leftIcon={
 								isSaving ? (
-									<Loader2 className="h-3 w-3 animate-spin" />
+									<LoaderCircle className="h-3 w-3 animate-spin" />
 								) : savedState ? (
 									<Check className="h-3 w-3 text-[var(--color-success)]" />
 								) : existsInDictionary ? (
@@ -345,7 +345,7 @@ export function FieldAssistantCard({
 			header={
 				<div className="flex items-center justify-between gap-2 text-xs font-semibold">
 					<div className="flex items-center gap-1.5 text-[var(--color-warning)]">
-						<AlertCircle className="h-3.5 w-3.5 shrink-0" />
+						<CircleAlert className="h-3.5 w-3.5 shrink-0" />
 						<span>
 							{missingRequiredCount > 0
 								? `Needs Attention (${missingRequiredCount} required)`
