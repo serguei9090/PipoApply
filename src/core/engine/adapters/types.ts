@@ -55,6 +55,7 @@ export interface AtsAdapter {
 	matches(url: string, doc: Document): boolean;
 	extractMetadata(url: string, doc: Document): PageMetadata;
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null;
+	resolveRepeaterIndex?(field: FieldIdentity): number | null;
 	getCanonicalAliases?(key: CanonicalFieldKey): string[];
 	isReactSelect?(el: Element): boolean;
 }

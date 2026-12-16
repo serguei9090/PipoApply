@@ -6,7 +6,11 @@ export {
 } from "./adapters/generic";
 export { greenhouseAdapter } from "./adapters/greenhouse";
 export { leverAdapter } from "./adapters/lever";
-export { resolveWorkdayAutomationId, workdayAdapter } from "./adapters/workday";
+export {
+	resolveWorkdayAutomationId,
+	resolveWorkdayRepeaterIndex,
+	workdayAdapter,
+} from "./adapters/workday";
 export {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
@@ -40,6 +44,7 @@ export {
 	detectCaptchaOrLoginWall,
 	distillDom,
 	type GateDetectionResult,
+	readComboboxValue,
 } from "./domDistiller";
 export {
 	attachPdfFromBase64,
@@ -58,3 +63,9 @@ export {
 	type MutationWatcherHandle,
 } from "./mutationWatcher";
 export { normalizeLabel } from "./normalizeLabel";
+export {
+	createStepContinuationController,
+	type StepContinuationCheckInput,
+	type StepContinuationController,
+	type StepContinuationFillCompleteInput,
+} from "./stepContinuation";

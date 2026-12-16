@@ -1,9 +1,13 @@
 import {
 	type ResumeFilePayload,
+	computeFormStepSignature,
 	createMutationWatcher,
+	createStepContinuationController,
+	detectCaptchaOrLoginWall,
 	distillDom,
 	fillCombobox,
 	fillForm,
+	readComboboxValue,
 	setNativeValue,
 	watchForConfirmation,
 } from "../core/engine";
@@ -47,38 +51,15 @@ function focusElementBySelector(selector?: string): boolean {
 }
 
 function isComboboxElement(el: HTMLElement): boolean {
-	return el.getAttribute("role") === "combobox" || el.closest('[role="combobox"]') !== null;
+	return (
+		el.getAttribute("role") === "combobox" ||
+		el.getAttribute("aria-haspopup") === "listbox" ||
+		el.closest('[role="combobox"], button[aria-haspopup="listbox"]') !== null
+	);
 }
 
 function extractComboboxValue(el: HTMLElement): string {
-	const combobox =
-		el.getAttribute("role") === "combobox"
-			? el
-			: (el.closest<HTMLElement>('[role="combobox"]') ?? el);
-	const container =
-		combobox.closest<HTMLElement>(
-			'.select__control, [class*="select__control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"]',
-		) ??
-		combobox.parentElement?.parentElement ??
-		combobox.parentElement;
-
-	if (container) {
-		const singleValueEl = container.querySelector<HTMLElement>(
-			'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"]',
-		);
-		const singleValueText = singleValueEl?.textContent?.trim();
-		if (
-			singleValueText &&
-			!/^(?:select\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i.test(singleValueText)
-		) {
-			return singleValueText;
-		}
-	}
-
-	if (combobox instanceof HTMLInputElement) {
-		return combobox.value.trim();
-	}
-	return combobox.textContent?.trim() ?? "";
+	return readComboboxValue(el);
 }
 
 function extractElementValue(el: HTMLElement): string {
@@ -189,6 +170,7 @@ export function initContentScript(): void {
 	let isFilling = false;
 	let scanPushTimer: number | null = null;
 	let pendingEditedFieldId: string | undefined;
+	const stepContinuation = createStepContinuationController<FillFrameMessage>();
 
 	const findFieldForElement = (el: EventTarget | null): DetectedField | null => {
 		if (!(el instanceof HTMLElement)) return null;
@@ -311,7 +293,19 @@ export function initContentScript(): void {
 
 	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
 	if (document.body) {
-		createMutationWatcher(document.body, () => schedulePushScan());
+		createMutationWatcher(document.body, (event) => {
+			schedulePushScan();
+			const gate = detectCaptchaOrLoginWall(document);
+			const nextRequest = stepContinuation.shouldContinue({
+				currentSignature: event.currentSignature,
+				fieldCount: event.fieldCount,
+				isFilling,
+				hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
+			});
+			if (nextRequest) {
+				void handleFillFrame(nextRequest, false);
+			}
+		});
 	}
 
 	// Track focused text/textarea/number fields for the bottom-right pill's "Ask Pipo" button.
@@ -334,6 +328,7 @@ export function initContentScript(): void {
 		document,
 		() => window.location.href,
 		() => {
+			stepContinuation.pause();
 			const msg: UpdateApplicationStatusMessage = {
 				type: "UPDATE_APPLICATION_STATUS",
 				url: window.location.href,
@@ -346,13 +341,17 @@ export function initContentScript(): void {
 		{ isPaused: () => isFilling },
 	);
 
-	async function handleFillFrame(message: FillFrameMessage): Promise<FillCompleteMessage> {
+	async function handleFillFrame(
+		message: FillFrameMessage,
+		userInitiated = true,
+	): Promise<FillCompleteMessage> {
 		if (activeAbortController) {
 			activeAbortController.abort();
 		}
 		const controller = new AbortController();
 		activeAbortController = controller;
 		isFilling = true;
+		const preSignature = document.body ? computeFormStepSignature(document.body).signature : "";
 
 		try {
 			const [profile, dictionary, settings] = await Promise.all([
@@ -443,6 +442,19 @@ export function initContentScript(): void {
 				});
 			}
 
+			const postSignature = document.body
+				? computeFormStepSignature(document.body).signature
+				: preSignature;
+			stepContinuation.onFillComplete({
+				atsPlatform: preScan.atsPlatform,
+				userInitiated,
+				request: message,
+				cancelled: result.cancelled,
+				hasCaptcha: result.hasCaptcha,
+				preSignature,
+				postSignature,
+			});
+
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
@@ -500,10 +512,11 @@ export function initContentScript(): void {
 				return false;
 			}
 			case "FILL_FRAME": {
-				void handleFillFrame(message).then(sendResponse);
+				void handleFillFrame(message, true).then(sendResponse);
 				return true;
 			}
 			case "CANCEL_FILL": {
+				stepContinuation.pause();
 				if (activeAbortController) {
 					activeAbortController.abort();
 				}

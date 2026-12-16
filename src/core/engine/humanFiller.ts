@@ -248,12 +248,15 @@ export function attachPdfFromBase64(input: HTMLInputElement, fileData: ResumeFil
 export function resolveProfileValue(
 	canonicalKey: CanonicalFieldKey,
 	profile: CandidateProfile,
+	entryIndex = 0,
 ): string | null {
 	const p = profile.personal;
 	const w = profile.workAuthorization;
 	const d = profile.applicationDefaults;
-	const latestExp = profile.experience[0];
-	const latestEdu = profile.education[0];
+	const exp =
+		Number.isInteger(entryIndex) && entryIndex >= 0 ? profile.experience[entryIndex] : undefined;
+	const edu =
+		Number.isInteger(entryIndex) && entryIndex >= 0 ? profile.education[entryIndex] : undefined;
 	const eeo = profile.eeo;
 
 	switch (canonicalKey) {
@@ -313,15 +316,15 @@ export function resolveProfileValue(
 		case "referredBy":
 			return d.referredBy || null;
 		case "currentCompany":
-			return latestExp?.company || null;
+			return exp?.company || null;
 		case "currentTitle":
-			return latestExp?.title || null;
+			return exp?.title || null;
 		case "school":
-			return latestEdu?.school || null;
+			return edu?.school || null;
 		case "degree":
-			return latestEdu?.degree || null;
+			return edu?.degree || null;
 		case "fieldOfStudy":
-			return latestEdu?.fieldOfStudy || null;
+			return edu?.fieldOfStudy || null;
 		case "gender":
 			return eeo.gender || null;
 		case "raceEthnicity":
@@ -339,6 +342,145 @@ export function resolveProfileValue(
 
 function parseBooleanString(value: string): boolean {
 	return /^(true|yes|1|checked|agree)$/i.test(value.trim());
+}
+
+const MAX_REPEATER_ADD_CLICKS = 10;
+
+function isNodeVisible(el: Element): boolean {
+	if (el.hasAttribute("disabled")) return false;
+	let current: Element | null = el;
+	while (current) {
+		if (
+			current.hasAttribute("hidden") ||
+			current.getAttribute("aria-hidden") === "true" ||
+			(current as HTMLElement).style?.display === "none" ||
+			(current as HTMLElement).style?.visibility === "hidden"
+		) {
+			return false;
+		}
+		current = current.parentElement;
+	}
+	return true;
+}
+
+function countRenderedWorkdayRows(
+	section: Element,
+	prefix: "workExperience" | "education",
+): number {
+	const rowIndices = new Set<number>();
+	const fieldPattern = new RegExp(`^(?:input-\\d+-)?${prefix}-(\\d+)--`, "i");
+	const containerPattern = new RegExp(`^${prefix}-(\\d+)$`, "i");
+
+	for (const el of Array.from(
+		section.querySelectorAll(
+			'input, textarea, select, [role="combobox"], button[aria-haspopup="listbox"]',
+		),
+	)) {
+		if (!isNodeVisible(el)) continue;
+		for (const candidate of [el.getAttribute("id"), el.getAttribute("name")]) {
+			if (!candidate) continue;
+			const match = candidate.match(fieldPattern);
+			if (match?.[1]) {
+				rowIndices.add(Number.parseInt(match[1], 10));
+				break;
+			}
+		}
+	}
+
+	if (rowIndices.size === 0) {
+		for (const el of Array.from(section.querySelectorAll("[data-automation-id]"))) {
+			if (!isNodeVisible(el)) continue;
+			const aid = el.getAttribute("data-automation-id") ?? "";
+			const match = aid.match(containerPattern);
+			if (match?.[1]) {
+				rowIndices.add(Number.parseInt(match[1], 10));
+			}
+		}
+	}
+
+	return rowIndices.size;
+}
+
+function findVisibleWorkdayAddButton(section: Element): HTMLElement | null {
+	const buttons = Array.from(section.querySelectorAll<HTMLElement>('button, [role="button"]'));
+	for (const btn of buttons) {
+		if (!isNodeVisible(btn)) continue;
+		if (btn.getAttribute("aria-haspopup") === "listbox") continue;
+		const automationId = (btn.getAttribute("data-automation-id") ?? "").trim();
+		if (/^(?:add|add-button|addanother|add\s+another)$/i.test(automationId)) {
+			return btn;
+		}
+		const label = (btn.getAttribute("aria-label") ?? btn.textContent ?? "").trim();
+		if (/^add(?:\s+another)?(?:\s+(?:work\s+experience|education))?$/i.test(label)) {
+			return btn;
+		}
+	}
+	return null;
+}
+
+async function expandWorkdayRepeaters(
+	doc: Document,
+	profile: CandidateProfile,
+	delayRangeMs: [number, number],
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const specs: Array<{
+		selector: string;
+		prefix: "workExperience" | "education";
+		targetCount: number;
+	}> = [
+		{
+			selector: '[data-automation-id="workExperienceSection"]',
+			prefix: "workExperience",
+			targetCount: profile.experience.length,
+		},
+		{
+			selector: '[data-automation-id="educationSection"]',
+			prefix: "education",
+			targetCount: profile.education.length,
+		},
+	];
+
+	let expanded = false;
+
+	for (const spec of specs) {
+		if (signal?.aborted) break;
+		if (spec.targetCount <= 0) continue;
+
+		const section = doc.querySelector(spec.selector);
+		if (!section || !isNodeVisible(section)) continue;
+
+		let renderedCount = countRenderedWorkdayRows(section, spec.prefix);
+		let clicks = 0;
+
+		while (
+			renderedCount < spec.targetCount &&
+			clicks < MAX_REPEATER_ADD_CLICKS &&
+			!signal?.aborted
+		) {
+			const addBtn = findVisibleWorkdayAddButton(section);
+			if (!addBtn) break;
+
+			addBtn.click();
+			clicks += 1;
+
+			const waitMs = delayRangeMs[0] > 0 ? Math.min(delayRangeMs[0], 100) : 0;
+			if (waitMs > 0) {
+				await sleep(waitMs, signal);
+			} else {
+				await Promise.resolve();
+			}
+
+			const nextRenderedCount = countRenderedWorkdayRows(section, spec.prefix);
+			if (nextRenderedCount <= renderedCount) {
+				break;
+			}
+			renderedCount = nextRenderedCount;
+			expanded = true;
+		}
+	}
+
+	return expanded;
 }
 
 /**
@@ -411,8 +553,26 @@ export async function fillForm(
 		}
 	}
 
-	const summary = distillDom(doc, url, frameId);
+	let summary = distillDom(doc, url, frameId);
 	const adapter = detectAdapter(url, doc);
+
+	if (adapter.platform === "workday") {
+		const didExpand = await expandWorkdayRepeaters(doc, profile, delayRangeMs, signal);
+		if (signal?.aborted) {
+			return {
+				filledCount: 0,
+				totalCount: summary.fields.length,
+				missingFields: [],
+				cancelled: true,
+				hasCaptcha: summary.hasCaptcha,
+				outcomes: [],
+			};
+		}
+		if (didExpand) {
+			summary = distillDom(doc, url, frameId);
+		}
+	}
+
 	const outcomes: FieldFillOutcome[] = [];
 	const missingFields: DetectedField[] = [];
 	let filledCount = 0;
@@ -517,7 +677,8 @@ export async function fillForm(
 		} else {
 			const canonicalKey = adapter.resolveCanonicalKey(field);
 			if (canonicalKey) {
-				const profileVal = resolveProfileValue(canonicalKey, profile);
+				const repeaterIndex = adapter.resolveRepeaterIndex?.(field) ?? 0;
+				const profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
 				if (profileVal !== null) {
 					valueToApply = profileVal;
 					source = "profile";
