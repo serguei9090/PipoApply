@@ -35,6 +35,22 @@ try {
 		side_panel: {
 			default_path: "sidepanel.html",
 		},
+		commands: {
+			"fill-page": {
+				suggested_key: {
+					default: "Alt+Shift+F",
+					mac: "Alt+Shift+F",
+				},
+				description: "Autofill the current job application form",
+			},
+			"toggle-sidepanel": {
+				suggested_key: {
+					default: "Alt+Shift+P",
+					mac: "Alt+Shift+P",
+				},
+				description: "Open or toggle the PipoApply Side Panel",
+			},
+		},
 		background: {
 			service_worker: "background.js",
 		},

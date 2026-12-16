@@ -13,12 +13,14 @@ import {
 	greenhouseAdapter,
 	isComboboxElement,
 	matchDictionaryEntry,
+	normalizeLabel,
 	readComboboxValue,
 	readFieldValue,
 	readRadioGroupValue,
 	resolveProfileValue,
 	watchForConfirmation,
 } from "../../src/core/engine";
+import { normalizeLabel as normalizeLabelFromLeaf } from "../../src/core/engine/normalizeLabel";
 import {
 	type CandidateProfile,
 	CandidateProfileSchema,
@@ -637,15 +639,20 @@ describe("confirmationWatcher", () => {
 });
 
 describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
-	test("provides backward-compatible schema defaults for preferredName and applicationDefaults", () => {
+	test("provides safe empty/null schema defaults for preferredName and applicationDefaults", () => {
 		const parsed = CandidateProfileSchema.parse({});
 		expect(parsed.personal.preferredName).toBe("");
+		expect(parsed.personal.country).toBe("");
+		expect(parsed.workAuthorization.noticePeriod).toBe("");
+		expect(parsed.workAuthorization.authorizedInUS).toBeNull();
+		expect(parsed.workAuthorization.requiresSponsorship).toBeNull();
+		expect(parsed.workAuthorization.willingToRelocate).toBeNull();
 		expect(parsed.applicationDefaults).toEqual({
-			referralSource: "LinkedIn",
+			referralSource: "",
 			salaryExpectation: "",
-			underNonCompete: false,
-			previouslyEmployed: false,
-			referredBy: "N/A",
+			underNonCompete: null,
+			previouslyEmployed: null,
+			referredBy: "",
 		});
 	});
 
@@ -663,12 +670,12 @@ describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
 		});
 
 		expect(resolveProfileValue("preferredName", profile)).toBe("Cinthya");
-		expect(resolveProfileValue("location", profile)).toBe("Miami, FL, United States");
-		expect(resolveProfileValue("referralSource", profile)).toBe("LinkedIn");
+		expect(resolveProfileValue("location", profile)).toBe("Miami, FL");
+		expect(resolveProfileValue("referralSource", profile)).toBeNull();
 		expect(resolveProfileValue("salaryExpectation", profile)).toBe("$115,000");
-		expect(resolveProfileValue("underNonCompete", profile)).toBe("No");
-		expect(resolveProfileValue("previouslyEmployed", profile)).toBe("No");
-		expect(resolveProfileValue("referredBy", profile)).toBe("N/A");
+		expect(resolveProfileValue("underNonCompete", profile)).toBeNull();
+		expect(resolveProfileValue("previouslyEmployed", profile)).toBeNull();
+		expect(resolveProfileValue("referredBy", profile)).toBeNull();
 
 		const customized = CandidateProfileSchema.parse({
 			personal: {
@@ -737,6 +744,7 @@ describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
 				lastName: "Rodriguez",
 				city: "Miami",
 				state: "FL",
+				country: "United States",
 			},
 			applicationDefaults: {
 				referralSource: "LinkedIn",
@@ -1008,5 +1016,36 @@ describe("shared field value helpers (domDistiller)", () => {
 		expect(scannedRoleChecked?.filled).toBe(true);
 		expect(scannedRoleUnchecked?.currentValue).toBe("");
 		expect(scannedRoleUnchecked?.filled).toBe(false);
+	});
+});
+
+describe("normalizeLabel", () => {
+	test("replaces inline asterisks with spaces to separate tokens", () => {
+		expect(normalizeLabel("Years*of*Experience")).toBe("years of experience");
+		expect(normalizeLabel("First*Name")).toBe("first name");
+	});
+
+	test("strips trailing and leading asterisks cleanly", () => {
+		expect(normalizeLabel("Full Name *")).toBe("full name");
+		expect(normalizeLabel("Email*")).toBe("email");
+		expect(normalizeLabel("*Required Field*")).toBe("required field");
+	});
+
+	test("replaces punctuation with spaces and handles punctuation-only labels", () => {
+		expect(normalizeLabel("What's your salary expectation ($/yr)?")).toBe(
+			"what s your salary expectation yr",
+		);
+		expect(normalizeLabel("LinkedIn URL (https://...)")).toBe("linkedin url https");
+		expect(normalizeLabel("*** --- ??? !!!")).toBe("");
+	});
+
+	test("collapses whitespace, lowercases, and handles empty strings", () => {
+		expect(normalizeLabel("  First\t\n  Name   ")).toBe("first name");
+		expect(normalizeLabel("   ")).toBe("");
+		expect(normalizeLabel("")).toBe("");
+	});
+
+	test("re-exports the same leaf function from the engine barrel", () => {
+		expect(normalizeLabel).toBe(normalizeLabelFromLeaf);
 	});
 });

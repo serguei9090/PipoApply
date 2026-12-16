@@ -1,15 +1,18 @@
 import { Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog, PageHeader, applyDocumentTheme } from "../../../components/common";
 import { Button, Card, Select, Switch, Toast } from "../../../components/ui";
 import type { ExtensionSettings, ThemeMode } from "../../../core/schema";
-import { blobVault, localStore } from "../../../core/storage";
+import { type QuarantineSnapshot, blobVault, localStore } from "../../../core/storage";
 import { JsonBackupPanel } from "./JsonBackupPanel";
+import { QuarantineRecoverySection } from "./QuarantineRecovery";
 
 export interface SettingsViewProps {
 	settings: ExtensionSettings;
 	onSettingsChange: (next: ExtensionSettings) => void;
 	onDataReloaded: () => Promise<void>;
+	quarantines?: QuarantineSnapshot[];
+	onQuarantinesChanged?: () => Promise<void>;
 }
 
 const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
@@ -18,9 +21,29 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
 	{ value: "dark", label: "Dark Mode" },
 ];
 
-export function SettingsView({ settings, onSettingsChange, onDataReloaded }: SettingsViewProps) {
+export function SettingsView({
+	settings,
+	onSettingsChange,
+	onDataReloaded,
+	quarantines: controlledQuarantines,
+	onQuarantinesChanged,
+}: SettingsViewProps) {
 	const [confirmClear, setConfirmClear] = useState(false);
 	const [toast, setToast] = useState<string | null>(null);
+	const [localQuarantines, setLocalQuarantines] = useState<QuarantineSnapshot[]>([]);
+
+	const refreshLocalQuarantines = useCallback(async () => {
+		const list = await localStore.listQuarantines();
+		setLocalQuarantines(list);
+	}, []);
+
+	useEffect(() => {
+		if (controlledQuarantines !== undefined) return;
+		void refreshLocalQuarantines();
+	}, [controlledQuarantines, refreshLocalQuarantines]);
+
+	const activeQuarantines = controlledQuarantines ?? localQuarantines;
+	const handleQuarantinesChanged = onQuarantinesChanged ?? refreshLocalQuarantines;
 
 	const updateSettings = async (patch: Partial<ExtensionSettings>) => {
 		const next: ExtensionSettings = { ...settings, ...patch };
@@ -37,6 +60,7 @@ export function SettingsView({ settings, onSettingsChange, onDataReloaded }: Set
 		await blobVault.clear();
 		setConfirmClear(false);
 		await onDataReloaded();
+		await handleQuarantinesChanged();
 		setToast("All local PipoApply data cleared.");
 	};
 
@@ -48,6 +72,12 @@ export function SettingsView({ settings, onSettingsChange, onDataReloaded }: Set
 			/>
 
 			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
+
+			<QuarantineRecoverySection
+				quarantines={activeQuarantines}
+				onQuarantinesChanged={handleQuarantinesChanged}
+				onStatusMessage={setToast}
+			/>
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Appearance & Behavior</h2>}>
 				<div className="space-y-4">

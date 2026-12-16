@@ -3,6 +3,11 @@
 	"version": "0.1.0",
 	"private": true,
 	"type": "module",
+	"packageManager": "bun@1.4.5",
+	"engines": {
+		"bun": ">=1.4.5",
+		"node": ">=22.0.0"
+	},
 	"description": "Local-first MV3 Chrome extension for job application autofill, multi-resume vault, and history tracking.",
 	"scripts": {
 		"dev": "vite",

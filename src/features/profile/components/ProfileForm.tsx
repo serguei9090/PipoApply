@@ -14,8 +14,8 @@ import {
 	Button,
 	Card,
 	Input,
+	NullableBooleanField,
 	Select,
-	Switch,
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
@@ -281,6 +281,7 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 						label="Country"
 						value={draft.personal.country}
 						onChange={(e) => updatePersonal({ country: e.target.value })}
+						placeholder="United States"
 					/>
 					<Input
 						label="Postal Code"
@@ -318,24 +319,25 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 				}
 			>
 				<div className="space-y-4">
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<Switch
-							variant="card"
+					<div className="grid grid-cols-1 gap-3">
+						<NullableBooleanField
 							label="Authorized to work in the US"
-							checked={draft.workAuthorization.authorizedInUS}
-							onChange={(checked) => updateWorkAuth({ authorizedInUS: checked })}
+							description="Leave as Not set to skip work-authorization questions during autofill."
+							required
+							value={draft.workAuthorization.authorizedInUS}
+							onChange={(next) => updateWorkAuth({ authorizedInUS: next })}
 						/>
-						<Switch
-							variant="card"
+						<NullableBooleanField
 							label="Requires visa sponsorship"
-							checked={draft.workAuthorization.requiresSponsorship}
-							onChange={(checked) => updateWorkAuth({ requiresSponsorship: checked })}
+							description="Leave as Not set to skip sponsorship questions during autofill."
+							required
+							value={draft.workAuthorization.requiresSponsorship}
+							onChange={(next) => updateWorkAuth({ requiresSponsorship: next })}
 						/>
-						<Switch
-							variant="card"
+						<NullableBooleanField
 							label="Willing to relocate"
-							checked={draft.workAuthorization.willingToRelocate}
-							onChange={(checked) => updateWorkAuth({ willingToRelocate: checked })}
+							value={draft.workAuthorization.willingToRelocate}
+							onChange={(next) => updateWorkAuth({ willingToRelocate: next })}
 						/>
 					</div>
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -388,18 +390,16 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 							placeholder="N/A"
 						/>
 					</div>
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<Switch
-							variant="card"
+					<div className="grid grid-cols-1 gap-3">
+						<NullableBooleanField
 							label="Under a non-compete agreement"
-							checked={draft.applicationDefaults.underNonCompete}
-							onChange={(checked) => updateAppDefaults({ underNonCompete: checked })}
+							value={draft.applicationDefaults.underNonCompete}
+							onChange={(next) => updateAppDefaults({ underNonCompete: next })}
 						/>
-						<Switch
-							variant="card"
+						<NullableBooleanField
 							label="Previously employed by company"
-							checked={draft.applicationDefaults.previouslyEmployed}
-							onChange={(checked) => updateAppDefaults({ previouslyEmployed: checked })}
+							value={draft.applicationDefaults.previouslyEmployed}
+							onChange={(next) => updateAppDefaults({ previouslyEmployed: next })}
 						/>
 					</div>
 				</div>
