@@ -214,11 +214,27 @@ export function SidePanelApp() {
 		chrome.storage?.onChanged?.addListener(onStorageChanged);
 		chrome.tabs?.onActivated?.addListener(onTabActivated);
 		chrome.tabs?.onUpdated?.addListener(onTabUpdated);
+
+		let sidePanelPort: chrome.runtime.Port | null = null;
+		if (typeof chrome.runtime?.connect === "function") {
+			try {
+				sidePanelPort = chrome.runtime.connect({ name: "pipoapply-sidepanel" });
+				sidePanelPort.onMessage.addListener((msg: { type?: string }) => {
+					if (msg?.type === "CLOSE_SIDEPANEL") {
+						window.close();
+					}
+				});
+			} catch {
+				sidePanelPort = null;
+			}
+		}
+
 		return () => {
 			chrome.runtime?.onMessage?.removeListener(onMessage);
 			chrome.storage?.onChanged?.removeListener(onStorageChanged);
 			chrome.tabs?.onActivated?.removeListener(onTabActivated);
 			chrome.tabs?.onUpdated?.removeListener(onTabUpdated);
+			sidePanelPort?.disconnect();
 		};
 	}, [loadStores, scanActiveTab]);
 

@@ -3,6 +3,8 @@ import type { CanonicalFieldKey } from "./adapters/types";
 import { fillCombobox } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
+import { applyFieldHighlights, clearFieldHighlights } from "./fieldHighlights";
+import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
 
 export interface ResumeFilePayload {
 	fileName: string;
@@ -34,6 +36,8 @@ export interface FillFormOptions {
 	comboboxTimeoutMs?: number;
 	signal?: AbortSignal;
 	frameId?: number;
+	applyHighlights?: boolean;
+	scrollToFirstMissing?: boolean;
 	onProgress?: (event: FillProgressEvent) => void;
 }
 
@@ -44,6 +48,7 @@ export interface FillFormResult {
 	cancelled: boolean;
 	hasCaptcha: boolean;
 	outcomes: FieldFillOutcome[];
+	undoSnapshots: FieldUndoSnapshot[];
 }
 
 function getWindow(el: Element): Window & typeof globalThis {
@@ -360,8 +365,14 @@ export async function fillForm(
 		comboboxTimeoutMs = 1500,
 		signal,
 		frameId = 0,
+		applyHighlights = true,
+		scrollToFirstMissing = true,
 		onProgress,
 	} = options;
+
+	if (applyHighlights) {
+		clearFieldHighlights(doc);
+	}
 
 	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
 	// locate the attached filename text directly (class-name-agnostic) and click its nearby remove button.
@@ -415,20 +426,46 @@ export async function fillForm(
 	const adapter = detectAdapter(url, doc);
 	const outcomes: FieldFillOutcome[] = [];
 	const missingFields: DetectedField[] = [];
+	const undoSnapshots: FieldUndoSnapshot[] = [];
+	const filledSelectors: string[] = [];
 	let filledCount = 0;
 	let completed = 0;
 	const total = summary.fields.length;
 
+	const finalizeResult = (cancelled: boolean): FillFormResult => {
+		if (applyHighlights && (filledSelectors.length > 0 || missingFields.length > 0)) {
+			applyFieldHighlights(doc, {
+				filledSelectors,
+				missingSelectors: missingFields.map((f) => f.selector),
+			});
+		}
+		if (scrollToFirstMissing && !cancelled && missingFields.length > 0) {
+			const firstMissing = missingFields[0];
+			if (firstMissing?.selector) {
+				try {
+					const targetEl = doc.querySelector<HTMLElement>(firstMissing.selector);
+					if (targetEl && typeof targetEl.scrollIntoView === "function") {
+						targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+					}
+				} catch {
+					// Ignore invalid selector or unsupported scrollIntoView
+				}
+			}
+		}
+		return {
+			filledCount,
+			totalCount: total,
+			missingFields,
+			cancelled,
+			hasCaptcha: summary.hasCaptcha,
+			outcomes,
+			undoSnapshots,
+		};
+	};
+
 	for (const field of summary.fields) {
 		if (signal?.aborted) {
-			return {
-				filledCount,
-				totalCount: total,
-				missingFields,
-				cancelled: true,
-				hasCaptcha: summary.hasCaptcha,
-				outcomes,
-			};
+			return finalizeResult(true);
 		}
 
 		onProgress?.({ completed, total, currentLabel: field.label || field.name });
@@ -466,9 +503,12 @@ export async function fillForm(
 				canonicalKey === "resumeFile" ? resumeFile : isCoverLetter ? coverLetterFile : null;
 
 			if (targetPayload) {
+				const snapshot = captureFieldSnapshot(doc, field, el);
 				const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal);
 				if (fileRes === "attached") {
 					filledCount += 1;
+					undoSnapshots.push(snapshot);
+					filledSelectors.push(field.selector);
 					outcomes.push({
 						fieldId: field.fieldId,
 						label: field.label,
@@ -543,6 +583,7 @@ export async function fillForm(
 		}
 
 		// 3. Dispatch field-kind-specific fill
+		const snapshot = captureFieldSnapshot(doc, field, el);
 		if (field.kind === "combobox") {
 			const res = await fillCombobox(el as HTMLElement, valueToApply, {
 				timeoutMs: comboboxTimeoutMs,
@@ -550,17 +591,12 @@ export async function fillForm(
 				signal,
 			});
 			if (res.status === "cancelled") {
-				return {
-					filledCount,
-					totalCount: total,
-					missingFields,
-					cancelled: true,
-					hasCaptcha: summary.hasCaptcha,
-					outcomes,
-				};
+				return finalizeResult(true);
 			}
 			if (res.status === "filled") {
 				filledCount += 1;
+				undoSnapshots.push(snapshot);
+				filledSelectors.push(field.selector);
 				outcomes.push({
 					fieldId: field.fieldId,
 					label: field.label,
@@ -581,6 +617,8 @@ export async function fillForm(
 			const applied = selectBestOption(el as HTMLSelectElement, valueToApply);
 			if (applied) {
 				filledCount += 1;
+				undoSnapshots.push(snapshot);
+				filledSelectors.push(field.selector);
 				outcomes.push({
 					fieldId: field.fieldId,
 					label: field.label,
@@ -601,6 +639,8 @@ export async function fillForm(
 			const applied = selectRadioOption(doc, field.name, valueToApply);
 			if (applied) {
 				filledCount += 1;
+				undoSnapshots.push(snapshot);
+				filledSelectors.push(field.selector);
 				outcomes.push({
 					fieldId: field.fieldId,
 					label: field.label,
@@ -640,6 +680,8 @@ export async function fillForm(
 				}
 			}
 			filledCount += 1;
+			undoSnapshots.push(snapshot);
+			filledSelectors.push(field.selector);
 			outcomes.push({
 				fieldId: field.fieldId,
 				label: field.label,
@@ -650,6 +692,8 @@ export async function fillForm(
 		} else {
 			setNativeValue(el as HTMLInputElement | HTMLTextAreaElement, valueToApply);
 			filledCount += 1;
+			undoSnapshots.push(snapshot);
+			filledSelectors.push(field.selector);
 			outcomes.push({
 				fieldId: field.fieldId,
 				label: field.label,
@@ -667,12 +711,5 @@ export async function fillForm(
 		}
 	}
 
-	return {
-		filledCount,
-		totalCount: total,
-		missingFields,
-		cancelled: Boolean(signal?.aborted),
-		hasCaptcha: summary.hasCaptcha,
-		outcomes,
-	};
+	return finalizeResult(Boolean(signal?.aborted));
 }
