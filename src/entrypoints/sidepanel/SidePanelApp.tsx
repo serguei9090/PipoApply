@@ -23,6 +23,7 @@ import type { PipoMessage } from "../../core/messaging/protocol";
 import type {
 	CandidateProfile,
 	DetectedField,
+	DictionaryEntry,
 	DictionaryFieldType,
 	ExtensionSettings,
 	FrameScanSummary,
@@ -65,7 +66,7 @@ function isBuiltinHost(rawUrl: string): boolean {
 
 export function SidePanelApp() {
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
-	const [dictionaryCount, setDictionaryCount] = useState(0);
+	const [dictionaryEntries, setDictionaryEntries] = useState<DictionaryEntry[]>([]);
 	const [history, setHistory] = useState<HistoryStore | null>(null);
 	const [settings, setSettings] = useState<ExtensionSettings | null>(null);
 	const [tabId, setTabId] = useState<number | null>(null);
@@ -94,7 +95,7 @@ export function SidePanelApp() {
 			localStore.getSettings(),
 		]);
 		setProfile(p);
-		setDictionaryCount(d.entries.length);
+		setDictionaryEntries(d.entries);
 		setHistory(h);
 		setSettings(s);
 		applyDocumentTheme(s.theme);
@@ -348,10 +349,9 @@ export function SidePanelApp() {
 			const aiRes = (await chrome.runtime.sendMessage({
 				type: "ASK_AI_DRAFT",
 				fieldId: field.fieldId,
-				question: field.label || field.name || field.fieldId,
-				jobRole: scan?.role ?? "",
-				jobCompany: scan?.company ?? "",
-				variantId: activeVariant?.id ?? null,
+				label: field.label || field.name || field.fieldId,
+				jobTitle: scan?.role ?? "",
+				company: scan?.company ?? "",
 			})) as { ok?: boolean; text?: string; error?: string } | undefined;
 
 			if (!aiRes?.ok || !aiRes.text) {
@@ -423,17 +423,19 @@ export function SidePanelApp() {
 
 			const saveRes = (await chrome.runtime.sendMessage({
 				type: "SAVE_DICTIONARY_ENTRY",
-				questionLabel: field.label || field.name || field.fieldId,
-				answer: liveValue,
+				label: field.label || field.name || field.fieldId,
+				answerValue: liveValue,
 				fieldType: fieldTypeMap[field.kind] ?? "text",
-			})) as { ok?: boolean } | undefined;
+			})) as { ok?: boolean; error?: string } | undefined;
 
 			if (saveRes?.ok) {
 				await loadStores();
 				setToast({ message: "Saved answer to Dictionary.", variant: "success" });
 				return { ok: true };
 			}
-			return { ok: false, error: "Failed to save to Dictionary." };
+			const errMsg = saveRes?.error ?? "Failed to save to Dictionary.";
+			setToast({ message: errMsg, variant: "danger" });
+			return { ok: false, error: errMsg };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Failed to save to Dictionary.";
 			setToast({ message: msg, variant: "danger" });
@@ -561,7 +563,7 @@ export function SidePanelApp() {
 					leftIcon={<BookOpen className="h-3.5 w-3.5" />}
 					onClick={() => handleOpenDashboard("dictionary")}
 				>
-					Dictionary ({dictionaryCount} saved)
+					Dictionary ({dictionaryEntries.length} saved)
 				</Button>
 
 				<div className="space-y-2">
@@ -611,6 +613,7 @@ export function SidePanelApp() {
 				<FieldAssistantCard
 					fields={scan?.fields ?? missingFields}
 					company={scan?.company}
+					dictionaryEntries={dictionaryEntries}
 					onFocusField={(field) => void handleFocusField(field)}
 					onAskPipo={handleAskPipoField}
 					onSaveField={handleSaveFieldToDictionary}

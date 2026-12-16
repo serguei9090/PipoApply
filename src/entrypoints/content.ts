@@ -167,15 +167,25 @@ export function initContentScript(): void {
 
 	const pushScanToSidePanel = () => {
 		if (isFilling) return;
+		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
 		const summary = distillDom(document, window.location.href, 0);
 		lastScannedFields = summary.fields;
+		const filledCount = summary.fields.filter((f) => f.filled).length;
+		const missing = summary.fields.filter((f) => f.required && !f.filled);
+		if (summary.fields.length > 0) {
+			overlay.updateFillStatus(filledCount, summary.fields.length, missing);
+		}
 		const response: ScanResultMessage = {
 			type: "SCAN_RESULT",
 			summary,
 		};
-		void chrome.runtime.sendMessage(response).catch(() => {
-			// Ignore if side panel / background is not listening.
-		});
+		try {
+			void chrome.runtime.sendMessage(response).catch(() => {
+				// Ignore if side panel / background is not listening.
+			});
+		} catch {
+			// Ignore if extension context was invalidated after reload.
+		}
 	};
 
 	const schedulePushScan = () => {

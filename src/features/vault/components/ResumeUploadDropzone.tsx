@@ -1,4 +1,4 @@
-import { FileUp, Sparkles } from "lucide-react";
+import { FileUp, Loader2, Sparkles } from "lucide-react";
 import { type DragEvent, useRef, useState } from "react";
 import { Button } from "../../../components/ui";
 
@@ -41,10 +41,20 @@ export function ResumeUploadDropzone({
 					: "border-border-strong bg-surface hover:border-brand/60"
 			}`}
 		>
-			<div className="mb-2 flex h-10 w-10 items-center justify-center rounded-[var(--radius-full)] bg-brand-soft text-brand">
-				<FileUp className="h-5 w-5" />
+			<div
+				className={`mb-2 flex h-10 w-10 items-center justify-center rounded-[var(--radius-full)] ${
+					loading ? "bg-[var(--color-ai-soft)] text-[var(--color-ai)]" : "bg-brand-soft text-brand"
+				}`}
+			>
+				{loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <FileUp className="h-5 w-5" />}
 			</div>
-			<p className="text-sm font-medium text-ink">Drop a resume (.pdf or .md) here</p>
+			<p className="text-sm font-medium text-ink">
+				{loading
+					? enhanceWithAi
+						? "Parsing & enhancing resume with AI..."
+						: "Parsing resume..."
+					: "Drop a resume (.pdf or .md) here"}
+			</p>
 			<p className="mt-1 text-xs text-ink-muted">
 				PDFs are parsed locally with pdfjs-dist and stored in IndexedDB (max 15 MB).
 			</p>
@@ -64,6 +74,7 @@ export function ResumeUploadDropzone({
 					variant="secondary"
 					size="sm"
 					disabled={loading}
+					leftIcon={loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : undefined}
 					onClick={() => inputRef.current?.click()}
 				>
 					{loading ? "Parsing..." : "Choose File"}
