@@ -318,6 +318,8 @@ function makeScanResult(overrides: Partial<ScanResultMessage["summary"]> = {}): 
 			requiredCount: 3,
 			hasFileInput: true,
 			hasCaptcha: false,
+			hasLoginWall: false,
+			gateReasons: [],
 			fields: [],
 			...overrides,
 		},
@@ -333,6 +335,8 @@ function makeFillComplete(overrides: Partial<FillCompleteMessage> = {}): FillCom
 		missingFields: [],
 		cancelled: false,
 		hasCaptcha: false,
+		hasLoginWall: false,
+		blockedByGate: false,
 		...overrides,
 	};
 }

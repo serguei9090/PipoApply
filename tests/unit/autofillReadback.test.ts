@@ -465,6 +465,8 @@ describe("protocol schema, history logging gating, and SidePanelApp toast consol
 			completionStatus: "complete",
 			cancelled: false,
 			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
 		};
 
 		// Verified complete -> success

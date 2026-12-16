@@ -269,6 +269,8 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 				requiredCount: 0,
 				hasFileInput: false,
 				hasCaptcha: false,
+				hasLoginWall: false,
+				gateReasons: [],
 				fields: [],
 			},
 		};
@@ -319,6 +321,8 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 			requiredCount: 0,
 			hasFileInput: false,
 			hasCaptcha: false,
+			hasLoginWall: false,
+			gateReasons: [],
 			fields: [],
 		},
 	};

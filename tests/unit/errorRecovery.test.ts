@@ -58,6 +58,8 @@ describe("FillCompleteMessageSchema & toast warnings", () => {
 			warnings: ["Resume PDF blob not found in local vault."],
 			cancelled: false,
 			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
 		};
 
 		const toast = buildFillCompleteToast(msg);
@@ -76,6 +78,8 @@ describe("FillCompleteMessageSchema & toast warnings", () => {
 			warnings: [],
 			cancelled: false,
 			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
 		};
 
 		const toast = buildFillCompleteToast(msg);

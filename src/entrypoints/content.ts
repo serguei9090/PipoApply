@@ -154,7 +154,7 @@ export function initContentScript(): void {
 			summary.fields.length,
 			attention.missingRequiredFields,
 			attention.uncertainFields,
-			{ hasCaptcha: summary.hasCaptcha },
+			{ hasCaptcha: summary.hasCaptcha || summary.hasLoginWall },
 		);
 	};
 
@@ -470,6 +470,34 @@ export function initContentScript(): void {
 			const frameId = message.frameId ?? currentFrameId;
 			const preScan = distillDom(document, window.location.href, frameId);
 			lastScannedFields = preScan.fields;
+
+			if (preScan.hasCaptcha || preScan.hasLoginWall) {
+				const attention = getAttentionSummary(preScan.fields);
+				syncOverlayFromSummary(preScan);
+				stepContinuation.pause();
+				const blockedMsg: FillCompleteMessage = {
+					type: "FILL_COMPLETE",
+					tabId: message.tabId,
+					fillRunId,
+					frameId,
+					filledCount: 0,
+					totalCount: preScan.fieldCount,
+					missingFields: attention.missingRequiredFields,
+					outcomes: [],
+					summary: preScan,
+					truncatedFields: [],
+					completionStatus: "blocked_captcha",
+					cancelled: false,
+					hasCaptcha: preScan.hasCaptcha,
+					hasLoginWall: preScan.hasLoginWall,
+					blockedByGate: true,
+				};
+				void chrome.runtime.sendMessage(blockedMsg).catch(() => {
+					// Ignore when side panel is closed.
+				});
+				return blockedMsg;
+			}
+
 			const fieldKeyById = new Map<string, string>();
 			for (const field of preScan.fields) {
 				fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
@@ -620,7 +648,7 @@ export function initContentScript(): void {
 				userInitiated,
 				request: message,
 				cancelled: result.cancelled,
-				hasCaptcha: result.hasCaptcha,
+				hasCaptcha: result.hasCaptcha || postScan.hasLoginWall,
 				preSignature,
 				postSignature,
 			});
@@ -640,6 +668,8 @@ export function initContentScript(): void {
 				warnings: warnings.length > 0 ? warnings : undefined,
 				cancelled: result.cancelled,
 				hasCaptcha: result.hasCaptcha,
+				hasLoginWall: postScan.hasLoginWall,
+				blockedByGate: false,
 			};
 
 			void chrome.runtime.sendMessage(completeMsg).catch(() => {
@@ -661,6 +691,8 @@ export function initContentScript(): void {
 				completionStatus: "empty",
 				cancelled: false,
 				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
 				error: err instanceof Error ? err.message : "Failed to fill form.",
 			};
 		} finally {

@@ -1,0 +1,623 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Window } from "happy-dom";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import { distillDom } from "../../src/core/engine/domDistiller";
+import {
+	type FillCompleteMessage,
+	FillCompleteMessageSchema,
+	type PipoMessage,
+} from "../../src/core/messaging/protocol";
+import {
+	CandidateProfileSchema,
+	type DetectedField,
+	DetectedFieldSchema,
+	DictionaryStoreSchema,
+	ExtensionSettingsSchema,
+	type FrameScanSummary,
+	FrameScanSummarySchema,
+	HistoryStoreSchema,
+} from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
+import { SidePanelApp, buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
+
+type RuntimeMessageListener = (
+	message: PipoMessage,
+	sender?: chrome.runtime.MessageSender,
+	sendResponse?: (response?: unknown) => void,
+) => unknown;
+
+function makeField(overrides: Partial<DetectedField> = {}): DetectedField {
+	return DetectedFieldSchema.parse({
+		fieldId: "f-0-1",
+		frameId: 0,
+		label: "Resume",
+		name: "resume",
+		id: "resume",
+		kind: "file",
+		required: true,
+		filled: false,
+		selector: "#resume",
+		...overrides,
+	});
+}
+
+function makeSummary(overrides: Partial<FrameScanSummary> = {}): FrameScanSummary {
+	return FrameScanSummarySchema.parse({
+		frameId: 0,
+		url: "https://boards.greenhouse.io/stripe/jobs/123",
+		atsPlatform: "greenhouse",
+		company: "Stripe",
+		role: "Senior Product Engineer",
+		jobKey: "greenhouse:stripe/123",
+		fieldCount: 1,
+		requiredCount: 1,
+		hasFileInput: true,
+		hasCaptcha: false,
+		hasLoginWall: false,
+		gateReasons: [],
+		fields: [makeField()],
+		...overrides,
+	});
+}
+
+function findButtonByText(container: HTMLElement, text: string): HTMLButtonElement {
+	const buttons = Array.from(container.querySelectorAll("button"));
+	const button = buttons.find((el) => el.textContent?.trim() === text);
+	if (!button) {
+		const available = buttons.map((b) => b.textContent?.trim()).join(", ");
+		throw new Error(`Button "${text}" not found. Available: ${available}`);
+	}
+	return button;
+}
+
+async function flushMicrotasks() {
+	await act(async () => {
+		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+}
+
+describe("distillDom split gate detection (hasCaptcha, hasLoginWall, gateReasons)", () => {
+	it("sets hasCaptcha: true and hasLoginWall: false for reCAPTCHA", () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/stripe/jobs/123" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<input type="text" name="first_name" />
+					<div class="g-recaptcha" data-sitekey="site-key"></div>
+				</form>
+			</body></html>
+		`);
+		const summary = distillDom(
+			win.document as unknown as Document,
+			"https://boards.greenhouse.io/stripe/jobs/123",
+		);
+		expect(summary.hasCaptcha).toBe(true);
+		expect(summary.hasLoginWall).toBe(false);
+		expect(summary.gateReasons).toEqual(["recaptcha"]);
+	});
+
+	it("sets hasCaptcha: true and hasLoginWall: false for hCaptcha", () => {
+		const win = new Window({ url: "https://jobs.lever.co/acme/123/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<input type="text" name="name" />
+					<div class="h-captcha" data-sitekey="site-key"></div>
+				</form>
+			</body></html>
+		`);
+		const summary = distillDom(
+			win.document as unknown as Document,
+			"https://jobs.lever.co/acme/123/apply",
+		);
+		expect(summary.hasCaptcha).toBe(true);
+		expect(summary.hasLoginWall).toBe(false);
+		expect(summary.gateReasons).toEqual(["hcaptcha"]);
+	});
+
+	it("sets hasCaptcha: true and hasLoginWall: false for Cloudflare Turnstile", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<input type="text" name="name" />
+					<div class="cf-turnstile" data-sitekey="abc"></div>
+				</form>
+			</body></html>
+		`);
+		const summary = distillDom(win.document as unknown as Document, "https://example.com/apply");
+		expect(summary.hasCaptcha).toBe(true);
+		expect(summary.hasLoginWall).toBe(false);
+		expect(summary.gateReasons).toEqual(["turnstile"]);
+	});
+
+	it("sets hasLoginWall: true and hasCaptcha: false on a password login page without a file input", () => {
+		const win = new Window({ url: "https://acme.wd5.myworkdayjobs.com/login" });
+		win.document.write(`
+			<html><body>
+				<h1>Sign In</h1>
+				<form>
+					<label for="email">Email Address</label>
+					<input id="email" type="email" name="email" />
+					<label for="password">Password</label>
+					<input id="password" type="password" name="password" />
+					<button type="submit">Sign In</button>
+				</form>
+			</body></html>
+		`);
+		const summary = distillDom(
+			win.document as unknown as Document,
+			"https://acme.wd5.myworkdayjobs.com/login",
+		);
+		expect(summary.hasLoginWall).toBe(true);
+		expect(summary.hasCaptcha).toBe(false);
+		expect(summary.gateReasons).toEqual(["login_wall"]);
+	});
+
+	it("preserves both hasCaptcha and hasLoginWall when both gates appear together", () => {
+		const win = new Window({ url: "https://acme.wd5.myworkdayjobs.com/login" });
+		win.document.write(`
+			<html><body>
+				<h1>Log In</h1>
+				<form>
+					<input type="email" name="email" />
+					<input type="password" name="password" />
+					<div class="g-recaptcha" data-sitekey="abc"></div>
+				</form>
+			</body></html>
+		`);
+		const summary = distillDom(
+			win.document as unknown as Document,
+			"https://acme.wd5.myworkdayjobs.com/login",
+		);
+		expect(summary.hasCaptcha).toBe(true);
+		expect(summary.hasLoginWall).toBe(true);
+		expect(summary.gateReasons).toEqual(["recaptcha", "login_wall"]);
+	});
+
+	it("sets both gate flags false and empty gateReasons on an ungated form", () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/stripe/jobs/123" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<input type="text" name="first_name" />
+					<input type="file" name="resume" />
+				</form>
+			</body></html>
+		`);
+		const summary = distillDom(
+			win.document as unknown as Document,
+			"https://boards.greenhouse.io/stripe/jobs/123",
+		);
+		expect(summary.hasCaptcha).toBe(false);
+		expect(summary.hasLoginWall).toBe(false);
+		expect(summary.gateReasons).toEqual([]);
+	});
+});
+
+describe("FillCompleteMessageSchema gate fields & toast formatting", () => {
+	it("parses hasLoginWall and blockedByGate with false defaults", () => {
+		const defaulted = FillCompleteMessageSchema.parse({
+			type: "FILL_COMPLETE",
+			filledCount: 3,
+			totalCount: 3,
+		});
+		expect(defaulted.hasCaptcha).toBe(false);
+		expect(defaulted.hasLoginWall).toBe(false);
+		expect(defaulted.blockedByGate).toBe(false);
+
+		const blocked = FillCompleteMessageSchema.parse({
+			type: "FILL_COMPLETE",
+			filledCount: 0,
+			totalCount: 4,
+			hasCaptcha: false,
+			hasLoginWall: true,
+			blockedByGate: true,
+			completionStatus: "blocked_captcha",
+		});
+		expect(blocked.hasLoginWall).toBe(true);
+		expect(blocked.blockedByGate).toBe(true);
+
+		const toast = buildFillCompleteToast(blocked);
+		expect(toast.variant).toBe("warning");
+		expect(toast.message).toContain("Sign-in required");
+		expect(toast.shouldReloadStores).toBe(false);
+	});
+});
+
+describe("content script FILL_FRAME gate blocking", () => {
+	const originalGlobals = {
+		window: globalThis.window,
+		document: globalThis.document,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
+		HTMLSelectElement: globalThis.HTMLSelectElement,
+		MutationObserver: globalThis.MutationObserver,
+		CSS: globalThis.CSS,
+		chrome: (globalThis as Record<string, unknown>).chrome,
+	};
+
+	const originalLocalStore = {
+		getProfile: localStore.getProfile,
+		getDictionary: localStore.getDictionary,
+		getSettings: localStore.getSettings,
+	};
+
+	afterEach(() => {
+		globalThis.window = originalGlobals.window;
+		globalThis.document = originalGlobals.document;
+		globalThis.HTMLElement = originalGlobals.HTMLElement;
+		globalThis.HTMLInputElement = originalGlobals.HTMLInputElement;
+		globalThis.HTMLTextAreaElement = originalGlobals.HTMLTextAreaElement;
+		globalThis.HTMLSelectElement = originalGlobals.HTMLSelectElement;
+		globalThis.MutationObserver = originalGlobals.MutationObserver;
+		globalThis.CSS = originalGlobals.CSS;
+		(globalThis as Record<string, unknown>).chrome = originalGlobals.chrome;
+		localStore.getProfile = originalLocalStore.getProfile;
+		localStore.getDictionary = originalLocalStore.getDictionary;
+		localStore.getSettings = originalLocalStore.getSettings;
+	});
+
+	async function runFillFrameOnHtml(html: string, url: string) {
+		const win = new Window({ url });
+		win.document.write(html);
+
+		globalThis.window = win as unknown as typeof globalThis.window;
+		globalThis.document = win.document as unknown as Document;
+		globalThis.HTMLElement = win.HTMLElement as unknown as typeof HTMLElement;
+		globalThis.HTMLInputElement = win.HTMLInputElement as unknown as typeof HTMLInputElement;
+		globalThis.HTMLTextAreaElement =
+			win.HTMLTextAreaElement as unknown as typeof HTMLTextAreaElement;
+		globalThis.HTMLSelectElement = win.HTMLSelectElement as unknown as typeof HTMLSelectElement;
+		globalThis.MutationObserver = win.MutationObserver as unknown as typeof MutationObserver;
+		globalThis.CSS = {
+			escape: (v: string) => v.replace(/([^a-zA-Z0-9_-])/g, "\\$1"),
+		} as typeof CSS;
+
+		const listeners: RuntimeMessageListener[] = [];
+		const sentMessages: PipoMessage[] = [];
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				onMessage: {
+					addListener: (fn: RuntimeMessageListener) => listeners.push(fn),
+					removeListener: () => {},
+				},
+				sendMessage: async (msg: PipoMessage) => {
+					sentMessages.push(msg);
+					return undefined;
+				},
+			},
+			storage: {
+				onChanged: {
+					addListener: () => {},
+					removeListener: () => {},
+				},
+			},
+		};
+
+		const readyProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				phone: "555-0100",
+			},
+		});
+		localStore.getProfile = async () => readyProfile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ showOverlay: false });
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const listener = listeners[listeners.length - 1];
+		expect(listener).toBeDefined();
+
+		const response = await new Promise<FillCompleteMessage>((resolve) => {
+			listener?.(
+				{
+					type: "FILL_FRAME",
+					tabId: 10,
+					frameId: 0,
+					variantId: null,
+					overwriteExisting: false,
+				},
+				undefined,
+				(res) => resolve(res as FillCompleteMessage),
+			);
+		});
+
+		return { response, document: win.document, sentMessages };
+	}
+
+	it("skips fillForm and returns blockedByGate: true with filledCount: 0 on a CAPTCHA page", async () => {
+		const { response, document } = await runFillFrameOnHtml(
+			`
+				<html><body>
+					<form>
+						<label for="first_name">First Name</label>
+						<input id="first_name" type="text" name="first_name" value="" />
+						<div class="g-recaptcha" data-sitekey="abc"></div>
+					</form>
+				</body></html>
+			`,
+			"https://boards.greenhouse.io/stripe/jobs/123",
+		);
+
+		expect(response.type).toBe("FILL_COMPLETE");
+		expect(response.blockedByGate).toBe(true);
+		expect(response.hasCaptcha).toBe(true);
+		expect(response.hasLoginWall).toBe(false);
+		expect(response.filledCount).toBe(0);
+		expect(response.completionStatus).toBe("blocked_captcha");
+		const input = document.querySelector("#first_name") as HTMLInputElement | null;
+		expect(input?.value).toBe("");
+	});
+
+	it("skips fillForm and returns blockedByGate: true with hasLoginWall: true on a login wall", async () => {
+		const { response, document } = await runFillFrameOnHtml(
+			`
+				<html><body>
+					<h1>Sign in to continue</h1>
+					<form>
+						<label for="email">Email</label>
+						<input id="email" type="email" name="email" value="" />
+						<label for="password">Password</label>
+						<input id="password" type="password" name="password" value="" />
+					</form>
+				</body></html>
+			`,
+			"https://acme.wd5.myworkdayjobs.com/login",
+		);
+
+		expect(response.type).toBe("FILL_COMPLETE");
+		expect(response.blockedByGate).toBe(true);
+		expect(response.hasCaptcha).toBe(false);
+		expect(response.hasLoginWall).toBe(true);
+		expect(response.filledCount).toBe(0);
+		const emailInput = document.querySelector("#email") as HTMLInputElement | null;
+		expect(emailInput?.value).toBe("");
+	});
+});
+
+describe("SidePanelApp GateAlertBanner & gate-paused controls", () => {
+	let happyWindow: Window;
+	let container: HTMLDivElement;
+	let root: Root | null = null;
+	let createRootFn: typeof import("react-dom/client").createRoot;
+
+	let currentScan: FrameScanSummary;
+	let scanCalls: number;
+	let fillCalls: number;
+
+	const originalGlobals = {
+		window: globalThis.window,
+		document: globalThis.document,
+		navigator: globalThis.navigator,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
+		HTMLSelectElement: globalThis.HTMLSelectElement,
+		Event: globalThis.Event,
+		CSS: globalThis.CSS,
+		chrome: (globalThis as Record<string, unknown>).chrome,
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+	};
+
+	const originalLocalStore = {
+		getProfile: localStore.getProfile,
+		setProfile: localStore.setProfile,
+		getDictionary: localStore.getDictionary,
+		getHistory: localStore.getHistory,
+		getSettings: localStore.getSettings,
+		setSettings: localStore.setSettings,
+	};
+
+	beforeEach(async () => {
+		happyWindow = new Window({ url: "https://extension.local/sidepanel.html" });
+		globalThis.window = happyWindow as unknown as typeof globalThis.window;
+		globalThis.document = happyWindow.document as unknown as Document;
+		globalThis.navigator = happyWindow.navigator as unknown as Navigator;
+		globalThis.HTMLElement = happyWindow.HTMLElement as unknown as typeof HTMLElement;
+		globalThis.HTMLInputElement =
+			happyWindow.HTMLInputElement as unknown as typeof HTMLInputElement;
+		globalThis.HTMLTextAreaElement =
+			happyWindow.HTMLTextAreaElement as unknown as typeof HTMLTextAreaElement;
+		globalThis.HTMLSelectElement =
+			happyWindow.HTMLSelectElement as unknown as typeof HTMLSelectElement;
+		globalThis.Event = happyWindow.Event as unknown as typeof Event;
+		globalThis.CSS = {
+			escape: (v: string) => v.replace(/([^a-zA-Z0-9_-])/g, "\\$1"),
+		} as typeof CSS;
+		(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+		container = document.createElement("div");
+		document.body.appendChild(container);
+
+		const clientMod = await import("react-dom/client");
+		createRootFn = clientMod.createRoot;
+
+		scanCalls = 0;
+		fillCalls = 0;
+		currentScan = makeSummary();
+
+		const readyProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				phone: "555-0100",
+				location: "San Francisco, CA",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			activeVariantId: "v-1",
+			variants: [
+				{
+					id: "v-1",
+					name: "Software Engineer — 2026",
+					fileName: "Resume_SWE_2026.pdf",
+					blobKey: "blob-1",
+					mimeType: "application/pdf",
+					sizeBytes: 1024,
+					createdAt: "2026-12-15T00:00:00Z",
+					updatedAt: "2026-12-15T00:00:00Z",
+				},
+			],
+		});
+
+		localStore.getProfile = async () => readyProfile;
+		localStore.setProfile = async () => {};
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ theme: "light" });
+		localStore.setSettings = async () => {};
+
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 101, url: currentScan.url }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+				create: async () => ({}),
+			},
+			permissions: {
+				contains: async () => true,
+				request: async () => true,
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				getURL: (path: string) => `chrome-extension://test/${path}`,
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (message: PipoMessage) => {
+					if (message.type === "SCAN_FRAME") {
+						scanCalls += 1;
+						return { type: "SCAN_RESULT", tabId: 101, summary: currentScan };
+					}
+					if (message.type === "FILL_FRAME") {
+						fillCalls += 1;
+					}
+					return undefined;
+				},
+			},
+		};
+	});
+
+	afterEach(async () => {
+		if (root) {
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+		}
+		container.remove();
+		globalThis.window = originalGlobals.window;
+		globalThis.document = originalGlobals.document;
+		globalThis.navigator = originalGlobals.navigator;
+		globalThis.HTMLElement = originalGlobals.HTMLElement;
+		globalThis.HTMLInputElement = originalGlobals.HTMLInputElement;
+		globalThis.HTMLTextAreaElement = originalGlobals.HTMLTextAreaElement;
+		globalThis.HTMLSelectElement = originalGlobals.HTMLSelectElement;
+		globalThis.Event = originalGlobals.Event;
+		globalThis.CSS = originalGlobals.CSS;
+		(globalThis as Record<string, unknown>).chrome = originalGlobals.chrome;
+		(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT =
+			originalGlobals.IS_REACT_ACT_ENVIRONMENT;
+		localStore.getProfile = originalLocalStore.getProfile;
+		localStore.setProfile = originalLocalStore.setProfile;
+		localStore.getDictionary = originalLocalStore.getDictionary;
+		localStore.getHistory = originalLocalStore.getHistory;
+		localStore.getSettings = originalLocalStore.getSettings;
+		localStore.setSettings = originalLocalStore.setSettings;
+	});
+
+	it("renders Rose role=alert CAPTCHA banner, disables Fill Page & Swap on Page, and recovers after Rescan Page", async () => {
+		currentScan = makeSummary({
+			hasCaptcha: true,
+			hasLoginWall: false,
+			gateReasons: ["recaptcha"],
+			hasFileInput: true,
+		});
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const alertEl = container.querySelector('[role="alert"]');
+		expect(alertEl).not.toBeNull();
+		expect(alertEl?.textContent).toContain("CAPTCHA Verification Required");
+		expect(alertEl?.textContent).toContain(
+			"Complete the security check on this page, then click Rescan Page to continue.",
+		);
+		expect(alertEl?.className).toContain("--color-danger-soft");
+		expect(alertEl?.className).toContain("--color-danger-border");
+
+		const pausedBtn = findButtonByText(container, "Autofill Paused");
+		expect(pausedBtn.disabled).toBe(true);
+
+		const swapBtn = findButtonByText(container, "Swap on Page");
+		expect(swapBtn.disabled).toBe(true);
+
+		// Clear the CAPTCHA and click Rescan Page inside the alert banner
+		currentScan = makeSummary({
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateReasons: [],
+			hasFileInput: true,
+		});
+
+		const rescanBtn = findButtonByText(alertEl as HTMLElement, "Rescan Page");
+		const callsBefore = scanCalls;
+		await act(async () => {
+			rescanBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(scanCalls).toBe(callsBefore + 1);
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+
+		const fillBtn = findButtonByText(container, "Fill Page");
+		expect(fillBtn.disabled).toBe(false);
+
+		const swapBtnAfter = findButtonByText(container, "Swap on Page");
+		expect(swapBtnAfter.disabled).toBe(false);
+		expect(fillCalls).toBe(0);
+	});
+
+	it("renders distinct Sign-In Required copy when hasLoginWall is true and pauses autofill", async () => {
+		currentScan = makeSummary({
+			url: "https://acme.wd5.myworkdayjobs.com/login",
+			atsPlatform: "workday",
+			hasCaptcha: false,
+			hasLoginWall: true,
+			gateReasons: ["login_wall"],
+			hasFileInput: false,
+		});
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const alertEl = container.querySelector('[role="alert"]');
+		expect(alertEl).not.toBeNull();
+		expect(alertEl?.textContent).toContain("Sign-In Required");
+		expect(alertEl?.textContent).toContain(
+			"Sign in to your account on this page, then click Rescan Page to continue.",
+		);
+		expect(alertEl?.textContent).not.toContain("CAPTCHA");
+
+		const pausedBtn = findButtonByText(container, "Autofill Paused");
+		expect(pausedBtn.disabled).toBe(true);
+	});
+});
