@@ -31,10 +31,20 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 ```bash
 bun install --frozen-lockfile
-bun test
+bunx biome check .
 bun run lint
+bun test
 bun run build:extension
 ```
+
+### Pre-Commit Hooks
+
+Running `bun install` automatically installs cross-platform [Lefthook](./lefthook.yml) git pre-commit hooks via the `prepare` script (`lefthook install`). On every `git commit`, Lefthook runs two checks in parallel:
+
+- **Biome (`biome-check`)**: `bunx biome check --staged --no-errors-on-unmatched` (strict lint & format check on staged files).
+- **TypeScript (`typecheck`)**: `bun run lint` (`tsc --noEmit`), triggered when any `*.{ts,tsx}` files are staged.
+
+To manually reinstall hooks at any time, run `bunx lefthook install`. To run the checks locally across the entire repository, run `bunx biome check .` and `bun run lint`.
 
 ## Quickstart (Load Unpacked in Chrome)
 
