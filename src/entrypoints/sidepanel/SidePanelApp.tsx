@@ -21,6 +21,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	type PillStatus,
+	PrivacyBadge,
 	StatusPill,
 	applyDocumentTheme,
 	nextThemeMode,
@@ -959,9 +960,10 @@ export function SidePanelApp() {
 
 	return (
 		<div className="flex min-h-screen flex-col bg-canvas text-ink">
-			<header className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2.5">
-				<div className="flex items-center gap-2 min-w-0">
+			<header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2.5">
+				<div className="flex flex-wrap items-center gap-2 min-w-0">
 					<h1 className="text-sm font-bold tracking-tight text-brand">PipoApply</h1>
+					<PrivacyBadge aiProvider={settings?.aiProvider} />
 				</div>
 				<div className="flex items-center gap-1">
 					<Button

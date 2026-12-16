@@ -1,5 +1,11 @@
 # PipoApply — UI & Visual Design System (`DESIGN.md`)
 
+> **Historical Snapshot:** This document captures the initial UI and visual design specification and is preserved for historical context. For the current UI and runtime architecture, see [`src/entrypoints/README.md`](../../src/entrypoints/README.md) and [`src/entrypoints/sidepanel/README.md`](../../src/entrypoints/sidepanel/README.md).
+>
+> **Key drifts from the shipped implementation:**
+> - **Design tokens & Shadow DOM CSS (Sections 2–3):** `src/styles/tokens.css` starts with `@import "tailwindcss";` for the Vite-built Side Panel and Dashboard; `src/entrypoints/contentOverlay.tsx` strips `@import` rules via regex before passing the stylesheet to `CSSStyleSheet.prototype.replaceSync()`.
+> - **Overlay vs. Side Panel actions (Section 5.3):** Inline focused-field `+ Save` / `✨ Ask AI` chips next to page inputs were not shipped. `src/entrypoints/contentOverlay.tsx` renders the collapsible bottom-right status pill, while custom-field save, update, and AI drafting actions are handled in the Side Panel by `src/entrypoints/sidepanel/FieldAssistantCard.tsx`.
+
 * **Author:** serguei9090
 * **Date:** 2026-12-15
 * **Scope:** Side Panel, Full-Page Extension Dashboard, and In-Page Shadow DOM Overlay.

@@ -239,7 +239,7 @@
 
 .pipo-btn--danger:hover {
 	background: var(--color-danger);
-	color: #ffffff;
+	color: var(--color-danger-text);
 	border-color: var(--color-danger);
 }
 

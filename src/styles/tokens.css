@@ -33,12 +33,14 @@
 	--color-danger: #be123c;
 	--color-danger-soft: #fff1f2;
 	--color-danger-border: #fecdd3;
+	--color-danger-text: #ffffff;
 
 	/* Semantic: AI Action Only (Phase 2) — Indigo */
 	--color-ai: #4338ca;
 	--color-ai-hover: #3730a3;
 	--color-ai-soft: #eef2ff;
 	--color-ai-border: #c7d2fe;
+	--color-ai-text: #ffffff;
 
 	/* Focus & Elevation */
 	--color-focus-ring: #0f766e;
@@ -67,8 +69,8 @@
 	--border-default: #1e293b;
 	--border-strong: #334155;
 	--text-primary: #f1f5f9;
-	--text-secondary: #94a3b8;
-	--text-muted: #64748b;
+	--text-secondary: #cbd5e1;
+	--text-muted: #94a3b8;
 
 	/* Brand Primary — Teal */
 	--color-primary: #14b8a6;
@@ -88,11 +90,13 @@
 	--color-danger: #f43f5e;
 	--color-danger-soft: rgba(244, 63, 94, 0.14);
 	--color-danger-border: rgba(244, 63, 94, 0.35);
+	--color-danger-text: #020617;
 
 	--color-ai: #818cf8;
 	--color-ai-hover: #a5b4fc;
 	--color-ai-soft: rgba(129, 140, 248, 0.16);
 	--color-ai-border: rgba(129, 140, 248, 0.35);
+	--color-ai-text: #020617;
 
 	--color-focus-ring: #2dd4bf;
 	--shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);

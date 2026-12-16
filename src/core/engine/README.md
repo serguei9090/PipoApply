@@ -6,44 +6,61 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
 
 ## Interface
 
-Barrel re-exports in `index.ts` expose all engine primitives and re-export all symbols from [./adapters/README.md](./adapters/README.md):
+`index.ts` re-exports the public engine API plus the adapter symbols from [./adapters/README.md](./adapters/README.md); internal helpers and select types remain module-local.
 
+### Barrel Exports (`index.ts`)
+
+- **Label Normalization (`normalizeLabel.ts`)**
+  - `normalizeLabel.ts:normalizeLabel(raw): string` — Standalone leaf module that lowercases, strips punctuation/asterisks, and collapses whitespace; re-exported by `domDistiller.ts` and `index.ts`.
 - **DOM Distillation (`domDistiller.ts`)**
-  - `domDistiller.ts:GateDetectionResult` — `{ hasCaptcha, hasLoginWall, reasons }`.
-  - `domDistiller.ts:detectAdapter(url, doc): AtsAdapter` — Selects the first matching adapter (`greenhouse`, `lever`, `ashby`, `workday`, fallback `generic`).
-  - `domDistiller.ts:normalizeLabel(raw): string` — Lowercases, strips punctuation/asterisks, and collapses whitespace.
+  - `domDistiller.ts:GateDetectionResult` (`{ hasCaptcha, hasLoginWall, reasons }`), `ReadComboboxValueOptions`, `ReadFieldValueOptions`, `FORM_CONTROL_SELECTOR`.
+  - `domDistiller.ts:detectAdapter(url, doc): AtsAdapter` — Selects the first matching adapter (`greenhouse`, `lever`, `ashby`, `workday`, `icims`, `smartrecruiters`, `bamboohr`, `taleo`, `rippling`, `workable`, fallback `generic`).
   - `domDistiller.ts:detectCaptchaOrLoginWall(doc): GateDetectionResult` — Detects reCAPTCHA, hCaptcha, Cloudflare Turnstile, and password login walls.
   - `domDistiller.ts:buildUniqueSelector(el, doc): string` — Generates a deterministic CSS selector (`#id`, `tag[name]`, `data-testid`/`data-qa`, or `nth-of-type` path).
-  - `domDistiller.ts:readComboboxValue(el): string` — Extracts the selected value from React Select / ARIA combobox widgets, ignoring placeholder strings.
-  - `domDistiller.ts:distillDom(doc, url, frameId?): FrameScanSummary` — Scans visible enabled form controls, deduplicates radio groups, classifies EEO and open-ended fields, and returns a Zod-validated `FrameScanSummary`.
+  - `domDistiller.ts:isComboboxElement(el)`, `readComboboxValue(el, options?)`, `readRadioGroupValue(el, doc?)`, `readFieldValue(el, options?)` — Shared value readers for comboboxes (ignoring placeholder strings), radio groups, Radix `[role="checkbox"]` controls, and Ashby `.ashby-application-form-input-yesno` button groups.
+  - `domDistiller.ts:distillDom(doc, url, frameId?): FrameScanSummary` — Scans visible enabled controls (including Radix `[role="checkbox"]`, ARIA `[role="radiogroup"]`, `button[aria-haspopup="listbox"]`, and Ashby `.ashby-application-form-input-yesno` groups), deduplicates radio groups, classifies EEO and open-ended fields, and returns a Zod-validated `FrameScanSummary`.
 - **Dictionary Matching (`dictionaryMatcher.ts`)**
-  - `dictionaryMatcher.ts:MatchTier` (`"exact" | "alias" | "keyword"`), `DictionaryMatchResult`.
-  - `dictionaryMatcher.ts:tokenize(text): string[]` — Normalizes and filters stop words / single-char tokens.
-  - `dictionaryMatcher.ts:isFieldTypeCompatible(entryType, fieldKind): boolean` — Enforces type compatibility (always `false` for `file`).
-  - `dictionaryMatcher.ts:matchDictionaryEntry(field, entries, adapter?): DictionaryMatchResult | null` — 3-tier deterministic precedence: exact `normalizedLabel` (1.0), adapter canonical alias (0.9), then tokenized keyword overlap.
+  - `dictionaryMatcher.ts:MatchTier` (`"exact" | "alias" | "keyword"`), `DictionaryMatchResult`, `tokenize(text)`, `isFieldTypeCompatible(entryType, fieldKind)` (always `false` for `file`), `matchDictionaryEntry(field, entries, adapter?)` — 3-tier deterministic precedence: exact `normalizedLabel` (1.0), adapter canonical alias (0.9), then tokenized keyword overlap.
 - **Form Filling (`humanFiller.ts` & `comboboxFiller.ts`)**
-  - `humanFiller.ts:ResumeFilePayload`, `FillProgressEvent`, `FieldFillOutcome`, `FillFormOptions`, `FillFormResult` (includes `matchedDictionaryEntryIds` for usage tracking).
+  - `humanFiller.ts:ResumeFilePayload`, `FillProgressEvent`, `FieldFillOutcome`, `TruncatedFieldInfo`, `FillCompletionStatus`, `FillFormOptions`, `FillFormResult` (includes `matchedDictionaryEntryIds`, `truncatedFields`, `completionStatus`, `undoSnapshots`).
   - `humanFiller.ts:setNativeValue(element, value): void` — Framework-safe (React/Vue/Angular) prototype value setter dispatching synthetic `focus`/`input`/`change`/`blur` without stealing window focus.
   - `humanFiller.ts:attachPdfFromBase64(input, fileData): boolean` — Reconstructs a `File` via `DataTransfer` and assigns it to `input.files`.
-  - `humanFiller.ts:resolveProfileValue(canonicalKey, profile): string | null` — Maps a `CanonicalFieldKey` to a string value from `CandidateProfile`.
-  - `humanFiller.ts:fillForm(doc, url, options): Promise<FillFormResult>` — Orchestrates `distillDom`, skips pre-filled fields unless `overwriteExisting`, resolves values via Dictionary → Profile (or `resumeFile`), supports `AbortSignal`, and applies human-like delays.
-  - `comboboxFiller.ts:ComboboxFillOptions`, `ComboboxFillResult`, `fillCombobox(element, targetValue, options?): Promise<ComboboxFillResult>` — Opens ARIA/React Select comboboxes, types the query, awaits `[role="option"]`/`.select__option` via `MutationObserver`, fuzzy-matches with US state abbreviation expansion, and selects the best option.
+  - `humanFiller.ts:resolveProfileValue(canonicalKey, profile, repeaterIndex?): string | null` — Maps a `CanonicalFieldKey` to a string value from `CandidateProfile`.
+  - `humanFiller.ts:valuesMatchAfterFill(expected, actual, kind)`, `computeCompletionStatus(params)`, `shouldAutoLogApplication(status, filledCount)` — Post-fill readback verification and completion/auto-log gating.
+  - `humanFiller.ts:fillForm(doc, url, options): Promise<FillFormResult>` — Before calling `distillDom`, clicks nearby remove buttons when an ATS unmounted a resume `<input type="file">` behind an existing filename; skips pre-filled non-file fields unless `overwriteExisting`; attaches `resumeFile` and `coverLetterFile` via `replaceOrAttachFile`; resolves values via Dictionary → Profile; triggers native `.click()` on radios, checkboxes, `[role="checkbox"]`, and Ashby yes/no buttons; supports `AbortSignal` and human-like delays.
+  - `comboboxFiller.ts:ComboboxFillOptions`, `ComboboxFillResult`, `fillCombobox(element, targetValue, options?): Promise<ComboboxFillResult>` — Opens ARIA/React Select comboboxes, types the query, awaits `[role="option"]`/`.select__option` via `MutationObserver`, fuzzy-matches with US state abbreviation plus `us`/`usa`/`uk` country token expansion, and selects the best option.
 - **Auto-Save Answer Tracking (`autoSaveAnswers.ts`)**
-  - `autoSaveAnswers.ts:STANDARD_PROFILE_LABEL_RE`, `mentionsCompany(text, company?)`, `isPasswordField(field, element?)`, `isStandardProfileField(field)`, `isAutoSaveEligibleField(field, answerValue, options?)`, `mapFieldKindToDictionaryFieldType(kind)`, `isSubmitButtonElement(target)`, `createSessionAnswerTracker()` — Tracks trusted user edits to custom fields across multi-step SPA sessions, filters out standard profile/file/password/empty/company-specific answers, and drains eligible batch items on submit or confirmation.
-- **Wizard & Confirmation Watchers (`mutationWatcher.ts` & `confirmationWatcher.ts`)**
-  - `mutationWatcher.ts:StepChangeEvent`, `MutationWatcherHandle`, `StepSnapshot`, `computeFormStepSignature(root)`, `createMutationWatcher(root, onStepChange, debounceMs?)` — Tracks multi-step ATS wizard transitions via debounced `MutationObserver` on visible control signatures and step headers.
-  - `confirmationWatcher.ts:ConfirmationSignal`, `detectConfirmation(url, doc)`, `watchForConfirmation(doc, getUrl, onConfirmed)` — Passively detects application submission confirmation via URL patterns, headings, or body text (only when no active application form is present).
+  - `autoSaveAnswers.ts:STANDARD_PROFILE_LABEL_RE`, `TrackedSessionAnswer`, `SessionAnswerTracker`, `mentionsCompany(text, company?)`, `isPasswordField(field, element?)`, `isStandardProfileField(field)`, `isAutoSaveEligibleField(field, answerValue, options?)`, `mapFieldKindToDictionaryFieldType(kind)`, `isSubmitButtonElement(target)`, `createSessionAnswerTracker()` — Tracks trusted user edits across multi-step SPA sessions, filters out standard profile/file/password/empty/company-specific answers, and drains eligible batch items on submit or confirmation.
+- **Wizard, Continuation & Confirmation Watchers (`mutationWatcher.ts`, `stepContinuation.ts`, `confirmationWatcher.ts`)**
+  - `mutationWatcher.ts:MutationWatcherHandle`, `computeFormStepSignature(root)`, `createMutationWatcher(root, onStepChange, debounceMs?)` — Tracks multi-step ATS wizard transitions via debounced `MutationObserver` on visible control signatures and step headers.
+  - `stepContinuation.ts:StepContinuationFillCompleteInput`, `StepContinuationCheckInput`, `StepContinuationController`, `createStepContinuationController()` — Coordinates automatic continuation across Workday/multi-step wizard transitions.
+  - `confirmationWatcher.ts:ConfirmationSignal`, `WatchForConfirmationOptions` (`debounceMs`, default `250`, and `isPaused` guard), `ConfirmationWatcherCleanup` (cleanup function with `.flushPending()`), `getVisibleText(root)`, `detectConfirmation(url, doc)`, `watchForConfirmation(doc, getUrl, onConfirmed, options?)` — Passively detects application submission confirmation via URL patterns, headings, or visible body text (only when no active form is present).
+- **Review Attention, Highlights, Undo & JD Scoring (`attention.ts`, `fieldHighlights.ts`, `fillUndo.ts`, `jdScorer.ts`)**
+  - `attention.ts:REVIEW_CONFIDENCE_THRESHOLD`, `FieldReviewMetadata`, `AttentionSummary`, `isUncertainMatch`, `isFieldNeedingReview`, `isMissingRequiredField`, `isFieldNeedingAttention`, `getAttentionSummary`, `getFieldMetadataKey`, `applyFieldMetadata`.
+  - `fieldHighlights.ts:FIELD_HIGHLIGHT_STYLE_ID`, `FIELD_HIGHLIGHT_ATTR`, `FieldHighlightStatus`, `ApplyFieldHighlightsOptions`, `resolveHighlightTarget`, `applyFieldHighlights`, `clearFieldHighlightForElement`, `clearFieldHighlights`.
+  - `fillUndo.ts:FieldUndoSnapshot`, `UndoFillResult`, `captureFieldSnapshot`, `undoFillRun`.
+  - `jdScorer.ts:MatchScoreBand`, `ResumeMatchResult`, `ScoreableResumeVariant`, `getMatchScoreBand`, `extractJobKeywords`, `scoreResumeAgainstJd`.
+
+### Module-Local Exports
+
+Not re-exported by `index.ts`; import directly from the defining module:
+
+- `humanFiller.ts:replaceOrAttachFile(input, fileData, signal?)` — Checks existing filename/container text, clicks a nearby remove button if a different file is attached, and delegates to `attachPdfFromBase64`.
+- `mutationWatcher.ts:StepChangeEvent`, `mutationWatcher.ts:StepSnapshot` — Step transition event and snapshot interfaces.
+- `comboboxFiller.ts:startsWithWholeWord`, `containsWholeWord`, `matchesWholeWord` — Whole-word matching helpers shared with `humanFiller.ts`.
+- `domUtils.ts:ElementVisibilityOptions`, `getWindow(node)`, `isElementVisible(el, options?)` — Shared window lookup and ancestor-aware visibility walk helpers.
+- `domDistiller.ts:normalizeLabel` — Re-export of `normalizeLabel.ts:normalizeLabel` for intra-engine callers.
 
 ## Invariants
 
-- **Never Auto-Submits:** `humanFiller.ts:fillForm` only populates inputs and attaches resumes; it never clicks submit buttons or submits forms.
+- **Never Auto-Submits:** `humanFiller.ts:fillForm` only populates inputs, attaches files, and clicks non-submit interactive controls (radios, checkboxes, `[role="checkbox"]`, Ashby yes/no buttons, and file remove buttons); it never clicks submit buttons or submits forms.
 - **Non-Focus-Stealing:** `setNativeValue` and `fillCombobox` dispatch synthetic DOM events without calling `window.focus()`.
-- **Deterministic Precedence:** Value resolution strictly follows `Dictionary (exact → alias → keyword)` before `Adapter Canonical Profile`, and respects existing field values unless `overwriteExisting` is `true`.
+- **Deterministic Precedence & File Swap Exemption:** Value resolution strictly follows `Dictionary (exact → alias → keyword)` before `Adapter Canonical Profile`, and respects existing field values unless `overwriteExisting` is `true` — except `field.kind === "file"`, which is exempt from `overwriteExisting` so resume/cover-letter variant swaps run via `replaceOrAttachFile` (skipping only when the same filename is already attached).
 - **Cancellable:** Both `fillForm` and `fillCombobox` honor `AbortSignal`, returning `cancelled: true` / `status: "cancelled"` promptly.
 
 ## Side Effects
 
-- Mutates DOM form element values, `checked` states, and `input.files` (`humanFiller.ts`, `comboboxFiller.ts`), and dispatches synthetic `MouseEvent`, `KeyboardEvent`, and `Event` instances.
+- Mutates DOM form element values, `checked` states, and `input.files` (`humanFiller.ts`, `comboboxFiller.ts`); triggers native `.click()` on radios, checkboxes, `[role="checkbox"]`, Ashby yes/no buttons, and file remove buttons; dispatches synthetic `MouseEvent`, `KeyboardEvent`, and `Event` instances; injects highlight styles/attributes (`fieldHighlights.ts`) and calls `scrollIntoView` on the first missing field.
 - Attaches `MutationObserver` instances and `setTimeout` timers in `comboboxFiller.ts`, `mutationWatcher.ts`, `confirmationWatcher.ts`, and `humanFiller.ts` (all cleaned up on completion, abort, or `disconnect()`).
 
 ## Verification

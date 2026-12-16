@@ -1,5 +1,12 @@
 # PipoApply — 4-Phase `/swarm` Implementation Plan (`IMPLEMENTATION_PLAN.md`)
 
+> **Historical Snapshot:** This document is a pre-implementation blueprint preserved for historical context. For live contracts and current architecture, see [`scripts/README.md`](../../scripts/README.md), [`src/core/messaging/README.md`](../../src/core/messaging/README.md), and [`src/README.md`](../../src/README.md).
+>
+> **Key drifts from the shipped implementation:**
+> - **Blueprint directories:** `public/icons/`, `src/features/aggregator/`, and `tests/e2e/` were not shipped, and the manifest build script moved from `scripts/compile-extension.cjs` to `scripts/compile-extension.js`.
+> - **Manifest & permissions (Section 2.2):** `scripts/compile-extension.js` ships `tabGroups`, `alarms`, AI provider `host_permissions`, and Workday (`*://*.myworkdayjobs.com/*`) in both `host_permissions` and `content_scripts` (driven by `src/core/permissions/originRegistry.json`) rather than phasing them separately.
+> - **Message protocol (Section 3):** `src/core/messaging/protocol.ts` defines an expanded discriminated union (`PipoMessageSchema`) beyond the 11 message types originally drafted below.
+
 * **Author:** serguei9090
 * **Date:** 2026-12-15
 * **References:** [concepts_brief.md](../../concepts_brief.md), [DESIGN.md](./DESIGN.md)
@@ -161,7 +168,7 @@ Each phase is split into **Wave 0 (Coordinator shared contracts)** -> **Wave 1 (
      * *Delivers:* Complete 3-layer UI following `DESIGN.md`: Side Panel (variant switcher, duplicate banner, on-demand custom-domain permission button, Fill Page + progress/cancel, missing-field jumper, Mark Submitted) and Full-Page Dashboard (Profile, Resume Vault, Dictionary, History, Allowed Sites manager, JSON Backup & Settings).
 * **Wave 2 (Integration & Verification Gate):**
   * Run `bun run lint` (`tsc --noEmit`), `biome check --write .`, `bun test`, and `bun run build:extension`.
-  * Load `dist/` unpacked in Chrome for Testing (`I:\01-Master_Code\Tools\chrome-Test\chrome.exe --remote-debugging-port=9222 --user-data-dir="I:\01-Master_Code\Tools\chrome-Test\profile"`).
+  * Load `dist/` as an unpacked extension in Chrome (see [`README.md`](../../README.md) Quickstart): open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the `dist/` folder.
   * Verify against local `tests/fixtures/{greenhouse,lever,ashby}.html`: PDF attachment, React-Select combobox, Shadow DOM `+ Save` chip, duplicate URL warning, and JSON export/import round-trip.
 
 ### Phase 2 — Pluggable AI Module (Direct `fetch()` + Zod)

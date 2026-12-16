@@ -18,6 +18,7 @@ Barrel re-exports in `index.ts` expose all symbols from `jsonParser.ts`, `prompt
   - `promptBuilders.ts:buildResumeParseMessages(rawText: string): ChatMessage[]` — Builds system/user messages for strict JSON resume parsing (truncating input to 40,000 chars).
   - `promptBuilders.ts:buildFieldDraftMessages(params: FieldDraftParams): ChatMessage[]` — Builds system/user messages for drafting concise application answers (truncating job descriptions to 8,000 chars and resume excerpts to 6,000 chars).
 - **Provider Factory & Execution (`providerFactory.ts`)**
+  - `providerFactory.ts:DEFAULT_AI_TIMEOUT_MS` — Default per-request HTTP timeout constant for AI provider calls.
   - `providerFactory.ts:AiErrorCode` / `providerFactory.ts:AiProviderError` — Structured error class with `code` (`PROVIDER_NOT_CONFIGURED`, `MISSING_API_KEY`, `OLLAMA_CORS_ERROR`, `HTTP_ERROR`, `NETWORK_ERROR`, `EMPTY_RESPONSE`, `INVALID_JSON`) and optional HTTP `status`.
   - `providerFactory.ts:ChatMessage`, `providerFactory.ts:RetryOptions`, `providerFactory.ts:FetchLike`, `providerFactory.ts:ChatCompletionOptions`, `providerFactory.ts:TestConnectionResult`, `providerFactory.ts:ResolvedProviderConfig`, `providerFactory.ts:FetchModelsResult` — Request/response and config contracts.
   - `providerFactory.ts:resolveProviderConfig(settings: ExtensionSettings): ResolvedProviderConfig` — Resolves endpoint, API key, model, and protocol (`"openai" | "anthropic"`), normalizing OpenAI-compatible `/v1` URLs.

@@ -35,19 +35,21 @@ bun run lint
 
 ## Verification Commands (CI-Matched)
 
-Run all verification checks locally before pushing or opening a pull request. The `lint`, `test`, and `build:extension` commands match the `typecheck`, `test`, and `build-extension` jobs in `.github/workflows/ci.yml`:
+Run all verification checks locally before pushing or opening a pull request. The `lint`, `test`, `build:extension`, and `check:docs` commands match the `typecheck`, `test`, `build-extension`, and `docs-check` jobs in `.github/workflows/ci.yml`:
 
 ```bash
 bunx biome check .
 bun run lint
 bun test
 bun run build:extension
+bun run check:docs
 ```
 
 - `bunx biome check .` (or `bun run check`) — Runs strict Biome linting and formatting checks across the repository.
 - `bun run lint` — Runs strict TypeScript typechecking (`tsc --noEmit`).
 - `bun test` — Runs the Bun unit test suite.
 - `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.js` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.
+- `bun run check:docs` — Runs `node scripts/check-egm-docs.cjs` to verify EGM v0.2.0 headings, relative Markdown links, non-barrel source file coverage, and exported symbol coverage across `src/` and `scripts/`.
 
 ## Formatting (`biome.json`)
 
@@ -65,5 +67,5 @@ bun run format
 Major top-level directories (`scripts/`, `src/`, `tests/`, `.github/workflows/`, `docs/`) and `src/` subsystems maintain local EGM v0.2.0 `README.md` contracts with five standard sections: `Overview`, `Interface`, `Invariants`, `Side Effects`, and `Verification`.
 
 - Read the relevant directory `README.md` contract before modifying implementation files in that area.
-- When adding, renaming, or removing directories, public exports, build scripts, or workflows, update both the local `README.md` and its parent index (`README.md`, `src/README.md`, etc.) in the same pull request.
+- Any code changes in `src/` or `scripts/` that add, rename, or remove non-barrel files, exported symbols, build scripts, or workflows require synchronized updates to the sibling EGM `README.md` (and parent index such as `README.md` or `src/README.md` when structure changes) in the same pull request, verified with `bun run check:docs`.
 - Keep `AGENTS.md` as the single source of truth for prerequisites, formatting, and verification commands.

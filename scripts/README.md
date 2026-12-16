@@ -2,7 +2,7 @@
 
 ## Overview
 
-Build and packaging scripts for the PipoApply Chrome Manifest V3 (MV3) extension. Currently contains the extension compilation script that runs the Vite/Bun build, verifies required output artifacts, and generates `dist/manifest.json`.
+Build, packaging, and documentation validation scripts for the PipoApply Chrome Manifest V3 (MV3) extension. Contains the extension compilation script (`compile-extension.js`) that runs the Vite/Bun build, verifies required output artifacts, and generates `dist/manifest.json`, plus the zero-dependency EGM v0.2.0 documentation validator (`check-egm-docs.cjs`).
 
 ## Interface
 
@@ -11,24 +11,25 @@ Build and packaging scripts for the PipoApply Chrome Manifest V3 (MV3) extension
 - `compile-extension.js:distDir`: Resolved build output directory (`path.resolve(rootDir, "dist")`).
 - `compile-extension.js:requiredArtifacts`: List of build outputs verified after `bun run build` (`background.js`, `content.js`, `pdf.worker.min.mjs`, `sidepanel.html`, `dashboard.html`).
 - `compile-extension.js:manifest`: Generated MV3 manifest object populated with `../package.json` version (fallback `"0.1.0"`), permissions, host permissions, content script rules, and web-accessible resources.
+- `check-egm-docs.cjs` (CLI script & CommonJS module, executed via `bun run check:docs`, `node scripts/check-egm-docs.cjs`, or `bun scripts/check-egm-docs.cjs`): Standalone EGM v0.2.0 validator exporting `REQUIRED_HEADINGS`, `findEgmReadmes`, `extractHeadings`, `extractRelativeLinks`, `extractExportedSymbols`, and `validateEgmDocs(rootDir)`. Exits with code `0` when all checks pass or `1` with file-level diagnostics on any failure.
 
 ## Invariants
 
 - All five entries in `compile-extension.js:requiredArtifacts` must exist in `dist/` after `bun run build`; any missing file throws an error and aborts before `manifest.json` is written.
 - `dist/manifest.json` always targets `manifest_version: 3` with `sidepanel.html` as the default side panel, `background.js` as the service worker, `content.js` injected at `document_idle` across all frames on supported ATS domains (`greenhouse.io`, `lever.co`, `ashbyhq.com`, `myworkdayjobs.com`), and `pdf.worker.min.mjs` exposed as a web-accessible resource.
 - Version is sourced from `../package.json` (`pkg.version || "0.1.0"`).
+- `check-egm-docs.cjs` depends only on Node.js built-in modules (`node:fs` and `node:path`), never mutates workspace files or `dist/`, and enforces five required EGM v0.2.0 headings (`Overview`, `Interface`, `Invariants`, `Side Effects`, `Verification`), valid relative Markdown links in root `README.md` and EGM `README.md` files, sibling non-barrel file coverage (`.ts`, `.tsx`, `.cjs`, `.js`, excluding `index.ts`, `main.tsx`, and test files), and exported symbol coverage for `.ts`/`.tsx` files.
 
 ## Side Effects
 
-- Executes `bun run build` synchronously in `rootDir` with inherited stdio, mutating `dist/`.
-- Reads `../package.json` and checks existence of files in `dist/`.
-- Writes `dist/manifest.json` (UTF-8, 2-space indented JSON with trailing newline).
-- Writes status logs to `stdout`/`stderr` and calls `process.exit(1)` on any caught error.
+- `compile-extension.js`: Executes `bun run build` synchronously in `rootDir` with inherited stdio, mutating `dist/`; reads `../package.json` and `src/core/permissions/originRegistry.json`; writes `dist/manifest.json` (UTF-8, 2-space indented JSON with trailing newline); writes status logs to `stdout`/`stderr` and calls `process.exit(1)` on any caught error.
+- `check-egm-docs.cjs`: Read-only filesystem inspection of `README.md`, `src/`, and `scripts/`; writes pass/failure diagnostics to `stdout`/`stderr` and calls `process.exit(1)` when validation fails.
 
 ## Verification
 
-Run the repository test suite from the workspace root:
+Run the EGM documentation check and repository test suite from the workspace root:
 
 ```bash
+bun run check:docs
 bun test
 ```

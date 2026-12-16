@@ -148,6 +148,171 @@ describe("backupJson", () => {
 		expect(parseBackupJson("{not-json").ok).toBe(false);
 		expect(parseBackupJson(JSON.stringify({ schemaVersion: 999 })).ok).toBe(false);
 	});
+
+	it("round-trips embedded resume and cover letter blobs across vaults", async () => {
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const sourceVault = createMemoryBlobVault();
+
+		const resumeBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10]);
+		const coverBytes = new TextEncoder().encode("Dear Hiring Manager,\nExcited to apply!");
+
+		await sourceVault.put("resume:var-1", resumeBytes, {
+			fileName: "Grace_Resume.pdf",
+			mimeType: "application/pdf",
+		});
+		await sourceVault.put("cover-var-1", coverBytes, {
+			fileName: "Grace_Cover.md",
+			mimeType: "text/markdown",
+		});
+
+		const profile = await sourceStore.getProfile();
+		profile.personal.fullName = "Grace Hopper";
+		profile.variants = [
+			{
+				id: "var-1",
+				name: "Grace_Resume",
+				blobKey: "resume:var-1",
+				fileName: "Grace_Resume.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: resumeBytes.byteLength,
+				coverLetterBlobKey: "cover-var-1",
+				coverLetterFileName: "Grace_Cover.md",
+				coverLetterMimeType: "text/markdown",
+				coverLetterSizeBytes: coverBytes.byteLength,
+				summary: "",
+				skills: ["COBOL"],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		];
+		profile.activeVariantId = "var-1";
+		await sourceStore.setProfile(profile);
+
+		const json = await exportBackupJson(sourceStore, sourceVault);
+		const targetStore = createLocalStore(createMemoryStorageBackend());
+		const targetVault = createMemoryBlobVault();
+
+		const importResult = await importBackupJson(json, targetStore, targetVault);
+		expect(importResult.ok).toBe(true);
+		if (importResult.ok) {
+			expect(importResult.warnings).toBeUndefined();
+		}
+
+		const restoredResume = await targetVault.get("resume:var-1");
+		expect(restoredResume?.fileName).toBe("Grace_Resume.pdf");
+		expect(restoredResume?.mimeType).toBe("application/pdf");
+		expect(new Uint8Array(restoredResume?.data ?? new ArrayBuffer(0))).toEqual(resumeBytes);
+
+		const restoredCover = await targetVault.get("cover-var-1");
+		expect(restoredCover?.fileName).toBe("Grace_Cover.md");
+		expect(new TextDecoder().decode(restoredCover?.data)).toBe(
+			"Dear Hiring Manager,\nExcited to apply!",
+		);
+	});
+
+	it("imports legacy backups without blobs and warns about missing attached files", async () => {
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const profile = await sourceStore.getProfile();
+		profile.personal.fullName = "Ada Lovelace";
+		profile.variants = [
+			{
+				id: "var-legacy",
+				name: "Ada_Resume",
+				blobKey: "resume:var-legacy",
+				fileName: "Ada_Resume.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: 1024,
+				summary: "",
+				skills: [],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		];
+		await sourceStore.setProfile(profile);
+
+		// Simulate a legacy backup JSON with no `blobs` property
+		const { blobs: _omitted, ...legacyPayload } = JSON.parse(
+			await exportBackupJson(sourceStore, createMemoryBlobVault()),
+		) as Record<string, unknown>;
+
+		const targetStore = createLocalStore(createMemoryStorageBackend());
+		const targetVault = createMemoryBlobVault();
+		const result = await importBackupJson(JSON.stringify(legacyPayload), targetStore, targetVault);
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.warnings?.length).toBeGreaterThan(0);
+			expect(result.warnings?.[0]).toContain("not included in this backup");
+		}
+		const restoredProfile = await targetStore.getProfile();
+		expect(restoredProfile.personal.fullName).toBe("Ada Lovelace");
+		expect(await targetVault.listKeys()).toEqual([]);
+	});
+
+	it("skips corrupt blob entries during restore without failing structured profile import", async () => {
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const sourceVault = createMemoryBlobVault();
+		const validBytes = new TextEncoder().encode("# Valid Markdown");
+		await sourceVault.put("resume:var-good", validBytes, {
+			fileName: "good.md",
+			mimeType: "text/markdown",
+		});
+
+		const profile = await sourceStore.getProfile();
+		profile.personal.fullName = "Alan Turing";
+		profile.variants = [
+			{
+				id: "var-good",
+				name: "Good",
+				blobKey: "resume:var-good",
+				fileName: "good.md",
+				mimeType: "text/markdown",
+				fileSizeBytes: validBytes.byteLength,
+				summary: "",
+				skills: [],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				id: "var-bad",
+				name: "Bad",
+				blobKey: "resume:var-bad",
+				fileName: "corrupt.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: 10,
+				summary: "",
+				skills: [],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		];
+		await sourceStore.setProfile(profile);
+
+		const exported = JSON.parse(await exportBackupJson(sourceStore, sourceVault)) as {
+			blobs: Record<string, { fileName: string; mimeType: string; base64Chunks: string[] }>;
+		};
+		exported.blobs["resume:var-bad"] = {
+			fileName: "corrupt.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: ["!!!not-valid-base64!!!"],
+		};
+
+		const targetStore = createLocalStore(createMemoryStorageBackend());
+		const targetVault = createMemoryBlobVault();
+		const result = await importBackupJson(JSON.stringify(exported), targetStore, targetVault);
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.warnings?.some((w) => w.includes("corrupt.pdf"))).toBe(true);
+		}
+		expect((await targetStore.getProfile()).personal.fullName).toBe("Alan Turing");
+		expect(await targetVault.get("resume:var-good")).not.toBeNull();
+		expect(await targetVault.get("resume:var-bad")).toBeNull();
+	});
 });
 
 describe("schema salvage and quarantine", () => {

@@ -12,6 +12,10 @@ export interface ProfileDiffViewProps {
 	diff: ProfileDiffResult;
 	onApply: (selection: ProfileDiffSelection) => void;
 	onKeepCurrent: () => void;
+	backLabel?: string;
+	subtitle?: string;
+	incomingLabel?: string;
+	keepCurrentLabel?: string;
 }
 
 export function ProfileDiffView({
@@ -19,6 +23,10 @@ export function ProfileDiffView({
 	diff,
 	onApply,
 	onKeepCurrent,
+	backLabel = "Back to Resume Vault",
+	subtitle,
+	incomingLabel = "New Resume",
+	keepCurrentLabel = "Keep Current Profile (Add Variant Only)",
 }: ProfileDiffViewProps) {
 	const [selectedPersonal, setSelectedPersonal] = useState<Set<PersonalFieldKey>>(new Set());
 	const [replaceExperience, setReplaceExperience] = useState(false);
@@ -83,12 +91,16 @@ export function ProfileDiffView({
 						className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
 					>
 						<ArrowLeft className="h-3.5 w-3.5" />
-						Back to Resume Vault
+						{backLabel}
 					</button>
 					<h1 className="text-xl font-semibold text-ink">Review Master Profile Updates</h1>
 					<p className="text-sm text-ink-secondary">
-						<span className="font-medium text-ink">{variantName}</span> was added to your Resume
-						Vault. Select any differences below to apply to your Master Profile.
+						{subtitle ?? (
+							<>
+								<span className="font-medium text-ink">{variantName}</span> was added to your Resume
+								Vault. Select any differences below to apply to your Master Profile.
+							</>
+						)}
 					</p>
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
@@ -145,7 +157,7 @@ export function ProfileDiffView({
 											</div>
 											<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
 												<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-													New Resume
+													{incomingLabel}
 												</span>
 												<p className="mt-1 break-words text-sm font-medium text-ink">
 													{item.incomingValue}
@@ -204,7 +216,7 @@ export function ProfileDiffView({
 								</div>
 								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
 									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-										New Resume ({diff.experienceDiff.incomingCount})
+										{incomingLabel} ({diff.experienceDiff.incomingCount})
 									</span>
 									<ul className="mt-2 space-y-2 text-sm font-medium text-ink">
 										{diff.experienceDiff.incomingPreview.map((line, i) => (
@@ -267,7 +279,7 @@ export function ProfileDiffView({
 								</div>
 								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
 									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-										New Resume ({diff.educationDiff.incomingCount})
+										{incomingLabel} ({diff.educationDiff.incomingCount})
 									</span>
 									<ul className="mt-2 space-y-2 text-sm font-medium text-ink">
 										{diff.educationDiff.incomingPreview.map((line, i) => (
@@ -288,7 +300,7 @@ export function ProfileDiffView({
 
 			<div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
 				<Button variant="secondary" size="md" onClick={onKeepCurrent}>
-					Keep Current Profile (Add Variant Only)
+					{keepCurrentLabel}
 				</Button>
 				<Button variant="primary" size="md" disabled={selectedCount === 0} onClick={handleApply}>
 					Apply Selected Updates{selectedCount > 0 ? ` (${selectedCount})` : ""}
