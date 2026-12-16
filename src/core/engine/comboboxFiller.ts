@@ -69,6 +69,9 @@ const US_STATE_NAMES: Record<string, string> = {
 	wi: "wisconsin",
 	wy: "wyoming",
 	dc: "district of columbia",
+	us: "united states",
+	usa: "united states",
+	uk: "united kingdom",
 };
 
 function expandLocationTokens(norm: string): Set<string> {

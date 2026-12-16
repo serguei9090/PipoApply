@@ -270,6 +270,10 @@ function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 		}
 	}
 
+	if (el.getAttribute("role") === "checkbox") {
+		return "checkbox";
+	}
+
 	return null;
 }
 
@@ -326,6 +330,9 @@ export function readComboboxValue(el: Element): string {
 
 function getCurrentValue(el: Element, kind: FieldKind): string {
 	if (kind === "checkbox") {
+		if (el.getAttribute("role") === "checkbox") {
+			return el.getAttribute("aria-checked") === "true" ? "true" : "";
+		}
 		const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
 		if (yesnoGroup) {
 			const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
@@ -361,7 +368,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 	const gate = detectCaptchaOrLoginWall(doc);
 
 	const rawControls = Array.from(
-		doc.querySelectorAll('input, textarea, select, [role="combobox"]'),
+		doc.querySelectorAll('input, textarea, select, [role="combobox"], [role="checkbox"]'),
 	);
 
 	const fields: DetectedField[] = [];

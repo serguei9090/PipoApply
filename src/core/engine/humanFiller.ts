@@ -625,6 +625,11 @@ export async function fillForm(
 			);
 			if (yesnoBtn) {
 				yesnoBtn.click();
+			} else if (el.getAttribute("role") === "checkbox") {
+				const isChecked = el.getAttribute("aria-checked") === "true";
+				if (isChecked !== boolVal) {
+					(el as HTMLElement).click();
+				}
 			} else {
 				const cb = el as HTMLInputElement;
 				if (cb.checked !== boolVal) {
