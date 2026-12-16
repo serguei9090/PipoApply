@@ -60,7 +60,7 @@ export function ResumeUploadDropzone({
 					: "Drop a resume (.pdf or .md) here"}
 			</p>
 			<p className="mt-1 text-xs text-ink-muted">
-				PDFs are parsed locally with pdfjs-dist and stored in IndexedDB (max 15 MB).
+				PDFs are read on this device and saved privately in your browser (max 15 MB).
 			</p>
 			<input
 				ref={inputRef}

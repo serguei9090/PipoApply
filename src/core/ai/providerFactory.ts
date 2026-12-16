@@ -6,6 +6,7 @@ export type AiErrorCode =
 	| "PROVIDER_NOT_CONFIGURED"
 	| "MISSING_API_KEY"
 	| "OLLAMA_CORS_ERROR"
+	| "TIMEOUT_ERROR"
 	| "HTTP_ERROR"
 	| "NETWORK_ERROR"
 	| "EMPTY_RESPONSE"
@@ -36,12 +37,15 @@ export interface RetryOptions {
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
+export const DEFAULT_AI_TIMEOUT_MS = 30_000;
+
 export interface ChatCompletionOptions {
 	temperature?: number;
 	maxTokens?: number;
 	jsonMode?: boolean;
 	fetchFn?: FetchLike;
 	retry?: RetryOptions;
+	timeoutMs?: number;
 }
 
 export interface TestConnectionResult {
@@ -169,12 +173,148 @@ export async function withRetry<T>(
 	throw lastError;
 }
 
+const PROVIDER_LABELS: Record<string, string> = {
+	gemini: "Google Gemini",
+	openrouter: "OpenRouter",
+	"openai-compat": "OpenAI-compatible provider",
+	openai: "OpenAI",
+	lmstudio: "LM Studio",
+	custom: "Custom AI provider",
+	ollama: "Ollama",
+	anthropic: "Anthropic",
+};
+
+function formatProviderName(provider: string): string {
+	return PROVIDER_LABELS[provider] ?? provider;
+}
+
+function extractMessageFromParsedJson(value: unknown): string {
+	if (typeof value === "string") {
+		return value.trim();
+	}
+	if (Array.isArray(value)) {
+		for (const item of value) {
+			const nested = extractMessageFromParsedJson(item);
+			if (nested) return nested;
+		}
+		return "";
+	}
+	if (value && typeof value === "object") {
+		const record = value as Record<string, unknown>;
+		if (typeof record.error === "string" && record.error.trim()) {
+			return record.error.trim();
+		}
+		if (record.error && typeof record.error === "object") {
+			const nested = extractMessageFromParsedJson(record.error);
+			if (nested) return nested;
+		}
+		if (typeof record.message === "string" && record.message.trim()) {
+			return record.message.trim();
+		}
+		if (typeof record.detail === "string" && record.detail.trim()) {
+			return record.detail.trim();
+		}
+	}
+	return "";
+}
+
+function normalizeErrorDetail(text: string): string {
+	const cleaned = text.replace(/\s+/gu, " ").trim();
+	if (!cleaned) return "";
+	return cleaned.length > 200 ? `${cleaned.slice(0, 197)}...` : cleaned;
+}
+
 async function readErrorBody(res: Response): Promise<string> {
 	try {
-		const text = await res.text();
-		return text.slice(0, 300);
+		const raw = (await res.text()).trim();
+		if (!raw) return "";
+
+		try {
+			const parsed: unknown = JSON.parse(raw);
+			return normalizeErrorDetail(extractMessageFromParsedJson(parsed));
+		} catch {
+			if (raw.startsWith("<") || /<html[\s>]/iu.test(raw)) {
+				return "";
+			}
+			return normalizeErrorDetail(raw);
+		}
 	} catch {
 		return "";
+	}
+}
+
+function formatHttpErrorMessage(provider: string, status: number, detail: string): string {
+	const label = formatProviderName(provider);
+	const detailSuffix = detail ? ` Details: ${detail}` : "";
+
+	if (status === 401) {
+		return `${label} rejected your API key (401). Check your key in AI Providers settings.${detailSuffix}`;
+	}
+	if (status === 403) {
+		return `${label} denied access to this request (403). Verify your API key or account permissions.${detailSuffix}`;
+	}
+	if (status === 404) {
+		return `${label} could not find the selected model or endpoint (404). Check your model name and Base URL in AI Providers settings.${detailSuffix}`;
+	}
+	if (status === 429) {
+		return `${label} rate limit or quota was exceeded (429). Wait a moment and try again, or check your provider billing limits.${detailSuffix}`;
+	}
+	if (status >= 500 && status < 600) {
+		return `${label} is temporarily unavailable (${status}). Wait a moment and try again.${detailSuffix}`;
+	}
+	return `${label} returned an error (${status})${detail ? `: ${detail}` : ". Check your AI Providers settings and try again."}`;
+}
+
+async function fetchWithTimeout(
+	fetchFn: FetchLike,
+	input: string | URL | Request,
+	init: RequestInit,
+	timeoutMs: number,
+	provider: string,
+): Promise<Response> {
+	const label = formatProviderName(provider);
+	const effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : DEFAULT_AI_TIMEOUT_MS;
+	const controller = new AbortController();
+	let timedOut = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+
+	const timeoutPromise = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => {
+			timedOut = true;
+			controller.abort();
+			const seconds = Math.max(1, Math.round(effectiveTimeoutMs / 1000));
+			reject(
+				new AiProviderError(
+					"TIMEOUT_ERROR",
+					`${label} timed out after ${seconds} seconds. Check your connection or AI provider settings and try again.`,
+				),
+			);
+		}, effectiveTimeoutMs);
+	});
+
+	try {
+		const fetchPromise = fetchFn(input, { ...init, signal: controller.signal });
+		fetchPromise.catch(() => {});
+		return await Promise.race([fetchPromise, timeoutPromise]);
+	} catch (err) {
+		if (err instanceof AiProviderError) {
+			throw err;
+		}
+		if (timedOut || (err instanceof Error && err.name === "AbortError")) {
+			const seconds = Math.max(1, Math.round(effectiveTimeoutMs / 1000));
+			throw new AiProviderError(
+				"TIMEOUT_ERROR",
+				`${label} timed out after ${seconds} seconds. Check your connection or AI provider settings and try again.`,
+			);
+		}
+		throw new AiProviderError(
+			"NETWORK_ERROR",
+			`Could not reach ${label}. Check your internet connection or provider URL and try again.`,
+		);
+	} finally {
+		if (timer !== undefined) {
+			clearTimeout(timer);
+		}
 	}
 }
 
@@ -206,9 +346,11 @@ async function executeAnthropicRequest(
 		body.temperature = options.temperature;
 	}
 
-	let res: Response;
-	try {
-		res = await fetchFn(config.endpoint, {
+	const timeoutMs = options.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
+	const res = await fetchWithTimeout(
+		fetchFn,
+		config.endpoint,
+		{
 			method: "POST",
 			headers: {
 				"Content-Type": "application/json",
@@ -217,19 +359,16 @@ async function executeAnthropicRequest(
 				"anthropic-dangerous-direct-browser-access": "true",
 			},
 			body: JSON.stringify(body),
-		});
-	} catch (err) {
-		throw new AiProviderError(
-			"NETWORK_ERROR",
-			`Network error contacting Anthropic: ${err instanceof Error ? err.message : String(err)}`,
-		);
-	}
+		},
+		timeoutMs,
+		"anthropic",
+	);
 
 	if (!res.ok) {
 		const detail = await readErrorBody(res);
 		throw new AiProviderError(
 			"HTTP_ERROR",
-			`Anthropic HTTP ${res.status}${detail ? `: ${detail}` : ""}`,
+			formatHttpErrorMessage("anthropic", res.status, detail),
 			res.status,
 		);
 	}
@@ -281,19 +420,18 @@ async function executeOpenAiCompatRequest(
 		body.response_format = { type: "json_object" };
 	}
 
-	let res: Response;
-	try {
-		res = await fetchFn(config.endpoint, {
+	const timeoutMs = options.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
+	const res = await fetchWithTimeout(
+		fetchFn,
+		config.endpoint,
+		{
 			method: "POST",
 			headers,
 			body: JSON.stringify(body),
-		});
-	} catch (err) {
-		throw new AiProviderError(
-			"NETWORK_ERROR",
-			`Network error contacting ${config.provider}: ${err instanceof Error ? err.message : String(err)}`,
-		);
-	}
+		},
+		timeoutMs,
+		config.provider,
+	);
 
 	if (!res.ok) {
 		if (res.status === 403 && config.provider === "ollama") {
@@ -306,7 +444,7 @@ async function executeOpenAiCompatRequest(
 		const detail = await readErrorBody(res);
 		throw new AiProviderError(
 			"HTTP_ERROR",
-			`${config.provider} HTTP ${res.status}${detail ? `: ${detail}` : ""}`,
+			formatHttpErrorMessage(config.provider, res.status, detail),
 			res.status,
 		);
 	}
@@ -423,6 +561,7 @@ export interface FetchModelsResult {
 export async function fetchAvailableModels(
 	settings: ExtensionSettings,
 	fetchFn: FetchLike = fetch,
+	timeoutMs: number = DEFAULT_AI_TIMEOUT_MS,
 ): Promise<FetchModelsResult> {
 	const startedAt = Date.now();
 	const provider = settings.aiProvider;
@@ -435,12 +574,12 @@ export async function fetchAvailableModels(
 
 		if (provider === "gemini") {
 			const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(config.apiKey)}`;
-			const res = await fetchFn(url, { method: "GET" });
+			const res = await fetchWithTimeout(fetchFn, url, { method: "GET" }, timeoutMs, provider);
 			if (!res.ok) {
 				const errText = await readErrorBody(res);
 				throw new AiProviderError(
 					"HTTP_ERROR",
-					`Gemini error (${res.status}): ${errText || res.statusText}`,
+					formatHttpErrorMessage(provider, res.status, errText),
 					res.status,
 				);
 			}
@@ -473,7 +612,13 @@ export async function fetchAvailableModels(
 				.replace(/\/v1\/chat\/completions\/?$/, "")
 				.replace(/\/v1\/?$/, "")
 				.replace(/\/+$/, "");
-			const res = await fetchFn(`${baseRoot}/api/tags`, { method: "GET" });
+			const res = await fetchWithTimeout(
+				fetchFn,
+				`${baseRoot}/api/tags`,
+				{ method: "GET" },
+				timeoutMs,
+				provider,
+			);
 			if (res.status === 403) {
 				throw new AiProviderError(
 					"OLLAMA_CORS_ERROR",
@@ -485,7 +630,7 @@ export async function fetchAvailableModels(
 				const errText = await readErrorBody(res);
 				throw new AiProviderError(
 					"HTTP_ERROR",
-					`Ollama error (${res.status}): ${errText || res.statusText}`,
+					formatHttpErrorMessage(provider, res.status, errText),
 					res.status,
 				);
 			}
@@ -504,19 +649,25 @@ export async function fetchAvailableModels(
 		}
 
 		if (provider === "anthropic") {
-			const res = await fetchFn("https://api.anthropic.com/v1/models", {
-				method: "GET",
-				headers: {
-					"x-api-key": config.apiKey,
-					"anthropic-version": "2023-06-01",
-					"anthropic-dangerous-direct-browser-access": "true",
+			const res = await fetchWithTimeout(
+				fetchFn,
+				"https://api.anthropic.com/v1/models",
+				{
+					method: "GET",
+					headers: {
+						"x-api-key": config.apiKey,
+						"anthropic-version": "2023-06-01",
+						"anthropic-dangerous-direct-browser-access": "true",
+					},
 				},
-			});
+				timeoutMs,
+				provider,
+			);
 			if (!res.ok) {
 				const errText = await readErrorBody(res);
 				throw new AiProviderError(
 					"HTTP_ERROR",
-					`Anthropic error (${res.status}): ${errText || res.statusText}`,
+					formatHttpErrorMessage(provider, res.status, errText),
 					res.status,
 				);
 			}
@@ -535,22 +686,34 @@ export async function fetchAvailableModels(
 		}
 
 		if (provider === "openrouter") {
-			const keyRes = await fetchFn("https://openrouter.ai/api/v1/auth/key", {
-				method: "GET",
-				headers: { Authorization: `Bearer ${config.apiKey}` },
-			});
+			const keyRes = await fetchWithTimeout(
+				fetchFn,
+				"https://openrouter.ai/api/v1/auth/key",
+				{
+					method: "GET",
+					headers: { Authorization: `Bearer ${config.apiKey}` },
+				},
+				timeoutMs,
+				provider,
+			);
 			if (!keyRes.ok) {
 				const errText = await readErrorBody(keyRes);
 				throw new AiProviderError(
 					"HTTP_ERROR",
-					`OpenRouter key invalid (${keyRes.status}): ${errText || keyRes.statusText}`,
+					formatHttpErrorMessage(provider, keyRes.status, errText),
 					keyRes.status,
 				);
 			}
-			const modelsRes = await fetchFn("https://openrouter.ai/api/v1/models", {
-				method: "GET",
-				headers: { Authorization: `Bearer ${config.apiKey}` },
-			});
+			const modelsRes = await fetchWithTimeout(
+				fetchFn,
+				"https://openrouter.ai/api/v1/models",
+				{
+					method: "GET",
+					headers: { Authorization: `Bearer ${config.apiKey}` },
+				},
+				timeoutMs,
+				provider,
+			);
 			const payload = modelsRes.ok
 				? ((await modelsRes.json()) as { data?: Array<{ id?: string }> })
 				: { data: [] };
@@ -572,15 +735,21 @@ export async function fetchAvailableModels(
 		const headers: Record<string, string> = {};
 		if (config.apiKey) headers.Authorization = `Bearer ${config.apiKey}`;
 		const baseEndpoint = config.endpoint.replace(/\/chat\/completions\/?$/, "").replace(/\/+$/, "");
-		const res = await fetchFn(`${baseEndpoint}/models`, {
-			method: "GET",
-			headers,
-		});
+		const res = await fetchWithTimeout(
+			fetchFn,
+			`${baseEndpoint}/models`,
+			{
+				method: "GET",
+				headers,
+			},
+			timeoutMs,
+			provider,
+		);
 		if (!res.ok) {
 			const errText = await readErrorBody(res);
 			throw new AiProviderError(
 				"HTTP_ERROR",
-				`Endpoint error (${res.status}): ${errText || res.statusText}`,
+				formatHttpErrorMessage(provider, res.status, errText),
 				res.status,
 			);
 		}

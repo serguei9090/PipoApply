@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import {
 	AiProviderError,
+	DEFAULT_AI_TIMEOUT_MS,
 	buildFieldDraftMessages,
 	buildResumeParseMessages,
 	chatCompletion,
 	cleanAndParseJson,
+	fetchAvailableModels,
 	parseJsonWithSchema,
 	structuredCompletion,
 	testConnection,
@@ -212,6 +214,188 @@ describe("providerFactory", () => {
 		expect(attempts).toBe(3);
 		expect(delays).toEqual([100, 200]);
 		expect(data).toEqual({ summary: "Analytics leader", skills: ["SQL"] });
+	});
+
+	it("defaults AI request timeout to 30 seconds and aborts stalled OpenAI-compatible and Anthropic requests", async () => {
+		expect(DEFAULT_AI_TIMEOUT_MS).toBe(30_000);
+
+		let openaiAttempts = 0;
+		let openaiSignalAborted = false;
+		const stallingOpenAiFetch = async (_input: string | URL | Request, init?: RequestInit) => {
+			openaiAttempts++;
+			return await new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () => {
+					openaiSignalAborted = true;
+					const err = new Error("Aborted");
+					err.name = "AbortError";
+					reject(err);
+				});
+			});
+		};
+
+		const openaiSettings = makeSettings({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "or-key" },
+		});
+
+		let caughtOpenAi: unknown;
+		try {
+			await chatCompletion(openaiSettings, [{ role: "user", content: "Draft answer" }], {
+				fetchFn: stallingOpenAiFetch,
+				timeoutMs: 25,
+				retry: { attempts: 3, sleepFn: async () => {} },
+			});
+		} catch (err) {
+			caughtOpenAi = err;
+		}
+
+		expect(caughtOpenAi).toBeInstanceOf(AiProviderError);
+		expect((caughtOpenAi as AiProviderError).code).toBe("TIMEOUT_ERROR");
+		expect((caughtOpenAi as AiProviderError).message).toContain("timed out");
+		expect(openaiSignalAborted).toBe(true);
+		expect(openaiAttempts).toBe(1); // timeouts must not retry
+
+		let anthropicSignalAborted = false;
+		const stallingAnthropicFetch = async (_input: string | URL | Request, init?: RequestInit) => {
+			return await new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () => {
+					anthropicSignalAborted = true;
+					const err = new Error("Aborted");
+					err.name = "AbortError";
+					reject(err);
+				});
+			});
+		};
+
+		const anthropicSettings = makeSettings({
+			aiProvider: "anthropic",
+			apiKeys: { anthropic: "sk-ant-test" },
+		});
+
+		let caughtAnthropic: unknown;
+		try {
+			await chatCompletion(anthropicSettings, [{ role: "user", content: "Draft answer" }], {
+				fetchFn: stallingAnthropicFetch,
+				timeoutMs: 25,
+				retry: { attempts: 1 },
+			});
+		} catch (err) {
+			caughtAnthropic = err;
+		}
+
+		expect(caughtAnthropic).toBeInstanceOf(AiProviderError);
+		expect((caughtAnthropic as AiProviderError).code).toBe("TIMEOUT_ERROR");
+		expect((caughtAnthropic as AiProviderError).message).toContain("Anthropic timed out");
+		expect(anthropicSignalAborted).toBe(true);
+	});
+
+	it("aborts stalled model discovery requests in fetchAvailableModels", async () => {
+		let signalAborted = false;
+		const stallingFetch = async (_input: string | URL | Request, init?: RequestInit) => {
+			return await new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () => {
+					signalAborted = true;
+					const err = new Error("Aborted");
+					err.name = "AbortError";
+					reject(err);
+				});
+			});
+		};
+
+		const geminiSettings = makeSettings({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "gem-key" },
+		});
+
+		const result = await fetchAvailableModels(geminiSettings, stallingFetch, 25);
+		expect(result.ok).toBe(false);
+		expect(result.code).toBe("TIMEOUT_ERROR");
+		expect(result.error).toContain("Google Gemini timed out");
+		expect(signalAborted).toBe(true);
+	});
+
+	it("parses JSON error payloads and maps HTTP 401, 403, 404, 429, and 5xx to plain actionable messages", async () => {
+		const openRouterSettings = makeSettings({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "bad-key" },
+		});
+		const anthropicSettings = makeSettings({
+			aiProvider: "anthropic",
+			apiKeys: { anthropic: "sk-ant-bad" },
+		});
+
+		const runExpectError = async (
+			settings: ExtensionSettings,
+			status: number,
+			body: string,
+		): Promise<AiProviderError> => {
+			const mockFetch = async () => new Response(body, { status });
+			try {
+				await chatCompletion(settings, [{ role: "user", content: "Hello" }], {
+					fetchFn: mockFetch,
+					retry: { attempts: 1 },
+				});
+			} catch (err) {
+				expect(err).toBeInstanceOf(AiProviderError);
+				return err as AiProviderError;
+			}
+			throw new Error(`Expected HTTP ${status} to reject`);
+		};
+
+		const err401 = await runExpectError(
+			openRouterSettings,
+			401,
+			JSON.stringify({
+				error: { message: "Incorrect API key provided", type: "invalid_request_error" },
+			}),
+		);
+		expect(err401.status).toBe(401);
+		expect(err401.message).toContain("rejected your API key");
+		expect(err401.message).toContain("Incorrect API key provided");
+		expect(err401.message).not.toContain('{"error"');
+
+		const err403 = await runExpectError(
+			anthropicSettings,
+			403,
+			JSON.stringify({
+				type: "error",
+				error: { type: "permission_error", message: "Key lacks workspace access" },
+			}),
+		);
+		expect(err403.status).toBe(403);
+		expect(err403.message).toContain("denied access");
+		expect(err403.message).toContain("Key lacks workspace access");
+		expect(err403.message).not.toContain('{"type"');
+
+		const err404 = await runExpectError(
+			openRouterSettings,
+			404,
+			JSON.stringify({ error: { message: "Model not found" } }),
+		);
+		expect(err404.status).toBe(404);
+		expect(err404.message).toContain("could not find the selected model or endpoint");
+		expect(err404.message).toContain("Model not found");
+
+		const err429 = await runExpectError(
+			anthropicSettings,
+			429,
+			JSON.stringify({
+				type: "error",
+				error: { type: "rate_limit_error", message: "Too many requests per minute" },
+			}),
+		);
+		expect(err429.status).toBe(429);
+		expect(err429.message).toContain("rate limit or quota was exceeded");
+		expect(err429.message).toContain("Too many requests per minute");
+
+		const err503 = await runExpectError(
+			openRouterSettings,
+			503,
+			"<!DOCTYPE html><html><body>503 Service Unavailable</body></html>",
+		);
+		expect(err503.status).toBe(503);
+		expect(err503.message).toContain("temporarily unavailable");
+		expect(err503.message).not.toContain("<html>");
 	});
 });
 
