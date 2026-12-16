@@ -11,13 +11,19 @@ export {
 	isUncertainMatch,
 } from "./attention";
 export { ashbyAdapter } from "./adapters/ashby";
+export { bamboohrAdapter } from "./adapters/bamboohr";
 export {
 	extractGenericMetadata,
 	genericAdapter,
 	resolveGenericCanonicalKey,
 } from "./adapters/generic";
 export { greenhouseAdapter } from "./adapters/greenhouse";
+export { icimsAdapter } from "./adapters/icims";
 export { leverAdapter } from "./adapters/lever";
+export { ripplingAdapter } from "./adapters/rippling";
+export { smartrecruitersAdapter } from "./adapters/smartrecruiters";
+export { taleoAdapter } from "./adapters/taleo";
+export { workableAdapter } from "./adapters/workable";
 export {
 	resolveWorkdayAutomationId,
 	resolveWorkdayRepeaterIndex,

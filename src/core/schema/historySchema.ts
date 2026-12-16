@@ -1,7 +1,19 @@
 import { z } from "zod";
 import { SCHEMA_VERSION } from "./profileSchema";
 
-export const AtsPlatformSchema = z.enum(["greenhouse", "lever", "ashby", "workday", "custom"]);
+export const AtsPlatformSchema = z.enum([
+	"greenhouse",
+	"lever",
+	"ashby",
+	"workday",
+	"icims",
+	"smartrecruiters",
+	"bamboohr",
+	"taleo",
+	"rippling",
+	"workable",
+	"custom",
+]);
 
 export const ApplicationStatusSchema = z.enum([
 	"filled",

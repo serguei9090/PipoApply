@@ -1,0 +1,458 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Window } from "happy-dom";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import {
+	registerCustomOriginScript,
+	syncCustomOriginContentScripts,
+	unregisterCustomOriginScript,
+} from "../../src/core/permissions/dynamicScripts";
+import {
+	BUILTIN_ATS_MATCH_PATTERNS,
+	BUILTIN_ATS_PORTALS,
+	MANIFEST_REQUIRED_HOST_PERMISSIONS,
+	REQUIRED_AI_ORIGINS,
+	REQUIRED_AI_ORIGIN_PATTERNS,
+	buildDynamicScriptId,
+	filterCustomGrantedOrigins,
+	isBuiltinAtsUrl,
+	isManifestDeclaredOrigin,
+} from "../../src/core/permissions/originRegistry";
+import { CandidateProfileSchema, ExtensionSettingsSchema } from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
+import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
+import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
+import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
+
+async function flushMicrotasks() {
+	await act(async () => {
+		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+}
+
+describe("originRegistry", () => {
+	it("defines 10 built-in ATS portals and 6 required AI origins without wildcard all-sites permissions", () => {
+		expect(BUILTIN_ATS_PORTALS.length).toBe(10);
+		expect(REQUIRED_AI_ORIGINS.length).toBe(6);
+		expect(MANIFEST_REQUIRED_HOST_PERMISSIONS).not.toContain("<all_urls>");
+		expect(MANIFEST_REQUIRED_HOST_PERMISSIONS).not.toContain("https://*/*");
+	});
+
+	it("recognizes all 10 built-in ATS URLs", () => {
+		const urls = [
+			"https://boards.greenhouse.io/acme/jobs/123",
+			"https://jobs.lever.co/acme/abc-123/apply",
+			"https://jobs.ashbyhq.com/acme/abc-123/application",
+			"https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Remote/Role_JR1/apply",
+			"https://careers-acme.icims.com/jobs/1234/engineer/job",
+			"https://jobs.smartrecruiters.com/Acme/743999-engineer",
+			"https://acme.bamboohr.com/careers/42",
+			"https://acme.taleo.net/careersection/ex/jobdetail.ftl?job=100",
+			"https://ats.rippling.com/acme/jobs/uuid-123",
+			"https://apply.workable.com/acme/j/ABC123/apply/",
+		];
+		for (const url of urls) {
+			expect(isBuiltinAtsUrl(url)).toBe(true);
+		}
+		expect(isBuiltinAtsUrl("https://careers.customcompany.com/jobs/1")).toBe(false);
+	});
+
+	it("filters out myworkdayjobs.com, all built-in ATS patterns, and all 6 AI origins from custom domains", () => {
+		const allChromeOrigins = [
+			...BUILTIN_ATS_MATCH_PATTERNS,
+			...REQUIRED_AI_ORIGIN_PATTERNS,
+			"https://careers.customcompany.com/*",
+			"https://jobs.startup.io/*",
+		];
+
+		expect(isManifestDeclaredOrigin("*://*.myworkdayjobs.com/*")).toBe(true);
+		expect(isManifestDeclaredOrigin("https://api.openai.com/*")).toBe(true);
+		expect(isManifestDeclaredOrigin("http://localhost:11434/*")).toBe(true);
+		expect(isManifestDeclaredOrigin("https://careers.customcompany.com/*")).toBe(false);
+
+		const customOnly = filterCustomGrantedOrigins(allChromeOrigins);
+		expect(customOnly).toEqual([
+			"https://careers.customcompany.com/*",
+			"https://jobs.startup.io/*",
+		]);
+	});
+});
+
+describe("dynamicScripts", () => {
+	function createMockScriptingApi() {
+		const scripts = new Map<string, chrome.scripting.RegisteredContentScript>();
+		const calls = { register: 0, update: 0, unregister: 0 };
+
+		const api = {
+			getRegisteredContentScripts: async (filter?: { ids?: string[] }) => {
+				if (filter?.ids) {
+					return filter.ids
+						.map((id) => scripts.get(id))
+						.filter((s): s is chrome.scripting.RegisteredContentScript => Boolean(s));
+				}
+				return Array.from(scripts.values());
+			},
+			registerContentScripts: async (items: chrome.scripting.RegisteredContentScript[]) => {
+				calls.register += 1;
+				for (const item of items) {
+					if (scripts.has(item.id)) {
+						throw new Error(`Duplicate script ID '${item.id}'`);
+					}
+					scripts.set(item.id, item);
+				}
+			},
+			updateContentScripts: async (items: chrome.scripting.RegisteredContentScript[]) => {
+				calls.update += 1;
+				for (const item of items) {
+					scripts.set(item.id, item);
+				}
+			},
+			unregisterContentScripts: async (filter?: { ids?: string[] }) => {
+				calls.unregister += 1;
+				for (const id of filter?.ids ?? []) {
+					scripts.delete(id);
+				}
+			},
+		};
+
+		return { api, scripts, calls };
+	}
+
+	it("registers persistent content scripts idempotently and skips manifest-declared origins", async () => {
+		const { api, scripts, calls } = createMockScriptingApi();
+
+		// Built-in ATS and AI origins are skipped
+		const skippedAts = await registerCustomOriginScript("*://*.myworkdayjobs.com/*", api);
+		expect(skippedAts.skipped).toBe(true);
+		const skippedAi = await registerCustomOriginScript("https://api.openai.com/*", api);
+		expect(skippedAi.skipped).toBe(true);
+		expect(scripts.size).toBe(0);
+
+		// First registration creates persistent content.js script
+		const first = await registerCustomOriginScript("https://careers.acme.com/*", api);
+		expect(first.ok).toBe(true);
+		expect(calls.register).toBe(1);
+		const scriptId = buildDynamicScriptId("https://careers.acme.com/*");
+		expect(scripts.get(scriptId)).toMatchObject({
+			id: scriptId,
+			matches: ["https://careers.acme.com/*"],
+			js: ["content.js"],
+			allFrames: true,
+			runAt: "document_idle",
+			persistAcrossSessions: true,
+		});
+
+		// Second registration updates idempotently instead of failing
+		const second = await registerCustomOriginScript("https://careers.acme.com/*", api);
+		expect(second.ok).toBe(true);
+		expect(calls.register).toBe(1);
+		expect(calls.update).toBe(1);
+
+		// Unregistration removes the script
+		const removed = await unregisterCustomOriginScript("https://careers.acme.com/*", api);
+		expect(removed.ok).toBe(true);
+		expect(scripts.size).toBe(0);
+	});
+
+	it("syncCustomOriginContentScripts reconciles granted custom permissions and removes stale scripts", async () => {
+		const { api, scripts } = createMockScriptingApi();
+		await registerCustomOriginScript("https://stale.example.com/*", api);
+
+		const permissionsApi = {
+			getAll: async () => ({
+				origins: [
+					...BUILTIN_ATS_MATCH_PATTERNS,
+					...REQUIRED_AI_ORIGIN_PATTERNS,
+					"https://careers.active.com/*",
+				],
+			}),
+		};
+
+		const result = await syncCustomOriginContentScripts(permissionsApi, api);
+		expect(result.registered).toEqual([buildDynamicScriptId("https://careers.active.com/*")]);
+		expect(result.unregistered).toEqual([buildDynamicScriptId("https://stale.example.com/*")]);
+		expect(Array.from(scripts.keys())).toEqual([
+			buildDynamicScriptId("https://careers.active.com/*"),
+		]);
+	});
+});
+
+describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
+	let happyWindow: Window;
+	let container: HTMLDivElement;
+	let root: Root | null = null;
+	let createRootFn: typeof import("react-dom/client").createRoot;
+
+	const originalGlobals = {
+		window: globalThis.window,
+		document: globalThis.document,
+		navigator: globalThis.navigator,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		Event: globalThis.Event,
+		CSS: globalThis.CSS,
+		chrome: (globalThis as Record<string, unknown>).chrome,
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+	};
+
+	const originalLocalStore = {
+		getProfile: localStore.getProfile,
+		getDictionary: localStore.getDictionary,
+		getHistory: localStore.getHistory,
+		getSettings: localStore.getSettings,
+	};
+
+	beforeEach(async () => {
+		happyWindow = new Window({ url: "https://example.com/dashboard.html" });
+		Object.assign(globalThis, {
+			window: happyWindow,
+			document: happyWindow.document,
+			navigator: happyWindow.navigator,
+			HTMLElement: happyWindow.HTMLElement,
+			HTMLInputElement: happyWindow.HTMLInputElement,
+			Event: happyWindow.Event,
+			CSS: happyWindow.CSS ?? { escape: (v: string) => v },
+			IS_REACT_ACT_ENVIRONMENT: true,
+		});
+		const reactDomClient = await import("react-dom/client");
+		createRootFn = reactDomClient.createRoot;
+		container = document.createElement("div");
+		document.body.appendChild(container);
+	});
+
+	afterEach(async () => {
+		if (root) {
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+		}
+		Object.assign(localStore, originalLocalStore);
+		Object.assign(globalThis, originalGlobals);
+		await happyWindow.close();
+	});
+
+	it("AllowedSitesView hides manifest ATS & AI origins from Granted Custom Domains and unregisters script on revoke", async () => {
+		let currentOrigins = [
+			...BUILTIN_ATS_MATCH_PATTERNS,
+			...REQUIRED_AI_ORIGIN_PATTERNS,
+			"https://careers.acme.com/*",
+		];
+		const sentMessages: unknown[] = [];
+
+		(globalThis as Record<string, unknown>).chrome = {
+			permissions: {
+				getAll: async () => ({ origins: [...currentOrigins] }),
+				remove: async ({ origins }: { origins: string[] }) => {
+					currentOrigins = currentOrigins.filter((o) => !origins.includes(o));
+					return true;
+				},
+			},
+			runtime: {
+				sendMessage: async (msg: unknown) => {
+					sentMessages.push(msg);
+					return { ok: true };
+				},
+			},
+		};
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<AllowedSitesView />);
+		});
+		await flushMicrotasks();
+
+		const text = container.textContent ?? "";
+		expect(text).toContain("Built-in ATS Portals");
+		expect(text).toContain("Required AI API Origins");
+		expect(text).toContain("Granted Custom Domains");
+		expect(text).toContain("https://careers.acme.com/*");
+
+		// Only 1 Revoke button should exist (for the 1 custom domain, never for workday or AI origins)
+		const revokeButtons = Array.from(container.querySelectorAll("button")).filter(
+			(b) => b.textContent?.trim() === "Revoke",
+		);
+		expect(revokeButtons.length).toBe(1);
+
+		await act(async () => {
+			revokeButtons[0]?.click();
+		});
+		await flushMicrotasks();
+
+		expect(sentMessages).toContainEqual({
+			type: "UNREGISTER_CUSTOM_ORIGIN_SCRIPT",
+			origin: "https://careers.acme.com/*",
+		});
+		expect(container.textContent ?? "").toContain("No custom sites granted yet");
+	});
+
+	it("ProfileQuickCopyCard copies name, email, phone, and links on click", async () => {
+		const copiedValues: string[] = [];
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+				phone: "+1-555-0100",
+				linkedinUrl: "https://linkedin.com/in/adalovelace",
+				githubUrl: "https://github.com/adalovelace",
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Analytical Engines",
+					title: "Principal Programmer",
+				},
+			],
+			education: [
+				{
+					id: "edu-1",
+					school: "University of London",
+					degree: "B.S.",
+					fieldOfStudy: "Mathematics",
+				},
+			],
+		});
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(
+				<ProfileQuickCopyCard
+					profile={profile}
+					defaultExpanded={true}
+					onCopyText={(val) => {
+						copiedValues.push(val);
+					}}
+				/>,
+			);
+		});
+		await flushMicrotasks();
+
+		const copyEmailBtn = container.querySelector(
+			'button[aria-label="Copy Email"]',
+		) as HTMLButtonElement;
+		const copyPhoneBtn = container.querySelector(
+			'button[aria-label="Copy Phone"]',
+		) as HTMLButtonElement;
+		const copyLinkedinBtn = container.querySelector(
+			'button[aria-label="Copy LinkedIn"]',
+		) as HTMLButtonElement;
+		const copyFullNameBtn = container.querySelector(
+			'button[aria-label="Copy Full Name"]',
+		) as HTMLButtonElement;
+
+		expect(copyEmailBtn).not.toBeNull();
+		expect(copyPhoneBtn).not.toBeNull();
+		expect(copyLinkedinBtn).not.toBeNull();
+		expect(copyFullNameBtn).not.toBeNull();
+
+		await act(async () => {
+			copyFullNameBtn.click();
+			copyEmailBtn.click();
+			copyPhoneBtn.click();
+			copyLinkedinBtn.click();
+		});
+
+		expect(copiedValues).toEqual([
+			"Ada Lovelace",
+			"ada@example.com",
+			"+1-555-0100",
+			"https://linkedin.com/in/adalovelace",
+		]);
+	});
+
+	it("SidePanelApp enables Fill Page without permission prompt on new built-in ATS portals and expands Quick-Copy on unpermitted sites", async () => {
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+				phone: "+1-555-0100",
+				country: "United States",
+				linkedinUrl: "https://linkedin.com/in/adalovelace",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+		localStore.getProfile = async () => profile;
+		localStore.getDictionary = async () => ({ schemaVersion: 2, entries: [] });
+		localStore.getHistory = async () => ({ schemaVersion: 2, entries: [] });
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		let activeUrl = "https://apply.workable.com/acme/j/ABC123/apply/";
+		let permissionContainsCalls = 0;
+
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 10, url: activeUrl }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			permissions: {
+				contains: async () => {
+					permissionContainsCalls += 1;
+					return false;
+				},
+				request: async () => true,
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async () => ({
+					type: "SCAN_RESULT",
+					summary: {
+						frameId: 0,
+						url: activeUrl,
+						atsPlatform: "workable",
+						company: "Acme",
+						role: "Engineer",
+						jobKey: "workable:acme/ABC123",
+						fieldCount: 3,
+						requiredCount: 2,
+						hasFileInput: true,
+						hasCaptcha: false,
+						fields: [],
+					},
+				}),
+			},
+		};
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		// Workable is built-in: zero permission prompts, Fill Page enabled!
+		expect(permissionContainsCalls).toBe(0);
+		expect(container.textContent ?? "").toContain("WORKABLE");
+		expect(container.textContent ?? "").not.toContain("Allow This Site & Scan");
+		const fillBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Fill Page",
+		);
+		expect(fillBtn?.disabled).toBe(false);
+
+		// Now switch to an unpermitted custom site: Allow This Site & Scan shown AND Quick-Copy expanded
+		await act(async () => {
+			root?.unmount();
+		});
+		activeUrl = "https://careers.unpermitted.example/jobs/42";
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(permissionContainsCalls).toBe(1);
+		expect(container.textContent ?? "").toContain("Allow This Site & Scan");
+		expect(container.textContent ?? "").toContain("ada@example.com");
+		expect(container.querySelector('button[aria-label="Copy Email"]')).not.toBeNull();
+	});
+});
