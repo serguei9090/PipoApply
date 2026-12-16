@@ -114,7 +114,8 @@ export function matchDictionaryEntry(
 		}
 	}
 
-	// Tier 3: Tokenized keyword overlap
+	// Tier 3: Tokenized keyword overlap (disabled for open-ended textarea fields to prevent cross-question false positives)
+	if (field.kind === "textarea") return null;
 	const fieldTokens = new Set(tokenize(fieldNorm));
 	if (fieldTokens.size === 0) return null;
 
