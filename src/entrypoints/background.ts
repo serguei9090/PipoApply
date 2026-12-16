@@ -767,7 +767,11 @@ chrome.commands?.onCommand?.addListener((command, tab) => {
 	}
 });
 
-chrome.runtime?.onMessage?.addListener((rawMessage, sender, sendResponse) => {
+export function handleBackgroundRuntimeMessage(
+	rawMessage: unknown,
+	sender: chrome.runtime.MessageSender,
+	sendResponse: (response?: unknown) => void,
+): boolean {
 	const parsed = PipoMessageSchema.safeParse(rawMessage);
 	if (!parsed.success) {
 		return false;
@@ -904,4 +908,6 @@ chrome.runtime?.onMessage?.addListener((rawMessage, sender, sendResponse) => {
 	})();
 
 	return true;
-});
+}
+
+chrome.runtime?.onMessage?.addListener(handleBackgroundRuntimeMessage);
