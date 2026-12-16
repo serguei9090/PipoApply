@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import {
+	ashbyAdapter,
 	attachPdfFromBase64,
 	detectConfirmation,
 	distillDom,
 	fillCombobox,
 	fillForm,
+	genericAdapter,
 	getVisibleText,
 	greenhouseAdapter,
 	isComboboxElement,
@@ -204,6 +206,7 @@ describe("dictionaryMatcher (3-tier precedence)", () => {
 			frameId: 0,
 			name: "source",
 			id: "source",
+			automationId: "",
 			label: "Where did you hear about this role?",
 			normalizedLabel: "where did you hear about this role",
 			placeholder: "",
@@ -1349,3 +1352,109 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 	});
 });
 
+describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visibility, Ashby & date mapping)", () => {
+	test("distills ARIA [role='radiogroup'] options and aria-checked state without duplicating native radio groups", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div id="aria-relocate" role="radiogroup" aria-label="Willing to relocate?" aria-required="true">
+						<div role="radio" aria-checked="true">Yes</div>
+						<div role="radio" aria-checked="false">No</div>
+					</div>
+					<div id="native-wrapper" role="radiogroup" aria-label="Require sponsorship?">
+						<label><input type="radio" name="sponsorship" value="Yes" /> Yes</label>
+						<label><input type="radio" name="sponsorship" value="No" checked /> No</label>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const summary = distillDom(doc, "https://example.com/apply");
+
+		const radioFields = summary.fields.filter((f) => f.kind === "radio");
+		expect(radioFields.length).toBe(2);
+
+		const ariaField = radioFields.find((f) => f.id === "aria-relocate");
+		expect(ariaField).toBeDefined();
+		expect(ariaField?.label).toBe("Willing to relocate?");
+		expect(ariaField?.options).toEqual(["Yes", "No"]);
+		expect(ariaField?.currentValue).toBe("Yes");
+		expect(ariaField?.filled).toBe(true);
+		expect(ariaField?.required).toBe(true);
+		expect(readFieldValue(doc.getElementById("aria-relocate") as Element)).toBe("Yes");
+
+		const nativeField = radioFields.find((f) => f.name === "sponsorship");
+		expect(nativeField).toBeDefined();
+		expect(nativeField?.label).toBe("Require sponsorship?");
+		expect(nativeField?.options).toEqual(["Yes", "No"]);
+		expect(nativeField?.currentValue).toBe("No");
+		expect(nativeField?.filled).toBe(true);
+	});
+
+	test("enforces ancestor visibility for file inputs while preserving Greenhouse self-hidden file inputs", () => {
+		const ghUrl = "https://boards.greenhouse.io/acmegames/jobs/1234567";
+		const { document: ghDoc } = loadFixture("greenhouse.html", ghUrl);
+		const ghSummary = distillDom(ghDoc, ghUrl);
+		expect(ghSummary.fields.some((f) => f.id === "resume" && f.kind === "file")).toBe(true);
+
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<div hidden>
+					<input id="hidden-attr-file" type="file" />
+				</div>
+				<div style="display:none">
+					<input id="display-none-ancestor-file" type="file" />
+				</div>
+				<div aria-hidden="true">
+					<input id="aria-hidden-ancestor-file" type="file" />
+				</div>
+				<div>
+					<input id="disabled-file" type="file" disabled />
+					<input id="self-hidden-file" type="file" style="display:none" />
+				</div>
+			</body></html>
+		`);
+		const summary = distillDom(win.document as unknown as Document, "https://example.com/apply");
+		expect(summary.fields.map((f) => f.id)).toEqual(["self-hidden-file"]);
+	});
+
+	test("maps Ashby 'Work Preference' combobox to remotePreference", () => {
+		const url = "https://jobs.ashbyhq.com/novalabs/uuid-999/application";
+		const { document } = loadFixture("ashby.html", url);
+		const summary = distillDom(document, url);
+
+		const workPref = summary.fields.find((f) => f.id === "ashby-remote-combo");
+		if (!workPref) throw new Error("Expected workPref");
+		expect(workPref.normalizedLabel).toBe("work preference");
+		expect(ashbyAdapter.resolveCanonicalKey(workPref)).toBe("remotePreference");
+		expect(genericAdapter.resolveCanonicalKey(workPref)).toBe("remotePreference");
+	});
+
+	test("does not map bare 'Start Date' on <input type='date'> to noticePeriod", () => {
+		expect(
+			genericAdapter.resolveCanonicalKey({
+				id: "start_date",
+				name: "start_date",
+				label: "Start Date",
+				normalizedLabel: "start date",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "date",
+			}),
+		).toBeNull();
+
+		expect(
+			genericAdapter.resolveCanonicalKey({
+				id: "earliest_start",
+				name: "earliest_start",
+				label: "Earliest Start Date",
+				normalizedLabel: "earliest start date",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "text",
+			}),
+		).toBe("noticePeriod");
+	});
+});

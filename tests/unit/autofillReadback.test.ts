@@ -48,6 +48,7 @@ function makeDetectedField(overrides: Partial<DetectedField> = {}): DetectedFiel
 		frameId: 0,
 		name: "start_date",
 		id: "start_date",
+		automationId: "",
 		label: "Start Date",
 		normalizedLabel: "start date",
 		placeholder: "",
