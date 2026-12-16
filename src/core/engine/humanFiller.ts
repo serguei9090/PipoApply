@@ -626,7 +626,13 @@ export async function fillForm(
 			if (yesnoBtn) {
 				yesnoBtn.click();
 			} else {
-				setCheckboxValue(el as HTMLInputElement, boolVal);
+				const cb = el as HTMLInputElement;
+				if (cb.checked !== boolVal) {
+					cb.click();
+				}
+				if (cb.checked !== boolVal) {
+					setCheckboxValue(cb, boolVal);
+				}
 			}
 			filledCount += 1;
 			outcomes.push({
