@@ -21,10 +21,10 @@ Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `blobVa
   - `blobVault.ts:encodeBytesToBase64Chunks(input, chunkSizeBytes?): string[]` / `blobVault.ts:decodeBase64ChunksToBytes(chunks): Uint8Array` — 3-byte-aligned base64 chunking and reassembly for MV3 message passing.
   - `blobVault.ts:createMemoryBlobVault(): BlobVault`, `blobVault.ts:createIndexedDbBlobVault(idbFactory?): BlobVault`, `blobVault.ts:blobVault` — In-memory and IndexedDB implementations plus default singleton.
 - **Portable JSON Backup (`backupJson.ts`)**
-  - `backupJson.ts:BackupPayloadSchema` / `BackupPayload`, `BackupParseSuccess`, `BackupParseFailure`, `BackupParseResult`.
-  - `backupJson.ts:exportBackupPayload(store?)` / `backupJson.ts:exportBackupJson(store?)` — Exports `profile`, `dictionary`, `history`, and `settings` with `apiKeys` stripped.
-  - `backupJson.ts:parseBackupJson(rawJson)` — Parses and validates a backup JSON string, stripping any `apiKeys`.
-  - `backupJson.ts:importBackupJson(rawJson, store?)` — Validates and restores backup data while preserving existing local `settings.apiKeys`.
+  - `backupJson.ts:BackupBlobEntrySchema` / `backupJson.ts:BackupBlobEntry`, `backupJson.ts:BackupPayloadSchema` / `BackupPayload`, `BackupParseSuccess`, `BackupParseFailure`, `BackupParseResult`.
+  - `backupJson.ts:exportBackupPayload(store?, vault?)` / `backupJson.ts:exportBackupJson(store?, vault?)` — Exports `profile`, `dictionary`, `history`, `settings` (with `apiKeys` stripped), and base64-chunked `blobs` for referenced resume and cover letter files.
+  - `backupJson.ts:parseBackupJson(rawJson)` — Parses and validates a backup JSON string (including legacy backups without `blobs`), stripping any `apiKeys`.
+  - `backupJson.ts:importBackupJson(rawJson, store?, vault?)` — Validates and restores backup data and embedded blobs while preserving existing local `settings.apiKeys`, skipping invalid/oversized blobs gracefully, and returning warnings for missing or skipped files.
 
 ## Invariants
 

@@ -1,4 +1,4 @@
-import { FileUp, RefreshCw, RotateCcw, Save, TriangleAlert } from "lucide-react";
+import { FileUp, LoaderCircle, RefreshCw, RotateCcw, Save, TriangleAlert } from "lucide-react";
 import {
 	forwardRef,
 	useCallback,
@@ -26,6 +26,15 @@ import type {
 	WorkAuthorization,
 } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
+import { ProfileDiffView } from "../../vault/components/ProfileDiffModal";
+import {
+	type ProfileDiffResult,
+	type ProfileDiffSelection,
+	type ProfilePatch,
+	applySelectedProfileDiff,
+	computeProfileDiff,
+} from "../../vault/utils/profileDiff";
+import { parseLinkedInImportFile } from "../utils/linkedinImport";
 import { EducationList } from "./EducationList";
 import { EeoSection } from "./EeoSection";
 import { ExperienceList, normalizeBullets } from "./ExperienceList";
@@ -69,9 +78,16 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 ) {
 	const [draft, setDraft] = useState<CandidateProfile>(profile);
 	const [saving, setSaving] = useState(false);
+	const [importingLinkedIn, setImportingLinkedIn] = useState(false);
+	const [pendingLinkedInDiff, setPendingLinkedInDiff] = useState<{
+		sourceLabel: string;
+		profilePatch: ProfilePatch;
+		diff: ProfileDiffResult;
+	} | null>(null);
 	const [toast, setToast] = useState<ToastState | null>(null);
 	const [hasExternalUpdate, setHasExternalUpdate] = useState(false);
 
+	const linkedInInputRef = useRef<HTMLInputElement>(null);
 	const draftRef = useRef<CandidateProfile>(draft);
 	draftRef.current = draft;
 	const lastSyncedProfileRef = useRef<CandidateProfile>(profile);
@@ -166,6 +182,67 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 		}
 	};
 
+	const handleLinkedInFileSelected = async (file: File) => {
+		setImportingLinkedIn(true);
+		setToast(null);
+		try {
+			const imported = await parseLinkedInImportFile(file);
+			const diff = computeProfileDiff(draftRef.current, imported.profilePatch);
+			if (!diff.hasChanges) {
+				setToast({
+					message: "No new profile fields were found in this LinkedIn export.",
+					variant: "info",
+				});
+				return;
+			}
+			setPendingLinkedInDiff({
+				sourceLabel: imported.sourceLabel,
+				profilePatch: imported.profilePatch,
+				diff,
+			});
+		} catch (error) {
+			setToast({
+				message: error instanceof Error ? error.message : "Failed to import LinkedIn export file.",
+				variant: "danger",
+			});
+		} finally {
+			setImportingLinkedIn(false);
+		}
+	};
+
+	const handleApplyLinkedInDiff = async (selection: ProfileDiffSelection) => {
+		if (!pendingLinkedInDiff) return;
+		const merged = applySelectedProfileDiff(
+			draftRef.current,
+			pendingLinkedInDiff.profilePatch,
+			selection,
+		);
+		const normalizedProfile: CandidateProfile = {
+			...merged,
+			experience: merged.experience.map((entry) => ({
+				...entry,
+				bullets: normalizeBullets(entry.bullets),
+			})),
+		};
+		setSaving(true);
+		try {
+			await localStore.setProfile(normalizedProfile);
+			setDraft(normalizedProfile);
+			lastSyncedProfileRef.current = normalizedProfile;
+			setHasExternalUpdate(false);
+			onSaved(normalizedProfile);
+			setPendingLinkedInDiff(null);
+			setToast({
+				message: "Imported selected LinkedIn updates into your profile.",
+				variant: "success",
+			});
+		} catch (error) {
+			setToast({ message: formatSaveError(error), variant: "danger" });
+		} finally {
+			setSaving(false);
+		}
+	};
+
 	const handleSave = useCallback(async (): Promise<boolean> => {
 		const currentDraft = draftRef.current;
 		const normalizedProfile: CandidateProfile = {
@@ -200,23 +277,70 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 		[handleSave],
 	);
 
+	if (pendingLinkedInDiff) {
+		return (
+			<ProfileDiffView
+				variantName={pendingLinkedInDiff.sourceLabel}
+				diff={pendingLinkedInDiff.diff}
+				backLabel="Back to Candidate Profile"
+				incomingLabel="LinkedIn Import"
+				keepCurrentLabel="Cancel Import"
+				subtitle={`Review fields extracted from ${pendingLinkedInDiff.sourceLabel} and choose which updates to apply to your Master Profile.`}
+				onApply={(selection) => {
+					void handleApplyLinkedInDiff(selection);
+				}}
+				onKeepCurrent={() => setPendingLinkedInDiff(null)}
+			/>
+		);
+	}
+
 	return (
 		<div className="space-y-5">
+			<input
+				ref={linkedInInputRef}
+				type="file"
+				accept=".pdf,.zip,application/pdf,application/zip,application/x-zip-compressed"
+				className="hidden"
+				onChange={(e) => {
+					const file = e.target.files?.[0];
+					if (file) {
+						void handleLinkedInFileSelected(file);
+					}
+					e.target.value = "";
+				}}
+			/>
 			<PageHeader
 				title="Candidate Profile"
 				subtitle="Master autofill data stored locally in your browser."
 				actions={
-					<Button
-						variant="primary"
-						size="sm"
-						disabled={saving}
-						leftIcon={<Save className="h-3.5 w-3.5" />}
-						onClick={() => {
-							void handleSave();
-						}}
-					>
-						{saving ? "Saving..." : "Save Profile"}
-					</Button>
+					<div className="flex flex-wrap items-center gap-2">
+						<Button
+							variant="secondary"
+							size="sm"
+							disabled={importingLinkedIn || saving}
+							leftIcon={
+								importingLinkedIn ? (
+									<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+								) : (
+									<FileUp className="h-3.5 w-3.5" />
+								)
+							}
+							onClick={() => linkedInInputRef.current?.click()}
+						>
+							{importingLinkedIn ? "Importing..." : "Import from LinkedIn"}
+						</Button>
+						<Button
+							variant="primary"
+							size="sm"
+							disabled={saving}
+							leftIcon={<Save className="h-3.5 w-3.5" />}
+							onClick={() => {
+								void handleSave();
+							}}
+						>
+							{saving ? "Saving..." : "Save Profile"}
+						</Button>
+					</div>
 				}
 			/>
 
@@ -268,8 +392,8 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 								Skip manual typing — import your resume
 							</p>
 							<p className="mt-0.5 text-xs text-ink-secondary">
-								Drop a PDF or Markdown resume in the Resume Vault to auto-fill these fields in one
-								step.
+								Drop a PDF, DOCX, or Markdown resume in the Resume Vault to auto-fill these fields
+								in one step.
 							</p>
 						</div>
 					</div>

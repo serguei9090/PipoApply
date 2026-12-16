@@ -267,7 +267,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				<EmptyState
 					icon={<FileText className="h-5 w-5" />}
 					title="No resume variants yet"
-					description="Upload a PDF or Markdown resume above to enable 1-click PDF attachment on ATS forms."
+					description="Upload a PDF, DOCX, or Markdown resume above to enable 1-click file attachment on ATS forms."
 				/>
 			) : (
 				<div className="space-y-3">
@@ -288,7 +288,12 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			<ConfirmDialog
 				open={pendingDelete !== null}
 				title="Delete Resume Variant"
-				message={`Delete "${pendingDelete?.name ?? ""}" and its attached PDF file? This cannot be undone.`}
+				message={`Delete "${pendingDelete?.name ?? ""}" and its ${
+					pendingDelete?.mimeType === "application/pdf" ||
+					pendingDelete?.fileName.toLowerCase().endsWith(".pdf")
+						? "attached PDF file"
+						: "attached file"
+				}? This cannot be undone.`}
 				confirmLabel="Delete"
 				onConfirm={handleConfirmDelete}
 				onCancel={() => setPendingDelete(null)}
