@@ -8,6 +8,7 @@ import {
 	ExternalLink,
 	FileText,
 	FileUp,
+	Flag,
 	Globe,
 	Moon,
 	Play,
@@ -57,8 +58,70 @@ import {
 } from "../../features/history/utils/historyDedup";
 import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
 import { FieldAssistantCard } from "./FieldAssistantCard";
+import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
+import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
 
 const BUILTIN_HOSTS = ["greenhouse.io", "lever.co", "ashbyhq.com", "myworkdayjobs.com"];
+
+const GENERIC_SCAN_TITLES = new Set([
+	"",
+	"application",
+	"job application",
+	"apply",
+	"careers",
+	"jobs",
+	"greenhouse",
+	"lever",
+	"ashby",
+]);
+
+function isGenericScanTitle(value: string): boolean {
+	return GENERIC_SCAN_TITLES.has(value.trim().toLowerCase());
+}
+
+export function mergePushedScanResult(params: {
+	currentScan: FrameScanSummary | null;
+	activeTabId: number | null;
+	incoming: FrameScanSummary;
+	senderTabId?: number;
+	senderFrameId?: number;
+}): FrameScanSummary | null {
+	const { currentScan, activeTabId, incoming, senderTabId, senderFrameId } = params;
+
+	if (typeof senderTabId === "number" && activeTabId !== null && senderTabId !== activeTabId) {
+		return null;
+	}
+
+	const resolvedFrameId = typeof senderFrameId === "number" ? senderFrameId : incoming.frameId;
+
+	if (currentScan !== null && currentScan.frameId !== resolvedFrameId) {
+		return null;
+	}
+
+	const stampedFields = incoming.fields.map((field) => ({
+		...field,
+		frameId: resolvedFrameId,
+	}));
+
+	const company =
+		currentScan && isGenericScanTitle(incoming.company) && currentScan.company
+			? currentScan.company
+			: incoming.company;
+	const role =
+		currentScan && isGenericScanTitle(incoming.role) && currentScan.role
+			? currentScan.role
+			: incoming.role;
+	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
+
+	return {
+		...incoming,
+		frameId: resolvedFrameId,
+		company,
+		role,
+		jobKey,
+		fields: stampedFields,
+	};
+}
 
 function isSupportedWebUrl(rawUrl: string): boolean {
 	try {
@@ -110,10 +173,11 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	const missingCount = message.missingFields.length;
 	const truncatedFields = message.truncatedFields ?? [];
 	const truncatedCount = truncatedFields.length;
+	const warnings = (message.warnings ?? []).map((w) => w.trim()).filter(Boolean);
 	const isZeroFill = message.filledCount === 0;
 	const isCaptcha = message.hasCaptcha;
 
-	if (isCaptcha || missingCount > 0 || truncatedCount > 0 || isZeroFill) {
+	if (isCaptcha || missingCount > 0 || truncatedCount > 0 || warnings.length > 0 || isZeroFill) {
 		const issues: string[] = [];
 		if (isCaptcha) {
 			issues.push("CAPTCHA detected");
@@ -135,6 +199,9 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 					? `${truncatedCount} truncated (${truncPreview})`
 					: `${truncatedCount} truncated`,
 			);
+		}
+		for (const warning of warnings) {
+			issues.push(warning);
 		}
 
 		const summaryText = isZeroFill
@@ -192,15 +259,21 @@ export function SidePanelApp() {
 	const [missingFields, setMissingFields] = useState<DetectedField[]>([]);
 	const [keywordsExpanded, setKeywordsExpanded] = useState(false);
 	const [savingJd, setSavingJd] = useState(false);
+	const activeTabIdRef = useRef<number | null>(null);
+	const scanRef = useRef<FrameScanSummary | null>(null);
+	const activeCanonicalUrlRef = useRef<string>("");
+	const scanRequestIdRef = useRef(0);
+	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
 	const [toast, setToast] = useState<{
 		message: string;
 		variant: ToastVariant;
 	} | null>(null);
+	const [activeTab, setActiveTab] = useState<"autofill" | "profile">("autofill");
 
-	const activeTabIdRef = useRef<number | null>(null);
-	const activeCanonicalUrlRef = useRef<string>("");
-	const scanRequestIdRef = useRef(0);
-	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
+	const updateScan = useCallback((next: FrameScanSummary | null) => {
+		scanRef.current = next;
+		setScan(next);
+	}, []);
 
 	const loadStores = useCallback(async () => {
 		const [p, d, h, s] = await Promise.all([
@@ -226,7 +299,7 @@ export function SidePanelApp() {
 			}
 			setFilling(false);
 			if (message.summary) {
-				setScan(message.summary);
+				updateScan(message.summary);
 				setMissingFields(message.summary.fields.filter(isMissingRequiredField));
 			} else {
 				setMissingFields(message.missingFields);
@@ -237,7 +310,7 @@ export function SidePanelApp() {
 				void loadStores();
 			}
 		},
-		[loadStores],
+		[loadStores, updateScan],
 	);
 
 	const scanActiveTab = useCallback(async () => {
@@ -265,14 +338,14 @@ export function SidePanelApp() {
 				setLastEditedTick(0);
 				setProgress({ completed: 0, total: 0, label: "" });
 				setFilling(false);
-				setScan(null);
+				updateScan(null);
 				setMissingFields([]);
 			}
 
 			if (!activeId || !activeUrl || !isSupportedWebUrl(activeUrl)) {
 				setCustomOriginPattern(null);
 				setNeedsPermission(false);
-				setScan(null);
+				updateScan(null);
 				setMissingFields([]);
 				return;
 			}
@@ -285,7 +358,7 @@ export function SidePanelApp() {
 				if (isStale()) return;
 				if (!hasPerm) {
 					setNeedsPermission(true);
-					setScan(null);
+					updateScan(null);
 					setMissingFields([]);
 					return;
 				}
@@ -303,22 +376,22 @@ export function SidePanelApp() {
 				response.type === "SCAN_RESULT" &&
 				(typeof response.tabId !== "number" || response.tabId === activeId)
 			) {
-				setScan(response.summary);
+				updateScan(response.summary);
 				setMissingFields(response.summary.fields.filter(isMissingRequiredField));
 			} else {
-				setScan(null);
+				updateScan(null);
 				setMissingFields([]);
 			}
 		} catch {
 			if (isStale()) return;
-			setScan(null);
+			updateScan(null);
 			setMissingFields([]);
 		} finally {
 			if (!isStale()) {
 				setScanning(false);
 			}
 		}
-	}, []);
+	}, [updateScan]);
 
 	useEffect(() => {
 		void loadStores();
@@ -343,8 +416,16 @@ export function SidePanelApp() {
 			}
 
 			if (message.type === "SCAN_RESULT") {
-				setScan(message.summary);
-				setMissingFields(message.summary.fields.filter(isMissingRequiredField));
+				const merged = mergePushedScanResult({
+					currentScan: scanRef.current,
+					activeTabId: activeTabIdRef.current,
+					incoming: message.summary,
+					senderTabId: sender?.tab?.id ?? message.tabId,
+					senderFrameId: sender?.frameId,
+				});
+				if (!merged) return;
+				updateScan(merged);
+				setMissingFields(merged.fields.filter(isMissingRequiredField));
 				if (message.editedFieldId) {
 					setLastEditedFieldId(message.editedFieldId);
 					setLastEditedTick((t) => t + 1);
@@ -404,7 +485,7 @@ export function SidePanelApp() {
 			chrome.tabs?.onUpdated?.removeListener(onTabUpdated);
 			sidePanelPort?.disconnect();
 		};
-	}, [handleFillComplete, loadStores, scanActiveTab]);
+	}, [handleFillComplete, loadStores, scanActiveTab, updateScan]);
 
 	const duplicate = useMemo(() => {
 		if (!history || !tabUrl) {
@@ -462,6 +543,43 @@ export function SidePanelApp() {
 		if (typeof chrome !== "undefined" && chrome.tabs?.create && chrome.runtime?.getURL) {
 			const hash = section ? `#${section}` : "";
 			void chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
+		}
+	};
+
+	const handleReportIssue = async () => {
+		const reportInput = {
+			tabUrl,
+			atsPlatform: scan?.atsPlatform ?? null,
+			fieldCount: scan?.fieldCount ?? 0,
+			company: scan?.company ?? null,
+			role: scan?.role ?? null,
+		};
+		const reportUrl = buildDiagnosticReportUrl(reportInput);
+		const reportText = buildDiagnosticReportText(reportInput);
+
+		if (typeof chrome !== "undefined" && chrome.tabs?.create) {
+			try {
+				await chrome.tabs.create({ url: reportUrl });
+				return;
+			} catch {
+				// Fall back to copying diagnostic report text below.
+			}
+		}
+
+		try {
+			if (!navigator.clipboard?.writeText) {
+				throw new Error("Clipboard unavailable");
+			}
+			await navigator.clipboard.writeText(reportText);
+			setToast({
+				message: "Copied diagnostic report to clipboard.",
+				variant: "info",
+			});
+		} catch {
+			setToast({
+				message: "Could not open GitHub issue or copy diagnostic report.",
+				variant: "danger",
+			});
 		}
 	};
 
@@ -557,12 +675,16 @@ export function SidePanelApp() {
 	const handleConfirmFieldReview = async (field: DetectedField) => {
 		setScan((prev) => {
 			if (!prev) return prev;
-			return {
+			const next = {
 				...prev,
 				fields: prev.fields.map((f) =>
-					f.fieldId === field.fieldId ? { ...f, needsReview: false, reviewStatus: "confirmed" } : f,
+					f.fieldId === field.fieldId
+						? { ...f, needsReview: false, reviewStatus: "confirmed" as const }
+						: f,
 				),
 			};
+			scanRef.current = next;
+			return next;
 		});
 
 		if (!tabId || typeof chrome === "undefined") return;
@@ -577,7 +699,7 @@ export function SidePanelApp() {
 			})) as { ok?: boolean; summary?: FrameScanSummary } | undefined;
 			if (activeTabIdRef.current !== targetTabId) return;
 			if (res?.ok && res.summary) {
-				setScan(res.summary);
+				updateScan(res.summary);
 				setMissingFields(res.summary.fields.filter(isMissingRequiredField));
 			}
 		} catch {
@@ -814,6 +936,15 @@ export function SidePanelApp() {
 					<Button
 						variant="ghost"
 						size="sm"
+						aria-label="Report broken form"
+						title="Report broken form"
+						onClick={() => void handleReportIssue()}
+					>
+						<Flag className="h-4 w-4" />
+					</Button>
+					<Button
+						variant="ghost"
+						size="sm"
 						aria-label={`Theme: ${settings?.theme ?? "system"}`}
 						onClick={handleToggleTheme}
 					>
@@ -830,338 +961,391 @@ export function SidePanelApp() {
 				</div>
 			</header>
 
+			<div className="border-b border-border bg-surface px-3 py-2">
+				<div
+					role="tablist"
+					aria-label="Side panel view"
+					className="grid grid-cols-2 gap-1 rounded-[var(--radius-md)] bg-subtle p-1"
+				>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === "autofill"}
+						onClick={() => setActiveTab("autofill")}
+						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
+							activeTab === "autofill"
+								? "bg-surface text-ink shadow-[var(--shadow-sm)]"
+								: "text-ink-muted hover:text-ink"
+						}`}
+					>
+						Autofill
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeTab === "profile"}
+						onClick={() => setActiveTab("profile")}
+						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
+							activeTab === "profile"
+								? "bg-surface text-ink shadow-[var(--shadow-sm)]"
+								: "text-ink-muted hover:text-ink"
+						}`}
+					>
+						Profile
+					</button>
+				</div>
+			</div>
+
 			<main className="flex-1 space-y-3 overflow-y-auto p-3">
 				{toast ? (
 					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
 				) : null}
 
-				<Card padding="sm">
-					<div className="flex items-start justify-between gap-2">
-						<div className="min-w-0">
-							<div className="flex items-center gap-1.5">
-								<Badge variant={scan ? "primary" : "neutral"}>
-									{scan ? scan.atsPlatform.toUpperCase() : "CUSTOM SITE"}
-								</Badge>
-								{scan ? (
-									<span className="text-xs text-ink-muted">{scan.fieldCount} fields</span>
-								) : null}
-							</div>
-							<p className="mt-1.5 text-sm font-semibold text-ink truncate">
-								{scan?.role || "Job Application Page"}
-							</p>
-							<p className="text-xs text-ink-secondary truncate">
-								{scan?.company || tabUrl || "Open an ATS job application tab"}
-							</p>
-						</div>
-						<div className="flex items-center gap-1 shrink-0">
-							<Button
-								variant={hasSavedJd ? "secondary" : "ghost"}
-								size="sm"
-								disabled={
-									savingJd || !scan?.jobDescription || !tabUrl || !isSupportedWebUrl(tabUrl)
-								}
-								leftIcon={
-									hasSavedJd ? (
-										<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
-									) : (
-										<Bookmark className="h-3.5 w-3.5" />
-									)
-								}
-								onClick={() => void handleSaveJd()}
-								title={
-									scan?.jobDescription
-										? "Archive this job description to Application History"
-										: "No job description detected on this page"
-								}
-							>
-								{hasSavedJd ? "JD Saved" : "Save JD"}
-							</Button>
-							<Button
-								variant="ghost"
-								size="sm"
-								aria-label="Rescan page"
-								disabled={scanning}
-								onClick={() => void scanActiveTab()}
-							>
-								<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-							</Button>
-						</div>
-					</div>
-
-					{needsPermission && customOriginPattern ? (
-						<div className="mt-3 border-t border-border pt-3">
-							<Button
-								variant="secondary"
-								size="sm"
-								fullWidth
-								leftIcon={<Globe className="h-3.5 w-3.5" />}
-								onClick={handleAllowSite}
-							>
-								Allow This Site & Scan
-							</Button>
-						</div>
-					) : null}
-				</Card>
-
-				<DuplicateWarningBanner duplicate={duplicate} />
-
-				{profile && profileStrength && profileStrength.score < 100 ? (
-					<ProfileStrengthCard
+				{activeTab === "profile" ? (
+					<QuickCopyProfileTab
 						profile={profile}
-						compact
-						strengthOverride={profileStrength}
-						onNavigate={(section) => handleOpenDashboard(section)}
+						activeVariant={activeVariant}
+						onOpenDashboard={handleOpenDashboard}
+						onCopied={(label) => setToast({ message: `Copied ${label}.`, variant: "success" })}
+						onCopyError={() =>
+							setToast({ message: "Could not copy to clipboard.", variant: "danger" })
+						}
 					/>
-				) : null}
-
-				<Card padding="sm">
-					{profile && profile.variants.length > 0 ? (
-						<>
-							<Select
-								label="Active Resume Variant"
-								value={activeVariant?.id ?? ""}
-								options={profile.variants.map((v) => {
-									const match = matchByVariantId.get(v.id);
-									const scoreSuffix = match && match.score !== null ? ` (${match.score}%)` : "";
-									return { value: v.id, label: `${v.name}${scoreSuffix}` };
-								})}
-								onChange={(e) => void handleVariantChange(e.target.value)}
-							/>
-							{activeVariantMatch ? (
-								<div className="mt-2.5 rounded-[var(--radius-sm)] border border-border bg-subtle/40 p-2">
-									{activeVariantMatch.score !== null ? (
-										<>
-											<div className="flex items-center justify-between gap-2">
-												<div className="flex items-center gap-1.5 min-w-0">
-													<Badge
-														variant={getMatchBadgeVariant(activeVariantMatch.band)}
-														data-match-band={activeVariantMatch.band}
-													>
-														{activeVariantMatch.band === "low"
-															? `${activeVariantMatch.score}% Low Match`
-															: `${activeVariantMatch.score}% Match`}
-													</Badge>
-													<span className="text-[11px] text-ink-muted truncate">
-														{activeVariantMatch.matchedKeywords.length}/
-														{activeVariantMatch.totalKeywords} keywords
-													</span>
-												</div>
-												<button
-													type="button"
-													aria-expanded={keywordsExpanded}
-													onClick={() => setKeywordsExpanded((prev) => !prev)}
-													className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-subtle hover:text-ink cursor-pointer"
-												>
-													<span>Keywords</span>
-													{keywordsExpanded ? (
-														<ChevronUp className="h-3 w-3" />
-													) : (
-														<ChevronDown className="h-3 w-3" />
-													)}
-												</button>
-											</div>
-											{keywordsExpanded ? (
-												<div className="mt-2 space-y-2 border-t border-border pt-2">
-													<div>
-														<p className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
-															Matched ({activeVariantMatch.matchedKeywords.length})
-														</p>
-														{activeVariantMatch.matchedKeywords.length > 0 ? (
-															<div className="mt-1 flex flex-wrap gap-1">
-																{activeVariantMatch.matchedKeywords.map((kw) => (
-																	<span
-																		key={`matched-${kw}`}
-																		className="inline-flex items-center rounded-[var(--radius-full)] border border-[var(--color-success-border)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-success)]"
-																	>
-																		{kw}
-																	</span>
-																))}
-															</div>
-														) : (
-															<p className="mt-0.5 text-[11px] text-ink-muted">
-																No matching keywords found.
-															</p>
-														)}
-													</div>
-													<div>
-														<p className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
-															Missing ({activeVariantMatch.missingKeywords.length})
-														</p>
-														{activeVariantMatch.missingKeywords.length > 0 ? (
-															<div className="mt-1 flex flex-wrap gap-1">
-																{activeVariantMatch.missingKeywords.map((kw) => (
-																	<span
-																		key={`missing-${kw}`}
-																		className="inline-flex items-center rounded-[var(--radius-full)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-danger)]"
-																	>
-																		{kw}
-																	</span>
-																))}
-															</div>
-														) : (
-															<p className="mt-0.5 text-[11px] text-ink-muted">
-																All detected keywords matched.
-															</p>
-														)}
-													</div>
-												</div>
-											) : null}
-										</>
-									) : (
-										<div className="flex items-center gap-2">
-											<Badge variant="neutral" data-match-band="unavailable">
-												No Score
-											</Badge>
-											<span className="text-[11px] text-ink-muted">
-												{activeVariantMatch.reason === "no_resume_text"
-													? "Add or re-upload resume text to calculate match score."
-													: "No job description detected on this page."}
-											</span>
-										</div>
-									)}
-								</div>
-							) : null}
-							{activeVariant?.fileName ? (
-								<div className="mt-2 space-y-1.5">
-									<div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-										<div className="flex items-center gap-1.5 min-w-0">
-											<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
-											<span className="font-mono truncate">{activeVariant.fileName}</span>
-										</div>
-										{scan?.hasFileInput && !filling && canFillProfile ? (
-											<Button
-												variant="ghost"
-												size="sm"
-												onClick={() => void handleFillPage()}
-												className="!px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
-											>
-												Swap on Page
-											</Button>
+				) : (
+					<>
+						<Card padding="sm">
+							<div className="flex items-start justify-between gap-2">
+								<div className="min-w-0">
+									<div className="flex items-center gap-1.5">
+										<Badge variant={scan ? "primary" : "neutral"}>
+											{scan ? scan.atsPlatform.toUpperCase() : "CUSTOM SITE"}
+										</Badge>
+										{scan ? (
+											<span className="text-xs text-ink-muted">{scan.fieldCount} fields</span>
 										) : null}
 									</div>
-									{activeVariant.coverLetterFileName ? (
-										<div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
-											<span className="font-medium text-ink-secondary">Cover:</span>
-											<span className="font-mono truncate">
-												{activeVariant.coverLetterFileName}
-											</span>
-										</div>
-									) : null}
-								</div>
-							) : null}
-						</>
-					) : (
-						<div className="space-y-2.5">
-							<div className="flex items-start gap-2">
-								<FileUp className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-								<div className="min-w-0">
-									<p className="text-xs font-semibold text-ink">No resume uploaded yet</p>
-									<p className="mt-0.5 text-[11px] text-ink-muted">
-										Upload a PDF or Markdown resume to attach it automatically and pre-fill your
-										profile.
+									<p className="mt-1.5 text-sm font-semibold text-ink truncate">
+										{scan?.role || "Job Application Page"}
+									</p>
+									<p className="text-xs text-ink-secondary truncate">
+										{scan?.company || tabUrl || "Open an ATS job application tab"}
 									</p>
 								</div>
-							</div>
-							<div className="flex flex-wrap gap-2">
-								<Button
-									variant="secondary"
-									size="sm"
-									leftIcon={<FileUp className="h-3.5 w-3.5" />}
-									onClick={() => handleOpenDashboard("vault")}
-								>
-									Upload Resume
-								</Button>
-								<Button variant="ghost" size="sm" onClick={() => handleOpenDashboard("onboarding")}>
-									Complete Setup
-								</Button>
-							</div>
-						</div>
-					)}
-				</Card>
-
-				<Button
-					variant="secondary"
-					size="sm"
-					fullWidth
-					leftIcon={<BookOpen className="h-3.5 w-3.5" />}
-					onClick={() => handleOpenDashboard("dictionary")}
-				>
-					Dictionary ({dictionaryEntries.length} saved)
-				</Button>
-
-				<div className="space-y-2">
-					{filling ? (
-						<Card padding="sm">
-							<div aria-live="polite" className="space-y-2">
-								<div className="flex items-center justify-between text-xs">
-									<span className="font-medium text-ink">
-										Filling {progress.completed} / {progress.total} fields...
-									</span>
-									<span className="font-mono text-ink-muted">{progressPct}%</span>
-								</div>
-								<div className="h-1.5 w-full overflow-hidden rounded-[var(--radius-full)] bg-subtle">
-									<div
-										className="h-full bg-brand transition-all"
-										style={{ width: `${progressPct}%` }}
-									/>
-								</div>
-								{progress.label ? (
-									<p className="text-xs text-ink-muted truncate">{progress.label}</p>
-								) : null}
-								<Button
-									variant="secondary"
-									size="sm"
-									fullWidth
-									leftIcon={<Square className="h-3 w-3" />}
-									onClick={handleCancelFill}
-								>
-									Cancel
-								</Button>
-							</div>
-						</Card>
-					) : (
-						<>
-							<Button
-								variant="primary"
-								size="md"
-								fullWidth
-								disabled={needsPermission || !tabId || !canFillProfile}
-								leftIcon={<Play className="h-4 w-4" />}
-								onClick={handleFillPage}
-							>
-								Fill Page
-							</Button>
-							{profile && !canFillProfile ? (
-								<p className="text-center text-[11px] text-ink-muted">
-									Confirm contact details and work authorization in{" "}
-									<button
-										type="button"
-										onClick={() => handleOpenDashboard("onboarding")}
-										className="font-medium text-brand underline cursor-pointer"
+								<div className="flex items-center gap-1 shrink-0">
+									<Button
+										variant={hasSavedJd ? "secondary" : "ghost"}
+										size="sm"
+										disabled={
+											savingJd || !scan?.jobDescription || !tabUrl || !isSupportedWebUrl(tabUrl)
+										}
+										leftIcon={
+											hasSavedJd ? (
+												<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
+											) : (
+												<Bookmark className="h-3.5 w-3.5" />
+											)
+										}
+										onClick={() => void handleSaveJd()}
+										title={
+											scan?.jobDescription
+												? "Archive this job description to Application History"
+												: "No job description detected on this page"
+										}
 									>
-										Setup Wizard
-									</button>{" "}
-									to enable Fill Page.
-								</p>
-							) : null}
-						</>
-					)}
-				</div>
+										{hasSavedJd ? "JD Saved" : "Save JD"}
+									</Button>
+									<Button
+										variant="ghost"
+										size="sm"
+										aria-label="Rescan page"
+										disabled={scanning}
+										onClick={() => void scanActiveTab()}
+									>
+										<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+									</Button>
+								</div>
+							</div>
 
-				<FieldAssistantCard
-					key={fieldAssistantKey}
-					fields={scan?.fields ?? missingFields}
-					company={scan?.company}
-					dictionaryEntries={dictionaryEntries}
-					isAutoFilling={filling}
-					lastEditedFieldId={lastEditedFieldId}
-					lastEditedTick={lastEditedTick}
-					onFocusField={(field) => void handleFocusField(field)}
-					onConfirmField={(field) => void handleConfirmFieldReview(field)}
-					onAskPipo={handleAskPipoField}
-					onSaveField={handleSaveFieldToDictionary}
-					onOpenAiSettings={() => handleOpenDashboard("ai")}
-				/>
+							{needsPermission && customOriginPattern ? (
+								<div className="mt-3 border-t border-border pt-3">
+									<Button
+										variant="secondary"
+										size="sm"
+										fullWidth
+										leftIcon={<Globe className="h-3.5 w-3.5" />}
+										onClick={handleAllowSite}
+									>
+										Allow This Site & Scan
+									</Button>
+								</div>
+							) : null}
+						</Card>
+
+						<DuplicateWarningBanner duplicate={duplicate} />
+
+						{profile && profileStrength && profileStrength.score < 100 ? (
+							<ProfileStrengthCard
+								profile={profile}
+								compact
+								strengthOverride={profileStrength}
+								onNavigate={(section) => handleOpenDashboard(section)}
+							/>
+						) : null}
+
+						<Card padding="sm">
+							{profile && profile.variants.length > 0 ? (
+								<>
+									<Select
+										label="Active Resume Variant"
+										value={activeVariant?.id ?? ""}
+										options={profile.variants.map((v) => {
+											const match = matchByVariantId.get(v.id);
+											const scoreSuffix = match && match.score !== null ? ` (${match.score}%)` : "";
+											return { value: v.id, label: `${v.name}${scoreSuffix}` };
+										})}
+										onChange={(e) => void handleVariantChange(e.target.value)}
+									/>
+									{activeVariantMatch ? (
+										<div className="mt-2.5 rounded-[var(--radius-sm)] border border-border bg-subtle/40 p-2">
+											{activeVariantMatch.score !== null ? (
+												<>
+													<div className="flex items-center justify-between gap-2">
+														<div className="flex items-center gap-1.5 min-w-0">
+															<Badge
+																variant={getMatchBadgeVariant(activeVariantMatch.band)}
+																data-match-band={activeVariantMatch.band}
+															>
+																{activeVariantMatch.band === "low"
+																	? `${activeVariantMatch.score}% Low Match`
+																	: `${activeVariantMatch.score}% Match`}
+															</Badge>
+															<span className="text-[11px] text-ink-muted truncate">
+																{activeVariantMatch.matchedKeywords.length}/
+																{activeVariantMatch.totalKeywords} keywords
+															</span>
+														</div>
+														<button
+															type="button"
+															aria-expanded={keywordsExpanded}
+															onClick={() => setKeywordsExpanded((prev) => !prev)}
+															className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-subtle hover:text-ink cursor-pointer"
+														>
+															<span>Keywords</span>
+															{keywordsExpanded ? (
+																<ChevronUp className="h-3 w-3" />
+															) : (
+																<ChevronDown className="h-3 w-3" />
+															)}
+														</button>
+													</div>
+													{keywordsExpanded ? (
+														<div className="mt-2 space-y-2 border-t border-border pt-2">
+															<div>
+																<p className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
+																	Matched ({activeVariantMatch.matchedKeywords.length})
+																</p>
+																{activeVariantMatch.matchedKeywords.length > 0 ? (
+																	<div className="mt-1 flex flex-wrap gap-1">
+																		{activeVariantMatch.matchedKeywords.map((kw) => (
+																			<span
+																				key={`matched-${kw}`}
+																				className="inline-flex items-center rounded-[var(--radius-full)] border border-[var(--color-success-border)] bg-[var(--color-success-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-success)]"
+																			>
+																				{kw}
+																			</span>
+																		))}
+																	</div>
+																) : (
+																	<p className="mt-0.5 text-[11px] text-ink-muted">
+																		No matching keywords found.
+																	</p>
+																)}
+															</div>
+															<div>
+																<p className="text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
+																	Missing ({activeVariantMatch.missingKeywords.length})
+																</p>
+																{activeVariantMatch.missingKeywords.length > 0 ? (
+																	<div className="mt-1 flex flex-wrap gap-1">
+																		{activeVariantMatch.missingKeywords.map((kw) => (
+																			<span
+																				key={`missing-${kw}`}
+																				className="inline-flex items-center rounded-[var(--radius-full)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-danger)]"
+																			>
+																				{kw}
+																			</span>
+																		))}
+																	</div>
+																) : (
+																	<p className="mt-0.5 text-[11px] text-ink-muted">
+																		All detected keywords matched.
+																	</p>
+																)}
+															</div>
+														</div>
+													) : null}
+												</>
+											) : (
+												<div className="flex items-center gap-2">
+													<Badge variant="neutral" data-match-band="unavailable">
+														No Score
+													</Badge>
+													<span className="text-[11px] text-ink-muted">
+														{activeVariantMatch.reason === "no_resume_text"
+															? "Add or re-upload resume text to calculate match score."
+															: "No job description detected on this page."}
+													</span>
+												</div>
+											)}
+										</div>
+									) : null}
+									{activeVariant?.fileName ? (
+										<div className="mt-2 space-y-1.5">
+											<div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+												<div className="flex items-center gap-1.5 min-w-0">
+													<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
+													<span className="font-mono truncate">{activeVariant.fileName}</span>
+												</div>
+												{scan?.hasFileInput && !filling && canFillProfile ? (
+													<Button
+														variant="ghost"
+														size="sm"
+														onClick={() => void handleFillPage()}
+														className="!px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
+													>
+														Swap on Page
+													</Button>
+												) : null}
+											</div>
+											{activeVariant.coverLetterFileName ? (
+												<div className="flex items-center gap-1.5 text-[11px] text-ink-muted">
+													<span className="font-medium text-ink-secondary">Cover:</span>
+													<span className="font-mono truncate">
+														{activeVariant.coverLetterFileName}
+													</span>
+												</div>
+											) : null}
+										</div>
+									) : null}
+								</>
+							) : (
+								<div className="space-y-2.5">
+									<div className="flex items-start gap-2">
+										<FileUp className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+										<div className="min-w-0">
+											<p className="text-xs font-semibold text-ink">No resume uploaded yet</p>
+											<p className="mt-0.5 text-[11px] text-ink-muted">
+												Upload a PDF or Markdown resume to attach it automatically and pre-fill your
+												profile.
+											</p>
+										</div>
+									</div>
+									<div className="flex flex-wrap gap-2">
+										<Button
+											variant="secondary"
+											size="sm"
+											leftIcon={<FileUp className="h-3.5 w-3.5" />}
+											onClick={() => handleOpenDashboard("vault")}
+										>
+											Upload Resume
+										</Button>
+										<Button
+											variant="ghost"
+											size="sm"
+											onClick={() => handleOpenDashboard("onboarding")}
+										>
+											Complete Setup
+										</Button>
+									</div>
+								</div>
+							)}
+						</Card>
+
+						<Button
+							variant="secondary"
+							size="sm"
+							fullWidth
+							leftIcon={<BookOpen className="h-3.5 w-3.5" />}
+							onClick={() => handleOpenDashboard("dictionary")}
+						>
+							Dictionary ({dictionaryEntries.length} saved)
+						</Button>
+
+						<div className="space-y-2">
+							{filling ? (
+								<Card padding="sm">
+									<div aria-live="polite" className="space-y-2">
+										<div className="flex items-center justify-between text-xs">
+											<span className="font-medium text-ink">
+												Filling {progress.completed} / {progress.total} fields...
+											</span>
+											<span className="font-mono text-ink-muted">{progressPct}%</span>
+										</div>
+										<div className="h-1.5 w-full overflow-hidden rounded-[var(--radius-full)] bg-subtle">
+											<div
+												className="h-full bg-brand transition-all"
+												style={{ width: `${progressPct}%` }}
+											/>
+										</div>
+										{progress.label ? (
+											<p className="text-xs text-ink-muted truncate">{progress.label}</p>
+										) : null}
+										<Button
+											variant="secondary"
+											size="sm"
+											fullWidth
+											leftIcon={<Square className="h-3 w-3" />}
+											onClick={handleCancelFill}
+										>
+											Cancel
+										</Button>
+									</div>
+								</Card>
+							) : (
+								<>
+									<Button
+										variant="primary"
+										size="md"
+										fullWidth
+										disabled={needsPermission || !tabId || !canFillProfile}
+										leftIcon={<Play className="h-4 w-4" />}
+										onClick={handleFillPage}
+									>
+										Fill Page
+									</Button>
+									{profile && !canFillProfile ? (
+										<p className="text-center text-[11px] text-ink-muted">
+											Confirm contact details and work authorization in{" "}
+											<button
+												type="button"
+												onClick={() => handleOpenDashboard("onboarding")}
+												className="font-medium text-brand underline cursor-pointer"
+											>
+												Setup Wizard
+											</button>{" "}
+											to enable Fill Page.
+										</p>
+									) : null}
+								</>
+							)}
+						</div>
+
+						<FieldAssistantCard
+							key={fieldAssistantKey}
+							fields={scan?.fields ?? missingFields}
+							company={scan?.company}
+							dictionaryEntries={dictionaryEntries}
+							isAutoFilling={filling}
+							lastEditedFieldId={lastEditedFieldId}
+							lastEditedTick={lastEditedTick}
+							onFocusField={(field) => void handleFocusField(field)}
+							onConfirmField={(field) => void handleConfirmFieldReview(field)}
+							onAskPipo={handleAskPipoField}
+							onSaveField={handleSaveFieldToDictionary}
+							onOpenAiSettings={() => handleOpenDashboard("ai")}
+						/>
+					</>
+				)}
 			</main>
 
 			<footer className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2.5">

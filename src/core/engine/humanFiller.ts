@@ -406,6 +406,8 @@ function parseBooleanString(value: string): boolean {
 }
 
 const MAX_REPEATER_ADD_CLICKS = 10;
+const MAX_RESCAN_PASSES = 3;
+const CONDITIONAL_FIELD_KINDS = new Set<FieldKind>(["combobox", "select", "radio", "checkbox"]);
 
 function isNodeVisible(el: Element): boolean {
 	if (el.hasAttribute("disabled")) return false;
@@ -767,12 +769,13 @@ export async function fillForm(
 	const outcomes: FieldFillOutcome[] = [];
 	const missingFields: DetectedField[] = [];
 	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
+	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
 	const undoSnapshots: FieldUndoSnapshot[] = [];
 	const filledSelectors: string[] = [];
 	let filledCount = 0;
 	let completed = 0;
-	const total = summary.fields.length;
+	let total = summary.fields.length;
 
 	const finalizeResult = (
 		cancelled: boolean,
@@ -827,49 +830,164 @@ export async function fillForm(
 		};
 	};
 
-	for (const field of summary.fields) {
-		if (signal?.aborted) {
-			return finalizeResult(true);
-		}
+	let currentFields: DetectedField[] = summary.fields;
+	for (let pass = 1; pass <= MAX_RESCAN_PASSES; pass += 1) {
+		let filledConditionalInPass = false;
 
-		onProgress?.({ completed, total, currentLabel: field.label || field.name });
+		for (const field of currentFields) {
+			if (signal?.aborted) {
+				return finalizeResult(true);
+			}
 
-		// Respect existing values unless overwriteExisting is enabled (file inputs check filename match below)
-		if (field.filled && !overwriteExisting && field.kind !== "file") {
-			outcomes.push({
-				fieldId: field.fieldId,
-				label: field.label,
-				status: "skipped",
-				source: "manual",
-			});
-			completed += 1;
-			continue;
-		}
+			onProgress?.({ completed, total, currentLabel: field.label || field.name });
 
-		const el = field.selector ? doc.querySelector(field.selector) : null;
-		if (!el) {
-			if (field.required) missingFields.push(field);
-			outcomes.push({
-				fieldId: field.fieldId,
-				label: field.label,
-				status: "unmatched",
-				source: "none",
-			});
-			completed += 1;
-			continue;
-		}
+			const el = field.selector ? doc.querySelector(field.selector) : null;
+			if (el) {
+				processedElements.add(el);
+			}
 
-		// 1. File input handling (Resume PDF & paired Cover Letter — smart swap on variant change)
-		if (field.kind === "file") {
-			const canonicalKey = adapter.resolveCanonicalKey(field);
-			const isCoverLetter = field.normalizedLabel.includes("cover letter");
-			const targetPayload =
-				canonicalKey === "resumeFile" ? resumeFile : isCoverLetter ? coverLetterFile : null;
+			// Respect existing values unless overwriteExisting is enabled (file inputs check filename match below)
+			if (field.filled && !overwriteExisting && field.kind !== "file") {
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "skipped",
+					source: "manual",
+				});
+				completed += 1;
+				continue;
+			}
 
-			if (targetPayload) {
-				const snapshot = captureFieldSnapshot(doc, field, el);
-				const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal);
-				if (fileRes === "attached") {
+			if (!el) {
+				if (field.required) missingFields.push(field);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "unmatched",
+					source: "none",
+				});
+				completed += 1;
+				continue;
+			}
+
+			// 1. File input handling (Resume PDF & paired Cover Letter — smart swap on variant change)
+			if (field.kind === "file") {
+				const canonicalKey = adapter.resolveCanonicalKey(field);
+				const isCoverLetter = field.normalizedLabel.includes("cover letter");
+				const targetPayload =
+					canonicalKey === "resumeFile" ? resumeFile : isCoverLetter ? coverLetterFile : null;
+
+				if (targetPayload) {
+					const snapshot = captureFieldSnapshot(doc, field, el);
+					const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal);
+					if (fileRes === "attached") {
+						filledCount += 1;
+						undoSnapshots.push(snapshot);
+						filledSelectors.push(field.selector);
+						outcomes.push({
+							fieldId: field.fieldId,
+							label: field.label,
+							status: "filled",
+							source: "resume",
+							valueApplied: targetPayload.fileName,
+						});
+					} else if (fileRes === "already_same") {
+						outcomes.push({
+							fieldId: field.fieldId,
+							label: field.label,
+							status: "skipped",
+							source: "resume",
+						});
+					} else {
+						if (field.required) missingFields.push(field);
+						outcomes.push({
+							fieldId: field.fieldId,
+							label: field.label,
+							status: "needs_manual",
+							source: "none",
+						});
+					}
+				} else if (!field.filled) {
+					if (field.required) missingFields.push(field);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "unmatched",
+						source: "none",
+					});
+				}
+				completed += 1;
+				await sleep(randomDelayMs(delayRangeMs), signal);
+				continue;
+			}
+
+			// 2. Resolve value: Dictionary (3-tier) -> Adapter Canonical Profile
+			let valueToApply: string | null = null;
+			let source: FillSource = "none";
+			let matchTier: MatchTier | null = null;
+			let matchConfidence: number | null = null;
+			let needsReview = false;
+
+			const dictMatch = matchDictionaryEntry(field, dictionary, adapter);
+			if (dictMatch) {
+				valueToApply = dictMatch.entry.answerValue;
+				source = "dictionary";
+				matchTier = dictMatch.tier;
+				matchConfidence = dictMatch.confidence;
+				needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
+			} else {
+				const canonicalKey = adapter.resolveCanonicalKey(field);
+				if (canonicalKey) {
+					const repeaterIndex = adapter.resolveRepeaterIndex?.(field) ?? 0;
+					const profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
+					if (profileVal !== null) {
+						valueToApply = profileVal;
+						source = "profile";
+						matchConfidence = 1.0;
+						needsReview = false;
+					}
+				}
+			}
+
+			if (valueToApply === null || valueToApply === "") {
+				if (field.required) missingFields.push(field);
+				outcomes.push({
+					fieldId: field.fieldId,
+					label: field.label,
+					status: "unmatched",
+					source: "none",
+				});
+				completed += 1;
+				continue;
+			}
+
+			// Apply maxLength truncation if applicable and track truncation metadata
+			let truncated = false;
+			let originalLength: number | undefined;
+			if (field.maxLength && valueToApply.length > field.maxLength) {
+				originalLength = valueToApply.length;
+				valueToApply = valueToApply.slice(0, field.maxLength);
+				truncated = true;
+			}
+			const truncationMeta =
+				truncated && originalLength !== undefined && field.maxLength
+					? { truncated: true, originalLength, maxLength: field.maxLength }
+					: {};
+
+			// 3. Dispatch field-kind-specific fill with per-control DOM readback
+			const snapshot = captureFieldSnapshot(doc, field, el);
+			let fieldFilled = false;
+			if (field.kind === "combobox") {
+				const res = await fillCombobox(el as HTMLElement, valueToApply, {
+					timeoutMs: comboboxTimeoutMs,
+					preferFirstMatch: field.normalizedLabel.includes("location"),
+					signal,
+				});
+				if (res.status === "cancelled") {
+					return finalizeResult(true);
+				}
+				if (res.status === "filled") {
+					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
 					filledSelectors.push(field.selector);
@@ -877,15 +995,12 @@ export async function fillForm(
 						fieldId: field.fieldId,
 						label: field.label,
 						status: "filled",
-						source: "resume",
-						valueApplied: targetPayload.fileName,
-					});
-				} else if (fileRes === "already_same") {
-					outcomes.push({
-						fieldId: field.fieldId,
-						label: field.label,
-						status: "skipped",
-						source: "resume",
+						source,
+						valueApplied: res.matchedText ?? valueToApply,
+						matchTier,
+						matchConfidence,
+						needsReview,
+						...truncationMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -896,248 +1011,190 @@ export async function fillForm(
 						source: "none",
 					});
 				}
-			} else if (!field.filled) {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "unmatched",
-					source: "none",
-				});
+			} else if (field.kind === "select") {
+				const applied = selectBestOption(el as HTMLSelectElement, valueToApply);
+				if (applied) {
+					fieldFilled = true;
+					filledCount += 1;
+					undoSnapshots.push(snapshot);
+					filledSelectors.push(field.selector);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "filled",
+						source,
+						valueApplied: applied,
+						matchTier,
+						matchConfidence,
+						needsReview,
+						...truncationMeta,
+					});
+				} else {
+					if (field.required) missingFields.push(field);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "needs_manual",
+						source: "none",
+					});
+				}
+			} else if (field.kind === "radio") {
+				const applied = selectRadioOption(doc, field.name, valueToApply);
+				if (applied) {
+					fieldFilled = true;
+					filledCount += 1;
+					undoSnapshots.push(snapshot);
+					filledSelectors.push(field.selector);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "filled",
+						source,
+						valueApplied: applied,
+						matchTier,
+						matchConfidence,
+						needsReview,
+						...truncationMeta,
+					});
+				} else {
+					if (field.required) missingFields.push(field);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "needs_manual",
+						source: "none",
+					});
+				}
+			} else if (field.kind === "checkbox") {
+				const boolVal = parseBooleanString(valueToApply);
+				const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+				const yesnoBtn = yesnoGroup?.querySelector<HTMLElement>(
+					`button[data-option="${boolVal ? "yes" : "no"}"]`,
+				);
+				let verified = false;
+				if (yesnoBtn) {
+					yesnoFieldIds.add(field.fieldId);
+					yesnoBtn.click();
+					verified = yesnoBtn.getAttribute("aria-pressed") === "true";
+				} else if (el.getAttribute("role") === "checkbox") {
+					const isChecked = el.getAttribute("aria-checked") === "true";
+					if (isChecked !== boolVal) {
+						(el as HTMLElement).click();
+					}
+					verified = (el.getAttribute("aria-checked") === "true") === boolVal;
+				} else {
+					const cb = el as HTMLInputElement;
+					if (cb.checked !== boolVal) {
+						cb.click();
+					}
+					if (cb.checked !== boolVal) {
+						setCheckboxValue(cb, boolVal);
+					}
+					verified = cb.checked === boolVal;
+				}
+
+				if (verified) {
+					fieldFilled = true;
+					filledCount += 1;
+					undoSnapshots.push(snapshot);
+					filledSelectors.push(field.selector);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "filled",
+						source,
+						valueApplied: valueToApply,
+						matchTier,
+						matchConfidence,
+						needsReview,
+						...truncationMeta,
+					});
+				} else {
+					if (field.required) missingFields.push(field);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "needs_manual",
+						source: "none",
+					});
+				}
+			} else {
+				const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
+				setNativeValue(inputEl, valueToApply);
+				const domValue = inputEl.value;
+				if (valuesMatchAfterFill(valueToApply, domValue, field.kind)) {
+					fieldFilled = true;
+					filledCount += 1;
+					undoSnapshots.push(snapshot);
+					filledSelectors.push(field.selector);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "filled",
+						source,
+						valueApplied: valueToApply,
+						matchTier,
+						matchConfidence,
+						needsReview,
+						...truncationMeta,
+					});
+				} else {
+					if (field.required) missingFields.push(field);
+					outcomes.push({
+						fieldId: field.fieldId,
+						label: field.label,
+						status: "needs_manual",
+						source: "none",
+					});
+				}
 			}
+
+			if (fieldFilled && CONDITIONAL_FIELD_KINDS.has(field.kind)) {
+				filledConditionalInPass = true;
+			}
+
 			completed += 1;
-			await sleep(randomDelayMs(delayRangeMs), signal);
-			continue;
-		}
+			onProgress?.({ completed, total, currentLabel: field.label || field.name });
 
-		// 2. Resolve value: Dictionary (3-tier) -> Adapter Canonical Profile
-		let valueToApply: string | null = null;
-		let source: FillSource = "none";
-		let matchTier: MatchTier | null = null;
-		let matchConfidence: number | null = null;
-		let needsReview = false;
-
-		const dictMatch = matchDictionaryEntry(field, dictionary, adapter);
-		if (dictMatch) {
-			valueToApply = dictMatch.entry.answerValue;
-			source = "dictionary";
-			matchTier = dictMatch.tier;
-			matchConfidence = dictMatch.confidence;
-			needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
-		} else {
-			const canonicalKey = adapter.resolveCanonicalKey(field);
-			if (canonicalKey) {
-				const repeaterIndex = adapter.resolveRepeaterIndex?.(field) ?? 0;
-				const profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
-				if (profileVal !== null) {
-					valueToApply = profileVal;
-					source = "profile";
-					matchConfidence = 1.0;
-					needsReview = false;
-				}
+			if (completed < total) {
+				await sleep(randomDelayMs(delayRangeMs), signal);
 			}
 		}
 
-		if (valueToApply === null || valueToApply === "") {
-			if (field.required) missingFields.push(field);
-			outcomes.push({
-				fieldId: field.fieldId,
-				label: field.label,
-				status: "unmatched",
-				source: "none",
-			});
-			completed += 1;
-			continue;
+		if (signal?.aborted) {
+			return finalizeResult(true);
 		}
 
-		// Apply maxLength truncation if applicable and track truncation metadata
-		let truncated = false;
-		let originalLength: number | undefined;
-		if (field.maxLength && valueToApply.length > field.maxLength) {
-			originalLength = valueToApply.length;
-			valueToApply = valueToApply.slice(0, field.maxLength);
-			truncated = true;
-		}
-		const truncationMeta =
-			truncated && originalLength !== undefined && field.maxLength
-				? { truncated: true, originalLength, maxLength: field.maxLength }
-				: {};
-
-		// 3. Dispatch field-kind-specific fill with per-control DOM readback
-		const snapshot = captureFieldSnapshot(doc, field, el);
-		if (field.kind === "combobox") {
-			const res = await fillCombobox(el as HTMLElement, valueToApply, {
-				timeoutMs: comboboxTimeoutMs,
-				preferFirstMatch: field.normalizedLabel.includes("location"),
-				signal,
-			});
-			if (res.status === "cancelled") {
-				return finalizeResult(true);
-			}
-			if (res.status === "filled") {
-				filledCount += 1;
-				undoSnapshots.push(snapshot);
-				filledSelectors.push(field.selector);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "filled",
-					source,
-					valueApplied: res.matchedText ?? valueToApply,
-					matchTier,
-					matchConfidence,
-					needsReview,
-					...truncationMeta,
-				});
-			} else {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "needs_manual",
-					source: "none",
-				});
-			}
-		} else if (field.kind === "select") {
-			const applied = selectBestOption(el as HTMLSelectElement, valueToApply);
-			if (applied) {
-				filledCount += 1;
-				undoSnapshots.push(snapshot);
-				filledSelectors.push(field.selector);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "filled",
-					source,
-					valueApplied: applied,
-					matchTier,
-					matchConfidence,
-					needsReview,
-					...truncationMeta,
-				});
-			} else {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "needs_manual",
-					source: "none",
-				});
-			}
-		} else if (field.kind === "radio") {
-			const applied = selectRadioOption(doc, field.name, valueToApply);
-			if (applied) {
-				filledCount += 1;
-				undoSnapshots.push(snapshot);
-				filledSelectors.push(field.selector);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "filled",
-					source,
-					valueApplied: applied,
-					matchTier,
-					matchConfidence,
-					needsReview,
-					...truncationMeta,
-				});
-			} else {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "needs_manual",
-					source: "none",
-				});
-			}
-		} else if (field.kind === "checkbox") {
-			const boolVal = parseBooleanString(valueToApply);
-			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
-			const yesnoBtn = yesnoGroup?.querySelector<HTMLElement>(
-				`button[data-option="${boolVal ? "yes" : "no"}"]`,
-			);
-			let verified = false;
-			if (yesnoBtn) {
-				yesnoFieldIds.add(field.fieldId);
-				yesnoBtn.click();
-				verified = yesnoBtn.getAttribute("aria-pressed") === "true";
-			} else if (el.getAttribute("role") === "checkbox") {
-				const isChecked = el.getAttribute("aria-checked") === "true";
-				if (isChecked !== boolVal) {
-					(el as HTMLElement).click();
-				}
-				verified = (el.getAttribute("aria-checked") === "true") === boolVal;
-			} else {
-				const cb = el as HTMLInputElement;
-				if (cb.checked !== boolVal) {
-					cb.click();
-				}
-				if (cb.checked !== boolVal) {
-					setCheckboxValue(cb, boolVal);
-				}
-				verified = cb.checked === boolVal;
-			}
-
-			if (verified) {
-				filledCount += 1;
-				undoSnapshots.push(snapshot);
-				filledSelectors.push(field.selector);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "filled",
-					source,
-					valueApplied: valueToApply,
-					matchTier,
-					matchConfidence,
-					needsReview,
-					...truncationMeta,
-				});
-			} else {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "needs_manual",
-					source: "none",
-				});
-			}
-		} else {
-			const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
-			setNativeValue(inputEl, valueToApply);
-			const domValue = inputEl.value;
-			if (valuesMatchAfterFill(valueToApply, domValue, field.kind)) {
-				filledCount += 1;
-				undoSnapshots.push(snapshot);
-				filledSelectors.push(field.selector);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "filled",
-					source,
-					valueApplied: valueToApply,
-					matchTier,
-					matchConfidence,
-					needsReview,
-					...truncationMeta,
-				});
-			} else {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					label: field.label,
-					status: "needs_manual",
-					source: "none",
-				});
-			}
+		if (!filledConditionalInPass || pass >= MAX_RESCAN_PASSES) {
+			break;
 		}
 
-		completed += 1;
-		onProgress?.({ completed, total, currentLabel: field.label || field.name });
-
-		if (completed < total) {
-			await sleep(randomDelayMs(delayRangeMs), signal);
+		const settleMs = delayRangeMs[0] > 0 ? Math.min(delayRangeMs[0], 100) : 0;
+		await sleep(settleMs, signal);
+		if (signal?.aborted) {
+			return finalizeResult(true);
 		}
+
+		const rescan = distillDom(doc, url, frameId);
+		const newlyRevealed: DetectedField[] = [];
+		for (const candidate of rescan.fields) {
+			const candidateEl = candidate.selector ? doc.querySelector(candidate.selector) : null;
+			if (!candidateEl || processedElements.has(candidateEl)) {
+				continue;
+			}
+			const effectiveField = fieldById.has(candidate.fieldId)
+				? { ...candidate, fieldId: `${candidate.fieldId}-p${pass + 1}` }
+				: candidate;
+			fieldById.set(effectiveField.fieldId, effectiveField);
+			newlyRevealed.push(effectiveField);
+		}
+
+		if (newlyRevealed.length === 0) {
+			break;
+		}
+
+		total += newlyRevealed.length;
+		currentFields = newlyRevealed;
 	}
 
 	if (signal?.aborted) {

@@ -201,11 +201,15 @@ async function scanSingleFrame(tabId: number, frameId: number): Promise<FrameSca
 	try {
 		const response = (await chrome.tabs.sendMessage(
 			tabId,
-			{ type: "SCAN_FRAME", tabId } satisfies ScanFrameMessage,
+			{ type: "SCAN_FRAME", tabId, frameId } satisfies ScanFrameMessage,
 			{ frameId },
 		)) as ScanResultMessage | undefined;
 		if (response?.type === "SCAN_RESULT" && response.summary) {
-			return { ...response.summary, frameId };
+			return {
+				...response.summary,
+				frameId,
+				fields: response.summary.fields.map((field) => ({ ...field, frameId })),
+			};
 		}
 	} catch {
 		// Frame may not have content script loaded yet.
@@ -518,7 +522,7 @@ async function handleLogApplication(
 	return { ok: true, entry };
 }
 
-async function handleUpdateApplicationStatus(
+export async function handleUpdateApplicationStatus(
 	message: UpdateApplicationStatusMessage,
 ): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
 	const history = await localStore.getHistory();
@@ -839,10 +843,20 @@ export function handleBackgroundMessage(
 				}
 				case "SCAN_RESULT": {
 					const targetTabId = sender.tab?.id ?? message.tabId;
-					await updateTabAttentionBadge(
-						targetTabId,
-						getAttentionSummary(message.summary.fields).attentionCount,
-					);
+					if (typeof targetTabId === "number") {
+						const electedMap = await getElectedFramesMap();
+						const elected = electedMap[String(targetTabId)];
+						const isNonElectedFrame =
+							elected !== undefined &&
+							typeof sender.frameId === "number" &&
+							elected.frameId !== sender.frameId;
+						if (!isNonElectedFrame) {
+							await updateTabAttentionBadge(
+								targetTabId,
+								getAttentionSummary(message.summary.fields).attentionCount,
+							);
+						}
+					}
 					sendResponse({ ok: true });
 					break;
 				}

@@ -9,7 +9,15 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { PageHeader } from "../../../components/common";
-import { Badge, Button, Card, Input, NullableBooleanField, Toast } from "../../../components/ui";
+import {
+	Badge,
+	Button,
+	Card,
+	Input,
+	NullableBooleanField,
+	Toast,
+	type ToastVariant,
+} from "../../../components/ui";
 import {
 	type ProfileStrengthTargetSection,
 	calculateProfileStrength,
@@ -55,7 +63,7 @@ export function OnboardingWizard({
 	const [validationError, setValidationError] = useState<string | null>(null);
 	const [toast, setToast] = useState<{
 		message: string;
-		variant: "success" | "danger" | "info";
+		variant: ToastVariant;
 	} | null>(null);
 
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
@@ -105,10 +113,17 @@ export function OnboardingWizard({
 				educationCount: merged.education.length,
 				skillsCount: imported.variant.skills.length,
 			});
-			setToast({
-				message: `Imported "${imported.variant.name}" and pre-filled your profile.`,
-				variant: "success",
-			});
+			if (imported.aiWarning) {
+				setToast({
+					message: imported.aiWarning,
+					variant: "warning",
+				});
+			} else {
+				setToast({
+					message: `Imported "${imported.variant.name}" and pre-filled your profile.`,
+					variant: "success",
+				});
+			}
 		} catch (err) {
 			setToast({
 				message: err instanceof Error ? err.message : "Failed to parse resume file.",

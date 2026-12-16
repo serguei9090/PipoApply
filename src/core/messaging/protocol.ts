@@ -12,6 +12,7 @@ import {
 export const ScanFrameMessageSchema = z.object({
 	type: z.literal("SCAN_FRAME"),
 	tabId: z.number().int().optional(),
+	frameId: z.number().int().optional(),
 });
 
 export const ScanResultMessageSchema = z.object({
@@ -63,6 +64,7 @@ export const FillCompleteMessageSchema = z.object({
 	summary: FrameScanSummarySchema.optional(),
 	truncatedFields: z.array(TruncatedFieldSchema).optional(),
 	completionStatus: FillCompletionStatusSchema.optional(),
+	warnings: z.array(z.string()).optional(),
 	cancelled: z.boolean().default(false),
 	hasCaptcha: z.boolean().default(false),
 	error: z.string().optional(),

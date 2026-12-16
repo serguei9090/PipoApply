@@ -364,6 +364,108 @@ describe("humanFiller", () => {
 		expect(ok).toBe(true);
 		expect(input.files?.[0]?.name).toBe("resume.pdf");
 	});
+
+	test("rescans and fills conditional fields revealed mid-fill by select/radio/checkbox and updates counts", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acmegames/jobs/999" });
+		win.document.write(`
+			<html><body>
+				<form id="app-form">
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" required />
+
+					<label for="work_auth">Are you authorized to work in the US?</label>
+					<select id="work_auth" name="work_auth" required>
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+
+					<div id="conditional-container"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const select = doc.getElementById("work_auth") as HTMLSelectElement;
+		const container = doc.getElementById("conditional-container") as HTMLElement;
+
+		// Selecting "Yes" reveals a conditional email field (filled in pass 2) and an unmatched required field
+		select.addEventListener("change", () => {
+			if (select.value === "yes" && !doc.getElementById("cond_email")) {
+				container.innerHTML = `
+					<label for="cond_email">Email Address</label>
+					<input id="cond_email" name="email" type="email" required />
+					<label for="cond_secret">Unmatched Security Clearance Code *</label>
+					<input id="cond_secret" name="clearance_code" type="text" required />
+				`;
+			}
+		});
+
+		const result = await fillForm(doc, "https://boards.greenhouse.io/acmegames/jobs/999", {
+			profile: makeSampleProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.cancelled).toBe(false);
+		expect((doc.getElementById("first_name") as HTMLInputElement).value).toBe("Cinthya");
+		expect((doc.getElementById("work_auth") as HTMLSelectElement).value).toBe("yes");
+		expect((doc.getElementById("cond_email") as HTMLInputElement).value).toBe(
+			"cinthya@example.com",
+		);
+		expect(result.totalCount).toBe(4);
+		expect(result.filledCount).toBe(3);
+		expect(result.outcomes.length).toBe(4);
+		expect(result.missingFields.map((f) => f.id)).toEqual(["cond_secret"]);
+	});
+
+	test("caps conditional rescan passes at three total passes on dynamic forms that keep adding controls", async () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form id="dynamic-form">
+					<label for="step_select_1">Are you authorized to work in the US?</label>
+					<select id="step_select_1" name="work_auth_1">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const form = doc.getElementById("dynamic-form") as HTMLFormElement;
+		let createdCount = 1;
+
+		const attachChainListener = (selectEl: HTMLSelectElement) => {
+			selectEl.addEventListener("change", () => {
+				createdCount += 1;
+				const wrapper = doc.createElement("div");
+				wrapper.innerHTML = `
+					<label for="step_select_${createdCount}">Are you authorized to work in the US?</label>
+					<select id="step_select_${createdCount}" name="work_auth_${createdCount}">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+					</select>
+				`;
+				form.appendChild(wrapper);
+				const nextSelect = doc.getElementById(`step_select_${createdCount}`) as HTMLSelectElement;
+				attachChainListener(nextSelect);
+			});
+		};
+
+		attachChainListener(doc.getElementById("step_select_1") as HTMLSelectElement);
+
+		const result = await fillForm(doc, "https://example.com/apply", {
+			profile: makeSampleProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		// Pass 1 fills #step_select_1 -> reveals #2; Pass 2 fills #2 -> reveals #3; Pass 3 fills #3 -> reveals #4 (stopped at 3 passes)
+		expect(result.filledCount).toBe(3);
+		expect(result.totalCount).toBe(3);
+		expect((doc.getElementById("step_select_1") as HTMLSelectElement).value).toBe("yes");
+		expect((doc.getElementById("step_select_2") as HTMLSelectElement).value).toBe("yes");
+		expect((doc.getElementById("step_select_3") as HTMLSelectElement).value).toBe("yes");
+		expect((doc.getElementById("step_select_4") as HTMLSelectElement).value).toBe("");
+	});
 });
 
 describe("confirmationWatcher", () => {
@@ -638,6 +740,54 @@ describe("confirmationWatcher", () => {
 		expect(signals).toEqual(["body"]);
 
 		stop();
+	});
+
+	test("ignores hidden headings, alerts, and subtrees while checking all visible form controls and honoring URL signals", () => {
+		// Hidden confirmation headings/alerts/body nodes must not trigger confirmation
+		const hiddenWin = new Window({ url: "https://jobs.example.com/apply" });
+		hiddenWin.document.write(`
+			<html><body>
+				<h1 hidden>Thank you for applying!</h1>
+				<h2 aria-hidden="true">Application submitted</h2>
+				<div role="alert" style="display: none">We have received your application</div>
+				<div role="status" style="visibility: hidden">Your application was submitted</div>
+				<div style="display: none"><p>Thanks for applying!</p></div>
+				<div aria-hidden="true"><p>Application received</p></div>
+				<p>Please review your answers before submitting.</p>
+			</body></html>
+		`);
+		const hiddenDoc = hiddenWin.document as unknown as Document;
+		expect(getVisibleText(hiddenDoc.body)).toBe("Please review your answers before submitting.");
+		expect(detectConfirmation("https://jobs.example.com/apply", hiddenDoc).confirmed).toBe(false);
+
+		// Active non-email/non-file form controls (text, select, textarea, combobox) block body-only confirmation
+		const activeStepWin = new Window({ url: "https://jobs.example.com/apply/step-3" });
+		activeStepWin.document.write(`
+			<html><body>
+				<p>Thank you for applying to Acme Corp — complete the final question below.</p>
+				<label for="answer">Why Acme?</label>
+				<textarea id="answer" name="answer"></textarea>
+			</body></html>
+		`);
+		const activeStepDoc = activeStepWin.document as unknown as Document;
+		expect(
+			detectConfirmation("https://jobs.example.com/apply/step-3", activeStepDoc).confirmed,
+		).toBe(false);
+
+		// Explicit confirmation URL still confirms even when a confirmation page renders an unrelated feedback input
+		const feedbackWin = new Window({ url: "https://jobs.example.com/apply/confirmation" });
+		feedbackWin.document.write(`
+			<html><body>
+				<p>How was your application experience?</p>
+				<input type="text" name="feedback" />
+			</body></html>
+		`);
+		const feedbackSignal = detectConfirmation(
+			"https://jobs.example.com/apply/confirmation",
+			feedbackWin.document as unknown as Document,
+		);
+		expect(feedbackSignal.confirmed).toBe(true);
+		expect(feedbackSignal.reason).toBe("url");
 	});
 });
 
@@ -1351,7 +1501,6 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 		expect(portalClicked).toBe("Germany");
 	});
 });
-
 describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visibility, Ashby & date mapping)", () => {
 	test("distills ARIA [role='radiogroup'] options and aria-checked state without duplicating native radio groups", () => {
 		const win = new Window({ url: "https://example.com/apply" });
