@@ -71,6 +71,8 @@ export const FrameScanSummarySchema = z.object({
 	requiredCount: z.number().int().nonnegative().default(0),
 	hasFileInput: z.boolean().default(false),
 	hasCaptcha: z.boolean().default(false),
+	hasLoginWall: z.boolean().default(false),
+	gateReasons: z.array(z.string()).default([]),
 	fields: z.array(DetectedFieldSchema).default([]),
 });
 

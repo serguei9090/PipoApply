@@ -135,8 +135,11 @@ export function createBackgroundQueueOrchestrator(
 		let nextState: QueueState;
 		if (message.error) {
 			nextState = await engine.markTabNeedsUserCheck(tabId, message.error);
-		} else if (message.hasCaptcha) {
-			nextState = await engine.markTabNeedsUserCheck(tabId, "CAPTCHA detected");
+		} else if (message.blockedByGate || message.hasCaptcha || message.hasLoginWall) {
+			nextState = await engine.markTabNeedsUserCheck(
+				tabId,
+				message.hasLoginWall && !message.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",
+			);
 		} else if (message.cancelled) {
 			nextState = await engine.markTabNeedsUserCheck(tabId, "Autofill cancelled");
 		} else if (message.missingFields.length > 0) {
@@ -166,6 +169,7 @@ export function createBackgroundQueueOrchestrator(
 
 			while (
 				!scanResult.summary.hasCaptcha &&
+				!scanResult.summary.hasLoginWall &&
 				scanResult.summary.fieldCount === 0 &&
 				attempt < maxScanRetries
 			) {
@@ -184,8 +188,11 @@ export function createBackgroundQueueOrchestrator(
 			}
 
 			const { summary } = scanResult;
-			if (summary.hasCaptcha) {
-				const nextState = await engine.markTabNeedsUserCheck(tabId, "CAPTCHA detected");
+			if (summary.hasCaptcha || summary.hasLoginWall) {
+				const nextState = await engine.markTabNeedsUserCheck(
+					tabId,
+					summary.hasLoginWall && !summary.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",
+				);
 				await syncTimeoutAlarmForState(nextState);
 				return;
 			}
