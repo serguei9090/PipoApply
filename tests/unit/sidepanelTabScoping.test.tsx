@@ -388,6 +388,8 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 				summary: tabBSummary,
 				cancelled: false,
 				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
 			},
 			{ tab: { id: 202 } as chrome.tabs.Tab },
 		);
@@ -557,6 +559,8 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			summary: filledSummary,
 			cancelled: false,
 			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
 		};
 
 		customSendMessage = async (message: PipoMessage) => {

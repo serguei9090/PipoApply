@@ -588,6 +588,8 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 			missingFields: [],
 			cancelled: false,
 			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
 		});
 
 		expect(toast.variant).toBe("warning");

@@ -67,6 +67,8 @@ export const FillCompleteMessageSchema = z.object({
 	warnings: z.array(z.string()).optional(),
 	cancelled: z.boolean().default(false),
 	hasCaptcha: z.boolean().default(false),
+	hasLoginWall: z.boolean().default(false),
+	blockedByGate: z.boolean().default(false),
 	error: z.string().optional(),
 });
 

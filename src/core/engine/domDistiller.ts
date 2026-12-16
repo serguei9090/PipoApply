@@ -679,7 +679,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		fieldCount: fields.length,
 		requiredCount: fields.filter((f) => f.required).length,
 		hasFileInput: fields.some((f) => f.kind === "file"),
-		hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
+		hasCaptcha: gate.hasCaptcha,
+		hasLoginWall: gate.hasLoginWall,
+		gateReasons: gate.reasons,
 		fields,
 	});
 }
