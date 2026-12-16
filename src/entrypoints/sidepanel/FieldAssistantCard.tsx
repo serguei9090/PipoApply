@@ -310,36 +310,38 @@ export function FieldAssistantCard({
 						</Button>
 					) : null}
 
-					<Button
-						variant={isSessionFilled && !savedState ? "primary" : "secondary"}
-						size="sm"
-						disabled={isSaving}
-						leftIcon={
-							isSaving ? (
-								<Loader2 className="h-3 w-3 animate-spin" />
-							) : savedState ? (
-								<Check className="h-3 w-3 text-[var(--color-success)]" />
-							) : existsInDictionary ? (
-								<RefreshCw className="h-3 w-3" />
-							) : (
-								<BookmarkPlus className="h-3 w-3" />
-							)
-						}
-						onClick={() => void handleSaveClick(field, existsInDictionary)}
-						className="!px-2 !py-1 !text-[11px]"
-					>
-						{isSaving
-							? existsInDictionary
-								? "Updating..."
-								: "Saving..."
-							: savedState === "updated"
-								? "Updated"
-								: savedState === "saved"
-									? "Saved"
-									: existsInDictionary
-										? "Update"
-										: "+ Save"}
-					</Button>
+					{field.filled ? (
+						<Button
+							variant={isSessionFilled && !savedState ? "primary" : "secondary"}
+							size="sm"
+							disabled={isSaving}
+							leftIcon={
+								isSaving ? (
+									<Loader2 className="h-3 w-3 animate-spin" />
+								) : savedState ? (
+									<Check className="h-3 w-3 text-[var(--color-success)]" />
+								) : existsInDictionary ? (
+									<RefreshCw className="h-3 w-3" />
+								) : (
+									<BookmarkPlus className="h-3 w-3" />
+								)
+							}
+							onClick={() => void handleSaveClick(field, existsInDictionary)}
+							className="!px-2 !py-1 !text-[11px]"
+						>
+							{isSaving
+								? existsInDictionary
+									? "Updating..."
+									: "Saving..."
+								: savedState === "updated"
+									? "Updated"
+									: savedState === "saved"
+										? "Saved"
+										: existsInDictionary
+											? "Update"
+											: "+ Save"}
+						</Button>
+					) : null}
 				</div>
 			</li>
 		);
