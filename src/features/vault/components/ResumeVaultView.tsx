@@ -2,12 +2,8 @@ import { FileText } from "lucide-react";
 import { useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import { Button, Modal, Switch, Toast } from "../../../components/ui";
-import type { ParsedResumeOutput } from "../../../core/ai";
-import type { ParseResumeAiMessage } from "../../../core/messaging/protocol";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
 import { blobVault, localStore } from "../../../core/storage";
-import { parseMarkdownResume } from "../utils/markdownParser";
-import { parsePdfResume } from "../utils/pdfParser";
 import {
 	type ProfileDiffResult,
 	type ProfileDiffSelection,
@@ -15,6 +11,7 @@ import {
 	applySelectedProfileDiff,
 	computeProfileDiff,
 } from "../utils/profileDiff";
+import { importResumeFile } from "../utils/resumeImport";
 import { ProfileDiffView } from "./ProfileDiffModal";
 import { ResumeUploadDropzone } from "./ResumeUploadDropzone";
 import { VariantCard } from "./VariantCard";
@@ -45,102 +42,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		setLoading(true);
 		setToast(null);
 		try {
-			const lowerName = file.name.toLowerCase();
-			const isPdf = lowerName.endsWith(".pdf") || file.type === "application/pdf";
-			const isMd =
-				lowerName.endsWith(".md") ||
-				lowerName.endsWith(".markdown") ||
-				file.type === "text/markdown";
-
-			if (!isPdf && !isMd) {
-				setToast({
-					message: "Unsupported file type. Upload a .pdf or .md resume.",
-					variant: "danger",
-				});
-				return;
-			}
-
-			const variantId = `var-${Date.now()}`;
-			let blobKey: string | null = null;
-			let parsed: Awaited<ReturnType<typeof parsePdfResume>>;
-
-			if (isPdf) {
-				const buffer = await file.arrayBuffer();
-				blobKey = `resume:${variantId}`;
-				await blobVault.put(blobKey, buffer, { fileName: file.name, mimeType: "application/pdf" });
-				parsed = await parsePdfResume(buffer, {
-					id: variantId,
-					fileName: file.name,
-					mimeType: "application/pdf",
-					fileSizeBytes: buffer.byteLength,
-					blobKey,
-				});
-			} else {
-				const text = await file.text();
-				parsed = parseMarkdownResume(text, {
-					id: variantId,
-					fileName: file.name,
-					mimeType: "text/markdown",
-					fileSizeBytes: file.size,
-					blobKey: null,
-				});
-			}
-
-			if (
-				enhanceWithAi &&
-				aiConfigured &&
-				parsed.variant.rawText.trim().length > 0 &&
-				typeof chrome !== "undefined" &&
-				chrome.runtime?.sendMessage
-			) {
-				try {
-					const aiMsg: ParseResumeAiMessage = {
-						type: "PARSE_RESUME_AI",
-						rawText: parsed.variant.rawText,
-					};
-					const aiRes = (await chrome.runtime.sendMessage(aiMsg)) as
-						| { ok?: boolean; data?: ParsedResumeOutput }
-						| undefined;
-					if (aiRes?.ok && aiRes.data) {
-						const aiData = aiRes.data;
-						parsed = {
-							variant: {
-								...parsed.variant,
-								summary: aiData.summary || parsed.variant.summary,
-								skills: aiData.skills.length > 0 ? aiData.skills : parsed.variant.skills,
-							},
-							profilePatch: {
-								personal: parsed.profilePatch.personal
-									? {
-											...parsed.profilePatch.personal,
-											...(Object.fromEntries(
-												Object.entries(aiData.personal ?? {}).filter(
-													([, v]) => typeof v === "string" && v.length > 0,
-												),
-											) as Partial<CandidateProfile["personal"]>),
-										}
-									: undefined,
-								experience:
-									aiData.experience.length > 0
-										? aiData.experience.map((e, idx) => ({
-												...e,
-												id: e.id || `exp-ai-${Date.now()}-${idx}`,
-											}))
-										: parsed.profilePatch.experience,
-								education:
-									aiData.education.length > 0
-										? aiData.education.map((e, idx) => ({
-												...e,
-												id: e.id || `edu-ai-${Date.now()}-${idx}`,
-											}))
-										: parsed.profilePatch.education,
-							},
-						};
-					}
-				} catch {
-					// Fall back to deterministic local parse on AI error.
-				}
-			}
+			const parsed = await importResumeFile(file, {
+				settings,
+				enhanceWithAi,
+			});
 
 			const nextProfile: CandidateProfile = {
 				...profile,

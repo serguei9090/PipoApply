@@ -7,28 +7,74 @@ import overlayCss from "./overlay.css";
 
 export const OVERLAY_HOST_ID = "pipoapply-overlay-host";
 
+export interface OverlayResumeVariant {
+	id: string;
+	name: string;
+	fileName?: string;
+}
+
+export interface OverlayFillProgress {
+	completed: number;
+	total: number;
+	currentLabel: string;
+}
+
 export interface OverlayState {
 	visible: boolean;
 	filledCount: number;
 	totalCount: number;
 	missingFields: DetectedField[];
 	focusedTextField: DetectedField | null;
+	variants: OverlayResumeVariant[];
+	activeVariantId: string | null;
+	filling: boolean;
+	progress: OverlayFillProgress | null;
+	canUndo: boolean;
+	statusNotice: string | null;
 }
 
 export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
 	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
+	onFillPage?: () => Promise<void> | void;
+	onCancelFill?: () => void;
+	onSelectVariant?: (variantId: string) => Promise<void> | void;
+	onUndoLastFill?: () => Promise<string | void> | string | void;
+	onDismiss?: () => void;
 }
 
 function resolveTheme(mode: ThemeMode): "light" | "dark" {
 	if (mode === "light" || mode === "dark") {
 		return mode;
 	}
-	return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+	if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+		return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+	}
+	return "light";
 }
 
 function applyThemeToHost(host: HTMLElement, mode: ThemeMode): void {
 	host.setAttribute("data-theme", resolveTheme(mode));
+}
+
+function formatPillLabel(state: OverlayState, requiredMissingCount: number): string {
+	if (state.filling) {
+		const completed = state.progress?.completed ?? 0;
+		const total = state.progress?.total ?? state.totalCount;
+		const rawLabel = state.progress?.currentLabel?.trim() ?? "";
+		const shortLabel = rawLabel.length > 22 ? `${rawLabel.slice(0, 21)}…` : rawLabel;
+		return shortLabel ? `Filling ${completed}/${total} · ${shortLabel}` : `Filling ${completed}/${total}...`;
+	}
+	if (state.statusNotice) {
+		return `PipoApply: ${state.statusNotice}`;
+	}
+	if (state.filledCount > 0 && requiredMissingCount > 0) {
+		return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${requiredMissingCount} required left)`;
+	}
+	if (state.filledCount > 0) {
+		return `PipoApply: ${state.filledCount}/${state.totalCount} filled`;
+	}
+	return `PipoApply: ${state.totalCount} fields ready`;
 }
 
 function OverlayView({
@@ -44,6 +90,7 @@ function OverlayView({
 	const [missingIndex, setMissingIndex] = useState(0);
 	const [drafting, setDrafting] = useState(false);
 	const [draftNote, setDraftNote] = useState<string | null>(null);
+	const [undoing, setUndoing] = useState(false);
 
 	const requiredMissing = state.missingFields.filter((f) => f.required);
 	const missingList = requiredMissing.length > 0 ? requiredMissing : state.missingFields;
@@ -76,7 +123,18 @@ function OverlayView({
 		}
 	};
 
-	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft);
+	const handleUndo = async () => {
+		if (!callbacks.onUndoLastFill || undoing || state.filling) return;
+		setUndoing(true);
+		try {
+			await callbacks.onUndoLastFill();
+		} finally {
+			setUndoing(false);
+		}
+	};
+
+	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft && !state.filling);
+	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
 
 	return (
 		<>
@@ -84,6 +142,59 @@ function OverlayView({
 				<section className="pipo-pill-container" aria-label="PipoApply status">
 					{expanded ? (
 						<div className="pipo-pill-actions">
+							{callbacks.onSelectVariant ? (
+								<select
+									className="pipo-select"
+									aria-label="Resume variant"
+									value={selectedVariantId}
+									disabled={state.filling || state.variants.length === 0}
+									onChange={(e) => {
+										void callbacks.onSelectVariant?.(e.target.value);
+									}}
+								>
+									{state.variants.length === 0 ? (
+										<option value="">No resumes saved</option>
+									) : (
+										state.variants.map((variant) => (
+											<option key={variant.id} value={variant.id}>
+												{variant.name || variant.fileName || "Resume"}
+											</option>
+										))
+									)}
+								</select>
+							) : null}
+
+							{state.filling ? (
+								callbacks.onCancelFill ? (
+									<button
+										type="button"
+										className="pipo-btn pipo-btn--danger"
+										onClick={() => callbacks.onCancelFill?.()}
+									>
+										Cancel
+									</button>
+								) : null
+							) : callbacks.onFillPage ? (
+								<button
+									type="button"
+									className="pipo-btn pipo-btn--primary"
+									onClick={() => void callbacks.onFillPage?.()}
+								>
+									Fill Page
+								</button>
+							) : null}
+
+							{state.canUndo && !state.filling && callbacks.onUndoLastFill ? (
+								<button
+									type="button"
+									className="pipo-btn"
+									disabled={undoing}
+									onClick={() => void handleUndo()}
+								>
+									{undoing ? "Undoing..." : "Undo Last Fill"}
+								</button>
+							) : null}
+
 							{showAskPipo ? (
 								<button
 									type="button"
@@ -95,15 +206,13 @@ function OverlayView({
 									{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
 								</button>
 							) : null}
-							{hasMissing ? (
-								<button
-									type="button"
-									className="pipo-btn pipo-btn--primary"
-									onClick={handleJumpNext}
-								>
+
+							{hasMissing && !state.filling ? (
+								<button type="button" className="pipo-btn" onClick={handleJumpNext}>
 									Jump to Next Missing
 								</button>
 							) : null}
+
 							<button type="button" className="pipo-btn" onClick={onDismiss}>
 								Dismiss
 							</button>
@@ -119,18 +228,16 @@ function OverlayView({
 					>
 						<span
 							className={`pipo-dot ${
-								requiredMissing.length > 0
-									? "pipo-dot--warning"
-									: state.filledCount > 0
-										? "pipo-dot--success"
-										: ""
+								state.filling
+									? "pipo-dot--filling"
+									: requiredMissing.length > 0 && state.filledCount > 0
+										? "pipo-dot--warning"
+										: state.filledCount > 0
+											? "pipo-dot--success"
+											: ""
 							}`}
 						/>
-						<span>
-							{requiredMissing.length > 0
-								? `PipoApply: ${state.filledCount}/${state.totalCount} filled (${requiredMissing.length} required left)`
-								: `PipoApply: ${state.filledCount}/${state.totalCount} filled`}
-						</span>
+						<span>{formatPillLabel(state, requiredMissing.length)}</span>
 					</button>
 				</section>
 			) : null}
@@ -148,6 +255,12 @@ export class ContentOverlayController {
 		totalCount: 0,
 		missingFields: [],
 		focusedTextField: null,
+		variants: [],
+		activeVariantId: null,
+		filling: false,
+		progress: null,
+		canUndo: false,
+		statusNotice: null,
 	};
 	private themeMode: ThemeMode = "system";
 	private mediaQuery: MediaQueryList | null = null;
@@ -155,6 +268,7 @@ export class ContentOverlayController {
 		| ((changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void)
 		| null = null;
 	private mediaListener: ((event: MediaQueryListEvent) => void) | null = null;
+	private noticeTimer: number | null = null;
 
 	constructor(callbacks: OverlayCallbacks) {
 		this.callbacks = callbacks;
@@ -171,12 +285,24 @@ export class ContentOverlayController {
 		host.id = OVERLAY_HOST_ID;
 		const shadow = host.attachShadow({ mode: "open" });
 
-		const tokensSheet = new CSSStyleSheet();
 		const sanitizedTokensCss = String(tokensCss).replace(/@import\s+[^;]+;\s*/g, "");
-		tokensSheet.replaceSync(sanitizedTokensCss);
-		const overlaySheet = new CSSStyleSheet();
-		overlaySheet.replaceSync(String(overlayCss));
-		shadow.adoptedStyleSheets = [tokensSheet, overlaySheet];
+		const rawOverlayCss = String(overlayCss);
+
+		if (
+			typeof CSSStyleSheet !== "undefined" &&
+			typeof CSSStyleSheet.prototype.replaceSync === "function" &&
+			"adoptedStyleSheets" in shadow
+		) {
+			const tokensSheet = new CSSStyleSheet();
+			tokensSheet.replaceSync(sanitizedTokensCss);
+			const overlaySheet = new CSSStyleSheet();
+			overlaySheet.replaceSync(rawOverlayCss);
+			shadow.adoptedStyleSheets = [tokensSheet, overlaySheet];
+		} else {
+			const styleEl = document.createElement("style");
+			styleEl.textContent = `${sanitizedTokensCss}\n${rawOverlayCss}`;
+			shadow.appendChild(styleEl);
+		}
 
 		const container = document.createElement("div");
 		shadow.appendChild(container);
@@ -213,16 +339,18 @@ export class ContentOverlayController {
 					}
 				}
 			};
-			chrome.storage.onChanged.addListener(this.storageListener);
+			chrome.storage.onChanged?.addListener(this.storageListener);
 		}
 
-		this.mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-		this.mediaListener = () => {
-			if (this.themeMode === "system" && this.host) {
-				applyThemeToHost(this.host, "system");
-			}
-		};
-		this.mediaQuery.addEventListener("change", this.mediaListener);
+		if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+			this.mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+			this.mediaListener = () => {
+				if (this.themeMode === "system" && this.host) {
+					applyThemeToHost(this.host, "system");
+				}
+			};
+			this.mediaQuery.addEventListener("change", this.mediaListener);
+		}
 	}
 
 	updateFillStatus(filledCount: number, totalCount: number, missingFields: DetectedField[]): void {
@@ -233,8 +361,84 @@ export class ContentOverlayController {
 			totalCount,
 			missingFields,
 		};
-		this.mount();
+		if (totalCount > 0) {
+			this.mount();
+		}
 		this.render();
+	}
+
+	setVariants(variants: OverlayResumeVariant[], activeVariantId: string | null): void {
+		this.state = {
+			...this.state,
+			variants,
+			activeVariantId,
+		};
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setFilling(filling: boolean, totalCount?: number): void {
+		this.state = {
+			...this.state,
+			filling,
+			totalCount: typeof totalCount === "number" ? totalCount : this.state.totalCount,
+			progress: filling
+				? {
+						completed: 0,
+						total: typeof totalCount === "number" ? totalCount : this.state.totalCount,
+						currentLabel: "",
+					}
+				: null,
+		};
+		if (filling && this.state.totalCount > 0) {
+			this.state = { ...this.state, visible: true };
+			this.mount();
+		}
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setFillProgress(completed: number, total: number, currentLabel: string): void {
+		this.state = {
+			...this.state,
+			filling: true,
+			progress: { completed, total, currentLabel },
+		};
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setCanUndo(canUndo: boolean): void {
+		this.state = {
+			...this.state,
+			canUndo,
+		};
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setStatusNotice(message: string | null, durationMs = 3000): void {
+		if (this.noticeTimer !== null) {
+			window.clearTimeout(this.noticeTimer);
+			this.noticeTimer = null;
+		}
+		this.state = { ...this.state, statusNotice: message };
+		if (this.host) {
+			this.render();
+		}
+		if (message && durationMs > 0) {
+			this.noticeTimer = window.setTimeout(() => {
+				this.noticeTimer = null;
+				this.state = { ...this.state, statusNotice: null };
+				if (this.host) {
+					this.render();
+				}
+			}, durationMs);
+		}
 	}
 
 	setFocusedTextField(field: DetectedField | null): void {
@@ -248,9 +452,19 @@ export class ContentOverlayController {
 	dismiss(): void {
 		this.state = { ...this.state, visible: false };
 		this.render();
+		this.callbacks.onDismiss?.();
+	}
+
+	hide(): void {
+		this.state = { ...this.state, visible: false };
+		this.render();
 	}
 
 	unmount(): void {
+		if (this.noticeTimer !== null) {
+			window.clearTimeout(this.noticeTimer);
+			this.noticeTimer = null;
+		}
 		if (this.storageListener && typeof chrome !== "undefined" && chrome.storage?.onChanged) {
 			chrome.storage.onChanged.removeListener(this.storageListener);
 		}
