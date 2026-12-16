@@ -360,6 +360,31 @@ export async function fillForm(
 		onProgress,
 	} = options;
 
+	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
+	// click the remove button first when the attached filename differs from the selected resumeFile.
+	if (resumeFile?.fileName) {
+		const targetName = resumeFile.fileName.trim().toLowerCase();
+		const resumeGroups = Array.from(
+			doc.querySelectorAll<HTMLElement>(
+				'.field, [class*="file-upload"], [class*="attachment"], fieldset, [data-field="resume"]',
+			),
+		);
+		for (const group of resumeGroups) {
+			const text = (group.textContent ?? "").toLowerCase();
+			if (!/\bresume\b|\bcv\b/.test(text)) continue;
+			if (text.includes(targetName)) break;
+			if (!/\.(pdf|docx?|txt|rtf)\b/i.test(text)) continue;
+			const removeBtn = group.querySelector<HTMLElement>(
+				'button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="clear" i], .remove-attachment, [class*="remove"], button',
+			);
+			if (removeBtn && !/attach|upload|google drive|dropbox|enter manually/i.test(removeBtn.textContent ?? "")) {
+				removeBtn.click();
+				await sleep(200, signal);
+				break;
+			}
+		}
+	}
+
 	const summary = distillDom(doc, url, frameId);
 	const adapter = detectAdapter(url, doc);
 	const outcomes: FieldFillOutcome[] = [];
