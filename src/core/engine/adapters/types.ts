@@ -48,7 +48,8 @@ export interface PageMetadata {
 export type FieldIdentity = Pick<
 	DetectedField,
 	"name" | "id" | "label" | "normalizedLabel" | "ariaLabel" | "placeholder" | "kind"
->;
+> &
+	Partial<Pick<DetectedField, "automationId">>;
 
 export interface AtsAdapter {
 	readonly platform: AtsPlatform;

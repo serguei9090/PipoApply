@@ -186,11 +186,6 @@ export const QueueGetStateMessageSchema = z.object({
 	type: z.literal("QUEUE_GET_STATE"),
 });
 
-export const OpenDashboardMessageSchema = z.object({
-	type: z.literal("OPEN_DASHBOARD"),
-	section: z.string().optional(),
-});
-
 export const FillSingleFieldMessageSchema = z.object({
 	type: z.literal("FILL_SINGLE_FIELD"),
 	tabId: z.number().int().nonnegative().optional(),
@@ -237,7 +232,6 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	QueueClearMessageSchema,
 	QueueRemoveItemMessageSchema,
 	QueueGetStateMessageSchema,
-	OpenDashboardMessageSchema,
 	FillSingleFieldMessageSchema,
 	ReadFieldValueMessageSchema,
 	ConfirmFieldReviewMessageSchema,
@@ -260,14 +254,6 @@ export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationSta
 export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;
 export type TestAiConnectionMessage = z.infer<typeof TestAiConnectionMessageSchema>;
 export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
-export type QueueAddUrlsMessage = z.infer<typeof QueueAddUrlsMessageSchema>;
-export type QueueStartMessage = z.infer<typeof QueueStartMessageSchema>;
-export type QueuePauseMessage = z.infer<typeof QueuePauseMessageSchema>;
-export type QueueResumeMessage = z.infer<typeof QueueResumeMessageSchema>;
-export type QueueClearMessage = z.infer<typeof QueueClearMessageSchema>;
-export type QueueRemoveItemMessage = z.infer<typeof QueueRemoveItemMessageSchema>;
-export type QueueGetStateMessage = z.infer<typeof QueueGetStateMessageSchema>;
-export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
 export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
 export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessageSchema>;

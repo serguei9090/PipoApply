@@ -1,7 +1,6 @@
 import {
 	type FieldReviewMetadata,
 	type FieldUndoSnapshot,
-	type FillFormResult,
 	type ResumeFilePayload,
 	applyFieldMetadata,
 	clearFieldHighlightForElement,
@@ -18,6 +17,7 @@ import {
 	isComboboxElement,
 	readFieldValue,
 	setNativeValue,
+	shouldAutoLogApplication,
 	undoFillRun,
 	watchForConfirmation,
 } from "../core/engine";
@@ -48,18 +48,7 @@ declare global {
 
 const SCAN_PUSH_DEBOUNCE_MS = 450;
 
-export function shouldAutoLogApplication(
-	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields">,
-	autoLogOnFill: boolean,
-): boolean {
-	return (
-		autoLogOnFill &&
-		result.filledCount > 0 &&
-		!result.cancelled &&
-		!result.hasCaptcha &&
-		result.missingFields.length === 0
-	);
-}
+export { shouldAutoLogApplication };
 
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;

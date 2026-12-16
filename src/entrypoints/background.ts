@@ -52,7 +52,6 @@ import {
 } from "../features/history/utils/historyDedup";
 
 const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
-const AI_PORT_NAME = "pipoapply-ai";
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
 const openSidePanelPorts = new Set<chrome.runtime.Port>();
 const tabQueueEngine = createTabQueueEngine();
@@ -664,28 +663,7 @@ chrome.runtime.onConnect?.addListener((port) => {
 		port.onDisconnect.addListener(() => {
 			openSidePanelPorts.delete(port);
 		});
-		return;
 	}
-	if (port.name !== AI_PORT_NAME) return;
-	port.onMessage.addListener((rawMessage) => {
-		const parsed = PipoMessageSchema.safeParse(rawMessage);
-		if (!parsed.success) {
-			port.postMessage({ ok: false, error: "Invalid AI port message." });
-			return;
-		}
-		const message = parsed.data;
-		void (async () => {
-			if (message.type === "ASK_AI_DRAFT") {
-				port.postMessage(await handleAskAiDraft(message));
-			} else if (message.type === "PARSE_RESUME_AI") {
-				port.postMessage(await handleParseResumeAi(message));
-			} else if (message.type === "TEST_AI_CONNECTION") {
-				port.postMessage(await handleTestAiConnection(message));
-			} else {
-				port.postMessage({ ok: false, error: `Unsupported AI port message: ${message.type}` });
-			}
-		})();
-	});
 });
 
 async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void> {
@@ -745,7 +723,7 @@ chrome.commands?.onCommand?.addListener((command, tab) => {
 	}
 });
 
-export function handleBackgroundRuntimeMessage(
+export function handleBackgroundMessage(
 	rawMessage: unknown,
 	sender: chrome.runtime.MessageSender,
 	sendResponse: (response?: unknown) => void,
@@ -838,12 +816,6 @@ export function handleBackgroundRuntimeMessage(
 					sendResponse({ ok: true, state: await queueOrchestrator.getState() });
 					break;
 				}
-				case "OPEN_DASHBOARD": {
-					const hash = message.section ? `#${message.section}` : "";
-					await chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
-					sendResponse({ ok: true });
-					break;
-				}
 				case "SCAN_RESULT": {
 					const targetTabId = sender.tab?.id ?? message.tabId;
 					await updateTabAttentionBadge(
@@ -880,4 +852,4 @@ export function handleBackgroundRuntimeMessage(
 	return true;
 }
 
-chrome.runtime?.onMessage?.addListener(handleBackgroundRuntimeMessage);
+chrome.runtime?.onMessage?.addListener(handleBackgroundMessage);
