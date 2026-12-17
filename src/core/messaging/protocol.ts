@@ -30,6 +30,7 @@ export const FillFrameMessageSchema = z.object({
 	frameId: z.number().int().optional(),
 	variantId: z.string().nullable().default(null),
 	overwriteExisting: z.boolean().default(false),
+	ignoreGate: z.boolean().optional(),
 });
 
 export const FillProgressMessageSchema = z.object({
