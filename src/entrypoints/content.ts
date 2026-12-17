@@ -125,6 +125,14 @@ export function initContentScript(): void {
 	if (window.__PIPOAPPLY_CONTENT_INITIALIZED__) return;
 	window.__PIPOAPPLY_CONTENT_INITIALIZED__ = true;
 
+	const win = window;
+	const doc = document;
+	const isContextActive = (): boolean =>
+		typeof window !== "undefined" &&
+		window === win &&
+		typeof document !== "undefined" &&
+		document === doc;
+
 	let activeAbortController: AbortController | null = null;
 	let lastScannedFields: DetectedField[] = [];
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
@@ -523,22 +531,28 @@ export function initContentScript(): void {
 				}
 			}
 		}
+		if (!isContextActive()) return;
 		if (scanPushTimer !== null) {
-			window.clearTimeout(scanPushTimer);
+			win.clearTimeout(scanPushTimer);
 		}
-		scanPushTimer = window.setTimeout(() => {
+		scanPushTimer = win.setTimeout(() => {
 			scanPushTimer = null;
+			if (!isContextActive()) return;
 			pushScanToSidePanel();
 		}, SCAN_PUSH_DEBOUNCE_MS);
 	};
 
 	// Multi-step SPA mutation watcher (e.g. Workday, SmartRecruiters, Taleo, iCIMS, Rippling, Ashby, Workable)
-	const mutationWatcher = document.body
+	const mutationWatcher = doc.body
 		? createMutationWatcher(
-				document.body,
+				doc.body,
 				(event) => {
+					if (!isContextActive()) {
+						mutationWatcher?.disconnect();
+						return;
+					}
 					schedulePushScan();
-					const gate = detectCaptchaOrLoginWall(document);
+					const gate = detectCaptchaOrLoginWall(doc);
 					const nextRequest = stepContinuation.shouldContinue({
 						currentSignature: event.currentSignature,
 						fieldCount: event.fieldCount,
@@ -550,7 +564,7 @@ export function initContentScript(): void {
 					}
 				},
 				250,
-				{ isPaused: () => isFilling },
+				{ isPaused: () => isFilling || !isContextActive() },
 			)
 		: null;
 
@@ -583,21 +597,22 @@ export function initContentScript(): void {
 
 	// Passive confirmation detector: upgrades filled -> submitted on explicit confirmation signals
 	const stopConfirmationWatcher = watchForConfirmation(
-		document,
-		() => window.location.href,
+		doc,
+		() => (isContextActive() ? win.location.href : ""),
 		() => {
+			if (!isContextActive()) return;
 			stepContinuation.pause();
 			flushAutoSaveAnswers();
 			const msg: UpdateApplicationStatusMessage = {
 				type: "UPDATE_APPLICATION_STATUS",
-				url: window.location.href,
+				url: win.location.href,
 				status: "submitted",
 			};
 			void chrome.runtime.sendMessage(msg).catch(() => {
 				// Ignore if background is unavailable.
 			});
 		},
-		{ isPaused: () => isFilling },
+		{ isPaused: () => isFilling || !isContextActive() },
 	);
 
 	async function handleFillFrame(
@@ -945,6 +960,7 @@ export function initContentScript(): void {
 				localStore.getSettings(),
 				syncProfileVariantsToOverlay(),
 			]);
+			if (!isContextActive()) return;
 			if (!hasSettingsUpdateFromStorage) {
 				showOverlayEnabled = settings.showOverlay;
 				autoSaveAnswersEnabled = settings.autoSaveAnswers;

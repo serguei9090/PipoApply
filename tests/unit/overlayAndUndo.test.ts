@@ -705,4 +705,50 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 		).find((btn) => btn.textContent?.includes("Ask Pipo"));
 		expect(askPipoAfterTrusted).toBeDefined();
 	});
+
+	test("debounced confirmationWatcher and mutationWatcher callbacks safely no-op after window teardown", async () => {
+		const { win, cleanup } = setupOverlaySecurityDom(
+			`<form><input id="first_name" type="text" /></form>`,
+		);
+		overlaySecurityCleanup = cleanup;
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async () => ({ ok: true }),
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		await act(async () => {
+			initContentScript();
+			for (let i = 0; i < 4; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		// Trigger DOM mutation to arm both confirmationWatcher and mutationWatcher debounce timers
+		const injected = win.document.createElement("div");
+		injected.textContent = "Thank you for applying!";
+		win.document.body.appendChild(injected);
+		await Promise.resolve();
+
+		// Tear down global window/document before the 250ms debounce timers fire
+		cleanup();
+		overlaySecurityCleanup = null;
+
+		await new Promise((r) => setTimeout(r, 320));
+		expect(globalThis.window).toBeUndefined();
+	});
 });
