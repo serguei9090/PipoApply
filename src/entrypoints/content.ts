@@ -168,7 +168,7 @@ export function initContentScript(): void {
 			summary.fields.length,
 			attention.missingRequiredFields,
 			attention.uncertainFields,
-			{ hasCaptcha: summary.hasCaptcha || summary.hasLoginWall },
+			{ hasCaptcha: summary.hasCaptcha, hasLoginWall: summary.hasLoginWall },
 		);
 	};
 
