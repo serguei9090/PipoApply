@@ -23,12 +23,24 @@ afterEach(async () => {
 	await localStore.clear();
 });
 
-function setupDomGlobals(html = ""): { win: Window; cleanup: () => void } {
+function setupDomGlobals(html = ""): {
+	win: Window;
+	getClosedShadowRoot: (host: Element | null) => ShadowRoot | null;
+	cleanup: () => void;
+} {
 	const win = new Window({ url: "https://boards.greenhouse.io/acmecorp/jobs/4829102" });
 	if (html) {
 		win.document.write(`<html><body>${html}</body></html>`);
 		win.document.close();
 	}
+
+	const capturedShadows = new WeakMap<Element, ShadowRoot>();
+	const origAttachShadow = win.HTMLElement.prototype.attachShadow;
+	win.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+		const shadow = origAttachShadow.call(this, init);
+		capturedShadows.set(this as unknown as Element, shadow as unknown as ShadowRoot);
+		return shadow;
+	};
 
 	const prev = {
 		window: globalThis.window,
@@ -39,6 +51,7 @@ function setupDomGlobals(html = ""): { win: Window; cleanup: () => void } {
 		HTMLSelectElement: globalThis.HTMLSelectElement,
 		Node: globalThis.Node,
 		Event: globalThis.Event,
+		MouseEvent: globalThis.MouseEvent,
 		MutationObserver: globalThis.MutationObserver,
 		CSSStyleSheet: globalThis.CSSStyleSheet,
 		matchMedia: globalThis.matchMedia,
@@ -55,6 +68,7 @@ function setupDomGlobals(html = ""): { win: Window; cleanup: () => void } {
 		HTMLSelectElement: win.HTMLSelectElement,
 		Node: win.Node,
 		Event: win.Event,
+		MouseEvent: win.MouseEvent,
 		MutationObserver: win.MutationObserver,
 		CSSStyleSheet: win.CSSStyleSheet,
 		matchMedia: () => ({
@@ -67,10 +81,17 @@ function setupDomGlobals(html = ""): { win: Window; cleanup: () => void } {
 
 	return {
 		win,
+		getClosedShadowRoot: (host) => (host ? (capturedShadows.get(host) ?? null) : null),
 		cleanup: () => {
 			Object.assign(globalThis, prev);
 		},
 	};
+}
+
+function dispatchTrustedClick(el: Element): void {
+	const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+	Object.defineProperty(event, "isTrusted", { value: true });
+	el.dispatchEvent(event);
 }
 
 function makeField(id: string, required = true) {
@@ -157,7 +178,7 @@ async function flushMicrotasks(ticks = 5): Promise<void> {
 
 describe("ContentOverlayController dismiss and enabled state", () => {
 	test("dismiss keeps the overlay hidden across subsequent updateFillStatus calls while storing updated counts", async () => {
-		const { cleanup } = setupDomGlobals();
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
 		activeCleanup = cleanup;
 		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
 			"../../src/entrypoints/contentOverlay"
@@ -172,7 +193,11 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 		});
 
 		expect(overlay.getState().visible).toBe(true);
-		expect(document.getElementById(OVERLAY_HOST_ID)).not.toBeNull();
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		expect(host).not.toBeNull();
+		expect(host?.shadowRoot).toBeNull();
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow).not.toBeNull();
 
 		await act(async () => {
 			overlay.dismiss();
@@ -180,9 +205,7 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 
 		expect(overlay.isDismissed()).toBe(true);
 		expect(overlay.getState().visible).toBe(false);
-		expect(
-			document.getElementById(OVERLAY_HOST_ID)?.shadowRoot?.querySelector(".pipo-pill-container"),
-		).toBeNull();
+		expect(shadow?.querySelector(".pipo-pill-container")).toBeNull();
 
 		// Subsequent updateFillStatus stores counts but keeps overlay hidden
 		await act(async () => {
@@ -193,9 +216,7 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 		expect(overlay.getState().filledCount).toBe(2);
 		expect(overlay.getState().totalCount).toBe(3);
 		expect(overlay.getState().attentionCount).toBe(1);
-		expect(
-			document.getElementById(OVERLAY_HOST_ID)?.shadowRoot?.querySelector(".pipo-pill-container"),
-		).toBeNull();
+		expect(shadow?.querySelector(".pipo-pill-container")).toBeNull();
 
 		await act(async () => {
 			overlay.unmount();
@@ -203,7 +224,7 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 	});
 
 	test("setEnabled(false) blocks mounting on updateFillStatus and setFilling, and hides an active pill immediately", async () => {
-		const { cleanup } = setupDomGlobals();
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
 		activeCleanup = cleanup;
 		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
 			"../../src/entrypoints/contentOverlay"
@@ -243,19 +264,18 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 		});
 		expect(overlay.isEnabled()).toBe(true);
 		expect(overlay.getState().visible).toBe(true);
-		expect(document.getElementById(OVERLAY_HOST_ID)).not.toBeNull();
-		expect(
-			document.getElementById(OVERLAY_HOST_ID)?.shadowRoot?.querySelector(".pipo-pill-container"),
-		).not.toBeNull();
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		expect(host).not.toBeNull();
+		expect(host?.shadowRoot).toBeNull();
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow?.querySelector(".pipo-pill-container")).not.toBeNull();
 
 		// Disabling hides the active pill immediately
 		await act(async () => {
 			overlay.setEnabled(false);
 		});
 		expect(overlay.getState().visible).toBe(false);
-		expect(
-			document.getElementById(OVERLAY_HOST_ID)?.shadowRoot?.querySelector(".pipo-pill-container"),
-		).toBeNull();
+		expect(shadow?.querySelector(".pipo-pill-container")).toBeNull();
 
 		// Dismissing then re-enabling keeps it hidden
 		await act(async () => {
@@ -313,7 +333,7 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 	});
 
 	test("reacts to chrome.storage.onChanged showOverlay updates and keeps dismissed pill hidden while SCAN_RESULT still runs", async () => {
-		const { cleanup } = setupDomGlobals(`
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals(`
 			<form>
 				<label for="first_name">First Name *</label>
 				<input id="first_name" name="first_name" type="text" required />
@@ -333,7 +353,9 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 
 		const host = document.getElementById(OVERLAY_HOST_ID);
 		expect(host).not.toBeNull();
-		expect(host?.shadowRoot?.querySelector(".pipo-pill-container")).not.toBeNull();
+		expect(host?.shadowRoot).toBeNull();
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow?.querySelector(".pipo-pill-container")).not.toBeNull();
 
 		// Toggling showOverlay to false via storage change hides active pill immediately
 		await act(async () => {
@@ -345,7 +367,7 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 			});
 			await flushMicrotasks();
 		});
-		expect(host?.shadowRoot?.querySelector(".pipo-pill-container")).toBeNull();
+		expect(shadow?.querySelector(".pipo-pill-container")).toBeNull();
 
 		// Removing settings from storage falls back to schema default (showOverlay: true)
 		await act(async () => {
@@ -357,19 +379,19 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 			});
 			await flushMicrotasks();
 		});
-		expect(host?.shadowRoot?.querySelector(".pipo-pill-container")).not.toBeNull();
+		expect(shadow?.querySelector(".pipo-pill-container")).not.toBeNull();
 
-		// Clicking Dismiss keeps the pill hidden across subsequent scans while SCAN_RESULT still fires
+		// Clicking Dismiss with a trusted user click keeps the pill hidden across subsequent scans while SCAN_RESULT still fires
 		const dismissButton = Array.from(
-			host?.shadowRoot?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			shadow?.querySelectorAll<HTMLButtonElement>("button") ?? [],
 		).find((btn) => btn.textContent?.trim() === "Dismiss");
 		expect(dismissButton).toBeDefined();
 
 		await act(async () => {
-			dismissButton?.click();
+			if (dismissButton) dispatchTrustedClick(dismissButton);
 			await flushMicrotasks();
 		});
-		expect(host?.shadowRoot?.querySelector(".pipo-pill-container")).toBeNull();
+		expect(shadow?.querySelector(".pipo-pill-container")).toBeNull();
 
 		const prevCount = chromeMock.sentMessages.length;
 		await act(async () => {
@@ -381,7 +403,7 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 			await flushMicrotasks();
 		});
 
-		expect(host?.shadowRoot?.querySelector(".pipo-pill-container")).toBeNull();
+		expect(shadow?.querySelector(".pipo-pill-container")).toBeNull();
 		const newScanMessages = chromeMock.sentMessages
 			.slice(prevCount)
 			.filter(
@@ -394,7 +416,7 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 	});
 
 	test("defaults to hidden until initial settings resolve and falls back to showOverlay: true when settings are absent", async () => {
-		const { cleanup } = setupDomGlobals(`
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals(`
 			<form>
 				<label for="first_name">First Name *</label>
 				<input id="first_name" name="first_name" type="text" required />
@@ -441,7 +463,8 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 
 			const host = document.getElementById(OVERLAY_HOST_ID);
 			expect(host).not.toBeNull();
-			expect(host?.shadowRoot?.querySelector(".pipo-pill-container")).not.toBeNull();
+			expect(host?.shadowRoot).toBeNull();
+			expect(getClosedShadowRoot(host)?.querySelector(".pipo-pill-container")).not.toBeNull();
 		} finally {
 			localStore.getSettings = origGetSettings;
 		}
