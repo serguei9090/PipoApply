@@ -599,6 +599,201 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		expect(container.textContent).toContain("All Required Fields Filled");
 		expect(container.textContent).toContain("No unfilled custom fields remaining on this page.");
 	});
+
+	it("resets filling and shows a danger toast when FILL_FRAME returns { ok: false, error }, { error }, or a fallback error object", async () => {
+		const responses: Array<Record<string, unknown>> = [
+			{ ok: false, error: "Background handler error" },
+			{ error: "No active tab found." },
+			{ ok: false },
+		];
+		const expectedMessages = [
+			"Background handler error",
+			"No active tab found.",
+			"Failed to start autofill.",
+		];
+		let fillCallIndex = 0;
+
+		customSendMessage = async (message: PipoMessage) => {
+			if (message.type === "SCAN_FRAME") {
+				return { type: "SCAN_RESULT", tabId: 101, summary: scanByTabId.get(101) };
+			}
+			if (message.type === "FILL_FRAME") {
+				const res = responses[fillCallIndex];
+				fillCallIndex += 1;
+				return res;
+			}
+			return { ok: true };
+		};
+
+		await mountSidePanel();
+
+		for (const expectedMessage of expectedMessages) {
+			const fillBtn = findButtonByText(container, "Fill Page");
+			await act(async () => {
+				fillBtn.click();
+			});
+			await flushMicrotasks();
+
+			// Filling state must recover: progressbar gone and Fill Page button visible again
+			expect(container.querySelector('[role="progressbar"]')).toBeNull();
+			expect(findButtonByText(container, "Fill Page")).toBeDefined();
+
+			const alertToast = container.querySelector('[role="alert"]');
+			expect(alertToast).not.toBeNull();
+			expect(alertToast?.textContent).toContain(expectedMessage);
+		}
+	});
+
+	it("resets filling in finally even when CANCEL_FILL rejects, without clobbering a newly active tab", async () => {
+		const fillResolves: Array<(value: unknown) => void> = [];
+		const cancelRejects: Array<(reason?: unknown) => void> = [];
+
+		customSendMessage = (message: PipoMessage) => {
+			if (message.type === "SCAN_FRAME") {
+				const targetId = message.tabId ?? activeTab.id;
+				return Promise.resolve({
+					type: "SCAN_RESULT",
+					tabId: targetId,
+					summary: scanByTabId.get(targetId),
+				});
+			}
+			if (message.type === "FILL_FRAME") {
+				return new Promise((resolve) => {
+					fillResolves.push(resolve);
+				});
+			}
+			if (message.type === "CANCEL_FILL") {
+				return new Promise((_resolve, reject) => {
+					cancelRejects.push(reject);
+				});
+			}
+			return Promise.resolve({ ok: true });
+		};
+
+		await mountSidePanel();
+
+		// Start fill on Tab A -> enters filling state
+		const fillBtn = findButtonByText(container, "Fill Page");
+		await act(async () => {
+			fillBtn.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+
+		// Click Cancel and reject the CANCEL_FILL runtime call
+		const cancelBtn = findButtonByText(container, "Cancel");
+		await act(async () => {
+			cancelBtn.click();
+		});
+		const firstCancelReject = cancelRejects.shift();
+		expect(firstCancelReject).toBeDefined();
+		await act(async () => {
+			firstCancelReject?.(new Error("Receiving end does not exist."));
+		});
+		await flushMicrotasks();
+
+		// UI must recover from filling state despite rejection
+		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+
+		// Now verify stale-tab guard: start fill + cancel on Tab A, switch to Tab B and start filling, then reject Tab A's cancel
+		await act(async () => {
+			findButtonByText(container, "Fill Page").click();
+		});
+		await flushMicrotasks();
+		await act(async () => {
+			findButtonByText(container, "Cancel").click();
+		});
+		const staleTabACancelReject = cancelRejects.shift();
+		expect(staleTabACancelReject).toBeDefined();
+
+		// Switch to Tab B and receive FILL_PROGRESS on Tab B
+		await switchActiveTab(202, "https://boards.greenhouse.io/beta/jobs/202");
+		await emitRuntimeMessage({
+			type: "FILL_PROGRESS",
+			tabId: 202,
+			completed: 1,
+			total: 3,
+			currentLabel: "Email",
+		});
+		expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+
+		// Reject Tab A's in-flight CANCEL_FILL -> must NOT reset Tab B's filling state
+		await act(async () => {
+			staleTabACancelReject?.(new Error("Tab closed"));
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+		expect(findButtonByText(container, "Cancel")).toBeDefined();
+
+		// Clean up dangling fill promises
+		for (const resolveFill of fillResolves) {
+			resolveFill({ ok: false });
+		}
+	});
+
+	it("syncs filling state on active-tab FILL_PROGRESS broadcasts from external triggers and ignores inactive tabs", async () => {
+		await mountSidePanel();
+
+		// Initially not filling: Fill Page is shown, progressbar is absent
+		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+
+		// Inactive-tab FILL_PROGRESS must NOT toggle filling
+		await emitRuntimeMessage({
+			type: "FILL_PROGRESS",
+			tabId: 202,
+			completed: 1,
+			total: 4,
+			currentLabel: "Inactive Tab Field",
+		});
+		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+
+		// Active-tab FILL_PROGRESS from external surface (e.g. Floating Overlay or keyboard shortcut)
+		await emitRuntimeMessage(
+			{
+				type: "FILL_PROGRESS",
+				tabId: 101,
+				completed: 2,
+				total: 5,
+				currentLabel: "Full Name",
+			},
+			{ tab: { id: 101 } as chrome.tabs.Tab },
+		);
+
+		// Side Panel should now show progress bar and Cancel button, and hide Fill Page
+		const progressBar = container.querySelector('[role="progressbar"]');
+		expect(progressBar).not.toBeNull();
+		expect(progressBar?.getAttribute("aria-valuenow")).toBe("40");
+		expect(container.textContent).toContain("Filling 2 / 5 fields...");
+		expect(container.textContent).toContain("Full Name");
+		expect(findButtonByText(container, "Cancel")).toBeDefined();
+		const fillPageButtons = Array.from(container.querySelectorAll("button")).filter(
+			(b) => b.textContent?.trim() === "Fill Page",
+		);
+		expect(fillPageButtons.length).toBe(0);
+
+		// FILL_COMPLETE clears filling state back to idle
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "external-run-1",
+				frameId: 0,
+				filledCount: 5,
+				totalCount: 5,
+				missingFields: [],
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+			},
+			{ tab: { id: 101 } as chrome.tabs.Tab },
+		);
+		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+	});
 });
 
 describe("content.ts FILL_COMPLETE fillRunId and post-fill SCAN_RESULT refresh", () => {
