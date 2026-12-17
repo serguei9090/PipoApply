@@ -536,6 +536,13 @@ describe("autoSaveAnswers setting and ContentOverlayController save toast", () =
 		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
 			"../../src/entrypoints/contentOverlay"
 		);
+		const captured: { shadow: ShadowRoot | null } = { shadow: null };
+		const origAttachShadow = env.win.HTMLElement.prototype.attachShadow;
+		env.win.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+			const result = origAttachShadow.call(this, init);
+			captured.shadow = result as unknown as ShadowRoot;
+			return result;
+		};
 		const controller = new ContentOverlayController({
 			onJumpToField: () => {},
 		});
@@ -552,7 +559,8 @@ describe("autoSaveAnswers setting and ContentOverlayController save toast", () =
 
 		const host = env.doc.getElementById(OVERLAY_HOST_ID);
 		expect(host).not.toBeNull();
-		const toast = host?.shadowRoot?.querySelector('[data-testid="pipo-save-toast"]');
+		expect(host?.shadowRoot).toBeNull();
+		const toast = captured.shadow?.querySelector('[data-testid="pipo-save-toast"]');
 		expect(toast).not.toBeNull();
 		expect(toast?.textContent).toContain("Saved 2 custom answers to Dictionary");
 
@@ -562,7 +570,9 @@ describe("autoSaveAnswers setting and ContentOverlayController save toast", () =
 		expect(undoBtn).toBeDefined();
 
 		await act(async () => {
-			undoBtn?.click();
+			const clickEvent = new env.win.MouseEvent("click", { bubbles: true, cancelable: true });
+			Object.defineProperty(clickEvent, "isTrusted", { value: true });
+			undoBtn?.dispatchEvent(clickEvent as unknown as Event);
 		});
 		expect(undoCalled).toBe(true);
 
