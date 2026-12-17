@@ -19,6 +19,7 @@ import {
 	isSubmitButtonElement,
 	readFieldValue,
 	scoreResumeAgainstJd,
+	setFieldHighlight,
 	setNativeValue,
 	shouldAutoLogApplication,
 	undoFillRun,
@@ -167,7 +168,7 @@ export function initContentScript(): void {
 			summary.fields.length,
 			attention.missingRequiredFields,
 			attention.uncertainFields,
-			{ hasCaptcha: summary.hasCaptcha || summary.hasLoginWall },
+			{ hasCaptcha: summary.hasCaptcha, hasLoginWall: summary.hasLoginWall },
 		);
 	};
 
@@ -399,7 +400,16 @@ export function initContentScript(): void {
 			}
 			const ok = await fillSingleField(field.selector, res.text);
 			if (ok) {
-				trackUserFieldEdit(field);
+				const key = getFieldMetadataKey(field);
+				fieldMetadataByKey.set(key, {
+					fillSource: "ai",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: true,
+					reviewStatus: "pending",
+					valueApplied: res.text,
+				});
+				setFieldHighlight(document, field.selector, "review");
 				pushScanToSidePanel();
 				return { ok: true };
 			}
@@ -439,9 +449,16 @@ export function initContentScript(): void {
 			...(editedFieldId ? { editedFieldId } : {}),
 		};
 		try {
-			void chrome.runtime.sendMessage(response).catch(() => {
-				// Ignore if side panel / background is not listening.
-			});
+			void chrome.runtime
+				.sendMessage(response)
+				.then((ack: { ok?: boolean; frameId?: number } | undefined) => {
+					if (typeof ack?.frameId === "number") {
+						currentFrameId = ack.frameId;
+					}
+				})
+				.catch(() => {
+					// Ignore if side panel / background is not listening.
+				});
 		} catch {
 			// Ignore if extension context was invalidated after reload.
 		}
@@ -742,7 +759,7 @@ export function initContentScript(): void {
 
 			for (const outcome of result.outcomes) {
 				if (outcome.status === "filled") {
-					const key = fieldKeyById.get(outcome.fieldId) ?? outcome.fieldId;
+					const key = outcome.selector || fieldKeyById.get(outcome.fieldId) || outcome.fieldId;
 					const needsReview = Boolean(outcome.needsReview);
 					fieldMetadataByKey.set(key, {
 						fillSource: outcome.source,
@@ -880,7 +897,7 @@ export function initContentScript(): void {
 							attention.uncertainFields,
 						);
 					} else {
-						syncOverlayFromSummary(buildEnrichedScan(0));
+						syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
 					}
 				}
 			}
@@ -890,7 +907,7 @@ export function initContentScript(): void {
 		});
 	}
 
-	// Initial form detection: mount floating pill on load when overlay setting is enabled.
+	// Initial form detection: push SCAN_RESULT to register frame and update badge even when overlay is disabled.
 	void (async () => {
 		try {
 			const [settings] = await Promise.all([
@@ -902,9 +919,7 @@ export function initContentScript(): void {
 				autoSaveAnswersEnabled = settings.autoSaveAnswers;
 				overlay.setEnabled(showOverlayEnabled);
 			}
-			if (!showOverlayEnabled || overlayDismissed) return;
-			const summary = buildEnrichedScan(currentFrameId);
-			syncOverlayFromSummary(summary);
+			pushScanToSidePanel(currentFrameId);
 		} catch {
 			// Ignore initialization errors if storage is unavailable.
 		}
@@ -947,6 +962,23 @@ export function initContentScript(): void {
 			case "FILL_SINGLE_FIELD": {
 				const single = message as FillSingleFieldMessage;
 				void fillSingleField(single.selector, single.value).then((ok) => {
+					if (ok && (single.fillSource === "ai" || single.needsReview)) {
+						const needsReview = single.needsReview ?? single.fillSource === "ai";
+						const key = single.selector || single.fieldId || "";
+						if (key) {
+							fieldMetadataByKey.set(key, {
+								fillSource: single.fillSource ?? "ai",
+								matchTier: null,
+								matchConfidence: null,
+								needsReview,
+								reviewStatus: needsReview ? "pending" : "none",
+								valueApplied: single.value,
+							});
+						}
+						if (needsReview) {
+							setFieldHighlight(document, single.selector, "review");
+						}
+					}
 					pushScanToSidePanel();
 					sendResponse({ ok });
 				});
@@ -983,6 +1015,9 @@ export function initContentScript(): void {
 				if (typeof confirmMsg.frameId === "number") {
 					currentFrameId = confirmMsg.frameId;
 				}
+				if (lastScannedFields.length === 0) {
+					buildEnrichedScan(currentFrameId);
+				}
 				const targetField = lastScannedFields.find(
 					(f) =>
 						f.fieldId === confirmMsg.fieldId ||
@@ -992,14 +1027,34 @@ export function initContentScript(): void {
 					confirmMsg.selector ||
 					(targetField ? getFieldMetadataKey(targetField) : confirmMsg.fieldId);
 				const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(confirmMsg.fieldId);
+				const confirmedSource = existing?.fillSource ?? targetField?.fillSource ?? "dictionary";
 				fieldMetadataByKey.set(key, {
-					fillSource: existing?.fillSource ?? targetField?.fillSource ?? "dictionary",
+					fillSource: confirmedSource,
 					matchTier: existing?.matchTier ?? targetField?.matchTier ?? null,
 					matchConfidence: existing?.matchConfidence ?? targetField?.matchConfidence ?? null,
 					needsReview: false,
 					reviewStatus: "confirmed",
 					valueApplied: existing?.valueApplied ?? targetField?.currentValue,
 				});
+				const selectorToClear = confirmMsg.selector || targetField?.selector;
+				let targetEl: Element | null = null;
+				if (selectorToClear) {
+					try {
+						targetEl = document.querySelector(selectorToClear);
+					} catch {
+						targetEl = null;
+					}
+				}
+				if (targetEl) {
+					clearFieldHighlightForElement(targetEl);
+				}
+				if (targetField && confirmedSource === "ai") {
+					const liveValue = readLiveValueForField(targetField, targetEl);
+					sessionAnswerTracker.recordEdit(targetField, liveValue, {
+						company: lastKnownCompany,
+						element: targetEl,
+					});
+				}
 				const summary = buildEnrichedScan(currentFrameId);
 				syncOverlayFromSummary(summary);
 				const scanMsg: ScanResultMessage = {

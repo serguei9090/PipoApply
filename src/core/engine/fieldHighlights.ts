@@ -1,11 +1,17 @@
 export const FIELD_HIGHLIGHT_STYLE_ID = "pipoapply-field-highlights";
 export const FIELD_HIGHLIGHT_ATTR = "data-pipoapply-highlight";
 
-export type FieldHighlightStatus = "filled" | "missing";
+export type FieldHighlightStatus = "filled" | "review" | "missing";
 
 const HIGHLIGHT_CSS = `
 [${FIELD_HIGHLIGHT_ATTR}="filled"] {
 	outline: 2px solid #15803d !important;
+	outline-offset: 2px !important;
+	border-radius: 4px;
+	transition: outline-color 140ms ease;
+}
+[${FIELD_HIGHLIGHT_ATTR}="review"] {
+	outline: 2px solid #2563eb !important;
 	outline-offset: 2px !important;
 	border-radius: 4px;
 	transition: outline-color 140ms ease;
@@ -71,11 +77,34 @@ export function resolveHighlightTarget(el: Element): HTMLElement | null {
 export interface ApplyFieldHighlightsOptions {
 	filledSelectors: readonly string[];
 	missingSelectors: readonly string[];
+	reviewSelectors?: readonly string[];
 }
 
 /**
- * Applies distinct non-intrusive outlines to auto-filled (green) and missing required (amber) fields.
- * Clears any previous highlights first.
+ * Applies a highlight outline to a single field without clearing existing page highlights.
+ */
+export function setFieldHighlight(
+	doc: Document,
+	selector: string,
+	status: FieldHighlightStatus,
+): boolean {
+	if (!selector) return false;
+	try {
+		const el = doc.querySelector(selector);
+		if (!el) return false;
+		const target = resolveHighlightTarget(el);
+		if (!target) return false;
+		target.setAttribute(FIELD_HIGHLIGHT_ATTR, status);
+		ensureHighlightStyle(doc);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Applies distinct non-intrusive outlines to auto-filled (green), review-needed (blue),
+ * and missing required (amber) fields. Clears any previous highlights first.
  */
 export function applyFieldHighlights(doc: Document, options: ApplyFieldHighlightsOptions): void {
 	clearFieldHighlights(doc);
@@ -97,6 +126,9 @@ export function applyFieldHighlights(doc: Document, options: ApplyFieldHighlight
 
 	for (const selector of options.filledSelectors) {
 		mark(selector, "filled");
+	}
+	for (const selector of options.reviewSelectors ?? []) {
+		mark(selector, "review");
 	}
 	for (const selector of options.missingSelectors) {
 		mark(selector, "missing");
