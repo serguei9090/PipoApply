@@ -4,6 +4,7 @@ import type {
 	DictionaryEntry,
 	FieldKind,
 	FillSource,
+	FrameScanSummary,
 	MatchTier,
 } from "../schema";
 import type { CanonicalFieldKey } from "./adapters/types";
@@ -64,6 +65,7 @@ export interface FillFormOptions {
 	frameId?: number;
 	applyHighlights?: boolean;
 	scrollToFirstMissing?: boolean;
+	initialSummary?: FrameScanSummary;
 	onProgress?: (event: FillProgressEvent) => void;
 }
 
@@ -78,6 +80,7 @@ export interface FillFormResult {
 	outcomes: FieldFillOutcome[];
 	matchedDictionaryEntryIds: string[];
 	undoSnapshots: FieldUndoSnapshot[];
+	postScan?: FrameScanSummary;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -699,6 +702,7 @@ export async function fillForm(
 		frameId = 0,
 		applyHighlights = true,
 		scrollToFirstMissing = true,
+		initialSummary,
 		onProgress,
 	} = options;
 
@@ -708,6 +712,7 @@ export async function fillForm(
 
 	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
 	// locate the attached filename text directly (class-name-agnostic) and click its nearby remove button.
+	let removedExistingAttachment = false;
 	if (resumeFile?.fileName) {
 		const targetName = resumeFile.fileName.trim().toLowerCase();
 		const candidates = Array.from(doc.querySelectorAll<HTMLElement>("span, p, div, a, li"));
@@ -745,6 +750,7 @@ export async function fillForm(
 						removeBtn.click();
 						await sleep(250, signal);
 						clicked = true;
+						removedExistingAttachment = true;
 						break;
 					}
 				}
@@ -754,7 +760,8 @@ export async function fillForm(
 		}
 	}
 
-	let summary = distillDom(doc, url, frameId);
+	let summary =
+		initialSummary && !removedExistingAttachment ? initialSummary : distillDom(doc, url, frameId);
 	const adapter = detectAdapter(url, doc);
 
 	if (adapter.platform === "workday") {
@@ -798,6 +805,7 @@ export async function fillForm(
 			hasCaptcha: boolean;
 			filledSelectors: string[];
 			reviewSelectors: string[];
+			postScan?: FrameScanSummary;
 		},
 	): FillFormResult => {
 		const finalFilledCount = overrides ? overrides.filledCount : filledCount;
@@ -866,6 +874,7 @@ export async function fillForm(
 			outcomes,
 			matchedDictionaryEntryIds,
 			undoSnapshots,
+			...(overrides?.postScan ? { postScan: overrides.postScan } : {}),
 		};
 	};
 
@@ -1349,5 +1358,6 @@ export async function fillForm(
 		hasCaptcha: postScan.hasCaptcha,
 		filledSelectors: auditedFilledSelectors,
 		reviewSelectors: auditedReviewSelectors,
+		postScan,
 	});
 }
