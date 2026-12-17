@@ -1,7 +1,8 @@
 import { Download, Upload } from "lucide-react";
 import { useRef, useState } from "react";
+import { ConfirmDialog } from "../../../components/common";
 import { Button, Card, Toast, type ToastVariant } from "../../../components/ui";
-import { exportBackupJson, importBackupJson } from "../../../core/storage";
+import { exportBackupJson, importBackupJson, parseBackupJson } from "../../../core/storage";
 
 export interface JsonBackupPanelProps {
 	onImported: () => Promise<void>;
@@ -10,6 +11,10 @@ export interface JsonBackupPanelProps {
 export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const [busy, setBusy] = useState(false);
+	const [pendingImport, setPendingImport] = useState<{
+		fileName: string;
+		rawJson: string;
+	} | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 
 	const handleExport = async () => {
@@ -34,11 +39,34 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 		}
 	};
 
-	const handleImportFile = async (file: File) => {
+	const handleSelectImportFile = async (file: File) => {
 		setBusy(true);
+		setToast(null);
 		try {
 			const text = await file.text();
-			const result = await importBackupJson(text);
+			const parsed = parseBackupJson(text);
+			if (!parsed.ok) {
+				setToast({ message: parsed.error, variant: "danger" });
+				return;
+			}
+			setPendingImport({ fileName: file.name, rawJson: text });
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Import failed.",
+				variant: "danger",
+			});
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const handleConfirmImport = async () => {
+		if (!pendingImport || busy) return;
+		const { rawJson } = pendingImport;
+		setPendingImport(null);
+		setBusy(true);
+		try {
+			const result = await importBackupJson(rawJson);
 			if (!result.ok) {
 				setToast({ message: result.error, variant: "danger" });
 				return;
@@ -95,7 +123,7 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 						className="hidden"
 						onChange={(e) => {
 							const file = e.target.files?.[0];
-							if (file) void handleImportFile(file);
+							if (file) void handleSelectImportFile(file);
 							e.target.value = "";
 						}}
 					/>
@@ -110,6 +138,25 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 					</Button>
 				</div>
 			</div>
+
+			<ConfirmDialog
+				open={pendingImport !== null}
+				title="Replace Local Data?"
+				message={
+					<>
+						Importing{" "}
+						<code className="inline-block rounded bg-subtle border border-border px-1.5 py-0.5 font-mono text-xs text-ink">
+							{pendingImport?.fileName ?? ""}
+						</code>{" "}
+						will replace your current Master Profile, Resume Vault files, Q&amp;A Dictionary,
+						Application History, and non-secret Settings. Your local AI API keys will not be
+						changed. This action cannot be undone.
+					</>
+				}
+				confirmLabel="Replace Local Data"
+				onConfirm={() => void handleConfirmImport()}
+				onCancel={() => setPendingImport(null)}
+			/>
 		</Card>
 	);
 }
