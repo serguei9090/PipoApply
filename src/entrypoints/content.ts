@@ -19,6 +19,7 @@ import {
 	isSubmitButtonElement,
 	readFieldValue,
 	scoreResumeAgainstJd,
+	setFieldHighlight,
 	setNativeValue,
 	shouldAutoLogApplication,
 	undoFillRun,
@@ -399,7 +400,16 @@ export function initContentScript(): void {
 			}
 			const ok = await fillSingleField(field.selector, res.text);
 			if (ok) {
-				trackUserFieldEdit(field);
+				const key = getFieldMetadataKey(field);
+				fieldMetadataByKey.set(key, {
+					fillSource: "ai",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: true,
+					reviewStatus: "pending",
+					valueApplied: res.text,
+				});
+				setFieldHighlight(document, field.selector, "review");
 				pushScanToSidePanel();
 				return { ok: true };
 			}
@@ -741,7 +751,7 @@ export function initContentScript(): void {
 
 			for (const outcome of result.outcomes) {
 				if (outcome.status === "filled") {
-					const key = fieldKeyById.get(outcome.fieldId) ?? outcome.fieldId;
+					const key = outcome.selector || fieldKeyById.get(outcome.fieldId) || outcome.fieldId;
 					const needsReview = Boolean(outcome.needsReview);
 					fieldMetadataByKey.set(key, {
 						fillSource: outcome.source,
@@ -946,6 +956,23 @@ export function initContentScript(): void {
 			case "FILL_SINGLE_FIELD": {
 				const single = message as FillSingleFieldMessage;
 				void fillSingleField(single.selector, single.value).then((ok) => {
+					if (ok && (single.fillSource === "ai" || single.needsReview)) {
+						const needsReview = single.needsReview ?? single.fillSource === "ai";
+						const key = single.selector || single.fieldId || "";
+						if (key) {
+							fieldMetadataByKey.set(key, {
+								fillSource: single.fillSource ?? "ai",
+								matchTier: null,
+								matchConfidence: null,
+								needsReview,
+								reviewStatus: needsReview ? "pending" : "none",
+								valueApplied: single.value,
+							});
+						}
+						if (needsReview) {
+							setFieldHighlight(document, single.selector, "review");
+						}
+					}
 					pushScanToSidePanel();
 					sendResponse({ ok });
 				});
@@ -982,6 +1009,9 @@ export function initContentScript(): void {
 				if (typeof confirmMsg.frameId === "number") {
 					currentFrameId = confirmMsg.frameId;
 				}
+				if (lastScannedFields.length === 0) {
+					buildEnrichedScan(currentFrameId);
+				}
 				const targetField = lastScannedFields.find(
 					(f) =>
 						f.fieldId === confirmMsg.fieldId ||
@@ -991,14 +1021,34 @@ export function initContentScript(): void {
 					confirmMsg.selector ||
 					(targetField ? getFieldMetadataKey(targetField) : confirmMsg.fieldId);
 				const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(confirmMsg.fieldId);
+				const confirmedSource = existing?.fillSource ?? targetField?.fillSource ?? "dictionary";
 				fieldMetadataByKey.set(key, {
-					fillSource: existing?.fillSource ?? targetField?.fillSource ?? "dictionary",
+					fillSource: confirmedSource,
 					matchTier: existing?.matchTier ?? targetField?.matchTier ?? null,
 					matchConfidence: existing?.matchConfidence ?? targetField?.matchConfidence ?? null,
 					needsReview: false,
 					reviewStatus: "confirmed",
 					valueApplied: existing?.valueApplied ?? targetField?.currentValue,
 				});
+				const selectorToClear = confirmMsg.selector || targetField?.selector;
+				let targetEl: Element | null = null;
+				if (selectorToClear) {
+					try {
+						targetEl = document.querySelector(selectorToClear);
+					} catch {
+						targetEl = null;
+					}
+				}
+				if (targetEl) {
+					clearFieldHighlightForElement(targetEl);
+				}
+				if (targetField && confirmedSource === "ai") {
+					const liveValue = readLiveValueForField(targetField, targetEl);
+					sessionAnswerTracker.recordEdit(targetField, liveValue, {
+						company: lastKnownCompany,
+						element: targetEl,
+					});
+				}
 				const summary = buildEnrichedScan(currentFrameId);
 				syncOverlayFromSummary(summary);
 				const scanMsg: ScanResultMessage = {

@@ -859,10 +859,13 @@ async function handleParseResumeAi(message: ParseResumeAiMessage): Promise<{
 	}
 }
 
-async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
+export async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 	ok: boolean;
 	fieldId: string;
 	text?: string;
+	truncated?: boolean;
+	originalLength?: number;
+	maxLength?: number;
 	error?: string;
 	code?: string;
 }> {
@@ -883,8 +886,18 @@ async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 			variant: activeVariant,
 			profile,
 		});
-		const text = await chatCompletion(settings, messages);
-		return { ok: true, fieldId: message.fieldId, text };
+		const rawText = await chatCompletion(settings, messages);
+		const maxLength =
+			typeof message.maxLength === "number" && message.maxLength > 0 ? message.maxLength : null;
+		const truncated = maxLength !== null && rawText.length > maxLength;
+		const text = truncated ? rawText.slice(0, maxLength) : rawText;
+		return {
+			ok: true,
+			fieldId: message.fieldId,
+			text,
+			truncated,
+			...(truncated ? { originalLength: rawText.length, maxLength } : {}),
+		};
 	} catch (err) {
 		if (err instanceof AiProviderError) {
 			return { ok: false, fieldId: message.fieldId, error: err.message, code: err.code };

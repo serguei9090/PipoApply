@@ -24,6 +24,7 @@ export const ReviewStatusSchema = z.enum(["none", "pending", "confirmed"]);
 
 export const FieldFillOutcomeSchema = z.object({
 	fieldId: z.string(),
+	selector: z.string().optional(),
 	label: z.string(),
 	status: z.enum(["filled", "skipped", "needs_manual", "unmatched"]),
 	source: FillSourceSchema,

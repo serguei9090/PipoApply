@@ -20,7 +20,7 @@ See also [../core/README.md](../core/README.md), [../core/queue/README.md](../co
 ## Interface
 
 - `background.ts:updateTabAttentionBadge(tabId, count)` — Updates or clears the per-tab toolbar attention badge count.
-- `background.ts:SaveDictionaryBatchResult`, `handleSaveDictionaryBatch`, `handleUndoDictionaryBatch`, `handleIncrementDictionaryUsage`, `handleUpdateApplicationStatus`, `handleBackgroundMessage` — Exported message handler functions and result types for batch dictionary persistence/undo, usage tracking, application status updates, and top-level message dispatch.
+- `background.ts:SaveDictionaryBatchResult`, `handleSaveDictionaryBatch`, `handleUndoDictionaryBatch`, `handleIncrementDictionaryUsage`, `handleUpdateApplicationStatus`, `handleAskAiDraft`, `handleBackgroundMessage` — Exported message handler functions and result types for batch dictionary persistence/undo, usage tracking, application status updates, maxLength-enforced AI field drafting, and top-level message dispatch.
 - `background.ts` — Side-effecting MV3 service worker instantiating `queueOrchestrator` via `createBackgroundQueueOrchestrator({ engine: tabQueueEngine, scanTab, forwardFillFrame })` and registering:
   - `chrome.runtime.onInstalled` (configures `chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })` and runs `handleExtensionInstalled`)
   - `chrome.tabs.onUpdated` (clears the tab attention badge on `"loading"` or URL changes, and delegates `"complete"` events to `queueOrchestrator.handleTabUpdated(tabId, changeInfo)`)
