@@ -54,7 +54,7 @@ import type {
 	FrameScanSummary,
 	HistoryStore,
 } from "../../core/schema";
-import { localStore } from "../../core/storage";
+import { STORAGE_KEYS, localStore } from "../../core/storage";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import {
 	findDuplicateApplication,
@@ -529,8 +529,26 @@ export function SidePanelApp() {
 			}
 		};
 
-		const onStorageChanged = () => {
-			void loadStores();
+		const onStorageChanged = (
+			changes: Record<string, chrome.storage.StorageChange>,
+			areaName: string,
+		) => {
+			if (areaName !== "local") return;
+			if (STORAGE_KEYS.profile in changes) {
+				void localStore.getProfile().then(setProfile);
+			}
+			if (STORAGE_KEYS.dictionary in changes) {
+				void localStore.getDictionary().then((d) => setDictionaryEntries(d.entries));
+			}
+			if (STORAGE_KEYS.history in changes) {
+				void localStore.getHistory().then(setHistory);
+			}
+			if (STORAGE_KEYS.settings in changes) {
+				void localStore.getSettings().then((s) => {
+					setSettings(s);
+					applyDocumentTheme(s.theme);
+				});
+			}
 		};
 
 		const onTabActivated = () => {
