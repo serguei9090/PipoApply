@@ -36,6 +36,9 @@ export interface BackgroundQueueOrchestrator {
 	resumeQueue(): Promise<QueueState>;
 	clearQueue(): Promise<QueueState>;
 	removeItem(itemId: string): Promise<QueueState>;
+	retryItem(itemId: string): Promise<QueueState>;
+	skipItem(itemId: string): Promise<QueueState>;
+	markItemSubmitted(tabIdOrItemId: number | string, matchUrl?: string): Promise<QueueState>;
 	handleTabUpdated(tabId: number, changeInfo: { status?: string }): Promise<void>;
 	handleTabRemoved(tabId: number): Promise<void>;
 	handleFillComplete(message: FillCompleteMessage, senderTabId?: number): Promise<void>;
@@ -44,9 +47,9 @@ export interface BackgroundQueueOrchestrator {
 
 function getDefaultAlarmsApi(): QueueChromeAlarmsApi {
 	return {
-		create: (name, info) => chrome.alarms?.create(name, info),
+		create: (name, info) => chrome.alarms?.create?.(name, info),
 		clear: (name) =>
-			chrome.alarms ? (name ? chrome.alarms.clear(name) : chrome.alarms.clear()) : false,
+			chrome.alarms?.clear ? (name ? chrome.alarms.clear(name) : chrome.alarms.clear()) : false,
 	};
 }
 
@@ -128,7 +131,13 @@ export function createBackgroundQueueOrchestrator(
 
 		const state = await engine.getState();
 		const item = state.items.find((entry) => entry.tabId === tabId);
-		if (!item || (item.status !== "opening" && item.status !== "filling")) {
+		if (
+			!item ||
+			(item.status !== "opening" &&
+				item.status !== "filling" &&
+				item.status !== "needs_user_check" &&
+				item.status !== "failed")
+		) {
 			return;
 		}
 
@@ -164,23 +173,35 @@ export function createBackgroundQueueOrchestrator(
 
 		processingTabIds.add(tabId);
 		try {
-			let scanResult = await scanTab(tabId);
-			let attempt = 0;
-
-			while (
-				!scanResult.summary.hasCaptcha &&
-				!scanResult.summary.hasLoginWall &&
-				scanResult.summary.fieldCount === 0 &&
-				attempt < maxScanRetries
-			) {
-				attempt += 1;
-				if (scanRetryDelayMs > 0) {
-					await wait(scanRetryDelayMs);
-				}
-				if (!(await isTabStillOpening(tabId))) {
-					return;
-				}
+			let scanResult: ScanResultMessage;
+			try {
 				scanResult = await scanTab(tabId);
+				let attempt = 0;
+
+				while (
+					!scanResult.summary.hasCaptcha &&
+					!scanResult.summary.hasLoginWall &&
+					scanResult.summary.fieldCount === 0 &&
+					attempt < maxScanRetries
+				) {
+					attempt += 1;
+					if (scanRetryDelayMs > 0) {
+						await wait(scanRetryDelayMs);
+					}
+					if (!(await isTabStillOpening(tabId))) {
+						return;
+					}
+					scanResult = await scanTab(tabId);
+				}
+			} catch {
+				if (await isTabStillOpening(tabId)) {
+					const nextState = await engine.markTabFailed(
+						tabId,
+						"Could not scan job page. Open the tab to inspect or retry.",
+					);
+					await syncTimeoutAlarmForState(nextState);
+				}
+				return;
 			}
 
 			if (!(await isTabStillOpening(tabId))) {
@@ -312,6 +333,27 @@ export function createBackgroundQueueOrchestrator(
 		return nextState;
 	}
 
+	async function retryItem(itemId: string): Promise<QueueState> {
+		const nextState = await engine.retryItem(itemId);
+		await syncTimeoutAlarmForState(nextState);
+		return nextState;
+	}
+
+	async function skipItem(itemId: string): Promise<QueueState> {
+		const nextState = await engine.skipItem(itemId);
+		await syncTimeoutAlarmForState(nextState);
+		return nextState;
+	}
+
+	async function markItemSubmitted(
+		tabIdOrItemId: number | string,
+		matchUrl?: string,
+	): Promise<QueueState> {
+		const nextState = await engine.markItemSubmitted(tabIdOrItemId, matchUrl);
+		await syncTimeoutAlarmForState(nextState);
+		return nextState;
+	}
+
 	return {
 		getState,
 		addUrls,
@@ -320,6 +362,9 @@ export function createBackgroundQueueOrchestrator(
 		resumeQueue,
 		clearQueue,
 		removeItem,
+		retryItem,
+		skipItem,
+		markItemSubmitted,
 		handleTabUpdated,
 		handleTabRemoved,
 		handleFillComplete,

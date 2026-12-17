@@ -79,8 +79,12 @@ export interface TabQueueEngine {
 	resumeQueue(): Promise<QueueState>;
 	clearQueue(): Promise<QueueState>;
 	removeItem(itemId: string): Promise<QueueState>;
+	retryItem(itemId: string): Promise<QueueState>;
+	skipItem(itemId: string): Promise<QueueState>;
+	markItemSubmitted(tabIdOrItemId: number | string, matchUrl?: string): Promise<QueueState>;
 	markTabFilling(tabIdOrItemId: number | string, metadata?: QueueTabMetadata): Promise<QueueState>;
 	markTabNeedsUserCheck(tabIdOrItemId: number | string, reason: string): Promise<QueueState>;
+	markTabFailed(tabIdOrItemId: number | string, reason: string): Promise<QueueState>;
 	markTabFilled(tabIdOrItemId: number | string): Promise<QueueState>;
 	processNextAlarm(): Promise<QueueState>;
 }
@@ -233,7 +237,30 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 			return state;
 		}
 
-		const createdTab = await chromeApi.tabs.create({ url: targetItem.url, active: false });
+		let createdTab: { id?: number };
+		try {
+			createdTab = await chromeApi.tabs.create({ url: targetItem.url, active: false });
+		} catch {
+			const timestamp = new Date(now()).toISOString();
+			const failedItems = state.items.map((item, idx) =>
+				idx === nextPendingIdx
+					? {
+							...item,
+							tabId: null,
+							status: "failed" as const,
+							reason: "Could not open job tab. Open it manually or retry.",
+							updatedAt: timestamp,
+						}
+					: item,
+			);
+			const failedState: QueueState = {
+				...state,
+				items: failedItems,
+				activeIndex: nextPendingIdx,
+				nextRunAt: null,
+			};
+			return scheduleNextPending(failedState);
+		}
 		const tabId = typeof createdTab.id === "number" ? createdTab.id : null;
 
 		let groupId = state.groupId;
@@ -242,18 +269,38 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				try {
 					groupId = await chromeApi.tabs.group({ groupId, tabIds: [tabId] });
 				} catch {
-					groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
-					await chromeApi.tabGroups.update(groupId, {
-						title: QUEUE_TAB_GROUP_TITLE,
-						color: QUEUE_TAB_GROUP_COLOR,
-					});
+					try {
+						const freshGroupId = await chromeApi.tabs.group({ tabIds: [tabId] });
+						groupId = freshGroupId;
+						try {
+							await chromeApi.tabGroups.update(freshGroupId, {
+								title: QUEUE_TAB_GROUP_TITLE,
+								color: QUEUE_TAB_GROUP_COLOR,
+							});
+						} catch {
+							// Keep the grouped tab even if updating tab group metadata fails
+						}
+					} catch {
+						// Fall back to an ungrouped tab if tab grouping fails
+						groupId = null;
+					}
 				}
 			} else {
-				groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
-				await chromeApi.tabGroups.update(groupId, {
-					title: QUEUE_TAB_GROUP_TITLE,
-					color: QUEUE_TAB_GROUP_COLOR,
-				});
+				try {
+					const freshGroupId = await chromeApi.tabs.group({ tabIds: [tabId] });
+					groupId = freshGroupId;
+					try {
+						await chromeApi.tabGroups.update(freshGroupId, {
+							title: QUEUE_TAB_GROUP_TITLE,
+							color: QUEUE_TAB_GROUP_COLOR,
+						});
+					} catch {
+						// Keep the grouped tab even if updating tab group metadata fails
+					}
+				} catch {
+					// Fall back to an ungrouped tab if tab grouping fails
+					groupId = null;
+				}
 			}
 		}
 
@@ -441,6 +488,143 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		return updatedState;
 	}
 
+	async function retryItem(itemId: string): Promise<QueueState> {
+		const state = await store.getQueueState();
+		const idx = state.items.findIndex((item) => item.id === itemId);
+		if (idx === -1) {
+			return state;
+		}
+
+		const timestamp = new Date(now()).toISOString();
+		const updatedItems = state.items.map((item, i) =>
+			i === idx
+				? {
+						...item,
+						tabId: null,
+						status: "pending" as const,
+						reason: "",
+						updatedAt: timestamp,
+					}
+				: item,
+		);
+
+		const nextStatus = state.status === "completed" ? "idle" : state.status;
+		const updatedState: QueueState = {
+			...state,
+			items: updatedItems,
+			status: nextStatus,
+		};
+
+		const hasOtherInFlight = updatedItems.some(
+			(item) => item.status === "opening" || item.status === "filling",
+		);
+		if (updatedState.status === "running" && !hasOtherInFlight && updatedState.nextRunAt === null) {
+			return scheduleNextPending(updatedState);
+		}
+
+		await store.setQueueState(updatedState);
+		await syncBadge(updatedState);
+		return updatedState;
+	}
+
+	async function skipItem(itemId: string): Promise<QueueState> {
+		const state = await store.getQueueState();
+		const idx = state.items.findIndex((item) => item.id === itemId);
+		if (idx === -1) {
+			return state;
+		}
+
+		const target = state.items[idx];
+		const wasInFlight = target?.status === "opening" || target?.status === "filling";
+		const timestamp = new Date(now()).toISOString();
+		const updatedItems = state.items.map((item, i) =>
+			i === idx
+				? {
+						...item,
+						status: "skipped" as const,
+						reason: "",
+						updatedAt: timestamp,
+					}
+				: item,
+		);
+
+		const updatedState: QueueState = {
+			...state,
+			items: updatedItems,
+		};
+
+		const hasOtherInFlight = updatedItems.some(
+			(item) => item.status === "opening" || item.status === "filling",
+		);
+		if (
+			updatedState.status === "running" &&
+			(wasInFlight || (!hasOtherInFlight && updatedState.nextRunAt === null))
+		) {
+			return scheduleNextPending(updatedState);
+		}
+
+		await store.setQueueState(updatedState);
+		await syncBadge(updatedState);
+		return updatedState;
+	}
+
+	async function markItemSubmitted(
+		tabIdOrItemId: number | string,
+		matchUrl?: string,
+	): Promise<QueueState> {
+		const state = await store.getQueueState();
+		let idx =
+			typeof tabIdOrItemId === "number" || tabIdOrItemId.length > 0
+				? findItemIndex(state.items, tabIdOrItemId)
+				: -1;
+
+		if (idx === -1 && matchUrl) {
+			const canonicalTarget = canonicalizeQueueUrl(matchUrl);
+			idx = state.items.findIndex((item) => {
+				if (canonicalTarget) {
+					const itemCanonical = item.canonicalUrl || canonicalizeQueueUrl(item.url);
+					if (itemCanonical === canonicalTarget) return true;
+				}
+				return item.url === matchUrl;
+			});
+		}
+
+		if (idx === -1) {
+			return state;
+		}
+
+		const target = state.items[idx];
+		if (!target) {
+			return state;
+		}
+
+		const wasInFlight = target.status === "opening" || target.status === "filling";
+		const timestamp = new Date(now()).toISOString();
+		const updatedItems = state.items.map((item, i) =>
+			i === idx
+				? {
+						...item,
+						status: "submitted" as const,
+						reason: "",
+						updatedAt: timestamp,
+					}
+				: item,
+		);
+
+		const updatedState: QueueState = {
+			...state,
+			items: updatedItems,
+		};
+
+		if (wasInFlight && updatedState.status === "running") {
+			return scheduleNextPending(updatedState);
+		}
+
+		await store.setQueueState(updatedState);
+		await syncBadge(updatedState);
+		return updatedState;
+	}
+
 	async function markTabFilling(
 		tabIdOrItemId: number | string,
 		metadata?: QueueTabMetadata,
@@ -497,7 +681,58 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		}
 
 		const target = state.items[idx];
-		if (!target || (target.status !== "opening" && target.status !== "filling")) {
+		if (
+			!target ||
+			(target.status !== "opening" &&
+				target.status !== "filling" &&
+				target.status !== "needs_user_check" &&
+				target.status !== "failed")
+		) {
+			return state;
+		}
+
+		const wasInFlight = target.status === "opening" || target.status === "filling";
+		const timestamp = new Date(now()).toISOString();
+		const updatedItems = state.items.map((item, i) =>
+			i === idx
+				? {
+						...item,
+						status: "needs_user_check" as const,
+						reason: reason.trim(),
+						updatedAt: timestamp,
+					}
+				: item,
+		);
+
+		const updatedState: QueueState = {
+			...state,
+			items: updatedItems,
+		};
+
+		if (wasInFlight && updatedState.status === "running") {
+			return scheduleNextPending(updatedState);
+		}
+
+		await store.setQueueState(updatedState);
+		await syncBadge(updatedState);
+		return updatedState;
+	}
+
+	async function markTabFailed(
+		tabIdOrItemId: number | string,
+		reason: string,
+	): Promise<QueueState> {
+		const state = await store.getQueueState();
+		const idx = findItemIndex(state.items, tabIdOrItemId);
+		if (idx === -1) {
+			return state;
+		}
+
+		const target = state.items[idx];
+		if (
+			!target ||
+			(target.status !== "pending" && target.status !== "opening" && target.status !== "filling")
+		) {
 			return state;
 		}
 
@@ -506,8 +741,8 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 			i === idx
 				? {
 						...item,
-						status: "needs_user_check" as const,
-						reason: reason.trim(),
+						status: "failed" as const,
+						reason: reason.trim() || "Could not process job tab.",
 						updatedAt: timestamp,
 					}
 				: item,
@@ -535,10 +770,17 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		}
 
 		const target = state.items[idx];
-		if (!target || (target.status !== "opening" && target.status !== "filling")) {
+		if (
+			!target ||
+			(target.status !== "opening" &&
+				target.status !== "filling" &&
+				target.status !== "needs_user_check" &&
+				target.status !== "failed")
+		) {
 			return state;
 		}
 
+		const wasInFlight = target.status === "opening" || target.status === "filling";
 		const timestamp = new Date(now()).toISOString();
 		const updatedItems = state.items.map((item, i) =>
 			i === idx
@@ -556,7 +798,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 			items: updatedItems,
 		};
 
-		if (updatedState.status === "running") {
+		if (wasInFlight && updatedState.status === "running") {
 			return scheduleNextPending(updatedState);
 		}
 
@@ -581,8 +823,12 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		resumeQueue,
 		clearQueue,
 		removeItem,
+		retryItem,
+		skipItem,
+		markItemSubmitted,
 		markTabFilling,
 		markTabNeedsUserCheck,
+		markTabFailed,
 		markTabFilled,
 		processNextAlarm,
 	};

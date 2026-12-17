@@ -18,6 +18,7 @@ import {
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
 } from "../../src/core/queue";
+import type { QueueState } from "../../src/core/schema";
 import {
 	STORAGE_KEYS,
 	type StorageBackend,
@@ -799,6 +800,605 @@ describe("TabQueueView single-writer and storage.onChanged integration", () => {
 
 			// Verify single-writer invariant: TabQueueView never wrote directly to storage
 			expect(directUiWriteAttempted).toBe(false);
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+			(globalThis as { window: unknown }).window = prevWindow;
+			(globalThis as { document: unknown }).document = prevDocument;
+			(globalThis as { navigator: unknown }).navigator = prevNavigator;
+			(globalThis as { HTMLElement: unknown }).HTMLElement = prevHTMLElement;
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+		}
+	});
+});
+
+describe("queue recovery actions and guarded transitions", () => {
+	it("supports retryItem, skipItem, markItemSubmitted, and markTabFilled reconciliation on needs_user_check and failed items", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/stripe/jobs/1",
+			"https://jobs.lever.co/linear/2",
+			"https://boards.greenhouse.io/figma/jobs/3",
+		]);
+
+		const s1 = await engine.startQueue();
+		const tab1 = s1.items[0]?.tabId ?? -1;
+		const id1 = s1.items[0]?.id ?? "";
+		const id2 = s1.items[1]?.id ?? "";
+
+		// Item 1 hits login wall -> badge "1", schedules Item 2
+		await engine.markTabNeedsUserCheck(tab1, "Sign-in required");
+		expect(mock.badgeTexts.at(-1)).toBe("1");
+
+		// Open Item 2 (now in-flight)
+		const s2 = await engine.processNextAlarm();
+		const tab2 = s2.items[1]?.tabId ?? -1;
+		expect(s2.items[1]?.status).toBe("opening");
+
+		// User resolves Item 1 manually and completes autofill -> transitions to filled, clears reason,
+		// decrements badge, and does NOT disrupt Item 2's in-flight opening state.
+		const afterResolve1 = await engine.markTabFilled(tab1);
+		expect(afterResolve1.items[0]?.status).toBe("filled");
+		expect(afterResolve1.items[0]?.reason).toBe("");
+		expect(afterResolve1.items[1]?.status).toBe("opening");
+		expect(mock.badgeTexts.at(-1)).toBe("");
+
+		// Mark Item 1 submitted by URL
+		const afterSubmitted1 = await engine.markItemSubmitted(
+			"",
+			"https://boards.greenhouse.io/stripe/jobs/1/",
+		);
+		expect(afterSubmitted1.items[0]?.status).toBe("submitted");
+
+		// Item 2 fails -> skip Item 2 -> schedules Item 3
+		await engine.markTabFailed(tab2, "Could not scan job page.");
+		const afterSkip2 = await engine.skipItem(id2);
+		expect(afterSkip2.items[1]?.status).toBe("skipped");
+		expect(afterSkip2.items[1]?.reason).toBe("");
+
+		// Retry skipped Item 2 -> resets to pending with cleared tabId
+		const afterRetry2 = await engine.retryItem(id2);
+		expect(afterRetry2.items[1]?.status).toBe("pending");
+		expect(afterRetry2.items[1]?.tabId).toBeNull();
+		expect(afterRetry2.items[1]?.reason).toBe("");
+
+		// Mark Item 1 done by ID is idempotent
+		const afterMarkDone1 = await engine.markItemSubmitted(id1);
+		expect(afterMarkDone1.items[0]?.status).toBe("submitted");
+	});
+
+	it("guards tabs.create and tabs.group/tabGroups.update failures without getting stuck", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		let createCallCount = 0;
+
+		const guardedChromeApi: QueueChromeApi = {
+			...mock.chromeApi,
+			tabs: {
+				create: async (props) => {
+					createCallCount += 1;
+					if (createCallCount === 1) {
+						throw new Error("Tab creation blocked");
+					}
+					return mock.chromeApi.tabs.create(props);
+				},
+				group: async () => {
+					throw new Error("Tab groups unavailable");
+				},
+			},
+			tabGroups: {
+				update: async () => {
+					throw new Error("Tab group update failed");
+				},
+			},
+		};
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: guardedChromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+
+		// Item 1 fails tabs.create -> marked failed with readable reason and schedules Item 2
+		const afterFirst = await engine.startQueue();
+		expect(afterFirst.items[0]?.status).toBe("failed");
+		expect(afterFirst.items[0]?.reason).toContain("Could not open job tab");
+		expect(afterFirst.status).toBe("running");
+		expect(mock.alarmsCreated.at(-1)?.name).toBe(QUEUE_ALARM_NAME);
+
+		// Item 2 opens despite tabs.group throwing -> falls back to ungrouped tab (groupId: null)
+		const afterSecond = await engine.processNextAlarm();
+		expect(afterSecond.items[1]?.status).toBe("opening");
+		expect(afterSecond.items[1]?.tabId).toBe(100);
+		expect(afterSecond.groupId).toBeNull();
+	});
+
+	it("reconciles needs_user_check/failed tabs on handleFillComplete and marks failed on scanTab error", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelayMs: 0,
+			scanTab: async (tabId) => {
+				if (tabId === 100) {
+					throw new Error("No tab with id 100");
+				}
+				return makeScanResult({ hasLoginWall: true, fieldCount: 2 });
+			},
+			forwardFillFrame: async () => ({ ok: true }),
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+
+		// Tab 1 (100): scanTab throws -> marked failed and schedules Tab 2
+		const s1 = await orchestrator.startQueue();
+		const tab1 = s1.items[0]?.tabId ?? -1;
+		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		const afterScanErr = await orchestrator.getState();
+		expect(afterScanErr.items[0]?.status).toBe("failed");
+		expect(afterScanErr.items[0]?.reason).toContain("Could not scan job page");
+		expect(afterScanErr.status).toBe("running");
+
+		// Tab 2 (101): login wall -> needs_user_check -> completes queue
+		await orchestrator.handleAlarm(QUEUE_ALARM_NAME);
+		const tab2 = (await orchestrator.getState()).items[1]?.tabId ?? -1;
+		await orchestrator.handleTabUpdated(tab2, { status: "complete" });
+		expect((await orchestrator.getState()).items[1]?.status).toBe("needs_user_check");
+
+		// User solves login wall on Tab 2 and runs autofill -> handleFillComplete transitions to filled
+		await orchestrator.handleFillComplete(makeFillComplete({ tabId: tab2 }));
+		const resolved2 = await orchestrator.getState();
+		expect(resolved2.items[1]?.status).toBe("filled");
+		expect(resolved2.items[1]?.reason).toBe("");
+		expect(mock.badgeTexts.at(-1)).toBe("");
+
+		// User also runs autofill on previously failed Tab 1 -> handleFillComplete transitions to filled
+		await orchestrator.handleFillComplete(makeFillComplete({ tabId: tab1 }));
+		const resolved1 = await orchestrator.getState();
+		expect(resolved1.items[0]?.status).toBe("filled");
+		expect(resolved1.items[0]?.reason).toBe("");
+	});
+
+	it("transitions matching queue item to submitted on UPDATE_APPLICATION_STATUS", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const backend = createMemoryStorageBackend();
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { local: backend },
+			alarms: {
+				create: async () => {},
+				clear: async () => true,
+				onAlarm: { addListener: () => {} },
+			},
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			runtime: {
+				onInstalled: { addListener: () => {} },
+				onMessage: { addListener: () => {} },
+				onConnect: { addListener: () => {} },
+			},
+			tabs: {
+				onUpdated: { addListener: () => {} },
+				onRemoved: { addListener: () => {} },
+				query: async () => [],
+			},
+			commands: { onCommand: { addListener: () => {} } },
+		};
+
+		const { localStore } = await import("../../src/core/storage");
+		const prevGetHistory = localStore.getHistory;
+		const prevSetHistory = localStore.setHistory;
+		const prevGetQueueState = localStore.getQueueState;
+		const prevSetQueueState = localStore.setQueueState;
+		const testStore = createLocalStore(backend);
+
+		try {
+			localStore.getHistory = () => testStore.getHistory();
+			localStore.setHistory = (next) => testStore.setHistory(next);
+			localStore.getQueueState = () => testStore.getQueueState();
+			localStore.setQueueState = (next) => testStore.setQueueState(next);
+
+			const { handleUpdateApplicationStatus } = await import("../../src/entrypoints/background");
+			const jobUrl = "https://boards.greenhouse.io/vercel/jobs/3847192";
+			const nowIso = new Date().toISOString();
+
+			await localStore.setHistory({
+				schemaVersion: 2,
+				entries: [
+					{
+						id: "hist-1",
+						canonicalUrl: jobUrl,
+						rawUrl: jobUrl,
+						jobKey: "greenhouse:vercel:3847192",
+						roleFingerprint: "vercel:design engineer",
+						company: "Vercel",
+						role: "Design Engineer",
+						atsPlatform: "greenhouse",
+						resumeVariantId: null,
+						status: "filled",
+						createdAt: nowIso,
+						updatedAt: nowIso,
+						notes: "",
+						jobDescription: "",
+						matchScore: null,
+					},
+				],
+			});
+			await localStore.setQueueState({
+				schemaVersion: 2,
+				groupId: null,
+				activeIndex: 0,
+				status: "completed",
+				nextRunAt: null,
+				items: [
+					{
+						id: "q-vercel",
+						url: jobUrl,
+						canonicalUrl: jobUrl,
+						company: "Vercel",
+						role: "Design Engineer",
+						atsPlatform: "greenhouse",
+						tabId: 42,
+						status: "filled",
+						reason: "",
+						updatedAt: nowIso,
+					},
+				],
+			});
+
+			const res = await handleUpdateApplicationStatus({
+				type: "UPDATE_APPLICATION_STATUS",
+				entryId: "hist-1",
+				status: "submitted",
+			});
+
+			expect(res.ok).toBe(true);
+			const updatedQueue = await localStore.getQueueState();
+			expect(updatedQueue.items[0]?.status).toBe("submitted");
+		} finally {
+			localStore.getHistory = prevGetHistory;
+			localStore.setHistory = prevSetHistory;
+			localStore.getQueueState = prevGetQueueState;
+			localStore.setQueueState = prevSetQueueState;
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
+
+	it("renders contextual row recovery actions, reports skipped URL counts, and shows retryable inline error banner on failure", async () => {
+		const happyWindow = new Window();
+		const prevWindow = globalThis.window;
+		const prevDocument = globalThis.document;
+		const prevNavigator = globalThis.navigator;
+		const prevHTMLElement = globalThis.HTMLElement;
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+			.IS_REACT_ACT_ENVIRONMENT;
+
+		(globalThis as { window: unknown }).window = happyWindow;
+		(globalThis as { document: unknown }).document = happyWindow.document;
+		(globalThis as { navigator: unknown }).navigator = happyWindow.navigator;
+		(globalThis as { HTMLElement: unknown }).HTMLElement = happyWindow.HTMLElement;
+		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+		const nowIso = new Date().toISOString();
+		let currentState: QueueState = {
+			schemaVersion: 2,
+			groupId: null,
+			activeIndex: 0,
+			status: "paused",
+			nextRunAt: null,
+			items: [
+				{
+					id: "item-check",
+					url: "https://boards.greenhouse.io/stripe/jobs/1",
+					canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/1",
+					company: "Stripe",
+					role: "Staff Frontend Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 10,
+					status: "needs_user_check",
+					reason: "Sign-in required",
+					updatedAt: nowIso,
+				},
+				{
+					id: "item-failed",
+					url: "https://jobs.lever.co/linear/2",
+					canonicalUrl: "https://jobs.lever.co/linear/2",
+					company: "Linear",
+					role: "Product Engineer",
+					atsPlatform: "lever",
+					tabId: 11,
+					status: "failed",
+					reason: "Could not scan job page.",
+					updatedAt: nowIso,
+				},
+				{
+					id: "item-filled",
+					url: "https://boards.greenhouse.io/figma/jobs/3",
+					canonicalUrl: "https://boards.greenhouse.io/figma/jobs/3",
+					company: "Figma",
+					role: "Senior Systems Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 12,
+					status: "filled",
+					reason: "",
+					updatedAt: nowIso,
+				},
+				{
+					id: "item-skipped",
+					url: "https://jobs.lever.co/notion/4",
+					canonicalUrl: "https://jobs.lever.co/notion/4",
+					company: "Notion",
+					role: "Full Stack Engineer",
+					atsPlatform: "lever",
+					tabId: null,
+					status: "skipped",
+					reason: "",
+					updatedAt: nowIso,
+				},
+			],
+		};
+
+		const sentMessages: Array<{ type: string; itemId?: string; urls?: string[] }> = [];
+		let failNextResume = true;
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: {
+				local: createMemoryStorageBackend(),
+				onChanged: {
+					addListener: () => {},
+					removeListener: () => {},
+				},
+			},
+			runtime: {
+				sendMessage: async (msg: { type: string; itemId?: string; urls?: string[] }) => {
+					sentMessages.push(msg);
+					if (msg.type === "QUEUE_GET_STATE") {
+						return { ok: true, state: currentState };
+					}
+					if (msg.type === "QUEUE_RESUME") {
+						if (failNextResume) {
+							failNextResume = false;
+							throw new Error("Could not establish connection");
+						}
+						currentState = { ...currentState, status: "paused" };
+						return { ok: true, state: { ...currentState, status: "running" } };
+					}
+					if (msg.type === "QUEUE_ADD_URLS") {
+						const existing = new Set(currentState.items.map((item) => item.url));
+						const added = (msg.urls ?? [])
+							.filter((url) => !existing.has(url))
+							.map((url, idx) => ({
+								id: `added-${idx}`,
+								url,
+								canonicalUrl: url,
+								company: "",
+								role: "",
+								atsPlatform: "custom" as const,
+								tabId: null,
+								status: "pending" as const,
+								reason: "",
+								updatedAt: nowIso,
+							}));
+						currentState = { ...currentState, items: [...currentState.items, ...added] };
+						return { ok: true, state: currentState };
+					}
+					if (msg.type === "QUEUE_RETRY_ITEM") {
+						currentState = {
+							...currentState,
+							items: currentState.items.map((item) =>
+								item.id === msg.itemId
+									? { ...item, status: "pending" as const, tabId: null, reason: "" }
+									: item,
+							),
+						};
+						return { ok: true, state: currentState };
+					}
+					if (msg.type === "QUEUE_SKIP_ITEM") {
+						currentState = {
+							...currentState,
+							items: currentState.items.map((item) =>
+								item.id === msg.itemId ? { ...item, status: "skipped" as const, reason: "" } : item,
+							),
+						};
+						return { ok: true, state: currentState };
+					}
+					if (msg.type === "QUEUE_MARK_SUBMITTED") {
+						currentState = {
+							...currentState,
+							items: currentState.items.map((item) =>
+								item.id === msg.itemId
+									? { ...item, status: "submitted" as const, reason: "" }
+									: item,
+							),
+						};
+						return { ok: true, state: currentState };
+					}
+					return { ok: false, error: "Unsupported" };
+				},
+			},
+		};
+
+		const { createRoot } = await import("react-dom/client");
+		const container = happyWindow.document.createElement("div");
+		happyWindow.document.body.appendChild(container);
+		const root = createRoot(container as unknown as Element);
+
+		const getRowButtons = (rowIdx: number): string[] => {
+			const rows = Array.from(container.querySelectorAll("li"));
+			const row = rows[rowIdx];
+			if (!row) return [];
+			return Array.from(row.querySelectorAll("button"))
+				.map((btn) => btn.textContent?.trim() || btn.getAttribute("aria-label") || "")
+				.filter(Boolean);
+		};
+
+		try {
+			await act(async () => {
+				root.render(createElement(TabQueueView));
+				await new Promise((r) => setTimeout(r, 15));
+			});
+
+			// Row 0 (needs_user_check): Retry, Skip, Mark Done, Open Tab, Remove
+			const row0Buttons = getRowButtons(0);
+			expect(row0Buttons).toContain("Retry");
+			expect(row0Buttons).toContain("Skip");
+			expect(row0Buttons).toContain("Mark Done");
+			expect(row0Buttons).toContain("Open Tab");
+
+			// Row 1 (failed): Retry, Skip, Mark Done, Open Tab, Remove
+			const row1Buttons = getRowButtons(1);
+			expect(row1Buttons).toContain("Retry");
+			expect(row1Buttons).toContain("Skip");
+			expect(row1Buttons).toContain("Mark Done");
+			expect(row1Buttons).toContain("Open Tab");
+
+			// Row 2 (filled): Mark Done, Open Tab, Remove (no Retry/Skip)
+			const row2Buttons = getRowButtons(2);
+			expect(row2Buttons).not.toContain("Retry");
+			expect(row2Buttons).not.toContain("Skip");
+			expect(row2Buttons).toContain("Mark Done");
+			expect(row2Buttons).toContain("Open Tab");
+
+			// Row 3 (skipped): Retry, Open Tab, Remove (no Skip/Mark Done)
+			const row3Buttons = getRowButtons(3);
+			expect(row3Buttons).toContain("Retry");
+			expect(row3Buttons).not.toContain("Skip");
+			expect(row3Buttons).not.toContain("Mark Done");
+
+			// Click Skip on row 0 -> sends QUEUE_SKIP_ITEM
+			const row0 = container.querySelectorAll("li")[0];
+			const skipBtn = Array.from(row0?.querySelectorAll("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Skip",
+			) as HTMLButtonElement | undefined;
+			await act(async () => {
+				skipBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(
+				sentMessages.some((m) => m.type === "QUEUE_SKIP_ITEM" && m.itemId === "item-check"),
+			).toBe(true);
+
+			// Click Mark Done on row 2 (filled) -> sends QUEUE_MARK_SUBMITTED and shows Submitted pill
+			const row2 = container.querySelectorAll("li")[2];
+			const markDoneBtn = Array.from(row2?.querySelectorAll("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Mark Done",
+			) as HTMLButtonElement | undefined;
+			await act(async () => {
+				markDoneBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(
+				sentMessages.some((m) => m.type === "QUEUE_MARK_SUBMITTED" && m.itemId === "item-filled"),
+			).toBe(true);
+			expect(container.textContent).toContain("Submitted");
+
+			// Click Retry on row 3 (skipped) -> sends QUEUE_RETRY_ITEM
+			const row3 = container.querySelectorAll("li")[3];
+			const retryRowBtn = Array.from(row3?.querySelectorAll("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Retry",
+			) as HTMLButtonElement | undefined;
+			await act(async () => {
+				retryRowBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(
+				sentMessages.some((m) => m.type === "QUEUE_RETRY_ITEM" && m.itemId === "item-skipped"),
+			).toBe(true);
+
+			// Paste mixed valid, invalid, and duplicate URLs -> toast shows exact counts
+			const textarea = container.querySelector("textarea") as HTMLTextAreaElement | null;
+			expect(textarea).not.toBeNull();
+			const valueSetter = Object.getOwnPropertyDescriptor(
+				happyWindow.HTMLTextAreaElement.prototype,
+				"value",
+			)?.set;
+			await act(async () => {
+				if (textarea && valueSetter) {
+					valueSetter.call(
+						textarea,
+						[
+							"https://boards.greenhouse.io/newco/jobs/101",
+							"https://boards.greenhouse.io/newco/jobs/101",
+							"not-a-url",
+							"ftp://invalid.example.com/job",
+							"https://boards.greenhouse.io/stripe/jobs/1",
+						].join("\n"),
+					);
+					textarea.dispatchEvent(
+						new happyWindow.Event("input", { bubbles: true }) as unknown as Event,
+					);
+					textarea.dispatchEvent(
+						new happyWindow.Event("change", { bubbles: true }) as unknown as Event,
+					);
+				}
+				await new Promise((r) => setTimeout(r, 10));
+			});
+
+			const addBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+				b.textContent?.trim().includes("Add to Queue"),
+			) as HTMLButtonElement | undefined;
+			await act(async () => {
+				addBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(container.textContent).toContain(
+				"Added 1 job. Skipped 2 invalid lines and 2 duplicates.",
+			);
+
+			// Trigger Resume while background rejects -> inline error banner appears with Retry button
+			const resumeBtn = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Resume",
+			) as HTMLButtonElement | undefined;
+			await act(async () => {
+				resumeBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			const alertBanner = container.querySelector('[role="alert"]');
+			expect(alertBanner).not.toBeNull();
+			expect(alertBanner?.textContent).toContain("Could not establish connection");
+
+			// Click Retry inside error banner -> succeeds and clears banner
+			const bannerRetryBtn = Array.from(alertBanner?.querySelectorAll("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Retry",
+			) as HTMLButtonElement | undefined;
+			expect(bannerRetryBtn).not.toBeUndefined();
+			await act(async () => {
+				bannerRetryBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(container.querySelector('[role="alert"]')).toBeNull();
+			expect(container.textContent).toContain("RUNNING");
 		} finally {
 			await act(async () => {
 				root.unmount();

@@ -213,6 +213,21 @@ export const QueueRemoveItemMessageSchema = z.object({
 	itemId: z.string().min(1),
 });
 
+export const QueueRetryItemMessageSchema = z.object({
+	type: z.literal("QUEUE_RETRY_ITEM"),
+	itemId: z.string().min(1),
+});
+
+export const QueueSkipItemMessageSchema = z.object({
+	type: z.literal("QUEUE_SKIP_ITEM"),
+	itemId: z.string().min(1),
+});
+
+export const QueueMarkSubmittedMessageSchema = z.object({
+	type: z.literal("QUEUE_MARK_SUBMITTED"),
+	itemId: z.string().min(1),
+});
+
 export const QueueGetStateMessageSchema = z.object({
 	type: z.literal("QUEUE_GET_STATE"),
 });
@@ -274,6 +289,9 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	QueueResumeMessageSchema,
 	QueueClearMessageSchema,
 	QueueRemoveItemMessageSchema,
+	QueueRetryItemMessageSchema,
+	QueueSkipItemMessageSchema,
+	QueueMarkSubmittedMessageSchema,
 	QueueGetStateMessageSchema,
 	FillSingleFieldMessageSchema,
 	ReadFieldValueMessageSchema,
@@ -303,6 +321,9 @@ export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationSta
 export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;
 export type TestAiConnectionMessage = z.infer<typeof TestAiConnectionMessageSchema>;
 export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
+export type QueueRetryItemMessage = z.infer<typeof QueueRetryItemMessageSchema>;
+export type QueueSkipItemMessage = z.infer<typeof QueueSkipItemMessageSchema>;
+export type QueueMarkSubmittedMessage = z.infer<typeof QueueMarkSubmittedMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
 export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
 export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessageSchema>;
