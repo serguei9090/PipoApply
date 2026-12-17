@@ -833,6 +833,7 @@ describe("autofill scan summary reuse & invalidation", () => {
 				prevHTMLTextAreaElement;
 			(globalThis as { HTMLSelectElement?: unknown }).HTMLSelectElement = prevHTMLSelectElement;
 			(globalThis as { Element?: unknown }).Element = prevElement;
+			await win.close();
 		}
 	});
 });
