@@ -485,10 +485,21 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 		const select = el as HTMLSelectElement;
 		const selected = select.options[select.selectedIndex];
 		if (!selected) {
-			return ignoreEmptySelectValue ? "" : select.value.trim();
+			const raw = select.value.trim();
+			if (ignoreEmptySelectValue && (!raw || PLACEHOLDER_VALUE_REGEX.test(raw))) return "";
+			return raw;
 		}
-		if (ignoreEmptySelectValue && !selected.value) return "";
-		return selected.textContent?.trim() || selected.value.trim();
+		const optValue = selected.value.trim();
+		const optText = selected.textContent?.trim() ?? "";
+		if (
+			ignoreEmptySelectValue &&
+			(!optValue ||
+				PLACEHOLDER_VALUE_REGEX.test(optValue) ||
+				(optText.length > 0 && PLACEHOLDER_VALUE_REGEX.test(optText)))
+		) {
+			return "";
+		}
+		return optText || optValue;
 	}
 
 	if ("value" in el && typeof (el as HTMLInputElement).value === "string") {
