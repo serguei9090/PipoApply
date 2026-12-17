@@ -29,6 +29,7 @@ export interface FillProgressEvent {
 
 export interface FieldFillOutcome {
 	fieldId: string;
+	selector?: string;
 	label: string;
 	status: "filled" | "skipped" | "needs_manual" | "unmatched";
 	source: FillSource;
@@ -629,24 +630,32 @@ export function computeCompletionStatus(params: {
 	filledCount: number;
 	missingCount: number;
 	truncatedCount: number;
+	needsReviewCount?: number;
 	hasCaptcha: boolean;
 }): FillCompletionStatus {
 	if (params.hasCaptcha) return "blocked_captcha";
 	if (params.filledCount === 0) return "empty";
-	if (params.missingCount > 0 || params.truncatedCount > 0) return "partial";
+	if (params.missingCount > 0 || params.truncatedCount > 0 || (params.needsReviewCount ?? 0) > 0) {
+		return "partial";
+	}
 	return "complete";
 }
 
 export function shouldAutoLogApplication(
-	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields">,
+	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields"> &
+		Partial<Pick<FillFormResult, "outcomes">>,
 	autoLogOnFill: boolean,
 ): boolean {
+	const hasPendingReview = (result.outcomes ?? []).some(
+		(outcome) => outcome.status === "filled" && Boolean(outcome.needsReview),
+	);
 	return (
 		autoLogOnFill &&
 		result.filledCount > 0 &&
 		!result.cancelled &&
 		!result.hasCaptcha &&
-		result.missingFields.length === 0
+		result.missingFields.length === 0 &&
+		!hasPendingReview
 	);
 }
 
@@ -776,6 +785,7 @@ export async function fillForm(
 	const yesnoFieldIds = new Set<string>();
 	const undoSnapshots: FieldUndoSnapshot[] = [];
 	const filledSelectors: string[] = [];
+	const reviewSelectors: string[] = [];
 	let filledCount = 0;
 	let completed = 0;
 	let total = summary.fields.length;
@@ -787,23 +797,35 @@ export async function fillForm(
 			missingFields: DetectedField[];
 			hasCaptcha: boolean;
 			filledSelectors: string[];
+			reviewSelectors: string[];
 		},
 	): FillFormResult => {
 		const finalFilledCount = overrides ? overrides.filledCount : filledCount;
 		const finalMissingFields = overrides ? overrides.missingFields : missingFields;
 		const finalHasCaptcha = overrides ? overrides.hasCaptcha : summary.hasCaptcha;
 		const finalFilledSelectors = overrides ? overrides.filledSelectors : filledSelectors;
+		const finalReviewSelectors = overrides ? overrides.reviewSelectors : reviewSelectors;
 		const truncatedFields = collectTruncatedFields(outcomes);
+		const needsReviewCount = outcomes.filter(
+			(outcome) => outcome.status === "filled" && Boolean(outcome.needsReview),
+		).length;
 		const completionStatus = computeCompletionStatus({
 			filledCount: finalFilledCount,
 			missingCount: finalMissingFields.length,
 			truncatedCount: truncatedFields.length,
+			needsReviewCount,
 			hasCaptcha: finalHasCaptcha,
 		});
 
-		if (applyHighlights && (finalFilledSelectors.length > 0 || finalMissingFields.length > 0)) {
+		if (
+			applyHighlights &&
+			(finalFilledSelectors.length > 0 ||
+				finalReviewSelectors.length > 0 ||
+				finalMissingFields.length > 0)
+		) {
 			applyFieldHighlights(doc, {
 				filledSelectors: finalFilledSelectors,
+				reviewSelectors: finalReviewSelectors,
 				missingSelectors: finalMissingFields.map((f) => f.selector),
 			});
 		}
@@ -867,6 +889,7 @@ export async function fillForm(
 			if (field.filled && !overwriteExisting && field.kind !== "file") {
 				outcomes.push({
 					fieldId: field.fieldId,
+					...(field.selector ? { selector: field.selector } : {}),
 					label: field.label,
 					status: "skipped",
 					source: "manual",
@@ -879,6 +902,7 @@ export async function fillForm(
 				if (field.required) missingFields.push(field);
 				outcomes.push({
 					fieldId: field.fieldId,
+					...(field.selector ? { selector: field.selector } : {}),
 					label: field.label,
 					status: "unmatched",
 					source: "none",
@@ -903,6 +927,7 @@ export async function fillForm(
 						filledSelectors.push(field.selector);
 						outcomes.push({
 							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
 							label: field.label,
 							status: "filled",
 							source: "resume",
@@ -911,6 +936,7 @@ export async function fillForm(
 					} else if (fileRes === "already_same") {
 						outcomes.push({
 							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
 							label: field.label,
 							status: "skipped",
 							source: "resume",
@@ -919,6 +945,7 @@ export async function fillForm(
 						if (field.required) missingFields.push(field);
 						outcomes.push({
 							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
 							label: field.label,
 							status: "needs_manual",
 							source: "none",
@@ -928,6 +955,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "unmatched",
 						source: "none",
@@ -972,6 +1000,7 @@ export async function fillForm(
 				if (field.required) missingFields.push(field);
 				outcomes.push({
 					fieldId: field.fieldId,
+					...(field.selector ? { selector: field.selector } : {}),
 					label: field.label,
 					status: "unmatched",
 					source: "none",
@@ -1009,9 +1038,14 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
@@ -1026,6 +1060,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1037,9 +1072,14 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
@@ -1054,6 +1094,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1065,9 +1106,14 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
@@ -1082,6 +1128,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1119,9 +1166,14 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
@@ -1136,6 +1188,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1149,9 +1202,14 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
@@ -1166,6 +1224,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1248,6 +1307,9 @@ export async function fillForm(
 				outcome.status = "needs_manual";
 				outcome.source = "none";
 				outcome.valueApplied = undefined;
+				outcome.matchTier = undefined;
+				outcome.matchConfidence = undefined;
+				outcome.needsReview = undefined;
 				outcome.dictionaryEntryId = undefined;
 				outcome.truncated = undefined;
 				outcome.originalLength = undefined;
@@ -1260,6 +1322,9 @@ export async function fillForm(
 			outcome.status = "needs_manual";
 			outcome.source = "none";
 			outcome.valueApplied = undefined;
+			outcome.matchTier = undefined;
+			outcome.matchConfidence = undefined;
+			outcome.needsReview = undefined;
 			outcome.dictionaryEntryId = undefined;
 			outcome.truncated = undefined;
 			outcome.originalLength = undefined;
@@ -1270,8 +1335,12 @@ export async function fillForm(
 	const auditedFilledCount = outcomes.filter((o) => o.status === "filled").length;
 	const auditedMissingFields = postScan.fields.filter((f) => f.required && !f.filled);
 	const auditedFilledSelectors = outcomes
-		.filter((o) => o.status === "filled")
-		.map((o) => fieldById.get(o.fieldId)?.selector)
+		.filter((o) => o.status === "filled" && !o.needsReview)
+		.map((o) => o.selector ?? fieldById.get(o.fieldId)?.selector)
+		.filter((selector): selector is string => Boolean(selector));
+	const auditedReviewSelectors = outcomes
+		.filter((o) => o.status === "filled" && Boolean(o.needsReview))
+		.map((o) => o.selector ?? fieldById.get(o.fieldId)?.selector)
 		.filter((selector): selector is string => Boolean(selector));
 
 	return finalizeResult(false, {
@@ -1279,5 +1348,6 @@ export async function fillForm(
 		missingFields: auditedMissingFields,
 		hasCaptcha: postScan.hasCaptcha,
 		filledSelectors: auditedFilledSelectors,
+		reviewSelectors: auditedReviewSelectors,
 	});
 }

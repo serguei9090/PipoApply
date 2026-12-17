@@ -38,6 +38,7 @@ import {
 import {
 	type MatchScoreBand,
 	type ResumeMatchResult,
+	getAttentionSummary,
 	isMissingRequiredField,
 	scoreResumeAgainstJd,
 } from "../../core/engine";
@@ -180,6 +181,15 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	}
 
 	const missingCount = message.missingFields.length;
+	const reviewLabels =
+		message.summary && message.summary.fields.length > 0
+			? getAttentionSummary(message.summary.fields).uncertainFields.map(
+					(f) => f.label || f.name || f.id,
+				)
+			: (message.outcomes ?? [])
+					.filter((o) => o.status === "filled" && Boolean(o.needsReview))
+					.map((o) => o.label || o.fieldId);
+	const reviewCount = reviewLabels.length;
 	const truncatedFields = message.truncatedFields ?? [];
 	const truncatedCount = truncatedFields.length;
 	const warnings = (message.warnings ?? []).map((w) => w.trim()).filter(Boolean);
@@ -191,6 +201,7 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	if (
 		isBlockedByGate ||
 		missingCount > 0 ||
+		reviewCount > 0 ||
 		truncatedCount > 0 ||
 		warnings.length > 0 ||
 		isZeroFill
@@ -211,6 +222,11 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 					? `${missingCount} required missing (${missingPreview})`
 					: `${missingCount} required missing`,
 			);
+		}
+		if (reviewCount > 0) {
+			const reviewPreview = formatFieldLabelPreview(reviewLabels);
+			const reviewPrefix = reviewCount === 1 ? "1 needs review" : `${reviewCount} need review`;
+			issues.push(reviewPreview ? `${reviewPrefix} (${reviewPreview})` : reviewPrefix);
 		}
 		if (truncatedCount > 0) {
 			const truncPreview = formatFieldLabelPreview(truncatedFields.map((f) => f.label));
@@ -822,7 +838,15 @@ export function SidePanelApp() {
 				jobTitle: scan?.role ?? "",
 				company: scan?.company ?? "",
 				jobDescriptionSnippet: scan?.jobDescription ?? "",
-			})) as { ok?: boolean; text?: string; error?: string } | undefined;
+			})) as
+				| {
+						ok?: boolean;
+						text?: string;
+						truncated?: boolean;
+						maxLength?: number;
+						error?: string;
+				  }
+				| undefined;
 
 			if (!aiRes?.ok || !aiRes.text) {
 				const err = aiRes?.error ?? "AI drafting failed.";
@@ -839,13 +863,18 @@ export function SidePanelApp() {
 				fieldId: field.fieldId,
 				selector: field.selector,
 				value: aiRes.text,
+				fillSource: "ai",
+				needsReview: true,
 			})) as { ok?: boolean } | undefined;
 
 			if (fillRes?.ok) {
 				if (activeTabIdRef.current === targetTabId) {
+					const label = field.label || field.fieldId;
 					setToast({
-						message: `Pipo drafted "${field.label || field.fieldId}".`,
-						variant: "success",
+						message: aiRes.truncated
+							? `Pipo drafted "${label}" (trimmed to ${aiRes.maxLength ?? field.maxLength} chars) — review before submitting.`
+							: `Pipo drafted "${label}" — review before submitting.`,
+						variant: "warning",
 					});
 				}
 				return { ok: true, text: aiRes.text };

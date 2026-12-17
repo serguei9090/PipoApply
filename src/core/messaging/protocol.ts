@@ -7,6 +7,7 @@ import {
 	DictionaryEntrySchema,
 	DictionaryFieldTypeSchema,
 	FieldFillOutcomeSchema,
+	FillSourceSchema,
 	FrameScanSummarySchema,
 } from "../schema";
 
@@ -221,8 +222,11 @@ export const FillSingleFieldMessageSchema = z.object({
 	type: z.literal("FILL_SINGLE_FIELD"),
 	tabId: z.number().int().nonnegative().optional(),
 	frameId: z.number().int().nonnegative().optional(),
+	fieldId: z.string().optional(),
 	selector: z.string().min(1),
 	value: z.string(),
+	fillSource: FillSourceSchema.optional(),
+	needsReview: z.boolean().optional(),
 });
 
 export const ReadFieldValueMessageSchema = z.object({
