@@ -115,6 +115,7 @@ export function mergePushedScanResult(params: {
 			? currentScan.role
 			: incoming.role;
 	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
+	const jobDescription = incoming.jobDescription || currentScan?.jobDescription || "";
 
 	return {
 		...incoming,
@@ -122,6 +123,7 @@ export function mergePushedScanResult(params: {
 		company,
 		role,
 		jobKey,
+		jobDescription,
 		fields: stampedFields,
 	};
 }
@@ -308,7 +310,19 @@ export function SidePanelApp() {
 	}, []);
 
 	const handleFillComplete = useCallback(
-		(message: FillCompleteMessage) => {
+		(message: FillCompleteMessage, sender?: { tabId?: number; frameId?: number }) => {
+			const senderTabId = sender?.tabId ?? message.tabId;
+			const resolvedFrameId =
+				typeof sender?.frameId === "number" ? sender.frameId : message.frameId;
+
+			if (
+				scanRef.current !== null &&
+				typeof resolvedFrameId === "number" &&
+				scanRef.current.frameId !== resolvedFrameId
+			) {
+				return;
+			}
+
 			if (message.fillRunId) {
 				if (handledFillRunIdsRef.current.has(message.fillRunId)) {
 					return;
@@ -317,10 +331,23 @@ export function SidePanelApp() {
 			}
 			setFilling(false);
 			if (message.summary) {
-				updateScan(message.summary);
-				setMissingFields(message.summary.fields.filter(isMissingRequiredField));
+				const merged = mergePushedScanResult({
+					currentScan: scanRef.current,
+					activeTabId: activeTabIdRef.current,
+					incoming: message.summary,
+					senderTabId,
+					senderFrameId: resolvedFrameId,
+				});
+				if (merged) {
+					updateScan(merged);
+					setMissingFields(merged.fields.filter(isMissingRequiredField));
+				}
 			} else {
-				setMissingFields(message.missingFields);
+				setMissingFields(
+					message.missingFields.map((field) =>
+						typeof resolvedFrameId === "number" ? { ...field, frameId: resolvedFrameId } : field,
+					),
+				);
 			}
 			const nextToast = buildFillCompleteToast(message);
 			setToast({ message: nextToast.message, variant: nextToast.variant });
@@ -375,6 +402,30 @@ export function SidePanelApp() {
 				const hasPerm = await chrome.permissions.contains({ origins: [originPattern] });
 				if (isStale()) return;
 				if (!hasPerm) {
+					try {
+						const embeddedResponse = (await chrome.runtime.sendMessage({
+							type: "SCAN_FRAME",
+							tabId: activeId,
+						})) as PipoMessage | undefined;
+						if (isStale()) return;
+						const hasEmbeddedAtsFrame =
+							embeddedResponse?.type === "SCAN_RESULT" &&
+							(typeof embeddedResponse.tabId !== "number" || embeddedResponse.tabId === activeId) &&
+							embeddedResponse.summary.frameId !== 0 &&
+							(embeddedResponse.summary.fieldCount > 0 ||
+								embeddedResponse.summary.atsPlatform !== "custom" ||
+								embeddedResponse.summary.hasCaptcha ||
+								embeddedResponse.summary.hasLoginWall);
+						if (hasEmbeddedAtsFrame) {
+							setNeedsPermission(false);
+							updateScan(embeddedResponse.summary);
+							setMissingFields(embeddedResponse.summary.fields.filter(isMissingRequiredField));
+							return;
+						}
+					} catch {
+						// Fall through to custom-site permission prompt if background query fails.
+					}
+					if (isStale()) return;
 					setNeedsPermission(true);
 					updateScan(null);
 					setMissingFields([]);
@@ -455,7 +506,10 @@ export function SidePanelApp() {
 					label: message.currentLabel,
 				});
 			} else if (message.type === "FILL_COMPLETE") {
-				handleFillComplete(message);
+				handleFillComplete(message, {
+					tabId: sender?.tab?.id ?? message.tabId,
+					frameId: sender?.frameId,
+				});
 			}
 		};
 
@@ -665,7 +719,10 @@ export function SidePanelApp() {
 			if (activeTabIdRef.current !== targetTabId) return;
 
 			if (response && response.type === "FILL_COMPLETE") {
-				handleFillComplete(response);
+				handleFillComplete(response, {
+					tabId: targetTabId,
+					frameId: scanRef.current?.frameId ?? response.frameId,
+				});
 			} else if (!response) {
 				setFilling(false);
 				setToast({
@@ -721,18 +778,28 @@ export function SidePanelApp() {
 
 		if (!tabId || typeof chrome === "undefined") return;
 		const targetTabId = tabId;
+		const targetFrameId = field.frameId ?? scanRef.current?.frameId;
 		try {
 			const res = (await chrome.runtime.sendMessage({
 				type: "CONFIRM_FIELD_REVIEW",
 				tabId: targetTabId,
-				frameId: field.frameId ?? scan?.frameId,
+				frameId: targetFrameId,
 				fieldId: field.fieldId,
 				selector: field.selector,
 			})) as { ok?: boolean; summary?: FrameScanSummary } | undefined;
 			if (activeTabIdRef.current !== targetTabId) return;
 			if (res?.ok && res.summary) {
-				updateScan(res.summary);
-				setMissingFields(res.summary.fields.filter(isMissingRequiredField));
+				const merged = mergePushedScanResult({
+					currentScan: scanRef.current,
+					activeTabId: activeTabIdRef.current,
+					incoming: res.summary,
+					senderTabId: targetTabId,
+					senderFrameId: targetFrameId,
+				});
+				if (merged) {
+					updateScan(merged);
+					setMissingFields(merged.fields.filter(isMissingRequiredField));
+				}
 			}
 		} catch {
 			// Optimistic update already applied.

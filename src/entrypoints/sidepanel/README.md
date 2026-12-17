@@ -20,7 +20,8 @@ Chrome Side Panel React application (`sidepanel.html`) that inspects the active 
 
 ## Invariants
 
-- Built-in ATS hosts (`greenhouse.io`, `lever.co`, `ashbyhq.com`, `myworkdayjobs.com`) are scanned directly; non-builtin `https:` origins require `chrome.permissions.contains` before scanning.
+- Built-in ATS hosts (`greenhouse.io`, `lever.co`, `ashbyhq.com`, `myworkdayjobs.com`) are scanned directly; non-builtin `https:` origins check `chrome.permissions.contains` and, when unpermitted, query the background worker via `SCAN_FRAME` for an active embedded ATS iframe (`frameId !== 0`) before showing the custom-site permission prompt.
+- Incremental `SCAN_RESULT`, `FILL_COMPLETE`, and `CONFIRM_FIELD_REVIEW` summaries are routed through `mergePushedScanResult` to stamp the trusted `sender.frameId` and preserve merged top-frame `company`, `role`, `jobKey`, and `jobDescription` metadata.
 - `handleAllowSite` invokes `chrome.permissions.request` synchronously before any `await` to preserve the browser user-gesture context.
 - Manual edit tracking relies on `event.isTrusted` signals from `content.ts`: when a `SCAN_RESULT` message includes `editedFieldId`, `SidePanelApp` updates `lastEditedFieldId` and increments `lastEditedTick`; `FieldAssistantCard` marks a field as session-touched (and clears any prior dismissal or saved badge) only when `lastEditedFieldId` is non-null, `lastEditedTick > 0`, and `isAutoFilling` is `false`.
 - `STANDARD_PROFILE_LABEL_RE` filters standard profile fields (name, email, phone, location, links, resume/cover letter) as well as UI chrome labels (`country code`, `selected country`, `search`) out of the custom-field assistant unless the field needs review or is a missing required field.

@@ -439,9 +439,16 @@ export function initContentScript(): void {
 			...(editedFieldId ? { editedFieldId } : {}),
 		};
 		try {
-			void chrome.runtime.sendMessage(response).catch(() => {
-				// Ignore if side panel / background is not listening.
-			});
+			void chrome.runtime
+				.sendMessage(response)
+				.then((ack: { ok?: boolean; frameId?: number } | undefined) => {
+					if (typeof ack?.frameId === "number") {
+						currentFrameId = ack.frameId;
+					}
+				})
+				.catch(() => {
+					// Ignore if side panel / background is not listening.
+				});
 		} catch {
 			// Ignore if extension context was invalidated after reload.
 		}
@@ -880,7 +887,7 @@ export function initContentScript(): void {
 							attention.uncertainFields,
 						);
 					} else {
-						syncOverlayFromSummary(buildEnrichedScan(0));
+						syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
 					}
 				}
 			}
@@ -890,7 +897,7 @@ export function initContentScript(): void {
 		});
 	}
 
-	// Initial form detection: mount floating pill on load when overlay setting is enabled.
+	// Initial form detection: push SCAN_RESULT to register frame and update badge even when overlay is disabled.
 	void (async () => {
 		try {
 			const [settings] = await Promise.all([
@@ -902,9 +909,7 @@ export function initContentScript(): void {
 				autoSaveAnswersEnabled = settings.autoSaveAnswers;
 				overlay.setEnabled(showOverlayEnabled);
 			}
-			if (!showOverlayEnabled || overlayDismissed) return;
-			const summary = buildEnrichedScan(currentFrameId);
-			syncOverlayFromSummary(summary);
+			pushScanToSidePanel(currentFrameId);
 		} catch {
 			// Ignore initialization errors if storage is unavailable.
 		}

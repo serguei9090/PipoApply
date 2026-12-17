@@ -65,6 +65,7 @@ export interface QueueTabMetadata {
 export interface TabQueueEngineDeps {
 	store?: LocalStore;
 	chromeApi?: QueueChromeApi;
+	onBadgeCountChange?: (needsUserCheckCount: number) => Promise<void> | void;
 	now?: () => number;
 	random?: () => number;
 	idGenerator?: () => string;
@@ -173,6 +174,10 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 
 	async function syncBadge(state: QueueState): Promise<void> {
 		const count = countNeedsUserCheck(state.items);
+		if (deps.onBadgeCountChange) {
+			await deps.onBadgeCountChange(count);
+			return;
+		}
 		await chromeApi.action.setBadgeText({ text: count > 0 ? String(count) : "" });
 		if (count > 0 && chromeApi.action.setBadgeBackgroundColor) {
 			await chromeApi.action.setBadgeBackgroundColor({ color: "#D97706" });
