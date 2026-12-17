@@ -67,6 +67,13 @@ function applyThemeToHost(host: HTMLElement, mode: ThemeMode): void {
 	host.setAttribute("data-theme", resolveTheme(mode));
 }
 
+function isTrustedInteraction(event: {
+	isTrusted?: boolean;
+	nativeEvent?: { isTrusted?: boolean };
+}): boolean {
+	return Boolean(event.nativeEvent ? event.nativeEvent.isTrusted : event.isTrusted);
+}
+
 function formatPillLabel(state: OverlayState, attentionCount: number): string {
 	if (state.filling) {
 		const completed = state.progress?.completed ?? 0;
@@ -200,7 +207,10 @@ function OverlayView({
 							type="button"
 							className="pipo-pill-link pipo-pill-link--primary"
 							disabled={undoingSaveToast}
-							onClick={() => void handleUndoSaveToast()}
+							onClick={(e) => {
+								if (!isTrustedInteraction(e)) return;
+								void handleUndoSaveToast();
+							}}
 						>
 							{undoingSaveToast ? "Undoing..." : "Undo"}
 						</button>
@@ -209,7 +219,10 @@ function OverlayView({
 						type="button"
 						className="pipo-pill-link"
 						aria-label="Dismiss save notification"
-						onClick={onDismissSaveToast}
+						onClick={(e) => {
+							if (!isTrustedInteraction(e)) return;
+							onDismissSaveToast();
+						}}
 					>
 						×
 					</button>
@@ -227,6 +240,7 @@ function OverlayView({
 									value={selectedVariantId}
 									disabled={state.filling || state.variants.length === 0}
 									onChange={(e) => {
+										if (!isTrustedInteraction(e)) return;
 										void callbacks.onSelectVariant?.(e.target.value);
 									}}
 								>
@@ -247,7 +261,10 @@ function OverlayView({
 									<button
 										type="button"
 										className="pipo-btn pipo-btn--danger"
-										onClick={() => callbacks.onCancelFill?.()}
+										onClick={(e) => {
+											if (!isTrustedInteraction(e)) return;
+											callbacks.onCancelFill?.();
+										}}
 									>
 										Cancel
 									</button>
@@ -256,7 +273,10 @@ function OverlayView({
 								<button
 									type="button"
 									className="pipo-btn pipo-btn--primary"
-									onClick={() => void callbacks.onFillPage?.()}
+									onClick={(e) => {
+										if (!isTrustedInteraction(e)) return;
+										void callbacks.onFillPage?.();
+									}}
 								>
 									Fill Page
 								</button>
@@ -267,7 +287,10 @@ function OverlayView({
 									type="button"
 									className="pipo-btn"
 									disabled={undoing}
-									onClick={() => void handleUndo()}
+									onClick={(e) => {
+										if (!isTrustedInteraction(e)) return;
+										void handleUndo();
+									}}
 								>
 									{undoing ? "Undoing..." : "Undo Last Fill"}
 								</button>
@@ -278,15 +301,28 @@ function OverlayView({
 									type="button"
 									className="pipo-btn"
 									disabled={drafting}
-									onMouseDown={(e) => e.preventDefault()}
-									onClick={() => void handleAskPipo()}
+									onMouseDown={(e) => {
+										if (!isTrustedInteraction(e)) return;
+										e.preventDefault();
+									}}
+									onClick={(e) => {
+										if (!isTrustedInteraction(e)) return;
+										void handleAskPipo();
+									}}
 								>
 									{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
 								</button>
 							) : null}
 
 							{expanded && hasAttention && !state.filling ? (
-								<button type="button" className="pipo-btn" onClick={handleReviewNext}>
+								<button
+									type="button"
+									className="pipo-btn"
+									onClick={(e) => {
+										if (!isTrustedInteraction(e)) return;
+										handleReviewNext();
+									}}
+								>
 									Review Next
 								</button>
 							) : null}
@@ -297,7 +333,10 @@ function OverlayView({
 						<button
 							type="button"
 							className="pipo-pill-status"
-							onClick={() => setExpanded((prev) => !prev)}
+							onClick={(e) => {
+								if (!isTrustedInteraction(e)) return;
+								setExpanded((prev) => !prev);
+							}}
 							aria-expanded={expanded}
 						>
 							<span
@@ -319,12 +358,22 @@ function OverlayView({
 								<button
 									type="button"
 									className="pipo-pill-link pipo-pill-link--primary"
-									onClick={handleReviewNext}
+									onClick={(e) => {
+										if (!isTrustedInteraction(e)) return;
+										handleReviewNext();
+									}}
 								>
 									Review
 								</button>
 							) : null}
-							<button type="button" className="pipo-pill-link" onClick={onDismiss}>
+							<button
+								type="button"
+								className="pipo-pill-link"
+								onClick={(e) => {
+									if (!isTrustedInteraction(e)) return;
+									onDismiss();
+								}}
+							>
 								Dismiss
 							</button>
 						</span>
@@ -337,6 +386,7 @@ function OverlayView({
 
 export class ContentOverlayController {
 	private host: HTMLDivElement | null = null;
+	private shadow: ShadowRoot | null = null;
 	private root: Root | null = null;
 	private callbacks: OverlayCallbacks;
 	private dismissed = false;
@@ -382,7 +432,8 @@ export class ContentOverlayController {
 
 		const host = document.createElement("div");
 		host.id = OVERLAY_HOST_ID;
-		const shadow = host.attachShadow({ mode: "open" });
+		const shadow = host.attachShadow({ mode: "closed" });
+		this.shadow = shadow;
 
 		const sanitizedTokensCss = String(tokensCss).replace(/@import\s+[^;]+;\s*/g, "");
 		const rawOverlayCss = String(overlayCss);
@@ -676,11 +727,12 @@ export class ContentOverlayController {
 		this.root?.unmount();
 		this.host?.remove();
 		this.root = null;
+		this.shadow = null;
 		this.host = null;
 	}
 
 	private render(): void {
-		if (!this.root) return;
+		if (!this.root || !this.shadow) return;
 		this.root.render(
 			<OverlayView
 				state={this.state}

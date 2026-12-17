@@ -44,9 +44,9 @@ See also [../core/README.md](../core/README.md), [../core/queue/README.md](../co
 - Frame election (`electBestFrame`) scores all responding frames per tab, persists the winning `frameId` in `chrome.storage.session`, and falls back to top-frame `company`, `role`, and `jobKey` when an embedded iframe reports generic titles.
 - `content.ts:initContentScript` executes at most once per window via `window.__PIPOAPPLY_CONTENT_INITIALIZED__`; starting a new `FILL_FRAME` aborts any in-flight `AbortController`.
 - `schedulePushScan` in `content.ts` sets `pendingEditedFieldId` (sent as `SCAN_RESULT.editedFieldId`) only when `!isFilling && event && event.isTrusted`, preventing programmatic autofill mutations from being treated as manual user edits.
-- Capture-phase `focusin` tracking updates `ContentOverlayController.setFocusedTextField` only for text-like fields (`text`, `textarea`, `number`), enabling the overlay's `Ask Pipo` button (`onAskAiDraft`) to send `ASK_AI_DRAFT` and insert the drafted answer into the focused field.
+- Capture-phase `focusin` tracking ignores untrusted synthetic events (`!event.isTrusted`) and updates `ContentOverlayController.setFocusedTextField` only for text-like fields (`text`, `textarea`, `number`), enabling the overlay's `Ask Pipo` button (`onAskAiDraft`) to send `ASK_AI_DRAFT` and insert the drafted answer into the focused field.
 - `watchForConfirmation` is paused while autofill runs via `{ isPaused: () => isFilling }`, and `handleFillFrame` calls `stopConfirmationWatcher.flushPending()` in its `finally` block so confirmation signals observed during autofill are evaluated only after filling finishes.
-- `ContentOverlayController` isolates its styles inside an open Shadow DOM using `adoptedStyleSheets` (stripping `@import` directives from `tokens.css`) and replaces any stale `#pipoapply-overlay-host` node on mount.
+- `ContentOverlayController` isolates its DOM and styles inside a closed Shadow DOM (`mode: "closed"`, keeping the `ShadowRoot` private inside the controller) using `adoptedStyleSheets` (stripping `@import` directives from `tokens.css`), replaces any stale `#pipoapply-overlay-host` node on mount, and rejects untrusted synthetic events (`!isTrusted`) across all interactive overlay controls.
 
 ## Side Effects
 

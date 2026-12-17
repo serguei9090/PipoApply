@@ -524,6 +524,7 @@ export function initContentScript(): void {
 	document.addEventListener(
 		"focusin",
 		(event) => {
+			if (!event.isTrusted) return;
 			const field = findFieldForElement(event.target);
 			overlay.setFocusedTextField(field && isTextLikeField(field) ? field : null);
 		},
