@@ -576,7 +576,7 @@ describe("SidePanelApp match scoring, Save JD, and Ask Pipo jobDescriptionSnippe
 		expect(container.textContent).toContain("Snowflake");
 	});
 
-	it("shows clear neutral state when page has no detectable JD", async () => {
+	it("shows clear neutral state when page has no detectable JD while keeping Save Job enabled", async () => {
 		activeScanSummary = FrameScanSummarySchema.parse({
 			...activeScanSummary,
 			jobDescription: "",
@@ -586,13 +586,13 @@ describe("SidePanelApp match scoring, Save JD, and Ask Pipo jobDescriptionSnippe
 		const badge = container.querySelector("[data-match-band]");
 		expect(badge?.getAttribute("data-match-band")).toBe("unavailable");
 		expect(container.textContent).toContain("No job description detected on this page.");
-		expect(findButtonByText(container, "Save JD").disabled).toBe(true);
+		expect(findButtonByText(container, "Save Job").disabled).toBe(false);
 	});
 
-	it("archives job description when clicking Save JD and persists it in history", async () => {
+	it("archives job description when clicking Save Job and persists it in history", async () => {
 		await mountSidePanel();
 
-		const saveBtn = findButtonByText(container, "Save JD");
+		const saveBtn = findButtonByText(container, "Save Job");
 		expect(saveBtn.disabled).toBe(false);
 
 		await act(async () => {
@@ -602,10 +602,11 @@ describe("SidePanelApp match scoring, Save JD, and Ask Pipo jobDescriptionSnippe
 
 		const logMsg = sentMessages.find((m) => m.type === "LOG_APPLICATION");
 		expect(logMsg).toBeTruthy();
+		expect(logMsg?.status).toBe("saved");
 		expect(logMsg?.jobDescription).toBe(sampleJd);
 		expect(typeof logMsg?.matchScore).toBe("number");
 		expect(historyState.entries[0]?.jobDescription).toBe(sampleJd);
-		expect(container.textContent).toContain("JD Saved");
+		expect(container.textContent).toContain("Saved");
 	});
 
 	it("sends jobDescriptionSnippet in ASK_AI_DRAFT from SidePanelApp", async () => {
