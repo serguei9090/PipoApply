@@ -2,12 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { detectAdapter, distillDom } from "../domDistiller";
 import { bamboohrAdapter } from "./bamboohr";
+import { genericAdapter } from "./generic";
+import { greenhouseAdapter } from "./greenhouse";
 import { icimsAdapter } from "./icims";
 import { ripplingAdapter } from "./rippling";
 import { smartrecruitersAdapter } from "./smartrecruiters";
 import { taleoAdapter } from "./taleo";
 import type { AtsAdapter, FieldIdentity } from "./types";
 import { workableAdapter } from "./workable";
+import { workdayAdapter } from "./workday";
 
 function createDoc(url: string, html: string): Document {
 	const win = new Window({ url });
@@ -287,5 +290,293 @@ describe("new ATS adapters", () => {
 				),
 			).toBe("githubUrl");
 		}
+	});
+});
+
+describe("guarded heuristics & EEO exclusions", () => {
+	test("orders visaStatus before authorizedInUS and restricts auth/sponsorship to boolean choice controls", () => {
+		// 1. Free-text work authorization status maps to visaStatus instead of authorizedInUS
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Work authorization status",
+					normalizedLabel: "work authorization status",
+					kind: "text",
+				}),
+			),
+		).toBe("visaStatus");
+
+		// 2. Free-text work authorization without 'status' returns null (never fills 'Yes' into text)
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Are you legally authorized to work in the United States?",
+					normalizedLabel: "are you legally authorized to work in the united states",
+					kind: "text",
+				}),
+			),
+		).toBeNull();
+
+		// Pure sponsorship question mentioning 'visa status' still maps to requiresSponsorship
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Will you now or in the future require sponsorship for employment visa status?",
+					normalizedLabel:
+						"will you now or in the future require sponsorship for employment visa status",
+					kind: "select",
+				}),
+			),
+		).toBe("requiresSponsorship");
+
+		// Free-text sponsorship prompt returns null
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Will you require visa sponsorship?",
+					normalizedLabel: "will you require visa sponsorship",
+					kind: "text",
+				}),
+			),
+		).toBeNull();
+	});
+
+	test("scopes authorizedInUS to US or unspecified country and handles combined without-sponsorship prompts", () => {
+		// 3. Combined US authorization-without-sponsorship maps to authorizedInUS (NOT requiresSponsorship)
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Are you legally authorized to work in the United States without sponsorship?",
+					normalizedLabel:
+						"are you legally authorized to work in the united states without sponsorship",
+					kind: "select",
+				}),
+			),
+		).toBe("authorizedInUS");
+
+		// Unspecified country authorization on boolean choice maps to authorizedInUS
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Are you legally authorized to work?",
+					normalizedLabel: "are you legally authorized to work",
+					kind: "radio",
+				}),
+			),
+		).toBe("authorizedInUS");
+
+		// 4. Non-US country work authorization prompts return null
+		for (const country of ["the United Kingdom", "the UK", "Canada", "Australia"]) {
+			expect(
+				genericAdapter.resolveCanonicalKey(
+					makeField({
+						label: `Are you legally authorized to work in ${country}?`,
+						normalizedLabel: `are you legally authorized to work in ${country.toLowerCase()}`,
+						name: "work_authorization",
+						kind: "select",
+					}),
+				),
+			).toBeNull();
+		}
+
+		// 5. Combined non-US authorization without sponsorship returns null (excluded from both rules)
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Are you legally authorized to work in the UK without sponsorship?",
+					normalizedLabel: "are you legally authorized to work in the uk without sponsorship",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+	});
+
+	test("guards firstName, lastName, email, phone, and school against modifier labels and fallback leaks", () => {
+		// 6. Phone country code
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Phone Country Code",
+					normalizedLabel: "phone country code",
+					name: "phone_country_code",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Country Code",
+					normalizedLabel: "country code",
+					kind: "tel",
+				}),
+			),
+		).toBeNull();
+
+		// 7. Phone device type
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Phone Device Type",
+					normalizedLabel: "phone device type",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+
+		// 8. Phone extension (including tel fallback)
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Phone Extension",
+					normalizedLabel: "phone extension",
+					kind: "tel",
+				}),
+			),
+		).toBeNull();
+
+		// 9. Emergency contact / Reference / Referrer name, email, and phone (including email/tel fallbacks)
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Emergency Contact First Name",
+					normalizedLabel: "emergency contact first name",
+					kind: "text",
+				}),
+			),
+		).toBeNull();
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Reference Last Name",
+					normalizedLabel: "reference last name",
+					kind: "text",
+				}),
+			),
+		).toBeNull();
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Referrer Email",
+					normalizedLabel: "referrer email",
+					kind: "email",
+				}),
+			),
+		).toBeNull();
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Emergency Contact Phone",
+					normalizedLabel: "emergency contact phone",
+					kind: "tel",
+				}),
+			),
+		).toBeNull();
+
+		// 10. High school excluded from university/college school mapping
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "High School",
+					normalizedLabel: "high school",
+					name: "high_school",
+					kind: "text",
+				}),
+			),
+		).toBeNull();
+
+		// Legitimate contact & education fields still resolve cleanly
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({ label: "First Name", normalizedLabel: "first name", kind: "text" }),
+			),
+		).toBe("firstName");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({ label: "Email Address", normalizedLabel: "email address", kind: "email" }),
+			),
+		).toBe("email");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({ label: "Phone Number", normalizedLabel: "phone number", kind: "tel" }),
+			),
+		).toBe("phone");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "School / University",
+					normalizedLabel: "school university",
+					kind: "combobox",
+				}),
+			),
+		).toBe("school");
+	});
+
+	test("excludes binary Hispanic or Latino fields from raceEthnicity across generic, Greenhouse, and Workday", () => {
+		// 11. Binary Hispanic/Latino questions return null across all adapters
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Are you Hispanic or Latino?",
+					normalizedLabel: "are you hispanic or latino",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+
+		expect(
+			greenhouseAdapter.resolveCanonicalKey(
+				makeField({
+					id: "job_application_hispanic_ethnicity",
+					name: "job_application[hispanic_ethnicity]",
+					label: "Are you Hispanic/Latino?",
+					normalizedLabel: "are you hispanic latino",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "hispanicOrLatino",
+					id: "hispanicOrLatino",
+					label: "Are you Hispanic or Latino?",
+					normalizedLabel: "are you hispanic or latino",
+					kind: "combobox",
+				}),
+			),
+		).toBeNull();
+
+		// Standard Race / Ethnicity fields still map to raceEthnicity
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Race / Ethnicity",
+					normalizedLabel: "race ethnicity",
+					kind: "select",
+				}),
+			),
+		).toBe("raceEthnicity");
+		expect(
+			greenhouseAdapter.resolveCanonicalKey(
+				makeField({
+					id: "job_application_race",
+					label: "Race",
+					normalizedLabel: "race",
+					kind: "select",
+				}),
+			),
+		).toBe("raceEthnicity");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "ethnicityDropdown",
+					label: "Ethnicity",
+					normalizedLabel: "ethnicity",
+					kind: "combobox",
+				}),
+			),
+		).toBe("raceEthnicity");
 	});
 });
