@@ -120,7 +120,7 @@ export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
 	degree: ["degree", "highest degree", "education level"],
 	fieldOfStudy: ["discipline", "major", "field of study"],
 	gender: ["gender", "gender identity"],
-	raceEthnicity: ["race", "ethnicity", "race ethnicity", "hispanic or latino"],
+	raceEthnicity: ["race", "ethnicity", "race ethnicity"],
 	veteranStatus: ["veteran status", "protected veteran"],
 	disabilityStatus: ["disability status", "voluntary self identification of disability"],
 	sexualOrientation: ["sexual orientation"],
