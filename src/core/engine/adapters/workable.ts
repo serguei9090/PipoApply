@@ -120,10 +120,6 @@ export const workableAdapter: AtsAdapter = {
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		if (field.kind === "file") {
-			return resolveGenericCanonicalKey(field);
-		}
-
 		for (const candidate of [field.name, field.id]) {
 			if (!candidate) continue;
 			const cleaned = candidate.trim().toLowerCase();

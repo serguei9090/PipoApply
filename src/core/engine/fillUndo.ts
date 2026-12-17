@@ -21,6 +21,8 @@ export interface UndoFillResult {
 	skippedCount: number;
 	totalCount: number;
 	skippedLabels: string[];
+	restoredSelectors: string[];
+	restoredFieldIds: string[];
 }
 
 function getWindow(el: Element): Window & typeof globalThis {
@@ -89,7 +91,9 @@ export function captureFieldSnapshot(
 	if (field.kind === "radio") {
 		const escapedName = field.name.replace(/"/g, '\\"');
 		const radios = field.name
-			? Array.from(doc.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${escapedName}"]`))
+			? Array.from(
+					doc.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${escapedName}"]`),
+				)
 			: [el as HTMLInputElement];
 		const checked = radios.find((r) => r.checked) ?? null;
 		return {
@@ -149,6 +153,18 @@ export function undoFillRun(
 	let restoredCount = 0;
 	let skippedCount = 0;
 	const skippedLabels: string[] = [];
+	const restoredSelectors: string[] = [];
+	const restoredFieldIds: string[] = [];
+
+	const markRestored = (snap: FieldUndoSnapshot) => {
+		restoredCount += 1;
+		if (snap.selector) {
+			restoredSelectors.push(snap.selector);
+		}
+		if (snap.fieldId) {
+			restoredFieldIds.push(snap.fieldId);
+		}
+	};
 
 	for (const snap of snapshots) {
 		if (!snap.undoable) {
@@ -182,8 +198,7 @@ export function undoFillRun(
 				const prev = radios.find(
 					(r) =>
 						(snap.previousCheckedRadioId && r.id === snap.previousCheckedRadioId) ||
-						(snap.previousCheckedRadioValue !== null &&
-							r.value === snap.previousCheckedRadioValue),
+						(snap.previousCheckedRadioValue !== null && r.value === snap.previousCheckedRadioValue),
 				);
 				if (prev) {
 					if (!prev.checked) {
@@ -192,7 +207,7 @@ export function undoFillRun(
 					if (!prev.checked) {
 						restoreCheckboxChecked(prev, true);
 					}
-					restoredCount += 1;
+					markRestored(snap);
 					continue;
 				}
 			}
@@ -203,7 +218,7 @@ export function undoFillRun(
 					restoreCheckboxChecked(radio, false);
 				}
 			}
-			restoredCount += 1;
+			markRestored(snap);
 			continue;
 		}
 
@@ -215,7 +230,7 @@ export function undoFillRun(
 				);
 				if (btn) {
 					btn.click();
-					restoredCount += 1;
+					markRestored(snap);
 					continue;
 				}
 				skippedCount += 1;
@@ -229,7 +244,7 @@ export function undoFillRun(
 				if (currentlyChecked !== targetChecked) {
 					(el as HTMLElement).click();
 				}
-				restoredCount += 1;
+				markRestored(snap);
 				continue;
 			}
 
@@ -241,7 +256,7 @@ export function undoFillRun(
 			if (cb.checked !== targetChecked) {
 				restoreCheckboxChecked(cb, targetChecked);
 			}
-			restoredCount += 1;
+			markRestored(snap);
 			continue;
 		}
 
@@ -258,12 +273,9 @@ export function undoFillRun(
 				selectEl.dispatchEvent(new win.Event("change", { bubbles: true }));
 			}
 		} else {
-			restoreNativeValue(
-				el as HTMLInputElement | HTMLTextAreaElement,
-				snap.previousValue ?? "",
-			);
+			restoreNativeValue(el as HTMLInputElement | HTMLTextAreaElement, snap.previousValue ?? "");
 		}
-		restoredCount += 1;
+		markRestored(snap);
 	}
 
 	return {
@@ -271,5 +283,7 @@ export function undoFillRun(
 		skippedCount,
 		totalCount: snapshots.length,
 		skippedLabels,
+		restoredSelectors,
+		restoredFieldIds,
 	};
 }

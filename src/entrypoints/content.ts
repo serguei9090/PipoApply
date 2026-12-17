@@ -364,9 +364,21 @@ export function initContentScript(): void {
 			if (lastFillSnapshots.length === 0) return;
 			const undoResult = undoFillRun(document, lastFillSnapshots);
 			lastFillSnapshots = [];
-			fieldMetadataByKey.clear();
+			for (const selector of undoResult.restoredSelectors) {
+				fieldMetadataByKey.delete(selector);
+				try {
+					clearFieldHighlightForElement(document.querySelector(selector));
+				} catch {
+					// Ignore invalid selector
+				}
+			}
+			for (const fieldId of undoResult.restoredFieldIds) {
+				fieldMetadataByKey.delete(fieldId);
+			}
 			overlay.setCanUndo(false);
-			clearFieldHighlights(document);
+			if (undoResult.skippedCount === 0) {
+				clearFieldHighlights(document);
+			}
 
 			const notice =
 				undoResult.skippedCount > 0
@@ -520,22 +532,27 @@ export function initContentScript(): void {
 		}, SCAN_PUSH_DEBOUNCE_MS);
 	};
 
-	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
-	if (document.body) {
-		createMutationWatcher(document.body, (event) => {
-			schedulePushScan();
-			const gate = detectCaptchaOrLoginWall(document);
-			const nextRequest = stepContinuation.shouldContinue({
-				currentSignature: event.currentSignature,
-				fieldCount: event.fieldCount,
-				isFilling,
-				hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
-			});
-			if (nextRequest) {
-				void handleFillFrame(nextRequest, false);
-			}
-		});
-	}
+	// Multi-step SPA mutation watcher (e.g. Workday, SmartRecruiters, Taleo, iCIMS, Rippling, Ashby, Workable)
+	const mutationWatcher = document.body
+		? createMutationWatcher(
+				document.body,
+				(event) => {
+					schedulePushScan();
+					const gate = detectCaptchaOrLoginWall(document);
+					const nextRequest = stepContinuation.shouldContinue({
+						currentSignature: event.currentSignature,
+						fieldCount: event.fieldCount,
+						isFilling,
+						hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
+					});
+					if (nextRequest) {
+						void handleFillFrame(nextRequest, false);
+					}
+				},
+				250,
+				{ isPaused: () => isFilling },
+			)
+		: null;
 
 	// Track focused text/textarea/number fields for the bottom-right pill's "Ask Pipo" button.
 	document.addEventListener(
@@ -801,9 +818,22 @@ export function initContentScript(): void {
 				});
 			}
 
-			const postSignature = document.body
-				? computeFormStepSignature(document.body).signature
-				: preSignature;
+			const visitedOutcomeKeys = new Set<string>();
+			for (const outcome of result.outcomes) {
+				if (outcome.selector) visitedOutcomeKeys.add(outcome.selector);
+				visitedOutcomeKeys.add(outcome.fieldId);
+			}
+			const hasUnvisitedNewlyMountedFields = postScan.fields.some(
+				(field) =>
+					!field.filled &&
+					!visitedOutcomeKeys.has(field.selector) &&
+					!visitedOutcomeKeys.has(field.fieldId),
+			);
+			const postSignature = hasUnvisitedNewlyMountedFields
+				? ""
+				: document.body
+					? computeFormStepSignature(document.body).signature
+					: preSignature;
 			stepContinuation.onFillComplete({
 				atsPlatform: preScan.atsPlatform,
 				userInitiated,
@@ -865,6 +895,7 @@ export function initContentScript(): void {
 			}
 			stopConfirmationWatcher.flushPending();
 			pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId);
+			mutationWatcher?.flushPending();
 		}
 	}
 

@@ -163,7 +163,7 @@ function formatTenantName(tenant: string): string {
 function parseWorkdayUrl(url: string): { tenant: string; jobId: string } {
 	try {
 		const parsed = new URL(url);
-		const hostMatch = parsed.hostname.match(/^([^.]+)\.(?:wd\d+\.)?myworkdayjobs\.com$/i);
+		const hostMatch = parsed.hostname.match(/^([^.]+)\.(?:wd\d+\.)?myworkday(?:jobs|site)\.com$/i);
 		const tenant = hostMatch?.[1]?.toLowerCase() ?? "";
 
 		const segments = parsed.pathname.split("/").filter(Boolean);
@@ -196,7 +196,7 @@ export const workdayAdapter: AtsAdapter = {
 	platform: "workday",
 
 	matches(url: string, doc: Document): boolean {
-		if (/\.myworkdayjobs\.com/i.test(url)) return true;
+		if (/\.myworkday(?:jobs|site)\.com/i.test(url)) return true;
 		return Boolean(doc.querySelector(WORKDAY_DOM_SELECTOR));
 	},
 
@@ -248,23 +248,24 @@ export const workdayAdapter: AtsAdapter = {
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
+		const rawIdentifiers = `${field.automationId ?? ""} ${field.id} ${field.name}`;
+
+		// Never write free-text values (such as noticePeriod) into Workday split date sub-inputs.
+		if (/datesection/i.test(rawIdentifiers)) {
+			return null;
+		}
+
 		for (const candidate of [field.automationId, field.id, field.name]) {
 			if (!candidate) continue;
 			const resolved = resolveWorkdayAutomationId(candidate);
-			if (resolved) return resolved;
-		}
-
-		// Workday date inputs often have generic IDs (e.g. dateSectionMonth-input) with semantic labels
-		if (
-			field.kind === "date" ||
-			/datesection/i.test(`${field.automationId ?? ""} ${field.id} ${field.name}`)
-		) {
-			if (
-				/\b((?:earliest|available)\s+start\s+date|availab|notice)\b/i.test(
-					field.normalizedLabel || field.label,
-				)
-			) {
-				return "noticePeriod";
+			if (resolved) {
+				if (
+					resolved === "location" &&
+					/(?:^|\s)(?:input-\d+-)?education-\d+--/i.test(rawIdentifiers)
+				) {
+					return null;
+				}
+				return resolved;
 			}
 		}
 

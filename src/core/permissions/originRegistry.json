@@ -21,8 +21,8 @@
 		{
 			"platform": "workday",
 			"label": "Workday",
-			"hosts": ["myworkdayjobs.com"],
-			"patterns": ["*://*.myworkdayjobs.com/*"]
+			"hosts": ["myworkdayjobs.com", "myworkdaysite.com"],
+			"patterns": ["*://*.myworkdayjobs.com/*", "*://*.myworkdaysite.com/*"]
 		},
 		{
 			"platform": "icims",
@@ -51,8 +51,22 @@
 		{
 			"platform": "rippling",
 			"label": "Rippling",
-			"hosts": ["ats.rippling.com"],
-			"patterns": ["*://ats.rippling.com/*"]
+			"hosts": [
+				"ats.rippling.com",
+				"ats.eu.rippling.com",
+				"ats.uk.rippling.com",
+				"ats.ca.rippling.com",
+				"ats.au.rippling.com",
+				"ats.us1.rippling.com"
+			],
+			"patterns": [
+				"*://ats.rippling.com/*",
+				"*://ats.eu.rippling.com/*",
+				"*://ats.uk.rippling.com/*",
+				"*://ats.ca.rippling.com/*",
+				"*://ats.au.rippling.com/*",
+				"*://ats.us1.rippling.com/*"
+			]
 		},
 		{
 			"platform": "workable",

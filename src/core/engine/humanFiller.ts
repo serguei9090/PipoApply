@@ -60,6 +60,8 @@ export interface FillFormOptions {
 	overwriteExisting?: boolean;
 	delayRangeMs?: [number, number];
 	comboboxTimeoutMs?: number;
+	repeaterTimeoutMs?: number;
+	rescanTimeoutMs?: number;
 	signal?: AbortSignal;
 	frameId?: number;
 	applyHighlights?: boolean;
@@ -295,15 +297,21 @@ function resolveNonEmptyString(value: string): string | null {
 export function resolveProfileValue(
 	canonicalKey: CanonicalFieldKey,
 	profile: CandidateProfile,
-	entryIndex = 0,
+	entryIndex?: number | null,
 ): string | null {
 	const p = profile.personal;
 	const w = profile.workAuthorization;
 	const d = profile.applicationDefaults;
+	const isRepeaterEntry = typeof entryIndex === "number";
+	const resolvedIndex = isRepeaterEntry ? entryIndex : 0;
 	const exp =
-		Number.isInteger(entryIndex) && entryIndex >= 0 ? profile.experience[entryIndex] : undefined;
+		Number.isInteger(resolvedIndex) && resolvedIndex >= 0
+			? profile.experience[resolvedIndex]
+			: undefined;
 	const edu =
-		Number.isInteger(entryIndex) && entryIndex >= 0 ? profile.education[entryIndex] : undefined;
+		Number.isInteger(resolvedIndex) && resolvedIndex >= 0
+			? profile.education[resolvedIndex]
+			: undefined;
 	const eeo = profile.eeo;
 
 	switch (canonicalKey) {
@@ -333,6 +341,9 @@ export function resolveProfileValue(
 		case "phone":
 			return resolveNonEmptyString(p.phone);
 		case "location": {
+			if (isRepeaterEntry) {
+				return exp ? resolveNonEmptyString(exp.location) : null;
+			}
 			const structured = [p.city.trim(), p.state.trim(), p.country.trim()]
 				.filter(Boolean)
 				.join(", ");
@@ -410,6 +421,9 @@ function parseBooleanString(value: string): boolean {
 
 const MAX_REPEATER_ADD_CLICKS = 10;
 const MAX_RESCAN_PASSES = 3;
+const DEFAULT_REPEATER_TIMEOUT_MS = 1000;
+const DEFAULT_RESCAN_TIMEOUT_MS = 350;
+const DOM_POLL_INTERVAL_MS = 25;
 const CONDITIONAL_FIELD_KINDS = new Set<FieldKind>(["combobox", "select", "radio", "checkbox"]);
 
 function isNodeVisible(el: Element): boolean {
@@ -487,7 +501,7 @@ function findVisibleWorkdayAddButton(section: Element): HTMLElement | null {
 async function expandWorkdayRepeaters(
 	doc: Document,
 	profile: CandidateProfile,
-	delayRangeMs: [number, number],
+	repeaterTimeoutMs: number,
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	const specs: Array<{
@@ -508,6 +522,7 @@ async function expandWorkdayRepeaters(
 	];
 
 	let expanded = false;
+	const timeoutMs = Math.max(0, repeaterTimeoutMs);
 
 	for (const spec of specs) {
 		if (signal?.aborted) break;
@@ -530,15 +545,19 @@ async function expandWorkdayRepeaters(
 			addBtn.click();
 			clicks += 1;
 
-			const waitMs = delayRangeMs[0] > 0 ? Math.min(delayRangeMs[0], 100) : 0;
-			if (waitMs > 0) {
-				await sleep(waitMs, signal);
-			} else {
-				await Promise.resolve();
+			await Promise.resolve();
+			let nextRenderedCount = countRenderedWorkdayRows(section, spec.prefix);
+			const deadline = Date.now() + timeoutMs;
+
+			while (nextRenderedCount <= renderedCount && !signal?.aborted) {
+				const remaining = deadline - Date.now();
+				if (remaining <= 0) break;
+				await sleep(Math.min(DOM_POLL_INTERVAL_MS, remaining), signal);
+				if (signal?.aborted) break;
+				nextRenderedCount = countRenderedWorkdayRows(section, spec.prefix);
 			}
 
-			const nextRenderedCount = countRenderedWorkdayRows(section, spec.prefix);
-			if (nextRenderedCount <= renderedCount) {
+			if (signal?.aborted || nextRenderedCount <= renderedCount) {
 				break;
 			}
 			renderedCount = nextRenderedCount;
@@ -758,7 +777,8 @@ export async function fillForm(
 	const adapter = detectAdapter(url, doc);
 
 	if (adapter.platform === "workday") {
-		const didExpand = await expandWorkdayRepeaters(doc, profile, delayRangeMs, signal);
+		const repeaterTimeoutMs = options.repeaterTimeoutMs ?? DEFAULT_REPEATER_TIMEOUT_MS;
+		const didExpand = await expandWorkdayRepeaters(doc, profile, repeaterTimeoutMs, signal);
 		if (signal?.aborted) {
 			return {
 				filledCount: 0,
@@ -985,7 +1005,7 @@ export async function fillForm(
 			} else {
 				const canonicalKey = adapter.resolveCanonicalKey(field);
 				if (canonicalKey) {
-					const repeaterIndex = adapter.resolveRepeaterIndex?.(field) ?? 0;
+					const repeaterIndex = adapter.resolveRepeaterIndex?.(field) ?? null;
 					const profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
 					if (profileVal !== null) {
 						valueToApply = profileVal;
@@ -1252,24 +1272,39 @@ export async function fillForm(
 			break;
 		}
 
-		const settleMs = delayRangeMs[0] > 0 ? Math.min(delayRangeMs[0], 100) : 0;
-		await sleep(settleMs, signal);
+		const rescanTimeoutMs = Math.max(0, options.rescanTimeoutMs ?? DEFAULT_RESCAN_TIMEOUT_MS);
+		const collectNewlyRevealed = (): DetectedField[] => {
+			const rescan = distillDom(doc, url, frameId);
+			const revealed: DetectedField[] = [];
+			for (const candidate of rescan.fields) {
+				const candidateEl = candidate.selector ? doc.querySelector(candidate.selector) : null;
+				if (!candidateEl || processedElements.has(candidateEl)) {
+					continue;
+				}
+				const effectiveField = fieldById.has(candidate.fieldId)
+					? { ...candidate, fieldId: `${candidate.fieldId}-p${pass + 1}` }
+					: candidate;
+				fieldById.set(effectiveField.fieldId, effectiveField);
+				revealed.push(effectiveField);
+			}
+			return revealed;
+		};
+
+		await Promise.resolve();
 		if (signal?.aborted) {
 			return finalizeResult(true);
 		}
 
-		const rescan = distillDom(doc, url, frameId);
-		const newlyRevealed: DetectedField[] = [];
-		for (const candidate of rescan.fields) {
-			const candidateEl = candidate.selector ? doc.querySelector(candidate.selector) : null;
-			if (!candidateEl || processedElements.has(candidateEl)) {
-				continue;
+		let newlyRevealed = collectNewlyRevealed();
+		const rescanDeadline = Date.now() + rescanTimeoutMs;
+		while (newlyRevealed.length === 0 && !signal?.aborted) {
+			const remaining = rescanDeadline - Date.now();
+			if (remaining <= 0) break;
+			await sleep(Math.min(DOM_POLL_INTERVAL_MS, remaining), signal);
+			if (signal?.aborted) {
+				return finalizeResult(true);
 			}
-			const effectiveField = fieldById.has(candidate.fieldId)
-				? { ...candidate, fieldId: `${candidate.fieldId}-p${pass + 1}` }
-				: candidate;
-			fieldById.set(effectiveField.fieldId, effectiveField);
-			newlyRevealed.push(effectiveField);
+			newlyRevealed = collectNewlyRevealed();
 		}
 
 		if (newlyRevealed.length === 0) {

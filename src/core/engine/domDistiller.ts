@@ -16,7 +16,7 @@ import { taleoAdapter } from "./adapters/taleo";
 import type { AtsAdapter } from "./adapters/types";
 import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
-import { isElementVisible } from "./domUtils";
+import { getWindow, isElementVisible } from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
 
 const ADAPTERS: readonly AtsAdapter[] = [
@@ -160,6 +160,76 @@ function isControlVisible(el: Element, isFileInput: boolean): boolean {
 		return isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false });
 	}
 	return isElementVisible(el, { checkAncestorVisibility: false });
+}
+
+const REQUIRED_LABEL_CLASS_RE = /(?:^|_)required(?:_|$)/i;
+
+function elementHasRequiredMarker(labelEl: Element): boolean {
+	for (const cls of Array.from(labelEl.classList)) {
+		if (REQUIRED_LABEL_CLASS_RE.test(cls)) {
+			return true;
+		}
+	}
+
+	const win = getWindow(labelEl);
+	if (typeof win.getComputedStyle === "function") {
+		try {
+			const afterContent = win.getComputedStyle(labelEl, "::after")?.content ?? "";
+			if (
+				afterContent &&
+				afterContent !== "none" &&
+				afterContent !== "normal" &&
+				afterContent.includes("*")
+			) {
+				return true;
+			}
+		} catch {
+			// Ignore getComputedStyle errors on pseudo-elements
+		}
+	}
+
+	return false;
+}
+
+function hasRequiredLabelIndicator(el: Element, doc: Document): boolean {
+	const candidates: Element[] = [];
+
+	const id = el.getAttribute("id");
+	if (id) {
+		const labelFor = doc.querySelector(`label[for="${escapeCssIdent(id)}"]`);
+		if (labelFor) candidates.push(labelFor);
+	}
+
+	const wrappingLabel = el.closest("label");
+	if (wrappingLabel) candidates.push(wrappingLabel);
+
+	const labelledBy = el.getAttribute("aria-labelledby");
+	if (labelledBy) {
+		for (const refId of labelledBy.split(/\s+/)) {
+			const refEl = refId ? doc.getElementById(refId) : null;
+			if (refEl) candidates.push(refEl);
+		}
+	}
+
+	const fieldsetLegend = el.closest("fieldset")?.querySelector("legend");
+	if (fieldsetLegend) candidates.push(fieldsetLegend);
+
+	const wrapper = el.closest(
+		".field, .application-field, .application-question, .ashby-application-form-field-entry, fieldset, [class*='field']",
+	);
+	if (wrapper) {
+		for (const labelEl of Array.from(
+			wrapper.querySelectorAll(
+				"label, legend, .application-label, [class*='label'], [class*='question-title']",
+			),
+		)) {
+			if (!labelEl.contains(el)) {
+				candidates.push(labelEl);
+			}
+		}
+	}
+
+	return candidates.some((candidate) => elementHasRequiredMarker(candidate));
 }
 
 function resolveFieldLabel(el: Element, doc: Document): string {
@@ -595,7 +665,10 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				groupName;
 
 			const normalizedLabel = normalizeLabel(fieldsetLegend);
-			const required = radios.some((r) => r.required || r.getAttribute("aria-required") === "true");
+			const required =
+				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
+				fieldsetLegend.includes("*") ||
+				hasRequiredLabelIndicator(el, doc);
 
 			counter += 1;
 			fields.push({
@@ -632,7 +705,8 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const required =
 			(el as HTMLInputElement).required ||
 			el.getAttribute("aria-required") === "true" ||
-			label.includes("*");
+			label.includes("*") ||
+			hasRequiredLabelIndicator(el, doc);
 
 		const maxLenAttr = el.getAttribute("maxlength");
 		const parsedMaxLen = maxLenAttr ? Number.parseInt(maxLenAttr, 10) : Number.NaN;

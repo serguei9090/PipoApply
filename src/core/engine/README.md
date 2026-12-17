@@ -32,7 +32,7 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
 - **Auto-Save Answer Tracking (`autoSaveAnswers.ts`)**
   - `autoSaveAnswers.ts:STANDARD_PROFILE_LABEL_RE`, `TrackedSessionAnswer`, `SessionAnswerTracker`, `mentionsCompany(text, company?)`, `isPasswordField(field, element?)`, `isStandardProfileField(field)`, `isAutoSaveEligibleField(field, answerValue, options?)`, `mapFieldKindToDictionaryFieldType(kind)`, `isSubmitButtonElement(target)`, `createSessionAnswerTracker()` — Tracks trusted user edits across multi-step SPA sessions, filters out standard profile/file/password/empty/company-specific answers, and drains eligible batch items on submit or confirmation.
 - **Wizard, Continuation & Confirmation Watchers (`mutationWatcher.ts`, `stepContinuation.ts`, `confirmationWatcher.ts`)**
-  - `mutationWatcher.ts:MutationWatcherHandle`, `computeFormStepSignature(root)`, `createMutationWatcher(root, onStepChange, debounceMs?)` — Tracks multi-step ATS wizard transitions via debounced `MutationObserver` on visible control signatures and step headers.
+  - `mutationWatcher.ts:MutationWatcherHandle`, `computeFormStepSignature(root)`, `createMutationWatcher(root, onStepChange, debounceMs?, options?)` — Tracks multi-step ATS wizard transitions via debounced `MutationObserver` on visible control signatures and step headers, with optional `isPaused` gating and `flushPending()` re-evaluation.
   - `stepContinuation.ts:StepContinuationFillCompleteInput`, `StepContinuationCheckInput`, `StepContinuationController`, `createStepContinuationController()` — Coordinates automatic continuation across Workday/multi-step wizard transitions.
   - `confirmationWatcher.ts:ConfirmationSignal`, `WatchForConfirmationOptions` (`debounceMs`, default `250`, and `isPaused` guard), `ConfirmationWatcherCleanup` (cleanup function with `.flushPending()`), `getVisibleText(root)`, `detectConfirmation(url, doc)`, `watchForConfirmation(doc, getUrl, onConfirmed, options?)` — Passively detects application submission confirmation via URL patterns, headings, or visible body text (only when no active form is present).
 - **Review Attention, Highlights, Undo & JD Scoring (`attention.ts`, `fieldHighlights.ts`, `fillUndo.ts`, `jdScorer.ts`)**
@@ -46,7 +46,7 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
 Not re-exported by `index.ts`; import directly from the defining module:
 
 - `humanFiller.ts:replaceOrAttachFile(input, fileData, signal?)` — Checks existing filename/container text, clicks a nearby remove button if a different file is attached, and delegates to `attachPdfFromBase64`.
-- `mutationWatcher.ts:StepChangeEvent`, `mutationWatcher.ts:StepSnapshot` — Step transition event and snapshot interfaces.
+- `mutationWatcher.ts:StepChangeEvent`, `mutationWatcher.ts:StepSnapshot`, `mutationWatcher.ts:MutationWatcherOptions` — Step transition event, snapshot, and watcher pause-options interfaces.
 - `comboboxFiller.ts:startsWithWholeWord`, `containsWholeWord`, `matchesWholeWord` — Whole-word matching helpers shared with `humanFiller.ts`.
 - `domUtils.ts:ElementVisibilityOptions`, `getWindow(node)`, `isElementVisible(el, options?)` — Shared window lookup and ancestor-aware visibility walk helpers.
 - `domDistiller.ts:normalizeLabel` — Re-export of `normalizeLabel.ts:normalizeLabel` for intra-engine callers.

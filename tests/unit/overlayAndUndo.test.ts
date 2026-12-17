@@ -217,11 +217,161 @@ describe("transient fill undo snapshots", () => {
 		expect((document.getElementById("spon_no") as HTMLInputElement).checked).toBe(false);
 
 		expect(undo.restoredCount).toBe(5);
+		expect(undo.restoredSelectors).toContain("#first_name");
+		expect(undo.restoredSelectors).not.toContain("#resume");
 		// File input cannot safely revert to a prior native value and is reported as skipped
 		if (result.undoSnapshots.some((s) => s.kind === "file")) {
 			expect(undo.skippedCount).toBe(1);
 			expect(undo.skippedLabels.length).toBe(1);
 		}
+	});
+
+	test("partial undo in initContentScript retains needsReview metadata for skipped non-undoable controls", async () => {
+		const { win, getClosedShadowRoot, cleanup } = setupOverlaySecurityDom(`
+			<form class="ashby-application-form-container">
+				<div class="ashby-application-form-field-entry">
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" />
+				</div>
+				<div class="ashby-application-form-field-entry">
+					<label for="custom_combo">Preferred Work Style</label>
+					<input id="custom_combo" role="combobox" aria-controls="style-listbox" type="text" />
+					<ul id="style-listbox" role="listbox">
+						<li role="option">Async Remote</li>
+						<li role="option">In Office</li>
+					</ul>
+				</div>
+			</form>
+		`);
+		overlaySecurityCleanup = cleanup;
+
+		const combo = win.document.getElementById("custom_combo") as unknown as HTMLInputElement;
+		for (const opt of Array.from(win.document.querySelectorAll('[role="option"]'))) {
+			opt.addEventListener("click", () => {
+				combo.value = opt.textContent?.trim() ?? "";
+			});
+		}
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: true }));
+		await localStore.setProfile(makeProfile());
+		await localStore.setDictionary({
+			schemaVersion: 2,
+			entries: [
+				{
+					id: "d-style",
+					normalizedLabel: "preferred work style question",
+					keywords: ["preferred", "work", "style"],
+					answerValue: "Async Remote",
+					fieldType: "combobox",
+					createdAt: "2026-12-15T00:00:00Z",
+					usageCount: 1,
+				},
+			],
+		});
+
+		const sentMessages: Array<{
+			type?: string;
+			summary?: { fields: Array<{ id: string; needsReview?: boolean }> };
+		}> = [];
+		let onMessageListener:
+			| ((msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean)
+			| null = null;
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async (msg: {
+					type?: string;
+					summary?: { fields: Array<{ id: string; needsReview?: boolean }> };
+				}) => {
+					sentMessages.push(msg);
+					return { ok: true };
+				},
+				onMessage: {
+					addListener: (
+						fn: (msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean,
+					) => {
+						onMessageListener = fn;
+					},
+					removeListener: () => {},
+				},
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+		await act(async () => {
+			initContentScript();
+			for (let i = 0; i < 6; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		// Trigger FILL_FRAME via runtime message
+		await act(async () => {
+			await new Promise<void>((resolve) => {
+				onMessageListener?.(
+					{
+						type: "FILL_FRAME",
+						frameId: 0,
+						variantId: null,
+						overwriteExisting: false,
+					},
+					{},
+					() => resolve(),
+				);
+			});
+		});
+
+		expect((win.document.getElementById("first_name") as unknown as HTMLInputElement).value).toBe(
+			"Ada",
+		);
+		expect(combo.value).toBe("Async Remote");
+
+		// Expand the overlay pill, then click Undo inside the closed Shadow DOM overlay
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		const shadow = getClosedShadowRoot(host);
+		const expandBtn = shadow?.querySelector<HTMLButtonElement>('button[aria-expanded="false"]');
+		if (expandBtn) {
+			await act(async () => {
+				const expandClick = new MouseEvent("click", { bubbles: true });
+				Object.defineProperty(expandClick, "isTrusted", { value: true });
+				expandBtn.dispatchEvent(expandClick);
+			});
+		}
+		const undoBtn = Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+			(btn) => btn.textContent?.includes("Undo"),
+		);
+		expect(undoBtn).toBeDefined();
+
+		await act(async () => {
+			const clickEvent = new MouseEvent("click", { bubbles: true });
+			Object.defineProperty(clickEvent, "isTrusted", { value: true });
+			undoBtn?.dispatchEvent(clickEvent);
+			for (let i = 0; i < 4; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		// Standard input reverted, combobox skipped, and latest SCAN_RESULT retains needsReview on skipped combobox
+		expect((win.document.getElementById("first_name") as unknown as HTMLInputElement).value).toBe(
+			"",
+		);
+		expect(combo.value).toBe("Async Remote");
+		const scanMessages = sentMessages.filter((m) => m.type === "SCAN_RESULT" && m.summary);
+		const latestScan = scanMessages[scanMessages.length - 1];
+		const comboField = latestScan?.summary?.fields.find((f) => f.id === "custom_combo");
+		expect(comboField?.needsReview).toBe(true);
 	});
 });
 

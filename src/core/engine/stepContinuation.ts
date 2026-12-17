@@ -27,7 +27,7 @@ export interface StepContinuationController<TRequest> {
 }
 
 /**
- * Tracks active multi-step autofill state for Workday SPA flows.
+ * Tracks active multi-step autofill state across SPA wizard flows.
  * Deduplicates filled step signatures and pauses on CAPTCHA, cancellation, or submission.
  */
 export function createStepContinuationController<TRequest>(): StepContinuationController<TRequest> {
@@ -53,24 +53,11 @@ export function createStepContinuationController<TRequest>(): StepContinuationCo
 
 		markStepFilled,
 
-		onFillComplete({
-			atsPlatform,
-			userInitiated,
-			request,
-			cancelled,
-			hasCaptcha,
-			preSignature,
-			postSignature,
-		}) {
+		onFillComplete({ userInitiated, request, cancelled, hasCaptcha, preSignature, postSignature }) {
 			markStepFilled(preSignature);
 			markStepFilled(postSignature);
 
 			if (cancelled || hasCaptcha) {
-				pause();
-				return;
-			}
-
-			if (atsPlatform !== "workday") {
 				pause();
 				return;
 			}

@@ -22,6 +22,7 @@ import { CandidateProfileSchema, ExtensionSettingsSchema } from "../../src/core/
 import { localStore } from "../../src/core/storage";
 import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
+import { extractJobKey } from "../../src/features/history/utils/historyDedup";
 import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
 
 async function flushMicrotasks() {
@@ -45,17 +46,58 @@ describe("originRegistry", () => {
 			"https://jobs.lever.co/acme/abc-123/apply",
 			"https://jobs.ashbyhq.com/acme/abc-123/application",
 			"https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Remote/Role_JR1/apply",
+			"https://acme.wd5.myworkdaysite.com/recruiting/acme/Careers/job/Remote/Role_JR1",
 			"https://careers-acme.icims.com/jobs/1234/engineer/job",
 			"https://jobs.smartrecruiters.com/Acme/743999-engineer",
 			"https://acme.bamboohr.com/careers/42",
 			"https://acme.taleo.net/careersection/ex/jobdetail.ftl?job=100",
 			"https://ats.rippling.com/acme/jobs/uuid-123",
+			"https://ats.eu.rippling.com/acme/jobs/uuid-123",
 			"https://apply.workable.com/acme/j/ABC123/apply/",
 		];
 		for (const url of urls) {
 			expect(isBuiltinAtsUrl(url)).toBe(true);
 		}
+		expect(isBuiltinAtsUrl("https://app.rippling.com/dashboard")).toBe(false);
 		expect(isBuiltinAtsUrl("https://careers.customcompany.com/jobs/1")).toBe(false);
+	});
+
+	it("keeps every built-in ATS pattern valid for Chrome MV3 and matches Workday/Rippling hosts in historyDedup", () => {
+		// Chrome match patterns allow '*' only as the entire host or leftmost subdomain label
+		for (const pattern of BUILTIN_ATS_MATCH_PATTERNS) {
+			const match = pattern.match(/^(\*|https?):\/\/([^/]+)\/\*$/);
+			expect(match).not.toBeNull();
+			const host = match?.[2] ?? "";
+			const labels = host.split(".");
+			for (let i = 1; i < labels.length; i += 1) {
+				expect(labels[i]).not.toContain("*");
+			}
+		}
+
+		expect(
+			extractJobKey(
+				"https://acme.wd5.myworkdaysite.com/recruiting/acme/External/job/Remote/Role_JR-42",
+			),
+		).toEqual({
+			atsPlatform: "workday",
+			jobKey: "workday:acme.wd5.myworkdaysite.com/role_jr-42",
+		});
+
+		expect(extractJobKey("https://ats.eu.rippling.com/acme/jobs/uuid-999")).toEqual({
+			atsPlatform: "rippling",
+			jobKey: "rippling:acme/uuid-999",
+		});
+
+		expect(extractJobKey("https://ats.rippling.com/en-US/acme/jobs/uuid-100")).toEqual({
+			atsPlatform: "rippling",
+			jobKey: "rippling:acme/uuid-100",
+		});
+
+		// Non-ATS Rippling hosts must not match as Rippling ATS
+		expect(extractJobKey("https://app.rippling.com/acme/jobs/uuid-100")).toEqual({
+			atsPlatform: "custom",
+			jobKey: "",
+		});
 	});
 
 	it("filters out myworkdayjobs.com, all built-in ATS patterns, and all 6 AI origins from custom domains", () => {
