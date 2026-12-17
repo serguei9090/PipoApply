@@ -3,7 +3,7 @@
 ## Overview
 Two-tier shared UI component library for PipoApply:
 - `./ui/README.md` — Domain-agnostic accessible primitives (`Badge`, `Button`, `Card`, `Input`, `Modal`, `Select`, `Switch`, `Textarea`, `Toast`).
-- `./common/README.md` — Reusable cross-cutting composites (`ConfirmDialog`, `DataTable`, `EmptyState`, `PageHeader`, `StatusPill`) and document theme utilities (`theme.ts`).
+- `./common/README.md` — Reusable cross-cutting composites (`ConfirmDialog`, `DataTable`, `EmptyState`, `PageHeader`, `StatusPill`) and document theme utilities (`common/theme.ts`).
 
 ## Interface
 Subtree entry points:
