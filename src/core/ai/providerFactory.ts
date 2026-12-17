@@ -265,6 +265,41 @@ function formatHttpErrorMessage(provider: string, status: number, detail: string
 	return `${label} returned an error (${status})${detail ? `: ${detail}` : ". Check your AI Providers settings and try again."}`;
 }
 
+async function assertOkResponse(res: Response, provider: string): Promise<void> {
+	if (res.ok) return;
+	if (res.status === 403 && provider === "ollama") {
+		throw new AiProviderError(
+			"OLLAMA_CORS_ERROR",
+			"Ollama blocked the extension origin (HTTP 403). Restart Ollama with OLLAMA_ORIGINS=chrome-extension://* (or OLLAMA_ORIGINS=*) enabled.",
+			403,
+		);
+	}
+	const detail = await readErrorBody(res);
+	throw new AiProviderError(
+		"HTTP_ERROR",
+		formatHttpErrorMessage(provider, res.status, detail),
+		res.status,
+	);
+}
+
+function buildAnthropicHeaders(apiKey: string, includeContentType = false): Record<string, string> {
+	const headers: Record<string, string> = {
+		"x-api-key": apiKey,
+		"anthropic-version": "2023-06-01",
+		"anthropic-dangerous-direct-browser-access": "true",
+	};
+	if (includeContentType) {
+		headers["Content-Type"] = "application/json";
+	}
+	return headers;
+}
+
+function extractModelIds(payload: { data?: Array<{ id?: string }> }, limit?: number): string[] {
+	const ids = (payload.data ?? []).map((m) => m.id ?? "").filter(Boolean);
+	const bounded = limit !== undefined ? ids.slice(0, limit) : ids;
+	return bounded.sort();
+}
+
 async function fetchWithTimeout(
 	fetchFn: FetchLike,
 	input: string | URL | Request,
@@ -352,26 +387,14 @@ async function executeAnthropicRequest(
 		config.endpoint,
 		{
 			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				"x-api-key": config.apiKey,
-				"anthropic-version": "2023-06-01",
-				"anthropic-dangerous-direct-browser-access": "true",
-			},
+			headers: buildAnthropicHeaders(config.apiKey, true),
 			body: JSON.stringify(body),
 		},
 		timeoutMs,
 		"anthropic",
 	);
 
-	if (!res.ok) {
-		const detail = await readErrorBody(res);
-		throw new AiProviderError(
-			"HTTP_ERROR",
-			formatHttpErrorMessage("anthropic", res.status, detail),
-			res.status,
-		);
-	}
+	await assertOkResponse(res, "anthropic");
 
 	const payload = (await res.json()) as {
 		content?: Array<{ type?: string; text?: string }>;
@@ -433,21 +456,7 @@ async function executeOpenAiCompatRequest(
 		config.provider,
 	);
 
-	if (!res.ok) {
-		if (res.status === 403 && config.provider === "ollama") {
-			throw new AiProviderError(
-				"OLLAMA_CORS_ERROR",
-				"Ollama blocked the extension origin (HTTP 403). Restart Ollama with OLLAMA_ORIGINS=chrome-extension://* (or OLLAMA_ORIGINS=*) enabled.",
-				403,
-			);
-		}
-		const detail = await readErrorBody(res);
-		throw new AiProviderError(
-			"HTTP_ERROR",
-			formatHttpErrorMessage(config.provider, res.status, detail),
-			res.status,
-		);
-	}
+	await assertOkResponse(res, config.provider);
 
 	const payload = (await res.json()) as {
 		choices?: Array<{ message?: { content?: string | null } }>;
@@ -575,14 +584,7 @@ export async function fetchAvailableModels(
 		if (provider === "gemini") {
 			const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(config.apiKey)}`;
 			const res = await fetchWithTimeout(fetchFn, url, { method: "GET" }, timeoutMs, provider);
-			if (!res.ok) {
-				const errText = await readErrorBody(res);
-				throw new AiProviderError(
-					"HTTP_ERROR",
-					formatHttpErrorMessage(provider, res.status, errText),
-					res.status,
-				);
-			}
+			await assertOkResponse(res, provider);
 			const payload = (await res.json()) as {
 				models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
 			};
@@ -619,21 +621,7 @@ export async function fetchAvailableModels(
 				timeoutMs,
 				provider,
 			);
-			if (res.status === 403) {
-				throw new AiProviderError(
-					"OLLAMA_CORS_ERROR",
-					'Ollama rejected the extension origin (HTTP 403). Set OLLAMA_ORIGINS="chrome-extension://*" and restart Ollama.',
-					403,
-				);
-			}
-			if (!res.ok) {
-				const errText = await readErrorBody(res);
-				throw new AiProviderError(
-					"HTTP_ERROR",
-					formatHttpErrorMessage(provider, res.status, errText),
-					res.status,
-				);
-			}
+			await assertOkResponse(res, provider);
 			const payload = (await res.json()) as { models?: Array<{ name?: string }> };
 			const models = (payload.models ?? [])
 				.map((m) => m.name ?? "")
@@ -654,28 +642,14 @@ export async function fetchAvailableModels(
 				"https://api.anthropic.com/v1/models",
 				{
 					method: "GET",
-					headers: {
-						"x-api-key": config.apiKey,
-						"anthropic-version": "2023-06-01",
-						"anthropic-dangerous-direct-browser-access": "true",
-					},
+					headers: buildAnthropicHeaders(config.apiKey),
 				},
 				timeoutMs,
 				provider,
 			);
-			if (!res.ok) {
-				const errText = await readErrorBody(res);
-				throw new AiProviderError(
-					"HTTP_ERROR",
-					formatHttpErrorMessage(provider, res.status, errText),
-					res.status,
-				);
-			}
+			await assertOkResponse(res, provider);
 			const payload = (await res.json()) as { data?: Array<{ id?: string }> };
-			const models = (payload.data ?? [])
-				.map((m) => m.id ?? "")
-				.filter(Boolean)
-				.sort();
+			const models = extractModelIds(payload);
 			return {
 				ok: true,
 				provider,
@@ -696,14 +670,7 @@ export async function fetchAvailableModels(
 				timeoutMs,
 				provider,
 			);
-			if (!keyRes.ok) {
-				const errText = await readErrorBody(keyRes);
-				throw new AiProviderError(
-					"HTTP_ERROR",
-					formatHttpErrorMessage(provider, keyRes.status, errText),
-					keyRes.status,
-				);
-			}
+			await assertOkResponse(keyRes, provider);
 			const modelsRes = await fetchWithTimeout(
 				fetchFn,
 				"https://openrouter.ai/api/v1/models",
@@ -717,11 +684,7 @@ export async function fetchAvailableModels(
 			const payload = modelsRes.ok
 				? ((await modelsRes.json()) as { data?: Array<{ id?: string }> })
 				: { data: [] };
-			const models = (payload.data ?? [])
-				.map((m) => m.id ?? "")
-				.filter(Boolean)
-				.slice(0, 150)
-				.sort();
+			const models = extractModelIds(payload, 150);
 			return {
 				ok: true,
 				provider,
@@ -745,19 +708,9 @@ export async function fetchAvailableModels(
 			timeoutMs,
 			provider,
 		);
-		if (!res.ok) {
-			const errText = await readErrorBody(res);
-			throw new AiProviderError(
-				"HTTP_ERROR",
-				formatHttpErrorMessage(provider, res.status, errText),
-				res.status,
-			);
-		}
+		await assertOkResponse(res, provider);
 		const payload = (await res.json()) as { data?: Array<{ id?: string }> };
-		const models = (payload.data ?? [])
-			.map((m) => m.id ?? "")
-			.filter(Boolean)
-			.sort();
+		const models = extractModelIds(payload);
 		return {
 			ok: true,
 			provider,
