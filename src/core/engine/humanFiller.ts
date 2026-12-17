@@ -331,6 +331,12 @@ export function resolveProfileValue(
 			return resolveNonEmptyString(p.email);
 		case "phone":
 			return resolveNonEmptyString(p.phone);
+		case "phoneCountryCode":
+			return resolveNonEmptyString(p.phoneCountryCode);
+		case "pronouns":
+			return resolveNonEmptyString(p.pronouns);
+		case "streetAddress":
+			return resolveNonEmptyString(p.streetAddress);
 		case "location": {
 			const structured = [p.city.trim(), p.state.trim(), p.country.trim()]
 				.filter(Boolean)
@@ -390,6 +396,8 @@ export function resolveProfileValue(
 			return edu ? resolveNonEmptyString(edu.fieldOfStudy) : null;
 		case "gender":
 			return resolveNonEmptyString(eeo.gender);
+		case "hispanicLatino":
+			return resolveNonEmptyString(eeo.hispanicLatino);
 		case "raceEthnicity":
 			return resolveNonEmptyString(eeo.raceEthnicity);
 		case "veteranStatus":
