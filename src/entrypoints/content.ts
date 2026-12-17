@@ -124,6 +124,12 @@ export function initContentScript(): void {
 	if (window.__PIPOAPPLY_CONTENT_INITIALIZED__) return;
 	window.__PIPOAPPLY_CONTENT_INITIALIZED__ = true;
 
+	const contentWindow = window;
+	const contentDocument = document;
+	const getCurrentUrl = (): string =>
+		contentDocument.defaultView?.location?.href ??
+		(typeof window !== "undefined" ? window.location.href : "");
+
 	let activeAbortController: AbortController | null = null;
 	let lastScannedFields: DetectedField[] = [];
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
@@ -499,6 +505,7 @@ export function initContentScript(): void {
 		}
 		scanPushTimer = window.setTimeout(() => {
 			scanPushTimer = null;
+			if (typeof window === "undefined" || window !== contentWindow) return;
 			pushScanToSidePanel();
 		}, SCAN_PUSH_DEBOUNCE_MS);
 	};
@@ -506,6 +513,7 @@ export function initContentScript(): void {
 	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
 	if (document.body) {
 		createMutationWatcher(document.body, (event) => {
+			if (typeof window === "undefined" || window !== contentWindow) return;
 			schedulePushScan();
 			const gate = detectCaptchaOrLoginWall(document);
 			const nextRequest = stepContinuation.shouldContinue({
@@ -549,19 +557,22 @@ export function initContentScript(): void {
 
 	// Passive confirmation detector: upgrades filled -> submitted on explicit confirmation signals
 	const stopConfirmationWatcher = watchForConfirmation(
-		document,
-		() => window.location.href,
+		contentDocument,
+		getCurrentUrl,
 		() => {
+			if (typeof window === "undefined" || window !== contentWindow) return;
 			stepContinuation.pause();
 			flushAutoSaveAnswers();
 			const msg: UpdateApplicationStatusMessage = {
 				type: "UPDATE_APPLICATION_STATUS",
-				url: window.location.href,
+				url: getCurrentUrl(),
 				status: "submitted",
 			};
-			void chrome.runtime.sendMessage(msg).catch(() => {
-				// Ignore if background is unavailable.
-			});
+			if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+				void chrome.runtime.sendMessage(msg).catch(() => {
+					// Ignore if background is unavailable.
+				});
+			}
 		},
 		{ isPaused: () => isFilling },
 	);
