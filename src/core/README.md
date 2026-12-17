@@ -2,7 +2,7 @@
 
 ## Overview
 
-Core domain layer for the PipoApply Chrome extension. Contains all runtime-agnostic business logic: Zod data contracts, local-first storage, typed extension messaging, deterministic ATS DOM scanning and form filling, sequential tab-queue orchestration, and BYOK AI integration.
+Core domain layer for the PipoApply Chrome extension. Contains all runtime-agnostic business logic: Zod data contracts, local-first storage, typed extension messaging, deterministic ATS DOM scanning and form filling, sequential tab-queue orchestration, BYOK AI integration, install-time onboarding handling, host-origin & dynamic script management, and profile readiness scoring.
 
 ### Submodules
 
@@ -14,12 +14,15 @@ Core domain layer for the PipoApply Chrome extension. Contains all runtime-agnos
 | [./engine/README.md](./engine/README.md) | ATS DOM distillation, 3-tier dictionary matching, framework-safe form & combobox filling, wizard step mutation watching, confirmation detection, and [ATS adapters](./engine/adapters/README.md). |
 | [./queue/README.md](./queue/README.md) | MV3-resilient sequential tab-queue engine and single-writer background orchestrator using Chrome Tab Groups, randomized `chrome.alarms` cooldowns, per-tab timeout alarms, and toolbar badge counters. |
 | [./ai/README.md](./ai/README.md) | BYOK multi-provider LLM client (OpenAI-compatible & Anthropic), EEO-sanitized prompt builders, exponential backoff retries, and resilient JSON extraction. |
+| [./onboarding/README.md](./onboarding/README.md) | Extension install/update lifecycle handler (`handleExtensionInstalled`) for first-run onboarding initialization and silent storage migration. |
+| [./permissions/README.md](./permissions/README.md) | Built-in ATS portal and required AI origin registry (`originRegistry.json`, `originRegistry.ts`) plus idempotent `chrome.scripting` dynamic content script management (`dynamicScripts.ts`). |
+| [./profile/README.md](./profile/README.md) | Pure weighted 5-section Profile Strength scoring and `canFillPage` autofill readiness gate (`calculateProfileStrength`). |
 
 For end-to-end single-writer queue wiring across UI and background surfaces, see [../features/queue/README.md](../features/queue/README.md) and [../entrypoints/README.md](../entrypoints/README.md).
 
 ## Interface
 
-Each submodule exposes a barrel `index.ts` (or `protocol.ts` for `messaging`) re-exporting its public API:
+Each submodule exposes a barrel `index.ts` or direct module entrypoints (`protocol.ts`, `installHandler.ts`, `originRegistry.ts`, `dynamicScripts.ts`, `profileStrength.ts`) for its public API:
 
 - `schema/index.ts` — `SCHEMA_VERSION`, `CandidateProfileSchema`, `DictionaryStoreSchema`, `DetectedFieldSchema`, `FrameScanSummarySchema`, `HistoryStoreSchema`, `QueueStateSchema`, `ExtensionSettingsSchema`, and all inferred types.
 - `storage/index.ts` — `localStore`, `createLocalStore`, `createMemoryStorageBackend`, `migrateStorageValue`, `blobVault`, `createIndexedDbBlobVault`, `createMemoryBlobVault`, `encodeBytesToBase64Chunks`, `decodeBase64ChunksToBytes`, `exportBackupJson`, `importBackupJson`.
@@ -27,6 +30,9 @@ Each submodule exposes a barrel `index.ts` (or `protocol.ts` for `messaging`) re
 - `engine/index.ts` — `normalizeLabel`, `distillDom`, `detectAdapter`, `detectCaptchaOrLoginWall`, `readComboboxValue`, `readFieldValue`, `readRadioGroupValue`, `matchDictionaryEntry`, `fillForm`, `fillCombobox`, `setNativeValue`, `attachPdfFromBase64`, `createMutationWatcher`, `createStepContinuationController`, `detectConfirmation`, `getVisibleText`, `watchForConfirmation`, `WatchForConfirmationOptions`, `ConfirmationWatcherCleanup`, attention/highlight/undo/JD-scoring helpers, and all ATS adapters (`greenhouseAdapter`, `leverAdapter`, `ashbyAdapter`, `workdayAdapter`, `icimsAdapter`, `smartrecruitersAdapter`, `bamboohrAdapter`, `taleoAdapter`, `ripplingAdapter`, `workableAdapter`, `genericAdapter`). Module-local symbols (`replaceOrAttachFile`, `StepChangeEvent`, `StepSnapshot`, `comboboxFiller.ts` whole-word matchers, and `domUtils.ts` visibility helpers) are imported directly from their defining modules.
 - `queue/index.ts` — `createTabQueueEngine`, `createBackgroundQueueOrchestrator`, `computeCooldownMs`, `QUEUE_ALARM_NAME`, `QUEUE_TIMEOUT_ALARM_NAME`, `DEFAULT_TAB_TIMEOUT_MS`, `QUEUE_TAB_GROUP_TITLE`, `QUEUE_TAB_GROUP_COLOR`.
 - `ai/index.ts` — `chatCompletion`, `structuredCompletion`, `testConnection`, `fetchAvailableModels`, `resolveProviderConfig`, `withRetry`, `AiProviderError`, `buildResumeParseMessages`, `buildFieldDraftMessages`, `cleanAndParseJson`, `parseJsonWithSchema`.
+- `onboarding/installHandler.ts` — `InstallHandlerDeps`, `handleExtensionInstalled`.
+- `permissions/originRegistry.ts` & `permissions/dynamicScripts.ts` — `BUILTIN_ATS_PORTALS`, `REQUIRED_AI_ORIGINS`, `MANIFEST_REQUIRED_HOST_PERMISSIONS`, `isBuiltinAtsHostname`, `isBuiltinAtsUrl`, `normalizeOriginPattern`, `isManifestDeclaredOrigin`, `filterCustomGrantedOrigins`, `buildDynamicScriptId`, `registerCustomOriginScript`, `unregisterCustomOriginScript`, `syncCustomOriginContentScripts`.
+- `profile/profileStrength.ts` — `ProfileStrengthSectionId`, `ProfileStrengthTargetSection`, `ProfileStrengthSection`, `ProfileStrengthResult`, `calculateProfileStrength`.
 
 ## Invariants
 
@@ -37,7 +43,7 @@ Each submodule exposes a barrel `index.ts` (or `protocol.ts` for `messaging`) re
 ## Side Effects
 
 - **DOM & Observers:** `src/core/engine` mutates form inputs, attaches files, dispatches synthetic events, and registers `MutationObserver` / `setTimeout` handles.
-- **Browser Storage & APIs:** `src/core/storage` reads/writes `chrome.storage.local` and IndexedDB (`pipoapply-vault`); `src/core/queue` manages `chrome.tabs`, `chrome.tabGroups`, `chrome.alarms`, and `chrome.action` badges.
+- **Browser Storage & APIs:** `src/core/storage` reads/writes `chrome.storage.local` and IndexedDB (`pipoapply-vault`); `src/core/queue` manages `chrome.tabs`, `chrome.tabGroups`, `chrome.alarms`, and `chrome.action` badges; `src/core/onboarding` opens `dashboard.html#onboarding` via `chrome.tabs.create` on fresh installs; `src/core/permissions` reads `chrome.permissions` and registers/unregisters dynamic content scripts via `chrome.scripting`.
 - **Network:** `src/core/ai` performs outbound `fetch` requests to user-configured LLM endpoints.
 
 ## Verification

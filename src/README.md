@@ -9,9 +9,9 @@
 | Subsystem | Contract | Role |
 | :--- | :--- | :--- |
 | `components/` | [components/README.md](./components/README.md) | Layer 1 accessible UI primitives (`ui/`) and Layer 2 shared composites (`common/`). |
-| `core/` | [core/README.md](./core/README.md) | Zod schemas, local storage & IndexedDB blob vault, MV3 messaging protocol, ATS autofill engine, direct-fetch AI providers, and Tab Queue engine. |
+| `core/` | [core/README.md](./core/README.md) | Zod schemas, local storage & IndexedDB blob vault, MV3 messaging protocol, ATS autofill engine, direct-fetch AI providers, Tab Queue engine, onboarding install handler, origin/dynamic-script permissions, and profile readiness scoring. |
 | `entrypoints/` | [entrypoints/README.md](./entrypoints/README.md) | MV3 runtime entrypoints (`background.ts`, `content.ts`, `contentOverlay.tsx`, `sidepanel/`, `dashboard/`). |
-| `features/` | [features/README.md](./features/README.md) | Layer 3 domain views and utilities (`ai`, `dictionary`, `history`, `permissions`, `profile`, `queue`, `settings`, `vault`). |
+| `features/` | [features/README.md](./features/README.md) | Layer 3 domain views and utilities (`ai`, `dictionary`, `history`, `onboarding`, `permissions`, `profile`, `queue`, `settings`, `vault`). |
 | `styles/` | [styles/README.md](./styles/README.md) | Single-source design tokens (`tokens.css`) for light/dark themes, Shadow DOM `:host` styling, and Tailwind v4 `@theme` bindings. |
 
 ## Invariants
