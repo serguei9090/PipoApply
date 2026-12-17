@@ -29,15 +29,25 @@ export type CanonicalFieldKey =
 	| "referredBy"
 	| "currentCompany"
 	| "currentTitle"
+	| "experienceLocation"
+	| "experienceStartDate"
+	| "experienceEndDate"
+	| "experienceCurrent"
+	| "experienceDescription"
 	| "school"
 	| "degree"
 	| "fieldOfStudy"
+	| "educationStartDate"
+	| "educationEndDate"
+	| "gpa"
 	| "gender"
 	| "raceEthnicity"
 	| "veteranStatus"
 	| "disabilityStatus"
 	| "sexualOrientation"
 	| "resumeFile";
+
+export type DateSegment = "month" | "day" | "year";
 
 export const MAX_JOB_DESCRIPTION_CHARS = 8_000;
 
@@ -58,8 +68,9 @@ export interface AtsAdapter {
 	readonly platform: AtsPlatform;
 	matches(url: string, doc: Document): boolean;
 	extractMetadata(url: string, doc: Document): PageMetadata;
-	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null;
-	resolveRepeaterIndex?(field: FieldIdentity): number | null;
+	resolveCanonicalKey(field: FieldIdentity, element?: Element | null): CanonicalFieldKey | null;
+	resolveRepeaterIndex?(field: FieldIdentity, element?: Element | null): number | null;
+	resolveDateSegment?(field: FieldIdentity, element?: Element | null): DateSegment | null;
 	getCanonicalAliases?(key: CanonicalFieldKey): string[];
 	isReactSelect?(el: Element): boolean;
 }
@@ -116,9 +127,41 @@ export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
 	referredBy: ["referred by", "who referred you", "employee referral", "referrer name"],
 	currentCompany: ["current company", "current employer", "company", "organization"],
 	currentTitle: ["current title", "current role", "job title"],
+	experienceLocation: ["role location", "work location", "job location", "company location"],
+	experienceStartDate: ["experience start date", "employment start date", "from date", "from"],
+	experienceEndDate: ["experience end date", "employment end date", "to date", "to"],
+	experienceCurrent: [
+		"i currently work here",
+		"currently work here",
+		"current role",
+		"currently employed here",
+	],
+	experienceDescription: [
+		"role description",
+		"job description",
+		"responsibilities",
+		"work description",
+	],
 	school: ["school", "university", "college", "institution"],
 	degree: ["degree", "highest degree", "education level"],
 	fieldOfStudy: ["discipline", "major", "field of study"],
+	educationStartDate: [
+		"education start date",
+		"from year",
+		"start year",
+		"first year attended",
+		"attendance start date",
+	],
+	educationEndDate: [
+		"education end date",
+		"graduation date",
+		"graduation year",
+		"expected graduation",
+		"last year attended",
+		"to year",
+		"end year",
+	],
+	gpa: ["gpa", "grade point average", "overall result", "cumulative gpa"],
 	gender: ["gender", "gender identity"],
 	raceEthnicity: ["race", "ethnicity", "race ethnicity"],
 	veteranStatus: ["veteran status", "protected veteran"],

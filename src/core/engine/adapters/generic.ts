@@ -152,8 +152,54 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		pattern:
 			/\b(referred[\s_-]*by|who[\s_-]*referred[\s_-]*you|referrer[\s_-]*name|employee[\s_-]*referral)\b/i,
 	},
+	{
+		key: "experienceCurrent",
+		pattern:
+			/\b(i[\s_-]*currently[\s_-]*work[\s_-]*here|currently[\s_-]*work[\s_-]*here|current[\s_-]*(?:role|position)|currently[\s_-]*employed[\s_-]*here)\b/i,
+		kinds: BOOLEAN_CHOICE_KINDS,
+	},
 	{ key: "currentCompany", pattern: /\b(current[\s_-]*(company|employer)|^org$|organization)\b/i },
 	{ key: "currentTitle", pattern: /\b(current[\s_-]*(title|role)|job[\s_-]*title)\b/i },
+	{
+		key: "experienceLocation",
+		pattern: /\b((?:role|work|job|company|employment)[\s_-]*location)\b/i,
+		exclude: /\b(prefer|relocat|remote|hybrid|onsite)\b/i,
+	},
+	{
+		key: "experienceStartDate",
+		pattern: /\b((?:experience|employment|work|role|job)[\s_-]*start[\s_-]*date)\b/i,
+		kinds: ["date", "text", "number", "select", "combobox"],
+		exclude: /\b(earliest|available|availab|notice)\b/i,
+	},
+	{
+		key: "experienceEndDate",
+		pattern: /\b((?:experience|employment|work|role|job)[\s_-]*end[\s_-]*date)\b/i,
+		kinds: ["date", "text", "number", "select", "combobox"],
+	},
+	{
+		key: "experienceDescription",
+		pattern:
+			/\b((?:role|job|work|position|experience)[\s_-]*description|responsibilities|key[\s_-]*achievements)\b/i,
+		kinds: ["textarea", "text"],
+		exclude: /\b(cover[\s_-]*letter|why[\s_-]*(?:do[\s_-]*you|are[\s_-]*you))\b/i,
+	},
+	{
+		key: "educationStartDate",
+		pattern:
+			/\b((?:education|school|university|college|attendance)[\s_-]*start[\s_-]*(?:date|year)|first[\s_-]*year[\s_-]*attended)\b/i,
+		kinds: ["date", "text", "number", "select", "combobox"],
+	},
+	{
+		key: "educationEndDate",
+		pattern:
+			/\b((?:education|school|university|college|attendance)[\s_-]*end[\s_-]*(?:date|year)|(?:expected[\s_-]*)?graduation[\s_-]*(?:date|year)|last[\s_-]*year[\s_-]*attended)\b/i,
+		kinds: ["date", "text", "number", "select", "combobox"],
+	},
+	{
+		key: "gpa",
+		pattern: /\b(gpa|grade[\s_-]*point[\s_-]*average|overall[\s_-]*result)\b/i,
+		kinds: ["text", "number"],
+	},
 	{
 		key: "school",
 		pattern: /\b(school|university|college|institution)\b/i,

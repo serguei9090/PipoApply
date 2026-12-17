@@ -38,6 +38,7 @@ export { taleoAdapter } from "./adapters/taleo";
 export { workableAdapter } from "./adapters/workable";
 export {
 	resolveWorkdayAutomationId,
+	resolveWorkdayDateSegment,
 	resolveWorkdayRepeaterIndex,
 	workdayAdapter,
 } from "./adapters/workday";
@@ -45,6 +46,7 @@ export {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
 	type CanonicalFieldKey,
+	type DateSegment,
 	type FieldIdentity,
 	MAX_JOB_DESCRIPTION_CHARS,
 	type PageMetadata,
@@ -121,6 +123,9 @@ export {
 	type FillFormResult,
 	type FillProgressEvent,
 	fillForm,
+	formatDateForField,
+	type ParsedProfileDate,
+	parseProfileDate,
 	type ResumeFilePayload,
 	resolveProfileValue,
 	setNativeValue,
@@ -135,6 +140,7 @@ export {
 } from "./mutationWatcher";
 export { normalizeLabel } from "./normalizeLabel";
 export {
+	MULTI_STEP_ATS_PLATFORMS,
 	createStepContinuationController,
 	type StepContinuationCheckInput,
 	type StepContinuationController,
