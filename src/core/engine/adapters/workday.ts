@@ -90,7 +90,6 @@ const WORKDAY_AUTOMATION_MAP: Record<string, CanonicalFieldKey> = {
 	gender: "gender",
 	genderdropdown: "gender",
 	ethnicitydropdown: "raceEthnicity",
-	hispanicorlatino: "raceEthnicity",
 	raceethnicity: "raceEthnicity",
 	veteranstatus: "veteranStatus",
 	disabilitystatus: "disabilityStatus",

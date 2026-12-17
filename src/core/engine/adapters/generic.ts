@@ -38,30 +38,93 @@ interface HeuristicRule {
 	key: CanonicalFieldKey;
 	pattern: RegExp;
 	kinds?: ReadonlyArray<FieldIdentity["kind"]>;
+	exclude?: RegExp;
+	guard?: (combinedText: string, field: FieldIdentity) => boolean;
 }
+
+const BOOLEAN_CHOICE_KINDS: ReadonlyArray<FieldIdentity["kind"]> = [
+	"select",
+	"combobox",
+	"radio",
+	"checkbox",
+];
+
+const CONTACT_MODIFIER_EXCLUSION_RE =
+	/\b(country[\s_-]*code|device[\s_-]*type|extension|phone[\s_-]*ext|referrer|emergency|reference)\b/i;
+
+const SCHOOL_MODIFIER_EXCLUSION_RE = /\bhigh[\s_-]*school\b/i;
+
+const NON_US_COUNTRY_RE =
+	/\b(united\s+kingdom|u\.?\s*k\.?|great\s+britain|britain|england|scotland|wales|canada|canadian|australia|australian|new\s+zealand|european\s+union|eu|eea|germany|german|france|french|ireland|irish|netherlands|dutch|spain|spanish|italy|italian|portugal|sweden|swedish|norway|denmark|finland|switzerland|swiss|austria|belgium|poland|czechia|czech\s+republic|romania|ukraine|israel|india|singapore|japan|japanese|south\s+korea|korea|china|hong\s+kong|taiwan|philippines|mexico|brazil|argentina|colombia|chile|united\s+arab\s+emirates|uae|saudi\s+arabia|south\s+africa|nigeria)\b/i;
+
+const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE = /\bwithout\b[^.?!]*\b(sponsorship|visa)\b/i;
+
+const PURE_REQUIRE_SPONSORSHIP_RE = /\brequire(?:s|d|ing)?\b[^.?!]*\b(sponsorship|visa)\b/i;
 
 const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{ key: "resumeFile", pattern: /\b(resume|cv|curriculum\s+vitae)\b/i, kinds: ["file"] },
-	{ key: "preferredName", pattern: /\b(preferred[\s_-]*(first[\s_-]*)?name|nickname)\b/i },
-	{ key: "firstName", pattern: /\b(first[\s_-]*name|given[\s_-]*name|fname)\b/i },
-	{ key: "lastName", pattern: /\b(last[\s_-]*name|family[\s_-]*name|surname|lname)\b/i },
-	{ key: "fullName", pattern: /^(full[\s_-]*name|your[\s_-]*name|legal[\s_-]*name|name)$/i },
-	{ key: "email", pattern: /\b(e[\s_-]*mail|email[\s_-]*address)\b/i },
-	{ key: "phone", pattern: /\b(phone|mobile|telephone|cell)\b/i },
+	{
+		key: "preferredName",
+		pattern: /\b(preferred[\s_-]*(first[\s_-]*)?name|nickname)\b/i,
+		kinds: ["text"],
+		exclude: CONTACT_MODIFIER_EXCLUSION_RE,
+	},
+	{
+		key: "firstName",
+		pattern: /\b(first[\s_-]*name|given[\s_-]*name|fname)\b/i,
+		kinds: ["text"],
+		exclude: CONTACT_MODIFIER_EXCLUSION_RE,
+	},
+	{
+		key: "lastName",
+		pattern: /\b(last[\s_-]*name|family[\s_-]*name|surname|lname)\b/i,
+		kinds: ["text"],
+		exclude: CONTACT_MODIFIER_EXCLUSION_RE,
+	},
+	{
+		key: "fullName",
+		pattern: /^(full[\s_-]*name|your[\s_-]*name|legal[\s_-]*name|name)$/i,
+		kinds: ["text"],
+		exclude: CONTACT_MODIFIER_EXCLUSION_RE,
+	},
+	{
+		key: "email",
+		pattern: /\b(e[\s_-]*mail|email[\s_-]*address)\b/i,
+		kinds: ["email", "text"],
+		exclude: CONTACT_MODIFIER_EXCLUSION_RE,
+	},
+	{
+		key: "phone",
+		pattern: /\b(phone|mobile|telephone|cell)\b/i,
+		kinds: ["tel", "text", "number"],
+		exclude: CONTACT_MODIFIER_EXCLUSION_RE,
+	},
 	{ key: "linkedinUrl", pattern: /\blinked[\s_-]*in\b/i },
 	{ key: "githubUrl", pattern: /\bgit[\s_-]*hub\b/i },
 	{ key: "portfolioUrl", pattern: /\bportfolio\b/i },
 	{ key: "websiteUrl", pattern: /\b(website|personal[\s_-]*site|homepage|other[\s_-]*url)\b/i },
 	{
-		key: "requiresSponsorship",
-		pattern: /\b(sponsorship|require[\s_-]*visa|h[\s-]*1b)\b/i,
+		key: "visaStatus",
+		pattern:
+			/\b(visa[\s_-]*status|immigration[\s_-]*status|(?:work[\s_-]*)?authorization[\s_-]*status)\b/i,
+		exclude: /\bsponsorship\b/i,
 	},
 	{
 		key: "authorizedInUS",
 		pattern:
 			/\b(authorized[\s_-]*to[\s_-]*work|work[\s_-]*authorization|legally[\s_-]*authorized|eligible[\s_-]*to[\s_-]*work)\b/i,
+		kinds: BOOLEAN_CHOICE_KINDS,
+		exclude: NON_US_COUNTRY_RE,
+		guard: (combinedText) =>
+			COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText) ||
+			!PURE_REQUIRE_SPONSORSHIP_RE.test(combinedText),
 	},
-	{ key: "visaStatus", pattern: /\b(visa[\s_-]*status|immigration[\s_-]*status)\b/i },
+	{
+		key: "requiresSponsorship",
+		pattern: /\b(sponsorship|require[\s_-]*visa|h[\s-]*1b)\b/i,
+		kinds: BOOLEAN_CHOICE_KINDS,
+		exclude: COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE,
+	},
 	{ key: "willingToRelocate", pattern: /\b(relocat(e|ion))\b/i },
 	{
 		key: "remotePreference",
@@ -91,11 +154,20 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	},
 	{ key: "currentCompany", pattern: /\b(current[\s_-]*(company|employer)|^org$|organization)\b/i },
 	{ key: "currentTitle", pattern: /\b(current[\s_-]*(title|role)|job[\s_-]*title)\b/i },
-	{ key: "school", pattern: /\b(school|university|college|institution)\b/i },
+	{
+		key: "school",
+		pattern: /\b(school|university|college|institution)\b/i,
+		kinds: ["text", "combobox", "select"],
+		exclude: SCHOOL_MODIFIER_EXCLUSION_RE,
+	},
 	{ key: "degree", pattern: /\b(degree|education[\s_-]*level)\b/i },
 	{ key: "fieldOfStudy", pattern: /\b(discipline|major|field[\s_-]*of[\s_-]*study)\b/i },
 	{ key: "gender", pattern: /\b(gender)\b/i },
-	{ key: "raceEthnicity", pattern: /\b(race|ethnicity|hispanic|latino)\b/i },
+	{
+		key: "raceEthnicity",
+		pattern: /\b(race|ethnicity)\b/i,
+		exclude: /\b(hispanic|latino)\b/i,
+	},
 	{ key: "veteranStatus", pattern: /\b(veteran)\b/i },
 	{ key: "disabilityStatus", pattern: /\b(disabilit(y|ies))\b/i },
 	{ key: "sexualOrientation", pattern: /\b(sexual[\s_-]*orientation|lgbtq)\b/i },
@@ -126,9 +198,16 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		field.id,
 		field.placeholder,
 	].filter((s) => s.trim().length > 0);
+	const combinedText = candidates.join(" ").replace(/_/g, " ");
 
 	for (const rule of HEURISTIC_RULES) {
 		if (rule.kinds && !rule.kinds.includes(field.kind)) {
+			continue;
+		}
+		if (rule.exclude?.test(combinedText)) {
+			continue;
+		}
+		if (rule.guard && !rule.guard(combinedText, field)) {
 			continue;
 		}
 		for (const candidate of candidates) {
@@ -138,8 +217,8 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		}
 	}
 
-	if (field.kind === "email") return "email";
-	if (field.kind === "tel") return "phone";
+	if (field.kind === "email" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) return "email";
+	if (field.kind === "tel" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) return "phone";
 
 	return null;
 }

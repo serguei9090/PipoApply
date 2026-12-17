@@ -664,11 +664,20 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
 			"../../src/entrypoints/contentOverlay"
 		);
+		const captured: { shadow: ShadowRoot | null } = { shadow: null };
+		const origAttachShadow = happyWindow.HTMLElement.prototype.attachShadow;
+		happyWindow.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+			const result = origAttachShadow.call(this, init);
+			captured.shadow = result as unknown as ShadowRoot;
+			return result;
+		};
 		const overlay = new ContentOverlayController({ onJumpToField: () => {} });
 		await act(async () => {
 			overlay.updateFillStatus(2, 5, []);
 		});
-		const shadow = document.getElementById(OVERLAY_HOST_ID)?.shadowRoot;
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		expect(host?.shadowRoot).toBeNull();
+		const shadow = captured.shadow;
 		const statusRegion = shadow?.querySelector('[role="status"][aria-live="polite"]');
 		expect(statusRegion).not.toBeNull();
 		expect(statusRegion?.textContent).toContain("PipoApply: 2/5 filled");

@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Window } from "happy-dom";
+import { act } from "react";
 import {
 	FIELD_HIGHLIGHT_ATTR,
 	FIELD_HIGHLIGHT_STYLE_ID,
@@ -10,7 +11,13 @@ import {
 	fillForm,
 	undoFillRun,
 } from "../../src/core/engine";
-import { type CandidateProfile, CandidateProfileSchema } from "../../src/core/schema";
+import {
+	type CandidateProfile,
+	CandidateProfileSchema,
+	DetectedFieldSchema,
+	ExtensionSettingsSchema,
+} from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
 
 function makeProfile(): CandidateProfile {
 	return CandidateProfileSchema.parse({
@@ -227,5 +234,325 @@ describe("MV3 manifest keyboard commands", () => {
 		expect(scriptSrc).toContain('"fill-page"');
 		expect(scriptSrc).toContain('"toggle-sidepanel"');
 		expect(scriptSrc).toContain("commands:");
+	});
+});
+
+let overlaySecurityCleanup: (() => void) | null = null;
+
+afterEach(async () => {
+	overlaySecurityCleanup?.();
+	overlaySecurityCleanup = null;
+	await localStore.clear();
+});
+
+function setupOverlaySecurityDom(html = ""): {
+	win: Window;
+	getClosedShadowRoot: (host: Element | null) => ShadowRoot | null;
+	cleanup: () => void;
+} {
+	const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/42" });
+	if (html) {
+		win.document.write(`<html><body>${html}</body></html>`);
+		win.document.close();
+	}
+
+	const capturedShadows = new WeakMap<Element, ShadowRoot>();
+	const origAttachShadow = win.HTMLElement.prototype.attachShadow;
+	win.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+		const shadow = origAttachShadow.call(this, init);
+		capturedShadows.set(this as unknown as Element, shadow as unknown as ShadowRoot);
+		return shadow;
+	};
+
+	const prev = {
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+		window: globalThis.window,
+		document: globalThis.document,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
+		HTMLSelectElement: globalThis.HTMLSelectElement,
+		Node: globalThis.Node,
+		Event: globalThis.Event,
+		MouseEvent: globalThis.MouseEvent,
+		FocusEvent: globalThis.FocusEvent,
+		MutationObserver: globalThis.MutationObserver,
+		CSSStyleSheet: globalThis.CSSStyleSheet,
+		matchMedia: globalThis.matchMedia,
+		chrome: (globalThis as { chrome?: unknown }).chrome,
+	};
+
+	Object.assign(globalThis, {
+		IS_REACT_ACT_ENVIRONMENT: true,
+		window: win,
+		document: win.document,
+		HTMLElement: win.HTMLElement,
+		HTMLInputElement: win.HTMLInputElement,
+		HTMLTextAreaElement: win.HTMLTextAreaElement,
+		HTMLSelectElement: win.HTMLSelectElement,
+		Node: win.Node,
+		Event: win.Event,
+		MouseEvent: win.MouseEvent,
+		FocusEvent: win.FocusEvent,
+		MutationObserver: win.MutationObserver,
+		CSSStyleSheet: win.CSSStyleSheet,
+		matchMedia: () => ({
+			matches: false,
+			media: "",
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		}),
+	});
+
+	return {
+		win,
+		getClosedShadowRoot: (host) => (host ? (capturedShadows.get(host) ?? null) : null),
+		cleanup: () => {
+			Object.assign(globalThis, prev);
+		},
+	};
+}
+
+function dispatchTrustedMouseEvent(el: Element, type = "click"): void {
+	const evt = new MouseEvent(type, { bubbles: true, cancelable: true });
+	Object.defineProperty(evt, "isTrusted", { value: true });
+	el.dispatchEvent(evt);
+}
+
+describe("overlay Shadow DOM isolation and isTrusted event verification", () => {
+	test("mounts closed Shadow DOM (host.shadowRoot === null) and rejects untrusted synthetic events on all overlay controls", async () => {
+		const { cleanup, getClosedShadowRoot } = setupOverlaySecurityDom();
+		overlaySecurityCleanup = cleanup;
+
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const onJumpToField = mock(() => {});
+		const onAskAiDraft = mock(async () => ({ ok: true }));
+		const onFillPage = mock(async () => {});
+		const onCancelFill = mock(() => {});
+		const onSelectVariant = mock(async () => {});
+		const onUndoLastFill = mock(() => "Undid 1 field");
+		const onDismiss = mock(() => {});
+		const onSaveToastUndo = mock(() => {});
+
+		const missingField = DetectedFieldSchema.parse({
+			fieldId: "why_join",
+			label: "Why do you want to join?",
+			kind: "textarea",
+			required: true,
+			filled: false,
+			selector: "#why_join",
+		});
+
+		const overlay = new ContentOverlayController({
+			onJumpToField,
+			onAskAiDraft,
+			onFillPage,
+			onCancelFill,
+			onSelectVariant,
+			onUndoLastFill,
+			onDismiss,
+		});
+
+		await act(async () => {
+			overlay.setVariants(
+				[
+					{ id: "v1", name: "SWE Resume" },
+					{ id: "v2", name: "Staff Resume" },
+				],
+				"v1",
+			);
+			overlay.setCanUndo(true);
+			overlay.setFocusedTextField(missingField);
+			overlay.updateFillStatus(1, 3, [missingField]);
+			overlay.showSaveToast("Saved 1 custom answer to Dictionary", {
+				durationMs: 0,
+				onUndo: onSaveToastUndo,
+			});
+		});
+
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		expect(host).not.toBeNull();
+		// Closed Shadow DOM must not be exposed via host.shadowRoot
+		expect(host?.shadowRoot).toBeNull();
+
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow).not.toBeNull();
+
+		// Untrusted click on pill toggle must NOT expand the overlay
+		const pillToggle = shadow?.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		expect(pillToggle).not.toBeNull();
+		expect(pillToggle?.getAttribute("aria-expanded")).toBe("false");
+
+		await act(async () => {
+			const untrustedClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+			pillToggle?.dispatchEvent(untrustedClick);
+		});
+		expect(pillToggle?.getAttribute("aria-expanded")).toBe("false");
+
+		// Untrusted clicks on Ask Pipo, Review, Dismiss, and save toast controls must be ignored
+		const findButton = (label: string) =>
+			Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find((btn) =>
+				btn.textContent?.includes(label),
+			);
+
+		await act(async () => {
+			findButton("Ask Pipo")?.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+			findButton("Review")?.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+			findButton("Dismiss")?.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+			findButton("Undo")?.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+			shadow
+				?.querySelector<HTMLButtonElement>('button[aria-label="Dismiss save notification"]')
+				?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+		});
+
+		expect(onAskAiDraft).not.toHaveBeenCalled();
+		expect(onJumpToField).not.toHaveBeenCalled();
+		expect(onDismiss).not.toHaveBeenCalled();
+		expect(onSaveToastUndo).not.toHaveBeenCalled();
+		expect(overlay.getState().saveToast).not.toBeNull();
+
+		// Trusted click on pill toggle expands the overlay so Fill Page, Undo Last Fill, and variant <select> render
+		await act(async () => {
+			if (pillToggle) dispatchTrustedMouseEvent(pillToggle);
+		});
+		expect(pillToggle?.getAttribute("aria-expanded")).toBe("true");
+
+		// Untrusted clicks/changes on expanded controls must be rejected
+		const variantSelect = shadow?.querySelector<HTMLSelectElement>("select.pipo-select");
+		expect(variantSelect).not.toBeNull();
+
+		await act(async () => {
+			findButton("Fill Page")?.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+			findButton("Undo Last Fill")?.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+			findButton("Review Next")?.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+			if (variantSelect) {
+				variantSelect.value = "v2";
+				variantSelect.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+
+		expect(onFillPage).not.toHaveBeenCalled();
+		expect(onUndoLastFill).not.toHaveBeenCalled();
+		expect(onJumpToField).not.toHaveBeenCalled();
+		expect(onSelectVariant).not.toHaveBeenCalled();
+
+		// Untrusted click on Cancel while filling must also be rejected
+		await act(async () => {
+			overlay.setFilling(true, 3);
+		});
+		await act(async () => {
+			findButton("Cancel")?.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true }),
+			);
+		});
+		expect(onCancelFill).not.toHaveBeenCalled();
+
+		// Trusted interactions continue to work normally
+		await act(async () => {
+			const cancelBtn = findButton("Cancel");
+			if (cancelBtn) dispatchTrustedMouseEvent(cancelBtn);
+		});
+		expect(onCancelFill).toHaveBeenCalledTimes(1);
+
+		await act(async () => {
+			overlay.setFilling(false);
+		});
+		await act(async () => {
+			const fillBtn = findButton("Fill Page");
+			if (fillBtn) dispatchTrustedMouseEvent(fillBtn);
+			const askBtn = findButton("Ask Pipo");
+			if (askBtn) dispatchTrustedMouseEvent(askBtn);
+		});
+		expect(onFillPage).toHaveBeenCalledTimes(1);
+		expect(onAskAiDraft).toHaveBeenCalledTimes(1);
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("focusin listener ignores untrusted synthetic focusin events and accepts trusted focusin events", async () => {
+		const { cleanup, getClosedShadowRoot } = setupOverlaySecurityDom(`
+			<form>
+				<label for="why_join">Why do you want to join? *</label>
+				<textarea id="why_join" name="why_join" required></textarea>
+			</form>
+		`);
+		overlaySecurityCleanup = cleanup;
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: true }));
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async () => ({ ok: true }),
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+		await act(async () => {
+			initContentScript();
+			for (let i = 0; i < 5; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		expect(host).not.toBeNull();
+		expect(host?.shadowRoot).toBeNull();
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow).not.toBeNull();
+
+		const textarea = document.getElementById("why_join") as HTMLTextAreaElement;
+		expect(textarea).not.toBeNull();
+
+		// Untrusted synthetic focusin must NOT reveal the Ask Pipo button
+		await act(async () => {
+			const untrustedFocus = new FocusEvent("focusin", { bubbles: true });
+			textarea.dispatchEvent(untrustedFocus);
+		});
+		const askPipoAfterUntrusted = Array.from(
+			shadow?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((btn) => btn.textContent?.includes("Ask Pipo"));
+		expect(askPipoAfterUntrusted).toBeUndefined();
+
+		// Trusted user focusin DOES reveal the Ask Pipo button
+		await act(async () => {
+			const trustedFocus = new FocusEvent("focusin", { bubbles: true });
+			Object.defineProperty(trustedFocus, "isTrusted", { value: true });
+			textarea.dispatchEvent(trustedFocus);
+		});
+		const askPipoAfterTrusted = Array.from(
+			shadow?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((btn) => btn.textContent?.includes("Ask Pipo"));
+		expect(askPipoAfterTrusted).toBeDefined();
 	});
 });
