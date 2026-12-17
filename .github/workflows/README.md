@@ -12,8 +12,8 @@ GitHub Actions automation for continuous integration and verifiable Chrome MV3 r
   - `build-extension` — Sets up Bun and Node.js `22`, installs dependencies with `bun install --frozen-lockfile`, and runs `bun run build:extension`.
   - `docs-check` — Sets up Bun and Node.js `22` and runs `bun run check:docs` (`node scripts/check-egm-docs.cjs`) to enforce EGM v0.2.0 documentation synchronization.
 - `release.yml` (`name: Release`) — Triggered on `push` of `v*` tags:
-  - `build-and-package` — Validates semver tag format (`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$`) against `package.json`, installs dependencies with `bun install --frozen-lockfile`, runs `bun test`, `bun run lint`, and `bun run build:extension`, validates `dist/manifest.json` version parity, packages `dist/` into `pipoapply-v<version>-mv3.zip` with `pipoapply-v<version>-mv3.zip.sha256`, and uploads the versioned workflow artifact.
-  - `publish-release` — Downloads the packaged artifact, verifies its SHA-256 checksum, generates a GitHub build provenance attestation via `actions/attest-build-provenance@v2`, and publishes the GitHub Release via `gh release create --verify-tag`.
+  - `build-and-package` (`timeout-minutes: 15`) — Sets up Node.js `22` (`actions/setup-node@v4`), validates semver tag format (`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$`) against `package.json`, sets up Bun with `~/.bun/install/cache` caching (`actions/cache@v4`), installs dependencies with `bun install --frozen-lockfile`, runs `bun run check`, `bun test`, `bun run lint`, `bun run check:docs`, and `bun run build:extension`, validates `dist/manifest.json` version parity, packages `dist/` into `pipoapply-v<version>-mv3.zip` with `pipoapply-v<version>-mv3.zip.sha256`, and uploads the versioned workflow artifact.
+  - `publish-release` (`timeout-minutes: 10`) — Downloads the packaged artifact, verifies its SHA-256 checksum, generates a GitHub build provenance attestation via `actions/attest-build-provenance@v2`, and publishes the GitHub Release via `gh release create --verify-tag`.
 
 ## Invariants
 
@@ -25,7 +25,7 @@ GitHub Actions automation for continuous integration and verifiable Chrome MV3 r
 ## Side Effects
 
 - `ci.yml` reads/writes the GitHub Actions cache for `~/.bun/install/cache` and builds `dist/` ephemerally on `ubuntu-latest` runners.
-- `release.yml` uploads temporary release artifacts (5-day retention), creates signed build provenance attestations, and publishes GitHub Releases with zip archive and SHA-256 checksum assets.
+- `release.yml` reads/writes the GitHub Actions cache for `~/.bun/install/cache`, uploads temporary release artifacts (5-day retention), creates signed build provenance attestations, and publishes GitHub Releases with zip archive and SHA-256 checksum assets.
 
 ## Verification
 
@@ -33,6 +33,7 @@ Run the CI-matched checks locally before pushing or opening a pull request:
 
 ```bash
 bun install --frozen-lockfile
+bun run check
 bun run lint
 bun test
 bun run build:extension
