@@ -11,7 +11,13 @@ import { isUncertainMatch } from "./attention";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
-import { getWindow } from "./domUtils";
+import {
+	YESNO_GROUP_SELECTOR,
+	getWindow,
+	queryNamedRadios,
+	setCheckboxValue,
+	setNativeValue,
+} from "./domUtils";
 import { applyFieldHighlights, clearFieldHighlights } from "./fieldHighlights";
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
 
@@ -105,48 +111,7 @@ function randomDelayMs(range: [number, number]): number {
 	return Math.floor(min + Math.random() * (max - min + 1));
 }
 
-/**
- * React/Vue/Angular-safe native value setter.
- * Non-focus-stealing: dispatches synthetic focus/input/change/blur without calling window.focus().
- */
-export function setNativeValue(
-	element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
-	value: string,
-): void {
-	const win = getWindow(element);
-	const tag = element.tagName.toLowerCase();
-
-	let proto: object = win.HTMLInputElement.prototype;
-	if (tag === "textarea") proto = win.HTMLTextAreaElement.prototype;
-	else if (tag === "select") proto = win.HTMLSelectElement.prototype;
-
-	element.dispatchEvent(new win.Event("focus", { bubbles: false }));
-
-	const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
-	if (descriptor?.set) {
-		descriptor.set.call(element, value);
-	} else {
-		element.value = value;
-	}
-
-	element.dispatchEvent(new win.Event("input", { bubbles: true }));
-	element.dispatchEvent(new win.Event("change", { bubbles: true }));
-	element.dispatchEvent(new win.Event("blur", { bubbles: false }));
-}
-
-function setCheckboxValue(input: HTMLInputElement, checked: boolean): void {
-	const win = getWindow(input);
-	input.dispatchEvent(new win.Event("focus", { bubbles: false }));
-	const descriptor = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "checked");
-	if (descriptor?.set) {
-		descriptor.set.call(input, checked);
-	} else {
-		input.checked = checked;
-	}
-	input.dispatchEvent(new win.Event("input", { bubbles: true }));
-	input.dispatchEvent(new win.Event("change", { bubbles: true }));
-	input.dispatchEvent(new win.Event("blur", { bubbles: false }));
-}
+export { setNativeValue };
 
 function selectBestOption(select: HTMLSelectElement, targetValue: string): string | null {
 	const normTarget = normalizeLabel(targetValue);
@@ -177,11 +142,7 @@ function selectRadioOption(doc: Document, groupName: string, targetValue: string
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
 
-	const radios = Array.from(
-		doc.querySelectorAll<HTMLInputElement>(
-			`input[type="radio"][name="${groupName.replace(/"/g, '\\"')}"]`,
-		),
-	);
+	const radios = queryNamedRadios(doc, groupName);
 
 	const candidates = radios.map((radio) => {
 		const id = radio.getAttribute("id");
@@ -1089,7 +1050,7 @@ export async function fillForm(
 				}
 			} else if (field.kind === "checkbox") {
 				const boolVal = parseBooleanString(valueToApply);
-				const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+				const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 				const yesnoBtn = yesnoGroup?.querySelector<HTMLElement>(
 					`button[data-option="${boolVal ? "yes" : "no"}"]`,
 				);
