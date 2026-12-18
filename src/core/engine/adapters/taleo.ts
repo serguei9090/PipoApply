@@ -1,36 +1,28 @@
-import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import {
-	type AtsAdapter,
-	CANONICAL_ALIASES,
-	type CanonicalFieldKey,
-	type FieldIdentity,
-	type PageMetadata,
-} from "./types";
+	BASE_ATS_FIELD_MAP,
+	buildPlatformJobKey,
+	formatTenantName,
+	getDefaultCanonicalAliases,
+	resolveMappedCanonicalKey,
+	slugifyCompany,
+} from "./adapterUtils";
+import { extractGenericMetadata } from "./generic";
+import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const TALEO_FIELD_MAP: Record<string, CanonicalFieldKey> = {
-	firstname: "firstName",
-	first_name: "firstName",
-	lastname: "lastName",
-	last_name: "lastName",
+	...BASE_ATS_FIELD_MAP,
 	preferredname: "preferredName",
 	emailaddress: "email",
-	email: "email",
 	homephone: "phone",
 	mobilephone: "phone",
 	workphone: "phone",
 	primaryphone: "phone",
-	phone: "phone",
-	city: "city",
-	state: "state",
 	province: "state",
 	zipcode: "postalCode",
 	postalcode: "postalCode",
 	zip: "postalCode",
-	country: "country",
 	address: "location",
-	linkedin: "linkedinUrl",
 	linkedinurl: "linkedinUrl",
-	website: "websiteUrl",
 	currentemployer: "currentCompany",
 	employer: "currentCompany",
 	companyname: "currentCompany",
@@ -42,9 +34,6 @@ const TALEO_FIELD_MAP: Record<string, CanonicalFieldKey> = {
 	studyprogram: "fieldOfStudy",
 	program: "fieldOfStudy",
 	major: "fieldOfStudy",
-	resume: "resumeFile",
-	gender: "gender",
-	ethnicity: "raceEthnicity",
 	race: "raceEthnicity",
 	veteranstatus: "veteranStatus",
 	disabilitystatus: "disabilityStatus",
@@ -57,14 +46,6 @@ const TALEO_DOM_SELECTOR = [
 	'form[action*="taleo.net"]',
 	"#careerSection",
 ].join(", ");
-
-function formatTenantName(tenant: string): string {
-	return tenant
-		.split(/[-_]+/)
-		.filter(Boolean)
-		.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-		.join(" ");
-}
 
 function parseTaleoUrl(url: string): { tenant: string; jobId: string } {
 	try {
@@ -99,6 +80,12 @@ function extractTaleoFieldToken(raw: string): string {
 	return afterUnderscore.toLowerCase();
 }
 
+function normalizeTaleoCandidates(raw: string): string[] {
+	const direct = raw.trim().toLowerCase();
+	const token = extractTaleoFieldToken(raw);
+	return token && token !== direct ? [direct, token] : [direct];
+}
+
 export const taleoAdapter: AtsAdapter = {
 	platform: "taleo",
 
@@ -129,37 +116,19 @@ export const taleoAdapter: AtsAdapter = {
 			(tenant ? formatTenantName(tenant) : "") ||
 			fallback.company;
 
-		const effectiveTenant =
-			tenant ||
-			company
-				.toLowerCase()
-				.replace(/[^a-z0-9]+/g, "-")
-				.replace(/^-|-$/g, "");
-
 		return {
 			company,
 			role,
-			jobKey: jobId ? `taleo:${effectiveTenant ? `${effectiveTenant}/` : ""}${jobId}` : "",
+			jobKey: buildPlatformJobKey("taleo", tenant || slugifyCompany(company), jobId),
 			jobDescription: fallback.jobDescription,
 		};
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		for (const candidate of [field.name, field.id]) {
-			if (!candidate) continue;
-			const direct = TALEO_FIELD_MAP[candidate.trim().toLowerCase()];
-			if (direct) return direct;
-
-			const token = extractTaleoFieldToken(candidate);
-			if (token && TALEO_FIELD_MAP[token]) {
-				return TALEO_FIELD_MAP[token];
-			}
-		}
-
-		return resolveGenericCanonicalKey(field);
+		return resolveMappedCanonicalKey(field, TALEO_FIELD_MAP, {
+			normalizeCandidate: normalizeTaleoCandidates,
+		});
 	},
 
-	getCanonicalAliases(key: CanonicalFieldKey): string[] {
-		return CANONICAL_ALIASES[key] ?? [];
-	},
+	getCanonicalAliases: getDefaultCanonicalAliases,
 };
