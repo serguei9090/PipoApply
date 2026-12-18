@@ -1,6 +1,6 @@
+import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
 	BASE_ATS_FIELD_MAP,
-	buildPlatformJobKey,
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	resolveMappedCanonicalKey,
@@ -44,39 +44,19 @@ const BAMBOOHR_DOM_SELECTOR = [
 	'[data-bi-id^="bamboo"]',
 ].join(", ");
 
-function parseBambooHrUrl(url: string): { tenant: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		const hostMatch = parsed.hostname.match(/^([^.]+)\.bamboohr\.com$/i);
-		const tenant = hostMatch?.[1]?.toLowerCase() ?? "";
-
-		// Patterns:
-		// https://acme.bamboohr.com/careers/42
-		// https://acme.bamboohr.com/careers/42/apply
-		// https://acme.bamboohr.com/jobs/view.php?id=42
-		const segments = parsed.pathname.split("/").filter(Boolean);
-		const careersIdx = segments.findIndex((s) => s.toLowerCase() === "careers");
-		const pathId = careersIdx >= 0 ? (segments[careersIdx + 1] ?? "") : "";
-		const queryId = parsed.searchParams.get("id") ?? "";
-		const jobId = /^\d+$/.test(pathId) ? pathId : queryId;
-
-		return { tenant, jobId };
-	} catch {
-		return { tenant: "", jobId: "" };
-	}
-}
-
 export const bamboohrAdapter: AtsAdapter = {
 	platform: "bamboohr",
 
 	matches(url: string, doc: Document): boolean {
-		if (/\.bamboohr\.com/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(doc.querySelector(BAMBOOHR_DOM_SELECTOR));
 	},
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { tenant, jobId } = parseBambooHrUrl(url);
+		const parsed = parseAtsUrl(url);
+		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
+		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
 			doc
@@ -93,7 +73,9 @@ export const bamboohrAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: buildPlatformJobKey("bamboohr", tenant || slugifyCompany(company), jobId),
+			jobKey:
+				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
+				formatAtsJobKey("bamboohr", tenant || slugifyCompany(company), jobId),
 			jobDescription: fallback.jobDescription,
 		};
 	},

@@ -427,7 +427,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		);
 
 		// Zero state change, zero toast, zero store reload
-		expect(container.querySelector('[role="status"]')).toBeNull();
+		expect(container.querySelector('[role="status"]:not(.sr-only)')).toBeNull();
 		expect(container.textContent).toContain("Alpha Corp");
 		expect(container.textContent).not.toContain("Beta Labs");
 		expect(loadHistoryCalls).toBe(initialHistoryCalls);
@@ -620,7 +620,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		await flushMicrotasks();
 
 		// Exactly one completion toast
-		const toasts = container.querySelectorAll('[role="status"]');
+		const toasts = container.querySelectorAll('[role="status"]:not(.sr-only)');
 		expect(toasts.length).toBe(1);
 		expect(toasts[0]?.textContent).toContain("Filled 1 of 1 fields.");
 
@@ -667,7 +667,9 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			await flushMicrotasks();
 
 			// Filling state must recover: progressbar gone and Fill Page button visible again
-			expect(container.querySelector('[role="progressbar"]')).toBeNull();
+			expect(
+				container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+			).toBeNull();
 			expect(findButtonByText(container, "Fill Page")).toBeDefined();
 
 			const alertToast = container.querySelector('[role="alert"]');
@@ -710,7 +712,9 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			fillBtn.click();
 		});
 		await flushMicrotasks();
-		expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).not.toBeNull();
 
 		// Click Cancel and reject the CANCEL_FILL runtime call
 		const cancelBtn = findButtonByText(container, "Cancel");
@@ -725,7 +729,9 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		await flushMicrotasks();
 
 		// UI must recover from filling state despite rejection
-		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
 		expect(findButtonByText(container, "Fill Page")).toBeDefined();
 
 		// Now verify stale-tab guard: start fill + cancel on Tab A, switch to Tab B and start filling, then reject Tab A's cancel
@@ -748,14 +754,18 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			total: 3,
 			currentLabel: "Email",
 		});
-		expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).not.toBeNull();
 
 		// Reject Tab A's in-flight CANCEL_FILL -> must NOT reset Tab B's filling state
 		await act(async () => {
 			staleTabACancelReject?.(new Error("Tab closed"));
 		});
 		await flushMicrotasks();
-		expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).not.toBeNull();
 		expect(findButtonByText(container, "Cancel")).toBeDefined();
 
 		// Clean up dangling fill promises
@@ -769,7 +779,9 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 
 		// Initially not filling: Fill Page is shown, progressbar is absent
 		expect(findButtonByText(container, "Fill Page")).toBeDefined();
-		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
 
 		// Inactive-tab FILL_PROGRESS must NOT toggle filling
 		await emitRuntimeMessage({
@@ -779,7 +791,9 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			total: 4,
 			currentLabel: "Inactive Tab Field",
 		});
-		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
 		expect(findButtonByText(container, "Fill Page")).toBeDefined();
 
 		// Active-tab FILL_PROGRESS from external surface (e.g. Floating Overlay or keyboard shortcut)
@@ -795,7 +809,9 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		);
 
 		// Side Panel should now show progress bar and Cancel button, and hide Fill Page
-		const progressBar = container.querySelector('[role="progressbar"]');
+		const progressBar = container.querySelector(
+			'[role="progressbar"][aria-label="Autofill progress"]',
+		);
 		expect(progressBar).not.toBeNull();
 		expect(progressBar?.getAttribute("aria-valuenow")).toBe("40");
 		expect(container.textContent).toContain("Filling 2 / 5 fields...");
@@ -823,7 +839,9 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			},
 			{ tab: { id: 101 } as chrome.tabs.Tab },
 		);
-		expect(container.querySelector('[role="progressbar"]')).toBeNull();
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
 		expect(findButtonByText(container, "Fill Page")).toBeDefined();
 	});
 
@@ -1006,6 +1024,11 @@ describe("content.ts FILL_COMPLETE fillRunId and post-fill SCAN_RESULT refresh",
 					lastName: "Lovelace",
 					fullName: "Ada Lovelace",
 					email: "ada@example.com",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
 				},
 			});
 		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
@@ -1037,12 +1060,16 @@ describe("content.ts FILL_COMPLETE fillRunId and post-fill SCAN_RESULT refresh",
 		expect(typeof fillResponse.fillRunId).toBe("string");
 		expect(fillResponse.fillRunId?.length).toBeGreaterThan(0);
 
-		const broadcastComplete = broadcastedMessages.find(
+		const completeIndex = broadcastedMessages.findIndex(
 			(m): m is FillCompleteMessage => m.type === "FILL_COMPLETE",
 		);
+		expect(completeIndex).toBeGreaterThanOrEqual(0);
+		const broadcastComplete = broadcastedMessages[completeIndex] as FillCompleteMessage | undefined;
 		expect(broadcastComplete?.fillRunId).toBe(fillResponse.fillRunId);
 
-		const postFillScan = [...broadcastedMessages].reverse().find((m) => m.type === "SCAN_RESULT");
+		const postFillScan = broadcastedMessages
+			.slice(completeIndex + 1)
+			.find((m) => m.type === "SCAN_RESULT");
 		expect(postFillScan).toBeDefined();
 		if (postFillScan?.type === "SCAN_RESULT") {
 			expect(postFillScan.tabId).toBe(55);

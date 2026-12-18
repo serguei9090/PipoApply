@@ -142,21 +142,25 @@ describe("UI component dark-mode & AI parity", () => {
 	let container: HTMLDivElement;
 	let root: Root | null = null;
 	let createRootFn: typeof import("react-dom/client").createRoot;
-
-	const originalGlobals = {
-		window: globalThis.window,
-		document: globalThis.document,
-		navigator: globalThis.navigator,
-		HTMLElement: globalThis.HTMLElement,
-		HTMLButtonElement: globalThis.HTMLButtonElement,
-		HTMLInputElement: globalThis.HTMLInputElement,
-		Event: globalThis.Event,
-		MouseEvent: globalThis.MouseEvent,
-		Node: globalThis.Node,
-		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
-	};
+	const savedGlobals: Partial<Record<string, unknown>> = {};
+	const globalKeys = [
+		"window",
+		"document",
+		"navigator",
+		"HTMLElement",
+		"HTMLButtonElement",
+		"HTMLInputElement",
+		"Event",
+		"MouseEvent",
+		"Node",
+		"IS_REACT_ACT_ENVIRONMENT",
+	] as const;
 
 	beforeEach(async () => {
+		const g = globalThis as Record<string, unknown>;
+		for (const key of globalKeys) {
+			savedGlobals[key] = g[key];
+		}
 		win = new Window({ url: "https://example.com" });
 		Object.assign(globalThis, {
 			window: win,
@@ -184,8 +188,14 @@ describe("UI component dark-mode & AI parity", () => {
 			root = null;
 		}
 		container.remove();
-		await win.close();
-		Object.assign(globalThis, originalGlobals);
+		const g = globalThis as Record<string, unknown>;
+		for (const key of globalKeys) {
+			if (savedGlobals[key] === undefined) {
+				delete g[key];
+			} else {
+				g[key] = savedGlobals[key];
+			}
+		}
 	});
 
 	it("Button danger and ai variants read theme-aware foreground ink tokens", async () => {
@@ -239,8 +249,9 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(inlineWrapper?.className).not.toContain("inline-flex");
 
 		const appearanceHeading = Array.from(container.querySelectorAll("#settings-host h2")).find(
-			(h2) => h2.textContent?.includes("Appearance & Behavior"),
+			(h) => h.textContent?.trim() === "Appearance & Behavior",
 		);
+		expect(appearanceHeading).toBeDefined();
 		const appearanceCard = appearanceHeading?.parentElement?.parentElement;
 		expect(appearanceCard).not.toBeNull();
 

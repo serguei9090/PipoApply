@@ -9,6 +9,7 @@ import {
 	ashbyAdapter,
 	attachPdfFromBase64,
 	buildUniqueSelector,
+	createDictionaryIndex,
 	detectConfirmation,
 	distillDom,
 	fillCombobox,
@@ -19,6 +20,7 @@ import {
 	icimsAdapter,
 	isComboboxElement,
 	matchDictionaryEntry,
+	matchDictionaryEntryWithIndex,
 	normalizeLabel,
 	readComboboxValue,
 	readFieldValue,
@@ -114,7 +116,7 @@ describe("domDistiller & ATS adapters", () => {
 		expect(summary.atsPlatform).toBe("lever");
 		expect(summary.company).toBe("Nimbus Tech");
 		expect(summary.role).toBe("Product Data Analyst");
-		expect(summary.jobKey).toBe("lever:abc-123");
+		expect(summary.jobKey).toBe("lever:nimbustech/abc-123");
 		expect(summary.hasFileInput).toBe(true);
 		expect(summary.fields.some((f) => f.name === "urls[LinkedIn]")).toBe(true);
 	});
@@ -126,7 +128,7 @@ describe("domDistiller & ATS adapters", () => {
 		const summary = distillDom(document, url);
 		expect(summary.atsPlatform).toBe("ashby");
 		expect(summary.role).toBe("Analytics Engineer");
-		expect(summary.jobKey).toBe("ashby:uuid-999");
+		expect(summary.jobKey).toBe("ashby:novalabs/uuid-999");
 
 		const radioFields = summary.fields.filter((f) => f.kind === "radio");
 		expect(radioFields.length).toBe(1);
@@ -2433,5 +2435,273 @@ describe("select placeholder detection and file helper-text isolation", () => {
 		const chipInput = doc.getElementById("resume-chip") as HTMLInputElement;
 		const chipRes = await replaceOrAttachFile(chipInput, payload);
 		expect(chipRes).toBe("already_same");
+	});
+});
+
+describe("dictionaryMatcher pre-indexed parity & lazy token caching", () => {
+	function makeField(
+		overrides: Partial<Parameters<typeof matchDictionaryEntry>[0]>,
+	): Parameters<typeof matchDictionaryEntry>[0] {
+		return {
+			fieldId: "f-idx",
+			frameId: 0,
+			name: "q",
+			id: "q",
+			automationId: "",
+			label: "",
+			normalizedLabel: "",
+			placeholder: "",
+			ariaLabel: "",
+			kind: "text",
+			required: false,
+			maxLength: null,
+			options: [],
+			currentValue: "",
+			selector: "#q",
+			isEeo: false,
+			isOpenEnded: false,
+			filled: false,
+			fillSource: "none",
+			...overrides,
+		};
+	}
+
+	test("produces identical results to matchDictionaryEntry across Tier 1, Tier 2, Tier 3, tie-breaking, duplicate labels, and file/textarea fields", () => {
+		const entries: DictionaryEntry[] = [
+			// Duplicate normalizedLabel with different fieldType values
+			{
+				id: "dup-select",
+				normalizedLabel: "Preferred Work Arrangement",
+				keywords: ["work", "arrangement"],
+				answerValue: "Remote",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+			{
+				id: "dup-text",
+				normalizedLabel: "Preferred Work Arrangement",
+				keywords: ["work", "arrangement"],
+				answerValue: "Remote or Hybrid",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			// Multiple Tier 2 aliases for linkedinUrl in reverse alias-list order (must pick earliest in entries array)
+			{
+				id: "alias-second-in-canonical-first-in-array",
+				normalizedLabel: "linkedin profile",
+				keywords: ["linkedin"],
+				answerValue: "https://linkedin.com/in/first-entry",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "alias-first-in-canonical-second-in-array",
+				normalizedLabel: "linkedin",
+				keywords: ["linkedin"],
+				answerValue: "https://linkedin.com/in/second-entry",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 5,
+			},
+			// Tier 3 tie-breaking (two entries with identical score -> first wins)
+			{
+				id: "kw-first",
+				normalizedLabel: "expected annual compensation range",
+				keywords: ["compensation", "salary", "range"],
+				answerValue: "$150,000",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "kw-second",
+				normalizedLabel: "expected annual compensation range details",
+				keywords: ["compensation", "salary", "range"],
+				answerValue: "$160,000",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			// Boolean-like select entry compatible with checkbox
+			{
+				id: "bool-select",
+				normalizedLabel: "are you legally authorized to work",
+				keywords: ["legally", "authorized", "work"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 3,
+			},
+			// Textarea-compatible entry
+			{
+				id: "essay-entry",
+				normalizedLabel: "tell us about your leadership experience",
+				keywords: ["leadership", "experience"],
+				answerValue: "Led a team of 8 engineers.",
+				fieldType: "textarea",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const index = createDictionaryIndex(entries);
+		const emptyIndex = createDictionaryIndex([]);
+
+		const testCases: Array<{
+			name: string;
+			field: Parameters<typeof matchDictionaryEntry>[0];
+			adapter?: typeof greenhouseAdapter;
+			expectedId: string | null;
+			expectedTier?: "exact" | "alias" | "keyword";
+		}> = [
+			{
+				name: "Tier 1 exact match on select duplicate label",
+				field: makeField({
+					label: "Preferred Work Arrangement",
+					normalizedLabel: "preferred work arrangement",
+					kind: "select",
+				}),
+				expectedId: "dup-select",
+				expectedTier: "exact",
+			},
+			{
+				name: "Tier 1 exact match on text duplicate label",
+				field: makeField({
+					label: "Preferred Work Arrangement",
+					normalizedLabel: "preferred work arrangement",
+					kind: "text",
+				}),
+				expectedId: "dup-text",
+				expectedTier: "exact",
+			},
+			{
+				name: "Tier 1 boolean-like select matched by checkbox",
+				field: makeField({
+					label: "Are you legally authorized to work?",
+					normalizedLabel: "are you legally authorized to work",
+					kind: "checkbox",
+				}),
+				expectedId: "bool-select",
+				expectedTier: "exact",
+			},
+			{
+				name: "Tier 2 alias tie-breaking picks lowest original entry index",
+				field: makeField({
+					id: "linkedin_url",
+					name: "linkedin_url",
+					label: "LinkedIn Profile URL",
+					normalizedLabel: "linkedin profile url",
+					kind: "url",
+				}),
+				adapter: greenhouseAdapter,
+				expectedId: "alias-second-in-canonical-first-in-array",
+				expectedTier: "alias",
+			},
+			{
+				name: "Tier 3 keyword overlap and tie-breaking",
+				field: makeField({
+					label: "Expected annual compensation",
+					normalizedLabel: "expected annual compensation",
+					kind: "text",
+				}),
+				expectedId: "kw-first",
+				expectedTier: "keyword",
+			},
+			{
+				name: "Textarea exact Tier 1 match succeeds",
+				field: makeField({
+					label: "Tell us about your leadership experience",
+					normalizedLabel: "tell us about your leadership experience",
+					kind: "textarea",
+				}),
+				expectedId: "essay-entry",
+				expectedTier: "exact",
+			},
+			{
+				name: "Textarea skips Tier 3 keyword matching",
+				field: makeField({
+					label: "Describe your leadership experience",
+					normalizedLabel: "describe your leadership experience",
+					kind: "textarea",
+				}),
+				expectedId: null,
+			},
+			{
+				name: "File field always returns null",
+				field: makeField({
+					label: "Preferred Work Arrangement",
+					normalizedLabel: "preferred work arrangement",
+					kind: "file",
+				}),
+				expectedId: null,
+			},
+		];
+
+		for (const tc of testCases) {
+			const unindexed = matchDictionaryEntry(tc.field, entries, tc.adapter);
+			const indexed = matchDictionaryEntryWithIndex(tc.field, index, tc.adapter);
+			expect(indexed).toEqual(unindexed);
+			expect(matchDictionaryEntryWithIndex(tc.field, emptyIndex, tc.adapter)).toBeNull();
+			expect(indexed?.entry.id ?? null).toBe(tc.expectedId);
+			if (tc.expectedTier) {
+				expect(indexed?.tier).toBe(tc.expectedTier);
+			}
+		}
+	});
+
+	test("reuses cached entry token sets across 80 unmatched fields against 1,000 entries and skips tokenization on Tier 1/2 hits", () => {
+		let keywordReads = 0;
+		const entries: DictionaryEntry[] = Array.from({ length: 1000 }, (_, i) => {
+			const kw = [`topic${i}`, "preference", "custom", `token${i}`];
+			const entry: DictionaryEntry = {
+				id: `perf-${i}`,
+				normalizedLabel: `custom question topic ${i} preference details`,
+				keywords: kw,
+				answerValue: `Answer ${i}`,
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			};
+			Object.defineProperty(entry, "keywords", {
+				enumerable: true,
+				get() {
+					keywordReads += 1;
+					return kw;
+				},
+			});
+			return entry;
+		});
+
+		const index = createDictionaryIndex(entries);
+
+		// Indexing alone must not eagerly tokenize entries
+		expect(keywordReads).toBe(0);
+
+		// Tier 1 exact hit must skip Tier 3 tokenization completely
+		const exactField = makeField({
+			label: "Custom Question Topic 500 Preference Details",
+			normalizedLabel: "custom question topic 500 preference details",
+			kind: "text",
+		});
+		const exactMatch = matchDictionaryEntryWithIndex(exactField, index);
+		expect(exactMatch?.tier).toBe("exact");
+		expect(exactMatch?.entry.id).toBe("perf-500");
+		expect(keywordReads).toBe(0);
+
+		// Matching 80 unmatched fields against 1,000 entries must tokenize each entry at most once
+		for (let i = 0; i < 80; i += 1) {
+			const unmatchedField = makeField({
+				fieldId: `unmatched-${i}`,
+				label: `Completely unrelated prompt alpha${i} beta${i}`,
+				normalizedLabel: `completely unrelated prompt alpha${i} beta${i}`,
+				kind: "text",
+			});
+			expect(matchDictionaryEntryWithIndex(unmatchedField, index)).toBeNull();
+		}
+
+		expect(keywordReads).toBe(1000);
 	});
 });

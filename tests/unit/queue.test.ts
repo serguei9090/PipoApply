@@ -302,6 +302,62 @@ describe("tabQueueEngine", () => {
 			color: QUEUE_TAB_GROUP_COLOR,
 		});
 	});
+
+	it("preserves markTabFilling badge-skip, markTabFailed default reason, and groupId when tabGroups.update throws", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const chromeApiWithFailingGroupUpdate: QueueChromeApi = {
+			...mock.chromeApi,
+			tabGroups: {
+				update: async () => {
+					throw new Error("Tab group metadata update failed");
+				},
+			},
+		};
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: chromeApiWithFailingGroupUpdate,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			{
+				url: "https://boards.greenhouse.io/acme/jobs/1",
+				company: "Acme",
+				role: "Engineer",
+			},
+			"https://jobs.lever.co/beta/2",
+		]);
+
+		// tabs.group succeeds while tabGroups.update throws -> freshGroupId is preserved
+		const started = await engine.startQueue();
+		expect(started.groupId).toBe(500);
+		const tab1 = started.items[0]?.tabId ?? -1;
+		const badgeCountBeforeFilling = mock.badgeTexts.length;
+		const alarmCountBeforeFilling = mock.alarmsCreated.length;
+
+		// markTabFilling skips syncBadge and alarm scheduling, and preserves non-custom atsPlatform
+		const filling = await engine.markTabFilling(tab1, {
+			company: "  ",
+			role: "Staff Engineer",
+			atsPlatform: "custom",
+		});
+		expect(filling.items[0]?.status).toBe("filling");
+		expect(filling.items[0]?.company).toBe("Acme");
+		expect(filling.items[0]?.role).toBe("Staff Engineer");
+		expect(filling.items[0]?.atsPlatform).toBe("greenhouse");
+		expect(mock.badgeTexts).toHaveLength(badgeCountBeforeFilling);
+		expect(mock.alarmsCreated).toHaveLength(alarmCountBeforeFilling);
+
+		// markTabFailed falls back to default reason on whitespace and schedules next pending item
+		const failed = await engine.markTabFailed(tab1, "   ");
+		expect(failed.items[0]?.status).toBe("failed");
+		expect(failed.items[0]?.reason).toBe("Could not process job tab.");
+		expect(mock.alarmsCreated).toHaveLength(alarmCountBeforeFilling + 1);
+		expect(mock.alarmsCreated.at(-1)?.name).toBe(QUEUE_ALARM_NAME);
+	});
 });
 
 function makeScanResult(overrides: Partial<ScanResultMessage["summary"]> = {}): ScanResultMessage {
