@@ -1,10 +1,11 @@
+import type { ReactNode } from "react";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
 
 export interface ConfirmDialogProps {
 	open: boolean;
 	title: string;
-	message: string;
+	message: ReactNode;
 	confirmLabel?: string;
 	cancelLabel?: string;
 	danger?: boolean;

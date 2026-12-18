@@ -219,7 +219,9 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 		expect(shadow?.querySelector(".pipo-pill-container")).toBeNull();
 
 		await act(async () => {
-			overlay.unmount();
+			await act(async () => {
+				overlay.unmount();
+			});
 		});
 	});
 
@@ -285,7 +287,9 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 		expect(overlay.getState().visible).toBe(false);
 
 		await act(async () => {
-			overlay.unmount();
+			await act(async () => {
+				overlay.unmount();
+			});
 		});
 	});
 });
@@ -468,5 +472,47 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 		} finally {
 			localStore.getSettings = origGetSettings;
 		}
+	});
+
+	test("displays sign-in prompt instead of CAPTCHA or Review on login/account-creation walls", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+		});
+
+		const authFields = [
+			DetectedFieldSchema.parse({
+				fieldId: "f-email",
+				label: "Email Address",
+				kind: "email",
+				required: true,
+				filled: false,
+				selector: "#email",
+			}),
+		];
+
+		await act(async () => {
+			overlay.updateFillStatus(0, 4, authFields, [], {
+				hasCaptcha: false,
+				hasLoginWall: true,
+			});
+		});
+
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		const shadow = getClosedShadowRoot(host);
+		const text = shadow?.textContent ?? "";
+		expect(text).toContain("PipoApply: Sign in to start");
+		expect(text).not.toContain("CAPTCHA");
+		expect(text).not.toContain("0/4 filled");
+		expect(text).not.toContain("Review");
+
+		await act(async () => {
+			overlay.unmount();
+		});
 	});
 });

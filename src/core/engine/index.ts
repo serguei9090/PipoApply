@@ -105,6 +105,7 @@ export {
 	clearFieldHighlightForElement,
 	clearFieldHighlights,
 	resolveHighlightTarget,
+	setFieldHighlight,
 } from "./fieldHighlights";
 export {
 	type FieldUndoSnapshot,

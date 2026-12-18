@@ -7,6 +7,9 @@ export type CanonicalFieldKey =
 	| "fullName"
 	| "email"
 	| "phone"
+	| "phoneCountryCode"
+	| "pronouns"
+	| "streetAddress"
 	| "location"
 	| "city"
 	| "state"
@@ -33,6 +36,7 @@ export type CanonicalFieldKey =
 	| "degree"
 	| "fieldOfStudy"
 	| "gender"
+	| "hispanicLatino"
 	| "raceEthnicity"
 	| "veteranStatus"
 	| "disabilityStatus"
@@ -71,6 +75,9 @@ export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
 	fullName: ["full name", "your name", "name", "legal name"],
 	email: ["email", "email address", "e-mail"],
 	phone: ["phone", "phone number", "mobile", "telephone", "cell"],
+	phoneCountryCode: ["phone country code", "country code", "dial code", "phone code"],
+	pronouns: ["pronouns", "preferred pronouns", "personal pronouns"],
+	streetAddress: ["street address", "address line 1", "street", "mailing address"],
 	location: ["location", "current location", "city state", "address"],
 	city: ["city", "town"],
 	state: ["state", "province", "region"],
@@ -120,6 +127,12 @@ export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
 	degree: ["degree", "highest degree", "education level"],
 	fieldOfStudy: ["discipline", "major", "field of study"],
 	gender: ["gender", "gender identity"],
+	hispanicLatino: [
+		"hispanic or latino",
+		"hispanic latino",
+		"are you hispanic or latino",
+		"hispanic ethnicity",
+	],
 	raceEthnicity: ["race", "ethnicity", "race ethnicity"],
 	veteranStatus: ["veteran status", "protected veteran"],
 	disabilityStatus: ["disability status", "voluntary self identification of disability"],
