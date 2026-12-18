@@ -580,6 +580,96 @@ describe("guarded heuristics & EEO exclusions", () => {
 		).toBe("raceEthnicity");
 	});
 
+	test("resolves experience and education sub-field heuristics in generic adapter without hijacking personal location or noticePeriod", () => {
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({ label: "Role Location", normalizedLabel: "role location", kind: "text" }),
+			),
+		).toBe("experienceLocation");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({ label: "Location", normalizedLabel: "location", kind: "text" }),
+			),
+		).toBe("location");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "I currently work here",
+					normalizedLabel: "i currently work here",
+					kind: "checkbox",
+				}),
+			),
+		).toBe("experienceCurrent");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({ label: "Current Role", normalizedLabel: "current role", kind: "text" }),
+			),
+		).toBe("currentTitle");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Role Description",
+					normalizedLabel: "role description",
+					kind: "textarea",
+				}),
+			),
+		).toBe("experienceDescription");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Employment Start Date",
+					normalizedLabel: "employment start date",
+					kind: "date",
+				}),
+			),
+		).toBe("experienceStartDate");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Employment End Date",
+					normalizedLabel: "employment end date",
+					kind: "date",
+				}),
+			),
+		).toBe("experienceEndDate");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Start Date",
+					normalizedLabel: "start date",
+					kind: "date",
+				}),
+			),
+		).toBeNull();
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "School Start Date",
+					normalizedLabel: "school start date",
+					kind: "date",
+				}),
+			),
+		).toBe("educationStartDate");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Graduation Date",
+					normalizedLabel: "graduation date",
+					kind: "date",
+				}),
+			),
+		).toBe("educationEndDate");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Cumulative GPA",
+					normalizedLabel: "cumulative gpa",
+					kind: "text",
+				}),
+			),
+		).toBe("gpa");
+	});
+
 	test("maps street address, pronouns, and phone country code across Workday and generic adapters", () => {
 		expect(
 			genericAdapter.resolveCanonicalKey(

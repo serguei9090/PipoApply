@@ -17,7 +17,12 @@ import { taleoAdapter } from "./adapters/taleo";
 import type { AtsAdapter } from "./adapters/types";
 import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
-import { isElementVisible } from "./domUtils";
+import {
+	YESNO_GROUP_SELECTOR,
+	escapeCssIdent,
+	isElementVisible,
+	queryNamedRadios,
+} from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
 
 const ADAPTERS: readonly AtsAdapter[] = [
@@ -304,13 +309,6 @@ export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
 		gateSeverity: "none",
 		reasons: [],
 	};
-}
-
-function escapeCssIdent(value: string): string {
-	if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-		return CSS.escape(value);
-	}
-	return value.replace(/([^a-zA-Z0-9_-])/g, "\\$1");
 }
 
 interface DomScanIndex {
@@ -711,11 +709,7 @@ function readRadioGroupValueInternal(
 		? index
 			? (index.radiosByName.get(groupName) ?? [radioEl])
 			: doc
-				? Array.from(
-						doc.querySelectorAll<HTMLInputElement>(
-							`input[type="radio"][name="${escapeCssIdent(groupName)}"]`,
-						),
-					)
+				? queryNamedRadios(doc, groupName)
 				: [radioEl]
 		: [radioEl];
 	const checked = radios.find((r) => r.checked);
@@ -780,7 +774,7 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 			}
 			return isChecked ? "true" : "";
 		}
-		const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+		const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 		if (yesnoGroup) {
 			const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
 			if (pressed) {

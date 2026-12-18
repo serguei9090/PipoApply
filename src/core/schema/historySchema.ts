@@ -16,9 +16,11 @@ export const AtsPlatformSchema = z.enum([
 ]);
 
 export const ApplicationStatusSchema = z.enum([
+	"saved",
 	"filled",
 	"submitted",
 	"interview",
+	"offer",
 	"rejected",
 	"archived",
 ]);
