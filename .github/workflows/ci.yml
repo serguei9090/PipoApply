@@ -87,7 +87,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Run unit tests
-        run: bun test
+        run: bun run test
 
   build-extension:
     name: build-extension

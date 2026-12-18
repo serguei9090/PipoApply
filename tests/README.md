@@ -43,7 +43,7 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 
 - **Offline & Deterministic:** All tests run via `bun test` with injected in-memory storage, mock Chrome APIs, and mocked `fetch` functions; no test makes live network calls or depends on a running Chrome browser.
 - **Fixture Stability:** HTML files in `tests/fixtures/` are read-only test inputs modeling real ATS DOM structures and are not bundled into the extension `dist/` output.
-- **CI Parity:** The `test` job in `.github/workflows/ci.yml` executes `bun test` directly against this directory.
+- **CI Parity:** The `test` job in `.github/workflows/ci.yml` executes `bun run test` (`bun test tests/unit src`), keeping Playwright specs in `tests/e2e/` isolated to `bun run test:e2e`.
 
 ## Side Effects
 
@@ -53,5 +53,5 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 ## Verification
 
 ```bash
-bun test
+bun run test
 ```
