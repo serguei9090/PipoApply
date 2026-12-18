@@ -138,6 +138,7 @@ export function AiProvidersView({
 	onSettingsChange,
 	onTestConnection,
 }: AiProvidersViewProps) {
+	const [draftSettings, setDraftSettings] = useState<ExtensionSettings>(settings);
 	const [showKey, setShowKey] = useState(false);
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<AiTestConnectionResult | null>(null);
@@ -145,24 +146,71 @@ export function AiProvidersView({
 	const [toast, setToast] = useState<string | null>(null);
 
 	const autoPingTimerRef = useRef<number | null>(null);
-	const activeProvider = settings.aiProvider;
+	const saveTimerRef = useRef<number | null>(null);
+	const pendingSaveSettingsRef = useRef<ExtensionSettings | null>(null);
+	const latestSettingsRef = useRef<ExtensionSettings>(settings);
+	const testSeqRef = useRef(0);
+	const persistSeqRef = useRef(0);
+
+	const activeProvider = draftSettings.aiProvider;
 	const activeMeta = PROVIDERS.find((p) => p.id === activeProvider) ?? null;
+
+	const clearAutoPingTimer = useCallback(() => {
+		if (autoPingTimerRef.current !== null) {
+			window.clearTimeout(autoPingTimerRef.current);
+			autoPingTimerRef.current = null;
+		}
+	}, []);
+
+	const clearSaveTimer = useCallback(() => {
+		if (saveTimerRef.current !== null) {
+			window.clearTimeout(saveTimerRef.current);
+			saveTimerRef.current = null;
+		}
+	}, []);
+
+	useEffect(() => {
+		if (saveTimerRef.current === null && pendingSaveSettingsRef.current === null) {
+			setDraftSettings(settings);
+			latestSettingsRef.current = settings;
+		}
+	}, [settings]);
 
 	const persistSettings = useCallback(
 		async (next: ExtensionSettings, notice?: string) => {
+			const seq = ++persistSeqRef.current;
 			await localStore.setSettings(next);
+			if (seq !== persistSeqRef.current) return;
 			onSettingsChange(next);
 			if (notice) setToast(notice);
 		},
 		[onSettingsChange],
 	);
 
+	const persistSettingsRef = useRef(persistSettings);
+	persistSettingsRef.current = persistSettings;
+
+	const flushPendingSave = useCallback(async () => {
+		clearSaveTimer();
+		const pending = pendingSaveSettingsRef.current;
+		if (!pending) return;
+		pendingSaveSettingsRef.current = null;
+		await persistSettings(pending);
+	}, [clearSaveTimer, persistSettings]);
+
 	const runPingAndFetchModels = useCallback(
 		async (provider: AiProviderId, effectiveSettings: ExtensionSettings) => {
-			if (provider === "none") return;
+			clearAutoPingTimer();
+			const seq = ++testSeqRef.current;
+			if (provider === "none") {
+				setTesting(false);
+				setTestResult(null);
+				return;
+			}
 			const meta = PROVIDERS.find((p) => p.id === provider);
 			const key = (effectiveSettings.apiKeys[provider] ?? "").trim();
 			if (meta?.requiresApiKey && !key) {
+				setTesting(false);
 				setTestResult(null);
 				return;
 			}
@@ -173,63 +221,90 @@ export function AiProvidersView({
 				const res = onTestConnection
 					? await onTestConnection(provider, effectiveSettings)
 					: await sendRuntimeTestConnection(provider, effectiveSettings);
+				if (seq !== testSeqRef.current) return;
 				setTestResult(res);
 
 				if (res.ok && res.models && res.models.length > 0) {
 					setAvailableModels((prev) => ({ ...prev, [provider]: res.models as string[] }));
-					const currentModel = effectiveSettings.models[provider] ?? "";
+					const currentLatest = latestSettingsRef.current;
+					if (currentLatest.aiProvider !== provider) return;
+					const currentModel = currentLatest.models[provider] ?? "";
 					if (!currentModel || !res.models.includes(currentModel)) {
 						const preferred =
 							res.models.find((m) => m === meta?.defaultModel) ??
 							res.models.find((m) => /flash|haiku|mini|llama/i.test(m)) ??
 							res.models[0];
 						if (preferred) {
-							await persistSettings({
-								...effectiveSettings,
-								models: { ...effectiveSettings.models, [provider]: preferred },
-							});
+							const nextWithModel: ExtensionSettings = {
+								...currentLatest,
+								models: { ...currentLatest.models, [provider]: preferred },
+							};
+							latestSettingsRef.current = nextWithModel;
+							setDraftSettings(nextWithModel);
+							clearSaveTimer();
+							pendingSaveSettingsRef.current = null;
+							await persistSettings(nextWithModel);
 						}
 					}
 				}
 			} catch (err) {
+				if (seq !== testSeqRef.current) return;
 				setTestResult({
 					ok: false,
 					error: err instanceof Error ? err.message : "Connection test failed.",
 				});
 			} finally {
-				setTesting(false);
+				if (seq === testSeqRef.current) {
+					setTesting(false);
+				}
 			}
 		},
-		[onTestConnection, persistSettings],
+		[clearAutoPingTimer, clearSaveTimer, onTestConnection, persistSettings],
 	);
 
 	const scheduleAutoPing = useCallback(
 		(provider: AiProviderId, nextSettings: ExtensionSettings) => {
-			if (autoPingTimerRef.current !== null) {
-				window.clearTimeout(autoPingTimerRef.current);
-			}
+			clearAutoPingTimer();
 			autoPingTimerRef.current = window.setTimeout(() => {
 				autoPingTimerRef.current = null;
 				void runPingAndFetchModels(provider, nextSettings);
 			}, 700);
 		},
-		[runPingAndFetchModels],
+		[clearAutoPingTimer, runPingAndFetchModels],
 	);
 
 	useEffect(() => {
 		return () => {
+			testSeqRef.current += 1;
 			if (autoPingTimerRef.current !== null) {
 				window.clearTimeout(autoPingTimerRef.current);
+				autoPingTimerRef.current = null;
+			}
+			if (saveTimerRef.current !== null) {
+				window.clearTimeout(saveTimerRef.current);
+				saveTimerRef.current = null;
+			}
+			const pending = pendingSaveSettingsRef.current;
+			if (pending) {
+				pendingSaveSettingsRef.current = null;
+				void persistSettingsRef.current(pending);
 			}
 		};
 	}, []);
 
 	const handleSelectProvider = async (providerId: AiProviderId) => {
+		const selectSeq = ++testSeqRef.current;
+		clearAutoPingTimer();
+		clearSaveTimer();
+		pendingSaveSettingsRef.current = null;
+		setTesting(false);
 		setTestResult(null);
 		setShowKey(false);
+
+		const current = latestSettingsRef.current;
 		const meta = PROVIDERS.find((p) => p.id === providerId);
-		const nextModels = { ...settings.models };
-		const nextEndpoints = { ...settings.endpoints };
+		const nextModels = { ...current.models };
+		const nextEndpoints = { ...current.endpoints };
 
 		if (meta) {
 			if (!nextModels[meta.id]) nextModels[meta.id] = meta.defaultModel;
@@ -239,16 +314,21 @@ export function AiProvidersView({
 		}
 
 		const nextSettings: ExtensionSettings = {
-			...settings,
+			...current,
 			aiProvider: providerId,
 			models: nextModels,
 			endpoints: nextEndpoints,
 		};
 
+		latestSettingsRef.current = nextSettings;
+		setDraftSettings(nextSettings);
+
 		await persistSettings(
 			nextSettings,
 			providerId === "none" ? "AI disabled." : `Selected ${meta?.name}.`,
 		);
+
+		if (selectSeq !== testSeqRef.current) return;
 
 		if (providerId !== "none") {
 			const hasKey = Boolean((nextSettings.apiKeys[providerId] ?? "").trim());
@@ -258,26 +338,57 @@ export function AiProvidersView({
 		}
 	};
 
-	const handleFieldChange = async (field: "apiKeys" | "endpoints" | "models", value: string) => {
-		if (activeProvider === "none") return;
+	const handleFieldChange = (
+		field: "apiKeys" | "endpoints" | "models",
+		value: string,
+		options?: { immediate?: boolean },
+	) => {
+		const current = latestSettingsRef.current;
+		const provider = current.aiProvider;
+		if (provider === "none") return;
 		const nextSettings: ExtensionSettings = {
-			...settings,
+			...current,
 			[field]: {
-				...settings[field],
-				[activeProvider]: value,
+				...current[field],
+				[provider]: value,
 			},
 		};
-		await persistSettings(nextSettings);
+		latestSettingsRef.current = nextSettings;
+		setDraftSettings(nextSettings);
+
+		if (options?.immediate) {
+			clearSaveTimer();
+			pendingSaveSettingsRef.current = null;
+			void persistSettings(nextSettings);
+		} else {
+			pendingSaveSettingsRef.current = nextSettings;
+			clearSaveTimer();
+			saveTimerRef.current = window.setTimeout(() => {
+				saveTimerRef.current = null;
+				const toSave = pendingSaveSettingsRef.current;
+				pendingSaveSettingsRef.current = null;
+				if (toSave) {
+					void persistSettings(toSave);
+				}
+			}, 300);
+		}
 
 		if (field === "apiKeys" || field === "endpoints") {
 			setTestResult(null);
-			scheduleAutoPing(activeProvider, nextSettings);
+			scheduleAutoPing(provider, nextSettings);
 		}
+	};
+
+	const handleManualTest = async () => {
+		await flushPendingSave();
+		const current = latestSettingsRef.current;
+		if (current.aiProvider === "none") return;
+		void runPingAndFetchModels(current.aiProvider, current);
 	};
 
 	const fetchedModels = activeProvider !== "none" ? (availableModels[activeProvider] ?? []) : [];
 	const currentModelValue = activeMeta
-		? (settings.models[activeMeta.id] ?? activeMeta.defaultModel)
+		? (draftSettings.models[activeMeta.id] ?? activeMeta.defaultModel)
 		: "";
 	const showCorsHelper = isOllamaCorsFailure(activeProvider, testResult);
 
@@ -378,8 +489,9 @@ export function AiProvidersView({
 										type={showKey ? "text" : "password"}
 										className="font-mono"
 										placeholder="Paste your API key — auto-saves & fetches models"
-										value={settings.apiKeys[activeMeta.id] ?? ""}
-										onChange={(e) => void handleFieldChange("apiKeys", e.target.value)}
+										value={draftSettings.apiKeys[activeMeta.id] ?? ""}
+										onChange={(e) => handleFieldChange("apiKeys", e.target.value)}
+										onBlur={() => void flushPendingSave()}
 									/>
 								</div>
 								<Button
@@ -399,8 +511,9 @@ export function AiProvidersView({
 								label="Base URL"
 								className="font-mono"
 								placeholder={activeMeta.defaultEndpoint}
-								value={settings.endpoints[activeMeta.id] ?? activeMeta.defaultEndpoint ?? ""}
-								onChange={(e) => void handleFieldChange("endpoints", e.target.value)}
+								value={draftSettings.endpoints[activeMeta.id] ?? activeMeta.defaultEndpoint ?? ""}
+								onChange={(e) => handleFieldChange("endpoints", e.target.value)}
+								onBlur={() => void flushPendingSave()}
 							/>
 						) : null}
 
@@ -416,7 +529,7 @@ export function AiProvidersView({
 												...fetchedModels.map((m) => ({ value: m, label: m })),
 											]
 								}
-								onChange={(e) => void handleFieldChange("models", e.target.value)}
+								onChange={(e) => handleFieldChange("models", e.target.value, { immediate: true })}
 							/>
 						) : (
 							<Input
@@ -424,7 +537,8 @@ export function AiProvidersView({
 								className="font-mono"
 								placeholder={activeMeta.defaultModel}
 								value={currentModelValue}
-								onChange={(e) => void handleFieldChange("models", e.target.value)}
+								onChange={(e) => handleFieldChange("models", e.target.value)}
+								onBlur={() => void flushPendingSave()}
 							/>
 						)}
 
@@ -435,7 +549,7 @@ export function AiProvidersView({
 								size="sm"
 								disabled={testing}
 								leftIcon={<RefreshCw className={`h-3.5 w-3.5 ${testing ? "animate-spin" : ""}`} />}
-								onClick={() => void runPingAndFetchModels(activeProvider, settings)}
+								onClick={() => void handleManualTest()}
 							>
 								{testing ? "Checking & Fetching Models..." : "Test & Refresh Models"}
 							</Button>
