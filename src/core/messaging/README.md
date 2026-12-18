@@ -45,9 +45,12 @@ All exports reside in `protocol.ts`:
   - `protocol.ts:QueueResumeMessageSchema` (`QUEUE_RESUME`)
   - `protocol.ts:QueueClearMessageSchema` (`QUEUE_CLEAR`)
   - `protocol.ts:QueueRemoveItemMessageSchema` (`QUEUE_REMOVE_ITEM`)
+  - `protocol.ts:QueueRetryItemMessageSchema` / `QueueRetryItemMessage` (`QUEUE_RETRY_ITEM`)
+  - `protocol.ts:QueueSkipItemMessageSchema` / `QueueSkipItemMessage` (`QUEUE_SKIP_ITEM`)
+  - `protocol.ts:QueueMarkSubmittedMessageSchema` / `QueueMarkSubmittedMessage` (`QUEUE_MARK_SUBMITTED`)
   - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
-  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 25 message schemas discriminated on `type`.
+  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 32 message schemas discriminated on `type`.
 
 ## Invariants
 
