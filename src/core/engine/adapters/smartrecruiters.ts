@@ -1,36 +1,27 @@
-import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import {
-	type AtsAdapter,
-	CANONICAL_ALIASES,
-	type CanonicalFieldKey,
-	type FieldIdentity,
-	type PageMetadata,
-} from "./types";
+	BASE_ATS_FIELD_MAP,
+	buildPlatformJobKey,
+	getDefaultCanonicalAliases,
+	resolveMappedCanonicalKey,
+	slugifyCompany,
+} from "./adapterUtils";
+import { extractGenericMetadata } from "./generic";
+import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const SMARTRECRUITERS_FIELD_MAP: Record<string, CanonicalFieldKey> = {
-	firstname: "firstName",
-	first_name: "firstName",
+	...BASE_ATS_FIELD_MAP,
 	"first-name": "firstName",
-	lastname: "lastName",
-	last_name: "lastName",
 	"last-name": "lastName",
 	preferredname: "preferredName",
-	email: "email",
 	confirmemail: "email",
 	phonenumber: "phone",
 	phone_number: "phone",
 	"phone-number": "phone",
-	phone: "phone",
 	location: "location",
-	city: "city",
-	state: "state",
-	country: "country",
 	postalcode: "postalCode",
-	linkedin: "linkedinUrl",
 	linkedinurl: "linkedinUrl",
 	github: "githubUrl",
 	portfolio: "portfolioUrl",
-	website: "websiteUrl",
 	web: "websiteUrl",
 	company: "currentCompany",
 	currentcompany: "currentCompany",
@@ -41,10 +32,7 @@ const SMARTRECRUITERS_FIELD_MAP: Record<string, CanonicalFieldKey> = {
 	degree: "degree",
 	major: "fieldOfStudy",
 	fieldofstudy: "fieldOfStudy",
-	resume: "resumeFile",
 	"resume-upload": "resumeFile",
-	gender: "gender",
-	ethnicity: "raceEthnicity",
 	veteran: "veteranStatus",
 	disability: "disabilityStatus",
 };
@@ -108,34 +96,23 @@ export const smartrecruitersAdapter: AtsAdapter = {
 			urlCompany ||
 			fallback.company;
 
-		const orgSlug = (urlCompany || company)
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, "-")
-			.replace(/^-|-$/g, "");
-
 		return {
 			company,
 			role,
-			jobKey: jobId ? `smartrecruiters:${orgSlug ? `${orgSlug}/` : ""}${jobId}` : "",
+			jobKey: buildPlatformJobKey("smartrecruiters", slugifyCompany(urlCompany || company), jobId),
 			jobDescription: fallback.jobDescription,
 		};
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		for (const candidate of [field.name, field.id]) {
-			if (!candidate) continue;
-			const cleaned = candidate
-				.trim()
-				.toLowerCase()
-				.replace(/^input-/, "");
-			const direct = SMARTRECRUITERS_FIELD_MAP[cleaned];
-			if (direct) return direct;
-		}
-
-		return resolveGenericCanonicalKey(field);
+		return resolveMappedCanonicalKey(field, SMARTRECRUITERS_FIELD_MAP, {
+			normalizeCandidate: (candidate) =>
+				candidate
+					.trim()
+					.toLowerCase()
+					.replace(/^input-/, ""),
+		});
 	},
 
-	getCanonicalAliases(key: CanonicalFieldKey): string[] {
-		return CANONICAL_ALIASES[key] ?? [];
-	},
+	getCanonicalAliases: getDefaultCanonicalAliases,
 };
