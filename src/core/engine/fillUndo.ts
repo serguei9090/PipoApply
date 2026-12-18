@@ -89,7 +89,9 @@ export function captureFieldSnapshot(
 	if (field.kind === "radio") {
 		const escapedName = field.name.replace(/"/g, '\\"');
 		const radios = field.name
-			? Array.from(doc.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${escapedName}"]`))
+			? Array.from(
+					doc.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${escapedName}"]`),
+				)
 			: [el as HTMLInputElement];
 		const checked = radios.find((r) => r.checked) ?? null;
 		return {
@@ -182,8 +184,7 @@ export function undoFillRun(
 				const prev = radios.find(
 					(r) =>
 						(snap.previousCheckedRadioId && r.id === snap.previousCheckedRadioId) ||
-						(snap.previousCheckedRadioValue !== null &&
-							r.value === snap.previousCheckedRadioValue),
+						(snap.previousCheckedRadioValue !== null && r.value === snap.previousCheckedRadioValue),
 				);
 				if (prev) {
 					if (!prev.checked) {
@@ -258,10 +259,7 @@ export function undoFillRun(
 				selectEl.dispatchEvent(new win.Event("change", { bubbles: true }));
 			}
 		} else {
-			restoreNativeValue(
-				el as HTMLInputElement | HTMLTextAreaElement,
-				snap.previousValue ?? "",
-			);
+			restoreNativeValue(el as HTMLInputElement | HTMLTextAreaElement, snap.previousValue ?? "");
 		}
 		restoredCount += 1;
 	}

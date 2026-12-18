@@ -35,7 +35,7 @@ bun run lint
 
 ## Verification Commands (CI-Matched)
 
-Run all verification checks locally before pushing or opening a pull request. The `lint`, `test`, `build:extension`, and `check:docs` commands match the `typecheck`, `test`, `build-extension`, and `docs-check` jobs in `.github/workflows/ci.yml`:
+Run all verification checks locally before pushing or opening a pull request. The `check`, `lint`, `test`, `build:extension`, and `check:docs` commands match the `biome-check`, `typecheck`, `test`, `build-extension`, and `docs-check` jobs in `.github/workflows/ci.yml`:
 
 ```bash
 bunx biome check .
