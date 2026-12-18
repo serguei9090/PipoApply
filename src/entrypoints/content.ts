@@ -1,6 +1,7 @@
 import {
 	type FieldReviewMetadata,
 	type FieldUndoSnapshot,
+	LAST_AUTO_SAVE_UNDO_KEY,
 	type ResumeFilePayload,
 	applyFieldMetadata,
 	clearFieldHighlightForElement,
@@ -9,6 +10,7 @@ import {
 	createMutationWatcher,
 	createSessionAnswerTracker,
 	createStepContinuationController,
+	deriveFallbackCompanyName,
 	detectCaptchaOrLoginWall,
 	distillDom,
 	fillCombobox,
@@ -43,6 +45,7 @@ import {
 	type FocusFieldMessage,
 	type GetResumeFileMessage,
 	type LogApplicationMessage,
+	type OpenDashboardMessage,
 	PipoMessageSchema,
 	type ReadFieldValueMessage,
 	type ResumeFileResponse,
@@ -51,6 +54,7 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
+import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
 	type DetectedField,
 	ExtensionSettingsSchema,
@@ -67,9 +71,73 @@ declare global {
 }
 
 const SCAN_PUSH_DEBOUNCE_MS = 450;
-const DEFAULT_SHOW_OVERLAY = ExtensionSettingsSchema.parse({}).showOverlay;
+const DEFAULT_SETTINGS = ExtensionSettingsSchema.parse({});
+const DEFAULT_SHOW_OVERLAY = DEFAULT_SETTINGS.showOverlay;
+const DEFAULT_AUTO_SAVE_ANSWERS = DEFAULT_SETTINGS.autoSaveAnswers;
 
 export { shouldAutoLogApplication };
+
+function resolveFormForSubmitTarget(target: EventTarget | null): {
+	form: HTMLFormElement | null;
+	bypassValidation: boolean;
+} {
+	if (!(target instanceof Element)) return { form: null, bypassValidation: false };
+	const button = target.closest('button, input[type="submit"], [role="button"], a[role="button"]');
+	if (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) {
+		return {
+			form: button.form ?? button.closest("form"),
+			bypassValidation: button.formNoValidate,
+		};
+	}
+	return {
+		form: (button ?? target).closest("form"),
+		bypassValidation: false,
+	};
+}
+
+function canFlushForForm(form: HTMLFormElement | null, bypassValidation = false): boolean {
+	if (!form || bypassValidation || form.noValidate) return true;
+	if (typeof form.checkValidity === "function") {
+		return form.checkValidity();
+	}
+	return true;
+}
+
+function resolveDatepickerInput(target: HTMLElement): HTMLInputElement | null {
+	const wrapper =
+		target.closest(".react-datepicker-wrapper") ??
+		target.closest(".react-datepicker__tab-loop")?.previousElementSibling ??
+		target.closest(".react-datepicker-popper")?.previousElementSibling;
+	const wrapperInput = wrapper?.querySelector<HTMLInputElement>("input");
+	if (wrapperInput) return wrapperInput;
+	if (document.activeElement instanceof HTMLInputElement) {
+		return document.activeElement;
+	}
+	return null;
+}
+
+function resolveClickedRadioInput(target: HTMLElement): HTMLInputElement | null {
+	if (target instanceof HTMLInputElement && target.type.toLowerCase() === "radio") {
+		return target;
+	}
+	const label = target.closest("label");
+	if (label) {
+		if (label.htmlFor) {
+			const control = document.getElementById(label.htmlFor);
+			if (control instanceof HTMLInputElement && control.type.toLowerCase() === "radio") {
+				return control;
+			}
+		}
+		const nested = label.querySelector<HTMLInputElement>('input[type="radio"]');
+		if (nested) return nested;
+	}
+	const roleRadio = target.closest<HTMLElement>('[role="radio"]');
+	if (roleRadio) {
+		const nested = roleRadio.querySelector<HTMLInputElement>('input[type="radio"]');
+		if (nested) return nested;
+	}
+	return null;
+}
 
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;
@@ -197,7 +265,7 @@ export function initContentScript(): void {
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
 	let isFilling = false;
 	let showOverlayEnabled = false;
-	let autoSaveAnswersEnabled = true;
+	let autoSaveAnswersEnabled = DEFAULT_AUTO_SAVE_ANSWERS;
 	let hasSettingsUpdateFromStorage = false;
 	let overlayDismissed = false;
 	let currentActiveVariantId: string | null = null;
@@ -212,8 +280,11 @@ export function initContentScript(): void {
 	const enrichScanSummary = (raw: FrameScanSummary): FrameScanSummary => {
 		const enrichedFields = applyFieldMetadata(raw.fields, fieldMetadataByKey);
 		lastScannedFields = enrichedFields;
-		if (raw.company) {
-			lastKnownCompany = raw.company;
+		const resolvedCompany =
+			raw.company.trim() ||
+			deriveFallbackCompanyName(raw.url || window.location.href, document.referrer);
+		if (resolvedCompany) {
+			lastKnownCompany = resolvedCompany;
 		}
 		return {
 			...raw,
@@ -231,7 +302,7 @@ export function initContentScript(): void {
 			overlay.setEnabled(false);
 			return;
 		}
-		if (summary.fields.length === 0) {
+		if (summary.fields.length === 0 && !summary.hasCaptcha && !summary.hasLoginWall) {
 			overlay.hide();
 			return;
 		}
@@ -350,6 +421,23 @@ export function initContentScript(): void {
 						if (!res?.ok || !res.savedCount || res.savedCount <= 0) return;
 						const count = res.savedCount;
 						const undoItems = res.undoItems ?? [];
+						if (
+							undoItems.length > 0 &&
+							typeof chrome !== "undefined" &&
+							chrome.storage?.session?.set
+						) {
+							void chrome.storage.session
+								.set({
+									[LAST_AUTO_SAVE_UNDO_KEY]: {
+										undoItems,
+										savedCount: count,
+										savedAt: Date.now(),
+									},
+								})
+								.catch(() => {
+									// Ignore if chrome.storage.session is restricted in content script context.
+								});
+						}
 						const label =
 							count === 1
 								? "Saved 1 custom answer to Dictionary"
@@ -399,8 +487,10 @@ export function initContentScript(): void {
 	const syncProfileVariantsToOverlay = async () => {
 		try {
 			const profile = await localStore.getProfile();
+			const readiness = evaluateFillReadiness({ profile });
 			const effectiveVariantId = profile.activeVariantId ?? profile.variants[0]?.id ?? null;
 			currentActiveVariantId = effectiveVariantId;
+			overlay.setCanFillProfile(readiness.canFillProfile);
 			overlay.setVariants(
 				profile.variants.map((v) => ({
 					id: v.id,
@@ -412,6 +502,62 @@ export function initContentScript(): void {
 		} catch {
 			// Ignore storage read errors if extension context was invalidated.
 		}
+	};
+
+	const performUndoLastFill = (): {
+		ok: boolean;
+		restoredCount: number;
+		skippedCount: number;
+		totalCount: number;
+		notice: string;
+		canUndo: boolean;
+		summary?: FrameScanSummary;
+	} => {
+		if (lastFillSnapshots.length === 0) {
+			overlay.setCanUndo(false);
+			return {
+				ok: false,
+				restoredCount: 0,
+				skippedCount: 0,
+				totalCount: 0,
+				notice: "No recent fill run to undo.",
+				canUndo: false,
+			};
+		}
+		const undoResult = undoFillRun(document, lastFillSnapshots);
+		lastFillSnapshots = [];
+		for (const selector of undoResult.restoredSelectors) {
+			fieldMetadataByKey.delete(selector);
+			try {
+				clearFieldHighlightForElement(queryDeepSelector(document, selector));
+			} catch {
+				// Ignore invalid selector
+			}
+		}
+		for (const fieldId of undoResult.restoredFieldIds) {
+			fieldMetadataByKey.delete(fieldId);
+		}
+		overlay.setCanUndo(false);
+		if (undoResult.skippedCount === 0) {
+			clearFieldHighlights(document);
+		}
+
+		const notice =
+			undoResult.skippedCount > 0
+				? `Undid ${undoResult.restoredCount}/${undoResult.totalCount} (${undoResult.skippedCount} skipped)`
+				: `Undid ${undoResult.restoredCount} field${undoResult.restoredCount === 1 ? "" : "s"}`;
+		overlay.setStatusNotice(notice);
+		const summary = buildEnrichedScan(currentFrameId);
+		pushScanToSidePanel(currentFrameId, undefined, summary);
+		return {
+			ok: true,
+			restoredCount: undoResult.restoredCount,
+			skippedCount: undoResult.skippedCount,
+			totalCount: undoResult.totalCount,
+			notice,
+			canUndo: false,
+			summary,
+		};
 	};
 
 	const overlay = new ContentOverlayController({
@@ -451,33 +597,28 @@ export function initContentScript(): void {
 				activeAbortController.abort();
 			}
 		},
+		onRescan: () => {
+			const summary = buildEnrichedScan(currentFrameId);
+			syncOverlayFromSummary(summary);
+			pushScanToSidePanel(currentFrameId, undefined, summary);
+		},
+		onFinishSetup: () => {
+			if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
+			const openMsg: OpenDashboardMessage = {
+				type: "OPEN_DASHBOARD",
+				section: "onboarding",
+			};
+			try {
+				void chrome.runtime.sendMessage(openMsg).catch(() => {
+					// Ignore if background is unavailable.
+				});
+			} catch {
+				// Ignore if extension context was invalidated.
+			}
+		},
 		onUndoLastFill: () => {
-			if (lastFillSnapshots.length === 0) return;
-			const undoResult = undoFillRun(document, lastFillSnapshots);
-			lastFillSnapshots = [];
-			for (const selector of undoResult.restoredSelectors) {
-				fieldMetadataByKey.delete(selector);
-				try {
-					clearFieldHighlightForElement(queryDeepSelector(document, selector));
-				} catch {
-					// Ignore invalid selector
-				}
-			}
-			for (const fieldId of undoResult.restoredFieldIds) {
-				fieldMetadataByKey.delete(fieldId);
-			}
-			overlay.setCanUndo(false);
-			if (undoResult.skippedCount === 0) {
-				clearFieldHighlights(document);
-			}
-
-			const notice =
-				undoResult.skippedCount > 0
-					? `Undid ${undoResult.restoredCount}/${undoResult.totalCount} (${undoResult.skippedCount} skipped)`
-					: `Undid ${undoResult.restoredCount} field${undoResult.restoredCount === 1 ? "" : "s"}`;
-			overlay.setStatusNotice(notice);
-			pushScanToSidePanel();
-			return notice;
+			const result = performUndoLastFill();
+			return result.ok ? result.notice : undefined;
 		},
 		onDismiss: () => {
 			overlayDismissed = true;
@@ -599,6 +740,8 @@ export function initContentScript(): void {
 			...(typeof tabId === "number" ? { tabId } : {}),
 			summary,
 			...(editedFieldId ? { editedFieldId } : {}),
+			canUndo: lastFillSnapshots.length > 0,
+			undoableFieldCount: lastFillSnapshots.length,
 		};
 		try {
 			void chrome.runtime
@@ -643,7 +786,10 @@ export function initContentScript(): void {
 				}
 			} else if (event.type === "click" && eventTarget instanceof HTMLElement) {
 				if (isSubmitButtonElement(eventTarget)) {
-					flushAutoSaveAnswers();
+					const { form, bypassValidation } = resolveFormForSubmitTarget(eventTarget);
+					if (canFlushForForm(form, bypassValidation)) {
+						flushAutoSaveAnswers();
+					}
 				}
 				const optionEl = eventTarget.closest<HTMLElement>(
 					'[role="option"], .select__option, .ant-select-item-option',
@@ -664,18 +810,11 @@ export function initContentScript(): void {
 					const field = findFieldForElement(yesnoInput);
 					if (field) trackUserFieldEdit(field, yesnoInput, true);
 				} else if (eventTarget.closest(".react-datepicker")) {
-					const dateField = lastScannedFields.find(
-						(f) => f.kind === "date" || /date/i.test(f.label || f.selector),
-					);
+					const dateInput = resolveDatepickerInput(eventTarget);
+					const dateField = dateInput ? findFieldForElement(dateInput) : null;
 					if (dateField) {
-						trackUserFieldEdit(dateField, undefined, true);
-						if (dateField.selector) {
-							try {
-								clearFieldHighlightForElement(queryDeepSelector(document, dateField.selector));
-							} catch {
-								// Ignore invalid selector
-							}
-						}
+						trackUserFieldEdit(dateField, dateInput, true);
+						clearFieldHighlightForElement(dateInput);
 					}
 				} else {
 					const ariaRadioGroup = eventTarget.closest('[role="radiogroup"]');
@@ -684,14 +823,11 @@ export function initContentScript(): void {
 						const field = findFieldForElement(ariaRadioGroup);
 						if (field) trackUserFieldEdit(field, ariaRadioGroup, true);
 					} else {
-						const radioGroup = eventTarget.closest(
-							".ashby-application-form-input-radio-group, fieldset",
-						);
-						const firstRadio = radioGroup?.querySelector<HTMLInputElement>('input[type="radio"]');
-						if (firstRadio) {
-							clearFieldHighlightForElement(firstRadio);
-							const field = findFieldForElement(firstRadio);
-							if (field) trackUserFieldEdit(field, firstRadio, true);
+						const clickedRadio = resolveClickedRadioInput(eventTarget);
+						if (clickedRadio) {
+							clearFieldHighlightForElement(clickedRadio);
+							const field = findFieldForElement(clickedRadio);
+							if (field) trackUserFieldEdit(field, clickedRadio, true);
 						}
 					}
 				}
@@ -763,10 +899,11 @@ export function initContentScript(): void {
 	// Non-blocking submit capture: auto-save eligible custom answers without delaying native submission.
 	document.addEventListener(
 		"submit",
-		() => {
-			if (!isFilling) {
-				flushAutoSaveAnswers();
-			}
+		(event) => {
+			if (isFilling || event.defaultPrevented) return;
+			const form = event.target instanceof HTMLFormElement ? event.target : null;
+			if (!canFlushForForm(form)) return;
+			flushAutoSaveAnswers();
 		},
 		true,
 	);
@@ -803,7 +940,6 @@ export function initContentScript(): void {
 	);
 
 	boundWindow.addEventListener("pagehide", teardown, { once: true });
-	boundWindow.addEventListener("unload", teardown, { once: true });
 
 	async function handleFillFrame(
 		message: FillFrameMessage,
@@ -837,6 +973,8 @@ export function initContentScript(): void {
 			showOverlayEnabled = settings.showOverlay;
 			autoSaveAnswersEnabled = settings.autoSaveAnswers;
 			overlay.setEnabled(showOverlayEnabled);
+			const readiness = evaluateFillReadiness({ profile });
+			overlay.setCanFillProfile(readiness.canFillProfile);
 			const targetVariantId = message.variantId ?? profile.activeVariantId;
 			currentActiveVariantId = targetVariantId ?? profile.variants[0]?.id ?? null;
 			overlay.setVariants(
@@ -855,8 +993,41 @@ export function initContentScript(): void {
 			const preScan = distillDom(document, window.location.href, frameId);
 			lastScannedFields = preScan.fields;
 
+			if (!readiness.canFillProfile) {
+				const notice = readiness.profileBlockedReason ?? PROFILE_INCOMPLETE_NOTICE;
+				completedPostScan = preScan;
+				syncOverlayFromSummary(preScan);
+				overlay.setStatusNotice(notice, 4500);
+				stepContinuation.pause();
+				const blockedProfileMsg: FillCompleteMessage = {
+					type: "FILL_COMPLETE",
+					tabId: message.tabId,
+					fillRunId,
+					frameId,
+					filledCount: 0,
+					totalCount: preScan.fieldCount,
+					missingFields: [],
+					outcomes: [],
+					summary: preScan,
+					truncatedFields: [],
+					completionStatus: "empty",
+					cancelled: false,
+					hasCaptcha: preScan.hasCaptcha,
+					hasLoginWall: preScan.hasLoginWall,
+					blockedByGate: false,
+					canUndo: false,
+					undoableFieldCount: 0,
+					error: notice,
+				};
+				void chrome.runtime.sendMessage(blockedProfileMsg).catch(() => {
+					// Ignore when side panel is closed.
+				});
+				return blockedProfileMsg;
+			}
+
 			if (!message.ignoreGate && (preScan.hasCaptcha || preScan.hasLoginWall)) {
 				const attention = getAttentionSummary(preScan.fields);
+				completedPostScan = preScan;
 				syncOverlayFromSummary(preScan);
 				stepContinuation.pause();
 				const blockedMsg: FillCompleteMessage = {
@@ -875,6 +1046,8 @@ export function initContentScript(): void {
 					hasCaptcha: preScan.hasCaptcha,
 					hasLoginWall: preScan.hasLoginWall,
 					blockedByGate: true,
+					canUndo: false,
+					undoableFieldCount: 0,
 				};
 				void chrome.runtime.sendMessage(blockedMsg).catch(() => {
 					// Ignore when side panel is closed.
@@ -1069,6 +1242,8 @@ export function initContentScript(): void {
 				hasCaptcha: result.hasCaptcha,
 				hasLoginWall: postScan.hasLoginWall,
 				blockedByGate: false,
+				canUndo: lastFillSnapshots.length > 0,
+				undoableFieldCount: lastFillSnapshots.length,
 			};
 
 			void chrome.runtime.sendMessage(completeMsg).catch(() => {
@@ -1092,6 +1267,8 @@ export function initContentScript(): void {
 				hasCaptcha: false,
 				hasLoginWall: false,
 				blockedByGate: false,
+				canUndo: false,
+				undoableFieldCount: 0,
 				error: err instanceof Error ? err.message : "Failed to fill form.",
 			};
 		} finally {
@@ -1118,9 +1295,10 @@ export function initContentScript(): void {
 					typeof nextSettings?.showOverlay === "boolean"
 						? nextSettings.showOverlay
 						: DEFAULT_SHOW_OVERLAY;
-				if (typeof nextSettings?.autoSaveAnswers === "boolean") {
-					autoSaveAnswersEnabled = nextSettings.autoSaveAnswers;
-				}
+				autoSaveAnswersEnabled =
+					typeof nextSettings?.autoSaveAnswers === "boolean"
+						? nextSettings.autoSaveAnswers
+						: DEFAULT_AUTO_SAVE_ANSWERS;
 				hasSettingsUpdateFromStorage = true;
 				showOverlayEnabled = nextShowOverlay;
 				overlay.setEnabled(showOverlayEnabled);
@@ -1182,6 +1360,8 @@ export function initContentScript(): void {
 					type: "SCAN_RESULT",
 					...(typeof message.tabId === "number" ? { tabId: message.tabId } : {}),
 					summary,
+					canUndo: lastFillSnapshots.length > 0,
+					undoableFieldCount: lastFillSnapshots.length,
 				};
 				sendResponse(response);
 				return false;
@@ -1196,6 +1376,11 @@ export function initContentScript(): void {
 					activeAbortController.abort();
 				}
 				sendResponse({ ok: true });
+				return false;
+			}
+			case "UNDO_LAST_FILL": {
+				const result = performUndoLastFill();
+				sendResponse(result);
 				return false;
 			}
 			case "FILL_SINGLE_FIELD": {
@@ -1326,6 +1511,8 @@ export function initContentScript(): void {
 					type: "SCAN_RESULT",
 					...(typeof confirmMsg.tabId === "number" ? { tabId: confirmMsg.tabId } : {}),
 					summary,
+					canUndo: lastFillSnapshots.length > 0,
+					undoableFieldCount: lastFillSnapshots.length,
 				};
 				try {
 					void chrome.runtime.sendMessage(scanMsg).catch(() => {

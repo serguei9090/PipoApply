@@ -5,7 +5,7 @@ Pure URL normalization, ATS job-key extraction, role fingerprinting, and 3-tier 
 
 ## Interface
 - `historyDedup.ts:normalizeCanonicalUrl` — lowercases hostname, strips hash and tracking query parameters (`utm_*`, `rx_*`, `mc_*`, `gh_src`, `lever-*`, `ashby_jid`, etc.), sorts remaining query params, and trims trailing slashes.
-- `historyDedup.ts:extractJobKey` — identifies `atsPlatform` (`greenhouse`, `lever`, `ashby`, `workday`, or `custom`) and extracts a deterministic `jobKey`.
+- `historyDedup.ts:extractJobKey` — thin wrapper over `src/core/ats/urlParser.ts:parseAtsUrl` that identifies `atsPlatform` across all ten built-in ATS platforms (or `"custom"`) and extracts the canonical `jobKey`.
 - `historyDedup.ts:ExtractedJobIdentity` — return type `{ atsPlatform, jobKey }`.
 - `historyDedup.ts:buildRoleFingerprint` — normalizes `company` and `role` into `"<company>::<role>"`, or `""` if either is empty.
 - `historyDedup.ts:findDuplicateApplication` — checks `entries` in priority order: (1) exact `jobKey`, (2) exact `canonicalUrl`, (3) soft `roleFingerprint`.

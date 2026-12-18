@@ -1,7 +1,5 @@
-"use strict";
-
-const fs = require("node:fs");
-const path = require("node:path");
+import fs from "node:fs";
+import path from "node:path";
 
 const REQUIRED_HEADINGS = ["Overview", "Interface", "Invariants", "Side Effects", "Verification"];
 const EGM_ROOT_DIRS = ["src", "scripts"];
@@ -181,6 +179,10 @@ function checkRelativeLinks(readmePath, content, rootDir, errors) {
 	}
 }
 
+/**
+ * @param {string} rootDir
+ * @returns {{ checkedReadmes: number; errors: string[] }}
+ */
 function validateEgmDocs(rootDir) {
 	const errors = [];
 	let checkedReadmes = 0;
@@ -284,7 +286,9 @@ function validateEgmDocs(rootDir) {
 }
 
 function main() {
-	const rootDir = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(__dirname, "..");
+	const rootDir = process.argv[2]
+		? path.resolve(process.argv[2])
+		: path.resolve(import.meta.dirname, "..");
 	const { checkedReadmes, errors } = validateEgmDocs(rootDir);
 
 	if (errors.length > 0) {
@@ -298,11 +302,11 @@ function main() {
 	console.log(`EGM documentation check passed (${checkedReadmes} EGM README files verified).`);
 }
 
-if (require.main === module) {
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
 	main();
 }
 
-module.exports = {
+export {
 	REQUIRED_HEADINGS,
 	TOP_LEVEL_EGM_READMES,
 	extractBacktickedSiblingFiles,

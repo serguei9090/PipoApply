@@ -28,6 +28,11 @@ const BASE_PROFILE = CandidateProfileSchema.parse({
 		email: "ada@example.com",
 		phone: "555-0100",
 		location: "London, UK",
+		country: "United Kingdom",
+	},
+	workAuthorization: {
+		authorizedInUS: true,
+		requiresSponsorship: false,
 	},
 });
 

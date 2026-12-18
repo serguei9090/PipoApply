@@ -13,12 +13,14 @@
 		"dev": "vite",
 		"build": "vite build",
 		"build:extension": "node scripts/compile-extension.js",
-		"check:docs": "node scripts/check-egm-docs.cjs",
+		"check:docs": "node scripts/check-egm-docs.js",
 		"lint": "tsc --noEmit",
 		"check": "biome check .",
 		"format": "biome check --write .",
 		"format:check": "biome format .",
-		"test": "bun test",
+		"test": "bun test tests/unit",
+		"test:e2e": "bun run build:extension && bunx playwright test tests/e2e/tier1-fixtures.spec.ts",
+		"test:e2e:live": "bun run build:extension && bunx playwright test tests/e2e/tier2-live.spec.ts",
 		"prepare": "lefthook install"
 	},
 	"dependencies": {
@@ -30,6 +32,7 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^1.9.4",
+		"@playwright/test": "^1.66.1",
 		"@tailwindcss/vite": "^4.1.10",
 		"@types/bun": "^1.4.5",
 		"@types/chrome": "^0.0.327",

@@ -1,7 +1,8 @@
 import { Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog, PageHeader, applyDocumentTheme } from "../../../components/common";
-import { Button, Card, Select, Switch, Toast } from "../../../components/ui";
+import { Badge, Button, Card, Select, Switch, Toast } from "../../../components/ui";
+import { BUILTIN_ATS_PORTALS } from "../../../core/permissions/originRegistry";
 import type { ExtensionSettings, ThemeMode } from "../../../core/schema";
 import { type QuarantineSnapshot, blobVault, localStore } from "../../../core/storage";
 import { AggregatorKeysPanel } from "./AggregatorKeysPanel";
@@ -123,14 +124,20 @@ export function SettingsView({
 			>
 				<div className="space-y-3 text-xs text-ink-secondary">
 					<div>
-						<p className="font-medium text-ink">Supported &amp; Tested ATS Platforms</p>
-						<p className="mt-0.5">
-							Tested on <strong className="text-ink">Greenhouse</strong> and{" "}
-							<strong className="text-ink">Ashby</strong>; built-in adapters for{" "}
-							<strong className="text-ink">Lever</strong> and{" "}
-							<strong className="text-ink">Workday</strong>, plus opt-in generic autofill for custom
-							career sites.
+						<p className="font-medium text-ink">
+							Built-in Job Boards ({BUILTIN_ATS_PORTALS.length})
 						</p>
+						<p className="mt-0.5">
+							PipoApply includes built-in autofill support for all {BUILTIN_ATS_PORTALS.length} job
+							boards below, plus opt-in autofill for custom career sites.
+						</p>
+						<div className="mt-2 flex flex-wrap gap-1.5">
+							{BUILTIN_ATS_PORTALS.map((portal) => (
+								<Badge key={portal.platform} variant="neutral">
+									{portal.label}
+								</Badge>
+							))}
+						</div>
 					</div>
 					<div className="border-t border-border pt-2.5">
 						<p className="font-medium text-ink">Human-in-the-Loop Responsibility</p>
@@ -153,7 +160,7 @@ export function SettingsView({
 					<div>
 						<p className="text-sm font-medium text-ink">Clear All Local Data</p>
 						<p className="text-xs text-ink-muted">
-							Permanently deletes your profile, resume PDFs, dictionary, and application history.
+							Permanently deletes your profile, resume files, dictionary, and application history.
 						</p>
 					</div>
 					<Button
@@ -170,7 +177,7 @@ export function SettingsView({
 			<ConfirmDialog
 				open={confirmClear}
 				title="Clear All Local Data"
-				message="This will permanently erase your profile, resume vault PDFs, Q&A dictionary, and application history. Export a JSON backup first if you want to keep a copy."
+				message="This will permanently erase your profile, resume files, Q&A dictionary, and application history. Export a JSON backup first if you want to keep a copy."
 				confirmLabel="Yes, Clear Everything"
 				onConfirm={handleClearAll}
 				onCancel={() => setConfirmClear(false)}

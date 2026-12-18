@@ -1,5 +1,5 @@
-import { FileText } from "lucide-react";
-import { useState } from "react";
+import { Download, FileText } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import { Button, Modal, Switch, Toast, type ToastVariant } from "../../../components/ui";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
@@ -22,19 +22,87 @@ export interface ResumeVaultViewProps {
 	onProfileChange: (next: CandidateProfile) => void;
 }
 
+interface PreviewState {
+	variant: ResumeVariant;
+	pdfUrl: string | null;
+	textContent: string | null;
+}
+
+function isPdfVariant(variant: ResumeVariant): boolean {
+	return (
+		variant.mimeType.toLowerCase() === "application/pdf" ||
+		variant.fileName.toLowerCase().endsWith(".pdf")
+	);
+}
+
 export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVaultViewProps) {
 	const [loading, setLoading] = useState(false);
 	const [mergeIntoProfile, setMergeIntoProfile] = useState(true);
 	const [enhanceWithAi, setEnhanceWithAi] = useState(false);
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const [pendingDelete, setPendingDelete] = useState<ResumeVariant | null>(null);
+	const [pendingReplace, setPendingReplace] = useState<{
+		variant: ResumeVariant;
+		file: File;
+	} | null>(null);
+	const [preview, setPreview] = useState<PreviewState | null>(null);
+	const previewUrlRef = useRef<string | null>(null);
+	const mountedRef = useRef(true);
 	const [pendingDiff, setPendingDiff] = useState<{
 		variantName: string;
+		action: "added" | "updated";
 		profilePatch: ProfilePatch;
 		diff: ProfileDiffResult;
 		step: "prompt" | "review";
 	} | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			if (previewUrlRef.current) {
+				URL.revokeObjectURL(previewUrlRef.current);
+				previewUrlRef.current = null;
+			}
+		};
+	}, []);
+
+	const closePreview = () => {
+		if (previewUrlRef.current) {
+			URL.revokeObjectURL(previewUrlRef.current);
+			previewUrlRef.current = null;
+		}
+		setPreview(null);
+	};
+
+	const applyIncomingProfilePatch = (
+		baseProfile: CandidateProfile,
+		profilePatch: ProfilePatch,
+	): CandidateProfile => {
+		const nextProfile: CandidateProfile = { ...baseProfile };
+		if (profilePatch.personal) {
+			nextProfile.personal = {
+				...nextProfile.personal,
+				...Object.fromEntries(Object.entries(profilePatch.personal).filter(([, v]) => Boolean(v))),
+			};
+		}
+		if (
+			profilePatch.experience &&
+			profilePatch.experience.length > 0 &&
+			nextProfile.experience.length === 0
+		) {
+			nextProfile.experience = profilePatch.experience;
+		}
+		if (
+			profilePatch.education &&
+			profilePatch.education.length > 0 &&
+			nextProfile.education.length === 0
+		) {
+			nextProfile.education = profilePatch.education;
+		}
+		return nextProfile;
+	};
 
 	const handleFileSelected = async (file: File) => {
 		setLoading(true);
@@ -45,7 +113,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				enhanceWithAi,
 			});
 
-			const nextProfile: CandidateProfile = {
+			let nextProfile: CandidateProfile = {
 				...profile,
 				variants: [parsed.variant, ...profile.variants],
 				activeVariantId: profile.activeVariantId ?? parsed.variant.id,
@@ -61,6 +129,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					}
 					setPendingDiff({
 						variantName: parsed.variant.name,
+						action: "added",
 						profilePatch: parsed.profilePatch,
 						diff,
 						step: "prompt",
@@ -68,28 +137,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					return;
 				}
 
-				if (parsed.profilePatch.personal) {
-					nextProfile.personal = {
-						...nextProfile.personal,
-						...Object.fromEntries(
-							Object.entries(parsed.profilePatch.personal).filter(([, v]) => Boolean(v)),
-						),
-					};
-				}
-				if (
-					parsed.profilePatch.experience &&
-					parsed.profilePatch.experience.length > 0 &&
-					nextProfile.experience.length === 0
-				) {
-					nextProfile.experience = parsed.profilePatch.experience;
-				}
-				if (
-					parsed.profilePatch.education &&
-					parsed.profilePatch.education.length > 0 &&
-					nextProfile.education.length === 0
-				) {
-					nextProfile.education = parsed.profilePatch.education;
-				}
+				nextProfile = applyIncomingProfilePatch(nextProfile, parsed.profilePatch);
 			}
 
 			await localStore.setProfile(nextProfile);
@@ -112,6 +160,173 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		}
 	};
 
+	const handleRenameVariant = async (variantId: string, nextName: string) => {
+		const trimmed = nextName.trim();
+		if (!trimmed) {
+			setToast({ message: "Resume name cannot be empty.", variant: "danger" });
+			return;
+		}
+		const target = profile.variants.find((v) => v.id === variantId);
+		if (!target || target.name === trimmed) return;
+
+		const nextProfile: CandidateProfile = {
+			...profile,
+			variants: profile.variants.map((v) =>
+				v.id === variantId ? { ...v, name: trimmed, updatedAt: new Date().toISOString() } : v,
+			),
+		};
+		await localStore.setProfile(nextProfile);
+		onProfileChange(nextProfile);
+		setToast({ message: `Renamed resume to "${trimmed}".`, variant: "success" });
+	};
+
+	const handleDownloadVariant = async (variant: ResumeVariant) => {
+		if (!variant.blobKey) {
+			setToast({ message: "No saved file is available to download.", variant: "danger" });
+			return;
+		}
+		try {
+			const record = await blobVault.get(variant.blobKey);
+			if (!record) {
+				setToast({
+					message: "Saved file could not be found on this device.",
+					variant: "danger",
+				});
+				return;
+			}
+			const blob = new Blob([record.data], {
+				type: record.mimeType || variant.mimeType || "application/octet-stream",
+			});
+			const url = URL.createObjectURL(blob);
+			try {
+				const anchor = document.createElement("a");
+				anchor.href = url;
+				anchor.download = record.fileName || variant.fileName || `${variant.name}.pdf`;
+				document.body.appendChild(anchor);
+				anchor.click();
+				anchor.remove();
+			} finally {
+				URL.revokeObjectURL(url);
+			}
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to download resume file.",
+				variant: "danger",
+			});
+		}
+	};
+
+	const handlePreviewVariant = async (variant: ResumeVariant) => {
+		if (previewUrlRef.current) {
+			URL.revokeObjectURL(previewUrlRef.current);
+			previewUrlRef.current = null;
+		}
+
+		if (isPdfVariant(variant) && variant.blobKey) {
+			try {
+				const record = await blobVault.get(variant.blobKey);
+				if (!mountedRef.current) return;
+				if (record) {
+					const blob = new Blob([record.data], {
+						type: record.mimeType || "application/pdf",
+					});
+					const url = URL.createObjectURL(blob);
+					previewUrlRef.current = url;
+					setPreview({ variant, pdfUrl: url, textContent: null });
+					return;
+				}
+				setToast({
+					message: "Saved file could not be found on this device. Showing extracted text instead.",
+					variant: "danger",
+				});
+				setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
+				return;
+			} catch (err) {
+				if (!mountedRef.current) return;
+				setToast({
+					message: err instanceof Error ? err.message : "Failed to load saved resume file.",
+					variant: "danger",
+				});
+				setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
+				return;
+			}
+		}
+
+		setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
+	};
+
+	const handleConfirmReplace = async () => {
+		if (!pendingReplace) return;
+		const { variant: target, file } = pendingReplace;
+		setPendingReplace(null);
+		setLoading(true);
+		setToast(null);
+		try {
+			const parsed = await importResumeFile(file, {
+				settings,
+				enhanceWithAi,
+				existingVariantId: target.id,
+				existingBlobKey: target.blobKey ?? undefined,
+				existingCreatedAt: target.createdAt,
+			});
+
+			const replacedVariant: ResumeVariant = {
+				...parsed.variant,
+				id: target.id,
+				name: target.name,
+				createdAt: target.createdAt,
+				coverLetterBlobKey: target.coverLetterBlobKey,
+				coverLetterFileName: target.coverLetterFileName,
+				coverLetterMimeType: target.coverLetterMimeType,
+				coverLetterSizeBytes: target.coverLetterSizeBytes,
+			};
+
+			let nextProfile: CandidateProfile = {
+				...profile,
+				variants: profile.variants.map((v) => (v.id === target.id ? replacedVariant : v)),
+			};
+
+			if (mergeIntoProfile) {
+				const diff = computeProfileDiff(profile, parsed.profilePatch);
+				if (diff.isPopulatedProfile && diff.hasChanges) {
+					await localStore.setProfile(nextProfile);
+					onProfileChange(nextProfile);
+					if (parsed.aiWarning) {
+						setToast({ message: parsed.aiWarning, variant: "warning" });
+					}
+					setPendingDiff({
+						variantName: replacedVariant.name,
+						action: "updated",
+						profilePatch: parsed.profilePatch,
+						diff,
+						step: "prompt",
+					});
+					return;
+				}
+
+				nextProfile = applyIncomingProfilePatch(nextProfile, parsed.profilePatch);
+			}
+
+			await localStore.setProfile(nextProfile);
+			onProfileChange(nextProfile);
+			if (parsed.aiWarning) {
+				setToast({ message: parsed.aiWarning, variant: "warning" });
+			} else {
+				setToast({
+					message: `Replaced file for "${replacedVariant.name}".`,
+					variant: "success",
+				});
+			}
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to replace resume file.",
+				variant: "danger",
+			});
+		} finally {
+			setLoading(false);
+		}
+	};
+
 	const handleSetActive = async (id: string) => {
 		const nextProfile: CandidateProfile = { ...profile, activeVariantId: id };
 		await localStore.setProfile(nextProfile);
@@ -125,9 +340,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		await localStore.setProfile(updated);
 		onProfileChange(updated);
 		const name = pendingDiff.variantName;
+		const verb = pendingDiff.action === "updated" ? "Updated" : "Added";
 		setPendingDiff(null);
 		setToast({
-			message: `Added "${name}" and applied selected profile updates.`,
+			message: `${verb} "${name}" and applied selected profile updates.`,
 			variant: "success",
 		});
 	};
@@ -135,9 +351,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const handleKeepCurrentProfile = () => {
 		if (!pendingDiff) return;
 		const name = pendingDiff.variantName;
+		const verb = pendingDiff.action === "updated" ? "Updated" : "Added";
 		setPendingDiff(null);
 		setToast({
-			message: `Added "${name}" to Resume Vault (Master Profile unchanged).`,
+			message: `${verb} "${name}" in Resume Vault (Master Profile unchanged).`,
 			variant: "success",
 		});
 	};
@@ -278,6 +495,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							isActive={profile.activeVariantId === variant.id}
 							onSetActive={handleSetActive}
 							onDelete={setPendingDelete}
+							onPreview={(v) => void handlePreviewVariant(v)}
+							onDownload={(v) => void handleDownloadVariant(v)}
+							onRename={(id, nextName) => void handleRenameVariant(id, nextName)}
+							onReplaceFile={(v, file) => setPendingReplace({ variant: v, file })}
 							onAttachCoverLetter={(id, file) => void handleAttachCoverLetter(id, file)}
 							onRemoveCoverLetter={(id) => void handleRemoveCoverLetter(id)}
 						/>
@@ -299,6 +520,56 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				onCancel={() => setPendingDelete(null)}
 			/>
 
+			<ConfirmDialog
+				open={pendingReplace !== null}
+				title="Replace Resume File"
+				message={`Replace the file for "${pendingReplace?.variant.name ?? ""}" with "${pendingReplace?.file.name ?? ""}"? Your resume name, paired cover letter, and Application History links will be preserved.`}
+				confirmLabel="Replace File"
+				danger={false}
+				onConfirm={() => void handleConfirmReplace()}
+				onCancel={() => setPendingReplace(null)}
+			/>
+
+			<Modal
+				open={preview !== null}
+				title={preview ? `Preview: ${preview.variant.name}` : "Resume Preview"}
+				size="lg"
+				onClose={closePreview}
+				footer={
+					<div className="flex flex-wrap items-center justify-end gap-2">
+						{preview?.variant.blobKey ? (
+							<Button
+								variant="secondary"
+								size="sm"
+								leftIcon={<Download className="h-3.5 w-3.5" />}
+								onClick={() => void handleDownloadVariant(preview.variant)}
+							>
+								Download
+							</Button>
+						) : null}
+						<Button variant="primary" size="sm" onClick={closePreview}>
+							Close
+						</Button>
+					</div>
+				}
+			>
+				{preview?.pdfUrl ? (
+					<iframe
+						title={`Preview of ${preview.variant.name}`}
+						src={preview.pdfUrl}
+						className="h-[65vh] w-full rounded-[var(--radius-md)] border border-border bg-subtle/20"
+					/>
+				) : preview?.textContent && preview.textContent.trim().length > 0 ? (
+					<pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap rounded-[var(--radius-md)] border border-border bg-subtle/40 p-3 font-mono text-xs text-ink">
+						{preview.textContent}
+					</pre>
+				) : (
+					<p className="text-sm text-ink-secondary">
+						No preview text is available for this resume file.
+					</p>
+				)}
+			</Modal>
+
 			<Modal
 				open={pendingDiff?.step === "prompt"}
 				title="Update Master Profile?"
@@ -319,9 +590,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				}
 			>
 				<p className="text-sm text-ink-secondary">
-					<span className="font-semibold text-ink">{pendingDiff?.variantName}</span> was added to
-					your Resume Vault. Differences from your current Master Profile were detected — would you
-					like to open the full-page diff view to review and select updates?
+					<span className="font-semibold text-ink">{pendingDiff?.variantName}</span> was{" "}
+					{pendingDiff?.action === "updated" ? "updated in" : "added to"} your Resume Vault.
+					Differences from your current Master Profile were detected — would you like to open the
+					full-page diff view to review and select updates?
 				</p>
 			</Modal>
 		</div>

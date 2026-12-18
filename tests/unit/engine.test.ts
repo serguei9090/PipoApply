@@ -116,7 +116,7 @@ describe("domDistiller & ATS adapters", () => {
 		expect(summary.atsPlatform).toBe("lever");
 		expect(summary.company).toBe("Nimbus Tech");
 		expect(summary.role).toBe("Product Data Analyst");
-		expect(summary.jobKey).toBe("lever:abc-123");
+		expect(summary.jobKey).toBe("lever:nimbustech/abc-123");
 		expect(summary.hasFileInput).toBe(true);
 		expect(summary.fields.some((f) => f.name === "urls[LinkedIn]")).toBe(true);
 	});
@@ -128,7 +128,7 @@ describe("domDistiller & ATS adapters", () => {
 		const summary = distillDom(document, url);
 		expect(summary.atsPlatform).toBe("ashby");
 		expect(summary.role).toBe("Analytics Engineer");
-		expect(summary.jobKey).toBe("ashby:uuid-999");
+		expect(summary.jobKey).toBe("ashby:novalabs/uuid-999");
 
 		const radioFields = summary.fields.filter((f) => f.kind === "radio");
 		expect(radioFields.length).toBe(1);

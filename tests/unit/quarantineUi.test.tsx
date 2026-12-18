@@ -141,11 +141,18 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 
 		const banner = container.querySelector('[role="alert"]');
 		expect(banner).not.toBeNull();
-		expect(banner?.textContent).toContain("Data recovered from a storage schema issue");
+		expect(banner?.textContent).toContain("Data recovered from a saved data issue");
 		expect(banner?.textContent).toContain("Profile");
 		expect(banner?.textContent).toContain("preserved your valid data");
+		expect(banner?.textContent).not.toContain("personal.email");
 
-		const exportBtn = findButtonByText(container, "Export Raw Backup");
+		const showDetailsBtn = findButtonByText(container, "Show technical details");
+		await act(async () => {
+			showDetailsBtn.click();
+		});
+		expect(banner?.textContent).toContain("personal.email");
+
+		const exportBtn = findButtonByText(container, "Download Backup Copy");
 		expect(exportBtn).not.toBeNull();
 
 		const dismissBtn = findButtonByText(container, "Dismiss");
@@ -201,11 +208,19 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			});
 			await flushMicrotasks();
 
-			expect(container.textContent).toContain("Quarantined Data Recovery");
+			expect(container.textContent).toContain("Recovered Data Backups");
 			expect(container.textContent).toContain("Settings");
 			expect(container.textContent).toContain("strip API keys");
+			expect(container.textContent).not.toContain("Invalid enum value");
 
-			const exportBtn = findButtonByText(container, "Export Raw Backup");
+			const showDetailsBtn = findButtonByText(container, "Show technical details");
+			await act(async () => {
+				showDetailsBtn.click();
+			});
+			expect(container.textContent).toContain("theme");
+			expect(container.textContent).toContain("Invalid enum value");
+
+			const exportBtn = findButtonByText(container, "Download Backup Copy");
 			await act(async () => {
 				exportBtn.click();
 			});
@@ -226,7 +241,7 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			});
 			await flushMicrotasks();
 
-			expect(container.textContent).not.toContain("Quarantined Data Recovery");
+			expect(container.textContent).not.toContain("Recovered Data Backups");
 			expect(await memStore.getQuarantine("settings")).toBeNull();
 		} finally {
 			URL.createObjectURL = originalCreateObjectURL;

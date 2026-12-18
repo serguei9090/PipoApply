@@ -22,16 +22,6 @@ import {
 } from "../../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../../core/storage";
 
-export interface TabQueueViewProps {
-	queueState?: QueueState;
-	onQueueChange?: (next: QueueState) => void;
-	onStart?: () => Promise<void> | void;
-	onPause?: () => Promise<void> | void;
-	onResume?: () => Promise<void> | void;
-	onClear?: () => Promise<void> | void;
-	onOpenTab?: (item: QueueItem) => Promise<void> | void;
-}
-
 const QUEUE_BADGE_CONFIG: Partial<
 	Record<QueueItemStatus, { label: string; variant: BadgeVariant }>
 > = {
@@ -61,7 +51,6 @@ interface QueueMessageResult {
 	ok: boolean;
 	state: QueueState | null;
 	error?: string;
-	unavailable?: boolean;
 }
 
 function parseUrls(raw: string): ParsedUrlBatch {
@@ -144,7 +133,7 @@ async function sendQueueMessage(
 	fallbackError: string,
 ): Promise<QueueMessageResult> {
 	if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
-		return { ok: false, state: null, unavailable: true, error: fallbackError };
+		return { ok: false, state: null, error: fallbackError };
 	}
 	try {
 		const response = (await chrome.runtime.sendMessage({ type, ...payload })) as
@@ -171,16 +160,8 @@ async function sendQueueMessage(
 	}
 }
 
-export function TabQueueView({
-	queueState: controlledState,
-	onQueueChange,
-	onStart,
-	onPause,
-	onResume,
-	onClear,
-	onOpenTab,
-}: TabQueueViewProps) {
-	const [internalState, setInternalState] = useState<QueueState>(() => QueueStateSchema.parse({}));
+export function TabQueueView() {
+	const [state, setState] = useState<QueueState>(() => QueueStateSchema.parse({}));
 	const [urlInput, setUrlInput] = useState("");
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 	const [toast, setToast] = useState<{ message: string; variant: "success" | "warning" } | null>(
@@ -191,10 +172,7 @@ export function TabQueueView({
 		retry: () => Promise<void>;
 	} | null>(null);
 
-	const state = controlledState ?? internalState;
-
 	useEffect(() => {
-		if (controlledState) return;
 		let active = true;
 		const loadState = async () => {
 			const fromBg = await sendQueueMessage(
@@ -203,11 +181,11 @@ export function TabQueueView({
 				"Could not load the tab queue from the background worker.",
 			);
 			if (fromBg.ok && fromBg.state) {
-				if (active) setInternalState(fromBg.state);
+				if (active) setState(fromBg.state);
 				return;
 			}
 			const loaded = await localStore.getQueueState();
-			if (active) setInternalState(loaded);
+			if (active) setState(loaded);
 		};
 		void loadState();
 		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
@@ -222,7 +200,7 @@ export function TabQueueView({
 			if (change.newValue !== undefined) {
 				const parsed = QueueStateSchema.safeParse(change.newValue);
 				if (parsed.success && active) {
-					setInternalState(parsed.data);
+					setState(parsed.data);
 					return;
 				}
 			}
@@ -233,12 +211,7 @@ export function TabQueueView({
 			active = false;
 			chrome.storage.onChanged.removeListener(listener);
 		};
-	}, [controlledState]);
-
-	const applyState = (next: QueueState) => {
-		if (!controlledState) setInternalState(next);
-		onQueueChange?.(next);
-	};
+	}, []);
 
 	const handleAddUrls = async () => {
 		const { urls, invalidCount, duplicateCount } = parseUrls(urlInput);
@@ -263,7 +236,7 @@ export function TabQueueView({
 			const alreadyQueuedDuplicates = Math.max(0, urls.length - addedCount);
 			const totalDuplicates = duplicateCount + alreadyQueuedDuplicates;
 			setErrorBanner(null);
-			applyState(result.state);
+			setState(result.state);
 			if (addedCount === 0) {
 				setToast({
 					message: formatAddUrlsSummary(0, invalidCount, totalDuplicates),
@@ -279,46 +252,6 @@ export function TabQueueView({
 			return;
 		}
 
-		if (result.unavailable && controlledState && onQueueChange) {
-			const existingUrls = new Set(state.items.map((item) => item.url));
-			const now = new Date().toISOString();
-			const newItems: QueueItem[] = urls
-				.filter((url) => !existingUrls.has(url))
-				.map((url) => ({
-					id: crypto.randomUUID(),
-					url,
-					canonicalUrl: url,
-					company: "",
-					role: "",
-					atsPlatform: "custom",
-					tabId: null,
-					status: "pending",
-					reason: "",
-					updatedAt: now,
-				}));
-			const alreadyQueuedDuplicates = Math.max(0, urls.length - newItems.length);
-			const totalDuplicates = duplicateCount + alreadyQueuedDuplicates;
-			setErrorBanner(null);
-			if (newItems.length === 0) {
-				setToast({
-					message: formatAddUrlsSummary(0, invalidCount, totalDuplicates),
-					variant: "warning",
-				});
-				return;
-			}
-			onQueueChange({
-				...state,
-				items: [...state.items, ...newItems],
-				status: state.status === "completed" ? "idle" : state.status,
-			});
-			setUrlInput("");
-			setToast({
-				message: formatAddUrlsSummary(newItems.length, invalidCount, totalDuplicates),
-				variant: "success",
-			});
-			return;
-		}
-
 		setErrorBanner({
 			message: result.error ?? "Could not reach the background worker to add URLs to the queue.",
 			retry: handleAddUrls,
@@ -326,10 +259,6 @@ export function TabQueueView({
 	};
 
 	const handleStart = async () => {
-		if (onStart) {
-			await onStart();
-			return;
-		}
 		const result = await sendQueueMessage(
 			"QUEUE_START",
 			undefined,
@@ -337,7 +266,7 @@ export function TabQueueView({
 		);
 		if (result.ok && result.state) {
 			setErrorBanner(null);
-			applyState(result.state);
+			setState(result.state);
 			return;
 		}
 		setErrorBanner({
@@ -347,10 +276,6 @@ export function TabQueueView({
 	};
 
 	const handlePause = async () => {
-		if (onPause) {
-			await onPause();
-			return;
-		}
 		const result = await sendQueueMessage(
 			"QUEUE_PAUSE",
 			undefined,
@@ -358,7 +283,7 @@ export function TabQueueView({
 		);
 		if (result.ok && result.state) {
 			setErrorBanner(null);
-			applyState(result.state);
+			setState(result.state);
 			return;
 		}
 		setErrorBanner({
@@ -368,10 +293,6 @@ export function TabQueueView({
 	};
 
 	const handleResume = async () => {
-		if (onResume) {
-			await onResume();
-			return;
-		}
 		const result = await sendQueueMessage(
 			"QUEUE_RESUME",
 			undefined,
@@ -379,7 +300,7 @@ export function TabQueueView({
 		);
 		if (result.ok && result.state) {
 			setErrorBanner(null);
-			applyState(result.state);
+			setState(result.state);
 			return;
 		}
 		setErrorBanner({
@@ -389,10 +310,6 @@ export function TabQueueView({
 	};
 
 	const handleClear = async () => {
-		if (onClear) {
-			await onClear();
-			return;
-		}
 		const result = await sendQueueMessage(
 			"QUEUE_CLEAR",
 			undefined,
@@ -400,7 +317,7 @@ export function TabQueueView({
 		);
 		if (result.ok && result.state) {
 			setErrorBanner(null);
-			applyState(result.state);
+			setState(result.state);
 			setToast({ message: "Queue cleared.", variant: "success" });
 			return;
 		}
@@ -418,21 +335,7 @@ export function TabQueueView({
 		);
 		if (result.ok && result.state) {
 			setErrorBanner(null);
-			applyState(result.state);
-			return;
-		}
-		if (result.unavailable && controlledState && onQueueChange) {
-			setErrorBanner(null);
-			const now = new Date().toISOString();
-			onQueueChange({
-				...state,
-				status: state.status === "completed" ? "idle" : state.status,
-				items: state.items.map((item) =>
-					item.id === id
-						? { ...item, status: "pending", tabId: null, reason: "", updatedAt: now }
-						: item,
-				),
-			});
+			setState(result.state);
 			return;
 		}
 		setErrorBanner({
@@ -449,18 +352,7 @@ export function TabQueueView({
 		);
 		if (result.ok && result.state) {
 			setErrorBanner(null);
-			applyState(result.state);
-			return;
-		}
-		if (result.unavailable && controlledState && onQueueChange) {
-			setErrorBanner(null);
-			const now = new Date().toISOString();
-			onQueueChange({
-				...state,
-				items: state.items.map((item) =>
-					item.id === id ? { ...item, status: "skipped", reason: "", updatedAt: now } : item,
-				),
-			});
+			setState(result.state);
 			return;
 		}
 		setErrorBanner({
@@ -477,18 +369,7 @@ export function TabQueueView({
 		);
 		if (result.ok && result.state) {
 			setErrorBanner(null);
-			applyState(result.state);
-			return;
-		}
-		if (result.unavailable && controlledState && onQueueChange) {
-			setErrorBanner(null);
-			const now = new Date().toISOString();
-			onQueueChange({
-				...state,
-				items: state.items.map((item) =>
-					item.id === id ? { ...item, status: "submitted", reason: "", updatedAt: now } : item,
-				),
-			});
+			setState(result.state);
 			return;
 		}
 		setErrorBanner({
@@ -511,15 +392,7 @@ export function TabQueueView({
 		);
 		if (result.ok && result.state) {
 			setErrorBanner(null);
-			applyState(result.state);
-			return;
-		}
-		if (result.unavailable && controlledState && onQueueChange) {
-			setErrorBanner(null);
-			onQueueChange({
-				...state,
-				items: state.items.filter((item) => item.id !== id),
-			});
+			setState(result.state);
 			return;
 		}
 		setErrorBanner({
@@ -529,10 +402,6 @@ export function TabQueueView({
 	};
 
 	const handleOpenTab = async (item: QueueItem) => {
-		if (onOpenTab) {
-			await onOpenTab(item);
-			return;
-		}
 		if (typeof chrome !== "undefined" && chrome.tabs) {
 			if (item.tabId !== null) {
 				try {
