@@ -744,6 +744,30 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 		el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox"
 			? el
 			: (el.closest('[role="combobox"], button[aria-haspopup="listbox"]') ?? el);
+	const multiselectContainer =
+		combobox.getAttribute("data-automation-id")?.toLowerCase() === "multiselectinputcontainer"
+			? combobox
+			: combobox.closest('[data-automation-id="multiselectInputContainer"]');
+	if (multiselectContainer) {
+		const pillEls = Array.from(
+			multiselectContainer.querySelectorAll(
+				'[data-automation-id="selectedItem"], [data-automation-id="promptOption"], [class*="multi-value__label"]',
+			),
+		);
+		const sourceEls =
+			pillEls.length > 0
+				? pillEls
+				: Array.from(
+						multiselectContainer.querySelectorAll('[data-automation-id="selectedItemList"] li'),
+					);
+		const selectedTexts = sourceEls
+			.map((node) => extractTextSkippingControls(node).trim())
+			.filter((text) => text.length > 0 && !PLACEHOLDER_VALUE_REGEX.test(text));
+		if (selectedTexts.length > 0) {
+			return selectedTexts.join(", ");
+		}
+	}
+
 	const container =
 		combobox.closest(
 			'.select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"]',

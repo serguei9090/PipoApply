@@ -2705,3 +2705,70 @@ describe("dictionaryMatcher pre-indexed parity & lazy token caching", () => {
 		expect(keywordReads).toBe(1000);
 	});
 });
+
+describe("authorizedWithoutSponsorship and skills profile resolution", () => {
+	test("evaluates authorizedWithoutSponsorship with the three-state rule", () => {
+		const resolveFor = (
+			authorizedInUS: boolean | null,
+			requiresSponsorship: boolean | null,
+		): string | null =>
+			resolveProfileValue(
+				"authorizedWithoutSponsorship",
+				CandidateProfileSchema.parse({
+					workAuthorization: { authorizedInUS, requiresSponsorship },
+				}),
+			);
+
+		expect(resolveFor(true, true)).toBe("No");
+		expect(resolveFor(false, false)).toBe("No");
+		expect(resolveFor(false, true)).toBe("No");
+		expect(resolveFor(false, null)).toBe("No");
+		expect(resolveFor(null, true)).toBe("No");
+		expect(resolveFor(true, false)).toBe("Yes");
+		expect(resolveFor(true, null)).toBeNull();
+		expect(resolveFor(null, false)).toBeNull();
+		expect(resolveFor(null, null)).toBeNull();
+	});
+
+	test("resolves skills from profile.skills with fallback to active resume variant skills", () => {
+		const withDirect = CandidateProfileSchema.parse({
+			skills: ["TypeScript", "React", "TypeScript"],
+			activeVariantId: "v1",
+			variants: [
+				{
+					id: "v1",
+					name: "Default",
+					skills: ["Python"],
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+		expect(resolveProfileValue("skills", withDirect)).toBe("TypeScript, React");
+
+		const withVariantFallback = CandidateProfileSchema.parse({
+			skills: [],
+			activeVariantId: "v2",
+			variants: [
+				{
+					id: "v1",
+					name: "Inactive",
+					skills: ["Go"],
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+				{
+					id: "v2",
+					name: "Active",
+					skills: ["Python", "SQL"],
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+		expect(resolveProfileValue("skills", withVariantFallback)).toBe("Python, SQL");
+
+		const empty = CandidateProfileSchema.parse({});
+		expect(resolveProfileValue("skills", empty)).toBeNull();
+	});
+});

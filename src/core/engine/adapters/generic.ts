@@ -115,13 +115,21 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		exclude: /\bsponsorship\b/i,
 	},
 	{
+		key: "authorizedWithoutSponsorship",
+		pattern:
+			/\b(authorized[\s_-]*to[\s_-]*work|work[\s_-]*authorization|legally[\s_-]*authorized|eligible[\s_-]*to[\s_-]*work)\b/i,
+		kinds: BOOLEAN_CHOICE_KINDS,
+		exclude: NON_US_COUNTRY_RE,
+		guard: (combinedText) => COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText),
+	},
+	{
 		key: "authorizedInUS",
 		pattern:
 			/\b(authorized[\s_-]*to[\s_-]*work|work[\s_-]*authorization|legally[\s_-]*authorized|eligible[\s_-]*to[\s_-]*work)\b/i,
 		kinds: BOOLEAN_CHOICE_KINDS,
 		exclude: NON_US_COUNTRY_RE,
 		guard: (combinedText) =>
-			COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText) ||
+			!COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText) &&
 			!PURE_REQUIRE_SPONSORSHIP_RE.test(combinedText),
 	},
 	{
@@ -150,7 +158,7 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{
 		key: "previouslyEmployed",
 		pattern:
-			/\b(previously[\s_-]*(been[\s_-]*)?employed|former[\s_-]*employee|worked[\s_-]*(here|for[\s_-]*us)[\s_-]*before)\b/i,
+			/\b(previously[\s_-]*(been[\s_-]*)?(employed|worked)|former[\s_-]*employee|worked[\s_-]*(here|for[\s_-]*us)[\s_-]*before)\b/i,
 	},
 	{
 		key: "referredBy",
@@ -213,6 +221,14 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	},
 	{ key: "degree", pattern: /\b(degree|education[\s_-]*level)\b/i },
 	{ key: "fieldOfStudy", pattern: /\b(discipline|major|field[\s_-]*of[\s_-]*study)\b/i },
+	{
+		key: "skills",
+		pattern:
+			/^(?:(?:technical|key|core|relevant|additional)[\s_-]*)?skills\s*\*?$|\btype[\s_-]*to[\s_-]*add[\s_-]*skills\b/i,
+		kinds: ["text", "textarea", "combobox"],
+		exclude:
+			/\b(years|describe|explain|tell[\s_-]*us|rate|rating|proficiency|level|how[\s_-]*many)\b/i,
+	},
 	{ key: "gender", pattern: /\b(gender)\b/i },
 	{ key: "hispanicLatino", pattern: /\b(hispanic|latino)\b/i },
 	{
@@ -230,9 +246,25 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		exclude: /\b(email|referrer|emergency|reference)\b/i,
 	},
 	{ key: "postalCode", pattern: /\b(postal[\s_-]*code|zip[\s_-]*code|^zip$)\b/i },
-	{ key: "city", pattern: /\b(^city$|current[\s_-]*city)\b/i },
-	{ key: "state", pattern: /\b(^state$|province|state[\s_-]*region)\b/i },
-	{ key: "country", pattern: /\b(^country$|country[\s_-]*of[\s_-]*residence)\b/i },
+	{
+		key: "city",
+		pattern:
+			/^(?:current[\s_-]*)?city(?:[\s/_-]+(?:or[\s/_-]+)?(?:town|municipality))?\s*\*?$|\bcurrent[\s_-]*city\b/i,
+		exclude: /\b(role|work|job|company|employment|school|university|college|birth|hometown)\b/i,
+	},
+	{
+		key: "state",
+		pattern:
+			/^(?:current[\s_-]*)?state(?:[\s/_-]+(?:or[\s/_-]+)?(?:province|territory|region))?\s*\*?$|\b(province|state[\s/_-]+(?:province|territory|region))\b/i,
+		exclude: /\b(united[\s_-]*states|role|work|job|company|employment|statement)\b/i,
+	},
+	{
+		key: "country",
+		pattern:
+			/^(?:current[\s_-]*)?country(?:[\s/_-]+(?:or[\s/_-]+)?(?:region|territory))?\s*\*?$|\bcountry[\s_-]*of[\s_-]*residence\b/i,
+		exclude:
+			/\b(country[\s_-]*code|phone|dial|citizenship|authorized|work|visa|sponsorship|role|job|company|employment)\b/i,
+	},
 	{ key: "location", pattern: /\b(location|where[\s_-]*are[\s_-]*you[\s_-]*located)\b/i },
 ];
 

@@ -1343,4 +1343,114 @@ describe("Workday DOM distillation & data-automation-id regressions", () => {
 		expect(events[0]?.previousSignature).toBe(initialSignature);
 		expect(events[0]?.currentSignature).toContain("id:wave2-email");
 	});
+
+	test("normalizes non-repeater -- tokens, Step 1 fields, and skills controls", () => {
+		expect(resolveWorkdayAutomationId("address--countryRegion")).toBe("state");
+		expect(resolveWorkdayAutomationId("source--source")).toBe("referralSource");
+		expect(resolveWorkdayAutomationId("name--preferredName")).toBe("preferredName");
+		expect(resolveWorkdayAutomationId("candidateIsPreviousWorker")).toBe("previouslyEmployed");
+		expect(resolveWorkdayAutomationId("skills--skills")).toBe("skills");
+		expect(resolveWorkdayAutomationId("formField-skillsPrompt")).toBe("skills");
+
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="skillsSection">
+				<div data-automation-id="multiselectInputContainer">
+					<input id="input-99" data-automation-id="searchBox" type="text" />
+				</div>
+			</div>
+		`);
+		const searchInput = win.document.getElementById("input-99") as unknown as Element;
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				{
+					id: "input-99",
+					name: "",
+					automationId: "searchBox",
+					label: "",
+					normalizedLabel: "",
+					ariaLabel: "",
+					placeholder: "Search",
+					kind: "combobox",
+				},
+				searchInput,
+			),
+		).toBe("skills");
+	});
+
+	test("fills skills into text inputs and Workday multiselectInputContainer controls with active variant fallback", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<form>
+					<label for="skills-text">Technical Skills</label>
+					<input id="skills-text" name="skills" type="text" />
+
+					<div data-automation-id="formField-skillsPrompt">
+						<label for="skills--skills">Type to Add Skills</label>
+						<div data-automation-id="multiselectInputContainer">
+							<ul data-automation-id="selectedItemList"></ul>
+							<input id="skills--skills" data-automation-id="searchBox" type="text" aria-controls="skills-listbox" />
+						</div>
+						<div id="skills-listbox" role="listbox"></div>
+					</div>
+				</form>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+		const searchBox = doc.getElementById("skills--skills") as HTMLInputElement;
+		const listbox = doc.getElementById("skills-listbox") as HTMLElement;
+		const selectedList = doc.querySelector(
+			'[data-automation-id="selectedItemList"]',
+		) as HTMLElement;
+		const catalog = ["TypeScript", "SQL", "Python"];
+
+		searchBox.addEventListener("input", () => {
+			const query = searchBox.value.trim().toLowerCase();
+			listbox.innerHTML = "";
+			for (const skill of catalog) {
+				if (!query || skill.toLowerCase().includes(query)) {
+					const opt = doc.createElement("div");
+					opt.setAttribute("role", "option");
+					opt.textContent = skill;
+					opt.addEventListener("click", () => {
+						const li = doc.createElement("li");
+						const chip = doc.createElement("span");
+						chip.setAttribute("data-automation-id", "selectedItem");
+						chip.textContent = skill;
+						li.appendChild(chip);
+						selectedList.appendChild(li);
+						searchBox.value = "";
+						listbox.innerHTML = "";
+					});
+					listbox.appendChild(opt);
+				}
+			}
+		});
+
+		const profile = CandidateProfileSchema.parse({
+			skills: [],
+			activeVariantId: "var-1",
+			variants: [
+				{
+					id: "var-1",
+					name: "Data Variant",
+					skills: ["TypeScript", "SQL"],
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		const result = await fillForm(doc, WORKDAY_URL, {
+			profile,
+			delayRangeMs: [0, 0],
+			comboboxTimeoutMs: 200,
+		});
+
+		const textInput = doc.getElementById("skills-text") as HTMLInputElement;
+		expect(textInput.value).toBe("TypeScript, SQL");
+		expect(readComboboxValue(searchBox)).toBe("TypeScript, SQL");
+		expect(result.filledCount).toBe(2);
+	});
 });

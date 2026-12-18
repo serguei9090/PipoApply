@@ -351,14 +351,25 @@ describe("guarded heuristics & EEO exclusions", () => {
 		).toBeNull();
 	});
 
-	test("scopes authorizedInUS to US or unspecified country and handles combined without-sponsorship prompts", () => {
-		// 3. Combined US authorization-without-sponsorship maps to authorizedInUS (NOT requiresSponsorship)
+	test("scopes authorizedInUS to US or unspecified country and routes combined without-sponsorship prompts to authorizedWithoutSponsorship", () => {
+		// 3. Combined US authorization-without-sponsorship maps to authorizedWithoutSponsorship (NOT authorizedInUS or requiresSponsorship)
 		expect(
 			genericAdapter.resolveCanonicalKey(
 				makeField({
 					label: "Are you legally authorized to work in the United States without sponsorship?",
 					normalizedLabel:
 						"are you legally authorized to work in the united states without sponsorship",
+					kind: "select",
+				}),
+			),
+		).toBe("authorizedWithoutSponsorship");
+
+		// Pure US authorization still maps to authorizedInUS
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Are you legally authorized to work in the United States?",
+					normalizedLabel: "are you legally authorized to work in the united states",
 					kind: "select",
 				}),
 			),
@@ -738,6 +749,115 @@ describe("guarded heuristics & EEO exclusions", () => {
 				}),
 			),
 		).toBe("phoneCountryCode");
+	});
+
+	test("maps BambooHR, Workable, and Taleo street address keys to streetAddress and relaxes generic location and previouslyEmployed heuristics safely", () => {
+		// BambooHR, Workable, and Taleo map address / streetaddress to streetAddress
+		expect(bamboohrAdapter.resolveCanonicalKey(makeField({ name: "address" }))).toBe(
+			"streetAddress",
+		);
+		expect(bamboohrAdapter.resolveCanonicalKey(makeField({ name: "streetAddress" }))).toBe(
+			"streetAddress",
+		);
+		expect(workableAdapter.resolveCanonicalKey(makeField({ name: "address" }))).toBe(
+			"streetAddress",
+		);
+		expect(taleoAdapter.resolveCanonicalKey(makeField({ id: "Candidate.Address" }))).toBe(
+			"streetAddress",
+		);
+
+		// Generic compound location labels
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({ label: "City / Town", normalizedLabel: "city town", kind: "text" }),
+			),
+		).toBe("city");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({ label: "State / Territory", normalizedLabel: "state territory", kind: "text" }),
+			),
+		).toBe("state");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({ label: "Country / Region", normalizedLabel: "country region", kind: "select" }),
+			),
+		).toBe("country");
+
+		// Must not hijack phoneCountryCode or experienceLocation
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Phone Country Code",
+					normalizedLabel: "phone country code",
+					kind: "select",
+				}),
+			),
+		).toBe("phoneCountryCode");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Role Location",
+					normalizedLabel: "role location",
+					kind: "text",
+				}),
+			),
+		).toBe("experienceLocation");
+
+		// Widened previouslyEmployed matches "previously worked for <Company>"
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Have you previously worked for Acme?",
+					normalizedLabel: "have you previously worked for acme",
+					kind: "select",
+				}),
+			),
+		).toBe("previouslyEmployed");
+	});
+
+	test("requires field.kind === 'file' before returning resumeFile in Greenhouse, Workday, and shared map adapters", () => {
+		expect(
+			greenhouseAdapter.resolveCanonicalKey(
+				makeField({ id: "resume", name: "job_application[resume]", kind: "textarea" }),
+			),
+		).toBeNull();
+		expect(
+			greenhouseAdapter.resolveCanonicalKey(
+				makeField({ id: "resume", name: "job_application[resume]", kind: "file" }),
+			),
+		).toBe("resumeFile");
+
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({ id: "resume", automationId: "resume", kind: "textarea" }),
+			),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({ id: "resume", automationId: "file-upload-input-ref", kind: "file" }),
+			),
+		).toBe("resumeFile");
+
+		expect(
+			resolveMappedCanonicalKey(
+				makeField({ id: "resume", name: "resume", kind: "textarea" }),
+				BASE_ATS_FIELD_MAP,
+			),
+		).toBeNull();
+		expect(
+			resolveMappedCanonicalKey(
+				makeField({ id: "resume", name: "resume", kind: "file" }),
+				BASE_ATS_FIELD_MAP,
+			),
+		).toBe("resumeFile");
+	});
+
+	test("keeps authorizedInUS and authorizedWithoutSponsorship aliases disjoint", () => {
+		const authAliases = new Set(CANONICAL_ALIASES.authorizedInUS);
+		for (const alias of CANONICAL_ALIASES.authorizedWithoutSponsorship) {
+			expect(authAliases.has(alias)).toBe(false);
+		}
+		expect(CANONICAL_ALIASES.skills.length).toBeGreaterThan(0);
 	});
 });
 

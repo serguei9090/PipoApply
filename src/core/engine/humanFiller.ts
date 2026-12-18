@@ -323,6 +323,37 @@ function resolveNonEmptyString(value: string): string | null {
 	return trimmed.length > 0 ? trimmed : null;
 }
 
+function resolveProfileSkills(profile: CandidateProfile): string[] {
+	const dedupe = (items: readonly string[]): string[] => {
+		const seen = new Set<string>();
+		const out: string[] = [];
+		for (const item of items) {
+			const trimmed = item.trim();
+			if (!trimmed) continue;
+			const key = trimmed.toLowerCase();
+			if (seen.has(key)) continue;
+			seen.add(key);
+			out.push(trimmed);
+		}
+		return out;
+	};
+
+	const directSkills = dedupe(profile.skills);
+	if (directSkills.length > 0) return directSkills;
+
+	const activeVariant = profile.activeVariantId
+		? profile.variants.find((variant) => variant.id === profile.activeVariantId)
+		: undefined;
+	return activeVariant ? dedupe(activeVariant.skills) : [];
+}
+
+function isWorkdayMultiselectControl(el: Element): boolean {
+	return (
+		el.getAttribute("data-automation-id")?.toLowerCase() === "multiselectinputcontainer" ||
+		Boolean(el.closest('[data-automation-id="multiselectInputContainer"]'))
+	);
+}
+
 export function resolveProfileValue(
 	canonicalKey: CanonicalFieldKey,
 	profile: CandidateProfile,
@@ -403,6 +434,15 @@ export function resolveProfileValue(
 			return resolveNonEmptyString(p.websiteUrl) || resolveNonEmptyString(p.portfolioUrl);
 		case "authorizedInUS":
 			return resolveNullableBoolean(w.authorizedInUS);
+		case "authorizedWithoutSponsorship": {
+			if (w.authorizedInUS === false || w.requiresSponsorship === true) {
+				return "No";
+			}
+			if (w.authorizedInUS === true && w.requiresSponsorship === false) {
+				return "Yes";
+			}
+			return null;
+		}
 		case "requiresSponsorship":
 			return resolveNullableBoolean(w.requiresSponsorship);
 		case "visaStatus":
@@ -464,6 +504,10 @@ export function resolveProfileValue(
 			return edu ? resolveNonEmptyString(edu.endDate) : null;
 		case "gpa":
 			return edu ? resolveNonEmptyString(edu.gpa) : null;
+		case "skills": {
+			const skills = resolveProfileSkills(profile);
+			return skills.length > 0 ? skills.join(", ") : null;
+		}
 		case "gender":
 			return resolveNonEmptyString(eeo.gender);
 		case "hispanicLatino":
@@ -1245,6 +1289,7 @@ export async function fillForm(
 			let needsReview = false;
 			let matchedDictionaryEntryId: string | undefined;
 			let dateSegment: DateSegment | null = null;
+			let resolvedCanonicalKey: CanonicalFieldKey | null = null;
 
 			const dictMatch = matchDictionaryEntryWithIndex(field, dictionaryIndex, adapter);
 			if (dictMatch) {
@@ -1256,6 +1301,7 @@ export async function fillForm(
 				matchedDictionaryEntryId = dictMatch.entry.id;
 			} else {
 				const canonicalKey = adapter.resolveCanonicalKey(field, el);
+				resolvedCanonicalKey = canonicalKey;
 				if (canonicalKey) {
 					const repeaterIndex = adapter.resolveRepeaterIndex?.(field, el) ?? null;
 					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
@@ -1305,45 +1351,109 @@ export async function fillForm(
 			const snapshot = captureFieldSnapshot(doc, field, el);
 			let fieldFilled = false;
 			if (field.kind === "combobox") {
-				const res = await fillCombobox(el as HTMLElement, valueToApply, {
-					timeoutMs: comboboxTimeoutMs,
-					preferFirstMatch: field.normalizedLabel.includes("location"),
-					signal,
-				});
-				if (res.status === "cancelled") {
-					return finalizeResult(true);
-				}
-				if (res.status === "filled") {
-					fieldFilled = true;
-					filledCount += 1;
-					undoSnapshots.push(snapshot);
-					if (needsReview) {
-						reviewSelectors.push(field.selector);
-					} else {
-						filledSelectors.push(field.selector);
+				const isSkillsMultiselect =
+					isWorkdayMultiselectControl(el) &&
+					(resolvedCanonicalKey === "skills" ||
+						adapter.resolveCanonicalKey(field, el) === "skills");
+
+				if (isSkillsMultiselect) {
+					const skillsToAdd =
+						source === "profile"
+							? resolveProfileSkills(profile)
+							: valueToApply
+									.split(/[,\n]+/)
+									.map((item) => item.trim())
+									.filter(Boolean);
+					const appliedSkills: string[] = [];
+					for (const skill of skillsToAdd) {
+						if (signal?.aborted) {
+							return finalizeResult(true);
+						}
+						const res = await fillCombobox(el as HTMLElement, skill, {
+							timeoutMs: comboboxTimeoutMs,
+							signal,
+						});
+						if (res.status === "cancelled") {
+							return finalizeResult(true);
+						}
+						if (res.status === "filled") {
+							appliedSkills.push(res.matchedText ?? skill);
+						}
 					}
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "filled",
-						source,
-						valueApplied: res.matchedText ?? valueToApply,
-						matchTier,
-						matchConfidence,
-						needsReview,
-						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
-						...truncationMeta,
-					});
+
+					if (appliedSkills.length > 0) {
+						fieldFilled = true;
+						filledCount += 1;
+						undoSnapshots.push(snapshot);
+						if (needsReview) {
+							reviewSelectors.push(field.selector);
+						} else {
+							filledSelectors.push(field.selector);
+						}
+						outcomes.push({
+							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
+							label: field.label,
+							status: "filled",
+							source,
+							valueApplied: appliedSkills.join(", "),
+							matchTier,
+							matchConfidence,
+							needsReview,
+							...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
+							...truncationMeta,
+						});
+					} else {
+						if (field.required) missingFields.push(field);
+						outcomes.push({
+							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
+							label: field.label,
+							status: "needs_manual",
+							source: "none",
+						});
+					}
 				} else {
-					if (field.required) missingFields.push(field);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "needs_manual",
-						source: "none",
+					const res = await fillCombobox(el as HTMLElement, valueToApply, {
+						timeoutMs: comboboxTimeoutMs,
+						preferFirstMatch: field.normalizedLabel.includes("location"),
+						signal,
 					});
+					if (res.status === "cancelled") {
+						return finalizeResult(true);
+					}
+					if (res.status === "filled") {
+						fieldFilled = true;
+						filledCount += 1;
+						undoSnapshots.push(snapshot);
+						if (needsReview) {
+							reviewSelectors.push(field.selector);
+						} else {
+							filledSelectors.push(field.selector);
+						}
+						outcomes.push({
+							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
+							label: field.label,
+							status: "filled",
+							source,
+							valueApplied: res.matchedText ?? valueToApply,
+							matchTier,
+							matchConfidence,
+							needsReview,
+							...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
+							...truncationMeta,
+						});
+					} else {
+						if (field.required) missingFields.push(field);
+						outcomes.push({
+							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
+							label: field.label,
+							status: "needs_manual",
+							source: "none",
+						});
+					}
 				}
 			} else if (field.kind === "select") {
 				const applied = selectBestOption(el as HTMLSelectElement, valueToApply);

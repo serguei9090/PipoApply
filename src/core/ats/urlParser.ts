@@ -10,6 +10,8 @@ export interface ParsedAtsUrl {
 
 const RIPPLING_ATS_HOST_RE = /^ats(?:\.[a-z0-9-]+)?\.rippling\.com$/i;
 const RIPPLING_LOCALE_SEGMENT_RE = /^[a-z]{2}(?:-[A-Z]{2})?$/;
+const WORKDAY_APPLY_TAIL_RE =
+	/^(?:apply(?:manually)?|autofillwithresume|usemylastapplication|applywithlinkedin)$/i;
 
 const EMPTY_PARSED_ATS_URL: ParsedAtsUrl = {
 	atsPlatform: "custom",
@@ -86,6 +88,18 @@ function parseGreenhouse(parsed: URL, segments: string[], host: string): ParsedA
 		};
 	}
 
+	if (segments[0]?.toLowerCase() === "embed" && segments[1]?.toLowerCase() === "job_app") {
+		const forOrg = (parsed.searchParams.get("for") ?? "").trim().toLowerCase();
+		const token = (parsed.searchParams.get("token") ?? "").trim();
+		const jobId = /^\d+$/.test(token) ? token : "";
+		return {
+			atsPlatform: "greenhouse",
+			tenantOrOrg: forOrg,
+			jobId,
+			jobKey: formatAtsJobKey("greenhouse", forOrg, jobId),
+		};
+	}
+
 	const tenantOrOrg = (
 		jobsIdx > 0 ? (segments[jobsIdx - 1] ?? "") : (segments[0] ?? "")
 	).toLowerCase();
@@ -133,7 +147,9 @@ function parseWorkday(parsed: URL, segments: string[], host: string): ParsedAtsU
 
 	let jobId = "";
 	if (jobIdx !== -1) {
-		const tail = segments.slice(jobIdx + 1).filter((seg) => !/^apply(manually)?$/i.test(seg));
+		const afterJob = segments.slice(jobIdx + 1);
+		const applyIdx = afterJob.findIndex((seg) => WORKDAY_APPLY_TAIL_RE.test(seg));
+		const tail = applyIdx !== -1 ? afterJob.slice(0, applyIdx) : afterJob;
 		const slug = tail[tail.length - 1] ?? "";
 		jobId = slug.includes("_") ? (slug.split("_").pop() ?? "") : slug;
 	}
