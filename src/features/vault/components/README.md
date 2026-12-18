@@ -1,7 +1,7 @@
 # Vault Feature Components (`src/features/vault/components`)
 
 ## Overview
-Provides the Resume Vault UI for uploading PDF/Markdown resumes, optionally enhancing extraction via the configured AI provider, reviewing and selectively applying Master Profile diffs, attaching paired cover letters, and managing stored resume variants.
+Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, optionally enhancing extraction via the configured AI provider, reviewing and selectively applying Master Profile diffs, attaching paired cover letters, and managing stored resume variants.
 
 ## Interface
 - `ResumeVaultView.tsx:ResumeVaultView` — main vault view orchestrating file upload, local/AI parsing, diff prompt/review flow, active variant switching, preview modal (PDF iframe or text fallback), file download, inline rename, confirmed in-place file replacement, paired cover letter attachment/removal (`cover-${variantId}` in `blobVault`), and confirmed deletion.
@@ -22,7 +22,7 @@ Provides the Resume Vault UI for uploading PDF/Markdown resumes, optionally enha
 - Deleting the currently active variant promotes the next remaining variant (or `null` if none remain) as `activeVariantId`, and removes both its IndexedDB resume blob (`blobKey`) and paired cover letter blob (`coverLetterBlobKey`) when present.
 
 ## Side Effects
-- Reads/writes/deletes resume PDF blobs and paired cover letter blobs (`cover-${variantId}`) in IndexedDB via `blobVault.put` and `blobVault.delete`.
+- Reads/writes/deletes resume blobs (PDF, DOCX, Markdown) and paired cover letter blobs (`cover-${variantId}`) in IndexedDB via `blobVault.put` and `blobVault.delete`.
 - Persists `CandidateProfile` updates via `localStore.setProfile`.
 - Sends `PARSE_RESUME_AI` messages via `chrome.runtime.sendMessage` when AI enhancement is enabled.
 

@@ -1,4 +1,5 @@
 import type {
+	AttentionReason,
 	CandidateProfile,
 	DetectedField,
 	DictionaryEntry,
@@ -14,7 +15,10 @@ import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictiona
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
+	findLabelForInRoot,
 	getWindow,
+	isElementVisible,
+	queryDeepSelector,
 	queryNamedRadios,
 	setCheckboxValue,
 	setNativeValue,
@@ -52,6 +56,7 @@ export interface FieldFillOutcome {
 	truncated?: boolean;
 	originalLength?: number;
 	maxLength?: number;
+	attentionReason?: AttentionReason;
 }
 
 export interface TruncatedFieldInfo {
@@ -151,7 +156,7 @@ export function selectBestOption(select: HTMLSelectElement, targetValue: string)
 function getInputLabelText(doc: Document | null, input: HTMLInputElement): string {
 	const id = input.getAttribute("id");
 	return (
-		(id ? doc?.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`)?.textContent : null) ??
+		(id && doc ? findLabelForInRoot(input, id, doc)?.textContent : null) ??
 		input.closest("label")?.textContent ??
 		input.value
 	);
@@ -161,12 +166,53 @@ export function selectRadioOption(
 	doc: Document,
 	groupName: string,
 	targetValue: string,
-	fallbackRadio?: HTMLInputElement,
+	el?: Element | null,
 ): string | null {
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
 
-	const namedRadios = queryNamedRadios(doc, groupName);
+	if (
+		el &&
+		el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
+		!el.querySelector('input[type="radio"]')
+	) {
+		const ariaRadios = Array.from(el.querySelectorAll<HTMLElement>('[role="radio"]'));
+		const candidates = ariaRadios.map((radio) => {
+			const labelText =
+				radio.textContent?.trim() ||
+				radio.getAttribute("aria-label")?.trim() ||
+				radio.getAttribute("data-value")?.trim() ||
+				"";
+			const dataValue = radio.getAttribute("data-value")?.trim() ?? "";
+			return {
+				radio,
+				labelText,
+				dataValue,
+				normOpt: normalizeLabel(labelText),
+				normVal: normalizeLabel(dataValue),
+			};
+		});
+
+		const match =
+			candidates.find((c) => c.normOpt === normTarget || (c.normVal && c.normVal === normTarget)) ??
+			candidates.find((c) => matchesWholeWord(c.normOpt, normTarget));
+
+		if (!match) return null;
+
+		if (match.radio.getAttribute("aria-checked") !== "true") {
+			match.radio.click();
+		}
+		if (match.radio.getAttribute("aria-checked") !== "true") {
+			return null;
+		}
+		return match.labelText || match.dataValue;
+	}
+
+	const fallbackRadio =
+		el && el.tagName.toLowerCase() === "input" && el.getAttribute("type")?.toLowerCase() === "radio"
+			? (el as HTMLInputElement)
+			: null;
+	const namedRadios = groupName ? queryNamedRadios(doc, groupName) : [];
 	const radios = namedRadios.length > 0 ? namedRadios : fallbackRadio ? [fallbackRadio] : [];
 	if (radios.length === 0) return null;
 
@@ -663,19 +709,7 @@ const CONDITIONAL_FIELD_KINDS = new Set<FieldKind>(["combobox", "select", "radio
 
 function isNodeVisible(el: Element): boolean {
 	if (el.hasAttribute("disabled")) return false;
-	let current: Element | null = el;
-	while (current) {
-		if (
-			current.hasAttribute("hidden") ||
-			current.getAttribute("aria-hidden") === "true" ||
-			(current as HTMLElement).style?.display === "none" ||
-			(current as HTMLElement).style?.visibility === "hidden"
-		) {
-			return false;
-		}
-		current = current.parentElement;
-	}
-	return true;
+	return isElementVisible(el);
 }
 
 function countRenderedWorkdayRows(
@@ -904,19 +938,22 @@ export function computeCompletionStatus(params: {
 
 export function shouldAutoLogApplication(
 	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields"> &
-		Partial<Pick<FillFormResult, "outcomes">>,
+		Partial<Pick<FillFormResult, "outcomes" | "truncatedFields">>,
 	autoLogOnFill: boolean,
 ): boolean {
 	const hasPendingReview = (result.outcomes ?? []).some(
-		(outcome) => outcome.status === "filled" && Boolean(outcome.needsReview),
+		(outcome) =>
+			outcome.status === "filled" && (Boolean(outcome.needsReview) || Boolean(outcome.truncated)),
 	);
+	const hasTruncatedFields = (result.truncatedFields ?? []).length > 0;
 	return (
 		autoLogOnFill &&
 		result.filledCount > 0 &&
 		!result.cancelled &&
 		!result.hasCaptcha &&
 		result.missingFields.length === 0 &&
-		!hasPendingReview
+		!hasPendingReview &&
+		!hasTruncatedFields
 	);
 }
 
@@ -1101,7 +1138,7 @@ export async function fillForm(
 			const firstMissing = finalMissingFields[0];
 			if (firstMissing?.selector) {
 				try {
-					const rawEl = doc.querySelector<HTMLElement>(firstMissing.selector);
+					const rawEl = queryDeepSelector<HTMLElement>(doc, firstMissing.selector);
 					const targetEl = rawEl ? (resolveHighlightTarget(rawEl) ?? rawEl) : null;
 					if (targetEl && typeof targetEl.scrollIntoView === "function") {
 						targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1151,7 +1188,7 @@ export async function fillForm(
 
 			onProgress?.({ completed, total, currentLabel: field.label || field.name });
 
-			const el = field.selector ? doc.querySelector(field.selector) : null;
+			const el = field.selector ? queryDeepSelector(doc, field.selector) : null;
 			if (el) {
 				processedElements.add(el);
 			}
@@ -1220,6 +1257,7 @@ export async function fillForm(
 							label: field.label,
 							status: "needs_manual",
 							source: "none",
+							attentionReason: "needs_manual",
 						});
 					}
 				} else if (!field.filled) {
@@ -1295,11 +1333,20 @@ export async function fillForm(
 				originalLength = valueToApply.length;
 				valueToApply = valueToApply.slice(0, field.maxLength);
 				truncated = true;
+				needsReview = true;
 			}
 			const truncationMeta =
 				truncated && originalLength !== undefined && field.maxLength
 					? { truncated: true, originalLength, maxLength: field.maxLength }
 					: {};
+			const filledAttentionReason: AttentionReason | undefined = truncated
+				? "truncated"
+				: needsReview
+					? "uncertain"
+					: undefined;
+			const filledAttentionMeta = filledAttentionReason
+				? { attentionReason: filledAttentionReason }
+				: {};
 
 			// 3. Dispatch field-kind-specific fill with per-control DOM readback
 			const snapshot = captureFieldSnapshot(doc, field, el);
@@ -1334,6 +1381,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1343,6 +1391,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else if (field.kind === "select") {
@@ -1368,6 +1417,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1377,10 +1427,11 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else if (field.kind === "radio") {
-				const applied = selectRadioOption(doc, field.name, valueToApply);
+				const applied = selectRadioOption(doc, field.name, valueToApply, el);
 				if (applied) {
 					fieldFilled = true;
 					filledCount += 1;
@@ -1402,6 +1453,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1411,19 +1463,28 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else if (field.kind === "checkbox") {
 				const boolVal = parseBooleanString(valueToApply);
 				const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
-				const yesnoBtn = yesnoGroup?.querySelector<HTMLElement>(
-					`button[data-option="${boolVal ? "yes" : "no"}"]`,
-				);
+				const yesnoBtn =
+					yesnoGroup?.querySelector<HTMLElement>(
+						`button[data-option="${boolVal ? "yes" : "no"}"]`,
+					) ??
+					(yesnoGroup
+						? (Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
+								(b) => normalizeLabel(b.textContent ?? "") === (boolVal ? "yes" : "no"),
+							) ?? null)
+						: null);
 				let verified = false;
 				if (yesnoBtn) {
 					yesnoFieldIds.add(field.fieldId);
 					yesnoBtn.click();
-					verified = yesnoBtn.getAttribute("aria-pressed") === "true";
+					verified =
+						yesnoBtn.getAttribute("aria-pressed") === "true" ||
+						(el as HTMLInputElement).checked === boolVal;
 				} else if (el.getAttribute("role") === "checkbox") {
 					const isChecked = el.getAttribute("aria-checked") === "true";
 					if (isChecked !== boolVal) {
@@ -1455,6 +1516,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1464,6 +1526,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else {
@@ -1494,6 +1557,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1503,6 +1567,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "value_mismatch",
 					});
 				}
 			}
@@ -1532,7 +1597,7 @@ export async function fillForm(
 			const rescan = distillDom(doc, url, frameId);
 			const revealed: DetectedField[] = [];
 			for (const candidate of rescan.fields) {
-				const candidateEl = candidate.selector ? doc.querySelector(candidate.selector) : null;
+				const candidateEl = candidate.selector ? queryDeepSelector(doc, candidate.selector) : null;
 				if (!candidateEl || processedElements.has(candidateEl)) {
 					continue;
 				}
@@ -1578,7 +1643,10 @@ export async function fillForm(
 	// and recompute filledCount, missingFields, and hasCaptcha from the live DOM.
 	const postScan = distillDom(doc, url, frameId);
 	const downgradedRequiredFieldIds = new Set<string>();
-	const downgradeOutcome = (outcome: FieldFillOutcome) => {
+	const downgradeOutcome = (
+		outcome: FieldFillOutcome,
+		reason: AttentionReason = "value_mismatch",
+	) => {
 		outcome.status = "needs_manual";
 		outcome.source = "none";
 		outcome.valueApplied = undefined;
@@ -1589,15 +1657,26 @@ export async function fillForm(
 		outcome.truncated = undefined;
 		outcome.originalLength = undefined;
 		outcome.maxLength = undefined;
+		outcome.attentionReason = reason;
 	};
 
 	for (const outcome of outcomes) {
-		if (outcome.status !== "filled") continue;
+		if (outcome.status !== "filled" && outcome.status !== "needs_manual") continue;
 		const origField = fieldById.get(outcome.fieldId);
 		if (!origField) continue;
 
 		const postField = findMatchingPostField(origField, postScan.fields);
 		if (!postField) continue;
+
+		if (outcome.status === "needs_manual") {
+			if (!outcome.attentionReason) {
+				outcome.attentionReason = "needs_manual";
+			}
+			if (postField.required || origField.required) {
+				downgradedRequiredFieldIds.add(postField.fieldId);
+			}
+			continue;
+		}
 
 		// Native / ARIA checkboxes intentionally set to false read back as empty in distillDom.
 		const isIntentionallyUncheckedCheckbox =

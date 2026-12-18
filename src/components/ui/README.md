@@ -12,35 +12,35 @@ Barrel re-exports in `index.ts`:
 - `Combobox.tsx:Combobox`, `Combobox.tsx:ComboboxProps`, `Combobox.tsx:ComboboxOption` — Accessible searchable listbox picker linking visible `label` via `useId()` + `aria-labelledby` (or `aria-label` fallback), `aria-haspopup="listbox"`, `role="combobox"` search input with `aria-activedescendant`, `role="listbox"` / `role="option"` (`aria-selected`), keyboard navigation (`ArrowDown`/`ArrowUp`/`Home`/`End`/`Enter`/`Escape`), optional `ChipRemoveButton` clear control, focus restoration to trigger, and `role="status"` zero-match feedback.
 - `Input.tsx:Input`, `Input.tsx:InputProps` — Labeled `<input>` with optional `hint`, `error`, and `monospace` toggle; auto-generates stable IDs via `useId` when `id` is omitted.
 - `LiveStatus.tsx:LiveStatus`, `LiveStatus.tsx:LiveStatusProps`, `LiveStatus.tsx:LiveStatusPoliteness` — Persistent live region rendering `role="status"` + `aria-live="polite"` for `"polite"` updates or `role="alert"` + `aria-live="assertive"` for `"assertive"` errors, visually hidden (`sr-only`) by default or inline when `visuallyHidden={false}`.
-- `Modal.tsx:Modal`, `Modal.tsx:ModalProps` — Controlled `<dialog open aria-modal="true">` overlay with `title`, backdrop click-to-close, `Escape` key handler, and optional `footer`.
+- `Modal.tsx:Modal`, `Modal.tsx:ModalProps` — Controlled `<dialog aria-modal="true">` overlay opened via native `dialog.showModal()` (with an `open` attribute fallback), supporting `title`, `size` (`"md" | "lg"`), backdrop click-to-close, `<dialog>` `cancel` event handling, `previousActive` focus restoration, and optional `footer`.
 - `NullableBooleanField.tsx:NullableBooleanField`, `NullableBooleanField.tsx:NullableBooleanFieldProps` — Accessible tri-state segmented control (`Not set` / `Yes` / `No`, binding `boolean | null`) with optional `description`, `required` indicator, `disabled`, and `allowUnset`.
 - `ProgressBar.tsx:ProgressBar`, `ProgressBar.tsx:ProgressBarProps`, `ProgressBar.tsx:ProgressBarSize`, `ProgressBar.tsx:ProgressBarVariant` — Semantic `role="progressbar"` indicator with `aria-label`, `aria-valuemin`, `aria-valuemax`, clamped `aria-valuenow`, `variant` (`"primary" | "success" | "warning" | "danger"`), and `size` (`"sm" | "md"`).
 - `Select.tsx:Select`, `Select.tsx:SelectProps`, `Select.tsx:SelectOption` — Labeled `<select>` accepting either an `options` array or raw `<option>` `children`, plus `hint` and `error` messaging.
 - `Switch.tsx:Switch`, `Switch.tsx:SwitchProps` — Controlled `role="switch"` toggle button with `checked`, `onChange`, optional `label`/`description`, and `"inline" | "card"` layout variants.
 - `Tabs.tsx:Tabs`, `Tabs.tsx:TabsProps`, `Tabs.tsx:TabList`, `Tabs.tsx:TabListProps`, `Tabs.tsx:Tab`, `Tabs.tsx:TabProps`, `Tabs.tsx:TabPanel`, `Tabs.tsx:TabPanelProps` — Accessible tabs compound primitive wiring `role="tablist"`, `role="tab"`, `role="tabpanel"`, `aria-selected`, `aria-controls`, `aria-labelledby`, roving `tabIndex`, and `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation.
 - `Textarea.tsx:Textarea`, `Textarea.tsx:TextareaProps` — Labeled `<textarea>` (default `rows={3}`) with `hint`, `error`, and `monospace` support.
-- `Toast.tsx:Toast`, `Toast.tsx:ToastProps`, `Toast.tsx:ToastVariant` — Notification banner (`"info" | "success" | "warning" | "danger"`) with optional `onDismiss` and auto-dismiss timer (`durationMs`, default `3500`).
+- `Toast.tsx:Toast`, `Toast.tsx:ToastProps`, `Toast.tsx:ToastVariant` — Notification banner (`"info" | "success" | "warning" | "danger"`) with optional `onDismiss` and auto-dismiss timer (`durationMs`, defaulting to `0` ms for `"danger"` so danger banners stay visible until dismissed, and `3500` ms for all other variants).
 - `ToggleChip.tsx:ToggleChip`, `ToggleChip.tsx:ToggleChipProps`, `ToggleChip.tsx:ToggleChipVariant` — Native `<button type="button">` toggle chip exposing `aria-pressed={pressed}`, `min-h-6` target height, `"outline" | "solid"` variants, and `--color-focus-ring` focus indicator.
 
 ## Invariants
-- Form controls (`Input.tsx:Input`, `Select.tsx:Select`, `Textarea.tsx:Textarea`) set `aria-invalid={true}` and `aria-describedby` pointing to the `role="alert"` error element whenever `error` is truthy; `error` takes visual precedence over `hint`.
+- Form controls (`Input.tsx:Input`, `Select.tsx:Select`, `Textarea.tsx:Textarea`) set `aria-invalid={true}` whenever `error` is truthy (`error` takes visual precedence over `hint`), and merge any caller-supplied `aria-describedby` value with the generated error (`${id}-error`, `role="alert"`) or hint (`${id}-hint`) ID.
 - `Button.tsx:Button` defaults `type` to `"button"` to prevent unintended form submissions, and its `"xs"` size enforces `min-h-6 min-w-6` (24x24px) alongside `focus-visible:outline-2` focus rings.
 - `ChipRemoveButton.tsx:ChipRemoveButton` enforces `min-h-6 min-w-6` (24x24px minimum target size) and requires an explicit `aria-label`.
 - `Combobox.tsx:Combobox` restores focus to its trigger button on `Escape`, option selection, and clear actions, and renders empty filter matches inside a `role="status"` region.
 - `LiveStatus.tsx:LiveStatus` always mounts its container in the DOM before text updates occur so assistive technologies announce changes reliably.
 - `ToggleChip.tsx:ToggleChip` enforces `type="button"`, `min-h-6`, and maps required `pressed` directly to `aria-pressed`.
-- `Modal.tsx:Modal` renders `null` when `open` is `false`; when open, it links `aria-labelledby` to its heading and focuses the `<dialog>` element (`tabIndex={-1}`).
+- `Modal.tsx:Modal` renders `null` when `open` is `false`; when open, it opens natively via `dialog.showModal()` (falling back to setting the `open` attribute), links `aria-labelledby` to its heading, focuses the `<dialog>` element (`tabIndex={-1}`) if focus is outside it, intercepts `<dialog>` `cancel` events to call `onClose`, and restores focus to `previousActive` on close if still connected.
 - `ProgressBar.tsx:ProgressBar` clamps `aria-valuenow` within `[min, max]` and always exposes `role="progressbar"` with an accessible `aria-label`.
 - `Tabs.tsx:Tabs` links every `Tab` (`aria-controls`) and `TabPanel` (`aria-labelledby`) with deterministic IDs via `useId`, maintains roving `tabIndex`, and supports `ArrowLeft`, `ArrowRight`, `Home`, and `End` keyboard navigation.
 - `Toast.tsx:Toast` uses `role="alert"` + `aria-live="assertive"` for `"danger"` and `role="status"` + `aria-live="polite"` for all other variants.
-- `Switch.tsx:Switch` exposes `role="switch"` and `aria-checked={checked}` on its `<button type="button">` control.
+- `Switch.tsx:Switch` exposes `role="switch"` and `aria-checked={checked}` on its `<button type="button">` control, and merges any caller-supplied `aria-describedby` value with the generated description ID (`${id}-description`) when `description` is provided.
 
 ## Side Effects
 - `Combobox.tsx:Combobox`: While `open` is `true`, focuses the search input, scrolls the active option into view, and attaches `document` `mousedown` and `keydown` listeners; cleans up listeners on close/unmount.
-- `Modal.tsx:Modal`: Registers a `window` `keydown` listener (`Escape` -> `onClose`) and calls `dialogRef.current?.focus()` while `open` is `true`; cleans up the listener on close/unmount.
-- `Toast.tsx:Toast`: Schedules `window.setTimeout(onDismiss, durationMs)` when `onDismiss` is provided and `durationMs > 0`; clears the timer on cleanup.
+- `Modal.tsx:Modal`: Calls `dialog.showModal()` (with `open` attribute fallback), focuses the dialog when focus is outside it, and registers a `<dialog>` `cancel` listener (`event.preventDefault()` -> `onClose`) while `open` is `true`; on close/unmount, removes the listener, closes the dialog (`dialog.close()` or removes `open`), and restores focus to `previousActive` if still connected.
+- `Toast.tsx:Toast`: Schedules `window.setTimeout(onDismiss, effectiveDurationMs)` when `onDismiss` is provided and `effectiveDurationMs > 0` (`durationMs ?? (variant === "danger" ? 0 : 3500)`); clears the timer on cleanup.
 - `Tabs.tsx:TabList`: Calls `focus()` on the newly activated tab button during keyboard navigation (`ArrowLeft`, `ArrowRight`, `Home`, `End`).
-- All other components (`Badge`, `Button`, `Card`, `ChipRemoveButton`, `Input`, `LiveStatus`, `ProgressBar`, `Select`, `Switch`, `Textarea`, `ToggleChip`) are pure render functions with no external side effects.
+- All other components (`Badge`, `Button`, `Card`, `ChipRemoveButton`, `Input`, `LiveStatus`, `NullableBooleanField`, `ProgressBar`, `Select`, `Switch`, `Textarea`, `ToggleChip`) are pure render functions with no external side effects.
 
 ## Verification
 ```bash

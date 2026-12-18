@@ -1,10 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { Window as HappyWindow } from "happy-dom";
 import {
+	MAX_SHADOW_DOM_DEPTH,
+	SHADOW_SELECTOR_DELIMITER,
 	YESNO_GROUP_SELECTOR,
+	buildDeepSelector,
+	collectOpenShadowRoots,
 	escapeCssIdent,
 	getWindow,
 	isElementVisible,
+	queryDeepSelector,
+	queryDeepSelectorAll,
 	queryNamedRadios,
 	setCheckboxValue,
 	setNativeValue,
@@ -354,5 +360,106 @@ describe("domUtils.YESNO_GROUP_SELECTOR", () => {
 		expect(document.getElementById("a1")?.closest(YESNO_GROUP_SELECTOR)?.id).toBe("ashby");
 		expect(document.getElementById("a2")?.closest(YESNO_GROUP_SELECTOR)?.id).toBe("custom");
 		expect(document.getElementById("a3")?.closest(YESNO_GROUP_SELECTOR)).toBeNull();
+	});
+});
+
+describe("domUtils deep-DOM shadow helpers", () => {
+	test("builds >>>-delimited selectors and resolves nested open Shadow DOM elements while skipping closed roots", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<div id="outer-host"></div>
+				<div id="closed-host"></div>
+			</body></html>
+		`);
+
+		const outerHost = document.getElementById("outer-host") as HTMLElement;
+		const outerShadow = outerHost.attachShadow({ mode: "open" });
+		outerShadow.innerHTML = `<section><x-field id="inner-host"></x-field></section>`;
+
+		const innerHost = outerShadow.querySelector("#inner-host") as HTMLElement;
+		const innerShadow = innerHost.attachShadow({ mode: "open" });
+		innerShadow.innerHTML = `<input id="deep-input" name="deepField" type="text" />`;
+		const deepInput = innerShadow.querySelector("#deep-input") as HTMLInputElement;
+
+		const closedHost = document.getElementById("closed-host") as HTMLElement;
+		const closedShadow = closedHost.attachShadow({ mode: "closed" });
+		closedShadow.innerHTML = `<input id="secret-input" type="text" />`;
+
+		const selector = buildDeepSelector(deepInput, document);
+		expect(selector).toContain(SHADOW_SELECTOR_DELIMITER);
+		expect(queryDeepSelector(document, selector)).toBe(deepInput);
+		expect(queryDeepSelector(document, "#deep-input")).toBe(deepInput);
+		expect(queryDeepSelector(document, "#secret-input")).toBeNull();
+
+		const allInputs = queryDeepSelectorAll<HTMLInputElement>(document, "input");
+		expect(allInputs).toEqual([deepInput]);
+		expect(collectOpenShadowRoots(document)).toHaveLength(2);
+	});
+
+	test("enforces maxDepth cap on deeply nested open Shadow DOM trees", () => {
+		const { document } = createDoc(`<html><body><div id="lvl-0"></div></body></html>`);
+		let host = document.getElementById("lvl-0") as HTMLElement;
+		for (let i = 1; i <= MAX_SHADOW_DOM_DEPTH + 2; i += 1) {
+			const shadow = host.attachShadow({ mode: "open" });
+			const next = document.createElement("div");
+			next.id = `lvl-${i}`;
+			shadow.appendChild(next);
+			host = next;
+		}
+		const leafInput = document.createElement("input");
+		leafInput.id = "beyond-cap";
+		host.appendChild(leafInput);
+
+		expect(collectOpenShadowRoots(document, 2)).toHaveLength(2);
+		expect(queryDeepSelector(document, "#beyond-cap", 2)).toBeNull();
+	});
+
+	test("isElementVisible respects CSS-class computed display:none/visibility:hidden and walks across ShadowRoot.host", () => {
+		const { window, document } = createDoc(`
+			<html>
+				<head>
+					<style>
+						.d-none { display: none; }
+						.v-hidden { visibility: hidden; }
+					</style>
+				</head>
+				<body>
+					<div class="d-none"><input id="css-hidden" /></div>
+					<div class="v-hidden"><input id="css-vis-hidden" /></div>
+					<div class="d-none"><div id="hidden-shadow-host"></div></div>
+					<div id="visible-shadow-host"></div>
+				</body>
+			</html>
+		`);
+
+		expect(isElementVisible(document.getElementById("css-hidden") as Element)).toBe(false);
+		expect(isElementVisible(document.getElementById("css-vis-hidden") as Element)).toBe(false);
+
+		const hiddenHost = document.getElementById("hidden-shadow-host") as HTMLElement;
+		const hiddenShadow = hiddenHost.attachShadow({ mode: "open" });
+		hiddenShadow.innerHTML = `<input id="inside-hidden-host" />`;
+		expect(isElementVisible(hiddenShadow.querySelector("#inside-hidden-host") as Element)).toBe(
+			false,
+		);
+
+		const visibleHost = document.getElementById("visible-shadow-host") as HTMLElement;
+		const visibleShadow = visibleHost.attachShadow({ mode: "open" });
+		visibleShadow.innerHTML = `<input id="inside-visible-host" />`;
+		expect(isElementVisible(visibleShadow.querySelector("#inside-visible-host") as Element)).toBe(
+			true,
+		);
+
+		// Falls back safely when getComputedStyle throws
+		const origGetComputedStyle = window.getComputedStyle;
+		try {
+			(window as unknown as { getComputedStyle: () => never }).getComputedStyle = () => {
+				throw new Error("unsupported");
+			};
+			expect(isElementVisible(visibleShadow.querySelector("#inside-visible-host") as Element)).toBe(
+				true,
+			);
+		} finally {
+			window.getComputedStyle = origGetComputedStyle;
+		}
 	});
 });

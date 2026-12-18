@@ -279,7 +279,7 @@ function computeFillCompleteAttentionCount(message: FillCompleteMessage): number
 		return getAttentionSummary(message.summary.fields).attentionCount;
 	}
 	const uncertainCount = (message.outcomes ?? []).filter(
-		(outcome) => outcome.status === "filled" && outcome.needsReview,
+		(outcome) => outcome.status === "filled" && (outcome.needsReview || outcome.truncated),
 	).length;
 	return message.missingFields.length + uncertainCount;
 }
