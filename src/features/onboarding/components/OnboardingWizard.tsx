@@ -78,6 +78,9 @@ export function OnboardingWizard({
 		step: "prompt" | "review";
 	} | null>(null);
 	const [validationError, setValidationError] = useState<string | null>(null);
+	const [fieldErrors, setFieldErrors] = useState<
+		Partial<Record<"firstName" | "lastName" | "email" | "country", string>>
+	>({});
 	const [toast, setToast] = useState<{
 		message: string;
 		variant: ToastVariant;
@@ -88,6 +91,16 @@ export function OnboardingWizard({
 
 	const updatePersonal = (patch: Partial<CandidateProfile["personal"]>) => {
 		setValidationError(null);
+		setFieldErrors((prev) => {
+			if (Object.keys(prev).length === 0) return prev;
+			return {
+				...prev,
+				...(patch.firstName !== undefined ? { firstName: undefined } : {}),
+				...(patch.lastName !== undefined ? { lastName: undefined } : {}),
+				...(patch.email !== undefined ? { email: undefined } : {}),
+				...(patch.country !== undefined ? { country: undefined } : {}),
+			};
+		});
 		setDraft((prev) => {
 			const nextPersonal = { ...prev.personal, ...patch };
 			if (patch.firstName !== undefined || patch.lastName !== undefined) {
@@ -229,11 +242,28 @@ export function OnboardingWizard({
 
 	const handleContinueFromStep2 = async () => {
 		if (!strength.canFillPage) {
+			const nextFieldErrors: Partial<
+				Record<"firstName" | "lastName" | "email" | "country", string>
+			> = {};
+			if (!draft.personal.firstName.trim()) {
+				nextFieldErrors.firstName = "First name is required.";
+			}
+			if (!draft.personal.lastName.trim()) {
+				nextFieldErrors.lastName = "Last name is required.";
+			}
+			if (!draft.personal.email.trim()) {
+				nextFieldErrors.email = "Email is required.";
+			}
+			if (!draft.personal.country.trim()) {
+				nextFieldErrors.country = "Country is required.";
+			}
+			setFieldErrors(nextFieldErrors);
 			setValidationError(strength.missingCoreReasons.join(" • "));
 			return;
 		}
 		setSaving(true);
 		setValidationError(null);
+		setFieldErrors({});
 		try {
 			await localStore.setProfile(draft);
 			onProfileChange(draft);
@@ -301,16 +331,21 @@ export function OnboardingWizard({
 				{STEPS.map((item) => {
 					const isCurrent = step === item.step;
 					const isDone = step > item.step;
+					const isReachable = item.step <= step || (item.step === 2 && step === 1);
 					return (
 						<button
 							key={item.step}
 							type="button"
+							aria-current={isCurrent ? "step" : undefined}
+							disabled={!isReachable}
 							onClick={() => {
-								if (item.step <= step || (item.step === 2 && step === 1)) {
+								if (isReachable) {
 									setStep(item.step);
 								}
 							}}
-							className={`flex items-center gap-3 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+							className={`flex items-center gap-3 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60 ${
+								isReachable ? "cursor-pointer" : ""
+							} ${
 								isCurrent
 									? "border-brand bg-brand-soft/40 text-ink"
 									: isDone
@@ -430,12 +465,16 @@ export function OnboardingWizard({
 							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 								<Input
 									label="First Name *"
+									required
+									error={fieldErrors.firstName}
 									value={draft.personal.firstName}
 									onChange={(e) => updatePersonal({ firstName: e.target.value })}
 									placeholder="Jane"
 								/>
 								<Input
 									label="Last Name *"
+									required
+									error={fieldErrors.lastName}
 									value={draft.personal.lastName}
 									onChange={(e) => updatePersonal({ lastName: e.target.value })}
 									placeholder="Doe"
@@ -443,6 +482,8 @@ export function OnboardingWizard({
 								<Input
 									label="Email *"
 									type="email"
+									required
+									error={fieldErrors.email}
 									value={draft.personal.email}
 									onChange={(e) => updatePersonal({ email: e.target.value })}
 									placeholder="jane.doe@example.com"
@@ -468,6 +509,8 @@ export function OnboardingWizard({
 								/>
 								<Input
 									label="Country *"
+									required
+									error={fieldErrors.country}
 									value={draft.personal.country}
 									onChange={(e) => updatePersonal({ country: e.target.value })}
 									placeholder="United States"
