@@ -34,7 +34,7 @@ Barrel re-exports in `index.ts` expose all schemas and types from six domain mod
   - `fieldSchema.ts:FieldFillOutcomeSchema`
   - `fieldSchema.ts:FrameScanSummarySchema` / `FrameScanSummary`
 - **Application History (`historySchema.ts`)**
-  - `historySchema.ts:AtsPlatformSchema` / `AtsPlatform` (`"greenhouse" | "lever" | "ashby" | "workday" | "custom"`)
+  - `historySchema.ts:AtsPlatformSchema` / `AtsPlatform` (all built-in ATS platforms defined in [`src/core/permissions/originRegistry.json`](../permissions/originRegistry.json) plus `"custom"`)
   - `historySchema.ts:ApplicationStatusSchema` / `ApplicationStatus`
   - `historySchema.ts:ApplicationHistoryEntrySchema` / `ApplicationHistoryEntry`
   - `historySchema.ts:HistoryStoreSchema` / `HistoryStore`

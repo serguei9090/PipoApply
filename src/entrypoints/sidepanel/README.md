@@ -20,7 +20,7 @@ Chrome Side Panel React application (`sidepanel.html`) with a two-tab `Autofill`
 
 ## Invariants
 
-- Built-in ATS hosts (`greenhouse.io`, `lever.co`, `ashbyhq.com`, `myworkdayjobs.com`) are scanned directly; non-builtin `https:` origins check `chrome.permissions.contains` and, when unpermitted, query the background worker via `SCAN_FRAME` for an active embedded ATS iframe (`frameId !== 0`) before showing the custom-site permission prompt.
+- Built-in ATS hosts defined in [`src/core/permissions/originRegistry.json`](../../core/permissions/originRegistry.json) are scanned directly; non-builtin `https:` origins check `chrome.permissions.contains` and, when unpermitted, query the background worker via `SCAN_FRAME` for an active embedded ATS iframe (`frameId !== 0`) before showing the custom-site permission prompt.
 - Incremental `SCAN_RESULT`, `FILL_COMPLETE`, and `CONFIRM_FIELD_REVIEW` summaries are routed through `mergePushedScanResult` to stamp the trusted `sender.frameId` and preserve merged top-frame `company`, `role`, `jobKey`, and `jobDescription` metadata.
 - `handleAllowSite` invokes `chrome.permissions.request` synchronously before any `await` to preserve the browser user-gesture context, and on grant sends `REGISTER_CUSTOM_ORIGIN_SCRIPT` before triggering `scanActiveTab`.
 - Incoming `SCAN_RESULT`, `FILL_PROGRESS`, and `FILL_COMPLETE` runtime messages are scoped to the active tab via `activeTabIdRef`; messages whose resolved tab ID does not match `activeTabIdRef.current` are ignored.

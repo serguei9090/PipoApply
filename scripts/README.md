@@ -16,7 +16,7 @@ Build, packaging, and documentation validation scripts for the PipoApply Chrome 
 ## Invariants
 
 - All five entries in `compile-extension.js:requiredArtifacts` must exist in `dist/` after `bun run build`; any missing file throws an error and aborts before `dist/manifest.json` is written.
-- `dist/manifest.json` always targets `manifest_version: 3` with `sidepanel.html` as the default side panel, `dist/background.js` as the service worker, `dist/content.js` injected at `document_idle` across all frames on supported ATS domains (`greenhouse.io`, `lever.co`, `ashbyhq.com`, `myworkdayjobs.com`), and `pdf.worker.min.mjs` exposed as a web-accessible resource.
+- `dist/manifest.json` always targets `manifest_version: 3` with `sidepanel.html` as the default side panel, `dist/background.js` as the service worker, `dist/content.js` injected at `document_idle` across all frames for all `builtinAtsPortals` match patterns defined in [`src/core/permissions/originRegistry.json`](../src/core/permissions/originRegistry.json), and `pdf.worker.min.mjs` exposed as a web-accessible resource.
 - Version is sourced from `../package.json` (`pkg.version || "0.1.0"`).
 - `check-egm-docs.cjs` depends only on Node.js built-in modules (`node:fs` and `node:path`), never mutates workspace files or `dist/`, and enforces:
   - Five required EGM v0.2.0 headings (`Overview`, `Interface`, `Invariants`, `Side Effects`, `Verification`) and valid relative Markdown links across top-level contract files (`README.md`, `tests/README.md`, `.github/workflows/README.md`, `docs/README.md`) without requiring recursive `README.md` files under `tests/` or `docs/`.
