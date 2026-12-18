@@ -737,7 +737,6 @@ export function initContentScript(): void {
 	);
 
 	boundWindow.addEventListener("pagehide", teardown, { once: true });
-	boundWindow.addEventListener("unload", teardown, { once: true });
 
 	async function handleFillFrame(
 		message: FillFrameMessage,
