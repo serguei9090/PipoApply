@@ -15,13 +15,36 @@ const GENDER_OPTIONS = [
 	{ value: "Decline to self-identify", label: "Decline to self-identify" },
 ];
 
+const HISPANIC_LATINO_OPTIONS = [
+	{ value: "", label: "Not set" },
+	{ value: "Yes", label: "Yes" },
+	{ value: "No", label: "No" },
+	{ value: "Decline to self-identify", label: "Decline to self-identify" },
+];
+
 const RACE_OPTIONS = [
 	{ value: "", label: "Not set" },
-	{ value: "Hispanic or Latino", label: "Hispanic or Latino" },
-	{ value: "White", label: "White" },
-	{ value: "Black or African American", label: "Black or African American" },
+	{ value: "American Indian or Alaska Native", label: "American Indian or Alaska Native" },
 	{ value: "Asian", label: "Asian" },
+	{ value: "Black or African American", label: "Black or African American" },
+	{
+		value: "Native Hawaiian or Other Pacific Islander",
+		label: "Native Hawaiian or Other Pacific Islander",
+	},
+	{ value: "White", label: "White" },
 	{ value: "Two or more races", label: "Two or more races" },
+	{ value: "Decline to self-identify", label: "Decline to self-identify" },
+];
+
+const SEXUAL_ORIENTATION_OPTIONS = [
+	{ value: "", label: "Not set" },
+	{ value: "Heterosexual / Straight", label: "Heterosexual / Straight" },
+	{ value: "Gay or Lesbian", label: "Gay or Lesbian" },
+	{ value: "Bisexual", label: "Bisexual" },
+	{ value: "Queer", label: "Queer" },
+	{ value: "Asexual", label: "Asexual" },
+	{ value: "Pansexual", label: "Pansexual" },
+	{ value: "Self-describe", label: "Self-describe" },
 	{ value: "Decline to self-identify", label: "Decline to self-identify" },
 ];
 
@@ -67,10 +90,22 @@ export function EeoSection({ eeo, onChange }: EeoSectionProps) {
 					onChange={(e) => onChange({ ...eeo, gender: e.target.value })}
 				/>
 				<Select
-					label="Race / Ethnicity"
+					label="Hispanic or Latino"
+					value={eeo.hispanicLatino}
+					options={HISPANIC_LATINO_OPTIONS}
+					onChange={(e) => onChange({ ...eeo, hispanicLatino: e.target.value })}
+				/>
+				<Select
+					label="Race"
 					value={eeo.raceEthnicity}
 					options={RACE_OPTIONS}
 					onChange={(e) => onChange({ ...eeo, raceEthnicity: e.target.value })}
+				/>
+				<Select
+					label="Sexual Orientation"
+					value={eeo.sexualOrientation}
+					options={SEXUAL_ORIENTATION_OPTIONS}
+					onChange={(e) => onChange({ ...eeo, sexualOrientation: e.target.value })}
 				/>
 				<Select
 					label="Veteran Status"
