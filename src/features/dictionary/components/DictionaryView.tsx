@@ -1,7 +1,8 @@
 import { BookOpen, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
-import { Button, Card, Input, Select, Toast } from "../../../components/ui";
+import { Button, Card, Input, Select, Toast, type ToastVariant } from "../../../components/ui";
+import { normalizeLabel, tokenize } from "../../../core/engine";
 import type { DictionaryEntry, DictionaryFieldType, DictionaryStore } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { getFieldKindLabel } from "../../../core/ui";
@@ -25,7 +26,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 	const [newAnswer, setNewAnswer] = useState("");
 	const [newType, setNewType] = useState<DictionaryFieldType>("text");
 	const [pendingDelete, setPendingDelete] = useState<DictionaryEntry | null>(null);
-	const [toast, setToast] = useState<string | null>(null);
+	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
@@ -38,25 +39,55 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		);
 	}, [dictionary.entries, query]);
 
-	const persist = async (entries: DictionaryEntry[], message: string) => {
+	const persist = async (
+		entries: DictionaryEntry[],
+		message: string,
+		variant: ToastVariant = "success",
+	) => {
 		const next: DictionaryStore = { ...dictionary, entries };
 		await localStore.setDictionary(next);
 		onDictionaryChange(next);
-		setToast(message);
+		setToast({ message, variant });
 	};
 
 	const handleAdd = async () => {
-		const cleanLabel = newLabel.trim().toLowerCase();
+		const cleanLabel = normalizeLabel(newLabel);
 		const cleanAnswer = newAnswer.trim();
 		if (!cleanLabel || !cleanAnswer) return;
+
+		const keywords = tokenize(cleanLabel);
+		const now = new Date().toISOString();
+		const existingIndex = dictionary.entries.findIndex(
+			(e) => normalizeLabel(e.normalizedLabel) === cleanLabel && e.fieldType === newType,
+		);
+
+		if (existingIndex >= 0) {
+			const existing = dictionary.entries[existingIndex];
+			if (!existing) return;
+			const updatedEntry: DictionaryEntry = {
+				...existing,
+				normalizedLabel: cleanLabel,
+				answerValue: cleanAnswer,
+				keywords:
+					keywords.length > 0
+						? Array.from(new Set([...existing.keywords, ...keywords]))
+						: existing.keywords,
+				updatedAt: now,
+			};
+			const next = dictionary.entries.map((e, i) => (i === existingIndex ? updatedEntry : e));
+			await persist(next, "Updated existing dictionary entry.");
+			setNewLabel("");
+			setNewAnswer("");
+			return;
+		}
 
 		const entry: DictionaryEntry = {
 			id: `dict-${Date.now()}`,
 			normalizedLabel: cleanLabel,
-			keywords: cleanLabel.split(/\s+/).filter((w) => w.length > 2),
+			keywords,
 			answerValue: cleanAnswer,
 			fieldType: newType,
-			createdAt: new Date().toISOString(),
+			createdAt: now,
 			usageCount: 0,
 		};
 
@@ -65,9 +96,25 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		setNewAnswer("");
 	};
 
-	const handleUpdate = async (updated: DictionaryEntry) => {
+	const handleUpdate = async (updated: DictionaryEntry): Promise<boolean> => {
+		const targetLabel = normalizeLabel(updated.normalizedLabel);
+		const hasDuplicate = dictionary.entries.some(
+			(e) =>
+				e.id !== updated.id &&
+				normalizeLabel(e.normalizedLabel) === targetLabel &&
+				e.fieldType === updated.fieldType,
+		);
+		if (hasDuplicate) {
+			setToast({
+				message: `An entry for "${targetLabel}" (${getFieldKindLabel(updated.fieldType)}) already exists.`,
+				variant: "warning",
+			});
+			return false;
+		}
+
 		const next = dictionary.entries.map((e) => (e.id === updated.id ? updated : e));
 		await persist(next, "Updated dictionary entry.");
+		return true;
 	};
 
 	const handleConfirmDelete = async () => {
@@ -84,7 +131,9 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 				subtitle="Saved answers automatically matched to recurring application questions."
 			/>
 
-			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
+			{toast ? (
+				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+			) : null}
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Add Saved Answer</h2>}>
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
@@ -119,7 +168,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 							fullWidth
 							aria-label="Add dictionary entry"
 							onClick={handleAdd}
-							disabled={!newLabel.trim() || !newAnswer.trim()}
+							disabled={!normalizeLabel(newLabel) || !newAnswer.trim()}
 						>
 							<Plus className="h-4 w-4" />
 						</Button>
