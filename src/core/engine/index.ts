@@ -58,10 +58,13 @@ export {
 } from "./adapters/jdExtractor";
 export {
 	type MatchScoreBand,
+	type PreparedResumeIndex,
 	type ResumeMatchResult,
 	type ScoreableResumeVariant,
 	extractJobKeywords,
 	getMatchScoreBand,
+	prepareResumeIndex,
+	scorePreparedResumeAgainstJd,
 	scoreResumeAgainstJd,
 } from "./jdScorer";
 export {
