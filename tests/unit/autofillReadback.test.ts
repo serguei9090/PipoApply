@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import {
+	FORM_CONTROL_SELECTOR,
 	computeCompletionStatus,
+	distillDom,
 	fillCombobox,
 	fillForm,
 	valuesMatchAfterFill,
@@ -15,7 +17,9 @@ import {
 	CandidateProfileSchema,
 	type DetectedField,
 	type DictionaryEntry,
+	ExtensionSettingsSchema,
 } from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
 import { buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
 
 function makeProfile(overrides: Partial<CandidateProfile> = {}): CandidateProfile {
@@ -652,5 +656,311 @@ describe("protocol schema, history logging gating, and SidePanelApp toast consol
 				hasCaptcha: false,
 			}),
 		).toBe("complete");
+	});
+});
+
+describe("autofill scan summary reuse & invalidation", () => {
+	test("reuses initialSummary and returns postScan so a standard autofill cycle runs distillDom twice total", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9501";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+					<label for="last_name">Last Name *</label>
+					<input id="last_name" name="last_name" type="text" required />
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		let distillRuns = 0;
+		const origQSA = doc.querySelectorAll.bind(doc);
+		doc.querySelectorAll = ((sel: string) => {
+			if (sel === FORM_CONTROL_SELECTOR) {
+				distillRuns += 1;
+			}
+			return origQSA(sel);
+		}) as typeof doc.querySelectorAll;
+
+		const preScan = distillDom(doc, url, 0);
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+			initialSummary: preScan,
+		});
+
+		doc.querySelectorAll = origQSA;
+
+		// 1 preScan + 1 post-fill audit inside fillForm = 2 total distillDom calls
+		expect(distillRuns).toBe(2);
+		expect(result.filledCount).toBe(3);
+		expect(result.completionStatus).toBe("complete");
+		expect(result.postScan).toBeDefined();
+		expect(result.postScan?.fields.every((f) => f.filled)).toBe(true);
+		expect(result.postScan?.fields.find((f) => f.id === "first_name")?.currentValue).toBe(
+			"Cinthya",
+		);
+	});
+
+	test("discards initialSummary and rescans when an existing file attachment remove button is clicked", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9502";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+					<div id="resume_section">
+						<span>Resume/CV</span>
+						<span id="attached_name">old_resume.pdf</span>
+						<button id="remove_resume" type="button" aria-label="Remove file">×</button>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		// Clicking remove mounts the <input type="file"> that Greenhouse had unmounted
+		const removeBtn = doc.getElementById("remove_resume") as HTMLButtonElement;
+		removeBtn.addEventListener("click", () => {
+			const section = doc.getElementById("resume_section");
+			if (!section) return;
+			section.innerHTML =
+				'<label for="resume_file">Resume/CV</label><input id="resume_file" name="resume" type="file" />';
+		});
+
+		let distillRuns = 0;
+		const origQSA = doc.querySelectorAll.bind(doc);
+		doc.querySelectorAll = ((sel: string) => {
+			if (sel === FORM_CONTROL_SELECTOR) {
+				distillRuns += 1;
+			}
+			return origQSA(sel);
+		}) as typeof doc.querySelectorAll;
+
+		const preScan = distillDom(doc, url, 0);
+		expect(preScan.hasFileInput).toBe(false);
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			resumeFile: {
+				fileName: "new_resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [btoa("%PDF-1.4 mock")],
+			},
+			overwriteExisting: true,
+			delayRangeMs: [0, 0],
+			initialSummary: preScan,
+		});
+
+		doc.querySelectorAll = origQSA;
+
+		// 1 preScan + 1 fresh initial scan after attachment removal + 1 post-fill audit = 3
+		expect(distillRuns).toBe(3);
+		expect(doc.getElementById("resume_file")).not.toBeNull();
+		expect(result.postScan?.hasFileInput).toBe(true);
+	});
+
+	test("omits postScan on AbortSignal cancellation so callers perform a fresh scan", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9503";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" />
+					<label for="last_name">Last Name</label>
+					<input id="last_name" name="last_name" type="text" />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const controller = new AbortController();
+		const preScan = distillDom(doc, url, 0);
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+			initialSummary: preScan,
+			signal: controller.signal,
+			onProgress: () => {
+				controller.abort();
+			},
+		});
+
+		expect(result.cancelled).toBe(true);
+		expect(result.postScan).toBeUndefined();
+	});
+
+	test("content.ts FILL_FRAME runs distillDom twice on normal completion and rescans on error", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9504";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const prevWindow = (globalThis as { window?: unknown }).window;
+		const prevDocument = (globalThis as { document?: unknown }).document;
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const prevHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+		const prevHTMLInputElement = (globalThis as { HTMLInputElement?: unknown }).HTMLInputElement;
+		const prevHTMLTextAreaElement = (globalThis as { HTMLTextAreaElement?: unknown })
+			.HTMLTextAreaElement;
+		const prevHTMLSelectElement = (globalThis as { HTMLSelectElement?: unknown }).HTMLSelectElement;
+		const prevElement = (globalThis as { Element?: unknown }).Element;
+
+		const listeners: Array<
+			(msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean | undefined
+		> = [];
+		const sentMessages: unknown[] = [];
+
+		try {
+			(globalThis as { window?: unknown }).window = win;
+			(globalThis as { document?: unknown }).document = doc;
+			(globalThis as { HTMLElement?: unknown }).HTMLElement = win.HTMLElement;
+			(globalThis as { HTMLInputElement?: unknown }).HTMLInputElement = win.HTMLInputElement;
+			(globalThis as { HTMLTextAreaElement?: unknown }).HTMLTextAreaElement =
+				win.HTMLTextAreaElement;
+			(globalThis as { HTMLSelectElement?: unknown }).HTMLSelectElement = win.HTMLSelectElement;
+			(globalThis as { Element?: unknown }).Element = win.Element;
+
+			const storageData: Record<string, unknown> = {};
+
+			(globalThis as { chrome?: unknown }).chrome = {
+				runtime: {
+					id: "test-ext-id",
+					sendMessage: async (msg: unknown) => {
+						sentMessages.push(msg);
+						return { ok: true, frameId: 0 };
+					},
+					onMessage: {
+						addListener: (fn: (typeof listeners)[number]) => {
+							listeners.push(fn);
+						},
+						removeListener: () => {},
+					},
+				},
+				storage: {
+					local: {
+						get: async (keys: string | string[] | null) => {
+							if (typeof keys === "string") return { [keys]: storageData[keys] };
+							if (Array.isArray(keys)) {
+								const out: Record<string, unknown> = {};
+								for (const k of keys) out[k] = storageData[k];
+								return out;
+							}
+							return { ...storageData };
+						},
+						set: async (obj: Record<string, unknown>) => {
+							Object.assign(storageData, obj);
+						},
+						remove: async () => {},
+						clear: async () => {},
+					},
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+			};
+
+			await localStore.setProfile(makeProfile());
+			await localStore.setDictionary({ schemaVersion: 2, entries: [] });
+			await localStore.setSettings(
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoSaveAnswers: false,
+					autoLogOnFill: false,
+				}),
+			);
+
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			initContentScript();
+			// Drain startup async IIFE
+			for (let i = 0; i < 6; i += 1) {
+				await Promise.resolve();
+			}
+
+			expect(listeners.length).toBeGreaterThan(0);
+			const onMessage = listeners[listeners.length - 1];
+			if (!onMessage) throw new Error("Expected onMessage listener");
+
+			let distillRuns = 0;
+			const origQSA = doc.querySelectorAll.bind(doc);
+			doc.querySelectorAll = ((sel: string) => {
+				if (sel === FORM_CONTROL_SELECTOR) {
+					distillRuns += 1;
+				}
+				return origQSA(sel);
+			}) as typeof doc.querySelectorAll;
+
+			sentMessages.length = 0;
+			const fillResponse = await new Promise<FillCompleteMessage>((resolve) => {
+				onMessage(
+					{
+						type: "FILL_FRAME",
+						frameId: 0,
+						tabId: 10,
+						variantId: null,
+						overwriteExisting: false,
+					},
+					{},
+					(res) => resolve(res as FillCompleteMessage),
+				);
+			});
+
+			// Standard FILL_FRAME cycle: 1 preScan + 1 post-fill audit inside fillForm = 2 total distillDom calls
+			expect(distillRuns).toBe(2);
+			expect(fillResponse.filledCount).toBe(2);
+			expect(fillResponse.summary?.fields.every((f) => f.filled)).toBe(true);
+			expect(sentMessages.some((m) => (m as { type?: string }).type === "SCAN_RESULT")).toBe(true);
+
+			// Error path: finally block performs a fresh scan when handleFillFrame throws before postScan
+			distillRuns = 0;
+			const origGetProfile = localStore.getProfile.bind(localStore);
+			localStore.getProfile = async () => {
+				throw new Error("Simulated storage failure");
+			};
+			try {
+				const errorResponse = await new Promise<FillCompleteMessage>((resolve) => {
+					onMessage(
+						{
+							type: "FILL_FRAME",
+							frameId: 0,
+							tabId: 10,
+							variantId: null,
+							overwriteExisting: false,
+						},
+						{},
+						(res) => resolve(res as FillCompleteMessage),
+					);
+				});
+				expect(errorResponse.error).toContain("Simulated storage failure");
+				expect(distillRuns).toBe(1);
+			} finally {
+				localStore.getProfile = origGetProfile;
+				doc.querySelectorAll = origQSA;
+			}
+		} finally {
+			(globalThis as { window?: unknown }).window = prevWindow;
+			(globalThis as { document?: unknown }).document = prevDocument;
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			(globalThis as { HTMLElement?: unknown }).HTMLElement = prevHTMLElement;
+			(globalThis as { HTMLInputElement?: unknown }).HTMLInputElement = prevHTMLInputElement;
+			(globalThis as { HTMLTextAreaElement?: unknown }).HTMLTextAreaElement =
+				prevHTMLTextAreaElement;
+			(globalThis as { HTMLSelectElement?: unknown }).HTMLSelectElement = prevHTMLSelectElement;
+			(globalThis as { Element?: unknown }).Element = prevElement;
+			await win.close();
+		}
 	});
 });

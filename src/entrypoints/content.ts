@@ -184,6 +184,19 @@ export function initContentScript(): void {
 	if (window.__PIPOAPPLY_CONTENT_INITIALIZED__) return;
 	window.__PIPOAPPLY_CONTENT_INITIALIZED__ = true;
 
+	const boundWindow = window;
+	const boundDocument = document;
+	let disposed = false;
+	let mutationWatcher: { disconnect: () => void } | null = null;
+	let stopConfirmationWatcher: ((() => void) & { flushPending: () => void }) | null = null;
+
+	const isActiveContext = (): boolean =>
+		!disposed &&
+		typeof window !== "undefined" &&
+		window === boundWindow &&
+		typeof document !== "undefined" &&
+		document === boundDocument;
+
 	let activeAbortController: AbortController | null = null;
 	let lastScannedFields: DetectedField[] = [];
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
@@ -201,8 +214,7 @@ export function initContentScript(): void {
 	const sessionAnswerTracker = createSessionAnswerTracker();
 	const stepContinuation = createStepContinuationController<FillFrameMessage>();
 
-	const buildEnrichedScan = (frameId = currentFrameId): FrameScanSummary => {
-		const raw = distillDom(document, window.location.href, frameId);
+	const enrichScanSummary = (raw: FrameScanSummary): FrameScanSummary => {
 		const enrichedFields = applyFieldMetadata(raw.fields, fieldMetadataByKey);
 		lastScannedFields = enrichedFields;
 		if (raw.company) {
@@ -212,6 +224,11 @@ export function initContentScript(): void {
 			...raw,
 			fields: enrichedFields,
 		};
+	};
+
+	const buildEnrichedScan = (frameId = currentFrameId): FrameScanSummary => {
+		const raw = distillDom(document, window.location.href, frameId);
+		return enrichScanSummary(raw);
 	};
 
 	const syncOverlayFromSummary = (summary: FrameScanSummary): void => {
@@ -526,8 +543,12 @@ export function initContentScript(): void {
 		);
 	};
 
-	const pushScanToSidePanel = (frameId = currentFrameId, tabId?: number) => {
-		if (isFilling || typeof window === "undefined" || typeof document === "undefined") return;
+	const pushScanToSidePanel = (
+		frameId = currentFrameId,
+		tabId?: number,
+		preBuiltSummary?: FrameScanSummary,
+	) => {
+		if (isFilling || !isActiveContext()) return;
 		const editedFieldIds = Array.from(pendingEditedFieldIds);
 		pendingEditedFieldIds.clear();
 		const editedFieldId = editedFieldIds[editedFieldIds.length - 1];
@@ -548,7 +569,8 @@ export function initContentScript(): void {
 			}
 		}
 
-		const summary = buildEnrichedScan(frameId);
+		const summary =
+			preBuiltSummary && !editedFieldId ? preBuiltSummary : buildEnrichedScan(frameId);
 		syncOverlayFromSummary(summary);
 		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
 		const response: ScanResultMessage = {
@@ -573,8 +595,23 @@ export function initContentScript(): void {
 		}
 	};
 
+	const teardown = () => {
+		if (disposed) return;
+		disposed = true;
+		if (scanPushTimer !== null) {
+			boundWindow.clearTimeout(scanPushTimer);
+			scanPushTimer = null;
+		}
+		mutationWatcher?.disconnect();
+		mutationWatcher = null;
+		stopConfirmationWatcher?.();
+	};
+
 	const schedulePushScan = (event?: Event) => {
-		if (typeof window === "undefined" || typeof document === "undefined") return;
+		if (!isActiveContext()) {
+			teardown();
+			return;
+		}
 		if (!isFilling && event && event.isTrusted) {
 			if (event.type === "input" || event.type === "change") {
 				clearFieldHighlightForElement(event.target);
@@ -630,18 +667,25 @@ export function initContentScript(): void {
 			}
 		}
 		if (scanPushTimer !== null) {
-			window.clearTimeout(scanPushTimer);
+			boundWindow.clearTimeout(scanPushTimer);
 		}
-		scanPushTimer = window.setTimeout(() => {
+		scanPushTimer = boundWindow.setTimeout(() => {
 			scanPushTimer = null;
+			if (!isActiveContext()) {
+				teardown();
+				return;
+			}
 			pushScanToSidePanel();
 		}, SCAN_PUSH_DEBOUNCE_MS);
 	};
 
 	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
 	if (document.body) {
-		createMutationWatcher(document.body, (event) => {
-			if (typeof window === "undefined" || typeof document === "undefined") return;
+		mutationWatcher = createMutationWatcher(document.body, (event) => {
+			if (!isActiveContext()) {
+				teardown();
+				return;
+			}
 			schedulePushScan();
 			const gate = detectCaptchaOrLoginWall(document);
 			const nextRequest = stepContinuation.shouldContinue({
@@ -684,23 +728,38 @@ export function initContentScript(): void {
 	);
 
 	// Passive confirmation detector: upgrades filled -> submitted on explicit confirmation signals
-	const stopConfirmationWatcher = watchForConfirmation(
+	stopConfirmationWatcher = watchForConfirmation(
 		document,
-		() => (typeof window !== "undefined" && window.location ? window.location.href : ""),
+		() => (isActiveContext() && boundWindow.location ? boundWindow.location.href : ""),
 		() => {
+			if (!isActiveContext()) {
+				teardown();
+				return;
+			}
 			stepContinuation.pause();
 			flushAutoSaveAnswers();
 			const msg: UpdateApplicationStatusMessage = {
 				type: "UPDATE_APPLICATION_STATUS",
-				url: window.location.href,
+				url: boundWindow.location.href,
 				status: "submitted",
 			};
 			void chrome.runtime.sendMessage(msg).catch(() => {
 				// Ignore if background is unavailable.
 			});
 		},
-		{ isPaused: () => isFilling },
+		{
+			isPaused: () => {
+				if (!isActiveContext()) {
+					teardown();
+					return true;
+				}
+				return isFilling;
+			},
+		},
 	);
+
+	boundWindow.addEventListener("pagehide", teardown, { once: true });
+	boundWindow.addEventListener("unload", teardown, { once: true });
 
 	async function handleFillFrame(
 		message: FillFrameMessage,
@@ -722,6 +781,7 @@ export function initContentScript(): void {
 		overlay.setCanUndo(false);
 		overlay.setStatusNotice(null, 0);
 		clearFieldHighlights(document);
+		let completedPostScan: FrameScanSummary | undefined;
 
 		try {
 			const [profile, dictionary, settings] = await Promise.all([
@@ -852,6 +912,7 @@ export function initContentScript(): void {
 				frameId,
 				applyHighlights: true,
 				scrollToFirstMissing: true,
+				initialSummary: preScan,
 				onProgress: (event) => {
 					if (showOverlayEnabled) {
 						overlay.setFillProgress(event.completed, event.total, event.currentLabel);
@@ -869,7 +930,7 @@ export function initContentScript(): void {
 				},
 			});
 
-			const rawPostScan = distillDom(document, window.location.href, frameId);
+			const rawPostScan = result.postScan ?? distillDom(document, window.location.href, frameId);
 			for (const field of rawPostScan.fields) {
 				if (!fieldKeyById.has(field.fieldId)) {
 					fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
@@ -895,7 +956,8 @@ export function initContentScript(): void {
 			overlay.setCanUndo(lastFillSnapshots.length > 0);
 			overlay.setFilling(false);
 
-			const postScan = buildEnrichedScan(frameId);
+			const postScan = enrichScanSummary(rawPostScan);
+			completedPostScan = postScan;
 			const attention = getAttentionSummary(postScan.fields);
 			syncOverlayFromSummary(postScan);
 
@@ -982,8 +1044,8 @@ export function initContentScript(): void {
 			if (activeAbortController === controller) {
 				activeAbortController = null;
 			}
-			stopConfirmationWatcher.flushPending();
-			pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId);
+			stopConfirmationWatcher?.flushPending();
+			pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId, completedPostScan);
 		}
 	}
 
