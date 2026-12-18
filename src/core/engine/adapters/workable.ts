@@ -1,3 +1,4 @@
+import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import {
 	type AtsAdapter,
@@ -53,46 +54,19 @@ function formatOrgName(slug: string): string {
 		.join(" ");
 }
 
-function parseWorkableUrl(url: string): { companySlug: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		const segments = parsed.pathname.split("/").filter(Boolean);
-
-		// Pattern 1: https://apply.workable.com/<company>/j/<shortcode>/apply/
-		const jIdx = segments.findIndex((s) => s.toLowerCase() === "j");
-		if (jIdx > 0 && segments[jIdx + 1]) {
-			return {
-				companySlug: segments[jIdx - 1] ?? "",
-				jobId: segments[jIdx + 1] ?? "",
-			};
-		}
-
-		// Pattern 2: https://jobs.workable.com/view/<id>/<slug>
-		const viewIdx = segments.findIndex((s) => s.toLowerCase() === "view");
-		if (viewIdx >= 0 && segments[viewIdx + 1]) {
-			return {
-				companySlug: "",
-				jobId: segments[viewIdx + 1] ?? "",
-			};
-		}
-
-		return { companySlug: segments[0] ?? "", jobId: "" };
-	} catch {
-		return { companySlug: "", jobId: "" };
-	}
-}
-
 export const workableAdapter: AtsAdapter = {
 	platform: "workable",
 
 	matches(url: string, doc: Document): boolean {
-		if (/workable\.com/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(doc.querySelector(WORKABLE_DOM_SELECTOR));
 	},
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { companySlug, jobId } = parseWorkableUrl(url);
+		const parsed = parseAtsUrl(url);
+		const companySlug = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
+		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
 			doc.querySelector('[data-ui="job-title"], h1')?.textContent?.trim() || fallback.role;
@@ -114,7 +88,9 @@ export const workableAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: jobId ? `workable:${effectiveSlug ? `${effectiveSlug}/` : ""}${jobId}` : "",
+			jobKey:
+				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
+				formatAtsJobKey("workable", effectiveSlug, jobId),
 			jobDescription: fallback.jobDescription,
 		};
 	},

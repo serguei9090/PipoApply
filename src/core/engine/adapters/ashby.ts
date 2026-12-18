@@ -1,3 +1,4 @@
+import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
@@ -27,24 +28,11 @@ const ASHBY_SYSTEM_MAP: Record<string, CanonicalFieldKey> = {
 	_systemfield_website: "websiteUrl",
 };
 
-function parseAshbyUrl(url: string): { company: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		// https://jobs.ashbyhq.com/<company>/<uuid>/application
-		const segments = parsed.pathname.split("/").filter(Boolean);
-		const company = segments[0] ?? "";
-		const jobId = segments[1] && segments[1] !== "application" ? segments[1] : "";
-		return { company, jobId };
-	} catch {
-		return { company: "", jobId: "" };
-	}
-}
-
 export const ashbyAdapter: AtsAdapter = {
 	platform: "ashby",
 
 	matches(url: string, doc: Document): boolean {
-		if (/ashbyhq\.com/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(
 			doc.querySelector(
 				'[class*="ashby-application-form"], [id^="_systemfield_"], meta[content*="Ashby"]',
@@ -54,7 +42,8 @@ export const ashbyAdapter: AtsAdapter = {
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { company: urlCompany, jobId } = parseAshbyUrl(url);
+		const parsed = parseAtsUrl(url);
+		const urlCompany = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 
 		const role =
 			doc.querySelector("h1.ashby-job-posting-heading, h1")?.textContent?.trim() || fallback.role;
@@ -67,7 +56,7 @@ export const ashbyAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: jobId ? `ashby:${jobId}` : "",
+			jobKey: parsed.atsPlatform === this.platform ? parsed.jobKey : "",
 			jobDescription,
 		};
 	},

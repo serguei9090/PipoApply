@@ -1,3 +1,4 @@
+import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
@@ -35,32 +36,11 @@ const GREENHOUSE_ID_MAP: Record<string, CanonicalFieldKey> = {
 	job_application_disability_status: "disabilityStatus",
 };
 
-function parseGreenhouseUrl(url: string): { company: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		// Patterns:
-		// https://boards.greenhouse.io/<company>/jobs/<id>
-		// https://job-boards.greenhouse.io/<company>/jobs/<id>
-		const segments = parsed.pathname.split("/").filter(Boolean);
-		const jobsIdx = segments.indexOf("jobs");
-		if (jobsIdx > 0 && segments[jobsIdx + 1]) {
-			return {
-				company: segments[jobsIdx - 1] ?? "",
-				jobId: segments[jobsIdx + 1] ?? "",
-			};
-		}
-		const ghJid = parsed.searchParams.get("gh_jid") ?? "";
-		return { company: segments[0] ?? "", jobId: ghJid };
-	} catch {
-		return { company: "", jobId: "" };
-	}
-}
-
 export const greenhouseAdapter: AtsAdapter = {
 	platform: "greenhouse",
 
 	matches(url: string, doc: Document): boolean {
-		if (/greenhouse\.io/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(
 			doc.querySelector(
 				'#application_form, #grnhse_app, form[action*="greenhouse.io"], [data-source="greenhouse"]',
@@ -70,7 +50,8 @@ export const greenhouseAdapter: AtsAdapter = {
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { company: urlCompany, jobId } = parseGreenhouseUrl(url);
+		const parsed = parseAtsUrl(url);
+		const urlCompany = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 
 		const role =
 			doc.querySelector("h1.app-title, .job-post-header h1, h1")?.textContent?.trim() ||
@@ -90,7 +71,7 @@ export const greenhouseAdapter: AtsAdapter = {
 		return {
 			company: companyText,
 			role,
-			jobKey: jobId ? `greenhouse:${jobId}` : "",
+			jobKey: parsed.atsPlatform === this.platform ? parsed.jobKey : "",
 			jobDescription,
 		};
 	},

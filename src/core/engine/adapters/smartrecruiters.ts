@@ -1,3 +1,4 @@
+import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import {
 	type AtsAdapter,
@@ -57,42 +58,19 @@ const SMARTRECRUITERS_DOM_SELECTOR = [
 	".sr-application-form",
 ].join(", ");
 
-function parseSmartRecruitersUrl(url: string): { company: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		const segments = parsed.pathname.split("/").filter(Boolean);
-
-		// Pattern 1: https://jobs.smartrecruiters.com/oneclick-ui/company/<org>/publication/<uuid>
-		const companyIdx = segments.findIndex((s) => s.toLowerCase() === "company");
-		if (companyIdx >= 0 && segments[companyIdx + 1]) {
-			const company = segments[companyIdx + 1] ?? "";
-			const pubIdx = segments.findIndex((s) => s.toLowerCase() === "publication");
-			const jobId = pubIdx >= 0 ? (segments[pubIdx + 1] ?? "") : "";
-			return { company, jobId };
-		}
-
-		// Pattern 2: https://jobs.smartrecruiters.com/<org>/<jobId>-<slug>
-		const company = segments[0] ?? "";
-		const second = segments[1] ?? "";
-		const idMatch = second.match(/^(\d+|[0-9a-f-]{8,})/i);
-		const jobId = idMatch?.[1] ?? "";
-		return { company, jobId };
-	} catch {
-		return { company: "", jobId: "" };
-	}
-}
-
 export const smartrecruitersAdapter: AtsAdapter = {
 	platform: "smartrecruiters",
 
 	matches(url: string, doc: Document): boolean {
-		if (/smartrecruiters\.com/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(doc.querySelector(SMARTRECRUITERS_DOM_SELECTOR));
 	},
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { company: urlCompany, jobId } = parseSmartRecruitersUrl(url);
+		const parsed = parseAtsUrl(url);
+		const urlCompany = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
+		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
 			doc
@@ -116,7 +94,9 @@ export const smartrecruitersAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: jobId ? `smartrecruiters:${orgSlug ? `${orgSlug}/` : ""}${jobId}` : "",
+			jobKey:
+				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
+				formatAtsJobKey("smartrecruiters", orgSlug, jobId),
 			jobDescription: fallback.jobDescription,
 		};
 	},

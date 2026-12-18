@@ -1,3 +1,4 @@
+import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import {
 	type AtsAdapter,
@@ -55,8 +56,6 @@ const RIPPLING_DOM_SELECTOR = [
 	'meta[content*="Rippling"]',
 ].join(", ");
 
-const LOCALE_SEGMENT = /^[a-z]{2}(?:-[A-Z]{2})?$/;
-
 function formatOrgName(slug: string): string {
 	return slug
 		.split(/[-_]+/)
@@ -65,42 +64,19 @@ function formatOrgName(slug: string): string {
 		.join(" ");
 }
 
-function parseRipplingUrl(url: string): { companySlug: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		// Patterns:
-		// https://ats.rippling.com/<company>/jobs/<uuid>
-		// https://ats.rippling.com/en-US/<company>/jobs/<uuid>/apply
-		const segments = parsed.pathname.split("/").filter(Boolean);
-		const normalized =
-			segments[0] && LOCALE_SEGMENT.test(segments[0]) ? segments.slice(1) : segments;
-		const jobsIdx = normalized.findIndex((s) => s.toLowerCase() === "jobs");
-		if (jobsIdx > 0) {
-			return {
-				companySlug: normalized[jobsIdx - 1] ?? "",
-				jobId: normalized[jobsIdx + 1] ?? "",
-			};
-		}
-		return {
-			companySlug: normalized[0] ?? "",
-			jobId: normalized[1] ?? "",
-		};
-	} catch {
-		return { companySlug: "", jobId: "" };
-	}
-}
-
 export const ripplingAdapter: AtsAdapter = {
 	platform: "rippling",
 
 	matches(url: string, doc: Document): boolean {
-		if (/ats(?:\.[a-z0-9-]+)?\.rippling\.com/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(doc.querySelector(RIPPLING_DOM_SELECTOR));
 	},
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { companySlug, jobId } = parseRipplingUrl(url);
+		const parsed = parseAtsUrl(url);
+		const companySlug = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
+		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
 			doc.querySelector('[data-testid="job-title"], h1')?.textContent?.trim() || fallback.role;
@@ -120,7 +96,9 @@ export const ripplingAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: jobId ? `rippling:${effectiveSlug ? `${effectiveSlug}/` : ""}${jobId}` : "",
+			jobKey:
+				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
+				formatAtsJobKey("rippling", effectiveSlug, jobId),
 			jobDescription: fallback.jobDescription,
 		};
 	},

@@ -1,3 +1,4 @@
+import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import {
 	type AtsAdapter,
@@ -66,27 +67,6 @@ function formatTenantName(tenant: string): string {
 		.join(" ");
 }
 
-function parseTaleoUrl(url: string): { tenant: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		const hostMatch = parsed.hostname.match(/^([^.]+)\.taleo\.net$/i);
-		const tenant = hostMatch?.[1]?.toLowerCase() ?? "";
-
-		// Patterns:
-		// https://acme.taleo.net/careersection/ex/jobdetail.ftl?job=24001234
-		// https://acme.taleo.net/careersection/2/jobapply.ftl?requisition=24001234
-		const jobId =
-			parsed.searchParams.get("job") ??
-			parsed.searchParams.get("requisition") ??
-			parsed.searchParams.get("reqId") ??
-			"";
-
-		return { tenant, jobId };
-	} catch {
-		return { tenant: "", jobId: "" };
-	}
-}
-
 function extractTaleoFieldToken(raw: string): string {
 	const cleaned = raw.trim();
 	if (!cleaned) return "";
@@ -103,13 +83,15 @@ export const taleoAdapter: AtsAdapter = {
 	platform: "taleo",
 
 	matches(url: string, doc: Document): boolean {
-		if (/\.taleo\.net/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(doc.querySelector(TALEO_DOM_SELECTOR));
 	},
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { tenant, jobId: urlJobId } = parseTaleoUrl(url);
+		const parsed = parseAtsUrl(url);
+		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
+		const urlJobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const domJobId =
 			doc
@@ -139,7 +121,9 @@ export const taleoAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: jobId ? `taleo:${effectiveTenant ? `${effectiveTenant}/` : ""}${jobId}` : "",
+			jobKey:
+				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
+				formatAtsJobKey("taleo", effectiveTenant, jobId),
 			jobDescription: fallback.jobDescription,
 		};
 	},

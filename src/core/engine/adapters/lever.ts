@@ -1,3 +1,4 @@
+import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import {
@@ -35,24 +36,11 @@ const LEVER_NAME_MAP: Record<string, CanonicalFieldKey> = {
 	"eeo[veteran]": "veteranStatus",
 };
 
-function parseLeverUrl(url: string): { company: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		// https://jobs.lever.co/<company>/<uuid>/apply
-		const segments = parsed.pathname.split("/").filter(Boolean);
-		const company = segments[0] ?? "";
-		const jobId = segments[1] && segments[1] !== "apply" ? segments[1] : "";
-		return { company, jobId };
-	} catch {
-		return { company: "", jobId: "" };
-	}
-}
-
 export const leverAdapter: AtsAdapter = {
 	platform: "lever",
 
 	matches(url: string, doc: Document): boolean {
-		if (/lever\.co/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(
 			doc.querySelector(
 				'form.application-form[action*="lever"], .posting-headline, [data-qa="application-form"]',
@@ -62,7 +50,8 @@ export const leverAdapter: AtsAdapter = {
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { company: urlCompany, jobId } = parseLeverUrl(url);
+		const parsed = parseAtsUrl(url);
+		const urlCompany = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 
 		const role =
 			doc.querySelector(".posting-headline h2, h1")?.textContent?.trim() || fallback.role;
@@ -82,7 +71,7 @@ export const leverAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: jobId ? `lever:${jobId}` : "",
+			jobKey: parsed.atsPlatform === this.platform ? parsed.jobKey : "",
 			jobDescription,
 		};
 	},

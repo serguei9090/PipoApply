@@ -80,7 +80,7 @@ describe("originRegistry", () => {
 			),
 		).toEqual({
 			atsPlatform: "workday",
-			jobKey: "workday:acme.wd5.myworkdaysite.com/role_jr-42",
+			jobKey: "workday:acme/JR-42",
 		});
 
 		expect(extractJobKey("https://ats.eu.rippling.com/acme/jobs/uuid-999")).toEqual({
