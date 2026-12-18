@@ -2,11 +2,12 @@
 
 ## Overview
 
-GitHub Actions automation for continuous integration, verifiable Chrome MV3 release packaging, and versioned `main` branch protection. Enforces typechecking, unit tests, extension builds, and EGM documentation checks on pushes and pull requests, gates merges to `main` via a repository ruleset, and automates version-validated, checksummed, provenance-attested GitHub Releases on `v*` git tags.
+GitHub Actions automation for continuous integration, verifiable Chrome MV3 release packaging, and versioned `main` branch protection. Enforces Biome linting and formatting, typechecking, unit tests, extension builds, and EGM documentation synchronization on pushes and pull requests, gates merges to `main` via a repository ruleset, and automates version-validated, checksummed, provenance-attested GitHub Releases on `v*` git tags.
 
 ## Interface
 
 - `ci.yml` (`name: CI`) — Triggered on `push` to `main` and all `pull_request` events:
+  - `biome-check` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run check` (`biome check .`).
   - `typecheck` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run lint` (`tsc --noEmit`).
   - `test` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun test`.
   - `build-extension` — Sets up Bun and Node.js `22`, installs dependencies with `bun install --frozen-lockfile`, and runs `bun run build:extension`.
