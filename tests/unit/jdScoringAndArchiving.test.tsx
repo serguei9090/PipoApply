@@ -7,6 +7,8 @@ import {
 	distillDom,
 	extractJobKeywords,
 	getMatchScoreBand,
+	prepareResumeIndex,
+	scorePreparedResumeAgainstJd,
 	scoreResumeAgainstJd,
 } from "../../src/core/engine";
 import {
@@ -282,6 +284,65 @@ describe("Deterministic local keyword scorer", () => {
 		expect(noResumeText.score).toBeNull();
 		expect(noResumeText.band).toBe("unavailable");
 		expect(noResumeText.reason).toBe("no_resume_text");
+
+		const preparedNull = prepareResumeIndex({ summary: "", skills: [], rawText: "   " });
+		expect(preparedNull).toBeNull();
+		expect(scorePreparedResumeAgainstJd("", preparedNull)).toEqual(noJd);
+		expect(scorePreparedResumeAgainstJd("We need Python, SQL, and dbt.", preparedNull)).toEqual(
+			noResumeText,
+		);
+	});
+
+	it("keeps exact parity between scoreResumeAgainstJd and scorePreparedResumeAgainstJd across overlapping phrases, punctuation, aliases, and hyphenated terms", () => {
+		const jd = `
+			Staff Platform Engineer.
+			Required stack: Tailwind CSS, CSS, C++, C#, .NET, CI/CD, Node.js, PostgreSQL, Kubernetes, Go, Scikit-learn, A/B Testing.
+			Domain focus: real-time real-time telemetry, event-driven event-driven ingestion, zero-downtime zero-downtime rollouts.
+		`;
+		const variant = {
+			summary: "Platform engineer building real-time systems in NodeJS and dotnet.",
+			skills: ["C++", "Tailwind CSS"],
+			rawText:
+				"Built real-time services with CSS, C#, .NET, CI/CD, Node.js, Postgres, K8s, Golang, and sklearn. " +
+				"Also worked on event and driven architecture in separate modules, plus zero-downtime deployments.",
+		};
+
+		const direct = scoreResumeAgainstJd(jd, variant);
+		const prepared = prepareResumeIndex(variant);
+		expect(prepared).not.toBeNull();
+		const indexed = scorePreparedResumeAgainstJd(jd, prepared);
+
+		expect(indexed).toEqual(direct);
+
+		// Overlapping phrases: both CSS and Tailwind CSS are extracted in curated order
+		const keywords = extractJobKeywords(jd);
+		const cssIdx = keywords.indexOf("CSS");
+		const tailwindIdx = keywords.indexOf("Tailwind CSS");
+		expect(cssIdx).toBeGreaterThanOrEqual(0);
+		expect(tailwindIdx).toBeGreaterThan(cssIdx);
+
+		// Special-punctuation skills & aliases matched via prepared index
+		for (const expectedMatch of [
+			"CSS",
+			"Tailwind CSS",
+			"C++",
+			"C#",
+			".NET",
+			"CI/CD",
+			"Node.js",
+			"PostgreSQL",
+			"Kubernetes",
+			"Go",
+			"Scikit-learn",
+			"real-time",
+			"zero-downtime",
+		]) {
+			expect(indexed.matchedKeywords).toContain(expectedMatch);
+		}
+
+		// Hyphenated term guard: "event" and "driven" appear separately in resume, NOT "event-driven"
+		expect(indexed.missingKeywords).toContain("event-driven");
+		expect(indexed.missingKeywords).toContain("A/B Testing");
 	});
 });
 

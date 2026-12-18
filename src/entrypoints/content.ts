@@ -21,8 +21,11 @@ import {
 	queryDeepSelectorAll,
 	readFieldValue,
 	resolveHighlightTarget,
+	sanitizeNumericValue,
 	scoreResumeAgainstJd,
+	selectBestOption,
 	selectRadioOption,
+	setCheckboxOption,
 	setFieldHighlight,
 	setNativeValue,
 	shouldAutoLogApplication,
@@ -68,17 +71,6 @@ const DEFAULT_SHOW_OVERLAY = ExtensionSettingsSchema.parse({}).showOverlay;
 
 export { shouldAutoLogApplication };
 
-function sanitizeNumericInputValue(raw: string): string {
-	const trimmed = raw.trim();
-	const stripped = trimmed
-		.replace(/^(?:USD|EUR|GBP|CAD|AUD)\s*/i, "")
-		.replace(/\s*(?:USD|EUR|GBP|CAD|AUD)$/i, "")
-		.replace(/[$€£¥,\s]/g, "");
-	if (!stripped) return raw;
-	const parsed = Number(stripped);
-	return Number.isFinite(parsed) ? stripped : raw;
-}
-
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;
 	try {
@@ -112,13 +104,7 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 		return res.status === "filled";
 	}
 	if (el instanceof HTMLSelectElement) {
-		const target = value.trim().toLowerCase();
-		const opt = Array.from(el.options).find(
-			(o) => o.text.trim().toLowerCase() === target || o.value.toLowerCase() === target,
-		);
-		if (!opt) return false;
-		setNativeValue(el, opt.value);
-		return el.value === opt.value;
+		return selectBestOption(el, value) !== null;
 	}
 	const role = el.getAttribute("role")?.toLowerCase();
 	if (role === "radiogroup") {
@@ -160,25 +146,11 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 					return btn.getAttribute("aria-pressed") === "true" || el.checked === shouldCheck;
 				}
 			}
-			if (el.checked !== shouldCheck) {
-				el.click();
-			}
-			return el.checked === shouldCheck;
 		}
-		const labelText =
-			(el.id
-				? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent
-				: el.closest("label")?.textContent) ?? el.value;
-		if (labelText.trim().toLowerCase() === target || el.value.toLowerCase() === target) {
-			if (!el.checked) {
-				el.click();
-			}
-			return el.checked;
-		}
-		return false;
+		return setCheckboxOption(el, value, { doc: document, matchLabelOrValue: true });
 	}
 	if (el instanceof HTMLInputElement && el.type === "radio") {
-		return Boolean(selectRadioOption(document, el.name, value, el));
+		return selectRadioOption(document, el.name, value, el) !== null;
 	}
 	if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
 		const inputType = el instanceof HTMLInputElement ? (el.type || "text").toLowerCase() : "";
@@ -196,7 +168,7 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 								: inputType === "email"
 									? "email"
 									: "text";
-		const valueToSet = kind === "number" ? sanitizeNumericInputValue(value) : value;
+		const valueToSet = kind === "number" ? sanitizeNumericValue(value) : value;
 		setNativeValue(el, valueToSet);
 		return valuesMatchAfterFill(valueToSet, el.value, kind);
 	}
@@ -1071,7 +1043,6 @@ export function initContentScript(): void {
 					? computeFormStepSignature(document.body).signature
 					: preSignature;
 			stepContinuation.onFillComplete({
-				atsPlatform: preScan.atsPlatform,
 				userInitiated,
 				request: message,
 				cancelled: result.cancelled,

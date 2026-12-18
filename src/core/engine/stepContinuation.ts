@@ -1,17 +1,4 @@
-import type { AtsPlatform } from "../schema";
-
-export const MULTI_STEP_ATS_PLATFORMS: ReadonlySet<AtsPlatform> = new Set<AtsPlatform>([
-	"workday",
-	"icims",
-	"taleo",
-	"smartrecruiters",
-	"workable",
-	"bamboohr",
-	"rippling",
-]);
-
 export interface StepContinuationFillCompleteInput<TRequest> {
-	atsPlatform: AtsPlatform;
 	userInitiated: boolean;
 	request: TRequest;
 	cancelled: boolean;
@@ -29,8 +16,6 @@ export interface StepContinuationCheckInput {
 
 export interface StepContinuationController<TRequest> {
 	isActive: () => boolean;
-	hasFilledSignature: (signature: string) => boolean;
-	markStepFilled: (signature: string) => void;
 	onFillComplete: (input: StepContinuationFillCompleteInput<TRequest>) => void;
 	shouldContinue: (input: StepContinuationCheckInput) => TRequest | null;
 	pause: () => void;
@@ -58,10 +43,6 @@ export function createStepContinuationController<TRequest>(): StepContinuationCo
 
 	return {
 		isActive: () => active,
-
-		hasFilledSignature: (signature: string) => filledSignatures.has(signature),
-
-		markStepFilled,
 
 		onFillComplete({ userInitiated, request, cancelled, hasCaptcha, preSignature, postSignature }) {
 			markStepFilled(preSignature);

@@ -14,10 +14,20 @@ export interface ResumeMatchResult {
 
 export type ScoreableResumeVariant = Pick<ResumeVariant, "rawText" | "skills" | "summary">;
 
+export interface PreparedResumeIndex {
+	normalizedSkills: ReadonlySet<string>;
+	resumeCorpus: string;
+	resumeTokens: ReadonlySet<string>;
+	matchedCuratedKeys: ReadonlySet<string>;
+}
+
 interface SkillPatternEntry {
 	display: string;
 	normalizedKey: string;
 	pattern: RegExp;
+	singleTokens: readonly string[];
+	complexVariantAnchors: readonly (readonly string[])[];
+	phraseWords: readonly string[];
 }
 
 const DEFAULT_MAX_KEYWORDS = 25;
@@ -154,6 +164,11 @@ const CURATED_SKILL_PHRASES: ReadonlyArray<{ display: string; aliases?: readonly
 	{ display: "Cross-Functional" },
 ];
 
+const BOUNDARY_TOKEN_RE = /[a-z0-9_+#]+/g;
+const PURE_BOUNDARY_TOKEN_RE = /^[a-z0-9_+#]+$/;
+const MAX_REGEX_CACHE_SIZE = 1000;
+const TOKEN_BOUNDARY_REGEX_CACHE = new Map<string, RegExp>();
+
 function escapeRegex(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -163,15 +178,97 @@ function buildTokenBoundaryRegex(term: string): RegExp {
 	return new RegExp(`(?<![a-z0-9_+#])${escaped}(?![a-z0-9_+#])`, "i");
 }
 
+function getCachedTokenBoundaryRegex(termLower: string): RegExp {
+	let cached = TOKEN_BOUNDARY_REGEX_CACHE.get(termLower);
+	if (!cached) {
+		cached = buildTokenBoundaryRegex(termLower);
+		if (TOKEN_BOUNDARY_REGEX_CACHE.size < MAX_REGEX_CACHE_SIZE) {
+			TOKEN_BOUNDARY_REGEX_CACHE.set(termLower, cached);
+		}
+	}
+	return cached;
+}
+
+function extractBoundaryTokens(lowerText: string): Set<string> {
+	const tokens = new Set<string>();
+	const matches = lowerText.match(BOUNDARY_TOKEN_RE);
+	if (matches) {
+		for (const token of matches) {
+			tokens.add(token);
+		}
+	}
+	return tokens;
+}
+
 const COMPILED_SKILL_PATTERNS: readonly SkillPatternEntry[] = CURATED_SKILL_PHRASES.map((entry) => {
 	const variants = [entry.display, ...(entry.aliases ?? [])].sort((a, b) => b.length - a.length);
 	const body = variants.map(escapeRegex).join("|");
+	const normalizedKey = entry.display.toLowerCase();
+	const singleTokens: string[] = [];
+	const complexVariantAnchors: string[][] = [];
+
+	for (const variant of variants) {
+		const variantLower = variant.toLowerCase();
+		if (PURE_BOUNDARY_TOKEN_RE.test(variantLower)) {
+			if (!singleTokens.includes(variantLower)) {
+				singleTokens.push(variantLower);
+			}
+		} else {
+			const anchors = Array.from(new Set(variantLower.match(BOUNDARY_TOKEN_RE) ?? []));
+			complexVariantAnchors.push(anchors);
+		}
+	}
+
 	return {
 		display: entry.display,
-		normalizedKey: entry.display.toLowerCase(),
+		normalizedKey,
 		pattern: new RegExp(`(?<![a-z0-9_+#])(?:${body})(?![a-z0-9_+#])`, "i"),
+		singleTokens,
+		complexVariantAnchors,
+		phraseWords: normalizedKey.includes(" ") ? normalizedKey.split(/\s+/) : [],
 	};
 });
+
+const SKILL_PATTERN_BY_KEY = new Map<string, SkillPatternEntry>(
+	COMPILED_SKILL_PATTERNS.map((entry) => [entry.normalizedKey, entry]),
+);
+
+function matchesSkillEntry(
+	entry: SkillPatternEntry,
+	text: string,
+	tokens: ReadonlySet<string>,
+): boolean {
+	for (const token of entry.singleTokens) {
+		if (tokens.has(token)) {
+			return true;
+		}
+	}
+
+	if (entry.complexVariantAnchors.length === 0) {
+		return false;
+	}
+
+	let hasCandidate = false;
+	for (const anchors of entry.complexVariantAnchors) {
+		let allPresent = true;
+		for (const anchor of anchors) {
+			if (!tokens.has(anchor)) {
+				allPresent = false;
+				break;
+			}
+		}
+		if (allPresent) {
+			hasCandidate = true;
+			break;
+		}
+	}
+
+	if (!hasCandidate) {
+		return false;
+	}
+
+	return entry.pattern.test(text);
+}
 
 /**
  * Common English and job-posting boilerplate stop words excluded from general
@@ -618,15 +715,21 @@ export function extractJobKeywords(
 	const trimmed = jobDescription.trim();
 	if (!trimmed) return [];
 
+	const lower = trimmed.toLowerCase();
+	const jdTokens = extractBoundaryTokens(lower);
 	const seen = new Set<string>();
+	const phraseTokens = new Set<string>();
 	const keywords: string[] = [];
 
 	// 1. Curated skill phrases and special-punctuation tokens first
 	for (const entry of COMPILED_SKILL_PATTERNS) {
 		if (keywords.length >= maxKeywords) break;
-		if (entry.pattern.test(trimmed)) {
+		if (matchesSkillEntry(entry, trimmed, jdTokens)) {
 			if (!seen.has(entry.normalizedKey)) {
 				seen.add(entry.normalizedKey);
+				for (const word of entry.phraseWords) {
+					phraseTokens.add(word);
+				}
 				keywords.push(entry.display);
 			}
 		}
@@ -635,20 +738,11 @@ export function extractJobKeywords(
 	// 2. Supplement with frequency-ranked domain terms if room remains
 	if (keywords.length < maxKeywords) {
 		const counts = new Map<string, number>();
-		const rawTokens = trimmed.toLowerCase().match(/[a-z][a-z0-9-]{2,}/g) ?? [];
+		const rawTokens = lower.match(/[a-z][a-z0-9-]{2,}/g) ?? [];
 		for (const rawTok of rawTokens) {
 			const tok = rawTok.replace(/^-+|-+$/g, "");
 			if (tok.length < 3 || STOP_WORDS.has(tok) || /^\d+$/.test(tok)) continue;
-			if (seen.has(tok)) continue;
-			// Avoid duplicating a single word already covered by a matched multi-word phrase
-			let coveredByPhrase = false;
-			for (const existing of seen) {
-				if (existing.includes(" ") && existing.split(/\s+/).includes(tok)) {
-					coveredByPhrase = true;
-					break;
-				}
-			}
-			if (coveredByPhrase) continue;
+			if (seen.has(tok) || phraseTokens.has(tok)) continue;
 			counts.set(tok, (counts.get(tok) ?? 0) + 1);
 		}
 
@@ -670,23 +764,131 @@ export function extractJobKeywords(
 	return keywords;
 }
 
-function matchesKeywordInResume(
-	keyword: string,
-	resumeCorpus: string,
-	normalizedSkills: Set<string>,
-): boolean {
+/**
+ * Pre-indexes a ResumeVariant's skills, corpus tokens, and curated skill matches
+ * once so repeated scoring across many job descriptions runs in O(1) per keyword.
+ */
+export function prepareResumeIndex(
+	variant: ScoreableResumeVariant | null | undefined,
+): PreparedResumeIndex | null {
+	if (!variant || !variant.rawText.trim()) {
+		return null;
+	}
+
+	const normalizedSkills = new Set(
+		variant.skills.map((s) => s.trim().toLowerCase()).filter(Boolean),
+	);
+	const resumeCorpus = [variant.summary, variant.skills.join(" "), variant.rawText]
+		.filter(Boolean)
+		.join("\n");
+	const resumeTokens = extractBoundaryTokens(resumeCorpus.toLowerCase());
+	const matchedCuratedKeys = new Set<string>();
+
+	for (const entry of COMPILED_SKILL_PATTERNS) {
+		if (matchesSkillEntry(entry, resumeCorpus, resumeTokens)) {
+			matchedCuratedKeys.add(entry.normalizedKey);
+		}
+	}
+
+	return {
+		normalizedSkills,
+		resumeCorpus,
+		resumeTokens,
+		matchedCuratedKeys,
+	};
+}
+
+function matchesKeywordInPreparedResume(keyword: string, prepared: PreparedResumeIndex): boolean {
 	const keyLower = keyword.toLowerCase();
-	if (normalizedSkills.has(keyLower)) {
+	if (prepared.normalizedSkills.has(keyLower)) {
 		return true;
 	}
 
-	// Check curated pattern (handles aliases like Postgres -> PostgreSQL, K8s -> Kubernetes)
-	const curated = COMPILED_SKILL_PATTERNS.find((entry) => entry.normalizedKey === keyLower);
-	if (curated) {
-		return curated.pattern.test(resumeCorpus);
+	// Check curated pattern index (handles aliases like Postgres -> PostgreSQL, K8s -> Kubernetes)
+	if (SKILL_PATTERN_BY_KEY.has(keyLower)) {
+		return prepared.matchedCuratedKeys.has(keyLower);
 	}
 
-	return buildTokenBoundaryRegex(keyword).test(resumeCorpus);
+	if (PURE_BOUNDARY_TOKEN_RE.test(keyLower)) {
+		return prepared.resumeTokens.has(keyLower);
+	}
+
+	// Hyphenated or punctuated non-curated term: gate regex test on sub-token presence
+	const subTokens = keyLower.match(BOUNDARY_TOKEN_RE);
+	if (subTokens) {
+		for (const sub of subTokens) {
+			if (!prepared.resumeTokens.has(sub)) {
+				return false;
+			}
+		}
+	}
+
+	return getCachedTokenBoundaryRegex(keyLower).test(prepared.resumeCorpus);
+}
+
+/**
+ * Scores a pre-indexed resume against a job description locally with zero
+ * network calls. Returns a neutral "unavailable" result when the JD is empty
+ * or the prepared index is null/undefined.
+ */
+export function scorePreparedResumeAgainstJd(
+	jobDescription: string,
+	prepared: PreparedResumeIndex | null | undefined,
+): ResumeMatchResult {
+	const trimmedJd = jobDescription.trim();
+	if (!trimmedJd) {
+		return {
+			score: null,
+			band: "unavailable",
+			matchedKeywords: [],
+			missingKeywords: [],
+			totalKeywords: 0,
+			reason: "no_jd",
+		};
+	}
+
+	if (!prepared) {
+		return {
+			score: null,
+			band: "unavailable",
+			matchedKeywords: [],
+			missingKeywords: [],
+			totalKeywords: 0,
+			reason: "no_resume_text",
+		};
+	}
+
+	const keywords = extractJobKeywords(trimmedJd);
+	if (keywords.length === 0) {
+		return {
+			score: null,
+			band: "unavailable",
+			matchedKeywords: [],
+			missingKeywords: [],
+			totalKeywords: 0,
+			reason: "no_keywords",
+		};
+	}
+
+	const matchedKeywords: string[] = [];
+	const missingKeywords: string[] = [];
+
+	for (const keyword of keywords) {
+		if (matchesKeywordInPreparedResume(keyword, prepared)) {
+			matchedKeywords.push(keyword);
+		} else {
+			missingKeywords.push(keyword);
+		}
+	}
+
+	const score = Math.round((matchedKeywords.length / keywords.length) * 100);
+	return {
+		score,
+		band: getMatchScoreBand(score),
+		matchedKeywords,
+		missingKeywords,
+		totalKeywords: keywords.length,
+	};
 }
 
 /**
@@ -710,7 +912,8 @@ export function scoreResumeAgainstJd(
 		};
 	}
 
-	if (!variant || !variant.rawText.trim()) {
+	const prepared = prepareResumeIndex(variant);
+	if (!prepared) {
 		return {
 			score: null,
 			band: "unavailable",
@@ -721,42 +924,5 @@ export function scoreResumeAgainstJd(
 		};
 	}
 
-	const keywords = extractJobKeywords(trimmedJd);
-	if (keywords.length === 0) {
-		return {
-			score: null,
-			band: "unavailable",
-			matchedKeywords: [],
-			missingKeywords: [],
-			totalKeywords: 0,
-			reason: "no_keywords",
-		};
-	}
-
-	const normalizedSkills = new Set(
-		variant.skills.map((s) => s.trim().toLowerCase()).filter(Boolean),
-	);
-	const resumeCorpus = [variant.summary, variant.skills.join(" "), variant.rawText]
-		.filter(Boolean)
-		.join("\n");
-
-	const matchedKeywords: string[] = [];
-	const missingKeywords: string[] = [];
-
-	for (const keyword of keywords) {
-		if (matchesKeywordInResume(keyword, resumeCorpus, normalizedSkills)) {
-			matchedKeywords.push(keyword);
-		} else {
-			missingKeywords.push(keyword);
-		}
-	}
-
-	const score = Math.round((matchedKeywords.length / keywords.length) * 100);
-	return {
-		score,
-		band: getMatchScoreBand(score),
-		matchedKeywords,
-		missingKeywords,
-		totalKeywords: keywords.length,
-	};
+	return scorePreparedResumeAgainstJd(trimmedJd, prepared);
 }
