@@ -7,6 +7,7 @@ Colocated domain feature modules powering the PipoApply Dashboard and Side Panel
 - `ai/README.md` (`ai/components/index.ts:AiProvidersView`, `OllamaCorsHelper`, `OLLAMA_CORS_ENV`) — BYOK and local LLM provider configuration, model discovery, and Ollama CORS remediation.
 - `dictionary/README.md` (`dictionary/components/DictionaryView.tsx:DictionaryView`, `DictionaryRow.tsx:DictionaryRow`) — Q&A Dictionary CRUD and search for recurring ATS questions.
 - `history/README.md` (`history/components/HistoryView.tsx:HistoryView`, `DuplicateWarningBanner.tsx:DuplicateWarningBanner`, `history/utils/historyDedup.ts:findDuplicateApplication`) — Application history table and 3-tier URL/job-key/role duplicate detection.
+- `onboarding/README.md` (`onboarding/components/OnboardingWizard.tsx:OnboardingWizard`, `onboarding/components/ProfileStrengthCard.tsx:ProfileStrengthCard`) — 3-step first-run onboarding wizard and Profile Strength readiness card.
 - `permissions/README.md` (`permissions/components/AllowedSitesView.tsx:AllowedSitesView`) — Built-in ATS host display and custom Chrome host-permission revocation.
 - `profile/README.md` (`profile/components/ProfileForm.tsx:ProfileForm`, `ExperienceList.tsx:ExperienceList`, `EducationList.tsx:EducationList`, `EeoSection.tsx:EeoSection`) — Master Candidate Profile editor with dirty-state tracking and local-only EEO fields.
 - `queue/README.md` (`queue/components/index.ts:TabQueueView`) — Batch job URL ingestion and sequential tab-queue controls.
@@ -17,7 +18,7 @@ Colocated domain feature modules powering the PipoApply Dashboard and Side Panel
 - All candidate data, EEO disclosures, API keys, and resume PDFs remain strictly local (`chrome.storage.local` via `localStore` and IndexedDB via `blobVault`).
 - Destructive actions (deleting dictionary entries, history entries, resume variants, or clearing all local data) are gated behind `ConfirmDialog`.
 - Extension API calls (`chrome.runtime`, `chrome.permissions`, `chrome.tabs`) guard against undefined `chrome` globals so views degrade safely in standalone or test environments.
-- Domain utilities (`historyDedup.ts`, `markdownParser.ts`, `profileDiff.ts`, and `parseResumeText`) are pure and deterministic.
+- Domain utilities (`history/utils/historyDedup.ts`, `vault/utils/markdownParser.ts`, `vault/utils/profileDiff.ts`, and `parseResumeText`) are pure and deterministic.
 
 ## Side Effects
 - Reads and writes extension state via `localStore` and `blobVault`.

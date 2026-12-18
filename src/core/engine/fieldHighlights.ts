@@ -1,3 +1,5 @@
+import { YESNO_GROUP_SELECTOR, queryNamedRadios } from "./domUtils";
+
 export const FIELD_HIGHLIGHT_STYLE_ID = "pipoapply-field-highlights";
 export const FIELD_HIGHLIGHT_ATTR = "data-pipoapply-highlight";
 
@@ -64,9 +66,7 @@ export function resolveHighlightTarget(el: Element): HTMLElement | null {
 		if (wrapper) return wrapper;
 	}
 
-	const yesnoGroup = htmlEl.closest<HTMLElement>(
-		'.ashby-application-form-input-yesno, [class*="yesno"]',
-	);
+	const yesnoGroup = htmlEl.closest<HTMLElement>(YESNO_GROUP_SELECTOR);
 	if (yesnoGroup) {
 		return yesnoGroup;
 	}
@@ -159,11 +159,7 @@ export function clearFieldHighlightForElement(el: EventTarget | null): void {
 		(node as HTMLInputElement).name &&
 		node.ownerDocument
 	) {
-		const name = (node as HTMLInputElement).name.replace(/"/g, '\\"');
-		const radios = node.ownerDocument.querySelectorAll<HTMLElement>(
-			`input[type="radio"][name="${name}"][${FIELD_HIGHLIGHT_ATTR}]`,
-		);
-		for (const radio of radios) {
+		for (const radio of queryNamedRadios(node.ownerDocument, (node as HTMLInputElement).name)) {
 			radio.removeAttribute(FIELD_HIGHLIGHT_ATTR);
 		}
 	}

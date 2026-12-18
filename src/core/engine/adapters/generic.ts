@@ -94,10 +94,20 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		exclude: CONTACT_MODIFIER_EXCLUSION_RE,
 	},
 	{
+		key: "phoneCountryCode",
+		pattern: /\b((?:phone[\s_-]*)?country[\s_-]*code|dial[\s_-]*code|phone[\s_-]*code)\b/i,
+		exclude: /\b(referrer|emergency|reference)\b/i,
+	},
+	{
 		key: "phone",
 		pattern: /\b(phone|mobile|telephone|cell)\b/i,
 		kinds: ["tel", "text", "number"],
 		exclude: CONTACT_MODIFIER_EXCLUSION_RE,
+	},
+	{
+		key: "pronouns",
+		pattern: /\b(pronouns|preferred[\s_-]*pronouns|personal[\s_-]*pronouns)\b/i,
+		exclude: /\b(referrer|emergency|reference)\b/i,
 	},
 	{ key: "linkedinUrl", pattern: /\blinked[\s_-]*in\b/i },
 	{ key: "githubUrl", pattern: /\bgit[\s_-]*hub\b/i },
@@ -152,8 +162,54 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		pattern:
 			/\b(referred[\s_-]*by|who[\s_-]*referred[\s_-]*you|referrer[\s_-]*name|employee[\s_-]*referral)\b/i,
 	},
+	{
+		key: "experienceCurrent",
+		pattern:
+			/\b(i[\s_-]*currently[\s_-]*work[\s_-]*here|currently[\s_-]*work[\s_-]*here|current[\s_-]*(?:role|position)|currently[\s_-]*employed[\s_-]*here)\b/i,
+		kinds: BOOLEAN_CHOICE_KINDS,
+	},
 	{ key: "currentCompany", pattern: /\b(current[\s_-]*(company|employer)|^org$|organization)\b/i },
 	{ key: "currentTitle", pattern: /\b(current[\s_-]*(title|role)|job[\s_-]*title)\b/i },
+	{
+		key: "experienceLocation",
+		pattern: /\b((?:role|work|job|company|employment)[\s_-]*location)\b/i,
+		exclude: /\b(prefer|relocat|remote|hybrid|onsite)\b/i,
+	},
+	{
+		key: "experienceStartDate",
+		pattern: /\b((?:experience|employment|work|role|job)[\s_-]*start[\s_-]*date)\b/i,
+		kinds: ["date", "text", "number", "select", "combobox"],
+		exclude: /\b(earliest|available|availab|notice)\b/i,
+	},
+	{
+		key: "experienceEndDate",
+		pattern: /\b((?:experience|employment|work|role|job)[\s_-]*end[\s_-]*date)\b/i,
+		kinds: ["date", "text", "number", "select", "combobox"],
+	},
+	{
+		key: "experienceDescription",
+		pattern:
+			/\b((?:role|job|work|position|experience)[\s_-]*description|responsibilities|key[\s_-]*achievements)\b/i,
+		kinds: ["textarea", "text"],
+		exclude: /\b(cover[\s_-]*letter|why[\s_-]*(?:do[\s_-]*you|are[\s_-]*you))\b/i,
+	},
+	{
+		key: "educationStartDate",
+		pattern:
+			/\b((?:education|school|university|college|attendance)[\s_-]*start[\s_-]*(?:date|year)|first[\s_-]*year[\s_-]*attended)\b/i,
+		kinds: ["date", "text", "number", "select", "combobox"],
+	},
+	{
+		key: "educationEndDate",
+		pattern:
+			/\b((?:education|school|university|college|attendance)[\s_-]*end[\s_-]*(?:date|year)|(?:expected[\s_-]*)?graduation[\s_-]*(?:date|year)|last[\s_-]*year[\s_-]*attended)\b/i,
+		kinds: ["date", "text", "number", "select", "combobox"],
+	},
+	{
+		key: "gpa",
+		pattern: /\b(gpa|grade[\s_-]*point[\s_-]*average|overall[\s_-]*result)\b/i,
+		kinds: ["text", "number"],
+	},
 	{
 		key: "school",
 		pattern: /\b(school|university|college|institution)\b/i,
@@ -163,6 +219,7 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{ key: "degree", pattern: /\b(degree|education[\s_-]*level)\b/i },
 	{ key: "fieldOfStudy", pattern: /\b(discipline|major|field[\s_-]*of[\s_-]*study)\b/i },
 	{ key: "gender", pattern: /\b(gender)\b/i },
+	{ key: "hispanicLatino", pattern: /\b(hispanic|latino)\b/i },
 	{
 		key: "raceEthnicity",
 		pattern: /\b(race|ethnicity)\b/i,
@@ -171,6 +228,12 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{ key: "veteranStatus", pattern: /\b(veteran)\b/i },
 	{ key: "disabilityStatus", pattern: /\b(disabilit(y|ies))\b/i },
 	{ key: "sexualOrientation", pattern: /\b(sexual[\s_-]*orientation|lgbtq)\b/i },
+	{
+		key: "streetAddress",
+		pattern:
+			/\b(street[\s_-]*address|address[\s_-]*line[\s_-]*1|mailing[\s_-]*address|^street$)\b/i,
+		exclude: /\b(email|referrer|emergency|reference)\b/i,
+	},
 	{ key: "postalCode", pattern: /\b(postal[\s_-]*code|zip[\s_-]*code|^zip$)\b/i },
 	{ key: "city", pattern: /\b(^city$|current[\s_-]*city)\b/i },
 	{ key: "state", pattern: /\b(^state$|province|state[\s_-]*region)\b/i },

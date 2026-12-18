@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import {
+	FORM_CONTROL_SELECTOR,
 	ashbyAdapter,
 	attachPdfFromBase64,
+	buildUniqueSelector,
 	detectConfirmation,
 	distillDom,
 	fillCombobox,
@@ -1946,6 +1948,196 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 		expect((doc.getElementById("auth_status") as HTMLInputElement).value).toBe("US Citizen");
 		expect(yesBtn.getAttribute("aria-pressed")).toBe("true");
 		expect(noBtn.getAttribute("aria-pressed")).toBe("false");
+	});
+});
+
+describe("domDistiller single-pass DOM index parity and scaling", () => {
+	test("indexed distillDom matches unindexed selector/value resolution on duplicate IDs, duplicate names, data-testid/data-qa, wrapping labels without cloneNode, and radio groups", () => {
+		const url = "https://example.com/apply/index-parity";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="field">
+						<label for="dup_id">Duplicate ID One</label>
+						<input id="dup_id" name="unique_name_1" type="text" value="alpha" />
+					</div>
+					<div class="field">
+						<input id="dup_id" name="dup_name" data-testid="unique-testid" type="text" aria-label="Duplicate ID Two" />
+					</div>
+					<div class="field">
+						<input name="dup_name" data-qa="unique-qa" type="text" aria-label="Duplicate Name QA" />
+					</div>
+					<div class="field">
+						<input name="dup_name" data-testid="dup-testid" type="text" aria-label="Fallback One" />
+						<input name="dup_name" data-testid="dup-testid" type="text" aria-label="Fallback Two" />
+					</div>
+					<div class="field">
+						<label id="wrap_lbl">
+							Portfolio URL
+							<input id="wrap_input" type="url" value="https://example.dev" />
+							<select><option>Ignored Option</option></select>
+							<button type="button">Ignored Help</button>
+						</label>
+					</div>
+					<fieldset>
+						<legend>Work Authorization *</legend>
+						<label for="auth_yes">Yes, authorized</label>
+						<input id="auth_yes" type="radio" name="work_auth" value="yes" required />
+						<label id="wrap_radio_lbl">
+							<input id="auth_no" type="radio" name="work_auth" value="no" checked />
+							No, need sponsorship
+							<button type="button">Info</button>
+						</label>
+					</fieldset>
+					<div id="aria_rg" role="radiogroup" aria-label="Preferred Shift" aria-required="true">
+						<div role="radio" aria-checked="false">Day</div>
+						<div role="radio" aria-checked="true">Night</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		let cloneCalls = 0;
+		const wrapLbl = doc.getElementById("wrap_lbl");
+		const wrapRadioLbl = doc.getElementById("wrap_radio_lbl");
+		if (wrapLbl) {
+			const origClone = wrapLbl.cloneNode.bind(wrapLbl);
+			wrapLbl.cloneNode = ((deep?: boolean) => {
+				cloneCalls += 1;
+				return origClone(deep);
+			}) as typeof wrapLbl.cloneNode;
+		}
+		if (wrapRadioLbl) {
+			const origClone = wrapRadioLbl.cloneNode.bind(wrapRadioLbl);
+			wrapRadioLbl.cloneNode = ((deep?: boolean) => {
+				cloneCalls += 1;
+				return origClone(deep);
+			}) as typeof wrapRadioLbl.cloneNode;
+		}
+
+		const summary = distillDom(doc, url, 0);
+		expect(cloneCalls).toBe(0);
+
+		// Verify selector parity against standalone buildUniqueSelector for every distilled field
+		for (const field of summary.fields) {
+			const matched = doc.querySelector(field.selector);
+			expect(matched).not.toBeNull();
+			if (matched) {
+				expect(field.selector).toBe(buildUniqueSelector(matched, doc));
+			}
+		}
+
+		const byName = new Map(summary.fields.map((f) => [f.name, f]));
+		expect(byName.get("unique_name_1")?.selector).toBe('input[name="unique_name_1"]');
+		expect(summary.fields.find((f) => f.ariaLabel === "Duplicate ID Two")?.selector).toBe(
+			'[data-testid="unique-testid"]',
+		);
+		expect(summary.fields.find((f) => f.ariaLabel === "Duplicate Name QA")?.selector).toBe(
+			'[data-qa="unique-qa"]',
+		);
+		expect(summary.fields.find((f) => f.ariaLabel === "Fallback One")?.selector).toContain(
+			":nth-of-type(1)",
+		);
+		expect(summary.fields.find((f) => f.ariaLabel === "Fallback Two")?.selector).toContain(
+			":nth-of-type(2)",
+		);
+
+		// Wrapping label skips nested input/select/button subtrees
+		const wrapField = summary.fields.find((f) => f.id === "wrap_input");
+		expect(wrapField?.label).toBe("Portfolio URL");
+		expect(wrapField?.currentValue).toBe("https://example.dev");
+
+		// Native radio group parity
+		const byLabel = new Map(summary.fields.map((f) => [f.label, f]));
+		const nativeRadio = byLabel.get("Work Authorization *");
+		expect(nativeRadio?.kind).toBe("radio");
+		expect(nativeRadio?.options).toEqual(["Yes, authorized", "No, need sponsorship"]);
+		expect(nativeRadio?.currentValue).toBe("No, need sponsorship");
+		expect(nativeRadio?.filled).toBe(true);
+		const firstNativeRadio = doc.getElementById("auth_yes");
+		expect(nativeRadio?.currentValue).toBe(
+			firstNativeRadio ? readRadioGroupValue(firstNativeRadio, doc) : "",
+		);
+
+		// ARIA radiogroup parity
+		const ariaRadio = byLabel.get("Preferred Shift");
+		expect(ariaRadio?.kind).toBe("radio");
+		expect(ariaRadio?.options).toEqual(["Day", "Night"]);
+		expect(ariaRadio?.currentValue).toBe("Night");
+		expect(ariaRadio?.required).toBe(true);
+		expect(ariaRadio?.filled).toBe(true);
+	});
+
+	test("distillDom runs a constant number of full-document selector scans (< 20) from 20 to 160 fields", () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/777777";
+		const longDesc =
+			"We are seeking a Senior Software Engineer to build high-throughput distributed systems and developer tooling across our global platform engineering organization.";
+
+		const buildLargeDom = (fieldCount: number, fillerPerField: number) => {
+			const win = new Window({ url });
+			const parts: string[] = [
+				`<html><body><h1 class="app-title">Senior Software Engineer</h1><span class="company-name">Acme</span>`,
+				`<div data-testid="job-description" class="job__description">${longDesc}</div><form id="application_form">`,
+			];
+			for (let i = 0; i < fieldCount; i += 1) {
+				parts.push(`<div class="field-wrap">`);
+				for (let j = 0; j < fillerPerField; j += 1) {
+					parts.push(`<span class="dec"></span>`);
+				}
+				if (i % 8 === 0) {
+					parts.push(
+						`<fieldset><legend>Radio Q${i}</legend><label for="r_${i}_1">Yes</label><input id="r_${i}_1" type="radio" name="rg_${i}" value="yes" /><label><input type="radio" name="rg_${i}" value="no" /> No</label></fieldset>`,
+					);
+				} else if (i % 8 === 1) {
+					parts.push(
+						`<label>Wrapped Q${i} <input type="text" name="wrap_${i}" data-testid="tid-${i}" /></label>`,
+					);
+				} else {
+					parts.push(
+						`<label for="fld_${i}">Field ${i}</label><input id="fld_${i}" name="fld_${i}" type="text" data-qa="qa-${i}" />`,
+					);
+				}
+				parts.push("</div>");
+			}
+			parts.push("</form></body></html>");
+			win.document.write(parts.join(""));
+			win.document.close();
+			return win.document as unknown as Document;
+		};
+
+		const measureScans = (doc: Document) => {
+			let scanCount = 0;
+			const origQS = doc.querySelector.bind(doc);
+			const origQSA = doc.querySelectorAll.bind(doc);
+			doc.querySelector = ((sel: string) => {
+				scanCount += 1;
+				return origQS(sel);
+			}) as typeof doc.querySelector;
+			doc.querySelectorAll = ((sel: string) => {
+				scanCount += 1;
+				return origQSA(sel);
+			}) as typeof doc.querySelectorAll;
+			const summary = distillDom(doc, url, 0);
+			doc.querySelector = origQS;
+			doc.querySelectorAll = origQSA;
+			return { scanCount, summary };
+		};
+
+		const smallDoc = buildLargeDom(20, 20);
+		const largeDoc = buildLargeDom(160, 50);
+		expect(largeDoc.querySelectorAll("*").length).toBeGreaterThanOrEqual(8500);
+
+		const small = measureScans(smallDoc);
+		const large = measureScans(largeDoc);
+
+		expect(small.summary.fieldCount).toBe(20);
+		expect(large.summary.fieldCount).toBe(160);
+		expect(small.scanCount).toBeLessThan(20);
+		expect(large.scanCount).toBeLessThan(20);
+		expect(large.scanCount).toBe(small.scanCount);
+		expect(FORM_CONTROL_SELECTOR.length).toBeGreaterThan(0);
 	});
 });
 

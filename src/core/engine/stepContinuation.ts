@@ -1,5 +1,15 @@
 import type { AtsPlatform } from "../schema";
 
+export const MULTI_STEP_ATS_PLATFORMS: ReadonlySet<AtsPlatform> = new Set<AtsPlatform>([
+	"workday",
+	"icims",
+	"taleo",
+	"smartrecruiters",
+	"workable",
+	"bamboohr",
+	"rippling",
+]);
+
 export interface StepContinuationFillCompleteInput<TRequest> {
 	atsPlatform: AtsPlatform;
 	userInitiated: boolean;
@@ -27,7 +37,7 @@ export interface StepContinuationController<TRequest> {
 }
 
 /**
- * Tracks active multi-step autofill state for Workday SPA flows.
+ * Tracks active multi-step autofill state for supported multipage ATS flows.
  * Deduplicates filled step signatures and pauses on CAPTCHA, cancellation, or submission.
  */
 export function createStepContinuationController<TRequest>(): StepContinuationController<TRequest> {
@@ -70,7 +80,7 @@ export function createStepContinuationController<TRequest>(): StepContinuationCo
 				return;
 			}
 
-			if (atsPlatform !== "workday") {
+			if (!MULTI_STEP_ATS_PLATFORMS.has(atsPlatform)) {
 				pause();
 				return;
 			}

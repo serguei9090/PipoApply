@@ -5,7 +5,14 @@ const path = require("node:path");
 
 const REQUIRED_HEADINGS = ["Overview", "Interface", "Invariants", "Side Effects", "Verification"];
 const EGM_ROOT_DIRS = ["src", "scripts"];
-const SOURCE_FILE_RE = /\.(ts|tsx|cjs|js)$/;
+const TOP_LEVEL_EGM_READMES = [
+	"README.md",
+	"tests/README.md",
+	".github/workflows/README.md",
+	"docs/README.md",
+];
+const SOURCE_FILE_RE = /\.(ts|tsx|cjs|js|css|json)$/;
+const SIBLING_FILE_TOKEN_RE = /^[A-Za-z0-9._-]+\.(?:ts|tsx|cjs|js|css|json)$/;
 const TS_SOURCE_FILE_RE = /\.(ts|tsx)$/;
 const TEST_FILE_RE = /\.(test|spec)\.(ts|tsx|js|cjs)$/;
 const EXCLUDED_BARREL_FILES = new Set(["index.ts", "main.tsx"]);
@@ -32,21 +39,19 @@ function stripTsComments(source) {
 	return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 }
 
-function findEgmReadmes(rootDir) {
+function findEgmDirectories(rootDir) {
 	const results = [];
 
 	function walk(currentDir) {
 		if (!fs.existsSync(currentDir)) {
 			return;
 		}
+		results.push(currentDir);
 		const entries = fs.readdirSync(currentDir, { withFileTypes: true });
 		entries.sort((a, b) => a.name.localeCompare(b.name));
 		for (const entry of entries) {
-			const fullPath = path.join(currentDir, entry.name);
 			if (entry.isDirectory()) {
-				walk(fullPath);
-			} else if (entry.isFile() && entry.name === "README.md") {
-				results.push(fullPath);
+				walk(path.join(currentDir, entry.name));
 			}
 		}
 	}
@@ -55,6 +60,17 @@ function findEgmReadmes(rootDir) {
 		walk(path.join(rootDir, relDir));
 	}
 
+	return results;
+}
+
+function findEgmReadmes(rootDir) {
+	const results = [];
+	for (const dirPath of findEgmDirectories(rootDir)) {
+		const readmePath = path.join(dirPath, "README.md");
+		if (fs.existsSync(readmePath) && fs.statSync(readmePath).isFile()) {
+			results.push(readmePath);
+		}
+	}
 	return results;
 }
 
@@ -103,6 +119,49 @@ function extractExportedSymbols(source) {
 	return [...symbols];
 }
 
+function hasChildDirectoryReference(markdown, childName) {
+	const cleaned = stripFencedCodeBlocks(markdown);
+	const escaped = escapeRegExp(childName);
+	const refRe = new RegExp(
+		`(?:\`${escaped}/?(?:README\\.md)?\`|(?:^|[^A-Za-z0-9_.-])(?:\\./)?${escaped}/)`,
+		"m",
+	);
+	return refRe.test(cleaned);
+}
+
+function extractBacktickedSiblingFiles(markdown) {
+	const cleaned = stripFencedCodeBlocks(markdown);
+	const files = new Set();
+	const inlineCodeRe = /`([^`\n]+)`/g;
+	for (const match of cleaned.matchAll(inlineCodeRe)) {
+		const token = match[1].trim();
+		if (!token || token.includes("/") || token.includes("\\") || /\s/.test(token)) {
+			continue;
+		}
+		if (!SIBLING_FILE_TOKEN_RE.test(token)) {
+			continue;
+		}
+		if (EXCLUDED_BARREL_FILES.has(token) || TEST_FILE_RE.test(token)) {
+			continue;
+		}
+		files.add(token);
+	}
+	return [...files];
+}
+
+function checkRequiredHeadings(readmePath, content, rootDir, errors) {
+	const relReadme = toPosixPath(path.relative(rootDir, readmePath));
+	const headings = extractHeadings(content);
+	for (const requiredHeading of REQUIRED_HEADINGS) {
+		const hasHeading = headings.some(
+			(heading) => heading === requiredHeading || heading.startsWith(`${requiredHeading} `),
+		);
+		if (!hasHeading) {
+			errors.push(`${relReadme}: missing required EGM section heading "${requiredHeading}"`);
+		}
+	}
+}
+
 function checkRelativeLinks(readmePath, content, rootDir, errors) {
 	const relReadme = toPosixPath(path.relative(rootDir, readmePath));
 	const readmeDir = path.dirname(readmePath);
@@ -124,42 +183,68 @@ function checkRelativeLinks(readmePath, content, rootDir, errors) {
 
 function validateEgmDocs(rootDir) {
 	const errors = [];
-	const rootReadmePath = path.join(rootDir, "README.md");
+	let checkedReadmes = 0;
 
-	if (fs.existsSync(rootReadmePath)) {
-		const rootContent = fs.readFileSync(rootReadmePath, "utf8");
-		checkRelativeLinks(rootReadmePath, rootContent, rootDir, errors);
-	}
-
-	const egmReadmes = findEgmReadmes(rootDir);
-	for (const readmePath of egmReadmes) {
-		const relReadme = toPosixPath(path.relative(rootDir, readmePath));
-		const dirPath = path.dirname(readmePath);
-		const content = fs.readFileSync(readmePath, "utf8");
-
-		// 1. Required EGM v0.2.0 headings
-		const headings = extractHeadings(content);
-		for (const requiredHeading of REQUIRED_HEADINGS) {
-			const hasHeading = headings.some(
-				(heading) => heading === requiredHeading || heading.startsWith(`${requiredHeading} `),
-			);
-			if (!hasHeading) {
-				errors.push(`${relReadme}: missing required EGM section heading "${requiredHeading}"`);
+	// 1. Top-level EGM contract files (headings + relative Markdown links only)
+	for (const relTopReadme of TOP_LEVEL_EGM_READMES) {
+		const readmePath = path.join(rootDir, relTopReadme);
+		if (fs.existsSync(readmePath) && fs.statSync(readmePath).isFile()) {
+			const content = fs.readFileSync(readmePath, "utf8");
+			checkedReadmes += 1;
+			checkRequiredHeadings(readmePath, content, rootDir, errors);
+			checkRelativeLinks(readmePath, content, rootDir, errors);
+		} else if (relTopReadme !== "README.md") {
+			const parentDir = path.dirname(readmePath);
+			if (fs.existsSync(parentDir) && fs.statSync(parentDir).isDirectory()) {
+				const relDir = toPosixPath(path.relative(rootDir, parentDir));
+				errors.push(`${relDir}: missing required EGM README.md`);
 			}
 		}
+	}
 
-		// 2. Relative Markdown links
+	// 2. Recursive directory coverage under src/ and scripts/
+	const egmDirs = findEgmDirectories(rootDir);
+	for (const dirPath of egmDirs) {
+		const relDir = toPosixPath(path.relative(rootDir, dirPath));
+		const readmePath = path.join(dirPath, "README.md");
+
+		if (!fs.existsSync(readmePath) || !fs.statSync(readmePath).isFile()) {
+			errors.push(`${relDir}: missing required EGM README.md`);
+			continue;
+		}
+
+		const relReadme = toPosixPath(path.relative(rootDir, readmePath));
+		const content = fs.readFileSync(readmePath, "utf8");
+		checkedReadmes += 1;
+
+		// 2a. Required EGM v0.2.0 headings
+		checkRequiredHeadings(readmePath, content, rootDir, errors);
+
+		// 2b. Relative Markdown links
 		checkRelativeLinks(readmePath, content, rootDir, errors);
 
-		// 3. Sibling non-barrel source files & exported symbols
 		const dirEntries = fs.readdirSync(dirPath, { withFileTypes: true });
 		dirEntries.sort((a, b) => a.name.localeCompare(b.name));
 
+		// 2c. Direct child directory indexing
+		for (const entry of dirEntries) {
+			if (!entry.isDirectory()) {
+				continue;
+			}
+			if (!hasChildDirectoryReference(content, entry.name)) {
+				errors.push(`${relReadme}: missing child directory "${entry.name}"`);
+			}
+		}
+
+		// 2d. Sibling non-barrel source/asset files & exported symbols
+		const siblingFiles = new Set();
 		for (const entry of dirEntries) {
 			if (!entry.isFile()) {
 				continue;
 			}
 			const fileName = entry.name;
+			siblingFiles.add(fileName);
+
 			if (
 				!SOURCE_FILE_RE.test(fileName) ||
 				EXCLUDED_BARREL_FILES.has(fileName) ||
@@ -183,10 +268,17 @@ function validateEgmDocs(rootDir) {
 				}
 			}
 		}
+
+		// 2e. Stale sibling file references
+		for (const referencedFile of extractBacktickedSiblingFiles(content)) {
+			if (!siblingFiles.has(referencedFile)) {
+				errors.push(`${relReadme}: stale sibling file reference "${referencedFile}"`);
+			}
+		}
 	}
 
 	return {
-		checkedReadmes: egmReadmes.length,
+		checkedReadmes,
 		errors,
 	};
 }
@@ -212,9 +304,13 @@ if (require.main === module) {
 
 module.exports = {
 	REQUIRED_HEADINGS,
+	TOP_LEVEL_EGM_READMES,
+	extractBacktickedSiblingFiles,
 	extractExportedSymbols,
 	extractHeadings,
 	extractRelativeLinks,
+	findEgmDirectories,
 	findEgmReadmes,
+	hasChildDirectoryReference,
 	validateEgmDocs,
 };

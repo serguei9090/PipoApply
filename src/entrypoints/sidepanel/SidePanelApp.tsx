@@ -294,7 +294,7 @@ export function SidePanelApp() {
 	});
 	const [missingFields, setMissingFields] = useState<DetectedField[]>([]);
 	const [keywordsExpanded, setKeywordsExpanded] = useState(false);
-	const [savingJd, setSavingJd] = useState(false);
+	const [savingJob, setSavingJob] = useState(false);
 	const activeTabIdRef = useRef<number | null>(null);
 	const scanRef = useRef<FrameScanSummary | null>(null);
 	const activeCanonicalUrlRef = useRef<string>("");
@@ -516,6 +516,7 @@ export function SidePanelApp() {
 					setLastEditedTick((t) => t + 1);
 				}
 			} else if (message.type === "FILL_PROGRESS") {
+				setFilling(true);
 				setProgress({
 					completed: message.completed,
 					total: message.total,
@@ -628,7 +629,7 @@ export function SidePanelApp() {
 		);
 	}, [activeVariant, matchByVariantId, scan?.jobDescription]);
 
-	const hasSavedJd = Boolean(duplicate.matchedEntry?.jobDescription?.trim());
+	const isJobSaved = Boolean(duplicate.matchedEntry);
 
 	const profileStrength = useMemo(
 		() => (profile ? calculateProfileStrength(profile) : null),
@@ -752,11 +753,11 @@ export function SidePanelApp() {
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
 				...(ignoreGate ? { ignoreGate: true } : {}),
-			})) as PipoMessage | undefined;
+			})) as (PipoMessage | { ok?: boolean; error?: string }) | undefined;
 
 			if (activeTabIdRef.current !== targetTabId) return;
 
-			if (response && response.type === "FILL_COMPLETE") {
+			if (response && "type" in response && response.type === "FILL_COMPLETE") {
 				handleFillComplete(response, {
 					tabId: targetTabId,
 					frameId: scanRef.current?.frameId ?? response.frameId,
@@ -765,6 +766,19 @@ export function SidePanelApp() {
 				setFilling(false);
 				setToast({
 					message: "No fillable form responded on this tab. Click Refresh and try again.",
+					variant: "danger",
+				});
+			} else {
+				const errorMessage =
+					typeof response === "object" &&
+					"error" in response &&
+					typeof response.error === "string" &&
+					response.error.trim()
+						? response.error.trim()
+						: "Failed to start autofill.";
+				setFilling(false);
+				setToast({
+					message: errorMessage,
 					variant: "danger",
 				});
 			}
@@ -780,12 +794,20 @@ export function SidePanelApp() {
 
 	const handleCancelFill = async () => {
 		if (!tabId || typeof chrome === "undefined") return;
-		await chrome.runtime.sendMessage({
-			type: "CANCEL_FILL",
-			tabId,
-			frameId: scan?.frameId,
-		});
-		setFilling(false);
+		const targetTabId = tabId;
+		try {
+			await chrome.runtime.sendMessage({
+				type: "CANCEL_FILL",
+				tabId: targetTabId,
+				frameId: scan?.frameId,
+			});
+		} catch {
+			// Ensure the UI recovers even if the messaging channel rejects.
+		} finally {
+			if (activeTabIdRef.current === targetTabId) {
+				setFilling(false);
+			}
+		}
 	};
 
 	const handleFocusField = async (field: DetectedField) => {
@@ -979,16 +1001,17 @@ export function SidePanelApp() {
 		}
 	};
 
-	const handleSaveJd = async () => {
-		const jd = scan?.jobDescription?.trim() ?? "";
-		if (!jd || !tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
+	const handleSaveJob = async () => {
+		if (!tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
 			setToast({
-				message: "No job description detected on this page to archive.",
+				message: "Open a supported web page to save this job.",
 				variant: "info",
 			});
 			return;
 		}
-		setSavingJd(true);
+		const jd = scan?.jobDescription?.trim() ?? "";
+		const wasAlreadySaved = isJobSaved;
+		setSavingJob(true);
 		try {
 			const response = (await chrome.runtime.sendMessage({
 				type: "LOG_APPLICATION",
@@ -998,28 +1021,31 @@ export function SidePanelApp() {
 				atsPlatform: scan?.atsPlatform ?? "custom",
 				jobKey: scan?.jobKey ?? "",
 				resumeVariantId: activeVariant?.id ?? null,
-				status: duplicate.matchedEntry?.status ?? "archived",
-				jobDescription: jd,
+				status: duplicate.matchedEntry?.status ?? "saved",
+				...(jd ? { jobDescription: jd } : {}),
 				...(activeVariantMatch?.score !== null && activeVariantMatch?.score !== undefined
 					? { matchScore: activeVariantMatch.score }
 					: {}),
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
 				await loadStores();
-				setToast({ message: "Job description archived to History.", variant: "success" });
+				setToast({
+					message: wasAlreadySaved ? "Saved job updated in History." : "Job saved to History.",
+					variant: "success",
+				});
 				return;
 			}
 			setToast({
-				message: response?.error ?? "Failed to archive job description.",
+				message: response?.error ?? "Failed to save job.",
 				variant: "danger",
 			});
 		} catch (err) {
 			setToast({
-				message: err instanceof Error ? err.message : "Failed to archive job description.",
+				message: err instanceof Error ? err.message : "Failed to save job.",
 				variant: "danger",
 			});
 		} finally {
-			setSavingJd(false);
+			setSavingJob(false);
 		}
 	};
 
@@ -1185,26 +1211,24 @@ export function SidePanelApp() {
 								</div>
 								<div className="flex items-center gap-1 shrink-0">
 									<Button
-										variant={hasSavedJd ? "secondary" : "ghost"}
+										variant={isJobSaved ? "secondary" : "ghost"}
 										size="sm"
-										disabled={
-											savingJd || !scan?.jobDescription || !tabUrl || !isSupportedWebUrl(tabUrl)
-										}
+										disabled={savingJob || !tabUrl || !isSupportedWebUrl(tabUrl)}
 										leftIcon={
-											hasSavedJd ? (
+											isJobSaved ? (
 												<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
 											) : (
 												<Bookmark className="h-3.5 w-3.5" />
 											)
 										}
-										onClick={() => void handleSaveJd()}
+										onClick={() => void handleSaveJob()}
 										title={
-											scan?.jobDescription
-												? "Archive this job description to Application History"
-												: "No job description detected on this page"
+											isJobSaved
+												? "Update this saved job in Application History"
+												: "Save this job to Application History"
 										}
 									>
-										{hasSavedJd ? "JD Saved" : "Save JD"}
+										{isJobSaved ? "Saved" : "Save Job"}
 									</Button>
 									<Button
 										variant="ghost"
