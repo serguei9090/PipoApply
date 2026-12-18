@@ -22,6 +22,7 @@ import {
 	resolveProfileValue,
 	watchForConfirmation,
 } from "../../src/core/engine";
+import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
 import { normalizeLabel as normalizeLabelFromLeaf } from "../../src/core/engine/normalizeLabel";
 import {
 	type CandidateProfile,
@@ -257,6 +258,8 @@ describe("comboboxFiller", () => {
 			opt1.textContent = "United States";
 			opt1.addEventListener("click", () => {
 				clickedOption = "United States";
+				(input as HTMLInputElement).value = "United States";
+				listbox.remove();
 			});
 			listbox.appendChild(opt1);
 		}, 20);
@@ -1328,6 +1331,13 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 			</body></html>
 		`);
 		const doc = win.document as unknown as Document;
+		for (const opt of Array.from(doc.querySelectorAll<HTMLElement>('[role="option"]'))) {
+			opt.addEventListener("click", () => {
+				const combo = opt.closest(".select__container")?.querySelector<HTMLInputElement>("input");
+				if (combo) combo.value = opt.textContent?.trim() ?? "";
+				opt.closest('[role="listbox"]')?.remove();
+			});
+		}
 
 		const genderRes = await fillCombobox(
 			doc.getElementById("gender-combo") as HTMLElement,
@@ -1378,6 +1388,13 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 			</body></html>
 		`);
 		const doc = win.document as unknown as Document;
+		for (const opt of Array.from(doc.querySelectorAll<HTMLElement>('[role="option"]'))) {
+			opt.addEventListener("click", () => {
+				const combo = opt.closest(".select__container")?.querySelector<HTMLInputElement>("input");
+				if (combo) combo.value = opt.textContent?.trim() ?? "";
+				opt.setAttribute("aria-selected", "true");
+			});
+		}
 
 		const unmatchedRes = await fillCombobox(
 			doc.getElementById("loc-unmatched") as HTMLElement,
@@ -1452,6 +1469,26 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 			</body></html>
 		`);
 		const doc = win.document as unknown as Document;
+		const bindListboxCommit = (listboxId: string, comboId: string) => {
+			const list = doc.getElementById(listboxId);
+			const combo = doc.getElementById(comboId) as HTMLInputElement | null;
+			for (const opt of Array.from(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])) {
+				opt.addEventListener("click", () => {
+					if (combo) combo.value = opt.textContent?.trim() ?? "";
+					opt.setAttribute("aria-selected", "true");
+				});
+			}
+		};
+		bindListboxCommit("multi-list", "multi-id-combo");
+		for (const opt of Array.from(
+			doc.querySelectorAll<HTMLElement>('[aria-labelledby="country-lbl"] [role="option"]'),
+		)) {
+			opt.addEventListener("click", () => {
+				const combo = doc.getElementById("labelled-combo") as HTMLInputElement | null;
+				if (combo) combo.value = opt.textContent?.trim() ?? "";
+				opt.setAttribute("aria-selected", "true");
+			});
+		}
 
 		// 1. Empty combobox must NOT leak "United States" from other-list
 		const isolatedRes = await fillCombobox(
@@ -1490,6 +1527,8 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 			opt.textContent = "Germany";
 			opt.addEventListener("click", () => {
 				portalClicked = "Germany";
+				(portalInput as HTMLInputElement).value = "Germany";
+				portal.remove();
 			});
 			portal.appendChild(opt);
 			doc.body.appendChild(portal);
@@ -1605,5 +1644,404 @@ describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visib
 				kind: "text",
 			}),
 		).toBe("noticePeriod");
+	});
+});
+
+describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility", () => {
+	function makeDetectedField(
+		overrides: Partial<Parameters<typeof matchDictionaryEntry>[0]>,
+	): Parameters<typeof matchDictionaryEntry>[0] {
+		return {
+			fieldId: "f-test",
+			frameId: 0,
+			name: "q",
+			id: "q",
+			automationId: "",
+			label: "",
+			normalizedLabel: "",
+			placeholder: "",
+			ariaLabel: "",
+			kind: "text",
+			required: false,
+			maxLength: null,
+			options: [],
+			currentValue: "",
+			selector: "#q",
+			isEeo: false,
+			isOpenEnded: false,
+			filled: false,
+			fillSource: "none",
+			...overrides,
+		};
+	}
+
+	test("rejects Tier 3 cross-skill and cross-country dictionary matches", () => {
+		const entries: DictionaryEntry[] = [
+			{
+				id: "d-python",
+				normalizedLabel: "years of python experience",
+				keywords: ["years", "python", "experience"],
+				answerValue: "6",
+				fieldType: "number",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+			{
+				id: "d-us-auth",
+				normalizedLabel: "are you authorized to work in the us",
+				keywords: ["authorized", "work", "us"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 4,
+			},
+			{
+				id: "d-us-long-auth",
+				normalizedLabel: "are you authorized to work in the united states",
+				keywords: ["authorized", "work", "united", "states"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 3,
+			},
+		];
+
+		// Cross-skill: Python vs Java must not match
+		const javaField = makeDetectedField({
+			label: "Years of Java experience",
+			normalizedLabel: "years of java experience",
+			kind: "number",
+		});
+		expect(matchDictionaryEntry(javaField, entries)).toBeNull();
+
+		// Cross-country: US vs UK must not match
+		const ukShortField = makeDetectedField({
+			label: "Are you authorized to work in the UK?",
+			normalizedLabel: "are you authorized to work in the uk",
+			kind: "select",
+		});
+		expect(matchDictionaryEntry(ukShortField, entries)).toBeNull();
+
+		const ukLongField = makeDetectedField({
+			label: "Are you authorized to work in the United Kingdom?",
+			normalizedLabel: "are you authorized to work in the united kingdom",
+			kind: "select",
+		});
+		expect(matchDictionaryEntry(ukLongField, entries)).toBeNull();
+
+		// Same-entity exact match still works
+		const pythonField = makeDetectedField({
+			label: "Years of Python experience",
+			normalizedLabel: "years of python experience",
+			kind: "number",
+		});
+		const pythonMatch = matchDictionaryEntry(pythonField, entries);
+		expect(pythonMatch?.tier).toBe("exact");
+		expect(pythonMatch?.entry.answerValue).toBe("6");
+	});
+
+	test("matches saved boolean select/combobox/radio entries onto Ashby checkbox fields and vice versa", () => {
+		const entries: DictionaryEntry[] = [
+			{
+				id: "d-sel-yes",
+				normalizedLabel: "are you over 18 years old",
+				keywords: ["over", "18", "years", "old"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-radio-no",
+				normalizedLabel: "do you require relocation assistance",
+				keywords: ["require", "relocation", "assistance"],
+				answerValue: "No",
+				fieldType: "radio",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-combo-true",
+				normalizedLabel: "can you pass a background check",
+				keywords: ["pass", "background", "check"],
+				answerValue: "true",
+				fieldType: "combobox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-cb-yes",
+				normalizedLabel: "are you willing to travel",
+				keywords: ["willing", "travel"],
+				answerValue: "Yes",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-sel-nonbool",
+				normalizedLabel: "favorite programming language",
+				keywords: ["favorite", "programming", "language"],
+				answerValue: "TypeScript",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		// select/radio/combobox with boolean-like values match checkbox (Ashby Yes/No)
+		const ashbyYesNoField = makeDetectedField({
+			label: "Are you over 18 years old?",
+			normalizedLabel: "are you over 18 years old",
+			kind: "checkbox",
+		});
+		const exactMatch = matchDictionaryEntry(ashbyYesNoField, entries);
+		expect(exactMatch?.tier).toBe("exact");
+		expect(exactMatch?.entry.id).toBe("d-sel-yes");
+
+		const radioToCheckbox = matchDictionaryEntry(
+			makeDetectedField({
+				label: "Do you require relocation assistance?",
+				normalizedLabel: "do you require relocation assistance",
+				kind: "checkbox",
+			}),
+			entries,
+		);
+		expect(radioToCheckbox?.tier).toBe("exact");
+		expect(radioToCheckbox?.entry.id).toBe("d-radio-no");
+
+		const comboToCheckbox = matchDictionaryEntry(
+			makeDetectedField({
+				label: "Can you pass a background check?",
+				normalizedLabel: "can you pass a background check",
+				kind: "checkbox",
+			}),
+			entries,
+		);
+		expect(comboToCheckbox?.tier).toBe("exact");
+		expect(comboToCheckbox?.entry.id).toBe("d-combo-true");
+
+		// checkbox entries match select, combobox, and radio choice fields
+		for (const choiceKind of ["select", "combobox", "radio"] as const) {
+			const cbToChoice = matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you willing to travel?",
+					normalizedLabel: "are you willing to travel",
+					kind: choiceKind,
+				}),
+				entries,
+			);
+			expect(cbToChoice?.tier).toBe("exact");
+			expect(cbToChoice?.entry.id).toBe("d-cb-yes");
+		}
+
+		// Non-boolean select entry must NOT match checkbox
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Favorite programming language",
+					normalizedLabel: "favorite programming language",
+					kind: "checkbox",
+				}),
+				entries,
+			),
+		).toBeNull();
+
+		// File fields remain excluded
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you over 18 years old?",
+					normalizedLabel: "are you over 18 years old",
+					kind: "file",
+				}),
+				entries,
+			),
+		).toBeNull();
+	});
+
+	test("fillForm fills combined US authorization with Yes, free-text work auth status with visaStatus, and Ashby Yes/No checkbox from select dictionary entry", async () => {
+		const url = "https://jobs.ashbyhq.com/novalabs/uuid-888/application";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form class="ashby-application-form-container">
+					<div class="ashby-application-form-field-entry">
+						<label for="combined_auth">Are you legally authorized to work in the United States without sponsorship?</label>
+						<select id="combined_auth" name="combined_auth">
+							<option value="">Select...</option>
+							<option value="yes">Yes</option>
+							<option value="no">No</option>
+						</select>
+					</div>
+
+					<div class="ashby-application-form-field-entry">
+						<label for="uk_auth">Are you legally authorized to work in the United Kingdom?</label>
+						<select id="uk_auth" name="uk_auth">
+							<option value="">Select...</option>
+							<option value="yes">Yes</option>
+							<option value="no">No</option>
+						</select>
+					</div>
+
+					<div class="ashby-application-form-field-entry">
+						<label for="auth_status">Work authorization status</label>
+						<input id="auth_status" name="auth_status" type="text" />
+					</div>
+
+					<div class="ashby-application-form-field-entry">
+						<label for="ashby_over18">Are you over 18 years old?</label>
+						<div class="ashby-application-form-input-yesno">
+							<input id="ashby_over18" name="ashby_over18" type="checkbox" />
+							<button type="button" data-option="yes" aria-pressed="false">Yes</button>
+							<button type="button" data-option="no" aria-pressed="false">No</button>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		// Wire Ashby Yes/No toggle button click behavior
+		const yesBtn = doc.querySelector('button[data-option="yes"]') as HTMLButtonElement;
+		const noBtn = doc.querySelector('button[data-option="no"]') as HTMLButtonElement;
+		yesBtn.addEventListener("click", () => {
+			yesBtn.setAttribute("aria-pressed", "true");
+			noBtn.setAttribute("aria-pressed", "false");
+		});
+		noBtn.addEventListener("click", () => {
+			noBtn.setAttribute("aria-pressed", "true");
+			yesBtn.setAttribute("aria-pressed", "false");
+		});
+
+		const profile = CandidateProfileSchema.parse({
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+				visaStatus: "US Citizen",
+			},
+		});
+
+		const dictionary: DictionaryEntry[] = [
+			{
+				id: "d-over18",
+				normalizedLabel: "are you over 18 years old",
+				keywords: ["over", "18", "years", "old"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile,
+			dictionary,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.cancelled).toBe(false);
+		expect((doc.getElementById("combined_auth") as HTMLSelectElement).value).toBe("yes");
+		expect((doc.getElementById("uk_auth") as HTMLSelectElement).value).toBe("");
+		expect((doc.getElementById("auth_status") as HTMLInputElement).value).toBe("US Citizen");
+		expect(yesBtn.getAttribute("aria-pressed")).toBe("true");
+		expect(noBtn.getAttribute("aria-pressed")).toBe("false");
+	});
+});
+
+describe("select placeholder detection and file helper-text isolation", () => {
+	test("readFieldValue treats placeholder <select> options as empty while preserving valid options", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9010";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="work_auth">Are you legally authorized to work in the US? *</label>
+					<select id="work_auth" name="work_auth" required>
+						<option value="select" selected>Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+
+					<label for="referral">How did you hear about us?</label>
+					<select id="referral" name="referral">
+						<option value="default" selected>Select one</option>
+						<option value="linkedin">LinkedIn</option>
+					</select>
+
+					<label for="country">Country</label>
+					<select id="country" name="country">
+						<option value="us" selected>United States</option>
+						<option value="ca">Canada</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const workAuth = doc.getElementById("work_auth") as HTMLSelectElement;
+		const referral = doc.getElementById("referral") as HTMLSelectElement;
+		const country = doc.getElementById("country") as HTMLSelectElement;
+		workAuth.selectedIndex = 0;
+		referral.selectedIndex = 0;
+		country.selectedIndex = 0;
+
+		expect(readFieldValue(workAuth)).toBe("");
+		expect(readFieldValue(referral)).toBe("");
+		expect(readFieldValue(country)).toBe("United States");
+
+		const result = await fillForm(doc, url, {
+			profile: CandidateProfileSchema.parse({
+				personal: { country: "Canada" },
+				workAuthorization: { authorizedInUS: true },
+				applicationDefaults: { referralSource: "LinkedIn" },
+			}),
+			overwriteExisting: false,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(workAuth.value).toBe("yes");
+		expect(referral.value).toBe("linkedin");
+		// Valid non-placeholder option stays preserved when overwriteExisting is false
+		expect(country.value).toBe("us");
+		expect(result.filledCount).toBe(2);
+	});
+
+	test("replaceOrAttachFile ignores helper text mentioning resume.pdf and only skips on input.files or explicit attachment chips", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acmegames/jobs/9011" });
+		win.document.write(`
+			<html><body>
+				<div class="field" id="helper-wrap">
+					<label for="resume-helper">Resume/CV *</label>
+					<p class="help-text">Upload your resume (e.g. resume.pdf, max 5MB)</p>
+					<input id="resume-helper" type="file" />
+				</div>
+				<div class="field" id="chip-wrap">
+					<label for="resume-chip">Resume/CV *</label>
+					<span class="file-name">resume.pdf</span>
+					<input id="resume-chip" type="file" />
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const payload = {
+			fileName: "resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 test")],
+		};
+
+		const helperInput = doc.getElementById("resume-helper") as HTMLInputElement;
+		const helperRes = await replaceOrAttachFile(helperInput, payload);
+		expect(helperRes).toBe("attached");
+		expect(helperInput.files?.length).toBe(1);
+		expect(helperInput.files?.[0]?.name).toBe("resume.pdf");
+
+		// Second call sees input.files already has resume.pdf -> already_same
+		const secondRes = await replaceOrAttachFile(helperInput, payload);
+		expect(secondRes).toBe("already_same");
+
+		// Explicit attachment chip showing resume.pdf -> already_same
+		const chipInput = doc.getElementById("resume-chip") as HTMLInputElement;
+		const chipRes = await replaceOrAttachFile(chipInput, payload);
+		expect(chipRes).toBe("already_same");
 	});
 });

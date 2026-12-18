@@ -33,6 +33,7 @@ export interface OverlayState {
 	attentionCount: number;
 	focusedTextField: DetectedField | null;
 	hasCaptcha: boolean;
+	hasLoginWall: boolean;
 	truncatedCount: number;
 	variants: OverlayResumeVariant[];
 	activeVariantId: string | null;
@@ -86,6 +87,12 @@ function formatPillLabel(state: OverlayState, attentionCount: number): string {
 	}
 	if (state.statusNotice) {
 		return `PipoApply: ${state.statusNotice}`;
+	}
+	if (state.hasLoginWall && state.hasCaptcha) {
+		return "PipoApply: Sign in & verify to start";
+	}
+	if (state.hasLoginWall) {
+		return "PipoApply: Sign in to start";
 	}
 	if (state.hasCaptcha) {
 		return `PipoApply: CAPTCHA detected (${state.filledCount}/${state.totalCount} filled)`;
@@ -314,7 +321,7 @@ function OverlayView({
 								</button>
 							) : null}
 
-							{expanded && hasAttention && !state.filling ? (
+							{expanded && hasAttention && !state.filling && !state.hasLoginWall ? (
 								<button
 									type="button"
 									className="pipo-btn"
@@ -343,7 +350,10 @@ function OverlayView({
 								className={`pipo-dot ${
 									state.filling
 										? "pipo-dot--filling"
-										: attentionCount > 0 || state.hasCaptcha || state.truncatedCount > 0
+										: attentionCount > 0 ||
+												state.hasCaptcha ||
+												state.hasLoginWall ||
+												state.truncatedCount > 0
 											? "pipo-dot--warning"
 											: state.filledCount > 0
 												? "pipo-dot--success"
@@ -354,7 +364,7 @@ function OverlayView({
 						</button>
 						<span className="pipo-pill-divider" aria-hidden="true" />
 						<span className="pipo-pill-inline-actions">
-							{hasAttention && !state.filling ? (
+							{hasAttention && !state.filling && !state.hasLoginWall ? (
 								<button
 									type="button"
 									className="pipo-pill-link pipo-pill-link--primary"
@@ -400,6 +410,7 @@ export class ContentOverlayController {
 		attentionCount: 0,
 		focusedTextField: null,
 		hasCaptcha: false,
+		hasLoginWall: false,
 		truncatedCount: 0,
 		variants: [],
 		activeVariantId: null,
@@ -508,7 +519,7 @@ export class ContentOverlayController {
 		totalCount: number,
 		missingFields: DetectedField[],
 		uncertainFields: DetectedField[] = [],
-		options?: { hasCaptcha?: boolean; truncatedCount?: number },
+		options?: { hasCaptcha?: boolean; hasLoginWall?: boolean; truncatedCount?: number },
 	): void {
 		const requiredMissingCount = missingFields.filter((f) => f.required).length;
 		const attentionCount = requiredMissingCount + uncertainFields.length;
@@ -522,6 +533,7 @@ export class ContentOverlayController {
 			uncertainFields,
 			attentionCount,
 			hasCaptcha: options?.hasCaptcha ?? this.state.hasCaptcha,
+			hasLoginWall: options?.hasLoginWall ?? this.state.hasLoginWall,
 			truncatedCount: options?.truncatedCount ?? this.state.truncatedCount,
 		};
 		if (shouldShow) {

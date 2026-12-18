@@ -54,13 +54,71 @@ export function tokenize(text: string): string[] {
 	);
 }
 
+const NON_DISTINGUISHING_TOKENS = new Set([
+	"about",
+	"all",
+	"any",
+	"application",
+	"apply",
+	"applying",
+	"can",
+	"company",
+	"could",
+	"currently",
+	"did",
+	"does",
+	"had",
+	"has",
+	"here",
+	"how",
+	"if",
+	"into",
+	"job",
+	"may",
+	"might",
+	"more",
+	"most",
+	"now",
+	"opening",
+	"opportunity",
+	"our",
+	"out",
+	"over",
+	"position",
+	"role",
+	"should",
+	"so",
+	"some",
+	"than",
+	"that",
+	"their",
+	"them",
+	"then",
+	"there",
+	"these",
+	"they",
+	"those",
+	"very",
+	"was",
+	"we",
+	"were",
+	"when",
+	"where",
+	"which",
+	"who",
+	"why",
+	"would",
+]);
+
+const BOOLEAN_LIKE_VALUE_RE = /^(yes|no|true|false)$/i;
+
 const TYPE_COMPATIBILITY: Record<DictionaryFieldType, ReadonlyArray<FieldKind>> = {
 	text: ["text", "email", "tel", "url", "textarea", "number", "date"],
 	textarea: ["textarea", "text"],
 	select: ["select", "combobox", "radio"],
 	combobox: ["combobox", "select", "radio"],
 	radio: ["radio", "select", "combobox"],
-	checkbox: ["checkbox"],
+	checkbox: ["checkbox", "select", "combobox", "radio"],
 	date: ["date", "text"],
 	number: ["number", "text"],
 };
@@ -68,16 +126,28 @@ const TYPE_COMPATIBILITY: Record<DictionaryFieldType, ReadonlyArray<FieldKind>> 
 export function isFieldTypeCompatible(
 	entryType: DictionaryFieldType,
 	fieldKind: FieldKind,
+	answerValue?: string,
 ): boolean {
 	if (fieldKind === "file") return false;
-	return TYPE_COMPATIBILITY[entryType]?.includes(fieldKind) ?? false;
+	if (TYPE_COMPATIBILITY[entryType]?.includes(fieldKind)) {
+		return true;
+	}
+	if (
+		fieldKind === "checkbox" &&
+		(entryType === "select" || entryType === "combobox" || entryType === "radio") &&
+		typeof answerValue === "string" &&
+		BOOLEAN_LIKE_VALUE_RE.test(answerValue.trim())
+	) {
+		return true;
+	}
+	return false;
 }
 
 /**
  * 3-tier deterministic match precedence:
  * 1. Exact normalizedLabel match (with fieldType compatibility)
  * 2. Adapter canonical alias match (with fieldType compatibility)
- * 3. Tokenized keyword overlap (with fieldType compatibility)
+ * 3. Tokenized keyword overlap (with fieldType compatibility and entity mismatch guard)
  */
 export function matchDictionaryEntry(
 	field: DetectedField,
@@ -88,7 +158,7 @@ export function matchDictionaryEntry(
 
 	const fieldNorm = field.normalizedLabel || normalizeLabel(field.label);
 	const compatibleEntries = entries.filter((entry) =>
-		isFieldTypeCompatible(entry.fieldType, field.kind),
+		isFieldTypeCompatible(entry.fieldType, field.kind, entry.answerValue),
 	);
 	if (compatibleEntries.length === 0) return null;
 
@@ -128,8 +198,9 @@ export function matchDictionaryEntry(
 	let bestMatch: DictionaryMatchResult | null = null;
 
 	for (const entry of compatibleEntries) {
+		const entryLabelTokens = new Set(tokenize(entry.normalizedLabel));
 		const entryTokens = new Set([
-			...tokenize(entry.normalizedLabel),
+			...entryLabelTokens,
 			...entry.keywords.flatMap((kw) => tokenize(kw)),
 		]);
 		if (entryTokens.size === 0) continue;
@@ -140,6 +211,18 @@ export function matchDictionaryEntry(
 		}
 		if (overlap === 0) continue;
 
+		// Entity mismatch guard: reject when both field label and entry contain unmatched distinguishing tokens
+		const comparisonEntryTokens = entryLabelTokens.size > 0 ? entryLabelTokens : entryTokens;
+		const hasUnmatchedFieldEntity = Array.from(fieldTokens).some(
+			(tok) => !entryTokens.has(tok) && !NON_DISTINGUISHING_TOKENS.has(tok),
+		);
+		const hasUnmatchedEntryEntity = Array.from(comparisonEntryTokens).some(
+			(tok) => !fieldTokens.has(tok) && !NON_DISTINGUISHING_TOKENS.has(tok),
+		);
+		if (hasUnmatchedFieldEntity && hasUnmatchedEntryEntity) {
+			continue;
+		}
+
 		const minSize = Math.min(fieldTokens.size, entryTokens.size);
 		const overlapCoeff = overlap / minSize;
 		const union = new Set([...fieldTokens, ...entryTokens]).size;
@@ -147,8 +230,7 @@ export function matchDictionaryEntry(
 		const score = Math.max(jaccard, overlapCoeff * 0.85);
 
 		const meetsThreshold =
-			(overlap >= 2 && score >= 0.45) ||
-			(overlap === 1 && entryTokens.size === 1 && jaccard >= 0.5);
+			(overlap >= 2 && score >= 0.5) || (overlap === 1 && entryTokens.size === 1 && jaccard >= 0.5);
 
 		if (meetsThreshold && (!bestMatch || score > bestMatch.confidence)) {
 			bestMatch = {

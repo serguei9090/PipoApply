@@ -93,6 +93,35 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function normalizeProfileRecord(record: Record<string, unknown>): {
+	record: Record<string, unknown>;
+	changed: boolean;
+} {
+	if (!isPlainRecord(record.eeo)) {
+		return { record, changed: false };
+	}
+	const rawRace = record.eeo.raceEthnicity;
+	if (typeof rawRace === "string" && /^hispanic\s+or\s+latino$/i.test(rawRace.trim())) {
+		const existingHispanic = record.eeo.hispanicLatino;
+		const nextHispanic =
+			typeof existingHispanic === "string" && existingHispanic.trim().length > 0
+				? existingHispanic
+				: "Yes";
+		return {
+			record: {
+				...record,
+				eeo: {
+					...record.eeo,
+					hispanicLatino: nextHispanic,
+					raceEthnicity: "",
+				},
+			},
+			changed: true,
+		};
+	}
+	return { record, changed: false };
+}
+
 function migrateProfileV1ToV2(raw: Record<string, unknown>): Record<string, unknown> {
 	const personal = isPlainRecord(raw.personal) ? raw.personal : {};
 	const workAuthorization = isPlainRecord(raw.workAuthorization) ? raw.workAuthorization : {};
@@ -274,6 +303,7 @@ function salvageProfile(
 		"applicationDefaults",
 		issues,
 	);
+	const skills = salvageArrayItems(z.string(), record.skills, "skills", issues);
 	const variants = salvageArrayItems(ResumeVariantSchema, record.variants, "variants", issues);
 	let activeVariantId = salvageLeafField(
 		CandidateProfileSchema.shape.activeVariantId,
@@ -295,6 +325,7 @@ function salvageProfile(
 		education,
 		eeo,
 		applicationDefaults,
+		skills,
 		variants,
 		activeVariantId,
 	});
@@ -476,6 +507,14 @@ export function migrateStorageValueWithMetadata<K extends StorageKey>(
 		upgraded = true;
 	} else if (originalVersion !== SCHEMA_VERSION) {
 		upgraded = true;
+	}
+
+	if (key === "profile") {
+		const normalized = normalizeProfileRecord(record);
+		record = normalized.record;
+		if (normalized.changed) {
+			upgraded = true;
+		}
 	}
 
 	const parsed = schema.safeParse(record);

@@ -50,6 +50,7 @@ import type {
 	DictionaryEntry,
 	ExtensionSettings,
 	FrameScanSummary,
+	GateSeverity,
 } from "../core/schema";
 import { blobVault, localStore } from "../core/storage";
 import {
@@ -58,16 +59,29 @@ import {
 	findDuplicateApplication,
 	normalizeCanonicalUrl,
 } from "../features/history/utils/historyDedup";
+import { createBadgeCoordinator } from "./badgeCoordinator";
 
-const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
+export const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
+export const FRAME_REGISTRY_KEY = "pipoapply_frame_registry";
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
 const openSidePanelPorts = new Set<chrome.runtime.Port>();
-const tabQueueEngine = createTabQueueEngine();
+const lastKnownTabUrls = new Map<number, string>();
+const badgeCoordinator = createBadgeCoordinator();
+const tabQueueEngine = createTabQueueEngine({
+	onBadgeCountChange: (count) => badgeCoordinator.setQueueNeedsCheckCount(count),
+});
 const queueOrchestrator = createBackgroundQueueOrchestrator({
 	engine: tabQueueEngine,
 	scanTab: (tabId) => handleScanTab({ type: "SCAN_FRAME", tabId }),
 	forwardFillFrame: (message) => forwardToElectedFrame(message),
 });
+
+interface RegisteredFrameRecord {
+	frameId: number;
+	url: string;
+	atsPlatform: FrameScanSummary["atsPlatform"];
+	updatedAt: number;
+}
 
 interface ElectedFrameRecord {
 	frameId: number;
@@ -147,6 +161,102 @@ async function setElectedFrame(tabId: number, summary: FrameScanSummary): Promis
 	await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: map });
 }
 
+async function getFrameRegistryMap(): Promise<
+	Record<string, Record<string, RegisteredFrameRecord>>
+> {
+	if (!chrome.storage?.session) return {};
+	const data = await chrome.storage.session.get(FRAME_REGISTRY_KEY);
+	const raw = data[FRAME_REGISTRY_KEY];
+	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+		return raw as Record<string, Record<string, RegisteredFrameRecord>>;
+	}
+	return {};
+}
+
+async function registerTabFrame(
+	tabId: number,
+	frameId: number,
+	info: Pick<FrameScanSummary, "url" | "atsPlatform">,
+): Promise<void> {
+	if (!chrome.storage?.session) return;
+	const map = await getFrameRegistryMap();
+	const tabKey = String(tabId);
+	const existing = map[tabKey] ?? {};
+	map[tabKey] = {
+		...existing,
+		[String(frameId)]: {
+			frameId,
+			url: info.url,
+			atsPlatform: info.atsPlatform,
+			updatedAt: Date.now(),
+		},
+	};
+	await chrome.storage.session.set({ [FRAME_REGISTRY_KEY]: map });
+}
+
+async function getRegisteredFrameIds(tabId: number): Promise<number[]> {
+	const map = await getFrameRegistryMap();
+	const entries = map[String(tabId)];
+	if (!entries) return [];
+	return Object.values(entries)
+		.map((entry) => entry.frameId)
+		.filter((id): id is number => typeof id === "number");
+}
+
+async function removeRegisteredFrame(tabId: number, frameId: number): Promise<void> {
+	if (!chrome.storage?.session) return;
+	const map = await getFrameRegistryMap();
+	const tabKey = String(tabId);
+	const entries = map[tabKey];
+	if (!entries || !(String(frameId) in entries)) return;
+	delete entries[String(frameId)];
+	if (Object.keys(entries).length === 0) {
+		delete map[tabKey];
+	}
+	await chrome.storage.session.set({ [FRAME_REGISTRY_KEY]: map });
+}
+
+async function clearElectedFrame(tabId: number): Promise<void> {
+	if (!chrome.storage?.session) return;
+	const map = await getElectedFramesMap();
+	if (String(tabId) in map) {
+		delete map[String(tabId)];
+		await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: map });
+	}
+}
+
+async function clearTabFrameState(tabId: number): Promise<void> {
+	if (!chrome.storage?.session) return;
+	const [electedMap, registryMap] = await Promise.all([
+		getElectedFramesMap(),
+		getFrameRegistryMap(),
+	]);
+	const tabKey = String(tabId);
+	const updates: Record<string, unknown> = {};
+	if (tabKey in electedMap) {
+		delete electedMap[tabKey];
+		updates[ELECTED_FRAMES_KEY] = electedMap;
+	}
+	if (tabKey in registryMap) {
+		delete registryMap[tabKey];
+		updates[FRAME_REGISTRY_KEY] = registryMap;
+	}
+	if (Object.keys(updates).length > 0) {
+		await chrome.storage.session.set(updates);
+	}
+}
+
+export function stripUrlHash(rawUrl: string): string {
+	try {
+		const parsed = new URL(rawUrl);
+		parsed.hash = "";
+		return parsed.toString();
+	} catch {
+		const hashIdx = rawUrl.indexOf("#");
+		return hashIdx === -1 ? rawUrl : rawUrl.slice(0, hashIdx);
+	}
+}
+
 async function getElectedFrameId(tabId: number): Promise<number> {
 	const map = await getElectedFramesMap();
 	return map[String(tabId)]?.frameId ?? 0;
@@ -156,16 +266,8 @@ export async function updateTabAttentionBadge(
 	tabId: number | undefined,
 	count: number,
 ): Promise<void> {
-	if (typeof tabId !== "number" || !chrome.action?.setBadgeText) return;
-	const text = count > 0 ? String(count) : "";
-	try {
-		await chrome.action.setBadgeText({ tabId, text });
-		if (count > 0 && chrome.action.setBadgeBackgroundColor) {
-			await chrome.action.setBadgeBackgroundColor({ tabId, color: "#D97706" });
-		}
-	} catch {
-		// Ignore if tab was closed before badge update completed.
-	}
+	if (typeof tabId !== "number") return;
+	await badgeCoordinator.setTabAttentionCount(tabId, count);
 }
 
 function computeFillCompleteAttentionCount(message: FillCompleteMessage): number {
@@ -178,25 +280,57 @@ function computeFillCompleteAttentionCount(message: FillCompleteMessage): number
 	return message.missingFields.length + uncertainCount;
 }
 
-chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
-	if (changeInfo.status === "loading" || typeof changeInfo.url === "string") {
-		void updateTabAttentionBadge(tabId, 0);
+export async function handleTabUpdatedEvent(
+	tabId: number,
+	changeInfo: { status?: string; url?: string },
+	tab?: chrome.tabs.Tab,
+): Promise<void> {
+	if (changeInfo.status === "loading") {
+		const nextUrl = changeInfo.url ?? tab?.url;
+		if (typeof nextUrl === "string" && nextUrl) {
+			lastKnownTabUrls.set(tabId, stripUrlHash(nextUrl));
+		}
+		await clearTabFrameState(tabId);
+		await updateTabAttentionBadge(tabId, 0);
+	} else if (typeof changeInfo.url === "string") {
+		const nextBaseUrl = stripUrlHash(changeInfo.url);
+		let prevBaseUrl = lastKnownTabUrls.get(tabId);
+		if (prevBaseUrl === undefined) {
+			const electedMap = await getElectedFramesMap();
+			const elected = electedMap[String(tabId)];
+			if (elected && elected.frameId === 0 && elected.url) {
+				prevBaseUrl = stripUrlHash(elected.url);
+			}
+		}
+		lastKnownTabUrls.set(tabId, nextBaseUrl);
+		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
+		if (!isHashOnlyChange) {
+			await clearTabFrameState(tabId);
+			await updateTabAttentionBadge(tabId, 0);
+		}
 	}
+
 	if (changeInfo.status === "complete") {
-		void queueOrchestrator.handleTabUpdated(tabId, changeInfo);
+		if (typeof tab?.url === "string" && tab.url) {
+			lastKnownTabUrls.set(tabId, stripUrlHash(tab.url));
+		}
+		await queueOrchestrator.handleTabUpdated(tabId, changeInfo);
 	}
+}
+
+export async function handleTabRemovedEvent(tabId: number): Promise<void> {
+	lastKnownTabUrls.delete(tabId);
+	await badgeCoordinator.clearTab(tabId);
+	await queueOrchestrator.handleTabRemoved(tabId);
+	await clearTabFrameState(tabId);
+}
+
+chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
+	void handleTabUpdatedEvent(tabId, changeInfo, tab);
 });
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
-	void queueOrchestrator.handleTabRemoved(tabId);
-	void (async () => {
-		if (!chrome.storage?.session) return;
-		const map = await getElectedFramesMap();
-		if (String(tabId) in map) {
-			delete map[String(tabId)];
-			await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: map });
-		}
-	})();
+	void handleTabRemovedEvent(tabId);
 });
 
 async function resolveTargetTabId(explicitTabId?: number): Promise<number | null> {
@@ -208,19 +342,23 @@ async function resolveTargetTabId(explicitTabId?: number): Promise<number | null
 }
 
 async function discoverFrameIds(tabId: number): Promise<number[]> {
+	const registeredIds = await getRegisteredFrameIds(tabId);
+	const discoveredIds: number[] = [];
 	try {
 		const results = await chrome.scripting.executeScript({
 			target: { tabId, allFrames: true },
 			func: () => true,
 		});
-		const ids = results.map((r) => r.frameId).filter((id): id is number => typeof id === "number");
-		if (ids.length > 0) {
-			return Array.from(new Set(ids));
+		for (const result of results) {
+			if (typeof result.frameId === "number") {
+				discoveredIds.push(result.frameId);
+			}
 		}
 	} catch {
-		// Fall back to top frame if executeScript is restricted on this tab.
+		// Fall back to registered frames + top frame if executeScript is restricted on this tab.
 	}
-	return [0];
+	const combined = new Set<number>([...registeredIds, ...discoveredIds, 0]);
+	return Array.from(combined);
 }
 
 async function scanSingleFrame(tabId: number, frameId: number): Promise<FrameScanSummary | null> {
@@ -256,7 +394,20 @@ function scoreFrameSummary(summary: FrameScanSummary): number {
 	return score;
 }
 
-function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
+const GATE_SEVERITY_RANK: Record<GateSeverity, number> = {
+	none: 0,
+	advisory: 1,
+	blocking: 2,
+};
+
+function resolveEffectiveGateSeverity(summary: FrameScanSummary): GateSeverity {
+	if (summary.gateSeverity === "blocking" || summary.hasCaptcha || summary.hasLoginWall) {
+		return "blocking";
+	}
+	return summary.gateSeverity ?? "none";
+}
+
+export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
 	if (summaries.length === 0) return null;
 
 	const sorted = [...summaries].sort((a, b) => scoreFrameSummary(b) - scoreFrameSummary(a));
@@ -265,6 +416,18 @@ function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null 
 
 	const topFrame = summaries.find((s) => s.frameId === 0);
 	if (winner.frameId !== 0 && topFrame) {
+		const mergedHasCaptcha = winner.hasCaptcha || topFrame.hasCaptcha;
+		const mergedHasLoginWall = winner.hasLoginWall || topFrame.hasLoginWall;
+		const winnerSeverity = resolveEffectiveGateSeverity(winner);
+		const topSeverity = resolveEffectiveGateSeverity(topFrame);
+		const mergedSeverity: GateSeverity =
+			mergedHasCaptcha || mergedHasLoginWall
+				? "blocking"
+				: GATE_SEVERITY_RANK[topSeverity] > GATE_SEVERITY_RANK[winnerSeverity]
+					? topSeverity
+					: winnerSeverity;
+		const mergedGateReasons = Array.from(new Set([...winner.gateReasons, ...topFrame.gateReasons]));
+
 		return {
 			...winner,
 			company:
@@ -272,13 +435,17 @@ function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null 
 			role: isGenericLabel(winner.role) && topFrame.role ? topFrame.role : winner.role,
 			jobKey: winner.jobKey || topFrame.jobKey,
 			jobDescription: winner.jobDescription || topFrame.jobDescription,
+			hasCaptcha: mergedHasCaptcha,
+			hasLoginWall: mergedHasLoginWall,
+			gateSeverity: mergedSeverity,
+			gateReasons: mergedGateReasons,
 		};
 	}
 
 	return winner;
 }
 
-async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessage> {
+export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessage> {
 	const tabId = await resolveTargetTabId(message.tabId);
 	if (tabId === null) {
 		return {
@@ -296,6 +463,7 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 				hasFileInput: false,
 				hasCaptcha: false,
 				hasLoginWall: false,
+				gateSeverity: "none",
 				gateReasons: [],
 				fields: [],
 			},
@@ -348,6 +516,7 @@ async function handleScanTab(message: ScanFrameMessage): Promise<ScanResultMessa
 			hasFileInput: false,
 			hasCaptcha: false,
 			hasLoginWall: false,
+			gateSeverity: "none",
 			gateReasons: [],
 			fields: [],
 		},
@@ -859,10 +1028,13 @@ async function handleParseResumeAi(message: ParseResumeAiMessage): Promise<{
 	}
 }
 
-async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
+export async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 	ok: boolean;
 	fieldId: string;
 	text?: string;
+	truncated?: boolean;
+	originalLength?: number;
+	maxLength?: number;
 	error?: string;
 	code?: string;
 }> {
@@ -883,8 +1055,18 @@ async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 			variant: activeVariant,
 			profile,
 		});
-		const text = await chatCompletion(settings, messages);
-		return { ok: true, fieldId: message.fieldId, text };
+		const rawText = await chatCompletion(settings, messages);
+		const maxLength =
+			typeof message.maxLength === "number" && message.maxLength > 0 ? message.maxLength : null;
+		const truncated = maxLength !== null && rawText.length > maxLength;
+		const text = truncated ? rawText.slice(0, maxLength) : rawText;
+		return {
+			ok: true,
+			fieldId: message.fieldId,
+			text,
+			truncated,
+			...(truncated ? { originalLength: rawText.length, maxLength } : {}),
+		};
 	} catch (err) {
 		if (err instanceof AiProviderError) {
 			return { ok: false, fieldId: message.fieldId, error: err.message, code: err.code };
@@ -912,7 +1094,7 @@ chrome.runtime.onConnect?.addListener((port) => {
 	}
 });
 
-async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void> {
+export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void> {
 	const tabId = await resolveTargetTabId(tab?.id);
 	if (tabId === null) return;
 
@@ -922,12 +1104,26 @@ async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void> {
 	}
 
 	const profile = await localStore.getProfile();
-	await forwardToElectedFrame({
+	const fillMessage: FillFrameMessage = {
 		type: "FILL_FRAME",
 		tabId,
 		variantId: profile.activeVariantId ?? null,
 		overwriteExisting: false,
-	});
+	};
+
+	try {
+		await forwardToElectedFrame(fillMessage);
+	} catch {
+		// Recover from stale/dead frame targets: clear stale election, re-scan once, and retry once.
+		const staleFrameId = await getElectedFrameId(tabId);
+		await clearElectedFrame(tabId);
+		await removeRegisteredFrame(tabId, staleFrameId);
+		await handleScanTab({ type: "SCAN_FRAME", tabId });
+		const refreshedMap = await getElectedFramesMap();
+		if (String(tabId) in refreshedMap) {
+			await forwardToElectedFrame(fillMessage);
+		}
+	}
 }
 
 chrome.commands?.onCommand?.addListener((command, tab) => {
@@ -1080,6 +1276,14 @@ export function handleBackgroundMessage(
 				}
 				case "SCAN_RESULT": {
 					const targetTabId = sender.tab?.id ?? message.tabId;
+					const resolvedFrameId =
+						typeof sender.frameId === "number" ? sender.frameId : message.summary.frameId;
+					if (typeof sender.tab?.id === "number" && typeof sender.frameId === "number") {
+						await registerTabFrame(sender.tab.id, sender.frameId, message.summary);
+						if (typeof sender.tab.url === "string" && sender.tab.url) {
+							lastKnownTabUrls.set(sender.tab.id, stripUrlHash(sender.tab.url));
+						}
+					}
 					if (typeof targetTabId === "number") {
 						const electedMap = await getElectedFramesMap();
 						const elected = electedMap[String(targetTabId)];
@@ -1088,13 +1292,28 @@ export function handleBackgroundMessage(
 							typeof sender.frameId === "number" &&
 							elected.frameId !== sender.frameId;
 						if (!isNonElectedFrame) {
-							await updateTabAttentionBadge(
-								targetTabId,
-								getAttentionSummary(message.summary.fields).attentionCount,
-							);
+							const hasActiveForm =
+								message.summary.fieldCount > 0 ||
+								message.summary.hasCaptcha ||
+								message.summary.hasLoginWall;
+							if (elected === undefined && hasActiveForm) {
+								await setElectedFrame(targetTabId, {
+									...message.summary,
+									frameId: resolvedFrameId,
+								});
+							}
+							if (elected !== undefined || hasActiveForm) {
+								await updateTabAttentionBadge(
+									targetTabId,
+									getAttentionSummary(message.summary.fields).attentionCount,
+								);
+							}
 						}
 					}
-					sendResponse({ ok: true });
+					sendResponse({
+						ok: true,
+						...(typeof sender.frameId === "number" ? { frameId: sender.frameId } : {}),
+					});
 					break;
 				}
 				case "FILL_PROGRESS": {
@@ -1103,11 +1322,47 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "FILL_COMPLETE": {
-					const targetTabId = message.tabId ?? sender.tab?.id;
+					const targetTabId = sender.tab?.id ?? message.tabId;
+					const resolvedFrameId =
+						typeof sender.frameId === "number" ? sender.frameId : message.frameId;
+					if (typeof sender.tab?.id === "number" && typeof sender.frameId === "number") {
+						await registerTabFrame(sender.tab.id, sender.frameId, {
+							url: message.summary?.url ?? sender.url ?? "",
+							atsPlatform: message.summary?.atsPlatform ?? "custom",
+						});
+					}
 					await handleIncrementDictionaryUsage(message.matchedDictionaryEntryIds);
-					await updateTabAttentionBadge(targetTabId, computeFillCompleteAttentionCount(message));
+					if (typeof targetTabId === "number") {
+						const electedMap = await getElectedFramesMap();
+						const elected = electedMap[String(targetTabId)];
+						const isNonElectedFrame =
+							elected !== undefined &&
+							typeof sender.frameId === "number" &&
+							elected.frameId !== sender.frameId;
+						if (!isNonElectedFrame) {
+							const hasActiveForm =
+								(message.summary !== undefined &&
+									(message.summary.fieldCount > 0 ||
+										message.summary.hasCaptcha ||
+										message.summary.hasLoginWall)) ||
+								message.totalCount > 0;
+							if (elected === undefined && message.summary && hasActiveForm) {
+								await setElectedFrame(targetTabId, {
+									...message.summary,
+									frameId: resolvedFrameId,
+								});
+							}
+							await updateTabAttentionBadge(
+								targetTabId,
+								computeFillCompleteAttentionCount(message),
+							);
+						}
+					}
 					await queueOrchestrator.handleFillComplete(message, sender.tab?.id);
-					sendResponse({ ok: true });
+					sendResponse({
+						ok: true,
+						...(typeof sender.frameId === "number" ? { frameId: sender.frameId } : {}),
+					});
 					break;
 				}
 				default: {
