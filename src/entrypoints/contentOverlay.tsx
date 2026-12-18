@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { useState } from "react";
 import { type Root, createRoot } from "react-dom/client";
+import { getGateReadiness } from "../core/profile/fillReadiness";
 import type { DetectedField, ThemeMode } from "../core/schema";
 import tokensCss from "../styles/tokens.css";
 import overlayCss from "./overlay.css";
@@ -34,6 +35,7 @@ export interface OverlayState {
 	focusedTextField: DetectedField | null;
 	hasCaptcha: boolean;
 	hasLoginWall: boolean;
+	canFillProfile: boolean;
 	truncatedCount: number;
 	variants: OverlayResumeVariant[];
 	activeVariantId: string | null;
@@ -49,6 +51,8 @@ export interface OverlayCallbacks {
 	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
 	onFillPage?: () => Promise<void> | void;
 	onCancelFill?: () => void;
+	onRescan?: () => Promise<void> | void;
+	onFinishSetup?: () => Promise<void> | void;
 	onSelectVariant?: (variantId: string) => Promise<void> | void;
 	onUndoLastFill?: () => Promise<string | undefined> | string | undefined;
 	onDismiss?: () => void;
@@ -88,14 +92,12 @@ function formatPillLabel(state: OverlayState, attentionCount: number): string {
 	if (state.statusNotice) {
 		return `PipoApply: ${state.statusNotice}`;
 	}
-	if (state.hasLoginWall && state.hasCaptcha) {
-		return "PipoApply: Sign in & verify to start";
-	}
-	if (state.hasLoginWall) {
-		return "PipoApply: Sign in to start";
-	}
-	if (state.hasCaptcha) {
-		return `PipoApply: CAPTCHA detected (${state.filledCount}/${state.totalCount} filled)`;
+	const gate = getGateReadiness({
+		hasCaptcha: state.hasCaptcha,
+		hasLoginWall: state.hasLoginWall,
+	});
+	if (gate.isBlockedByGate && gate.gateLabel) {
+		return `PipoApply: ${gate.gateLabel}`;
 	}
 	if (attentionCount > 0 && state.filledCount > 0) {
 		return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
@@ -187,9 +189,17 @@ function OverlayView({
 		}
 	};
 
-	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft && !state.filling);
+	const gate = getGateReadiness({
+		hasCaptcha: state.hasCaptcha,
+		hasLoginWall: state.hasLoginWall,
+	});
+	const isGated = gate.isBlockedByGate;
+	const isFillDisabled = isGated || !state.canFillProfile;
+	const showAskPipo = Boolean(
+		state.focusedTextField && callbacks.onAskAiDraft && !state.filling && !isGated,
+	);
 	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
-	const showPill = state.visible && state.totalCount > 0;
+	const showPill = state.visible && (state.totalCount > 0 || isGated);
 	const showSaveToast = Boolean(state.saveToast);
 	const pillLabel = formatPillLabel(state, attentionCount);
 
@@ -280,12 +290,39 @@ function OverlayView({
 								<button
 									type="button"
 									className="pipo-btn pipo-btn--primary"
+									disabled={isFillDisabled}
 									onClick={(e) => {
-										if (!isTrustedInteraction(e)) return;
+										if (!isTrustedInteraction(e) || isFillDisabled) return;
 										void callbacks.onFillPage?.();
 									}}
 								>
 									Fill Page
+								</button>
+							) : null}
+
+							{expanded && isGated && !state.filling && callbacks.onRescan ? (
+								<button
+									type="button"
+									className="pipo-btn"
+									onClick={(e) => {
+										if (!isTrustedInteraction(e)) return;
+										void callbacks.onRescan?.();
+									}}
+								>
+									Rescan Page
+								</button>
+							) : null}
+
+							{expanded && !state.canFillProfile && !state.filling && callbacks.onFinishSetup ? (
+								<button
+									type="button"
+									className="pipo-btn"
+									onClick={(e) => {
+										if (!isTrustedInteraction(e)) return;
+										void callbacks.onFinishSetup?.();
+									}}
+								>
+									Finish Setup
 								</button>
 							) : null}
 
@@ -321,7 +358,7 @@ function OverlayView({
 								</button>
 							) : null}
 
-							{expanded && hasAttention && !state.filling && !state.hasLoginWall ? (
+							{expanded && hasAttention && !state.filling && !isGated ? (
 								<button
 									type="button"
 									className="pipo-btn"
@@ -351,8 +388,8 @@ function OverlayView({
 									state.filling
 										? "pipo-dot--filling"
 										: attentionCount > 0 ||
-												state.hasCaptcha ||
-												state.hasLoginWall ||
+												isGated ||
+												!state.canFillProfile ||
 												state.truncatedCount > 0
 											? "pipo-dot--warning"
 											: state.filledCount > 0
@@ -364,7 +401,7 @@ function OverlayView({
 						</button>
 						<span className="pipo-pill-divider" aria-hidden="true" />
 						<span className="pipo-pill-inline-actions">
-							{hasAttention && !state.filling && !state.hasLoginWall ? (
+							{hasAttention && !state.filling && !isGated ? (
 								<button
 									type="button"
 									className="pipo-pill-link pipo-pill-link--primary"
@@ -411,6 +448,7 @@ export class ContentOverlayController {
 		focusedTextField: null,
 		hasCaptcha: false,
 		hasLoginWall: false,
+		canFillProfile: true,
 		truncatedCount: 0,
 		variants: [],
 		activeVariantId: null,
@@ -523,7 +561,10 @@ export class ContentOverlayController {
 	): void {
 		const requiredMissingCount = missingFields.filter((f) => f.required).length;
 		const attentionCount = requiredMissingCount + uncertainFields.length;
-		const shouldShow = this.enabled && !this.dismissed && totalCount > 0;
+		const nextHasCaptcha = options?.hasCaptcha ?? this.state.hasCaptcha;
+		const nextHasLoginWall = options?.hasLoginWall ?? this.state.hasLoginWall;
+		const hasActiveContent = totalCount > 0 || nextHasCaptcha || nextHasLoginWall;
+		const shouldShow = this.enabled && !this.dismissed && hasActiveContent;
 		this.state = {
 			...this.state,
 			visible: shouldShow,
@@ -532,14 +573,24 @@ export class ContentOverlayController {
 			missingFields,
 			uncertainFields,
 			attentionCount,
-			hasCaptcha: options?.hasCaptcha ?? this.state.hasCaptcha,
-			hasLoginWall: options?.hasLoginWall ?? this.state.hasLoginWall,
+			hasCaptcha: nextHasCaptcha,
+			hasLoginWall: nextHasLoginWall,
 			truncatedCount: options?.truncatedCount ?? this.state.truncatedCount,
 		};
 		if (shouldShow) {
 			this.mount();
 		}
 		if (this.root) {
+			this.render();
+		}
+	}
+
+	setCanFillProfile(canFillProfile: boolean): void {
+		this.state = {
+			...this.state,
+			canFillProfile,
+		};
+		if (this.host) {
 			this.render();
 		}
 	}
@@ -682,7 +733,9 @@ export class ContentOverlayController {
 			}
 			return;
 		}
-		const shouldShow = !this.dismissed && this.state.totalCount > 0;
+		const hasActiveContent =
+			this.state.totalCount > 0 || this.state.hasCaptcha || this.state.hasLoginWall;
+		const shouldShow = !this.dismissed && hasActiveContent;
 		this.state = { ...this.state, visible: shouldShow };
 		if (shouldShow) {
 			this.mount();

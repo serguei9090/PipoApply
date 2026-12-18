@@ -41,6 +41,7 @@ import {
 	type FocusFieldMessage,
 	type GetResumeFileMessage,
 	type LogApplicationMessage,
+	type OpenDashboardMessage,
 	PipoMessageSchema,
 	type ReadFieldValueMessage,
 	type ResumeFileResponse,
@@ -49,6 +50,7 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
+import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
 	type DetectedField,
 	ExtensionSettingsSchema,
@@ -189,7 +191,7 @@ export function initContentScript(): void {
 			overlay.setEnabled(false);
 			return;
 		}
-		if (summary.fields.length === 0) {
+		if (summary.fields.length === 0 && !summary.hasCaptcha && !summary.hasLoginWall) {
 			overlay.hide();
 			return;
 		}
@@ -342,8 +344,10 @@ export function initContentScript(): void {
 	const syncProfileVariantsToOverlay = async () => {
 		try {
 			const profile = await localStore.getProfile();
+			const readiness = evaluateFillReadiness({ profile });
 			const effectiveVariantId = profile.activeVariantId ?? profile.variants[0]?.id ?? null;
 			currentActiveVariantId = effectiveVariantId;
+			overlay.setCanFillProfile(readiness.canFillProfile);
 			overlay.setVariants(
 				profile.variants.map((v) => ({
 					id: v.id,
@@ -355,6 +359,62 @@ export function initContentScript(): void {
 		} catch {
 			// Ignore storage read errors if extension context was invalidated.
 		}
+	};
+
+	const performUndoLastFill = (): {
+		ok: boolean;
+		restoredCount: number;
+		skippedCount: number;
+		totalCount: number;
+		notice: string;
+		canUndo: boolean;
+		summary?: FrameScanSummary;
+	} => {
+		if (lastFillSnapshots.length === 0) {
+			overlay.setCanUndo(false);
+			return {
+				ok: false,
+				restoredCount: 0,
+				skippedCount: 0,
+				totalCount: 0,
+				notice: "No recent fill run to undo.",
+				canUndo: false,
+			};
+		}
+		const undoResult = undoFillRun(document, lastFillSnapshots);
+		lastFillSnapshots = [];
+		for (const selector of undoResult.restoredSelectors) {
+			fieldMetadataByKey.delete(selector);
+			try {
+				clearFieldHighlightForElement(document.querySelector(selector));
+			} catch {
+				// Ignore invalid selector
+			}
+		}
+		for (const fieldId of undoResult.restoredFieldIds) {
+			fieldMetadataByKey.delete(fieldId);
+		}
+		overlay.setCanUndo(false);
+		if (undoResult.skippedCount === 0) {
+			clearFieldHighlights(document);
+		}
+
+		const notice =
+			undoResult.skippedCount > 0
+				? `Undid ${undoResult.restoredCount}/${undoResult.totalCount} (${undoResult.skippedCount} skipped)`
+				: `Undid ${undoResult.restoredCount} field${undoResult.restoredCount === 1 ? "" : "s"}`;
+		overlay.setStatusNotice(notice);
+		const summary = buildEnrichedScan(currentFrameId);
+		pushScanToSidePanel(currentFrameId, undefined, summary);
+		return {
+			ok: true,
+			restoredCount: undoResult.restoredCount,
+			skippedCount: undoResult.skippedCount,
+			totalCount: undoResult.totalCount,
+			notice,
+			canUndo: false,
+			summary,
+		};
 	};
 
 	const overlay = new ContentOverlayController({
@@ -394,33 +454,28 @@ export function initContentScript(): void {
 				activeAbortController.abort();
 			}
 		},
+		onRescan: () => {
+			const summary = buildEnrichedScan(currentFrameId);
+			syncOverlayFromSummary(summary);
+			pushScanToSidePanel(currentFrameId, undefined, summary);
+		},
+		onFinishSetup: () => {
+			if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
+			const openMsg: OpenDashboardMessage = {
+				type: "OPEN_DASHBOARD",
+				section: "onboarding",
+			};
+			try {
+				void chrome.runtime.sendMessage(openMsg).catch(() => {
+					// Ignore if background is unavailable.
+				});
+			} catch {
+				// Ignore if extension context was invalidated.
+			}
+		},
 		onUndoLastFill: () => {
-			if (lastFillSnapshots.length === 0) return;
-			const undoResult = undoFillRun(document, lastFillSnapshots);
-			lastFillSnapshots = [];
-			for (const selector of undoResult.restoredSelectors) {
-				fieldMetadataByKey.delete(selector);
-				try {
-					clearFieldHighlightForElement(document.querySelector(selector));
-				} catch {
-					// Ignore invalid selector
-				}
-			}
-			for (const fieldId of undoResult.restoredFieldIds) {
-				fieldMetadataByKey.delete(fieldId);
-			}
-			overlay.setCanUndo(false);
-			if (undoResult.skippedCount === 0) {
-				clearFieldHighlights(document);
-			}
-
-			const notice =
-				undoResult.skippedCount > 0
-					? `Undid ${undoResult.restoredCount}/${undoResult.totalCount} (${undoResult.skippedCount} skipped)`
-					: `Undid ${undoResult.restoredCount} field${undoResult.restoredCount === 1 ? "" : "s"}`;
-			overlay.setStatusNotice(notice);
-			pushScanToSidePanel();
-			return notice;
+			const result = performUndoLastFill();
+			return result.ok ? result.notice : undefined;
 		},
 		onDismiss: () => {
 			overlayDismissed = true;
@@ -543,6 +598,8 @@ export function initContentScript(): void {
 			...(typeof tabId === "number" ? { tabId } : {}),
 			summary,
 			...(editedFieldId ? { editedFieldId } : {}),
+			canUndo: lastFillSnapshots.length > 0,
+			undoableFieldCount: lastFillSnapshots.length,
 		};
 		try {
 			void chrome.runtime
@@ -770,6 +827,8 @@ export function initContentScript(): void {
 			showOverlayEnabled = settings.showOverlay;
 			autoSaveAnswersEnabled = settings.autoSaveAnswers;
 			overlay.setEnabled(showOverlayEnabled);
+			const readiness = evaluateFillReadiness({ profile });
+			overlay.setCanFillProfile(readiness.canFillProfile);
 			const targetVariantId = message.variantId ?? profile.activeVariantId;
 			currentActiveVariantId = targetVariantId ?? profile.variants[0]?.id ?? null;
 			overlay.setVariants(
@@ -788,8 +847,41 @@ export function initContentScript(): void {
 			const preScan = distillDom(document, window.location.href, frameId);
 			lastScannedFields = preScan.fields;
 
+			if (!readiness.canFillProfile) {
+				const notice = readiness.profileBlockedReason ?? PROFILE_INCOMPLETE_NOTICE;
+				completedPostScan = preScan;
+				syncOverlayFromSummary(preScan);
+				overlay.setStatusNotice(notice, 4500);
+				stepContinuation.pause();
+				const blockedProfileMsg: FillCompleteMessage = {
+					type: "FILL_COMPLETE",
+					tabId: message.tabId,
+					fillRunId,
+					frameId,
+					filledCount: 0,
+					totalCount: preScan.fieldCount,
+					missingFields: [],
+					outcomes: [],
+					summary: preScan,
+					truncatedFields: [],
+					completionStatus: "empty",
+					cancelled: false,
+					hasCaptcha: preScan.hasCaptcha,
+					hasLoginWall: preScan.hasLoginWall,
+					blockedByGate: false,
+					canUndo: false,
+					undoableFieldCount: 0,
+					error: notice,
+				};
+				void chrome.runtime.sendMessage(blockedProfileMsg).catch(() => {
+					// Ignore when side panel is closed.
+				});
+				return blockedProfileMsg;
+			}
+
 			if (!message.ignoreGate && (preScan.hasCaptcha || preScan.hasLoginWall)) {
 				const attention = getAttentionSummary(preScan.fields);
+				completedPostScan = preScan;
 				syncOverlayFromSummary(preScan);
 				stepContinuation.pause();
 				const blockedMsg: FillCompleteMessage = {
@@ -808,6 +900,8 @@ export function initContentScript(): void {
 					hasCaptcha: preScan.hasCaptcha,
 					hasLoginWall: preScan.hasLoginWall,
 					blockedByGate: true,
+					canUndo: false,
+					undoableFieldCount: 0,
 				};
 				void chrome.runtime.sendMessage(blockedMsg).catch(() => {
 					// Ignore when side panel is closed.
@@ -1002,6 +1096,8 @@ export function initContentScript(): void {
 				hasCaptcha: result.hasCaptcha,
 				hasLoginWall: postScan.hasLoginWall,
 				blockedByGate: false,
+				canUndo: lastFillSnapshots.length > 0,
+				undoableFieldCount: lastFillSnapshots.length,
 			};
 
 			void chrome.runtime.sendMessage(completeMsg).catch(() => {
@@ -1025,6 +1121,8 @@ export function initContentScript(): void {
 				hasCaptcha: false,
 				hasLoginWall: false,
 				blockedByGate: false,
+				canUndo: false,
+				undoableFieldCount: 0,
 				error: err instanceof Error ? err.message : "Failed to fill form.",
 			};
 		} finally {
@@ -1115,6 +1213,8 @@ export function initContentScript(): void {
 					type: "SCAN_RESULT",
 					...(typeof message.tabId === "number" ? { tabId: message.tabId } : {}),
 					summary,
+					canUndo: lastFillSnapshots.length > 0,
+					undoableFieldCount: lastFillSnapshots.length,
 				};
 				sendResponse(response);
 				return false;
@@ -1129,6 +1229,11 @@ export function initContentScript(): void {
 					activeAbortController.abort();
 				}
 				sendResponse({ ok: true });
+				return false;
+			}
+			case "UNDO_LAST_FILL": {
+				const result = performUndoLastFill();
+				sendResponse(result);
 				return false;
 			}
 			case "FILL_SINGLE_FIELD": {
@@ -1259,6 +1364,8 @@ export function initContentScript(): void {
 					type: "SCAN_RESULT",
 					...(typeof confirmMsg.tabId === "number" ? { tabId: confirmMsg.tabId } : {}),
 					summary,
+					canUndo: lastFillSnapshots.length > 0,
+					undoableFieldCount: lastFillSnapshots.length,
 				};
 				try {
 					void chrome.runtime.sendMessage(scanMsg).catch(() => {

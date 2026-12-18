@@ -1006,6 +1006,11 @@ describe("content.ts FILL_COMPLETE fillRunId and post-fill SCAN_RESULT refresh",
 					lastName: "Lovelace",
 					fullName: "Ada Lovelace",
 					email: "ada@example.com",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
 				},
 			});
 		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});

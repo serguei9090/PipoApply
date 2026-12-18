@@ -17,6 +17,7 @@ import {
 	Square,
 	Sun,
 	SunMoon,
+	Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -44,7 +45,7 @@ import {
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
-import { calculateProfileStrength } from "../../core/profile/profileStrength";
+import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
 import type {
 	CandidateProfile,
 	DetectedField,
@@ -285,6 +286,9 @@ export function SidePanelApp() {
 	const [scan, setScan] = useState<FrameScanSummary | null>(null);
 	const [scanning, setScanning] = useState(false);
 	const [filling, setFilling] = useState(false);
+	const [canUndo, setCanUndo] = useState(false);
+	const [undoableFieldCount, setUndoableFieldCount] = useState(0);
+	const [undoing, setUndoing] = useState(false);
 	const [lastEditedFieldId, setLastEditedFieldId] = useState<string | null>(null);
 	const [lastEditedTick, setLastEditedTick] = useState(0);
 	const [progress, setProgress] = useState<{ completed: number; total: number; label: string }>({
@@ -346,6 +350,15 @@ export function SidePanelApp() {
 				handledFillRunIdsRef.current.add(message.fillRunId);
 			}
 			setFilling(false);
+			if (typeof message.canUndo === "boolean") {
+				setCanUndo(message.canUndo);
+				if (!message.canUndo) {
+					setUndoableFieldCount(0);
+				}
+			}
+			if (typeof message.undoableFieldCount === "number") {
+				setUndoableFieldCount(message.undoableFieldCount);
+			}
 			if (message.summary) {
 				const merged = mergePushedScanResult({
 					currentScan: scanRef.current,
@@ -399,6 +412,8 @@ export function SidePanelApp() {
 				setLastEditedTick(0);
 				setProgress({ completed: 0, total: 0, label: "" });
 				setFilling(false);
+				setCanUndo(false);
+				setUndoableFieldCount(0);
 				updateScan(null);
 				setMissingFields([]);
 			}
@@ -406,6 +421,8 @@ export function SidePanelApp() {
 			if (!activeId || !activeUrl || !isSupportedWebUrl(activeUrl)) {
 				setCustomOriginPattern(null);
 				setNeedsPermission(false);
+				setCanUndo(false);
+				setUndoableFieldCount(0);
 				updateScan(null);
 				setMissingFields([]);
 				return;
@@ -436,6 +453,8 @@ export function SidePanelApp() {
 							setNeedsPermission(false);
 							updateScan(embeddedResponse.summary);
 							setMissingFields(embeddedResponse.summary.fields.filter(isMissingRequiredField));
+							setCanUndo(Boolean(embeddedResponse.canUndo));
+							setUndoableFieldCount(embeddedResponse.undoableFieldCount ?? 0);
 							return;
 						}
 					} catch {
@@ -443,6 +462,8 @@ export function SidePanelApp() {
 					}
 					if (isStale()) return;
 					setNeedsPermission(true);
+					setCanUndo(false);
+					setUndoableFieldCount(0);
 					updateScan(null);
 					setMissingFields([]);
 					return;
@@ -463,12 +484,18 @@ export function SidePanelApp() {
 			) {
 				updateScan(response.summary);
 				setMissingFields(response.summary.fields.filter(isMissingRequiredField));
+				setCanUndo(Boolean(response.canUndo));
+				setUndoableFieldCount(response.undoableFieldCount ?? 0);
 			} else {
+				setCanUndo(false);
+				setUndoableFieldCount(0);
 				updateScan(null);
 				setMissingFields([]);
 			}
 		} catch {
 			if (isStale()) return;
+			setCanUndo(false);
+			setUndoableFieldCount(0);
 			updateScan(null);
 			setMissingFields([]);
 		} finally {
@@ -511,6 +538,15 @@ export function SidePanelApp() {
 				if (!merged) return;
 				updateScan(merged);
 				setMissingFields(merged.fields.filter(isMissingRequiredField));
+				if (typeof message.canUndo === "boolean") {
+					setCanUndo(message.canUndo);
+					if (!message.canUndo) {
+						setUndoableFieldCount(0);
+					}
+				}
+				if (typeof message.undoableFieldCount === "number") {
+					setUndoableFieldCount(message.undoableFieldCount);
+				}
 				if (message.editedFieldId) {
 					setLastEditedFieldId(message.editedFieldId);
 					setLastEditedTick((t) => t + 1);
@@ -631,15 +667,20 @@ export function SidePanelApp() {
 
 	const isJobSaved = Boolean(duplicate.matchedEntry);
 
-	const profileStrength = useMemo(
-		() => (profile ? calculateProfileStrength(profile) : null),
-		[profile],
+	const readiness = useMemo(
+		() =>
+			evaluateFillReadiness({
+				profile,
+				hasCaptcha: Boolean(scan?.hasCaptcha),
+				hasLoginWall: Boolean(scan?.hasLoginWall),
+				gateSeverity: scan?.gateSeverity,
+			}),
+		[profile, scan?.hasCaptcha, scan?.hasLoginWall, scan?.gateSeverity],
 	);
+	const profileStrength = readiness.profileStrength;
 	const emptyProfile = useMemo(() => isEmptyProfile(profile), [profile]);
-	const canFillProfile = Boolean(profileStrength?.canFillPage);
-	const isBlockedByGate = Boolean(
-		scan?.gateSeverity === "blocking" || scan?.hasCaptcha || scan?.hasLoginWall,
-	);
+	const canFillProfile = readiness.canFillProfile;
+	const isBlockedByGate = readiness.isBlockedByGate;
 
 	const handleToggleTheme = async () => {
 		if (!settings) return;
@@ -730,7 +771,7 @@ export function SidePanelApp() {
 		}
 		if (!canFillProfile) {
 			setToast({
-				message: "Complete your contact info and work authorization in Setup before filling.",
+				message: readiness.profileBlockedReason ?? PROFILE_INCOMPLETE_NOTICE,
 				variant: "info",
 			});
 			return;
@@ -806,6 +847,80 @@ export function SidePanelApp() {
 		} finally {
 			if (activeTabIdRef.current === targetTabId) {
 				setFilling(false);
+			}
+		}
+	};
+
+	const handleUndoLastFill = async () => {
+		if (!tabId || !canUndo || undoing || filling || typeof chrome === "undefined") return;
+		const targetTabId = tabId;
+		setUndoing(true);
+		try {
+			const response = (await chrome.runtime.sendMessage({
+				type: "UNDO_LAST_FILL",
+				tabId: targetTabId,
+				frameId: scan?.frameId,
+			})) as
+				| {
+						ok?: boolean;
+						restoredCount?: number;
+						skippedCount?: number;
+						totalCount?: number;
+						notice?: string;
+						canUndo?: boolean;
+						summary?: FrameScanSummary;
+						error?: string;
+				  }
+				| undefined;
+			if (activeTabIdRef.current !== targetTabId) return;
+
+			if (response?.ok) {
+				setCanUndo(Boolean(response.canUndo));
+				setUndoableFieldCount(0);
+				if (response.summary) {
+					const merged = mergePushedScanResult({
+						currentScan: scanRef.current,
+						activeTabId: activeTabIdRef.current,
+						incoming: response.summary,
+						senderTabId: targetTabId,
+						senderFrameId: scanRef.current?.frameId ?? response.summary.frameId,
+					});
+					if (merged) {
+						updateScan(merged);
+						setMissingFields(merged.fields.filter(isMissingRequiredField));
+					}
+				}
+				const restored = response.restoredCount;
+				const skipped = response.skippedCount ?? 0;
+				const total =
+					response.totalCount ?? (typeof restored === "number" ? restored + skipped : 0);
+				const toastMessage =
+					typeof restored === "number"
+						? skipped > 0
+							? `Restored ${restored} of ${total} fields (${skipped} skipped).`
+							: `Restored ${restored} ${restored === 1 ? "field" : "fields"} from the last fill run.`
+						: (response.notice ?? "Restored fields from the last fill run.");
+				setToast({
+					message: toastMessage,
+					variant: skipped > 0 ? "warning" : "success",
+				});
+			} else {
+				setCanUndo(false);
+				setUndoableFieldCount(0);
+				setToast({
+					message: response?.error ?? response?.notice ?? "No recent fill run to undo.",
+					variant: response?.error ? "danger" : "info",
+				});
+			}
+		} catch (err) {
+			if (activeTabIdRef.current !== targetTabId) return;
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to undo last fill.",
+				variant: "danger",
+			});
+		} finally {
+			if (activeTabIdRef.current === targetTabId) {
+				setUndoing(false);
 			}
 		}
 	};
@@ -1546,6 +1661,25 @@ export function SidePanelApp() {
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
+									{canUndo ? (
+										<div className="space-y-1">
+											<Button
+												variant="secondary"
+												size="sm"
+												fullWidth
+												disabled={undoing}
+												leftIcon={<Undo2 className="h-3.5 w-3.5" />}
+												onClick={() => void handleUndoLastFill()}
+											>
+												{undoing ? "Undoing..." : "Undo Last Fill"}
+											</Button>
+											<p className="text-center text-[11px] text-ink-muted">
+												{undoableFieldCount > 0
+													? `Restores ${undoableFieldCount} ${undoableFieldCount === 1 ? "field" : "fields"} from the last fill run`
+													: "Restores fields from the last fill run"}
+											</p>
+										</div>
+									) : null}
 									{isBlockedByGate && !emptyProfile && canFillProfile ? (
 										<p className="text-center text-[11px] text-ink-muted">
 											Resolve the security check or use Fill Anyway above.
