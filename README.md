@@ -1,6 +1,6 @@
 # PipoApply
 
-Local-first Chrome Manifest V3 extension for human-in-the-loop job application autofill across Greenhouse, Lever, Ashby, Workday, and custom ATS forms.
+Local-first Chrome Manifest V3 extension for human-in-the-loop job application autofill across Greenhouse, Lever, Ashby, Workday, iCIMS, SmartRecruiters, BambooHR, Taleo, Rippling, Workable, and custom ATS forms.
 
 ## Overview
 
@@ -10,7 +10,7 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 | Path | Contract | Purpose |
 | :--- | :--- | :--- |
-| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.js`). |
+| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.js`), plus EGM v0.2.0 documentation validator (`check-egm-docs.cjs`). |
 | `src/` | [src/README.md](./src/README.md) | Core engine, 3-layer React/Tailwind UI, design tokens (`styles/`), domain features, and MV3 entrypoints. |
 | `tests/` | [tests/README.md](./tests/README.md) | Bun unit test suite (`tests/unit/`) and deterministic ATS HTML fixtures (`tests/fixtures/`). |
 | `.github/workflows/` | [.github/workflows/README.md](./.github/workflows/README.md) | GitHub Actions CI (`ci.yml`) and tagged MV3 release packaging/attestation (`release.yml`). |
@@ -39,6 +39,7 @@ bunx biome check .
 bun run lint
 bun test
 bun run build:extension
+bun run check:docs
 ```
 
 - `bunx biome check .` (or `bun run check`) — Runs strict Biome linting and formatting checks across the repository (configured in [`biome.json`](./biome.json)).
@@ -46,6 +47,7 @@ bun run build:extension
 - `bun test` — Runs the Bun unit test suite (`tests/unit/`).
 - `bun run format` — Formats and checks code with Biome (`biome check --write .`, configured in [`biome.json`](./biome.json)).
 - `bun run build:extension` — Compiles the Chrome MV3 bundle into `dist/` and generates `dist/manifest.json`.
+- `bun run check:docs` — Runs `node scripts/check-egm-docs.cjs` to validate EGM v0.2.0 headings, relative Markdown links, directory indexing, and exported symbol coverage.
 
 ### Pre-Commit Hooks
 
@@ -91,12 +93,20 @@ bun run build:extension
 
 ## Supported & Tested ATS Platforms
 
+The canonical list of built-in ATS portals and host match patterns is maintained in [`src/core/permissions/originRegistry.json`](./src/core/permissions/originRegistry.json).
+
 | Platform | Status | Notes |
 | :--- | :--- | :--- |
 | **Greenhouse** (`greenhouse.io`, `my.greenhouse.io`) | Tested & Supported | React-Select comboboxes, Resume/CV & Cover Letter PDF upload, custom questions, EEO. |
 | **Ashby** (`ashbyhq.com`) | Tested & Supported | Yes/No button groups, radio groups, datepickers, ARIA comboboxes, PDF upload. |
 | **Lever** (`lever.co`) | Supported | Standard contact, links, resume upload, and custom questions. |
-| **Workday** (`myworkdayjobs.com`) | Supported | Multi-step SPA mutation watcher, `data-automation-id` fields, dropdowns. |
+| **Workday** (`myworkdayjobs.com`, `myworkdaysite.com`) | Supported | Multi-step SPA mutation watcher, `data-automation-id` fields, dropdowns. |
+| **iCIMS** (`icims.com`) | Supported | Built-in ATS adapter with platform URL/DOM detection, field mapping, JD extraction, and job-key deduplication. |
+| **SmartRecruiters** (`smartrecruiters.com`) | Supported | Built-in ATS adapter with platform URL/DOM detection, field mapping, JD extraction, and job-key deduplication. |
+| **BambooHR** (`bamboohr.com`) | Supported | Built-in ATS adapter with platform URL/DOM detection, field mapping, JD extraction, and job-key deduplication. |
+| **Taleo** (`taleo.net`) | Supported | Built-in ATS adapter with platform URL/DOM detection, field mapping, JD extraction, and job-key deduplication. |
+| **Rippling** (`ats.rippling.com` & regional `ats.<region>.rippling.com`) | Supported | Built-in ATS adapter with platform URL/DOM detection, field mapping, JD extraction, and job-key deduplication. |
+| **Workable** (`workable.com`) | Supported | Built-in ATS adapter with platform URL/DOM detection, field mapping, JD extraction, and job-key deduplication. |
 | **Custom ATS Sites** | Generic Fallback | Opt-in per-site permission via Side Panel (`Allow This Site & Scan`). |
 
 ## Disclaimer & User Responsibility

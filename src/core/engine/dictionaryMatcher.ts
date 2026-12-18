@@ -16,6 +16,25 @@ export interface DictionaryMatchResult {
 	confidence: number;
 }
 
+interface IndexedDictionaryEntry {
+	readonly entry: DictionaryEntry;
+	readonly index: number;
+	readonly normalizedLabel: string;
+	labelTokens: ReadonlySet<string> | null;
+	tokens: ReadonlySet<string> | null;
+}
+
+interface DictionaryKindBucket {
+	readonly entries: IndexedDictionaryEntry[];
+	readonly exactByLabel: Map<string, IndexedDictionaryEntry>;
+}
+
+export interface DictionaryIndex {
+	readonly size: number;
+	/** @internal */
+	readonly byKind: ReadonlyMap<FieldKind, DictionaryKindBucket>;
+}
+
 const STOP_WORDS = new Set([
 	"a",
 	"an",
@@ -123,6 +142,17 @@ const TYPE_COMPATIBILITY: Record<DictionaryFieldType, ReadonlyArray<FieldKind>> 
 	number: ["number", "text"],
 };
 
+function isBooleanCompatibleCheckboxEntry(
+	entryType: DictionaryFieldType,
+	answerValue?: string,
+): boolean {
+	return (
+		(entryType === "select" || entryType === "combobox" || entryType === "radio") &&
+		typeof answerValue === "string" &&
+		BOOLEAN_LIKE_VALUE_RE.test(answerValue.trim())
+	);
+}
+
 export function isFieldTypeCompatible(
 	entryType: DictionaryFieldType,
 	fieldKind: FieldKind,
@@ -132,15 +162,191 @@ export function isFieldTypeCompatible(
 	if (TYPE_COMPATIBILITY[entryType]?.includes(fieldKind)) {
 		return true;
 	}
-	if (
-		fieldKind === "checkbox" &&
-		(entryType === "select" || entryType === "combobox" || entryType === "radio") &&
-		typeof answerValue === "string" &&
-		BOOLEAN_LIKE_VALUE_RE.test(answerValue.trim())
-	) {
+	if (fieldKind === "checkbox" && isBooleanCompatibleCheckboxEntry(entryType, answerValue)) {
 		return true;
 	}
 	return false;
+}
+
+function addIndexedEntryToKind(
+	byKind: Map<FieldKind, DictionaryKindBucket>,
+	kind: FieldKind,
+	indexed: IndexedDictionaryEntry,
+): void {
+	let bucket = byKind.get(kind);
+	if (!bucket) {
+		bucket = { entries: [], exactByLabel: new Map() };
+		byKind.set(kind, bucket);
+	}
+	bucket.entries.push(indexed);
+	if (indexed.normalizedLabel && !bucket.exactByLabel.has(indexed.normalizedLabel)) {
+		bucket.exactByLabel.set(indexed.normalizedLabel, indexed);
+	}
+}
+
+function getIndexedEntryTokens(indexed: IndexedDictionaryEntry): {
+	readonly labelTokens: ReadonlySet<string>;
+	readonly tokens: ReadonlySet<string>;
+} {
+	if (indexed.tokens !== null && indexed.labelTokens !== null) {
+		return { labelTokens: indexed.labelTokens, tokens: indexed.tokens };
+	}
+
+	const labelTokens = new Set(tokenize(indexed.normalizedLabel));
+	const tokens = new Set(labelTokens);
+	for (const kw of indexed.entry.keywords) {
+		for (const tok of tokenize(kw)) {
+			tokens.add(tok);
+		}
+	}
+	indexed.labelTokens = labelTokens;
+	indexed.tokens = tokens;
+	return { labelTokens, tokens };
+}
+
+/**
+ * Pre-indexes dictionary entries once per autofill run, partitioning entries by compatible
+ * FieldKind in original array order with O(1) exact-label maps and lazy Tier 3 token caching.
+ */
+export function createDictionaryIndex(entries: readonly DictionaryEntry[]): DictionaryIndex {
+	const byKind = new Map<FieldKind, DictionaryKindBucket>();
+
+	for (let index = 0; index < entries.length; index += 1) {
+		const entry = entries[index];
+		if (!entry) continue;
+		const indexed: IndexedDictionaryEntry = {
+			entry,
+			index,
+			normalizedLabel: normalizeLabel(entry.normalizedLabel),
+			labelTokens: null,
+			tokens: null,
+		};
+
+		const compatibleKinds = TYPE_COMPATIBILITY[entry.fieldType];
+		if (compatibleKinds) {
+			for (const kind of compatibleKinds) {
+				addIndexedEntryToKind(byKind, kind, indexed);
+			}
+		}
+		if (isBooleanCompatibleCheckboxEntry(entry.fieldType, entry.answerValue)) {
+			addIndexedEntryToKind(byKind, "checkbox", indexed);
+		}
+	}
+
+	return { size: entries.length, byKind };
+}
+
+/**
+ * 3-tier deterministic match precedence using a pre-built DictionaryIndex:
+ * 1. Exact normalizedLabel match (with fieldType compatibility)
+ * 2. Adapter canonical alias match (with fieldType compatibility)
+ * 3. Tokenized keyword overlap (with fieldType compatibility and entity mismatch guard)
+ */
+export function matchDictionaryEntryWithIndex(
+	field: DetectedField,
+	index: DictionaryIndex,
+	adapter?: AtsAdapter,
+): DictionaryMatchResult | null {
+	if (index.size === 0 || field.kind === "file") return null;
+
+	const bucket = index.byKind.get(field.kind);
+	if (!bucket || bucket.entries.length === 0) return null;
+
+	const fieldNorm = field.normalizedLabel || normalizeLabel(field.label);
+
+	// Tier 1: Exact normalizedLabel match
+	if (fieldNorm) {
+		const exact = bucket.exactByLabel.get(fieldNorm);
+		if (exact) {
+			return { entry: exact.entry, tier: "exact", confidence: 1.0 };
+		}
+	}
+
+	// Tier 2: Adapter canonical alias match
+	if (adapter) {
+		const canonicalKey = adapter.resolveCanonicalKey(field);
+		if (canonicalKey) {
+			const rawAliases =
+				adapter.getCanonicalAliases?.(canonicalKey) ?? CANONICAL_ALIASES[canonicalKey] ?? [];
+			let bestAliasMatch: IndexedDictionaryEntry | null = null;
+			for (const rawAlias of rawAliases) {
+				const normalizedAlias = normalizeLabel(rawAlias);
+				if (!normalizedAlias) continue;
+				const candidate = bucket.exactByLabel.get(normalizedAlias);
+				if (candidate && (!bestAliasMatch || candidate.index < bestAliasMatch.index)) {
+					bestAliasMatch = candidate;
+				}
+			}
+			if (bestAliasMatch) {
+				return { entry: bestAliasMatch.entry, tier: "alias", confidence: 0.9 };
+			}
+		}
+	}
+
+	// Tier 3: Tokenized keyword overlap (disabled for open-ended textarea fields to prevent cross-question false positives)
+	if (field.kind === "textarea") return null;
+	const fieldTokens = new Set(tokenize(fieldNorm));
+	if (fieldTokens.size === 0) return null;
+
+	let bestMatch: DictionaryMatchResult | null = null;
+
+	for (const indexed of bucket.entries) {
+		const { labelTokens: entryLabelTokens, tokens: entryTokens } = getIndexedEntryTokens(indexed);
+		if (entryTokens.size === 0) continue;
+
+		let overlap = 0;
+		if (fieldTokens.size <= entryTokens.size) {
+			for (const tok of fieldTokens) {
+				if (entryTokens.has(tok)) overlap += 1;
+			}
+		} else {
+			for (const tok of entryTokens) {
+				if (fieldTokens.has(tok)) overlap += 1;
+			}
+		}
+		if (overlap === 0) continue;
+
+		// Entity mismatch guard: reject when both field label and entry contain unmatched distinguishing tokens
+		const comparisonEntryTokens = entryLabelTokens.size > 0 ? entryLabelTokens : entryTokens;
+		let hasUnmatchedFieldEntity = false;
+		for (const tok of fieldTokens) {
+			if (!entryTokens.has(tok) && !NON_DISTINGUISHING_TOKENS.has(tok)) {
+				hasUnmatchedFieldEntity = true;
+				break;
+			}
+		}
+		if (hasUnmatchedFieldEntity) {
+			let hasUnmatchedEntryEntity = false;
+			for (const tok of comparisonEntryTokens) {
+				if (!fieldTokens.has(tok) && !NON_DISTINGUISHING_TOKENS.has(tok)) {
+					hasUnmatchedEntryEntity = true;
+					break;
+				}
+			}
+			if (hasUnmatchedEntryEntity) {
+				continue;
+			}
+		}
+
+		const minSize = Math.min(fieldTokens.size, entryTokens.size);
+		const overlapCoeff = overlap / minSize;
+		const union = fieldTokens.size + entryTokens.size - overlap;
+		const jaccard = overlap / union;
+		const score = Math.max(jaccard, overlapCoeff * 0.85);
+
+		const meetsThreshold =
+			(overlap >= 2 && score >= 0.5) || (overlap === 1 && entryTokens.size === 1 && jaccard >= 0.5);
+
+		if (meetsThreshold && (!bestMatch || score > bestMatch.confidence)) {
+			bestMatch = {
+				entry: indexed.entry,
+				tier: "keyword",
+				confidence: Number(score.toFixed(3)),
+			};
+		}
+	}
+
+	return bestMatch;
 }
 
 /**
@@ -155,91 +361,5 @@ export function matchDictionaryEntry(
 	adapter?: AtsAdapter,
 ): DictionaryMatchResult | null {
 	if (entries.length === 0 || field.kind === "file") return null;
-
-	const fieldNorm = field.normalizedLabel || normalizeLabel(field.label);
-	const compatibleEntries = entries.filter((entry) =>
-		isFieldTypeCompatible(entry.fieldType, field.kind, entry.answerValue),
-	);
-	if (compatibleEntries.length === 0) return null;
-
-	// Tier 1: Exact normalizedLabel match
-	if (fieldNorm) {
-		const exact = compatibleEntries.find(
-			(entry) => normalizeLabel(entry.normalizedLabel) === fieldNorm,
-		);
-		if (exact) {
-			return { entry: exact, tier: "exact", confidence: 1.0 };
-		}
-	}
-
-	// Tier 2: Adapter canonical alias match
-	if (adapter) {
-		const canonicalKey = adapter.resolveCanonicalKey(field);
-		if (canonicalKey) {
-			const aliases = new Set(
-				(adapter.getCanonicalAliases?.(canonicalKey) ?? CANONICAL_ALIASES[canonicalKey] ?? []).map(
-					normalizeLabel,
-				),
-			);
-			const aliasMatch = compatibleEntries.find((entry) =>
-				aliases.has(normalizeLabel(entry.normalizedLabel)),
-			);
-			if (aliasMatch) {
-				return { entry: aliasMatch, tier: "alias", confidence: 0.9 };
-			}
-		}
-	}
-
-	// Tier 3: Tokenized keyword overlap (disabled for open-ended textarea fields to prevent cross-question false positives)
-	if (field.kind === "textarea") return null;
-	const fieldTokens = new Set(tokenize(fieldNorm));
-	if (fieldTokens.size === 0) return null;
-
-	let bestMatch: DictionaryMatchResult | null = null;
-
-	for (const entry of compatibleEntries) {
-		const entryLabelTokens = new Set(tokenize(entry.normalizedLabel));
-		const entryTokens = new Set([
-			...entryLabelTokens,
-			...entry.keywords.flatMap((kw) => tokenize(kw)),
-		]);
-		if (entryTokens.size === 0) continue;
-
-		let overlap = 0;
-		for (const tok of entryTokens) {
-			if (fieldTokens.has(tok)) overlap += 1;
-		}
-		if (overlap === 0) continue;
-
-		// Entity mismatch guard: reject when both field label and entry contain unmatched distinguishing tokens
-		const comparisonEntryTokens = entryLabelTokens.size > 0 ? entryLabelTokens : entryTokens;
-		const hasUnmatchedFieldEntity = Array.from(fieldTokens).some(
-			(tok) => !entryTokens.has(tok) && !NON_DISTINGUISHING_TOKENS.has(tok),
-		);
-		const hasUnmatchedEntryEntity = Array.from(comparisonEntryTokens).some(
-			(tok) => !fieldTokens.has(tok) && !NON_DISTINGUISHING_TOKENS.has(tok),
-		);
-		if (hasUnmatchedFieldEntity && hasUnmatchedEntryEntity) {
-			continue;
-		}
-
-		const minSize = Math.min(fieldTokens.size, entryTokens.size);
-		const overlapCoeff = overlap / minSize;
-		const union = new Set([...fieldTokens, ...entryTokens]).size;
-		const jaccard = overlap / union;
-		const score = Math.max(jaccard, overlapCoeff * 0.85);
-
-		const meetsThreshold =
-			(overlap >= 2 && score >= 0.5) || (overlap === 1 && entryTokens.size === 1 && jaccard >= 0.5);
-
-		if (meetsThreshold && (!bestMatch || score > bestMatch.confidence)) {
-			bestMatch = {
-				entry,
-				tier: "keyword",
-				confidence: Number(score.toFixed(3)),
-			};
-		}
-	}
-
-	return bestMatch;
+	return matchDictionaryEntryWithIndex(field, createDictionaryIndex(entries), adapter);
 }

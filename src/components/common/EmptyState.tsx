@@ -1,13 +1,14 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 export interface EmptyStateProps {
 	icon?: ReactNode;
 	title: string;
 	description?: string;
 	action?: ReactNode;
+	headingRef?: Ref<HTMLHeadingElement>;
 }
 
-export function EmptyState({ icon, title, description, action }: EmptyStateProps) {
+export function EmptyState({ icon, title, description, action, headingRef }: EmptyStateProps) {
 	return (
 		<div className="flex flex-col items-center justify-center rounded-[var(--radius-lg)] border border-dashed border-border-strong bg-surface/60 px-6 py-10 text-center">
 			{icon ? (
@@ -15,7 +16,13 @@ export function EmptyState({ icon, title, description, action }: EmptyStateProps
 					{icon}
 				</div>
 			) : null}
-			<h3 className="text-sm font-semibold text-ink">{title}</h3>
+			<h3
+				ref={headingRef}
+				tabIndex={headingRef ? -1 : undefined}
+				className="rounded text-sm font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+			>
+				{title}
+			</h3>
 			{description ? (
 				<p className="mt-1 max-w-sm text-xs text-ink-secondary">{description}</p>
 			) : null}

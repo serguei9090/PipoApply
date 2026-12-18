@@ -18,6 +18,7 @@ Core domain layer for the PipoApply Chrome extension. Contains all runtime-agnos
 | [./onboarding/README.md](./onboarding/README.md) | First-run `chrome.runtime.onInstalled` lifecycle handler (`handleExtensionInstalled`) opening the onboarding wizard on fresh installs. |
 | [./permissions/README.md](./permissions/README.md) | Canonical built-in ATS & AI origin registry (`permissions/originRegistry.json`, `permissions/originRegistry.ts`) and dynamic `chrome.scripting` registration for custom sites (`permissions/dynamicScripts.ts`). |
 | [./profile/README.md](./profile/README.md) | Deterministic candidate profile completeness and autofill-readiness scoring (`calculateProfileStrength`). |
+| [./ui/README.md](./ui/README.md) | Plain-language UI display helpers (`getAtsPlatformLabel`, `getFieldKindLabel`, `SUPPORTED_RESUME_FORMATS_TEXT`). |
 
 For end-to-end single-writer queue wiring across UI and background surfaces, see [../features/queue/README.md](../features/queue/README.md) and [../entrypoints/README.md](../entrypoints/README.md).
 
@@ -35,6 +36,7 @@ Each submodule exposes a barrel `index.ts` (or dedicated entry module such as `m
 - `onboarding/installHandler.ts` — `InstallHandlerDeps`, `handleExtensionInstalled`.
 - `permissions/originRegistry.ts` & `permissions/dynamicScripts.ts` — `BUILTIN_ATS_PORTALS`, `REQUIRED_AI_ORIGINS`, `MANIFEST_REQUIRED_HOST_PERMISSIONS`, `isBuiltinAtsHostname`, `isBuiltinAtsUrl`, `normalizeOriginPattern`, `isManifestDeclaredOrigin`, `filterCustomGrantedOrigins`, `buildDynamicScriptId`, `registerCustomOriginScript`, `unregisterCustomOriginScript`, `syncCustomOriginContentScripts`.
 - `profile/profileStrength.ts` — `ProfileStrengthSectionId`, `ProfileStrengthTargetSection`, `ProfileStrengthSection`, `ProfileStrengthResult`, `calculateProfileStrength`.
+- `ui/index.ts` — `SUPPORTED_RESUME_FORMATS_TEXT`, `getAtsPlatformLabel`, `getFieldKindLabel`.
 
 ## Invariants
 

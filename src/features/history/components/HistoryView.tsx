@@ -29,6 +29,7 @@ import {
 	type ResumeVariant,
 } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
+import { getAtsPlatformLabel } from "../../../core/ui";
 import { buildRoleFingerprint, extractJobKey, normalizeCanonicalUrl } from "../utils/historyDedup";
 
 export interface HistoryViewProps {
@@ -52,7 +53,7 @@ const FILTER_OPTIONS = [{ value: "all", label: "All Statuses" }, ...STATUS_OPTIO
 const ATS_PLATFORM_OPTIONS: Array<{ value: AtsPlatform; label: string }> =
 	AtsPlatformSchema.options.map((platform) => ({
 		value: platform,
-		label: platform,
+		label: getAtsPlatformLabel(platform),
 	}));
 
 interface AddJobFormState {
@@ -131,6 +132,7 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 				entry.role.toLowerCase().includes(q) ||
 				entry.canonicalUrl.toLowerCase().includes(q) ||
 				entry.atsPlatform.toLowerCase().includes(q) ||
+				getAtsPlatformLabel(entry.atsPlatform).toLowerCase().includes(q) ||
 				entry.notes.toLowerCase().includes(q) ||
 				variantName.toLowerCase().includes(q)
 			);
@@ -308,10 +310,10 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 		},
 		{
 			key: "ats",
-			header: "ATS",
+			header: "Platform",
 			sortable: true,
-			sortValue: (row) => row.atsPlatform,
-			render: (row) => <Badge variant="neutral">{row.atsPlatform}</Badge>,
+			sortValue: (row) => getAtsPlatformLabel(row.atsPlatform),
+			render: (row) => <Badge variant="neutral">{getAtsPlatformLabel(row.atsPlatform)}</Badge>,
 		},
 		{
 			key: "status",
@@ -410,7 +412,7 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 				<div className="sm:col-span-2">
 					<Input
 						aria-label="Filter application history"
-						placeholder="Filter by company, role, URL, ATS, or notes..."
+						placeholder="Filter by company, role, URL, or platform..."
 						value={query}
 						onChange={(e) => setQuery(e.target.value)}
 					/>
@@ -650,7 +652,7 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 					/>
 					<div className="grid grid-cols-2 gap-3">
 						<Select
-							label="ATS Platform"
+							label="Platform"
 							value={addForm.atsPlatform}
 							options={ATS_PLATFORM_OPTIONS}
 							onChange={(e) =>

@@ -292,7 +292,7 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 
 			expect(container.querySelector("dialog")).toBeNull();
 			expect(writes).toBe(0);
-			expect(container.textContent).toContain("Invalid JSON");
+			expect(container.textContent).toContain("This file could not be read as a PipoApply backup.");
 		});
 	});
 
@@ -483,17 +483,32 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			let clearCalls = 0;
 			const state = makeQueueState(3);
 
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					sendMessage: async (msg: Record<string, unknown>) => {
+						if (msg.type === "QUEUE_GET_STATE") {
+							return { ok: true, state };
+						}
+						if (msg.type === "QUEUE_CLEAR") {
+							clearCalls += 1;
+							return { ok: true, state: QueueStateSchema.parse({}) };
+						}
+						return { ok: false };
+					},
+				},
+				storage: {
+					onChanged: {
+						addListener: () => {},
+						removeListener: () => {},
+					},
+				},
+			};
+
 			root = createRootFn(container);
 			await act(async () => {
-				root?.render(
-					<TabQueueView
-						queueState={state}
-						onClear={() => {
-							clearCalls += 1;
-						}}
-					/>,
-				);
+				root?.render(<TabQueueView />);
 			});
+			await flushMicrotasks();
 
 			await act(async () => {
 				findButtonByText(container, "Clear").click();

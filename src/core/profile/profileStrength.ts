@@ -1,4 +1,5 @@
 import type { CandidateProfile } from "../schema";
+import { SUPPORTED_RESUME_FORMATS_TEXT } from "../ui";
 
 export type ProfileStrengthSectionId =
 	| "contact"
@@ -54,7 +55,7 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 	const workAuthComplete = workAuthMissing.length === 0;
 
 	const hasResume = variants.length > 0;
-	const resumeMissing = hasResume ? [] : ["Upload a PDF or Markdown resume"];
+	const resumeMissing = hasResume ? [] : [`Upload a ${SUPPORTED_RESUME_FORMATS_TEXT} resume`];
 
 	const hasExperienceOrEducation = experience.length > 0 || education.length > 0;
 	const expEduMissing = hasExperienceOrEducation
