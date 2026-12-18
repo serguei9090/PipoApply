@@ -99,6 +99,13 @@ export {
 	readRadioGroupValue,
 } from "./domDistiller";
 export {
+	MAX_SHADOW_DOM_DEPTH,
+	SHADOW_SELECTOR_DELIMITER,
+	buildDeepSelector,
+	queryDeepSelector,
+	queryDeepSelectorAll,
+} from "./domUtils";
+export {
 	type ApplyFieldHighlightsOptions,
 	FIELD_HIGHLIGHT_ATTR,
 	FIELD_HIGHLIGHT_STYLE_ID,
@@ -129,6 +136,7 @@ export {
 	parseProfileDate,
 	type ResumeFilePayload,
 	resolveProfileValue,
+	selectRadioOption,
 	setNativeValue,
 	shouldAutoLogApplication,
 	type TruncatedFieldInfo,

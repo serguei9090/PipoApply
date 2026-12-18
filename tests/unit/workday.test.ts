@@ -499,7 +499,7 @@ describe("Workday listbox dropdown discovery & filling", () => {
 		expect(readComboboxValue(stateBtn)).toBe("Florida");
 	});
 
-	test("non-Workday pages do not classify plain button[aria-haspopup='listbox'] without role='combobox' as form fields", () => {
+	test("non-Workday pages classify button[aria-haspopup='listbox'] as combobox fields", () => {
 		const win = new Window({ url: "https://example.com/jobs/1" });
 		win.document.write(`
 			<form>
@@ -508,7 +508,10 @@ describe("Workday listbox dropdown discovery & filling", () => {
 			</form>
 		`);
 		const summary = distillDom(win.document as unknown as Document, "https://example.com/jobs/1");
-		expect(summary.fields.map((f) => f.id)).toEqual(["email"]);
+		expect(summary.fields.map((f) => ({ id: f.id, kind: f.kind }))).toEqual([
+			{ id: "menu-btn", kind: "combobox" },
+			{ id: "email", kind: "email" },
+		]);
 	});
 });
 

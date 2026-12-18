@@ -17,9 +17,12 @@ import {
 	getFieldMetadataKey,
 	isComboboxElement,
 	isSubmitButtonElement,
+	queryDeepSelector,
+	queryDeepSelectorAll,
 	readFieldValue,
 	resolveHighlightTarget,
 	scoreResumeAgainstJd,
+	selectRadioOption,
 	setFieldHighlight,
 	setNativeValue,
 	shouldAutoLogApplication,
@@ -79,7 +82,7 @@ function sanitizeNumericInputValue(raw: string): string {
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;
 	try {
-		const el = document.querySelector<HTMLElement>(selector);
+		const el = queryDeepSelector<HTMLElement>(document, selector);
 		if (!el) return false;
 		const target = resolveHighlightTarget(el) ?? el;
 		target.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -98,7 +101,7 @@ function focusElementBySelector(selector?: string): boolean {
 async function fillSingleField(selector: string, value: string): Promise<boolean> {
 	let el: HTMLElement | null = null;
 	try {
-		el = document.querySelector<HTMLElement>(selector);
+		el = queryDeepSelector<HTMLElement>(document, selector);
 	} catch {
 		return false;
 	}
@@ -117,10 +120,46 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 		setNativeValue(el, opt.value);
 		return el.value === opt.value;
 	}
+	const role = el.getAttribute("role")?.toLowerCase();
+	if (role === "radiogroup") {
+		return Boolean(selectRadioOption(document, el.getAttribute("name") ?? "", value, el));
+	}
+	if (role === "radio") {
+		const group = el.closest('[role="radiogroup"]');
+		if (group) {
+			return Boolean(selectRadioOption(document, group.getAttribute("name") ?? "", value, group));
+		}
+	}
+	if (role === "checkbox") {
+		const target = value.trim().toLowerCase();
+		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
+			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
+			const isChecked = el.getAttribute("aria-checked") === "true";
+			if (isChecked !== shouldCheck) {
+				el.click();
+			}
+			return (el.getAttribute("aria-checked") === "true") === shouldCheck;
+		}
+		return false;
+	}
 	if (el instanceof HTMLInputElement && el.type === "checkbox") {
 		const target = value.trim().toLowerCase();
 		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
 			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
+			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+			if (yesnoGroup) {
+				const btn =
+					yesnoGroup.querySelector<HTMLElement>(
+						`button[data-option="${shouldCheck ? "yes" : "no"}"]`,
+					) ??
+					Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
+						(b) => (b.textContent ?? "").trim().toLowerCase() === (shouldCheck ? "yes" : "no"),
+					);
+				if (btn) {
+					btn.click();
+					return btn.getAttribute("aria-pressed") === "true" || el.checked === shouldCheck;
+				}
+			}
 			if (el.checked !== shouldCheck) {
 				el.click();
 			}
@@ -139,23 +178,7 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 		return false;
 	}
 	if (el instanceof HTMLInputElement && el.type === "radio") {
-		const target = value.trim().toLowerCase();
-		const group = el.name
-			? Array.from(document.querySelectorAll<HTMLInputElement>(`input[type="radio"]`)).filter(
-					(r) => r.name === el.name,
-				)
-			: [el];
-		for (const input of group) {
-			const labelText =
-				(input.id
-					? document.querySelector(`label[for="${CSS.escape(input.id)}"]`)?.textContent
-					: input.closest("label")?.textContent) ?? input.value;
-			if (labelText.trim().toLowerCase() === target || input.value.toLowerCase() === target) {
-				input.click();
-				return input.checked;
-			}
-		}
-		return false;
+		return Boolean(selectRadioOption(document, el.name, value, el));
 	}
 	if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
 		const inputType = el instanceof HTMLInputElement ? (el.type || "text").toLowerCase() : "";
@@ -252,6 +275,16 @@ export function initContentScript(): void {
 		);
 	};
 
+	const getEventTarget = (event: Event): EventTarget | null => {
+		if (typeof event.composedPath === "function") {
+			const path = event.composedPath();
+			if (path.length > 0 && path[0]) {
+				return path[0];
+			}
+		}
+		return event.target;
+	};
+
 	const findFieldForElement = (el: EventTarget | null): DetectedField | null => {
 		if (!(el instanceof HTMLElement)) return null;
 		if (lastScannedFields.length === 0) {
@@ -263,7 +296,12 @@ export function initContentScript(): void {
 			if (elId && field.id && field.id === elId) return field;
 			if (elName && field.name && field.name === elName) return field;
 			try {
-				if (el.matches(field.selector) || el.closest(field.selector)) {
+				if (field.selector.includes(">>>")) {
+					const resolved = queryDeepSelector(document, field.selector);
+					if (resolved && (resolved === el || resolved.contains(el))) {
+						return field;
+					}
+				} else if (el.matches(field.selector) || el.closest(field.selector)) {
 					return field;
 				}
 			} catch {
@@ -277,7 +315,7 @@ export function initContentScript(): void {
 		let targetEl: Element | null = null;
 		if (field.selector) {
 			try {
-				targetEl = document.querySelector(field.selector);
+				targetEl = queryDeepSelector(document, field.selector);
 			} catch {
 				targetEl = null;
 			}
@@ -448,7 +486,7 @@ export function initContentScript(): void {
 			for (const selector of undoResult.restoredSelectors) {
 				fieldMetadataByKey.delete(selector);
 				try {
-					clearFieldHighlightForElement(document.querySelector(selector));
+					clearFieldHighlightForElement(queryDeepSelector(document, selector));
 				} catch {
 					// Ignore invalid selector
 				}
@@ -515,10 +553,9 @@ export function initContentScript(): void {
 		const listbox = optionEl.closest<HTMLElement>('[role="listbox"]');
 		const listboxId = listbox?.getAttribute("id")?.trim();
 		if (listboxId) {
-			const comboboxes = Array.from(
-				document.querySelectorAll<HTMLElement>(
-					'[role="combobox"], button[aria-haspopup="listbox"]',
-				),
+			const comboboxes = queryDeepSelectorAll<HTMLElement>(
+				document,
+				'[role="combobox"], button[aria-haspopup="listbox"]',
 			);
 			const controlled = comboboxes.find((cb) => {
 				const ids = [
@@ -625,18 +662,21 @@ export function initContentScript(): void {
 			return;
 		}
 		if (!isFilling && event && event.isTrusted) {
+			const eventTarget = getEventTarget(event);
 			if (event.type === "input" || event.type === "change") {
-				clearFieldHighlightForElement(event.target);
-				const field = findFieldForElement(event.target);
+				clearFieldHighlightForElement(eventTarget);
+				const field = findFieldForElement(eventTarget);
 				if (field) {
-					trackUserFieldEdit(field, event.target, false);
+					trackUserFieldEdit(field, eventTarget, false);
 				}
-			} else if (event.type === "click" && event.target instanceof HTMLElement) {
-				if (isSubmitButtonElement(event.target)) {
+			} else if (event.type === "click" && eventTarget instanceof HTMLElement) {
+				if (isSubmitButtonElement(eventTarget)) {
 					flushAutoSaveAnswers();
 				}
-				const optionEl = event.target.closest<HTMLElement>('[role="option"], .select__option');
-				const yesnoGroup = event.target.closest(
+				const optionEl = eventTarget.closest<HTMLElement>(
+					'[role="option"], .select__option, .ant-select-item-option',
+				);
+				const yesnoGroup = eventTarget.closest(
 					'.ashby-application-form-input-yesno, [class*="yesno"]',
 				);
 				const yesnoInput = yesnoGroup?.querySelector<HTMLInputElement>('input[type="checkbox"]');
@@ -651,7 +691,7 @@ export function initContentScript(): void {
 					clearFieldHighlightForElement(yesnoGroup);
 					const field = findFieldForElement(yesnoInput);
 					if (field) trackUserFieldEdit(field, yesnoInput, true);
-				} else if (event.target.closest(".react-datepicker")) {
+				} else if (eventTarget.closest(".react-datepicker")) {
 					const dateField = lastScannedFields.find(
 						(f) => f.kind === "date" || /date/i.test(f.label || f.selector),
 					);
@@ -659,21 +699,28 @@ export function initContentScript(): void {
 						trackUserFieldEdit(dateField, undefined, true);
 						if (dateField.selector) {
 							try {
-								clearFieldHighlightForElement(document.querySelector(dateField.selector));
+								clearFieldHighlightForElement(queryDeepSelector(document, dateField.selector));
 							} catch {
 								// Ignore invalid selector
 							}
 						}
 					}
 				} else {
-					const radioGroup = event.target.closest(
-						".ashby-application-form-input-radio-group, fieldset",
-					);
-					const firstRadio = radioGroup?.querySelector<HTMLInputElement>('input[type="radio"]');
-					if (firstRadio) {
-						clearFieldHighlightForElement(firstRadio);
-						const field = findFieldForElement(firstRadio);
-						if (field) trackUserFieldEdit(field, firstRadio, true);
+					const ariaRadioGroup = eventTarget.closest('[role="radiogroup"]');
+					if (ariaRadioGroup && !ariaRadioGroup.querySelector('input[type="radio"]')) {
+						clearFieldHighlightForElement(ariaRadioGroup);
+						const field = findFieldForElement(ariaRadioGroup);
+						if (field) trackUserFieldEdit(field, ariaRadioGroup, true);
+					} else {
+						const radioGroup = eventTarget.closest(
+							".ashby-application-form-input-radio-group, fieldset",
+						);
+						const firstRadio = radioGroup?.querySelector<HTMLInputElement>('input[type="radio"]');
+						if (firstRadio) {
+							clearFieldHighlightForElement(firstRadio);
+							const field = findFieldForElement(firstRadio);
+							if (field) trackUserFieldEdit(field, firstRadio, true);
+						}
 					}
 				}
 			}
@@ -730,7 +777,7 @@ export function initContentScript(): void {
 		"focusin",
 		(event) => {
 			if (!event.isTrusted) return;
-			const field = findFieldForElement(event.target);
+			const field = findFieldForElement(getEventTarget(event));
 			overlay.setFocusedTextField(field && isTextLikeField(field) ? field : null);
 		},
 		true,
@@ -1201,7 +1248,7 @@ export function initContentScript(): void {
 								setFieldHighlight(document, single.selector, "review");
 							} else {
 								try {
-									clearFieldHighlightForElement(document.querySelector(single.selector));
+									clearFieldHighlightForElement(queryDeepSelector(document, single.selector));
 								} catch {
 									// Ignore invalid selector
 								}
@@ -1220,7 +1267,7 @@ export function initContentScript(): void {
 								}
 							}
 							try {
-								clearFieldHighlightForElement(document.querySelector(single.selector));
+								clearFieldHighlightForElement(queryDeepSelector(document, single.selector));
 							} catch {
 								// Ignore invalid selector
 							}
@@ -1235,7 +1282,7 @@ export function initContentScript(): void {
 				const readMsg = message as ReadFieldValueMessage;
 				let value = "";
 				try {
-					const el = document.querySelector<HTMLElement>(readMsg.selector);
+					const el = queryDeepSelector<HTMLElement>(document, readMsg.selector);
 					value = el
 						? readFieldValue(el, {
 								checkboxFormat: "yesNo",
@@ -1287,7 +1334,7 @@ export function initContentScript(): void {
 				let targetEl: Element | null = null;
 				if (selectorToClear) {
 					try {
-						targetEl = document.querySelector(selectorToClear);
+						targetEl = queryDeepSelector(document, selectorToClear);
 					} catch {
 						targetEl = null;
 					}
