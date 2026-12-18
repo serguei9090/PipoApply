@@ -174,7 +174,7 @@ export function ProfileQuickCopyCard({
 				type="button"
 				aria-expanded={expanded}
 				onClick={() => setExpanded((prev) => !prev)}
-				className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+				className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 			>
 				<div className="flex items-center gap-1.5 min-w-0">
 					<User className="h-3.5 w-3.5 shrink-0 text-brand" />

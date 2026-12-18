@@ -1319,6 +1319,11 @@ export function initContentScript(): void {
 				sendResponse({ ok: true, summary });
 				return false;
 			}
+			case "SHOW_STATUS_NOTICE": {
+				overlay.setStatusNotice(message.message, message.durationMs ?? 4500);
+				sendResponse({ ok: true });
+				return false;
+			}
 			default:
 				return false;
 		}

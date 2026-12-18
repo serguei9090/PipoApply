@@ -301,16 +301,21 @@ export function OnboardingWizard({
 				{STEPS.map((item) => {
 					const isCurrent = step === item.step;
 					const isDone = step > item.step;
+					const isReachable = item.step <= step || (item.step === 2 && step === 1);
 					return (
 						<button
 							key={item.step}
 							type="button"
+							aria-current={isCurrent ? "step" : undefined}
+							disabled={!isReachable}
 							onClick={() => {
-								if (item.step <= step || (item.step === 2 && step === 1)) {
+								if (isReachable) {
 									setStep(item.step);
 								}
 							}}
-							className={`flex items-center gap-3 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+							className={`flex items-center gap-3 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
+								isReachable ? "cursor-pointer" : "cursor-not-allowed opacity-70"
+							} ${
 								isCurrent
 									? "border-brand bg-brand-soft/40 text-ink"
 									: isDone

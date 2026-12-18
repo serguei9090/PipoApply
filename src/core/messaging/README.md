@@ -24,6 +24,7 @@ All exports reside in `protocol.ts`:
   - `protocol.ts:ReadFieldValueMessageSchema` / `ReadFieldValueMessage` (`READ_FIELD_VALUE`)
   - `protocol.ts:ConfirmFieldReviewMessageSchema` / `ConfirmFieldReviewMessage` (`CONFIRM_FIELD_REVIEW`)
   - `protocol.ts:AggregatorRefreshMessageSchema` / `AggregatorRefreshMessage` (`AGGREGATOR_REFRESH`)
+  - `protocol.ts:ShowStatusNoticeMessageSchema` / `ShowStatusNoticeMessage` (`SHOW_STATUS_NOTICE`)
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)
   - `protocol.ts:ResumeFileResponseSchema` / `ResumeFileResponse` (`RESUME_FILE_RESPONSE`)
@@ -51,7 +52,7 @@ All exports reside in `protocol.ts`:
   - `protocol.ts:QueueMarkSubmittedMessageSchema` / `QueueMarkSubmittedMessage` (`QUEUE_MARK_SUBMITTED`)
   - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
-  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 32 message schemas discriminated on `type`.
+  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 33 message schemas discriminated on `type`.
 
 ## Invariants
 

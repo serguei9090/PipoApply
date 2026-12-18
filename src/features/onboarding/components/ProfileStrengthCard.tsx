@@ -117,7 +117,7 @@ export function ProfileStrengthCard({
 								<button
 									type="button"
 									onClick={() => onNavigate(section.targetSection)}
-									className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 py-1 text-[11px] font-medium text-brand hover:bg-brand-soft transition-colors cursor-pointer"
+									className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 py-1 text-[11px] font-medium text-brand hover:bg-brand-soft transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 								>
 									<span>{section.actionLabel}</span>
 									<ArrowRight className="h-3 w-3" />

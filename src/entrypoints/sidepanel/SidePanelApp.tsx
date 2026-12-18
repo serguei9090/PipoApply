@@ -305,6 +305,40 @@ export function SidePanelApp() {
 		variant: ToastVariant;
 	} | null>(null);
 	const [activeTab, setActiveTab] = useState<"autofill" | "profile">("autofill");
+	const autofillTabRef = useRef<HTMLButtonElement | null>(null);
+	const profileTabRef = useRef<HTMLButtonElement | null>(null);
+
+	const handleTabKeyDown = useCallback(
+		(event: React.KeyboardEvent<HTMLButtonElement>) => {
+			const tabs: Array<{
+				id: "autofill" | "profile";
+				ref: React.RefObject<HTMLButtonElement | null>;
+			}> = [
+				{ id: "autofill", ref: autofillTabRef },
+				{ id: "profile", ref: profileTabRef },
+			];
+			const currentIndex = tabs.findIndex((t) => t.id === activeTab);
+			let nextIndex: number | null = null;
+
+			if (event.key === "ArrowRight") {
+				nextIndex = (currentIndex + 1) % tabs.length;
+			} else if (event.key === "ArrowLeft") {
+				nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+			} else if (event.key === "Home") {
+				nextIndex = 0;
+			} else if (event.key === "End") {
+				nextIndex = tabs.length - 1;
+			}
+
+			if (nextIndex === null) return;
+			event.preventDefault();
+			const target = tabs[nextIndex];
+			if (!target) return;
+			setActiveTab(target.id);
+			target.ref.current?.focus();
+		},
+		[activeTab],
+	);
 
 	const updateScan = useCallback((next: FrameScanSummary | null) => {
 		scanRef.current = next;
@@ -575,11 +609,36 @@ export function SidePanelApp() {
 		if (typeof chrome.runtime?.connect === "function") {
 			try {
 				sidePanelPort = chrome.runtime.connect({ name: "pipoapply-sidepanel" });
-				sidePanelPort.onMessage.addListener((msg: { type?: string }) => {
+				sidePanelPort.onMessage.addListener((msg: { type?: string; message?: string }) => {
 					if (msg?.type === "CLOSE_SIDEPANEL") {
 						window.close();
+					} else if (msg?.type === "COMMAND_ERROR" && typeof msg.message === "string") {
+						setToast({ message: msg.message, variant: "danger" });
 					}
 				});
+
+				const registerWindowId = async () => {
+					try {
+						let windowId: number | undefined;
+						if (typeof chrome.windows?.getCurrent === "function") {
+							const currentWindow = await chrome.windows.getCurrent();
+							windowId = currentWindow?.id;
+						}
+						if (typeof windowId !== "number" && typeof chrome.tabs?.query === "function") {
+							const [activeTabInfo] = await chrome.tabs.query({
+								active: true,
+								currentWindow: true,
+							});
+							windowId = activeTabInfo?.windowId;
+						}
+						if (typeof windowId === "number") {
+							sidePanelPort?.postMessage({ type: "REGISTER_SIDEPANEL", windowId });
+						}
+					} catch {
+						// Ignore if window lookup is unavailable.
+					}
+				};
+				void registerWindowId();
 			} catch {
 				sidePanelPort = null;
 			}
@@ -1146,11 +1205,16 @@ export function SidePanelApp() {
 					className="grid grid-cols-2 gap-1 rounded-[var(--radius-md)] bg-subtle p-1"
 				>
 					<button
+						ref={autofillTabRef}
+						id="sidepanel-tab-autofill"
 						type="button"
 						role="tab"
 						aria-selected={activeTab === "autofill"}
+						aria-controls="sidepanel-panel-autofill"
+						tabIndex={activeTab === "autofill" ? 0 : -1}
 						onClick={() => setActiveTab("autofill")}
-						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
+						onKeyDown={handleTabKeyDown}
+						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
 							activeTab === "autofill"
 								? "bg-surface text-ink shadow-[var(--shadow-sm)]"
 								: "text-ink-muted hover:text-ink"
@@ -1159,11 +1223,16 @@ export function SidePanelApp() {
 						Autofill
 					</button>
 					<button
+						ref={profileTabRef}
+						id="sidepanel-tab-profile"
 						type="button"
 						role="tab"
 						aria-selected={activeTab === "profile"}
+						aria-controls="sidepanel-panel-profile"
+						tabIndex={activeTab === "profile" ? 0 : -1}
 						onClick={() => setActiveTab("profile")}
-						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
+						onKeyDown={handleTabKeyDown}
+						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
 							activeTab === "profile"
 								? "bg-surface text-ink shadow-[var(--shadow-sm)]"
 								: "text-ink-muted hover:text-ink"
@@ -1180,17 +1249,24 @@ export function SidePanelApp() {
 				) : null}
 
 				{activeTab === "profile" ? (
-					<QuickCopyProfileTab
-						profile={profile}
-						activeVariant={activeVariant}
-						onOpenDashboard={handleOpenDashboard}
-						onCopied={(label) => setToast({ message: `Copied ${label}.`, variant: "success" })}
-						onCopyError={() =>
-							setToast({ message: "Could not copy to clipboard.", variant: "danger" })
-						}
-					/>
+					<div role="tabpanel" id="sidepanel-panel-profile" aria-labelledby="sidepanel-tab-profile">
+						<QuickCopyProfileTab
+							profile={profile}
+							activeVariant={activeVariant}
+							onOpenDashboard={handleOpenDashboard}
+							onCopied={(label) => setToast({ message: `Copied ${label}.`, variant: "success" })}
+							onCopyError={() =>
+								setToast({ message: "Could not copy to clipboard.", variant: "danger" })
+							}
+						/>
+					</div>
 				) : (
-					<>
+					<div
+						role="tabpanel"
+						id="sidepanel-panel-autofill"
+						aria-labelledby="sidepanel-tab-autofill"
+						className="space-y-3"
+					>
 						<Card padding="sm">
 							<div className="flex items-start justify-between gap-2">
 								<div className="min-w-0">
@@ -1315,7 +1391,7 @@ export function SidePanelApp() {
 															type="button"
 															aria-expanded={keywordsExpanded}
 															onClick={() => setKeywordsExpanded((prev) => !prev)}
-															className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-subtle hover:text-ink cursor-pointer"
+															className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 														>
 															<span>Keywords</span>
 															{keywordsExpanded ? (
@@ -1438,7 +1514,7 @@ export function SidePanelApp() {
 											<button
 												type="button"
 												onClick={() => handleOpenDashboard("profile")}
-												className="text-xs font-medium text-ink-muted underline underline-offset-2 hover:text-brand transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+												className="text-xs font-medium text-ink-muted underline underline-offset-2 hover:text-brand transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
 											>
 												Enter profile manually
 											</button>
@@ -1546,6 +1622,12 @@ export function SidePanelApp() {
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
+									<p className="text-center text-[11px] text-ink-muted">
+										Shortcut:{" "}
+										<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
+											Alt+Shift+F
+										</kbd>
+									</p>
 									{isBlockedByGate && !emptyProfile && canFillProfile ? (
 										<p className="text-center text-[11px] text-ink-muted">
 											Resolve the security check or use Fill Anyway above.
@@ -1561,7 +1643,7 @@ export function SidePanelApp() {
 											<button
 												type="button"
 												onClick={() => handleOpenDashboard("onboarding")}
-												className="font-medium text-brand underline cursor-pointer"
+												className="rounded font-medium text-brand underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 											>
 												Setup Wizard
 											</button>{" "}
@@ -1603,24 +1685,32 @@ export function SidePanelApp() {
 							}
 							onOpenProfile={() => handleOpenDashboard("profile")}
 						/>
-					</>
+					</div>
 				)}
 			</main>
 
-			<footer className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2.5">
-				<div className="flex items-center gap-2">
-					<span className="text-xs text-ink-muted">Status:</span>
-					<StatusPill status={currentStatus} />
+			<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
+				<div className="flex items-center justify-between gap-2">
+					<div className="flex items-center gap-2">
+						<span className="text-xs text-ink-muted">Status:</span>
+						<StatusPill status={currentStatus} />
+					</div>
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={!tabUrl || !isSupportedWebUrl(tabUrl) || currentStatus === "submitted"}
+						leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
+						onClick={handleMarkSubmitted}
+					>
+						Mark Submitted
+					</Button>
 				</div>
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={!tabUrl || !isSupportedWebUrl(tabUrl) || currentStatus === "submitted"}
-					leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
-					onClick={handleMarkSubmitted}
-				>
-					Mark Submitted
-				</Button>
+				<p className="text-[11px] text-ink-muted">
+					Toggle panel:{" "}
+					<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
+						Alt+Shift+P
+					</kbd>
+				</p>
 			</footer>
 		</div>
 	);

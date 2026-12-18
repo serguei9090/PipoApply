@@ -1,11 +1,12 @@
 /// <reference types="vite/client" />
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import type { DetectedField, ThemeMode } from "../core/schema";
 import tokensCss from "../styles/tokens.css";
 import overlayCss from "./overlay.css";
 
 export const OVERLAY_HOST_ID = "pipoapply-overlay-host";
+const OVERLAY_ACTIONS_ID = "pipo-pill-actions";
 
 export interface OverlayResumeVariant {
 	id: string;
@@ -114,6 +115,39 @@ function formatPillLabel(state: OverlayState, attentionCount: number): string {
 	return `PipoApply: ${state.totalCount} fields ready`;
 }
 
+function formatLiveAnnouncement(state: OverlayState, attentionCount: number): string {
+	if (state.filling) {
+		const total = state.totalCount;
+		return total > 0
+			? `PipoApply: Autofill started (${total} fields)`
+			: "PipoApply: Autofill started";
+	}
+	if (state.statusNotice) {
+		return `PipoApply: ${state.statusNotice}`;
+	}
+	if (state.hasLoginWall && state.hasCaptcha) {
+		return "PipoApply: Sign in & verify to start";
+	}
+	if (state.hasLoginWall) {
+		return "PipoApply: Sign in to start";
+	}
+	if (state.hasCaptcha) {
+		return `PipoApply: CAPTCHA detected (${state.filledCount}/${state.totalCount} filled)`;
+	}
+	if (state.filledCount > 0) {
+		if (attentionCount > 0) {
+			return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
+		}
+		const statusParts: string[] = [];
+		if (state.truncatedCount > 0) {
+			statusParts.push(`${state.truncatedCount} truncated`);
+		}
+		const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
+		return `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
+	}
+	return "";
+}
+
 function OverlayView({
 	state,
 	callbacks,
@@ -133,6 +167,22 @@ function OverlayView({
 	const [draftNote, setDraftNote] = useState<string | null>(null);
 	const [undoing, setUndoing] = useState(false);
 	const [undoingSaveToast, setUndoingSaveToast] = useState(false);
+	const toggleButtonRef = useRef<HTMLButtonElement | null>(null);
+
+	useEffect(() => {
+		if (!expanded || typeof document === "undefined") return;
+		const handleDocumentKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			event.stopPropagation();
+			setExpanded(false);
+			toggleButtonRef.current?.focus();
+		};
+		document.addEventListener("keydown", handleDocumentKeyDown);
+		return () => {
+			document.removeEventListener("keydown", handleDocumentKeyDown);
+		};
+	}, [expanded]);
 
 	const requiredMissing = state.missingFields.filter((f) => f.required);
 	const attentionList = [...state.uncertainFields, ...requiredMissing];
@@ -189,20 +239,32 @@ function OverlayView({
 
 	const showAskPipo = Boolean(state.focusedTextField && callbacks.onAskAiDraft && !state.filling);
 	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
-	const showPill = state.visible && state.totalCount > 0;
+	const showPill = state.visible && (state.totalCount > 0 || Boolean(state.statusNotice));
 	const showSaveToast = Boolean(state.saveToast);
 	const pillLabel = formatPillLabel(state, attentionCount);
+	const liveAnnouncement = formatLiveAnnouncement(state, attentionCount);
 
 	if (!showPill && !showSaveToast) {
 		return null;
 	}
 
 	return (
-		<section className="pipo-pill-container" aria-label="PipoApply status">
+		<section
+			className="pipo-pill-container"
+			aria-label="PipoApply status"
+			onKeyDown={(e) => {
+				if (expanded && e.key === "Escape") {
+					e.preventDefault();
+					e.stopPropagation();
+					setExpanded(false);
+					toggleButtonRef.current?.focus();
+				}
+			}}
+		>
 			{showPill ? (
 				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" ensures consistent live-region announcements across ATs
 				<div role="status" aria-live="polite" aria-atomic="true" className="pipo-sr-only">
-					{pillLabel}
+					{liveAnnouncement}
 				</div>
 			) : null}
 			{state.saveToast ? (
@@ -239,7 +301,7 @@ function OverlayView({
 			{showPill ? (
 				<>
 					{expanded || showAskPipo ? (
-						<div className="pipo-pill-actions">
+						<div id={OVERLAY_ACTIONS_ID} className="pipo-pill-actions">
 							{expanded && callbacks.onSelectVariant ? (
 								<select
 									className="pipo-select"
@@ -338,6 +400,7 @@ function OverlayView({
 
 					<div className="pipo-pill">
 						<button
+							ref={toggleButtonRef}
 							type="button"
 							className="pipo-pill-status"
 							onClick={(e) => {
@@ -345,6 +408,7 @@ function OverlayView({
 								setExpanded((prev) => !prev);
 							}}
 							aria-expanded={expanded}
+							aria-controls={OVERLAY_ACTIONS_ID}
 						>
 							<span
 								className={`pipo-dot ${
@@ -606,14 +670,24 @@ export class ContentOverlayController {
 			window.clearTimeout(this.noticeTimer);
 			this.noticeTimer = null;
 		}
-		this.state = { ...this.state, statusNotice: message };
+		const shouldShowForNotice = Boolean(message) && this.enabled;
+		const shouldStayVisible = this.enabled && !this.dismissed && this.state.totalCount > 0;
+		this.state = {
+			...this.state,
+			statusNotice: message,
+			visible: shouldShowForNotice || shouldStayVisible,
+		};
+		if (shouldShowForNotice) {
+			this.mount();
+		}
 		if (this.host) {
 			this.render();
 		}
 		if (message && durationMs > 0) {
 			this.noticeTimer = window.setTimeout(() => {
 				this.noticeTimer = null;
-				this.state = { ...this.state, statusNotice: null };
+				const keepVisible = this.enabled && !this.dismissed && this.state.totalCount > 0;
+				this.state = { ...this.state, statusNotice: null, visible: keepVisible };
 				if (this.host) {
 					this.render();
 				}

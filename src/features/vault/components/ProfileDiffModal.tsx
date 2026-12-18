@@ -88,7 +88,7 @@ export function ProfileDiffView({
 					<button
 						type="button"
 						onClick={onKeepCurrent}
-						className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer"
+						className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 					>
 						<ArrowLeft className="h-3.5 w-3.5" />
 						{backLabel}
