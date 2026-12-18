@@ -417,6 +417,9 @@ describe("promptBuilders", () => {
 				fullName: "Ada Lovelace",
 				email: "ada@example.com",
 				phone: "",
+				phoneCountryCode: "",
+				pronouns: "",
+				streetAddress: "",
 				location: "Miami, FL",
 				city: "Miami",
 				state: "FL",
@@ -429,6 +432,7 @@ describe("promptBuilders", () => {
 			},
 			eeo: {
 				gender: "SENTINEL_GENDER_VALUE",
+				hispanicLatino: "SENTINEL_HISPANIC_VALUE",
 				raceEthnicity: "SENTINEL_RACE_VALUE",
 				veteranStatus: "SENTINEL_VETERAN_VALUE",
 				disabilityStatus: "SENTINEL_DISABILITY_VALUE",
@@ -454,10 +458,12 @@ describe("promptBuilders", () => {
 		expect(combined).toContain("300 characters");
 		expect(combined).toContain("Snowflake");
 		expect(combined).not.toContain("SENTINEL_GENDER_VALUE");
+		expect(combined).not.toContain("SENTINEL_HISPANIC_VALUE");
 		expect(combined).not.toContain("SENTINEL_RACE_VALUE");
 		expect(combined).not.toContain("SENTINEL_VETERAN_VALUE");
 		expect(combined).not.toContain("SENTINEL_DISABILITY_VALUE");
 		expect(combined).not.toContain("SENTINEL_ORIENTATION_VALUE");
+		expect(combined).not.toContain("hispanicLatino");
 		expect(combined).not.toContain("raceEthnicity");
 		expect(combined).not.toContain("veteranStatus");
 	});

@@ -249,6 +249,7 @@ describe("transient fill undo snapshots", () => {
 		for (const opt of Array.from(win.document.querySelectorAll('[role="option"]'))) {
 			opt.addEventListener("click", () => {
 				combo.value = opt.textContent?.trim() ?? "";
+				opt.setAttribute("aria-selected", "true");
 			});
 		}
 
@@ -418,6 +419,7 @@ function setupOverlaySecurityDom(html = ""): {
 		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
 		window: globalThis.window,
 		document: globalThis.document,
+		Element: globalThis.Element,
 		HTMLElement: globalThis.HTMLElement,
 		HTMLInputElement: globalThis.HTMLInputElement,
 		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
@@ -436,6 +438,7 @@ function setupOverlaySecurityDom(html = ""): {
 		IS_REACT_ACT_ENVIRONMENT: true,
 		window: win,
 		document: win.document,
+		Element: win.Element,
 		HTMLElement: win.HTMLElement,
 		HTMLInputElement: win.HTMLInputElement,
 		HTMLTextAreaElement: win.HTMLTextAreaElement,
@@ -458,6 +461,7 @@ function setupOverlaySecurityDom(html = ""): {
 		win,
 		getClosedShadowRoot: (host) => (host ? (capturedShadows.get(host) ?? null) : null),
 		cleanup: () => {
+			void win.happyDOM.abort();
 			Object.assign(globalThis, prev);
 		},
 	};
@@ -750,5 +754,239 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 
 		await new Promise((r) => setTimeout(r, 320));
 		expect(globalThis.window).toBeUndefined();
+	});
+
+	test("scrollToFirstMissing scrolls the visible wrapper for hidden file inputs", async () => {
+		const { document } = createFormDoc(`
+			<form>
+				<div id="resume-wrapper" class="field">
+					<label for="resume">Resume *</label>
+					<input id="resume" name="resume" type="file" style="display:none" required />
+				</div>
+			</form>
+		`);
+		const wrapper = document.getElementById("resume-wrapper") as HTMLElement;
+		const hiddenInput = document.getElementById("resume") as HTMLInputElement;
+		const scrolledIds: string[] = [];
+		wrapper.scrollIntoView = () => {
+			scrolledIds.push(wrapper.id);
+		};
+		hiddenInput.scrollIntoView = () => {
+			scrolledIds.push(hiddenInput.id);
+		};
+
+		const result = await fillForm(document, "https://boards.greenhouse.io/acme/jobs/42", {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.missingFields.map((f) => f.id)).toContain("resume");
+		expect(scrolledIds).toEqual(["resume-wrapper"]);
+	});
+
+	test("tracks rapid multi-field edits, combobox option clicks, fillSingleField readback/highlights, hidden file focus, and hides overlay on 0-field pages", async () => {
+		const { cleanup, getClosedShadowRoot } = setupOverlaySecurityDom(`
+			<form id="app-form">
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+
+				<label for="last_name">Last Name *</label>
+				<input id="last_name" name="last_name" type="text" required />
+
+				<label for="start_date">Start Date</label>
+				<input id="start_date" name="start_date" type="date" />
+
+				<div class="select__container" id="country-wrap">
+					<div class="select__control" id="country-control">
+						<div class="select__single-value" id="country-val"></div>
+						<label for="country-combo">Country</label>
+						<input id="country-combo" role="combobox" aria-controls="country-list" />
+					</div>
+					<div id="country-list" role="listbox">
+						<div id="opt-ca" role="option" class="select__option">Canada</div>
+					</div>
+				</div>
+
+				<div id="file-wrap" class="field">
+					<label for="resume">Resume *</label>
+					<input id="resume" name="resume" type="file" style="display:none" required />
+				</div>
+			</form>
+		`);
+		overlaySecurityCleanup = cleanup;
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: true }));
+		await localStore.setProfile(makeProfile());
+
+		let messageListener:
+			| ((
+					message: unknown,
+					sender: unknown,
+					sendResponse: (resp: unknown) => void,
+			  ) => boolean | undefined)
+			| null = null;
+		const sentMessages: unknown[] = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async (msg: unknown) => {
+					sentMessages.push(msg);
+					return { ok: true, frameId: 0 };
+				},
+				onMessage: {
+					addListener: (fn: typeof messageListener) => {
+						messageListener = fn;
+					},
+					removeListener: () => {},
+				},
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+		await act(async () => {
+			initContentScript();
+			for (let i = 0; i < 6; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		const dispatchMessage = async (msg: unknown): Promise<unknown> =>
+			new Promise((resolve) => {
+				if (!messageListener) {
+					resolve(undefined);
+					return;
+				}
+				messageListener(msg, {}, (resp) => resolve(resp));
+			});
+
+		// 1. Mark two fields as needsReview via FILL_SINGLE_FIELD (AI), then rapidly edit both within 450ms
+		const firstResp = (await dispatchMessage({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#first_name",
+			value: "AI First",
+			fillSource: "ai",
+			needsReview: true,
+		})) as { ok?: boolean };
+		expect(firstResp.ok).toBe(true);
+		expect(document.getElementById("first_name")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe(
+			"review",
+		);
+
+		const lastResp = (await dispatchMessage({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#last_name",
+			value: "AI Last",
+			fillSource: "ai",
+			needsReview: true,
+		})) as { ok?: boolean };
+		expect(lastResp.ok).toBe(true);
+		expect(document.getElementById("last_name")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+
+		// Rapid trusted manual edits to both fields within the 450ms debounce window
+		const firstInput = document.getElementById("first_name") as HTMLInputElement;
+		const lastInput = document.getElementById("last_name") as HTMLInputElement;
+		firstInput.value = "Manual First";
+		const ev1 = new Event("input", { bubbles: true });
+		Object.defineProperty(ev1, "isTrusted", { value: true });
+		firstInput.dispatchEvent(ev1);
+
+		lastInput.value = "Manual Last";
+		const ev2 = new Event("input", { bubbles: true });
+		Object.defineProperty(ev2, "isTrusted", { value: true });
+		lastInput.dispatchEvent(ev2);
+
+		// Wait for 450ms debounce push
+		await new Promise((r) => setTimeout(r, 520));
+
+		const scanAfterRapidEdits = [...sentMessages]
+			.reverse()
+			.find((m) => (m as { type?: string }).type === "SCAN_RESULT") as
+			| {
+					editedFieldId?: string;
+					summary: { fields: Array<{ id: string; reviewStatus?: string; needsReview?: boolean }> };
+			  }
+			| undefined;
+		expect(scanAfterRapidEdits).toBeDefined();
+		const firstScanned = scanAfterRapidEdits?.summary.fields.find((f) => f.id === "first_name");
+		const lastScanned = scanAfterRapidEdits?.summary.fields.find((f) => f.id === "last_name");
+		expect(firstScanned?.reviewStatus).toBe("confirmed");
+		expect(firstScanned?.needsReview).toBe(false);
+		expect(lastScanned?.reviewStatus).toBe("confirmed");
+		expect(lastScanned?.needsReview).toBe(false);
+		expect(scanAfterRapidEdits?.editedFieldId).toBeDefined();
+
+		// 2. Trusted click on [role="option"] clears combobox highlight and confirms metadata
+		const countryControl = document.getElementById("country-control") as HTMLElement;
+		countryControl.setAttribute(FIELD_HIGHLIGHT_ATTR, "missing");
+		const optCa = document.getElementById("opt-ca") as HTMLElement;
+		optCa.addEventListener("click", () => {
+			const valEl = document.getElementById("country-val");
+			if (valEl) valEl.textContent = "Canada";
+		});
+		dispatchTrustedMouseEvent(optCa, "click");
+		expect(countryControl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+
+		// 3. FILL_SINGLE_FIELD verifies readback (rejects invalid date) and clears stale highlight on non-review synthetic fill
+		const badDateResp = (await dispatchMessage({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#start_date",
+			value: "2 weeks",
+		})) as { ok?: boolean };
+		expect(badDateResp.ok).toBe(false);
+
+		firstInput.setAttribute(FIELD_HIGHLIGHT_ATTR, "missing");
+		const goodManualResp = (await dispatchMessage({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#first_name",
+			value: "Updated Name",
+		})) as { ok?: boolean };
+		expect(goodManualResp.ok).toBe(true);
+		expect(firstInput.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+
+		// 4. FOCUS_FIELD on hidden file input scrolls and focuses its visible wrapper
+		const fileWrap = document.getElementById("file-wrap") as HTMLElement;
+		const resumeInput = document.getElementById("resume") as HTMLInputElement;
+		const focusedTargets: string[] = [];
+		const scrolledTargets: string[] = [];
+		fileWrap.scrollIntoView = () => scrolledTargets.push(fileWrap.id);
+		fileWrap.focus = () => focusedTargets.push(fileWrap.id);
+		resumeInput.scrollIntoView = () => scrolledTargets.push(resumeInput.id);
+		resumeInput.focus = () => focusedTargets.push(resumeInput.id);
+
+		const focusResp = (await dispatchMessage({
+			type: "FOCUS_FIELD",
+			fieldId: "resume",
+			selector: "#resume",
+		})) as { ok?: boolean };
+		expect(focusResp.ok).toBe(true);
+		expect(scrolledTargets).toEqual(["file-wrap"]);
+		expect(focusedTargets).toEqual(["file-wrap"]);
+
+		// 5. Removing all form fields hides the overlay pill instead of leaving it stuck visible
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow?.querySelector(".pipo-pill-status")).not.toBeNull();
+
+		document.getElementById("app-form")?.remove();
+		await act(async () => {
+			await dispatchMessage({
+				type: "FILL_SINGLE_FIELD",
+				selector: "#nonexistent",
+				value: "x",
+			});
+		});
+		expect(shadow?.querySelector(".pipo-pill-status")).toBeNull();
 	});
 });

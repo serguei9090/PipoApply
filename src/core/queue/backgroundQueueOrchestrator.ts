@@ -144,6 +144,10 @@ function collectNeedsUserCheckReason(message: FillCompleteMessage): string | nul
 	return reasons.length > 0 ? reasons.join("; ") : null;
 }
 
+function isBlockingGateSummary(summary: ScanResultMessage["summary"]): boolean {
+	return summary.gateSeverity === "blocking" || summary.hasCaptcha || summary.hasLoginWall;
+}
+
 function getDefaultGetTab():
 	| ((tabId: number) => Promise<{ id?: number; status?: string } | undefined>)
 	| undefined {
@@ -250,8 +254,7 @@ export function createBackgroundQueueOrchestrator(
 			let attempt = 0;
 
 			while (
-				!scanResult.summary.hasCaptcha &&
-				!scanResult.summary.hasLoginWall &&
+				!isBlockingGateSummary(scanResult.summary) &&
 				scanResult.summary.fieldCount === 0 &&
 				attempt < maxScanRetries
 			) {
@@ -270,7 +273,7 @@ export function createBackgroundQueueOrchestrator(
 			}
 
 			const { summary } = scanResult;
-			if (summary.hasCaptcha || summary.hasLoginWall) {
+			if (isBlockingGateSummary(summary)) {
 				const nextState = await engine.markTabNeedsUserCheck(
 					tabId,
 					summary.hasLoginWall && !summary.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",

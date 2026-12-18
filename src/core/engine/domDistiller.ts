@@ -3,6 +3,7 @@ import {
 	type FieldKind,
 	type FrameScanSummary,
 	FrameScanSummarySchema,
+	type GateSeverity,
 } from "../schema";
 import { ashbyAdapter } from "./adapters/ashby";
 import { bamboohrAdapter } from "./adapters/bamboohr";
@@ -53,44 +54,256 @@ export { normalizeLabel };
 export interface GateDetectionResult {
 	hasCaptcha: boolean;
 	hasLoginWall: boolean;
+	gateSeverity: GateSeverity;
 	reasons: string[];
 }
 
-export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
-	const reasons: string[] = [];
+const APPLICATION_FIELD_HINT_RE =
+	/\b(first[\s_-]*name|last[\s_-]*name|full[\s_-]*name|phone|mobile|resume|cv|linkedin|portfolio|cover[\s_-]*letter|address|city|salary|compensation)\b/i;
 
-	// CAPTCHA & Turnstile detection
-	if (
-		doc.querySelector('iframe[src*="recaptcha"], .g-recaptcha, [data-sitekey][class*="recaptcha"]')
-	) {
-		reasons.push("recaptcha");
-	}
-	if (doc.querySelector('iframe[src*="hcaptcha"], .h-captcha')) {
-		reasons.push("hcaptcha");
-	}
-	if (
-		doc.querySelector(
-			'iframe[src*="challenges.cloudflare.com"], .cf-turnstile, input[name="cf-turnstile-response"]',
-		)
-	) {
-		reasons.push("turnstile");
-	}
+const OTP_FIELD_HINT_RE =
+	/\b(otp|one[\s_-]*time|verification[\s_-]*code|passcode|security[\s_-]*code|magic[\s_-]*link|auth[\s_-]*code)\b/i;
 
-	const hasCaptcha = reasons.length > 0;
+const PASSWORDLESS_TEXT_RE =
+	/\b(verification\s+code|one[- ]time\s+(?:code|passcode|password)|enter\s+(?:the\s+)?(?:\d+[- ]digit\s+)?code|send\s+(?:me\s+)?(?:a\s+)?(?:sign[- ]in|log[- ]in|login|verification|magic)\s+(?:code|link)|email\s+(?:me\s+)?a\s+(?:sign[- ]in|log[- ]in|login)\s+link|check\s+your\s+email\s+for\s+(?:a\s+)?(?:code|link))\b/i;
 
-	// Login wall detection: password input without application fields (e.g., no file/resume/name)
-	let hasLoginWall = false;
-	const hasPasswordInput = Boolean(doc.querySelector('input[type="password"]'));
-	const hasFileInput = Boolean(doc.querySelector('input[type="file"]'));
-	if (hasPasswordInput && !hasFileInput) {
-		const bodyText = (doc.body?.textContent ?? "").toLowerCase();
-		if (/\b(sign\s*in|log\s*in|create\s+an\s+account|password)\b/.test(bodyText)) {
-			hasLoginWall = true;
-			reasons.push("login_wall");
+const SSO_BUTTON_RE =
+	/\b(?:(?:sign\s*in|log\s*in|continue)\s+with\s+(?:google|linkedin|microsoft|apple|okta|sso|github)|single\s+sign[- ]on)\b/i;
+
+const LOGIN_COPY_RE = /\b(sign\s*in|log\s*in|create\s+an\s+account|password|authenticate|sso)\b/i;
+
+function isGateElementVisible(el: Element): boolean {
+	if (el.tagName.toLowerCase() === "input" && el.getAttribute("type")?.toLowerCase() === "hidden") {
+		return false;
+	}
+	return isElementVisible(el);
+}
+
+function isInvisibleRecaptcha(el: Element): boolean {
+	if (el.classList.contains("grecaptcha-badge") || el.closest(".grecaptcha-badge")) {
+		return true;
+	}
+	if (el.getAttribute("data-size")?.toLowerCase() === "invisible") {
+		return true;
+	}
+	if (el.tagName.toLowerCase() === "iframe") {
+		const src = el.getAttribute("src") ?? "";
+		if (/size=invisible/i.test(src)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function extractVisibleGateText(root: Element | null): string {
+	if (!root) return "";
+	const chunks: string[] = [];
+	const walk = (node: Node) => {
+		if (node.nodeType === 3) {
+			const text = node.textContent?.trim();
+			if (text) chunks.push(text);
+			return;
+		}
+		if (node.nodeType !== 1) return;
+		const el = node as Element;
+		const tag = el.tagName.toUpperCase();
+		if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") {
+			return;
+		}
+		if (!isElementVisible(el, { checkAncestors: false })) {
+			return;
+		}
+		for (const child of Array.from(el.childNodes)) {
+			walk(child);
+		}
+	};
+	walk(root);
+	return chunks.join(" ");
+}
+
+function isOtpLikeInput(el: Element): boolean {
+	if (el.getAttribute("autocomplete")?.toLowerCase() === "one-time-code") {
+		return true;
+	}
+	const maxLength = el.getAttribute("maxlength");
+	if (maxLength === "1") {
+		return true;
+	}
+	const hint = `${el.getAttribute("name") ?? ""} ${el.getAttribute("id") ?? ""} ${el.getAttribute("placeholder") ?? ""} ${el.getAttribute("aria-label") ?? ""}`;
+	return OTP_FIELD_HINT_RE.test(hint);
+}
+
+function hasVisibleApplicationFields(doc: Document): boolean {
+	const controls = Array.from(doc.querySelectorAll("input, textarea, select"));
+	let nonOtpVisibleInputs = 0;
+
+	for (const el of controls) {
+		if (el.hasAttribute("disabled")) continue;
+		const tag = el.tagName.toLowerCase();
+		const type = (el.getAttribute("type") ?? "text").toLowerCase();
+		if (
+			tag === "input" &&
+			(type === "hidden" ||
+				type === "submit" ||
+				type === "button" ||
+				type === "reset" ||
+				type === "checkbox" ||
+				type === "radio" ||
+				type === "password" ||
+				type === "file")
+		) {
+			continue;
+		}
+		if (!isGateElementVisible(el)) continue;
+
+		if (tag === "textarea" || tag === "select" || type === "tel") {
+			return true;
+		}
+		const hint = `${el.getAttribute("name") ?? ""} ${el.getAttribute("id") ?? ""} ${el.getAttribute("placeholder") ?? ""} ${el.getAttribute("aria-label") ?? ""}`;
+		if (APPLICATION_FIELD_HINT_RE.test(hint)) {
+			return true;
+		}
+		if (!isOtpLikeInput(el)) {
+			nonOtpVisibleInputs += 1;
 		}
 	}
 
-	return { hasCaptcha, hasLoginWall, reasons };
+	return nonOtpVisibleInputs > 2;
+}
+
+export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
+	const blockingReasons: string[] = [];
+	const advisoryReasons: string[] = [];
+
+	// reCAPTCHA detection (visible interactive = blocking; invisible / badge = advisory)
+	const recaptchaEls = Array.from(
+		doc.querySelectorAll(
+			'iframe[src*="recaptcha"], .g-recaptcha, [data-sitekey][class*="recaptcha"], .grecaptcha-badge',
+		),
+	);
+	let hasBlockingRecaptcha = false;
+	let hasAdvisoryRecaptcha = false;
+	for (const el of recaptchaEls) {
+		if (isInvisibleRecaptcha(el)) {
+			hasAdvisoryRecaptcha = true;
+		} else if (isGateElementVisible(el)) {
+			hasBlockingRecaptcha = true;
+		}
+	}
+	if (hasBlockingRecaptcha) {
+		blockingReasons.push("recaptcha");
+	} else if (hasAdvisoryRecaptcha) {
+		advisoryReasons.push("recaptcha_invisible");
+	}
+
+	// hCaptcha detection
+	const hcaptchaEls = Array.from(doc.querySelectorAll('iframe[src*="hcaptcha"], .h-captcha'));
+	let hasBlockingHcaptcha = false;
+	let hasAdvisoryHcaptcha = false;
+	for (const el of hcaptchaEls) {
+		if (el.getAttribute("data-size")?.toLowerCase() === "invisible") {
+			hasAdvisoryHcaptcha = true;
+		} else if (isGateElementVisible(el)) {
+			hasBlockingHcaptcha = true;
+		}
+	}
+	if (hasBlockingHcaptcha) {
+		blockingReasons.push("hcaptcha");
+	} else if (hasAdvisoryHcaptcha) {
+		advisoryReasons.push("hcaptcha_invisible");
+	}
+
+	// Cloudflare Turnstile detection
+	const turnstileWidgetEls = Array.from(
+		doc.querySelectorAll('iframe[src*="challenges.cloudflare.com"], .cf-turnstile'),
+	);
+	let hasBlockingTurnstile = false;
+	let hasAdvisoryTurnstile = false;
+	for (const el of turnstileWidgetEls) {
+		if (el.getAttribute("data-size")?.toLowerCase() === "invisible") {
+			hasAdvisoryTurnstile = true;
+		} else if (isGateElementVisible(el)) {
+			hasBlockingTurnstile = true;
+		}
+	}
+	if (!hasBlockingTurnstile && doc.querySelector('input[name="cf-turnstile-response"]')) {
+		hasAdvisoryTurnstile = true;
+	}
+	if (hasBlockingTurnstile) {
+		blockingReasons.push("turnstile");
+	} else if (hasAdvisoryTurnstile) {
+		advisoryReasons.push("turnstile_invisible");
+	}
+
+	const hasCaptcha = blockingReasons.length > 0;
+
+	// Login wall detection
+	let hasLoginWall = false;
+	const hasFileInput = Array.from(doc.querySelectorAll('input[type="file"]')).some(
+		(el) =>
+			!el.hasAttribute("disabled") &&
+			isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false }),
+	);
+	const hasVisiblePasswordInput = Array.from(doc.querySelectorAll('input[type="password"]')).some(
+		(el) => !el.hasAttribute("disabled") && isGateElementVisible(el),
+	);
+	const visibleText = extractVisibleGateText(doc.body);
+
+	if (hasVisiblePasswordInput && !hasFileInput) {
+		if (/\b(sign\s*in|log\s*in|create\s+an\s+account|password)\b/i.test(visibleText)) {
+			hasLoginWall = true;
+			blockingReasons.push("login_wall");
+		}
+	} else if (!hasFileInput && !hasVisibleApplicationFields(doc)) {
+		const visibleInputs = Array.from(
+			doc.querySelectorAll(
+				'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"])',
+			),
+		).filter((el) => !el.hasAttribute("disabled") && isGateElementVisible(el));
+		const hasVisibleOtpInput = visibleInputs.some((el) => isOtpLikeInput(el));
+		const visibleActionEls = Array.from(
+			doc.querySelectorAll('button, a, [role="button"], input[type="submit"]'),
+		).filter((el) => !el.hasAttribute("disabled") && isGateElementVisible(el));
+		const hasPasswordlessOtpWall =
+			hasVisibleOtpInput ||
+			(PASSWORDLESS_TEXT_RE.test(visibleText) &&
+				(visibleInputs.length > 0 || visibleActionEls.length > 0));
+		const hasSsoWall =
+			LOGIN_COPY_RE.test(visibleText) &&
+			visibleActionEls.some((el) =>
+				SSO_BUTTON_RE.test(`${el.textContent ?? ""} ${el.getAttribute("aria-label") ?? ""}`),
+			);
+
+		if (hasPasswordlessOtpWall || hasSsoWall) {
+			hasLoginWall = true;
+			blockingReasons.push("passwordless_login_wall");
+		}
+	}
+
+	if (hasCaptcha || hasLoginWall) {
+		return {
+			hasCaptcha,
+			hasLoginWall,
+			gateSeverity: "blocking",
+			reasons: blockingReasons,
+		};
+	}
+
+	if (advisoryReasons.length > 0) {
+		return {
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "advisory",
+			reasons: advisoryReasons,
+		};
+	}
+
+	return {
+		hasCaptcha: false,
+		hasLoginWall: false,
+		gateSeverity: "none",
+		reasons: [],
+	};
 }
 
 function escapeCssIdent(value: string): string {
@@ -555,10 +768,21 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 		const select = el as HTMLSelectElement;
 		const selected = select.options[select.selectedIndex];
 		if (!selected) {
-			return ignoreEmptySelectValue ? "" : select.value.trim();
+			const raw = select.value.trim();
+			if (ignoreEmptySelectValue && (!raw || PLACEHOLDER_VALUE_REGEX.test(raw))) return "";
+			return raw;
 		}
-		if (ignoreEmptySelectValue && !selected.value) return "";
-		return selected.textContent?.trim() || selected.value.trim();
+		const optValue = selected.value.trim();
+		const optText = selected.textContent?.trim() ?? "";
+		if (
+			ignoreEmptySelectValue &&
+			(!optValue ||
+				PLACEHOLDER_VALUE_REGEX.test(optValue) ||
+				(optText.length > 0 && PLACEHOLDER_VALUE_REGEX.test(optText)))
+		) {
+			return "";
+		}
+		return optText || optValue;
 	}
 
 	if ("value" in el && typeof (el as HTMLInputElement).value === "string") {
@@ -755,6 +979,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		hasFileInput: fields.some((f) => f.kind === "file"),
 		hasCaptcha: gate.hasCaptcha,
 		hasLoginWall: gate.hasLoginWall,
+		gateSeverity: gate.gateSeverity,
 		gateReasons: gate.reasons,
 		fields,
 	});

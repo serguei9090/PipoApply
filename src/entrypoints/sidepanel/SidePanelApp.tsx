@@ -54,7 +54,7 @@ import type {
 	FrameScanSummary,
 	HistoryStore,
 } from "../../core/schema";
-import { localStore } from "../../core/storage";
+import { STORAGE_KEYS, localStore } from "../../core/storage";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import {
 	findDuplicateApplication,
@@ -529,8 +529,26 @@ export function SidePanelApp() {
 			}
 		};
 
-		const onStorageChanged = () => {
-			void loadStores();
+		const onStorageChanged = (
+			changes: Record<string, chrome.storage.StorageChange>,
+			areaName: string,
+		) => {
+			if (areaName !== "local") return;
+			if (STORAGE_KEYS.profile in changes) {
+				void localStore.getProfile().then(setProfile);
+			}
+			if (STORAGE_KEYS.dictionary in changes) {
+				void localStore.getDictionary().then((d) => setDictionaryEntries(d.entries));
+			}
+			if (STORAGE_KEYS.history in changes) {
+				void localStore.getHistory().then(setHistory);
+			}
+			if (STORAGE_KEYS.settings in changes) {
+				void localStore.getSettings().then((s) => {
+					setSettings(s);
+					applyDocumentTheme(s.theme);
+				});
+			}
 		};
 
 		const onTabActivated = () => {
@@ -618,7 +636,9 @@ export function SidePanelApp() {
 	);
 	const emptyProfile = useMemo(() => isEmptyProfile(profile), [profile]);
 	const canFillProfile = Boolean(profileStrength?.canFillPage);
-	const isBlockedByGate = Boolean(scan?.hasCaptcha || scan?.hasLoginWall);
+	const isBlockedByGate = Boolean(
+		scan?.gateSeverity === "blocking" || scan?.hasCaptcha || scan?.hasLoginWall,
+	);
 
 	const handleToggleTheme = async () => {
 		if (!settings) return;
@@ -702,8 +722,9 @@ export function SidePanelApp() {
 		setProfile(next);
 	};
 
-	const handleFillPage = async () => {
-		if (isBlockedByGate) {
+	const handleFillPage = async (options?: { ignoreGate?: boolean }) => {
+		const ignoreGate = Boolean(options?.ignoreGate);
+		if (isBlockedByGate && !ignoreGate) {
 			return;
 		}
 		if (!canFillProfile) {
@@ -730,6 +751,7 @@ export function SidePanelApp() {
 				frameId: scan?.frameId,
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
+				...(ignoreGate ? { ignoreGate: true } : {}),
 			})) as PipoMessage | undefined;
 
 			if (activeTabIdRef.current !== targetTabId) return;
@@ -1214,8 +1236,12 @@ export function SidePanelApp() {
 						<GateAlertBanner
 							hasCaptcha={Boolean(scan?.hasCaptcha)}
 							hasLoginWall={Boolean(scan?.hasLoginWall)}
+							gateSeverity={scan?.gateSeverity ?? (isBlockedByGate ? "blocking" : "none")}
 							scanning={scanning}
+							filling={filling}
+							canFillAnyway={!needsPermission && Boolean(tabId) && !emptyProfile && canFillProfile}
 							onRescan={() => void scanActiveTab()}
+							onFillAnyway={() => void handleFillPage({ ignoreGate: true })}
 						/>
 
 						<DuplicateWarningBanner duplicate={duplicate} />
@@ -1492,10 +1518,15 @@ export function SidePanelApp() {
 										leftIcon={
 											isBlockedByGate ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />
 										}
-										onClick={handleFillPage}
+										onClick={() => void handleFillPage()}
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
+									{isBlockedByGate && !emptyProfile && canFillProfile ? (
+										<p className="text-center text-[11px] text-ink-muted">
+											Resolve the security check or use Fill Anyway above.
+										</p>
+									) : null}
 									{emptyProfile ? (
 										<p className="text-center text-[11px] text-ink-muted">
 											Upload a resume or add profile info to enable autofill.
