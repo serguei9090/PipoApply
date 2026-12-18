@@ -9,7 +9,7 @@ import {
 	X,
 } from "lucide-react";
 import {
-	forwardRef,
+	type Ref,
 	useCallback,
 	useEffect,
 	useImperativeHandle,
@@ -57,6 +57,7 @@ export interface ProfileFormProps {
 	onSaved: (next: CandidateProfile) => void;
 	onDirtyChange?: (isDirty: boolean) => void;
 	onImportResume?: () => void;
+	ref?: Ref<ProfileFormHandle>;
 }
 
 interface ToastState {
@@ -103,10 +104,13 @@ function formatSaveError(error: unknown): string {
 	return "Couldn't save your profile. Your edits are still here — please try again.";
 }
 
-export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(function ProfileForm(
-	{ profile, onSaved, onDirtyChange, onImportResume },
+export function ProfileForm({
+	profile,
+	onSaved,
+	onDirtyChange,
+	onImportResume,
 	ref,
-) {
+}: ProfileFormProps) {
 	const [draft, setDraft] = useState<CandidateProfile>(profile);
 	const [saving, setSaving] = useState(false);
 	const [importingLinkedIn, setImportingLinkedIn] = useState(false);
@@ -842,4 +846,4 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 			) : null}
 		</div>
 	);
-});
+}
