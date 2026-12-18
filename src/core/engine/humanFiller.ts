@@ -10,7 +10,7 @@ import type {
 import type { CanonicalFieldKey, DateSegment } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
-import { matchDictionaryEntry } from "./dictionaryMatcher";
+import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
@@ -1139,6 +1139,7 @@ export async function fillForm(
 		};
 	};
 
+	const dictionaryIndex = createDictionaryIndex(dictionary);
 	let currentFields: DetectedField[] = summary.fields;
 	for (let pass = 1; pass <= MAX_RESCAN_PASSES; pass += 1) {
 		let filledConditionalInPass = false;
@@ -1245,7 +1246,7 @@ export async function fillForm(
 			let matchedDictionaryEntryId: string | undefined;
 			let dateSegment: DateSegment | null = null;
 
-			const dictMatch = matchDictionaryEntry(field, dictionary, adapter);
+			const dictMatch = matchDictionaryEntryWithIndex(field, dictionaryIndex, adapter);
 			if (dictMatch) {
 				valueToApply = dictMatch.entry.answerValue;
 				source = "dictionary";
