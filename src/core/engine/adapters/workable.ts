@@ -1,40 +1,28 @@
 import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
-import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import {
-	type AtsAdapter,
-	CANONICAL_ALIASES,
-	type CanonicalFieldKey,
-	type FieldIdentity,
-	type PageMetadata,
-} from "./types";
+	BASE_ATS_FIELD_MAP,
+	formatTenantName,
+	getDefaultCanonicalAliases,
+	resolveMappedCanonicalKey,
+	slugifyCompany,
+} from "./adapterUtils";
+import { extractGenericMetadata } from "./generic";
+import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const WORKABLE_FIELD_MAP: Record<string, CanonicalFieldKey> = {
-	firstname: "firstName",
-	first_name: "firstName",
-	lastname: "lastName",
-	last_name: "lastName",
+	...BASE_ATS_FIELD_MAP,
 	preferred_name: "preferredName",
-	email: "email",
-	phone: "phone",
 	address: "location",
 	location: "location",
-	city: "city",
-	state: "state",
-	country: "country",
 	postal_code: "postalCode",
-	linkedin: "linkedinUrl",
 	linkedin_url: "linkedinUrl",
 	github: "githubUrl",
 	portfolio: "portfolioUrl",
-	website: "websiteUrl",
 	company: "currentCompany",
 	title: "currentTitle",
 	school: "school",
 	degree: "degree",
 	field_of_study: "fieldOfStudy",
-	resume: "resumeFile",
-	gender: "gender",
-	ethnicity: "raceEthnicity",
 	veteran: "veteranStatus",
 	disability: "disabilityStatus",
 };
@@ -45,14 +33,6 @@ const WORKABLE_DOM_SELECTOR = [
 	'[data-ui="overview-company"]',
 	'form[action*="workable.com"]',
 ].join(", ");
-
-function formatOrgName(slug: string): string {
-	return slug
-		.split(/[-_]+/)
-		.filter(Boolean)
-		.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-		.join(" ");
-}
 
 export const workableAdapter: AtsAdapter = {
 	platform: "workable",
@@ -75,38 +55,22 @@ export const workableAdapter: AtsAdapter = {
 			doc
 				.querySelector('[data-ui="company-name"], [data-ui="overview-company"]')
 				?.textContent?.trim() ||
-			(companySlug ? formatOrgName(companySlug) : "") ||
+			(companySlug ? formatTenantName(companySlug) : "") ||
 			fallback.company;
-
-		const effectiveSlug =
-			companySlug.toLowerCase() ||
-			company
-				.toLowerCase()
-				.replace(/[^a-z0-9]+/g, "-")
-				.replace(/^-|-$/g, "");
 
 		return {
 			company,
 			role,
 			jobKey:
 				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
-				formatAtsJobKey("workable", effectiveSlug, jobId),
+				formatAtsJobKey("workable", companySlug || slugifyCompany(company), jobId),
 			jobDescription: fallback.jobDescription,
 		};
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		for (const candidate of [field.name, field.id]) {
-			if (!candidate) continue;
-			const cleaned = candidate.trim().toLowerCase();
-			const direct = WORKABLE_FIELD_MAP[cleaned];
-			if (direct) return direct;
-		}
-
-		return resolveGenericCanonicalKey(field);
+		return resolveMappedCanonicalKey(field, WORKABLE_FIELD_MAP);
 	},
 
-	getCanonicalAliases(key: CanonicalFieldKey): string[] {
-		return CANONICAL_ALIASES[key] ?? [];
-	},
+	getCanonicalAliases: getDefaultCanonicalAliases,
 };

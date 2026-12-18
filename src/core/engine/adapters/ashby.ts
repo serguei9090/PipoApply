@@ -1,13 +1,8 @@
 import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
+import { getDefaultCanonicalAliases } from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
-import {
-	type AtsAdapter,
-	CANONICAL_ALIASES,
-	type CanonicalFieldKey,
-	type FieldIdentity,
-	type PageMetadata,
-} from "./types";
+import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const ASHBY_JD_SELECTORS = [
 	'[class*="ashby-job-posting-brief-description"]',
@@ -71,7 +66,5 @@ export const ashbyAdapter: AtsAdapter = {
 		return resolveGenericCanonicalKey(field);
 	},
 
-	getCanonicalAliases(key: CanonicalFieldKey): string[] {
-		return CANONICAL_ALIASES[key] ?? [];
-	},
+	getCanonicalAliases: getDefaultCanonicalAliases,
 };

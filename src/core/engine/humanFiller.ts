@@ -123,7 +123,7 @@ function randomDelayMs(range: [number, number]): number {
 
 export { setNativeValue };
 
-function selectBestOption(select: HTMLSelectElement, targetValue: string): string | null {
+export function selectBestOption(select: HTMLSelectElement, targetValue: string): string | null {
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
 
@@ -148,22 +148,34 @@ function selectBestOption(select: HTMLSelectElement, targetValue: string): strin
 	return match.textContent?.trim() || match.value;
 }
 
-function selectRadioOption(doc: Document, groupName: string, targetValue: string): string | null {
+function getInputLabelText(doc: Document | null, input: HTMLInputElement): string {
+	const id = input.getAttribute("id");
+	return (
+		(id ? doc?.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`)?.textContent : null) ??
+		input.closest("label")?.textContent ??
+		input.value
+	);
+}
+
+export function selectRadioOption(
+	doc: Document,
+	groupName: string,
+	targetValue: string,
+	fallbackRadio?: HTMLInputElement,
+): string | null {
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
 
-	const radios = queryNamedRadios(doc, groupName);
+	const namedRadios = queryNamedRadios(doc, groupName);
+	const radios = namedRadios.length > 0 ? namedRadios : fallbackRadio ? [fallbackRadio] : [];
+	if (radios.length === 0) return null;
 
 	const candidates = radios.map((radio) => {
-		const id = radio.getAttribute("id");
-		const labelText =
-			(id ? doc.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`)?.textContent : null) ??
-			radio.closest("label")?.textContent ??
-			radio.value;
+		const labelText = getInputLabelText(doc, radio);
 		return {
 			radio,
 			labelText,
-			normOpt: normalizeLabel(labelText ?? ""),
+			normOpt: normalizeLabel(labelText),
 			normVal: normalizeLabel(radio.value),
 		};
 	});
@@ -602,11 +614,36 @@ export function formatDateForField(
 	return resolveNonEmptyString(raw);
 }
 
-function parseBooleanString(value: string): boolean {
+const EXPLICIT_FALSE_RE = /^(false|no|0)$/i;
+
+export function parseBooleanString(value: string): boolean {
 	return /^(true|yes|1|checked|agree)$/i.test(value.trim());
 }
 
-function sanitizeNumericValue(raw: string): string {
+export function setCheckboxOption(
+	checkbox: HTMLInputElement,
+	targetValue: string,
+	options?: { doc?: Document; matchLabelOrValue?: boolean },
+): boolean {
+	const trimmed = targetValue.trim();
+	let shouldCheck = parseBooleanString(trimmed);
+	if (!shouldCheck && !EXPLICIT_FALSE_RE.test(trimmed) && options?.matchLabelOrValue) {
+		if (!trimmed) return false;
+		const labelText = getInputLabelText(options.doc ?? checkbox.ownerDocument, checkbox);
+		const normTarget = normalizeLabel(trimmed);
+		const targetLower = trimmed.toLowerCase();
+		const matches = (candidate: string): boolean =>
+			(normTarget !== "" && normalizeLabel(candidate) === normTarget) ||
+			candidate.trim().toLowerCase() === targetLower;
+		if (!matches(labelText) && !matches(checkbox.value)) return false;
+		shouldCheck = true;
+	}
+	if (checkbox.checked !== shouldCheck) checkbox.click();
+	if (checkbox.checked !== shouldCheck) setCheckboxValue(checkbox, shouldCheck);
+	return checkbox.checked === shouldCheck;
+}
+
+export function sanitizeNumericValue(raw: string): string {
 	const trimmed = raw.trim();
 	const stripped = trimmed
 		.replace(/^(?:USD|EUR|GBP|CAD|AUD)\s*/i, "")
@@ -1393,14 +1430,7 @@ export async function fillForm(
 					}
 					verified = (el.getAttribute("aria-checked") === "true") === boolVal;
 				} else {
-					const cb = el as HTMLInputElement;
-					if (cb.checked !== boolVal) {
-						cb.click();
-					}
-					if (cb.checked !== boolVal) {
-						setCheckboxValue(cb, boolVal);
-					}
-					verified = cb.checked === boolVal;
+					verified = setCheckboxOption(el as HTMLInputElement, valueToApply);
 				}
 
 				if (verified) {
