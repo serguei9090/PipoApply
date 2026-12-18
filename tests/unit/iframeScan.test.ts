@@ -3,6 +3,21 @@ import { ScanFrameMessageSchema } from "../../src/core/messaging/protocol";
 import type { FrameScanSummary } from "../../src/core/schema";
 import { mergePushedScanResult } from "../../src/entrypoints/sidepanel/SidePanelApp";
 
+async function loadElectBestFrame() {
+	const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+	if (!prevChrome) {
+		(globalThis as { chrome?: unknown }).chrome = { runtime: {} };
+	}
+	try {
+		const mod = await import("../../src/entrypoints/background");
+		return mod.electBestFrame;
+	} finally {
+		if (!prevChrome) {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	}
+}
+
 function makeSummary(overrides: Partial<FrameScanSummary> = {}): FrameScanSummary {
 	const frameId = overrides.frameId ?? 0;
 	return {
@@ -18,6 +33,7 @@ function makeSummary(overrides: Partial<FrameScanSummary> = {}): FrameScanSummar
 		hasFileInput: false,
 		hasCaptcha: false,
 		hasLoginWall: false,
+		gateSeverity: "none",
 		gateReasons: [],
 		fields: [
 			{
@@ -125,5 +141,79 @@ describe("iframe scan frameId preservation", () => {
 			senderFrameId: 42,
 		});
 		expect(fromOtherTab).toBeNull();
+	});
+
+	test("electBestFrame merges top-frame blocking gate flags, severity, and reasons onto winning child iframe", async () => {
+		const electBestFrame = await loadElectBestFrame();
+		const topFrame = makeSummary({
+			frameId: 0,
+			atsPlatform: "custom",
+			company: "Stripe",
+			role: "Senior Frontend Engineer",
+			jobKey: "stripe:123",
+			fieldCount: 0,
+			requiredCount: 0,
+			hasCaptcha: true,
+			hasLoginWall: true,
+			gateSeverity: "blocking",
+			gateReasons: ["recaptcha", "login_wall"],
+			fields: [],
+		});
+		const childIframe = makeSummary({
+			frameId: 42,
+			atsPlatform: "greenhouse",
+			company: "Greenhouse",
+			role: "Job Application",
+			jobKey: "",
+			fieldCount: 5,
+			requiredCount: 2,
+			hasFileInput: true,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		});
+
+		const elected = electBestFrame([topFrame, childIframe]);
+		expect(elected).not.toBeNull();
+		expect(elected?.frameId).toBe(42);
+		expect(elected?.company).toBe("Stripe");
+		expect(elected?.role).toBe("Senior Frontend Engineer");
+		expect(elected?.hasCaptcha).toBe(true);
+		expect(elected?.hasLoginWall).toBe(true);
+		expect(elected?.gateSeverity).toBe("blocking");
+		expect(elected?.gateReasons).toEqual(["recaptcha", "login_wall"]);
+	});
+
+	test("electBestFrame propagates advisory gate severity from top frame without setting blocking flags", async () => {
+		const electBestFrame = await loadElectBestFrame();
+		const topFrame = makeSummary({
+			frameId: 0,
+			atsPlatform: "custom",
+			fieldCount: 0,
+			requiredCount: 0,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "advisory",
+			gateReasons: ["recaptcha_invisible"],
+			fields: [],
+		});
+		const childIframe = makeSummary({
+			frameId: 7,
+			atsPlatform: "greenhouse",
+			fieldCount: 4,
+			requiredCount: 1,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		});
+
+		const elected = electBestFrame([topFrame, childIframe]);
+		expect(elected?.frameId).toBe(7);
+		expect(elected?.hasCaptcha).toBe(false);
+		expect(elected?.hasLoginWall).toBe(false);
+		expect(elected?.gateSeverity).toBe("advisory");
+		expect(elected?.gateReasons).toEqual(["recaptcha_invisible"]);
 	});
 });

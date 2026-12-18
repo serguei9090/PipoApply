@@ -38,6 +38,7 @@ import {
 import {
 	type MatchScoreBand,
 	type ResumeMatchResult,
+	getAttentionSummary,
 	isMissingRequiredField,
 	scoreResumeAgainstJd,
 } from "../../core/engine";
@@ -53,7 +54,7 @@ import type {
 	FrameScanSummary,
 	HistoryStore,
 } from "../../core/schema";
-import { localStore } from "../../core/storage";
+import { STORAGE_KEYS, localStore } from "../../core/storage";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import {
 	findDuplicateApplication,
@@ -115,6 +116,7 @@ export function mergePushedScanResult(params: {
 			? currentScan.role
 			: incoming.role;
 	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
+	const jobDescription = incoming.jobDescription || currentScan?.jobDescription || "";
 
 	return {
 		...incoming,
@@ -122,6 +124,7 @@ export function mergePushedScanResult(params: {
 		company,
 		role,
 		jobKey,
+		jobDescription,
 		fields: stampedFields,
 	};
 }
@@ -178,6 +181,15 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	}
 
 	const missingCount = message.missingFields.length;
+	const reviewLabels =
+		message.summary && message.summary.fields.length > 0
+			? getAttentionSummary(message.summary.fields).uncertainFields.map(
+					(f) => f.label || f.name || f.id,
+				)
+			: (message.outcomes ?? [])
+					.filter((o) => o.status === "filled" && Boolean(o.needsReview))
+					.map((o) => o.label || o.fieldId);
+	const reviewCount = reviewLabels.length;
 	const truncatedFields = message.truncatedFields ?? [];
 	const truncatedCount = truncatedFields.length;
 	const warnings = (message.warnings ?? []).map((w) => w.trim()).filter(Boolean);
@@ -189,6 +201,7 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	if (
 		isBlockedByGate ||
 		missingCount > 0 ||
+		reviewCount > 0 ||
 		truncatedCount > 0 ||
 		warnings.length > 0 ||
 		isZeroFill
@@ -209,6 +222,11 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 					? `${missingCount} required missing (${missingPreview})`
 					: `${missingCount} required missing`,
 			);
+		}
+		if (reviewCount > 0) {
+			const reviewPreview = formatFieldLabelPreview(reviewLabels);
+			const reviewPrefix = reviewCount === 1 ? "1 needs review" : `${reviewCount} need review`;
+			issues.push(reviewPreview ? `${reviewPrefix} (${reviewPreview})` : reviewPrefix);
 		}
 		if (truncatedCount > 0) {
 			const truncPreview = formatFieldLabelPreview(truncatedFields.map((f) => f.label));
@@ -276,7 +294,7 @@ export function SidePanelApp() {
 	});
 	const [missingFields, setMissingFields] = useState<DetectedField[]>([]);
 	const [keywordsExpanded, setKeywordsExpanded] = useState(false);
-	const [savingJd, setSavingJd] = useState(false);
+	const [savingJob, setSavingJob] = useState(false);
 	const activeTabIdRef = useRef<number | null>(null);
 	const scanRef = useRef<FrameScanSummary | null>(null);
 	const activeCanonicalUrlRef = useRef<string>("");
@@ -308,7 +326,19 @@ export function SidePanelApp() {
 	}, []);
 
 	const handleFillComplete = useCallback(
-		(message: FillCompleteMessage) => {
+		(message: FillCompleteMessage, sender?: { tabId?: number; frameId?: number }) => {
+			const senderTabId = sender?.tabId ?? message.tabId;
+			const resolvedFrameId =
+				typeof sender?.frameId === "number" ? sender.frameId : message.frameId;
+
+			if (
+				scanRef.current !== null &&
+				typeof resolvedFrameId === "number" &&
+				scanRef.current.frameId !== resolvedFrameId
+			) {
+				return;
+			}
+
 			if (message.fillRunId) {
 				if (handledFillRunIdsRef.current.has(message.fillRunId)) {
 					return;
@@ -317,10 +347,23 @@ export function SidePanelApp() {
 			}
 			setFilling(false);
 			if (message.summary) {
-				updateScan(message.summary);
-				setMissingFields(message.summary.fields.filter(isMissingRequiredField));
+				const merged = mergePushedScanResult({
+					currentScan: scanRef.current,
+					activeTabId: activeTabIdRef.current,
+					incoming: message.summary,
+					senderTabId,
+					senderFrameId: resolvedFrameId,
+				});
+				if (merged) {
+					updateScan(merged);
+					setMissingFields(merged.fields.filter(isMissingRequiredField));
+				}
 			} else {
-				setMissingFields(message.missingFields);
+				setMissingFields(
+					message.missingFields.map((field) =>
+						typeof resolvedFrameId === "number" ? { ...field, frameId: resolvedFrameId } : field,
+					),
+				);
 			}
 			const nextToast = buildFillCompleteToast(message);
 			setToast({ message: nextToast.message, variant: nextToast.variant });
@@ -375,6 +418,30 @@ export function SidePanelApp() {
 				const hasPerm = await chrome.permissions.contains({ origins: [originPattern] });
 				if (isStale()) return;
 				if (!hasPerm) {
+					try {
+						const embeddedResponse = (await chrome.runtime.sendMessage({
+							type: "SCAN_FRAME",
+							tabId: activeId,
+						})) as PipoMessage | undefined;
+						if (isStale()) return;
+						const hasEmbeddedAtsFrame =
+							embeddedResponse?.type === "SCAN_RESULT" &&
+							(typeof embeddedResponse.tabId !== "number" || embeddedResponse.tabId === activeId) &&
+							embeddedResponse.summary.frameId !== 0 &&
+							(embeddedResponse.summary.fieldCount > 0 ||
+								embeddedResponse.summary.atsPlatform !== "custom" ||
+								embeddedResponse.summary.hasCaptcha ||
+								embeddedResponse.summary.hasLoginWall);
+						if (hasEmbeddedAtsFrame) {
+							setNeedsPermission(false);
+							updateScan(embeddedResponse.summary);
+							setMissingFields(embeddedResponse.summary.fields.filter(isMissingRequiredField));
+							return;
+						}
+					} catch {
+						// Fall through to custom-site permission prompt if background query fails.
+					}
+					if (isStale()) return;
 					setNeedsPermission(true);
 					updateScan(null);
 					setMissingFields([]);
@@ -455,12 +522,33 @@ export function SidePanelApp() {
 					label: message.currentLabel,
 				});
 			} else if (message.type === "FILL_COMPLETE") {
-				handleFillComplete(message);
+				handleFillComplete(message, {
+					tabId: sender?.tab?.id ?? message.tabId,
+					frameId: sender?.frameId,
+				});
 			}
 		};
 
-		const onStorageChanged = () => {
-			void loadStores();
+		const onStorageChanged = (
+			changes: Record<string, chrome.storage.StorageChange>,
+			areaName: string,
+		) => {
+			if (areaName !== "local") return;
+			if (STORAGE_KEYS.profile in changes) {
+				void localStore.getProfile().then(setProfile);
+			}
+			if (STORAGE_KEYS.dictionary in changes) {
+				void localStore.getDictionary().then((d) => setDictionaryEntries(d.entries));
+			}
+			if (STORAGE_KEYS.history in changes) {
+				void localStore.getHistory().then(setHistory);
+			}
+			if (STORAGE_KEYS.settings in changes) {
+				void localStore.getSettings().then((s) => {
+					setSettings(s);
+					applyDocumentTheme(s.theme);
+				});
+			}
 		};
 
 		const onTabActivated = () => {
@@ -540,7 +628,7 @@ export function SidePanelApp() {
 		);
 	}, [activeVariant, matchByVariantId, scan?.jobDescription]);
 
-	const hasSavedJd = Boolean(duplicate.matchedEntry?.jobDescription?.trim());
+	const isJobSaved = Boolean(duplicate.matchedEntry);
 
 	const profileStrength = useMemo(
 		() => (profile ? calculateProfileStrength(profile) : null),
@@ -548,7 +636,9 @@ export function SidePanelApp() {
 	);
 	const emptyProfile = useMemo(() => isEmptyProfile(profile), [profile]);
 	const canFillProfile = Boolean(profileStrength?.canFillPage);
-	const isBlockedByGate = Boolean(scan?.hasCaptcha || scan?.hasLoginWall);
+	const isBlockedByGate = Boolean(
+		scan?.gateSeverity === "blocking" || scan?.hasCaptcha || scan?.hasLoginWall,
+	);
 
 	const handleToggleTheme = async () => {
 		if (!settings) return;
@@ -632,8 +722,9 @@ export function SidePanelApp() {
 		setProfile(next);
 	};
 
-	const handleFillPage = async () => {
-		if (isBlockedByGate) {
+	const handleFillPage = async (options?: { ignoreGate?: boolean }) => {
+		const ignoreGate = Boolean(options?.ignoreGate);
+		if (isBlockedByGate && !ignoreGate) {
 			return;
 		}
 		if (!canFillProfile) {
@@ -660,12 +751,16 @@ export function SidePanelApp() {
 				frameId: scan?.frameId,
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
+				...(ignoreGate ? { ignoreGate: true } : {}),
 			})) as PipoMessage | undefined;
 
 			if (activeTabIdRef.current !== targetTabId) return;
 
 			if (response && response.type === "FILL_COMPLETE") {
-				handleFillComplete(response);
+				handleFillComplete(response, {
+					tabId: targetTabId,
+					frameId: scanRef.current?.frameId ?? response.frameId,
+				});
 			} else if (!response) {
 				setFilling(false);
 				setToast({
@@ -721,18 +816,28 @@ export function SidePanelApp() {
 
 		if (!tabId || typeof chrome === "undefined") return;
 		const targetTabId = tabId;
+		const targetFrameId = field.frameId ?? scanRef.current?.frameId;
 		try {
 			const res = (await chrome.runtime.sendMessage({
 				type: "CONFIRM_FIELD_REVIEW",
 				tabId: targetTabId,
-				frameId: field.frameId ?? scan?.frameId,
+				frameId: targetFrameId,
 				fieldId: field.fieldId,
 				selector: field.selector,
 			})) as { ok?: boolean; summary?: FrameScanSummary } | undefined;
 			if (activeTabIdRef.current !== targetTabId) return;
 			if (res?.ok && res.summary) {
-				updateScan(res.summary);
-				setMissingFields(res.summary.fields.filter(isMissingRequiredField));
+				const merged = mergePushedScanResult({
+					currentScan: scanRef.current,
+					activeTabId: activeTabIdRef.current,
+					incoming: res.summary,
+					senderTabId: targetTabId,
+					senderFrameId: targetFrameId,
+				});
+				if (merged) {
+					updateScan(merged);
+					setMissingFields(merged.fields.filter(isMissingRequiredField));
+				}
 			}
 		} catch {
 			// Optimistic update already applied.
@@ -755,7 +860,15 @@ export function SidePanelApp() {
 				jobTitle: scan?.role ?? "",
 				company: scan?.company ?? "",
 				jobDescriptionSnippet: scan?.jobDescription ?? "",
-			})) as { ok?: boolean; text?: string; error?: string } | undefined;
+			})) as
+				| {
+						ok?: boolean;
+						text?: string;
+						truncated?: boolean;
+						maxLength?: number;
+						error?: string;
+				  }
+				| undefined;
 
 			if (!aiRes?.ok || !aiRes.text) {
 				const err = aiRes?.error ?? "AI drafting failed.";
@@ -772,13 +885,18 @@ export function SidePanelApp() {
 				fieldId: field.fieldId,
 				selector: field.selector,
 				value: aiRes.text,
+				fillSource: "ai",
+				needsReview: true,
 			})) as { ok?: boolean } | undefined;
 
 			if (fillRes?.ok) {
 				if (activeTabIdRef.current === targetTabId) {
+					const label = field.label || field.fieldId;
 					setToast({
-						message: `Pipo drafted "${field.label || field.fieldId}".`,
-						variant: "success",
+						message: aiRes.truncated
+							? `Pipo drafted "${label}" (trimmed to ${aiRes.maxLength ?? field.maxLength} chars) — review before submitting.`
+							: `Pipo drafted "${label}" — review before submitting.`,
+						variant: "warning",
 					});
 				}
 				return { ok: true, text: aiRes.text };
@@ -861,16 +979,17 @@ export function SidePanelApp() {
 		}
 	};
 
-	const handleSaveJd = async () => {
-		const jd = scan?.jobDescription?.trim() ?? "";
-		if (!jd || !tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
+	const handleSaveJob = async () => {
+		if (!tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
 			setToast({
-				message: "No job description detected on this page to archive.",
+				message: "Open a supported web page to save this job.",
 				variant: "info",
 			});
 			return;
 		}
-		setSavingJd(true);
+		const jd = scan?.jobDescription?.trim() ?? "";
+		const wasAlreadySaved = isJobSaved;
+		setSavingJob(true);
 		try {
 			const response = (await chrome.runtime.sendMessage({
 				type: "LOG_APPLICATION",
@@ -880,28 +999,31 @@ export function SidePanelApp() {
 				atsPlatform: scan?.atsPlatform ?? "custom",
 				jobKey: scan?.jobKey ?? "",
 				resumeVariantId: activeVariant?.id ?? null,
-				status: duplicate.matchedEntry?.status ?? "archived",
-				jobDescription: jd,
+				status: duplicate.matchedEntry?.status ?? "saved",
+				...(jd ? { jobDescription: jd } : {}),
 				...(activeVariantMatch?.score !== null && activeVariantMatch?.score !== undefined
 					? { matchScore: activeVariantMatch.score }
 					: {}),
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
 				await loadStores();
-				setToast({ message: "Job description archived to History.", variant: "success" });
+				setToast({
+					message: wasAlreadySaved ? "Saved job updated in History." : "Job saved to History.",
+					variant: "success",
+				});
 				return;
 			}
 			setToast({
-				message: response?.error ?? "Failed to archive job description.",
+				message: response?.error ?? "Failed to save job.",
 				variant: "danger",
 			});
 		} catch (err) {
 			setToast({
-				message: err instanceof Error ? err.message : "Failed to archive job description.",
+				message: err instanceof Error ? err.message : "Failed to save job.",
 				variant: "danger",
 			});
 		} finally {
-			setSavingJd(false);
+			setSavingJob(false);
 		}
 	};
 
@@ -1067,26 +1189,24 @@ export function SidePanelApp() {
 								</div>
 								<div className="flex items-center gap-1 shrink-0">
 									<Button
-										variant={hasSavedJd ? "secondary" : "ghost"}
+										variant={isJobSaved ? "secondary" : "ghost"}
 										size="sm"
-										disabled={
-											savingJd || !scan?.jobDescription || !tabUrl || !isSupportedWebUrl(tabUrl)
-										}
+										disabled={savingJob || !tabUrl || !isSupportedWebUrl(tabUrl)}
 										leftIcon={
-											hasSavedJd ? (
+											isJobSaved ? (
 												<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
 											) : (
 												<Bookmark className="h-3.5 w-3.5" />
 											)
 										}
-										onClick={() => void handleSaveJd()}
+										onClick={() => void handleSaveJob()}
 										title={
-											scan?.jobDescription
-												? "Archive this job description to Application History"
-												: "No job description detected on this page"
+											isJobSaved
+												? "Update this saved job in Application History"
+												: "Save this job to Application History"
 										}
 									>
-										{hasSavedJd ? "JD Saved" : "Save JD"}
+										{isJobSaved ? "Saved" : "Save Job"}
 									</Button>
 									<Button
 										variant="ghost"
@@ -1118,8 +1238,12 @@ export function SidePanelApp() {
 						<GateAlertBanner
 							hasCaptcha={Boolean(scan?.hasCaptcha)}
 							hasLoginWall={Boolean(scan?.hasLoginWall)}
+							gateSeverity={scan?.gateSeverity ?? (isBlockedByGate ? "blocking" : "none")}
 							scanning={scanning}
+							filling={filling}
+							canFillAnyway={!needsPermission && Boolean(tabId) && !emptyProfile && canFillProfile}
 							onRescan={() => void scanActiveTab()}
+							onFillAnyway={() => void handleFillPage({ ignoreGate: true })}
 						/>
 
 						<DuplicateWarningBanner duplicate={duplicate} />
@@ -1396,10 +1520,15 @@ export function SidePanelApp() {
 										leftIcon={
 											isBlockedByGate ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />
 										}
-										onClick={handleFillPage}
+										onClick={() => void handleFillPage()}
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
+									{isBlockedByGate && !emptyProfile && canFillProfile ? (
+										<p className="text-center text-[11px] text-ink-muted">
+											Resolve the security check or use Fill Anyway above.
+										</p>
+									) : null}
 									{emptyProfile ? (
 										<p className="text-center text-[11px] text-ink-muted">
 											Upload a resume or add profile info to enable autofill.
