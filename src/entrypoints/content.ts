@@ -19,7 +19,11 @@ import {
 	isSubmitButtonElement,
 	readFieldValue,
 	resolveHighlightTarget,
+	sanitizeNumericValue,
 	scoreResumeAgainstJd,
+	selectBestOption,
+	selectRadioOption,
+	setCheckboxOption,
 	setFieldHighlight,
 	setNativeValue,
 	shouldAutoLogApplication,
@@ -65,17 +69,6 @@ const DEFAULT_SHOW_OVERLAY = ExtensionSettingsSchema.parse({}).showOverlay;
 
 export { shouldAutoLogApplication };
 
-function sanitizeNumericInputValue(raw: string): string {
-	const trimmed = raw.trim();
-	const stripped = trimmed
-		.replace(/^(?:USD|EUR|GBP|CAD|AUD)\s*/i, "")
-		.replace(/\s*(?:USD|EUR|GBP|CAD|AUD)$/i, "")
-		.replace(/[$€£¥,\s]/g, "");
-	if (!stripped) return raw;
-	const parsed = Number(stripped);
-	return Number.isFinite(parsed) ? stripped : raw;
-}
-
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;
 	try {
@@ -109,53 +102,13 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 		return res.status === "filled";
 	}
 	if (el instanceof HTMLSelectElement) {
-		const target = value.trim().toLowerCase();
-		const opt = Array.from(el.options).find(
-			(o) => o.text.trim().toLowerCase() === target || o.value.toLowerCase() === target,
-		);
-		if (!opt) return false;
-		setNativeValue(el, opt.value);
-		return el.value === opt.value;
+		return selectBestOption(el, value) !== null;
 	}
 	if (el instanceof HTMLInputElement && el.type === "checkbox") {
-		const target = value.trim().toLowerCase();
-		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
-			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
-			if (el.checked !== shouldCheck) {
-				el.click();
-			}
-			return el.checked === shouldCheck;
-		}
-		const labelText =
-			(el.id
-				? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent
-				: el.closest("label")?.textContent) ?? el.value;
-		if (labelText.trim().toLowerCase() === target || el.value.toLowerCase() === target) {
-			if (!el.checked) {
-				el.click();
-			}
-			return el.checked;
-		}
-		return false;
+		return setCheckboxOption(el, value, { doc: document, matchLabelOrValue: true });
 	}
 	if (el instanceof HTMLInputElement && el.type === "radio") {
-		const target = value.trim().toLowerCase();
-		const group = el.name
-			? Array.from(document.querySelectorAll<HTMLInputElement>(`input[type="radio"]`)).filter(
-					(r) => r.name === el.name,
-				)
-			: [el];
-		for (const input of group) {
-			const labelText =
-				(input.id
-					? document.querySelector(`label[for="${CSS.escape(input.id)}"]`)?.textContent
-					: input.closest("label")?.textContent) ?? input.value;
-			if (labelText.trim().toLowerCase() === target || input.value.toLowerCase() === target) {
-				input.click();
-				return input.checked;
-			}
-		}
-		return false;
+		return selectRadioOption(document, el.name, value, el) !== null;
 	}
 	if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
 		const inputType = el instanceof HTMLInputElement ? (el.type || "text").toLowerCase() : "";
@@ -173,7 +126,7 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 								: inputType === "email"
 									? "email"
 									: "text";
-		const valueToSet = kind === "number" ? sanitizeNumericInputValue(value) : value;
+		const valueToSet = kind === "number" ? sanitizeNumericValue(value) : value;
 		setNativeValue(el, valueToSet);
 		return valuesMatchAfterFill(valueToSet, el.value, kind);
 	}
@@ -784,7 +737,6 @@ export function initContentScript(): void {
 	);
 
 	boundWindow.addEventListener("pagehide", teardown, { once: true });
-	boundWindow.addEventListener("unload", teardown, { once: true });
 
 	async function handleFillFrame(
 		message: FillFrameMessage,

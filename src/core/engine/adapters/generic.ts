@@ -1,11 +1,6 @@
+import { getDefaultCanonicalAliases } from "./adapterUtils";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
-import {
-	type AtsAdapter,
-	CANONICAL_ALIASES,
-	type CanonicalFieldKey,
-	type FieldIdentity,
-	type PageMetadata,
-} from "./types";
+import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const GENERIC_JD_SELECTORS = [
 	'[data-testid="job-description"]',
@@ -317,5 +312,5 @@ export const genericAdapter: AtsAdapter = {
 	matches: () => true,
 	extractMetadata: extractGenericMetadata,
 	resolveCanonicalKey: resolveGenericCanonicalKey,
-	getCanonicalAliases: (key) => CANONICAL_ALIASES[key] ?? [],
+	getCanonicalAliases: getDefaultCanonicalAliases,
 };
