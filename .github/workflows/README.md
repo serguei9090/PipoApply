@@ -9,7 +9,7 @@ GitHub Actions automation for continuous integration, verifiable Chrome MV3 rele
 - `ci.yml` (`name: CI`) — Triggered on `push` to `main` and all `pull_request` events:
   - `biome-check` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run check` (`biome check .`).
   - `typecheck` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run lint` (`tsc --noEmit`).
-  - `test` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run test` (`bun test tests/unit src`).
+  - `test` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run test`.
   - `build-extension` — Sets up Bun and Node.js `22`, installs dependencies with `bun install --frozen-lockfile`, and runs `bun run build:extension`.
   - `docs-check` — Sets up Bun and Node.js `22` and runs `bun run check:docs` (`node scripts/check-egm-docs.js`) to enforce EGM v0.2.0 documentation synchronization.
 - `release.yml` (`name: Release`) — Triggered on `push` of `v*` tags:

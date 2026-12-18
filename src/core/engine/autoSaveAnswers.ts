@@ -2,7 +2,7 @@ import type { DictionaryBatchItem } from "../messaging/protocol";
 import type { DetectedField, DictionaryFieldType, FieldKind } from "../schema";
 import { getFieldMetadataKey } from "./attention";
 import { readFieldValue } from "./domDistiller";
-import { YESNO_GROUP_SELECTOR } from "./domUtils";
+import { YESNO_GROUP_SELECTOR, queryDeepSelector } from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
 
 export const LAST_AUTO_SAVE_UNDO_KEY = "pipoapply_last_auto_save_undo";
@@ -229,9 +229,9 @@ export function mentionsCompany(text: string, company?: string): boolean {
 export function isPasswordField(field: DetectedField, element?: Element | null): boolean {
 	if (
 		element &&
-		typeof HTMLInputElement !== "undefined" &&
-		element instanceof HTMLInputElement &&
-		element.type.toLowerCase() === "password"
+		element.tagName?.toLowerCase() === "input" &&
+		((element as HTMLInputElement).type ?? element.getAttribute("type") ?? "").toLowerCase() ===
+			"password"
 	) {
 		return true;
 	}
@@ -408,7 +408,7 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 			return { found: false, value: "", element: null };
 		}
 		try {
-			const el = doc.querySelector<HTMLElement>(field.selector);
+			const el = queryDeepSelector<HTMLElement>(doc, field.selector);
 			if (!el) {
 				return { found: false, value: "", element: null };
 			}
@@ -475,7 +475,7 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 			const liveEl = entry.field.selector
 				? (() => {
 						try {
-							return doc.querySelector(entry.field.selector);
+							return queryDeepSelector(doc, entry.field.selector);
 						} catch {
 							return null;
 						}
