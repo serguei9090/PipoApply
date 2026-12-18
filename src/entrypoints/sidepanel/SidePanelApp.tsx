@@ -49,6 +49,7 @@ import {
 	scoreResumeAgainstJd,
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
+import { mergeGateStates } from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
 import type {
@@ -124,6 +125,15 @@ export function mergePushedScanResult(params: {
 			: incoming.role;
 	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
 	const jobDescription = incoming.jobDescription || currentScan?.jobDescription || "";
+	const mergedGate =
+		currentScan && resolvedFrameId !== 0
+			? mergeGateStates(incoming, currentScan)
+			: {
+					hasCaptcha: incoming.hasCaptcha,
+					hasLoginWall: incoming.hasLoginWall,
+					gateSeverity: incoming.gateSeverity,
+					gateReasons: incoming.gateReasons,
+				};
 
 	return {
 		...incoming,
@@ -132,6 +142,10 @@ export function mergePushedScanResult(params: {
 		role,
 		jobKey,
 		jobDescription,
+		hasCaptcha: mergedGate.hasCaptcha,
+		hasLoginWall: mergedGate.hasLoginWall,
+		gateSeverity: mergedGate.gateSeverity,
+		gateReasons: mergedGate.gateReasons,
 		fields: stampedFields,
 	};
 }
