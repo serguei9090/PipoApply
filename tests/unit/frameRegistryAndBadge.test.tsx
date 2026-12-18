@@ -12,9 +12,11 @@ import {
 	type FrameScanSummary,
 	FrameScanSummarySchema,
 	HistoryStoreSchema,
+	QueueStateSchema,
 } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
 import {
+	BADGE_COORDINATOR_STATE_KEY,
 	DEFAULT_ACTION_TITLE,
 	QUEUE_REVIEW_BADGE_COLOR,
 	TAB_ATTENTION_BADGE_COLOR,
@@ -142,6 +144,165 @@ describe("badgeCoordinator arbitration", () => {
 
 		// Distinct colors verified
 		expect(TAB_ATTENTION_BADGE_COLOR).not.toBe(QUEUE_REVIEW_BADGE_COLOR);
+	});
+
+	it("persists queue and tab counts in session storage across simulated MV3 service worker restarts", async () => {
+		const session = createMockSessionStorage();
+		const calls1: Array<{ tabId?: number; text: string }> = [];
+		const coordinator1 = createBadgeCoordinator(
+			() => ({
+				setBadgeText: async (details) => {
+					calls1.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			}),
+			{ getSessionStorage: () => session.api },
+		);
+
+		await coordinator1.setQueueNeedsCheckCount(2);
+		await coordinator1.setTabAttentionCount(10, 3);
+		await coordinator1.setTabAttentionCount(11, 0);
+		expect(session.store[BADGE_COORDINATOR_STATE_KEY]).toEqual({
+			queueNeedsCheckCount: 2,
+			tabAttentionCounts: { "10": 3, "11": 0 },
+		});
+
+		// Simulate MV3 service worker restart with a brand new coordinator instance against the same session store
+		const calls2: Array<{ tabId?: number; text: string }> = [];
+		const colorCalls2: Array<{ tabId?: number; color: string }> = [];
+		const coordinator2 = createBadgeCoordinator(
+			() => ({
+				setBadgeText: async (details) => {
+					calls2.push(details);
+				},
+				setBadgeBackgroundColor: async (details) => {
+					colorCalls2.push(details);
+				},
+				setTitle: async () => {},
+			}),
+			{ getSessionStorage: () => session.api },
+		);
+
+		// Clearing Tab 10 after restart MUST hydrate queueNeedsCheckCount=2 and restore "Q2" instead of ""
+		await coordinator2.setTabAttentionCount(10, 0);
+		expect(calls2.at(-1)).toEqual({ tabId: 10, text: "Q2" });
+		expect(colorCalls2.at(-1)).toEqual({ tabId: 10, color: QUEUE_REVIEW_BADGE_COLOR });
+
+		// Updating queue count to 1 after restart MUST update ALL hydrated zero-attention tabs (10 and 11)
+		calls2.length = 0;
+		await coordinator2.setQueueNeedsCheckCount(1);
+		expect(calls2).toContainEqual({ text: "Q1" });
+		expect(calls2).toContainEqual({ tabId: 10, text: "Q1" });
+		expect(calls2).toContainEqual({ tabId: 11, text: "Q1" });
+
+		// Clearing tab 11 persists removal to session storage
+		await coordinator2.clearTab(11);
+		expect(session.store[BADGE_COORDINATOR_STATE_KEY]).toEqual({
+			queueNeedsCheckCount: 1,
+			tabAttentionCounts: { "10": 0 },
+		});
+	});
+
+	it("hydrates queueNeedsCheckCount from localStore.getQueueState when session storage is empty", async () => {
+		const session = createMockSessionStorage();
+		const origGetQueueState = localStore.getQueueState;
+		try {
+			localStore.getQueueState = async () =>
+				QueueStateSchema.parse({
+					status: "running",
+					items: [
+						{
+							id: "q1",
+							url: "https://boards.greenhouse.io/a/jobs/1",
+							status: "needs_user_check",
+							updatedAt: "2026-01-01T00:00:00.000Z",
+						},
+						{
+							id: "q2",
+							url: "https://boards.greenhouse.io/a/jobs/2",
+							status: "filled",
+							updatedAt: "2026-01-01T00:00:00.000Z",
+						},
+						{
+							id: "q3",
+							url: "https://boards.greenhouse.io/a/jobs/3",
+							status: "needs_user_check",
+							updatedAt: "2026-01-01T00:00:00.000Z",
+						},
+					],
+				});
+
+			const badgeTextCalls: Array<{ tabId?: number; text: string }> = [];
+			const badgeColorCalls: Array<{ tabId?: number; color: string }> = [];
+			const coordinator = createBadgeCoordinator(
+				() => ({
+					setBadgeText: async (details) => {
+						badgeTextCalls.push(details);
+					},
+					setBadgeBackgroundColor: async (details) => {
+						badgeColorCalls.push(details);
+					},
+					setTitle: async () => {},
+				}),
+				{ getSessionStorage: () => session.api },
+			);
+
+			// First write is tab-scoped 0 -> must hydrate Q2 from localStore before writing tab badge
+			await coordinator.setTabAttentionCount(55, 0);
+			expect(badgeTextCalls.at(-1)).toEqual({ tabId: 55, text: "Q2" });
+			expect(badgeColorCalls.at(-1)).toEqual({ tabId: 55, color: QUEUE_REVIEW_BADGE_COLOR });
+			expect(coordinator.getState()).toEqual({
+				queueNeedsCheckCount: 2,
+				tabAttentionCounts: { 55: 0 },
+			});
+		} finally {
+			localStore.getQueueState = origGetQueueState;
+		}
+	});
+
+	it("serializes concurrent hydration and updates without losing state", async () => {
+		const session = createMockSessionStorage();
+		let hydrationReads = 0;
+		const slowSessionApi = {
+			get: async (keys: string | string[]) => {
+				hydrationReads += 1;
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				return session.api.get(keys);
+			},
+			set: async (items: Record<string, unknown>) => {
+				await session.api.set(items);
+			},
+		};
+
+		const badgeTextCalls: Array<{ tabId?: number; text: string }> = [];
+		const coordinator = createBadgeCoordinator(
+			() => ({
+				setBadgeText: async (details) => {
+					badgeTextCalls.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			}),
+			{
+				getSessionStorage: () => slowSessionApi,
+				getQueueNeedsCheckCount: async () => 0,
+			},
+		);
+
+		await Promise.all([
+			coordinator.setQueueNeedsCheckCount(3),
+			coordinator.setTabAttentionCount(70, 0),
+			coordinator.setTabAttentionCount(71, 2),
+		]);
+
+		expect(hydrationReads).toBe(1);
+		expect(coordinator.getState()).toEqual({
+			queueNeedsCheckCount: 3,
+			tabAttentionCounts: { 70: 0, 71: 2 },
+		});
+		expect(badgeTextCalls).toContainEqual({ tabId: 70, text: "Q3" });
+		expect(badgeTextCalls).toContainEqual({ tabId: 71, text: "2" });
 	});
 });
 
@@ -304,6 +465,76 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 		await handleTabUpdatedEvent(20, { status: "loading" });
 		expect((session.store[ELECTED_FRAMES_KEY] as Record<string, unknown>)["20"]).toBeUndefined();
 		expect((session.store[FRAME_REGISTRY_KEY] as Record<string, unknown>)["20"]).toBeUndefined();
+	});
+
+	it("preserves embedded iframe frame state and attention badge on hash-only URL changes after MV3 restart via persisted LAST_KNOWN_TAB_URLS_KEY", async () => {
+		const session = createMockSessionStorage();
+		const badgeCalls: Array<{ tabId?: number; text: string }> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async (details: { tabId?: number; text: string }) => {
+					badgeCalls.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			runtime: {},
+			sidePanel: { setPanelBehavior: async () => {} },
+			tabs: {},
+			alarms: {},
+		};
+
+		const {
+			handleTabUpdatedEvent,
+			handleTabRemovedEvent,
+			ELECTED_FRAMES_KEY,
+			FRAME_REGISTRY_KEY,
+			LAST_KNOWN_TAB_URLS_KEY,
+		} = await import("../../src/entrypoints/background");
+
+		// Simulate cold MV3 service worker restart: in-memory maps have never seen tab 88,
+		// only chrome.storage.session holds the persisted elected iframe (frameId !== 0),
+		// frame registry, and last known tab URL.
+		session.store[ELECTED_FRAMES_KEY] = {
+			"88": {
+				frameId: 42,
+				url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+				company: "Acme Corp",
+				role: "Staff Engineer",
+				jobKey: "greenhouse:acme/999",
+				atsPlatform: "greenhouse",
+				updatedAt: Date.now(),
+			},
+		};
+		session.store[FRAME_REGISTRY_KEY] = {
+			"88": {
+				"42": {
+					frameId: 42,
+					url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+					atsPlatform: "greenhouse",
+					updatedAt: Date.now(),
+				},
+			},
+		};
+		session.store[LAST_KNOWN_TAB_URLS_KEY] = {
+			"88": "https://careers.acme.com/jobs/88",
+		};
+
+		// Hash-only URL change on host page with embedded ATS iframe -> MUST preserve state and badge
+		await handleTabUpdatedEvent(88, { url: "https://careers.acme.com/jobs/88#apply-now" });
+		expect((session.store[ELECTED_FRAMES_KEY] as Record<string, unknown>)["88"]).toBeDefined();
+		expect((session.store[FRAME_REGISTRY_KEY] as Record<string, unknown>)["88"]).toBeDefined();
+		expect(badgeCalls).toHaveLength(0);
+
+		// Closing the tab cleans up LAST_KNOWN_TAB_URLS_KEY along with frame state
+		await handleTabRemovedEvent(88);
+		expect(
+			(session.store[LAST_KNOWN_TAB_URLS_KEY] as Record<string, unknown>)["88"],
+		).toBeUndefined();
+		expect((session.store[ELECTED_FRAMES_KEY] as Record<string, unknown>)["88"]).toBeUndefined();
+		expect((session.store[FRAME_REGISTRY_KEY] as Record<string, unknown>)["88"]).toBeUndefined();
 	});
 
 	it("guards FILL_COMPLETE badge updates against non-elected frames and allows unelected frame with fields to become elected when no election exists", async () => {

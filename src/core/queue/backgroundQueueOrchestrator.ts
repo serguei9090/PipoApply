@@ -184,7 +184,10 @@ export function createBackgroundQueueOrchestrator(
 
 	async function isTabStillOpening(tabId: number): Promise<boolean> {
 		const state = await engine.getState();
-		return state.items.some((item) => item.tabId === tabId && item.status === "opening");
+		return (
+			state.status === "running" &&
+			state.items.some((item) => item.tabId === tabId && item.status === "opening")
+		);
 	}
 
 	async function handleFillComplete(
@@ -416,7 +419,7 @@ export function createBackgroundQueueOrchestrator(
 	async function resumeQueue(): Promise<QueueState> {
 		const nextState = await engine.resumeQueue();
 		await syncTimeoutAlarmForState(nextState);
-		return nextState;
+		return maybeScanAlreadyLoadedTab(nextState);
 	}
 
 	async function clearQueue(): Promise<QueueState> {
