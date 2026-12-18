@@ -12,6 +12,7 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 - `attentionParity.test.tsx` — Parity between Side Panel attention checklist items and in-page field highlights.
 - `autofillReadback.test.ts` — Post-fill readback verification and gated status reporting.
 - `check-egm-docs.test.ts` — EGM v0.2.0 documentation validator checks (required headings, relative Markdown links, top-level contract files, directory presence, parent-to-child indexing, non-barrel `.ts`/`.tsx`/`.cjs`/`.js`/`.css`/`.json` coverage, exported symbol coverage, stale sibling reference detection, and CLI exit status).
+- `dictionaryView.test.tsx` — Dashboard Q&A Dictionary label normalization, keyword recomputation/preservation, duplicate handling on add/edit, and row prop synchronization.
 - `domUtils.test.ts` — DOM traversal, visibility, label extraction, and element helper utilities.
 - `engine.test.ts` — DOM distillation, dictionary matching, human-like form filling, combobox filling, and ATS adapters.
 - `experienceBullets.test.tsx` — Resume/profile experience bullet editing and rendering behavior.

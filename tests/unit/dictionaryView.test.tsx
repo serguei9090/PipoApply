@@ -1,0 +1,514 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Window } from "happy-dom";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import { normalizeLabel, tokenize } from "../../src/core/engine";
+import {
+	type DictionaryEntry,
+	type DictionaryStore,
+	DictionaryStoreSchema,
+} from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
+import { DictionaryRow } from "../../src/features/dictionary/components/DictionaryRow";
+import { DictionaryView } from "../../src/features/dictionary/components/DictionaryView";
+
+async function flushMicrotasks() {
+	await act(async () => {
+		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+}
+
+function setInputValue(input: HTMLInputElement | HTMLSelectElement, value: string) {
+	const proto =
+		input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+	const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+	if (setter) {
+		setter.call(input, value);
+	} else {
+		input.value = value;
+	}
+	input.dispatchEvent(new window.Event("input", { bubbles: true }));
+	input.dispatchEvent(new window.Event("change", { bubbles: true }));
+}
+
+function findInputByLabel(container: HTMLElement, labelText: string): HTMLInputElement {
+	const labels = Array.from(container.querySelectorAll("label"));
+	const label = labels.find((el) => el.textContent?.trim() === labelText);
+	if (!label) {
+		throw new Error(`Label "${labelText}" not found.`);
+	}
+	const forId = label.getAttribute("for");
+	const input = forId
+		? container.querySelector<HTMLInputElement>(`#${CSS.escape(forId)}`)
+		: label.parentElement?.querySelector<HTMLInputElement>("input");
+	if (!input) {
+		throw new Error(`Input for label "${labelText}" not found.`);
+	}
+	return input;
+}
+
+function findSelectByLabel(container: HTMLElement, labelText: string): HTMLSelectElement {
+	const labels = Array.from(container.querySelectorAll("label"));
+	const label = labels.find((el) => el.textContent?.trim() === labelText);
+	if (!label) {
+		throw new Error(`Label "${labelText}" not found.`);
+	}
+	const forId = label.getAttribute("for");
+	const select = forId
+		? container.querySelector<HTMLSelectElement>(`#${CSS.escape(forId)}`)
+		: label.parentElement?.querySelector<HTMLSelectElement>("select");
+	if (!select) {
+		throw new Error(`Select for label "${labelText}" not found.`);
+	}
+	return select;
+}
+
+function findButtonByText(container: HTMLElement, text: string): HTMLButtonElement {
+	const buttons = Array.from(container.querySelectorAll("button"));
+	const button = buttons.find((el) => el.textContent?.trim() === text);
+	if (!button) {
+		const available = buttons.map((b) => b.textContent?.trim()).join(", ");
+		throw new Error(`Button "${text}" not found. Available: ${available}`);
+	}
+	return button;
+}
+
+function makeEntry(overrides: Partial<DictionaryEntry> = {}): DictionaryEntry {
+	return {
+		id: "dict-1",
+		normalizedLabel: "how did you hear about us",
+		keywords: ["how", "did", "hear", "about", "us"],
+		answerValue: "LinkedIn",
+		fieldType: "text",
+		createdAt: "2026-12-01T00:00:00.000Z",
+		usageCount: 2,
+		...overrides,
+	};
+}
+
+describe("DictionaryView and DictionaryRow normalization, deduplication, and sync", () => {
+	let happyWindow: Window;
+	let container: HTMLDivElement;
+	let root: Root | null = null;
+	let createRootFn: typeof import("react-dom/client").createRoot;
+
+	const originalGlobals = {
+		window: globalThis.window,
+		document: globalThis.document,
+		navigator: globalThis.navigator,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		HTMLSelectElement: globalThis.HTMLSelectElement,
+		Event: globalThis.Event,
+		MouseEvent: globalThis.MouseEvent,
+		CSS: globalThis.CSS,
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+	};
+
+	const originalSetDictionary = localStore.setDictionary;
+
+	beforeEach(async () => {
+		happyWindow = new Window({ url: "https://example.com/dashboard.html" });
+		Object.assign(globalThis, {
+			window: happyWindow,
+			document: happyWindow.document,
+			navigator: happyWindow.navigator,
+			HTMLElement: happyWindow.HTMLElement,
+			HTMLInputElement: happyWindow.HTMLInputElement,
+			HTMLSelectElement: happyWindow.HTMLSelectElement,
+			Event: happyWindow.Event,
+			MouseEvent: happyWindow.MouseEvent,
+			CSS: happyWindow.CSS,
+			IS_REACT_ACT_ENVIRONMENT: true,
+		});
+		container = document.createElement("div");
+		document.body.appendChild(container);
+		const reactDomClient = await import("react-dom/client");
+		createRootFn = reactDomClient.createRoot;
+		root = createRootFn(container);
+	});
+
+	afterEach(async () => {
+		if (root) {
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+		}
+		container.remove();
+		localStore.setDictionary = originalSetDictionary;
+		Object.assign(globalThis, originalGlobals);
+		await happyWindow.close();
+	});
+
+	it("normalizes labels and computes tokenized keywords on add, and rejects punctuation-only labels", async () => {
+		let persisted: DictionaryStore | null = null;
+		localStore.setDictionary = async (next) => {
+			persisted = next;
+		};
+
+		let latest: DictionaryStore = DictionaryStoreSchema.parse({ entries: [] });
+		const renderView = async (store: DictionaryStore) => {
+			await act(async () => {
+				root?.render(
+					<DictionaryView
+						dictionary={store}
+						onDictionaryChange={(next) => {
+							latest = next;
+						}}
+					/>,
+				);
+			});
+		};
+
+		await renderView(latest);
+
+		const questionInput = findInputByLabel(container, "Question");
+		const answerInput = findInputByLabel(container, "Answer");
+		const addButton = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Add dictionary entry"]',
+		);
+		expect(addButton).not.toBeNull();
+
+		// Punctuation-only label normalizes to "" -> button stays disabled
+		await act(async () => {
+			setInputValue(questionInput, "***???");
+			setInputValue(answerInput, "LinkedIn");
+		});
+		expect(addButton?.disabled).toBe(true);
+
+		// Valid label with punctuation and capitalization
+		await act(async () => {
+			setInputValue(questionInput, "  How did you hear about us?*  ");
+			setInputValue(answerInput, "  LinkedIn  ");
+		});
+		expect(addButton?.disabled).toBe(false);
+
+		await act(async () => {
+			addButton?.click();
+		});
+		await flushMicrotasks();
+
+		expect(persisted).not.toBeNull();
+		expect(latest.entries).toHaveLength(1);
+		const added = latest.entries[0];
+		expect(added?.normalizedLabel).toBe("how did you hear about us");
+		expect(added?.keywords).toEqual(tokenize("how did you hear about us"));
+		expect(added?.answerValue).toBe("LinkedIn");
+	});
+
+	it("recomputes keywords when editing a label and removes stale keywords", async () => {
+		const savedEntries: DictionaryEntry[] = [];
+		const entry = makeEntry({
+			normalizedLabel: "desired salary",
+			keywords: ["desired", "salary", "compensation"],
+			answerValue: "150000",
+		});
+
+		await act(async () => {
+			root?.render(
+				<DictionaryRow
+					entry={entry}
+					onSave={(updated) => {
+						savedEntries.push(updated);
+						return true;
+					}}
+					onDelete={() => {}}
+				/>,
+			);
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Edit").click();
+		});
+
+		const questionInput = findInputByLabel(container, "Question");
+		const saveButton = findButtonByText(container, "Save");
+
+		// Punctuation-only label disables Save
+		await act(async () => {
+			setInputValue(questionInput, "***");
+		});
+		expect(saveButton.disabled).toBe(true);
+
+		// Change label to a different question
+		await act(async () => {
+			setInputValue(questionInput, "Years of React Experience?*");
+		});
+		expect(saveButton.disabled).toBe(false);
+
+		await act(async () => {
+			saveButton.click();
+		});
+		await flushMicrotasks();
+
+		expect(savedEntries).toHaveLength(1);
+		const updated = savedEntries[0];
+		expect(updated?.normalizedLabel).toBe("years of react experience");
+		expect(updated?.keywords).toEqual(tokenize("years of react experience"));
+		expect(updated?.keywords).not.toContain("salary");
+		expect(updated?.keywords).not.toContain("compensation");
+	});
+
+	it("preserves existing merged keywords on answer-only edits", async () => {
+		const savedEntries: DictionaryEntry[] = [];
+		const entry = makeEntry({
+			normalizedLabel: "How did you hear about us?*",
+			keywords: ["hear", "about", "source", "referral_channel"],
+			answerValue: "LinkedIn",
+		});
+
+		await act(async () => {
+			root?.render(
+				<DictionaryRow
+					entry={entry}
+					onSave={(updated) => {
+						savedEntries.push(updated);
+						return true;
+					}}
+					onDelete={() => {}}
+				/>,
+			);
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Edit").click();
+		});
+
+		const answerInput = findInputByLabel(container, "Saved Answer");
+		await act(async () => {
+			setInputValue(answerInput, "Employee Referral");
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Save").click();
+		});
+		await flushMicrotasks();
+
+		expect(savedEntries).toHaveLength(1);
+		expect(savedEntries[0]?.normalizedLabel).toBe(normalizeLabel("How did you hear about us?*"));
+		expect(savedEntries[0]?.answerValue).toBe("Employee Referral");
+		expect(savedEntries[0]?.keywords).toEqual(["hear", "about", "source", "referral_channel"]);
+	});
+
+	it("updates existing entry in place on duplicate add (including legacy unnormalized labels) and allows different fieldType", async () => {
+		const persistedCalls: DictionaryStore[] = [];
+		localStore.setDictionary = async (next) => {
+			persistedCalls.push(next);
+		};
+
+		let store = DictionaryStoreSchema.parse({
+			entries: [
+				makeEntry({
+					id: "dict-legacy",
+					normalizedLabel: "How did you hear about us?*",
+					keywords: ["hear", "extra_kw"],
+					answerValue: "Old Answer",
+					fieldType: "text",
+					usageCount: 5,
+				}),
+			],
+		});
+
+		const renderView = async () => {
+			await act(async () => {
+				root?.render(
+					<DictionaryView
+						dictionary={store}
+						onDictionaryChange={(next) => {
+							store = next;
+						}}
+					/>,
+				);
+			});
+		};
+
+		await renderView();
+
+		const questionInput = findInputByLabel(container, "Question");
+		const answerInput = findInputByLabel(container, "Answer");
+		const addButton = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Add dictionary entry"]',
+		);
+
+		// Duplicate (same normalized label + same fieldType "text") -> updates in place
+		await act(async () => {
+			setInputValue(questionInput, "how did you hear about us");
+			setInputValue(answerInput, "Referral");
+		});
+		await act(async () => {
+			addButton?.click();
+		});
+		await flushMicrotasks();
+
+		expect(persistedCalls).toHaveLength(1);
+		expect(store.entries).toHaveLength(1);
+		expect(store.entries[0]?.id).toBe("dict-legacy");
+		expect(store.entries[0]?.normalizedLabel).toBe("how did you hear about us");
+		expect(store.entries[0]?.answerValue).toBe("Referral");
+		expect(store.entries[0]?.usageCount).toBe(5);
+		expect(store.entries[0]?.keywords).toContain("extra_kw");
+		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			"Updated existing dictionary entry.",
+		);
+
+		// Re-render with updated store, then add same label with different fieldType ("select")
+		await renderView();
+		const typeSelect = findSelectByLabel(container, "Type");
+		await act(async () => {
+			setInputValue(questionInput, "how did you hear about us");
+			setInputValue(answerInput, "Job Board");
+			setInputValue(typeSelect, "select");
+		});
+		await act(async () => {
+			addButton?.click();
+		});
+		await flushMicrotasks();
+
+		expect(store.entries).toHaveLength(2);
+		expect(store.entries[0]?.fieldType).toBe("select");
+		expect(store.entries[1]?.fieldType).toBe("text");
+	});
+
+	it("rejects duplicate edit with a warning toast and keeps DictionaryRow in edit mode", async () => {
+		const persistedCalls: DictionaryStore[] = [];
+		localStore.setDictionary = async (next) => {
+			persistedCalls.push(next);
+		};
+
+		let store = DictionaryStoreSchema.parse({
+			entries: [
+				makeEntry({
+					id: "dict-1",
+					normalizedLabel: "Desired Salary*",
+					keywords: ["desired", "salary"],
+					answerValue: "150000",
+					fieldType: "text",
+				}),
+				makeEntry({
+					id: "dict-2",
+					normalizedLabel: "notice period",
+					keywords: ["notice", "period"],
+					answerValue: "2 weeks",
+					fieldType: "text",
+				}),
+			],
+		});
+
+		await act(async () => {
+			root?.render(
+				<DictionaryView
+					dictionary={store}
+					onDictionaryChange={(next) => {
+						store = next;
+					}}
+				/>,
+			);
+		});
+
+		// Start editing dict-2 ("notice period")
+		const editButton = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Edit notice period"]',
+		);
+		expect(editButton).not.toBeNull();
+		await act(async () => {
+			editButton?.click();
+		});
+
+		// Change label to conflict with dict-1 ("Desired Salary*")
+		const editQuestionInputs = Array.from(container.querySelectorAll("label"))
+			.filter((el) => el.textContent?.trim() === "Question")
+			.map((el) => {
+				const forId = el.getAttribute("for");
+				return forId ? container.querySelector<HTMLInputElement>(`#${CSS.escape(forId)}`) : null;
+			})
+			.filter((el): el is HTMLInputElement => el !== null);
+		// Second "Question" input is inside the editing DictionaryRow (first is the Add card)
+		const rowQuestionInput = editQuestionInputs[1];
+		expect(rowQuestionInput).toBeDefined();
+
+		await act(async () => {
+			if (rowQuestionInput) setInputValue(rowQuestionInput, "desired salary");
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Save").click();
+		});
+		await flushMicrotasks();
+
+		// Save rejected: no persistence, warning toast shown, row stays in edit mode
+		expect(persistedCalls).toHaveLength(0);
+		const toastEl = container.querySelector('[role="status"]');
+		expect(toastEl).not.toBeNull();
+		expect(toastEl?.className).toContain("var(--color-warning");
+		expect(toastEl?.textContent).toContain("already exists");
+		expect(findButtonByText(container, "Save")).toBeDefined();
+
+		// Resolve conflict by changing to a unique label and saving again
+		await act(async () => {
+			if (rowQuestionInput) setInputValue(rowQuestionInput, "availability date");
+		});
+		await act(async () => {
+			findButtonByText(container, "Save").click();
+		});
+		await flushMicrotasks();
+
+		expect(persistedCalls).toHaveLength(1);
+		expect(store.entries.find((e) => e.id === "dict-2")?.normalizedLabel).toBe("availability date");
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Save",
+			),
+		).toBeUndefined();
+	});
+
+	it("syncs DictionaryRow inputs on external entry updates when not editing, and preserves user input while editing", async () => {
+		const initial = makeEntry({
+			normalizedLabel: "work authorization",
+			answerValue: "Yes",
+		});
+
+		await act(async () => {
+			root?.render(<DictionaryRow entry={initial} onSave={() => {}} onDelete={() => {}} />);
+		});
+
+		// Simulate external auto-save update while NOT editing
+		const externalUpdate = makeEntry({
+			normalizedLabel: "work authorization status",
+			answerValue: "US Citizen",
+		});
+		await act(async () => {
+			root?.render(<DictionaryRow entry={externalUpdate} onSave={() => {}} onDelete={() => {}} />);
+		});
+
+		// Click Edit -> inputs should immediately reflect the external update
+		await act(async () => {
+			findButtonByText(container, "Edit").click();
+		});
+
+		const questionInput = findInputByLabel(container, "Question");
+		const answerInput = findInputByLabel(container, "Saved Answer");
+		expect(questionInput.value).toBe("work authorization status");
+		expect(answerInput.value).toBe("US Citizen");
+
+		// User starts typing an edit
+		await act(async () => {
+			setInputValue(answerInput, "Permanent Resident");
+		});
+		expect(answerInput.value).toBe("Permanent Resident");
+
+		// Another external update arrives while editing === true -> must NOT overwrite active draft
+		const concurrentUpdate = makeEntry({
+			normalizedLabel: "work authorization status",
+			answerValue: "Overwritten By Storage",
+		});
+		await act(async () => {
+			root?.render(
+				<DictionaryRow entry={concurrentUpdate} onSave={() => {}} onDelete={() => {}} />,
+			);
+		});
+
+		expect(findInputByLabel(container, "Saved Answer").value).toBe("Permanent Resident");
+	});
+});
