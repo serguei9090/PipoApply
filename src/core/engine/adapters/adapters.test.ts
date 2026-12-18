@@ -1,14 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { detectAdapter, distillDom } from "../domDistiller";
+import {
+	BASE_ATS_FIELD_MAP,
+	buildPlatformJobKey,
+	formatTenantName,
+	getDefaultCanonicalAliases,
+	resolveMappedCanonicalKey,
+	slugifyCompany,
+} from "./adapterUtils";
+import { ashbyAdapter } from "./ashby";
 import { bamboohrAdapter } from "./bamboohr";
 import { genericAdapter } from "./generic";
 import { greenhouseAdapter } from "./greenhouse";
 import { icimsAdapter } from "./icims";
+import { leverAdapter } from "./lever";
 import { ripplingAdapter } from "./rippling";
 import { smartrecruitersAdapter } from "./smartrecruiters";
 import { taleoAdapter } from "./taleo";
-import type { AtsAdapter, FieldIdentity } from "./types";
+import { type AtsAdapter, CANONICAL_ALIASES, type FieldIdentity } from "./types";
 import { workableAdapter } from "./workable";
 import { workdayAdapter } from "./workday";
 
@@ -728,5 +738,98 @@ describe("guarded heuristics & EEO exclusions", () => {
 				}),
 			),
 		).toBe("phoneCountryCode");
+	});
+});
+
+describe("adapterUtils", () => {
+	test("formatTenantName handles empty values, separators, and optional prefix stripping", () => {
+		expect(formatTenantName("")).toBe("");
+		expect(formatTenantName("acme-labs_inc")).toBe("Acme Labs Inc");
+
+		const icimsPrefix = /^(?:careers|jobs|apply|talent)[-_]?/i;
+		expect(formatTenantName("careers-acme", { stripPrefix: icimsPrefix })).toBe("Acme");
+		expect(formatTenantName("jobs_globex-corp", { stripPrefix: icimsPrefix })).toBe("Globex Corp");
+		expect(formatTenantName("careers", { stripPrefix: icimsPrefix })).toBe("Careers");
+	});
+
+	test("slugifyCompany and buildPlatformJobKey handle empty tenants and requireTenant guard", () => {
+		expect(slugifyCompany("  Acme Corp, Inc.! ")).toBe("acme-corp-inc");
+		expect(slugifyCompany("!!!")).toBe("");
+		expect(slugifyCompany("")).toBe("");
+
+		expect(buildPlatformJobKey("bamboohr", "acme-labs", "42")).toBe("bamboohr:acme-labs/42");
+		expect(buildPlatformJobKey("bamboohr", "", "42")).toBe("bamboohr:42");
+		expect(buildPlatformJobKey("bamboohr", "acme-labs", "")).toBe("");
+
+		expect(buildPlatformJobKey("workday", "acme", "R-123", { requireTenant: true })).toBe(
+			"workday:acme/R-123",
+		);
+		expect(buildPlatformJobKey("workday", "", "R-123", { requireTenant: true })).toBe("");
+		expect(buildPlatformJobKey("workday", "   ", "R-123", { requireTenant: true })).toBe("");
+		expect(buildPlatformJobKey("workday", "acme", "", { requireTenant: true })).toBe("");
+	});
+
+	test("resolveMappedCanonicalKey delegates file inputs, supports normalizers, and falls back to generic", () => {
+		// File-kind delegation preserves cover-letter exclusion even when name matches map key
+		expect(
+			resolveMappedCanonicalKey(
+				makeField({ name: "resume", label: "Cover Letter", kind: "file" }),
+				BASE_ATS_FIELD_MAP,
+			),
+		).toBeNull();
+		expect(
+			resolveMappedCanonicalKey(
+				makeField({ name: "resume", label: "Upload Resume", kind: "file" }),
+				BASE_ATS_FIELD_MAP,
+			),
+		).toBe("resumeFile");
+
+		// Direct map lookup and multi-token fallback normalizer
+		expect(
+			resolveMappedCanonicalKey(makeField({ name: "  First_Name  " }), BASE_ATS_FIELD_MAP),
+		).toBe("firstName");
+		expect(
+			resolveMappedCanonicalKey(makeField({ id: "Profile.Email" }), BASE_ATS_FIELD_MAP, {
+				normalizeCandidate: (raw) => {
+					const lower = raw.trim().toLowerCase();
+					const tail = lower.split(".").pop() ?? "";
+					return [lower, tail];
+				},
+			}),
+		).toBe("email");
+
+		// Generic fallback when neither name nor id is in fieldMap
+		expect(
+			resolveMappedCanonicalKey(
+				makeField({
+					name: "custom_q1",
+					label: "GitHub Profile",
+					normalizedLabel: "github profile",
+				}),
+				BASE_ATS_FIELD_MAP,
+			),
+		).toBe("githubUrl");
+	});
+
+	test("getDefaultCanonicalAliases is shared across all eleven adapters", () => {
+		expect(getDefaultCanonicalAliases("email")).toEqual(CANONICAL_ALIASES.email);
+
+		const allAdapters: readonly AtsAdapter[] = [
+			ashbyAdapter,
+			bamboohrAdapter,
+			genericAdapter,
+			greenhouseAdapter,
+			icimsAdapter,
+			leverAdapter,
+			ripplingAdapter,
+			smartrecruitersAdapter,
+			taleoAdapter,
+			workableAdapter,
+			workdayAdapter,
+		];
+
+		for (const adapter of allAdapters) {
+			expect(adapter.getCanonicalAliases).toBe(getDefaultCanonicalAliases);
+		}
 	});
 });
