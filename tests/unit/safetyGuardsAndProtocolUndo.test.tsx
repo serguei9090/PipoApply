@@ -76,10 +76,10 @@ async function flushMicrotasks(ticks = 6): Promise<void> {
 	}
 }
 
-let activeCleanup: (() => void) | null = null;
+let activeCleanup: (() => Promise<void>) | null = null;
 
 afterEach(async () => {
-	activeCleanup?.();
+	await activeCleanup?.();
 	activeCleanup = null;
 	await localStore.clear();
 });
@@ -90,7 +90,7 @@ function setupDomGlobals(
 ): {
 	win: Window;
 	getClosedShadowRoot: (host: Element | null) => ShadowRoot | null;
-	cleanup: () => void;
+	cleanup: () => Promise<void>;
 } {
 	const win = new Window({ url });
 	if (html) {
@@ -157,9 +157,17 @@ function setupDomGlobals(
 	return {
 		win,
 		getClosedShadowRoot: (host) => (host ? (capturedShadows.get(host) ?? null) : null),
-		cleanup: () => {
-			void win.happyDOM.abort();
-			Object.assign(globalThis, prev);
+		cleanup: async () => {
+			await new Promise((resolve) => setTimeout(resolve, 25));
+			await win.close();
+			const g = globalThis as Record<string, unknown>;
+			for (const [key, value] of Object.entries(prev)) {
+				if (value === undefined) {
+					delete g[key];
+				} else {
+					g[key] = value;
+				}
+			}
 		},
 	};
 }
@@ -657,7 +665,7 @@ describe("SidePanelApp protocol Undo Last Fill button", () => {
 		const container = document.createElement("div");
 		document.body.appendChild(container);
 
-		activeCleanup = () => {
+		activeCleanup = async () => {
 			if (root) {
 				act(() => {
 					root?.unmount();
@@ -671,7 +679,7 @@ describe("SidePanelApp protocol Undo Last Fill button", () => {
 			localStore.getHistory = origLocalStore.getHistory;
 			localStore.getSettings = origLocalStore.getSettings;
 			localStore.setSettings = origLocalStore.setSettings;
-			cleanup();
+			await cleanup();
 		};
 
 		const baseSummary: FrameScanSummary = FrameScanSummarySchema.parse({
