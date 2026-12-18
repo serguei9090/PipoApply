@@ -187,7 +187,7 @@ export function initContentScript(): void {
 	const boundWindow = window;
 	const boundDocument = document;
 	let disposed = false;
-	let mutationWatcher: { disconnect: () => void } | null = null;
+	let mutationWatcher: { disconnect: () => void; flushPending: () => void } | null = null;
 	let stopConfirmationWatcher: ((() => void) & { flushPending: () => void }) | null = null;
 
 	const isActiveContext = (): boolean =>
@@ -445,9 +445,21 @@ export function initContentScript(): void {
 			if (lastFillSnapshots.length === 0) return;
 			const undoResult = undoFillRun(document, lastFillSnapshots);
 			lastFillSnapshots = [];
-			fieldMetadataByKey.clear();
+			for (const selector of undoResult.restoredSelectors) {
+				fieldMetadataByKey.delete(selector);
+				try {
+					clearFieldHighlightForElement(document.querySelector(selector));
+				} catch {
+					// Ignore invalid selector
+				}
+			}
+			for (const fieldId of undoResult.restoredFieldIds) {
+				fieldMetadataByKey.delete(fieldId);
+			}
 			overlay.setCanUndo(false);
-			clearFieldHighlights(document);
+			if (undoResult.skippedCount === 0) {
+				clearFieldHighlights(document);
+			}
 
 			const notice =
 				undoResult.skippedCount > 0
@@ -679,25 +691,38 @@ export function initContentScript(): void {
 		}, SCAN_PUSH_DEBOUNCE_MS);
 	};
 
-	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
-	if (document.body) {
-		mutationWatcher = createMutationWatcher(document.body, (event) => {
-			if (!isActiveContext()) {
-				teardown();
-				return;
-			}
-			schedulePushScan();
-			const gate = detectCaptchaOrLoginWall(document);
-			const nextRequest = stepContinuation.shouldContinue({
-				currentSignature: event.currentSignature,
-				fieldCount: event.fieldCount,
-				isFilling,
-				hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
-			});
-			if (nextRequest) {
-				void handleFillFrame(nextRequest, false);
-			}
-		});
+	// Multi-step SPA mutation watcher (e.g. Workday, SmartRecruiters, Taleo, iCIMS, Rippling, Ashby, Workable)
+	if (boundDocument.body) {
+		mutationWatcher = createMutationWatcher(
+			boundDocument.body,
+			(event) => {
+				if (!isActiveContext()) {
+					teardown();
+					return;
+				}
+				schedulePushScan();
+				const gate = detectCaptchaOrLoginWall(boundDocument);
+				const nextRequest = stepContinuation.shouldContinue({
+					currentSignature: event.currentSignature,
+					fieldCount: event.fieldCount,
+					isFilling,
+					hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
+				});
+				if (nextRequest) {
+					void handleFillFrame(nextRequest, false);
+				}
+			},
+			250,
+			{
+				isPaused: () => {
+					if (!isActiveContext()) {
+						teardown();
+						return true;
+					}
+					return isFilling;
+				},
+			},
+		);
 	}
 
 	// Track focused text/textarea/number fields for the bottom-right pill's "Ask Pipo" button.
@@ -729,7 +754,7 @@ export function initContentScript(): void {
 
 	// Passive confirmation detector: upgrades filled -> submitted on explicit confirmation signals
 	stopConfirmationWatcher = watchForConfirmation(
-		document,
+		boundDocument,
 		() => (isActiveContext() && boundWindow.location ? boundWindow.location.href : ""),
 		() => {
 			if (!isActiveContext()) {
@@ -982,9 +1007,22 @@ export function initContentScript(): void {
 				});
 			}
 
-			const postSignature = document.body
-				? computeFormStepSignature(document.body).signature
-				: preSignature;
+			const visitedOutcomeKeys = new Set<string>();
+			for (const outcome of result.outcomes) {
+				if (outcome.selector) visitedOutcomeKeys.add(outcome.selector);
+				visitedOutcomeKeys.add(outcome.fieldId);
+			}
+			const hasUnvisitedNewlyMountedFields = postScan.fields.some(
+				(field) =>
+					!field.filled &&
+					!visitedOutcomeKeys.has(field.selector) &&
+					!visitedOutcomeKeys.has(field.fieldId),
+			);
+			const postSignature = hasUnvisitedNewlyMountedFields
+				? ""
+				: document.body
+					? computeFormStepSignature(document.body).signature
+					: preSignature;
 			stepContinuation.onFillComplete({
 				atsPlatform: preScan.atsPlatform,
 				userInitiated,
@@ -1046,6 +1084,7 @@ export function initContentScript(): void {
 			}
 			stopConfirmationWatcher?.flushPending();
 			pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId, completedPostScan);
+			mutationWatcher?.flushPending();
 		}
 	}
 
@@ -1095,6 +1134,7 @@ export function initContentScript(): void {
 				localStore.getSettings(),
 				syncProfileVariantsToOverlay(),
 			]);
+			if (!isActiveContext()) return;
 			if (!hasSettingsUpdateFromStorage) {
 				showOverlayEnabled = settings.showOverlay;
 				autoSaveAnswersEnabled = settings.autoSaveAnswers;

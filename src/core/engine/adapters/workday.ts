@@ -364,7 +364,7 @@ function formatTenantName(tenant: string): string {
 function parseWorkdayUrl(url: string): { tenant: string; jobId: string } {
 	try {
 		const parsed = new URL(url);
-		const hostMatch = parsed.hostname.match(/^([^.]+)\.(?:wd\d+\.)?myworkdayjobs\.com$/i);
+		const hostMatch = parsed.hostname.match(/^([^.]+)\.(?:wd\d+\.)?myworkday(?:jobs|site)\.com$/i);
 		const tenant = hostMatch?.[1]?.toLowerCase() ?? "";
 
 		const segments = parsed.pathname.split("/").filter(Boolean);
@@ -397,7 +397,7 @@ export const workdayAdapter: AtsAdapter = {
 	platform: "workday",
 
 	matches(url: string, doc: Document): boolean {
-		if (/\.myworkdayjobs\.com/i.test(url)) return true;
+		if (/\.myworkday(?:jobs|site)\.com/i.test(url)) return true;
 		return Boolean(doc.querySelector(WORKDAY_DOM_SELECTOR));
 	},
 
@@ -453,13 +453,24 @@ export const workdayAdapter: AtsAdapter = {
 		const directCandidates = [field.automationId, field.id, field.name].filter(
 			(candidate): candidate is string => Boolean(candidate && candidate.trim().length > 0),
 		);
+		const rawIdentifiers = `${field.automationId ?? ""} ${field.id} ${field.name}`;
+		const isSplitDateSection = /datesection/i.test(rawIdentifiers);
+		const isEducationRepeater =
+			ancestor.section === "education" ||
+			/(?:^|\s)(?:input-\d+-)?education-\d+--/i.test(rawIdentifiers);
 
 		// 1. Prioritize repeater-prefixed candidates (e.g. workExperience-1--location, workExperience-1--startDate)
 		// so they are never shadowed by bare tokens like automationId="location" or "dateSectionMonth-input".
 		for (const candidate of directCandidates) {
 			if (detectRepeaterSection(candidate)) {
 				const resolved = resolveWorkdayAutomationId(candidate);
-				if (resolved) return resolved;
+				if (resolved) {
+					if (resolved === "noticePeriod" && isSplitDateSection) continue;
+					if (resolved === "location" && isEducationRepeater) {
+						return null;
+					}
+					return resolved;
+				}
 			}
 		}
 
@@ -471,14 +482,18 @@ export const workdayAdapter: AtsAdapter = {
 			: undefined;
 		for (const candidate of directCandidates) {
 			const resolved = resolveWorkdayAutomationId(candidate, sectionHint);
-			if (resolved) return resolved;
+			if (resolved) {
+				if (resolved === "noticePeriod" && isSplitDateSection) continue;
+				if (resolved === "location" && isEducationRepeater) {
+					return null;
+				}
+				return resolved;
+			}
 		}
 
 		// 3. Workday date sub-inputs (dateSectionMonth/Day/Year-input) and date controls:
 		// resolve via ancestor date wrapper tokens or explicit noticePeriod / repeater labels.
-		const isDateSectionControl =
-			field.kind === "date" ||
-			/datesection/i.test(`${field.automationId ?? ""} ${field.id} ${field.name}`);
+		const isDateSectionControl = field.kind === "date" || isSplitDateSection;
 		if (isDateSectionControl) {
 			for (const ancestorToken of ancestor.tokens) {
 				const resolved = resolveWorkdayAutomationId(ancestorToken, sectionHint);
@@ -486,7 +501,11 @@ export const workdayAdapter: AtsAdapter = {
 			}
 
 			const labelText = field.normalizedLabel || field.label;
-			if (/\b((?:earliest|available)\s+start\s+date|availab|notice)\b/i.test(labelText)) {
+			// Never write free-text values (such as noticePeriod) into Workday split numeric date sub-inputs.
+			if (
+				!isSplitDateSection &&
+				/\b((?:earliest|available)\s+start\s+date|availab|notice)\b/i.test(labelText)
+			) {
 				return "noticePeriod";
 			}
 
@@ -498,6 +517,10 @@ export const workdayAdapter: AtsAdapter = {
 				if (/\b(end\s*date|to|graduation|last\s*year)\b/i.test(labelText)) {
 					return "educationEndDate";
 				}
+			}
+
+			if (isSplitDateSection) {
+				return null;
 			}
 		}
 

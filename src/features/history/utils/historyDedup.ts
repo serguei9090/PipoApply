@@ -110,8 +110,8 @@ export function extractJobKey(rawUrl: string): ExtractedJobIdentity {
 		return { atsPlatform: "ashby", jobKey: "" };
 	}
 
-	// Workday: <tenant>.wd<N>.myworkdayjobs.com/.../job/<slug>/<id>
-	if (host.endsWith("myworkdayjobs.com")) {
+	// Workday: <tenant>.wd<N>.myworkdayjobs.com or myworkdaysite.com/.../job/<slug>/<id>
+	if (/(?:^|\.)myworkday(?:jobs|site)\.com$/i.test(host)) {
 		const lastSeg = segments[segments.length - 1];
 		if (lastSeg) {
 			return { atsPlatform: "workday", jobKey: `workday:${host}/${lastSeg.toLowerCase()}` };
@@ -176,8 +176,8 @@ export function extractJobKey(rawUrl: string): ExtractedJobIdentity {
 		};
 	}
 
-	// Rippling: ats.rippling.com/(<locale>/)?<org>/jobs/<uuid>
-	if (host === "ats.rippling.com" || host.endsWith(".ats.rippling.com")) {
+	// Rippling: ats.rippling.com or ats.<region>.rippling.com/(<locale>/)?<org>/jobs/<uuid>
+	if (/^ats(?:\.[a-z0-9-]+)?\.rippling\.com$/i.test(host)) {
 		const jobsIdx = segments.findIndex((s) => s.toLowerCase() === "jobs");
 		const org = jobsIdx > 0 ? segments[jobsIdx - 1]?.toLowerCase() : undefined;
 		const jobId = jobsIdx >= 0 ? segments[jobsIdx + 1] : undefined;

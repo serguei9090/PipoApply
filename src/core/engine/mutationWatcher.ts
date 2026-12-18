@@ -8,9 +8,14 @@ export interface StepChangeEvent {
 	fieldCount: number;
 }
 
+export interface MutationWatcherOptions {
+	isPaused?: () => boolean;
+}
+
 export interface MutationWatcherHandle {
 	disconnect: () => void;
 	getSignature: () => string;
+	flushPending: () => void;
 }
 
 export interface StepSnapshot {
@@ -88,15 +93,22 @@ export function createMutationWatcher(
 	root: Node,
 	onStepChange: (event: StepChangeEvent) => void,
 	debounceMs = 250,
+	options?: MutationWatcherOptions,
 ): MutationWatcherHandle {
 	const queryRoot = root as ParentNode;
 	let lastSignature = computeFormStepSignature(queryRoot).signature;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let disconnected = false;
+	let hasPendingEvaluation = false;
 
 	const evaluate = () => {
 		timer = null;
 		if (disconnected) return;
+		if (options?.isPaused?.()) {
+			hasPendingEvaluation = true;
+			return;
+		}
+		hasPendingEvaluation = false;
 
 		const snapshot = computeFormStepSignature(queryRoot);
 		if (snapshot.signature !== lastSignature) {
@@ -153,6 +165,16 @@ export function createMutationWatcher(
 		},
 		getSignature() {
 			return lastSignature;
+		},
+		flushPending() {
+			if (disconnected || options?.isPaused?.()) return;
+			if (timer !== null) {
+				clearTimeout(timer);
+				timer = null;
+			}
+			if (hasPendingEvaluation || computeFormStepSignature(queryRoot).signature !== lastSignature) {
+				evaluate();
+			}
 		},
 	};
 }

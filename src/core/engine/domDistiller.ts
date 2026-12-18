@@ -20,6 +20,7 @@ import { workdayAdapter } from "./adapters/workday";
 import {
 	YESNO_GROUP_SELECTOR,
 	escapeCssIdent,
+	getWindow,
 	isElementVisible,
 	queryNamedRadios,
 } from "./domUtils";
@@ -317,13 +318,15 @@ interface DomScanIndex {
 	testIdCounts: Map<string, number>;
 	qaCounts: Map<string, number>;
 	labelForText: Map<string, string>;
+	labelForElement: Map<string, Element>;
 	radiosByName: Map<string, HTMLInputElement[]>;
+	hasStylesheets: boolean;
 }
 
 const SKIPPED_LABEL_CONTROL_TAGS = new Set(["INPUT", "SELECT", "TEXTAREA", "BUTTON"]);
 
 const DOM_INDEX_SELECTOR =
-	'[id], [name], [data-testid], [data-qa], label[for], input[type="radio"][name]';
+	'[id], [name], [data-testid], [data-qa], label[for], input[type="radio"][name], style, link[rel="stylesheet"]';
 
 function buildDomScanIndex(doc: Document): DomScanIndex {
 	const idCounts = new Map<string, number>();
@@ -331,7 +334,9 @@ function buildDomScanIndex(doc: Document): DomScanIndex {
 	const testIdCounts = new Map<string, number>();
 	const qaCounts = new Map<string, number>();
 	const labelForText = new Map<string, string>();
+	const labelForElement = new Map<string, Element>();
 	const radiosByName = new Map<string, HTMLInputElement[]>();
+	let hasStylesheets = false;
 
 	const indexedElements = doc.querySelectorAll(DOM_INDEX_SELECTOR);
 	for (let i = 0; i < indexedElements.length; i += 1) {
@@ -339,6 +344,12 @@ function buildDomScanIndex(doc: Document): DomScanIndex {
 		if (!el) continue;
 
 		const tag = el.tagName.toLowerCase();
+		if (
+			tag === "style" ||
+			(tag === "link" && el.getAttribute("rel")?.toLowerCase() === "stylesheet")
+		) {
+			hasStylesheets = true;
+		}
 		const id = el.getAttribute("id");
 		if (id) {
 			idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
@@ -362,10 +373,15 @@ function buildDomScanIndex(doc: Document): DomScanIndex {
 
 		if (tag === "label") {
 			const forAttr = el.getAttribute("for");
-			if (forAttr && !labelForText.has(forAttr)) {
-				const text = el.textContent?.trim();
-				if (text) {
-					labelForText.set(forAttr, text);
+			if (forAttr) {
+				if (!labelForElement.has(forAttr)) {
+					labelForElement.set(forAttr, el);
+				}
+				if (!labelForText.has(forAttr)) {
+					const text = el.textContent?.trim();
+					if (text) {
+						labelForText.set(forAttr, text);
+					}
 				}
 			}
 		} else if (tag === "input" && name && el.getAttribute("type")?.toLowerCase() === "radio") {
@@ -378,7 +394,16 @@ function buildDomScanIndex(doc: Document): DomScanIndex {
 		}
 	}
 
-	return { idCounts, tagNameCounts, testIdCounts, qaCounts, labelForText, radiosByName };
+	return {
+		idCounts,
+		tagNameCounts,
+		testIdCounts,
+		qaCounts,
+		labelForText,
+		labelForElement,
+		radiosByName,
+		hasStylesheets,
+	};
 }
 
 function extractTextSkippingControls(node: Node): string {
@@ -472,6 +497,88 @@ function isControlVisible(el: Element, isFileInput: boolean): boolean {
 		return isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false });
 	}
 	return isElementVisible(el, { checkAncestorVisibility: false });
+}
+
+const REQUIRED_LABEL_CLASS_RE = /(?:^|_)required(?:_|$)/i;
+
+function elementHasRequiredMarker(labelEl: Element, checkComputedAfter: boolean): boolean {
+	for (const cls of Array.from(labelEl.classList)) {
+		if (REQUIRED_LABEL_CLASS_RE.test(cls)) {
+			return true;
+		}
+	}
+
+	if (!checkComputedAfter) {
+		return false;
+	}
+
+	const win = getWindow(labelEl);
+	if (typeof win.getComputedStyle === "function") {
+		try {
+			const afterContent = win.getComputedStyle(labelEl, "::after")?.content ?? "";
+			if (
+				afterContent &&
+				afterContent !== "none" &&
+				afterContent !== "normal" &&
+				afterContent.includes("*")
+			) {
+				return true;
+			}
+		} catch {
+			// Ignore getComputedStyle errors on pseudo-elements
+		}
+	}
+
+	return false;
+}
+
+function hasRequiredLabelIndicator(el: Element, doc: Document, index?: DomScanIndex): boolean {
+	const candidates = new Set<Element>();
+
+	const id = el.getAttribute("id");
+	if (id) {
+		const labelFor = index
+			? index.labelForElement.get(id)
+			: doc.querySelector(`label[for="${escapeCssIdent(id)}"]`);
+		if (labelFor) candidates.add(labelFor);
+	}
+
+	const wrappingLabel = el.closest("label");
+	if (wrappingLabel) candidates.add(wrappingLabel);
+
+	const labelledBy = el.getAttribute("aria-labelledby");
+	if (labelledBy) {
+		for (const refId of labelledBy.split(/\s+/)) {
+			const refEl = refId ? doc.getElementById(refId) : null;
+			if (refEl) candidates.add(refEl);
+		}
+	}
+
+	const fieldsetLegend = el.closest("fieldset")?.querySelector("legend");
+	if (fieldsetLegend) candidates.add(fieldsetLegend);
+
+	const wrapper = el.closest(
+		".field, .application-field, .application-question, .ashby-application-form-field-entry, fieldset, [class*='field']",
+	);
+	if (wrapper) {
+		for (const labelEl of Array.from(
+			wrapper.querySelectorAll(
+				"label, legend, .application-label, [class*='label'], [class*='question-title']",
+			),
+		)) {
+			if (!labelEl.contains(el)) {
+				candidates.add(labelEl);
+			}
+		}
+	}
+
+	const checkComputedAfter = index ? index.hasStylesheets : true;
+	for (const candidate of candidates) {
+		if (elementHasRequiredMarker(candidate, checkComputedAfter)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): string {
@@ -928,7 +1035,10 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				groupName;
 
 			const normalizedLabel = normalizeLabel(fieldsetLegend);
-			const required = radios.some((r) => r.required || r.getAttribute("aria-required") === "true");
+			const required =
+				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
+				fieldsetLegend.includes("*") ||
+				hasRequiredLabelIndicator(el, doc, index);
 
 			counter += 1;
 			fields.push({
@@ -965,7 +1075,8 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const required =
 			(el as HTMLInputElement).required ||
 			el.getAttribute("aria-required") === "true" ||
-			label.includes("*");
+			label.includes("*") ||
+			hasRequiredLabelIndicator(el, doc, index);
 
 		const maxLenAttr = el.getAttribute("maxlength");
 		const parsedMaxLen = maxLenAttr ? Number.parseInt(maxLenAttr, 10) : Number.NaN;

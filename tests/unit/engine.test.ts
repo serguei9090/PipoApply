@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
 import {
 	FORM_CONTROL_SELECTOR,
+	applyFieldMetadata,
 	ashbyAdapter,
 	attachPdfFromBase64,
 	buildUniqueSelector,
@@ -15,6 +16,7 @@ import {
 	genericAdapter,
 	getVisibleText,
 	greenhouseAdapter,
+	icimsAdapter,
 	isComboboxElement,
 	matchDictionaryEntry,
 	normalizeLabel,
@@ -22,6 +24,7 @@ import {
 	readFieldValue,
 	readRadioGroupValue,
 	resolveProfileValue,
+	smartrecruitersAdapter,
 	watchForConfirmation,
 } from "../../src/core/engine";
 import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
@@ -1948,6 +1951,201 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 		expect((doc.getElementById("auth_status") as HTMLInputElement).value).toBe("US Citizen");
 		expect(yesBtn.getAttribute("aria-pressed")).toBe("true");
 		expect(noBtn.getAttribute("aria-pressed")).toBe("false");
+	});
+});
+
+describe("async conditional rescans, Ashby CSS required markers, and adapter file maps", () => {
+	test("polls async conditional rescan fields and preserves -p2 selector metadata for needsReview badges", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/501";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="referred">Were you referred?</label>
+					<select id="referred" name="referred">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+					<div id="conditional-slot"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const select = doc.getElementById("referred") as HTMLSelectElement;
+		select.addEventListener("change", () => {
+			if (select.value !== "yes" || doc.getElementById("referrer_details")) return;
+			// Reveal conditional field asynchronously after 120ms (beyond old 60ms hard wait)
+			// Prepend so its distilled fieldId collides with f-0-1 and gets the -p2 suffix.
+			setTimeout(() => {
+				const form = doc.getElementById("application_form") as HTMLElement;
+				const wrapper = doc.createElement("div");
+				wrapper.innerHTML = `
+					<label for="referrer_details">Referral Team Name</label>
+					<input id="referrer_details" name="referrer_details" type="text" />
+				`;
+				form.prepend(wrapper);
+			}, 120);
+		});
+
+		const profile = CandidateProfileSchema.parse({});
+		const dictionary: DictionaryEntry[] = [
+			{
+				id: "d-ref-yes",
+				normalizedLabel: "were you referred",
+				keywords: ["referred"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-ref-team",
+				normalizedLabel: "referral team name details",
+				keywords: ["referral", "team", "name"],
+				answerValue: "Platform Engineering",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile,
+			dictionary,
+			delayRangeMs: [60, 60],
+			rescanTimeoutMs: 500,
+		});
+
+		expect((doc.getElementById("referrer_details") as HTMLInputElement | null)?.value).toBe(
+			"Platform Engineering",
+		);
+		const condOutcome = result.outcomes.find((o) => o.selector === "#referrer_details");
+		expect(condOutcome?.fieldId).toEndWith("-p2");
+		expect(condOutcome?.status).toBe("filled");
+		expect(condOutcome?.needsReview).toBe(true);
+
+		// Simulate content.ts storing metadata by outcome.selector and re-applying onto postScan
+		const metadataByKey = new Map();
+		for (const outcome of result.outcomes) {
+			if (outcome.status === "filled") {
+				const key = outcome.selector || outcome.fieldId;
+				metadataByKey.set(key, {
+					fillSource: outcome.source,
+					matchTier: outcome.matchTier ?? null,
+					matchConfidence: outcome.matchConfidence ?? null,
+					needsReview: Boolean(outcome.needsReview),
+					reviewStatus: outcome.needsReview ? "pending" : "none",
+					valueApplied: outcome.valueApplied,
+				});
+			}
+		}
+		const enriched = applyFieldMetadata(distillDom(doc, url).fields, metadataByKey);
+		const enrichedCond = enriched.find((f) => f.id === "referrer_details");
+		expect(enrichedCond?.needsReview).toBe(true);
+		expect(enrichedCond?.reviewStatus).toBe("pending");
+	});
+
+	test("detects Ashby CSS ::after and _required_ label classes on combobox, Yes/No, and radio controls", () => {
+		const url = "https://jobs.ashbyhq.com/novalabs/abc-123/application";
+		const win = new Window({ url });
+		win.document.write(`
+			<html>
+			<head>
+				<style>
+					.css-star-label::after { content: " *"; }
+				</style>
+			</head>
+			<body>
+				<form class="ashby-application-form-container">
+					<div class="ashby-application-form-field-entry">
+						<label class="ashby-application-form-question-title _required_9x1ab" for="ashby-combo">Work Location</label>
+						<input id="ashby-combo" role="combobox" type="text" />
+					</div>
+
+					<div class="ashby-application-form-field-entry">
+						<label class="ashby-application-form-question-title _required_9x1ab" for="ashby-yn">Authorized to work</label>
+						<div class="ashby-application-form-input-yesno">
+							<input id="ashby-yn" name="ashby-yn" type="checkbox" />
+							<button type="button" data-option="yes" aria-pressed="false">Yes</button>
+							<button type="button" data-option="no" aria-pressed="false">No</button>
+						</div>
+					</div>
+
+					<fieldset class="ashby-application-form-field-entry">
+						<legend class="ashby-application-form-question-title _required_9x1ab">Preferred Shift</legend>
+						<label><input type="radio" name="shift_q" value="Day" /> Day</label>
+						<label><input type="radio" name="shift_q" value="Night" /> Night</label>
+					</fieldset>
+
+					<div class="ashby-application-form-field-entry">
+						<label class="css-star-label" for="css-after-input">CSS After Required</label>
+						<input id="css-after-input" name="css_after_input" type="text" />
+					</div>
+
+					<div class="ashby-application-form-field-entry">
+						<label class="ashby-application-form-question-title" for="optional-input">Optional Note</label>
+						<input id="optional-input" name="optional_input" type="text" />
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		// Stub getComputedStyle for ::after pseudo-element to simulate browser CSS ::after content
+		const origGetComputedStyle = win.getComputedStyle.bind(win);
+		win.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+			if (pseudo === "::after" && el.classList.contains("css-star-label")) {
+				return { content: '" *"' } as unknown as CSSStyleDeclaration;
+			}
+			return origGetComputedStyle(el as never);
+		}) as unknown as typeof win.getComputedStyle;
+
+		const summary = distillDom(doc, url);
+		expect(summary.fields.find((f) => f.id === "ashby-combo")?.required).toBe(true);
+		expect(summary.fields.find((f) => f.id === "ashby-yn")?.required).toBe(true);
+		expect(summary.fields.find((f) => f.name === "shift_q")?.required).toBe(true);
+		expect(summary.fields.find((f) => f.id === "css-after-input")?.required).toBe(true);
+		expect(summary.fields.find((f) => f.id === "optional-input")?.required).toBe(false);
+	});
+
+	test("resolves adapter file map entries like iCIMS resumeupload and SmartRecruiters resume-upload while excluding cover letter", () => {
+		expect(
+			icimsAdapter.resolveCanonicalKey({
+				id: "rcf_resumeupload",
+				name: "resumeupload",
+				label: "Upload File",
+				normalizedLabel: "upload file",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "file",
+			}),
+		).toBe("resumeFile");
+
+		expect(
+			icimsAdapter.resolveCanonicalKey({
+				id: "cover_letter_file",
+				name: "CoverLetter",
+				label: "Cover Letter",
+				normalizedLabel: "cover letter",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "file",
+			}),
+		).toBeNull();
+
+		expect(
+			smartrecruitersAdapter.resolveCanonicalKey({
+				id: "input-resume-upload",
+				name: "resume-upload",
+				label: "Attach Document",
+				normalizedLabel: "attach document",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "file",
+			}),
+		).toBe("resumeFile");
 	});
 });
 

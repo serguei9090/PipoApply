@@ -163,6 +163,26 @@ describe("workdayAdapter", () => {
 		expect(resolveWorkdayAutomationId("education-1--overallResult")).toBe("gpa");
 		expect(resolveWorkdayAutomationId("file-upload-input-ref")).toBe("resumeFile");
 
+		// Split dateSection* inputs must NOT map to free-text noticePeriod
+		for (const part of [
+			"dateSectionMonth-input",
+			"dateSectionDay-input",
+			"dateSectionYear-input",
+		]) {
+			expect(
+				workdayAdapter.resolveCanonicalKey({
+					id: "availableStartDate",
+					name: part,
+					automationId: part,
+					label: "Available Start Date",
+					normalizedLabel: "available start date",
+					ariaLabel: "",
+					placeholder: "",
+					kind: "text",
+				}),
+			).toBeNull();
+		}
+
 		// Date segment detection
 		expect(
 			resolveWorkdayDateSegment({
@@ -213,16 +233,16 @@ describe("workdayAdapter", () => {
 			}),
 		).toBe("year");
 
-		// Canonical key resolution via FieldIdentity including date fields
+		// Canonical key resolution via FieldIdentity including non-split text availableStartDate -> noticePeriod
 		expect(
 			workdayAdapter.resolveCanonicalKey({
 				id: "availableStartDate",
-				name: "dateSectionMonth-input",
-				label: "Earliest Start Date",
-				normalizedLabel: "earliest start date",
+				name: "availableStartDate",
+				label: "Available Start Date",
+				normalizedLabel: "available start date",
 				ariaLabel: "",
 				placeholder: "",
-				kind: "date",
+				kind: "text",
 			}),
 		).toBe("noticePeriod");
 
@@ -897,9 +917,9 @@ describe("Workday step-change continuation guards", () => {
 			}),
 		).toBeNull();
 
-		// Non-Workday fill must not arm auto-continuation
+		// Non-Workday multi-step ATS flows also arm auto-continuation while deduplicating static signatures
 		controller.onFillComplete({
-			atsPlatform: "greenhouse",
+			atsPlatform: "smartrecruiters",
 			userInitiated: true,
 			request: req,
 			cancelled: false,
@@ -907,6 +927,24 @@ describe("Workday step-change continuation guards", () => {
 			preSignature: "apply|id:first_name",
 			postSignature: "apply|id:first_name",
 		});
+		expect(controller.isActive()).toBe(true);
+		expect(
+			controller.shouldContinue({
+				currentSignature: "apply|id:first_name",
+				fieldCount: 1,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toBeNull();
+		expect(
+			controller.shouldContinue({
+				currentSignature: "experience|id:job_title",
+				fieldCount: 1,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toEqual(req);
+		controller.pause();
 		expect(controller.isActive()).toBe(false);
 
 		// User-initiated Workday fill arms continuation and records pre/post signatures
@@ -1169,5 +1207,148 @@ describe("Workday DOM distillation & data-automation-id regressions", () => {
 				kind: "date",
 			}),
 		).toBeNull();
+	});
+
+	test("matches myworkdaysite.com URLs and extracts tenant and jobKey", () => {
+		const siteUrl =
+			"https://acmegames.wd5.myworkdaysite.com/recruiting/acmegames/External/job/Remote/Senior-Data-Analyst_JR-20481";
+		const win = new Window({ url: siteUrl });
+		win.document.write("<html><body><h1>Senior Data Analyst</h1></body></html>");
+		const doc = win.document as unknown as Document;
+
+		expect(workdayAdapter.matches(siteUrl, doc)).toBe(true);
+		const meta = workdayAdapter.extractMetadata(siteUrl, doc);
+		expect(meta.company).toBe("Acmegames");
+		expect(meta.jobKey).toBe("workday:acmegames/JR-20481");
+	});
+
+	test("polls asynchronously mounted Workday repeater rows, resolves repeater location from experience, and honors AbortSignal", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<label for="personal-location">Location</label>
+				<input id="personal-location" name="location" data-automation-id="location" type="text" />
+				<div data-automation-id="workExperienceSection">
+					<div class="work-rows">
+						<label for="workExperience-1--jobTitle">Job Title</label>
+						<input id="workExperience-1--jobTitle" name="workExperience-1--jobTitle" type="text" />
+						<label for="workExperience-1--location">Location</label>
+						<input id="workExperience-1--location" name="workExperience-1--location" data-automation-id="location" type="text" />
+					</div>
+					<button id="add-work" type="button" data-automation-id="Add Another">Add Another</button>
+				</div>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+
+		// Mount row 2 asynchronously after 120ms (beyond old 60ms hard sleep)
+		let workRows = 1;
+		(doc.getElementById("add-work") as HTMLButtonElement).addEventListener("click", () => {
+			setTimeout(() => {
+				workRows += 1;
+				const container = doc.querySelector(".work-rows") as HTMLElement;
+				const wrapper = doc.createElement("div");
+				wrapper.innerHTML = `
+					<label for="workExperience-${workRows}--jobTitle">Job Title</label>
+					<input id="workExperience-${workRows}--jobTitle" name="workExperience-${workRows}--jobTitle" type="text" />
+					<label for="workExperience-${workRows}--location">Location</label>
+					<input id="workExperience-${workRows}--location" name="workExperience-${workRows}--location" data-automation-id="location" type="text" />
+				`;
+				container.appendChild(wrapper);
+			}, 120);
+		});
+
+		const profile = makeMultiEntryProfile();
+		expect(resolveProfileValue("location", profile)).toBe(
+			"Miami, Florida, United States of America",
+		);
+		expect(resolveProfileValue("location", profile, 0)).toBe("Miami, FL");
+		expect(resolveProfileValue("location", profile, 1)).toBe("Orlando, FL");
+		expect(resolveProfileValue("location", profile, 2)).toBeNull();
+
+		const result = await fillForm(doc, WORKDAY_URL, {
+			profile,
+			delayRangeMs: [60, 60],
+			repeaterTimeoutMs: 500,
+		});
+
+		expect(result.cancelled).toBe(false);
+		expect((doc.getElementById("personal-location") as HTMLInputElement).value).toBe(
+			"Miami, Florida, United States of America",
+		);
+		expect((doc.getElementById("workExperience-1--location") as HTMLInputElement).value).toBe(
+			"Miami, FL",
+		);
+		expect((doc.getElementById("workExperience-2--location") as HTMLInputElement).value).toBe(
+			"Orlando, FL",
+		);
+		expect((doc.getElementById("workExperience-2--jobTitle") as HTMLInputElement).value).toBe(
+			"Data Analyst",
+		);
+
+		// AbortSignal interrupts repeater polling immediately
+		const abortWin = new Window({ url: WORKDAY_URL });
+		abortWin.document.write(`
+			<div data-automation-id="workdayApplication">
+				<div data-automation-id="workExperienceSection">
+					<input id="workExperience-1--jobTitle" name="workExperience-1--jobTitle" type="text" />
+					<button id="add-work-stall" type="button" data-automation-id="Add">Add</button>
+				</div>
+			</div>
+		`);
+		const abortController = new AbortController();
+		setTimeout(() => abortController.abort(), 40);
+		const startedAt = Date.now();
+		const abortedResult = await fillForm(abortWin.document as unknown as Document, WORKDAY_URL, {
+			profile,
+			delayRangeMs: [0, 0],
+			repeaterTimeoutMs: 2000,
+			signal: abortController.signal,
+		});
+		expect(abortedResult.cancelled).toBe(true);
+		expect(Date.now() - startedAt).toBeLessThan(500);
+	});
+
+	test("mutationWatcher pauses signature advancement during active fill and emits Wave-2 fields on flushPending", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div id="root">
+				<h2>My Information</h2>
+				<input id="wave1-first" type="text" />
+			</div>
+		`);
+		const root = win.document.getElementById("root") as unknown as Element;
+		let isFilling = true;
+		const events: StepChangeEvent[] = [];
+
+		const watcher = createMutationWatcher(
+			root,
+			(ev) => {
+				events.push(ev);
+			},
+			15,
+			{ isPaused: () => isFilling },
+		);
+		const initialSignature = watcher.getSignature();
+
+		// Mount Wave-2 field while isFilling === true
+		const wave2 = win.document.createElement("input");
+		wave2.id = "wave2-email";
+		wave2.setAttribute("type", "email");
+		root.appendChild(wave2 as unknown as Node);
+
+		await wait(45);
+		// Must not advance lastSignature or emit while paused
+		expect(events.length).toBe(0);
+		expect(watcher.getSignature()).toBe(initialSignature);
+
+		// Once fill completes, flushPending emits the Wave-2 transition
+		isFilling = false;
+		watcher.flushPending();
+		watcher.disconnect();
+
+		expect(events.length).toBe(1);
+		expect(events[0]?.previousSignature).toBe(initialSignature);
+		expect(events[0]?.currentSignature).toContain("id:wave2-email");
 	});
 });

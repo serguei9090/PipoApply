@@ -28,6 +28,8 @@ export interface UndoFillResult {
 	skippedCount: number;
 	totalCount: number;
 	skippedLabels: string[];
+	restoredSelectors: string[];
+	restoredFieldIds: string[];
 }
 
 /**
@@ -110,6 +112,18 @@ export function undoFillRun(
 	let restoredCount = 0;
 	let skippedCount = 0;
 	const skippedLabels: string[] = [];
+	const restoredSelectors: string[] = [];
+	const restoredFieldIds: string[] = [];
+
+	const markRestored = (snap: FieldUndoSnapshot) => {
+		restoredCount += 1;
+		if (snap.selector) {
+			restoredSelectors.push(snap.selector);
+		}
+		if (snap.fieldId) {
+			restoredFieldIds.push(snap.fieldId);
+		}
+	};
 
 	for (const snap of snapshots) {
 		if (!snap.undoable) {
@@ -147,7 +161,7 @@ export function undoFillRun(
 					if (!prev.checked) {
 						setCheckboxValue(prev, true);
 					}
-					restoredCount += 1;
+					markRestored(snap);
 					continue;
 				}
 			}
@@ -158,7 +172,7 @@ export function undoFillRun(
 					setCheckboxValue(radio, false);
 				}
 			}
-			restoredCount += 1;
+			markRestored(snap);
 			continue;
 		}
 
@@ -170,7 +184,7 @@ export function undoFillRun(
 				);
 				if (btn) {
 					btn.click();
-					restoredCount += 1;
+					markRestored(snap);
 					continue;
 				}
 				skippedCount += 1;
@@ -184,7 +198,7 @@ export function undoFillRun(
 				if (currentlyChecked !== targetChecked) {
 					(el as HTMLElement).click();
 				}
-				restoredCount += 1;
+				markRestored(snap);
 				continue;
 			}
 
@@ -196,7 +210,7 @@ export function undoFillRun(
 			if (cb.checked !== targetChecked) {
 				setCheckboxValue(cb, targetChecked);
 			}
-			restoredCount += 1;
+			markRestored(snap);
 			continue;
 		}
 
@@ -215,7 +229,7 @@ export function undoFillRun(
 		} else {
 			setNativeValue(el as HTMLInputElement | HTMLTextAreaElement, snap.previousValue ?? "");
 		}
-		restoredCount += 1;
+		markRestored(snap);
 	}
 
 	return {
@@ -223,5 +237,7 @@ export function undoFillRun(
 		skippedCount,
 		totalCount: snapshots.length,
 		skippedLabels,
+		restoredSelectors,
+		restoredFieldIds,
 	};
 }
