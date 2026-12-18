@@ -1,8 +1,10 @@
 export {
+	LAST_AUTO_SAVE_UNDO_KEY,
 	STANDARD_PROFILE_LABEL_RE,
 	type SessionAnswerTracker,
 	type TrackedSessionAnswer,
 	createSessionAnswerTracker,
+	deriveFallbackCompanyName,
 	isAutoSaveEligibleField,
 	isPasswordField,
 	isStandardProfileField,

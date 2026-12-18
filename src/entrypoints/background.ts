@@ -8,7 +8,11 @@ import {
 	structuredCompletion,
 	testConnection,
 } from "../core/ai";
-import { MAX_JOB_DESCRIPTION_CHARS, getAttentionSummary } from "../core/engine";
+import {
+	LAST_AUTO_SAVE_UNDO_KEY,
+	MAX_JOB_DESCRIPTION_CHARS,
+	getAttentionSummary,
+} from "../core/engine";
 import { normalizeLabel } from "../core/engine/normalizeLabel";
 import {
 	type AskAiDraftMessage,
@@ -67,6 +71,13 @@ import { createBadgeCoordinator } from "./badgeCoordinator";
 
 export const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
 export const FRAME_REGISTRY_KEY = "pipoapply_frame_registry";
+export { LAST_AUTO_SAVE_UNDO_KEY };
+
+export interface LastAutoSaveUndoRecord {
+	undoItems: DictionaryBatchUndoItem[];
+	savedCount: number;
+	savedAt: number;
+}
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
 const openSidePanelPorts = new Set<chrome.runtime.Port>();
 const lastKnownTabUrls = new Map<number, string>();
@@ -714,6 +725,7 @@ export async function handleSaveDictionaryBatch(
 
 	const store = await localStore.getDictionary();
 	const now = new Date().toISOString();
+	const allowOverwrite = message.overwriteExisting === true;
 	let createdCount = 0;
 	let updatedCount = 0;
 	const undoItems: DictionaryBatchUndoItem[] = [];
@@ -726,6 +738,9 @@ export async function handleSaveDictionaryBatch(
 		if (existingIndex >= 0) {
 			const existing = store.entries[existingIndex];
 			if (!existing) continue;
+			if (!allowOverwrite) {
+				continue;
+			}
 			if (existing.answerValue.trim() === item.answerValue) {
 				continue;
 			}
@@ -772,6 +787,14 @@ export async function handleSaveDictionaryBatch(
 	const savedCount = createdCount + updatedCount;
 	if (savedCount > 0) {
 		await localStore.setDictionary(store);
+		if (undoItems.length > 0 && typeof chrome !== "undefined" && chrome.storage?.session?.set) {
+			const undoRecord: LastAutoSaveUndoRecord = {
+				undoItems,
+				savedCount,
+				savedAt: Date.now(),
+			};
+			await chrome.storage.session.set({ [LAST_AUTO_SAVE_UNDO_KEY]: undoRecord });
+		}
 	}
 
 	return {
@@ -823,6 +846,9 @@ export async function handleUndoDictionaryBatch(
 			...store,
 			entries: nextEntries,
 		});
+		if (typeof chrome !== "undefined" && chrome.storage?.session?.remove) {
+			await chrome.storage.session.remove(LAST_AUTO_SAVE_UNDO_KEY);
+		}
 	}
 
 	return { ok: true, revertedCount };
