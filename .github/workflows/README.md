@@ -9,11 +9,11 @@ GitHub Actions automation for continuous integration, verifiable Chrome MV3 rele
 - `ci.yml` (`name: CI`) — Triggered on `push` to `main` and all `pull_request` events:
   - `biome-check` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run check` (`biome check .`).
   - `typecheck` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run lint` (`tsc --noEmit`).
-  - `test` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun test`.
+  - `test` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run test`.
   - `build-extension` — Sets up Bun and Node.js `22`, installs dependencies with `bun install --frozen-lockfile`, and runs `bun run build:extension`.
   - `docs-check` — Sets up Bun and Node.js `22` and runs `bun run check:docs` (`node scripts/check-egm-docs.js`) to enforce EGM v0.2.0 documentation synchronization.
 - `release.yml` (`name: Release`) — Triggered on `push` of `v*` tags:
-  - `build-and-package` (`timeout-minutes: 15`) — Sets up Node.js `22` (`actions/setup-node@v4`), validates semver tag format (`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$`) against `package.json`, sets up Bun with `~/.bun/install/cache` caching (`actions/cache@v4`), installs dependencies with `bun install --frozen-lockfile`, runs `bun run check`, `bun test`, `bun run lint`, `bun run check:docs`, and `bun run build:extension`, validates `dist/manifest.json` version parity, packages `dist/` into `pipoapply-v<version>-mv3.zip` with `pipoapply-v<version>-mv3.zip.sha256`, and uploads the versioned workflow artifact.
+  - `build-and-package` (`timeout-minutes: 15`) — Sets up Node.js `22` (`actions/setup-node@v4`), validates semver tag format (`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$`) against `package.json`, sets up Bun with `~/.bun/install/cache` caching (`actions/cache@v4`), installs dependencies with `bun install --frozen-lockfile`, runs `bun run check`, `bun run test`, `bun run lint`, `bun run check:docs`, and `bun run build:extension`, validates `dist/manifest.json` version parity, packages `dist/` into `pipoapply-v<version>-mv3.zip` with `pipoapply-v<version>-mv3.zip.sha256`, and uploads the versioned workflow artifact.
   - `publish-release` (`timeout-minutes: 10`) — Downloads the packaged artifact, verifies its SHA-256 checksum, generates a GitHub build provenance attestation via `actions/attest-build-provenance@v2`, and publishes the GitHub Release via `gh release create --verify-tag`.
 - [`../rulesets/main-branch-protection.json`](../rulesets/main-branch-protection.json) — Versioned GitHub repository ruleset payload targeting `~DEFAULT_BRANCH` (`main`) with `enforcement: "active"` and `bypass_actors: []`:
   - `pull_request` — Requires all changes to `main` to land through pull requests (`required_approving_review_count` defaults to `0` for solo and automated agent workflows; set to `1` when team review is enabled).
@@ -42,7 +42,7 @@ Run the CI-matched checks locally before pushing or opening a pull request:
 bun install --frozen-lockfile
 bun run check
 bun run lint
-bun test
+bun run test
 bun run build:extension
 bun run check:docs
 ```
