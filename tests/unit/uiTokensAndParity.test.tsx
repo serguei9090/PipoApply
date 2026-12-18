@@ -238,9 +238,13 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(inlineWrapper?.className).toContain("flex");
 		expect(inlineWrapper?.className).not.toContain("inline-flex");
 
-		const settingsSwitches = container.querySelectorAll(
-			'#settings-host div.justify-between button[role="switch"]',
+		const appearanceHeading = Array.from(container.querySelectorAll("#settings-host h2")).find(
+			(h2) => h2.textContent?.includes("Appearance & Behavior"),
 		);
+		const appearanceCard = appearanceHeading?.parentElement?.parentElement;
+		expect(appearanceCard).not.toBeNull();
+
+		const settingsSwitches = appearanceCard?.querySelectorAll('button[role="switch"]') ?? [];
 		expect(settingsSwitches.length).toBe(3);
 		for (const sw of settingsSwitches) {
 			const card = sw.closest("div.justify-between");
