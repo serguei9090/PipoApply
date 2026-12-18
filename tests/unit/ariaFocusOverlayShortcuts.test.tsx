@@ -577,6 +577,21 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 	});
 
 	it("background handleFillPageCommand surfaces errors to open side panel and active tab overlay instead of swallowing silently", async () => {
+		const origGetProfile = localStore.getProfile;
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					email: "ada@example.com",
+					phone: "555-0100",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+			});
 		const tabNotices: Array<{ tabId: number; message: unknown }> = [];
 		(globalThis as Record<string, unknown>).chrome = {
 			sidePanel: {
@@ -652,6 +667,7 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			expect((tabNotices[0]?.message as { type?: string }).type).toBe("SHOW_STATUS_NOTICE");
 		} finally {
 			sidePanelPort.emitDisconnect();
+			localStore.getProfile = origGetProfile;
 		}
 	});
 });

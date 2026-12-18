@@ -21,6 +21,7 @@ import {
 	type FocusFieldMessage,
 	type GetResumeFileMessage,
 	type LogApplicationMessage,
+	type OpenDashboardMessage,
 	type ParseResumeAiMessage,
 	PipoMessageSchema,
 	type ReadFieldValueMessage,
@@ -31,6 +32,7 @@ import {
 	type ScanResultMessage,
 	type TestAiConnectionMessage,
 	type UndoDictionaryBatchMessage,
+	type UndoLastFillMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
@@ -39,6 +41,7 @@ import {
 	syncCustomOriginContentScripts,
 	unregisterCustomOriginScript,
 } from "../core/permissions/dynamicScripts";
+import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
@@ -362,7 +365,16 @@ async function discoverFrameIds(tabId: number): Promise<number[]> {
 	return Array.from(combined);
 }
 
-async function scanSingleFrame(tabId: number, frameId: number): Promise<FrameScanSummary | null> {
+interface SingleFrameScanResult {
+	summary: FrameScanSummary;
+	canUndo?: boolean;
+	undoableFieldCount?: number;
+}
+
+async function scanSingleFrame(
+	tabId: number,
+	frameId: number,
+): Promise<SingleFrameScanResult | null> {
 	try {
 		const response = (await chrome.tabs.sendMessage(
 			tabId,
@@ -371,9 +383,15 @@ async function scanSingleFrame(tabId: number, frameId: number): Promise<FrameSca
 		)) as ScanResultMessage | undefined;
 		if (response?.type === "SCAN_RESULT" && response.summary) {
 			return {
-				...response.summary,
-				frameId,
-				fields: response.summary.fields.map((field) => ({ ...field, frameId })),
+				summary: {
+					...response.summary,
+					frameId,
+					fields: response.summary.fields.map((field) => ({ ...field, frameId })),
+				},
+				...(typeof response.canUndo === "boolean" ? { canUndo: response.canUndo } : {}),
+				...(typeof response.undoableFieldCount === "number"
+					? { undoableFieldCount: response.undoableFieldCount }
+					: {}),
 			};
 		}
 	} catch {
@@ -472,31 +490,40 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 	}
 
 	let frameIds = await discoverFrameIds(tabId);
-	let summaries = (
+	let scanResults = (
 		await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
-	).filter((s): s is FrameScanSummary => s !== null);
+	).filter((s): s is SingleFrameScanResult => s !== null);
 
 	// If no frame responded (e.g. newly permitted custom domain), inject content.js and retry once.
-	if (summaries.length === 0) {
+	if (scanResults.length === 0) {
 		try {
 			await chrome.scripting.executeScript({
 				target: { tabId, allFrames: true },
 				files: ["content.js"],
 			});
 			frameIds = await discoverFrameIds(tabId);
-			summaries = (
+			scanResults = (
 				await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
-			).filter((s): s is FrameScanSummary => s !== null);
+			).filter((s): s is SingleFrameScanResult => s !== null);
 		} catch {
 			// Permission not granted or restricted URL (chrome://, etc.)
 		}
 	}
 
-	const elected = electBestFrame(summaries);
+	const elected = electBestFrame(scanResults.map((r) => r.summary));
 	if (elected) {
 		await setElectedFrame(tabId, elected);
 		void updateTabAttentionBadge(tabId, getAttentionSummary(elected.fields).attentionCount);
-		return { type: "SCAN_RESULT", tabId, summary: elected };
+		const electedResult = scanResults.find((r) => r.summary.frameId === elected.frameId);
+		return {
+			type: "SCAN_RESULT",
+			tabId,
+			summary: elected,
+			...(typeof electedResult?.canUndo === "boolean" ? { canUndo: electedResult.canUndo } : {}),
+			...(typeof electedResult?.undoableFieldCount === "number"
+				? { undoableFieldCount: electedResult.undoableFieldCount }
+				: {}),
+		};
 	}
 
 	void updateTabAttentionBadge(tabId, 0);
@@ -527,6 +554,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 type ForwardableMessage =
 	| FillFrameMessage
 	| CancelFillMessage
+	| UndoLastFillMessage
 	| FocusFieldMessage
 	| FillSingleFieldMessage
 	| ReadFieldValueMessage
@@ -1230,20 +1258,50 @@ export function handleSidePanelPortConnect(port: chrome.runtime.Port): void {
 
 chrome.runtime?.onConnect?.addListener(handleSidePanelPortConnect);
 
-export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void> {
+export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
+	ok: boolean;
+	blocked?: boolean;
+	notice?: string;
+}> {
 	const tabId = await resolveTargetTabId(tab?.id);
 	if (tabId === null) {
-		await notifyFillCommandError("No active tab available to autofill.", tab);
-		return;
+		const notice = "No active tab available to autofill.";
+		await notifyFillCommandError(notice, tab);
+		return { ok: false, notice };
 	}
 
 	const targetTab = { id: tabId, windowId: tab?.windowId };
 	if (typeof tab?.url === "string" && tab.url.length > 0 && !isSupportedWebUrl(tab.url)) {
-		await notifyFillCommandError(
-			"PipoApply cannot autofill this page. Open a supported web page and try again.",
-			targetTab,
-		);
-		return;
+		const notice = "PipoApply cannot autofill this page. Open a supported web page and try again.";
+		await notifyFillCommandError(notice, targetTab);
+		return { ok: false, notice };
+	}
+
+	const profile = await localStore.getProfile();
+	const readiness = evaluateFillReadiness({ profile });
+	if (!readiness.canFillProfile) {
+		const notice = readiness.profileBlockedReason ?? PROFILE_INCOMPLETE_NOTICE;
+		const blockedMsg: FillCompleteMessage = {
+			type: "FILL_COMPLETE",
+			tabId,
+			frameId: 0,
+			filledCount: 0,
+			totalCount: 0,
+			missingFields: [],
+			cancelled: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
+			canUndo: false,
+			undoableFieldCount: 0,
+			error: notice,
+		};
+		if (typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function") {
+			void chrome.runtime.sendMessage(blockedMsg).catch(() => {
+				// Ignore when side panel is closed.
+			});
+		}
+		return { ok: false, blocked: true, notice };
 	}
 
 	const electedMap = await getElectedFramesMap();
@@ -1251,7 +1309,6 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void
 		await handleScanTab({ type: "SCAN_FRAME", tabId });
 	}
 
-	const profile = await localStore.getProfile();
 	const fillMessage: FillFrameMessage = {
 		type: "FILL_FRAME",
 		tabId,
@@ -1259,20 +1316,27 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void
 		overwriteExisting: false,
 	};
 
-	const surfaceResponseError = async (response: unknown): Promise<void> => {
+	const surfaceResponseError = async (response: unknown): Promise<string | null> => {
 		if (
 			response &&
 			typeof response === "object" &&
 			typeof (response as { error?: unknown }).error === "string" &&
 			(response as { error: string }).error.trim().length > 0
 		) {
-			await notifyFillCommandError((response as { error: string }).error, targetTab);
+			const errorText = (response as { error: string }).error;
+			await notifyFillCommandError(errorText, targetTab);
+			return errorText;
 		}
+		return null;
 	};
 
 	try {
 		const response = await forwardToElectedFrame(fillMessage);
-		await surfaceResponseError(response);
+		const responseError = await surfaceResponseError(response);
+		if (responseError) {
+			return { ok: false, notice: responseError };
+		}
+		return { ok: true };
 	} catch (firstErr) {
 		// Recover from stale/dead frame targets: clear stale election, re-scan once, and retry once.
 		const staleFrameId = await getElectedFrameId(tabId);
@@ -1283,15 +1347,18 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void
 		if (String(tabId) in refreshedMap) {
 			try {
 				const retryResponse = await forwardToElectedFrame(fillMessage);
-				await surfaceResponseError(retryResponse);
-				return;
+				const retryError = await surfaceResponseError(retryResponse);
+				if (retryError) {
+					return { ok: false, notice: retryError };
+				}
+				return { ok: true };
 			} catch (retryErr) {
 				const errMsg =
 					retryErr instanceof Error && retryErr.message
 						? retryErr.message
 						: "Could not autofill this page. Open a supported job application form and try again.";
 				await notifyFillCommandError(errMsg, targetTab);
-				return;
+				return { ok: false, notice: errMsg };
 			}
 		}
 
@@ -1300,6 +1367,7 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<void
 				? `Could not autofill this page: ${firstErr.message}`
 				: "Could not autofill this page. No fillable form was detected or access is restricted.";
 		await notifyFillCommandError(fallbackMsg, targetTab);
+		return { ok: false, notice: fallbackMsg };
 	}
 }
 
@@ -1378,6 +1446,7 @@ export function handleBackgroundMessage(
 				}
 				case "FILL_FRAME":
 				case "CANCEL_FILL":
+				case "UNDO_LAST_FILL":
 				case "FOCUS_FIELD":
 				case "FILL_SINGLE_FIELD":
 				case "READ_FIELD_VALUE":
@@ -1386,6 +1455,18 @@ export function handleBackgroundMessage(
 						sendResponse(await forwardToElectedFrame(message));
 					} else {
 						sendResponse({ ok: false });
+					}
+					break;
+				}
+				case "OPEN_DASHBOARD": {
+					const openMsg = message as OpenDashboardMessage;
+					const safeSection = openMsg.section?.replace(/[^a-z0-9_-]/gi, "") ?? "";
+					const hash = safeSection ? `#${safeSection}` : "";
+					if (typeof chrome !== "undefined" && chrome.tabs?.create && chrome.runtime?.getURL) {
+						await chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
+						sendResponse({ ok: true });
+					} else {
+						sendResponse({ ok: false, error: "Tabs API unavailable." });
 					}
 					break;
 				}

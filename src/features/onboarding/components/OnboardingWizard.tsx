@@ -25,6 +25,7 @@ import {
 } from "../../../core/profile/profileStrength";
 import type { CandidateProfile, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
+import { SUPPORTED_RESUME_FORMATS_TEXT } from "../../../core/ui";
 import { ProfileDiffView } from "../../vault/components/ProfileDiffModal";
 import { ResumeUploadDropzone } from "../../vault/components/ResumeUploadDropzone";
 import {
@@ -47,7 +48,7 @@ export interface OnboardingWizardProps {
 type WizardStep = 1 | 2 | 3;
 
 const STEPS: Array<{ step: WizardStep; title: string; subtitle: string }> = [
-	{ step: 1, title: "1. Import Resume", subtitle: "Offline PDF or Markdown" },
+	{ step: 1, title: "1. Import Resume", subtitle: `Offline ${SUPPORTED_RESUME_FORMATS_TEXT}` },
 	{ step: 2, title: "2. Confirm Details", subtitle: "Contact & work authorization" },
 	{ step: 3, title: "3. Ready to Apply", subtitle: "Profile Strength summary" },
 ];
@@ -356,8 +357,9 @@ export function OnboardingWizard({
 				>
 					<div className="space-y-4">
 						<p className="text-sm text-ink-secondary">
-							Drop a PDF or Markdown resume to automatically pre-fill your contact info, work
-							experience, and education. Your resume stays stored locally in your browser.
+							Drop a {SUPPORTED_RESUME_FORMATS_TEXT} resume to automatically pre-fill your contact
+							info, work experience, and education. Your resume stays stored locally in your
+							browser.
 						</p>
 
 						<ResumeUploadDropzone

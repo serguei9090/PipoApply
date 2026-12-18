@@ -21,6 +21,7 @@ import {
 } from "../../core/engine";
 import { normalizeLabel } from "../../core/engine/normalizeLabel";
 import type { DetectedField, DictionaryEntry } from "../../core/schema";
+import { getFieldKindLabel } from "../../core/ui";
 
 const OPTIONAL_EEO_LABEL_RE =
 	/\b(gender|hispanic|latino|race|ethnicity|veteran|disability|self[- ]?identification|pronouns?|sexual\s*orientation)\b/i;
@@ -258,7 +259,7 @@ export function FieldAssistantCard({
 								<Badge variant="success">Updated</Badge>
 							) : (
 								<Badge variant={field.filled ? "success" : "neutral"}>
-									{field.filled ? "filled" : field.kind}
+									{field.filled ? "Filled" : getFieldKindLabel(field.kind)}
 								</Badge>
 							)}
 						</div>

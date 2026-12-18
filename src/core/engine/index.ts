@@ -58,10 +58,13 @@ export {
 } from "./adapters/jdExtractor";
 export {
 	type MatchScoreBand,
+	type PreparedResumeIndex,
 	type ResumeMatchResult,
 	type ScoreableResumeVariant,
 	extractJobKeywords,
 	getMatchScoreBand,
+	prepareResumeIndex,
+	scorePreparedResumeAgainstJd,
 	scoreResumeAgainstJd,
 } from "./jdScorer";
 export {
@@ -78,10 +81,13 @@ export {
 	watchForConfirmation,
 } from "./confirmationWatcher";
 export {
+	type DictionaryIndex,
 	type DictionaryMatchResult,
+	createDictionaryIndex,
 	isFieldTypeCompatible,
 	type MatchTier,
 	matchDictionaryEntry,
+	matchDictionaryEntryWithIndex,
 	tokenize,
 } from "./dictionaryMatcher";
 export {
@@ -126,9 +132,14 @@ export {
 	fillForm,
 	formatDateForField,
 	type ParsedProfileDate,
+	parseBooleanString,
 	parseProfileDate,
 	type ResumeFilePayload,
 	resolveProfileValue,
+	sanitizeNumericValue,
+	selectBestOption,
+	selectRadioOption,
+	setCheckboxOption,
 	setNativeValue,
 	shouldAutoLogApplication,
 	type TruncatedFieldInfo,

@@ -1,4 +1,5 @@
 import { Lock, RefreshCw, ShieldAlert } from "lucide-react";
+import { getGateReadiness } from "../../core/profile/fillReadiness";
 import type { GateSeverity } from "../../core/schema";
 
 export interface GateAlertBannerProps {
@@ -22,12 +23,8 @@ export function GateAlertBanner({
 	onRescan,
 	onFillAnyway,
 }: GateAlertBannerProps) {
-	const effectiveSeverity: GateSeverity =
-		hasCaptcha || hasLoginWall || gateSeverity === "blocking"
-			? "blocking"
-			: gateSeverity === "advisory"
-				? "advisory"
-				: "none";
+	const gate = getGateReadiness({ hasCaptcha, hasLoginWall, gateSeverity });
+	const { effectiveSeverity } = gate;
 
 	if (effectiveSeverity === "none") {
 		return null;
@@ -42,7 +39,9 @@ export function GateAlertBanner({
 				<div className="flex items-start gap-2.5">
 					<ShieldAlert aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
 					<div className="min-w-0 flex-1">
-						<p className="text-xs font-bold leading-tight">Passive Security Check Detected</p>
+						<p className="text-xs font-bold leading-tight">
+							{gate.gateLabel ?? "Passive Security Check Detected"}
+						</p>
 						<p className="mt-1 text-xs leading-snug opacity-90">
 							This page uses an invisible background CAPTCHA. Autofill remains available—complete
 							any prompt if one appears when submitting.
@@ -55,11 +54,7 @@ export function GateAlertBanner({
 
 	const isBoth = hasCaptcha && hasLoginWall;
 	const Icon = hasCaptcha || !hasLoginWall ? ShieldAlert : Lock;
-	const heading = isBoth
-		? "Verification & Sign-In Required"
-		: hasCaptcha || !hasLoginWall
-			? "CAPTCHA Verification Required"
-			: "Sign-In Required";
+	const heading = gate.gateLabel ?? "CAPTCHA Verification Required";
 	const description = isBoth
 		? "Sign in and complete the security check on this page, then click Rescan Page to continue. If this is a false positive, you can override and fill now."
 		: hasCaptcha || !hasLoginWall

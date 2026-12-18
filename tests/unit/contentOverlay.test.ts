@@ -506,7 +506,7 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 		const host = document.getElementById(OVERLAY_HOST_ID);
 		const shadow = getClosedShadowRoot(host);
 		const text = shadow?.textContent ?? "";
-		expect(text).toContain("PipoApply: Sign in to start");
+		expect(text).toContain("PipoApply: Sign-In Required");
 		expect(text).not.toContain("CAPTCHA");
 		expect(text).not.toContain("0/4 filled");
 		expect(text).not.toContain("Review");

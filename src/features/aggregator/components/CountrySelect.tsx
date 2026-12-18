@@ -1,5 +1,5 @@
-import { ChevronDown, Globe, Search, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Globe } from "lucide-react";
+import { Combobox, type ComboboxOption } from "../../../components/ui";
 
 export interface CountryOption {
 	value: string;
@@ -48,6 +48,12 @@ export const COUNTRY_OPTIONS: readonly CountryOption[] = [
 	{ value: "Worldwide", label: "Worldwide / Anywhere", aliases: ["Global", "Anywhere"] },
 ];
 
+const COUNTRY_COMBOBOX_OPTIONS: readonly ComboboxOption[] = COUNTRY_OPTIONS.map((opt) => ({
+	value: opt.value,
+	label: opt.label,
+	keywords: opt.aliases,
+}));
+
 export interface CountrySelectProps {
 	value: string;
 	onChange: (value: string) => void;
@@ -63,121 +69,20 @@ export function CountrySelect({
 	placeholder = "Any Country",
 	className = "",
 }: CountrySelectProps) {
-	const [open, setOpen] = useState(false);
-	const [query, setQuery] = useState("");
-	const containerRef = useRef<HTMLDivElement | null>(null);
-	const inputRef = useRef<HTMLInputElement | null>(null);
-
-	useEffect(() => {
-		if (!open) return;
-		inputRef.current?.focus();
-		const handleOutside = (e: MouseEvent) => {
-			if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-				setOpen(false);
-			}
-		};
-		const handleKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") setOpen(false);
-		};
-		document.addEventListener("mousedown", handleOutside);
-		document.addEventListener("keydown", handleKey);
-		return () => {
-			document.removeEventListener("mousedown", handleOutside);
-			document.removeEventListener("keydown", handleKey);
-		};
-	}, [open]);
-
-	const filtered = useMemo(() => {
-		const q = query.trim().toLowerCase();
-		if (!q) return COUNTRY_OPTIONS;
-		return COUNTRY_OPTIONS.filter((opt) => {
-			if (opt.label.toLowerCase().includes(q) || opt.value.toLowerCase().includes(q)) {
-				return true;
-			}
-			return opt.aliases?.some((a) => a.toLowerCase().includes(q)) ?? false;
-		});
-	}, [query]);
-
-	const selectedLabel =
-		COUNTRY_OPTIONS.find((opt) => opt.value === value)?.label ?? (value || placeholder);
-
 	return (
-		<div ref={containerRef} className={`relative ${className}`}>
-			{label ? (
-				<span className="mb-1 block text-xs font-medium text-ink-secondary">{label}</span>
-			) : null}
-			<div className="flex w-full min-w-[165px] items-center rounded-[var(--radius-md)] border border-border bg-surface text-xs text-ink hover:border-brand/60">
-				<button
-					type="button"
-					aria-expanded={open}
-					aria-label={label ?? "Filter by country"}
-					onClick={() => setOpen((prev) => !prev)}
-					className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left cursor-pointer"
-				>
-					<span className="flex items-center gap-1.5 truncate">
-						<Globe className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-						<span className={value ? "text-ink" : "text-ink-secondary"}>{selectedLabel}</span>
-					</span>
-					<ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-				</button>
-				{value ? (
-					<button
-						type="button"
-						aria-label="Clear country filter"
-						onClick={() => {
-							onChange("");
-							setQuery("");
-						}}
-						className="mr-1 rounded p-0.5 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer"
-					>
-						<X className="h-3 w-3" />
-					</button>
-				) : null}
-			</div>
-
-			{open ? (
-				<div className="absolute left-0 z-40 mt-1 w-64 rounded-[var(--radius-md)] border border-border bg-surface p-1.5 shadow-lg">
-					<div className="relative mb-1.5">
-						<Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-ink-muted" />
-						<input
-							ref={inputRef}
-							type="text"
-							value={query}
-							onChange={(e) => setQuery(e.target.value)}
-							placeholder="Search country (e.g. United States)..."
-							className="w-full rounded-[var(--radius-sm)] border border-border bg-canvas py-1.5 pl-7 pr-2 text-xs text-ink focus:border-brand focus:outline-none"
-						/>
-					</div>
-					<div className="max-h-56 overflow-y-auto space-y-0.5">
-						{filtered.length === 0 ? (
-							<p className="px-2 py-2 text-xs text-ink-muted">No matching countries</p>
-						) : (
-							filtered.map((opt) => {
-								const isSelected = opt.value === value;
-								return (
-									<button
-										key={opt.value || "any"}
-										type="button"
-										aria-pressed={isSelected}
-										onClick={() => {
-											onChange(opt.value);
-											setOpen(false);
-											setQuery("");
-										}}
-										className={`flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs cursor-pointer ${
-											isSelected
-												? "bg-brand/15 font-semibold text-brand"
-												: "text-ink hover:bg-subtle"
-										}`}
-									>
-										<span>{opt.label}</span>
-									</button>
-								);
-							})
-						)}
-					</div>
-				</div>
-			) : null}
-		</div>
+		<Combobox
+			value={value}
+			onChange={onChange}
+			options={COUNTRY_COMBOBOX_OPTIONS}
+			label={label}
+			ariaLabel={label ? undefined : "Filter by country"}
+			placeholder={placeholder}
+			searchPlaceholder="Search country (e.g. United States)..."
+			searchLabel="Search countries"
+			emptyMessage="No matching countries"
+			clearLabel="Clear country filter"
+			leadingIcon={<Globe className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />}
+			className={className}
+		/>
 	);
 }

@@ -453,7 +453,19 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 			sidePanel: { setPanelBehavior: async () => {} },
 			alarms: {},
 		};
-		localStore.getProfile = async () => CandidateProfileSchema.parse({});
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					email: "ada@example.com",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+			});
 
 		const { handleFillPageCommand, ELECTED_FRAMES_KEY } = await import(
 			"../../src/entrypoints/background"

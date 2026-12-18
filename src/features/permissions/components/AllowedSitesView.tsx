@@ -63,14 +63,14 @@ export function AllowedSitesView() {
 			<Card
 				header={
 					<div className="flex items-center justify-between gap-2">
-						<h2 className="text-sm font-semibold text-ink">Built-in ATS Portals</h2>
+						<h2 className="text-sm font-semibold text-ink">Built-in Job Boards</h2>
 						<Badge variant="neutral">Auto-enabled ({BUILTIN_ATS_PORTALS.length})</Badge>
 					</div>
 				}
 			>
 				<p className="mb-3 text-xs text-ink-muted">
-					PipoApply automatically detects and autofills applications on these built-in ATS domains
-					without requiring manual site permissions.
+					PipoApply automatically detects and autofills applications on these built-in job boards
+					without requiring extra site permissions.
 				</p>
 				<div className="flex flex-wrap gap-2">
 					{BUILTIN_ATS_PORTALS.map((portal) => (
@@ -86,15 +86,15 @@ export function AllowedSitesView() {
 					<div className="flex items-center justify-between gap-2">
 						<div className="flex items-center gap-1.5">
 							<Lock className="h-3.5 w-3.5 text-ink-muted" />
-							<h2 className="text-sm font-semibold text-ink">Required AI API Origins</h2>
+							<h2 className="text-sm font-semibold text-ink">AI Service Connections</h2>
 						</div>
-						<Badge variant="neutral">Required by manifest</Badge>
+						<Badge variant="neutral">Built-in</Badge>
 					</div>
 				}
 			>
 				<p className="mb-3 text-xs text-ink-muted">
-					Declared in the extension manifest for optional AI drafting and resume parsing. These
-					system origins cannot be revoked individually.
+					Pre-configured connections used only when you turn on optional AI drafting or resume
+					parsing. These built-in connections stay enabled automatically.
 				</p>
 				<div className="flex flex-wrap gap-2">
 					{REQUIRED_AI_ORIGINS.map((origin) => (

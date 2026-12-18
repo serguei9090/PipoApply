@@ -1,4 +1,9 @@
-import { scoreResumeAgainstJd } from "../../../core/engine/jdScorer";
+import {
+	type PreparedResumeIndex,
+	prepareResumeIndex,
+	scorePreparedResumeAgainstJd,
+	scoreResumeAgainstJd,
+} from "../../../core/engine/jdScorer";
 import type {
 	AggregatorCache,
 	AggregatorConfig,
@@ -53,14 +58,20 @@ export function toDiscoveredJob(
 	raw: RawDiscoveredJob,
 	resumeText: string,
 	fetchedAtIso: string,
+	preparedResume?: PreparedResumeIndex | null,
 ): DiscoveredJob {
-	const score = resumeText.trim()
-		? scoreResumeAgainstJd(`${raw.title}\n${raw.description}`, {
-				rawText: resumeText,
-				skills: [],
-				summary: "",
-			})
-		: null;
+	const score =
+		preparedResume !== undefined
+			? preparedResume
+				? scorePreparedResumeAgainstJd(`${raw.title}\n${raw.description}`, preparedResume)
+				: null
+			: resumeText.trim()
+				? scoreResumeAgainstJd(`${raw.title}\n${raw.description}`, {
+						rawText: resumeText,
+						skills: [],
+						summary: "",
+					})
+				: null;
 	const snippet =
 		raw.description.length > MAX_SNIPPET_LENGTH
 			? `${raw.description.slice(0, MAX_SNIPPET_LENGTH - 1).trimEnd()}…`
@@ -327,6 +338,8 @@ export async function runAggregatorRefresh(
 		});
 	}
 
+	const collectedRawJobs: RawDiscoveredJob[] = [];
+
 	await Promise.all(
 		tasks.map(async (task) => {
 			if (!shouldFetchSource(nextMeta[task.metaKey], nowMs, task.isPaid, force)) {
@@ -337,7 +350,7 @@ export async function runAggregatorRefresh(
 			try {
 				const rawJobs = await task.run();
 				for (const raw of rawJobs) {
-					incoming.push(toDiscoveredJob(raw, resumeText, nowIso));
+					collectedRawJobs.push(raw);
 				}
 				nextMeta[task.metaKey] = {
 					lastFetchedAt: nowIso,
@@ -355,6 +368,38 @@ export async function runAggregatorRefresh(
 			}
 		}),
 	);
+
+	// Pre-filter dismissed and duplicate raw jobs using the exact precedence rules of mergeAndPruneJobs
+	const dismissedSet = new Set(config.dismissedJobKeys);
+	const dedupedRawByKey = new Map<string, RawDiscoveredJob>();
+	const seenCompanyTitle = new Set<string>();
+
+	for (const raw of collectedRawJobs) {
+		const jobKey = buildJobDedupKey(raw);
+		if (dismissedSet.has(jobKey)) continue;
+
+		const ctKey = `${raw.company.trim().toLowerCase()}::${raw.title.trim().toLowerCase()}`;
+		const existing = dedupedRawByKey.get(jobKey);
+		if (!existing && !seenCompanyTitle.has(ctKey)) {
+			dedupedRawByKey.set(jobKey, raw);
+			if (raw.company.trim()) seenCompanyTitle.add(ctKey);
+		} else if (existing) {
+			dedupedRawByKey.set(jobKey, raw);
+		}
+	}
+
+	const preparedResume =
+		dedupedRawByKey.size > 0 && resumeText.trim()
+			? prepareResumeIndex({
+					rawText: resumeText,
+					skills: [],
+					summary: "",
+				})
+			: null;
+
+	for (const raw of dedupedRawByKey.values()) {
+		incoming.push(toDiscoveredJob(raw, resumeText, nowIso, preparedResume));
+	}
 
 	const mergedJobs = mergeAndPruneJobs(cache.jobs, incoming, config.dismissedJobKeys, nowMs);
 	return {

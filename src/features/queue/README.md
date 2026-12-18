@@ -7,11 +7,10 @@ See also [./components/README.md](./components/README.md), [../../core/messaging
 
 ## Interface
 - `components/index.ts:TabQueueView` — primary tab queue management view.
-- `components/index.ts:TabQueueViewProps` — props interface for `TabQueueView`.
 
 ## Invariants
 - URL ingestion accepts only valid `http:`/`https:` URLs and deduplicates against existing queue entries.
-- Queue state conforms to `QueueStateSchema`; in uncontrolled mode `TabQueueView` never writes queue state to `localStore` directly and instead delegates all mutations to the background worker via runtime messages.
+- Queue state conforms to `QueueStateSchema`; `TabQueueView` never writes queue state to `localStore` directly and instead delegates all mutations to the background worker via runtime messages.
 
 ## Side Effects
 - Hydrates queue state via `QUEUE_GET_STATE` (falling back to read-only `localStore.getQueueState` when the background worker is unavailable) and subscribes to `chrome.storage.onChanged` (`local` area) for live `queueState` updates.
