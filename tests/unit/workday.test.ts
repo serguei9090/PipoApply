@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Window } from "happy-dom";
 import {
-	MULTI_STEP_ATS_PLATFORMS,
 	createStepContinuationController,
 	distillDom,
 	fillForm,
@@ -919,7 +918,6 @@ describe("Workday step-change continuation guards", () => {
 
 		// Non-Workday multi-step ATS flows also arm auto-continuation while deduplicating static signatures
 		controller.onFillComplete({
-			atsPlatform: "smartrecruiters",
 			userInitiated: true,
 			request: req,
 			cancelled: false,
@@ -949,7 +947,6 @@ describe("Workday step-change continuation guards", () => {
 
 		// User-initiated Workday fill arms continuation and records pre/post signatures
 		controller.onFillComplete({
-			atsPlatform: "workday",
 			userInitiated: true,
 			request: req,
 			cancelled: false,
@@ -1010,7 +1007,6 @@ describe("Workday step-change continuation guards", () => {
 
 		// Re-arm via user-initiated fill, then pause on CANCEL_FILL / confirmation
 		controller.onFillComplete({
-			atsPlatform: "workday",
 			userInitiated: true,
 			request: req,
 			cancelled: false,
@@ -1032,7 +1028,6 @@ describe("Workday step-change continuation guards", () => {
 
 		// Cancelled fill result also disarms continuation
 		controller.onFillComplete({
-			atsPlatform: "workday",
 			userInitiated: true,
 			request: req,
 			cancelled: true,
@@ -1053,13 +1048,11 @@ describe("Workday step-change continuation guards", () => {
 			"bamboohr",
 			"rippling",
 		] as const) {
-			expect(MULTI_STEP_ATS_PLATFORMS.has(platform)).toBe(true);
 			const controller = createStepContinuationController<{ tabId: number; frameId: number }>();
 			const req = { tabId: 11, frameId: 0 };
 
 			// Non-user-initiated fill must not arm continuation
 			controller.onFillComplete({
-				atsPlatform: platform,
 				userInitiated: false,
 				request: req,
 				cancelled: false,
@@ -1071,7 +1064,6 @@ describe("Workday step-change continuation guards", () => {
 
 			// User-initiated fill arms continuation
 			controller.onFillComplete({
-				atsPlatform: platform,
 				userInitiated: true,
 				request: req,
 				cancelled: false,
