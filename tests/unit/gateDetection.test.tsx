@@ -419,6 +419,11 @@ describe("content script FILL_FRAME gate blocking", () => {
 				lastName: "Doe",
 				email: "jane@example.com",
 				phone: "555-0100",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
 			},
 		});
 		localStore.getProfile = async () => readyProfile;

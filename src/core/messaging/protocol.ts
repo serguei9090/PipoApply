@@ -22,6 +22,8 @@ export const ScanResultMessageSchema = z.object({
 	tabId: z.number().int().optional(),
 	summary: FrameScanSummarySchema,
 	editedFieldId: z.string().optional(),
+	canUndo: z.boolean().optional(),
+	undoableFieldCount: z.number().int().nonnegative().optional(),
 });
 
 export const FillFrameMessageSchema = z.object({
@@ -73,6 +75,8 @@ export const FillCompleteMessageSchema = z.object({
 	hasCaptcha: z.boolean().default(false),
 	hasLoginWall: z.boolean().default(false),
 	blockedByGate: z.boolean().default(false),
+	canUndo: z.boolean().optional(),
+	undoableFieldCount: z.number().int().nonnegative().optional(),
 	error: z.string().optional(),
 });
 
@@ -260,6 +264,17 @@ export const ConfirmFieldReviewMessageSchema = z.object({
 	selector: z.string().optional(),
 });
 
+export const UndoLastFillMessageSchema = z.object({
+	type: z.literal("UNDO_LAST_FILL"),
+	tabId: z.number().int().nonnegative().optional(),
+	frameId: z.number().int().nonnegative().optional(),
+});
+
+export const OpenDashboardMessageSchema = z.object({
+	type: z.literal("OPEN_DASHBOARD"),
+	section: z.string().optional(),
+});
+
 export const RegisterCustomOriginScriptMessageSchema = z.object({
 	type: z.literal("REGISTER_CUSTOM_ORIGIN_SCRIPT"),
 	origin: z.string().min(1),
@@ -306,6 +321,8 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	FillSingleFieldMessageSchema,
 	ReadFieldValueMessageSchema,
 	ConfirmFieldReviewMessageSchema,
+	UndoLastFillMessageSchema,
+	OpenDashboardMessageSchema,
 	RegisterCustomOriginScriptMessageSchema,
 	UnregisterCustomOriginScriptMessageSchema,
 	AggregatorRefreshMessageSchema,
@@ -338,6 +355,8 @@ export type QueueMarkSubmittedMessage = z.infer<typeof QueueMarkSubmittedMessage
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
 export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
 export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessageSchema>;
+export type UndoLastFillMessage = z.infer<typeof UndoLastFillMessageSchema>;
+export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
 export type RegisterCustomOriginScriptMessage = z.infer<
 	typeof RegisterCustomOriginScriptMessageSchema
 >;
