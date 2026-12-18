@@ -7,6 +7,7 @@ Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named sa
 ## Interface
 
 - `JobDiscoveryView.tsx:JobDiscoveryView` — Full Dashboard view for browsing, filtering, refreshing, queuing, saving, and dismissing discovered jobs.
+- `CountrySelect.tsx:CountryOption`, `COUNTRY_OPTIONS`, `CountrySelectProps`, `CountrySelect` — Searchable country/region dropdown (LinkedIn-style) with alias search and clear button.
 
 ## Invariants
 

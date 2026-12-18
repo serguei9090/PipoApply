@@ -15,6 +15,7 @@ import {
 	PAID_API_COOLDOWN_MS,
 	ZERO_KEY_CACHE_TTL_MS,
 	filterDiscoveredJobs,
+	matchesCountryFilter,
 	mergeAndPruneJobs,
 	runAggregatorRefresh,
 	shouldFetchSource,
@@ -207,6 +208,15 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 
 		const pruned = mergeAndPruneJobs(res.cache.jobs, [], [filtered[0]?.jobKey ?? ""], now);
 		expect(pruned).toHaveLength(1);
+	});
+
+	test("matchesCountryFilter matches United States aliases, US state codes, and Worldwide", () => {
+		expect(matchesCountryFilter("Boston, MA", "United States")).toBe(true);
+		expect(matchesCountryFilter("Remote - US", "United States")).toBe(true);
+		expect(matchesCountryFilter("USA Only", "United States")).toBe(true);
+		expect(matchesCountryFilter("Berlin, Germany", "United States")).toBe(false);
+		expect(matchesCountryFilter("London, UK", "United Kingdom")).toBe(true);
+		expect(matchesCountryFilter("Berlin, Germany", "Germany")).toBe(true);
 	});
 
 	test("exportBackupPayload includes aggregatorConfig with Adzuna/JSearch keys stripped and excludes aggregatorCache", async () => {

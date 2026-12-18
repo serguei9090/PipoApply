@@ -124,12 +124,49 @@ export function mergeAndPruneJobs(
 
 export interface JobFilterOptions {
 	searchText?: string;
+	countryFilter?: string;
 	sourceFilter?: string;
 	remoteOnly?: boolean;
 	minScore?: number;
 	hideApplied?: boolean;
 	historyUrls?: ReadonlySet<string>;
 	queuedUrls?: ReadonlySet<string>;
+}
+
+const US_STATE_ABBR_RE =
+	/(?:,\s*|\b)(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b/;
+
+export function matchesCountryFilter(location: string, country: string): boolean {
+	const target = country.trim().toLowerCase();
+	if (!target) return true;
+	const loc = location.trim();
+	const locLower = loc.toLowerCase();
+	if (!locLower) return false;
+
+	if (target === "united states" || target === "usa" || target === "us") {
+		if (
+			/\b(united states|u\.?s\.?a?\.?|america|north america|worldwide|anywhere|global)\b/i.test(
+				locLower,
+			)
+		) {
+			return true;
+		}
+		return US_STATE_ABBR_RE.test(loc);
+	}
+	if (target === "united kingdom" || target === "uk") {
+		return /\b(united kingdom|u\.?k\.?|england|scotland|wales|london|worldwide|anywhere|global)\b/i.test(
+			locLower,
+		);
+	}
+	if (target === "europe") {
+		return /\b(europe|eu|emea|germany|france|spain|italy|netherlands|ireland|poland|portugal|sweden|worldwide|anywhere)\b/i.test(
+			locLower,
+		);
+	}
+	if (target === "worldwide") {
+		return /\b(worldwide|anywhere|global|remote)\b/i.test(locLower);
+	}
+	return locLower.includes(target) || /\b(worldwide|anywhere|global)\b/i.test(locLower);
 }
 
 export function filterDiscoveredJobs(
@@ -169,7 +206,10 @@ export function filterDiscoveredJobs(
 		if (profileKeywords.length > 0 && !profileKeywords.some((kw) => haystack.includes(kw))) {
 			return false;
 		}
-		if (profileLocation && !job.remote && !job.location.toLowerCase().includes(profileLocation)) {
+		if (options.countryFilter && !matchesCountryFilter(job.location, options.countryFilter)) {
+			return false;
+		}
+		if (profileLocation && !matchesCountryFilter(job.location, profileLocation)) {
 			return false;
 		}
 		if (queryLower && !haystack.includes(queryLower)) {

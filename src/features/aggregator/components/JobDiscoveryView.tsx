@@ -25,6 +25,7 @@ import {
 import { localStore } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
 import { filterDiscoveredJobs } from "../utils/jobPipeline";
+import { CountrySelect } from "./CountrySelect";
 
 function getScoreVariant(score: number | null): "success" | "warning" | "neutral" {
 	if (score === null) return "neutral";
@@ -53,6 +54,7 @@ export function JobDiscoveryView() {
 
 	// Live filter state
 	const [searchText, setSearchText] = useState("");
+	const [countryFilter, setCountryFilter] = useState("");
 	const [sourceFilter, setSourceFilter] = useState("all");
 	const [remoteOnly, setRemoteOnly] = useState(false);
 	const [hideApplied, setHideApplied] = useState(true);
@@ -103,6 +105,7 @@ export function JobDiscoveryView() {
 		() =>
 			filterDiscoveredJobs(cache.jobs, activeProfile, {
 				searchText,
+				countryFilter,
 				sourceFilter,
 				remoteOnly,
 				minScore,
@@ -114,6 +117,7 @@ export function JobDiscoveryView() {
 			cache.jobs,
 			activeProfile,
 			searchText,
+			countryFilter,
 			sourceFilter,
 			remoteOnly,
 			minScore,
@@ -488,11 +492,10 @@ export function JobDiscoveryView() {
 							value={newSearchKeywords}
 							onChange={(e) => setNewSearchKeywords(e.target.value)}
 						/>
-						<Input
-							label="Location"
-							placeholder="Boston, US, Remote"
+						<CountrySelect
+							label="Country / Region"
 							value={newSearchLocation}
-							onChange={(e) => setNewSearchLocation(e.target.value)}
+							onChange={setNewSearchLocation}
 						/>
 						<Input
 							label="Exclude Terms (comma-separated)"
@@ -529,6 +532,7 @@ export function JobDiscoveryView() {
 							className="w-full rounded-[var(--radius-md)] border border-border bg-surface py-1.5 pl-8 pr-3 text-xs text-ink"
 						/>
 					</div>
+					<CountrySelect value={countryFilter} onChange={setCountryFilter} />
 					<select
 						aria-label="Filter by source"
 						value={sourceFilter}

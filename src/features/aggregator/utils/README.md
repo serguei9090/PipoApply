@@ -7,7 +7,7 @@ Pure fetchers and local pipeline utilities for pulling job openings from public 
 ## Interface
 
 - `boardFetchers.ts:RawDiscoveredJob`, `FetchLike`, `stripHtmlToText`, `detectAtsPlatformFromUrl`, `fetchGreenhouseBoard`, `fetchLeverBoard`, `fetchAshbyBoard`, `fetchWatchlistBoard`, `fetchRemotiveJobs`, `fetchArbeitnowJobs`, `fetchTheMuseJobs`, `fetchAdzunaJobs`, `fetchJSearchJobs` — Normalized job board fetchers with timeout guards and HTML stripping.
-- `jobPipeline.ts:ZERO_KEY_CACHE_TTL_MS`, `PAID_API_COOLDOWN_MS`, `JOB_RETENTION_TTL_MS`, `MAX_CACHED_JOBS`, `JobFilterOptions`, `RefreshAggregatorOptions`, `RefreshAggregatorResult`, `buildJobDedupKey`, `shouldFetchSource`, `toDiscoveredJob`, `mergeAndPruneJobs`, `filterDiscoveredJobs`, `runAggregatorRefresh` — Caching, deduplication, 14-day/500-job pruning, saved-search filtering, and refresh orchestration.
+- `jobPipeline.ts:ZERO_KEY_CACHE_TTL_MS`, `PAID_API_COOLDOWN_MS`, `JOB_RETENTION_TTL_MS`, `MAX_CACHED_JOBS`, `JobFilterOptions`, `RefreshAggregatorOptions`, `RefreshAggregatorResult`, `buildJobDedupKey`, `shouldFetchSource`, `toDiscoveredJob`, `mergeAndPruneJobs`, `filterDiscoveredJobs`, `matchesCountryFilter`, `runAggregatorRefresh` — Caching, deduplication, 14-day/500-job pruning, saved-search filtering, and refresh orchestration.
 
 ## Invariants
 
