@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
 import { ConfirmDialog } from "../../src/components/common/ConfirmDialog";
 import { DataTable, type DataTableColumn } from "../../src/components/common/DataTable";
+import { Button } from "../../src/components/ui/Button";
 import { Input } from "../../src/components/ui/Input";
+import { LiveStatus } from "../../src/components/ui/LiveStatus";
 import { Modal } from "../../src/components/ui/Modal";
+import { ProgressBar } from "../../src/components/ui/ProgressBar";
 import { Select } from "../../src/components/ui/Select";
 import { Switch } from "../../src/components/ui/Switch";
+import { Tab, TabList, TabPanel, Tabs } from "../../src/components/ui/Tabs";
 import { Textarea } from "../../src/components/ui/Textarea";
 import { Toast } from "../../src/components/ui/Toast";
 import {
@@ -20,12 +26,17 @@ import {
 import { localStore } from "../../src/core/storage";
 import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
 import { FieldAssistantCard } from "../../src/entrypoints/sidepanel/FieldAssistantCard";
+import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
+import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { AiProvidersView } from "../../src/features/ai/components/AiProvidersView";
 import { DictionaryView } from "../../src/features/dictionary/components/DictionaryView";
 import { HistoryView } from "../../src/features/history/components/HistoryView";
+import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
+import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
 import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
 import { EducationList } from "../../src/features/profile/components/EducationList";
+import { ProfileDiffView } from "../../src/features/vault/components/ProfileDiffModal";
 
 async function flushMicrotasks() {
 	await act(async () => {
@@ -51,6 +62,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		HTMLDialogElement: globalThis.HTMLDialogElement,
 		Node: globalThis.Node,
 		Event: globalThis.Event,
+		KeyboardEvent: globalThis.KeyboardEvent,
 		MouseEvent: globalThis.MouseEvent,
 		MutationObserver: globalThis.MutationObserver,
 		CSSStyleSheet: globalThis.CSSStyleSheet,
@@ -73,6 +85,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			HTMLDialogElement: happyWindow.HTMLDialogElement,
 			Node: happyWindow.Node,
 			Event: happyWindow.Event,
+			KeyboardEvent: happyWindow.KeyboardEvent,
 			MouseEvent: happyWindow.MouseEvent,
 			MutationObserver: happyWindow.MutationObserver,
 			CSSStyleSheet: happyWindow.CSSStyleSheet,
@@ -653,12 +666,21 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			}
 		});
 
-		const progressBar = container.querySelector('[role="progressbar"]');
+		const progressBar = container.querySelector(
+			'[role="progressbar"][aria-label="Autofill progress"]',
+		);
 		expect(progressBar).not.toBeNull();
 		expect(progressBar?.getAttribute("aria-label")).toBe("Autofill progress");
 		expect(progressBar?.getAttribute("aria-valuemin")).toBe("0");
 		expect(progressBar?.getAttribute("aria-valuemax")).toBe("100");
 		expect(progressBar?.getAttribute("aria-valuenow")).toBe("50");
+
+		const profileStrengthBar = container.querySelector(
+			'[role="progressbar"][aria-label="Profile strength"]',
+		);
+		expect(profileStrengthBar).not.toBeNull();
+		expect(profileStrengthBar?.getAttribute("aria-valuemin")).toBe("0");
+		expect(profileStrengthBar?.getAttribute("aria-valuemax")).toBe("100");
 
 		// ContentOverlayController dedicated role="status" live region separate from interactive buttons
 		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
@@ -693,5 +715,467 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		await act(async () => {
 			overlay.unmount();
 		});
+	});
+
+	it("Tabs wires tablist, tabpanel, aria-controls/aria-labelledby, roving tabIndex, and Arrow/Home/End navigation", async () => {
+		function TabsHarness() {
+			const [tab, setTab] = useState("first");
+			return (
+				<Tabs value={tab} onChange={setTab} idPrefix="demo">
+					<TabList aria-label="Demo tabs">
+						<Tab value="first">First</Tab>
+						<Tab value="second">Second</Tab>
+						<Tab value="third">Third</Tab>
+					</TabList>
+					<TabPanel value="first">Panel One</TabPanel>
+					<TabPanel value="second">Panel Two</TabPanel>
+					<TabPanel value="third">Panel Three</TabPanel>
+				</Tabs>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<TabsHarness />);
+		});
+
+		const tablist = container.querySelector('[role="tablist"]');
+		expect(tablist?.getAttribute("aria-label")).toBe("Demo tabs");
+		const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+		expect(tabs.length).toBe(3);
+
+		expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+		expect(tabs[0]?.getAttribute("tabindex")).toBe("0");
+		expect(tabs[1]?.getAttribute("aria-selected")).toBe("false");
+		expect(tabs[1]?.getAttribute("tabindex")).toBe("-1");
+		expect(tabs[2]?.getAttribute("tabindex")).toBe("-1");
+
+		const panel1 = container.querySelector('[role="tabpanel"]');
+		expect(panel1?.id).toBe(tabs[0]?.getAttribute("aria-controls") ?? "");
+		expect(panel1?.getAttribute("aria-labelledby")).toBe(tabs[0]?.id ?? null);
+		expect(panel1?.textContent).toBe("Panel One");
+
+		tabs[0]?.focus();
+		await act(async () => {
+			tabs[0]?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+		expect(tabs[1]?.getAttribute("tabindex")).toBe("0");
+		expect(tabs[0]?.getAttribute("tabindex")).toBe("-1");
+		expect(document.activeElement).toBe(tabs[1] ?? null);
+		expect(container.querySelector('[role="tabpanel"]')?.textContent).toBe("Panel Two");
+
+		await act(async () => {
+			tabs[1]?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(tabs[2]?.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(tabs[2] ?? null);
+		expect(container.querySelector('[role="tabpanel"]')?.textContent).toBe("Panel Three");
+
+		await act(async () => {
+			tabs[2]?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(tabs[0] ?? null);
+
+		await act(async () => {
+			tabs[0]?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(tabs[2]?.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(tabs[2] ?? null);
+	});
+
+	it("SidePanelApp uses Tabs with linked tabpanel and keyboard switching plus focus-visible Setup Wizard", async () => {
+		const incompleteProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "",
+				email: "",
+				country: "",
+			},
+			workAuthorization: {
+				authorizedInUS: null,
+				requiresSponsorship: null,
+			},
+		});
+		await localStore.setProfile(incompleteProfile);
+		await localStore.setDictionary(DictionaryStoreSchema.parse({}));
+		await localStore.setHistory(HistoryStoreSchema.parse({}));
+		await localStore.setSettings(ExtensionSettingsSchema.parse({}));
+
+		(globalThis as Record<string, unknown>).chrome = {
+			permissions: { getAll: async () => ({ origins: [] }), remove: async () => true },
+			storage: { onChanged: { addListener: () => {}, removeListener: () => {} } },
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async () => ({ ok: true }),
+			},
+			tabs: {
+				query: async () => [{ id: 1, url: "https://boards.greenhouse.io/acme/jobs/1" }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+		expect(tabs.length).toBe(2);
+		expect(tabs[0]?.textContent).toBe("Autofill");
+		expect(tabs[1]?.textContent).toBe("Profile");
+		expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+		expect(tabs[0]?.getAttribute("tabindex")).toBe("0");
+		expect(tabs[1]?.getAttribute("tabindex")).toBe("-1");
+
+		const autofillPanel = container.querySelector('[role="tabpanel"]');
+		expect(autofillPanel?.id).toBe(tabs[0]?.getAttribute("aria-controls") ?? "");
+		expect(autofillPanel?.getAttribute("aria-labelledby")).toBe(tabs[0]?.id ?? null);
+
+		const setupWizardBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.trim() === "Setup Wizard",
+		);
+		expect(setupWizardBtn).toBeDefined();
+		expect(setupWizardBtn?.className).toContain("focus-visible:outline-2");
+
+		tabs[0]?.focus();
+		await act(async () => {
+			tabs[0]?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+		expect(tabs[1]?.getAttribute("tabindex")).toBe("0");
+		expect(document.activeElement).toBe(tabs[1] ?? null);
+
+		const profilePanel = container.querySelector('[role="tabpanel"]');
+		expect(profilePanel?.id).toBe(tabs[1]?.getAttribute("aria-controls") ?? "");
+		expect(profilePanel?.getAttribute("aria-labelledby")).toBe(tabs[1]?.id ?? null);
+	});
+
+	it("ProgressBar, LiveStatus, and Button xs enforce WCAG semantics and 24x24px targets across views", async () => {
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			skills: ["TypeScript", "React"],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<ProgressBar value={140} label="Clamped progress" />
+					<LiveStatus message="Saved draft" />
+					<LiveStatus message="Network error" politeness="assertive" visuallyHidden={false} />
+					<Button size="xs">Compact Action</Button>
+					<ProfileStrengthCard profile={profile} onNavigate={() => {}} />
+					<QuickCopyProfileTab profile={profile} activeVariant={null} onOpenDashboard={() => {}} />
+					<ProfileDiffView
+						variantName="Resume.pdf"
+						diff={{
+							isPopulatedProfile: true,
+							hasChanges: true,
+							personalDiffs: [
+								{
+									key: "phone",
+									label: "Phone",
+									kind: "added",
+									currentValue: "",
+									incomingValue: "555-0100",
+								},
+							],
+							experienceDiff: {
+								hasChanges: false,
+								currentCount: 0,
+								incomingCount: 0,
+								currentPreview: [],
+								incomingPreview: [],
+							},
+							educationDiff: {
+								hasChanges: false,
+								currentCount: 0,
+								incomingCount: 0,
+								currentPreview: [],
+								incomingPreview: [],
+							},
+						}}
+						onApply={() => {}}
+						onKeepCurrent={() => {}}
+					/>
+				</div>,
+			);
+		});
+
+		const clampedBar = container.querySelector(
+			'[role="progressbar"][aria-label="Clamped progress"]',
+		);
+		expect(clampedBar?.getAttribute("aria-valuenow")).toBe("100");
+		expect(clampedBar?.getAttribute("aria-valuemin")).toBe("0");
+		expect(clampedBar?.getAttribute("aria-valuemax")).toBe("100");
+
+		const strengthBar = container.querySelector(
+			'[role="progressbar"][aria-label="Profile strength"]',
+		);
+		expect(strengthBar).not.toBeNull();
+		expect(strengthBar?.getAttribute("aria-valuenow")).toBe("50");
+
+		const politeStatus = container.querySelector('[role="status"][aria-live="polite"]');
+		expect(politeStatus?.textContent).toBe("Saved draft");
+		expect(politeStatus?.className).toContain("sr-only");
+
+		const assertiveAlert = container.querySelector('[role="alert"][aria-live="assertive"]');
+		expect(assertiveAlert?.textContent).toBe("Network error");
+		expect(assertiveAlert?.className).not.toContain("sr-only");
+
+		const compactBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.includes("Compact Action"),
+		);
+		expect(compactBtn?.className).toContain("min-h-6");
+		expect(compactBtn?.className).toContain("min-w-6");
+		expect(compactBtn?.className).toContain("focus-visible:outline-2");
+
+		const uploadResumeAction = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("button"),
+		).find((b) => b.textContent?.includes("Upload Resume"));
+		expect(uploadResumeAction?.className).toContain("min-h-6");
+		expect(uploadResumeAction?.className).toContain("min-w-6");
+		expect(uploadResumeAction?.className).toContain("focus-visible:outline-2");
+
+		const skillCopyBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Copy skill TypeScript"]',
+		);
+		expect(skillCopyBtn?.className).toContain("min-h-6");
+		expect(skillCopyBtn?.className).toContain("min-w-6");
+		expect(skillCopyBtn?.className).toContain("focus-visible:outline-2");
+
+		const backBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+			b.textContent?.includes("Back to Resume Vault"),
+		);
+		expect(backBtn?.className).toContain("min-h-6");
+		expect(backBtn?.className).toContain("min-w-6");
+		expect(backBtn?.className).toContain("focus-visible:outline-2");
+	});
+
+	it("ProfileQuickCopyCard announces copies via LiveStatus, uses --color-success token, and adds accordion focus ring", async () => {
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+			},
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<ProfileQuickCopyCard profile={profile} defaultExpanded onCopyText={async () => {}} />,
+			);
+		});
+
+		// LiveStatus container must be mounted BEFORE any copy happens
+		const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
+		expect(statusRegion).not.toBeNull();
+		expect(statusRegion?.textContent).toBe("");
+
+		const accordionBtn = container.querySelector<HTMLButtonElement>("button[aria-expanded]");
+		expect(accordionBtn?.className).toContain("focus-visible:outline-2");
+
+		const copyBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Copy Full Name"]',
+		);
+		expect(copyBtn).not.toBeNull();
+		copyBtn?.focus();
+
+		await act(async () => {
+			copyBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(statusRegion?.textContent).toBe("Copied Full Name.");
+		expect(document.activeElement).toBe(copyBtn);
+		expect(copyBtn?.innerHTML).toContain("text-[var(--color-success)]");
+		expect(copyBtn?.innerHTML).not.toContain("text-success");
+	});
+
+	it("OnboardingWizard sets aria-current='step', disables unreachable steps, adds focus rings, and links required Input errors", async () => {
+		const emptyProfile = CandidateProfileSchema.parse({});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard
+					profile={emptyProfile}
+					onProfileChange={() => {}}
+					onComplete={() => {}}
+				/>,
+			);
+		});
+
+		const stepButtons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Onboarding steps"] button'),
+		);
+		expect(stepButtons.length).toBe(3);
+		expect(stepButtons[0]?.getAttribute("aria-current")).toBe("step");
+		expect(stepButtons[0]?.disabled).toBe(false);
+		expect(stepButtons[1]?.getAttribute("aria-current")).toBeNull();
+		expect(stepButtons[1]?.disabled).toBe(false);
+		expect(stepButtons[2]?.getAttribute("aria-current")).toBeNull();
+		expect(stepButtons[2]?.disabled).toBe(true);
+		for (const btn of stepButtons) {
+			expect(btn.className).toContain("focus-visible:outline-2");
+		}
+
+		// Move to Step 2
+		await act(async () => {
+			stepButtons[1]?.click();
+		});
+		const step2Buttons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Onboarding steps"] button'),
+		);
+		expect(step2Buttons[1]?.getAttribute("aria-current")).toBe("step");
+		expect(step2Buttons[2]?.disabled).toBe(true);
+
+		const getInputByLabel = (labelText: string) => {
+			const label = Array.from(container.querySelectorAll("label")).find(
+				(l) => l.textContent?.trim() === labelText,
+			);
+			const id = label?.getAttribute("for");
+			return id ? container.querySelector<HTMLInputElement>(`#${id}`) : null;
+		};
+
+		const requiredLabels = ["First Name *", "Last Name *", "Email *", "Country *"];
+		for (const labelText of requiredLabels) {
+			const input = getInputByLabel(labelText);
+			expect(input).not.toBeNull();
+			expect(input?.required).toBe(true);
+		}
+
+		const saveContinueBtn = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("button"),
+		).find((b) => b.textContent?.includes("Save & Continue"));
+		await act(async () => {
+			saveContinueBtn?.click();
+		});
+
+		for (const labelText of requiredLabels) {
+			const input = getInputByLabel(labelText);
+			expect(input?.getAttribute("aria-invalid")).toBe("true");
+			const describedBy = input?.getAttribute("aria-describedby");
+			expect(describedBy).toBeTruthy();
+			const errorEl = describedBy ? container.querySelector(`#${describedBy}`) : null;
+			expect(errorEl?.getAttribute("role")).toBe("alert");
+			expect(errorEl?.textContent?.trim().length).toBeGreaterThan(0);
+		}
+	});
+
+	it("ContentOverlayController announces AI draft success/error in shadow DOM live regions and overlay.css enforces 24x24px .pipo-pill-link", async () => {
+		const overlayCssSource = readFileSync(
+			resolve(process.cwd(), "src/entrypoints/overlay.css"),
+			"utf-8",
+		);
+		const pillLinkMatch = overlayCssSource.match(/\.pipo-pill-link\s*\{([^}]+)\}/);
+		expect(pillLinkMatch).not.toBeNull();
+		const pillLinkRules = pillLinkMatch?.[1] ?? "";
+		expect(pillLinkRules).toContain("min-height: 24px");
+		expect(pillLinkRules).toContain("min-width: 24px");
+		expect(pillLinkRules).toContain("display: inline-flex");
+		expect(pillLinkRules).not.toContain("padding: 0;");
+
+		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
+		const captured: { shadow: ShadowRoot | null } = { shadow: null };
+		const origAttachShadow = happyWindow.HTMLElement.prototype.attachShadow;
+		happyWindow.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+			const result = origAttachShadow.call(this, init);
+			captured.shadow = result as unknown as ShadowRoot;
+			return result;
+		};
+
+		let nextDraftResult: { ok: boolean; error?: string } = { ok: true };
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+			onAskAiDraft: async () => nextDraftResult,
+		});
+
+		const focusedField = DetectedFieldSchema.parse({
+			fieldId: "cover-note",
+			label: "Why do you want to join?",
+			kind: "textarea",
+			required: true,
+			filled: false,
+			selector: "#cover-note",
+		});
+
+		try {
+			await act(async () => {
+				overlay.updateFillStatus(1, 3, [focusedField]);
+				overlay.setFocusedTextField(focusedField);
+			});
+
+			const shadow = captured.shadow;
+			const draftStatus = shadow?.querySelector('[data-testid="pipo-draft-status"]');
+			const draftAlert = shadow?.querySelector('[data-testid="pipo-draft-alert"]');
+			expect(draftStatus?.getAttribute("role")).toBe("status");
+			expect(draftStatus?.getAttribute("aria-live")).toBe("polite");
+			expect(draftStatus?.textContent).toBe("");
+			expect(draftAlert?.getAttribute("role")).toBe("alert");
+			expect(draftAlert?.getAttribute("aria-live")).toBe("assertive");
+			expect(draftAlert?.textContent).toBe("");
+
+			const askBtn = Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(b) => b.textContent?.includes("Ask Pipo"),
+			);
+			expect(askBtn).toBeDefined();
+			expect(askBtn?.getAttribute("role")).toBeNull();
+			expect(askBtn?.getAttribute("aria-live")).toBeNull();
+
+			const dispatchTrustedClick = (el: HTMLElement) => {
+				const evt = new MouseEvent("click", { bubbles: true, cancelable: true });
+				Object.defineProperty(evt, "isTrusted", { value: true });
+				el.dispatchEvent(evt);
+			};
+
+			// Success outcome -> role="status"
+			await act(async () => {
+				if (askBtn) dispatchTrustedClick(askBtn);
+			});
+			await flushMicrotasks();
+			expect(draftStatus?.textContent).toBe("Drafted!");
+			expect(draftAlert?.textContent).toBe("");
+
+			// Error outcome -> role="alert"
+			nextDraftResult = { ok: false, error: "API key missing" };
+			await act(async () => {
+				if (askBtn) dispatchTrustedClick(askBtn);
+			});
+			await flushMicrotasks();
+			expect(draftAlert?.textContent).toBe("API key missing");
+			expect(draftStatus?.textContent).toBe("");
+		} finally {
+			happyWindow.HTMLElement.prototype.attachShadow = origAttachShadow;
+			await act(async () => {
+				overlay.unmount();
+			});
+		}
 	});
 });

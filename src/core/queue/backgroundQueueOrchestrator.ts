@@ -1,10 +1,10 @@
-import { getAttentionSummary } from "../engine/attention";
 import {
 	type FillCompleteMessage,
 	FillCompleteMessageSchema,
 	type FillFrameMessage,
 	type ScanResultMessage,
 } from "../messaging/protocol";
+import { getFillCompleteReviewLabels, isBlockingGate } from "../messaging/scanHelpers";
 import type { QueueItem, QueueState } from "../schema";
 import {
 	DEFAULT_TAB_TIMEOUT_MS,
@@ -102,14 +102,7 @@ function collectNeedsUserCheckReason(message: FillCompleteMessage): string | nul
 		reasons.push(formatMissingFieldsReason(message));
 	}
 
-	const reviewLabels =
-		message.summary && message.summary.fields.length > 0
-			? getAttentionSummary(message.summary.fields).uncertainFields.map(
-					(field) => field.label || field.name || field.id,
-				)
-			: (message.outcomes ?? [])
-					.filter((outcome) => outcome.status === "filled" && Boolean(outcome.needsReview))
-					.map((outcome) => outcome.label || outcome.fieldId);
+	const reviewLabels = getFillCompleteReviewLabels(message);
 	if (reviewLabels.length > 0) {
 		reasons.push(
 			formatLabelListReason(
@@ -145,10 +138,6 @@ function collectNeedsUserCheckReason(message: FillCompleteMessage): string | nul
 	}
 
 	return reasons.length > 0 ? reasons.join("; ") : null;
-}
-
-function isBlockingGateSummary(summary: ScanResultMessage["summary"]): boolean {
-	return summary.gateSeverity === "blocking" || summary.hasCaptcha || summary.hasLoginWall;
 }
 
 function getDefaultGetTab():
@@ -265,7 +254,7 @@ export function createBackgroundQueueOrchestrator(
 				let attempt = 0;
 
 				while (
-					!isBlockingGateSummary(scanResult.summary) &&
+					!isBlockingGate(scanResult.summary) &&
 					scanResult.summary.fieldCount === 0 &&
 					attempt < maxScanRetries
 				) {
@@ -294,7 +283,7 @@ export function createBackgroundQueueOrchestrator(
 			}
 
 			const { summary } = scanResult;
-			if (isBlockingGateSummary(summary)) {
+			if (isBlockingGate(summary)) {
 				const nextState = await engine.markTabNeedsUserCheck(
 					tabId,
 					summary.hasLoginWall && !summary.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",

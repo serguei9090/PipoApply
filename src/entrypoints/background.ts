@@ -8,7 +8,11 @@ import {
 	structuredCompletion,
 	testConnection,
 } from "../core/ai";
-import { MAX_JOB_DESCRIPTION_CHARS, getAttentionSummary } from "../core/engine";
+import {
+	LAST_AUTO_SAVE_UNDO_KEY,
+	MAX_JOB_DESCRIPTION_CHARS,
+	getAttentionSummary,
+} from "../core/engine";
 import { normalizeLabel } from "../core/engine/normalizeLabel";
 import {
 	type AskAiDraftMessage,
@@ -35,6 +39,7 @@ import {
 	type UndoLastFillMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
+import { isGenericScanTitle, resolveEffectiveGateSeverity } from "../core/messaging/scanHelpers";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
 	registerCustomOriginScript,
@@ -67,6 +72,13 @@ import { createBadgeCoordinator } from "./badgeCoordinator";
 
 export const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
 export const FRAME_REGISTRY_KEY = "pipoapply_frame_registry";
+export { LAST_AUTO_SAVE_UNDO_KEY };
+
+export interface LastAutoSaveUndoRecord {
+	undoItems: DictionaryBatchUndoItem[];
+	savedCount: number;
+	savedAt: number;
+}
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
 const openSidePanelPorts = new Map<chrome.runtime.Port, number | null>();
 const lastKnownTabUrls = new Map<number, string>();
@@ -96,18 +108,6 @@ interface ElectedFrameRecord {
 	atsPlatform: FrameScanSummary["atsPlatform"];
 	updatedAt: number;
 }
-
-const GENERIC_TITLES = new Set([
-	"",
-	"application",
-	"job application",
-	"apply",
-	"careers",
-	"jobs",
-	"greenhouse",
-	"lever",
-	"ashby",
-]);
 
 function configureSidePanelBehavior(): void {
 	void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
@@ -400,10 +400,6 @@ async function scanSingleFrame(
 	return null;
 }
 
-function isGenericLabel(value: string): boolean {
-	return GENERIC_TITLES.has(value.trim().toLowerCase());
-}
-
 function scoreFrameSummary(summary: FrameScanSummary): number {
 	let score = summary.fieldCount * 10;
 	if (summary.atsPlatform !== "custom") score += 50;
@@ -418,13 +414,6 @@ const GATE_SEVERITY_RANK: Record<GateSeverity, number> = {
 	advisory: 1,
 	blocking: 2,
 };
-
-function resolveEffectiveGateSeverity(summary: FrameScanSummary): GateSeverity {
-	if (summary.gateSeverity === "blocking" || summary.hasCaptcha || summary.hasLoginWall) {
-		return "blocking";
-	}
-	return summary.gateSeverity ?? "none";
-}
 
 export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
 	if (summaries.length === 0) return null;
@@ -450,8 +439,8 @@ export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary 
 		return {
 			...winner,
 			company:
-				isGenericLabel(winner.company) && topFrame.company ? topFrame.company : winner.company,
-			role: isGenericLabel(winner.role) && topFrame.role ? topFrame.role : winner.role,
+				isGenericScanTitle(winner.company) && topFrame.company ? topFrame.company : winner.company,
+			role: isGenericScanTitle(winner.role) && topFrame.role ? topFrame.role : winner.role,
 			jobKey: winner.jobKey || topFrame.jobKey,
 			jobDescription: winner.jobDescription || topFrame.jobDescription,
 			hasCaptcha: mergedHasCaptcha,
@@ -714,6 +703,7 @@ export async function handleSaveDictionaryBatch(
 
 	const store = await localStore.getDictionary();
 	const now = new Date().toISOString();
+	const allowOverwrite = message.overwriteExisting === true;
 	let createdCount = 0;
 	let updatedCount = 0;
 	const undoItems: DictionaryBatchUndoItem[] = [];
@@ -726,6 +716,9 @@ export async function handleSaveDictionaryBatch(
 		if (existingIndex >= 0) {
 			const existing = store.entries[existingIndex];
 			if (!existing) continue;
+			if (!allowOverwrite) {
+				continue;
+			}
 			if (existing.answerValue.trim() === item.answerValue) {
 				continue;
 			}
@@ -772,6 +765,14 @@ export async function handleSaveDictionaryBatch(
 	const savedCount = createdCount + updatedCount;
 	if (savedCount > 0) {
 		await localStore.setDictionary(store);
+		if (undoItems.length > 0 && typeof chrome !== "undefined" && chrome.storage?.session?.set) {
+			const undoRecord: LastAutoSaveUndoRecord = {
+				undoItems,
+				savedCount,
+				savedAt: Date.now(),
+			};
+			await chrome.storage.session.set({ [LAST_AUTO_SAVE_UNDO_KEY]: undoRecord });
+		}
 	}
 
 	return {
@@ -823,6 +824,9 @@ export async function handleUndoDictionaryBatch(
 			...store,
 			entries: nextEntries,
 		});
+		if (typeof chrome !== "undefined" && chrome.storage?.session?.remove) {
+			await chrome.storage.session.remove(LAST_AUTO_SAVE_UNDO_KEY);
+		}
 	}
 
 	return { ok: true, revertedCount };

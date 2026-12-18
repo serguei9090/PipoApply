@@ -3,6 +3,10 @@ dist/
 .cache/
 .env*
 !.env.example
+!.env.e2e.example
+.e2e-profile/
+test-results/
+playwright-report/
 /scratch/
 *.exe
 *.dll

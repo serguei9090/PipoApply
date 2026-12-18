@@ -32,7 +32,12 @@ import {
 	type BadgeVariant,
 	Button,
 	Card,
+	ProgressBar,
 	Select,
+	Tab,
+	TabList,
+	TabPanel,
+	Tabs,
 	Toast,
 	type ToastVariant,
 } from "../../components/ui";
@@ -310,40 +315,6 @@ export function SidePanelApp() {
 		variant: ToastVariant;
 	} | null>(null);
 	const [activeTab, setActiveTab] = useState<"autofill" | "profile">("autofill");
-	const autofillTabRef = useRef<HTMLButtonElement | null>(null);
-	const profileTabRef = useRef<HTMLButtonElement | null>(null);
-
-	const handleTabKeyDown = useCallback(
-		(event: React.KeyboardEvent<HTMLButtonElement>) => {
-			const tabs: Array<{
-				id: "autofill" | "profile";
-				ref: React.RefObject<HTMLButtonElement | null>;
-			}> = [
-				{ id: "autofill", ref: autofillTabRef },
-				{ id: "profile", ref: profileTabRef },
-			];
-			const currentIndex = tabs.findIndex((t) => t.id === activeTab);
-			let nextIndex: number | null = null;
-
-			if (event.key === "ArrowRight") {
-				nextIndex = (currentIndex + 1) % tabs.length;
-			} else if (event.key === "ArrowLeft") {
-				nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
-			} else if (event.key === "Home") {
-				nextIndex = 0;
-			} else if (event.key === "End") {
-				nextIndex = tabs.length - 1;
-			}
-
-			if (nextIndex === null) return;
-			event.preventDefault();
-			const target = tabs[nextIndex];
-			if (!target) return;
-			setActiveTab(target.id);
-			target.ref.current?.focus();
-		},
-		[activeTab],
-	);
 
 	const updateScan = useCallback((next: FrameScanSummary | null) => {
 		scanRef.current = next;
@@ -1314,58 +1285,24 @@ export function SidePanelApp() {
 				</div>
 			</header>
 
-			<div className="border-b border-border bg-surface px-3 py-2">
-				<div
-					role="tablist"
-					aria-label="Side panel view"
-					className="grid grid-cols-2 gap-1 rounded-[var(--radius-md)] bg-subtle p-1"
-				>
-					<button
-						ref={autofillTabRef}
-						id="sidepanel-tab-autofill"
-						type="button"
-						role="tab"
-						aria-selected={activeTab === "autofill"}
-						aria-controls="sidepanel-panel-autofill"
-						tabIndex={activeTab === "autofill" ? 0 : -1}
-						onClick={() => setActiveTab("autofill")}
-						onKeyDown={handleTabKeyDown}
-						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
-							activeTab === "autofill"
-								? "bg-surface text-ink shadow-[var(--shadow-sm)]"
-								: "text-ink-muted hover:text-ink"
-						}`}
-					>
-						Autofill
-					</button>
-					<button
-						ref={profileTabRef}
-						id="sidepanel-tab-profile"
-						type="button"
-						role="tab"
-						aria-selected={activeTab === "profile"}
-						aria-controls="sidepanel-panel-profile"
-						tabIndex={activeTab === "profile" ? 0 : -1}
-						onClick={() => setActiveTab("profile")}
-						onKeyDown={handleTabKeyDown}
-						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
-							activeTab === "profile"
-								? "bg-surface text-ink shadow-[var(--shadow-sm)]"
-								: "text-ink-muted hover:text-ink"
-						}`}
-					>
-						Profile
-					</button>
+			<Tabs value={activeTab} onChange={setActiveTab} idPrefix="sidepanel">
+				<div className="border-b border-border bg-surface px-3 py-2">
+					<TabList aria-label="Side panel view" className="grid-cols-2">
+						<Tab value="autofill">Autofill</Tab>
+						<Tab value="profile">Profile</Tab>
+					</TabList>
 				</div>
-			</div>
 
-			<main className="flex-1 space-y-3 overflow-y-auto p-3">
-				{toast ? (
-					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-				) : null}
+				<main className="flex-1 space-y-3 overflow-y-auto p-3">
+					{toast ? (
+						<Toast
+							message={toast.message}
+							variant={toast.variant}
+							onDismiss={() => setToast(null)}
+						/>
+					) : null}
 
-				{activeTab === "profile" ? (
-					<div role="tabpanel" id="sidepanel-panel-profile" aria-labelledby="sidepanel-tab-profile">
+					<TabPanel value="profile" className="space-y-3">
 						<QuickCopyProfileTab
 							profile={profile}
 							activeVariant={activeVariant}
@@ -1375,14 +1312,9 @@ export function SidePanelApp() {
 								setToast({ message: "Could not copy to clipboard.", variant: "danger" })
 							}
 						/>
-					</div>
-				) : (
-					<div
-						role="tabpanel"
-						id="sidepanel-panel-autofill"
-						aria-labelledby="sidepanel-tab-autofill"
-						className="space-y-3"
-					>
+					</TabPanel>
+
+					<TabPanel value="autofill" className="space-y-3">
 						<Card padding="sm">
 							<div className="flex items-start justify-between gap-2">
 								<div className="min-w-0">
@@ -1503,19 +1435,21 @@ export function SidePanelApp() {
 																{activeVariantMatch.totalKeywords} keywords
 															</span>
 														</div>
-														<button
-															type="button"
+														<Button
+															variant="ghost"
+															size="xs"
 															aria-expanded={keywordsExpanded}
+															rightIcon={
+																keywordsExpanded ? (
+																	<ChevronUp className="h-3 w-3" />
+																) : (
+																	<ChevronDown className="h-3 w-3" />
+																)
+															}
 															onClick={() => setKeywordsExpanded((prev) => !prev)}
-															className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 														>
-															<span>Keywords</span>
-															{keywordsExpanded ? (
-																<ChevronUp className="h-3 w-3" />
-															) : (
-																<ChevronDown className="h-3 w-3" />
-															)}
-														</button>
+															Keywords
+														</Button>
 													</div>
 													{keywordsExpanded ? (
 														<div className="mt-2 space-y-2 border-t border-border pt-2">
@@ -1690,20 +1624,12 @@ export function SidePanelApp() {
 											</span>
 											<span className="font-mono text-ink-muted">{progressPct}%</span>
 										</div>
-										{/* biome-ignore lint/a11y/useFocusableInteractive: progressbar is a read-only status indicator */}
-										<div
-											role="progressbar"
-											aria-label="Autofill progress"
-											aria-valuenow={progressPct}
-											aria-valuemin={0}
-											aria-valuemax={100}
-											className="h-1.5 w-full overflow-hidden rounded-[var(--radius-full)] bg-subtle"
-										>
-											<div
-												className="h-full bg-brand transition-all"
-												style={{ width: `${progressPct}%` }}
-											/>
-										</div>
+										<ProgressBar
+											value={progressPct}
+											label="Autofill progress"
+											variant="primary"
+											size="sm"
+										/>
 										{progress.label ? (
 											<p className="text-xs text-ink-muted truncate">{progress.label}</p>
 										) : null}
@@ -1778,7 +1704,7 @@ export function SidePanelApp() {
 											<button
 												type="button"
 												onClick={() => handleOpenDashboard("onboarding")}
-												className="rounded font-medium text-brand underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+												className="rounded-[var(--radius-sm)] font-medium text-brand underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 											>
 												Setup Wizard
 											</button>{" "}
@@ -1820,9 +1746,9 @@ export function SidePanelApp() {
 							}
 							onOpenProfile={() => handleOpenDashboard("profile")}
 						/>
-					</div>
-				)}
-			</main>
+					</TabPanel>
+				</main>
+			</Tabs>
 
 			<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
 				<div className="flex items-center justify-between gap-2">

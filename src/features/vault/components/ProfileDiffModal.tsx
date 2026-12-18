@@ -85,14 +85,15 @@ export function ProfileDiffView({
 		<div className="space-y-5">
 			<div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
 				<div className="space-y-1">
-					<button
-						type="button"
+					<Button
+						variant="ghost"
+						size="xs"
+						leftIcon={<ArrowLeft className="h-3.5 w-3.5" />}
 						onClick={onKeepCurrent}
-						className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-ink-secondary hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+						className="-ml-2 text-xs"
 					>
-						<ArrowLeft className="h-3.5 w-3.5" />
 						{backLabel}
-					</button>
+					</Button>
 					<h1 className="text-xl font-semibold text-ink">Review Master Profile Updates</h1>
 					<p className="text-sm text-ink-secondary">
 						{subtitle ?? (

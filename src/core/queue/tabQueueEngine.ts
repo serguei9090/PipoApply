@@ -1,3 +1,4 @@
+import { detectAtsPlatformFromUrl } from "../ats";
 import { type AtsPlatform, type QueueItem, type QueueState, QueueStateSchema } from "../schema";
 import { type LocalStore, localStore as defaultLocalStore } from "../storage/localStore";
 
@@ -131,25 +132,6 @@ function canonicalizeQueueUrl(rawUrl: string): string {
 		return serialized.endsWith("/") && parsed.search === "" ? serialized.slice(0, -1) : serialized;
 	} catch {
 		return "";
-	}
-}
-
-function detectAtsPlatform(url: string): AtsPlatform {
-	try {
-		const host = new URL(url).hostname.toLowerCase();
-		if (host.endsWith("greenhouse.io")) return "greenhouse";
-		if (host.endsWith("lever.co")) return "lever";
-		if (host.endsWith("ashbyhq.com")) return "ashby";
-		if (host.endsWith("myworkdayjobs.com")) return "workday";
-		if (host.endsWith("icims.com")) return "icims";
-		if (host.endsWith("smartrecruiters.com")) return "smartrecruiters";
-		if (host.endsWith("bamboohr.com")) return "bamboohr";
-		if (host.endsWith("taleo.net")) return "taleo";
-		if (host === "ats.rippling.com" || host.endsWith(".ats.rippling.com")) return "rippling";
-		if (host.endsWith("workable.com")) return "workable";
-		return "custom";
-	} catch {
-		return "custom";
 	}
 }
 
@@ -374,8 +356,8 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				role: typeof input === "string" ? "" : (input.role ?? ""),
 				atsPlatform:
 					typeof input === "string"
-						? detectAtsPlatform(canonicalUrl)
-						: (input.atsPlatform ?? detectAtsPlatform(canonicalUrl)),
+						? detectAtsPlatformFromUrl(canonicalUrl)
+						: (input.atsPlatform ?? detectAtsPlatformFromUrl(canonicalUrl)),
 				tabId: null,
 				status: "pending",
 				reason: "",
