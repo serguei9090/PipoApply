@@ -38,11 +38,15 @@ import {
 import {
 	type MatchScoreBand,
 	type ResumeMatchResult,
-	getAttentionSummary,
 	isMissingRequiredField,
 	scoreResumeAgainstJd,
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
+import {
+	getFillCompleteReviewLabels,
+	isBlockingGate,
+	isGenericScanTitle,
+} from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
@@ -66,22 +70,6 @@ import { GateAlertBanner } from "./GateAlertBanner";
 import { ProfileQuickCopyCard } from "./ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
 import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
-
-const GENERIC_SCAN_TITLES = new Set([
-	"",
-	"application",
-	"job application",
-	"apply",
-	"careers",
-	"jobs",
-	"greenhouse",
-	"lever",
-	"ashby",
-]);
-
-function isGenericScanTitle(value: string): boolean {
-	return GENERIC_SCAN_TITLES.has(value.trim().toLowerCase());
-}
 
 export function mergePushedScanResult(params: {
 	currentScan: FrameScanSummary | null;
@@ -181,14 +169,7 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	}
 
 	const missingCount = message.missingFields.length;
-	const reviewLabels =
-		message.summary && message.summary.fields.length > 0
-			? getAttentionSummary(message.summary.fields).uncertainFields.map(
-					(f) => f.label || f.name || f.id,
-				)
-			: (message.outcomes ?? [])
-					.filter((o) => o.status === "filled" && Boolean(o.needsReview))
-					.map((o) => o.label || o.fieldId);
+	const reviewLabels = getFillCompleteReviewLabels(message);
 	const reviewCount = reviewLabels.length;
 	const truncatedFields = message.truncatedFields ?? [];
 	const truncatedCount = truncatedFields.length;
@@ -637,9 +618,7 @@ export function SidePanelApp() {
 	);
 	const emptyProfile = useMemo(() => isEmptyProfile(profile), [profile]);
 	const canFillProfile = Boolean(profileStrength?.canFillPage);
-	const isBlockedByGate = Boolean(
-		scan?.gateSeverity === "blocking" || scan?.hasCaptcha || scan?.hasLoginWall,
-	);
+	const isBlockedByGate = isBlockingGate(scan);
 
 	const handleToggleTheme = async () => {
 		if (!settings) return;

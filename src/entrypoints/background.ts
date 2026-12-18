@@ -33,6 +33,7 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
+import { isGenericScanTitle, resolveEffectiveGateSeverity } from "../core/messaging/scanHelpers";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
 	registerCustomOriginScript,
@@ -93,18 +94,6 @@ interface ElectedFrameRecord {
 	atsPlatform: FrameScanSummary["atsPlatform"];
 	updatedAt: number;
 }
-
-const GENERIC_TITLES = new Set([
-	"",
-	"application",
-	"job application",
-	"apply",
-	"careers",
-	"jobs",
-	"greenhouse",
-	"lever",
-	"ashby",
-]);
 
 function configureSidePanelBehavior(): void {
 	void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
@@ -382,10 +371,6 @@ async function scanSingleFrame(tabId: number, frameId: number): Promise<FrameSca
 	return null;
 }
 
-function isGenericLabel(value: string): boolean {
-	return GENERIC_TITLES.has(value.trim().toLowerCase());
-}
-
 function scoreFrameSummary(summary: FrameScanSummary): number {
 	let score = summary.fieldCount * 10;
 	if (summary.atsPlatform !== "custom") score += 50;
@@ -400,13 +385,6 @@ const GATE_SEVERITY_RANK: Record<GateSeverity, number> = {
 	advisory: 1,
 	blocking: 2,
 };
-
-function resolveEffectiveGateSeverity(summary: FrameScanSummary): GateSeverity {
-	if (summary.gateSeverity === "blocking" || summary.hasCaptcha || summary.hasLoginWall) {
-		return "blocking";
-	}
-	return summary.gateSeverity ?? "none";
-}
 
 export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
 	if (summaries.length === 0) return null;
@@ -432,8 +410,8 @@ export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary 
 		return {
 			...winner,
 			company:
-				isGenericLabel(winner.company) && topFrame.company ? topFrame.company : winner.company,
-			role: isGenericLabel(winner.role) && topFrame.role ? topFrame.role : winner.role,
+				isGenericScanTitle(winner.company) && topFrame.company ? topFrame.company : winner.company,
+			role: isGenericScanTitle(winner.role) && topFrame.role ? topFrame.role : winner.role,
 			jobKey: winner.jobKey || topFrame.jobKey,
 			jobDescription: winner.jobDescription || topFrame.jobDescription,
 			hasCaptcha: mergedHasCaptcha,

@@ -1,4 +1,5 @@
 import { Lock, RefreshCw, ShieldAlert } from "lucide-react";
+import { resolveEffectiveGateSeverity } from "../../core/messaging/scanHelpers";
 import type { GateSeverity } from "../../core/schema";
 
 export interface GateAlertBannerProps {
@@ -22,12 +23,11 @@ export function GateAlertBanner({
 	onRescan,
 	onFillAnyway,
 }: GateAlertBannerProps) {
-	const effectiveSeverity: GateSeverity =
-		hasCaptcha || hasLoginWall || gateSeverity === "blocking"
-			? "blocking"
-			: gateSeverity === "advisory"
-				? "advisory"
-				: "none";
+	const effectiveSeverity = resolveEffectiveGateSeverity({
+		hasCaptcha,
+		hasLoginWall,
+		gateSeverity,
+	});
 
 	if (effectiveSeverity === "none") {
 		return null;

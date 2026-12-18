@@ -2,13 +2,13 @@
 
 ## Overview
 
-Runtime-validated Chrome extension message protocol connecting the background service worker, side panel, dashboard, and content scripts. Every message type is defined as a Zod schema and unified into a single discriminated union.
+Runtime-validated Chrome extension message protocol connecting the background service worker, side panel, dashboard, and content scripts, paired with pure DOM-free scan, gate, and review helpers (`scanHelpers.ts`) shared across entrypoints and queue orchestration. Every message type is defined as a Zod schema in `protocol.ts` and unified into a single discriminated union.
 
 See also [../README.md](../README.md), [../queue/README.md](../queue/README.md), [../../features/queue/README.md](../../features/queue/README.md), and [../../entrypoints/README.md](../../entrypoints/README.md).
 
 ## Interface
 
-All exports reside in `protocol.ts`:
+Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/review helpers reside in `scanHelpers.ts`:
 
 - **Frame Scanning & Filling**
   - `protocol.ts:ScanFrameMessageSchema` / `ScanFrameMessage` (`SCAN_FRAME`)
@@ -52,15 +52,23 @@ All exports reside in `protocol.ts`:
   - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
   - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 32 message schemas discriminated on `type`.
+- **Scan, Gate & Review Helpers (`scanHelpers.ts`)**
+  - `scanHelpers.ts:GENERIC_SCAN_TITLES` — Canonical 9-entry set of generic ATS/page titles ignored during metadata merging.
+  - `scanHelpers.ts:isGenericScanTitle` — Normalizes (`trim().toLowerCase()`) and checks whether a company or role string is generic.
+  - `scanHelpers.ts:GateSeverityInput` — Structural gate-flag input accepted by gate severity helpers (`FrameScanSummary`, `GateAlertBannerProps`, or nullish).
+  - `scanHelpers.ts:resolveEffectiveGateSeverity` — Resolves `"blocking" | "advisory" | "none"` from gate severity and CAPTCHA/login-wall flags.
+  - `scanHelpers.ts:isBlockingGate` — Convenience predicate (`resolveEffectiveGateSeverity(gate) === "blocking"`).
+  - `scanHelpers.ts:getFillCompleteReviewLabels` — Extracts review-needed field labels from `FillCompleteMessage` via `getAttentionSummary` when `summary.fields` is non-empty, with `outcomes` fallback otherwise.
 
 ## Invariants
 
 - Every message has a unique string literal `type` discriminator registered in `PipoMessageSchema`.
 - Shared domain enums and sub-schemas (`DetectedFieldSchema`, `FieldFillOutcomeSchema`, `FrameScanSummarySchema`, `AtsPlatformSchema`, `ApplicationStatusSchema`, `DictionaryFieldTypeSchema`, `AiProviderIdSchema`) are imported directly from `../schema` to prevent contract drift.
+- `protocol.ts` remains restricted to pure Zod schemas and TypeScript type definitions; runtime scan, gate, and review helper logic lives in `scanHelpers.ts` with zero DOM dependencies.
 
 ## Side Effects
 
-None. Pure Zod schema and TypeScript type definitions.
+None. `protocol.ts` contains pure Zod schema and TypeScript type definitions, and `scanHelpers.ts` contains pure, side-effect-free helper functions.
 
 ## Verification
 
