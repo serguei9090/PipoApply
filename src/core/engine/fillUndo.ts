@@ -2,6 +2,7 @@ import type { DetectedField, FieldKind } from "../schema";
 import {
 	YESNO_GROUP_SELECTOR,
 	getWindow,
+	queryDeepSelector,
 	queryNamedRadios,
 	setCheckboxValue,
 	setNativeValue,
@@ -21,6 +22,9 @@ export interface FieldUndoSnapshot {
 	previousAriaChecked?: string | null;
 	previousCheckedRadioId?: string | null;
 	previousCheckedRadioValue?: string | null;
+	previousAriaRadioIndex?: number | null;
+	previousAriaRadioId?: string | null;
+	previousAriaRadioLabel?: string | null;
 }
 
 export interface UndoFillResult {
@@ -53,6 +57,28 @@ export function captureFieldSnapshot(
 	}
 
 	if (field.kind === "radio") {
+		if (
+			el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
+			!el.querySelector('input[type="radio"]')
+		) {
+			const ariaRadios = Array.from(el.querySelectorAll('[role="radio"]'));
+			const checkedIndex = ariaRadios.findIndex((r) => r.getAttribute("aria-checked") === "true");
+			const checked = checkedIndex >= 0 ? ariaRadios[checkedIndex] : null;
+			const checkedLabel = checked
+				? checked.textContent?.trim() ||
+					checked.getAttribute("aria-label")?.trim() ||
+					checked.getAttribute("data-value")?.trim() ||
+					null
+				: null;
+			return {
+				...base,
+				undoable: true,
+				previousAriaRadioIndex: checkedIndex >= 0 ? checkedIndex : null,
+				previousAriaRadioId: checked?.getAttribute("id") || null,
+				previousAriaRadioLabel: checkedLabel,
+			};
+		}
+
 		const radios = field.name ? queryNamedRadios(doc, field.name) : [el as HTMLInputElement];
 		const checked = radios.find((r) => r.checked) ?? null;
 		return {
@@ -134,7 +160,7 @@ export function undoFillRun(
 
 		let el: Element | null = null;
 		try {
-			el = snap.selector ? doc.querySelector(snap.selector) : null;
+			el = snap.selector ? queryDeepSelector(doc, snap.selector) : null;
 		} catch {
 			el = null;
 		}
@@ -146,6 +172,59 @@ export function undoFillRun(
 		}
 
 		if (snap.kind === "radio") {
+			if (
+				el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
+				!el.querySelector('input[type="radio"]')
+			) {
+				const ariaRadios = Array.from(el.querySelectorAll<HTMLElement>('[role="radio"]'));
+				const hadPrevious =
+					Boolean(snap.previousAriaRadioId) ||
+					Boolean(snap.previousAriaRadioLabel) ||
+					typeof snap.previousAriaRadioIndex === "number";
+
+				if (hadPrevious) {
+					const prev =
+						(snap.previousAriaRadioId
+							? ariaRadios.find((r) => r.getAttribute("id") === snap.previousAriaRadioId)
+							: undefined) ??
+						(snap.previousAriaRadioLabel
+							? ariaRadios.find((r) => {
+									const lbl =
+										r.textContent?.trim() ||
+										r.getAttribute("aria-label")?.trim() ||
+										r.getAttribute("data-value")?.trim() ||
+										"";
+									return lbl === snap.previousAriaRadioLabel;
+								})
+							: undefined) ??
+						(typeof snap.previousAriaRadioIndex === "number"
+							? ariaRadios[snap.previousAriaRadioIndex]
+							: undefined);
+
+					if (prev) {
+						if (prev.getAttribute("aria-checked") !== "true") {
+							prev.click();
+						}
+						if (prev.getAttribute("aria-checked") !== "true") {
+							for (const radio of ariaRadios) {
+								radio.setAttribute("aria-checked", radio === prev ? "true" : "false");
+							}
+						}
+						markRestored(snap);
+						continue;
+					}
+				}
+
+				// No ARIA radio was checked prior to fill: clear aria-checked across the group
+				for (const radio of ariaRadios) {
+					if (radio.getAttribute("aria-checked") === "true") {
+						radio.setAttribute("aria-checked", "false");
+					}
+				}
+				markRestored(snap);
+				continue;
+			}
+
 			const radios = snap.name ? queryNamedRadios(doc, snap.name) : [el as HTMLInputElement];
 
 			if (snap.previousCheckedRadioId || snap.previousCheckedRadioValue !== null) {

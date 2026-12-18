@@ -29,8 +29,8 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 ### `tests/e2e/`
 
 - `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`dist/`), mock profile seeder, Never-Submit route & form-submit guardrail, and screenshot/JSON summary reporter.
-- `tier1-fixtures.e2e.ts` — CI-safe E2E tests for Dashboard Job Discovery (searchable Country dropdown, Send to Queue, Save) and local ATS fixtures with Never-Submit verification.
-- `tier2-live.e2e.ts` — Local manual/nightly E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) with Never-Submit guardrails and CAPTCHA/2FA safe-skipping.
+- `tier1-fixtures.spec.ts` — CI-safe E2E tests for Dashboard Job Discovery (searchable Country dropdown, Send to Queue, Save) and local ATS fixtures with Never-Submit verification.
+- `tier2-live.spec.ts` — Local manual/nightly E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) with Never-Submit guardrails and CAPTCHA/2FA safe-skipping.
 
 ### `tests/fixtures/`
 
@@ -43,7 +43,7 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 
 - **Offline & Deterministic:** All tests run via `bun test` with injected in-memory storage, mock Chrome APIs, and mocked `fetch` functions; no test makes live network calls or depends on a running Chrome browser.
 - **Fixture Stability:** HTML files in `tests/fixtures/` are read-only test inputs modeling real ATS DOM structures and are not bundled into the extension `dist/` output.
-- **CI Parity:** The `test` job in `.github/workflows/ci.yml` executes `bun test` directly against this directory.
+- **CI Parity:** The `test` job in `.github/workflows/ci.yml` executes `bun run test` (`bun test tests/unit src`), keeping Playwright specs in `tests/e2e/` isolated to `bun run test:e2e`.
 
 ## Side Effects
 
@@ -53,5 +53,5 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 ## Verification
 
 ```bash
-bun test
+bun run test
 ```

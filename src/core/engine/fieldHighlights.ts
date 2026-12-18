@@ -1,4 +1,10 @@
-import { YESNO_GROUP_SELECTOR, queryNamedRadios } from "./domUtils";
+import {
+	YESNO_GROUP_SELECTOR,
+	collectOpenShadowRoots,
+	queryDeepSelector,
+	queryDeepSelectorAll,
+	queryNamedRadios,
+} from "./domUtils";
 
 export const FIELD_HIGHLIGHT_STYLE_ID = "pipoapply-field-highlights";
 export const FIELD_HIGHLIGHT_ATTR = "data-pipoapply-highlight";
@@ -34,6 +40,28 @@ function ensureHighlightStyle(doc: Document): void {
 	(doc.head ?? doc.documentElement)?.appendChild(style);
 }
 
+function ensureHighlightStyleInShadowRoot(shadowRoot: ShadowRoot, doc: Document): void {
+	try {
+		if (shadowRoot.querySelector(`#${FIELD_HIGHLIGHT_STYLE_ID}`)) return;
+		const style = doc.createElement("style");
+		style.id = FIELD_HIGHLIGHT_STYLE_ID;
+		style.textContent = HIGHLIGHT_CSS;
+		shadowRoot.appendChild(style);
+	} catch {
+		// Ignore read-only or closed shadow roots
+	}
+}
+
+function ensureHighlightStyleForTarget(target: Element, doc: Document): void {
+	ensureHighlightStyle(doc);
+	if (typeof target.getRootNode === "function") {
+		const root = target.getRootNode();
+		if (root && root.nodeType === 11 && "host" in root) {
+			ensureHighlightStyleInShadowRoot(root as ShadowRoot, doc);
+		}
+	}
+}
+
 /**
  * Resolves the best visible element to outline for a given form control.
  * Hidden file inputs and ARIA comboboxes highlight their visible container wrapper.
@@ -61,7 +89,7 @@ export function resolveHighlightTarget(el: Element): HTMLElement | null {
 
 	if (htmlEl.getAttribute("role") === "combobox") {
 		const wrapper = htmlEl.closest<HTMLElement>(
-			'.select__control, [class*="select__control"], .select-shell, .select__container',
+			'.select__control, [class*="select__control"], .select-shell, .select__container, .ant-select-selector',
 		);
 		if (wrapper) return wrapper;
 	}
@@ -90,12 +118,12 @@ export function setFieldHighlight(
 ): boolean {
 	if (!selector) return false;
 	try {
-		const el = doc.querySelector(selector);
+		const el = queryDeepSelector(doc, selector);
 		if (!el) return false;
 		const target = resolveHighlightTarget(el);
 		if (!target) return false;
 		target.setAttribute(FIELD_HIGHLIGHT_ATTR, status);
-		ensureHighlightStyle(doc);
+		ensureHighlightStyleForTarget(target, doc);
 		return true;
 	} catch {
 		return false;
@@ -110,14 +138,21 @@ export function applyFieldHighlights(doc: Document, options: ApplyFieldHighlight
 	clearFieldHighlights(doc);
 
 	let appliedCount = 0;
+	const touchedShadowRoots = new Set<ShadowRoot>();
 	const mark = (selector: string, status: FieldHighlightStatus) => {
 		if (!selector) return;
 		try {
-			const el = doc.querySelector(selector);
+			const el = queryDeepSelector(doc, selector);
 			if (!el) return;
 			const target = resolveHighlightTarget(el);
 			if (!target) return;
 			target.setAttribute(FIELD_HIGHLIGHT_ATTR, status);
+			if (typeof target.getRootNode === "function") {
+				const root = target.getRootNode();
+				if (root && root.nodeType === 11 && "host" in root) {
+					touchedShadowRoots.add(root as ShadowRoot);
+				}
+			}
 			appliedCount += 1;
 		} catch {
 			// Ignore invalid selectors
@@ -136,6 +171,9 @@ export function applyFieldHighlights(doc: Document, options: ApplyFieldHighlight
 
 	if (appliedCount > 0) {
 		ensureHighlightStyle(doc);
+		for (const shadowRoot of touchedShadowRoots) {
+			ensureHighlightStyleInShadowRoot(shadowRoot, doc);
+		}
 	}
 }
 
@@ -169,12 +207,18 @@ export function clearFieldHighlightForElement(el: EventTarget | null): void {
  * Removes all PipoApply field highlight attributes and the injected stylesheet from the document.
  */
 export function clearFieldHighlights(doc: Document): void {
-	const highlighted = doc.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}]`);
+	const highlighted = queryDeepSelectorAll(doc, `[${FIELD_HIGHLIGHT_ATTR}]`);
 	for (const el of highlighted) {
 		el.removeAttribute(FIELD_HIGHLIGHT_ATTR);
 	}
 	const style = doc.getElementById(FIELD_HIGHLIGHT_STYLE_ID);
 	if (style) {
 		style.remove();
+	}
+	for (const shadowRoot of collectOpenShadowRoots(doc)) {
+		const shadowStyle = shadowRoot.querySelector(`#${FIELD_HIGHLIGHT_STYLE_ID}`);
+		if (shadowStyle) {
+			shadowStyle.remove();
+		}
 	}
 }

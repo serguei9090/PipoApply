@@ -18,13 +18,14 @@ Barrel re-exports in `index.ts`:
 ## Invariants
 - `DataTable.tsx:DataTable` never mutates the input `rows` array; sorting operates on a shallow copy (`[...rows].sort(...)`), using numeric subtraction when both values are numbers and `String.prototype.localeCompare` otherwise.
 - `DataTable.tsx:DataTable` renders `empty` directly when `rows.length === 0 && empty` is truthy.
+- `DataTable.tsx:DataTable` sets `scope="col"` on all `<th>` column headers and `aria-sort` (`"ascending"`, `"descending"`, or `"none"`) on sortable headers (`sortable && sortValue`).
 - `StatusPill.tsx:StatusPill` exhaustively maps every `PillStatus` union member via `Record<PillStatus, { label: string; variant: BadgeVariant }>`.
 - `theme.ts:resolveEffectiveTheme` and `theme.ts:applyDocumentTheme` guard against non-browser environments (`typeof window === "undefined"` / `typeof document === "undefined"`).
 
 ## Side Effects
 - `theme.ts:applyDocumentTheme`: Mutates `document.documentElement.setAttribute("data-theme", ...)` in the DOM.
-- `ConfirmDialog.tsx:ConfirmDialog`: Inherits `Modal`'s `window` `keydown` listener and dialog focus side effects while `open` is `true`.
-- All other exports (`DataTable`, `EmptyState`, `PageHeader`, `StatusPill`, `resolveEffectiveTheme`, `nextThemeMode`) have no external side effects.
+- `ConfirmDialog.tsx:ConfirmDialog`: Inherits `Modal`'s native `dialog.showModal()` (with `open` attribute fallback), `<dialog>` `cancel` listener, dialog focus management, and `previousActive` focus restoration side effects while `open` is `true`.
+- All other exports (`DataTable`, `EmptyState`, `PageHeader`, `PrivacyBadge`, `StatusPill`, `resolveEffectiveTheme`, `nextThemeMode`) have no external side effects.
 
 ## Verification
 ```bash
