@@ -4,6 +4,7 @@ import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/commo
 import { Button, Card, Input, Select, Toast } from "../../../components/ui";
 import type { DictionaryEntry, DictionaryFieldType, DictionaryStore } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
+import { getFieldKindLabel } from "../../../core/ui";
 import { DictionaryRow } from "./DictionaryRow";
 
 export interface DictionaryViewProps {
@@ -11,16 +12,12 @@ export interface DictionaryViewProps {
 	onDictionaryChange: (next: DictionaryStore) => void;
 }
 
-const FIELD_TYPE_OPTIONS: Array<{ value: DictionaryFieldType; label: string }> = [
-	{ value: "text", label: "Text" },
-	{ value: "select", label: "Select" },
-	{ value: "combobox", label: "Combobox" },
-	{ value: "radio", label: "Radio" },
-	{ value: "checkbox", label: "Checkbox" },
-	{ value: "number", label: "Number" },
-	{ value: "date", label: "Date" },
-	{ value: "textarea", label: "Textarea" },
-];
+const FIELD_TYPE_OPTIONS: Array<{ value: DictionaryFieldType; label: string }> = (
+	["text", "select", "combobox", "radio", "checkbox", "number", "date", "textarea"] as const
+).map((value) => ({
+	value,
+	label: getFieldKindLabel(value),
+}));
 
 export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryViewProps) {
 	const [query, setQuery] = useState("");
@@ -84,16 +81,16 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		<div className="space-y-5">
 			<PageHeader
 				title="Q&A Dictionary"
-				subtitle="Saved answers automatically matched to recurring ATS questions."
+				subtitle="Saved answers automatically matched to recurring application questions."
 			/>
 
 			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
 
-			<Card header={<h2 className="text-sm font-semibold text-ink">Add New Mapping</h2>}>
+			<Card header={<h2 className="text-sm font-semibold text-ink">Add Saved Answer</h2>}>
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
 					<div className="sm:col-span-5">
 						<Input
-							label="Question Label"
+							label="Question"
 							value={newLabel}
 							onChange={(e) => setNewLabel(e.target.value)}
 							placeholder="how did you hear about us"
@@ -140,7 +137,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 			{filtered.length === 0 ? (
 				<EmptyState
 					icon={<BookOpen className="h-5 w-5" />}
-					title={dictionary.entries.length === 0 ? "No saved Q&A mappings yet" : "No matches found"}
+					title={dictionary.entries.length === 0 ? "No saved answers yet" : "No matches found"}
 					description="Use the form above or click '+ Save' next to any filled field on a job portal."
 				/>
 			) : (

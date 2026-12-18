@@ -17,6 +17,7 @@ import {
 	Square,
 	Sun,
 	SunMoon,
+	Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -31,24 +32,25 @@ import {
 	type BadgeVariant,
 	Button,
 	Card,
+	ProgressBar,
 	Select,
+	Tab,
+	TabList,
+	TabPanel,
+	Tabs,
 	Toast,
 	type ToastVariant,
 } from "../../components/ui";
 import {
 	type MatchScoreBand,
 	type ResumeMatchResult,
+	getAttentionSummary,
 	isMissingRequiredField,
 	scoreResumeAgainstJd,
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
-import {
-	getFillCompleteReviewLabels,
-	isBlockingGate,
-	isGenericScanTitle,
-} from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
-import { calculateProfileStrength } from "../../core/profile/profileStrength";
+import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
 import type {
 	CandidateProfile,
 	DetectedField,
@@ -59,6 +61,7 @@ import type {
 	HistoryStore,
 } from "../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../core/storage";
+import { SUPPORTED_RESUME_FORMATS_TEXT, getAtsPlatformLabel } from "../../core/ui";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import {
 	findDuplicateApplication,
@@ -70,6 +73,22 @@ import { GateAlertBanner } from "./GateAlertBanner";
 import { ProfileQuickCopyCard } from "./ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
 import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
+
+const GENERIC_SCAN_TITLES = new Set([
+	"",
+	"application",
+	"job application",
+	"apply",
+	"careers",
+	"jobs",
+	"greenhouse",
+	"lever",
+	"ashby",
+]);
+
+function isGenericScanTitle(value: string): boolean {
+	return GENERIC_SCAN_TITLES.has(value.trim().toLowerCase());
+}
 
 export function mergePushedScanResult(params: {
 	currentScan: FrameScanSummary | null;
@@ -169,7 +188,14 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	}
 
 	const missingCount = message.missingFields.length;
-	const reviewLabels = getFillCompleteReviewLabels(message);
+	const reviewLabels =
+		message.summary && message.summary.fields.length > 0
+			? getAttentionSummary(message.summary.fields).uncertainFields.map(
+					(f) => f.label || f.name || f.id,
+				)
+			: (message.outcomes ?? [])
+					.filter((o) => o.status === "filled" && Boolean(o.needsReview))
+					.map((o) => o.label || o.fieldId);
 	const reviewCount = reviewLabels.length;
 	const truncatedFields = message.truncatedFields ?? [];
 	const truncatedCount = truncatedFields.length;
@@ -266,6 +292,9 @@ export function SidePanelApp() {
 	const [scan, setScan] = useState<FrameScanSummary | null>(null);
 	const [scanning, setScanning] = useState(false);
 	const [filling, setFilling] = useState(false);
+	const [canUndo, setCanUndo] = useState(false);
+	const [undoableFieldCount, setUndoableFieldCount] = useState(0);
+	const [undoing, setUndoing] = useState(false);
 	const [lastEditedFieldId, setLastEditedFieldId] = useState<string | null>(null);
 	const [lastEditedTick, setLastEditedTick] = useState(0);
 	const [progress, setProgress] = useState<{ completed: number; total: number; label: string }>({
@@ -327,6 +356,15 @@ export function SidePanelApp() {
 				handledFillRunIdsRef.current.add(message.fillRunId);
 			}
 			setFilling(false);
+			if (typeof message.canUndo === "boolean") {
+				setCanUndo(message.canUndo);
+				if (!message.canUndo) {
+					setUndoableFieldCount(0);
+				}
+			}
+			if (typeof message.undoableFieldCount === "number") {
+				setUndoableFieldCount(message.undoableFieldCount);
+			}
 			if (message.summary) {
 				const merged = mergePushedScanResult({
 					currentScan: scanRef.current,
@@ -380,6 +418,8 @@ export function SidePanelApp() {
 				setLastEditedTick(0);
 				setProgress({ completed: 0, total: 0, label: "" });
 				setFilling(false);
+				setCanUndo(false);
+				setUndoableFieldCount(0);
 				updateScan(null);
 				setMissingFields([]);
 			}
@@ -387,6 +427,8 @@ export function SidePanelApp() {
 			if (!activeId || !activeUrl || !isSupportedWebUrl(activeUrl)) {
 				setCustomOriginPattern(null);
 				setNeedsPermission(false);
+				setCanUndo(false);
+				setUndoableFieldCount(0);
 				updateScan(null);
 				setMissingFields([]);
 				return;
@@ -417,6 +459,8 @@ export function SidePanelApp() {
 							setNeedsPermission(false);
 							updateScan(embeddedResponse.summary);
 							setMissingFields(embeddedResponse.summary.fields.filter(isMissingRequiredField));
+							setCanUndo(Boolean(embeddedResponse.canUndo));
+							setUndoableFieldCount(embeddedResponse.undoableFieldCount ?? 0);
 							return;
 						}
 					} catch {
@@ -424,6 +468,8 @@ export function SidePanelApp() {
 					}
 					if (isStale()) return;
 					setNeedsPermission(true);
+					setCanUndo(false);
+					setUndoableFieldCount(0);
 					updateScan(null);
 					setMissingFields([]);
 					return;
@@ -444,12 +490,18 @@ export function SidePanelApp() {
 			) {
 				updateScan(response.summary);
 				setMissingFields(response.summary.fields.filter(isMissingRequiredField));
+				setCanUndo(Boolean(response.canUndo));
+				setUndoableFieldCount(response.undoableFieldCount ?? 0);
 			} else {
+				setCanUndo(false);
+				setUndoableFieldCount(0);
 				updateScan(null);
 				setMissingFields([]);
 			}
 		} catch {
 			if (isStale()) return;
+			setCanUndo(false);
+			setUndoableFieldCount(0);
 			updateScan(null);
 			setMissingFields([]);
 		} finally {
@@ -492,6 +544,15 @@ export function SidePanelApp() {
 				if (!merged) return;
 				updateScan(merged);
 				setMissingFields(merged.fields.filter(isMissingRequiredField));
+				if (typeof message.canUndo === "boolean") {
+					setCanUndo(message.canUndo);
+					if (!message.canUndo) {
+						setUndoableFieldCount(0);
+					}
+				}
+				if (typeof message.undoableFieldCount === "number") {
+					setUndoableFieldCount(message.undoableFieldCount);
+				}
 				if (message.editedFieldId) {
 					setLastEditedFieldId(message.editedFieldId);
 					setLastEditedTick((t) => t + 1);
@@ -612,13 +673,20 @@ export function SidePanelApp() {
 
 	const isJobSaved = Boolean(duplicate.matchedEntry);
 
-	const profileStrength = useMemo(
-		() => (profile ? calculateProfileStrength(profile) : null),
-		[profile],
+	const readiness = useMemo(
+		() =>
+			evaluateFillReadiness({
+				profile,
+				hasCaptcha: Boolean(scan?.hasCaptcha),
+				hasLoginWall: Boolean(scan?.hasLoginWall),
+				gateSeverity: scan?.gateSeverity,
+			}),
+		[profile, scan?.hasCaptcha, scan?.hasLoginWall, scan?.gateSeverity],
 	);
+	const profileStrength = readiness.profileStrength;
 	const emptyProfile = useMemo(() => isEmptyProfile(profile), [profile]);
-	const canFillProfile = Boolean(profileStrength?.canFillPage);
-	const isBlockedByGate = isBlockingGate(scan);
+	const canFillProfile = readiness.canFillProfile;
+	const isBlockedByGate = readiness.isBlockedByGate;
 
 	const handleToggleTheme = async () => {
 		if (!settings) return;
@@ -709,7 +777,7 @@ export function SidePanelApp() {
 		}
 		if (!canFillProfile) {
 			setToast({
-				message: "Complete your contact info and work authorization in Setup before filling.",
+				message: readiness.profileBlockedReason ?? PROFILE_INCOMPLETE_NOTICE,
 				variant: "info",
 			});
 			return;
@@ -785,6 +853,80 @@ export function SidePanelApp() {
 		} finally {
 			if (activeTabIdRef.current === targetTabId) {
 				setFilling(false);
+			}
+		}
+	};
+
+	const handleUndoLastFill = async () => {
+		if (!tabId || !canUndo || undoing || filling || typeof chrome === "undefined") return;
+		const targetTabId = tabId;
+		setUndoing(true);
+		try {
+			const response = (await chrome.runtime.sendMessage({
+				type: "UNDO_LAST_FILL",
+				tabId: targetTabId,
+				frameId: scan?.frameId,
+			})) as
+				| {
+						ok?: boolean;
+						restoredCount?: number;
+						skippedCount?: number;
+						totalCount?: number;
+						notice?: string;
+						canUndo?: boolean;
+						summary?: FrameScanSummary;
+						error?: string;
+				  }
+				| undefined;
+			if (activeTabIdRef.current !== targetTabId) return;
+
+			if (response?.ok) {
+				setCanUndo(Boolean(response.canUndo));
+				setUndoableFieldCount(0);
+				if (response.summary) {
+					const merged = mergePushedScanResult({
+						currentScan: scanRef.current,
+						activeTabId: activeTabIdRef.current,
+						incoming: response.summary,
+						senderTabId: targetTabId,
+						senderFrameId: scanRef.current?.frameId ?? response.summary.frameId,
+					});
+					if (merged) {
+						updateScan(merged);
+						setMissingFields(merged.fields.filter(isMissingRequiredField));
+					}
+				}
+				const restored = response.restoredCount;
+				const skipped = response.skippedCount ?? 0;
+				const total =
+					response.totalCount ?? (typeof restored === "number" ? restored + skipped : 0);
+				const toastMessage =
+					typeof restored === "number"
+						? skipped > 0
+							? `Restored ${restored} of ${total} fields (${skipped} skipped).`
+							: `Restored ${restored} ${restored === 1 ? "field" : "fields"} from the last fill run.`
+						: (response.notice ?? "Restored fields from the last fill run.");
+				setToast({
+					message: toastMessage,
+					variant: skipped > 0 ? "warning" : "success",
+				});
+			} else {
+				setCanUndo(false);
+				setUndoableFieldCount(0);
+				setToast({
+					message: response?.error ?? response?.notice ?? "No recent fill run to undo.",
+					variant: response?.error ? "danger" : "info",
+				});
+			}
+		} catch (err) {
+			if (activeTabIdRef.current !== targetTabId) return;
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to undo last fill.",
+				variant: "danger",
+			});
+		} finally {
+			if (activeTabIdRef.current === targetTabId) {
+				setUndoing(false);
 			}
 		}
 	};
@@ -1118,64 +1260,42 @@ export function SidePanelApp() {
 				</div>
 			</header>
 
-			<div className="border-b border-border bg-surface px-3 py-2">
-				<div
-					role="tablist"
-					aria-label="Side panel view"
-					className="grid grid-cols-2 gap-1 rounded-[var(--radius-md)] bg-subtle p-1"
-				>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === "autofill"}
-						onClick={() => setActiveTab("autofill")}
-						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
-							activeTab === "autofill"
-								? "bg-surface text-ink shadow-[var(--shadow-sm)]"
-								: "text-ink-muted hover:text-ink"
-						}`}
-					>
-						Autofill
-					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={activeTab === "profile"}
-						onClick={() => setActiveTab("profile")}
-						className={`rounded-[var(--radius-sm)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
-							activeTab === "profile"
-								? "bg-surface text-ink shadow-[var(--shadow-sm)]"
-								: "text-ink-muted hover:text-ink"
-						}`}
-					>
-						Profile
-					</button>
+			<Tabs value={activeTab} onChange={setActiveTab}>
+				<div className="border-b border-border bg-surface px-3 py-2">
+					<TabList aria-label="Side panel view" className="grid-cols-2">
+						<Tab value="autofill">Autofill</Tab>
+						<Tab value="profile">Profile</Tab>
+					</TabList>
 				</div>
-			</div>
 
-			<main className="flex-1 space-y-3 overflow-y-auto p-3">
-				{toast ? (
-					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-				) : null}
+				<main className="flex-1 space-y-3 overflow-y-auto p-3">
+					{toast ? (
+						<Toast
+							message={toast.message}
+							variant={toast.variant}
+							onDismiss={() => setToast(null)}
+						/>
+					) : null}
 
-				{activeTab === "profile" ? (
-					<QuickCopyProfileTab
-						profile={profile}
-						activeVariant={activeVariant}
-						onOpenDashboard={handleOpenDashboard}
-						onCopied={(label) => setToast({ message: `Copied ${label}.`, variant: "success" })}
-						onCopyError={() =>
-							setToast({ message: "Could not copy to clipboard.", variant: "danger" })
-						}
-					/>
-				) : (
-					<>
+					<TabPanel value="profile" className="space-y-3">
+						<QuickCopyProfileTab
+							profile={profile}
+							activeVariant={activeVariant}
+							onOpenDashboard={handleOpenDashboard}
+							onCopied={(label) => setToast({ message: `Copied ${label}.`, variant: "success" })}
+							onCopyError={() =>
+								setToast({ message: "Could not copy to clipboard.", variant: "danger" })
+							}
+						/>
+					</TabPanel>
+
+					<TabPanel value="autofill" className="space-y-3">
 						<Card padding="sm">
 							<div className="flex items-start justify-between gap-2">
 								<div className="min-w-0">
 									<div className="flex items-center gap-1.5">
 										<Badge variant={scan ? "primary" : "neutral"}>
-											{scan ? scan.atsPlatform.toUpperCase() : "CUSTOM SITE"}
+											{getAtsPlatformLabel(scan?.atsPlatform ?? "custom")}
 										</Badge>
 										{scan ? (
 											<span className="text-xs text-ink-muted">{scan.fieldCount} fields</span>
@@ -1185,7 +1305,7 @@ export function SidePanelApp() {
 										{scan?.role || "Job Application Page"}
 									</p>
 									<p className="text-xs text-ink-secondary truncate">
-										{scan?.company || tabUrl || "Open an ATS job application tab"}
+										{scan?.company || tabUrl || "Open a job application page"}
 									</p>
 								</div>
 								<div className="flex items-center gap-1 shrink-0">
@@ -1290,19 +1410,21 @@ export function SidePanelApp() {
 																{activeVariantMatch.totalKeywords} keywords
 															</span>
 														</div>
-														<button
-															type="button"
+														<Button
+															variant="ghost"
+															size="xs"
 															aria-expanded={keywordsExpanded}
+															rightIcon={
+																keywordsExpanded ? (
+																	<ChevronUp className="h-3 w-3" />
+																) : (
+																	<ChevronDown className="h-3 w-3" />
+																)
+															}
 															onClick={() => setKeywordsExpanded((prev) => !prev)}
-															className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-subtle hover:text-ink cursor-pointer"
 														>
-															<span>Keywords</span>
-															{keywordsExpanded ? (
-																<ChevronUp className="h-3 w-3" />
-															) : (
-																<ChevronDown className="h-3 w-3" />
-															)}
-														</button>
+															Keywords
+														</Button>
 													</div>
 													{keywordsExpanded ? (
 														<div className="mt-2 space-y-2 border-t border-border pt-2">
@@ -1400,7 +1522,7 @@ export function SidePanelApp() {
 									<div className="space-y-1">
 										<h2 className="text-sm font-semibold text-ink">Set up autofill in one step</h2>
 										<p className="text-xs leading-relaxed text-ink-muted">
-											Upload a PDF or Markdown resume to auto-populate your profile.
+											Upload a {SUPPORTED_RESUME_FORMATS_TEXT} resume to auto-populate your profile.
 										</p>
 									</div>
 									<div className="space-y-2.5">
@@ -1431,8 +1553,8 @@ export function SidePanelApp() {
 										<div className="min-w-0">
 											<p className="text-xs font-semibold text-ink">No resume uploaded yet</p>
 											<p className="mt-0.5 text-[11px] text-ink-muted">
-												Upload a PDF or Markdown resume to attach it automatically and pre-fill your
-												profile.
+												Upload a {SUPPORTED_RESUME_FORMATS_TEXT} resume to attach it automatically
+												and pre-fill your profile.
 											</p>
 										</div>
 									</div>
@@ -1477,20 +1599,12 @@ export function SidePanelApp() {
 											</span>
 											<span className="font-mono text-ink-muted">{progressPct}%</span>
 										</div>
-										{/* biome-ignore lint/a11y/useFocusableInteractive: progressbar is a read-only status indicator */}
-										<div
-											role="progressbar"
-											aria-label="Autofill progress"
-											aria-valuenow={progressPct}
-											aria-valuemin={0}
-											aria-valuemax={100}
-											className="h-1.5 w-full overflow-hidden rounded-[var(--radius-full)] bg-subtle"
-										>
-											<div
-												className="h-full bg-brand transition-all"
-												style={{ width: `${progressPct}%` }}
-											/>
-										</div>
+										<ProgressBar
+											value={progressPct}
+											label="Autofill progress"
+											variant="primary"
+											size="sm"
+										/>
 										{progress.label ? (
 											<p className="text-xs text-ink-muted truncate">{progress.label}</p>
 										) : null}
@@ -1525,6 +1639,25 @@ export function SidePanelApp() {
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
+									{canUndo ? (
+										<div className="space-y-1">
+											<Button
+												variant="secondary"
+												size="sm"
+												fullWidth
+												disabled={undoing}
+												leftIcon={<Undo2 className="h-3.5 w-3.5" />}
+												onClick={() => void handleUndoLastFill()}
+											>
+												{undoing ? "Undoing..." : "Undo Last Fill"}
+											</Button>
+											<p className="text-center text-[11px] text-ink-muted">
+												{undoableFieldCount > 0
+													? `Restores ${undoableFieldCount} ${undoableFieldCount === 1 ? "field" : "fields"} from the last fill run`
+													: "Restores fields from the last fill run"}
+											</p>
+										</div>
+									) : null}
 									{isBlockedByGate && !emptyProfile && canFillProfile ? (
 										<p className="text-center text-[11px] text-ink-muted">
 											Resolve the security check or use Fill Anyway above.
@@ -1540,7 +1673,7 @@ export function SidePanelApp() {
 											<button
 												type="button"
 												onClick={() => handleOpenDashboard("onboarding")}
-												className="font-medium text-brand underline cursor-pointer"
+												className="rounded-[var(--radius-sm)] font-medium text-brand underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 											>
 												Setup Wizard
 											</button>{" "}
@@ -1582,9 +1715,9 @@ export function SidePanelApp() {
 							}
 							onOpenProfile={() => handleOpenDashboard("profile")}
 						/>
-					</>
-				)}
-			</main>
+					</TabPanel>
+				</main>
+			</Tabs>
 
 			<footer className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2.5">
 				<div className="flex items-center gap-2">

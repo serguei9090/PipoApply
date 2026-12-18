@@ -1,4 +1,4 @@
-import { Download, TriangleAlert, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, TriangleAlert, X } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 import { type QuarantineSnapshot, type StorageKey, localStore } from "../../../core/storage";
@@ -31,16 +31,56 @@ export async function downloadQuarantineBackup(key: StorageKey): Promise<boolean
 	}
 }
 
-function formatIssueSummary(snapshot: QuarantineSnapshot): string {
-	if (snapshot.issues.length === 0) {
-		return "Schema validation issue detected.";
+function formatPlainIssueSummary(snapshot: QuarantineSnapshot): string {
+	const count = snapshot.issues.length;
+	if (count === 0) {
+		return "A saved data issue was repaired automatically.";
 	}
-	const preview = snapshot.issues
-		.slice(0, 2)
-		.map((issue) => `${issue.path}: ${issue.message}`)
-		.join("; ");
-	const remaining = snapshot.issues.length - 2;
-	return remaining > 0 ? `${preview} (+${remaining} more)` : preview;
+	return `${count} saved data ${count === 1 ? "issue was" : "issues were"} repaired automatically.`;
+}
+
+function TechnicalDetailsDisclosure({
+	snapshot,
+	expanded,
+	onToggle,
+}: {
+	snapshot: QuarantineSnapshot;
+	expanded: boolean;
+	onToggle: () => void;
+}) {
+	if (snapshot.issues.length === 0) {
+		return null;
+	}
+
+	return (
+		<div className="pt-1">
+			<button
+				type="button"
+				aria-expanded={expanded}
+				onClick={onToggle}
+				className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+			>
+				{expanded ? (
+					<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+				) : (
+					<ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+				)}
+				<span>{expanded ? "Hide technical details" : "Show technical details"}</span>
+			</button>
+			{expanded ? (
+				<ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-xs text-ink-muted">
+					{snapshot.issues.slice(0, 5).map((issue, idx) => (
+						<li key={`${snapshot.key}-${issue.path}-${idx}`}>
+							<code className="text-ink">{issue.path}</code>: {issue.message}
+						</li>
+					))}
+					{snapshot.issues.length > 5 ? (
+						<li>+{snapshot.issues.length - 5} more technical issues</li>
+					) : null}
+				</ul>
+			) : null}
+		</div>
+	);
 }
 
 export interface QuarantineBannerProps {
@@ -56,10 +96,15 @@ export function QuarantineBanner({
 }: QuarantineBannerProps) {
 	const [busyKey, setBusyKey] = useState<StorageKey | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
 
 	if (quarantines.length === 0) {
 		return null;
 	}
+
+	const toggleDetails = (key: StorageKey) => {
+		setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+	};
 
 	const handleExport = async (key: StorageKey) => {
 		setBusyKey(key);
@@ -67,7 +112,7 @@ export function QuarantineBanner({
 		try {
 			await downloadQuarantineBackup(key);
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to export quarantined backup.");
+			setError(err instanceof Error ? err.message : "Failed to download backup copy.");
 		} finally {
 			setBusyKey(null);
 		}
@@ -80,7 +125,7 @@ export function QuarantineBanner({
 			await localStore.dismissQuarantine(key);
 			await onQuarantinesChanged();
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to dismiss quarantine notice.");
+			setError(err instanceof Error ? err.message : "Failed to dismiss recovery notice.");
 		} finally {
 			setBusyKey(null);
 		}
@@ -97,12 +142,11 @@ export function QuarantineBanner({
 					<TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-warning)]" />
 					<div className="space-y-1 min-w-0">
 						<h2 className="text-sm font-semibold text-ink">
-							Data recovered from a storage schema issue
+							Data recovered from a saved data issue
 						</h2>
 						<p className="text-xs text-ink-secondary">
-							PipoApply preserved your valid data and saved a raw backup of the original record
-							before recovering. You can continue working normally, export the raw backup for
-							inspection, or dismiss this notice.
+							PipoApply preserved your valid data and saved a backup copy before recovering. You can
+							continue working normally, download the backup copy, or dismiss this notice.
 						</p>
 					</div>
 				</div>
@@ -121,22 +165,24 @@ export function QuarantineBanner({
 				{quarantines.map((snapshot) => {
 					const label = STORAGE_KEY_LABELS[snapshot.key];
 					const isBusy = busyKey === snapshot.key;
+					const isExpanded = Boolean(expandedKeys[snapshot.key]);
 					return (
 						<div
 							key={snapshot.key}
-							className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-surface/90 px-3 py-2"
+							className="flex flex-wrap items-start justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-surface/90 px-3 py-2"
 						>
 							<div className="min-w-0 flex-1 space-y-0.5">
 								<div className="flex flex-wrap items-center gap-2">
 									<Badge variant="warning">{label}</Badge>
-									<span className="text-xs text-ink-muted">
-										{snapshot.issues.length} validation{" "}
-										{snapshot.issues.length === 1 ? "issue" : "issues"}
+									<span className="text-xs text-ink-secondary">
+										{formatPlainIssueSummary(snapshot)}
 									</span>
 								</div>
-								<p className="truncate text-xs text-ink-secondary">
-									{formatIssueSummary(snapshot)}
-								</p>
+								<TechnicalDetailsDisclosure
+									snapshot={snapshot}
+									expanded={isExpanded}
+									onToggle={() => toggleDetails(snapshot.key)}
+								/>
 							</div>
 							<div className="flex shrink-0 items-center gap-2">
 								<Button
@@ -146,7 +192,7 @@ export function QuarantineBanner({
 									leftIcon={<Download className="h-3.5 w-3.5" />}
 									onClick={() => void handleExport(snapshot.key)}
 								>
-									Export Raw Backup
+									Download Backup Copy
 								</Button>
 								<Button
 									variant="ghost"
@@ -179,10 +225,15 @@ export function QuarantineRecoverySection({
 }: QuarantineRecoverySectionProps) {
 	const [busyKey, setBusyKey] = useState<StorageKey | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
 
 	if (quarantines.length === 0) {
 		return null;
 	}
+
+	const toggleDetails = (key: StorageKey) => {
+		setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+	};
 
 	const handleExport = async (key: StorageKey) => {
 		setBusyKey(key);
@@ -191,10 +242,10 @@ export function QuarantineRecoverySection({
 			const exported = await downloadQuarantineBackup(key);
 			if (exported) {
 				const note = key === "settings" ? " (API keys stripped)" : "";
-				onStatusMessage?.(`Exported quarantined ${STORAGE_KEY_LABELS[key]} backup${note}.`);
+				onStatusMessage?.(`Downloaded ${STORAGE_KEY_LABELS[key]} backup copy${note}.`);
 			}
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to export quarantined backup.");
+			setError(err instanceof Error ? err.message : "Failed to download backup copy.");
 		} finally {
 			setBusyKey(null);
 		}
@@ -206,9 +257,9 @@ export function QuarantineRecoverySection({
 		try {
 			await localStore.dismissQuarantine(key);
 			await onQuarantinesChanged();
-			onStatusMessage?.(`Dismissed quarantined ${STORAGE_KEY_LABELS[key]} backup.`);
+			onStatusMessage?.(`Dismissed ${STORAGE_KEY_LABELS[key]} backup copy.`);
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "Failed to dismiss quarantine snapshot.");
+			setError(err instanceof Error ? err.message : "Failed to dismiss backup copy.");
 		} finally {
 			setBusyKey(null);
 		}
@@ -220,10 +271,10 @@ export function QuarantineRecoverySection({
 				<div className="flex items-center gap-2">
 					<TriangleAlert className="h-4 w-4 shrink-0 text-[var(--color-warning)]" />
 					<div>
-						<h2 className="text-sm font-semibold text-ink">Quarantined Data Recovery</h2>
+						<h2 className="text-sm font-semibold text-ink">Recovered Data Backups</h2>
 						<p className="text-xs text-ink-muted">
-							Raw backups saved automatically when invalid fields were detected during load.
-							Exported Settings backups automatically strip API keys.
+							Backup copies saved automatically when a saved data issue was detected. Downloaded
+							Settings backups automatically strip API keys.
 						</p>
 					</div>
 				</div>
@@ -234,6 +285,7 @@ export function QuarantineRecoverySection({
 				{quarantines.map((snapshot) => {
 					const label = STORAGE_KEY_LABELS[snapshot.key];
 					const isBusy = busyKey === snapshot.key;
+					const isExpanded = Boolean(expandedKeys[snapshot.key]);
 					return (
 						<div
 							key={snapshot.key}
@@ -247,21 +299,14 @@ export function QuarantineRecoverySection({
 									</span>
 								</div>
 								<p className="text-xs text-ink-secondary">
-									Valid fields in your {label} store were preserved, and the original unedited
-									record was saved here before recovery.
+									Your valid {label} data was preserved, and a backup copy of the original data was
+									saved here before recovery.
 								</p>
-								{snapshot.issues.length > 0 ? (
-									<ul className="list-disc space-y-0.5 pl-4 text-xs text-ink-muted">
-										{snapshot.issues.slice(0, 3).map((issue, idx) => (
-											<li key={`${snapshot.key}-${issue.path}-${idx}`}>
-												<code className="text-ink">{issue.path}</code>: {issue.message}
-											</li>
-										))}
-										{snapshot.issues.length > 3 ? (
-											<li>+{snapshot.issues.length - 3} more validation issues</li>
-										) : null}
-									</ul>
-								) : null}
+								<TechnicalDetailsDisclosure
+									snapshot={snapshot}
+									expanded={isExpanded}
+									onToggle={() => toggleDetails(snapshot.key)}
+								/>
 							</div>
 							<div className="flex shrink-0 items-center gap-2">
 								<Button
@@ -271,7 +316,7 @@ export function QuarantineRecoverySection({
 									leftIcon={<Download className="h-3.5 w-3.5" />}
 									onClick={() => void handleExport(snapshot.key)}
 								>
-									Export Raw Backup
+									Download Backup Copy
 								</Button>
 								<Button
 									variant="ghost"

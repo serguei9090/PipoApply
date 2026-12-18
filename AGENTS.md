@@ -49,7 +49,7 @@ bun run check:docs
 - `bun run lint` — Runs strict TypeScript typechecking (`tsc --noEmit`).
 - `bun test` — Runs the Bun unit test suite.
 - `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.js` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.
-- `bun run check:docs` — Runs `node scripts/check-egm-docs.cjs` to verify EGM v0.2.0 headings and relative Markdown links across top-level contracts (`README.md`, `tests/README.md`, `.github/workflows/README.md`, `docs/README.md`), mandatory `README.md` presence and direct child-directory indexing across every directory in `src/` and `scripts/`, sibling non-barrel file coverage (`.ts`, `.tsx`, `.cjs`, `.js`, `.css`, `.json`), exported symbol coverage (`.ts`/`.tsx`), and stale sibling file references.
+- `bun run check:docs` — Runs `node scripts/check-egm-docs.js` to verify EGM v0.2.0 headings and relative Markdown links across top-level contracts (`README.md`, `tests/README.md`, `.github/workflows/README.md`, `docs/README.md`), mandatory `README.md` presence and direct child-directory indexing across every directory in `src/` and `scripts/`, sibling non-barrel file coverage (`.ts`, `.tsx`, `.cjs`, `.js`, `.css`, `.json`), exported symbol coverage (`.ts`/`.tsx`), and stale sibling file references.
 
 ## Branch Protection (`main`)
 

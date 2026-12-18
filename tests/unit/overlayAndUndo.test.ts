@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Window } from "happy-dom";
@@ -759,6 +759,80 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 
 		await new Promise((r) => setTimeout(r, 320));
 		expect(globalThis.window).toBeUndefined();
+	});
+
+	test("initContentScript registers pagehide without deprecated unload and tears down timers and watchers on pagehide", async () => {
+		const { win, cleanup } = setupOverlaySecurityDom(
+			`<form><input id="first_name" type="text" /></form>`,
+		);
+		overlaySecurityCleanup = cleanup;
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
+		const sentMessages: Array<{ type?: string }> = [];
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async (msg: { type?: string }) => {
+					sentMessages.push(msg);
+					return { ok: true };
+				},
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const addEventListenerSpy = spyOn(win, "addEventListener");
+		const clearTimeoutSpy = spyOn(win, "clearTimeout");
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		await act(async () => {
+			initContentScript();
+			for (let i = 0; i < 4; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		const pagehideCalls = addEventListenerSpy.mock.calls.filter((call) => call[0] === "pagehide");
+		const unloadCalls = addEventListenerSpy.mock.calls.filter((call) => call[0] === "unload");
+		expect(pagehideCalls.length).toBe(1);
+		expect(typeof pagehideCalls[0]?.[1]).toBe("function");
+		expect(pagehideCalls[0]?.[2]).toEqual({ once: true });
+		expect(unloadCalls.length).toBe(0);
+
+		// Reset messages after initial load scan
+		sentMessages.length = 0;
+		clearTimeoutSpy.mockClear();
+
+		// Arm pending scanPushTimer via input event and arm DOM watchers via mutation
+		const input = document.getElementById("first_name");
+		expect(input).not.toBeNull();
+		input?.dispatchEvent(new Event("input", { bubbles: true }));
+
+		const injected = document.createElement("div");
+		injected.textContent = "Thank you for applying!";
+		document.body.appendChild(injected);
+		await Promise.resolve();
+
+		// Dispatch pagehide to trigger teardown
+		window.dispatchEvent(new Event("pagehide"));
+		expect(clearTimeoutSpy).toHaveBeenCalled();
+
+		// Further DOM mutations and input events after pagehide must not emit messages
+		const postHideNotice = document.createElement("div");
+		postHideNotice.textContent = "Application submitted!";
+		document.body.appendChild(postHideNotice);
+		input?.dispatchEvent(new Event("input", { bubbles: true }));
+
+		await new Promise((r) => setTimeout(r, 520));
+		expect(sentMessages).toEqual([]);
 	});
 
 	test("scrollToFirstMissing scrolls the visible wrapper for hidden file inputs", async () => {

@@ -142,8 +142,8 @@ describe("UI component dark-mode & AI parity", () => {
 	let container: HTMLDivElement;
 	let root: Root | null = null;
 	let createRootFn: typeof import("react-dom/client").createRoot;
-	const savedGlobals = new Map<string, unknown>();
-	const DOM_GLOBAL_KEYS = [
+	const savedGlobals: Partial<Record<string, unknown>> = {};
+	const globalKeys = [
 		"window",
 		"document",
 		"navigator",
@@ -158,9 +158,8 @@ describe("UI component dark-mode & AI parity", () => {
 
 	beforeEach(async () => {
 		const g = globalThis as Record<string, unknown>;
-		savedGlobals.clear();
-		for (const key of DOM_GLOBAL_KEYS) {
-			savedGlobals.set(key, g[key]);
+		for (const key of globalKeys) {
+			savedGlobals[key] = g[key];
 		}
 		win = new Window({ url: "https://example.com" });
 		Object.assign(globalThis, {
@@ -189,17 +188,14 @@ describe("UI component dark-mode & AI parity", () => {
 			root = null;
 		}
 		container.remove();
-		await win.close();
 		const g = globalThis as Record<string, unknown>;
-		for (const key of DOM_GLOBAL_KEYS) {
-			const prev = savedGlobals.get(key);
-			if (prev === undefined) {
+		for (const key of globalKeys) {
+			if (savedGlobals[key] === undefined) {
 				delete g[key];
 			} else {
-				g[key] = prev;
+				g[key] = savedGlobals[key];
 			}
 		}
-		savedGlobals.clear();
 	});
 
 	it("Button danger and ai variants read theme-aware foreground ink tokens", async () => {
@@ -253,8 +249,9 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(inlineWrapper?.className).not.toContain("inline-flex");
 
 		const appearanceHeading = Array.from(container.querySelectorAll("#settings-host h2")).find(
-			(h2) => h2.textContent?.includes("Appearance & Behavior"),
+			(h) => h.textContent?.trim() === "Appearance & Behavior",
 		);
+		expect(appearanceHeading).toBeDefined();
 		const appearanceCard = appearanceHeading?.parentElement?.parentElement;
 		expect(appearanceCard).not.toBeNull();
 

@@ -1,8 +1,10 @@
 export {
+	LAST_AUTO_SAVE_UNDO_KEY,
 	STANDARD_PROFILE_LABEL_RE,
 	type SessionAnswerTracker,
 	type TrackedSessionAnswer,
 	createSessionAnswerTracker,
+	deriveFallbackCompanyName,
 	isAutoSaveEligibleField,
 	isPasswordField,
 	isStandardProfileField,
@@ -58,10 +60,13 @@ export {
 } from "./adapters/jdExtractor";
 export {
 	type MatchScoreBand,
+	type PreparedResumeIndex,
 	type ResumeMatchResult,
 	type ScoreableResumeVariant,
 	extractJobKeywords,
 	getMatchScoreBand,
+	prepareResumeIndex,
+	scorePreparedResumeAgainstJd,
 	scoreResumeAgainstJd,
 } from "./jdScorer";
 export {
@@ -78,10 +83,13 @@ export {
 	watchForConfirmation,
 } from "./confirmationWatcher";
 export {
+	type DictionaryIndex,
 	type DictionaryMatchResult,
+	createDictionaryIndex,
 	isFieldTypeCompatible,
 	type MatchTier,
 	matchDictionaryEntry,
+	matchDictionaryEntryWithIndex,
 	tokenize,
 } from "./dictionaryMatcher";
 export {
