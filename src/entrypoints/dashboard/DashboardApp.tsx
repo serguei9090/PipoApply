@@ -232,7 +232,9 @@ export function DashboardApp() {
 			case "dictionary":
 				return <DictionaryView dictionary={dictionary} onDictionaryChange={setDictionary} />;
 			case "history":
-				return <HistoryView history={history} onHistoryChange={setHistory} />;
+				return (
+					<HistoryView history={history} variants={profile.variants} onHistoryChange={setHistory} />
+				);
 			case "permissions":
 				return <AllowedSitesView />;
 			case "settings":
@@ -285,7 +287,9 @@ export function DashboardApp() {
 			</aside>
 
 			<main className="flex-1 overflow-y-auto px-6 py-6">
-				<div className="mx-auto max-w-[1040px]">
+				<div
+					className={`mx-auto ${activeSection === "history" ? "max-w-[1200px]" : "max-w-[1040px]"}`}
+				>
 					{activeSection !== "settings" ? (
 						<QuarantineBanner
 							quarantines={quarantines}

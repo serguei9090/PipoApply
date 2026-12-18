@@ -20,19 +20,20 @@ Single-source styling layer for the PipoApply Chrome Manifest V3 extension. Hold
 Consumers:
 - `src/entrypoints/sidepanel/main.tsx` (direct CSS import)
 - `src/entrypoints/dashboard/main.tsx` (direct CSS import)
-- `src/entrypoints/contentOverlay.tsx` (imported as CSS text and adopted into the Shadow DOM host with `@import` directives stripped)
+- `src/entrypoints/contentOverlay.tsx` (imports `src/entrypoints/overlay.css` alongside `src/styles/tokens.css` as CSS text, strips `@import` directives from `tokens.css`, and adopts `[tokensSheet, overlaySheet]` into `shadow.adoptedStyleSheets`, with a `<style>` fallback if constructable stylesheets are unavailable)
 
 ## Invariants
 
 - **Single Source of Truth:** All UI surfaces consume design tokens from `src/styles/tokens.css` rather than duplicating palette hex values across components.
 - **Dual-Scope Compatibility:** Every theme variable is declared on both `:root` (document surfaces) and `:host` (Shadow DOM overlay), with matching `[data-theme="dark"]` and `:host([data-theme="dark"])` dark-mode selectors.
+- **Shadow DOM Sheet Order:** `ContentOverlayController` adopts `[tokensSheet, overlaySheet]` into `shadow.adoptedStyleSheets` so `tokens.css` custom properties are available to `src/entrypoints/overlay.css` component rules inside the closed Shadow DOM.
 - **Local vs. AI Visual Separation:** Deterministic local actions use `--color-primary` (Teal), while AI-assisted actions use `--color-ai` (Indigo).
 - **Accessibility:** Respects `prefers-reduced-motion: reduce` by collapsing transitions, animations, and smooth scrolling.
 
 ## Side Effects
 
 - Importing `tokens.css` in `sidepanel/main.tsx` and `dashboard/main.tsx` injects global CSS custom properties, Tailwind v4 utilities, selection/caret styles, and reduced-motion rules into those extension pages.
-- Adopting `tokens.css` inside `ContentOverlayController` scopes styles to the Shadow DOM root without leaking into host ATS pages.
+- Adopting `[tokensSheet, overlaySheet]` (`src/styles/tokens.css` and `src/entrypoints/overlay.css`) into `shadow.adoptedStyleSheets` inside `ContentOverlayController` scopes overlay tokens and component styles to the Shadow DOM root without leaking into host ATS pages.
 
 ## Verification
 

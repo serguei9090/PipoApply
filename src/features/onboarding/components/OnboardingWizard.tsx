@@ -14,6 +14,7 @@ import {
 	Button,
 	Card,
 	Input,
+	Modal,
 	NullableBooleanField,
 	Toast,
 	type ToastVariant,
@@ -24,7 +25,15 @@ import {
 } from "../../../core/profile/profileStrength";
 import type { CandidateProfile, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
+import { ProfileDiffView } from "../../vault/components/ProfileDiffModal";
 import { ResumeUploadDropzone } from "../../vault/components/ResumeUploadDropzone";
+import {
+	type ProfileDiffResult,
+	type ProfileDiffSelection,
+	type ProfilePatch,
+	applySelectedProfileDiff,
+	computeProfileDiff,
+} from "../../vault/utils/profileDiff";
 import { importResumeFile, mergeResumeIntoProfile } from "../../vault/utils/resumeImport";
 import { ProfileStrengthCard } from "./ProfileStrengthCard";
 
@@ -59,6 +68,14 @@ export function OnboardingWizard({
 		experienceCount: number;
 		educationCount: number;
 		skillsCount: number;
+	} | null>(null);
+	const [pendingDiff, setPendingDiff] = useState<{
+		variantName: string;
+		fileName: string;
+		skillsCount: number;
+		profilePatch: ProfilePatch;
+		diff: ProfileDiffResult;
+		step: "prompt" | "review";
 	} | null>(null);
 	const [validationError, setValidationError] = useState<string | null>(null);
 	const [toast, setToast] = useState<{
@@ -103,7 +120,41 @@ export function OnboardingWizard({
 				settings,
 				enhanceWithAi,
 			});
-			const merged = mergeResumeIntoProfile(draft, imported, { overwriteEmptyOnly: false });
+			const diff = computeProfileDiff(draft, imported.profilePatch);
+
+			if (diff.isPopulatedProfile && diff.hasChanges) {
+				const variantOnlyProfile: CandidateProfile = {
+					...draft,
+					variants: [imported.variant, ...draft.variants],
+					activeVariantId: draft.activeVariantId ?? imported.variant.id,
+				};
+				await localStore.setProfile(variantOnlyProfile);
+				setDraft(variantOnlyProfile);
+				onProfileChange(variantOnlyProfile);
+				setImportedSummary({
+					fileName: imported.variant.fileName || file.name,
+					experienceCount: variantOnlyProfile.experience.length,
+					educationCount: variantOnlyProfile.education.length,
+					skillsCount: imported.variant.skills.length,
+				});
+				if (imported.aiWarning) {
+					setToast({
+						message: imported.aiWarning,
+						variant: "warning",
+					});
+				}
+				setPendingDiff({
+					variantName: imported.variant.name,
+					fileName: imported.variant.fileName || file.name,
+					skillsCount: imported.variant.skills.length,
+					profilePatch: imported.profilePatch,
+					diff,
+					step: "prompt",
+				});
+				return;
+			}
+
+			const merged = mergeResumeIntoProfile(draft, imported, { overwriteEmptyOnly: true });
 			await localStore.setProfile(merged);
 			setDraft(merged);
 			onProfileChange(merged);
@@ -117,6 +168,11 @@ export function OnboardingWizard({
 				setToast({
 					message: imported.aiWarning,
 					variant: "warning",
+				});
+			} else if (diff.isPopulatedProfile) {
+				setToast({
+					message: `Added "${imported.variant.name}" to Resume Vault (Master Profile already up to date).`,
+					variant: "success",
 				});
 			} else {
 				setToast({
@@ -132,6 +188,43 @@ export function OnboardingWizard({
 		} finally {
 			setUploading(false);
 		}
+	};
+
+	const handleApplyProfileDiff = async (selection: ProfileDiffSelection) => {
+		if (!pendingDiff) return;
+		try {
+			const updated = applySelectedProfileDiff(draft, pendingDiff.profilePatch, selection);
+			await localStore.setProfile(updated);
+			setDraft(updated);
+			onProfileChange(updated);
+			setImportedSummary({
+				fileName: pendingDiff.fileName,
+				experienceCount: updated.experience.length,
+				educationCount: updated.education.length,
+				skillsCount: pendingDiff.skillsCount,
+			});
+			const name = pendingDiff.variantName;
+			setPendingDiff(null);
+			setToast({
+				message: `Added "${name}" and applied selected profile updates.`,
+				variant: "success",
+			});
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Could not apply profile updates.",
+				variant: "danger",
+			});
+		}
+	};
+
+	const handleKeepCurrentProfile = () => {
+		if (!pendingDiff) return;
+		const name = pendingDiff.variantName;
+		setPendingDiff(null);
+		setToast({
+			message: `Added "${name}" to Resume Vault (Master Profile unchanged).`,
+			variant: "success",
+		});
 	};
 
 	const handleContinueFromStep2 = async () => {
@@ -175,6 +268,18 @@ export function OnboardingWizard({
 			setSaving(false);
 		}
 	};
+
+	if (pendingDiff?.step === "review") {
+		return (
+			<ProfileDiffView
+				variantName={pendingDiff.variantName}
+				diff={pendingDiff.diff}
+				backLabel="Back to Setup Wizard"
+				onApply={(selection) => void handleApplyProfileDiff(selection)}
+				onKeepCurrent={handleKeepCurrentProfile}
+			/>
+		);
+	}
 
 	return (
 		<div className="space-y-6">
@@ -499,6 +604,32 @@ export function OnboardingWizard({
 					</Card>
 				</div>
 			) : null}
+
+			<Modal
+				open={pendingDiff?.step === "prompt"}
+				title="Update Master Profile?"
+				onClose={handleKeepCurrentProfile}
+				footer={
+					<div className="flex flex-wrap items-center justify-end gap-2">
+						<Button variant="secondary" size="sm" onClick={handleKeepCurrentProfile}>
+							No, Keep Current Profile
+						</Button>
+						<Button
+							variant="primary"
+							size="sm"
+							onClick={() => setPendingDiff((prev) => (prev ? { ...prev, step: "review" } : null))}
+						>
+							Yes, Review Differences
+						</Button>
+					</div>
+				}
+			>
+				<p className="text-sm text-ink-secondary">
+					<span className="font-semibold text-ink">{pendingDiff?.variantName}</span> was added to
+					your Resume Vault. Differences from your current Master Profile were detected — would you
+					like to open the full-page diff view to review and select updates?
+				</p>
+			</Modal>
 		</div>
 	);
 }
