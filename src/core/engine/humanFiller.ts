@@ -1,4 +1,5 @@
 import type {
+	AttentionReason,
 	CandidateProfile,
 	DetectedField,
 	DictionaryEntry,
@@ -55,6 +56,7 @@ export interface FieldFillOutcome {
 	truncated?: boolean;
 	originalLength?: number;
 	maxLength?: number;
+	attentionReason?: AttentionReason;
 }
 
 export interface TruncatedFieldInfo {
@@ -936,19 +938,22 @@ export function computeCompletionStatus(params: {
 
 export function shouldAutoLogApplication(
 	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields"> &
-		Partial<Pick<FillFormResult, "outcomes">>,
+		Partial<Pick<FillFormResult, "outcomes" | "truncatedFields">>,
 	autoLogOnFill: boolean,
 ): boolean {
 	const hasPendingReview = (result.outcomes ?? []).some(
-		(outcome) => outcome.status === "filled" && Boolean(outcome.needsReview),
+		(outcome) =>
+			outcome.status === "filled" && (Boolean(outcome.needsReview) || Boolean(outcome.truncated)),
 	);
+	const hasTruncatedFields = (result.truncatedFields ?? []).length > 0;
 	return (
 		autoLogOnFill &&
 		result.filledCount > 0 &&
 		!result.cancelled &&
 		!result.hasCaptcha &&
 		result.missingFields.length === 0 &&
-		!hasPendingReview
+		!hasPendingReview &&
+		!hasTruncatedFields
 	);
 }
 
@@ -1252,6 +1257,7 @@ export async function fillForm(
 							label: field.label,
 							status: "needs_manual",
 							source: "none",
+							attentionReason: "needs_manual",
 						});
 					}
 				} else if (!field.filled) {
@@ -1327,11 +1333,20 @@ export async function fillForm(
 				originalLength = valueToApply.length;
 				valueToApply = valueToApply.slice(0, field.maxLength);
 				truncated = true;
+				needsReview = true;
 			}
 			const truncationMeta =
 				truncated && originalLength !== undefined && field.maxLength
 					? { truncated: true, originalLength, maxLength: field.maxLength }
 					: {};
+			const filledAttentionReason: AttentionReason | undefined = truncated
+				? "truncated"
+				: needsReview
+					? "uncertain"
+					: undefined;
+			const filledAttentionMeta = filledAttentionReason
+				? { attentionReason: filledAttentionReason }
+				: {};
 
 			// 3. Dispatch field-kind-specific fill with per-control DOM readback
 			const snapshot = captureFieldSnapshot(doc, field, el);
@@ -1366,6 +1381,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1375,6 +1391,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else if (field.kind === "select") {
@@ -1400,6 +1417,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1409,6 +1427,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else if (field.kind === "radio") {
@@ -1434,6 +1453,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1443,6 +1463,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else if (field.kind === "checkbox") {
@@ -1495,6 +1516,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1504,6 +1526,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else {
@@ -1534,6 +1557,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1543,6 +1567,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "value_mismatch",
 					});
 				}
 			}
@@ -1618,7 +1643,10 @@ export async function fillForm(
 	// and recompute filledCount, missingFields, and hasCaptcha from the live DOM.
 	const postScan = distillDom(doc, url, frameId);
 	const downgradedRequiredFieldIds = new Set<string>();
-	const downgradeOutcome = (outcome: FieldFillOutcome) => {
+	const downgradeOutcome = (
+		outcome: FieldFillOutcome,
+		reason: AttentionReason = "value_mismatch",
+	) => {
 		outcome.status = "needs_manual";
 		outcome.source = "none";
 		outcome.valueApplied = undefined;
@@ -1629,15 +1657,26 @@ export async function fillForm(
 		outcome.truncated = undefined;
 		outcome.originalLength = undefined;
 		outcome.maxLength = undefined;
+		outcome.attentionReason = reason;
 	};
 
 	for (const outcome of outcomes) {
-		if (outcome.status !== "filled") continue;
+		if (outcome.status !== "filled" && outcome.status !== "needs_manual") continue;
 		const origField = fieldById.get(outcome.fieldId);
 		if (!origField) continue;
 
 		const postField = findMatchingPostField(origField, postScan.fields);
 		if (!postField) continue;
+
+		if (outcome.status === "needs_manual") {
+			if (!outcome.attentionReason) {
+				outcome.attentionReason = "needs_manual";
+			}
+			if (postField.required || origField.required) {
+				downgradedRequiredFieldIds.add(postField.fieldId);
+			}
+			continue;
+		}
 
 		// Native / ARIA checkboxes intentionally set to false read back as empty in distillDom.
 		const isIntentionallyUncheckedCheckbox =

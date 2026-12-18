@@ -537,6 +537,11 @@ export function initContentScript(): void {
 		for (const fieldId of undoResult.restoredFieldIds) {
 			fieldMetadataByKey.delete(fieldId);
 		}
+		for (const [metaKey, meta] of fieldMetadataByKey.entries()) {
+			if (meta.needsManual) {
+				fieldMetadataByKey.delete(metaKey);
+			}
+		}
 		overlay.setCanUndo(false);
 		if (undoResult.skippedCount === 0) {
 			clearFieldHighlights(document);
@@ -652,6 +657,8 @@ export function initContentScript(): void {
 					needsReview: true,
 					reviewStatus: "pending",
 					valueApplied: res.text,
+					needsManual: false,
+					attentionReason: "uncertain",
 				});
 				setFieldHighlight(document, field.selector, "review");
 				pushScanToSidePanel();
@@ -719,14 +726,19 @@ export function initContentScript(): void {
 			const editedField = lastScannedFields.find((f) => f.fieldId === queuedId);
 			if (editedField) {
 				const key = getFieldMetadataKey(editedField);
-				const existing = fieldMetadataByKey.get(key);
+				const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(editedField.fieldId);
 				if (existing) {
 					fieldMetadataByKey.set(key, {
 						...existing,
 						fillSource: "manual",
 						needsReview: false,
 						reviewStatus: "confirmed",
+						needsManual: false,
+						attentionReason: undefined,
 					});
+					if (key !== editedField.fieldId) {
+						fieldMetadataByKey.delete(editedField.fieldId);
+					}
 				}
 			}
 		}
@@ -1155,9 +1167,12 @@ export function initContentScript(): void {
 			}
 
 			for (const outcome of result.outcomes) {
+				const key = outcome.selector || fieldKeyById.get(outcome.fieldId) || outcome.fieldId;
 				if (outcome.status === "filled") {
-					const key = outcome.selector || fieldKeyById.get(outcome.fieldId) || outcome.fieldId;
 					const needsReview = Boolean(outcome.needsReview);
+					const attentionReason =
+						outcome.attentionReason ??
+						(outcome.truncated ? "truncated" : needsReview ? "uncertain" : undefined);
 					fieldMetadataByKey.set(key, {
 						fillSource: outcome.source,
 						matchTier: outcome.matchTier ?? null,
@@ -1165,6 +1180,18 @@ export function initContentScript(): void {
 						needsReview,
 						reviewStatus: needsReview ? "pending" : "none",
 						valueApplied: outcome.valueApplied,
+						needsManual: false,
+						...(needsReview && attentionReason ? { attentionReason } : {}),
+					});
+				} else if (outcome.status === "needs_manual") {
+					fieldMetadataByKey.set(key, {
+						fillSource: "none",
+						matchTier: null,
+						matchConfidence: null,
+						needsReview: false,
+						reviewStatus: "none",
+						needsManual: true,
+						attentionReason: outcome.attentionReason ?? "needs_manual",
 					});
 				}
 			}
@@ -1398,7 +1425,12 @@ export function initContentScript(): void {
 									needsReview,
 									reviewStatus: needsReview ? "pending" : "none",
 									valueApplied: single.value,
+									needsManual: false,
+									...(needsReview ? { attentionReason: "uncertain" } : {}),
 								});
+								if (single.fieldId && single.fieldId !== key) {
+									fieldMetadataByKey.delete(single.fieldId);
+								}
 							}
 							if (needsReview) {
 								setFieldHighlight(document, single.selector, "review");
@@ -1411,7 +1443,9 @@ export function initContentScript(): void {
 							}
 						} else {
 							if (key) {
-								const existing = fieldMetadataByKey.get(key);
+								const existing =
+									fieldMetadataByKey.get(key) ??
+									(single.fieldId ? fieldMetadataByKey.get(single.fieldId) : undefined);
 								if (existing) {
 									fieldMetadataByKey.set(key, {
 										...existing,
@@ -1419,7 +1453,12 @@ export function initContentScript(): void {
 										needsReview: false,
 										reviewStatus: "confirmed",
 										valueApplied: single.value,
+										needsManual: false,
+										attentionReason: undefined,
 									});
+									if (single.fieldId && single.fieldId !== key) {
+										fieldMetadataByKey.delete(single.fieldId);
+									}
 								}
 							}
 							try {
@@ -1485,7 +1524,12 @@ export function initContentScript(): void {
 					needsReview: false,
 					reviewStatus: "confirmed",
 					valueApplied: existing?.valueApplied ?? targetField?.currentValue,
+					needsManual: false,
+					attentionReason: undefined,
 				});
+				if (confirmMsg.fieldId && confirmMsg.fieldId !== key) {
+					fieldMetadataByKey.delete(confirmMsg.fieldId);
+				}
 				const selectorToClear = confirmMsg.selector || targetField?.selector;
 				let targetEl: Element | null = null;
 				if (selectorToClear) {

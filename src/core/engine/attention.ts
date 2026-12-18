@@ -1,4 +1,10 @@
-import type { DetectedField, FillSource, MatchTier, ReviewStatus } from "../schema";
+import type {
+	AttentionReason,
+	DetectedField,
+	FillSource,
+	MatchTier,
+	ReviewStatus,
+} from "../schema";
 
 export const REVIEW_CONFIDENCE_THRESHOLD = 0.85;
 
@@ -9,6 +15,8 @@ export interface FieldReviewMetadata {
 	needsReview: boolean;
 	reviewStatus: ReviewStatus;
 	valueApplied?: string;
+	needsManual?: boolean;
+	attentionReason?: AttentionReason;
 }
 
 export interface AttentionSummary {
@@ -35,21 +43,25 @@ export function isUncertainMatch(
 
 /**
  * Returns true for auto-filled fields that still require user confirmation.
+ * Mutually exclusive with `isMissingRequiredField` via `!field.needsManual`.
  */
 export function isFieldNeedingReview(field: DetectedField): boolean {
-	return Boolean(field.filled && field.needsReview && field.reviewStatus !== "confirmed");
+	return Boolean(
+		field.filled && !field.needsManual && field.needsReview && field.reviewStatus !== "confirmed",
+	);
 }
 
 /**
- * Returns true for required fields that are currently empty, including required file inputs.
+ * Returns true for required fields that are currently empty or flagged `needsManual`,
+ * including required file inputs and framework-reverted non-empty fields.
  */
 export function isMissingRequiredField(field: DetectedField): boolean {
-	return Boolean(field.required && !field.filled);
+	return Boolean(field.required && (!field.filled || field.needsManual));
 }
 
 /**
  * Returns true if a field requires user attention (either uncertain fill or missing required).
- * These two sets are mutually exclusive (`filled` vs `!filled`).
+ * These two sets are mutually exclusive (`filled && !needsManual` vs `!filled || needsManual`).
  */
 export function isFieldNeedingAttention(field: DetectedField): boolean {
 	return isFieldNeedingReview(field) || isMissingRequiredField(field);
@@ -108,9 +120,24 @@ export function applyFieldMetadata(
 			};
 		}
 
+		const { needsManual: _prevNeedsManual, attentionReason: _prevReason, ...baseField } = field;
+
+		if (meta.needsManual) {
+			return {
+				...baseField,
+				fillSource: "none",
+				matchTier: null,
+				matchConfidence: null,
+				needsReview: false,
+				reviewStatus: "none",
+				needsManual: true,
+				attentionReason: meta.attentionReason ?? "needs_manual",
+			};
+		}
+
 		if (!field.filled) {
 			return {
-				...field,
+				...baseField,
 				fillSource: "none",
 				matchTier: null,
 				matchConfidence: null,
@@ -119,13 +146,15 @@ export function applyFieldMetadata(
 			};
 		}
 
+		const needsReview = meta.needsReview && meta.reviewStatus !== "confirmed";
 		return {
-			...field,
+			...baseField,
 			fillSource: meta.fillSource,
 			matchTier: meta.matchTier,
 			matchConfidence: meta.matchConfidence,
-			needsReview: meta.needsReview && meta.reviewStatus !== "confirmed",
+			needsReview,
 			reviewStatus: meta.reviewStatus,
+			...(needsReview && meta.attentionReason ? { attentionReason: meta.attentionReason } : {}),
 		};
 	});
 }
