@@ -3,14 +3,19 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Window } from "happy-dom";
 import {
+	MULTI_STEP_ATS_PLATFORMS,
 	createStepContinuationController,
 	distillDom,
 	fillForm,
+	formatDateForField,
+	parseProfileDate,
 	readComboboxValue,
 	resolveProfileValue,
+	valuesMatchAfterFill,
 } from "../../src/core/engine";
 import {
 	resolveWorkdayAutomationId,
+	resolveWorkdayDateSegment,
 	resolveWorkdayRepeaterIndex,
 	workdayAdapter,
 } from "../../src/core/engine/adapters/workday";
@@ -55,13 +60,23 @@ function makeMultiEntryProfile(): CandidateProfile {
 				id: "exp-1",
 				company: "Stillfront Group",
 				title: "Senior Data Analyst",
-				location: "Stockholm, Sweden",
+				location: "Miami, FL",
+				startDate: "2022-03-15",
+				endDate: "2026-01-01",
+				current: true,
+				summary: "Lead product analytics across mobile game studios.",
+				bullets: ["Built executive KPI dashboards", "Automated retention cohorts"],
 			},
 			{
 				id: "exp-2",
 				company: "Acme Analytics",
 				title: "Data Analyst",
-				location: "Austin, TX",
+				location: "Orlando, FL",
+				startDate: "06/2019",
+				endDate: "02/2022",
+				current: false,
+				summary: "Analyzed marketing funnel performance.",
+				bullets: ["Reduced reporting latency by 40%"],
 			},
 		],
 		education: [
@@ -70,12 +85,18 @@ function makeMultiEntryProfile(): CandidateProfile {
 				school: "University of Florida",
 				degree: "Master of Science",
 				fieldOfStudy: "Data Science",
+				startDate: "2017-08",
+				endDate: "2019-05",
+				gpa: "3.92",
 			},
 			{
 				id: "edu-2",
 				school: "Florida International University",
 				degree: "Bachelor of Science",
 				fieldOfStudy: "Statistics",
+				startDate: "2013",
+				endDate: "2017",
+				gpa: "3.85",
 			},
 		],
 	});
@@ -116,8 +137,30 @@ describe("workdayAdapter", () => {
 		expect(resolveWorkdayAutomationId("countryDropdown")).toBe("country");
 		expect(resolveWorkdayAutomationId("workExperience-1--jobTitle")).toBe("currentTitle");
 		expect(resolveWorkdayAutomationId("workExperience-2--companyName")).toBe("currentCompany");
+		expect(resolveWorkdayAutomationId("workExperience-1--location")).toBe("experienceLocation");
+		expect(resolveWorkdayAutomationId("location")).toBe("location");
+		expect(resolveWorkdayAutomationId("workExperience-1--currentlyWorkHere")).toBe(
+			"experienceCurrent",
+		);
+		expect(resolveWorkdayAutomationId("workExperience-1--roleDescription")).toBe(
+			"experienceDescription",
+		);
+		expect(resolveWorkdayAutomationId("workExperience-1--startDate")).toBe("experienceStartDate");
+		expect(resolveWorkdayAutomationId("workExperience-1--endDate")).toBe("experienceEndDate");
+		expect(resolveWorkdayAutomationId("workExperience-1--startDate-dateSectionMonth-input")).toBe(
+			"experienceStartDate",
+		);
+		expect(resolveWorkdayAutomationId("dateSectionYear-input", "workExperience-2--endDate")).toBe(
+			"experienceEndDate",
+		);
 		expect(resolveWorkdayAutomationId("education-1--school")).toBe("school");
 		expect(resolveWorkdayAutomationId("education-1--degree")).toBe("degree");
+		expect(resolveWorkdayAutomationId("education-1--startDate")).toBe("educationStartDate");
+		expect(resolveWorkdayAutomationId("education-1--endDate")).toBe("educationEndDate");
+		expect(resolveWorkdayAutomationId("education-1--firstYearAttended")).toBe("educationStartDate");
+		expect(resolveWorkdayAutomationId("education-1--lastYearAttended")).toBe("educationEndDate");
+		expect(resolveWorkdayAutomationId("education-1--gpa")).toBe("gpa");
+		expect(resolveWorkdayAutomationId("education-1--overallResult")).toBe("gpa");
 		expect(resolveWorkdayAutomationId("file-upload-input-ref")).toBe("resumeFile");
 
 		// Split dateSection* inputs must NOT map to free-text noticePeriod
@@ -140,7 +183,57 @@ describe("workdayAdapter", () => {
 			).toBeNull();
 		}
 
-		// Non-split text input with availableStartDate still maps to noticePeriod
+		// Date segment detection
+		expect(
+			resolveWorkdayDateSegment({
+				id: "workExperience-1--startDate-dateSectionMonth-input",
+				name: "dateSectionMonth-input",
+				automationId: "dateSectionMonth-input",
+				label: "Start Date",
+				normalizedLabel: "start date",
+				ariaLabel: "Month",
+				placeholder: "MM",
+				kind: "text",
+			}),
+		).toBe("month");
+		expect(
+			resolveWorkdayDateSegment({
+				id: "workExperience-1--startDate-dateSectionDay-input",
+				name: "dateSectionDay-input",
+				automationId: "dateSectionDay-input",
+				label: "Start Date",
+				normalizedLabel: "start date",
+				ariaLabel: "Day",
+				placeholder: "DD",
+				kind: "text",
+			}),
+		).toBe("day");
+		expect(
+			resolveWorkdayDateSegment({
+				id: "workExperience-1--startDate-dateSectionYear-input",
+				name: "dateSectionYear-input",
+				automationId: "dateSectionYear-input",
+				label: "Start Date",
+				normalizedLabel: "start date",
+				ariaLabel: "Year",
+				placeholder: "YYYY",
+				kind: "text",
+			}),
+		).toBe("year");
+		expect(
+			resolveWorkdayDateSegment({
+				id: "education-1--firstYearAttended",
+				name: "education-1--firstYearAttended",
+				automationId: "firstYearAttended",
+				label: "From",
+				normalizedLabel: "from",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "text",
+			}),
+		).toBe("year");
+
+		// Canonical key resolution via FieldIdentity including non-split text availableStartDate -> noticePeriod
 		expect(
 			workdayAdapter.resolveCanonicalKey({
 				id: "availableStartDate",
@@ -442,41 +535,112 @@ describe("Workday indexed repeaters & Add expansion", () => {
 		const profile = makeMultiEntryProfile();
 		expect(resolveProfileValue("currentCompany", profile, 0)).toBe("Stillfront Group");
 		expect(resolveProfileValue("currentTitle", profile, 0)).toBe("Senior Data Analyst");
+		expect(resolveProfileValue("experienceLocation", profile, 0)).toBe("Miami, FL");
+		expect(resolveProfileValue("experienceStartDate", profile, 0)).toBe("2022-03-15");
+		// Current role must return null for experienceEndDate and "Yes" for experienceCurrent
+		expect(resolveProfileValue("experienceEndDate", profile, 0)).toBeNull();
+		expect(resolveProfileValue("experienceCurrent", profile, 0)).toBe("Yes");
+		expect(resolveProfileValue("experienceDescription", profile, 0)).toBe(
+			"Lead product analytics across mobile game studios.\nBuilt executive KPI dashboards\nAutomated retention cohorts",
+		);
+
 		expect(resolveProfileValue("currentCompany", profile, 1)).toBe("Acme Analytics");
 		expect(resolveProfileValue("currentTitle", profile, 1)).toBe("Data Analyst");
+		expect(resolveProfileValue("experienceLocation", profile, 1)).toBe("Orlando, FL");
+		expect(resolveProfileValue("experienceStartDate", profile, 1)).toBe("06/2019");
+		expect(resolveProfileValue("experienceEndDate", profile, 1)).toBe("02/2022");
+		expect(resolveProfileValue("experienceCurrent", profile, 1)).toBe("No");
+		expect(resolveProfileValue("experienceDescription", profile, 1)).toBe(
+			"Analyzed marketing funnel performance.\nReduced reporting latency by 40%",
+		);
+
+		expect(resolveProfileValue("school", profile, 0)).toBe("University of Florida");
+		expect(resolveProfileValue("educationStartDate", profile, 0)).toBe("2017-08");
+		expect(resolveProfileValue("educationEndDate", profile, 0)).toBe("2019-05");
+		expect(resolveProfileValue("gpa", profile, 0)).toBe("3.92");
+
 		expect(resolveProfileValue("school", profile, 1)).toBe("Florida International University");
 		expect(resolveProfileValue("degree", profile, 1)).toBe("Bachelor of Science");
 		expect(resolveProfileValue("fieldOfStudy", profile, 1)).toBe("Statistics");
+		expect(resolveProfileValue("educationStartDate", profile, 1)).toBe("2013");
+		expect(resolveProfileValue("educationEndDate", profile, 1)).toBe("2017");
+		expect(resolveProfileValue("gpa", profile, 1)).toBe("3.85");
 
 		// Out-of-range indices must return null instead of duplicating index 0
 		expect(resolveProfileValue("currentCompany", profile, 2)).toBeNull();
 		expect(resolveProfileValue("currentTitle", profile, 2)).toBeNull();
+		expect(resolveProfileValue("experienceLocation", profile, 2)).toBeNull();
+		expect(resolveProfileValue("experienceStartDate", profile, 2)).toBeNull();
+		expect(resolveProfileValue("experienceEndDate", profile, 2)).toBeNull();
+		expect(resolveProfileValue("experienceCurrent", profile, 2)).toBeNull();
+		expect(resolveProfileValue("experienceDescription", profile, 2)).toBeNull();
 		expect(resolveProfileValue("school", profile, 2)).toBeNull();
 		expect(resolveProfileValue("degree", profile, 2)).toBeNull();
 		expect(resolveProfileValue("fieldOfStudy", profile, 2)).toBeNull();
+		expect(resolveProfileValue("educationStartDate", profile, 2)).toBeNull();
+		expect(resolveProfileValue("educationEndDate", profile, 2)).toBeNull();
+		expect(resolveProfileValue("gpa", profile, 2)).toBeNull();
 	});
 
-	test("expands Workday workExperience and education repeaters via Add buttons and fills all rows by index", async () => {
+	test("expands Workday workExperience and education repeaters via Add buttons and fills all sub-fields by index", async () => {
+		const renderWorkRow = (idx: number) => `
+			<div data-automation-id="workExperience-${idx}">
+				<label for="workExperience-${idx}--jobTitle">Job Title</label>
+				<input id="workExperience-${idx}--jobTitle" name="workExperience-${idx}--jobTitle" data-automation-id="jobTitle" type="text" />
+				<label for="workExperience-${idx}--companyName">Company</label>
+				<input id="workExperience-${idx}--companyName" name="workExperience-${idx}--companyName" data-automation-id="companyName" type="text" />
+				<label for="workExperience-${idx}--location">Location</label>
+				<input id="workExperience-${idx}--location" name="workExperience-${idx}--location" data-automation-id="location" type="text" />
+				<label for="workExperience-${idx}--currentlyWorkHere">I currently work here</label>
+				<input id="workExperience-${idx}--currentlyWorkHere" name="workExperience-${idx}--currentlyWorkHere" data-automation-id="currentlyWorkHere" type="checkbox" />
+				<div data-automation-id="formField-startDate">
+					<label>From</label>
+					<input id="workExperience-${idx}--startDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input" role="spinbutton" aria-label="Month" type="text" />
+					<input id="workExperience-${idx}--startDate-dateSectionYear-input" data-automation-id="dateSectionYear-input" role="spinbutton" aria-label="Year" type="text" />
+				</div>
+				<div data-automation-id="formField-endDate">
+					<label>To</label>
+					<input id="workExperience-${idx}--endDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input" role="spinbutton" aria-label="Month" type="text" />
+					<input id="workExperience-${idx}--endDate-dateSectionYear-input" data-automation-id="dateSectionYear-input" role="spinbutton" aria-label="Year" type="text" />
+				</div>
+				<label for="workExperience-${idx}--roleDescription">Role Description</label>
+				<textarea id="workExperience-${idx}--roleDescription" name="workExperience-${idx}--roleDescription" data-automation-id="roleDescription"></textarea>
+			</div>
+		`;
+
+		const renderEduRow = (idx: number) => `
+			<div data-automation-id="education-${idx}">
+				<label for="education-${idx}--school">School</label>
+				<input id="education-${idx}--school" name="education-${idx}--school" data-automation-id="school" type="text" />
+				<label for="education-${idx}--degree">Degree</label>
+				<input id="education-${idx}--degree" name="education-${idx}--degree" data-automation-id="degree" type="text" />
+				<label for="education-${idx}--fieldOfStudy">Field of Study</label>
+				<input id="education-${idx}--fieldOfStudy" name="education-${idx}--fieldOfStudy" data-automation-id="fieldOfStudy" type="text" />
+				<div data-automation-id="formField-startDate">
+					<label>From</label>
+					<input id="education-${idx}--startDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input" role="spinbutton" aria-label="Month" type="text" />
+					<input id="education-${idx}--startDate-dateSectionYear-input" data-automation-id="dateSectionYear-input" role="spinbutton" aria-label="Year" type="text" />
+				</div>
+				<div data-automation-id="formField-endDate">
+					<label>To</label>
+					<input id="education-${idx}--endDate-dateSectionMonth-input" data-automation-id="dateSectionMonth-input" role="spinbutton" aria-label="Month" type="text" />
+					<input id="education-${idx}--endDate-dateSectionYear-input" data-automation-id="dateSectionYear-input" role="spinbutton" aria-label="Year" type="text" />
+				</div>
+				<label for="education-${idx}--gpa">Overall Result (GPA)</label>
+				<input id="education-${idx}--gpa" name="education-${idx}--gpa" data-automation-id="overallResult" type="text" />
+			</div>
+		`;
+
 		const win = new Window({ url: WORKDAY_URL });
 		win.document.write(`
 			<div data-automation-id="workdayApplication">
 				<div data-automation-id="workExperienceSection">
-					<div class="work-rows">
-						<label for="workExperience-1--jobTitle">Job Title</label>
-						<input id="workExperience-1--jobTitle" name="workExperience-1--jobTitle" type="text" />
-						<label for="workExperience-1--companyName">Company</label>
-						<input id="workExperience-1--companyName" name="workExperience-1--companyName" type="text" />
-					</div>
+					<div class="work-rows">${renderWorkRow(1)}</div>
 					<button id="add-work" type="button" data-automation-id="Add Another">Add Another</button>
 				</div>
 
 				<div data-automation-id="educationSection">
-					<div class="edu-rows">
-						<label for="education-1--school">School</label>
-						<input id="education-1--school" name="education-1--school" type="text" />
-						<label for="education-1--fieldOfStudy">Field of Study</label>
-						<input id="education-1--fieldOfStudy" name="education-1--fieldOfStudy" type="text" />
-					</div>
+					<div class="edu-rows">${renderEduRow(1)}</div>
 					<button id="add-edu" type="button" data-automation-id="Add">Add</button>
 				</div>
 			</div>
@@ -490,12 +654,7 @@ describe("Workday indexed repeaters & Add expansion", () => {
 			workRows += 1;
 			const container = doc.querySelector(".work-rows") as HTMLElement;
 			const wrapper = doc.createElement("div");
-			wrapper.innerHTML = `
-				<label for="workExperience-${workRows}--jobTitle">Job Title</label>
-				<input id="workExperience-${workRows}--jobTitle" name="workExperience-${workRows}--jobTitle" type="text" />
-				<label for="workExperience-${workRows}--companyName">Company</label>
-				<input id="workExperience-${workRows}--companyName" name="workExperience-${workRows}--companyName" type="text" />
-			`;
+			wrapper.innerHTML = renderWorkRow(workRows);
 			container.appendChild(wrapper);
 		});
 
@@ -506,12 +665,7 @@ describe("Workday indexed repeaters & Add expansion", () => {
 			eduRows += 1;
 			const container = doc.querySelector(".edu-rows") as HTMLElement;
 			const wrapper = doc.createElement("div");
-			wrapper.innerHTML = `
-				<label for="education-${eduRows}--school">School</label>
-				<input id="education-${eduRows}--school" name="education-${eduRows}--school" type="text" />
-				<label for="education-${eduRows}--fieldOfStudy">Field of Study</label>
-				<input id="education-${eduRows}--fieldOfStudy" name="education-${eduRows}--fieldOfStudy" type="text" />
-			`;
+			wrapper.innerHTML = renderEduRow(eduRows);
 			container.appendChild(wrapper);
 		});
 
@@ -522,31 +676,189 @@ describe("Workday indexed repeaters & Add expansion", () => {
 
 		expect(workAddClicks).toBe(1);
 		expect(eduAddClicks).toBe(1);
-		expect(result.filledCount).toBe(8);
+
+		// Experience row 1 (current role: checkbox checked, end date left blank)
 		expect((doc.getElementById("workExperience-1--jobTitle") as HTMLInputElement).value).toBe(
 			"Senior Data Analyst",
 		);
 		expect((doc.getElementById("workExperience-1--companyName") as HTMLInputElement).value).toBe(
 			"Stillfront Group",
 		);
+		expect((doc.getElementById("workExperience-1--location") as HTMLInputElement).value).toBe(
+			"Miami, FL",
+		);
+		expect(
+			(doc.getElementById("workExperience-1--currentlyWorkHere") as HTMLInputElement).checked,
+		).toBe(true);
+		expect(
+			(doc.getElementById("workExperience-1--startDate-dateSectionMonth-input") as HTMLInputElement)
+				.value,
+		).toBe("03");
+		expect(
+			(doc.getElementById("workExperience-1--startDate-dateSectionYear-input") as HTMLInputElement)
+				.value,
+		).toBe("2022");
+		expect(
+			(doc.getElementById("workExperience-1--endDate-dateSectionMonth-input") as HTMLInputElement)
+				.value,
+		).toBe("");
+		expect(
+			(doc.getElementById("workExperience-1--endDate-dateSectionYear-input") as HTMLInputElement)
+				.value,
+		).toBe("");
+		expect(
+			(doc.getElementById("workExperience-1--roleDescription") as HTMLTextAreaElement).value,
+		).toBe(
+			"Lead product analytics across mobile game studios.\nBuilt executive KPI dashboards\nAutomated retention cohorts",
+		);
+
+		// Experience row 2 (past role: MM/YYYY dates populated, checkbox unchecked)
 		expect((doc.getElementById("workExperience-2--jobTitle") as HTMLInputElement).value).toBe(
 			"Data Analyst",
 		);
 		expect((doc.getElementById("workExperience-2--companyName") as HTMLInputElement).value).toBe(
 			"Acme Analytics",
 		);
+		expect((doc.getElementById("workExperience-2--location") as HTMLInputElement).value).toBe(
+			"Orlando, FL",
+		);
+		expect(
+			(doc.getElementById("workExperience-2--currentlyWorkHere") as HTMLInputElement).checked,
+		).toBe(false);
+		expect(
+			(doc.getElementById("workExperience-2--startDate-dateSectionMonth-input") as HTMLInputElement)
+				.value,
+		).toBe("06");
+		expect(
+			(doc.getElementById("workExperience-2--startDate-dateSectionYear-input") as HTMLInputElement)
+				.value,
+		).toBe("2019");
+		expect(
+			(doc.getElementById("workExperience-2--endDate-dateSectionMonth-input") as HTMLInputElement)
+				.value,
+		).toBe("02");
+		expect(
+			(doc.getElementById("workExperience-2--endDate-dateSectionYear-input") as HTMLInputElement)
+				.value,
+		).toBe("2022");
+		expect(
+			(doc.getElementById("workExperience-2--roleDescription") as HTMLTextAreaElement).value,
+		).toBe("Analyzed marketing funnel performance.\nReduced reporting latency by 40%");
+
+		// Education row 1 (ISO YYYY-MM dates + GPA)
 		expect((doc.getElementById("education-1--school") as HTMLInputElement).value).toBe(
 			"University of Florida",
+		);
+		expect((doc.getElementById("education-1--degree") as HTMLInputElement).value).toBe(
+			"Master of Science",
 		);
 		expect((doc.getElementById("education-1--fieldOfStudy") as HTMLInputElement).value).toBe(
 			"Data Science",
 		);
+		expect(
+			(doc.getElementById("education-1--startDate-dateSectionMonth-input") as HTMLInputElement)
+				.value,
+		).toBe("08");
+		expect(
+			(doc.getElementById("education-1--startDate-dateSectionYear-input") as HTMLInputElement)
+				.value,
+		).toBe("2017");
+		expect(
+			(doc.getElementById("education-1--endDate-dateSectionMonth-input") as HTMLInputElement).value,
+		).toBe("05");
+		expect(
+			(doc.getElementById("education-1--endDate-dateSectionYear-input") as HTMLInputElement).value,
+		).toBe("2019");
+		expect((doc.getElementById("education-1--gpa") as HTMLInputElement).value).toBe("3.92");
+
+		// Education row 2 (YYYY year-only dates: year populated, month left empty + GPA)
 		expect((doc.getElementById("education-2--school") as HTMLInputElement).value).toBe(
 			"Florida International University",
+		);
+		expect((doc.getElementById("education-2--degree") as HTMLInputElement).value).toBe(
+			"Bachelor of Science",
 		);
 		expect((doc.getElementById("education-2--fieldOfStudy") as HTMLInputElement).value).toBe(
 			"Statistics",
 		);
+		expect(
+			(doc.getElementById("education-2--startDate-dateSectionMonth-input") as HTMLInputElement)
+				.value,
+		).toBe("");
+		expect(
+			(doc.getElementById("education-2--startDate-dateSectionYear-input") as HTMLInputElement)
+				.value,
+		).toBe("2013");
+		expect(
+			(doc.getElementById("education-2--endDate-dateSectionMonth-input") as HTMLInputElement).value,
+		).toBe("");
+		expect(
+			(doc.getElementById("education-2--endDate-dateSectionYear-input") as HTMLInputElement).value,
+		).toBe("2017");
+		expect((doc.getElementById("education-2--gpa") as HTMLInputElement).value).toBe("3.85");
+
+		// 7 filled on work-1 + 9 on work-2 + 8 on edu-1 + 6 on edu-2 = 30 filled fields
+		expect(result.filledCount).toBe(30);
+	});
+
+	test("parses ISO, MM/YYYY, YYYY, and month-name dates and downgrades reverted date segments to needs_manual", async () => {
+		expect(parseProfileDate("2023-05-15")).toEqual({ year: 2023, month: 5, day: 15 });
+		expect(parseProfileDate("2023-05")).toEqual({ year: 2023, month: 5, day: null });
+		expect(parseProfileDate("05/2023")).toEqual({ year: 2023, month: 5, day: null });
+		expect(parseProfileDate("2023")).toEqual({ year: 2023, month: null, day: null });
+		expect(parseProfileDate("Aug 2020")).toEqual({ year: 2020, month: 8, day: null });
+		expect(parseProfileDate("Present")).toBeNull();
+
+		expect(formatDateForField("2023-05-15", "month", "text")).toBe("05");
+		expect(formatDateForField("2023-05-15", "day", "text")).toBe("15");
+		expect(formatDateForField("2023-05-15", "year", "text")).toBe("2023");
+		expect(formatDateForField("05/2023", "month", "text")).toBe("05");
+		expect(formatDateForField("2023", "month", "text")).toBeNull();
+		expect(formatDateForField("2023", "year", "text")).toBe("2023");
+		expect(formatDateForField("05/2023", null, "date")).toBe("2023-05-01");
+
+		expect(valuesMatchAfterFill("05", "5", "date")).toBe(true);
+		expect(valuesMatchAfterFill("2023", "2023", "date")).toBe(true);
+
+		// Parent-context date resolution without repeater prefix on the input itself + post-fill revert audit
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<div data-automation-id="workExperienceSection">
+					<div data-automation-id="workExperience-2">
+						<div data-automation-id="formField-startDate">
+							<input id="wd-month" data-automation-id="dateSectionMonth-input" role="spinbutton" aria-label="Month" type="text" />
+							<input id="wd-year" data-automation-id="dateSectionYear-input" role="spinbutton" aria-label="Year" type="text" />
+						</div>
+					</div>
+				</div>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+		const monthInput = doc.getElementById("wd-month") as HTMLInputElement;
+		const yearInput = doc.getElementById("wd-year") as HTMLInputElement;
+
+		// Simulate Workday normalizing "06" -> "6" on month spinbutton (must pass readback)
+		monthInput.addEventListener("input", () => {
+			if (monthInput.value === "06") {
+				monthInput.value = "6";
+			}
+		});
+		// Simulate Workday validation reverting year on blur (must be downgraded to needs_manual)
+		yearInput.addEventListener("blur", () => {
+			yearInput.value = "";
+		});
+
+		const result = await fillForm(doc, WORKDAY_URL, {
+			profile: makeMultiEntryProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(monthInput.value).toBe("6");
+		expect(yearInput.value).toBe("");
+		expect(result.filledCount).toBe(1);
+		const yearOutcome = result.outcomes.find((o) => o.label === "Year");
+		expect(yearOutcome?.status).toBe("needs_manual");
 	});
 
 	test("does not duplicate index 0 on extra rows and stops Add clicks when row creation is blocked", async () => {
@@ -730,6 +1042,75 @@ describe("Workday step-change continuation guards", () => {
 		});
 		expect(controller.isActive()).toBe(false);
 	});
+
+	test("continues across unfilled steps on all supported multipage ATS platforms and pauses on CAPTCHA or cancel", () => {
+		for (const platform of [
+			"workday",
+			"icims",
+			"taleo",
+			"smartrecruiters",
+			"workable",
+			"bamboohr",
+			"rippling",
+		] as const) {
+			expect(MULTI_STEP_ATS_PLATFORMS.has(platform)).toBe(true);
+			const controller = createStepContinuationController<{ tabId: number; frameId: number }>();
+			const req = { tabId: 11, frameId: 0 };
+
+			// Non-user-initiated fill must not arm continuation
+			controller.onFillComplete({
+				atsPlatform: platform,
+				userInitiated: false,
+				request: req,
+				cancelled: false,
+				hasCaptcha: false,
+				preSignature: `${platform}|step-1`,
+				postSignature: `${platform}|step-1`,
+			});
+			expect(controller.isActive()).toBe(false);
+
+			// User-initiated fill arms continuation
+			controller.onFillComplete({
+				atsPlatform: platform,
+				userInitiated: true,
+				request: req,
+				cancelled: false,
+				hasCaptcha: false,
+				preSignature: `${platform}|step-1`,
+				postSignature: `${platform}|step-1`,
+			});
+			expect(controller.isActive()).toBe(true);
+
+			// Advances on new unfilled step signature and deduplicates
+			expect(
+				controller.shouldContinue({
+					currentSignature: `${platform}|step-2`,
+					fieldCount: 3,
+					isFilling: false,
+					hasCaptcha: false,
+				}),
+			).toEqual(req);
+			expect(
+				controller.shouldContinue({
+					currentSignature: `${platform}|step-2`,
+					fieldCount: 3,
+					isFilling: false,
+					hasCaptcha: false,
+				}),
+			).toBeNull();
+
+			// Pauses immediately on CAPTCHA
+			expect(
+				controller.shouldContinue({
+					currentSignature: `${platform}|step-3`,
+					fieldCount: 2,
+					isFilling: false,
+					hasCaptcha: true,
+				}),
+			).toBeNull();
+			expect(controller.isActive()).toBe(false);
+		}
+	});
 });
 
 describe("Workday DOM distillation & data-automation-id regressions", () => {
@@ -799,10 +1180,24 @@ describe("Workday DOM distillation & data-automation-id regressions", () => {
 		expect(step2Summary.hasFileInput).toBe(true);
 	});
 
-	test("excludes bare 'Start Date' on date inputs from noticePeriod", () => {
+	test("resolves workExperience-1--startDate to experienceStartDate while excluding bare 'Start Date' from noticePeriod", () => {
 		expect(
 			workdayAdapter.resolveCanonicalKey({
 				id: "workExperience-1--startDate",
+				name: "dateSectionMonth-input",
+				automationId: "dateSectionMonth-input",
+				label: "Start Date",
+				normalizedLabel: "start date",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "date",
+			}),
+		).toBe("experienceStartDate");
+
+		// Bare Start Date without repeater context must stay null and never map to noticePeriod
+		expect(
+			workdayAdapter.resolveCanonicalKey({
+				id: "startDate",
 				name: "dateSectionMonth-input",
 				automationId: "dateSectionMonth-input",
 				label: "Start Date",
@@ -867,8 +1262,8 @@ describe("Workday DOM distillation & data-automation-id regressions", () => {
 		expect(resolveProfileValue("location", profile)).toBe(
 			"Miami, Florida, United States of America",
 		);
-		expect(resolveProfileValue("location", profile, 0)).toBe("Stockholm, Sweden");
-		expect(resolveProfileValue("location", profile, 1)).toBe("Austin, TX");
+		expect(resolveProfileValue("location", profile, 0)).toBe("Miami, FL");
+		expect(resolveProfileValue("location", profile, 1)).toBe("Orlando, FL");
 		expect(resolveProfileValue("location", profile, 2)).toBeNull();
 
 		const result = await fillForm(doc, WORKDAY_URL, {
@@ -882,10 +1277,10 @@ describe("Workday DOM distillation & data-automation-id regressions", () => {
 			"Miami, Florida, United States of America",
 		);
 		expect((doc.getElementById("workExperience-1--location") as HTMLInputElement).value).toBe(
-			"Stockholm, Sweden",
+			"Miami, FL",
 		);
 		expect((doc.getElementById("workExperience-2--location") as HTMLInputElement).value).toBe(
-			"Austin, TX",
+			"Orlando, FL",
 		);
 		expect((doc.getElementById("workExperience-2--jobTitle") as HTMLInputElement).value).toBe(
 			"Data Analyst",

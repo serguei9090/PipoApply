@@ -17,7 +17,13 @@ import { taleoAdapter } from "./adapters/taleo";
 import type { AtsAdapter } from "./adapters/types";
 import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
-import { getWindow, isElementVisible } from "./domUtils";
+import {
+	YESNO_GROUP_SELECTOR,
+	escapeCssIdent,
+	getWindow,
+	isElementVisible,
+	queryNamedRadios,
+} from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
 
 const ADAPTERS: readonly AtsAdapter[] = [
@@ -306,18 +312,126 @@ export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
 	};
 }
 
-function escapeCssIdent(value: string): string {
-	if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-		return CSS.escape(value);
-	}
-	return value.replace(/([^a-zA-Z0-9_-])/g, "\\$1");
+interface DomScanIndex {
+	idCounts: Map<string, number>;
+	tagNameCounts: Map<string, number>;
+	testIdCounts: Map<string, number>;
+	qaCounts: Map<string, number>;
+	labelForText: Map<string, string>;
+	labelForElement: Map<string, Element>;
+	radiosByName: Map<string, HTMLInputElement[]>;
+	hasStylesheets: boolean;
 }
 
-export function buildUniqueSelector(el: Element, doc: Document): string {
+const SKIPPED_LABEL_CONTROL_TAGS = new Set(["INPUT", "SELECT", "TEXTAREA", "BUTTON"]);
+
+const DOM_INDEX_SELECTOR =
+	'[id], [name], [data-testid], [data-qa], label[for], input[type="radio"][name], style, link[rel="stylesheet"]';
+
+function buildDomScanIndex(doc: Document): DomScanIndex {
+	const idCounts = new Map<string, number>();
+	const tagNameCounts = new Map<string, number>();
+	const testIdCounts = new Map<string, number>();
+	const qaCounts = new Map<string, number>();
+	const labelForText = new Map<string, string>();
+	const labelForElement = new Map<string, Element>();
+	const radiosByName = new Map<string, HTMLInputElement[]>();
+	let hasStylesheets = false;
+
+	const indexedElements = doc.querySelectorAll(DOM_INDEX_SELECTOR);
+	for (let i = 0; i < indexedElements.length; i += 1) {
+		const el = indexedElements[i];
+		if (!el) continue;
+
+		const tag = el.tagName.toLowerCase();
+		if (
+			tag === "style" ||
+			(tag === "link" && el.getAttribute("rel")?.toLowerCase() === "stylesheet")
+		) {
+			hasStylesheets = true;
+		}
+		const id = el.getAttribute("id");
+		if (id) {
+			idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+		}
+
+		const name = el.getAttribute("name");
+		if (name) {
+			const key = `${tag}\0${name}`;
+			tagNameCounts.set(key, (tagNameCounts.get(key) ?? 0) + 1);
+		}
+
+		const testId = el.getAttribute("data-testid");
+		if (testId) {
+			testIdCounts.set(testId, (testIdCounts.get(testId) ?? 0) + 1);
+		}
+
+		const qa = el.getAttribute("data-qa");
+		if (qa) {
+			qaCounts.set(qa, (qaCounts.get(qa) ?? 0) + 1);
+		}
+
+		if (tag === "label") {
+			const forAttr = el.getAttribute("for");
+			if (forAttr) {
+				if (!labelForElement.has(forAttr)) {
+					labelForElement.set(forAttr, el);
+				}
+				if (!labelForText.has(forAttr)) {
+					const text = el.textContent?.trim();
+					if (text) {
+						labelForText.set(forAttr, text);
+					}
+				}
+			}
+		} else if (tag === "input" && name && el.getAttribute("type")?.toLowerCase() === "radio") {
+			const group = radiosByName.get(name);
+			if (group) {
+				group.push(el as HTMLInputElement);
+			} else {
+				radiosByName.set(name, [el as HTMLInputElement]);
+			}
+		}
+	}
+
+	return {
+		idCounts,
+		tagNameCounts,
+		testIdCounts,
+		qaCounts,
+		labelForText,
+		labelForElement,
+		radiosByName,
+		hasStylesheets,
+	};
+}
+
+function extractTextSkippingControls(node: Node): string {
+	if (node.nodeType === 3 || node.nodeType === 4) {
+		return node.nodeValue ?? "";
+	}
+	if (node.nodeType !== 1) {
+		return "";
+	}
+	const el = node as Element;
+	if (SKIPPED_LABEL_CONTROL_TAGS.has(el.tagName.toUpperCase())) {
+		return "";
+	}
+	let text = "";
+	for (let child = el.firstChild; child; child = child.nextSibling) {
+		text += extractTextSkippingControls(child);
+	}
+	return text;
+}
+
+function buildUniqueSelectorWithIndex(el: Element, doc: Document, index?: DomScanIndex): string {
 	const id = el.getAttribute("id");
 	if (id) {
 		const candidate = `#${escapeCssIdent(id)}`;
-		if (doc.querySelectorAll(candidate).length === 1) {
+		const isUnique = index
+			? index.idCounts.get(id) === 1
+			: doc.querySelectorAll(candidate).length === 1;
+		if (isUnique) {
 			return candidate;
 		}
 	}
@@ -326,7 +440,10 @@ export function buildUniqueSelector(el: Element, doc: Document): string {
 	const tag = el.tagName.toLowerCase();
 	if (name) {
 		const candidate = `${tag}[name="${name.replace(/"/g, '\\"')}"]`;
-		if (doc.querySelectorAll(candidate).length === 1) {
+		const isUnique = index
+			? index.tagNameCounts.get(`${tag}\0${name}`) === 1
+			: doc.querySelectorAll(candidate).length === 1;
+		if (isUnique) {
 			return candidate;
 		}
 	}
@@ -335,7 +452,10 @@ export function buildUniqueSelector(el: Element, doc: Document): string {
 	if (testId) {
 		const attr = el.hasAttribute("data-testid") ? "data-testid" : "data-qa";
 		const candidate = `[${attr}="${testId.replace(/"/g, '\\"')}"]`;
-		if (doc.querySelectorAll(candidate).length === 1) {
+		const isUnique = index
+			? (attr === "data-testid" ? index.testIdCounts.get(testId) : index.qaCounts.get(testId)) === 1
+			: doc.querySelectorAll(candidate).length === 1;
+		if (isUnique) {
 			return candidate;
 		}
 	}
@@ -365,6 +485,10 @@ export function buildUniqueSelector(el: Element, doc: Document): string {
 	return parts.join(" > ");
 }
 
+export function buildUniqueSelector(el: Element, doc: Document): string {
+	return buildUniqueSelectorWithIndex(el, doc);
+}
+
 function isControlVisible(el: Element, isFileInput: boolean): boolean {
 	// File inputs are frequently visually hidden behind custom upload buttons on ATS forms,
 	// so skip self-level hidden/display:none checks, but still enforce disabled and ancestor visibility.
@@ -377,11 +501,15 @@ function isControlVisible(el: Element, isFileInput: boolean): boolean {
 
 const REQUIRED_LABEL_CLASS_RE = /(?:^|_)required(?:_|$)/i;
 
-function elementHasRequiredMarker(labelEl: Element): boolean {
+function elementHasRequiredMarker(labelEl: Element, checkComputedAfter: boolean): boolean {
 	for (const cls of Array.from(labelEl.classList)) {
 		if (REQUIRED_LABEL_CLASS_RE.test(cls)) {
 			return true;
 		}
+	}
+
+	if (!checkComputedAfter) {
+		return false;
 	}
 
 	const win = getWindow(labelEl);
@@ -404,28 +532,30 @@ function elementHasRequiredMarker(labelEl: Element): boolean {
 	return false;
 }
 
-function hasRequiredLabelIndicator(el: Element, doc: Document): boolean {
-	const candidates: Element[] = [];
+function hasRequiredLabelIndicator(el: Element, doc: Document, index?: DomScanIndex): boolean {
+	const candidates = new Set<Element>();
 
 	const id = el.getAttribute("id");
 	if (id) {
-		const labelFor = doc.querySelector(`label[for="${escapeCssIdent(id)}"]`);
-		if (labelFor) candidates.push(labelFor);
+		const labelFor = index
+			? index.labelForElement.get(id)
+			: doc.querySelector(`label[for="${escapeCssIdent(id)}"]`);
+		if (labelFor) candidates.add(labelFor);
 	}
 
 	const wrappingLabel = el.closest("label");
-	if (wrappingLabel) candidates.push(wrappingLabel);
+	if (wrappingLabel) candidates.add(wrappingLabel);
 
 	const labelledBy = el.getAttribute("aria-labelledby");
 	if (labelledBy) {
 		for (const refId of labelledBy.split(/\s+/)) {
 			const refEl = refId ? doc.getElementById(refId) : null;
-			if (refEl) candidates.push(refEl);
+			if (refEl) candidates.add(refEl);
 		}
 	}
 
 	const fieldsetLegend = el.closest("fieldset")?.querySelector("legend");
-	if (fieldsetLegend) candidates.push(fieldsetLegend);
+	if (fieldsetLegend) candidates.add(fieldsetLegend);
 
 	const wrapper = el.closest(
 		".field, .application-field, .application-question, .ashby-application-form-field-entry, fieldset, [class*='field']",
@@ -437,30 +567,39 @@ function hasRequiredLabelIndicator(el: Element, doc: Document): boolean {
 			),
 		)) {
 			if (!labelEl.contains(el)) {
-				candidates.push(labelEl);
+				candidates.add(labelEl);
 			}
 		}
 	}
 
-	return candidates.some((candidate) => elementHasRequiredMarker(candidate));
+	const checkComputedAfter = index ? index.hasStylesheets : true;
+	for (const candidate of candidates) {
+		if (elementHasRequiredMarker(candidate, checkComputedAfter)) {
+			return true;
+		}
+	}
+	return false;
 }
 
-function resolveFieldLabel(el: Element, doc: Document): string {
+function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): string {
 	const id = el.getAttribute("id");
 	if (id) {
-		const labelFor = doc.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`);
-		if (labelFor?.textContent?.trim()) {
-			return labelFor.textContent.trim();
+		if (index) {
+			const indexedText = index.labelForText.get(id);
+			if (indexedText) {
+				return indexedText;
+			}
+		} else {
+			const labelFor = doc.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`);
+			if (labelFor?.textContent?.trim()) {
+				return labelFor.textContent.trim();
+			}
 		}
 	}
 
 	const wrappingLabel = el.closest("label");
 	if (wrappingLabel) {
-		const clone = wrappingLabel.cloneNode(true) as Element;
-		for (const ctrl of clone.querySelectorAll("input, select, textarea, button")) {
-			ctrl.remove();
-		}
-		const text = clone.textContent?.trim();
+		const text = extractTextSkippingControls(wrappingLabel).trim();
 		if (text) return text;
 	}
 
@@ -657,7 +796,11 @@ function extractAriaRadioLabel(el: Element): string {
 	);
 }
 
-export function readRadioGroupValue(el: Element, doc: Document | null = el.ownerDocument): string {
+function readRadioGroupValueInternal(
+	el: Element,
+	doc: Document | null = el.ownerDocument,
+	index?: DomScanIndex,
+): string {
 	if (
 		el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
 		!el.querySelector('input[type="radio"]')
@@ -669,33 +812,33 @@ export function readRadioGroupValue(el: Element, doc: Document | null = el.owner
 
 	const radioEl = el as HTMLInputElement;
 	const groupName = el.getAttribute("name") ?? "";
-	const radios =
-		groupName && doc
-			? Array.from(
-					doc.querySelectorAll<HTMLInputElement>(
-						`input[type="radio"][name="${escapeCssIdent(groupName)}"]`,
-					),
-				)
-			: [radioEl];
+	const radios = groupName
+		? index
+			? (index.radiosByName.get(groupName) ?? [radioEl])
+			: doc
+				? queryNamedRadios(doc, groupName)
+				: [radioEl]
+		: [radioEl];
 	const checked = radios.find((r) => r.checked);
 	if (!checked) return "";
 
 	const checkedId = checked.getAttribute("id");
-	if (checkedId && doc) {
-		const labelFor = doc.querySelector<HTMLLabelElement>(
-			`label[for="${escapeCssIdent(checkedId)}"]`,
-		);
-		const labelText = labelFor?.textContent?.trim();
-		if (labelText) return labelText;
+	if (checkedId) {
+		if (index) {
+			const labelText = index.labelForText.get(checkedId);
+			if (labelText) return labelText;
+		} else if (doc) {
+			const labelFor = doc.querySelector<HTMLLabelElement>(
+				`label[for="${escapeCssIdent(checkedId)}"]`,
+			);
+			const labelText = labelFor?.textContent?.trim();
+			if (labelText) return labelText;
+		}
 	}
 
 	const wrappingLabel = checked.closest("label");
 	if (wrappingLabel) {
-		const clone = wrappingLabel.cloneNode(true) as Element;
-		for (const ctrl of clone.querySelectorAll("input, select, textarea, button")) {
-			ctrl.remove();
-		}
-		const text = clone.textContent?.trim();
+		const text = extractTextSkippingControls(wrappingLabel).trim();
 		if (text) return text;
 	}
 
@@ -703,12 +846,16 @@ export function readRadioGroupValue(el: Element, doc: Document | null = el.owner
 		const ariaLabelledBy = checked.getAttribute("aria-labelledby");
 		const ariaLabel = checked.getAttribute("aria-label")?.trim();
 		if (ariaLabelledBy || ariaLabel) {
-			const resolved = resolveFieldLabel(checked, doc);
+			const resolved = resolveFieldLabel(checked, doc, index);
 			if (resolved) return resolved;
 		}
 	}
 
 	return checked.value.trim();
+}
+
+export function readRadioGroupValue(el: Element, doc: Document | null = el.ownerDocument): string {
+	return readRadioGroupValueInternal(el, doc);
 }
 
 export function readFieldValue(el: Element, options?: ReadFieldValueOptions): string {
@@ -734,7 +881,7 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 			}
 			return isChecked ? "true" : "";
 		}
-		const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+		const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 		if (yesnoGroup) {
 			const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
 			if (pressed) {
@@ -801,6 +948,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 	const gate = detectCaptchaOrLoginWall(doc);
 
 	const rawControls = Array.from(doc.querySelectorAll(FORM_CONTROL_SELECTOR));
+	const index = buildDomScanIndex(doc);
 
 	const fields: DetectedField[] = [];
 	const seenRadioNames = new Set<string>();
@@ -827,9 +975,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 
 				const ariaRadios = Array.from(el.querySelectorAll('[role="radio"]'));
 				const options = ariaRadios.map((r) => extractAriaRadioLabel(r)).filter(Boolean);
-				const currentValue = readRadioGroupValue(el, doc);
+				const currentValue = readRadioGroupValueInternal(el, doc, index);
 				const groupName = el.getAttribute("name") ?? "";
-				const groupLabel = resolveFieldLabel(el, doc) || groupName;
+				const groupLabel = resolveFieldLabel(el, doc, index) || groupName;
 				const normalizedLabel = normalizeLabel(groupLabel);
 				const required =
 					el.getAttribute("aria-required") === "true" ||
@@ -852,7 +1000,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 					maxLength: null,
 					options,
 					currentValue,
-					selector: buildUniqueSelector(el, doc),
+					selector: buildUniqueSelectorWithIndex(el, doc, index),
 					isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
 					isOpenEnded: false,
 					filled: currentValue.length > 0,
@@ -868,15 +1016,13 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			if (groupName) seenRadioNames.add(groupName);
 
 			const radios = groupName
-				? Array.from(
-						doc.querySelectorAll<HTMLInputElement>(
-							`input[type="radio"][name="${escapeCssIdent(groupName)}"]`,
-						),
-					)
+				? (index.radiosByName.get(groupName) ?? [el as HTMLInputElement])
 				: [el as HTMLInputElement];
 
-			const options = radios.map((r) => resolveFieldLabel(r, doc) || r.value).filter(Boolean);
-			const currentValue = readRadioGroupValue(el, doc);
+			const options = radios
+				.map((r) => resolveFieldLabel(r, doc, index) || r.value)
+				.filter(Boolean);
+			const currentValue = readRadioGroupValueInternal(el, doc, index);
 
 			const wrappingRadioGroup = el.closest('[role="radiogroup"]');
 			const fieldsetLegend =
@@ -885,14 +1031,14 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 					.closest(".field, .application-question, [class*='field']")
 					?.querySelector("label, [class*='label']")
 					?.textContent?.trim() ||
-				(wrappingRadioGroup ? resolveFieldLabel(wrappingRadioGroup, doc) : "") ||
+				(wrappingRadioGroup ? resolveFieldLabel(wrappingRadioGroup, doc, index) : "") ||
 				groupName;
 
 			const normalizedLabel = normalizeLabel(fieldsetLegend);
 			const required =
 				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
 				fieldsetLegend.includes("*") ||
-				hasRequiredLabelIndicator(el, doc);
+				hasRequiredLabelIndicator(el, doc, index);
 
 			counter += 1;
 			fields.push({
@@ -910,7 +1056,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				maxLength: null,
 				options,
 				currentValue,
-				selector: buildUniqueSelector(el, doc),
+				selector: buildUniqueSelectorWithIndex(el, doc, index),
 				isEeo: EEO_PATTERN.test(fieldsetLegend) || EEO_PATTERN.test(groupName),
 				isOpenEnded: false,
 				filled: currentValue.length > 0,
@@ -919,7 +1065,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			continue;
 		}
 
-		const label = resolveFieldLabel(el, doc);
+		const label = resolveFieldLabel(el, doc, index);
 		const normalizedLabel = normalizeLabel(label);
 		const name = el.getAttribute("name") ?? "";
 		const id = el.getAttribute("id") ?? "";
@@ -930,7 +1076,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			(el as HTMLInputElement).required ||
 			el.getAttribute("aria-required") === "true" ||
 			label.includes("*") ||
-			hasRequiredLabelIndicator(el, doc);
+			hasRequiredLabelIndicator(el, doc, index);
 
 		const maxLenAttr = el.getAttribute("maxlength");
 		const parsedMaxLen = maxLenAttr ? Number.parseInt(maxLenAttr, 10) : Number.NaN;
@@ -958,7 +1104,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			maxLength,
 			options,
 			currentValue,
-			selector: buildUniqueSelector(el, doc),
+			selector: buildUniqueSelectorWithIndex(el, doc, index),
 			isEeo,
 			isOpenEnded,
 			filled: currentValue.length > 0,

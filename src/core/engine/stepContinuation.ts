@@ -1,5 +1,15 @@
 import type { AtsPlatform } from "../schema";
 
+export const MULTI_STEP_ATS_PLATFORMS: ReadonlySet<AtsPlatform> = new Set<AtsPlatform>([
+	"workday",
+	"icims",
+	"taleo",
+	"smartrecruiters",
+	"workable",
+	"bamboohr",
+	"rippling",
+]);
+
 export interface StepContinuationFillCompleteInput<TRequest> {
 	atsPlatform: AtsPlatform;
 	userInitiated: boolean;

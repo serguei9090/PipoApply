@@ -4,14 +4,21 @@ import type {
 	DictionaryEntry,
 	FieldKind,
 	FillSource,
+	FrameScanSummary,
 	MatchTier,
 } from "../schema";
-import type { CanonicalFieldKey } from "./adapters/types";
+import type { CanonicalFieldKey, DateSegment } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
-import { getWindow } from "./domUtils";
+import {
+	YESNO_GROUP_SELECTOR,
+	getWindow,
+	queryNamedRadios,
+	setCheckboxValue,
+	setNativeValue,
+} from "./domUtils";
 import {
 	applyFieldHighlights,
 	clearFieldHighlights,
@@ -70,6 +77,7 @@ export interface FillFormOptions {
 	frameId?: number;
 	applyHighlights?: boolean;
 	scrollToFirstMissing?: boolean;
+	initialSummary?: FrameScanSummary;
 	onProgress?: (event: FillProgressEvent) => void;
 }
 
@@ -84,6 +92,7 @@ export interface FillFormResult {
 	outcomes: FieldFillOutcome[];
 	matchedDictionaryEntryIds: string[];
 	undoSnapshots: FieldUndoSnapshot[];
+	postScan?: FrameScanSummary;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -112,48 +121,7 @@ function randomDelayMs(range: [number, number]): number {
 	return Math.floor(min + Math.random() * (max - min + 1));
 }
 
-/**
- * React/Vue/Angular-safe native value setter.
- * Non-focus-stealing: dispatches synthetic focus/input/change/blur without calling window.focus().
- */
-export function setNativeValue(
-	element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
-	value: string,
-): void {
-	const win = getWindow(element);
-	const tag = element.tagName.toLowerCase();
-
-	let proto: object = win.HTMLInputElement.prototype;
-	if (tag === "textarea") proto = win.HTMLTextAreaElement.prototype;
-	else if (tag === "select") proto = win.HTMLSelectElement.prototype;
-
-	element.dispatchEvent(new win.Event("focus", { bubbles: false }));
-
-	const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
-	if (descriptor?.set) {
-		descriptor.set.call(element, value);
-	} else {
-		element.value = value;
-	}
-
-	element.dispatchEvent(new win.Event("input", { bubbles: true }));
-	element.dispatchEvent(new win.Event("change", { bubbles: true }));
-	element.dispatchEvent(new win.Event("blur", { bubbles: false }));
-}
-
-function setCheckboxValue(input: HTMLInputElement, checked: boolean): void {
-	const win = getWindow(input);
-	input.dispatchEvent(new win.Event("focus", { bubbles: false }));
-	const descriptor = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "checked");
-	if (descriptor?.set) {
-		descriptor.set.call(input, checked);
-	} else {
-		input.checked = checked;
-	}
-	input.dispatchEvent(new win.Event("input", { bubbles: true }));
-	input.dispatchEvent(new win.Event("change", { bubbles: true }));
-	input.dispatchEvent(new win.Event("blur", { bubbles: false }));
-}
+export { setNativeValue };
 
 function selectBestOption(select: HTMLSelectElement, targetValue: string): string | null {
 	const normTarget = normalizeLabel(targetValue);
@@ -184,11 +152,7 @@ function selectRadioOption(doc: Document, groupName: string, targetValue: string
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
 
-	const radios = Array.from(
-		doc.querySelectorAll<HTMLInputElement>(
-			`input[type="radio"][name="${groupName.replace(/"/g, '\\"')}"]`,
-		),
-	);
+	const radios = queryNamedRadios(doc, groupName);
 
 	const candidates = radios.map((radio) => {
 		const id = radio.getAttribute("id");
@@ -453,12 +417,41 @@ export function resolveProfileValue(
 			return exp ? resolveNonEmptyString(exp.company) : null;
 		case "currentTitle":
 			return exp ? resolveNonEmptyString(exp.title) : null;
+		case "experienceLocation":
+			return exp ? resolveNonEmptyString(exp.location) : null;
+		case "experienceStartDate":
+			return exp ? resolveNonEmptyString(exp.startDate) : null;
+		case "experienceEndDate":
+			return exp && !exp.current ? resolveNonEmptyString(exp.endDate) : null;
+		case "experienceCurrent":
+			return exp ? (exp.current ? "Yes" : "No") : null;
+		case "experienceDescription": {
+			if (!exp) return null;
+			const lines: string[] = [];
+			const summaryText = exp.summary.trim();
+			if (summaryText) {
+				lines.push(summaryText);
+			}
+			for (const bullet of exp.bullets) {
+				const trimmed = bullet.trim();
+				if (trimmed) {
+					lines.push(trimmed);
+				}
+			}
+			return lines.length > 0 ? lines.join("\n") : null;
+		}
 		case "school":
 			return edu ? resolveNonEmptyString(edu.school) : null;
 		case "degree":
 			return edu ? resolveNonEmptyString(edu.degree) : null;
 		case "fieldOfStudy":
 			return edu ? resolveNonEmptyString(edu.fieldOfStudy) : null;
+		case "educationStartDate":
+			return edu ? resolveNonEmptyString(edu.startDate) : null;
+		case "educationEndDate":
+			return edu ? resolveNonEmptyString(edu.endDate) : null;
+		case "gpa":
+			return edu ? resolveNonEmptyString(edu.gpa) : null;
 		case "gender":
 			return resolveNonEmptyString(eeo.gender);
 		case "hispanicLatino":
@@ -474,6 +467,139 @@ export function resolveProfileValue(
 		case "resumeFile":
 			return null;
 	}
+}
+
+const DATE_CANONICAL_KEYS = new Set<CanonicalFieldKey>([
+	"experienceStartDate",
+	"experienceEndDate",
+	"educationStartDate",
+	"educationEndDate",
+]);
+
+const MONTH_NAME_MAP: Record<string, number> = {
+	jan: 1,
+	january: 1,
+	feb: 2,
+	february: 2,
+	mar: 3,
+	march: 3,
+	apr: 4,
+	april: 4,
+	may: 5,
+	jun: 6,
+	june: 6,
+	jul: 7,
+	july: 7,
+	aug: 8,
+	august: 8,
+	sep: 9,
+	sept: 9,
+	september: 9,
+	oct: 10,
+	october: 10,
+	nov: 11,
+	november: 11,
+	dec: 12,
+	december: 12,
+};
+
+export interface ParsedProfileDate {
+	year: number;
+	month: number | null;
+	day: number | null;
+}
+
+function isValidDateParts(year: number, month: number | null, day: number | null): boolean {
+	if (!Number.isInteger(year) || year < 1900 || year > 2100) return false;
+	if (month !== null && (!Number.isInteger(month) || month < 1 || month > 12)) return false;
+	if (day !== null && (!Number.isInteger(day) || day < 1 || day > 31)) return false;
+	return true;
+}
+
+export function parseProfileDate(raw: string): ParsedProfileDate | null {
+	const trimmed = raw.trim();
+	if (!trimmed || /^(?:present|current|now)$/i.test(trimmed)) return null;
+
+	// ISO: YYYY-MM-DD or YYYY/MM/DD or YYYY-MM or YYYY/MM
+	const isoMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?$/);
+	if (isoMatch?.[1] && isoMatch[2]) {
+		const year = Number.parseInt(isoMatch[1], 10);
+		const month = Number.parseInt(isoMatch[2], 10);
+		const day = isoMatch[3] ? Number.parseInt(isoMatch[3], 10) : null;
+		return isValidDateParts(year, month, day) ? { year, month, day } : null;
+	}
+
+	// MM/YYYY or M/YYYY or MM-YYYY
+	const mmYyyyMatch = trimmed.match(/^(\d{1,2})[-/](\d{4})$/);
+	if (mmYyyyMatch?.[1] && mmYyyyMatch[2]) {
+		const month = Number.parseInt(mmYyyyMatch[1], 10);
+		const year = Number.parseInt(mmYyyyMatch[2], 10);
+		return isValidDateParts(year, month, null) ? { year, month, day: null } : null;
+	}
+
+	// MM/DD/YYYY or M/D/YYYY
+	const mmDdYyyyMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+	if (mmDdYyyyMatch?.[1] && mmDdYyyyMatch[2] && mmDdYyyyMatch[3]) {
+		const month = Number.parseInt(mmDdYyyyMatch[1], 10);
+		const day = Number.parseInt(mmDdYyyyMatch[2], 10);
+		const year = Number.parseInt(mmDdYyyyMatch[3], 10);
+		return isValidDateParts(year, month, day) ? { year, month, day } : null;
+	}
+
+	// Year-only: YYYY
+	const yyyyMatch = trimmed.match(/^(\d{4})$/);
+	if (yyyyMatch?.[1]) {
+		const year = Number.parseInt(yyyyMatch[1], 10);
+		return isValidDateParts(year, null, null) ? { year, month: null, day: null } : null;
+	}
+
+	// Month name + optional day + year: e.g. "May 2023", "Aug. 15, 2020"
+	const monthNameMatch = trimmed.match(/^([a-zA-Z]+)\.?\s+(?:(\d{1,2}),?\s+)?(\d{4})$/);
+	if (monthNameMatch?.[1] && monthNameMatch[3]) {
+		const month = MONTH_NAME_MAP[monthNameMatch[1].toLowerCase()] ?? null;
+		const day = monthNameMatch[2] ? Number.parseInt(monthNameMatch[2], 10) : null;
+		const year = Number.parseInt(monthNameMatch[3], 10);
+		if (month !== null && isValidDateParts(year, month, day)) {
+			return { year, month, day };
+		}
+	}
+
+	return null;
+}
+
+export function formatDateForField(
+	raw: string,
+	segment: DateSegment | null,
+	kind: FieldKind,
+): string | null {
+	const parsed = parseProfileDate(raw);
+	if (!parsed) {
+		return segment ? null : resolveNonEmptyString(raw);
+	}
+
+	const pad2 = (n: number) => String(n).padStart(2, "0");
+
+	if (segment === "year") {
+		return String(parsed.year);
+	}
+	if (segment === "month") {
+		return parsed.month !== null ? pad2(parsed.month) : null;
+	}
+	if (segment === "day") {
+		return parsed.day !== null ? pad2(parsed.day) : null;
+	}
+
+	if (kind === "date") {
+		const m = parsed.month ?? 1;
+		const d = parsed.day ?? 1;
+		return `${parsed.year}-${pad2(m)}-${pad2(d)}`;
+	}
+
+	if (kind === "number") {
+		return String(parsed.year);
+	}
+
+	return resolveNonEmptyString(raw);
 }
 
 function parseBooleanString(value: string): boolean {
@@ -671,6 +797,9 @@ export function valuesMatchAfterFill(expected: string, actual: string, kind: Fie
 	}
 
 	if (kind === "date") {
+		if (/^\d{1,4}$/.test(exp) && /^\d{1,4}$/.test(act)) {
+			return Number.parseInt(exp, 10) === Number.parseInt(act, 10);
+		}
 		const expTime = Date.parse(exp);
 		const actTime = Date.parse(act);
 		if (Number.isFinite(expTime) && Number.isFinite(actTime) && expTime === actTime) {
@@ -794,6 +923,7 @@ export async function fillForm(
 		frameId = 0,
 		applyHighlights = true,
 		scrollToFirstMissing = true,
+		initialSummary,
 		onProgress,
 	} = options;
 
@@ -803,6 +933,7 @@ export async function fillForm(
 
 	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
 	// locate the attached filename text directly (class-name-agnostic) and click its nearby remove button.
+	let removedExistingAttachment = false;
 	if (resumeFile?.fileName) {
 		const targetName = resumeFile.fileName.trim().toLowerCase();
 		const candidates = Array.from(doc.querySelectorAll<HTMLElement>("span, p, div, a, li"));
@@ -840,6 +971,7 @@ export async function fillForm(
 						removeBtn.click();
 						await sleep(250, signal);
 						clicked = true;
+						removedExistingAttachment = true;
 						break;
 					}
 				}
@@ -849,7 +981,8 @@ export async function fillForm(
 		}
 	}
 
-	let summary = distillDom(doc, url, frameId);
+	let summary =
+		initialSummary && !removedExistingAttachment ? initialSummary : distillDom(doc, url, frameId);
 	const adapter = detectAdapter(url, doc);
 
 	if (adapter.platform === "workday") {
@@ -879,6 +1012,7 @@ export async function fillForm(
 	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
 	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
+	const dateSegmentFieldIds = new Set<string>();
 	const undoSnapshots: FieldUndoSnapshot[] = [];
 	const filledSelectors: string[] = [];
 	const reviewSelectors: string[] = [];
@@ -894,6 +1028,7 @@ export async function fillForm(
 			hasCaptcha: boolean;
 			filledSelectors: string[];
 			reviewSelectors: string[];
+			postScan?: FrameScanSummary;
 		},
 	): FillFormResult => {
 		const finalFilledCount = overrides ? overrides.filledCount : filledCount;
@@ -963,6 +1098,7 @@ export async function fillForm(
 			outcomes,
 			matchedDictionaryEntryIds,
 			undoSnapshots,
+			...(overrides?.postScan ? { postScan: overrides.postScan } : {}),
 		};
 	};
 
@@ -1070,6 +1206,7 @@ export async function fillForm(
 			let matchConfidence: number | null = null;
 			let needsReview = false;
 			let matchedDictionaryEntryId: string | undefined;
+			let dateSegment: DateSegment | null = null;
 
 			const dictMatch = matchDictionaryEntry(field, dictionary, adapter);
 			if (dictMatch) {
@@ -1080,10 +1217,17 @@ export async function fillForm(
 				needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
 				matchedDictionaryEntryId = dictMatch.entry.id;
 			} else {
-				const canonicalKey = adapter.resolveCanonicalKey(field);
+				const canonicalKey = adapter.resolveCanonicalKey(field, el);
 				if (canonicalKey) {
-					const repeaterIndex = adapter.resolveRepeaterIndex?.(field) ?? null;
-					const profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
+					const repeaterIndex = adapter.resolveRepeaterIndex?.(field, el) ?? null;
+					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
+					if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
+						dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
+						if (dateSegment) {
+							dateSegmentFieldIds.add(field.fieldId);
+						}
+						profileVal = formatDateForField(profileVal, dateSegment, field.kind);
+					}
 					if (profileVal !== null) {
 						valueToApply = profileVal;
 						source = "profile";
@@ -1233,7 +1377,7 @@ export async function fillForm(
 				}
 			} else if (field.kind === "checkbox") {
 				const boolVal = parseBooleanString(valueToApply);
-				const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+				const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 				const yesnoBtn = yesnoGroup?.querySelector<HTMLElement>(
 					`button[data-option="${boolVal ? "yes" : "no"}"]`,
 				);
@@ -1297,7 +1441,8 @@ export async function fillForm(
 					field.kind === "number" ? sanitizeNumericValue(valueToApply) : valueToApply;
 				setNativeValue(inputEl, nativeValue);
 				const domValue = inputEl.value;
-				if (valuesMatchAfterFill(nativeValue, domValue, field.kind)) {
+				const readbackKind: FieldKind = dateSegment ? "number" : field.kind;
+				if (valuesMatchAfterFill(nativeValue, domValue, readbackKind)) {
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
@@ -1440,9 +1585,12 @@ export async function fillForm(
 			continue;
 		}
 
+		const auditKind: FieldKind = dateSegmentFieldIds.has(origField.fieldId)
+			? "number"
+			: origField.kind;
 		const valueMismatch =
 			outcome.valueApplied !== undefined &&
-			!valuesMatchAfterFill(outcome.valueApplied, postField.currentValue, origField.kind);
+			!valuesMatchAfterFill(outcome.valueApplied, postField.currentValue, auditKind);
 
 		if (!postField.filled || valueMismatch) {
 			downgradeOutcome(outcome);
@@ -1471,5 +1619,6 @@ export async function fillForm(
 		hasCaptcha: postScan.hasCaptcha,
 		filledSelectors: auditedFilledSelectors,
 		reviewSelectors: auditedReviewSelectors,
+		postScan,
 	});
 }

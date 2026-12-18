@@ -6,11 +6,11 @@ Reusable cross-cutting UI composites assembled from `../ui` primitives, plus doc
 ## Interface
 Barrel re-exports in `index.ts`:
 - `ConfirmDialog.tsx:ConfirmDialog`, `ConfirmDialog.tsx:ConfirmDialogProps` — Confirmation modal wrapping `../ui/Modal:Modal` and `../ui/Button:Button` with `confirmLabel` (default `"Confirm"`), `cancelLabel` (default `"Cancel"`), and `danger` (default `true`, switching confirm button between `"danger"` and `"primary"`).
-- `DataTable.tsx:DataTable`, `DataTable.tsx:DataTableProps`, `DataTable.tsx:DataTableColumn` — Generic sortable table with client-side column sorting (`sortable` + `sortValue`), `getRowKey`, `defaultSortKey`, `defaultSortDir` (default `"desc"`), and optional `empty` fallback node.
+- `DataTable.tsx:DataTable`, `DataTable.tsx:DataTableProps`, `DataTable.tsx:DataTableColumn` — Generic sortable table with client-side column sorting (`sortable` + `sortValue`), `getRowKey`, `defaultSortKey`, `defaultSortDir` (default `"desc"`), optional row click/selection (`onRowClick`, `selectedRowKey`), and optional `empty` fallback node.
 - `EmptyState.tsx:EmptyState`, `EmptyState.tsx:EmptyStateProps` — Dashed-border empty placeholder with optional `icon`, `title`, `description`, and `action` slot.
 - `PageHeader.tsx:PageHeader`, `PageHeader.tsx:PageHeaderProps` — Page title bar (`<h1>`) with optional `subtitle` and right-aligned `actions` slot.
 - `PrivacyBadge.tsx:PrivacyBadge`, `PrivacyBadge.tsx:PrivacyBadgeProps` — Displays local-only (`100% Local`, success badge) vs. external AI (`AI Active: <provider>`, AI badge) status based on `aiProvider`.
-- `StatusPill.tsx:StatusPill`, `StatusPill.tsx:StatusPillProps`, `StatusPill.tsx:PillStatus` — Maps application lifecycle statuses (`"filled" | "submitted" | "interview" | "rejected" | "archived" | "needs_check" | "not_logged"`) to `../ui/Badge:Badge` labels and variants.
+- `StatusPill.tsx:StatusPill`, `StatusPill.tsx:StatusPillProps`, `StatusPill.tsx:PillStatus` — Maps application lifecycle statuses (`"saved" | "filled" | "submitted" | "interview" | "offer" | "rejected" | "archived" | "needs_check" | "not_logged"`) to `../ui/Badge:Badge` labels and variants.
 - `theme.ts:resolveEffectiveTheme` — Resolves `ThemeMode` (`"light" | "dark" | "system"`) to `"light" | "dark"` using `window.matchMedia("(prefers-color-scheme: dark)")` when `"system"`.
 - `theme.ts:applyDocumentTheme` — Applies the resolved theme to `document.documentElement`'s `data-theme` attribute.
 - `theme.ts:nextThemeMode` — Cycles theme modes in deterministic order: `"system" -> "light" -> "dark" -> "system"`.

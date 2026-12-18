@@ -1,6 +1,18 @@
-import { ExternalLink, ListChecks, Pause, Play, Plus, RotateCw, Trash2, X } from "lucide-react";
+import {
+	Check,
+	CircleAlert,
+	ExternalLink,
+	ListChecks,
+	Pause,
+	Play,
+	Plus,
+	RotateCw,
+	SkipForward,
+	Trash2,
+	X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
-import { EmptyState, PageHeader, StatusPill } from "../../../components/common";
+import { ConfirmDialog, EmptyState, PageHeader, StatusPill } from "../../../components/common";
 import { Badge, type BadgeVariant, Button, Card, Textarea, Toast } from "../../../components/ui";
 import {
 	type QueueItem,
@@ -39,25 +51,79 @@ function QueueStatusBadge({ status }: { status: QueueItemStatus }) {
 	return <Badge variant={cfg.variant}>{cfg.label}</Badge>;
 }
 
-function parseUrls(raw: string): string[] {
+interface ParsedUrlBatch {
+	urls: string[];
+	invalidCount: number;
+	duplicateCount: number;
+}
+
+interface QueueMessageResult {
+	ok: boolean;
+	state: QueueState | null;
+	error?: string;
+	unavailable?: boolean;
+}
+
+function parseUrls(raw: string): ParsedUrlBatch {
 	const seen = new Set<string>();
-	const valid: string[] = [];
+	const urls: string[] = [];
+	let invalidCount = 0;
+	let duplicateCount = 0;
 	for (const line of raw.split(/\r?\n/)) {
 		const trimmed = line.trim();
 		if (!trimmed) continue;
 		try {
 			const parsed = new URL(trimmed);
-			if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
-			const href = parsed.href;
-			if (!seen.has(href)) {
-				seen.add(href);
-				valid.push(href);
+			if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+				invalidCount += 1;
+				continue;
 			}
+			const href = parsed.href;
+			if (seen.has(href)) {
+				duplicateCount += 1;
+				continue;
+			}
+			seen.add(href);
+			urls.push(href);
 		} catch {
-			// Skip invalid lines
+			invalidCount += 1;
 		}
 	}
-	return valid;
+	return { urls, invalidCount, duplicateCount };
+}
+
+function formatAddUrlsSummary(
+	addedCount: number,
+	invalidCount: number,
+	duplicateCount: number,
+): string {
+	const skippedParts: string[] = [];
+	if (invalidCount > 0) {
+		skippedParts.push(`${invalidCount} invalid ${invalidCount === 1 ? "line" : "lines"}`);
+	}
+	if (duplicateCount > 0) {
+		skippedParts.push(`${duplicateCount} ${duplicateCount === 1 ? "duplicate" : "duplicates"}`);
+	}
+	if (addedCount === 0) {
+		if (skippedParts.length > 0) {
+			return `No new jobs added. Skipped ${skippedParts.join(" and ")}.`;
+		}
+		return "All pasted URLs are already in the queue.";
+	}
+	if (skippedParts.length > 0) {
+		return `Added ${addedCount} ${addedCount === 1 ? "job" : "jobs"}. Skipped ${skippedParts.join(" and ")}.`;
+	}
+	return `Added ${addedCount} ${addedCount === 1 ? "job" : "jobs"} to queue.`;
+}
+
+function sanitizeQueueError(rawError: unknown, fallback: string): string {
+	if (typeof rawError !== "string") return fallback;
+	const firstLine = rawError.split(/\r?\n/)[0]?.trim() ?? "";
+	if (!firstLine || firstLine.length > 160) return fallback;
+	if (/needs_user_check|Error:|TypeError:|ReferenceError:|chrome-extension:\/\//i.test(firstLine)) {
+		return fallback;
+	}
+	return firstLine;
 }
 
 function formatUrlLabel(item: QueueItem): string {
@@ -74,23 +140,35 @@ function formatUrlLabel(item: QueueItem): string {
 
 async function sendQueueMessage(
 	type: string,
-	payload?: Record<string, unknown>,
-): Promise<QueueState | null> {
-	if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) return null;
+	payload: Record<string, unknown> | undefined,
+	fallbackError: string,
+): Promise<QueueMessageResult> {
+	if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+		return { ok: false, state: null, unavailable: true, error: fallbackError };
+	}
 	try {
 		const response = (await chrome.runtime.sendMessage({ type, ...payload })) as
-			| { ok?: boolean; state?: unknown }
+			| { ok?: boolean; state?: unknown; error?: string }
 			| undefined;
 		if (response?.ok && response.state) {
 			const parsed = QueueStateSchema.safeParse(response.state);
 			if (parsed.success) {
-				return parsed.data;
+				return { ok: true, state: parsed.data };
 			}
+			return { ok: false, state: null, error: fallbackError };
 		}
-	} catch {
-		// Background listener may not be active in standalone preview
+		return {
+			ok: false,
+			state: null,
+			error: sanitizeQueueError(response?.error, fallbackError),
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			state: null,
+			error: sanitizeQueueError(err instanceof Error ? err.message : undefined, fallbackError),
+		};
 	}
-	return null;
 }
 
 export function TabQueueView({
@@ -104,9 +182,14 @@ export function TabQueueView({
 }: TabQueueViewProps) {
 	const [internalState, setInternalState] = useState<QueueState>(() => QueueStateSchema.parse({}));
 	const [urlInput, setUrlInput] = useState("");
+	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 	const [toast, setToast] = useState<{ message: string; variant: "success" | "warning" } | null>(
 		null,
 	);
+	const [errorBanner, setErrorBanner] = useState<{
+		message: string;
+		retry: () => Promise<void>;
+	} | null>(null);
 
 	const state = controlledState ?? internalState;
 
@@ -114,9 +197,13 @@ export function TabQueueView({
 		if (controlledState) return;
 		let active = true;
 		const loadState = async () => {
-			const fromBg = await sendQueueMessage("QUEUE_GET_STATE");
-			if (fromBg) {
-				if (active) setInternalState(fromBg);
+			const fromBg = await sendQueueMessage(
+				"QUEUE_GET_STATE",
+				undefined,
+				"Could not load the tab queue from the background worker.",
+			);
+			if (fromBg.ok && fromBg.state) {
+				if (active) setInternalState(fromBg.state);
 				return;
 			}
 			const loaded = await localStore.getQueueState();
@@ -154,29 +241,45 @@ export function TabQueueView({
 	};
 
 	const handleAddUrls = async () => {
-		const urls = parseUrls(urlInput);
+		const { urls, invalidCount, duplicateCount } = parseUrls(urlInput);
 		if (urls.length === 0) {
-			setToast({ message: "Paste at least one valid http(s) URL.", variant: "warning" });
+			setToast({
+				message:
+					invalidCount > 0
+						? `No valid http(s) URLs found. Skipped ${invalidCount} invalid ${invalidCount === 1 ? "line" : "lines"}.`
+						: "Paste at least one valid http(s) URL.",
+				variant: "warning",
+			});
 			return;
 		}
 
-		const updated = await sendQueueMessage("QUEUE_ADD_URLS", { urls });
-		if (updated) {
-			const addedCount = Math.max(0, updated.items.length - state.items.length);
-			applyState(updated);
+		const result = await sendQueueMessage(
+			"QUEUE_ADD_URLS",
+			{ urls },
+			"Could not reach the background worker to add URLs to the queue.",
+		);
+		if (result.ok && result.state) {
+			const addedCount = Math.max(0, result.state.items.length - state.items.length);
+			const alreadyQueuedDuplicates = Math.max(0, urls.length - addedCount);
+			const totalDuplicates = duplicateCount + alreadyQueuedDuplicates;
+			setErrorBanner(null);
+			applyState(result.state);
 			if (addedCount === 0) {
-				setToast({ message: "All pasted URLs are already in the queue.", variant: "warning" });
+				setToast({
+					message: formatAddUrlsSummary(0, invalidCount, totalDuplicates),
+					variant: "warning",
+				});
 				return;
 			}
 			setUrlInput("");
 			setToast({
-				message: `Added ${addedCount} ${addedCount === 1 ? "job" : "jobs"} to queue.`,
+				message: formatAddUrlsSummary(addedCount, invalidCount, totalDuplicates),
 				variant: "success",
 			});
 			return;
 		}
 
-		if (controlledState && onQueueChange) {
+		if (result.unavailable && controlledState && onQueueChange) {
 			const existingUrls = new Set(state.items.map((item) => item.url));
 			const now = new Date().toISOString();
 			const newItems: QueueItem[] = urls
@@ -193,8 +296,14 @@ export function TabQueueView({
 					reason: "",
 					updatedAt: now,
 				}));
+			const alreadyQueuedDuplicates = Math.max(0, urls.length - newItems.length);
+			const totalDuplicates = duplicateCount + alreadyQueuedDuplicates;
+			setErrorBanner(null);
 			if (newItems.length === 0) {
-				setToast({ message: "All pasted URLs are already in the queue.", variant: "warning" });
+				setToast({
+					message: formatAddUrlsSummary(0, invalidCount, totalDuplicates),
+					variant: "warning",
+				});
 				return;
 			}
 			onQueueChange({
@@ -204,10 +313,16 @@ export function TabQueueView({
 			});
 			setUrlInput("");
 			setToast({
-				message: `Added ${newItems.length} ${newItems.length === 1 ? "job" : "jobs"} to queue.`,
+				message: formatAddUrlsSummary(newItems.length, invalidCount, totalDuplicates),
 				variant: "success",
 			});
+			return;
 		}
+
+		setErrorBanner({
+			message: result.error ?? "Could not reach the background worker to add URLs to the queue.",
+			retry: handleAddUrls,
+		});
 	};
 
 	const handleStart = async () => {
@@ -215,8 +330,20 @@ export function TabQueueView({
 			await onStart();
 			return;
 		}
-		const updated = await sendQueueMessage("QUEUE_START");
-		if (updated) applyState(updated);
+		const result = await sendQueueMessage(
+			"QUEUE_START",
+			undefined,
+			"Could not reach the background worker to start the queue.",
+		);
+		if (result.ok && result.state) {
+			setErrorBanner(null);
+			applyState(result.state);
+			return;
+		}
+		setErrorBanner({
+			message: result.error ?? "Could not reach the background worker to start the queue.",
+			retry: handleStart,
+		});
 	};
 
 	const handlePause = async () => {
@@ -224,8 +351,20 @@ export function TabQueueView({
 			await onPause();
 			return;
 		}
-		const updated = await sendQueueMessage("QUEUE_PAUSE");
-		if (updated) applyState(updated);
+		const result = await sendQueueMessage(
+			"QUEUE_PAUSE",
+			undefined,
+			"Could not reach the background worker to pause the queue.",
+		);
+		if (result.ok && result.state) {
+			setErrorBanner(null);
+			applyState(result.state);
+			return;
+		}
+		setErrorBanner({
+			message: result.error ?? "Could not reach the background worker to pause the queue.",
+			retry: handlePause,
+		});
 	};
 
 	const handleResume = async () => {
@@ -233,8 +372,20 @@ export function TabQueueView({
 			await onResume();
 			return;
 		}
-		const updated = await sendQueueMessage("QUEUE_RESUME");
-		if (updated) applyState(updated);
+		const result = await sendQueueMessage(
+			"QUEUE_RESUME",
+			undefined,
+			"Could not reach the background worker to resume the queue.",
+		);
+		if (result.ok && result.state) {
+			setErrorBanner(null);
+			applyState(result.state);
+			return;
+		}
+		setErrorBanner({
+			message: result.error ?? "Could not reach the background worker to resume the queue.",
+			retry: handleResume,
+		});
 	};
 
 	const handleClear = async () => {
@@ -242,25 +393,139 @@ export function TabQueueView({
 			await onClear();
 			return;
 		}
-		const updated = await sendQueueMessage("QUEUE_CLEAR");
-		if (updated) {
-			applyState(updated);
+		const result = await sendQueueMessage(
+			"QUEUE_CLEAR",
+			undefined,
+			"Could not reach the background worker to clear the queue.",
+		);
+		if (result.ok && result.state) {
+			setErrorBanner(null);
+			applyState(result.state);
 			setToast({ message: "Queue cleared.", variant: "success" });
+			return;
 		}
+		setErrorBanner({
+			message: result.error ?? "Could not reach the background worker to clear the queue.",
+			retry: handleClear,
+		});
+	};
+
+	const handleRetryItem = async (id: string) => {
+		const result = await sendQueueMessage(
+			"QUEUE_RETRY_ITEM",
+			{ itemId: id },
+			"Could not reach the background worker to retry this queue item.",
+		);
+		if (result.ok && result.state) {
+			setErrorBanner(null);
+			applyState(result.state);
+			return;
+		}
+		if (result.unavailable && controlledState && onQueueChange) {
+			setErrorBanner(null);
+			const now = new Date().toISOString();
+			onQueueChange({
+				...state,
+				status: state.status === "completed" ? "idle" : state.status,
+				items: state.items.map((item) =>
+					item.id === id
+						? { ...item, status: "pending", tabId: null, reason: "", updatedAt: now }
+						: item,
+				),
+			});
+			return;
+		}
+		setErrorBanner({
+			message: result.error ?? "Could not reach the background worker to retry this queue item.",
+			retry: () => handleRetryItem(id),
+		});
+	};
+
+	const handleSkipItem = async (id: string) => {
+		const result = await sendQueueMessage(
+			"QUEUE_SKIP_ITEM",
+			{ itemId: id },
+			"Could not reach the background worker to skip this queue item.",
+		);
+		if (result.ok && result.state) {
+			setErrorBanner(null);
+			applyState(result.state);
+			return;
+		}
+		if (result.unavailable && controlledState && onQueueChange) {
+			setErrorBanner(null);
+			const now = new Date().toISOString();
+			onQueueChange({
+				...state,
+				items: state.items.map((item) =>
+					item.id === id ? { ...item, status: "skipped", reason: "", updatedAt: now } : item,
+				),
+			});
+			return;
+		}
+		setErrorBanner({
+			message: result.error ?? "Could not reach the background worker to skip this queue item.",
+			retry: () => handleSkipItem(id),
+		});
+	};
+
+	const handleMarkSubmitted = async (id: string) => {
+		const result = await sendQueueMessage(
+			"QUEUE_MARK_SUBMITTED",
+			{ itemId: id },
+			"Could not reach the background worker to mark this queue item done.",
+		);
+		if (result.ok && result.state) {
+			setErrorBanner(null);
+			applyState(result.state);
+			return;
+		}
+		if (result.unavailable && controlledState && onQueueChange) {
+			setErrorBanner(null);
+			const now = new Date().toISOString();
+			onQueueChange({
+				...state,
+				items: state.items.map((item) =>
+					item.id === id ? { ...item, status: "submitted", reason: "", updatedAt: now } : item,
+				),
+			});
+			return;
+		}
+		setErrorBanner({
+			message:
+				result.error ?? "Could not reach the background worker to mark this queue item done.",
+			retry: () => handleMarkSubmitted(id),
+		});
+	};
+
+	const handleConfirmClear = async () => {
+		setConfirmClearOpen(false);
+		await handleClear();
 	};
 
 	const handleRemoveItem = async (id: string) => {
-		const updated = await sendQueueMessage("QUEUE_REMOVE_ITEM", { itemId: id });
-		if (updated) {
-			applyState(updated);
+		const result = await sendQueueMessage(
+			"QUEUE_REMOVE_ITEM",
+			{ itemId: id },
+			"Could not reach the background worker to remove this queue item.",
+		);
+		if (result.ok && result.state) {
+			setErrorBanner(null);
+			applyState(result.state);
 			return;
 		}
-		if (controlledState && onQueueChange) {
+		if (result.unavailable && controlledState && onQueueChange) {
+			setErrorBanner(null);
 			onQueueChange({
 				...state,
 				items: state.items.filter((item) => item.id !== id),
 			});
+			return;
 		}
+		setErrorBanner({
+			message: result.error ?? "Could not reach the background worker to remove this queue item.",
+			retry: () => handleRemoveItem(id),
+		});
 	};
 
 	const handleOpenTab = async (item: QueueItem) => {
@@ -297,6 +562,37 @@ export function TabQueueView({
 					</Badge>
 				}
 			/>
+
+			{errorBanner ? (
+				<div
+					role="alert"
+					aria-live="assertive"
+					className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-4 py-3 text-xs text-[var(--color-danger)]"
+				>
+					<div className="flex min-w-0 flex-1 items-center gap-2.5">
+						<CircleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+						<p className="min-w-0 flex-1 break-words font-medium">{errorBanner.message}</p>
+					</div>
+					<div className="flex shrink-0 items-center gap-2">
+						<Button
+							type="button"
+							variant="secondary"
+							size="sm"
+							onClick={() => void errorBanner.retry()}
+						>
+							Retry
+						</Button>
+						<button
+							type="button"
+							aria-label="Dismiss error"
+							onClick={() => setErrorBanner(null)}
+							className="inline-flex min-h-7 min-w-7 items-center justify-center rounded-[var(--radius-sm)] p-1 text-[var(--color-danger)] hover:opacity-75 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+						>
+							<X className="h-3.5 w-3.5" aria-hidden="true" />
+						</button>
+					</div>
+				</div>
+			) : null}
 
 			{toast ? (
 				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
@@ -376,7 +672,7 @@ export function TabQueueView({
 								size="sm"
 								disabled={!hasItems}
 								leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-								onClick={() => void handleClear()}
+								onClick={() => setConfirmClearOpen(true)}
 							>
 								Clear
 							</Button>
@@ -392,48 +688,109 @@ export function TabQueueView({
 					/>
 				) : (
 					<ul className="divide-y divide-border" aria-live="polite">
-						{state.items.map((item) => (
-							<li
-								key={item.id}
-								className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
-							>
-								<div className="min-w-0 flex-1 space-y-0.5">
-									<div className="flex flex-wrap items-center gap-2">
-										<span className="truncate text-sm font-medium text-ink">
-											{formatUrlLabel(item)}
-										</span>
-										<QueueStatusBadge status={item.status} />
+						{state.items.map((item) => {
+							const showRetry =
+								item.status === "needs_user_check" ||
+								item.status === "failed" ||
+								item.status === "skipped";
+							const showSkip = item.status === "needs_user_check" || item.status === "failed";
+							const showMarkDone =
+								item.status === "needs_user_check" ||
+								item.status === "failed" ||
+								item.status === "filled";
+							return (
+								<li
+									key={item.id}
+									className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+								>
+									<div className="min-w-0 flex-1 space-y-0.5">
+										<div className="flex flex-wrap items-center gap-2">
+											<span className="truncate text-sm font-medium text-ink">
+												{formatUrlLabel(item)}
+											</span>
+											<QueueStatusBadge status={item.status} />
+										</div>
+										<p className="truncate font-mono text-[11px] text-ink-muted">{item.url}</p>
+										{item.reason ? (
+											<p
+												className={
+													item.status === "failed"
+														? "text-xs text-[var(--color-danger)]"
+														: "text-xs text-[var(--color-warning)]"
+												}
+											>
+												{item.reason}
+											</p>
+										) : null}
 									</div>
-									<p className="truncate font-mono text-[11px] text-ink-muted">{item.url}</p>
-									{item.reason ? (
-										<p className="text-xs text-[var(--color-warning)]">{item.reason}</p>
-									) : null}
-								</div>
-								<div className="flex shrink-0 items-center gap-1.5">
-									<Button
-										type="button"
-										variant="secondary"
-										size="sm"
-										leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
-										onClick={() => void handleOpenTab(item)}
-									>
-										Open Tab
-									</Button>
-									<Button
-										type="button"
-										variant="ghost"
-										size="sm"
-										aria-label={`Remove ${formatUrlLabel(item)} from queue`}
-										onClick={() => void handleRemoveItem(item.id)}
-									>
-										<X className="h-3.5 w-3.5" />
-									</Button>
-								</div>
-							</li>
-						))}
+									<div className="flex shrink-0 flex-wrap items-center gap-1.5">
+										{showRetry ? (
+											<Button
+												type="button"
+												variant="secondary"
+												size="sm"
+												leftIcon={<RotateCw className="h-3.5 w-3.5" />}
+												onClick={() => void handleRetryItem(item.id)}
+											>
+												Retry
+											</Button>
+										) : null}
+										{showSkip ? (
+											<Button
+												type="button"
+												variant="secondary"
+												size="sm"
+												leftIcon={<SkipForward className="h-3.5 w-3.5" />}
+												onClick={() => void handleSkipItem(item.id)}
+											>
+												Skip
+											</Button>
+										) : null}
+										{showMarkDone ? (
+											<Button
+												type="button"
+												variant="secondary"
+												size="sm"
+												leftIcon={<Check className="h-3.5 w-3.5" />}
+												onClick={() => void handleMarkSubmitted(item.id)}
+											>
+												Mark Done
+											</Button>
+										) : null}
+										<Button
+											type="button"
+											variant="secondary"
+											size="sm"
+											leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
+											onClick={() => void handleOpenTab(item)}
+										>
+											Open Tab
+										</Button>
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											aria-label={`Remove ${formatUrlLabel(item)} from queue`}
+											onClick={() => void handleRemoveItem(item.id)}
+										>
+											<X className="h-3.5 w-3.5" />
+										</Button>
+									</div>
+								</li>
+							);
+						})}
 					</ul>
 				)}
 			</Card>
+
+			<ConfirmDialog
+				open={confirmClearOpen && hasItems}
+				title="Clear Tab Queue?"
+				message={`Remove all ${state.items.length} queued ${state.items.length === 1 ? "item" : "items"} from the Tab Queue? This action cannot be undone.`}
+				confirmLabel="Clear Queue"
+				onConfirm={() => void handleConfirmClear()}
+				onCancel={() => setConfirmClearOpen(false)}
+			/>
 		</div>
 	);
 }

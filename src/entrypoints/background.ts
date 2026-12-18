@@ -832,7 +832,22 @@ export async function handleIncrementDictionaryUsage(
 	return { ok: true, incrementedCount };
 }
 
-async function handleLogApplication(
+const PROTECTED_FROM_BOOKMARK_DOWNGRADE = new Set<ApplicationHistoryEntry["status"]>([
+	"filled",
+	"submitted",
+	"interview",
+	"offer",
+	"rejected",
+]);
+
+const POST_SUBMIT_STATUSES = new Set<ApplicationHistoryEntry["status"]>([
+	"submitted",
+	"interview",
+	"offer",
+	"rejected",
+]);
+
+export async function handleLogApplication(
 	message: LogApplicationMessage,
 ): Promise<{ ok: boolean; entry: ApplicationHistoryEntry }> {
 	const history = await localStore.getHistory();
@@ -851,6 +866,7 @@ async function handleLogApplication(
 		typeof message.matchScore === "number" && Number.isFinite(message.matchScore)
 			? Math.max(0, Math.min(100, Math.round(message.matchScore)))
 			: null;
+	const incomingStatus = message.status ?? "saved";
 
 	const dup = findDuplicateApplication(
 		{
@@ -866,12 +882,15 @@ async function handleLogApplication(
 		if (idx >= 0) {
 			const existing = history.entries[idx];
 			if (existing) {
-				const nextStatus =
-					existing.status === "submitted"
-						? "submitted"
-						: message.status === "archived" && existing.status !== "archived"
-							? existing.status
-							: message.status;
+				const shouldPreserveExisting =
+					(POST_SUBMIT_STATUSES.has(existing.status) &&
+						(incomingStatus === "saved" ||
+							incomingStatus === "filled" ||
+							incomingStatus === "archived")) ||
+					(PROTECTED_FROM_BOOKMARK_DOWNGRADE.has(existing.status) &&
+						(incomingStatus === "saved" || incomingStatus === "archived")) ||
+					(incomingStatus === "archived" && existing.status !== "archived");
+				const nextStatus = shouldPreserveExisting ? existing.status : incomingStatus;
 				const updated: ApplicationHistoryEntry = {
 					...existing,
 					company: message.company || existing.company,
@@ -899,7 +918,7 @@ async function handleLogApplication(
 		role: message.role,
 		atsPlatform,
 		resumeVariantId: message.resumeVariantId,
-		status: message.status,
+		status: incomingStatus,
 		createdAt: now,
 		updatedAt: now,
 		notes: "",
@@ -914,6 +933,7 @@ async function handleLogApplication(
 
 export async function handleUpdateApplicationStatus(
 	message: UpdateApplicationStatusMessage,
+	senderTabId?: number,
 ): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
 	const history = await localStore.getHistory();
 	const now = new Date().toISOString();
@@ -930,6 +950,13 @@ export async function handleUpdateApplicationStatus(
 	}
 
 	if (idx < 0) {
+		if (message.status === "submitted" && (typeof senderTabId === "number" || message.url)) {
+			try {
+				await queueOrchestrator.markItemSubmitted(senderTabId ?? "", message.url);
+			} catch {
+				// Best-effort queue reconciliation should not break status responses
+			}
+		}
 		return { ok: false, error: "No matching application entry found." };
 	}
 
@@ -946,6 +973,16 @@ export async function handleUpdateApplicationStatus(
 	};
 	history.entries[idx] = updated;
 	await localStore.setHistory(history);
+	if (message.status === "submitted") {
+		try {
+			await queueOrchestrator.markItemSubmitted(
+				senderTabId ?? "",
+				updated.rawUrl || updated.canonicalUrl || message.url,
+			);
+		} catch {
+			// Best-effort queue reconciliation should not break status responses
+		}
+	}
 	return { ok: true, entry: updated };
 }
 
@@ -1223,7 +1260,7 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "UPDATE_APPLICATION_STATUS": {
-					sendResponse(await handleUpdateApplicationStatus(message));
+					sendResponse(await handleUpdateApplicationStatus(message, sender.tab?.id));
 					break;
 				}
 				case "TEST_AI_CONNECTION": {
@@ -1260,6 +1297,21 @@ export function handleBackgroundMessage(
 				}
 				case "QUEUE_REMOVE_ITEM": {
 					sendResponse({ ok: true, state: await queueOrchestrator.removeItem(message.itemId) });
+					break;
+				}
+				case "QUEUE_RETRY_ITEM": {
+					sendResponse({ ok: true, state: await queueOrchestrator.retryItem(message.itemId) });
+					break;
+				}
+				case "QUEUE_SKIP_ITEM": {
+					sendResponse({ ok: true, state: await queueOrchestrator.skipItem(message.itemId) });
+					break;
+				}
+				case "QUEUE_MARK_SUBMITTED": {
+					sendResponse({
+						ok: true,
+						state: await queueOrchestrator.markItemSubmitted(message.itemId),
+					});
 					break;
 				}
 				case "QUEUE_GET_STATE": {
