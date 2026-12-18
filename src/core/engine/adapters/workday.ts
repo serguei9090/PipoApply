@@ -1,12 +1,17 @@
+import {
+	buildPlatformJobKey,
+	formatTenantName,
+	getDefaultCanonicalAliases,
+	slugifyCompany,
+} from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
-import {
-	type AtsAdapter,
-	CANONICAL_ALIASES,
-	type CanonicalFieldKey,
-	type DateSegment,
-	type FieldIdentity,
-	type PageMetadata,
+import type {
+	AtsAdapter,
+	CanonicalFieldKey,
+	DateSegment,
+	FieldIdentity,
+	PageMetadata,
 } from "./types";
 
 const WORKDAY_JD_SELECTORS = [
@@ -352,15 +357,6 @@ function collectAncestorContext(element: Element | null | undefined): {
 	return { tokens, section, repeaterIndex };
 }
 
-function formatTenantName(tenant: string): string {
-	if (!tenant) return "";
-	return tenant
-		.split(/[-_]+/)
-		.filter(Boolean)
-		.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-		.join(" ");
-}
-
 function parseWorkdayUrl(url: string): { tenant: string; jobId: string } {
 	try {
 		const parsed = new URL(url);
@@ -429,13 +425,6 @@ export const workdayAdapter: AtsAdapter = {
 			formatTenantName(tenant) ||
 			fallback.company;
 
-		const effectiveTenant =
-			tenant ||
-			company
-				.toLowerCase()
-				.replace(/[^a-z0-9]+/g, "-")
-				.replace(/^-|-$/g, "");
-
 		const jobDescription =
 			extractJobDescriptionBySelectors(doc, WORKDAY_JD_SELECTORS, { minLength: 30 }) ||
 			fallback.jobDescription;
@@ -443,7 +432,9 @@ export const workdayAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: jobId && effectiveTenant ? `workday:${effectiveTenant}/${jobId}` : "",
+			jobKey: buildPlatformJobKey("workday", tenant || slugifyCompany(company), jobId, {
+				requireTenant: true,
+			}),
 			jobDescription,
 		};
 	},
@@ -543,9 +534,7 @@ export const workdayAdapter: AtsAdapter = {
 		return resolveWorkdayDateSegment(field, element);
 	},
 
-	getCanonicalAliases(key: CanonicalFieldKey): string[] {
-		return CANONICAL_ALIASES[key] ?? [];
-	},
+	getCanonicalAliases: getDefaultCanonicalAliases,
 
 	isReactSelect(el: Element): boolean {
 		const automationId = el.getAttribute("data-automation-id") ?? "";
