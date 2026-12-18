@@ -4,9 +4,9 @@
 Provides the Master Candidate Profile editor covering personal information, work authorization, application defaults, work experience, education, and local-only EEO disclosures.
 
 ## Interface
-- `ProfileForm.tsx:ProfileForm` — `forwardRef` top-level profile editor with imperative save handle (`ProfileFormHandle`), dirty-state detection and reporting (`onDirtyChange`), external-update conflict banner, `beforeunload` navigation guard, sticky save/reset bar, structured save error handling (`formatSaveError`), and local persistence.
+- `ProfileForm.tsx:ProfileForm` — top-level profile editor with optional `ref` prop for its imperative save handle (`ProfileFormHandle`), dirty-state detection and reporting (`onDirtyChange`), external-update conflict banner, `beforeunload` navigation guard, sticky save/reset bar, structured save error handling (`formatSaveError`), and local persistence.
 - `ProfileForm.tsx:ProfileFormHandle` — imperative ref contract (`{ save: () => Promise<boolean> }`) used by parent shells such as `DashboardApp` to save before switching sections.
-- `ProfileForm.tsx:ProfileFormProps` — props contract (`profile`, `onSaved`, optional `onDirtyChange`).
+- `ProfileForm.tsx:ProfileFormProps` — props contract (`profile`, `onSaved`, optional `onDirtyChange`, optional `onImportResume`, optional `ref`).
 - `ExperienceList.tsx:ExperienceList` — dynamic list editor for `ExperienceEntry[]` (add, update, remove, current-role toggle, newline-delimited bullets).
 - `ExperienceList.tsx:ExperienceListProps` — props contract (`items`, `onChange`).
 - `ExperienceList.tsx:parseRawBullets` / `normalizeBullets` — helpers for parsing newline-delimited bullet input and trimming/removing empty bullets on save.
