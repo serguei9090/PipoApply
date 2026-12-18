@@ -18,11 +18,13 @@ import {
 	isComboboxElement,
 	isSubmitButtonElement,
 	readFieldValue,
+	resolveHighlightTarget,
 	scoreResumeAgainstJd,
 	setFieldHighlight,
 	setNativeValue,
 	shouldAutoLogApplication,
 	undoFillRun,
+	valuesMatchAfterFill,
 	watchForConfirmation,
 } from "../core/engine";
 import {
@@ -43,7 +45,12 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import { type DetectedField, ExtensionSettingsSchema, type FrameScanSummary } from "../core/schema";
+import {
+	type DetectedField,
+	ExtensionSettingsSchema,
+	type FieldKind,
+	type FrameScanSummary,
+} from "../core/schema";
 import { localStore } from "../core/storage";
 import { ContentOverlayController } from "./contentOverlay";
 
@@ -58,13 +65,29 @@ const DEFAULT_SHOW_OVERLAY = ExtensionSettingsSchema.parse({}).showOverlay;
 
 export { shouldAutoLogApplication };
 
+function sanitizeNumericInputValue(raw: string): string {
+	const trimmed = raw.trim();
+	const stripped = trimmed
+		.replace(/^(?:USD|EUR|GBP|CAD|AUD)\s*/i, "")
+		.replace(/\s*(?:USD|EUR|GBP|CAD|AUD)$/i, "")
+		.replace(/[$€£¥,\s]/g, "");
+	if (!stripped) return raw;
+	const parsed = Number(stripped);
+	return Number.isFinite(parsed) ? stripped : raw;
+}
+
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;
 	try {
 		const el = document.querySelector<HTMLElement>(selector);
 		if (!el) return false;
-		el.scrollIntoView({ behavior: "smooth", block: "center" });
-		el.focus({ preventScroll: true });
+		const target = resolveHighlightTarget(el) ?? el;
+		target.scrollIntoView({ behavior: "smooth", block: "center" });
+		const isHiddenFileInput =
+			el.tagName.toLowerCase() === "input" &&
+			(el as HTMLInputElement).type === "file" &&
+			target !== el;
+		(isHiddenFileInput ? target : el).focus({ preventScroll: true });
 		return true;
 	} catch {
 		return false;
@@ -92,16 +115,36 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 		);
 		if (!opt) return false;
 		setNativeValue(el, opt.value);
-		return true;
+		return el.value === opt.value;
 	}
-	if (el instanceof HTMLInputElement && (el.type === "radio" || el.type === "checkbox")) {
+	if (el instanceof HTMLInputElement && el.type === "checkbox") {
 		const target = value.trim().toLowerCase();
-		const group =
-			el.type === "radio" && el.name
-				? Array.from(document.querySelectorAll<HTMLInputElement>(`input[type="radio"]`)).filter(
-						(r) => r.name === el.name,
-					)
-				: [el];
+		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
+			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
+			if (el.checked !== shouldCheck) {
+				el.click();
+			}
+			return el.checked === shouldCheck;
+		}
+		const labelText =
+			(el.id
+				? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent
+				: el.closest("label")?.textContent) ?? el.value;
+		if (labelText.trim().toLowerCase() === target || el.value.toLowerCase() === target) {
+			if (!el.checked) {
+				el.click();
+			}
+			return el.checked;
+		}
+		return false;
+	}
+	if (el instanceof HTMLInputElement && el.type === "radio") {
+		const target = value.trim().toLowerCase();
+		const group = el.name
+			? Array.from(document.querySelectorAll<HTMLInputElement>(`input[type="radio"]`)).filter(
+					(r) => r.name === el.name,
+				)
+			: [el];
 		for (const input of group) {
 			const labelText =
 				(input.id
@@ -109,14 +152,30 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 					: input.closest("label")?.textContent) ?? input.value;
 			if (labelText.trim().toLowerCase() === target || input.value.toLowerCase() === target) {
 				input.click();
-				return true;
+				return input.checked;
 			}
 		}
 		return false;
 	}
 	if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-		setNativeValue(el, value);
-		return true;
+		const inputType = el instanceof HTMLInputElement ? (el.type || "text").toLowerCase() : "";
+		const kind: FieldKind =
+			el instanceof HTMLTextAreaElement
+				? "textarea"
+				: inputType === "number"
+					? "number"
+					: inputType === "date"
+						? "date"
+						: inputType === "tel"
+							? "tel"
+							: inputType === "url"
+								? "url"
+								: inputType === "email"
+									? "email"
+									: "text";
+		const valueToSet = kind === "number" ? sanitizeNumericInputValue(value) : value;
+		setNativeValue(el, valueToSet);
+		return valuesMatchAfterFill(valueToSet, el.value, kind);
 	}
 	return false;
 }
@@ -137,7 +196,7 @@ export function initContentScript(): void {
 	let currentFrameId = 0;
 	let lastKnownCompany = "";
 	let scanPushTimer: number | null = null;
-	let pendingEditedFieldId: string | undefined;
+	const pendingEditedFieldIds = new Set<string>();
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
 	const sessionAnswerTracker = createSessionAnswerTracker();
 	const stepContinuation = createStepContinuationController<FillFrameMessage>();
@@ -160,7 +219,11 @@ export function initContentScript(): void {
 			overlay.setEnabled(false);
 			return;
 		}
-		if (overlayDismissed || summary.fields.length === 0) return;
+		if (summary.fields.length === 0) {
+			overlay.hide();
+			return;
+		}
+		if (overlayDismissed) return;
 		const filledCount = summary.fields.filter((f) => f.filled).length;
 		const attention = getAttentionSummary(summary.fields);
 		overlay.updateFillStatus(
@@ -217,7 +280,8 @@ export function initContentScript(): void {
 		targetEl?: EventTarget | null,
 		deferRefresh = false,
 	): void => {
-		pendingEditedFieldId = field.fieldId;
+		pendingEditedFieldIds.delete(field.fieldId);
+		pendingEditedFieldIds.add(field.fieldId);
 		const element = targetEl instanceof Element ? targetEl : null;
 		const liveValue = readLiveValueForField(field, element);
 		sessionAnswerTracker.recordEdit(field, liveValue, {
@@ -418,13 +482,58 @@ export function initContentScript(): void {
 	});
 	overlay.setEnabled(false);
 
-	const pushScanToSidePanel = (frameId = currentFrameId, tabId?: number) => {
-		if (isFilling) return;
-		const editedFieldId = pendingEditedFieldId;
-		pendingEditedFieldId = undefined;
+	const findComboboxForOption = (optionEl: HTMLElement): HTMLElement | null => {
+		const listbox = optionEl.closest<HTMLElement>('[role="listbox"]');
+		const listboxId = listbox?.getAttribute("id")?.trim();
+		if (listboxId) {
+			const comboboxes = Array.from(
+				document.querySelectorAll<HTMLElement>(
+					'[role="combobox"], button[aria-haspopup="listbox"]',
+				),
+			);
+			const controlled = comboboxes.find((cb) => {
+				const ids = [
+					...(cb.getAttribute("aria-controls")?.split(/\s+/) ?? []),
+					...(cb.getAttribute("aria-owns")?.split(/\s+/) ?? []),
+				];
+				return ids.includes(listboxId);
+			});
+			if (controlled) return controlled;
+		}
 
-		if (editedFieldId) {
-			const editedField = lastScannedFields.find((f) => f.fieldId === editedFieldId);
+		const inlineContainer = optionEl.parentElement?.closest(
+			".select__container, .select-shell, .select, .field",
+		);
+		const inlineCombo = inlineContainer?.querySelector<HTMLElement>(
+			'[role="combobox"], button[aria-haspopup="listbox"]',
+		);
+		if (inlineCombo) return inlineCombo;
+
+		const labelledByIds = listbox?.getAttribute("aria-labelledby")?.split(/\s+/).filter(Boolean);
+		if (labelledByIds && labelledByIds.length > 0) {
+			for (const lblId of labelledByIds) {
+				const labelEl = document.getElementById(lblId);
+				const forId = labelEl?.getAttribute("for");
+				if (forId) {
+					const target = document.getElementById(forId);
+					if (target instanceof HTMLElement) return target;
+				}
+			}
+		}
+
+		return document.querySelector<HTMLElement>(
+			'[role="combobox"][aria-expanded="true"], button[aria-haspopup="listbox"][aria-expanded="true"]',
+		);
+	};
+
+	const pushScanToSidePanel = (frameId = currentFrameId, tabId?: number) => {
+		if (isFilling || typeof window === "undefined" || typeof document === "undefined") return;
+		const editedFieldIds = Array.from(pendingEditedFieldIds);
+		pendingEditedFieldIds.clear();
+		const editedFieldId = editedFieldIds[editedFieldIds.length - 1];
+
+		for (const queuedId of editedFieldIds) {
+			const editedField = lastScannedFields.find((f) => f.fieldId === queuedId);
 			if (editedField) {
 				const key = getFieldMetadataKey(editedField);
 				const existing = fieldMetadataByKey.get(key);
@@ -465,6 +574,7 @@ export function initContentScript(): void {
 	};
 
 	const schedulePushScan = (event?: Event) => {
+		if (typeof window === "undefined" || typeof document === "undefined") return;
 		if (!isFilling && event && event.isTrusted) {
 			if (event.type === "input" || event.type === "change") {
 				clearFieldHighlightForElement(event.target);
@@ -476,11 +586,19 @@ export function initContentScript(): void {
 				if (isSubmitButtonElement(event.target)) {
 					flushAutoSaveAnswers();
 				}
+				const optionEl = event.target.closest<HTMLElement>('[role="option"], .select__option');
 				const yesnoGroup = event.target.closest(
 					'.ashby-application-form-input-yesno, [class*="yesno"]',
 				);
 				const yesnoInput = yesnoGroup?.querySelector<HTMLInputElement>('input[type="checkbox"]');
-				if (yesnoInput) {
+				if (optionEl) {
+					const comboboxEl = findComboboxForOption(optionEl);
+					if (comboboxEl) {
+						clearFieldHighlightForElement(comboboxEl);
+						const field = findFieldForElement(comboboxEl);
+						if (field) trackUserFieldEdit(field, comboboxEl, true);
+					}
+				} else if (yesnoInput) {
 					clearFieldHighlightForElement(yesnoGroup);
 					const field = findFieldForElement(yesnoInput);
 					if (field) trackUserFieldEdit(field, yesnoInput, true);
@@ -523,6 +641,7 @@ export function initContentScript(): void {
 	// Multi-step SPA mutation watcher (e.g. Workday step transitions without URL reload)
 	if (document.body) {
 		createMutationWatcher(document.body, (event) => {
+			if (typeof window === "undefined" || typeof document === "undefined") return;
 			schedulePushScan();
 			const gate = detectCaptchaOrLoginWall(document);
 			const nextRequest = stepContinuation.shouldContinue({
@@ -567,7 +686,7 @@ export function initContentScript(): void {
 	// Passive confirmation detector: upgrades filled -> submitted on explicit confirmation signals
 	const stopConfirmationWatcher = watchForConfirmation(
 		document,
-		() => window.location.href,
+		() => (typeof window !== "undefined" && window.location ? window.location.href : ""),
 		() => {
 			stepContinuation.pause();
 			flushAutoSaveAnswers();
@@ -632,7 +751,7 @@ export function initContentScript(): void {
 			const preScan = distillDom(document, window.location.href, frameId);
 			lastScannedFields = preScan.fields;
 
-			if (preScan.hasCaptcha || preScan.hasLoginWall) {
+			if (!message.ignoreGate && (preScan.hasCaptcha || preScan.hasLoginWall)) {
 				const attention = getAttentionSummary(preScan.fields);
 				syncOverlayFromSummary(preScan);
 				stepContinuation.pause();
@@ -962,21 +1081,47 @@ export function initContentScript(): void {
 			case "FILL_SINGLE_FIELD": {
 				const single = message as FillSingleFieldMessage;
 				void fillSingleField(single.selector, single.value).then((ok) => {
-					if (ok && (single.fillSource === "ai" || single.needsReview)) {
-						const needsReview = single.needsReview ?? single.fillSource === "ai";
+					if (ok) {
 						const key = single.selector || single.fieldId || "";
-						if (key) {
-							fieldMetadataByKey.set(key, {
-								fillSource: single.fillSource ?? "ai",
-								matchTier: null,
-								matchConfidence: null,
-								needsReview,
-								reviewStatus: needsReview ? "pending" : "none",
-								valueApplied: single.value,
-							});
-						}
-						if (needsReview) {
-							setFieldHighlight(document, single.selector, "review");
+						if (single.fillSource === "ai" || single.needsReview) {
+							const needsReview = single.needsReview ?? single.fillSource === "ai";
+							if (key) {
+								fieldMetadataByKey.set(key, {
+									fillSource: single.fillSource ?? "ai",
+									matchTier: null,
+									matchConfidence: null,
+									needsReview,
+									reviewStatus: needsReview ? "pending" : "none",
+									valueApplied: single.value,
+								});
+							}
+							if (needsReview) {
+								setFieldHighlight(document, single.selector, "review");
+							} else {
+								try {
+									clearFieldHighlightForElement(document.querySelector(single.selector));
+								} catch {
+									// Ignore invalid selector
+								}
+							}
+						} else {
+							if (key) {
+								const existing = fieldMetadataByKey.get(key);
+								if (existing) {
+									fieldMetadataByKey.set(key, {
+										...existing,
+										fillSource: single.fillSource ?? "manual",
+										needsReview: false,
+										reviewStatus: "confirmed",
+										valueApplied: single.value,
+									});
+								}
+							}
+							try {
+								clearFieldHighlightForElement(document.querySelector(single.selector));
+							} catch {
+								// Ignore invalid selector
+							}
 						}
 					}
 					pushScanToSidePanel();
