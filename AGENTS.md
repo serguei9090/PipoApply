@@ -51,6 +51,14 @@ bun run check:docs
 - `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.js` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.
 - `bun run check:docs` — Runs `node scripts/check-egm-docs.cjs` to verify EGM v0.2.0 headings, relative Markdown links, non-barrel source file coverage, and exported symbol coverage across `src/` and `scripts/`.
 
+## Branch Protection (`main`)
+
+The `main` branch is protected by a versioned GitHub ruleset ([`.github/rulesets/main-branch-protection.json`](./.github/rulesets/main-branch-protection.json)):
+
+- All changes to `main` must land through pull requests — direct pushes, force pushes, and branch deletion are blocked.
+- Pull request branches must be up to date with `main` (`strict_required_status_checks_policy: true`) and pass all four required GitHub Actions CI checks (`typecheck`, `test`, `build-extension`, and `docs-check`) before merge.
+- Do not rename the four job `name:` values in `.github/workflows/ci.yml` without updating `.github/rulesets/main-branch-protection.json` and re-applying the ruleset; see [`.github/workflows/README.md`](./.github/workflows/README.md) for the administrator `gh api` apply and verification runbook.
+
 ## Formatting (`biome.json`)
 
 Code formatting, import organization, and recommended lint rules are configured in [`biome.json`](./biome.json):
