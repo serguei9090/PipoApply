@@ -69,6 +69,48 @@ describe("localStore", () => {
 		expect(loaded.personal.firstName).toBe("Ada");
 		expect(loaded.personal.email).toBe("ada@example.com");
 	});
+
+	it("loads existing v2 profiles with defaults for new fields and migrates Hispanic or Latino into hispanicLatino", async () => {
+		const backend = createMemoryStorageBackend({
+			profile: {
+				schemaVersion: SCHEMA_VERSION,
+				onboardingCompleted: true,
+				personal: {
+					firstName: "Elena",
+					lastName: "Rojas",
+					email: "elena@example.com",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+				eeo: {
+					gender: "Female",
+					raceEthnicity: "Hispanic or Latino",
+				},
+			},
+		});
+		const store = createLocalStore(backend);
+
+		const loaded = await store.getProfile();
+		expect(loaded.schemaVersion).toBe(SCHEMA_VERSION);
+		expect(loaded.personal.streetAddress).toBe("");
+		expect(loaded.personal.pronouns).toBe("");
+		expect(loaded.personal.phoneCountryCode).toBe("");
+		expect(loaded.workAuthorization.authorizedInUS).toBe(true);
+		expect(loaded.workAuthorization.authorizedCountries).toEqual([]);
+		expect(loaded.skills).toEqual([]);
+		expect(loaded.eeo.hispanicLatino).toBe("Yes");
+		expect(loaded.eeo.raceEthnicity).toBe("");
+
+		const persisted = await backend.get("profile");
+		const persistedProfile = persisted.profile as {
+			eeo?: { hispanicLatino?: string; raceEthnicity?: string };
+		};
+		expect(persistedProfile.eeo?.hispanicLatino).toBe("Yes");
+		expect(persistedProfile.eeo?.raceEthnicity).toBe("");
+	});
 });
 
 describe("blobVault & base64 chunking", () => {

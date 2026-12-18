@@ -50,6 +50,7 @@ import type {
 	DictionaryEntry,
 	ExtensionSettings,
 	FrameScanSummary,
+	GateSeverity,
 } from "../core/schema";
 import { blobVault, localStore } from "../core/storage";
 import {
@@ -393,7 +394,20 @@ function scoreFrameSummary(summary: FrameScanSummary): number {
 	return score;
 }
 
-function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
+const GATE_SEVERITY_RANK: Record<GateSeverity, number> = {
+	none: 0,
+	advisory: 1,
+	blocking: 2,
+};
+
+function resolveEffectiveGateSeverity(summary: FrameScanSummary): GateSeverity {
+	if (summary.gateSeverity === "blocking" || summary.hasCaptcha || summary.hasLoginWall) {
+		return "blocking";
+	}
+	return summary.gateSeverity ?? "none";
+}
+
+export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
 	if (summaries.length === 0) return null;
 
 	const sorted = [...summaries].sort((a, b) => scoreFrameSummary(b) - scoreFrameSummary(a));
@@ -402,6 +416,18 @@ function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null 
 
 	const topFrame = summaries.find((s) => s.frameId === 0);
 	if (winner.frameId !== 0 && topFrame) {
+		const mergedHasCaptcha = winner.hasCaptcha || topFrame.hasCaptcha;
+		const mergedHasLoginWall = winner.hasLoginWall || topFrame.hasLoginWall;
+		const winnerSeverity = resolveEffectiveGateSeverity(winner);
+		const topSeverity = resolveEffectiveGateSeverity(topFrame);
+		const mergedSeverity: GateSeverity =
+			mergedHasCaptcha || mergedHasLoginWall
+				? "blocking"
+				: GATE_SEVERITY_RANK[topSeverity] > GATE_SEVERITY_RANK[winnerSeverity]
+					? topSeverity
+					: winnerSeverity;
+		const mergedGateReasons = Array.from(new Set([...winner.gateReasons, ...topFrame.gateReasons]));
+
 		return {
 			...winner,
 			company:
@@ -409,6 +435,10 @@ function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null 
 			role: isGenericLabel(winner.role) && topFrame.role ? topFrame.role : winner.role,
 			jobKey: winner.jobKey || topFrame.jobKey,
 			jobDescription: winner.jobDescription || topFrame.jobDescription,
+			hasCaptcha: mergedHasCaptcha,
+			hasLoginWall: mergedHasLoginWall,
+			gateSeverity: mergedSeverity,
+			gateReasons: mergedGateReasons,
 		};
 	}
 
@@ -433,6 +463,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 				hasFileInput: false,
 				hasCaptcha: false,
 				hasLoginWall: false,
+				gateSeverity: "none",
 				gateReasons: [],
 				fields: [],
 			},
@@ -485,6 +516,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 			hasFileInput: false,
 			hasCaptcha: false,
 			hasLoginWall: false,
+			gateSeverity: "none",
 			gateReasons: [],
 			fields: [],
 		},

@@ -326,6 +326,64 @@ describe("comboboxFiller readback & fallback Enter", () => {
 		expect(passRes.status).toBe("filled");
 		expect(passRes.matchedText).toBe("Remote");
 	});
+
+	test("returns needs_manual and dispatches bubbling focusout when option click is ignored and input retains typed query", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acmegames/jobs/9007" });
+		win.document.write(`
+			<html><body>
+				<div class="select__container" id="combo-wrap">
+					<div class="select__control">
+						<div class="select__placeholder">Select...</div>
+						<input id="rs-ignored" class="select__input" role="combobox" aria-expanded="true" aria-controls="rs-ignored-list" />
+					</div>
+					<div id="rs-ignored-list" role="listbox">
+						<div role="option" class="select__option">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const wrap = doc.getElementById("combo-wrap") as HTMLElement;
+		const input = doc.getElementById("rs-ignored") as HTMLInputElement;
+
+		let bubbledFocusOut = 0;
+		wrap.addEventListener("focusout", () => {
+			bubbledFocusOut += 1;
+		});
+
+		const res = await fillCombobox(input, "United States", { timeoutMs: 100 });
+		expect(res.status).toBe("needs_manual");
+		expect(res.matchedText).toBeNull();
+		expect(bubbledFocusOut).toBeGreaterThanOrEqual(1);
+	});
+
+	test("accepts comboboxes that update inputEl.value directly to bestText without a single-value node", async () => {
+		const win = new Window({ url: "https://jobs.ashbyhq.com/novalabs/uuid-456/application" });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="direct-combo" role="combobox" aria-controls="direct-list" />
+					<div id="direct-list" role="listbox">
+						<div role="option" id="opt-miami">Miami, Florida, United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("direct-combo") as HTMLInputElement;
+		const opt = doc.getElementById("opt-miami") as HTMLElement;
+
+		opt.addEventListener("click", () => {
+			input.value = "Miami, Florida, United States";
+		});
+
+		const res = await fillCombobox(input, "Miami, FL", {
+			timeoutMs: 100,
+			preferFirstMatch: true,
+		});
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("Miami, Florida, United States");
+	});
 });
 
 describe("post-fill distillDom audit & CAPTCHA detection", () => {
@@ -367,6 +425,75 @@ describe("post-fill distillDom audit & CAPTCHA detection", () => {
 		expect(result.missingFields.map((f) => f.id)).toContain("first_name");
 		expect(result.hasCaptcha).toBe(true);
 		expect(result.completionStatus).toBe("blocked_captcha");
+	});
+
+	test("downgrades required phone field reverted to non-empty '+1 ' prefix and includes it in missingFields", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9008";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="phone">Phone *</label>
+					<input id="phone" name="phone" type="tel" required />
+
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const phone = doc.getElementById("phone") as HTMLInputElement;
+		const email = doc.getElementById("email") as HTMLInputElement;
+
+		// Simulate a later form validation hook reverting phone to just "+1 "
+		email.addEventListener("blur", () => {
+			phone.value = "+1 ";
+		});
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		const phoneOutcome = result.outcomes.find((o) => o.label.includes("Phone"));
+		expect(phoneOutcome?.status).toBe("needs_manual");
+		expect(phoneOutcome?.valueApplied).toBeUndefined();
+		expect(result.filledCount).toBe(1);
+		expect(result.missingFields.map((f) => f.id)).toContain("phone");
+		expect(result.completionStatus).toBe("partial");
+	});
+
+	test("sanitizes formatted salary '$150,000' before writing to <input type='number'>", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9009";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="salary">Desired Salary *</label>
+					<input id="salary" name="salary" type="number" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const salaryInput = doc.getElementById("salary") as HTMLInputElement;
+
+		const result = await fillForm(doc, url, {
+			profile: CandidateProfileSchema.parse({
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+					salaryExpectation: "$150,000",
+				},
+			}),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(salaryInput.value).toBe("150000");
+		expect(result.filledCount).toBe(1);
+		expect(result.outcomes[0]?.status).toBe("filled");
+		expect(result.outcomes[0]?.valueApplied).toBe("150000");
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
 	});
 });
 

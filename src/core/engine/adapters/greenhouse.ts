@@ -28,6 +28,8 @@ const GREENHOUSE_ID_MAP: Record<string, CanonicalFieldKey> = {
 	"candidate-location": "location",
 	candidate_location: "location",
 	job_application_gender: "gender",
+	job_application_hispanic_ethnicity: "hispanicLatino",
+	hispanic_ethnicity: "hispanicLatino",
 	job_application_race: "raceEthnicity",
 	job_application_veteran_status: "veteranStatus",
 	job_application_disability_status: "disabilityStatus",

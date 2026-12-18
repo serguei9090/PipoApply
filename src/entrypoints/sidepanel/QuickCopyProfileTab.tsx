@@ -100,8 +100,15 @@ export function QuickCopyProfileTab({
 		{ key: "personal.firstName", label: "First Name", value: personal.firstName },
 		{ key: "personal.lastName", label: "Last Name", value: personal.lastName },
 		{ key: "personal.preferredName", label: "Preferred Name", value: personal.preferredName },
+		{ key: "personal.pronouns", label: "Pronouns", value: personal.pronouns },
 		{ key: "personal.email", label: "Email", value: personal.email },
+		{
+			key: "personal.phoneCountryCode",
+			label: "Phone Country Code",
+			value: personal.phoneCountryCode,
+		},
 		{ key: "personal.phone", label: "Phone", value: personal.phone },
+		{ key: "personal.streetAddress", label: "Street Address", value: personal.streetAddress },
 		{ key: "personal.location", label: "Location", value: location },
 		{ key: "personal.city", label: "City", value: personal.city },
 		{ key: "personal.state", label: "State", value: personal.state },
@@ -113,11 +120,21 @@ export function QuickCopyProfileTab({
 		{ key: "personal.websiteUrl", label: "Website", value: personal.websiteUrl },
 	].filter((row) => row.value.trim().length > 0);
 
+	const authorizedCountriesValue = (workAuthorization.authorizedCountries ?? [])
+		.map((country) => country.trim())
+		.filter(Boolean)
+		.join(", ");
+
 	const workAuthRows: CopyRowItem[] = [
 		{
 			key: "workAuth.authorizedInUS",
 			label: "Authorized in US",
 			value: formatBooleanAnswer(workAuthorization.authorizedInUS),
+		},
+		{
+			key: "workAuth.authorizedCountries",
+			label: "Authorized Countries",
+			value: authorizedCountriesValue,
 		},
 		{
 			key: "workAuth.requiresSponsorship",
@@ -143,7 +160,16 @@ export function QuickCopyProfileTab({
 		},
 	].filter((row) => row.value.trim().length > 0);
 
-	const skills = (activeVariant?.skills ?? []).map((s) => s.trim()).filter(Boolean);
+	const seenSkills = new Set<string>();
+	const skills: string[] = [];
+	for (const rawSkill of [...(profile.skills ?? []), ...(activeVariant?.skills ?? [])]) {
+		const trimmed = rawSkill.trim();
+		if (!trimmed) continue;
+		const normalizedKey = trimmed.toLowerCase();
+		if (seenSkills.has(normalizedKey)) continue;
+		seenSkills.add(normalizedKey);
+		skills.push(trimmed);
+	}
 
 	const hasAnyContent =
 		personalRows.length > 0 ||
