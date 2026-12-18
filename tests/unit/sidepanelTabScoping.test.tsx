@@ -18,7 +18,7 @@ import {
 	FrameScanSummarySchema,
 	HistoryStoreSchema,
 } from "../../src/core/schema";
-import { localStore } from "../../src/core/storage";
+import { STORAGE_KEYS, localStore } from "../../src/core/storage";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 
 type RuntimeMessageListener = (
@@ -32,6 +32,10 @@ type TabUpdatedListener = (
 	tabId: number,
 	changeInfo: { status?: string; url?: string },
 	tab: chrome.tabs.Tab,
+) => void;
+type StorageChangedListener = (
+	changes: Record<string, chrome.storage.StorageChange>,
+	areaName: string,
 ) => void;
 
 function makeField(overrides: Partial<DetectedField> = {}): DetectedField {
@@ -98,9 +102,13 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 	let runtimeListeners: Set<RuntimeMessageListener>;
 	let tabActivatedListeners: Set<TabActivatedListener>;
 	let tabUpdatedListeners: Set<TabUpdatedListener>;
+	let storageChangedListeners: Set<StorageChangedListener>;
 	let customSendMessage: ((message: PipoMessage) => Promise<unknown>) | null;
 	let loadProfileCalls: number;
+	let loadDictionaryCalls: number;
 	let loadHistoryCalls: number;
+	let loadSettingsCalls: number;
+	let currentSettings: ReturnType<typeof ExtensionSettingsSchema.parse>;
 
 	const originalGlobals = {
 		window: globalThis.window,
@@ -130,9 +138,13 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		runtimeListeners = new Set();
 		tabActivatedListeners = new Set();
 		tabUpdatedListeners = new Set();
+		storageChangedListeners = new Set();
 		customSendMessage = null;
 		loadProfileCalls = 0;
+		loadDictionaryCalls = 0;
 		loadHistoryCalls = 0;
+		loadSettingsCalls = 0;
+		currentSettings = ExtensionSettingsSchema.parse({});
 
 		const tabAUrl = "https://boards.greenhouse.io/alpha/jobs/101";
 		const tabBUrl = "https://boards.greenhouse.io/beta/jobs/202";
@@ -163,7 +175,6 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			],
 		]);
 
-		const noop = () => {};
 		Object.assign(globalThis, {
 			window: happyWindow,
 			document: happyWindow.document,
@@ -191,7 +202,10 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 					contains: async () => true,
 				},
 				storage: {
-					onChanged: { addListener: noop, removeListener: noop },
+					onChanged: {
+						addListener: (fn: StorageChangedListener) => storageChangedListeners.add(fn),
+						removeListener: (fn: StorageChangedListener) => storageChangedListeners.delete(fn),
+					},
 				},
 				runtime: {
 					id: "test-extension-id",
@@ -262,8 +276,14 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			loadProfileCalls += 1;
 			return profile;
 		};
-		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
-		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+		localStore.getDictionary = async () => {
+			loadDictionaryCalls += 1;
+			return DictionaryStoreSchema.parse({});
+		};
+		localStore.getSettings = async () => {
+			loadSettingsCalls += 1;
+			return currentSettings;
+		};
 		localStore.getHistory = async () => {
 			loadHistoryCalls += 1;
 			return HistoryStoreSchema.parse({ entries: [] });
@@ -318,6 +338,18 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		await act(async () => {
 			for (const listener of tabActivatedListeners) {
 				listener({ tabId: nextTabId, windowId: 1 });
+			}
+		});
+		await flushMicrotasks();
+	}
+
+	async function emitStorageChanged(
+		changes: Record<string, chrome.storage.StorageChange>,
+		areaName: string,
+	) {
+		await act(async () => {
+			for (const listener of storageChangedListeners) {
+				listener(changes, areaName);
 			}
 		});
 		await flushMicrotasks();
@@ -793,6 +825,104 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		);
 		expect(container.querySelector('[role="progressbar"]')).toBeNull();
 		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+	});
+
+	it("ignores chrome.storage.session and unrelated local storage keys with zero store reads", async () => {
+		await mountSidePanel();
+
+		const initialProfile = loadProfileCalls;
+		const initialDictionary = loadDictionaryCalls;
+		const initialHistory = loadHistoryCalls;
+		const initialSettings = loadSettingsCalls;
+
+		// Session storage writes (e.g. elected frame updates, tab cleanup)
+		await emitStorageChanged(
+			{
+				pipoapply_elected_frames: { oldValue: {}, newValue: { "101": { frameId: 0 } } },
+				[STORAGE_KEYS.profile]: { oldValue: null, newValue: {} },
+			},
+			"session",
+		);
+
+		// Unrelated local storage keys (queueState, quarantine snapshots)
+		await emitStorageChanged(
+			{
+				[STORAGE_KEYS.queueState]: { oldValue: null, newValue: { status: "running" } },
+				"quarantine:profile": { oldValue: null, newValue: {} },
+			},
+			"local",
+		);
+
+		expect(loadProfileCalls).toBe(initialProfile);
+		expect(loadDictionaryCalls).toBe(initialDictionary);
+		expect(loadHistoryCalls).toBe(initialHistory);
+		expect(loadSettingsCalls).toBe(initialSettings);
+	});
+
+	it("reloads only matching stores on single-key and multi-key local storage events and updates document theme on settings change", async () => {
+		await mountSidePanel();
+
+		const resetCounts = () => {
+			loadProfileCalls = 0;
+			loadDictionaryCalls = 0;
+			loadHistoryCalls = 0;
+			loadSettingsCalls = 0;
+		};
+
+		// Single-key: profile
+		resetCounts();
+		await emitStorageChanged({ [STORAGE_KEYS.profile]: { oldValue: null, newValue: {} } }, "local");
+		expect(loadProfileCalls).toBe(1);
+		expect(loadDictionaryCalls).toBe(0);
+		expect(loadHistoryCalls).toBe(0);
+		expect(loadSettingsCalls).toBe(0);
+
+		// Single-key: dictionary
+		resetCounts();
+		await emitStorageChanged(
+			{ [STORAGE_KEYS.dictionary]: { oldValue: null, newValue: {} } },
+			"local",
+		);
+		expect(loadProfileCalls).toBe(0);
+		expect(loadDictionaryCalls).toBe(1);
+		expect(loadHistoryCalls).toBe(0);
+		expect(loadSettingsCalls).toBe(0);
+
+		// Single-key: history
+		resetCounts();
+		await emitStorageChanged({ [STORAGE_KEYS.history]: { oldValue: null, newValue: {} } }, "local");
+		expect(loadProfileCalls).toBe(0);
+		expect(loadDictionaryCalls).toBe(0);
+		expect(loadHistoryCalls).toBe(1);
+		expect(loadSettingsCalls).toBe(0);
+
+		// Single-key: settings (also applies document theme)
+		resetCounts();
+		currentSettings = ExtensionSettingsSchema.parse({ theme: "dark" });
+		await emitStorageChanged(
+			{ [STORAGE_KEYS.settings]: { oldValue: { theme: "light" }, newValue: { theme: "dark" } } },
+			"local",
+		);
+		expect(loadProfileCalls).toBe(0);
+		expect(loadDictionaryCalls).toBe(0);
+		expect(loadHistoryCalls).toBe(0);
+		expect(loadSettingsCalls).toBe(1);
+		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+		// Multi-key: profile + history (plus unrelated queueState)
+		resetCounts();
+		await emitStorageChanged(
+			{
+				[STORAGE_KEYS.profile]: { oldValue: null, newValue: {} },
+				[STORAGE_KEYS.history]: { oldValue: null, newValue: {} },
+				[STORAGE_KEYS.queueState]: { oldValue: null, newValue: {} },
+			},
+			"local",
+		);
+		expect(loadProfileCalls).toBe(1);
+		expect(loadDictionaryCalls).toBe(0);
+		expect(loadHistoryCalls).toBe(1);
+		expect(loadSettingsCalls).toBe(0);
 	});
 });
 
