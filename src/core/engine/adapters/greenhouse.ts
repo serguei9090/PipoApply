@@ -73,14 +73,14 @@ export const greenhouseAdapter: AtsAdapter = {
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
 		const idKey = GREENHOUSE_ID_MAP[field.id.toLowerCase()];
-		if (idKey) return idKey;
+		if (idKey && (idKey !== "resumeFile" || field.kind === "file")) return idKey;
 
 		const nameClean = field.name
 			.replace(/^job_application\[/, "")
 			.replace(/\]$/, "")
 			.toLowerCase();
 		const nameKey = GREENHOUSE_ID_MAP[nameClean];
-		if (nameKey) return nameKey;
+		if (nameKey && (nameKey !== "resumeFile" || field.kind === "file")) return nameKey;
 
 		return resolveGenericCanonicalKey(field);
 	},

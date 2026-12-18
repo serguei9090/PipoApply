@@ -294,9 +294,9 @@ function setInputValueSilently(input: HTMLInputElement, value: string): void {
 }
 
 const SINGLE_VALUE_SELECTOR =
-	'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], .ant-select-selection-item';
+	'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], .ant-select-selection-item, [data-automation-id="selectedItem"], [data-automation-id="promptOption"]';
 const COMBOBOX_CONTAINER_SELECTOR =
-	'.select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"], .ant-select-selector, .ant-select';
+	'[data-automation-id="multiselectInputContainer"], .select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"], .ant-select-selector, .ant-select';
 const PLACEHOLDER_SINGLE_VALUE_RE =
 	/^(?:select(?:\s+one)?\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i;
 
@@ -311,10 +311,11 @@ function readRenderedSingleValue(element: HTMLElement): string {
 		combobox.parentElement?.parentElement ??
 		combobox.parentElement;
 	if (!container) return "";
-	const singleValueEl = container.querySelector(SINGLE_VALUE_SELECTOR);
-	const text = singleValueEl?.textContent?.trim() ?? "";
-	if (!text || PLACEHOLDER_SINGLE_VALUE_RE.test(text)) return "";
-	return text;
+	const singleValueEls = Array.from(container.querySelectorAll(SINGLE_VALUE_SELECTOR));
+	const texts = singleValueEls
+		.map((node) => node.textContent?.trim() ?? "")
+		.filter((text) => text.length > 0 && !PLACEHOLDER_SINGLE_VALUE_RE.test(text));
+	return texts.join(", ");
 }
 
 function dispatchFocusOut(target: HTMLElement, win: Window & typeof globalThis): void {

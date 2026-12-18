@@ -12,7 +12,8 @@ import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from 
 const WORKABLE_FIELD_MAP: Record<string, CanonicalFieldKey> = {
 	...BASE_ATS_FIELD_MAP,
 	preferred_name: "preferredName",
-	address: "location",
+	address: "streetAddress",
+	streetaddress: "streetAddress",
 	location: "location",
 	postal_code: "postalCode",
 	linkedin_url: "linkedinUrl",

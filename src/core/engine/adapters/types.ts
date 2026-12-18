@@ -20,6 +20,7 @@ export type CanonicalFieldKey =
 	| "portfolioUrl"
 	| "websiteUrl"
 	| "authorizedInUS"
+	| "authorizedWithoutSponsorship"
 	| "requiresSponsorship"
 	| "visaStatus"
 	| "willingToRelocate"
@@ -43,6 +44,7 @@ export type CanonicalFieldKey =
 	| "educationStartDate"
 	| "educationEndDate"
 	| "gpa"
+	| "skills"
 	| "gender"
 	| "hispanicLatino"
 	| "raceEthnicity"
@@ -102,6 +104,12 @@ export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
 		"authorized to work in the us",
 		"work authorization",
 		"legally authorized to work",
+	],
+	authorizedWithoutSponsorship: [
+		"authorized to work without sponsorship",
+		"legally authorized to work without sponsorship",
+		"work without sponsorship",
+		"authorized to work in the us without sponsorship",
 	],
 	requiresSponsorship: [
 		"require sponsorship",
@@ -169,6 +177,7 @@ export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
 		"end year",
 	],
 	gpa: ["gpa", "grade point average", "overall result", "cumulative gpa"],
+	skills: ["skills", "technical skills", "key skills", "core skills", "type to add skills"],
 	gender: ["gender", "gender identity"],
 	hispanicLatino: [
 		"hispanic or latino",
