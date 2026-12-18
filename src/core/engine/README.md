@@ -24,6 +24,7 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
 - **Form Filling (`humanFiller.ts` & `comboboxFiller.ts`)**
   - `humanFiller.ts:ResumeFilePayload`, `FillProgressEvent`, `FieldFillOutcome`, `TruncatedFieldInfo`, `FillCompletionStatus`, `FillFormOptions`, `FillFormResult` (includes `matchedDictionaryEntryIds`, `truncatedFields`, `completionStatus`, `undoSnapshots`).
   - `humanFiller.ts:setNativeValue(element, value): void` — Framework-safe (React/Vue/Angular) prototype value setter dispatching synthetic `focus`/`input`/`change`/`blur` without stealing window focus.
+  - `humanFiller.ts:selectBestOption(select, targetValue)`, `selectRadioOption(doc, groupName, targetValue, fallbackRadio?)`, `setCheckboxOption(checkbox, targetValue, options?)`, `parseBooleanString(value)`, `sanitizeNumericValue(raw)` — Shared native select matching (normalized + whole-word fallback), radio group selection (with optional unnamed radio fallback and `setCheckboxValue` fallback), native checkbox boolean/label updates, boolean string parsing, and currency/separator numeric sanitization.
   - `humanFiller.ts:attachPdfFromBase64(input, fileData): boolean` — Reconstructs a `File` via `DataTransfer` and assigns it to `input.files`.
   - `humanFiller.ts:resolveProfileValue(canonicalKey, profile, repeaterIndex?): string | null` — Maps a `CanonicalFieldKey` (including indexed experience/education sub-fields) to a string value from `CandidateProfile`.
   - `humanFiller.ts:ParsedProfileDate`, `parseProfileDate(raw)`, `formatDateForField(raw, segment, kind)` — Parses ISO, `MM/YYYY`, `MM/DD/YYYY`, `YYYY`, and month-name profile dates and formats date segments (`month`, `day`, `year`) or full date strings.
@@ -40,7 +41,7 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
   - `attention.ts:REVIEW_CONFIDENCE_THRESHOLD`, `FieldReviewMetadata`, `AttentionSummary`, `isUncertainMatch`, `isFieldNeedingReview`, `isMissingRequiredField`, `isFieldNeedingAttention`, `getAttentionSummary`, `getFieldMetadataKey`, `applyFieldMetadata`.
   - `fieldHighlights.ts:FIELD_HIGHLIGHT_STYLE_ID`, `FIELD_HIGHLIGHT_ATTR`, `FieldHighlightStatus`, `ApplyFieldHighlightsOptions`, `resolveHighlightTarget`, `setFieldHighlight`, `applyFieldHighlights`, `clearFieldHighlightForElement`, `clearFieldHighlights`.
   - `fillUndo.ts:FieldUndoSnapshot`, `UndoFillResult`, `captureFieldSnapshot`, `undoFillRun`.
-  - `jdScorer.ts:MatchScoreBand`, `ResumeMatchResult`, `ScoreableResumeVariant`, `getMatchScoreBand`, `extractJobKeywords`, `scoreResumeAgainstJd`.
+  - `jdScorer.ts:MatchScoreBand`, `PreparedResumeIndex`, `ResumeMatchResult`, `ScoreableResumeVariant`, `getMatchScoreBand`, `extractJobKeywords`, `prepareResumeIndex`, `scorePreparedResumeAgainstJd`, `scoreResumeAgainstJd`.
 
 ### Module-Local Exports
 

@@ -1,12 +1,7 @@
+import { getDefaultCanonicalAliases } from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
-import {
-	type AtsAdapter,
-	CANONICAL_ALIASES,
-	type CanonicalFieldKey,
-	type FieldIdentity,
-	type PageMetadata,
-} from "./types";
+import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const LEVER_JD_MULTI_SELECTORS = [
 	'.section[data-qa="job-description"], .section[data-qa="closing-description"], .posting-requirements',
@@ -94,7 +89,5 @@ export const leverAdapter: AtsAdapter = {
 		return resolveGenericCanonicalKey(field);
 	},
 
-	getCanonicalAliases(key: CanonicalFieldKey): string[] {
-		return CANONICAL_ALIASES[key] ?? [];
-	},
+	getCanonicalAliases: getDefaultCanonicalAliases,
 };
