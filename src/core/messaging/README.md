@@ -39,6 +39,9 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:UnregisterCustomOriginScriptMessageSchema` / `UnregisterCustomOriginScriptMessage` (`UNREGISTER_CUSTOM_ORIGIN_SCRIPT`)
 - **AI Operations**
   - `protocol.ts:AskAiDraftMessageSchema` / `AskAiDraftMessage` (`ASK_AI_DRAFT`)
+  - `protocol.ts:CoverLetterToneSchema` / `CoverLetterToneMessage`
+  - `protocol.ts:AskAiCoverLetterMessageSchema` / `AskAiCoverLetterMessage` (`ASK_AI_COVER_LETTER`)
+  - `protocol.ts:AttachGeneratedFileMessageSchema` / `AttachGeneratedFileMessage` (`ATTACH_GENERATED_FILE`)
   - `protocol.ts:TestAiConnectionMessageSchema` / `TestAiConnectionMessage` (`TEST_AI_CONNECTION`)
   - `protocol.ts:ParseResumeAiMessageSchema` / `ParseResumeAiMessage` (`PARSE_RESUME_AI`)
 - **Tab Queue**

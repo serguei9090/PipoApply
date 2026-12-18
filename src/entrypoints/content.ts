@@ -22,6 +22,7 @@ import {
 	queryDeepSelector,
 	queryDeepSelectorAll,
 	readFieldValue,
+	replaceOrAttachFile,
 	resolveHighlightTarget,
 	sanitizeNumericValue,
 	scoreResumeAgainstJd,
@@ -36,6 +37,7 @@ import {
 	watchForConfirmation,
 } from "../core/engine";
 import {
+	type AttachGeneratedFileMessage,
 	type ConfirmFieldReviewMessage,
 	type DictionaryBatchUndoItem,
 	type FillCompleteMessage,
@@ -1471,6 +1473,98 @@ export function initContentScript(): void {
 					pushScanToSidePanel();
 					sendResponse({ ok });
 				});
+				return true;
+			}
+			case "ATTACH_GENERATED_FILE": {
+				const attachMsg = message as AttachGeneratedFileMessage;
+				void (async () => {
+					if (lastScannedFields.length === 0) {
+						buildEnrichedScan(currentFrameId);
+					}
+					const isCoverTarget = attachMsg.targetKind !== "resume";
+					let targetField: DetectedField | undefined;
+					if (attachMsg.selector) {
+						targetField = lastScannedFields.find((f) => f.selector === attachMsg.selector);
+					}
+					if (!targetField && attachMsg.fieldId) {
+						targetField = lastScannedFields.find((f) => f.fieldId === attachMsg.fieldId);
+					}
+					if (!targetField) {
+						const fileFields = lastScannedFields.filter((f) => f.kind === "file");
+						targetField = isCoverTarget
+							? fileFields.find((f) =>
+									/\bcover\s*letter\b/i.test(`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`),
+								)
+							: fileFields.find(
+									(f) =>
+										!/\bcover\s*letter\b/i.test(
+											`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`,
+										),
+								);
+					}
+					const selector = attachMsg.selector || targetField?.selector;
+					if (!selector) {
+						sendResponse({
+							ok: false,
+							error: isCoverTarget
+								? "No cover letter upload field detected on this page."
+								: "No resume upload field detected on this page.",
+						});
+						return;
+					}
+
+					let el: HTMLElement | null = null;
+					try {
+						el = queryDeepSelector<HTMLElement>(document, selector);
+					} catch {
+						el = null;
+					}
+					const isFileInput =
+						el !== null &&
+						el.tagName?.toLowerCase() === "input" &&
+						((el as HTMLInputElement).type || el.getAttribute("type") || "").toLowerCase() ===
+							"file";
+					if (!isFileInput || !el) {
+						sendResponse({
+							ok: false,
+							error: "Detected upload field is not a file input.",
+						});
+						return;
+					}
+
+					const payload: ResumeFilePayload = {
+						fileName: attachMsg.fileName,
+						mimeType: attachMsg.mimeType || "application/pdf",
+						base64Chunks: attachMsg.base64Chunks,
+					};
+					const status = await replaceOrAttachFile(el as HTMLInputElement, payload);
+					if (status === "failed") {
+						sendResponse({
+							ok: false,
+							error: "Could not attach generated PDF to the file input.",
+						});
+						return;
+					}
+
+					const metaKey = targetField ? getFieldMetadataKey(targetField) : selector;
+					fieldMetadataByKey.set(metaKey, {
+						fillSource: "ai",
+						matchTier: null,
+						matchConfidence: null,
+						needsReview: false,
+						reviewStatus: "confirmed",
+						valueApplied: attachMsg.fileName,
+						needsManual: false,
+					});
+					clearFieldHighlightForElement(el);
+					pushScanToSidePanel();
+					sendResponse({
+						ok: true,
+						status,
+						fileName: attachMsg.fileName,
+						fieldId: targetField?.fieldId ?? attachMsg.fieldId,
+					});
+				})();
 				return true;
 			}
 			case "READ_FIELD_VALUE": {

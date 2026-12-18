@@ -131,6 +131,12 @@ export {
 	undoFillRun,
 } from "./fillUndo";
 export {
+	type CoverLetterPdfOptions,
+	buildCoverLetterFileName,
+	buildCoverLetterPdfPayload,
+	encodeCoverLetterPdfBytes,
+} from "./coverLetterPdf";
+export {
 	attachPdfFromBase64,
 	computeCompletionStatus,
 	type FieldFillOutcome,
@@ -144,6 +150,7 @@ export {
 	parseBooleanString,
 	parseProfileDate,
 	type ResumeFilePayload,
+	replaceOrAttachFile,
 	resolveProfileValue,
 	sanitizeNumericValue,
 	selectBestOption,

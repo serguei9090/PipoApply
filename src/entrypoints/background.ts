@@ -1,6 +1,7 @@
 import {
 	AiProviderError,
 	ParsedResumeOutputSchema,
+	buildCoverLetterMessages,
 	buildFieldDraftMessages,
 	buildResumeParseMessages,
 	chatCompletion,
@@ -15,7 +16,9 @@ import {
 } from "../core/engine";
 import { normalizeLabel } from "../core/engine/normalizeLabel";
 import {
+	type AskAiCoverLetterMessage,
 	type AskAiDraftMessage,
+	type AttachGeneratedFileMessage,
 	type CancelFillMessage,
 	type ConfirmFieldReviewMessage,
 	type DictionaryBatchUndoItem,
@@ -608,6 +611,7 @@ type ForwardableMessage =
 	| UndoLastFillMessage
 	| FocusFieldMessage
 	| FillSingleFieldMessage
+	| AttachGeneratedFileMessage
 	| ReadFieldValueMessage
 	| ConfirmFieldReviewMessage;
 
@@ -1211,6 +1215,47 @@ export async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 	}
 }
 
+export async function handleAskAiCoverLetter(message: AskAiCoverLetterMessage): Promise<{
+	ok: boolean;
+	text?: string;
+	error?: string;
+	code?: string;
+}> {
+	try {
+		const [settings, profile] = await Promise.all([
+			localStore.getSettings(),
+			localStore.getProfile(),
+		]);
+		const targetVariantId = message.variantId ?? profile.activeVariantId;
+		const activeVariant =
+			profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+		const messages = buildCoverLetterMessages({
+			company: message.company,
+			role: message.role,
+			jobDescription: message.jobDescription,
+			tone: message.tone,
+			variant: activeVariant,
+			profile,
+		});
+		const rawText = await chatCompletion(settings, messages, {
+			maxTokens: message.tone === "concise" ? 550 : 850,
+		});
+		const text = rawText.trim();
+		if (!text) {
+			return { ok: false, error: "AI returned an empty cover letter draft." };
+		}
+		return { ok: true, text };
+	} catch (err) {
+		if (err instanceof AiProviderError) {
+			return { ok: false, error: err.message, code: err.code };
+		}
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : "AI cover letter generation failed.",
+		};
+	}
+}
+
 export const AGGREGATOR_REFRESH_ALARM_NAME = "pipoapply-aggregator-refresh";
 
 export async function syncAggregatorAlarm(): Promise<void> {
@@ -1515,6 +1560,7 @@ export function handleBackgroundMessage(
 				case "UNDO_LAST_FILL":
 				case "FOCUS_FIELD":
 				case "FILL_SINGLE_FIELD":
+				case "ATTACH_GENERATED_FILE":
 				case "READ_FIELD_VALUE":
 				case "CONFIRM_FIELD_REVIEW": {
 					if (!isFromTab) {
@@ -1570,6 +1616,10 @@ export function handleBackgroundMessage(
 				}
 				case "ASK_AI_DRAFT": {
 					sendResponse(await handleAskAiDraft(message));
+					break;
+				}
+				case "ASK_AI_COVER_LETTER": {
+					sendResponse(await handleAskAiCoverLetter(message));
 					break;
 				}
 				case "QUEUE_ADD_URLS": {
