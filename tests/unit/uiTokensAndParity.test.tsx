@@ -142,8 +142,26 @@ describe("UI component dark-mode & AI parity", () => {
 	let container: HTMLDivElement;
 	let root: Root | null = null;
 	let createRootFn: typeof import("react-dom/client").createRoot;
+	const savedGlobals = new Map<string, unknown>();
+	const DOM_GLOBAL_KEYS = [
+		"window",
+		"document",
+		"navigator",
+		"HTMLElement",
+		"HTMLButtonElement",
+		"HTMLInputElement",
+		"Event",
+		"MouseEvent",
+		"Node",
+		"IS_REACT_ACT_ENVIRONMENT",
+	] as const;
 
 	beforeEach(async () => {
+		const g = globalThis as Record<string, unknown>;
+		savedGlobals.clear();
+		for (const key of DOM_GLOBAL_KEYS) {
+			savedGlobals.set(key, g[key]);
+		}
 		win = new Window({ url: "https://example.com" });
 		Object.assign(globalThis, {
 			window: win,
@@ -171,6 +189,17 @@ describe("UI component dark-mode & AI parity", () => {
 			root = null;
 		}
 		container.remove();
+		await win.close();
+		const g = globalThis as Record<string, unknown>;
+		for (const key of DOM_GLOBAL_KEYS) {
+			const prev = savedGlobals.get(key);
+			if (prev === undefined) {
+				delete g[key];
+			} else {
+				g[key] = prev;
+			}
+		}
+		savedGlobals.clear();
 	});
 
 	it("Button danger and ai variants read theme-aware foreground ink tokens", async () => {
@@ -223,7 +252,12 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(inlineWrapper?.className).toContain("flex");
 		expect(inlineWrapper?.className).not.toContain("inline-flex");
 
-		const settingsSwitches = container.querySelectorAll('#settings-host button[role="switch"]');
+		const appearanceHeading = Array.from(container.querySelectorAll("#settings-host h2")).find(
+			(heading) => heading.textContent?.includes("Appearance & Behavior"),
+		);
+		const appearanceCard = appearanceHeading?.parentElement?.parentElement;
+		expect(appearanceCard).not.toBeNull();
+		const settingsSwitches = appearanceCard?.querySelectorAll('button[role="switch"]') ?? [];
 		expect(settingsSwitches.length).toBe(3);
 		for (const sw of settingsSwitches) {
 			const card = sw.closest("div.justify-between");
