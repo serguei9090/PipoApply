@@ -1,5 +1,5 @@
 import { ArrowRight, Circle, CircleAlert, CircleCheck, ShieldAlert, Sparkles } from "lucide-react";
-import { Badge, Button, Card } from "../../../components/ui";
+import { Badge, Button, Card, ProgressBar } from "../../../components/ui";
 import {
 	type ProfileStrengthResult,
 	type ProfileStrengthTargetSection,
@@ -47,18 +47,12 @@ export function ProfileStrengthCard({
 					<Badge variant={scoreVariant}>{strength.score}%</Badge>
 				</div>
 
-				<div className="h-2 w-full overflow-hidden rounded-[var(--radius-full)] bg-subtle">
-					<div
-						className={`h-full transition-all duration-300 ${
-							strength.score >= 80
-								? "bg-[var(--color-success)]"
-								: strength.canFillPage
-									? "bg-brand"
-									: "bg-[var(--color-warning)]"
-						}`}
-						style={{ width: `${strength.score}%` }}
-					/>
-				</div>
+				<ProgressBar
+					value={strength.score}
+					label="Profile strength"
+					variant={strength.score >= 80 ? "success" : strength.canFillPage ? "primary" : "warning"}
+					size="md"
+				/>
 
 				{!strength.canFillPage ? (
 					<div className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-2.5 py-2 text-xs text-[var(--color-warning)]">
@@ -114,14 +108,15 @@ export function ProfileStrengthCard({
 							</div>
 
 							{!section.complete ? (
-								<button
-									type="button"
+								<Button
+									variant="ghost"
+									size="xs"
+									rightIcon={<ArrowRight className="h-3 w-3" />}
 									onClick={() => onNavigate(section.targetSection)}
-									className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 py-1 text-[11px] font-medium text-brand hover:bg-brand-soft transition-colors cursor-pointer"
+									className="shrink-0 text-brand hover:bg-brand-soft hover:text-brand"
 								>
-									<span>{section.actionLabel}</span>
-									<ArrowRight className="h-3 w-3" />
-								</button>
+									{section.actionLabel}
+								</Button>
 							) : null}
 						</li>
 					))}

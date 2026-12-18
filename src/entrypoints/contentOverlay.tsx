@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { getGateReadiness } from "../core/profile/fillReadiness";
 import type { DetectedField, ThemeMode } from "../core/schema";
@@ -133,8 +133,21 @@ function OverlayView({
 	const [attentionIndex, setAttentionIndex] = useState(0);
 	const [drafting, setDrafting] = useState(false);
 	const [draftNote, setDraftNote] = useState<string | null>(null);
+	const [draftAnnouncement, setDraftAnnouncement] = useState<{
+		text: string;
+		isError: boolean;
+	} | null>(null);
+	const draftTimerRef = useRef<number | null>(null);
 	const [undoing, setUndoing] = useState(false);
 	const [undoingSaveToast, setUndoingSaveToast] = useState(false);
+
+	useEffect(() => {
+		return () => {
+			if (draftTimerRef.current !== null) {
+				window.clearTimeout(draftTimerRef.current);
+			}
+		};
+	}, []);
 
 	const requiredMissing = state.missingFields.filter((f) => f.required);
 	const attentionList = [...state.uncertainFields, ...requiredMissing];
@@ -153,16 +166,32 @@ function OverlayView({
 
 	const handleAskPipo = async () => {
 		if (!state.focusedTextField || !callbacks.onAskAiDraft || drafting) return;
+		if (draftTimerRef.current !== null) {
+			window.clearTimeout(draftTimerRef.current);
+			draftTimerRef.current = null;
+		}
 		setDrafting(true);
 		setDraftNote(null);
+		setDraftAnnouncement(null);
 		try {
 			const res = await callbacks.onAskAiDraft(state.focusedTextField);
 			if (res.ok) {
 				setDraftNote("Drafted!");
-				window.setTimeout(() => setDraftNote(null), 1800);
+				setDraftAnnouncement({ text: "Drafted!", isError: false });
+				draftTimerRef.current = window.setTimeout(() => {
+					setDraftNote(null);
+					setDraftAnnouncement(null);
+					draftTimerRef.current = null;
+				}, 1800);
 			} else {
-				setDraftNote(res.error ? res.error.slice(0, 36) : "AI error");
-				window.setTimeout(() => setDraftNote(null), 3000);
+				const errText = res.error ? res.error.slice(0, 36) : "AI error";
+				setDraftNote(errText);
+				setDraftAnnouncement({ text: errText, isError: true });
+				draftTimerRef.current = window.setTimeout(() => {
+					setDraftNote(null);
+					setDraftAnnouncement(null);
+					draftTimerRef.current = null;
+				}, 3000);
 			}
 		} finally {
 			setDrafting(false);
@@ -210,10 +239,31 @@ function OverlayView({
 	return (
 		<section className="pipo-pill-container" aria-label="PipoApply status">
 			{showPill ? (
-				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" ensures consistent live-region announcements across ATs
-				<div role="status" aria-live="polite" aria-atomic="true" className="pipo-sr-only">
-					{pillLabel}
-				</div>
+				<>
+					{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" ensures consistent live-region announcements across ATs */}
+					<div role="status" aria-live="polite" aria-atomic="true" className="pipo-sr-only">
+						{pillLabel}
+					</div>
+					{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" ensures consistent live-region announcements across ATs */}
+					<div
+						role="status"
+						aria-live="polite"
+						aria-atomic="true"
+						data-testid="pipo-draft-status"
+						className="pipo-sr-only"
+					>
+						{draftAnnouncement && !draftAnnouncement.isError ? draftAnnouncement.text : ""}
+					</div>
+					<div
+						role="alert"
+						aria-live="assertive"
+						aria-atomic="true"
+						data-testid="pipo-draft-alert"
+						className="pipo-sr-only"
+					>
+						{draftAnnouncement?.isError ? draftAnnouncement.text : ""}
+					</div>
+				</>
 			) : null}
 			{state.saveToast ? (
 				<output className="pipo-save-toast" aria-live="polite" data-testid="pipo-save-toast">

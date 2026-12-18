@@ -380,7 +380,7 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		await flushMicrotasks();
 
 		expect(getHistoryCalls).toBe(historyCallsBeforeClick);
-		expect(container.querySelector('[role="status"]')).toBeNull();
+		expect(container.querySelector('[role="status"]:not(.sr-only)')).toBeNull();
 		const alertToast = container.querySelector('[role="alert"]');
 		expect(alertToast?.textContent).toContain("Storage write failed.");
 		expect(container.textContent).toContain("Not Logged");
@@ -439,7 +439,7 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		expect(historyState.entries).toHaveLength(0);
 		// Background called getHistory once; SidePanelApp should NOT have called loadStores() on failure.
 		expect(getHistoryCalls).toBe(historyCallsBeforeClick + 1);
-		expect(container.querySelector('[role="status"]')).toBeNull();
+		expect(container.querySelector('[role="status"]:not(.sr-only)')).toBeNull();
 		const alertToast = container.querySelector('[role="alert"]');
 		expect(alertToast?.textContent).toContain("No matching application entry found.");
 	});

@@ -1,6 +1,6 @@
 import { Check, ChevronDown, ChevronRight, Copy, User } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { Badge, Button, Card } from "../../components/ui";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Badge, Button, Card, LiveStatus } from "../../components/ui";
 import type { CandidateProfile } from "../../core/schema";
 
 interface QuickCopyItem {
@@ -144,10 +144,20 @@ export function ProfileQuickCopyCard({
 }: ProfileQuickCopyCardProps) {
 	const [expanded, setExpanded] = useState(defaultExpanded);
 	const [copiedId, setCopiedId] = useState<string | null>(null);
+	const [copyStatus, setCopyStatus] = useState("");
+	const resetTimerRef = useRef<number | null>(null);
 
 	useEffect(() => {
 		setExpanded(defaultExpanded);
 	}, [defaultExpanded]);
+
+	useEffect(() => {
+		return () => {
+			if (resetTimerRef.current !== null) {
+				window.clearTimeout(resetTimerRef.current);
+			}
+		};
+	}, []);
 
 	const groups = useMemo(() => buildQuickCopyGroups(profile), [profile]);
 	const totalItems = useMemo(
@@ -160,21 +170,31 @@ export function ProfileQuickCopyCard({
 			await onCopyText(item.value);
 		} else {
 			const ok = await copyToClipboard(item.value);
-			if (!ok) return;
+			if (!ok) {
+				setCopyStatus(`Could not copy ${item.label}.`);
+				return;
+			}
 		}
 		setCopiedId(item.id);
-		window.setTimeout(() => {
+		setCopyStatus(`Copied ${item.label}.`);
+		if (resetTimerRef.current !== null) {
+			window.clearTimeout(resetTimerRef.current);
+		}
+		resetTimerRef.current = window.setTimeout(() => {
 			setCopiedId((current) => (current === item.id ? null : current));
+			setCopyStatus("");
+			resetTimerRef.current = null;
 		}, 1500);
 	};
 
 	return (
 		<Card padding="sm">
+			<LiveStatus message={copyStatus} />
 			<button
 				type="button"
 				aria-expanded={expanded}
 				onClick={() => setExpanded((prev) => !prev)}
-				className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+				className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 			>
 				<div className="flex items-center gap-1.5 min-w-0">
 					<User className="h-3.5 w-3.5 shrink-0 text-brand" />
@@ -230,7 +250,7 @@ export function ProfileQuickCopyCard({
 													className="!px-1.5 !py-1 shrink-0"
 												>
 													{isCopied ? (
-														<Check className="h-3.5 w-3.5 text-success" />
+														<Check className="h-3.5 w-3.5 text-[var(--color-success)]" />
 													) : (
 														<Copy className="h-3.5 w-3.5" />
 													)}
