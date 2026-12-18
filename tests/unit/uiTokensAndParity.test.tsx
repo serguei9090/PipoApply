@@ -224,9 +224,9 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(inlineWrapper?.className).not.toContain("inline-flex");
 
 		const appearanceHeading = Array.from(container.querySelectorAll("#settings-host h2")).find(
-			(heading) => heading.textContent?.includes("Appearance & Behavior"),
+			(h2) => h2.textContent?.includes("Appearance & Behavior"),
 		);
-		const appearanceCard = appearanceHeading?.parentElement?.parentElement ?? null;
+		const appearanceCard = appearanceHeading?.parentElement?.parentElement;
 		expect(appearanceCard).not.toBeNull();
 
 		const settingsSwitches = appearanceCard?.querySelectorAll('button[role="switch"]') ?? [];

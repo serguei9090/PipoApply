@@ -141,7 +141,6 @@ export {
 } from "./mutationWatcher";
 export { normalizeLabel } from "./normalizeLabel";
 export {
-	MULTI_STEP_ATS_PLATFORMS,
 	createStepContinuationController,
 	type StepContinuationCheckInput,
 	type StepContinuationController,
