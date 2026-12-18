@@ -1104,7 +1104,6 @@ export function initContentScript(): void {
 					? computeFormStepSignature(document.body).signature
 					: preSignature;
 			stepContinuation.onFillComplete({
-				atsPlatform: preScan.atsPlatform,
 				userInitiated,
 				request: message,
 				cancelled: result.cancelled,
