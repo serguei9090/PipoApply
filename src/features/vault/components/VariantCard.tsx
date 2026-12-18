@@ -1,5 +1,18 @@
-import { CircleCheck, FilePlus2, FileText, Paperclip, RefreshCw, Trash2, X } from "lucide-react";
-import { useRef } from "react";
+import {
+	Check,
+	CircleCheck,
+	Download,
+	Eye,
+	FilePlus2,
+	FileText,
+	Paperclip,
+	Pencil,
+	RefreshCw,
+	Trash2,
+	Upload,
+	X,
+} from "lucide-react";
+import { useRef, useState } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 import type { ResumeVariant } from "../../../core/schema";
 
@@ -8,6 +21,10 @@ export interface VariantCardProps {
 	isActive: boolean;
 	onSetActive: (id: string) => void;
 	onDelete: (variant: ResumeVariant) => void;
+	onPreview?: (variant: ResumeVariant) => void;
+	onDownload?: (variant: ResumeVariant) => void;
+	onRename?: (variantId: string, nextName: string) => void;
+	onReplaceFile?: (variant: ResumeVariant, file: File) => void;
 	onAttachCoverLetter?: (variantId: string, file: File) => void;
 	onRemoveCoverLetter?: (variantId: string) => void;
 }
@@ -41,30 +58,121 @@ export function VariantCard({
 	isActive,
 	onSetActive,
 	onDelete,
+	onPreview,
+	onDownload,
+	onRename,
+	onReplaceFile,
 	onAttachCoverLetter,
 	onRemoveCoverLetter,
 }: VariantCardProps) {
 	const coverInputRef = useRef<HTMLInputElement>(null);
+	const replaceInputRef = useRef<HTMLInputElement>(null);
+	const [isEditing, setIsEditing] = useState(false);
+	const [draftName, setDraftName] = useState(variant.name);
+	const [renameError, setRenameError] = useState<string | null>(null);
+
+	const startRename = () => {
+		setDraftName(variant.name);
+		setRenameError(null);
+		setIsEditing(true);
+	};
+
+	const cancelRename = () => {
+		setDraftName(variant.name);
+		setRenameError(null);
+		setIsEditing(false);
+	};
+
+	const commitRename = () => {
+		const trimmed = draftName.trim();
+		if (!trimmed) {
+			setRenameError("Resume name cannot be empty.");
+			return;
+		}
+		setRenameError(null);
+		setIsEditing(false);
+		if (trimmed !== variant.name) {
+			onRename?.(variant.id, trimmed);
+		}
+	};
+
+	const canPreview = Boolean(onPreview && (variant.blobKey || variant.rawText.trim().length > 0));
 
 	return (
 		<Card className={isActive ? "border-brand ring-1 ring-brand/30" : ""} padding="md">
 			<div className="flex flex-wrap items-start justify-between gap-3">
-				<div className="flex items-start gap-3 min-w-0">
+				<div className="flex items-start gap-3 min-w-0 flex-1">
 					<div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-brand-soft text-brand">
 						<FileText className="h-4 w-4" />
 					</div>
-					<div className="min-w-0">
-						<div className="flex items-center gap-2 flex-wrap">
-							<h3 className="text-sm font-semibold text-ink truncate">{variant.name}</h3>
-							{isActive ? (
-								<Badge variant="primary" icon={<CircleCheck className="h-3 w-3" />}>
-									Active Default
-								</Badge>
-							) : null}
-							{variant.blobKey ? (
-								<Badge variant="success">{getAttachmentBadgeLabel(variant)}</Badge>
-							) : null}
-						</div>
+					<div className="min-w-0 flex-1">
+						{isEditing ? (
+							<div className="space-y-1">
+								<div className="flex flex-wrap items-center gap-1.5">
+									<input
+										type="text"
+										aria-label="Rename resume"
+										value={draftName}
+										onChange={(e) => {
+											setDraftName(e.target.value);
+											if (renameError) setRenameError(null);
+										}}
+										onKeyDown={(e) => {
+											if (e.key === "Enter") {
+												e.preventDefault();
+												commitRename();
+											} else if (e.key === "Escape") {
+												e.preventDefault();
+												cancelRename();
+											}
+										}}
+										className={`h-8 min-w-[180px] flex-1 max-w-xs rounded-[var(--radius-md)] border bg-surface px-2.5 text-sm text-ink focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] ${
+											renameError ? "border-[var(--color-danger)]" : "border-border-strong"
+										}`}
+									/>
+									<Button
+										variant="primary"
+										size="sm"
+										leftIcon={<Check className="h-3.5 w-3.5" />}
+										onClick={commitRename}
+									>
+										Save
+									</Button>
+									<Button variant="ghost" size="sm" onClick={cancelRename}>
+										Cancel
+									</Button>
+								</div>
+								{renameError ? (
+									<p role="alert" className="text-xs text-[var(--color-danger)]">
+										{renameError}
+									</p>
+								) : null}
+							</div>
+						) : (
+							<div className="flex items-center gap-2 flex-wrap">
+								{onPreview && variant.blobKey ? (
+									<h3 className="text-sm font-semibold text-ink truncate">
+										<button
+											type="button"
+											onClick={() => onPreview(variant)}
+											className="text-left hover:text-brand hover:underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+										>
+											{variant.name}
+										</button>
+									</h3>
+								) : (
+									<h3 className="text-sm font-semibold text-ink truncate">{variant.name}</h3>
+								)}
+								{isActive ? (
+									<Badge variant="primary" icon={<CircleCheck className="h-3 w-3" />}>
+										Active Default
+									</Badge>
+								) : null}
+								{variant.blobKey ? (
+									<Badge variant="success">{getAttachmentBadgeLabel(variant)}</Badge>
+								) : null}
+							</div>
+						)}
 						<p className="mt-0.5 font-mono text-xs text-ink-muted truncate">
 							{variant.fileName || "No file"} · {formatBytes(variant.fileSizeBytes)}
 						</p>
@@ -83,7 +191,65 @@ export function VariantCard({
 					</div>
 				</div>
 
-				<div className="flex items-center gap-1.5 shrink-0">
+				<div className="flex flex-wrap items-center gap-1 shrink-0">
+					{onReplaceFile ? (
+						<input
+							ref={replaceInputRef}
+							type="file"
+							accept=".pdf,.docx,.md,.markdown,application/pdf,text/markdown"
+							aria-label={`Replace file input for ${variant.name}`}
+							className="hidden"
+							onChange={(e) => {
+								const file = e.target.files?.[0];
+								if (file) onReplaceFile(variant, file);
+								e.target.value = "";
+							}}
+						/>
+					) : null}
+					{canPreview && onPreview ? (
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label={`Preview ${variant.name}`}
+							leftIcon={<Eye className="h-3.5 w-3.5" />}
+							onClick={() => onPreview(variant)}
+						>
+							Preview
+						</Button>
+					) : null}
+					{onDownload && variant.blobKey ? (
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label={`Download ${variant.name}`}
+							leftIcon={<Download className="h-3.5 w-3.5" />}
+							onClick={() => onDownload(variant)}
+						>
+							Download
+						</Button>
+					) : null}
+					{onRename && !isEditing ? (
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label={`Rename ${variant.name}`}
+							leftIcon={<Pencil className="h-3.5 w-3.5" />}
+							onClick={startRename}
+						>
+							Rename
+						</Button>
+					) : null}
+					{onReplaceFile ? (
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label={`Replace file for ${variant.name}`}
+							leftIcon={<Upload className="h-3.5 w-3.5" />}
+							onClick={() => replaceInputRef.current?.click()}
+						>
+							Replace
+						</Button>
+					) : null}
 					{!isActive ? (
 						<Button variant="secondary" size="sm" onClick={() => onSetActive(variant.id)}>
 							Set Active

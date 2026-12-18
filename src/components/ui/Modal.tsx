@@ -5,11 +5,12 @@ export interface ModalProps {
 	open: boolean;
 	title: string;
 	onClose: () => void;
+	size?: "md" | "lg";
 	footer?: ReactNode;
 	children: ReactNode;
 }
 
-export function Modal({ open, title, onClose, footer, children }: ModalProps) {
+export function Modal({ open, title, onClose, size = "md", footer, children }: ModalProps) {
 	const titleId = useId();
 	const dialogRef = useRef<HTMLDialogElement>(null);
 	const onCloseRef = useRef(onClose);
@@ -70,7 +71,7 @@ export function Modal({ open, title, onClose, footer, children }: ModalProps) {
 					onCloseRef.current();
 				}
 			}}
-			className="m-auto w-[calc(100%-2rem)] max-w-md rounded-[var(--radius-lg)] border border-border bg-surface p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+			className={`m-auto w-[calc(100%-2rem)] ${size === "lg" ? "max-w-3xl" : "max-w-md"} rounded-[var(--radius-lg)] border border-border bg-surface p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]`}
 		>
 			<div className="flex flex-col">
 				<div className="flex items-center justify-between border-b border-border px-4 py-3">

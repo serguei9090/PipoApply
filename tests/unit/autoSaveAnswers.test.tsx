@@ -2,7 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import {
+	LAST_AUTO_SAVE_UNDO_KEY,
 	createSessionAnswerTracker,
+	deriveFallbackCompanyName,
 	distillDom,
 	fillForm,
 	isAutoSaveEligibleField,
@@ -41,9 +43,11 @@ function setupDomGlobals(url = "https://boards.greenhouse.io/acmecorp/jobs/48291
 		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
 		HTMLSelectElement: globalThis.HTMLSelectElement,
 		HTMLButtonElement: globalThis.HTMLButtonElement,
+		HTMLFormElement: globalThis.HTMLFormElement,
 		Element: globalThis.Element,
 		Node: globalThis.Node,
 		Event: globalThis.Event,
+		MouseEvent: globalThis.MouseEvent,
 		CSSStyleSheet: globalThis.CSSStyleSheet,
 		matchMedia: globalThis.matchMedia,
 		chrome: (globalThis as Record<string, unknown>).chrome,
@@ -59,9 +63,11 @@ function setupDomGlobals(url = "https://boards.greenhouse.io/acmecorp/jobs/48291
 		HTMLTextAreaElement: win.HTMLTextAreaElement,
 		HTMLSelectElement: win.HTMLSelectElement,
 		HTMLButtonElement: win.HTMLButtonElement,
+		HTMLFormElement: win.HTMLFormElement,
 		Element: win.Element,
 		Node: win.Node,
 		Event: win.Event,
+		MouseEvent: win.MouseEvent,
 		CSSStyleSheet: win.CSSStyleSheet,
 		matchMedia: () => ({
 			matches: false,
@@ -278,13 +284,15 @@ describe("auto-save guardrails and session tracking", () => {
 		expect(mentionsCompany("Short", "AI")).toBe(false);
 	});
 
-	test("detects submit buttons while ignoring multi-step navigation buttons", () => {
+	test("detects submit buttons while ignoring multi-step navigation buttons including input[type=submit]", () => {
 		const env = setupDomGlobals();
 		activeCleanup = env.cleanup;
 
 		env.doc.body.innerHTML = `
 			<button id="b-submit" type="submit">Submit Application</button>
 			<input id="i-submit" type="submit" value="Apply Now" />
+			<input id="i-next" type="submit" value="Next" />
+			<input id="i-continue" type="submit" value="Save and Continue" />
 			<button id="b-spa" type="button">Complete Application</button>
 			<button id="b-next" type="submit">Save and Continue</button>
 			<button id="b-back" type="button">Back</button>
@@ -292,14 +300,259 @@ describe("auto-save guardrails and session tracking", () => {
 
 		expect(isSubmitButtonElement(env.doc.getElementById("b-submit"))).toBe(true);
 		expect(isSubmitButtonElement(env.doc.getElementById("i-submit"))).toBe(true);
+		expect(isSubmitButtonElement(env.doc.getElementById("i-next"))).toBe(false);
+		expect(isSubmitButtonElement(env.doc.getElementById("i-continue"))).toBe(false);
 		expect(isSubmitButtonElement(env.doc.getElementById("b-spa"))).toBe(true);
 		expect(isSubmitButtonElement(env.doc.getElementById("b-next"))).toBe(false);
 		expect(isSubmitButtonElement(env.doc.getElementById("b-back"))).toBe(false);
 	});
+
+	test("blocks PII, ephemeral labels, date inputs, sensitive autocomplete tokens, and unchecked checkboxes", () => {
+		const env = setupDomGlobals();
+		activeCleanup = env.cleanup;
+
+		const blockedLabels = [
+			"Social Security Number",
+			"SSN (Last 4)",
+			"Date of Birth",
+			"Passport Number",
+			"One-Time Passcode",
+			"Verification Code",
+			"OTP",
+			"Applicant Signature",
+			"Today's Date",
+			"Date Signed",
+		];
+		for (const label of blockedLabels) {
+			const field = DetectedFieldSchema.parse({ fieldId: label, label, kind: "text" });
+			expect(isAutoSaveEligibleField(field, "12345", { company: "Acme Corp" })).toBe(false);
+		}
+
+		// Date field kind is always rejected
+		const dateField = DetectedFieldSchema.parse({
+			fieldId: "d1",
+			label: "Available start",
+			kind: "date",
+		});
+		expect(isAutoSaveEligibleField(dateField, "2026-06-01", { company: "Acme Corp" })).toBe(false);
+
+		// Sensitive autocomplete tokens are rejected
+		for (const token of ["one-time-code", "bday", "cc-number", "shipping postal-code"]) {
+			const input = env.doc.createElement("input");
+			input.setAttribute("autocomplete", token);
+			const field = DetectedFieldSchema.parse({
+				fieldId: `ac-${token}`,
+				label: "Custom Prompt",
+				kind: "text",
+			});
+			expect(
+				isAutoSaveEligibleField(field, "94107", { company: "Acme Corp", element: input }),
+			).toBe(false);
+		}
+
+		// Unchecked checkboxes reading as "No" or "false" are rejected, while checked "Yes" is allowed
+		const checkboxField = DetectedFieldSchema.parse({
+			fieldId: "cb1",
+			label: "Willing to travel up to 25%",
+			kind: "checkbox",
+		});
+		const uncheckedBox = env.doc.createElement("input");
+		uncheckedBox.type = "checkbox";
+		uncheckedBox.checked = false;
+		const checkedBox = env.doc.createElement("input");
+		checkedBox.type = "checkbox";
+		checkedBox.checked = true;
+
+		expect(isAutoSaveEligibleField(checkboxField, "No", { company: "Acme Corp" })).toBe(false);
+		expect(isAutoSaveEligibleField(checkboxField, "false", { company: "Acme Corp" })).toBe(false);
+		expect(
+			isAutoSaveEligibleField(checkboxField, "Yes", {
+				company: "Acme Corp",
+				element: uncheckedBox,
+			}),
+		).toBe(false);
+		expect(
+			isAutoSaveEligibleField(checkboxField, "Yes", {
+				company: "Acme Corp",
+				element: checkedBox,
+			}),
+		).toBe(true);
+	});
+
+	test("blocks prefixed profile labels and zip/postal codes while keeping valid custom 'What is your...' questions", () => {
+		const blockedProfileLabels = [
+			"Your Full Name",
+			"Preferred First Name",
+			"Legal Last Name",
+			"Current Address",
+			"Zip Code",
+			"Postal Code",
+			"Your Email Address",
+			"Work Phone Number",
+		];
+		for (const label of blockedProfileLabels) {
+			const field = DetectedFieldSchema.parse({ fieldId: label, label, kind: "text" });
+			expect(isAutoSaveEligibleField(field, "Sample Value", { company: "Acme Corp" })).toBe(false);
+		}
+
+		const allowedCustomLabels = [
+			"What is your notice period?",
+			"What is your desired salary?",
+			"Are you willing to relocate?",
+			"How did you hear about us?",
+		];
+		for (const label of allowedCustomLabels) {
+			const field = DetectedFieldSchema.parse({ fieldId: label, label, kind: "text" });
+			expect(isAutoSaveEligibleField(field, "2 weeks", { company: "Acme Corp" })).toBe(true);
+		}
+	});
+
+	test("skips company-specific essay prompts and long textareas when company is empty, and derives fallback company from URL or referrer", () => {
+		const essayPrompts = [
+			"Why do you want to work here?",
+			"Why do you want to join our team?",
+			"Why are you excited about this role?",
+			"What excites you about our mission?",
+		];
+		for (const label of essayPrompts) {
+			const field = DetectedFieldSchema.parse({ fieldId: label, label, kind: "textarea" });
+			expect(isAutoSaveEligibleField(field, "Great mission and team.", { company: "" })).toBe(
+				false,
+			);
+		}
+
+		const longEssayField = DetectedFieldSchema.parse({
+			fieldId: "essay-1",
+			label: "Additional notes",
+			kind: "textarea",
+		});
+		const longText = "A".repeat(140);
+		expect(isAutoSaveEligibleField(longEssayField, longText, { company: "" })).toBe(false);
+		expect(isAutoSaveEligibleField(longEssayField, "Open to hybrid", { company: "" })).toBe(true);
+		expect(isAutoSaveEligibleField(longEssayField, longText, { company: "Acme Corp" })).toBe(true);
+
+		expect(
+			deriveFallbackCompanyName(
+				"https://boards.greenhouse.io/embed/job_app?for=acmecorp&token=123",
+			),
+		).toBe("acmecorp");
+		expect(deriveFallbackCompanyName("https://jobs.lever.co/stripe/abc-123")).toBe("stripe");
+		expect(deriveFallbackCompanyName("https://acme-corp.wd5.myworkdayjobs.com/en-US/jobs")).toBe(
+			"acme corp",
+		);
+		expect(
+			deriveFallbackCompanyName(
+				"https://embed.example-ats.com/apply",
+				"https://careers.acmecorp.com/jobs/42",
+			),
+		).toBe("acmecorp");
+		expect(
+			deriveFallbackCompanyName("https://embed.example-ats.com/apply", "https://www.google.com/"),
+		).toBe("");
+	});
+
+	test("content script guards submit flushes with checkValidity() and scopes fieldset/datepicker click attribution", async () => {
+		const env = setupDomGlobals("https://boards.greenhouse.io/embed/job_app?for=acmecorp");
+		activeCleanup = env.cleanup;
+		const mem = createMemoryChromeStorage();
+		const sentMessages: unknown[] = [];
+
+		Object.assign(globalThis, {
+			chrome: {
+				storage: {
+					local: mem.area,
+					session: mem.area,
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+				runtime: {
+					id: "test-ext-id",
+					onMessage: { addListener: () => {} },
+					sendMessage: async (msg: unknown) => {
+						sentMessages.push(msg);
+						return { ok: true };
+					},
+				},
+			},
+		});
+
+		await localStore.setSettings(
+			ExtensionSettingsSchema.parse({ showOverlay: false, autoSaveAnswers: true }),
+		);
+
+		env.doc.body.innerHTML = `
+			<form id="app-form">
+				<label for="required_q">Required field</label>
+				<input id="required_q" name="required_q" type="text" required value="" />
+
+				<label for="notice_q">Notice period</label>
+				<input id="notice_q" name="notice_q" type="text" value="2 weeks" />
+
+				<fieldset id="fs">
+					<legend>Work Preferences</legend>
+					<div id="fs-empty">Blank area</div>
+					<label for="reloc_yes">Yes</label>
+					<input id="reloc_yes" type="radio" name="relocate" value="Yes" checked />
+				</fieldset>
+
+				<input id="next_btn" type="submit" value="Next" />
+				<button id="submit_btn" type="submit">Submit Application</button>
+			</form>
+		`;
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+		await new Promise((r) => setTimeout(r, 20));
+
+		// Clicking blank area inside <fieldset> must NOT attribute an edit to the radio input
+		const fsEmpty = env.doc.getElementById("fs-empty");
+		const blankClick = new env.win.MouseEvent("click", { bubbles: true });
+		Object.defineProperty(blankClick, "isTrusted", { value: true });
+		fsEmpty?.dispatchEvent(blankClick as unknown as Event);
+
+		// User edits notice_q
+		const noticeInput = env.doc.getElementById("notice_q") as HTMLInputElement;
+		noticeInput.value = "3 weeks";
+		const inputEvt = new env.win.Event("input", { bubbles: true });
+		Object.defineProperty(inputEvt, "isTrusted", { value: true });
+		noticeInput.dispatchEvent(inputEvt as unknown as Event);
+
+		// Clicking <input type="submit" value="Next"> must NOT flush
+		const nextBtn = env.doc.getElementById("next_btn");
+		const nextClick = new env.win.MouseEvent("click", { bubbles: true });
+		Object.defineProperty(nextClick, "isTrusted", { value: true });
+		nextBtn?.dispatchEvent(nextClick as unknown as Event);
+		expect(
+			sentMessages.filter((m) => (m as { type?: string })?.type === "SAVE_DICTIONARY_BATCH"),
+		).toHaveLength(0);
+
+		// Clicking submit while required_q is empty (form invalid) must NOT flush
+		const submitBtn = env.doc.getElementById("submit_btn");
+		const invalidSubmitClick = new env.win.MouseEvent("click", { bubbles: true });
+		Object.defineProperty(invalidSubmitClick, "isTrusted", { value: true });
+		submitBtn?.dispatchEvent(invalidSubmitClick as unknown as Event);
+		expect(
+			sentMessages.filter((m) => (m as { type?: string })?.type === "SAVE_DICTIONARY_BATCH"),
+		).toHaveLength(0);
+
+		// Fill required_q so form becomes valid, then click submit -> flushes only notice_q (not the radio)
+		const reqInput = env.doc.getElementById("required_q") as HTMLInputElement;
+		reqInput.value = "Filled";
+		const validSubmitClick = new env.win.MouseEvent("click", { bubbles: true });
+		Object.defineProperty(validSubmitClick, "isTrusted", { value: true });
+		submitBtn?.dispatchEvent(validSubmitClick as unknown as Event);
+
+		const batchMsgs = sentMessages.filter(
+			(m): m is SaveDictionaryBatchMessage =>
+				(m as { type?: string })?.type === "SAVE_DICTIONARY_BATCH",
+		);
+		expect(batchMsgs).toHaveLength(1);
+		expect(batchMsgs[0]?.items.map((i) => i.label)).toEqual(["Notice period"]);
+		expect(batchMsgs[0]?.items[0]?.answerValue).toBe("3 weeks");
+	});
 });
 
 describe("background batch save, undo, and usageCount increment", () => {
-	test("batch saves new & updated answers in a single storage write, preserves usageCount, and reverts on Undo", async () => {
+	test("batch save is non-destructive by default, supports explicit overwriteExisting, persists undo in session storage, preserves usageCount, and reverts on Undo", async () => {
 		const env = setupDomGlobals();
 		activeCleanup = env.cleanup;
 		const mem = createMemoryChromeStorage();
@@ -326,7 +579,7 @@ describe("background batch save, undo, and usageCount increment", () => {
 			handleUndoDictionaryBatch,
 		} = await import("../../src/entrypoints/background");
 
-		// Pre-seed an existing entry with usageCount: 4
+		// Pre-seed an existing curated entry with usageCount: 4
 		const existingEntry: DictionaryEntry = {
 			id: "existing-1",
 			normalizedLabel: "notice period",
@@ -347,6 +600,7 @@ describe("background batch save, undo, and usageCount increment", () => {
 		};
 
 		try {
+			// Default batch save skips overwriting existing curated entry and only creates new entries
 			const batchMsg: SaveDictionaryBatchMessage = {
 				type: "SAVE_DICTIONARY_BATCH",
 				items: [
@@ -360,17 +614,24 @@ describe("background batch save, undo, and usageCount increment", () => {
 			const res = await handleSaveDictionaryBatch(batchMsg);
 			expect(res.ok).toBe(true);
 			expect(res.createdCount).toBe(2);
-			expect(res.updatedCount).toBe(1);
-			expect(res.savedCount).toBe(3);
+			expect(res.updatedCount).toBe(0);
+			expect(res.savedCount).toBe(2);
 			expect(setDictCalls).toBe(1);
 
 			const afterSave = await localStore.getDictionary();
 			expect(afterSave.entries).toHaveLength(3);
-			const updated = afterSave.entries.find((e) => e.id === "existing-1");
-			expect(updated?.answerValue).toBe("3 weeks");
-			expect(updated?.usageCount).toBe(4);
+			const preserved = afterSave.entries.find((e) => e.id === "existing-1");
+			expect(preserved?.answerValue).toBe("2 weeks");
+			expect(preserved?.usageCount).toBe(4);
 
-			// Undo reverts created entries and restores updated entry's previous value in 1 write
+			// Latest undoItems are persisted in chrome.storage.session for post-navigation recovery
+			const sessionUndo = (await mem.area.get(LAST_AUTO_SAVE_UNDO_KEY))[LAST_AUTO_SAVE_UNDO_KEY] as
+				| { undoItems: unknown[]; savedCount: number }
+				| undefined;
+			expect(sessionUndo?.savedCount).toBe(2);
+			expect(sessionUndo?.undoItems).toHaveLength(2);
+
+			// Undo reverts created entries in 1 write and clears session undo state
 			setDictCalls = 0;
 			const undoMsg: UndoDictionaryBatchMessage = {
 				type: "UNDO_DICTIONARY_BATCH",
@@ -380,14 +641,43 @@ describe("background batch save, undo, and usageCount increment", () => {
 
 			const undoRes = await handleUndoDictionaryBatch(undoMsg);
 			expect(undoRes.ok).toBe(true);
-			expect(undoRes.revertedCount).toBe(3);
+			expect(undoRes.revertedCount).toBe(2);
 			expect(setDictCalls).toBe(1);
+			expect(
+				(await mem.area.get(LAST_AUTO_SAVE_UNDO_KEY))[LAST_AUTO_SAVE_UNDO_KEY],
+			).toBeUndefined();
 
 			const afterUndo = await localStore.getDictionary();
 			expect(afterUndo.entries).toHaveLength(1);
 			expect(afterUndo.entries[0]?.id).toBe("existing-1");
 			expect(afterUndo.entries[0]?.answerValue).toBe("2 weeks");
 			expect(afterUndo.entries[0]?.usageCount).toBe(4);
+
+			// Explicit overwriteExisting: true updates existing entry, preserves usageCount, and reverts on Undo
+			setDictCalls = 0;
+			const overwriteRes = await handleSaveDictionaryBatch({
+				...batchMsg,
+				overwriteExisting: true,
+			});
+			expect(overwriteRes.createdCount).toBe(2);
+			expect(overwriteRes.updatedCount).toBe(1);
+			expect(overwriteRes.savedCount).toBe(3);
+			expect(setDictCalls).toBe(1);
+
+			const afterOverwrite = await localStore.getDictionary();
+			const updated = afterOverwrite.entries.find((e) => e.id === "existing-1");
+			expect(updated?.answerValue).toBe("3 weeks");
+			expect(updated?.usageCount).toBe(4);
+
+			const revertOverwriteRes = await handleUndoDictionaryBatch({
+				type: "UNDO_DICTIONARY_BATCH",
+				undoItems: overwriteRes.undoItems,
+			});
+			expect(revertOverwriteRes.revertedCount).toBe(3);
+			const afterRevertOverwrite = await localStore.getDictionary();
+			expect(afterRevertOverwrite.entries).toHaveLength(1);
+			expect(afterRevertOverwrite.entries[0]?.answerValue).toBe("2 weeks");
+			expect(afterRevertOverwrite.entries[0]?.usageCount).toBe(4);
 
 			// Direct usage count increment
 			const incRes = await handleIncrementDictionaryUsage(["existing-1", "existing-1"]);
@@ -476,7 +766,7 @@ describe("fillForm dictionary usage tracking and DictionaryRow display", () => {
 });
 
 describe("autoSaveAnswers setting and ContentOverlayController save toast", () => {
-	test("autoSaveAnswers defaults to true, toggles in SettingsView, and overlay save toast triggers Undo", async () => {
+	test("autoSaveAnswers defaults to false (opt-in), toggles in SettingsView, and overlay save toast triggers Undo", async () => {
 		const env = setupDomGlobals();
 		activeCleanup = env.cleanup;
 		const mem = createMemoryChromeStorage();
@@ -491,7 +781,7 @@ describe("autoSaveAnswers setting and ContentOverlayController save toast", () =
 		});
 
 		const defaults = ExtensionSettingsSchema.parse({});
-		expect(defaults.autoSaveAnswers).toBe(true);
+		expect(defaults.autoSaveAnswers).toBe(false);
 
 		const { createRoot } = await import("react-dom/client");
 		const container = env.doc.createElement("div");
@@ -520,13 +810,13 @@ describe("autoSaveAnswers setting and ContentOverlayController save toast", () =
 		);
 		const autoSaveSwitch = switches[2];
 		expect(autoSaveSwitch).toBeDefined();
-		expect(autoSaveSwitch?.getAttribute("aria-checked")).toBe("true");
+		expect(autoSaveSwitch?.getAttribute("aria-checked")).toBe("false");
 
 		await act(async () => {
 			autoSaveSwitch?.click();
 		});
 
-		expect(latestSettings.autoSaveAnswers).toBe(false);
+		expect(latestSettings.autoSaveAnswers).toBe(true);
 
 		await act(async () => {
 			root.unmount();
