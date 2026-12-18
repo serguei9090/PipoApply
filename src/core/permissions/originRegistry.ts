@@ -20,6 +20,9 @@ export const BUILTIN_ATS_PORTALS: readonly BuiltinAtsPortalEntry[] =
 export const REQUIRED_AI_ORIGINS: readonly RequiredAiOriginEntry[] =
 	rawRegistry.requiredAiOrigins as readonly RequiredAiOriginEntry[];
 
+export const JOB_DISCOVERY_ORIGINS: readonly RequiredAiOriginEntry[] =
+	(rawRegistry.jobDiscoveryOrigins ?? []) as readonly RequiredAiOriginEntry[];
+
 export const BUILTIN_ATS_HOSTS: readonly string[] = BUILTIN_ATS_PORTALS.flatMap(
 	(portal) => portal.hosts,
 );
@@ -32,9 +35,14 @@ export const REQUIRED_AI_ORIGIN_PATTERNS: readonly string[] = REQUIRED_AI_ORIGIN
 	(origin) => origin.pattern,
 );
 
+export const JOB_DISCOVERY_ORIGIN_PATTERNS: readonly string[] = JOB_DISCOVERY_ORIGINS.map(
+	(origin) => origin.pattern,
+);
+
 export const MANIFEST_REQUIRED_HOST_PERMISSIONS: readonly string[] = [
 	...BUILTIN_ATS_MATCH_PATTERNS,
 	...REQUIRED_AI_ORIGIN_PATTERNS,
+	...JOB_DISCOVERY_ORIGIN_PATTERNS,
 ];
 
 export const DYNAMIC_SCRIPT_ID_PREFIX = "pipoapply-custom-origin-";

@@ -270,6 +270,11 @@ export const UnregisterCustomOriginScriptMessageSchema = z.object({
 	origin: z.string().min(1),
 });
 
+export const AggregatorRefreshMessageSchema = z.object({
+	type: z.literal("AGGREGATOR_REFRESH"),
+	force: z.boolean().default(false),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -303,6 +308,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ConfirmFieldReviewMessageSchema,
 	RegisterCustomOriginScriptMessageSchema,
 	UnregisterCustomOriginScriptMessageSchema,
+	AggregatorRefreshMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -338,4 +344,5 @@ export type RegisterCustomOriginScriptMessage = z.infer<
 export type UnregisterCustomOriginScriptMessage = z.infer<
 	typeof UnregisterCustomOriginScriptMessageSchema
 >;
+export type AggregatorRefreshMessage = z.infer<typeof AggregatorRefreshMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

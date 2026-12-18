@@ -20,7 +20,8 @@ See also [../core/README.md](../core/README.md), [../core/queue/README.md](../co
 
 ## Interface
 
-- `background.ts:ELECTED_FRAMES_KEY`, `FRAME_REGISTRY_KEY` — Session storage keys for per-tab elected frame records and push-registered frame maps.
+- `background.ts:ELECTED_FRAMES_KEY`, `FRAME_REGISTRY_KEY`, `AGGREGATOR_REFRESH_ALARM_NAME` — Session storage keys for per-tab elected frame records and push-registered frame maps, plus the Phase 4 periodic aggregator alarm name.
+- `background.ts:syncAggregatorAlarm()`, `handleAggregatorRefresh(force?)` — Synchronizes the optional `AGGREGATOR_REFRESH_ALARM_NAME` alarm and executes background Job Discovery refreshes.
 - `background.ts:stripUrlHash(rawUrl)` — Strips the `#hash` fragment from a URL for hash-only navigation detection.
 - `background.ts:electBestFrame(summaries)` — Scores frame scan summaries, elects the best frame, and merges top-frame job metadata plus blocking/advisory gate flags, `gateSeverity`, and `gateReasons` onto a winning child iframe.
 - `background.ts:updateTabAttentionBadge(tabId, count)` — Updates or clears the per-tab toolbar attention badge via the centralized `badgeCoordinator`.

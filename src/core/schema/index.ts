@@ -1,3 +1,4 @@
+export * from "./aggregatorSchema";
 export * from "./dictionarySchema";
 export * from "./fieldSchema";
 export * from "./historySchema";

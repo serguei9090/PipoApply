@@ -220,8 +220,8 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 
 		await act(async () => {
 			await act(async () => {
-			overlay.unmount();
-		});
+				overlay.unmount();
+			});
 		});
 	});
 
@@ -288,8 +288,8 @@ describe("ContentOverlayController dismiss and enabled state", () => {
 
 		await act(async () => {
 			await act(async () => {
-			overlay.unmount();
-		});
+				overlay.unmount();
+			});
 		});
 	});
 });

@@ -9,6 +9,8 @@ export const STORAGE_KEY_LABELS: Record<StorageKey, string> = {
 	history: "Application History",
 	settings: "Settings",
 	queueState: "Tab Queue",
+	aggregatorConfig: "Job Discovery Config",
+	aggregatorCache: "Job Discovery Cache",
 };
 
 export async function downloadQuarantineBackup(key: StorageKey): Promise<boolean> {

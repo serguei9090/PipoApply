@@ -5,6 +5,7 @@ import {
 	Globe,
 	History,
 	Layers,
+	Search,
 	Settings,
 	Sparkles,
 	User,
@@ -25,6 +26,7 @@ import {
 	STORAGE_KEYS,
 	localStore,
 } from "../../core/storage";
+import { JobDiscoveryView } from "../../features/aggregator/components/JobDiscoveryView";
 import { AiProvidersView } from "../../features/ai/components";
 import { DictionaryView } from "../../features/dictionary/components/DictionaryView";
 import { HistoryView } from "../../features/history/components/HistoryView";
@@ -45,6 +47,7 @@ type NavSection =
 	| "history"
 	| "permissions"
 	| "ai"
+	| "discovery"
 	| "queue"
 	| "settings";
 
@@ -62,6 +65,7 @@ const NAV_ITEMS: NavItem[] = [
 	{ id: "history", label: "History", icon: <History className="h-4 w-4" /> },
 	{ id: "permissions", label: "Allowed Sites", icon: <Globe className="h-4 w-4" /> },
 	{ id: "ai", label: "AI Providers", icon: <Sparkles className="h-4 w-4" /> },
+	{ id: "discovery", label: "Job Discovery", icon: <Search className="h-4 w-4" /> },
 	{ id: "queue", label: "Tab Queue", icon: <Layers className="h-4 w-4" /> },
 	{ id: "settings", label: "Backup & Settings", icon: <Settings className="h-4 w-4" /> },
 ];
@@ -249,6 +253,8 @@ export function DashboardApp() {
 				);
 			case "ai":
 				return <AiProvidersView settings={settings} onSettingsChange={setSettings} />;
+			case "discovery":
+				return <JobDiscoveryView />;
 			case "queue":
 				return <TabQueueView />;
 		}

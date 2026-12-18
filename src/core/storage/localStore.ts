@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+	type AggregatorCache,
+	AggregatorCacheSchema,
+	type AggregatorConfig,
+	AggregatorConfigSchema,
 	ApplicationDefaultsSchema,
 	ApplicationHistoryEntrySchema,
 	type CandidateProfile,
@@ -29,6 +33,8 @@ export const STORAGE_KEYS = {
 	history: "history",
 	settings: "settings",
 	queueState: "queueState",
+	aggregatorConfig: "aggregatorConfig",
+	aggregatorCache: "aggregatorCache",
 } as const;
 
 export type StorageKey = keyof typeof STORAGE_KEYS;
@@ -39,6 +45,8 @@ export const ALL_STORAGE_KEYS: readonly StorageKey[] = [
 	"history",
 	"settings",
 	"queueState",
+	"aggregatorConfig",
+	"aggregatorCache",
 ];
 
 export const QUARANTINE_KEY_PREFIX = "quarantine:";
@@ -78,6 +86,8 @@ export interface StorageSchemaMap {
 	history: HistoryStore;
 	settings: ExtensionSettings;
 	queueState: QueueState;
+	aggregatorConfig: AggregatorConfig;
+	aggregatorCache: AggregatorCache;
 }
 
 export interface StorageBackend {
@@ -173,6 +183,10 @@ function getSchemaForKey<K extends StorageKey>(key: K) {
 			return ExtensionSettingsSchema;
 		case "queueState":
 			return QueueStateSchema;
+		case "aggregatorConfig":
+			return AggregatorConfigSchema;
+		case "aggregatorCache":
+			return AggregatorCacheSchema;
 	}
 }
 
@@ -461,6 +475,10 @@ function salvageByKey<K extends StorageKey>(
 			return salvageSettings(record, issues) as StorageSchemaMap[K];
 		case "queueState":
 			return salvageQueueState(record, issues) as StorageSchemaMap[K];
+		case "aggregatorConfig":
+			return AggregatorConfigSchema.parse({}) as StorageSchemaMap[K];
+		case "aggregatorCache":
+			return AggregatorCacheSchema.parse({}) as StorageSchemaMap[K];
 	}
 }
 
@@ -551,7 +569,15 @@ export function migrateStorageValue<K extends StorageKey>(
 }
 
 const QuarantineSnapshotSchema = z.object({
-	key: z.enum(["profile", "dictionary", "history", "settings", "queueState"]),
+	key: z.enum([
+		"profile",
+		"dictionary",
+		"history",
+		"settings",
+		"queueState",
+		"aggregatorConfig",
+		"aggregatorCache",
+	]),
 	quarantinedAt: z.string(),
 	schemaVersion: z.number(),
 	rawPayload: z.unknown(),
@@ -639,6 +665,10 @@ export interface LocalStore {
 	setSettings(settings: ExtensionSettings): Promise<void>;
 	getQueueState(): Promise<QueueState>;
 	setQueueState(queueState: QueueState): Promise<void>;
+	getAggregatorConfig(): Promise<AggregatorConfig>;
+	setAggregatorConfig(config: AggregatorConfig): Promise<void>;
+	getAggregatorCache(): Promise<AggregatorCache>;
+	setAggregatorCache(cache: AggregatorCache): Promise<void>;
 	getQuarantine(key: StorageKey): Promise<QuarantineSnapshot | null>;
 	listQuarantines(): Promise<QuarantineSnapshot[]>;
 	exportQuarantineJson(key: StorageKey, options?: QuarantineExportOptions): Promise<string | null>;
@@ -754,6 +784,10 @@ export function createLocalStore(backend: StorageBackend = getDefaultBackend()):
 		setSettings: (settings) => set("settings", settings),
 		getQueueState: () => get("queueState"),
 		setQueueState: (queueState) => set("queueState", queueState),
+		getAggregatorConfig: () => get("aggregatorConfig"),
+		setAggregatorConfig: (config) => set("aggregatorConfig", config),
+		getAggregatorCache: () => get("aggregatorCache"),
+		setAggregatorCache: (cache) => set("aggregatorCache", cache),
 		getQuarantine,
 		listQuarantines,
 		exportQuarantineJson,

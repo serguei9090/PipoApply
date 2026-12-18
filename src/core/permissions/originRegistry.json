@@ -92,5 +92,37 @@
 			"label": "LM Studio (Local)",
 			"pattern": "http://localhost:1234/*"
 		}
+	],
+	"jobDiscoveryOrigins": [
+		{
+			"id": "greenhouse_api",
+			"label": "Greenhouse Boards API",
+			"pattern": "https://boards-api.greenhouse.io/*"
+		},
+		{
+			"id": "lever_api",
+			"label": "Lever Postings API",
+			"pattern": "https://api.lever.co/*"
+		},
+		{
+			"id": "ashby_api",
+			"label": "Ashby Job Board API",
+			"pattern": "https://api.ashbyhq.com/*"
+		},
+		{
+			"id": "remotive_api",
+			"label": "Remotive Public API",
+			"pattern": "https://remotive.com/*"
+		},
+		{
+			"id": "arbeitnow_api",
+			"label": "Arbeitnow Public API",
+			"pattern": "https://www.arbeitnow.com/*"
+		},
+		{
+			"id": "themuse_api",
+			"label": "The Muse Public API",
+			"pattern": "https://www.themuse.com/*"
+		}
 	]
 }

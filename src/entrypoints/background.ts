@@ -53,6 +53,7 @@ import type {
 	GateSeverity,
 } from "../core/schema";
 import { blobVault, localStore } from "../core/storage";
+import { runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
 import {
 	buildRoleFingerprint,
 	extractJobKey,
@@ -1116,9 +1117,52 @@ export async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 	}
 }
 
+export const AGGREGATOR_REFRESH_ALARM_NAME = "pipoapply-aggregator-refresh";
+
+export async function syncAggregatorAlarm(): Promise<void> {
+	if (typeof chrome === "undefined" || !chrome.alarms) return;
+	const config = await localStore.getAggregatorConfig();
+	if (config.autoRefreshEnabled) {
+		await chrome.alarms.create(AGGREGATOR_REFRESH_ALARM_NAME, {
+			periodInMinutes: Math.max(360, config.autoRefreshHours * 60),
+		});
+	} else {
+		await chrome.alarms.clear(AGGREGATOR_REFRESH_ALARM_NAME);
+	}
+}
+
+export async function handleAggregatorRefresh(force = false) {
+	const [config, cache, profile] = await Promise.all([
+		localStore.getAggregatorConfig(),
+		localStore.getAggregatorCache(),
+		localStore.getProfile(),
+	]);
+	const activeVariant =
+		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0];
+	const resumeText = activeVariant?.rawText ?? "";
+	const result = await runAggregatorRefresh({
+		config,
+		cache,
+		resumeText,
+		force,
+	});
+	await localStore.setAggregatorCache(result.cache);
+	await syncAggregatorAlarm();
+	return {
+		ok: true,
+		jobCount: result.cache.jobs.length,
+		fetchedSources: result.fetchedSources,
+		skippedSources: result.skippedSources,
+		errors: result.errors,
+		updatedAt: result.cache.updatedAt,
+	};
+}
+
 chrome.alarms?.onAlarm?.addListener((alarm) => {
 	if (alarm.name === QUEUE_ALARM_NAME || alarm.name === QUEUE_TIMEOUT_ALARM_NAME) {
 		void queueOrchestrator.handleAlarm(alarm.name);
+	} else if (alarm.name === AGGREGATOR_REFRESH_ALARM_NAME) {
+		void handleAggregatorRefresh(false);
 	}
 });
 
@@ -1324,6 +1368,10 @@ export function handleBackgroundMessage(
 				}
 				case "UNREGISTER_CUSTOM_ORIGIN_SCRIPT": {
 					sendResponse(await unregisterCustomOriginScript(message.origin));
+					break;
+				}
+				case "AGGREGATOR_REFRESH": {
+					sendResponse(await handleAggregatorRefresh(Boolean(message.force)));
 					break;
 				}
 				case "SCAN_RESULT": {

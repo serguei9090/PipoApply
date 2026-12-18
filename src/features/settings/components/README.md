@@ -6,6 +6,7 @@ Provides extension appearance/behavior controls (theme, auto-logging, Shadow DOM
 ## Interface
 - `SettingsView.tsx:SettingsView` — main settings screen with theme selector, behavior toggles, `JsonBackupPanel`, the Supported Platforms & Disclaimer card (Greenhouse and Ashby tested coverage, built-in Lever and Workday adapters, opt-in generic autofill for custom career sites, and human-in-the-loop responsibility stating PipoApply never auto-submits applications or bypasses CAPTCHAs and users must review autofilled answers, AI-drafted responses, attached files, and consent checkboxes before submitting), and confirmed clear-all-data action.
 - `SettingsView.tsx:SettingsViewProps` — props contract (`settings`, `onSettingsChange`, `onDataReloaded`).
+- `AggregatorKeysPanel.tsx:AggregatorKeysPanel` — Optional Job Discovery API key settings card (Adzuna & JSearch) with on-demand host permission requests and backup-stripped secret storage.
 - `JsonBackupPanel.tsx:JsonBackupPanel` — card component for exporting a non-secret JSON backup file (including attached resume/cover letter files) and importing/validating a backup JSON file with warning toasts when any referenced files were absent or skipped.
 - `JsonBackupPanel.tsx:JsonBackupPanelProps` — props contract (`onImported`).
 - `QuarantineRecovery.tsx:STORAGE_KEY_LABELS`, `downloadQuarantineBackup` — display labels for storage keys and helper to download a quarantined JSON snapshot.

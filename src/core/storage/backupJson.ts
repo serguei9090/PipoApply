@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+	type AggregatorConfig,
+	AggregatorConfigSchema,
 	CandidateProfileSchema,
 	DictionaryStoreSchema,
 	type ExtensionSettings,
@@ -31,6 +33,7 @@ export const BackupPayloadSchema = z.object({
 	dictionary: DictionaryStoreSchema,
 	history: HistoryStoreSchema,
 	settings: ExtensionSettingsSchema,
+	aggregatorConfig: AggregatorConfigSchema.optional(),
 	blobs: z.record(z.string(), BackupBlobEntrySchema).optional(),
 });
 
@@ -56,6 +59,18 @@ function stripSecretsFromSettings(settings: ExtensionSettings): ExtensionSetting
 	};
 }
 
+function stripSecretsFromAggregatorConfig(config: AggregatorConfig): AggregatorConfig {
+	return {
+		...config,
+		apiKeys: {
+			...config.apiKeys,
+			adzunaAppId: "",
+			adzunaAppKey: "",
+			jsearchApiKey: "",
+		},
+	};
+}
+
 function collectReferencedBlobKeys(profile: BackupPayload["profile"]): string[] {
 	const keys = new Set<string>();
 	for (const variant of profile.variants) {
@@ -73,11 +88,12 @@ export async function exportBackupPayload(
 	store: LocalStore = localStore,
 	vault: BlobVault = blobVault,
 ): Promise<BackupPayload> {
-	const [profile, dictionary, history, settings] = await Promise.all([
+	const [profile, dictionary, history, settings, aggregatorConfig] = await Promise.all([
 		store.getProfile(),
 		store.getDictionary(),
 		store.getHistory(),
 		store.getSettings(),
+		store.getAggregatorConfig(),
 	]);
 
 	const referencedKeys = collectReferencedBlobKeys(profile);
@@ -105,6 +121,7 @@ export async function exportBackupPayload(
 		dictionary,
 		history,
 		settings: stripSecretsFromSettings(settings),
+		aggregatorConfig: stripSecretsFromAggregatorConfig(aggregatorConfig),
 		blobs,
 	});
 }
@@ -177,19 +194,31 @@ export async function importBackupJson(
 		return parsed;
 	}
 
-	const existingSettings = await store.getSettings();
+	const [existingSettings, existingAggregatorConfig] = await Promise.all([
+		store.getSettings(),
+		store.getAggregatorConfig(),
+	]);
 	const mergedSettings: ExtensionSettings = {
 		...parsed.data.settings,
 		// Never overwrite local API keys from a portable backup file
 		apiKeys: existingSettings.apiKeys,
 	};
 
-	await Promise.all([
+	const writes: Promise<void>[] = [
 		store.setProfile(parsed.data.profile),
 		store.setDictionary(parsed.data.dictionary),
 		store.setHistory(parsed.data.history),
 		store.setSettings(mergedSettings),
-	]);
+	];
+	if (parsed.data.aggregatorConfig) {
+		writes.push(
+			store.setAggregatorConfig({
+				...parsed.data.aggregatorConfig,
+				apiKeys: existingAggregatorConfig.apiKeys,
+			}),
+		);
+	}
+	await Promise.all(writes);
 
 	const warnings: string[] = [];
 	const restoredKeys = new Set<string>();

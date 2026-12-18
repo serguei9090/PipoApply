@@ -4,6 +4,7 @@ import { ConfirmDialog, PageHeader, applyDocumentTheme } from "../../../componen
 import { Button, Card, Select, Switch, Toast } from "../../../components/ui";
 import type { ExtensionSettings, ThemeMode } from "../../../core/schema";
 import { type QuarantineSnapshot, blobVault, localStore } from "../../../core/storage";
+import { AggregatorKeysPanel } from "./AggregatorKeysPanel";
 import { JsonBackupPanel } from "./JsonBackupPanel";
 import { QuarantineRecoverySection } from "./QuarantineRecovery";
 
@@ -142,6 +143,8 @@ export function SettingsView({
 					</div>
 				</div>
 			</Card>
+
+			<AggregatorKeysPanel />
 
 			<Card
 				header={<h2 className="text-sm font-semibold text-[var(--color-danger)]">Danger Zone</h2>}

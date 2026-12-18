@@ -1,0 +1,22 @@
+# Job Aggregator Components (`src/features/aggregator/components/`)
+
+## Overview
+
+Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named saved search profiles, live filter chips, and scored job cards with 1-click "Send to Queue", "Save", and "Dismiss" actions.
+
+## Interface
+
+- `JobDiscoveryView.tsx:JobDiscoveryView` — Full Dashboard view for browsing, filtering, refreshing, queuing, saving, and dismissing discovered jobs.
+
+## Invariants
+
+- Reads and writes `aggregatorConfig` and `aggregatorCache` via `localStore`.
+- Delegates background fetching, queue insertion, and history saving through Chrome runtime messages (`AGGREGATOR_REFRESH`, `QUEUE_ADD_URLS`, `LOG_APPLICATION`).
+
+## Side Effects
+
+- Mutates `localStore` (`aggregatorConfig`, `aggregatorCache`) and sends runtime messages to the background service worker.
+
+## Verification
+
+- Run `bun run lint`, `bun run build:extension`, and `bun run check:docs`.

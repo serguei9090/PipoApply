@@ -30,6 +30,9 @@ try {
 	);
 	const builtinAtsPatterns = originRegistry.builtinAtsPortals.flatMap((portal) => portal.patterns);
 	const requiredAiPatterns = originRegistry.requiredAiOrigins.map((origin) => origin.pattern);
+	const jobDiscoveryPatterns = (originRegistry.jobDiscoveryOrigins ?? []).map(
+		(origin) => origin.pattern,
+	);
 	const manifest = {
 		manifest_version: 3,
 		name: "PipoApply",
@@ -68,7 +71,7 @@ try {
 			"alarms",
 			"scripting",
 		],
-		host_permissions: [...builtinAtsPatterns, ...requiredAiPatterns],
+		host_permissions: [...builtinAtsPatterns, ...requiredAiPatterns, ...jobDiscoveryPatterns],
 		optional_host_permissions: ["https://*/*"],
 		content_scripts: [
 			{
