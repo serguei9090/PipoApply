@@ -567,7 +567,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(dictSearch?.getAttribute("aria-label")).toBe("Search saved questions or answers");
 
 		const historyFilter = container.querySelector<HTMLInputElement>(
-			'input[placeholder="Filter by company, role, URL, ATS, or notes..."]',
+			'input[placeholder="Filter by company, role, URL, or platform..."]',
 		);
 		expect(historyFilter?.getAttribute("aria-label")).toBe("Filter application history");
 

@@ -55,6 +55,7 @@ import type {
 	HistoryStore,
 } from "../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../core/storage";
+import { SUPPORTED_RESUME_FORMATS_TEXT, getAtsPlatformLabel } from "../../core/ui";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import {
 	findDuplicateApplication,
@@ -1196,7 +1197,7 @@ export function SidePanelApp() {
 								<div className="min-w-0">
 									<div className="flex items-center gap-1.5">
 										<Badge variant={scan ? "primary" : "neutral"}>
-											{scan ? scan.atsPlatform.toUpperCase() : "CUSTOM SITE"}
+											{getAtsPlatformLabel(scan?.atsPlatform ?? "custom")}
 										</Badge>
 										{scan ? (
 											<span className="text-xs text-ink-muted">{scan.fieldCount} fields</span>
@@ -1206,7 +1207,7 @@ export function SidePanelApp() {
 										{scan?.role || "Job Application Page"}
 									</p>
 									<p className="text-xs text-ink-secondary truncate">
-										{scan?.company || tabUrl || "Open an ATS job application tab"}
+										{scan?.company || tabUrl || "Open a job application page"}
 									</p>
 								</div>
 								<div className="flex items-center gap-1 shrink-0">
@@ -1421,7 +1422,7 @@ export function SidePanelApp() {
 									<div className="space-y-1">
 										<h2 className="text-sm font-semibold text-ink">Set up autofill in one step</h2>
 										<p className="text-xs leading-relaxed text-ink-muted">
-											Upload a PDF or Markdown resume to auto-populate your profile.
+											Upload a {SUPPORTED_RESUME_FORMATS_TEXT} resume to auto-populate your profile.
 										</p>
 									</div>
 									<div className="space-y-2.5">
@@ -1452,8 +1453,8 @@ export function SidePanelApp() {
 										<div className="min-w-0">
 											<p className="text-xs font-semibold text-ink">No resume uploaded yet</p>
 											<p className="mt-0.5 text-[11px] text-ink-muted">
-												Upload a PDF or Markdown resume to attach it automatically and pre-fill your
-												profile.
+												Upload a {SUPPORTED_RESUME_FORMATS_TEXT} resume to attach it automatically
+												and pre-fill your profile.
 											</p>
 										</div>
 									</div>
