@@ -12,7 +12,11 @@ import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
 import { getWindow } from "./domUtils";
-import { applyFieldHighlights, clearFieldHighlights } from "./fieldHighlights";
+import {
+	applyFieldHighlights,
+	clearFieldHighlights,
+	resolveHighlightTarget,
+} from "./fieldHighlights";
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
 
 export interface ResumeFilePayload {
@@ -224,6 +228,49 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
+const ATTACHMENT_CHIP_SELECTOR = [
+	'[data-testid*="file" i]',
+	'[data-testid*="attachment" i]',
+	'[data-automation-id*="file" i]',
+	'[data-automation-id*="attachment" i]',
+	'[class*="file-name" i]',
+	'[class*="filename" i]',
+	'[class*="fileName"]',
+	'[class*="attachment-name" i]',
+	'[class*="attached-file" i]',
+	'[class*="uploaded-file" i]',
+	'[class*="file-chip" i]',
+	'[class*="attachment-chip" i]',
+	".attachment",
+	".file-item",
+].join(", ");
+
+const HELPER_TEXT_HINT_RE = /\b(?:upload|attach|example|e\.g\.|max|accept|format|allowed)\b/i;
+
+function getExplicitAttachmentChipNames(container: Element): string[] {
+	const names: string[] = [];
+	for (const chip of Array.from(
+		container.querySelectorAll<HTMLElement>(ATTACHMENT_CHIP_SELECTOR),
+	)) {
+		if (
+			chip.matches(
+				'input, label, [class*="help" i], [class*="hint" i], [class*="description" i], [class*="instruction" i]',
+			)
+		) {
+			continue;
+		}
+		const dataName = chip.getAttribute("data-filename")?.trim().toLowerCase();
+		if (dataName) {
+			names.push(dataName);
+		}
+		const text = (chip.textContent ?? "").trim().toLowerCase();
+		if (text && text.length <= 160 && !HELPER_TEXT_HINT_RE.test(text)) {
+			names.push(text);
+		}
+	}
+	return names;
+}
+
 export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
@@ -241,12 +288,18 @@ export async function replaceOrAttachFile(
 		) ?? input.parentElement;
 
 	if (container) {
-		const containerText = (container.textContent ?? "").toLowerCase();
-		if (containerText.includes(targetName)) {
+		const chipTexts = getExplicitAttachmentChipNames(container);
+		const matchesSameChip = chipTexts.some(
+			(text) =>
+				text === targetName || (text.includes(targetName) && text.length <= targetName.length + 12),
+		);
+		if (matchesSameChip) {
 			return "already_same";
 		}
 
-		const hasOtherFile = Boolean(currentInputFile) || /\.[a-z0-9]{2,4}\b/i.test(containerText);
+		const hasOtherFile =
+			Boolean(currentInputFile) ||
+			chipTexts.some((text) => /\.(?:pdf|docx?|txt|rtf)\b/i.test(text));
 		if (hasOtherFile) {
 			const removeBtn = container.querySelector<HTMLElement>(
 				'button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="clear" i], .remove-attachment, [class*="remove"]',
@@ -408,6 +461,17 @@ function parseBooleanString(value: string): boolean {
 	return /^(true|yes|1|checked|agree)$/i.test(value.trim());
 }
 
+function sanitizeNumericValue(raw: string): string {
+	const trimmed = raw.trim();
+	const stripped = trimmed
+		.replace(/^(?:USD|EUR|GBP|CAD|AUD)\s*/i, "")
+		.replace(/\s*(?:USD|EUR|GBP|CAD|AUD)$/i, "")
+		.replace(/[$€£¥,\s]/g, "");
+	if (!stripped) return raw;
+	const parsed = Number(stripped);
+	return Number.isFinite(parsed) ? stripped : raw;
+}
+
 const MAX_REPEATER_ADD_CLICKS = 10;
 const MAX_RESCAN_PASSES = 3;
 const CONDITIONAL_FIELD_KINDS = new Set<FieldKind>(["combobox", "select", "radio", "checkbox"]);
@@ -565,6 +629,10 @@ export function valuesMatchAfterFill(expected: string, actual: string, kind: Fie
 	const expCollapsed = exp.replace(/\s+/g, " ");
 	const actCollapsed = act.replace(/\s+/g, " ");
 	if (expCollapsed.toLowerCase() === actCollapsed.toLowerCase()) return true;
+
+	if (kind === "checkbox") {
+		return parseBooleanString(exp) === parseBooleanString(act);
+	}
 
 	if (kind === "number") {
 		const expNum = Number(exp.replace(/[^0-9.-]/g, ""));
@@ -833,7 +901,8 @@ export async function fillForm(
 			const firstMissing = finalMissingFields[0];
 			if (firstMissing?.selector) {
 				try {
-					const targetEl = doc.querySelector<HTMLElement>(firstMissing.selector);
+					const rawEl = doc.querySelector<HTMLElement>(firstMissing.selector);
+					const targetEl = rawEl ? (resolveHighlightTarget(rawEl) ?? rawEl) : null;
 					if (targetEl && typeof targetEl.scrollIntoView === "function") {
 						targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
 					}
@@ -1196,9 +1265,11 @@ export async function fillForm(
 				}
 			} else {
 				const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
-				setNativeValue(inputEl, valueToApply);
+				const nativeValue =
+					field.kind === "number" ? sanitizeNumericValue(valueToApply) : valueToApply;
+				setNativeValue(inputEl, nativeValue);
 				const domValue = inputEl.value;
-				if (valuesMatchAfterFill(valueToApply, domValue, field.kind)) {
+				if (valuesMatchAfterFill(nativeValue, domValue, field.kind)) {
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
@@ -1213,7 +1284,7 @@ export async function fillForm(
 						label: field.label,
 						status: "filled",
 						source,
-						valueApplied: valueToApply,
+						valueApplied: nativeValue,
 						matchTier,
 						matchConfidence,
 						needsReview,
@@ -1287,6 +1358,20 @@ export async function fillForm(
 	// 4. Post-fill distillDom audit: downgrade fields reverted by framework validation
 	// and recompute filledCount, missingFields, and hasCaptcha from the live DOM.
 	const postScan = distillDom(doc, url, frameId);
+	const downgradedRequiredFieldIds = new Set<string>();
+	const downgradeOutcome = (outcome: FieldFillOutcome) => {
+		outcome.status = "needs_manual";
+		outcome.source = "none";
+		outcome.valueApplied = undefined;
+		outcome.matchTier = undefined;
+		outcome.matchConfidence = undefined;
+		outcome.needsReview = undefined;
+		outcome.dictionaryEntryId = undefined;
+		outcome.truncated = undefined;
+		outcome.originalLength = undefined;
+		outcome.maxLength = undefined;
+	};
+
 	for (const outcome of outcomes) {
 		if (outcome.status !== "filled") continue;
 		const origField = fieldById.get(outcome.fieldId);
@@ -1304,36 +1389,30 @@ export async function fillForm(
 
 		if (isIntentionallyUncheckedCheckbox) {
 			if (postField.filled) {
-				outcome.status = "needs_manual";
-				outcome.source = "none";
-				outcome.valueApplied = undefined;
-				outcome.matchTier = undefined;
-				outcome.matchConfidence = undefined;
-				outcome.needsReview = undefined;
-				outcome.dictionaryEntryId = undefined;
-				outcome.truncated = undefined;
-				outcome.originalLength = undefined;
-				outcome.maxLength = undefined;
+				downgradeOutcome(outcome);
+				if (postField.required || origField.required) {
+					downgradedRequiredFieldIds.add(postField.fieldId);
+				}
 			}
 			continue;
 		}
 
-		if (!postField.filled) {
-			outcome.status = "needs_manual";
-			outcome.source = "none";
-			outcome.valueApplied = undefined;
-			outcome.matchTier = undefined;
-			outcome.matchConfidence = undefined;
-			outcome.needsReview = undefined;
-			outcome.dictionaryEntryId = undefined;
-			outcome.truncated = undefined;
-			outcome.originalLength = undefined;
-			outcome.maxLength = undefined;
+		const valueMismatch =
+			outcome.valueApplied !== undefined &&
+			!valuesMatchAfterFill(outcome.valueApplied, postField.currentValue, origField.kind);
+
+		if (!postField.filled || valueMismatch) {
+			downgradeOutcome(outcome);
+			if (postField.required || origField.required) {
+				downgradedRequiredFieldIds.add(postField.fieldId);
+			}
 		}
 	}
 
 	const auditedFilledCount = outcomes.filter((o) => o.status === "filled").length;
-	const auditedMissingFields = postScan.fields.filter((f) => f.required && !f.filled);
+	const auditedMissingFields = postScan.fields.filter(
+		(f) => f.required && (!f.filled || downgradedRequiredFieldIds.has(f.fieldId)),
+	);
 	const auditedFilledSelectors = outcomes
 		.filter((o) => o.status === "filled" && !o.needsReview)
 		.map((o) => o.selector ?? fieldById.get(o.fieldId)?.selector)
