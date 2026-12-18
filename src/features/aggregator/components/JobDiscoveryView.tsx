@@ -9,9 +9,19 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { EmptyState, PageHeader } from "../../../components/common";
-import { Badge, Button, Card, Input, Select, Switch, Toast } from "../../../components/ui";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
+import {
+	Badge,
+	Button,
+	Card,
+	ChipRemoveButton,
+	Input,
+	Select,
+	Switch,
+	Toast,
+	ToggleChip,
+} from "../../../components/ui";
 import {
 	type AggregatorCache,
 	type AggregatorConfig,
@@ -73,6 +83,18 @@ export function JobDiscoveryView() {
 	const [newSearchLocation, setNewSearchLocation] = useState("");
 	const [newSearchExcluded, setNewSearchExcluded] = useState("");
 	const [newSearchRemoteOnly, setNewSearchRemoteOnly] = useState(false);
+	const [pendingDeleteSearch, setPendingDeleteSearch] = useState<SavedSearchProfile | null>(null);
+
+	const idPrefix = useId();
+	const sourcesPanelId = `${idPrefix}-sources-panel`;
+	const newSearchPanelId = `${idPrefix}-new-search-panel`;
+	const filterInputId = `${idPrefix}-filter-input`;
+
+	const jobHeadingRefs = useRef<Map<string, HTMLHeadingElement>>(new Map());
+	const emptyStateHeadingRef = useRef<HTMLHeadingElement | null>(null);
+	const pendingFocusTargetRef = useRef<{ type: "job"; jobKey: string } | { type: "empty" } | null>(
+		null,
+	);
 
 	const loadData = useCallback(async () => {
 		const [cfg, cached, history, queue] = await Promise.all([
@@ -268,6 +290,15 @@ export function JobDiscoveryView() {
 	};
 
 	const handleDismissJob = async (job: DiscoveredJob) => {
+		const currentIndex = filteredJobs.findIndex((j) => j.jobKey === job.jobKey);
+		const nextJob =
+			currentIndex >= 0
+				? (filteredJobs[currentIndex + 1] ?? filteredJobs[currentIndex - 1] ?? null)
+				: null;
+		pendingFocusTargetRef.current = nextJob
+			? { type: "job", jobKey: nextJob.jobKey }
+			: { type: "empty" };
+
 		const nextDismissed = Array.from(new Set([...config.dismissedJobKeys, job.jobKey]));
 		const nextCache: AggregatorCache = {
 			...cache,
@@ -278,7 +309,20 @@ export function JobDiscoveryView() {
 			localStore.setAggregatorCache(nextCache),
 		]);
 		setCache(nextCache);
+		setToast({ message: `Dismissed "${job.title}".`, variant: "info" });
 	};
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: focus transfer runs when filteredJobs updates after dismissal
+	useEffect(() => {
+		const target = pendingFocusTargetRef.current;
+		if (!target) return;
+		pendingFocusTargetRef.current = null;
+		if (target.type === "job") {
+			jobHeadingRefs.current.get(target.jobKey)?.focus();
+		} else {
+			emptyStateHeadingRef.current?.focus();
+		}
+	}, [filteredJobs]);
 
 	return (
 		<div className="space-y-5">
@@ -287,7 +331,13 @@ export function JobDiscoveryView() {
 				subtitle="Local, zero-key job discovery from your ATS company watchlist and public boards, scored against your active resume."
 				actions={
 					<div className="flex items-center gap-2">
-						<Button variant="secondary" size="sm" onClick={() => setShowSourcesPanel((v) => !v)}>
+						<Button
+							variant="secondary"
+							size="sm"
+							aria-expanded={showSourcesPanel}
+							aria-controls={sourcesPanelId}
+							onClick={() => setShowSourcesPanel((v) => !v)}
+						>
 							{showSourcesPanel ? "Hide Sources" : `Sources (${config.watchlist.length} watchlist)`}
 						</Button>
 						<Button
@@ -316,156 +366,147 @@ export function JobDiscoveryView() {
 			) : null}
 
 			{showSourcesPanel ? (
-				<Card
-					padding="md"
-					header={
-						<div className="flex items-center justify-between">
-							<h2 className="text-sm font-semibold text-ink">Sources & Company Watchlist</h2>
-							<Switch
-								label="Auto-refresh every 12h"
-								checked={config.autoRefreshEnabled}
-								onChange={(checked) => void saveConfig({ ...config, autoRefreshEnabled: checked })}
-							/>
-						</div>
-					}
-				>
-					<div className="space-y-4">
-						<div>
-							<p className="mb-2 text-xs font-medium text-ink-secondary">
-								Public Remote Boards (Zero-Key)
-							</p>
-							<div className="flex flex-wrap gap-2">
-								{(["remotive", "arbeitnow", "themuse"] as const).map((src) => {
-									const active = config.enabledPublicSources.includes(src);
-									return (
-										<button
-											key={src}
-											type="button"
-											onClick={() => void handleTogglePublicSource(src)}
-											className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
-												active
-													? "border-brand bg-brand/10 text-brand"
-													: "border-border bg-subtle text-ink-muted"
-											}`}
-										>
-											{src === "remotive"
-												? "Remotive"
-												: src === "arbeitnow"
-													? "Arbeitnow"
-													: "The Muse"}
-										</button>
-									);
-								})}
+				<div id={sourcesPanelId}>
+					<Card
+						padding="md"
+						header={
+							<div className="flex items-center justify-between">
+								<h2 className="text-sm font-semibold text-ink">Sources & Company Watchlist</h2>
+								<Switch
+									label="Auto-refresh every 12h"
+									checked={config.autoRefreshEnabled}
+									onChange={(checked) =>
+										void saveConfig({ ...config, autoRefreshEnabled: checked })
+									}
+								/>
 							</div>
-						</div>
-
-						<div className="border-t border-border pt-3">
-							<p className="mb-2 text-xs font-medium text-ink-secondary">
-								ATS Company Watchlist (Direct Autofill-Ready Links)
-							</p>
-							<div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-								<Select
-									label="ATS Platform"
-									value={newPlatform}
-									options={[
-										{ value: "greenhouse", label: "Greenhouse" },
-										{ value: "lever", label: "Lever" },
-										{ value: "ashby", label: "Ashby" },
-									]}
-									onChange={(e) => setNewPlatform(e.target.value as WatchlistPlatform)}
-								/>
-								<Input
-									label="Board Slug"
-									placeholder="e.g. stripe, linear"
-									value={newSlug}
-									onChange={(e) => setNewSlug(e.target.value)}
-								/>
-								<Input
-									label="Company Name (Optional)"
-									placeholder="e.g. Stripe"
-									value={newCompanyLabel}
-									onChange={(e) => setNewCompanyLabel(e.target.value)}
-								/>
-								<div className="flex items-end">
-									<Button
-										variant="primary"
-										size="sm"
-										fullWidth
-										leftIcon={<Plus className="h-3.5 w-3.5" />}
-										onClick={() => void handleAddWatchlist()}
-									>
-										Add Company
-									</Button>
-								</div>
-							</div>
-
-							{config.watchlist.length > 0 ? (
-								<div className="mt-3 flex flex-wrap gap-2">
-									{config.watchlist.map((item) => (
-										<span
-											key={item.id}
-											className="inline-flex items-center gap-1.5 rounded-full border border-border bg-subtle px-2.5 py-1 text-xs text-ink"
-										>
-											<span className="font-medium">{item.label || item.slug}</span>
-											<span className="text-[10px] uppercase text-ink-muted">{item.platform}</span>
-											<button
-												type="button"
-												aria-label={`Remove ${item.label || item.slug}`}
-												onClick={() => void handleRemoveWatchlist(item.id)}
-												className="text-ink-muted hover:text-danger cursor-pointer"
+						}
+					>
+						<div className="space-y-4">
+							<div>
+								<p className="mb-2 text-xs font-medium text-ink-secondary">
+									Public Remote Boards (Zero-Key)
+								</p>
+								<div className="flex flex-wrap gap-2">
+									{(["remotive", "arbeitnow", "themuse"] as const).map((src) => {
+										const active = config.enabledPublicSources.includes(src);
+										return (
+											<ToggleChip
+												key={src}
+												pressed={active}
+												variant="outline"
+												onClick={() => void handleTogglePublicSource(src)}
 											>
-												<X className="h-3 w-3" />
-											</button>
-										</span>
-									))}
+												{src === "remotive"
+													? "Remotive"
+													: src === "arbeitnow"
+														? "Arbeitnow"
+														: "The Muse"}
+											</ToggleChip>
+										);
+									})}
 								</div>
-							) : null}
+							</div>
+
+							<div className="border-t border-border pt-3">
+								<p className="mb-2 text-xs font-medium text-ink-secondary">
+									ATS Company Watchlist (Direct Autofill-Ready Links)
+								</p>
+								<div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+									<Select
+										label="ATS Platform"
+										value={newPlatform}
+										options={[
+											{ value: "greenhouse", label: "Greenhouse" },
+											{ value: "lever", label: "Lever" },
+											{ value: "ashby", label: "Ashby" },
+										]}
+										onChange={(e) => setNewPlatform(e.target.value as WatchlistPlatform)}
+									/>
+									<Input
+										label="Board Slug"
+										placeholder="e.g. stripe, linear"
+										value={newSlug}
+										onChange={(e) => setNewSlug(e.target.value)}
+									/>
+									<Input
+										label="Company Name (Optional)"
+										placeholder="e.g. Stripe"
+										value={newCompanyLabel}
+										onChange={(e) => setNewCompanyLabel(e.target.value)}
+									/>
+									<div className="flex items-end">
+										<Button
+											variant="primary"
+											size="sm"
+											fullWidth
+											leftIcon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+											onClick={() => void handleAddWatchlist()}
+										>
+											Add Company
+										</Button>
+									</div>
+								</div>
+
+								{config.watchlist.length > 0 ? (
+									<div className="mt-3 flex flex-wrap gap-2">
+										{config.watchlist.map((item) => (
+											<span
+												key={item.id}
+												className="inline-flex items-center gap-1.5 rounded-full border border-border bg-subtle pl-2.5 pr-1 py-0.5 text-xs text-ink"
+											>
+												<span className="font-medium">{item.label || item.slug}</span>
+												<span className="text-[10px] uppercase text-ink-muted">
+													{item.platform}
+												</span>
+												<ChipRemoveButton
+													aria-label={`Remove ${item.label || item.slug}`}
+													tone="danger"
+													onClick={() => void handleRemoveWatchlist(item.id)}
+												/>
+											</span>
+										))}
+									</div>
+								) : null}
+							</div>
 						</div>
-					</div>
-				</Card>
+					</Card>
+				</div>
 			) : null}
 
 			<Card padding="sm">
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<div className="flex flex-wrap items-center gap-1.5">
-						<button
-							type="button"
+						<ToggleChip
+							pressed={config.activeSearchId === null}
+							variant="solid"
 							onClick={() => void saveConfig({ ...config, activeSearchId: null })}
-							className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
-								config.activeSearchId === null
-									? "bg-brand text-white"
-									: "bg-subtle text-ink-secondary hover:text-ink"
-							}`}
 						>
 							All Jobs
-						</button>
+						</ToggleChip>
 						{config.savedSearches.map((s) => (
 							<span key={s.id} className="inline-flex items-center gap-1">
-								<button
-									type="button"
+								<ToggleChip
+									pressed={config.activeSearchId === s.id}
+									variant="solid"
 									onClick={() => void saveConfig({ ...config, activeSearchId: s.id })}
-									className={`rounded-full px-3 py-1 text-xs font-medium cursor-pointer ${
-										config.activeSearchId === s.id
-											? "bg-brand text-white"
-											: "bg-subtle text-ink-secondary hover:text-ink"
-									}`}
 								>
 									{s.name}
-								</button>
-								<button
-									type="button"
+								</ToggleChip>
+								<ChipRemoveButton
 									aria-label={`Delete saved search ${s.name}`}
-									onClick={() => void handleDeleteSearch(s.id)}
-									className="text-ink-muted hover:text-danger cursor-pointer"
-								>
-									<Trash2 className="h-3 w-3" />
-								</button>
+									tone="danger"
+									icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+									onClick={() => setPendingDeleteSearch(s)}
+								/>
 							</span>
 						))}
 						<Button
 							variant="ghost"
 							size="sm"
-							leftIcon={<Plus className="h-3.5 w-3.5" />}
+							aria-expanded={showNewSearch}
+							aria-controls={newSearchPanelId}
+							leftIcon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
 							onClick={() => setShowNewSearch((v) => !v)}
 						>
 							New Search
@@ -479,7 +520,10 @@ export function JobDiscoveryView() {
 				</div>
 
 				{showNewSearch ? (
-					<div className="mt-3 grid grid-cols-1 gap-2 border-t border-border pt-3 sm:grid-cols-3">
+					<div
+						id={newSearchPanelId}
+						className="mt-3 grid grid-cols-1 gap-2 border-t border-border pt-3 sm:grid-cols-3"
+					>
 						<Input
 							label="Profile Name"
 							placeholder="e.g. Senior Data Analyst - Remote"
@@ -523,13 +567,20 @@ export function JobDiscoveryView() {
 
 				<div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
 					<div className="relative min-w-[200px] flex-1">
-						<Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-ink-muted" />
-						<input
+						<label htmlFor={filterInputId} className="sr-only">
+							Filter jobs by title, company, or skills
+						</label>
+						<Search
+							className="pointer-events-none absolute left-2.5 top-2.5 z-10 h-3.5 w-3.5 text-ink-muted"
+							aria-hidden="true"
+						/>
+						<Input
+							id={filterInputId}
 							type="search"
 							value={searchText}
 							onChange={(e) => setSearchText(e.target.value)}
 							placeholder="Filter titles, companies, skills..."
-							className="w-full rounded-[var(--radius-md)] border border-border bg-surface py-1.5 pl-8 pr-3 text-xs text-ink"
+							className="h-8 pl-8 pr-3 text-xs"
 						/>
 					</div>
 					<CountrySelect value={countryFilter} onChange={setCountryFilter} />
@@ -565,9 +616,17 @@ export function JobDiscoveryView() {
 				</div>
 			</Card>
 
+			{cache.jobs.length > 0 ? (
+				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for filtered job count
+				<p role="status" aria-live="polite" aria-atomic="true" className="text-xs text-ink-muted">
+					Showing {filteredJobs.length} of {cache.jobs.length} cached jobs
+				</p>
+			) : null}
+
 			{filteredJobs.length === 0 ? (
 				<EmptyState
-					icon={<Compass className="h-6 w-6" />}
+					headingRef={emptyStateHeadingRef}
+					icon={<Compass className="h-6 w-6" aria-hidden="true" />}
 					title={cache.jobs.length === 0 ? "No jobs fetched yet" : "No jobs match your filters"}
 					description={
 						cache.jobs.length === 0
@@ -584,9 +643,6 @@ export function JobDiscoveryView() {
 				/>
 			) : (
 				<div className="space-y-2.5">
-					<p className="text-xs text-ink-muted">
-						Showing {filteredJobs.length} of {cache.jobs.length} cached jobs
-					</p>
 					{filteredJobs.map((job) => {
 						const canonical = normalizeCanonicalUrl(job.url);
 						const isQueued = queuedUrls.has(canonical);
@@ -596,7 +652,19 @@ export function JobDiscoveryView() {
 								<div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
 									<div className="min-w-0 flex-1 space-y-1">
 										<div className="flex flex-wrap items-center gap-1.5">
-											<h3 className="text-sm font-semibold text-ink">{job.title}</h3>
+											<h3
+												ref={(el) => {
+													if (el) {
+														jobHeadingRefs.current.set(job.jobKey, el);
+													} else {
+														jobHeadingRefs.current.delete(job.jobKey);
+													}
+												}}
+												tabIndex={-1}
+												className="rounded text-sm font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+											>
+												{job.title}
+											</h3>
 											<Badge variant={getScoreVariant(job.matchScore)}>
 												{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
 											</Badge>
@@ -657,7 +725,7 @@ export function JobDiscoveryView() {
 											aria-label={`Dismiss ${job.title}`}
 											onClick={() => void handleDismissJob(job)}
 										>
-											<X className="h-3.5 w-3.5" />
+											<X className="h-3.5 w-3.5" aria-hidden="true" />
 										</Button>
 									</div>
 								</div>
@@ -666,6 +734,24 @@ export function JobDiscoveryView() {
 					})}
 				</div>
 			)}
+
+			<ConfirmDialog
+				open={pendingDeleteSearch !== null}
+				title="Delete saved search"
+				message={
+					pendingDeleteSearch ? `Delete "${pendingDeleteSearch.name}"? This cannot be undone.` : ""
+				}
+				confirmLabel="Delete"
+				cancelLabel="Cancel"
+				danger
+				onCancel={() => setPendingDeleteSearch(null)}
+				onConfirm={() => {
+					if (!pendingDeleteSearch) return;
+					const target = pendingDeleteSearch;
+					setPendingDeleteSearch(null);
+					void handleDeleteSearch(target.id);
+				}}
+			/>
 		</div>
 	);
 }
