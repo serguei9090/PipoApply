@@ -1,5 +1,5 @@
 import { normalizeLabel, readComboboxValue } from "./domDistiller";
-import { getWindow } from "./domUtils";
+import { getWindow, isElementVisible } from "./domUtils";
 
 export interface ComboboxFillOptions {
 	timeoutMs?: number;
@@ -280,6 +280,89 @@ function setInputValueSilently(input: HTMLInputElement, value: string): void {
 	input.dispatchEvent(new win.Event("input", { bubbles: true }));
 }
 
+const SINGLE_VALUE_SELECTOR =
+	'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"]';
+const COMBOBOX_CONTAINER_SELECTOR =
+	'.select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"]';
+const PLACEHOLDER_SINGLE_VALUE_RE =
+	/^(?:select(?:\s+one)?\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i;
+
+function readRenderedSingleValue(element: HTMLElement): string {
+	const combobox =
+		element.getAttribute("role")?.toLowerCase() === "combobox" ||
+		element.getAttribute("aria-haspopup")?.toLowerCase() === "listbox"
+			? element
+			: (element.closest('[role="combobox"], button[aria-haspopup="listbox"]') ?? element);
+	const container =
+		combobox.closest(COMBOBOX_CONTAINER_SELECTOR) ??
+		combobox.parentElement?.parentElement ??
+		combobox.parentElement;
+	if (!container) return "";
+	const singleValueEl = container.querySelector(SINGLE_VALUE_SELECTOR);
+	const text = singleValueEl?.textContent?.trim() ?? "";
+	if (!text || PLACEHOLDER_SINGLE_VALUE_RE.test(text)) return "";
+	return text;
+}
+
+function dispatchFocusOut(target: HTMLElement, win: Window & typeof globalThis): void {
+	const FocusEventCtor = win.FocusEvent ?? FocusEvent;
+	if (typeof FocusEventCtor === "function") {
+		target.dispatchEvent(new FocusEventCtor("focusout", { bubbles: true }));
+	} else {
+		target.dispatchEvent(new win.Event("focusout", { bubbles: true }));
+	}
+}
+
+function isSelectionCommitted(params: {
+	element: HTMLElement;
+	inputEl: HTMLInputElement | null;
+	bestOpt: HTMLElement;
+	bestText: string;
+	targetValue: string;
+	wasExpanded: boolean;
+	persistedValue: string;
+}): boolean {
+	const { element, inputEl, bestOpt, bestText, targetValue, wasExpanded, persistedValue } = params;
+	if (!persistedValue) return false;
+
+	const normBest = normalizeLabel(bestText);
+	const normTarget = normalizeLabel(targetValue);
+	const normPersisted = normalizeLabel(persistedValue);
+
+	// 1. Rendered single-value node matching bestText
+	const singleValueText = readRenderedSingleValue(element);
+	if (
+		singleValueText &&
+		(normalizeLabel(singleValueText) === normBest ||
+			scoreOptionMatch(bestText, singleValueText) >= 0.6)
+	) {
+		return true;
+	}
+
+	// 2. Closed listbox state (option detached/hidden, aria-expanded transitioned to false, or aria-selected)
+	const listboxClosed =
+		!bestOpt.isConnected ||
+		!isElementVisible(bestOpt) ||
+		(wasExpanded && element.getAttribute("aria-expanded") === "false") ||
+		bestOpt.getAttribute("aria-selected") === "true";
+	if (
+		listboxClosed &&
+		(normPersisted === normBest || scoreOptionMatch(bestText, persistedValue) >= 0.6)
+	) {
+		return true;
+	}
+
+	// 3. Readback matching bestText without relying on raw typed query text in inputEl.value
+	if (!inputEl) {
+		return normPersisted === normBest || scoreOptionMatch(bestText, persistedValue) >= 0.6;
+	}
+	if (normBest !== normTarget && normPersisted === normBest) {
+		return true;
+	}
+
+	return false;
+}
+
 export async function fillCombobox(
 	element: HTMLElement,
 	targetValue: string,
@@ -356,27 +439,58 @@ export async function fillCombobox(
 		}
 	}
 
-	// 5. Select the matched option and verify readback before dispatching Enter fallback
+	// 5. Select the matched option and verify committed widget state before dispatching Enter fallback
+	const wasExpanded = element.getAttribute("aria-expanded") === "true";
 	bestOpt.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
 	bestOpt.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true }));
 	bestOpt.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
 
 	let persistedValue = readComboboxValue(element);
-	if (!persistedValue) {
+	let committed = isSelectionCommitted({
+		element,
+		inputEl,
+		bestOpt,
+		bestText,
+		targetValue,
+		wasExpanded,
+		persistedValue,
+	});
+	if (!committed) {
 		const enterTarget = inputEl ?? element;
 		enterTarget.dispatchEvent(
 			new win.KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }),
 		);
 		persistedValue = readComboboxValue(element);
+		committed = isSelectionCommitted({
+			element,
+			inputEl,
+			bestOpt,
+			bestText,
+			targetValue,
+			wasExpanded,
+			persistedValue,
+		});
 	}
 
 	if (inputEl) {
 		inputEl.dispatchEvent(new win.Event("change", { bubbles: true }));
 		inputEl.dispatchEvent(new win.Event("blur", { bubbles: false }));
+		dispatchFocusOut(inputEl, win);
 		persistedValue = readComboboxValue(element);
+		committed = isSelectionCommitted({
+			element,
+			inputEl,
+			bestOpt,
+			bestText,
+			targetValue,
+			wasExpanded,
+			persistedValue,
+		});
+	} else if (!committed) {
+		dispatchFocusOut(element, win);
 	}
 
-	if (!persistedValue) {
+	if (!committed || !persistedValue) {
 		return {
 			status: "needs_manual",
 			matchedText: null,

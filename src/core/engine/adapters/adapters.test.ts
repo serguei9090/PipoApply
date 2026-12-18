@@ -392,7 +392,7 @@ describe("guarded heuristics & EEO exclusions", () => {
 	});
 
 	test("guards firstName, lastName, email, phone, and school against modifier labels and fallback leaks", () => {
-		// 6. Phone country code
+		// 6. Phone country code resolves to phoneCountryCode (never leaks into phone)
 		expect(
 			genericAdapter.resolveCanonicalKey(
 				makeField({
@@ -402,7 +402,7 @@ describe("guarded heuristics & EEO exclusions", () => {
 					kind: "select",
 				}),
 			),
-		).toBeNull();
+		).toBe("phoneCountryCode");
 		expect(
 			genericAdapter.resolveCanonicalKey(
 				makeField({
@@ -411,7 +411,7 @@ describe("guarded heuristics & EEO exclusions", () => {
 					kind: "tel",
 				}),
 			),
-		).toBeNull();
+		).toBe("phoneCountryCode");
 
 		// 7. Phone device type
 		expect(
@@ -512,8 +512,8 @@ describe("guarded heuristics & EEO exclusions", () => {
 		).toBe("school");
 	});
 
-	test("excludes binary Hispanic or Latino fields from raceEthnicity across generic, Greenhouse, and Workday", () => {
-		// 11. Binary Hispanic/Latino questions return null across all adapters
+	test("maps Hispanic or Latino fields to hispanicLatino and race fields to raceEthnicity across generic, Greenhouse, and Workday", () => {
+		// 11. Hispanic/Latino questions map to hispanicLatino across all adapters
 		expect(
 			genericAdapter.resolveCanonicalKey(
 				makeField({
@@ -522,7 +522,7 @@ describe("guarded heuristics & EEO exclusions", () => {
 					kind: "select",
 				}),
 			),
-		).toBeNull();
+		).toBe("hispanicLatino");
 
 		expect(
 			greenhouseAdapter.resolveCanonicalKey(
@@ -534,7 +534,7 @@ describe("guarded heuristics & EEO exclusions", () => {
 					kind: "select",
 				}),
 			),
-		).toBeNull();
+		).toBe("hispanicLatino");
 
 		expect(
 			workdayAdapter.resolveCanonicalKey(
@@ -546,7 +546,7 @@ describe("guarded heuristics & EEO exclusions", () => {
 					kind: "combobox",
 				}),
 			),
-		).toBeNull();
+		).toBe("hispanicLatino");
 
 		// Standard Race / Ethnicity fields still map to raceEthnicity
 		expect(
@@ -578,5 +578,65 @@ describe("guarded heuristics & EEO exclusions", () => {
 				}),
 			),
 		).toBe("raceEthnicity");
+	});
+
+	test("maps street address, pronouns, and phone country code across Workday and generic adapters", () => {
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Street Address",
+					normalizedLabel: "street address",
+					kind: "text",
+				}),
+			),
+		).toBe("streetAddress");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Address Line 1",
+					normalizedLabel: "address line 1",
+					kind: "text",
+				}),
+			),
+		).toBe("streetAddress");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Preferred Pronouns",
+					normalizedLabel: "preferred pronouns",
+					kind: "text",
+				}),
+			),
+		).toBe("pronouns");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "addressSection_addressLine1",
+					label: "Address Line 1",
+					normalizedLabel: "address line 1",
+					kind: "text",
+				}),
+			),
+		).toBe("streetAddress");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "pronouns",
+					label: "Pronouns",
+					normalizedLabel: "pronouns",
+					kind: "combobox",
+				}),
+			),
+		).toBe("pronouns");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "countryPhoneCode",
+					label: "Country Phone Code",
+					normalizedLabel: "country phone code",
+					kind: "combobox",
+				}),
+			),
+		).toBe("phoneCountryCode");
 	});
 });
