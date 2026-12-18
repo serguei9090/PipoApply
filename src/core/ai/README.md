@@ -18,20 +18,20 @@ Barrel re-exports in `index.ts` expose all symbols from `jsonParser.ts`, `prompt
   - `promptBuilders.ts:buildResumeParseMessages(rawText: string): ChatMessage[]` — Builds system/user messages for strict JSON resume parsing (truncating input to 40,000 chars).
   - `promptBuilders.ts:buildFieldDraftMessages(params: FieldDraftParams): ChatMessage[]` — Builds system/user messages for drafting concise application answers (truncating job descriptions to 8,000 chars and resume excerpts to 6,000 chars).
 - **Provider Factory & Execution (`providerFactory.ts`)**
-  - `providerFactory.ts:DEFAULT_AI_TIMEOUT_MS` — Default per-request HTTP timeout constant for AI provider calls.
-  - `providerFactory.ts:AiErrorCode` / `providerFactory.ts:AiProviderError` — Structured error class with `code` (`PROVIDER_NOT_CONFIGURED`, `MISSING_API_KEY`, `OLLAMA_CORS_ERROR`, `HTTP_ERROR`, `NETWORK_ERROR`, `EMPTY_RESPONSE`, `INVALID_JSON`) and optional HTTP `status`.
+  - `providerFactory.ts:DEFAULT_AI_TIMEOUT_MS` (`30_000` ms) — Default per-request HTTP timeout constant for AI provider calls.
+  - `providerFactory.ts:AiErrorCode` / `providerFactory.ts:AiProviderError` — Structured error class with `code` (`PROVIDER_NOT_CONFIGURED`, `MISSING_API_KEY`, `OLLAMA_CORS_ERROR`, `TIMEOUT_ERROR`, `HTTP_ERROR`, `NETWORK_ERROR`, `EMPTY_RESPONSE`, `INVALID_JSON`) and optional HTTP `status`.
   - `providerFactory.ts:ChatMessage`, `providerFactory.ts:RetryOptions`, `providerFactory.ts:FetchLike`, `providerFactory.ts:ChatCompletionOptions`, `providerFactory.ts:TestConnectionResult`, `providerFactory.ts:ResolvedProviderConfig`, `providerFactory.ts:FetchModelsResult` — Request/response and config contracts.
   - `providerFactory.ts:resolveProviderConfig(settings: ExtensionSettings): ResolvedProviderConfig` — Resolves endpoint, API key, model, and protocol (`"openai" | "anthropic"`), normalizing OpenAI-compatible `/v1` URLs.
   - `providerFactory.ts:withRetry<T>(fn, options): Promise<T>` — Exponential backoff retry helper (defaults: 3 attempts, 500ms base delay).
   - `providerFactory.ts:chatCompletion(settings, messages, options): Promise<string>` — Executes a chat completion with retry.
   - `providerFactory.ts:structuredCompletion<T>(settings, messages, zodSchema, options): Promise<z.infer<T>>` — Executes `chatCompletion` with `jsonMode: true` and validates via `parseJsonWithSchema`.
   - `providerFactory.ts:testConnection(settings, fetchFn?): Promise<TestConnectionResult>` — Single-attempt connectivity check (`maxTokens: 16`, `temperature: 0`).
-  - `providerFactory.ts:fetchAvailableModels(settings, fetchFn?): Promise<FetchModelsResult>` — Queries provider-specific model listing endpoints (`gemini`, `ollama`, `anthropic`, `openrouter`, or OpenAI-compatible `/models`).
+  - `providerFactory.ts:fetchAvailableModels(settings, fetchFn?, timeoutMs?): Promise<FetchModelsResult>` — Queries provider-specific model listing endpoints (`gemini`, `ollama`, `anthropic`, `openrouter`, or OpenAI-compatible `/models`), defaulting `timeoutMs` to `DEFAULT_AI_TIMEOUT_MS`.
 
 ## Invariants
 
 - **EEO Exclusion:** `promptBuilders.ts:buildFieldDraftMessages` explicitly constructs a sanitized profile snapshot that **never** includes `profile.eeo`; `promptBuilders.ts:buildResumeParseMessages` instructs the model never to infer or emit EEO/demographic fields.
-- **Retry Discipline:** `providerFactory.ts:withRetry` only retries `AiProviderError` instances with `code === "NETWORK_ERROR"`, HTTP `429`, or `5xx` status codes. Non-retryable errors (`4xx`, `MISSING_API_KEY`, `OLLAMA_CORS_ERROR`, `INVALID_JSON`) fail immediately.
+- **Retry Discipline:** `providerFactory.ts:withRetry` only retries `AiProviderError` instances with `code === "NETWORK_ERROR"`, HTTP `429`, or `5xx` status codes. Non-retryable errors (`4xx`, `MISSING_API_KEY`, `OLLAMA_CORS_ERROR`, `TIMEOUT_ERROR`, `INVALID_JSON`) fail immediately.
 - **API Key Enforcement:** `resolveProviderConfig` throws `MISSING_API_KEY` for `gemini`, `openrouter`, and `anthropic` when the key is blank; local/custom providers (`ollama`, `lmstudio`, `openai-compat`, `custom`) allow empty keys.
 - **Ollama Guardrails:** `jsonMode` omits `response_format` for `ollama`, and HTTP `403` from Ollama is mapped to `OLLAMA_CORS_ERROR` with actionable `OLLAMA_ORIGINS` guidance.
 
