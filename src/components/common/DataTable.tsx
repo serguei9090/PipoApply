@@ -17,6 +17,8 @@ export interface DataTableProps<T> {
 	empty?: ReactNode;
 	defaultSortKey?: string;
 	defaultSortDir?: "asc" | "desc";
+	onRowClick?: (row: T) => void;
+	selectedRowKey?: string | null;
 }
 
 export function DataTable<T>({
@@ -26,6 +28,8 @@ export function DataTable<T>({
 	empty,
 	defaultSortKey,
 	defaultSortDir = "desc",
+	onRowClick,
+	selectedRowKey,
 }: DataTableProps<T>) {
 	const [sortKey, setSortKey] = useState<string | null>(defaultSortKey ?? null);
 	const [sortDir, setSortDir] = useState<"asc" | "desc">(defaultSortDir);
@@ -104,15 +108,40 @@ export function DataTable<T>({
 					</tr>
 				</thead>
 				<tbody className="divide-y divide-border">
-					{sortedRows.map((row) => (
-						<tr key={getRowKey(row)} className="hover:bg-subtle/40 transition-colors">
-							{columns.map((col) => (
-								<td key={col.key} className={`px-3 py-2.5 align-middle ${col.className ?? ""}`}>
-									{col.render(row)}
-								</td>
-							))}
-						</tr>
-					))}
+					{sortedRows.map((row) => {
+						const rowKey = getRowKey(row);
+						const isSelected = selectedRowKey !== null && selectedRowKey === rowKey;
+						return (
+							<tr
+								key={rowKey}
+								tabIndex={onRowClick ? 0 : undefined}
+								aria-selected={onRowClick ? isSelected : undefined}
+								onClick={onRowClick ? () => onRowClick(row) : undefined}
+								onKeyDown={
+									onRowClick
+										? (event) => {
+												if (
+													event.target === event.currentTarget &&
+													(event.key === "Enter" || event.key === " ")
+												) {
+													event.preventDefault();
+													onRowClick(row);
+												}
+											}
+										: undefined
+								}
+								className={`transition-colors ${onRowClick ? "cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[var(--color-focus-ring)]" : ""} ${
+									isSelected ? "bg-brand-soft/45 hover:bg-brand-soft/60" : "hover:bg-subtle/40"
+								}`}
+							>
+								{columns.map((col) => (
+									<td key={col.key} className={`px-3 py-2.5 align-middle ${col.className ?? ""}`}>
+										{col.render(row)}
+									</td>
+								))}
+							</tr>
+						);
+					})}
 				</tbody>
 			</table>
 		</div>

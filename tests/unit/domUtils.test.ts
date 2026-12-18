@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { Window as HappyWindow } from "happy-dom";
-import { getWindow, isElementVisible } from "../../src/core/engine/domUtils";
+import {
+	YESNO_GROUP_SELECTOR,
+	escapeCssIdent,
+	getWindow,
+	isElementVisible,
+	queryNamedRadios,
+	setCheckboxValue,
+	setNativeValue,
+} from "../../src/core/engine/domUtils";
+import { setNativeValue as humanFillerSetNativeValue } from "../../src/core/engine/humanFiller";
+import { setNativeValue as engineIndexSetNativeValue } from "../../src/core/engine/index";
 
 function createDoc(html: string): { window: HappyWindow; document: Document } {
 	const win = new HappyWindow({ url: "https://jobs.example.com/apply" });
@@ -164,5 +174,185 @@ describe("domUtils.isElementVisible", () => {
 		expect(
 			isElementVisible(document.getElementById("file-none-step") as Element, fileOptions),
 		).toBe(false);
+	});
+});
+
+describe("domUtils.setNativeValue", () => {
+	test("re-exports the same function from humanFiller and engine index", () => {
+		expect(humanFillerSetNativeValue).toBe(setNativeValue);
+		expect(engineIndexSetNativeValue).toBe(setNativeValue);
+	});
+
+	test("sets value on input, textarea, and select and dispatches focus/input/change/blur without window.focus", () => {
+		const { window, document } = createDoc(`
+			<html><body>
+				<input id="txt" type="text" value="" />
+				<textarea id="area"></textarea>
+				<select id="sel">
+					<option value="a">A</option>
+					<option value="b">B</option>
+				</select>
+			</body></html>
+		`);
+
+		let windowFocusCalls = 0;
+		(window as unknown as { focus: () => void }).focus = () => {
+			windowFocusCalls += 1;
+		};
+
+		const targets = [
+			{ el: document.getElementById("txt") as HTMLInputElement, next: "Ada Lovelace" },
+			{ el: document.getElementById("area") as HTMLTextAreaElement, next: "Hello world" },
+			{ el: document.getElementById("sel") as HTMLSelectElement, next: "b" },
+		];
+
+		for (const { el, next } of targets) {
+			const events: Array<{ type: string; bubbles: boolean }> = [];
+			for (const type of ["focus", "input", "change", "blur"]) {
+				el.addEventListener(type, (evt) => {
+					events.push({ type: evt.type, bubbles: evt.bubbles });
+				});
+			}
+
+			setNativeValue(el, next);
+
+			expect(el.value).toBe(next);
+			expect(events).toEqual([
+				{ type: "focus", bubbles: false },
+				{ type: "input", bubbles: true },
+				{ type: "change", bubbles: true },
+				{ type: "blur", bubbles: false },
+			]);
+		}
+
+		expect(windowFocusCalls).toBe(0);
+	});
+});
+
+describe("domUtils.setCheckboxValue", () => {
+	test("toggles checkbox checked state and dispatches focus/input/change/blur in order", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<input id="agree" type="checkbox" />
+			</body></html>
+		`);
+		const cb = document.getElementById("agree") as HTMLInputElement;
+		const events: Array<{ type: string; bubbles: boolean; checkedDuringEvent: boolean }> = [];
+		for (const type of ["focus", "input", "change", "blur"]) {
+			cb.addEventListener(type, (evt) => {
+				events.push({ type: evt.type, bubbles: evt.bubbles, checkedDuringEvent: cb.checked });
+			});
+		}
+
+		setCheckboxValue(cb, true);
+		expect(cb.checked).toBe(true);
+		expect(events).toEqual([
+			{ type: "focus", bubbles: false, checkedDuringEvent: false },
+			{ type: "input", bubbles: true, checkedDuringEvent: true },
+			{ type: "change", bubbles: true, checkedDuringEvent: true },
+			{ type: "blur", bubbles: false, checkedDuringEvent: true },
+		]);
+
+		events.length = 0;
+		setCheckboxValue(cb, false);
+		expect(cb.checked).toBe(false);
+		expect(events).toEqual([
+			{ type: "focus", bubbles: false, checkedDuringEvent: true },
+			{ type: "input", bubbles: true, checkedDuringEvent: false },
+			{ type: "change", bubbles: true, checkedDuringEvent: false },
+			{ type: "blur", bubbles: false, checkedDuringEvent: false },
+		]);
+	});
+});
+
+describe("domUtils.escapeCssIdent", () => {
+	test("escapes special CSS characters using fallback when CSS.escape is unavailable", () => {
+		const originalCss = globalThis.CSS;
+		try {
+			Object.defineProperty(globalThis, "CSS", {
+				value: undefined,
+				configurable: true,
+				writable: true,
+			});
+			expect(escapeCssIdent('q[0]"a\\b"')).toBe('q\\[0\\]\\"a\\\\b\\"');
+			expect(escapeCssIdent("plain_id-1")).toBe("plain_id-1");
+		} finally {
+			Object.defineProperty(globalThis, "CSS", {
+				value: originalCss,
+				configurable: true,
+				writable: true,
+			});
+		}
+	});
+
+	test("delegates to CSS.escape when available", () => {
+		const originalCss = globalThis.CSS;
+		try {
+			Object.defineProperty(globalThis, "CSS", {
+				value: { escape: (v: string) => `escaped:${v}` },
+				configurable: true,
+				writable: true,
+			});
+			expect(escapeCssIdent("foo[0]")).toBe("escaped:foo[0]");
+		} finally {
+			Object.defineProperty(globalThis, "CSS", {
+				value: originalCss,
+				configurable: true,
+				writable: true,
+			});
+		}
+	});
+});
+
+describe("domUtils.queryNamedRadios", () => {
+	test("returns empty array for empty radio name", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<input type="radio" name="" value="a" />
+				<input type="radio" value="b" />
+			</body></html>
+		`);
+		expect(queryNamedRadios(document, "")).toEqual([]);
+	});
+
+	test("finds named radios including names with brackets, backslashes, and quotes", () => {
+		const specialNames = ["answers[0]\\work_auth", 'answers[0]"work\\auth"', "o'reilly:group.1"];
+
+		for (const specialName of specialNames) {
+			const { document } = createDoc(`
+				<html><body>
+					<input id="r1" type="radio" value="yes" />
+					<input id="r2" type="radio" value="no" />
+					<input id="other" type="radio" name="other_group" value="maybe" />
+					<input id="cb" type="checkbox" value="yes" />
+				</body></html>
+			`);
+
+			const r1 = document.getElementById("r1") as HTMLInputElement;
+			const r2 = document.getElementById("r2") as HTMLInputElement;
+			const cb = document.getElementById("cb") as HTMLInputElement;
+			r1.setAttribute("name", specialName);
+			r2.setAttribute("name", specialName);
+			cb.setAttribute("name", specialName);
+
+			const matched = queryNamedRadios(document, specialName);
+			expect(matched.map((r) => r.id)).toEqual(["r1", "r2"]);
+		}
+	});
+});
+
+describe("domUtils.YESNO_GROUP_SELECTOR", () => {
+	test("matches Ashby yesno containers and generic yesno class containers", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<div id="ashby" class="ashby-application-form-input-yesno"><input id="a1" type="checkbox" /></div>
+				<div id="custom" class="custom-yesno-wrapper"><input id="a2" type="checkbox" /></div>
+				<div id="plain" class="regular-field"><input id="a3" type="checkbox" /></div>
+			</body></html>
+		`);
+
+		expect(document.getElementById("a1")?.closest(YESNO_GROUP_SELECTOR)?.id).toBe("ashby");
+		expect(document.getElementById("a2")?.closest(YESNO_GROUP_SELECTOR)?.id).toBe("custom");
+		expect(document.getElementById("a3")?.closest(YESNO_GROUP_SELECTOR)).toBeNull();
 	});
 });

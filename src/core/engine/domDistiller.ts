@@ -17,7 +17,12 @@ import { taleoAdapter } from "./adapters/taleo";
 import type { AtsAdapter } from "./adapters/types";
 import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
-import { isElementVisible } from "./domUtils";
+import {
+	YESNO_GROUP_SELECTOR,
+	escapeCssIdent,
+	isElementVisible,
+	queryNamedRadios,
+} from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
 
 const ADAPTERS: readonly AtsAdapter[] = [
@@ -306,13 +311,6 @@ export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
 	};
 }
 
-function escapeCssIdent(value: string): string {
-	if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-		return CSS.escape(value);
-	}
-	return value.replace(/([^a-zA-Z0-9_-])/g, "\\$1");
-}
-
 export function buildUniqueSelector(el: Element, doc: Document): string {
 	const id = el.getAttribute("id");
 	if (id) {
@@ -599,14 +597,7 @@ export function readRadioGroupValue(el: Element, doc: Document | null = el.owner
 
 	const radioEl = el as HTMLInputElement;
 	const groupName = el.getAttribute("name") ?? "";
-	const radios =
-		groupName && doc
-			? Array.from(
-					doc.querySelectorAll<HTMLInputElement>(
-						`input[type="radio"][name="${escapeCssIdent(groupName)}"]`,
-					),
-				)
-			: [radioEl];
+	const radios = groupName && doc ? queryNamedRadios(doc, groupName) : [radioEl];
 	const checked = radios.find((r) => r.checked);
 	if (!checked) return "";
 
@@ -664,7 +655,7 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 			}
 			return isChecked ? "true" : "";
 		}
-		const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+		const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 		if (yesnoGroup) {
 			const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
 			if (pressed) {
@@ -797,13 +788,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			}
 			if (groupName) seenRadioNames.add(groupName);
 
-			const radios = groupName
-				? Array.from(
-						doc.querySelectorAll<HTMLInputElement>(
-							`input[type="radio"][name="${escapeCssIdent(groupName)}"]`,
-						),
-					)
-				: [el as HTMLInputElement];
+			const radios = groupName ? queryNamedRadios(doc, groupName) : [el as HTMLInputElement];
 
 			const options = radios.map((r) => resolveFieldLabel(r, doc) || r.value).filter(Boolean);
 			const currentValue = readRadioGroupValue(el, doc);

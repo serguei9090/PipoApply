@@ -4,7 +4,7 @@
 Domain feature module for tracking job applications, updating application statuses, and preventing duplicate submissions via URL/ATS-key and company+role deduplication.
 
 ## Interface
-- `components/HistoryView.tsx:HistoryView` — application history table with filtering, sorting, status updates, and deletion.
+- `components/HistoryView.tsx:HistoryView` — application history table with filtering (including notes and resume variant names), sorting, full lifecycle status updates (`saved` through `offer`/`archived`), linked resume variant badges, manual Add Job modal, slide-over detail drawer, and deletion.
 - `components/HistoryView.tsx:HistoryViewProps` — props interface for `HistoryView`.
 - `components/DuplicateWarningBanner.tsx:DuplicateWarningBanner` — alert banner for exact or soft duplicate matches.
 - `components/DuplicateWarningBanner.tsx:DuplicateWarningBannerProps` — props interface for `DuplicateWarningBanner`.

@@ -49,7 +49,7 @@ Not re-exported by `index.ts`; import directly from the defining module:
 - `humanFiller.ts:replaceOrAttachFile(input, fileData, signal?)` — Checks existing filename/container text, clicks a nearby remove button if a different file is attached, and delegates to `attachPdfFromBase64`.
 - `mutationWatcher.ts:StepChangeEvent`, `mutationWatcher.ts:StepSnapshot` — Step transition event and snapshot interfaces.
 - `comboboxFiller.ts:startsWithWholeWord`, `containsWholeWord`, `matchesWholeWord` — Whole-word matching helpers shared with `humanFiller.ts`.
-- `domUtils.ts:ElementVisibilityOptions`, `getWindow(node)`, `isElementVisible(el, options?)` — Shared window lookup and ancestor-aware visibility walk helpers.
+- `domUtils.ts:ElementVisibilityOptions`, `YESNO_GROUP_SELECTOR`, `getWindow(node)`, `escapeCssIdent(value)`, `queryNamedRadios(doc, name)`, `setNativeValue(element, value)`, `setCheckboxValue(input, checked)`, `isElementVisible(el, options?)` — Shared DOM window lookup, CSS identifier escaping, named radio group queries, Ashby yes/no container selector, framework-safe value/checkbox setters, and ancestor-aware visibility walk helpers.
 - `domDistiller.ts:normalizeLabel` — Re-export of `normalizeLabel.ts:normalizeLabel` for intra-engine callers.
 
 ## Invariants

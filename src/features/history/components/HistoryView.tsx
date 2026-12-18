@@ -1,5 +1,16 @@
-import { Copy, ExternalLink, FileText, History, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import {
+	Check,
+	ChevronDown,
+	ChevronRight,
+	Copy,
+	ExternalLink,
+	FileText,
+	History,
+	Plus,
+	Trash2,
+	X,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import {
 	ConfirmDialog,
 	DataTable,
@@ -7,82 +18,263 @@ import {
 	EmptyState,
 	PageHeader,
 } from "../../../components/common";
-import { Badge, Button, Input, Modal, Select, Toast } from "../../../components/ui";
+import { Badge, Button, Input, Modal, Select, Textarea, Toast } from "../../../components/ui";
 import { getMatchScoreBand } from "../../../core/engine";
-import type {
-	ApplicationHistoryEntry,
-	ApplicationStatus,
-	HistoryStore,
+import {
+	type ApplicationHistoryEntry,
+	type ApplicationStatus,
+	type AtsPlatform,
+	AtsPlatformSchema,
+	type HistoryStore,
+	type ResumeVariant,
 } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
+import { buildRoleFingerprint, extractJobKey, normalizeCanonicalUrl } from "../utils/historyDedup";
 
 export interface HistoryViewProps {
 	history: HistoryStore;
+	variants?: ResumeVariant[];
 	onHistoryChange: (next: HistoryStore) => void;
 }
 
 const STATUS_OPTIONS: Array<{ value: ApplicationStatus; label: string }> = [
+	{ value: "saved", label: "Saved" },
 	{ value: "filled", label: "Filled" },
 	{ value: "submitted", label: "Submitted" },
 	{ value: "interview", label: "Interview" },
+	{ value: "offer", label: "Offer" },
 	{ value: "rejected", label: "Rejected" },
 	{ value: "archived", label: "Archived" },
 ];
 
 const FILTER_OPTIONS = [{ value: "all", label: "All Statuses" }, ...STATUS_OPTIONS];
 
-export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
+const ATS_PLATFORM_OPTIONS: Array<{ value: AtsPlatform; label: string }> =
+	AtsPlatformSchema.options.map((platform) => ({
+		value: platform,
+		label: platform,
+	}));
+
+interface AddJobFormState {
+	company: string;
+	role: string;
+	url: string;
+	atsPlatform: AtsPlatform;
+	status: ApplicationStatus;
+	resumeVariantId: string;
+	notes: string;
+}
+
+const INITIAL_ADD_JOB_FORM: AddJobFormState = {
+	company: "",
+	role: "",
+	url: "",
+	atsPlatform: "custom",
+	status: "saved",
+	resumeVariantId: "",
+	notes: "",
+};
+
+function getMatchBadgeVariant(score: number): "success" | "warning" | "danger" {
+	const band = getMatchScoreBand(score);
+	if (band === "high") return "success";
+	if (band === "medium") return "warning";
+	return "danger";
+}
+
+export function HistoryView({ history, variants = [], onHistoryChange }: HistoryViewProps) {
 	const [query, setQuery] = useState("");
 	const [statusFilter, setStatusFilter] = useState<string>("all");
 	const [pendingDelete, setPendingDelete] = useState<ApplicationHistoryEntry | null>(null);
-	const [viewingJdEntry, setViewingJdEntry] = useState<ApplicationHistoryEntry | null>(null);
+	const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+	const [draftNotes, setDraftNotes] = useState("");
+	const [notesSavedInline, setNotesSavedInline] = useState(false);
+	const [jdExpanded, setJdExpanded] = useState(true);
+	const [jdCopied, setJdCopied] = useState(false);
+	const [addModalOpen, setAddModalOpen] = useState(false);
+	const [addForm, setAddForm] = useState<AddJobFormState>(INITIAL_ADD_JOB_FORM);
+	const [addErrors, setAddErrors] = useState<{ company?: string; role?: string }>({});
 	const [toast, setToast] = useState<string | null>(null);
+
+	const variantNameById = useMemo(
+		() => new Map(variants.map((variant) => [variant.id, variant.name])),
+		[variants],
+	);
+
+	const selectedEntry = useMemo(
+		() => history.entries.find((entry) => entry.id === selectedEntryId) ?? null,
+		[history.entries, selectedEntryId],
+	);
+
+	useEffect(() => {
+		if (!selectedEntry?.id) {
+			setDraftNotes("");
+			setNotesSavedInline(false);
+			setJdCopied(false);
+			return;
+		}
+		setDraftNotes(selectedEntry.notes);
+		setNotesSavedInline(false);
+		setJdCopied(false);
+	}, [selectedEntry?.id, selectedEntry?.notes]);
 
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
 		return history.entries.filter((entry) => {
 			if (statusFilter !== "all" && entry.status !== statusFilter) return false;
 			if (!q) return true;
+			const variantName = entry.resumeVariantId
+				? (variantNameById.get(entry.resumeVariantId) ?? "")
+				: "";
 			return (
 				entry.company.toLowerCase().includes(q) ||
 				entry.role.toLowerCase().includes(q) ||
 				entry.canonicalUrl.toLowerCase().includes(q) ||
-				entry.atsPlatform.toLowerCase().includes(q)
+				entry.atsPlatform.toLowerCase().includes(q) ||
+				entry.notes.toLowerCase().includes(q) ||
+				variantName.toLowerCase().includes(q)
 			);
 		});
-	}, [history.entries, query, statusFilter]);
+	}, [history.entries, query, statusFilter, variantNameById]);
 
-	const handleStatusChange = async (id: string, status: ApplicationStatus) => {
+	const persistEntryUpdate = async (
+		id: string,
+		patch: Partial<ApplicationHistoryEntry>,
+		toastMessage?: string,
+	) => {
 		const nextEntries = history.entries.map((entry) =>
-			entry.id === id ? { ...entry, status, updatedAt: new Date().toISOString() } : entry,
+			entry.id === id ? { ...entry, ...patch, updatedAt: new Date().toISOString() } : entry,
 		);
 		const nextStore: HistoryStore = { ...history, entries: nextEntries };
 		await localStore.setHistory(nextStore);
 		onHistoryChange(nextStore);
-		setToast("Application status updated.");
+		if (toastMessage) {
+			setToast(toastMessage);
+		}
+	};
+
+	const handleStatusChange = async (id: string, status: ApplicationStatus) => {
+		await persistEntryUpdate(id, { status }, "Application status updated.");
+	};
+
+	const handleResumeVariantChange = async (id: string, resumeVariantId: string) => {
+		await persistEntryUpdate(
+			id,
+			{ resumeVariantId: resumeVariantId || null },
+			"Linked resume updated.",
+		);
+	};
+
+	const handleSaveNotes = async () => {
+		if (!selectedEntry) return;
+		await persistEntryUpdate(selectedEntry.id, { notes: draftNotes }, "Notes saved.");
+		setNotesSavedInline(true);
 	};
 
 	const handleConfirmDelete = async () => {
 		if (!pendingDelete) return;
+		const deletedId = pendingDelete.id;
 		const nextStore: HistoryStore = {
 			...history,
-			entries: history.entries.filter((e) => e.id !== pendingDelete.id),
+			entries: history.entries.filter((e) => e.id !== deletedId),
 		};
 		await localStore.setHistory(nextStore);
 		onHistoryChange(nextStore);
+		if (selectedEntryId === deletedId) {
+			setSelectedEntryId(null);
+		}
 		setPendingDelete(null);
 		setToast("Application entry deleted.");
 	};
 
 	const handleCopyJd = async () => {
-		if (!viewingJdEntry?.jobDescription) return;
+		if (!selectedEntry?.jobDescription) return;
 		try {
-			await navigator.clipboard.writeText(viewingJdEntry.jobDescription);
+			await navigator.clipboard.writeText(selectedEntry.jobDescription);
+			setJdCopied(true);
 			setToast("Job description copied to clipboard.");
 		} catch {
 			setToast("Could not copy job description.");
 		}
 	};
+
+	const handleOpenAddModal = () => {
+		setAddForm(INITIAL_ADD_JOB_FORM);
+		setAddErrors({});
+		setAddModalOpen(true);
+	};
+
+	const handleCreateManualJob = async () => {
+		const company = addForm.company.trim();
+		const role = addForm.role.trim();
+		const nextErrors: { company?: string; role?: string } = {};
+		if (!company) {
+			nextErrors.company = "Company is required.";
+		}
+		if (!role) {
+			nextErrors.role = "Role is required.";
+		}
+		if (nextErrors.company || nextErrors.role) {
+			setAddErrors(nextErrors);
+			return;
+		}
+
+		const rawUrl = addForm.url.trim();
+		const canonicalUrl = rawUrl ? normalizeCanonicalUrl(rawUrl) : "";
+		const extracted = rawUrl
+			? extractJobKey(rawUrl)
+			: { atsPlatform: "custom" as const, jobKey: "" };
+		const atsPlatform =
+			addForm.atsPlatform !== "custom" ? addForm.atsPlatform : extracted.atsPlatform;
+		const now = new Date().toISOString();
+
+		const newEntry: ApplicationHistoryEntry = {
+			id: crypto.randomUUID(),
+			canonicalUrl,
+			rawUrl,
+			jobKey: extracted.jobKey,
+			roleFingerprint: buildRoleFingerprint(company, role),
+			company,
+			role,
+			atsPlatform,
+			resumeVariantId: addForm.resumeVariantId || null,
+			status: addForm.status,
+			createdAt: now,
+			updatedAt: now,
+			notes: addForm.notes.trim(),
+			jobDescription: "",
+			matchScore: null,
+		};
+
+		const nextStore: HistoryStore = {
+			...history,
+			entries: [newEntry, ...history.entries],
+		};
+		await localStore.setHistory(nextStore);
+		onHistoryChange(nextStore);
+		setAddModalOpen(false);
+		setAddForm(INITIAL_ADD_JOB_FORM);
+		setAddErrors({});
+		setToast("Job added to Application History.");
+	};
+
+	const baseResumeOptions = useMemo(
+		() => [
+			{ value: "", label: "No linked resume" },
+			...variants.map((variant) => ({ value: variant.id, label: variant.name })),
+		],
+		[variants],
+	);
+
+	const drawerResumeOptions = useMemo(() => {
+		if (selectedEntry?.resumeVariantId && !variantNameById.has(selectedEntry.resumeVariantId)) {
+			return [
+				...baseResumeOptions,
+				{ value: selectedEntry.resumeVariantId, label: "Saved resume (removed)" },
+			];
+		}
+		return baseResumeOptions;
+	}, [baseResumeOptions, selectedEntry?.resumeVariantId, variantNameById]);
 
 	const columns: DataTableColumn<ApplicationHistoryEntry>[] = [
 		{
@@ -90,27 +282,29 @@ export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
 			header: "Company & Role",
 			sortable: true,
 			sortValue: (row) => `${row.company} ${row.role}`,
-			render: (row) => (
-				<div className="min-w-0">
-					<div className="flex items-center gap-1.5">
-						<p className="font-medium text-ink truncate">{row.company || "Unknown Company"}</p>
-						{row.matchScore !== null && row.matchScore !== undefined ? (
-							<Badge
-								variant={
-									getMatchScoreBand(row.matchScore) === "high"
-										? "success"
-										: getMatchScoreBand(row.matchScore) === "medium"
-											? "warning"
-											: "danger"
-								}
-							>
-								{row.matchScore}%
-							</Badge>
-						) : null}
+			render: (row) => {
+				const linkedVariantName = row.resumeVariantId
+					? variantNameById.get(row.resumeVariantId)
+					: undefined;
+				return (
+					<div className="min-w-0">
+						<div className="flex items-center gap-1.5">
+							<p className="font-medium text-ink truncate">{row.company || "Unknown Company"}</p>
+							{row.matchScore !== null && row.matchScore !== undefined ? (
+								<Badge variant={getMatchBadgeVariant(row.matchScore)}>{row.matchScore}%</Badge>
+							) : null}
+						</div>
+						<div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+							<p className="text-xs text-ink-secondary truncate">{row.role || row.canonicalUrl}</p>
+							{linkedVariantName ? (
+								<Badge variant="neutral" className="text-[11px] py-0">
+									{linkedVariantName}
+								</Badge>
+							) : null}
+						</div>
 					</div>
-					<p className="text-xs text-ink-secondary truncate">{row.role || row.canonicalUrl}</p>
-				</div>
-			),
+				);
+			},
 		},
 		{
 			key: "ats",
@@ -125,13 +319,16 @@ export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
 			sortable: true,
 			sortValue: (row) => row.status,
 			render: (row) => (
-				<Select
-					aria-label={`Status for ${row.company || row.canonicalUrl}`}
-					value={row.status}
-					options={STATUS_OPTIONS}
-					onChange={(e) => handleStatusChange(row.id, e.target.value as ApplicationStatus)}
-					className="h-8 text-xs min-w-[115px]"
-				/>
+				// biome-ignore lint/a11y/useKeyWithClickEvents: stops row-selection bubbling from native select control
+				<div onClick={(e) => e.stopPropagation()}>
+					<Select
+						aria-label={`Status for ${row.company || row.canonicalUrl}`}
+						value={row.status}
+						options={STATUS_OPTIONS}
+						onChange={(e) => void handleStatusChange(row.id, e.target.value as ApplicationStatus)}
+						className="h-8 text-xs min-w-[115px]"
+					/>
+				</div>
 			),
 		},
 		{
@@ -140,7 +337,9 @@ export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
 			sortable: true,
 			sortValue: (row) => row.updatedAt,
 			render: (row) => (
-				<span className="font-mono text-xs text-ink-muted">{row.updatedAt.slice(0, 10)}</span>
+				<span className="font-mono text-xs text-ink-muted whitespace-nowrap">
+					{row.updatedAt.slice(0, 10)}
+				</span>
 			),
 		},
 		{
@@ -148,14 +347,18 @@ export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
 			header: "",
 			className: "text-right",
 			render: (row) => (
-				<div className="inline-flex items-center gap-1">
+				// biome-ignore lint/a11y/useKeyWithClickEvents: stops row-selection bubbling from row action controls
+				<div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
 					{row.jobDescription ? (
 						<Button
 							variant="ghost"
 							size="sm"
 							aria-label={`View archived JD for ${row.company || "entry"}`}
 							title="View archived job description"
-							onClick={() => setViewingJdEntry(row)}
+							onClick={() => {
+								setSelectedEntryId(row.id);
+								setJdExpanded(true);
+							}}
 						>
 							<FileText className="h-3.5 w-3.5 text-brand" />
 						</Button>
@@ -189,6 +392,16 @@ export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
 			<PageHeader
 				title="Application History"
 				subtitle={`${history.entries.length} tracked application${history.entries.length === 1 ? "" : "s"} with automatic URL & role deduplication.`}
+				actions={
+					<Button
+						variant="primary"
+						size="sm"
+						leftIcon={<Plus className="h-3.5 w-3.5" />}
+						onClick={handleOpenAddModal}
+					>
+						Add Job
+					</Button>
+				}
 			/>
 
 			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
@@ -197,7 +410,7 @@ export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
 				<div className="sm:col-span-2">
 					<Input
 						aria-label="Filter application history"
-						placeholder="Filter by company, role, URL, or ATS..."
+						placeholder="Filter by company, role, URL, ATS, or notes..."
 						value={query}
 						onChange={(e) => setQuery(e.target.value)}
 					/>
@@ -210,24 +423,175 @@ export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
 				/>
 			</div>
 
-			<DataTable
-				rows={filtered}
-				columns={columns}
-				getRowKey={(row) => row.id}
-				defaultSortKey="date"
-				defaultSortDir="desc"
-				empty={
-					<EmptyState
-						icon={<History className="h-5 w-5" />}
-						title={
-							history.entries.length === 0
-								? "No applications logged yet"
-								: "No matching applications"
+			<div className="flex flex-col gap-4 lg:flex-row lg:items-start">
+				<div className="min-w-0 flex-1">
+					<DataTable
+						rows={filtered}
+						columns={columns}
+						getRowKey={(row) => row.id}
+						defaultSortKey="date"
+						defaultSortDir="desc"
+						selectedRowKey={selectedEntry?.id ?? null}
+						onRowClick={(row) => {
+							setSelectedEntryId(row.id);
+							setJdExpanded(true);
+						}}
+						empty={
+							<EmptyState
+								icon={<History className="h-5 w-5" />}
+								title={
+									history.entries.length === 0
+										? "No applications logged yet"
+										: "No matching applications"
+								}
+								description="Applications are logged when you save a job, fill a form, or add an entry manually."
+							/>
 						}
-						description="Applications are logged automatically when you fill a form with PipoApply."
 					/>
-				}
-			/>
+				</div>
+
+				{selectedEntry ? (
+					<aside
+						aria-label="Application detail drawer"
+						className="w-full shrink-0 rounded-[var(--radius-lg)] border border-border bg-surface shadow-[var(--shadow-sm)] lg:w-[380px]"
+					>
+						<div className="flex items-start justify-between gap-2 border-b border-border p-4">
+							<div className="min-w-0">
+								<h2 className="text-sm font-semibold text-ink truncate">
+									{selectedEntry.role || "Untitled Role"}
+								</h2>
+								<p className="mt-0.5 text-xs text-ink-secondary truncate">
+									{selectedEntry.company || "Unknown Company"}
+								</p>
+							</div>
+							<button
+								type="button"
+								aria-label="Close detail drawer"
+								onClick={() => setSelectedEntryId(null)}
+								className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
+							>
+								<X className="h-4 w-4" aria-hidden="true" />
+							</button>
+						</div>
+
+						<div className="space-y-4 p-4">
+							<div className="grid grid-cols-2 gap-3">
+								<Select
+									label="Status"
+									aria-label="Detail status"
+									value={selectedEntry.status}
+									options={STATUS_OPTIONS}
+									onChange={(e) =>
+										void handleStatusChange(selectedEntry.id, e.target.value as ApplicationStatus)
+									}
+								/>
+								<div className="flex flex-col gap-1">
+									<span className="text-xs font-medium text-ink-secondary">Resume Match</span>
+									<div className="flex h-9 items-center">
+										{selectedEntry.matchScore !== null && selectedEntry.matchScore !== undefined ? (
+											<Badge variant={getMatchBadgeVariant(selectedEntry.matchScore)}>
+												{selectedEntry.matchScore}% Match
+											</Badge>
+										) : (
+											<Badge variant="neutral">No score</Badge>
+										)}
+									</div>
+								</div>
+							</div>
+
+							<Select
+								label="Linked Resume"
+								aria-label="Linked resume"
+								value={selectedEntry.resumeVariantId ?? ""}
+								options={drawerResumeOptions}
+								onChange={(e) => void handleResumeVariantChange(selectedEntry.id, e.target.value)}
+							/>
+
+							{selectedEntry.canonicalUrl ? (
+								<div className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border bg-subtle/40 px-3 py-2 text-xs">
+									<span className="truncate text-ink-secondary">{selectedEntry.canonicalUrl}</span>
+									<a
+										href={selectedEntry.canonicalUrl}
+										target="_blank"
+										rel="noreferrer"
+										className="inline-flex shrink-0 items-center gap-1 font-medium text-brand hover:underline"
+									>
+										<span>Open</span>
+										<ExternalLink className="h-3 w-3" />
+									</a>
+								</div>
+							) : null}
+
+							<div className="space-y-2">
+								<Textarea
+									label="Notes"
+									rows={4}
+									value={draftNotes}
+									placeholder="Add recruiter notes, interview prep, or offer details..."
+									onChange={(e) => {
+										setDraftNotes(e.target.value);
+										setNotesSavedInline(false);
+									}}
+								/>
+								<div className="flex items-center justify-between">
+									<span className="text-xs text-[var(--color-success)]">
+										{notesSavedInline ? "Notes saved" : ""}
+									</span>
+									<Button variant="primary" size="sm" onClick={() => void handleSaveNotes()}>
+										Save Notes
+									</Button>
+								</div>
+							</div>
+
+							<div className="overflow-hidden rounded-[var(--radius-md)] border border-border bg-subtle/30">
+								<div className="flex items-center justify-between border-b border-border bg-subtle/60 px-3 py-2">
+									<button
+										type="button"
+										aria-expanded={jdExpanded}
+										onClick={() => setJdExpanded((prev) => !prev)}
+										className="inline-flex items-center gap-1.5 text-xs font-medium text-ink hover:text-brand cursor-pointer"
+									>
+										{jdExpanded ? (
+											<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+										) : (
+											<ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+										)}
+										<span>Archived Job Description</span>
+									</button>
+									<Button
+										variant="secondary"
+										size="sm"
+										disabled={!selectedEntry.jobDescription}
+										leftIcon={
+											jdCopied ? (
+												<Check className="h-3 w-3 text-[var(--color-success)]" />
+											) : (
+												<Copy className="h-3 w-3" />
+											)
+										}
+										onClick={() => void handleCopyJd()}
+									>
+										{jdCopied ? "Copied" : "Copy JD"}
+									</Button>
+								</div>
+								{jdExpanded ? (
+									<div className="max-h-48 overflow-y-auto p-3">
+										{selectedEntry.jobDescription ? (
+											<pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-ink-secondary">
+												{selectedEntry.jobDescription}
+											</pre>
+										) : (
+											<p className="text-xs text-ink-muted">
+												No job description archived for this role.
+											</p>
+										)}
+									</div>
+								) : null}
+							</div>
+						</div>
+					</aside>
+				) : null}
+			</div>
 
 			<ConfirmDialog
 				open={pendingDelete !== null}
@@ -239,55 +603,83 @@ export function HistoryView({ history, onHistoryChange }: HistoryViewProps) {
 			/>
 
 			<Modal
-				open={viewingJdEntry !== null}
-				title={
-					viewingJdEntry
-						? `${viewingJdEntry.role || "Job Description"}${viewingJdEntry.company ? ` — ${viewingJdEntry.company}` : ""}`
-						: "Archived Job Description"
-				}
-				onClose={() => setViewingJdEntry(null)}
+				open={addModalOpen}
+				title="Add Job"
+				onClose={() => setAddModalOpen(false)}
 				footer={
 					<>
-						<Button
-							variant="secondary"
-							size="sm"
-							leftIcon={<Copy className="h-3.5 w-3.5" />}
-							onClick={() => void handleCopyJd()}
-						>
-							Copy JD
+						<Button variant="secondary" size="sm" onClick={() => setAddModalOpen(false)}>
+							Cancel
 						</Button>
-						<Button variant="primary" size="sm" onClick={() => setViewingJdEntry(null)}>
-							Close
+						<Button variant="primary" size="sm" onClick={() => void handleCreateManualJob()}>
+							Save Job
 						</Button>
 					</>
 				}
 			>
-				{viewingJdEntry ? (
-					<div className="space-y-2.5">
-						<div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
-							<Badge variant="neutral">{viewingJdEntry.atsPlatform}</Badge>
-							{viewingJdEntry.matchScore !== null && viewingJdEntry.matchScore !== undefined ? (
-								<Badge
-									variant={
-										getMatchScoreBand(viewingJdEntry.matchScore) === "high"
-											? "success"
-											: getMatchScoreBand(viewingJdEntry.matchScore) === "medium"
-												? "warning"
-												: "danger"
-									}
-								>
-									{viewingJdEntry.matchScore}% Match
-								</Badge>
-							) : null}
-							<span className="font-mono">{viewingJdEntry.updatedAt.slice(0, 10)}</span>
-						</div>
-						<div className="max-h-80 overflow-y-auto rounded-[var(--radius-sm)] border border-border bg-subtle/40 p-3">
-							<pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-ink">
-								{viewingJdEntry.jobDescription}
-							</pre>
-						</div>
+				<div className="space-y-3">
+					<Input
+						label="Company"
+						placeholder="e.g. Stripe"
+						value={addForm.company}
+						error={addErrors.company}
+						onChange={(e) => {
+							setAddForm((prev) => ({ ...prev, company: e.target.value }));
+							if (addErrors.company) {
+								setAddErrors((prev) => ({ ...prev, company: undefined }));
+							}
+						}}
+					/>
+					<Input
+						label="Role"
+						placeholder="e.g. Senior Frontend Engineer"
+						value={addForm.role}
+						error={addErrors.role}
+						onChange={(e) => {
+							setAddForm((prev) => ({ ...prev, role: e.target.value }));
+							if (addErrors.role) {
+								setAddErrors((prev) => ({ ...prev, role: undefined }));
+							}
+						}}
+					/>
+					<Input
+						label="Job URL"
+						placeholder="https://boards.greenhouse.io/..."
+						value={addForm.url}
+						onChange={(e) => setAddForm((prev) => ({ ...prev, url: e.target.value }))}
+					/>
+					<div className="grid grid-cols-2 gap-3">
+						<Select
+							label="ATS Platform"
+							value={addForm.atsPlatform}
+							options={ATS_PLATFORM_OPTIONS}
+							onChange={(e) =>
+								setAddForm((prev) => ({ ...prev, atsPlatform: e.target.value as AtsPlatform }))
+							}
+						/>
+						<Select
+							label="Status"
+							value={addForm.status}
+							options={STATUS_OPTIONS}
+							onChange={(e) =>
+								setAddForm((prev) => ({ ...prev, status: e.target.value as ApplicationStatus }))
+							}
+						/>
 					</div>
-				) : null}
+					<Select
+						label="Linked Resume"
+						value={addForm.resumeVariantId}
+						options={baseResumeOptions}
+						onChange={(e) => setAddForm((prev) => ({ ...prev, resumeVariantId: e.target.value }))}
+					/>
+					<Textarea
+						label="Notes"
+						rows={3}
+						placeholder="Referral contact, compensation band, or follow-up dates..."
+						value={addForm.notes}
+						onChange={(e) => setAddForm((prev) => ({ ...prev, notes: e.target.value }))}
+					/>
+				</div>
 			</Modal>
 		</div>
 	);
