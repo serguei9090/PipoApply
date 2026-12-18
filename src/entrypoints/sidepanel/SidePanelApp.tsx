@@ -516,6 +516,7 @@ export function SidePanelApp() {
 					setLastEditedTick((t) => t + 1);
 				}
 			} else if (message.type === "FILL_PROGRESS") {
+				setFilling(true);
 				setProgress({
 					completed: message.completed,
 					total: message.total,
@@ -752,11 +753,11 @@ export function SidePanelApp() {
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
 				...(ignoreGate ? { ignoreGate: true } : {}),
-			})) as PipoMessage | undefined;
+			})) as (PipoMessage | { ok?: boolean; error?: string }) | undefined;
 
 			if (activeTabIdRef.current !== targetTabId) return;
 
-			if (response && response.type === "FILL_COMPLETE") {
+			if (response && "type" in response && response.type === "FILL_COMPLETE") {
 				handleFillComplete(response, {
 					tabId: targetTabId,
 					frameId: scanRef.current?.frameId ?? response.frameId,
@@ -765,6 +766,19 @@ export function SidePanelApp() {
 				setFilling(false);
 				setToast({
 					message: "No fillable form responded on this tab. Click Refresh and try again.",
+					variant: "danger",
+				});
+			} else {
+				const errorMessage =
+					typeof response === "object" &&
+					"error" in response &&
+					typeof response.error === "string" &&
+					response.error.trim()
+						? response.error.trim()
+						: "Failed to start autofill.";
+				setFilling(false);
+				setToast({
+					message: errorMessage,
 					variant: "danger",
 				});
 			}
@@ -780,12 +794,20 @@ export function SidePanelApp() {
 
 	const handleCancelFill = async () => {
 		if (!tabId || typeof chrome === "undefined") return;
-		await chrome.runtime.sendMessage({
-			type: "CANCEL_FILL",
-			tabId,
-			frameId: scan?.frameId,
-		});
-		setFilling(false);
+		const targetTabId = tabId;
+		try {
+			await chrome.runtime.sendMessage({
+				type: "CANCEL_FILL",
+				tabId: targetTabId,
+				frameId: scan?.frameId,
+			});
+		} catch {
+			// Ensure the UI recovers even if the messaging channel rejects.
+		} finally {
+			if (activeTabIdRef.current === targetTabId) {
+				setFilling(false);
+			}
+		}
 	};
 
 	const handleFocusField = async (field: DetectedField) => {
