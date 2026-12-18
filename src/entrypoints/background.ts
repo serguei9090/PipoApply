@@ -50,6 +50,7 @@ import type {
 	DictionaryEntry,
 	ExtensionSettings,
 	FrameScanSummary,
+	GateSeverity,
 } from "../core/schema";
 import { blobVault, localStore } from "../core/storage";
 import {
@@ -393,7 +394,20 @@ function scoreFrameSummary(summary: FrameScanSummary): number {
 	return score;
 }
 
-function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
+const GATE_SEVERITY_RANK: Record<GateSeverity, number> = {
+	none: 0,
+	advisory: 1,
+	blocking: 2,
+};
+
+function resolveEffectiveGateSeverity(summary: FrameScanSummary): GateSeverity {
+	if (summary.gateSeverity === "blocking" || summary.hasCaptcha || summary.hasLoginWall) {
+		return "blocking";
+	}
+	return summary.gateSeverity ?? "none";
+}
+
+export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
 	if (summaries.length === 0) return null;
 
 	const sorted = [...summaries].sort((a, b) => scoreFrameSummary(b) - scoreFrameSummary(a));
@@ -402,6 +416,18 @@ function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null 
 
 	const topFrame = summaries.find((s) => s.frameId === 0);
 	if (winner.frameId !== 0 && topFrame) {
+		const mergedHasCaptcha = winner.hasCaptcha || topFrame.hasCaptcha;
+		const mergedHasLoginWall = winner.hasLoginWall || topFrame.hasLoginWall;
+		const winnerSeverity = resolveEffectiveGateSeverity(winner);
+		const topSeverity = resolveEffectiveGateSeverity(topFrame);
+		const mergedSeverity: GateSeverity =
+			mergedHasCaptcha || mergedHasLoginWall
+				? "blocking"
+				: GATE_SEVERITY_RANK[topSeverity] > GATE_SEVERITY_RANK[winnerSeverity]
+					? topSeverity
+					: winnerSeverity;
+		const mergedGateReasons = Array.from(new Set([...winner.gateReasons, ...topFrame.gateReasons]));
+
 		return {
 			...winner,
 			company:
@@ -409,6 +435,10 @@ function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null 
 			role: isGenericLabel(winner.role) && topFrame.role ? topFrame.role : winner.role,
 			jobKey: winner.jobKey || topFrame.jobKey,
 			jobDescription: winner.jobDescription || topFrame.jobDescription,
+			hasCaptcha: mergedHasCaptcha,
+			hasLoginWall: mergedHasLoginWall,
+			gateSeverity: mergedSeverity,
+			gateReasons: mergedGateReasons,
 		};
 	}
 
@@ -433,6 +463,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 				hasFileInput: false,
 				hasCaptcha: false,
 				hasLoginWall: false,
+				gateSeverity: "none",
 				gateReasons: [],
 				fields: [],
 			},
@@ -485,6 +516,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 			hasFileInput: false,
 			hasCaptcha: false,
 			hasLoginWall: false,
+			gateSeverity: "none",
 			gateReasons: [],
 			fields: [],
 		},
@@ -1014,10 +1046,13 @@ async function handleParseResumeAi(message: ParseResumeAiMessage): Promise<{
 	}
 }
 
-async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
+export async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 	ok: boolean;
 	fieldId: string;
 	text?: string;
+	truncated?: boolean;
+	originalLength?: number;
+	maxLength?: number;
 	error?: string;
 	code?: string;
 }> {
@@ -1038,8 +1073,18 @@ async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 			variant: activeVariant,
 			profile,
 		});
-		const text = await chatCompletion(settings, messages);
-		return { ok: true, fieldId: message.fieldId, text };
+		const rawText = await chatCompletion(settings, messages);
+		const maxLength =
+			typeof message.maxLength === "number" && message.maxLength > 0 ? message.maxLength : null;
+		const truncated = maxLength !== null && rawText.length > maxLength;
+		const text = truncated ? rawText.slice(0, maxLength) : rawText;
+		return {
+			ok: true,
+			fieldId: message.fieldId,
+			text,
+			truncated,
+			...(truncated ? { originalLength: rawText.length, maxLength } : {}),
+		};
 	} catch (err) {
 		if (err instanceof AiProviderError) {
 			return { ok: false, fieldId: message.fieldId, error: err.message, code: err.code };

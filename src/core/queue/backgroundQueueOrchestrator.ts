@@ -1,3 +1,4 @@
+import { getAttentionSummary } from "../engine/attention";
 import {
 	type FillCompleteMessage,
 	FillCompleteMessageSchema,
@@ -21,6 +22,7 @@ export interface BackgroundQueueOrchestratorDeps {
 	engine: TabQueueEngine;
 	scanTab: (tabId: number) => Promise<ScanResultMessage>;
 	forwardFillFrame: (message: FillFrameMessage) => Promise<unknown>;
+	getTab?: (tabId: number) => Promise<{ id?: number; status?: string } | undefined>;
 	alarms?: QueueChromeAlarmsApi;
 	tabTimeoutMs?: number;
 	maxScanRetries?: number;
@@ -65,23 +67,104 @@ function findInFlightItem(state: QueueState): QueueItem | undefined {
 	return state.items.find((item) => item.status === "opening" || item.status === "filling");
 }
 
-function formatMissingFieldsReason(message: FillCompleteMessage): string {
-	const labels = message.missingFields
-		.map((field) => field.label.trim() || field.name.trim() || field.id)
-		.filter(Boolean);
-	const count = message.missingFields.length;
-	if (labels.length === 0) {
-		return `Missing ${count} required ${count === 1 ? "field" : "fields"}`;
+function formatLabelListReason(
+	prefix: string,
+	singularFallback: string,
+	pluralFallback: string,
+	labels: string[],
+	count: number,
+): string {
+	const clean = labels.map((l) => l.trim()).filter(Boolean);
+	if (clean.length === 0) {
+		return count === 1 ? singularFallback : pluralFallback;
 	}
-	const preview = labels.slice(0, 3).join(", ");
-	const suffix = labels.length > 3 ? ", ..." : "";
-	return `Missing required fields (${count}): ${preview}${suffix}`;
+	const preview = clean.slice(0, 3).join(", ");
+	const suffix = clean.length > 3 ? ", ..." : "";
+	return `${prefix} (${count}): ${preview}${suffix}`;
+}
+
+function formatMissingFieldsReason(message: FillCompleteMessage): string {
+	const labels = message.missingFields.map((field) => field.label || field.name || field.id);
+	const count = message.missingFields.length;
+	return formatLabelListReason(
+		"Missing required fields",
+		"Missing 1 required field",
+		`Missing ${count} required fields`,
+		labels,
+		count,
+	);
+}
+
+function collectNeedsUserCheckReason(message: FillCompleteMessage): string | null {
+	const reasons: string[] = [];
+
+	if (message.missingFields.length > 0) {
+		reasons.push(formatMissingFieldsReason(message));
+	}
+
+	const reviewLabels =
+		message.summary && message.summary.fields.length > 0
+			? getAttentionSummary(message.summary.fields).uncertainFields.map(
+					(field) => field.label || field.name || field.id,
+				)
+			: (message.outcomes ?? [])
+					.filter((outcome) => outcome.status === "filled" && Boolean(outcome.needsReview))
+					.map((outcome) => outcome.label || outcome.fieldId);
+	if (reviewLabels.length > 0) {
+		reasons.push(
+			formatLabelListReason(
+				"Needs review",
+				"1 field needs review",
+				`${reviewLabels.length} fields need review`,
+				reviewLabels,
+				reviewLabels.length,
+			),
+		);
+	}
+
+	const truncatedFields = message.truncatedFields ?? [];
+	if (truncatedFields.length > 0) {
+		reasons.push(
+			formatLabelListReason(
+				"Truncated fields",
+				"1 field truncated",
+				`${truncatedFields.length} fields truncated`,
+				truncatedFields.map((field) => field.label || field.fieldId),
+				truncatedFields.length,
+			),
+		);
+	}
+
+	const warnings = (message.warnings ?? []).map((w) => w.trim()).filter(Boolean);
+	if (warnings.length > 0) {
+		reasons.push(warnings.join("; "));
+	}
+
+	if (reasons.length === 0 && message.filledCount === 0) {
+		reasons.push("No fields filled");
+	}
+
+	return reasons.length > 0 ? reasons.join("; ") : null;
+}
+
+function isBlockingGateSummary(summary: ScanResultMessage["summary"]): boolean {
+	return summary.gateSeverity === "blocking" || summary.hasCaptcha || summary.hasLoginWall;
+}
+
+function getDefaultGetTab():
+	| ((tabId: number) => Promise<{ id?: number; status?: string } | undefined>)
+	| undefined {
+	if (typeof chrome !== "undefined" && typeof chrome.tabs?.get === "function") {
+		return (tabId) => chrome.tabs.get(tabId);
+	}
+	return undefined;
 }
 
 export function createBackgroundQueueOrchestrator(
 	deps: BackgroundQueueOrchestratorDeps,
 ): BackgroundQueueOrchestrator {
 	const { engine, scanTab, forwardFillFrame } = deps;
+	const getTab = deps.getTab ?? getDefaultGetTab();
 	const alarms = deps.alarms ?? getDefaultAlarmsApi();
 	const tabTimeoutMs = deps.tabTimeoutMs ?? DEFAULT_TAB_TIMEOUT_MS;
 	const maxScanRetries = deps.maxScanRetries ?? DEFAULT_MAX_SCAN_RETRIES;
@@ -151,10 +234,13 @@ export function createBackgroundQueueOrchestrator(
 			);
 		} else if (message.cancelled) {
 			nextState = await engine.markTabNeedsUserCheck(tabId, "Autofill cancelled");
-		} else if (message.missingFields.length > 0) {
-			nextState = await engine.markTabNeedsUserCheck(tabId, formatMissingFieldsReason(message));
 		} else {
-			nextState = await engine.markTabFilled(tabId);
+			const reviewReason = collectNeedsUserCheckReason(message);
+			if (reviewReason) {
+				nextState = await engine.markTabNeedsUserCheck(tabId, reviewReason);
+			} else {
+				nextState = await engine.markTabFilled(tabId);
+			}
 		}
 
 		await syncTimeoutAlarmForState(nextState);
@@ -179,8 +265,7 @@ export function createBackgroundQueueOrchestrator(
 				let attempt = 0;
 
 				while (
-					!scanResult.summary.hasCaptcha &&
-					!scanResult.summary.hasLoginWall &&
+					!isBlockingGateSummary(scanResult.summary) &&
 					scanResult.summary.fieldCount === 0 &&
 					attempt < maxScanRetries
 				) {
@@ -209,7 +294,7 @@ export function createBackgroundQueueOrchestrator(
 			}
 
 			const { summary } = scanResult;
-			if (summary.hasCaptcha || summary.hasLoginWall) {
+			if (isBlockingGateSummary(summary)) {
 				const nextState = await engine.markTabNeedsUserCheck(
 					tabId,
 					summary.hasLoginWall && !summary.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",
@@ -286,10 +371,33 @@ export function createBackgroundQueueOrchestrator(
 		await syncTimeoutAlarmForState(nextState);
 	}
 
+	async function maybeScanAlreadyLoadedTab(state: QueueState): Promise<QueueState> {
+		if (!getTab || state.status !== "running") {
+			return state;
+		}
+		const openingItem = state.items.find(
+			(item) => item.status === "opening" && typeof item.tabId === "number",
+		);
+		if (!openingItem || typeof openingItem.tabId !== "number") {
+			return state;
+		}
+		try {
+			const tab = await getTab(openingItem.tabId);
+			if (tab?.status === "complete") {
+				await handleTabUpdated(openingItem.tabId, { status: "complete" });
+				return engine.getState();
+			}
+		} catch {
+			// Ignore if tab was closed before load status could be inspected.
+		}
+		return state;
+	}
+
 	async function handleAlarm(alarmName: string): Promise<void> {
 		if (alarmName === QUEUE_ALARM_NAME) {
 			const nextState = await engine.processNextAlarm();
 			await syncTimeoutAlarmForState(nextState);
+			await maybeScanAlreadyLoadedTab(nextState);
 			return;
 		}
 		if (alarmName === QUEUE_TIMEOUT_ALARM_NAME) {
@@ -308,7 +416,7 @@ export function createBackgroundQueueOrchestrator(
 	async function startQueue(): Promise<QueueState> {
 		const nextState = await engine.startQueue();
 		await syncTimeoutAlarmForState(nextState);
-		return nextState;
+		return maybeScanAlreadyLoadedTab(nextState);
 	}
 
 	async function pauseQueue(): Promise<QueueState> {

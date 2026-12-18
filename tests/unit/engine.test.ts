@@ -22,6 +22,7 @@ import {
 	resolveProfileValue,
 	watchForConfirmation,
 } from "../../src/core/engine";
+import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
 import { normalizeLabel as normalizeLabelFromLeaf } from "../../src/core/engine/normalizeLabel";
 import {
 	type CandidateProfile,
@@ -257,6 +258,8 @@ describe("comboboxFiller", () => {
 			opt1.textContent = "United States";
 			opt1.addEventListener("click", () => {
 				clickedOption = "United States";
+				(input as HTMLInputElement).value = "United States";
+				listbox.remove();
 			});
 			listbox.appendChild(opt1);
 		}, 20);
@@ -1328,6 +1331,13 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 			</body></html>
 		`);
 		const doc = win.document as unknown as Document;
+		for (const opt of Array.from(doc.querySelectorAll<HTMLElement>('[role="option"]'))) {
+			opt.addEventListener("click", () => {
+				const combo = opt.closest(".select__container")?.querySelector<HTMLInputElement>("input");
+				if (combo) combo.value = opt.textContent?.trim() ?? "";
+				opt.closest('[role="listbox"]')?.remove();
+			});
+		}
 
 		const genderRes = await fillCombobox(
 			doc.getElementById("gender-combo") as HTMLElement,
@@ -1378,6 +1388,13 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 			</body></html>
 		`);
 		const doc = win.document as unknown as Document;
+		for (const opt of Array.from(doc.querySelectorAll<HTMLElement>('[role="option"]'))) {
+			opt.addEventListener("click", () => {
+				const combo = opt.closest(".select__container")?.querySelector<HTMLInputElement>("input");
+				if (combo) combo.value = opt.textContent?.trim() ?? "";
+				opt.setAttribute("aria-selected", "true");
+			});
+		}
 
 		const unmatchedRes = await fillCombobox(
 			doc.getElementById("loc-unmatched") as HTMLElement,
@@ -1452,6 +1469,26 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 			</body></html>
 		`);
 		const doc = win.document as unknown as Document;
+		const bindListboxCommit = (listboxId: string, comboId: string) => {
+			const list = doc.getElementById(listboxId);
+			const combo = doc.getElementById(comboId) as HTMLInputElement | null;
+			for (const opt of Array.from(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])) {
+				opt.addEventListener("click", () => {
+					if (combo) combo.value = opt.textContent?.trim() ?? "";
+					opt.setAttribute("aria-selected", "true");
+				});
+			}
+		};
+		bindListboxCommit("multi-list", "multi-id-combo");
+		for (const opt of Array.from(
+			doc.querySelectorAll<HTMLElement>('[aria-labelledby="country-lbl"] [role="option"]'),
+		)) {
+			opt.addEventListener("click", () => {
+				const combo = doc.getElementById("labelled-combo") as HTMLInputElement | null;
+				if (combo) combo.value = opt.textContent?.trim() ?? "";
+				opt.setAttribute("aria-selected", "true");
+			});
+		}
 
 		// 1. Empty combobox must NOT leak "United States" from other-list
 		const isolatedRes = await fillCombobox(
@@ -1490,6 +1527,8 @@ describe("word-boundary matching & scoped combobox lookups", () => {
 			opt.textContent = "Germany";
 			opt.addEventListener("click", () => {
 				portalClicked = "Germany";
+				(portalInput as HTMLInputElement).value = "Germany";
+				portal.remove();
 			});
 			portal.appendChild(opt);
 			doc.body.appendChild(portal);
@@ -1907,5 +1946,102 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 		expect((doc.getElementById("auth_status") as HTMLInputElement).value).toBe("US Citizen");
 		expect(yesBtn.getAttribute("aria-pressed")).toBe("true");
 		expect(noBtn.getAttribute("aria-pressed")).toBe("false");
+	});
+});
+
+describe("select placeholder detection and file helper-text isolation", () => {
+	test("readFieldValue treats placeholder <select> options as empty while preserving valid options", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9010";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="work_auth">Are you legally authorized to work in the US? *</label>
+					<select id="work_auth" name="work_auth" required>
+						<option value="select" selected>Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+
+					<label for="referral">How did you hear about us?</label>
+					<select id="referral" name="referral">
+						<option value="default" selected>Select one</option>
+						<option value="linkedin">LinkedIn</option>
+					</select>
+
+					<label for="country">Country</label>
+					<select id="country" name="country">
+						<option value="us" selected>United States</option>
+						<option value="ca">Canada</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const workAuth = doc.getElementById("work_auth") as HTMLSelectElement;
+		const referral = doc.getElementById("referral") as HTMLSelectElement;
+		const country = doc.getElementById("country") as HTMLSelectElement;
+		workAuth.selectedIndex = 0;
+		referral.selectedIndex = 0;
+		country.selectedIndex = 0;
+
+		expect(readFieldValue(workAuth)).toBe("");
+		expect(readFieldValue(referral)).toBe("");
+		expect(readFieldValue(country)).toBe("United States");
+
+		const result = await fillForm(doc, url, {
+			profile: CandidateProfileSchema.parse({
+				personal: { country: "Canada" },
+				workAuthorization: { authorizedInUS: true },
+				applicationDefaults: { referralSource: "LinkedIn" },
+			}),
+			overwriteExisting: false,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(workAuth.value).toBe("yes");
+		expect(referral.value).toBe("linkedin");
+		// Valid non-placeholder option stays preserved when overwriteExisting is false
+		expect(country.value).toBe("us");
+		expect(result.filledCount).toBe(2);
+	});
+
+	test("replaceOrAttachFile ignores helper text mentioning resume.pdf and only skips on input.files or explicit attachment chips", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acmegames/jobs/9011" });
+		win.document.write(`
+			<html><body>
+				<div class="field" id="helper-wrap">
+					<label for="resume-helper">Resume/CV *</label>
+					<p class="help-text">Upload your resume (e.g. resume.pdf, max 5MB)</p>
+					<input id="resume-helper" type="file" />
+				</div>
+				<div class="field" id="chip-wrap">
+					<label for="resume-chip">Resume/CV *</label>
+					<span class="file-name">resume.pdf</span>
+					<input id="resume-chip" type="file" />
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const payload = {
+			fileName: "resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 test")],
+		};
+
+		const helperInput = doc.getElementById("resume-helper") as HTMLInputElement;
+		const helperRes = await replaceOrAttachFile(helperInput, payload);
+		expect(helperRes).toBe("attached");
+		expect(helperInput.files?.length).toBe(1);
+		expect(helperInput.files?.[0]?.name).toBe("resume.pdf");
+
+		// Second call sees input.files already has resume.pdf -> already_same
+		const secondRes = await replaceOrAttachFile(helperInput, payload);
+		expect(secondRes).toBe("already_same");
+
+		// Explicit attachment chip showing resume.pdf -> already_same
+		const chipInput = doc.getElementById("resume-chip") as HTMLInputElement;
+		const chipRes = await replaceOrAttachFile(chipInput, payload);
+		expect(chipRes).toBe("already_same");
 	});
 });

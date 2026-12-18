@@ -320,6 +320,7 @@ function makeScanResult(overrides: Partial<ScanResultMessage["summary"]> = {}): 
 			hasFileInput: true,
 			hasCaptcha: false,
 			hasLoginWall: false,
+			gateSeverity: "none",
 			gateReasons: [],
 			fields: [],
 			...overrides,
@@ -549,6 +550,70 @@ describe("backgroundQueueOrchestrator integration", () => {
 		expect(finalState.items[2]?.status).toBe("needs_user_check");
 		expect(finalState.items[2]?.reason).toContain("Work Authorization");
 		expect(mock.badgeTexts.at(-1)).toBe("3");
+	});
+
+	it("proceeds on advisory gates without ignoreGate and pauses only on blocking gates", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.1,
+		});
+		const fillCalls: FillFrameMessage[] = [];
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelayMs: 0,
+			scanTab: async (tabId) => {
+				if (tabId === 100) {
+					return makeScanResult({
+						hasCaptcha: false,
+						hasLoginWall: false,
+						gateSeverity: "advisory",
+						gateReasons: ["recaptcha_invisible"],
+						fieldCount: 4,
+					});
+				}
+				return makeScanResult({
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["passwordless_login_wall"],
+					fieldCount: 1,
+				});
+			},
+			forwardFillFrame: async (msg) => {
+				fillCalls.push(msg);
+				return makeFillComplete({ tabId: msg.tabId, filledCount: 4, totalCount: 4 });
+			},
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/advisory",
+			"https://acme.wd5.myworkdayjobs.com/login-otp",
+		]);
+
+		// Tab 1 (100): advisory passive CAPTCHA -> proceeds to fill without ignoreGate
+		const s1 = await orchestrator.startQueue();
+		const tab1 = s1.items[0]?.tabId ?? -1;
+		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		const after1 = await orchestrator.getState();
+		expect(after1.items[0]?.status).toBe("filled");
+		expect(fillCalls).toHaveLength(1);
+		expect(fillCalls[0]?.ignoreGate).toBeUndefined();
+
+		// Tab 2 (101): blocking passwordless login wall -> pauses in needs_user_check
+		await orchestrator.handleAlarm(QUEUE_ALARM_NAME);
+		const s2 = await orchestrator.getState();
+		const tab2 = s2.items[1]?.tabId ?? -1;
+		await orchestrator.handleTabUpdated(tab2, { status: "complete" });
+		const after2 = await orchestrator.getState();
+		expect(after2.items[1]?.status).toBe("needs_user_check");
+		expect(after2.items[1]?.reason).toBe("Sign-in required");
+		expect(fillCalls).toHaveLength(1);
 	});
 
 	it("recovers from timeout alarms (opening and filling) and early tab closure without stalling", async () => {
