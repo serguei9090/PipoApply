@@ -21,7 +21,7 @@ export const ExtensionSettingsSchema = z.object({
 	apiKeys: z.record(z.string(), z.string()).default({}),
 	autoLogOnFill: z.boolean().default(true),
 	showOverlay: z.boolean().default(true),
-	autoSaveAnswers: z.boolean().default(true),
+	autoSaveAnswers: z.boolean().default(false),
 });
 
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;

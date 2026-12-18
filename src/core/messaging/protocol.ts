@@ -123,6 +123,7 @@ export const DictionaryBatchItemSchema = z.object({
 export const SaveDictionaryBatchMessageSchema = z.object({
 	type: z.literal("SAVE_DICTIONARY_BATCH"),
 	items: z.array(DictionaryBatchItemSchema),
+	overwriteExisting: z.boolean().optional(),
 });
 
 export const DictionaryBatchUndoItemSchema = z.object({
