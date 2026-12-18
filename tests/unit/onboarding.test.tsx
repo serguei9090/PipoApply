@@ -502,7 +502,9 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 
 	it("swaps SidePanel from inline setup card to Active Resume Variant selector on storage change", async () => {
 		let currentProfile = CandidateProfileSchema.parse({});
-		const storageListeners: Array<() => void> = [];
+		const storageListeners: Array<
+			(changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void
+		> = [];
 
 		Object.assign(globalThis, {
 			chrome: {
@@ -519,7 +521,9 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 				},
 				storage: {
 					onChanged: {
-						addListener: (fn: () => void) => {
+						addListener: (
+							fn: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void,
+						) => {
 							storageListeners.push(fn);
 						},
 						removeListener: () => {},
@@ -568,7 +572,9 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		});
 
 		await act(async () => {
-			for (const listener of storageListeners) listener();
+			for (const listener of storageListeners) {
+				listener({ profile: { oldValue: undefined, newValue: currentProfile } }, "local");
+			}
 		});
 		await flushMicrotasks();
 
