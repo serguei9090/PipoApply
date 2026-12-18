@@ -1,6 +1,6 @@
+import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
 	BASE_ATS_FIELD_MAP,
-	buildPlatformJobKey,
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	resolveMappedCanonicalKey,
@@ -46,29 +46,6 @@ const ICIMS_DOM_SELECTOR = [
 
 const ICIMS_TENANT_PREFIX = /^(?:careers|jobs|apply|talent)[-_]?/i;
 
-function parseIcimsUrl(url: string): { tenant: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		const hostMatch = parsed.hostname.match(/^([^.]+)\.icims\.com$/i);
-		const tenant = hostMatch?.[1]?.toLowerCase() ?? "";
-
-		// Patterns:
-		// https://careers-acme.icims.com/jobs/12345/senior-engineer/job
-		// https://careers-acme.icims.com/jobs/12345/candidate
-		const segments = parsed.pathname.split("/").filter(Boolean);
-		const jobsIdx = segments.findIndex((seg) => seg.toLowerCase() === "jobs");
-		const jobId =
-			(jobsIdx >= 0 && segments[jobsIdx + 1] ? segments[jobsIdx + 1] : "") ||
-			parsed.searchParams.get("jobId") ||
-			parsed.searchParams.get("reqId") ||
-			"";
-
-		return { tenant, jobId };
-	} catch {
-		return { tenant: "", jobId: "" };
-	}
-}
-
 function normalizeIcimsCandidates(raw: string): string[] {
 	const token = raw
 		.trim()
@@ -83,13 +60,15 @@ export const icimsAdapter: AtsAdapter = {
 	platform: "icims",
 
 	matches(url: string, doc: Document): boolean {
-		if (/\.icims\.com/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(doc.querySelector(ICIMS_DOM_SELECTOR));
 	},
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { tenant, jobId } = parseIcimsUrl(url);
+		const parsed = parseAtsUrl(url);
+		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
+		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
 			doc.querySelector("h1.iCIMS_Header, .iCIMS_JobHeaderTag h1, h1")?.textContent?.trim() ||
@@ -103,7 +82,9 @@ export const icimsAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: buildPlatformJobKey("icims", tenant || slugifyCompany(company), jobId),
+			jobKey:
+				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
+				formatAtsJobKey("icims", tenant || slugifyCompany(company), jobId),
 			jobDescription: fallback.jobDescription,
 		};
 	},
