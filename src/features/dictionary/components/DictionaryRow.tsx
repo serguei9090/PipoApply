@@ -2,6 +2,7 @@ import { Check, Pencil, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Input } from "../../../components/ui";
 import type { DictionaryEntry } from "../../../core/schema";
+import { getFieldKindLabel } from "../../../core/ui";
 
 export interface DictionaryRowProps {
 	entry: DictionaryEntry;
@@ -37,11 +38,7 @@ export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
 		return (
 			<div className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-brand/40 bg-surface p-3 sm:flex-row sm:items-end">
 				<div className="flex-1">
-					<Input
-						label="Normalized Question Label"
-						value={label}
-						onChange={(e) => setLabel(e.target.value)}
-					/>
+					<Input label="Question" value={label} onChange={(e) => setLabel(e.target.value)} />
 				</div>
 				<div className="flex-1">
 					<Input
@@ -77,7 +74,7 @@ export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
 			<div className="min-w-0 flex-1">
 				<div className="flex items-center gap-2">
 					<span className="text-sm font-medium text-ink truncate">{entry.normalizedLabel}</span>
-					<Badge variant="neutral">{entry.fieldType}</Badge>
+					<Badge variant="neutral">{getFieldKindLabel(entry.fieldType)}</Badge>
 					<span className="text-xs text-ink-muted">Used {entry.usageCount}×</span>
 				</div>
 				<p className="mt-0.5 text-xs text-ink-secondary truncate">{entry.answerValue}</p>

@@ -23,6 +23,7 @@ import {
 	Button,
 	Card,
 	Input,
+	Modal,
 	NullableBooleanField,
 	Select,
 	Toast,
@@ -114,6 +115,7 @@ export function ProfileForm({
 	const [draft, setDraft] = useState<CandidateProfile>(profile);
 	const [saving, setSaving] = useState(false);
 	const [importingLinkedIn, setImportingLinkedIn] = useState(false);
+	const [linkedInModalOpen, setLinkedInModalOpen] = useState(false);
 	const [pendingLinkedInDiff, setPendingLinkedInDiff] = useState<{
 		sourceLabel: string;
 		profilePatch: ProfilePatch;
@@ -404,11 +406,67 @@ export function ProfileForm({
 				onChange={(e) => {
 					const file = e.target.files?.[0];
 					if (file) {
+						setLinkedInModalOpen(false);
 						void handleLinkedInFileSelected(file);
 					}
 					e.target.value = "";
 				}}
 			/>
+			<Modal
+				open={linkedInModalOpen}
+				title="Import from LinkedIn"
+				onClose={() => setLinkedInModalOpen(false)}
+				footer={
+					<>
+						<Button variant="secondary" size="sm" onClick={() => setLinkedInModalOpen(false)}>
+							Cancel
+						</Button>
+						<Button
+							variant="primary"
+							size="sm"
+							leftIcon={<FileUp className="h-3.5 w-3.5" />}
+							onClick={() => linkedInInputRef.current?.click()}
+						>
+							Choose LinkedIn File
+						</Button>
+					</>
+				}
+			>
+				<div className="space-y-4">
+					<p className="text-xs text-ink-secondary">
+						Export your profile from LinkedIn using either option below, then choose the downloaded
+						file to preview and merge updates into your profile.
+					</p>
+					<div className="space-y-1.5">
+						<h3 className="text-xs font-semibold text-ink">Option 1: Profile PDF (Fastest)</h3>
+						<ol className="list-decimal space-y-1 pl-4 text-xs text-ink-secondary">
+							<li>Open your LinkedIn profile page.</li>
+							<li>
+								Click <strong className="text-ink">Resources</strong> (or{" "}
+								<strong className="text-ink">More</strong>) under your headline.
+							</li>
+							<li>
+								Select <strong className="text-ink">Save to PDF</strong> to download your profile.
+							</li>
+						</ol>
+					</div>
+					<div className="space-y-1.5">
+						<h3 className="text-xs font-semibold text-ink">
+							Option 2: LinkedIn Data Archive (.zip)
+						</h3>
+						<ol className="list-decimal space-y-1 pl-4 text-xs text-ink-secondary">
+							<li>
+								Open LinkedIn <strong className="text-ink">Settings &amp; Privacy</strong>.
+							</li>
+							<li>
+								Go to <strong className="text-ink">Data privacy</strong> &rarr;{" "}
+								<strong className="text-ink">Get a copy of your data</strong>.
+							</li>
+							<li>Request and download your archive, then select the downloaded .zip file.</li>
+						</ol>
+					</div>
+				</div>
+			</Modal>
 			<PageHeader
 				title="Candidate Profile"
 				subtitle="Master autofill data stored locally in your browser."
@@ -425,7 +483,7 @@ export function ProfileForm({
 									<FileUp className="h-3.5 w-3.5" />
 								)
 							}
-							onClick={() => linkedInInputRef.current?.click()}
+							onClick={() => setLinkedInModalOpen(true)}
 						>
 							{importingLinkedIn ? "Importing..." : "Import from LinkedIn"}
 						</Button>

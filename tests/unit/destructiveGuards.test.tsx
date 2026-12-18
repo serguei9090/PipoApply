@@ -292,7 +292,7 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 
 			expect(container.querySelector("dialog")).toBeNull();
 			expect(writes).toBe(0);
-			expect(container.textContent).toContain("Invalid JSON");
+			expect(container.textContent).toContain("This file could not be read as a PipoApply backup.");
 		});
 	});
 

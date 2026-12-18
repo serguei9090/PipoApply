@@ -306,8 +306,11 @@ describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
 		await flushMicrotasks();
 
 		const text = container.textContent ?? "";
-		expect(text).toContain("Built-in ATS Portals");
-		expect(text).toContain("Required AI API Origins");
+		expect(text).toContain("Built-in Job Boards");
+		expect(text).toContain("AI Service Connections");
+		expect(text).toContain("Built-in");
+		expect(text).not.toContain("manifest");
+		expect(text).not.toContain("API Origins");
 		expect(text).toContain("Granted Custom Domains");
 		expect(text).toContain("https://careers.acme.com/*");
 
@@ -474,7 +477,7 @@ describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
 
 		// Workable is built-in: zero permission prompts, Fill Page enabled!
 		expect(permissionContainsCalls).toBe(0);
-		expect(container.textContent ?? "").toContain("WORKABLE");
+		expect(container.textContent ?? "").toContain("Workable");
 		expect(container.textContent ?? "").not.toContain("Allow This Site & Scan");
 		const fillBtn = Array.from(container.querySelectorAll("button")).find(
 			(b) => b.textContent?.trim() === "Fill Page",

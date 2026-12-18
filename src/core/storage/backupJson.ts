@@ -48,6 +48,7 @@ export interface BackupParseSuccess {
 export interface BackupParseFailure {
 	ok: false;
 	error: string;
+	details?: string;
 }
 
 export type BackupParseResult = BackupParseSuccess | BackupParseFailure;
@@ -141,7 +142,9 @@ export function parseBackupJson(rawJson: string): BackupParseResult {
 	} catch (err) {
 		return {
 			ok: false,
-			error: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+			error:
+				"This file could not be read as a PipoApply backup. Please choose a valid .json backup file.",
+			details: err instanceof Error ? err.message : String(err),
 		};
 	}
 
@@ -171,7 +174,8 @@ export function parseBackupJson(rawJson: string): BackupParseResult {
 			.join("; ");
 		return {
 			ok: false,
-			error: `Backup schema validation failed: ${summary}`,
+			error: "This file is not a valid PipoApply backup.",
+			details: summary,
 		};
 	}
 
