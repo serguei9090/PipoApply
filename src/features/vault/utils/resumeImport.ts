@@ -11,6 +11,9 @@ export interface ResumeImportOptions {
 	settings?: ExtensionSettings;
 	enhanceWithAi?: boolean;
 	vault?: BlobVault;
+	existingVariantId?: string;
+	existingBlobKey?: string | null;
+	existingCreatedAt?: string;
 }
 
 export interface ResumeImportResult {
@@ -23,7 +26,14 @@ export async function importResumeFile(
 	file: File,
 	options: ResumeImportOptions = {},
 ): Promise<ResumeImportResult> {
-	const { settings, enhanceWithAi = false, vault = blobVault } = options;
+	const {
+		settings,
+		enhanceWithAi = false,
+		vault = blobVault,
+		existingVariantId,
+		existingBlobKey,
+		existingCreatedAt,
+	} = options;
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 
 	const lowerName = file.name.toLowerCase();
@@ -38,21 +48,21 @@ export async function importResumeFile(
 
 	assertWithinSizeLimit(file.size);
 
-	const variantId = `var-${Date.now()}`;
-	const blobKey = `resume:${variantId}`;
+	const variantId = existingVariantId ?? `var-${Date.now()}`;
+	const blobKey = existingBlobKey ?? `resume:${variantId}`;
 	let parsed: Awaited<ReturnType<typeof parsePdfResume>>;
 
 	if (isPdf) {
 		const buffer = await file.arrayBuffer();
 		assertWithinSizeLimit(buffer.byteLength);
-		await vault.put(blobKey, buffer, { fileName: file.name, mimeType: "application/pdf" });
-		parsed = await parsePdfResume(buffer, {
+		parsed = await parsePdfResume(buffer.slice(0), {
 			id: variantId,
 			fileName: file.name,
 			mimeType: "application/pdf",
 			fileSizeBytes: buffer.byteLength,
 			blobKey,
 		});
+		await vault.put(blobKey, buffer, { fileName: file.name, mimeType: "application/pdf" });
 	} else if (isDocx) {
 		const buffer = await file.arrayBuffer();
 		assertWithinSizeLimit(buffer.byteLength);
@@ -68,7 +78,6 @@ export async function importResumeFile(
 		const text = await file.text();
 		const bytes = new TextEncoder().encode(text);
 		assertWithinSizeLimit(bytes.byteLength);
-		await vault.put(blobKey, bytes, { fileName: file.name, mimeType: "text/markdown" });
 		parsed = parseMarkdownResume(text, {
 			id: variantId,
 			fileName: file.name,
@@ -76,6 +85,17 @@ export async function importResumeFile(
 			fileSizeBytes: bytes.byteLength,
 			blobKey,
 		});
+		await vault.put(blobKey, bytes, { fileName: file.name, mimeType: "text/markdown" });
+	}
+
+	if (existingCreatedAt) {
+		parsed = {
+			...parsed,
+			variant: {
+				...parsed.variant,
+				createdAt: existingCreatedAt,
+			},
+		};
 	}
 
 	let aiWarning: string | undefined;
