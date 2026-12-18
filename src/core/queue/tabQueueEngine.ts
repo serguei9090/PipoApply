@@ -21,7 +21,11 @@ export type QueueTabGroupColor =
 	| "orange";
 
 export interface QueueChromeTabsApi {
-	create(createProperties: { url: string; active?: boolean }): Promise<{ id?: number }>;
+	create(createProperties: {
+		url: string;
+		active?: boolean;
+	}): Promise<{ id?: number; status?: string }>;
+	get?(tabId: number): Promise<{ id?: number; status?: string }>;
 	group(options: { groupId?: number; tabIds: number | [number, ...number[]] }): Promise<number>;
 }
 
@@ -65,6 +69,7 @@ export interface QueueTabMetadata {
 export interface TabQueueEngineDeps {
 	store?: LocalStore;
 	chromeApi?: QueueChromeApi;
+	onBadgeCountChange?: (needsUserCheckCount: number) => Promise<void> | void;
 	now?: () => number;
 	random?: () => number;
 	idGenerator?: () => string;
@@ -88,6 +93,7 @@ function getDefaultChromeApi(): QueueChromeApi {
 	return {
 		tabs: {
 			create: (props) => chrome.tabs.create(props),
+			get: (tabId) => chrome.tabs.get(tabId),
 			group: (opts) => chrome.tabs.group(opts),
 		},
 		tabGroups: {
@@ -173,6 +179,10 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 
 	async function syncBadge(state: QueueState): Promise<void> {
 		const count = countNeedsUserCheck(state.items);
+		if (deps.onBadgeCountChange) {
+			await deps.onBadgeCountChange(count);
+			return;
+		}
 		await chromeApi.action.setBadgeText({ text: count > 0 ? String(count) : "" });
 		if (count > 0 && chromeApi.action.setBadgeBackgroundColor) {
 			await chromeApi.action.setBadgeBackgroundColor({ color: "#D97706" });
@@ -231,6 +241,30 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		const createdTab = await chromeApi.tabs.create({ url: targetItem.url, active: false });
 		const tabId = typeof createdTab.id === "number" ? createdTab.id : null;
 
+		const timestamp = new Date(now()).toISOString();
+		const updatedItems = state.items.map((item, idx) =>
+			idx === nextPendingIdx
+				? {
+						...item,
+						tabId,
+						status: "opening" as const,
+						updatedAt: timestamp,
+					}
+				: item,
+		);
+
+		const openingState: QueueState = {
+			...state,
+			items: updatedItems,
+			activeIndex: nextPendingIdx,
+			status: "running",
+			nextRunAt: null,
+		};
+
+		// Persist tabId and "opening" status immediately before grouping so early
+		// tabs.onUpdated("complete") events are never dropped while tabs.group awaits.
+		await store.setQueueState(openingState);
+
 		let groupId = state.groupId;
 		if (tabId !== null) {
 			if (groupId !== null) {
@@ -252,30 +286,14 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 			}
 		}
 
-		const timestamp = new Date(now()).toISOString();
-		const updatedItems = state.items.map((item, idx) =>
-			idx === nextPendingIdx
-				? {
-						...item,
-						tabId,
-						status: "opening" as const,
-						updatedAt: timestamp,
-					}
-				: item,
-		);
-
-		const nextState: QueueState = {
-			...state,
-			groupId,
-			items: updatedItems,
-			activeIndex: nextPendingIdx,
-			status: "running",
-			nextRunAt: null,
-		};
-
-		await store.setQueueState(nextState);
-		await syncBadge(nextState);
-		return nextState;
+		const latestState = await store.getQueueState();
+		const finalState: QueueState =
+			groupId !== latestState.groupId ? { ...latestState, groupId } : latestState;
+		if (groupId !== latestState.groupId) {
+			await store.setQueueState(finalState);
+		}
+		await syncBadge(finalState);
+		return finalState;
 	}
 
 	async function getState(): Promise<QueueState> {

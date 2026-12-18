@@ -12,7 +12,7 @@ Provides the Master Candidate Profile editor covering personal information, work
 - `ExperienceList.tsx:parseRawBullets` / `normalizeBullets` — helpers for parsing newline-delimited bullet input and trimming/removing empty bullets on save.
 - `EducationList.tsx:EducationList` — dynamic list editor for `EducationEntry[]` (add, update, remove).
 - `EducationList.tsx:EducationListProps` — props contract (`items`, `onChange`).
-- `EeoSection.tsx:EeoSection` — local-only Equal Employment Opportunity selector card (`gender`, `raceEthnicity`, `veteranStatus`, `disabilityStatus`).
+- `EeoSection.tsx:EeoSection` — local-only Equal Employment Opportunity selector card (`gender`, `hispanicLatino`, `raceEthnicity`, `sexualOrientation`, `veteranStatus`, `disabilityStatus`).
 - `EeoSection.tsx:EeoSectionProps` — props contract (`eeo`, `onChange`).
 
 ## Invariants

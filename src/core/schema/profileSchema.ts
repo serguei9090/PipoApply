@@ -9,6 +9,9 @@ export const PersonalInfoSchema = z.object({
 	fullName: z.string().default(""),
 	email: z.string().default(""),
 	phone: z.string().default(""),
+	phoneCountryCode: z.string().default(""),
+	pronouns: z.string().default(""),
+	streetAddress: z.string().default(""),
 	location: z.string().default(""),
 	city: z.string().default(""),
 	state: z.string().default(""),
@@ -22,6 +25,7 @@ export const PersonalInfoSchema = z.object({
 
 export const WorkAuthorizationSchema = z.object({
 	authorizedInUS: z.boolean().nullable().default(null),
+	authorizedCountries: z.array(z.string()).default([]),
 	requiresSponsorship: z.boolean().nullable().default(null),
 	visaStatus: z.string().default(""),
 	willingToRelocate: z.boolean().nullable().default(null),
@@ -54,6 +58,7 @@ export const EducationEntrySchema = z.object({
 
 export const EeoInfoSchema = z.object({
 	gender: z.string().default(""),
+	hispanicLatino: z.string().default(""),
 	raceEthnicity: z.string().default(""),
 	veteranStatus: z.string().default(""),
 	disabilityStatus: z.string().default(""),
@@ -95,6 +100,7 @@ export const CandidateProfileSchema = z.object({
 	education: z.array(EducationEntrySchema).default([]),
 	eeo: EeoInfoSchema.default({}),
 	applicationDefaults: ApplicationDefaultsSchema.default({}),
+	skills: z.array(z.string()).default([]),
 	variants: z.array(ResumeVariantSchema).default([]),
 	activeVariantId: z.string().nullable().default(null),
 });
