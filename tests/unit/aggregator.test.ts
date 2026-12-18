@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as jdScorer from "../../src/core/engine/jdScorer";
 import {
 	AggregatorConfigSchema,
 	DEFAULT_AGGREGATOR_CACHE,
@@ -259,5 +260,175 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 		expect(backup.aggregatorConfig?.apiKeys.adzunaAppKey).toBe("");
 		expect(backup.aggregatorConfig?.apiKeys.jsearchApiKey).toBe("");
 		expect("aggregatorCache" in backup).toBe(false);
+	});
+
+	test("runAggregatorRefresh skips scoring dismissed and duplicate raw jobs while preserving raw itemCount and merge precedence", async () => {
+		const now = Date.UTC(2026, 11, 17, 12, 0, 0);
+		const dismissedUrl = "https://boards.greenhouse.io/acme/jobs/dismissed-1";
+		const dupKeyUrl = "https://boards.greenhouse.io/acme/jobs/shared-key";
+
+		const config = AggregatorConfigSchema.parse({
+			...DEFAULT_AGGREGATOR_CONFIG,
+			watchlist: [
+				{ id: "gh-acme", platform: "greenhouse", slug: "acme", label: "Acme", enabled: true },
+				{ id: "gh-beta", platform: "greenhouse", slug: "beta", label: "Beta", enabled: true },
+			],
+			enabledPublicSources: [],
+			dismissedJobKeys: [dismissedUrl],
+		});
+
+		const prepareSpy = spyOn(jdScorer, "prepareResumeIndex");
+		const scorePreparedSpy = spyOn(jdScorer, "scorePreparedResumeAgainstJd");
+		const scoreDirectSpy = spyOn(jdScorer, "scoreResumeAgainstJd");
+
+		try {
+			const res = await runAggregatorRefresh({
+				config,
+				cache: DEFAULT_AGGREGATOR_CACHE,
+				resumeText: "Senior Engineer skilled in TypeScript, React, SQL, Python, and Docker.",
+				nowMs: now,
+				fetchFn: async (url) => {
+					const target = String(url);
+					if (target.includes("/acme/")) {
+						return mockJsonResponse({
+							jobs: [
+								{
+									title: "Dismissed Role",
+									absolute_url: dismissedUrl,
+									location: { name: "Remote" },
+									content: "TypeScript and React.",
+									updated_at: "2026-12-17T00:00:00Z",
+								},
+								{
+									title: "Platform Engineer",
+									absolute_url: dupKeyUrl,
+									location: { name: "Remote" },
+									content: "Original description with Swift only.",
+									updated_at: "2026-12-17T00:00:00Z",
+								},
+								{
+									title: "Platform Engineer",
+									absolute_url: `${dupKeyUrl}?utm_source=linkedin`,
+									location: { name: "Remote - US" },
+									content: "Updated description requiring TypeScript, React, SQL, Python, Docker.",
+									updated_at: "2026-12-17T01:00:00Z",
+								},
+								{
+									title: "Duplicate Company Title Role",
+									absolute_url: "https://boards.greenhouse.io/acme/jobs/ct-first",
+									location: { name: "New York, NY" },
+									content: "First entry with TypeScript and SQL.",
+									updated_at: "2026-12-17T00:00:00Z",
+								},
+								{
+									title: "Duplicate Company Title Role",
+									absolute_url: "https://boards.greenhouse.io/acme/jobs/ct-second",
+									location: { name: "Austin, TX" },
+									content: "Second entry with distinct URL should be skipped.",
+									updated_at: "2026-12-17T02:00:00Z",
+								},
+							],
+						});
+					}
+					return mockJsonResponse({
+						jobs: [
+							{
+								title: "Unique Beta Role",
+								absolute_url: "https://boards.greenhouse.io/beta/jobs/1",
+								location: { name: "Remote" },
+								content: "Python and Docker role.",
+								updated_at: "2026-12-17T00:00:00Z",
+							},
+						],
+					});
+				},
+			});
+
+			// Raw itemCount preserved per source (5 for acme, 1 for beta)
+			expect(res.cache.sourceMeta["watchlist:greenhouse:acme"]?.itemCount).toBe(5);
+			expect(res.cache.sourceMeta["watchlist:greenhouse:beta"]?.itemCount).toBe(1);
+
+			// Only 3 surviving unique non-dismissed jobs scored; resume indexed once
+			expect(prepareSpy).toHaveBeenCalledTimes(1);
+			expect(scorePreparedSpy).toHaveBeenCalledTimes(3);
+			expect(scoreDirectSpy).toHaveBeenCalledTimes(0);
+
+			expect(res.cache.jobs).toHaveLength(3);
+
+			// Later entry with same jobKey overwrote earlier entry
+			const sharedJob = res.cache.jobs.find((j) => j.jobKey === dupKeyUrl);
+			expect(sharedJob?.location).toBe("Remote - US");
+			expect(sharedJob?.snippet).toContain("Updated description");
+
+			// Duplicate company::title with distinct jobKey kept the first entry
+			const ctJob = res.cache.jobs.find((j) => j.title === "Duplicate Company Title Role");
+			expect(ctJob?.jobKey).toBe("https://boards.greenhouse.io/acme/jobs/ct-first");
+			expect(ctJob?.location).toBe("New York, NY");
+		} finally {
+			prepareSpy.mockRestore();
+			scorePreparedSpy.mockRestore();
+			scoreDirectSpy.mockRestore();
+		}
+	});
+
+	test("runAggregatorRefresh completes a 10-board 3,000-job batch well within latency budget", async () => {
+		const now = Date.UTC(2026, 11, 17, 12, 0, 0);
+		const resumeText =
+			"Senior Full Stack & Data Engineer with TypeScript, React, Node.js, Python, SQL, PostgreSQL, AWS, Docker, Kubernetes, CI/CD, GraphQL, Redis, and real-time distributed systems.";
+		const watchlist = Array.from({ length: 10 }, (_, b) => ({
+			id: `gh-bench-${b}`,
+			platform: "greenhouse" as const,
+			slug: `benchco${b}`,
+			label: `BenchCo ${b}`,
+			enabled: true,
+		}));
+		const dismissedJobKeys = Array.from(
+			{ length: 600 },
+			(_, i) => `https://boards.greenhouse.io/benchco${i % 10}/jobs/${i}`,
+		);
+		const config = AggregatorConfigSchema.parse({
+			...DEFAULT_AGGREGATOR_CONFIG,
+			watchlist,
+			enabledPublicSources: [],
+			dismissedJobKeys,
+		});
+
+		const boardPayloads = new Map<string, string>();
+		for (let b = 0; b < 10; b += 1) {
+			const jobs = Array.from({ length: 300 }, (_, j) => {
+				const idx = b * 300 + j;
+				const urlId = j < 60 ? j : idx;
+				return {
+					title: `Software Engineer ${j % 250}`,
+					absolute_url: `https://boards.greenhouse.io/benchco${b}/jobs/${urlId}`,
+					location: { name: "Remote - US" },
+					content: `<p>Build scalable distributed systems using TypeScript, React, Node.js, Python, SQL, Postgres, K8s, Docker, AWS, CI/CD, Tailwind CSS, CSS, C++, .NET, and real-time telemetry. Ref token-${idx % 50}.</p>`,
+					updated_at: "2026-12-17T00:00:00Z",
+				};
+			});
+			boardPayloads.set(`benchco${b}`, JSON.stringify({ jobs }));
+		}
+
+		const start = performance.now();
+		const res = await runAggregatorRefresh({
+			config,
+			cache: DEFAULT_AGGREGATOR_CACHE,
+			resumeText,
+			nowMs: now,
+			fetchFn: async (url) => {
+				const match = String(url).match(/boards\/([^/]+)\/jobs/);
+				const slug = match?.[1] ?? "benchco0";
+				return new Response(boardPayloads.get(slug) ?? '{"jobs":[]}', {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			},
+		});
+		const elapsedMs = performance.now() - start;
+
+		expect(res.fetchedSources).toBe(10);
+		expect(res.cache.jobs).toHaveLength(500);
+		expect(res.cache.sourceMeta["watchlist:greenhouse:benchco0"]?.itemCount).toBe(300);
+		expect(elapsedMs).toBeLessThan(1500);
 	});
 });
