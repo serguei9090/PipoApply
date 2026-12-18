@@ -72,6 +72,7 @@ import { createBadgeCoordinator } from "./badgeCoordinator";
 
 export const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
 export const FRAME_REGISTRY_KEY = "pipoapply_frame_registry";
+export const LAST_KNOWN_TAB_URLS_KEY = "pipoapply_last_known_tab_urls";
 export { LAST_AUTO_SAVE_UNDO_KEY };
 
 export interface LastAutoSaveUndoRecord {
@@ -284,6 +285,67 @@ function computeFillCompleteAttentionCount(message: FillCompleteMessage): number
 	return message.missingFields.length + uncertainCount;
 }
 
+async function getLastKnownTabUrlsMap(): Promise<Record<string, string>> {
+	if (!chrome.storage?.session) return {};
+	try {
+		const data = await chrome.storage.session.get(LAST_KNOWN_TAB_URLS_KEY);
+		const raw = data[LAST_KNOWN_TAB_URLS_KEY];
+		if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+			const result: Record<string, string> = {};
+			for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+				if (typeof value === "string") {
+					result[key] = value;
+				}
+			}
+			return result;
+		}
+	} catch {
+		// Fall back to empty map if session storage read fails.
+	}
+	return {};
+}
+
+async function getLastKnownTabUrl(tabId: number): Promise<string | undefined> {
+	if (chrome.storage?.session) {
+		const map = await getLastKnownTabUrlsMap();
+		const persisted = map[String(tabId)];
+		if (typeof persisted === "string") {
+			return persisted;
+		}
+		return undefined;
+	}
+	return lastKnownTabUrls.get(tabId);
+}
+
+async function setLastKnownTabUrl(tabId: number, rawUrl: string): Promise<void> {
+	const baseUrl = stripUrlHash(rawUrl);
+	if (chrome.storage?.session) {
+		try {
+			const map = await getLastKnownTabUrlsMap();
+			map[String(tabId)] = baseUrl;
+			await chrome.storage.session.set({ [LAST_KNOWN_TAB_URLS_KEY]: map });
+			return;
+		} catch {
+			// Fall back to in-memory map if session storage write fails.
+		}
+	}
+	lastKnownTabUrls.set(tabId, baseUrl);
+}
+
+async function removeLastKnownTabUrl(tabId: number): Promise<void> {
+	lastKnownTabUrls.delete(tabId);
+	if (!chrome.storage?.session) return;
+	try {
+		const map = await getLastKnownTabUrlsMap();
+		if (String(tabId) in map) {
+			delete map[String(tabId)];
+			await chrome.storage.session.set({ [LAST_KNOWN_TAB_URLS_KEY]: map });
+		}
+	} catch {
+		// Ignore session storage write failures on tab cleanup.
+	}
+}
+
 export async function handleTabUpdatedEvent(
 	tabId: number,
 	changeInfo: { status?: string; url?: string },
@@ -292,13 +354,13 @@ export async function handleTabUpdatedEvent(
 	if (changeInfo.status === "loading") {
 		const nextUrl = changeInfo.url ?? tab?.url;
 		if (typeof nextUrl === "string" && nextUrl) {
-			lastKnownTabUrls.set(tabId, stripUrlHash(nextUrl));
+			await setLastKnownTabUrl(tabId, nextUrl);
 		}
 		await clearTabFrameState(tabId);
 		await updateTabAttentionBadge(tabId, 0);
 	} else if (typeof changeInfo.url === "string") {
 		const nextBaseUrl = stripUrlHash(changeInfo.url);
-		let prevBaseUrl = lastKnownTabUrls.get(tabId);
+		let prevBaseUrl = await getLastKnownTabUrl(tabId);
 		if (prevBaseUrl === undefined) {
 			const electedMap = await getElectedFramesMap();
 			const elected = electedMap[String(tabId)];
@@ -306,7 +368,7 @@ export async function handleTabUpdatedEvent(
 				prevBaseUrl = stripUrlHash(elected.url);
 			}
 		}
-		lastKnownTabUrls.set(tabId, nextBaseUrl);
+		await setLastKnownTabUrl(tabId, nextBaseUrl);
 		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 		if (!isHashOnlyChange) {
 			await clearTabFrameState(tabId);
@@ -316,14 +378,14 @@ export async function handleTabUpdatedEvent(
 
 	if (changeInfo.status === "complete") {
 		if (typeof tab?.url === "string" && tab.url) {
-			lastKnownTabUrls.set(tabId, stripUrlHash(tab.url));
+			await setLastKnownTabUrl(tabId, tab.url);
 		}
 		await queueOrchestrator.handleTabUpdated(tabId, changeInfo);
 	}
 }
 
 export async function handleTabRemovedEvent(tabId: number): Promise<void> {
-	lastKnownTabUrls.delete(tabId);
+	await removeLastKnownTabUrl(tabId);
 	await badgeCoordinator.clearTab(tabId);
 	await queueOrchestrator.handleTabRemoved(tabId);
 	await clearTabFrameState(tabId);
@@ -1572,7 +1634,7 @@ export function handleBackgroundMessage(
 					if (typeof sender.tab?.id === "number" && typeof sender.frameId === "number") {
 						await registerTabFrame(sender.tab.id, sender.frameId, message.summary);
 						if (typeof sender.tab.url === "string" && sender.tab.url) {
-							lastKnownTabUrls.set(sender.tab.id, stripUrlHash(sender.tab.url));
+							await setLastKnownTabUrl(sender.tab.id, sender.tab.url);
 						}
 					}
 					if (typeof targetTabId === "number") {
