@@ -1,4 +1,11 @@
 import type { DetectedField, FieldKind } from "../schema";
+import {
+	YESNO_GROUP_SELECTOR,
+	getWindow,
+	queryNamedRadios,
+	setCheckboxValue,
+	setNativeValue,
+} from "./domUtils";
 
 export interface FieldUndoSnapshot {
 	fieldId: string;
@@ -23,49 +30,6 @@ export interface UndoFillResult {
 	skippedLabels: string[];
 }
 
-function getWindow(el: Element): Window & typeof globalThis {
-	return (el.ownerDocument?.defaultView ?? globalThis) as unknown as Window & typeof globalThis;
-}
-
-function restoreNativeValue(
-	element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
-	value: string,
-): void {
-	const win = getWindow(element);
-	const tag = element.tagName.toLowerCase();
-
-	let proto: object = win.HTMLInputElement.prototype;
-	if (tag === "textarea") proto = win.HTMLTextAreaElement.prototype;
-	else if (tag === "select") proto = win.HTMLSelectElement.prototype;
-
-	element.dispatchEvent(new win.Event("focus", { bubbles: false }));
-
-	const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
-	if (descriptor?.set) {
-		descriptor.set.call(element, value);
-	} else {
-		element.value = value;
-	}
-
-	element.dispatchEvent(new win.Event("input", { bubbles: true }));
-	element.dispatchEvent(new win.Event("change", { bubbles: true }));
-	element.dispatchEvent(new win.Event("blur", { bubbles: false }));
-}
-
-function restoreCheckboxChecked(input: HTMLInputElement, checked: boolean): void {
-	const win = getWindow(input);
-	input.dispatchEvent(new win.Event("focus", { bubbles: false }));
-	const descriptor = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "checked");
-	if (descriptor?.set) {
-		descriptor.set.call(input, checked);
-	} else {
-		input.checked = checked;
-	}
-	input.dispatchEvent(new win.Event("input", { bubbles: true }));
-	input.dispatchEvent(new win.Event("change", { bubbles: true }));
-	input.dispatchEvent(new win.Event("blur", { bubbles: false }));
-}
-
 /**
  * Captures the pre-fill state of a form control in transient memory so the last fill run can be undone.
  */
@@ -87,12 +51,7 @@ export function captureFieldSnapshot(
 	}
 
 	if (field.kind === "radio") {
-		const escapedName = field.name.replace(/"/g, '\\"');
-		const radios = field.name
-			? Array.from(
-					doc.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${escapedName}"]`),
-				)
-			: [el as HTMLInputElement];
+		const radios = field.name ? queryNamedRadios(doc, field.name) : [el as HTMLInputElement];
 		const checked = radios.find((r) => r.checked) ?? null;
 		return {
 			...base,
@@ -103,7 +62,7 @@ export function captureFieldSnapshot(
 	}
 
 	if (field.kind === "checkbox") {
-		const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+		const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 		if (yesnoGroup) {
 			const pressed = yesnoGroup.querySelector<HTMLElement>('button[aria-pressed="true"]');
 			const opt = pressed?.getAttribute("data-option");
@@ -173,12 +132,7 @@ export function undoFillRun(
 		}
 
 		if (snap.kind === "radio") {
-			const escapedName = snap.name.replace(/"/g, '\\"');
-			const radios = snap.name
-				? Array.from(
-						doc.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${escapedName}"]`),
-					)
-				: [el as HTMLInputElement];
+			const radios = snap.name ? queryNamedRadios(doc, snap.name) : [el as HTMLInputElement];
 
 			if (snap.previousCheckedRadioId || snap.previousCheckedRadioValue !== null) {
 				const prev = radios.find(
@@ -191,7 +145,7 @@ export function undoFillRun(
 						prev.click();
 					}
 					if (!prev.checked) {
-						restoreCheckboxChecked(prev, true);
+						setCheckboxValue(prev, true);
 					}
 					restoredCount += 1;
 					continue;
@@ -201,7 +155,7 @@ export function undoFillRun(
 			// No radio was checked prior to fill: clear all checked radios in the group
 			for (const radio of radios) {
 				if (radio.checked) {
-					restoreCheckboxChecked(radio, false);
+					setCheckboxValue(radio, false);
 				}
 			}
 			restoredCount += 1;
@@ -210,7 +164,7 @@ export function undoFillRun(
 
 		if (snap.kind === "checkbox") {
 			if (snap.previousYesNoOption) {
-				const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
+				const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 				const btn = yesnoGroup?.querySelector<HTMLElement>(
 					`button[data-option="${snap.previousYesNoOption}"]`,
 				);
@@ -240,7 +194,7 @@ export function undoFillRun(
 				cb.click();
 			}
 			if (cb.checked !== targetChecked) {
-				restoreCheckboxChecked(cb, targetChecked);
+				setCheckboxValue(cb, targetChecked);
 			}
 			restoredCount += 1;
 			continue;
@@ -249,7 +203,7 @@ export function undoFillRun(
 		// Standard text / email / tel / url / number / date / textarea / select
 		if (snap.kind === "select") {
 			const selectEl = el as HTMLSelectElement;
-			restoreNativeValue(selectEl, snap.previousValue ?? "");
+			setNativeValue(selectEl, snap.previousValue ?? "");
 			if (
 				typeof snap.previousSelectedIndex === "number" &&
 				selectEl.selectedIndex !== snap.previousSelectedIndex
@@ -259,7 +213,7 @@ export function undoFillRun(
 				selectEl.dispatchEvent(new win.Event("change", { bubbles: true }));
 			}
 		} else {
-			restoreNativeValue(el as HTMLInputElement | HTMLTextAreaElement, snap.previousValue ?? "");
+			setNativeValue(el as HTMLInputElement | HTMLTextAreaElement, snap.previousValue ?? "");
 		}
 		restoredCount += 1;
 	}
