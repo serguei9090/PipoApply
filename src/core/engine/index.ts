@@ -126,9 +126,14 @@ export {
 	fillForm,
 	formatDateForField,
 	type ParsedProfileDate,
+	parseBooleanString,
 	parseProfileDate,
 	type ResumeFilePayload,
 	resolveProfileValue,
+	sanitizeNumericValue,
+	selectBestOption,
+	selectRadioOption,
+	setCheckboxOption,
 	setNativeValue,
 	shouldAutoLogApplication,
 	type TruncatedFieldInfo,
@@ -141,7 +146,6 @@ export {
 } from "./mutationWatcher";
 export { normalizeLabel } from "./normalizeLabel";
 export {
-	MULTI_STEP_ATS_PLATFORMS,
 	createStepContinuationController,
 	type StepContinuationCheckInput,
 	type StepContinuationController,

@@ -9,6 +9,11 @@ import {
 	clearFieldHighlightForElement,
 	clearFieldHighlights,
 	fillForm,
+	parseBooleanString,
+	sanitizeNumericValue,
+	selectBestOption,
+	selectRadioOption,
+	setCheckboxOption,
 	undoFillRun,
 } from "../../src/core/engine";
 import {
@@ -988,5 +993,300 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 			});
 		});
 		expect(shadow?.querySelector(".pipo-pill-status")).toBeNull();
+	});
+
+	test("fillSingleField reuses humanFiller helpers for select normalization, word-boundary fallback, named/unnamed radios, boolean/label checkboxes, and currency numbers", async () => {
+		const { cleanup } = setupOverlaySecurityDom(`
+			<form id="single-field-form">
+				<label for="work_auth">Work Authorization</label>
+				<select id="work_auth" name="work_auth">
+					<option value="">Select...</option>
+					<option value="yes_auth">Yes — authorized to work</option>
+					<option value="us_loc">United States (US)</option>
+				</select>
+
+				<fieldset>
+					<label for="remote_yes">Yes, fully remote!</label>
+					<input id="remote_yes" type="radio" name="remote_pref" value="remote" />
+					<label for="remote_hybrid">Hybrid (on-site)</label>
+					<input id="remote_hybrid" type="radio" name="remote_pref" value="hybrid" />
+				</fieldset>
+
+				<label for="unnamed_radio">Accept Terms &amp; Conditions</label>
+				<input id="unnamed_radio" type="radio" value="accept_terms" />
+
+				<label for="agree_cb">I agree</label>
+				<input id="agree_cb" type="checkbox" />
+
+				<label for="opt_in_cb">Subscribe to Product Updates!</label>
+				<input id="opt_in_cb" type="checkbox" value="newsletter_optin" />
+
+				<label for="salary">Expected Salary</label>
+				<input id="salary" name="salary" type="number" />
+			</form>
+		`);
+		overlaySecurityCleanup = cleanup;
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
+		await localStore.setProfile(makeProfile());
+
+		let messageListener:
+			| ((
+					message: unknown,
+					sender: unknown,
+					sendResponse: (resp: unknown) => void,
+			  ) => boolean | undefined)
+			| null = null;
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async () => ({ ok: true, frameId: 0 }),
+				onMessage: {
+					addListener: (fn: typeof messageListener) => {
+						messageListener = fn;
+					},
+					removeListener: () => {},
+				},
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		await act(async () => {
+			initContentScript();
+			for (let i = 0; i < 6; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		const dispatchMessage = async (msg: unknown): Promise<{ ok?: boolean }> =>
+			new Promise((resolve) => {
+				if (!messageListener) {
+					resolve({});
+					return;
+				}
+				messageListener(msg, {}, (resp) => resolve(resp as { ok?: boolean }));
+			});
+
+		// Select: label normalization (punctuation stripped) and word-boundary fallback
+		const selectEl = document.getElementById("work_auth") as HTMLSelectElement;
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#work_auth",
+					value: "United States US",
+				})
+			).ok,
+		).toBe(true);
+		expect(selectEl.value).toBe("us_loc");
+
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#work_auth",
+					value: "Yes",
+				})
+			).ok,
+		).toBe(true);
+		expect(selectEl.value).toBe("yes_auth");
+
+		// Named radio group: word-boundary fallback and normalized label match
+		const remoteYes = document.getElementById("remote_yes") as HTMLInputElement;
+		const remoteHybrid = document.getElementById("remote_hybrid") as HTMLInputElement;
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#remote_yes",
+					value: "Hybrid",
+				})
+			).ok,
+		).toBe(true);
+		expect(remoteHybrid.checked).toBe(true);
+		expect(remoteYes.checked).toBe(false);
+
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#remote_hybrid",
+					value: "Yes fully remote",
+				})
+			).ok,
+		).toBe(true);
+		expect(remoteYes.checked).toBe(true);
+
+		// Unnamed radio fallback
+		const unnamedRadio = document.getElementById("unnamed_radio") as HTMLInputElement;
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#unnamed_radio",
+					value: "Accept Terms Conditions",
+				})
+			).ok,
+		).toBe(true);
+		expect(unnamedRadio.checked).toBe(true);
+
+		// Boolean checkbox (truthy & explicit false)
+		const agreeCb = document.getElementById("agree_cb") as HTMLInputElement;
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#agree_cb",
+					value: "yes",
+				})
+			).ok,
+		).toBe(true);
+		expect(agreeCb.checked).toBe(true);
+
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#agree_cb",
+					value: "false",
+				})
+			).ok,
+		).toBe(true);
+		expect(agreeCb.checked).toBe(false);
+
+		// Non-boolean checkbox: label match, value match, and non-matching string rejection
+		const optInCb = document.getElementById("opt_in_cb") as HTMLInputElement;
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#opt_in_cb",
+					value: "Unrelated Option",
+				})
+			).ok,
+		).toBe(false);
+		expect(optInCb.checked).toBe(false);
+
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#opt_in_cb",
+					value: "Subscribe to Product Updates",
+				})
+			).ok,
+		).toBe(true);
+		expect(optInCb.checked).toBe(true);
+
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#opt_in_cb",
+					value: "no",
+				})
+			).ok,
+		).toBe(true);
+		expect(optInCb.checked).toBe(false);
+
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#opt_in_cb",
+					value: "newsletter_optin",
+				})
+			).ok,
+		).toBe(true);
+		expect(optInCb.checked).toBe(true);
+
+		// Currency-formatted numeric input
+		const salaryInput = document.getElementById("salary") as HTMLInputElement;
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#salary",
+					value: "$150,000",
+				})
+			).ok,
+		).toBe(true);
+		expect(salaryInput.value).toBe("150000");
+
+		expect(
+			(
+				await dispatchMessage({
+					type: "FILL_SINGLE_FIELD",
+					selector: "#salary",
+					value: "USD 185,500",
+				})
+			).ok,
+		).toBe(true);
+		expect(salaryInput.value).toBe("185500");
+	});
+});
+
+describe("shared humanFiller control helpers", () => {
+	test("parseBooleanString and sanitizeNumericValue handle expected edge cases", () => {
+		expect(parseBooleanString("true")).toBe(true);
+		expect(parseBooleanString(" YES ")).toBe(true);
+		expect(parseBooleanString("agree")).toBe(true);
+		expect(parseBooleanString("false")).toBe(false);
+		expect(parseBooleanString("no")).toBe(false);
+		expect(parseBooleanString("custom label")).toBe(false);
+
+		expect(sanitizeNumericValue("$150,000")).toBe("150000");
+		expect(sanitizeNumericValue("EUR 95,500")).toBe("95500");
+		expect(sanitizeNumericValue("120,000 CAD")).toBe("120000");
+		expect(sanitizeNumericValue("not-a-number")).toBe("not-a-number");
+	});
+
+	test("selectBestOption, selectRadioOption, and setCheckboxOption support fallbacks and preserve fillForm defaults", () => {
+		const { document } = createFormDoc(`
+			<form>
+				<select id="sel">
+					<option value="">Choose</option>
+					<option value="opt_ca">Canada (CA)</option>
+				</select>
+				<label for="r_unnamed">Solo Option</label>
+				<input id="r_unnamed" type="radio" value="solo" />
+				<label for="cb_ctrl">Receive Alerts</label>
+				<input id="cb_ctrl" type="checkbox" value="alerts" />
+			</form>
+		`);
+
+		const sel = document.getElementById("sel") as HTMLSelectElement;
+		expect(selectBestOption(sel, "Canada")).toBe("Canada (CA)");
+		expect(sel.value).toBe("opt_ca");
+		expect(selectBestOption(sel, "Mars")).toBeNull();
+
+		const unnamedRadio = document.getElementById("r_unnamed") as HTMLInputElement;
+		// Without fallbackRadio, unnamed radio returns null (fillForm default)
+		expect(selectRadioOption(document, "", "Solo Option")).toBeNull();
+		// With fallbackRadio and click prevented, falls back to setCheckboxValue
+		unnamedRadio.addEventListener("click", (e) => e.preventDefault());
+		expect(selectRadioOption(document, "", "Solo Option", unnamedRadio)).toBe("Solo Option");
+		expect(unnamedRadio.checked).toBe(true);
+
+		const cb = document.getElementById("cb_ctrl") as HTMLInputElement;
+		cb.addEventListener("click", (e) => e.preventDefault());
+		// Label-matched check with click prevented uses setCheckboxValue fallback
+		expect(
+			setCheckboxOption(cb, "Receive Alerts", { doc: document, matchLabelOrValue: true }),
+		).toBe(true);
+		expect(cb.checked).toBe(true);
+		// Default fillForm mode treats non-boolean strings as false (unchecks)
+		expect(setCheckboxOption(cb, "Receive Alerts")).toBe(true);
+		expect(cb.checked).toBe(false);
 	});
 });
