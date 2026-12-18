@@ -9,7 +9,7 @@ Barrel re-exports in `index.ts`:
 - `Button.tsx:Button`, `Button.tsx:ButtonProps`, `Button.tsx:ButtonSize`, `Button.tsx:ButtonVariant` — Native `<button>` defaulting to `type="button"`, supporting `variant` (`"primary" | "secondary" | "ghost" | "danger" | "ai"`), `size` (`"sm" | "md"`), `fullWidth`, `leftIcon`, and `rightIcon`.
 - `Card.tsx:Card`, `Card.tsx:CardProps` — Surface container with optional `header` and `footer` slots and `padding` (`"none" | "sm" | "md"`).
 - `Input.tsx:Input`, `Input.tsx:InputProps` — Labeled `<input>` with optional `hint`, `error`, and `monospace` toggle; auto-generates stable IDs via `useId` when `id` is omitted.
-- `Modal.tsx:Modal`, `Modal.tsx:ModalProps` — Controlled `<dialog open aria-modal="true">` overlay with `title`, backdrop click-to-close, `Escape` key handler, and optional `footer`.
+- `Modal.tsx:Modal`, `Modal.tsx:ModalProps` — Controlled `<dialog open aria-modal="true">` overlay with `title`, optional `size` (`"md" | "lg"`), backdrop click-to-close, `Escape` key handler, and optional `footer`.
 - `NullableBooleanField.tsx:NullableBooleanField`, `NullableBooleanField.tsx:NullableBooleanFieldProps` — Accessible tri-state segmented control (`Not set` / `Yes` / `No`, binding `boolean | null`) with optional `description`, `required` indicator, `disabled`, and `allowUnset`.
 - `Select.tsx:Select`, `Select.tsx:SelectProps`, `Select.tsx:SelectOption` — Labeled `<select>` accepting either an `options` array or raw `<option>` `children`, plus `hint` and `error` messaging.
 - `Switch.tsx:Switch`, `Switch.tsx:SwitchProps` — Controlled `role="switch"` toggle button with `checked`, `onChange`, optional `label`/`description`, and `"inline" | "card"` layout variants.
