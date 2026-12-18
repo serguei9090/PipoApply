@@ -291,6 +291,12 @@ export const AggregatorRefreshMessageSchema = z.object({
 	force: z.boolean().default(false),
 });
 
+export const ShowStatusNoticeMessageSchema = z.object({
+	type: z.literal("SHOW_STATUS_NOTICE"),
+	message: z.string().min(1),
+	durationMs: z.number().int().positive().optional(),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -327,6 +333,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	RegisterCustomOriginScriptMessageSchema,
 	UnregisterCustomOriginScriptMessageSchema,
 	AggregatorRefreshMessageSchema,
+	ShowStatusNoticeMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -365,4 +372,5 @@ export type UnregisterCustomOriginScriptMessage = z.infer<
 	typeof UnregisterCustomOriginScriptMessageSchema
 >;
 export type AggregatorRefreshMessage = z.infer<typeof AggregatorRefreshMessageSchema>;
+export type ShowStatusNoticeMessage = z.infer<typeof ShowStatusNoticeMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;
