@@ -1497,13 +1497,21 @@ export function handleBackgroundMessage(
 	}
 
 	const message = parsed.data;
-	const isFromTab = Boolean(sender.tab);
+	const extensionOrigin =
+		typeof chrome !== "undefined" && typeof chrome.runtime?.getURL === "function"
+			? chrome.runtime.getURL("")
+			: "";
+	const isExtensionPage =
+		Boolean(extensionOrigin) &&
+		typeof sender.url === "string" &&
+		sender.url.startsWith(extensionOrigin);
+	const isFromContentScript = Boolean(sender.tab) && !isExtensionPage;
 
 	void (async () => {
 		try {
 			switch (message.type) {
 				case "SCAN_FRAME": {
-					if (!isFromTab) {
+					if (!isFromContentScript) {
 						sendResponse(await handleScanTab(message));
 					} else {
 						sendResponse({ error: "SCAN_FRAME from content script is not supported." });
@@ -1517,7 +1525,7 @@ export function handleBackgroundMessage(
 				case "FILL_SINGLE_FIELD":
 				case "READ_FIELD_VALUE":
 				case "CONFIRM_FIELD_REVIEW": {
-					if (!isFromTab) {
+					if (!isFromContentScript) {
 						sendResponse(await forwardToElectedFrame(message));
 					} else {
 						sendResponse({ ok: false });
