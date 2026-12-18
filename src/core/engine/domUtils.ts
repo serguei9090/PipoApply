@@ -7,6 +7,8 @@ export interface ElementVisibilityOptions {
 }
 
 export const YESNO_GROUP_SELECTOR = '.ashby-application-form-input-yesno, [class*="yesno"]';
+export const SHADOW_SELECTOR_DELIMITER = " >>> ";
+export const MAX_SHADOW_DOM_DEPTH = 8;
 
 export function getWindow(node: Node): Window & typeof globalThis {
 	return ((node as Document).defaultView ??
@@ -21,17 +23,422 @@ export function escapeCssIdent(value: string): string {
 	return value.replace(/([^a-zA-Z0-9_-])/g, "\\$1");
 }
 
+function isShadowRootNode(node: Node | null | undefined): node is ShadowRoot {
+	return Boolean(node && node.nodeType === 11 && "host" in node);
+}
+
+/**
+ * Safely returns an element's open ShadowRoot, or null for light-DOM elements
+ * and closed shadow roots.
+ */
+export function getOpenShadowRoot(el: Element): ShadowRoot | null {
+	try {
+		const root = (el as HTMLElement).shadowRoot ?? null;
+		return isShadowRootNode(root) ? root : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Returns the parent Element in the same tree, or the enclosing ShadowRoot.host
+ * when crossing a Shadow DOM boundary.
+ */
+export function getParentOrHost(node: Node): Element | null {
+	if ("parentElement" in node && (node as Element).parentElement) {
+		return (node as Element).parentElement;
+	}
+	const parentNode = node.parentNode;
+	if (isShadowRootNode(parentNode) && parentNode.host && parentNode.host.nodeType === 1) {
+		return parentNode.host;
+	}
+	if (typeof node.getRootNode === "function") {
+		const root = node.getRootNode();
+		if (root !== node && isShadowRootNode(root) && root.host && root.host.nodeType === 1) {
+			return root.host;
+		}
+	}
+	return null;
+}
+
+function collectDirectShadowRoots(root: ParentNode): ShadowRoot[] {
+	const found: ShadowRoot[] = [];
+	const stack: Element[] = [];
+	if ("children" in root && root.children) {
+		for (let i = root.children.length - 1; i >= 0; i -= 1) {
+			const child = root.children[i];
+			if (child) stack.push(child);
+		}
+	}
+	while (stack.length > 0) {
+		const el = stack.pop();
+		if (!el) continue;
+		const shadow = getOpenShadowRoot(el);
+		if (shadow) {
+			found.push(shadow);
+		}
+		const children = el.children;
+		for (let i = children.length - 1; i >= 0; i -= 1) {
+			const child = children[i];
+			if (child) stack.push(child);
+		}
+	}
+	return found;
+}
+
+/**
+ * Collects all reachable open ShadowRoots under `root` up to `maxDepth`.
+ */
+export function collectOpenShadowRoots(
+	root: ParentNode,
+	maxDepth = MAX_SHADOW_DOM_DEPTH,
+): ShadowRoot[] {
+	const roots: ShadowRoot[] = [];
+	const visited = new Set<ShadowRoot>();
+
+	const visit = (currentRoot: ParentNode, depth: number) => {
+		if (depth >= maxDepth) return;
+		for (const shadow of collectDirectShadowRoots(currentRoot)) {
+			if (!visited.has(shadow)) {
+				visited.add(shadow);
+				roots.push(shadow);
+				visit(shadow, depth + 1);
+			}
+		}
+	};
+
+	visit(root, 0);
+	return roots;
+}
+
+function resolvePiercingSelectorAll<T extends Element = Element>(
+	root: ParentNode,
+	segments: readonly string[],
+	maxDepth: number,
+): T[] {
+	const results: T[] = [];
+	const seen = new Set<Element>();
+
+	const walk = (currentRoot: ParentNode, segIndex: number) => {
+		const seg = segments[segIndex];
+		if (!seg) return;
+		let matches: Element[];
+		try {
+			matches = Array.from(currentRoot.querySelectorAll(seg));
+		} catch {
+			return;
+		}
+		const isLast = segIndex === segments.length - 1;
+		if (isLast) {
+			for (const match of matches) {
+				if (!seen.has(match)) {
+					seen.add(match);
+					results.push(match as T);
+				}
+			}
+			return;
+		}
+		if (segIndex >= maxDepth) return;
+		for (const host of matches) {
+			const shadow = getOpenShadowRoot(host);
+			if (shadow) {
+				walk(shadow, segIndex + 1);
+			}
+		}
+	};
+
+	walk(root, 0);
+	return results;
+}
+
+function resolvePiercingSelectorFirst<T extends Element = Element>(
+	root: ParentNode,
+	segments: readonly string[],
+	maxDepth: number,
+): T | null {
+	const walk = (currentRoot: ParentNode, segIndex: number): T | null => {
+		const seg = segments[segIndex];
+		if (!seg) return null;
+		const isLast = segIndex === segments.length - 1;
+		if (isLast) {
+			try {
+				return currentRoot.querySelector<T>(seg);
+			} catch {
+				return null;
+			}
+		}
+		if (segIndex >= maxDepth) return null;
+		let hosts: Element[];
+		try {
+			hosts = Array.from(currentRoot.querySelectorAll(seg));
+		} catch {
+			return null;
+		}
+		for (const host of hosts) {
+			const shadow = getOpenShadowRoot(host);
+			if (!shadow) continue;
+			const found = walk(shadow, segIndex + 1);
+			if (found) return found;
+		}
+		return null;
+	};
+
+	return walk(root, 0);
+}
+
+/**
+ * Queries all elements matching `selector` across light DOM and open Shadow DOM trees
+ * (bounded by `maxDepth`), or resolves a `>>>`-delimited shadow-piercing selector.
+ */
+export function queryDeepSelectorAll<T extends Element = Element>(
+	root: ParentNode,
+	selector: string,
+	maxDepth = MAX_SHADOW_DOM_DEPTH,
+): T[] {
+	const trimmed = selector.trim();
+	if (!trimmed) return [];
+
+	if (trimmed.includes(">>>")) {
+		const segments = trimmed
+			.split(/\s*>>>\s*/)
+			.map((s) => s.trim())
+			.filter(Boolean);
+		if (segments.length === 0) return [];
+		return resolvePiercingSelectorAll<T>(root, segments, maxDepth);
+	}
+
+	const results: T[] = [];
+	const seen = new Set<Element>();
+	const visitedRoots = new Set<ParentNode>();
+
+	const visit = (currentRoot: ParentNode, depth: number) => {
+		if (visitedRoots.has(currentRoot)) return;
+		visitedRoots.add(currentRoot);
+
+		try {
+			for (const match of Array.from(currentRoot.querySelectorAll<T>(trimmed))) {
+				if (!seen.has(match)) {
+					seen.add(match);
+					results.push(match);
+				}
+			}
+		} catch {
+			return;
+		}
+
+		if (depth >= maxDepth) return;
+		for (const shadow of collectDirectShadowRoots(currentRoot)) {
+			visit(shadow, depth + 1);
+		}
+	};
+
+	visit(root, 0);
+	return results;
+}
+
+/**
+ * Resolves the first element matching `selector`, supporting `>>>`-delimited
+ * shadow-piercing selectors as well as bounded open Shadow DOM traversal.
+ */
+export function queryDeepSelector<T extends Element = Element>(
+	root: ParentNode,
+	selector: string,
+	maxDepth = MAX_SHADOW_DOM_DEPTH,
+): T | null {
+	const trimmed = selector.trim();
+	if (!trimmed) return null;
+
+	if (trimmed.includes(">>>")) {
+		const segments = trimmed
+			.split(/\s*>>>\s*/)
+			.map((s) => s.trim())
+			.filter(Boolean);
+		if (segments.length === 0) return null;
+		return resolvePiercingSelectorFirst<T>(root, segments, maxDepth);
+	}
+
+	try {
+		const direct = root.querySelector<T>(trimmed);
+		if (direct) return direct;
+	} catch {
+		return null;
+	}
+
+	const shadowRoots = collectOpenShadowRoots(root, maxDepth);
+	for (const shadow of shadowRoots) {
+		try {
+			const match = shadow.querySelector<T>(trimmed);
+			if (match) return match;
+		} catch {
+			return null;
+		}
+	}
+
+	return null;
+}
+
+function buildLocalUniqueSelector(el: Element, root: Document | ShadowRoot): string {
+	const id = el.getAttribute("id");
+	if (id) {
+		const candidate = `#${escapeCssIdent(id)}`;
+		try {
+			if (root.querySelectorAll(candidate).length === 1) {
+				return candidate;
+			}
+		} catch {
+			// Fall through
+		}
+	}
+
+	const name = el.getAttribute("name");
+	const tag = el.tagName.toLowerCase();
+	if (name) {
+		const candidate = `${tag}[name="${name.replace(/"/g, '\\"')}"]`;
+		try {
+			if (root.querySelectorAll(candidate).length === 1) {
+				return candidate;
+			}
+		} catch {
+			// Fall through
+		}
+	}
+
+	const testId = el.getAttribute("data-testid") ?? el.getAttribute("data-qa");
+	if (testId) {
+		const attr = el.hasAttribute("data-testid") ? "data-testid" : "data-qa";
+		const candidate = `[${attr}="${testId.replace(/"/g, '\\"')}"]`;
+		try {
+			if (root.querySelectorAll(candidate).length === 1) {
+				return candidate;
+			}
+		} catch {
+			// Fall through
+		}
+	}
+
+	const parts: string[] = [];
+	const docElement = "documentElement" in root ? root.documentElement : null;
+	let current: Element | null = el;
+	while (current && current.nodeType === 1 && current !== docElement) {
+		const currTag = current.tagName.toLowerCase();
+		const parent: Element | null = current.parentElement;
+		if (!parent) {
+			if (current.parentNode === root) {
+				const topSiblings = Array.from(root.children).filter(
+					(child) => child.tagName === current?.tagName,
+				);
+				if (topSiblings.length > 1) {
+					const idx = topSiblings.indexOf(current) + 1;
+					parts.unshift(`${currTag}:nth-of-type(${idx})`);
+				} else {
+					parts.unshift(currTag);
+				}
+			} else {
+				parts.unshift(currTag);
+			}
+			break;
+		}
+		const siblings = Array.from(parent.children).filter(
+			(child) => child.tagName === current?.tagName,
+		);
+		if (siblings.length === 1) {
+			parts.unshift(currTag);
+		} else {
+			const idx = siblings.indexOf(current) + 1;
+			parts.unshift(`${currTag}:nth-of-type(${idx})`);
+		}
+		current = parent;
+	}
+
+	return parts.join(" > ");
+}
+
+/**
+ * Builds a deterministic CSS selector for `el`, joining nested open ShadowRoot hops
+ * with ` >>> ` so `queryDeepSelector(doc, selector)` resolves back to `el`.
+ */
+export function buildDeepSelector(
+	el: Element,
+	doc: Document,
+	maxDepth = MAX_SHADOW_DOM_DEPTH,
+): string {
+	const segments: string[] = [];
+	let current: Element | null = el;
+	let depth = 0;
+
+	while (current && depth <= maxDepth) {
+		const rootNode: Node = typeof current.getRootNode === "function" ? current.getRootNode() : doc;
+		if (isShadowRootNode(rootNode)) {
+			segments.unshift(buildLocalUniqueSelector(current, rootNode));
+			current = rootNode.host ?? null;
+			depth += 1;
+		} else {
+			segments.unshift(buildLocalUniqueSelector(current, doc));
+			break;
+		}
+	}
+
+	return segments.join(SHADOW_SELECTOR_DELIMITER);
+}
+
+/**
+ * Looks up an element by ID within `el`'s local root (ShadowRoot or Document),
+ * falling back to `doc.getElementById`.
+ */
+export function findElementByIdInRoot(el: Element, id: string, doc: Document): Element | null {
+	if (!id) return null;
+	const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : doc;
+	if (isShadowRootNode(rootNode)) {
+		try {
+			const inShadow =
+				typeof rootNode.getElementById === "function"
+					? rootNode.getElementById(id)
+					: rootNode.querySelector(`#${escapeCssIdent(id)}`);
+			if (inShadow) return inShadow;
+		} catch {
+			// Fall through to document lookup
+		}
+	}
+	return doc.getElementById(id);
+}
+
+/**
+ * Looks up `label[for="..."]` within `el`'s local root (ShadowRoot) first,
+ * falling back to `doc`.
+ */
+export function findLabelForInRoot(el: Element, id: string, doc: Document): Element | null {
+	if (!id) return null;
+	const escapedAttr = id.replace(/"/g, '\\"');
+	const selector = `label[for="${escapedAttr}"]`;
+	const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : doc;
+	if (isShadowRootNode(rootNode)) {
+		try {
+			const inShadow = rootNode.querySelector(selector);
+			if (inShadow) return inShadow;
+		} catch {
+			// Fall through
+		}
+	}
+	try {
+		return doc.querySelector(selector);
+	} catch {
+		return null;
+	}
+}
+
 export function queryNamedRadios(doc: Document, name: string): HTMLInputElement[] {
 	if (!name) return [];
-	try {
-		return Array.from(
-			doc.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${escapeCssIdent(name)}"]`),
-		);
-	} catch {
-		return Array.from(doc.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(
-			(radio) => radio.name === name,
-		);
+	const escaped = escapeCssIdent(name);
+	const direct = queryDeepSelectorAll<HTMLInputElement>(
+		doc,
+		`input[type="radio"][name="${escaped}"]`,
+	);
+	if (direct.length > 0) {
+		return direct;
 	}
+	return queryDeepSelectorAll<HTMLInputElement>(doc, 'input[type="radio"]').filter(
+		(radio) => radio.name === name,
+	);
 }
 
 /**
@@ -77,11 +484,41 @@ export function setCheckboxValue(input: HTMLInputElement, checked: boolean): voi
 	input.dispatchEvent(new win.Event("blur", { bubbles: false }));
 }
 
+function hasActiveStylesheets(node: Element): boolean {
+	if (typeof node.getRootNode === "function") {
+		const root = node.getRootNode();
+		if (isShadowRootNode(root)) {
+			return true;
+		}
+	}
+	const doc = node.ownerDocument as (Document & { adoptedStyleSheets?: readonly unknown[] }) | null;
+	if (!doc) return true;
+	if (doc.styleSheets && doc.styleSheets.length > 0) return true;
+	if (doc.adoptedStyleSheets && doc.adoptedStyleSheets.length > 0) return true;
+	return false;
+}
+
+function getSafeComputedStyle(node: Element): CSSStyleDeclaration | null {
+	if (!hasActiveStylesheets(node)) {
+		return null;
+	}
+	const win = getWindow(node);
+	if (typeof win?.getComputedStyle !== "function") {
+		return null;
+	}
+	try {
+		return win.getComputedStyle(node) ?? null;
+	} catch {
+		return null;
+	}
+}
+
 function isHiddenNode(
 	node: Element,
 	checkAriaHidden: boolean,
 	checkVisibility: boolean,
 	checkDisabledFieldset: boolean,
+	ignoreInheritedVisibility = false,
 ): boolean {
 	if (node.hasAttribute("hidden")) {
 		return true;
@@ -103,6 +540,24 @@ function isHiddenNode(
 	) {
 		return true;
 	}
+
+	const computed = getSafeComputedStyle(node);
+	if (computed) {
+		if (computed.display === "none") {
+			return true;
+		}
+		if (checkVisibility && computed.visibility === "hidden") {
+			if (!ignoreInheritedVisibility) {
+				return true;
+			}
+			const parent = getParentOrHost(node);
+			const parentComputed = parent ? getSafeComputedStyle(parent) : null;
+			if (!parentComputed || parentComputed.visibility !== "hidden") {
+				return true;
+			}
+		}
+	}
+
 	return false;
 }
 
@@ -115,7 +570,16 @@ export function isElementVisible(el: Element, options: ElementVisibilityOptions 
 		checkDisabledFieldset = false,
 	} = options;
 
-	if (checkSelf && isHiddenNode(el, checkAriaHidden, true, checkDisabledFieldset)) {
+	if (
+		checkSelf &&
+		isHiddenNode(
+			el,
+			checkAriaHidden,
+			true,
+			checkDisabledFieldset,
+			!checkAncestors || !checkAncestorVisibility,
+		)
+	) {
 		return false;
 	}
 
@@ -123,12 +587,12 @@ export function isElementVisible(el: Element, options: ElementVisibilityOptions 
 		return true;
 	}
 
-	let parent = el.parentElement;
+	let parent = getParentOrHost(el);
 	while (parent) {
 		if (isHiddenNode(parent, checkAriaHidden, checkAncestorVisibility, checkDisabledFieldset)) {
 			return false;
 		}
-		parent = parent.parentElement;
+		parent = getParentOrHost(parent);
 	}
 
 	return true;

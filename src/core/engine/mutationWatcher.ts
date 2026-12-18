@@ -1,5 +1,10 @@
 import { FORM_CONTROL_SELECTOR } from "./domDistiller";
-import { getWindow, isElementVisible } from "./domUtils";
+import {
+	collectOpenShadowRoots,
+	getWindow,
+	isElementVisible,
+	queryDeepSelectorAll,
+} from "./domUtils";
 
 export interface StepChangeEvent {
 	previousSignature: string;
@@ -50,7 +55,7 @@ function isVisibleControl(el: Element): boolean {
 
 function extractStepHeader(root: ParentNode): string {
 	for (const selector of STEP_HEADER_SELECTORS) {
-		const matches = root.querySelectorAll(selector);
+		const matches = queryDeepSelectorAll(root, selector);
 		for (const el of matches) {
 			if (!isElementVisible(el)) continue;
 			const text = el.textContent?.trim();
@@ -76,9 +81,7 @@ function getControlToken(el: Element): string {
 
 export function computeFormStepSignature(root: ParentNode): StepSnapshot {
 	const stepHeader = extractStepHeader(root);
-	const controls = Array.from(root.querySelectorAll(FORM_CONTROL_SELECTOR)).filter(
-		isVisibleControl,
-	);
+	const controls = queryDeepSelectorAll(root, FORM_CONTROL_SELECTOR).filter(isVisibleControl);
 	const tokens = controls.map(getControlToken);
 	const signature = `${stepHeader.toLowerCase()}|${tokens.join(",")}`;
 
@@ -134,11 +137,7 @@ export function createMutationWatcher(
 	const ownerWindow = getWindow(root);
 	const ObserverCtor = ownerWindow.MutationObserver ?? MutationObserver;
 
-	const observer = new ObserverCtor(() => {
-		scheduleEvaluate();
-	});
-
-	observer.observe(root, {
+	const observeOptions: MutationObserverInit = {
 		childList: true,
 		subtree: true,
 		characterData: true,
@@ -152,7 +151,30 @@ export function createMutationWatcher(
 			"data-automation-id",
 			"disabled",
 		],
+	};
+
+	const observedRoots = new Set<Node>();
+	const observeOpenShadows = () => {
+		for (const shadow of collectOpenShadowRoots(queryRoot)) {
+			if (!observedRoots.has(shadow)) {
+				observedRoots.add(shadow);
+				try {
+					observer.observe(shadow, observeOptions);
+				} catch {
+					// Ignore unobservable shadow roots
+				}
+			}
+		}
+	};
+
+	const observer = new ObserverCtor(() => {
+		observeOpenShadows();
+		scheduleEvaluate();
 	});
+
+	observedRoots.add(root);
+	observer.observe(root, observeOptions);
+	observeOpenShadows();
 
 	return {
 		disconnect() {

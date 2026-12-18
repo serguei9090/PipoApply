@@ -1,15 +1,15 @@
 # Profile Feature Components (`src/features/profile/components`)
 
 ## Overview
-Provides the Master Candidate Profile editor covering personal information, work authorization, application defaults, work experience, education, and local-only EEO disclosures.
+Provides the Master Candidate Profile editor covering personal information, work authorization, application defaults, work experience, education, skills, LinkedIn `.pdf`/`.zip` import, empty-vault resume import prompt, and local-only EEO disclosures.
 
 ## Interface
-- `ProfileForm.tsx:ProfileForm` — top-level profile editor with optional `ref` prop for its imperative save handle (`ProfileFormHandle`), dirty-state detection and reporting (`onDirtyChange`), external-update conflict banner, `beforeunload` navigation guard, sticky save/reset bar, structured save error handling (`formatSaveError`), and local persistence.
+- `ProfileForm.tsx:ProfileForm` — top-level profile editor with optional `ref` prop for its imperative save handle (`ProfileFormHandle`), LinkedIn `.pdf`/`.zip` import (`parseLinkedInImportFile` -> `ProfileDiffView` review), empty-vault "Import from Resume" banner, dirty-state detection and reporting (`onDirtyChange`), external-update conflict banner, `beforeunload` navigation guard, sticky save/reset bar, structured save error handling (`formatSaveError`), and local persistence.
 - `ProfileForm.tsx:ProfileFormHandle` — imperative ref contract (`{ save: () => Promise<boolean> }`) used by parent shells such as `DashboardApp` to save before switching sections.
 - `ProfileForm.tsx:ProfileFormProps` — props contract (`profile`, `onSaved`, optional `onDirtyChange`, optional `onImportResume`, optional `ref`).
-- `ExperienceList.tsx:ExperienceList` — dynamic list editor for `ExperienceEntry[]` (add, update, remove, current-role toggle, newline-delimited bullets).
+- `ExperienceList.tsx:ExperienceList` — dynamic list editor for `ExperienceEntry[]` (add, update, remove, current-role toggle, newline-delimited bullets with `onBlur` normalization).
 - `ExperienceList.tsx:ExperienceListProps` — props contract (`items`, `onChange`).
-- `ExperienceList.tsx:parseRawBullets` / `normalizeBullets` — helpers for parsing newline-delimited bullet input and trimming/removing empty bullets on save.
+- `ExperienceList.tsx:parseRawBullets` / `normalizeBullets` — helpers for parsing newline-delimited bullet input and trimming/removing empty bullets on textarea `onBlur` and on save.
 - `EducationList.tsx:EducationList` — dynamic list editor for `EducationEntry[]` (add, update, remove).
 - `EducationList.tsx:EducationListProps` — props contract (`items`, `onChange`).
 - `EeoSection.tsx:EeoSection` — local-only Equal Employment Opportunity selector card (`gender`, `hispanicLatino`, `raceEthnicity`, `sexualOrientation`, `veteranStatus`, `disabilityStatus`).
@@ -19,6 +19,8 @@ Provides the Master Candidate Profile editor covering personal information, work
 - Editing `firstName` or `lastName` in `ProfileForm` automatically recomputes `personal.fullName`.
 - Editing `Compensation Expectations` keeps `applicationDefaults.salaryExpectation` and `workAuthorization.salaryExpectation` synchronized.
 - Toggling `current` on an `ExperienceEntry` sets `endDate` to `"Present"` when enabled (and clears `"Present"` when disabled) and disables the End Date input while active.
+- Blurring the highlights textarea in `ExperienceList` runs `normalizeBullets` and updates the entry when trimming/dropping empty lines changes the bullet list.
+- `ProfileForm` renders the "Import from Resume" banner only when `profile.variants.length === 0`, and routes LinkedIn `.pdf`/`.zip` imports through `ProfileDiffView` before overwriting profile fields (showing an info toast when no new fields are detected).
 - `ProfileForm` preserves unsaved dirty edits when the incoming `profile` prop changes externally: if `draft` differs from the last synced profile (and does not match the incoming `profile`), local edits remain intact and an inline conflict banner offers `Reload latest` (replaces `draft` with the incoming `profile`) and `Keep editing` (keeps `draft` and dismisses the banner). When clean (or already equal to the incoming `profile`), `draft` syncs immediately.
 - The sticky unsaved-changes bar (`Reset` / `Save Profile`) appears only when `draft` differs from `profile` (`isDirty`). `ProfileForm` reports `isDirty` to parents via `onDirtyChange` (resetting to `false` on unmount) and registers a `beforeunload` guard while dirty.
 - Save failures are handled non-destructively via `formatSaveError` (distinguishing `ZodError` validation errors, storage quota errors, and generic failures): local edits are preserved, a persistent danger toast (`durationMs: 0`) is displayed, and `ProfileFormHandle.save()` resolves to `false`.
@@ -26,6 +28,8 @@ Provides the Master Candidate Profile editor covering personal information, work
 
 ## Side Effects
 - `ProfileForm` normalizes experience bullets (`normalizeBullets`), persists the updated `CandidateProfile` to local storage via `localStore.setProfile`, updates sync refs, and invokes `onSaved`.
+- Parses selected LinkedIn `.pdf`/`.zip` files via `parseLinkedInImportFile` and persists applied diff updates via `localStore.setProfile` and `onSaved`.
+- Invokes `onImportResume` from the empty-vault banner, falling back to setting `window.location.hash = "#vault"` when `onImportResume` is omitted.
 - Registers and cleans up a `window` `beforeunload` event listener whenever `isDirty` is `true`.
 - Invokes `onDirtyChange` when dirty state changes and on unmount.
 
