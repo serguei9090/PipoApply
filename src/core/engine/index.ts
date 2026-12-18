@@ -83,10 +83,13 @@ export {
 	watchForConfirmation,
 } from "./confirmationWatcher";
 export {
+	type DictionaryIndex,
 	type DictionaryMatchResult,
+	createDictionaryIndex,
 	isFieldTypeCompatible,
 	type MatchTier,
 	matchDictionaryEntry,
+	matchDictionaryEntryWithIndex,
 	tokenize,
 } from "./dictionaryMatcher";
 export {

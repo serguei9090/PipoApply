@@ -372,20 +372,23 @@ export function QuickCopyProfileTab({
 							const key = `skill.${skill}`;
 							const isCopied = copiedKey === key;
 							return (
-								<button
+								<Button
 									key={key}
-									type="button"
+									variant="secondary"
+									size="xs"
 									aria-label={`Copy skill ${skill}`}
+									rightIcon={
+										isCopied ? (
+											<Check className="h-3 w-3 text-[var(--color-success)]" />
+										) : (
+											<Copy className="h-2.5 w-2.5 text-ink-muted" />
+										)
+									}
 									onClick={() => void handleCopy(key, skill, skill)}
-									className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle px-2 py-0.5 text-[11px] text-ink transition-colors hover:border-brand hover:text-brand cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
+									className="!rounded-[var(--radius-full)] !bg-subtle !border-border !shadow-none !font-normal hover:!border-brand hover:!text-brand"
 								>
-									<span>{skill}</span>
-									{isCopied ? (
-										<Check className="h-3 w-3 text-[var(--color-success)]" />
-									) : (
-										<Copy className="h-2.5 w-2.5 text-ink-muted" />
-									)}
-								</button>
+									{skill}
+								</Button>
 							);
 						})}
 					</div>

@@ -3,11 +3,9 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { validateEgmDocs } from "../../scripts/check-egm-docs.js";
 
-const validatorPath = path.resolve(import.meta.dirname, "../../scripts/check-egm-docs.cjs");
-const { validateEgmDocs } = require(validatorPath) as {
-	validateEgmDocs: (rootDir: string) => { checkedReadmes: number; errors: string[] };
-};
+const validatorPath = path.resolve(import.meta.dirname, "../../scripts/check-egm-docs.js");
 
 const tempDirs: string[] = [];
 
@@ -55,7 +53,7 @@ afterEach(() => {
 	}
 });
 
-describe("scripts/check-egm-docs.cjs", () => {
+describe("scripts/check-egm-docs.js", () => {
 	test("passes on the real repository and CLI exits with code 0", () => {
 		const repoRoot = path.resolve(import.meta.dirname, "../..");
 		const result = validateEgmDocs(repoRoot);

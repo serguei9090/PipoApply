@@ -1,9 +1,5 @@
-import {
-	buildPlatformJobKey,
-	formatTenantName,
-	getDefaultCanonicalAliases,
-	slugifyCompany,
-} from "./adapterUtils";
+import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
+import { formatTenantName, getDefaultCanonicalAliases, slugifyCompany } from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type {
@@ -357,49 +353,19 @@ function collectAncestorContext(element: Element | null | undefined): {
 	return { tokens, section, repeaterIndex };
 }
 
-function parseWorkdayUrl(url: string): { tenant: string; jobId: string } {
-	try {
-		const parsed = new URL(url);
-		const hostMatch = parsed.hostname.match(/^([^.]+)\.(?:wd\d+\.)?myworkday(?:jobs|site)\.com$/i);
-		const tenant = hostMatch?.[1]?.toLowerCase() ?? "";
-
-		const segments = parsed.pathname.split("/").filter(Boolean);
-		const jobIdx = segments.findIndex(
-			(seg) => seg.toLowerCase() === "job" || seg.toLowerCase() === "details",
-		);
-
-		let jobId = "";
-		if (jobIdx !== -1) {
-			const tail = segments.slice(jobIdx + 1).filter((seg) => !/^apply(manually)?$/i.test(seg));
-			const slug = tail[tail.length - 1] ?? "";
-			if (slug.includes("_")) {
-				jobId = slug.split("_").pop() ?? "";
-			} else {
-				jobId = slug;
-			}
-		}
-
-		if (!jobId) {
-			jobId = parsed.searchParams.get("jobId") ?? parsed.searchParams.get("reqId") ?? "";
-		}
-
-		return { tenant, jobId };
-	} catch {
-		return { tenant: "", jobId: "" };
-	}
-}
-
 export const workdayAdapter: AtsAdapter = {
 	platform: "workday",
 
 	matches(url: string, doc: Document): boolean {
-		if (/\.myworkday(?:jobs|site)\.com/i.test(url)) return true;
+		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
 		return Boolean(doc.querySelector(WORKDAY_DOM_SELECTOR));
 	},
 
 	extractMetadata(url: string, doc: Document): PageMetadata {
 		const fallback = extractGenericMetadata(url, doc);
-		const { tenant, jobId: urlJobId } = parseWorkdayUrl(url);
+		const parsed = parseAtsUrl(url);
+		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
+		const urlJobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const domJobId =
 			doc
@@ -432,9 +398,9 @@ export const workdayAdapter: AtsAdapter = {
 		return {
 			company,
 			role,
-			jobKey: buildPlatformJobKey("workday", tenant || slugifyCompany(company), jobId, {
-				requireTenant: true,
-			}),
+			jobKey:
+				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
+				formatAtsJobKey("workday", tenant || slugifyCompany(company), jobId),
 			jobDescription,
 		};
 	},

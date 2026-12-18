@@ -11,11 +11,16 @@ Pure domain calculations for candidate profile readiness and completeness. Evalu
 - `profileStrength.ts:ProfileStrengthSection` — Per-section breakdown (`id`, `label`, `weight`, `complete`, `requiredForFill`, `missingItems`, `targetSection`, `actionLabel`).
 - `profileStrength.ts:ProfileStrengthResult` — Aggregated score (`0`–`100`), `completedCount`, `totalCount`, `canFillPage`, `missingCoreReasons`, and `sections`.
 - `profileStrength.ts:calculateProfileStrength(profile)` — Deterministic scorer returning a `ProfileStrengthResult` for the given `CandidateProfile`.
+- `fillReadiness.ts:PROFILE_INCOMPLETE_NOTICE` — Canonical user-facing status notice shown when `canFillPage` is `false`.
+- `fillReadiness.ts:GateReadinessInput`, `fillReadiness.ts:GateReadiness`, `fillReadiness.ts:FillReadinessInput`, `fillReadiness.ts:FillReadiness` — Interfaces for unified page-gate and profile-readiness evaluation.
+- `fillReadiness.ts:getGateReadiness(input)` — Resolves `effectiveSeverity`, `isBlockedByGate`, and canonical gate wording (`"Sign-In Required"`, `"CAPTCHA Verification Required"`, `"Verification & Sign-In Required"`, or `"Passive Security Check Detected"`).
+- `fillReadiness.ts:evaluateFillReadiness(input)` — Combines `getGateReadiness` with `calculateProfileStrength(profile).canFillPage` to compute `canFillProfile`, `canFill`, and `profileBlockedReason`.
 
 ## Invariants
 
 - Section weights sum to `100` (`contact: 25`, `workAuthorization: 25`, `resume: 20`, `experienceEducation: 15`, `linksDefaults: 15`).
 - `canFillPage` is `true` if and only if both required core sections (`contact` and `workAuthorization`) are complete; PipoApply never guesses `country`, `authorizedInUS`, or `requiresSponsorship`.
+- `getGateReadiness` and `evaluateFillReadiness` serve as the single source of truth for gate labels and profile readiness across Side Panel, Floating Overlay, content script, and background command handlers.
 - Completely pure and synchronous with zero storage, DOM, or Chrome API dependencies.
 
 ## Side Effects
