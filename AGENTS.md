@@ -35,7 +35,7 @@ bun run lint
 
 ## Verification Commands (CI-Matched)
 
-Run all verification checks locally before pushing or opening a pull request. The `lint`, `test`, `build:extension`, and `check:docs` commands match the `typecheck`, `test`, `build-extension`, and `docs-check` jobs in `.github/workflows/ci.yml`:
+Run all verification checks locally before pushing or opening a pull request. The `check`, `lint`, `test`, `build:extension`, and `check:docs` commands match the `biome-check`, `typecheck`, `test`, `build-extension`, and `docs-check` jobs in `.github/workflows/ci.yml`:
 
 ```bash
 bunx biome check .
@@ -49,7 +49,15 @@ bun run check:docs
 - `bun run lint` — Runs strict TypeScript typechecking (`tsc --noEmit`).
 - `bun test` — Runs the Bun unit test suite.
 - `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.js` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.
-- `bun run check:docs` — Runs `node scripts/check-egm-docs.cjs` to verify EGM v0.2.0 headings, relative Markdown links, non-barrel source file coverage, and exported symbol coverage across `src/` and `scripts/`.
+- `bun run check:docs` — Runs `node scripts/check-egm-docs.cjs` to verify EGM v0.2.0 headings and relative Markdown links across top-level contracts (`README.md`, `tests/README.md`, `.github/workflows/README.md`, `docs/README.md`), mandatory `README.md` presence and direct child-directory indexing across every directory in `src/` and `scripts/`, sibling non-barrel file coverage (`.ts`, `.tsx`, `.cjs`, `.js`, `.css`, `.json`), exported symbol coverage (`.ts`/`.tsx`), and stale sibling file references.
+
+## Branch Protection (`main`)
+
+The `main` branch is protected by a versioned GitHub ruleset ([`.github/rulesets/main-branch-protection.json`](./.github/rulesets/main-branch-protection.json)):
+
+- All changes to `main` must land through pull requests — direct pushes, force pushes, and branch deletion are blocked.
+- Pull request branches must be up to date with `main` (`strict_required_status_checks_policy: true`) and pass all four required GitHub Actions CI checks (`typecheck`, `test`, `build-extension`, and `docs-check`) before merge.
+- Do not rename the four job `name:` values in `.github/workflows/ci.yml` without updating `.github/rulesets/main-branch-protection.json` and re-applying the ruleset; see [`.github/workflows/README.md`](./.github/workflows/README.md) for the administrator `gh api` apply and verification runbook.
 
 ## Formatting (`biome.json`)
 

@@ -1,6 +1,6 @@
 import { ExternalLink, ListChecks, Pause, Play, Plus, RotateCw, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { EmptyState, PageHeader, StatusPill } from "../../../components/common";
+import { ConfirmDialog, EmptyState, PageHeader, StatusPill } from "../../../components/common";
 import { Badge, type BadgeVariant, Button, Card, Textarea, Toast } from "../../../components/ui";
 import {
 	type QueueItem,
@@ -104,6 +104,7 @@ export function TabQueueView({
 }: TabQueueViewProps) {
 	const [internalState, setInternalState] = useState<QueueState>(() => QueueStateSchema.parse({}));
 	const [urlInput, setUrlInput] = useState("");
+	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 	const [toast, setToast] = useState<{ message: string; variant: "success" | "warning" } | null>(
 		null,
 	);
@@ -249,6 +250,11 @@ export function TabQueueView({
 		}
 	};
 
+	const handleConfirmClear = async () => {
+		setConfirmClearOpen(false);
+		await handleClear();
+	};
+
 	const handleRemoveItem = async (id: string) => {
 		const updated = await sendQueueMessage("QUEUE_REMOVE_ITEM", { itemId: id });
 		if (updated) {
@@ -376,7 +382,7 @@ export function TabQueueView({
 								size="sm"
 								disabled={!hasItems}
 								leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-								onClick={() => void handleClear()}
+								onClick={() => setConfirmClearOpen(true)}
 							>
 								Clear
 							</Button>
@@ -434,6 +440,15 @@ export function TabQueueView({
 					</ul>
 				)}
 			</Card>
+
+			<ConfirmDialog
+				open={confirmClearOpen && hasItems}
+				title="Clear Tab Queue?"
+				message={`Remove all ${state.items.length} queued ${state.items.length === 1 ? "item" : "items"} from the Tab Queue? This action cannot be undone.`}
+				confirmLabel="Clear Queue"
+				onConfirm={() => void handleConfirmClear()}
+				onCancel={() => setConfirmClearOpen(false)}
+			/>
 		</div>
 	);
 }

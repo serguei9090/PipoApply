@@ -397,6 +397,121 @@ describe("providerFactory", () => {
 		expect(err503.message).toContain("temporarily unavailable");
 		expect(err503.message).not.toContain("<html>");
 	});
+
+	it("returns canonical OLLAMA_CORS_ERROR when fetchAvailableModels receives Ollama HTTP 403", async () => {
+		let capturedUrl = "";
+		const mockFetch = async (input: string | URL | Request) => {
+			capturedUrl = String(input);
+			return new Response("Forbidden", { status: 403 });
+		};
+
+		const settings = makeSettings({
+			aiProvider: "ollama",
+			endpoints: { ollama: "http://localhost:11434/v1" },
+		});
+
+		const result = await fetchAvailableModels(settings, mockFetch);
+		expect(capturedUrl).toBe("http://localhost:11434/api/tags");
+		expect(result.ok).toBe(false);
+		expect(result.code).toBe("OLLAMA_CORS_ERROR");
+		expect(result.status).toBe(403);
+		expect(result.error).toBe(
+			"Ollama blocked the extension origin (HTTP 403). Restart Ollama with OLLAMA_ORIGINS=chrome-extension://* (or OLLAMA_ORIGINS=*) enabled.",
+		);
+	});
+
+	it("sends Anthropic browser-access headers without Content-Type and extracts sorted model IDs in fetchAvailableModels", async () => {
+		let capturedUrl = "";
+		let capturedMethod = "";
+		let capturedHeaders: Record<string, string> = {};
+
+		const mockFetch = async (input: string | URL | Request, init?: RequestInit) => {
+			capturedUrl = String(input);
+			capturedMethod = init?.method ?? "";
+			capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+			return new Response(
+				JSON.stringify({
+					data: [
+						{ id: "claude-sonnet-4-20250514" },
+						{ id: "" },
+						{},
+						{ id: "claude-3-5-haiku-latest" },
+					],
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		};
+
+		const settings = makeSettings({
+			aiProvider: "anthropic",
+			apiKeys: { anthropic: "sk-ant-models" },
+		});
+
+		const result = await fetchAvailableModels(settings, mockFetch);
+		expect(result.ok).toBe(true);
+		expect(capturedUrl).toBe("https://api.anthropic.com/v1/models");
+		expect(capturedMethod).toBe("GET");
+		expect(capturedHeaders).toEqual({
+			"x-api-key": "sk-ant-models",
+			"anthropic-version": "2023-06-01",
+			"anthropic-dangerous-direct-browser-access": "true",
+		});
+		expect(capturedHeaders["Content-Type"]).toBeUndefined();
+		expect(result.models).toEqual(["claude-3-5-haiku-latest", "claude-sonnet-4-20250514"]);
+	});
+
+	it("truncates OpenRouter models to 150 entries before sorting in fetchAvailableModels", async () => {
+		const rawModels = Array.from({ length: 155 }, (_, index) => ({
+			id: `model-${String(155 - index).padStart(3, "0")}`,
+		}));
+		// Entry beyond index 149 that would sort first if sort() ran before slice(0, 150)
+		rawModels[150] = { id: "aaa-should-be-truncated" };
+
+		const mockFetch = async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.endsWith("/auth/key")) {
+				return new Response(JSON.stringify({ data: { label: "test" } }), { status: 200 });
+			}
+			return new Response(JSON.stringify({ data: rawModels }), { status: 200 });
+		};
+
+		const settings = makeSettings({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "or-key" },
+		});
+
+		const result = await fetchAvailableModels(settings, mockFetch);
+		expect(result.ok).toBe(true);
+		expect(result.models).toHaveLength(150);
+		expect(result.models).not.toContain("aaa-should-be-truncated");
+		expect(result.models[0]).toBe("model-006");
+		expect(result.models[149]).toBe("model-155");
+	});
+
+	it("falls back to an empty model list when OpenRouter /models fails after /auth/key succeeds", async () => {
+		const requestedUrls: string[] = [];
+		const mockFetch = async (input: string | URL | Request) => {
+			const url = String(input);
+			requestedUrls.push(url);
+			if (url.endsWith("/auth/key")) {
+				return new Response(JSON.stringify({ data: { label: "valid" } }), { status: 200 });
+			}
+			return new Response("Upstream models unavailable", { status: 503 });
+		};
+
+		const settings = makeSettings({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "or-key" },
+		});
+
+		const result = await fetchAvailableModels(settings, mockFetch);
+		expect(requestedUrls).toEqual([
+			"https://openrouter.ai/api/v1/auth/key",
+			"https://openrouter.ai/api/v1/models",
+		]);
+		expect(result.ok).toBe(true);
+		expect(result.models).toEqual([]);
+	});
 });
 
 describe("promptBuilders", () => {
