@@ -357,9 +357,9 @@ export function OnboardingWizard({
 							<div
 								className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-full)] text-xs font-semibold ${
 									isDone
-										? "bg-[var(--color-success)] text-white"
+										? "bg-[var(--color-success)] text-[var(--color-success-text)]"
 										: isCurrent
-											? "bg-brand text-white"
+											? "bg-brand text-[var(--color-primary-text)]"
 											: "bg-subtle text-ink-secondary"
 								}`}
 							>
