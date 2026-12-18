@@ -618,7 +618,9 @@ export function SidePanelApp() {
 	);
 	const emptyProfile = useMemo(() => isEmptyProfile(profile), [profile]);
 	const canFillProfile = Boolean(profileStrength?.canFillPage);
-	const isBlockedByGate = Boolean(scan?.hasCaptcha || scan?.hasLoginWall);
+	const isBlockedByGate = Boolean(
+		scan?.gateSeverity === "blocking" || scan?.hasCaptcha || scan?.hasLoginWall,
+	);
 
 	const handleToggleTheme = async () => {
 		if (!settings) return;
@@ -702,8 +704,9 @@ export function SidePanelApp() {
 		setProfile(next);
 	};
 
-	const handleFillPage = async () => {
-		if (isBlockedByGate) {
+	const handleFillPage = async (options?: { ignoreGate?: boolean }) => {
+		const ignoreGate = Boolean(options?.ignoreGate);
+		if (isBlockedByGate && !ignoreGate) {
 			return;
 		}
 		if (!canFillProfile) {
@@ -730,6 +733,7 @@ export function SidePanelApp() {
 				frameId: scan?.frameId,
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
+				...(ignoreGate ? { ignoreGate: true } : {}),
 			})) as PipoMessage | undefined;
 
 			if (activeTabIdRef.current !== targetTabId) return;
@@ -1214,8 +1218,12 @@ export function SidePanelApp() {
 						<GateAlertBanner
 							hasCaptcha={Boolean(scan?.hasCaptcha)}
 							hasLoginWall={Boolean(scan?.hasLoginWall)}
+							gateSeverity={scan?.gateSeverity ?? (isBlockedByGate ? "blocking" : "none")}
 							scanning={scanning}
+							filling={filling}
+							canFillAnyway={!needsPermission && Boolean(tabId) && !emptyProfile && canFillProfile}
 							onRescan={() => void scanActiveTab()}
+							onFillAnyway={() => void handleFillPage({ ignoreGate: true })}
 						/>
 
 						<DuplicateWarningBanner duplicate={duplicate} />
@@ -1492,10 +1500,15 @@ export function SidePanelApp() {
 										leftIcon={
 											isBlockedByGate ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />
 										}
-										onClick={handleFillPage}
+										onClick={() => void handleFillPage()}
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
+									{isBlockedByGate && !emptyProfile && canFillProfile ? (
+										<p className="text-center text-[11px] text-ink-muted">
+											Resolve the security check or use Fill Anyway above.
+										</p>
+									) : null}
 									{emptyProfile ? (
 										<p className="text-center text-[11px] text-ink-muted">
 											Upload a resume or add profile info to enable autofill.

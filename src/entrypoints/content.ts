@@ -632,7 +632,7 @@ export function initContentScript(): void {
 			const preScan = distillDom(document, window.location.href, frameId);
 			lastScannedFields = preScan.fields;
 
-			if (preScan.hasCaptcha || preScan.hasLoginWall) {
+			if (!message.ignoreGate && (preScan.hasCaptcha || preScan.hasLoginWall)) {
 				const attention = getAttentionSummary(preScan.fields);
 				syncOverlayFromSummary(preScan);
 				stepContinuation.pause();

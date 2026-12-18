@@ -22,6 +22,8 @@ export const MatchTierSchema = z.enum(["exact", "alias", "keyword"]);
 
 export const ReviewStatusSchema = z.enum(["none", "pending", "confirmed"]);
 
+export const GateSeveritySchema = z.enum(["none", "advisory", "blocking"]);
+
 export const FieldFillOutcomeSchema = z.object({
 	fieldId: z.string(),
 	selector: z.string().optional(),
@@ -74,6 +76,7 @@ export const FrameScanSummarySchema = z.object({
 	hasFileInput: z.boolean().default(false),
 	hasCaptcha: z.boolean().default(false),
 	hasLoginWall: z.boolean().default(false),
+	gateSeverity: GateSeveritySchema.default("none"),
 	gateReasons: z.array(z.string()).default([]),
 	fields: z.array(DetectedFieldSchema).default([]),
 });
@@ -82,5 +85,6 @@ export type FieldKind = z.infer<typeof FieldKindSchema>;
 export type FillSource = z.infer<typeof FillSourceSchema>;
 export type MatchTier = z.infer<typeof MatchTierSchema>;
 export type ReviewStatus = z.infer<typeof ReviewStatusSchema>;
+export type GateSeverity = z.infer<typeof GateSeveritySchema>;
 export type DetectedField = z.infer<typeof DetectedFieldSchema>;
 export type FrameScanSummary = z.infer<typeof FrameScanSummarySchema>;

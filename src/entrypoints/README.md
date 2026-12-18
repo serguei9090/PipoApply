@@ -22,6 +22,7 @@ See also [../core/README.md](../core/README.md), [../core/queue/README.md](../co
 
 - `background.ts:ELECTED_FRAMES_KEY`, `FRAME_REGISTRY_KEY` — Session storage keys for per-tab elected frame records and push-registered frame maps.
 - `background.ts:stripUrlHash(rawUrl)` — Strips the `#hash` fragment from a URL for hash-only navigation detection.
+- `background.ts:electBestFrame(summaries)` — Scores frame scan summaries, elects the best frame, and merges top-frame job metadata plus blocking/advisory gate flags, `gateSeverity`, and `gateReasons` onto a winning child iframe.
 - `background.ts:updateTabAttentionBadge(tabId, count)` — Updates or clears the per-tab toolbar attention badge via the centralized `badgeCoordinator`.
 - `background.ts:handleTabUpdatedEvent(tabId, changeInfo, tab?)`, `handleTabRemovedEvent(tabId)`, `handleScanTab(message)`, `handleFillPageCommand(tab?)` — Exported tab lifecycle, multi-frame scan, and keyboard-shortcut fill handlers (with dead-frame re-scan recovery).
 - `background.ts:SaveDictionaryBatchResult`, `handleSaveDictionaryBatch`, `handleUndoDictionaryBatch`, `handleIncrementDictionaryUsage`, `handleUpdateApplicationStatus`, `handleAskAiDraft`, `handleBackgroundMessage` — Exported message handler functions and result types for batch dictionary persistence/undo, usage tracking, application status updates, maxLength-enforced AI field drafting, and top-level message dispatch.
