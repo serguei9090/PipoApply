@@ -16,8 +16,10 @@ Provides the UI for selecting, configuring, and testing optional BYOK or local L
 ## Invariants
 - API keys, endpoints, and model selections are persisted strictly to local extension storage (`localStore.setSettings`); no backend server is contacted.
 - Providers with `requiresApiKey: true` (Gemini, OpenRouter, Anthropic) do not trigger connection pings when the API key is blank.
-- Changing an API key or endpoint debounces auto-pinging by 700 ms and clears pending timers on unmount.
-- When a connection test returns a non-empty `models` list and the current model is empty or absent from the list, a preferred model (provider default, then `/flash|haiku|mini|llama/i`, then first entry) is automatically selected and persisted.
+- Connection tests are guarded by a monotonic request sequence so stale responses cannot overwrite `testResult`, reset `testing` for a newer request, or revert `aiProvider`.
+- Changing an API key or endpoint debounces auto-pinging by 700 ms and clears pending timers on provider switch, manual test, or unmount.
+- Text inputs (API key, Base URL, and custom Model input) update local draft state immediately and debounce `localStore.setSettings` writes by 300 ms, flushing pending edits on blur, provider switch, manual test, or unmount, while provider switches and `<Select>` model changes persist immediately.
+- When a connection test returns a non-empty `models` list and the current model is empty or absent from the list, a preferred model (provider default, then `/flash|haiku|mini|llama/i`, then first entry) is automatically selected and merged into the latest settings only while `aiProvider` still matches the tested provider.
 - `OllamaCorsHelper` is rendered only when `activeProvider === "ollama"` and the failed test result indicates CORS/403 (`code === "OLLAMA_CORS_ERROR"`, `status === 403`, or error/message text matching `ollama_cors_error`, `403`, or `cors`).
 
 ## Side Effects
