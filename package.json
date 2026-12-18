@@ -19,8 +19,8 @@
 		"format": "biome check --write .",
 		"format:check": "biome format .",
 		"test": "bun test tests/unit",
-		"test:e2e": "bun run build:extension && bunx playwright test tests/e2e/tier1-fixtures.spec.ts",
-		"test:e2e:live": "bun run build:extension && bunx playwright test tests/e2e/tier2-live.spec.ts",
+		"test:e2e": "bun run build:extension && bunx playwright test tests/e2e/tier1-fixtures.e2e.ts",
+		"test:e2e:live": "bun run build:extension && bunx playwright test tests/e2e/tier2-live.e2e.ts",
 		"prepare": "lefthook install"
 	},
 	"dependencies": {

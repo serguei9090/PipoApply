@@ -29,8 +29,8 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 ### `tests/e2e/`
 
 - `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`dist/`), mock profile seeder, Never-Submit route & form-submit guardrail, and screenshot/JSON summary reporter.
-- `tier1-fixtures.spec.ts` — CI-safe E2E tests for Dashboard Job Discovery (searchable Country dropdown, Send to Queue, Save) and local ATS fixtures with Never-Submit verification.
-- `tier2-live.spec.ts` — Local manual/nightly E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) with Never-Submit guardrails and CAPTCHA/2FA safe-skipping.
+- `tier1-fixtures.e2e.ts` — CI-safe E2E tests for Dashboard Job Discovery (searchable Country dropdown, Send to Queue, Save) and local ATS fixtures with Never-Submit verification.
+- `tier2-live.e2e.ts` — Local manual/nightly E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) with Never-Submit guardrails and CAPTCHA/2FA safe-skipping.
 
 ### `tests/fixtures/`
 
