@@ -88,6 +88,7 @@ export function DashboardApp() {
 	const [savingBeforeNav, setSavingBeforeNav] = useState(false);
 
 	const profileFormRef = useRef<ProfileFormHandle>(null);
+	const settingsReloadSeqRef = useRef(0);
 
 	const loadQuarantines = useCallback(async () => {
 		const list = await localStore.listQuarantines();
@@ -95,6 +96,7 @@ export function DashboardApp() {
 	}, []);
 
 	const loadAll = useCallback(async () => {
+		const settingsSeq = ++settingsReloadSeqRef.current;
 		const [p, d, h, s] = await Promise.all([
 			localStore.getProfile(),
 			localStore.getDictionary(),
@@ -105,9 +107,11 @@ export function DashboardApp() {
 		setProfile(p);
 		setDictionary(d);
 		setHistory(h);
-		setSettings(s);
+		if (settingsSeq === settingsReloadSeqRef.current) {
+			setSettings(s);
+			applyDocumentTheme(s.theme);
+		}
 		setQuarantines(q);
-		applyDocumentTheme(s.theme);
 	}, []);
 
 	useEffect(() => {
@@ -125,7 +129,9 @@ export function DashboardApp() {
 				void localStore.getHistory().then(setHistory);
 			}
 			if (STORAGE_KEYS.settings in changes) {
+				const seq = ++settingsReloadSeqRef.current;
 				void localStore.getSettings().then((s) => {
+					if (seq !== settingsReloadSeqRef.current) return;
 					setSettings(s);
 					applyDocumentTheme(s.theme);
 				});
@@ -135,7 +141,10 @@ export function DashboardApp() {
 			}
 		};
 		chrome.storage.onChanged.addListener(listener);
-		return () => chrome.storage.onChanged.removeListener(listener);
+		return () => {
+			settingsReloadSeqRef.current += 1;
+			chrome.storage.onChanged.removeListener(listener);
+		};
 	}, [loadAll, loadQuarantines]);
 
 	useEffect(() => {

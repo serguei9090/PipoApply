@@ -47,7 +47,7 @@ bun run check:docs
 
 - `bunx biome check .` (or `bun run check`) — Runs strict Biome linting and formatting checks across the repository.
 - `bun run lint` — Runs strict TypeScript typechecking (`tsc --noEmit`).
-- `bun run test` — Runs the Bun unit test suite (`bun test tests/unit src/`).
+- `bun run test` — Runs the Bun unit test suite (`bun test tests/unit src`), excluding Playwright E2E specs in `tests/e2e/`.
 - `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.js` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.
 - `bun run check:docs` — Runs `node scripts/check-egm-docs.js` to verify EGM v0.2.0 headings and relative Markdown links across top-level contracts (`README.md`, `tests/README.md`, `.github/workflows/README.md`, `docs/README.md`), mandatory `README.md` presence and direct child-directory indexing across every directory in `src/` and `scripts/`, sibling non-barrel file coverage (`.ts`, `.tsx`, `.cjs`, `.js`, `.css`, `.json`), exported symbol coverage (`.ts`/`.tsx`), and stale sibling file references.
 

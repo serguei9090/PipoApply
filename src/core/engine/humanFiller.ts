@@ -14,7 +14,10 @@ import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictiona
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
+	findLabelForInRoot,
 	getWindow,
+	isElementVisible,
+	queryDeepSelector,
 	queryNamedRadios,
 	setCheckboxValue,
 	setNativeValue,
@@ -151,7 +154,7 @@ export function selectBestOption(select: HTMLSelectElement, targetValue: string)
 function getInputLabelText(doc: Document | null, input: HTMLInputElement): string {
 	const id = input.getAttribute("id");
 	return (
-		(id ? doc?.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`)?.textContent : null) ??
+		(id && doc ? findLabelForInRoot(input, id, doc)?.textContent : null) ??
 		input.closest("label")?.textContent ??
 		input.value
 	);
@@ -161,12 +164,53 @@ export function selectRadioOption(
 	doc: Document,
 	groupName: string,
 	targetValue: string,
-	fallbackRadio?: HTMLInputElement,
+	el?: Element | null,
 ): string | null {
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
 
-	const namedRadios = queryNamedRadios(doc, groupName);
+	if (
+		el &&
+		el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
+		!el.querySelector('input[type="radio"]')
+	) {
+		const ariaRadios = Array.from(el.querySelectorAll<HTMLElement>('[role="radio"]'));
+		const candidates = ariaRadios.map((radio) => {
+			const labelText =
+				radio.textContent?.trim() ||
+				radio.getAttribute("aria-label")?.trim() ||
+				radio.getAttribute("data-value")?.trim() ||
+				"";
+			const dataValue = radio.getAttribute("data-value")?.trim() ?? "";
+			return {
+				radio,
+				labelText,
+				dataValue,
+				normOpt: normalizeLabel(labelText),
+				normVal: normalizeLabel(dataValue),
+			};
+		});
+
+		const match =
+			candidates.find((c) => c.normOpt === normTarget || (c.normVal && c.normVal === normTarget)) ??
+			candidates.find((c) => matchesWholeWord(c.normOpt, normTarget));
+
+		if (!match) return null;
+
+		if (match.radio.getAttribute("aria-checked") !== "true") {
+			match.radio.click();
+		}
+		if (match.radio.getAttribute("aria-checked") !== "true") {
+			return null;
+		}
+		return match.labelText || match.dataValue;
+	}
+
+	const fallbackRadio =
+		el && el.tagName.toLowerCase() === "input" && el.getAttribute("type")?.toLowerCase() === "radio"
+			? (el as HTMLInputElement)
+			: null;
+	const namedRadios = groupName ? queryNamedRadios(doc, groupName) : [];
 	const radios = namedRadios.length > 0 ? namedRadios : fallbackRadio ? [fallbackRadio] : [];
 	if (radios.length === 0) return null;
 
@@ -707,19 +751,7 @@ const CONDITIONAL_FIELD_KINDS = new Set<FieldKind>(["combobox", "select", "radio
 
 function isNodeVisible(el: Element): boolean {
 	if (el.hasAttribute("disabled")) return false;
-	let current: Element | null = el;
-	while (current) {
-		if (
-			current.hasAttribute("hidden") ||
-			current.getAttribute("aria-hidden") === "true" ||
-			(current as HTMLElement).style?.display === "none" ||
-			(current as HTMLElement).style?.visibility === "hidden"
-		) {
-			return false;
-		}
-		current = current.parentElement;
-	}
-	return true;
+	return isElementVisible(el);
 }
 
 function countRenderedWorkdayRows(
@@ -1145,7 +1177,7 @@ export async function fillForm(
 			const firstMissing = finalMissingFields[0];
 			if (firstMissing?.selector) {
 				try {
-					const rawEl = doc.querySelector<HTMLElement>(firstMissing.selector);
+					const rawEl = queryDeepSelector<HTMLElement>(doc, firstMissing.selector);
 					const targetEl = rawEl ? (resolveHighlightTarget(rawEl) ?? rawEl) : null;
 					if (targetEl && typeof targetEl.scrollIntoView === "function") {
 						targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1195,7 +1227,7 @@ export async function fillForm(
 
 			onProgress?.({ completed, total, currentLabel: field.label || field.name });
 
-			const el = field.selector ? doc.querySelector(field.selector) : null;
+			const el = field.selector ? queryDeepSelector(doc, field.selector) : null;
 			if (el) {
 				processedElements.add(el);
 			}
@@ -1490,7 +1522,7 @@ export async function fillForm(
 					});
 				}
 			} else if (field.kind === "radio") {
-				const applied = selectRadioOption(doc, field.name, valueToApply);
+				const applied = selectRadioOption(doc, field.name, valueToApply, el);
 				if (applied) {
 					fieldFilled = true;
 					filledCount += 1;
@@ -1526,14 +1558,22 @@ export async function fillForm(
 			} else if (field.kind === "checkbox") {
 				const boolVal = parseBooleanString(valueToApply);
 				const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
-				const yesnoBtn = yesnoGroup?.querySelector<HTMLElement>(
-					`button[data-option="${boolVal ? "yes" : "no"}"]`,
-				);
+				const yesnoBtn =
+					yesnoGroup?.querySelector<HTMLElement>(
+						`button[data-option="${boolVal ? "yes" : "no"}"]`,
+					) ??
+					(yesnoGroup
+						? (Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
+								(b) => normalizeLabel(b.textContent ?? "") === (boolVal ? "yes" : "no"),
+							) ?? null)
+						: null);
 				let verified = false;
 				if (yesnoBtn) {
 					yesnoFieldIds.add(field.fieldId);
 					yesnoBtn.click();
-					verified = yesnoBtn.getAttribute("aria-pressed") === "true";
+					verified =
+						yesnoBtn.getAttribute("aria-pressed") === "true" ||
+						(el as HTMLInputElement).checked === boolVal;
 				} else if (el.getAttribute("role") === "checkbox") {
 					const isChecked = el.getAttribute("aria-checked") === "true";
 					if (isChecked !== boolVal) {
@@ -1642,7 +1682,7 @@ export async function fillForm(
 			const rescan = distillDom(doc, url, frameId);
 			const revealed: DetectedField[] = [];
 			for (const candidate of rescan.fields) {
-				const candidateEl = candidate.selector ? doc.querySelector(candidate.selector) : null;
+				const candidateEl = candidate.selector ? queryDeepSelector(doc, candidate.selector) : null;
 				if (!candidateEl || processedElements.has(candidateEl)) {
 					continue;
 				}

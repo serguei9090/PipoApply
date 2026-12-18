@@ -1,5 +1,10 @@
 import { normalizeLabel, readComboboxValue } from "./domDistiller";
-import { getWindow, isElementVisible } from "./domUtils";
+import {
+	findElementByIdInRoot,
+	getWindow,
+	isElementVisible,
+	queryDeepSelectorAll,
+} from "./domUtils";
 
 export interface ComboboxFillOptions {
 	timeoutMs?: number;
@@ -84,7 +89,7 @@ function expandLocationTokens(norm: string): Set<string> {
 	return tokens;
 }
 
-const OPTION_SELECTOR = '[role="option"], .select__option';
+const OPTION_SELECTOR = '[role="option"], .select__option, .ant-select-item-option';
 
 export function startsWithWholeWord(text: string, prefix: string): boolean {
 	return text.length > 0 && prefix.length > 0 && (text === prefix || text.startsWith(`${prefix} `));
@@ -177,9 +182,9 @@ function queryComboboxOptions(
 		const controlledOpts: HTMLElement[] = [];
 		const seen = new Set<HTMLElement>();
 		for (const id of controlledIds) {
-			const target = doc.getElementById(id);
+			const target = findElementByIdInRoot(el, id, doc);
 			if (target) {
-				collectOptionsFromElement(target, seen, controlledOpts);
+				collectOptionsFromElement(target as HTMLElement, seen, controlledOpts);
 			}
 		}
 		if (controlledOpts.length > 0) return controlledOpts;
@@ -189,9 +194,7 @@ function queryComboboxOptions(
 	if (labelIds.size > 0) {
 		const labelledOpts: HTMLElement[] = [];
 		const seen = new Set<HTMLElement>();
-		const listboxes = Array.from(
-			doc.querySelectorAll<HTMLElement>('[role="listbox"][aria-labelledby]'),
-		);
+		const listboxes = queryDeepSelectorAll<HTMLElement>(doc, '[role="listbox"][aria-labelledby]');
 		for (const listbox of listboxes) {
 			const lbIds = listbox.getAttribute("aria-labelledby")?.split(/\s+/).filter(Boolean) ?? [];
 			if (lbIds.some((id) => labelIds.has(id))) {
@@ -201,14 +204,16 @@ function queryComboboxOptions(
 		if (labelledOpts.length > 0) return labelledOpts;
 	}
 
-	const container = el.closest(".select__container, .select-shell, .select, [class*='select']");
+	const container = el.closest(
+		".select__container, .select-shell, .select, .ant-select, [class*='select']",
+	);
 	if (container) {
 		const opts = Array.from(container.querySelectorAll<HTMLElement>(OPTION_SELECTOR));
 		if (opts.length > 0) return opts;
 	}
 
 	if (preExistingOptions) {
-		return Array.from(doc.querySelectorAll<HTMLElement>(OPTION_SELECTOR)).filter(
+		return queryDeepSelectorAll<HTMLElement>(doc, OPTION_SELECTOR).filter(
 			(opt) => !preExistingOptions.has(opt),
 		);
 	}
@@ -262,6 +267,14 @@ function waitForOptions(
 			subtree: true,
 			attributes: true,
 		});
+		const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : null;
+		if (rootNode && rootNode.nodeType === 11 && "host" in rootNode) {
+			observer.observe(rootNode, {
+				childList: true,
+				subtree: true,
+				attributes: true,
+			});
+		}
 
 		const timer = setTimeout(() => {
 			finish(queryComboboxOptions(el, preExistingOptions));
@@ -281,9 +294,9 @@ function setInputValueSilently(input: HTMLInputElement, value: string): void {
 }
 
 const SINGLE_VALUE_SELECTOR =
-	'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], [data-automation-id="selectedItem"], [data-automation-id="promptOption"]';
+	'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], .ant-select-selection-item, [data-automation-id="selectedItem"], [data-automation-id="promptOption"]';
 const COMBOBOX_CONTAINER_SELECTOR =
-	'[data-automation-id="multiselectInputContainer"], .select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"]';
+	'[data-automation-id="multiselectInputContainer"], .select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"], .ant-select-selector, .ant-select';
 const PLACEHOLDER_SINGLE_VALUE_RE =
 	/^(?:select(?:\s+one)?\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i;
 
@@ -377,11 +390,11 @@ export async function fillCombobox(
 
 	const win = getWindow(element);
 	const preExistingOptions = new Set(
-		Array.from(element.ownerDocument.querySelectorAll<HTMLElement>(OPTION_SELECTOR)),
+		queryDeepSelectorAll<HTMLElement>(element.ownerDocument, OPTION_SELECTOR),
 	);
 
 	// 1. Open/activate the combobox without stealing OS window focus
-	const control = element.closest<HTMLElement>(".select__control") ?? element;
+	const control = element.closest<HTMLElement>(".select__control, .ant-select-selector") ?? element;
 	control.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
 	control.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true }));
 	control.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));

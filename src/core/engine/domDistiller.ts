@@ -19,9 +19,13 @@ import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
 import {
 	YESNO_GROUP_SELECTOR,
+	buildDeepSelector,
 	escapeCssIdent,
+	findElementByIdInRoot,
+	findLabelForInRoot,
 	getWindow,
 	isElementVisible,
+	queryDeepSelectorAll,
 	queryNamedRadios,
 } from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
@@ -140,7 +144,7 @@ function isOtpLikeInput(el: Element): boolean {
 }
 
 function hasVisibleApplicationFields(doc: Document): boolean {
-	const controls = Array.from(doc.querySelectorAll("input, textarea, select"));
+	const controls = queryDeepSelectorAll(doc, "input, textarea, select");
 	let nonOtpVisibleInputs = 0;
 
 	for (const el of controls) {
@@ -424,7 +428,17 @@ function extractTextSkippingControls(node: Node): string {
 	return text;
 }
 
+function isInsideShadowRoot(el: Element): boolean {
+	if (typeof el.getRootNode !== "function") return false;
+	const root = el.getRootNode();
+	return Boolean(root && root.nodeType === 11 && "host" in root);
+}
+
 function buildUniqueSelectorWithIndex(el: Element, doc: Document, index?: DomScanIndex): string {
+	if (isInsideShadowRoot(el)) {
+		return buildDeepSelector(el, doc);
+	}
+
 	const id = el.getAttribute("id");
 	if (id) {
 		const candidate = `#${escapeCssIdent(id)}`;
@@ -496,6 +510,29 @@ function isControlVisible(el: Element, isFileInput: boolean): boolean {
 		if (el.hasAttribute("disabled")) return false;
 		return isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false });
 	}
+	// Ashby Yes/No button groups frequently hide their backing checkbox (e.g. display: none)
+	// behind visible Yes/No buttons. Keep the control eligible if the group and at least one
+	// enabled button are visible.
+	if (
+		el.tagName.toLowerCase() === "input" &&
+		el.getAttribute("type")?.toLowerCase() === "checkbox"
+	) {
+		const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
+		if (yesnoGroup) {
+			if (el.hasAttribute("disabled")) return false;
+			if (!isElementVisible(yesnoGroup, { checkAncestorVisibility: false })) {
+				return false;
+			}
+			const buttons = Array.from(yesnoGroup.querySelectorAll("button"));
+			if (buttons.length > 0) {
+				return buttons.some(
+					(btn) =>
+						!btn.hasAttribute("disabled") &&
+						isElementVisible(btn, { checkAncestorVisibility: false }),
+				);
+			}
+		}
+	}
 	return isElementVisible(el, { checkAncestorVisibility: false });
 }
 
@@ -534,12 +571,12 @@ function elementHasRequiredMarker(labelEl: Element, checkComputedAfter: boolean)
 
 function hasRequiredLabelIndicator(el: Element, doc: Document, index?: DomScanIndex): boolean {
 	const candidates = new Set<Element>();
+	const inShadow = isInsideShadowRoot(el);
 
 	const id = el.getAttribute("id");
 	if (id) {
-		const labelFor = index
-			? index.labelForElement.get(id)
-			: doc.querySelector(`label[for="${escapeCssIdent(id)}"]`);
+		const labelFor =
+			!inShadow && index ? index.labelForElement.get(id) : findLabelForInRoot(el, id, doc);
 		if (labelFor) candidates.add(labelFor);
 	}
 
@@ -549,7 +586,7 @@ function hasRequiredLabelIndicator(el: Element, doc: Document, index?: DomScanIn
 	const labelledBy = el.getAttribute("aria-labelledby");
 	if (labelledBy) {
 		for (const refId of labelledBy.split(/\s+/)) {
-			const refEl = refId ? doc.getElementById(refId) : null;
+			const refEl = refId ? findElementByIdInRoot(el, refId, doc) : null;
 			if (refEl) candidates.add(refEl);
 		}
 	}
@@ -558,12 +595,12 @@ function hasRequiredLabelIndicator(el: Element, doc: Document, index?: DomScanIn
 	if (fieldsetLegend) candidates.add(fieldsetLegend);
 
 	const wrapper = el.closest(
-		".field, .application-field, .application-question, .ashby-application-form-field-entry, fieldset, [class*='field']",
+		".field, .application-field, .application-question, .ashby-application-form-field-entry, .ant-form-item, fieldset, [class*='field']",
 	);
 	if (wrapper) {
 		for (const labelEl of Array.from(
 			wrapper.querySelectorAll(
-				"label, legend, .application-label, [class*='label'], [class*='question-title']",
+				"label, legend, .application-label, .ant-form-item-label, [class*='label'], [class*='question-title']",
 			),
 		)) {
 			if (!labelEl.contains(el)) {
@@ -582,15 +619,16 @@ function hasRequiredLabelIndicator(el: Element, doc: Document, index?: DomScanIn
 }
 
 function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): string {
+	const inShadow = isInsideShadowRoot(el);
 	const id = el.getAttribute("id");
 	if (id) {
-		if (index) {
+		if (!inShadow && index) {
 			const indexedText = index.labelForText.get(id);
 			if (indexedText) {
 				return indexedText;
 			}
 		} else {
-			const labelFor = doc.querySelector(`label[for="${id.replace(/"/g, '\\"')}"]`);
+			const labelFor = findLabelForInRoot(el, id, doc);
 			if (labelFor?.textContent?.trim()) {
 				return labelFor.textContent.trim();
 			}
@@ -607,7 +645,7 @@ function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): st
 	if (labelledBy) {
 		const texts = labelledBy
 			.split(/\s+/)
-			.map((refId) => doc.getElementById(refId)?.textContent?.trim() ?? "")
+			.map((refId) => findElementByIdInRoot(el, refId, doc)?.textContent?.trim() ?? "")
 			.filter(Boolean);
 		if (texts.length > 0) return texts.join(" ");
 	}
@@ -615,16 +653,33 @@ function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): st
 	const ariaLabel = el.getAttribute("aria-label")?.trim();
 	if (ariaLabel) return ariaLabel;
 
-	// Check common ATS field wrapper containers
+	// Check common ATS and UI framework field wrapper containers
 	const wrapper = el.closest(
-		".field, .application-field, .application-question, .ashby-application-form-field-entry, fieldset, [class*='field']",
+		".field, .application-field, .application-question, .ashby-application-form-field-entry, .ant-form-item, fieldset, [class*='field']",
 	);
 	if (wrapper) {
 		const wrapperLabel = wrapper.querySelector(
-			"label, legend, .application-label, [class*='label']",
+			"label, legend, .application-label, .ant-form-item-label, [class*='label']",
 		);
 		if (wrapperLabel && !wrapperLabel.contains(el) && wrapperLabel.textContent?.trim()) {
 			return wrapperLabel.textContent.trim();
+		}
+	}
+
+	// If inside an open ShadowRoot (e.g. SmartRecruiters <spl-input label="First Name">),
+	// check the shadow host for label attributes or outer label wrappers before placeholder/name.
+	if (inShadow) {
+		const rootNode = el.getRootNode() as ShadowRoot;
+		const host = rootNode.host;
+		if (host && host.nodeType === 1) {
+			const hostLabel =
+				host.getAttribute("label")?.trim() ||
+				host.getAttribute("aria-label")?.trim() ||
+				host.getAttribute("data-label")?.trim() ||
+				"";
+			if (hostLabel) return hostLabel;
+			const resolvedHost = resolveFieldLabel(host, doc, index);
+			if (resolvedHost) return resolvedHost;
 		}
 	}
 
@@ -638,7 +693,11 @@ function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 	const tag = el.tagName.toLowerCase();
 	const role = el.getAttribute("role")?.toLowerCase();
 
-	if (role === "combobox" || adapter.isReactSelect?.(el)) {
+	if (
+		role === "combobox" ||
+		(tag === "button" && el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox") ||
+		adapter.isReactSelect?.(el)
+	) {
 		return "combobox";
 	}
 
@@ -699,9 +758,9 @@ function extractOptions(el: Element, kind: FieldKind, doc: Document): string[] {
 	if (kind === "combobox") {
 		const controlsId = el.getAttribute("aria-controls") ?? el.getAttribute("aria-owns");
 		if (controlsId) {
-			const listbox = doc.getElementById(controlsId);
+			const listbox = findElementByIdInRoot(el, controlsId, doc);
 			if (listbox) {
-				return Array.from(listbox.querySelectorAll('[role="option"]'))
+				return Array.from(listbox.querySelectorAll('[role="option"], .ant-select-item-option'))
 					.map((opt) => opt.textContent?.trim() ?? "")
 					.filter(Boolean);
 			}
@@ -770,14 +829,14 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 
 	const container =
 		combobox.closest(
-			'.select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"]',
+			'.select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"], .ant-select-selector, .ant-select',
 		) ??
 		combobox.parentElement?.parentElement ??
 		combobox.parentElement;
 
 	if (container) {
 		const singleValueEl = container.querySelector(
-			'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"]',
+			'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], .ant-select-selection-item',
 		);
 		const text = singleValueEl?.textContent?.trim() ?? "";
 		if (text && !PLACEHOLDER_VALUE_REGEX.test(text)) {
@@ -848,13 +907,11 @@ function readRadioGroupValueInternal(
 
 	const checkedId = checked.getAttribute("id");
 	if (checkedId) {
-		if (index) {
+		if (!isInsideShadowRoot(checked) && index) {
 			const labelText = index.labelForText.get(checkedId);
 			if (labelText) return labelText;
 		} else if (doc) {
-			const labelFor = doc.querySelector<HTMLLabelElement>(
-				`label[for="${escapeCssIdent(checkedId)}"]`,
-			);
+			const labelFor = findLabelForInRoot(checked, checkedId, doc);
 			const labelText = labelFor?.textContent?.trim();
 			if (labelText) return labelText;
 		}
@@ -971,7 +1028,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 	const metadata = adapter.extractMetadata(url, doc);
 	const gate = detectCaptchaOrLoginWall(doc);
 
-	const rawControls = Array.from(doc.querySelectorAll(FORM_CONTROL_SELECTOR));
+	const rawControls = queryDeepSelectorAll(doc, FORM_CONTROL_SELECTOR);
 	const index = buildDomScanIndex(doc);
 
 	const fields: DetectedField[] = [];

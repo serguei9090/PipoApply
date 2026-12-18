@@ -21,8 +21,7 @@ Local resume parsing utilities for PDF (`pdfjs-dist`), DOCX (`word/document.xml`
 - `profileDiff.ts:computeProfileDiff` — computes `ProfileDiffResult` comparing `currentProfile` against an incoming `ProfilePatch`.
 - `profileDiff.ts:applySelectedProfileDiff` — returns a new `CandidateProfile` applying only the user-selected `ProfileDiffSelection` fields/sections.
 - `profileDiff.ts:PersonalFieldKey`, `profileDiff.ts:ProfilePatch`, `profileDiff.ts:PersonalFieldDiff`, `profileDiff.ts:SectionDiffSummary`, `profileDiff.ts:ProfileDiffResult`, `profileDiff.ts:ProfileDiffSelection` — diff types.
-- `resumeImport.ts:ResumeImportOptions`, `resumeImport.ts:ResumeImportResult`, `resumeImport.ts:importResumeFile`, `resumeImport.ts:mergeResumeIntoProfile` — end-to-end PDF/Markdown resume file ingestion, optional AI parse enhancement, IndexedDB blob storage, and Master Profile merge helper.
-- `resumeParserCommon.ts:ExtractContactOptions`, `resumeParserCommon.ts:ResumeFormatDefaults`, `resumeParserCommon.ts:BuildParsedResumeInput`, `resumeParserCommon.ts:DATE_RANGE_REGEX`, `resumeParserCommon.ts:splitFullName`, `resumeParserCommon.ts:extractContactDetails`, `resumeParserCommon.ts:parseSkillsList`, `resumeParserCommon.ts:buildParsedResumeResult` — shared contact extraction, name splitting, date-range matching, skills tokenization, and parsed resume assembly helpers used by both PDF and Markdown parsers.
+- `resumeImport.ts:ResumeImportOptions`, `resumeImport.ts:ResumeImportResult`, `resumeImport.ts:importResumeFile`, `resumeImport.ts:mergeResumeIntoProfile` — end-to-end PDF, DOCX, and Markdown resume file ingestion, optional AI parse enhancement, IndexedDB blob storage, and Master Profile merge helper.
 
 ## Invariants
 - Shared parser helpers in `resumeParserCommon.ts` (`splitFullName`, `extractContactDetails`, `parseSkillsList`, `buildParsedResumeResult`) as well as `parseResumeText`, `parseMarkdownResume`, `hasPopulatedProfile`, `computeProfileDiff`, and `applySelectedProfileDiff` are pure and do not mutate input objects.
@@ -32,6 +31,7 @@ Local resume parsing utilities for PDF (`pdfjs-dist`), DOCX (`word/document.xml`
 
 ## Side Effects
 - `extractTextFromPdf` dynamically imports `pdfjs-dist` and sets `pdfjsLib.GlobalWorkerOptions.workerSrc` when `chrome.runtime.getURL` is available.
+- `resumeImport.ts:importResumeFile` stores uploaded PDF, DOCX, or Markdown resume bytes in IndexedDB via `blobVault.put` (or an injected `options.vault`) and sends `PARSE_RESUME_AI` messages via `chrome.runtime.sendMessage` when `enhanceWithAi` is enabled and an AI provider is configured.
 
 ## Verification
 ```bash
