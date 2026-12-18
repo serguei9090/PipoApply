@@ -392,6 +392,12 @@ export async function fillCombobox(
 	const preExistingOptions = new Set(
 		queryDeepSelectorAll<HTMLElement>(element.ownerDocument, OPTION_SELECTOR),
 	);
+	const findInputEl = (): HTMLInputElement | null =>
+		element.tagName.toLowerCase() === "input"
+			? (element as HTMLInputElement)
+			: element.querySelector<HTMLInputElement>("input");
+	const preOpenInputEl = findInputEl();
+	const preOpenInputValue = preOpenInputEl ? preOpenInputEl.value : null;
 
 	// 1. Open/activate the combobox without stealing OS window focus
 	const control = element.closest<HTMLElement>(".select__control, .ant-select-selector") ?? element;
@@ -401,10 +407,24 @@ export async function fillCombobox(
 	element.dispatchEvent(new win.Event("focus", { bubbles: false }));
 
 	// 2. Type query if it's an input element
-	const inputEl =
-		element.tagName.toLowerCase() === "input"
-			? (element as HTMLInputElement)
-			: element.querySelector<HTMLInputElement>("input");
+	const inputEl = findInputEl();
+	const previousInputValue = inputEl
+		? preOpenInputEl === inputEl && preOpenInputValue !== null
+			? preOpenInputValue
+			: inputEl.value
+		: null;
+
+	const cleanupFailedCombobox = (): void => {
+		if (inputEl && previousInputValue !== null) {
+			setInputValueSilently(inputEl, previousInputValue);
+		}
+		const closeTarget = inputEl ?? element;
+		closeTarget.dispatchEvent(
+			new win.KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }),
+		);
+		closeTarget.dispatchEvent(new win.Event("blur", { bubbles: false }));
+		dispatchFocusOut(closeTarget, win);
+	};
 
 	if (inputEl) {
 		setInputValueSilently(inputEl, targetValue);
@@ -414,10 +434,12 @@ export async function fillCombobox(
 	const optionEls = await waitForOptions(element, timeoutMs, signal, preExistingOptions);
 
 	if (signal?.aborted) {
+		cleanupFailedCombobox();
 		return { status: "cancelled", matchedText: null, confidence: 0 };
 	}
 
 	if (optionEls.length === 0) {
+		cleanupFailedCombobox();
 		return { status: "needs_manual", matchedText: null, confidence: 0 };
 	}
 
@@ -445,6 +467,7 @@ export async function fillCombobox(
 			bestText = firstText || targetValue;
 			bestScore = Math.max(firstScore, minConfidence);
 		} else {
+			cleanupFailedCombobox();
 			return {
 				status: "needs_manual",
 				matchedText: bestText || null,
@@ -505,6 +528,7 @@ export async function fillCombobox(
 	}
 
 	if (!committed || !persistedValue) {
+		cleanupFailedCombobox();
 		return {
 			status: "needs_manual",
 			matchedText: null,

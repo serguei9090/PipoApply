@@ -728,6 +728,72 @@ describe("backgroundQueueOrchestrator integration", () => {
 		expect(finalState.items[2]?.reason).toContain("closed");
 		expect(mock.badgeTexts.at(-1)).toBe("3");
 	});
+
+	it("suppresses scanning and autofill on opening tabs while queue is paused, and scans already-loaded tabs immediately on resume", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const scanCalls: number[] = [];
+		const fillCalls: FillFrameMessage[] = [];
+		let tabStatus: "loading" | "complete" = "loading";
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelayMs: 0,
+			getTab: async (tabId) => ({ id: tabId, status: tabStatus }),
+			scanTab: async (tabId) => {
+				scanCalls.push(tabId);
+				return makeScanResult({
+					frameId: 0,
+					company: "Acme Corp",
+					role: "Staff Engineer",
+				});
+			},
+			forwardFillFrame: async (msg) => {
+				fillCalls.push(msg);
+				return { ok: true };
+			},
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+
+		const started = await orchestrator.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+		expect(started.status).toBe("running");
+		expect(started.items[0]?.status).toBe("opening");
+
+		// Pause while tab1 is still opening
+		const paused = await orchestrator.pauseQueue();
+		expect(paused.status).toBe("paused");
+		expect(paused.items[0]?.status).toBe("opening");
+
+		// Tab finishes loading while paused -> MUST NOT scan, mark filling, or dispatch FILL_FRAME
+		tabStatus = "complete";
+		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		expect(scanCalls).toHaveLength(0);
+		expect(fillCalls).toHaveLength(0);
+		const stillPaused = await orchestrator.getState();
+		expect(stillPaused.status).toBe("paused");
+		expect(stillPaused.items[0]?.status).toBe("opening");
+
+		// Resume queue -> MUST immediately scan already-loaded tab1 and advance to filling without waiting for timeout
+		const resumed = await orchestrator.resumeQueue();
+		expect(resumed.status).toBe("running");
+		expect(resumed.items[0]?.status).toBe("filling");
+		expect(scanCalls).toEqual([tab1]);
+		expect(fillCalls).toHaveLength(1);
+		expect(fillCalls[0]).toMatchObject({ type: "FILL_FRAME", tabId: tab1, frameId: 0 });
+	});
 });
 
 describe("TabQueueView single-writer and storage.onChanged integration", () => {
@@ -877,6 +943,16 @@ describe("TabQueueView single-writer and storage.onChanged integration", () => {
 			expect(sentMessages).toContain("QUEUE_START");
 			expect(container.textContent).toContain("RUNNING");
 
+			// Tab 1 finishes loading while running -> scans and begins filling
+			const tab1 = (await orchestrator.getState()).items[0]?.tabId ?? -1;
+			await act(async () => {
+				await runAsBackground(async () => {
+					await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+				});
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(container.textContent).toContain("Acme Corp — Data Engineer");
+
 			// Click Pause -> routes QUEUE_PAUSE to background
 			await act(async () => {
 				findButton("Pause").click();
@@ -885,11 +961,9 @@ describe("TabQueueView single-writer and storage.onChanged integration", () => {
 			expect(sentMessages).toContain("QUEUE_PAUSE");
 			expect(container.textContent).toContain("PAUSED");
 
-			// Background finishes Tab 1 while paused -> UI updates live via chrome.storage.onChanged
-			const tab1 = (await orchestrator.getState()).items[0]?.tabId ?? -1;
+			// In-flight Tab 1 finishes filling while paused -> UI updates live via chrome.storage.onChanged
 			await act(async () => {
 				await runAsBackground(async () => {
-					await orchestrator.handleTabUpdated(tab1, { status: "complete" });
 					await orchestrator.handleFillComplete(makeFillComplete({ tabId: tab1 }));
 				});
 				await new Promise((r) => setTimeout(r, 10));

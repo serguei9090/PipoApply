@@ -22,6 +22,13 @@ export const MatchTierSchema = z.enum(["exact", "alias", "keyword"]);
 
 export const ReviewStatusSchema = z.enum(["none", "pending", "confirmed"]);
 
+export const AttentionReasonSchema = z.enum([
+	"uncertain",
+	"truncated",
+	"value_mismatch",
+	"needs_manual",
+]);
+
 export const GateSeveritySchema = z.enum(["none", "advisory", "blocking"]);
 
 export const FieldFillOutcomeSchema = z.object({
@@ -35,6 +42,10 @@ export const FieldFillOutcomeSchema = z.object({
 	matchConfidence: z.number().min(0).max(1).nullable().optional(),
 	needsReview: z.boolean().optional(),
 	dictionaryEntryId: z.string().optional(),
+	truncated: z.boolean().optional(),
+	originalLength: z.number().int().positive().optional(),
+	maxLength: z.number().int().positive().optional(),
+	attentionReason: AttentionReasonSchema.optional(),
 });
 
 export const DetectedFieldSchema = z.object({
@@ -61,6 +72,8 @@ export const DetectedFieldSchema = z.object({
 	matchTier: MatchTierSchema.nullable().optional(),
 	needsReview: z.boolean().optional(),
 	reviewStatus: ReviewStatusSchema.optional(),
+	needsManual: z.boolean().optional(),
+	attentionReason: AttentionReasonSchema.optional(),
 });
 
 export const FrameScanSummarySchema = z.object({
@@ -85,6 +98,7 @@ export type FieldKind = z.infer<typeof FieldKindSchema>;
 export type FillSource = z.infer<typeof FillSourceSchema>;
 export type MatchTier = z.infer<typeof MatchTierSchema>;
 export type ReviewStatus = z.infer<typeof ReviewStatusSchema>;
+export type AttentionReason = z.infer<typeof AttentionReasonSchema>;
 export type GateSeverity = z.infer<typeof GateSeveritySchema>;
 export type DetectedField = z.infer<typeof DetectedFieldSchema>;
 export type FrameScanSummary = z.infer<typeof FrameScanSummarySchema>;

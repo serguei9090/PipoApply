@@ -72,6 +72,7 @@ import { createBadgeCoordinator } from "./badgeCoordinator";
 
 export const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
 export const FRAME_REGISTRY_KEY = "pipoapply_frame_registry";
+export const LAST_KNOWN_TAB_URLS_KEY = "pipoapply_last_known_tab_urls";
 export { LAST_AUTO_SAVE_UNDO_KEY };
 
 export interface LastAutoSaveUndoRecord {
@@ -80,7 +81,7 @@ export interface LastAutoSaveUndoRecord {
 	savedAt: number;
 }
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
-const openSidePanelPorts = new Set<chrome.runtime.Port>();
+const openSidePanelPorts = new Map<chrome.runtime.Port, number | null>();
 const lastKnownTabUrls = new Map<number, string>();
 const badgeCoordinator = createBadgeCoordinator();
 const tabQueueEngine = createTabQueueEngine({
@@ -279,9 +280,70 @@ function computeFillCompleteAttentionCount(message: FillCompleteMessage): number
 		return getAttentionSummary(message.summary.fields).attentionCount;
 	}
 	const uncertainCount = (message.outcomes ?? []).filter(
-		(outcome) => outcome.status === "filled" && outcome.needsReview,
+		(outcome) => outcome.status === "filled" && (outcome.needsReview || outcome.truncated),
 	).length;
 	return message.missingFields.length + uncertainCount;
+}
+
+async function getLastKnownTabUrlsMap(): Promise<Record<string, string>> {
+	if (!chrome.storage?.session) return {};
+	try {
+		const data = await chrome.storage.session.get(LAST_KNOWN_TAB_URLS_KEY);
+		const raw = data[LAST_KNOWN_TAB_URLS_KEY];
+		if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+			const result: Record<string, string> = {};
+			for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+				if (typeof value === "string") {
+					result[key] = value;
+				}
+			}
+			return result;
+		}
+	} catch {
+		// Fall back to empty map if session storage read fails.
+	}
+	return {};
+}
+
+async function getLastKnownTabUrl(tabId: number): Promise<string | undefined> {
+	if (chrome.storage?.session) {
+		const map = await getLastKnownTabUrlsMap();
+		const persisted = map[String(tabId)];
+		if (typeof persisted === "string") {
+			return persisted;
+		}
+		return undefined;
+	}
+	return lastKnownTabUrls.get(tabId);
+}
+
+async function setLastKnownTabUrl(tabId: number, rawUrl: string): Promise<void> {
+	const baseUrl = stripUrlHash(rawUrl);
+	if (chrome.storage?.session) {
+		try {
+			const map = await getLastKnownTabUrlsMap();
+			map[String(tabId)] = baseUrl;
+			await chrome.storage.session.set({ [LAST_KNOWN_TAB_URLS_KEY]: map });
+			return;
+		} catch {
+			// Fall back to in-memory map if session storage write fails.
+		}
+	}
+	lastKnownTabUrls.set(tabId, baseUrl);
+}
+
+async function removeLastKnownTabUrl(tabId: number): Promise<void> {
+	lastKnownTabUrls.delete(tabId);
+	if (!chrome.storage?.session) return;
+	try {
+		const map = await getLastKnownTabUrlsMap();
+		if (String(tabId) in map) {
+			delete map[String(tabId)];
+			await chrome.storage.session.set({ [LAST_KNOWN_TAB_URLS_KEY]: map });
+		}
+	} catch {
+		// Ignore session storage write failures on tab cleanup.
+	}
 }
 
 export async function handleTabUpdatedEvent(
@@ -292,13 +354,13 @@ export async function handleTabUpdatedEvent(
 	if (changeInfo.status === "loading") {
 		const nextUrl = changeInfo.url ?? tab?.url;
 		if (typeof nextUrl === "string" && nextUrl) {
-			lastKnownTabUrls.set(tabId, stripUrlHash(nextUrl));
+			await setLastKnownTabUrl(tabId, nextUrl);
 		}
 		await clearTabFrameState(tabId);
 		await updateTabAttentionBadge(tabId, 0);
 	} else if (typeof changeInfo.url === "string") {
 		const nextBaseUrl = stripUrlHash(changeInfo.url);
-		let prevBaseUrl = lastKnownTabUrls.get(tabId);
+		let prevBaseUrl = await getLastKnownTabUrl(tabId);
 		if (prevBaseUrl === undefined) {
 			const electedMap = await getElectedFramesMap();
 			const elected = electedMap[String(tabId)];
@@ -306,7 +368,7 @@ export async function handleTabUpdatedEvent(
 				prevBaseUrl = stripUrlHash(elected.url);
 			}
 		}
-		lastKnownTabUrls.set(tabId, nextBaseUrl);
+		await setLastKnownTabUrl(tabId, nextBaseUrl);
 		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 		if (!isHashOnlyChange) {
 			await clearTabFrameState(tabId);
@@ -316,14 +378,14 @@ export async function handleTabUpdatedEvent(
 
 	if (changeInfo.status === "complete") {
 		if (typeof tab?.url === "string" && tab.url) {
-			lastKnownTabUrls.set(tabId, stripUrlHash(tab.url));
+			await setLastKnownTabUrl(tabId, tab.url);
 		}
 		await queueOrchestrator.handleTabUpdated(tabId, changeInfo);
 	}
 }
 
 export async function handleTabRemovedEvent(tabId: number): Promise<void> {
-	lastKnownTabUrls.delete(tabId);
+	await removeLastKnownTabUrl(tabId);
 	await badgeCoordinator.clearTab(tabId);
 	await queueOrchestrator.handleTabRemoved(tabId);
 	await clearTabFrameState(tabId);
@@ -1198,14 +1260,69 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
 	}
 });
 
-chrome.runtime.onConnect?.addListener((port) => {
-	if (port.name === SIDEPANEL_PORT_NAME) {
-		openSidePanelPorts.add(port);
-		port.onDisconnect.addListener(() => {
-			openSidePanelPorts.delete(port);
-		});
+function isSupportedWebUrl(url?: string): boolean {
+	if (!url) return false;
+	return url.startsWith("http://") || url.startsWith("https://");
+}
+
+function getPortsForWindow(windowId?: number): chrome.runtime.Port[] {
+	if (typeof windowId === "number") {
+		const matching: chrome.runtime.Port[] = [];
+		for (const [port, portWindowId] of openSidePanelPorts.entries()) {
+			if (portWindowId === windowId) {
+				matching.push(port);
+			}
+		}
+		return matching;
 	}
-});
+	return Array.from(openSidePanelPorts.keys());
+}
+
+async function notifyFillCommandError(
+	message: string,
+	target?: { id?: number; windowId?: number },
+): Promise<void> {
+	const ports = getPortsForWindow(target?.windowId);
+	for (const port of ports) {
+		try {
+			port.postMessage({ type: "COMMAND_ERROR", message });
+		} catch {
+			openSidePanelPorts.delete(port);
+		}
+	}
+
+	if (typeof target?.id === "number" && typeof chrome.tabs?.sendMessage === "function") {
+		try {
+			await chrome.tabs.sendMessage(target.id, {
+				type: "SHOW_STATUS_NOTICE",
+				message,
+				durationMs: 4500,
+			});
+		} catch {
+			// Restricted or non-injectable pages cannot receive content script notices.
+		}
+	}
+}
+
+export function handleSidePanelPortConnect(port: chrome.runtime.Port): void {
+	if (port.name !== SIDEPANEL_PORT_NAME) return;
+	openSidePanelPorts.set(port, null);
+	port.onMessage?.addListener((msg: unknown) => {
+		if (
+			msg &&
+			typeof msg === "object" &&
+			(msg as { type?: unknown }).type === "REGISTER_SIDEPANEL" &&
+			typeof (msg as { windowId?: unknown }).windowId === "number"
+		) {
+			openSidePanelPorts.set(port, (msg as { windowId: number }).windowId);
+		}
+	});
+	port.onDisconnect?.addListener(() => {
+		openSidePanelPorts.delete(port);
+	});
+}
+
+chrome.runtime?.onConnect?.addListener(handleSidePanelPortConnect);
 
 export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 	ok: boolean;
@@ -1214,7 +1331,16 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 }> {
 	const tabId = await resolveTargetTabId(tab?.id);
 	if (tabId === null) {
-		return { ok: false, notice: "No active tab found." };
+		const notice = "No active tab available to autofill.";
+		await notifyFillCommandError(notice, tab);
+		return { ok: false, notice };
+	}
+
+	const targetTab = { id: tabId, windowId: tab?.windowId };
+	if (typeof tab?.url === "string" && tab.url.length > 0 && !isSupportedWebUrl(tab.url)) {
+		const notice = "PipoApply cannot autofill this page. Open a supported web page and try again.";
+		await notifyFillCommandError(notice, targetTab);
+		return { ok: false, notice };
 	}
 
 	const profile = await localStore.getProfile();
@@ -1256,10 +1382,28 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		overwriteExisting: false,
 	};
 
+	const surfaceResponseError = async (response: unknown): Promise<string | null> => {
+		if (
+			response &&
+			typeof response === "object" &&
+			typeof (response as { error?: unknown }).error === "string" &&
+			(response as { error: string }).error.trim().length > 0
+		) {
+			const errorText = (response as { error: string }).error;
+			await notifyFillCommandError(errorText, targetTab);
+			return errorText;
+		}
+		return null;
+	};
+
 	try {
-		await forwardToElectedFrame(fillMessage);
+		const response = await forwardToElectedFrame(fillMessage);
+		const responseError = await surfaceResponseError(response);
+		if (responseError) {
+			return { ok: false, notice: responseError };
+		}
 		return { ok: true };
-	} catch {
+	} catch (firstErr) {
 		// Recover from stale/dead frame targets: clear stale election, re-scan once, and retry once.
 		const staleFrameId = await getElectedFrameId(tabId);
 		await clearElectedFrame(tabId);
@@ -1267,49 +1411,78 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		await handleScanTab({ type: "SCAN_FRAME", tabId });
 		const refreshedMap = await getElectedFramesMap();
 		if (String(tabId) in refreshedMap) {
-			await forwardToElectedFrame(fillMessage);
-			return { ok: true };
+			try {
+				const retryResponse = await forwardToElectedFrame(fillMessage);
+				const retryError = await surfaceResponseError(retryResponse);
+				if (retryError) {
+					return { ok: false, notice: retryError };
+				}
+				return { ok: true };
+			} catch (retryErr) {
+				const errMsg =
+					retryErr instanceof Error && retryErr.message
+						? retryErr.message
+						: "Could not autofill this page. Open a supported job application form and try again.";
+				await notifyFillCommandError(errMsg, targetTab);
+				return { ok: false, notice: errMsg };
+			}
 		}
-		return { ok: false, notice: "No fillable frame found on the active tab." };
+
+		const fallbackMsg =
+			firstErr instanceof Error && firstErr.message
+				? `Could not autofill this page: ${firstErr.message}`
+				: "Could not autofill this page. No fillable form was detected or access is restricted.";
+		await notifyFillCommandError(fallbackMsg, targetTab);
+		return { ok: false, notice: fallbackMsg };
+	}
+}
+
+export function handleToggleSidePanelCommand(tab?: chrome.tabs.Tab): void {
+	const targetWindowId = typeof tab?.windowId === "number" ? tab.windowId : undefined;
+	const matchingPorts = getPortsForWindow(targetWindowId);
+	if (matchingPorts.length > 0) {
+		for (const port of matchingPorts) {
+			try {
+				port.postMessage({ type: "CLOSE_SIDEPANEL" });
+			} catch {
+				openSidePanelPorts.delete(port);
+			}
+		}
+		return;
+	}
+
+	// Preserve synchronous user gesture for chrome.sidePanel.open
+	if (typeof tab?.windowId === "number") {
+		void chrome.sidePanel?.open({ windowId: tab.windowId }).catch(() => {
+			// Ignore if sidePanel API is unavailable.
+		});
+	} else if (typeof tab?.id === "number") {
+		void chrome.sidePanel?.open({ tabId: tab.id }).catch(() => {
+			// Ignore if sidePanel API is unavailable.
+		});
+	} else {
+		void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([activeTab]) => {
+			if (typeof activeTab?.windowId === "number") {
+				void chrome.sidePanel?.open({ windowId: activeTab.windowId }).catch(() => {});
+			}
+		});
 	}
 }
 
 chrome.commands?.onCommand?.addListener((command, tab) => {
 	if (command === "fill-page") {
-		void handleFillPageCommand(tab).catch(() => {
-			// Ignore if active tab does not have a fillable frame.
+		void handleFillPageCommand(tab).catch((err) => {
+			const msg =
+				err instanceof Error && err.message
+					? err.message
+					: "Could not autofill this page. Open a supported job application form and try again.";
+			void notifyFillCommandError(msg, tab);
 		});
 		return;
 	}
 
 	if (command === "toggle-sidepanel") {
-		if (openSidePanelPorts.size > 0) {
-			for (const port of openSidePanelPorts) {
-				try {
-					port.postMessage({ type: "CLOSE_SIDEPANEL" });
-				} catch {
-					openSidePanelPorts.delete(port);
-				}
-			}
-			return;
-		}
-
-		// Preserve synchronous user gesture for chrome.sidePanel.open
-		if (typeof tab?.windowId === "number") {
-			void chrome.sidePanel?.open({ windowId: tab.windowId }).catch(() => {
-				// Ignore if sidePanel API is unavailable.
-			});
-		} else if (typeof tab?.id === "number") {
-			void chrome.sidePanel?.open({ tabId: tab.id }).catch(() => {
-				// Ignore if sidePanel API is unavailable.
-			});
-		} else {
-			void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([activeTab]) => {
-				if (typeof activeTab?.windowId === "number") {
-					void chrome.sidePanel?.open({ windowId: activeTab.windowId }).catch(() => {});
-				}
-			});
-		}
+		handleToggleSidePanelCommand(tab);
 	}
 });
 
@@ -1461,7 +1634,7 @@ export function handleBackgroundMessage(
 					if (typeof sender.tab?.id === "number" && typeof sender.frameId === "number") {
 						await registerTabFrame(sender.tab.id, sender.frameId, message.summary);
 						if (typeof sender.tab.url === "string" && sender.tab.url) {
-							lastKnownTabUrls.set(sender.tab.id, stripUrlHash(sender.tab.url));
+							await setLastKnownTabUrl(sender.tab.id, sender.tab.url);
 						}
 					}
 					if (typeof targetTabId === "number") {

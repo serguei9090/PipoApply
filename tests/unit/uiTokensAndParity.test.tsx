@@ -188,6 +188,7 @@ describe("UI component dark-mode & AI parity", () => {
 			root = null;
 		}
 		container.remove();
+		await win.close();
 		const g = globalThis as Record<string, unknown>;
 		for (const key of globalKeys) {
 			if (savedGlobals[key] === undefined) {
