@@ -1042,7 +1042,7 @@ describe("content.ts FILL_COMPLETE fillRunId and post-fill SCAN_RESULT refresh",
 		);
 		expect(broadcastComplete?.fillRunId).toBe(fillResponse.fillRunId);
 
-		const postFillScan = broadcastedMessages.find((m) => m.type === "SCAN_RESULT");
+		const postFillScan = [...broadcastedMessages].reverse().find((m) => m.type === "SCAN_RESULT");
 		expect(postFillScan).toBeDefined();
 		if (postFillScan?.type === "SCAN_RESULT") {
 			expect(postFillScan.tabId).toBe(55);

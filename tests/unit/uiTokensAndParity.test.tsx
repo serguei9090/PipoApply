@@ -143,6 +143,19 @@ describe("UI component dark-mode & AI parity", () => {
 	let root: Root | null = null;
 	let createRootFn: typeof import("react-dom/client").createRoot;
 
+	const originalGlobals = {
+		window: globalThis.window,
+		document: globalThis.document,
+		navigator: globalThis.navigator,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLButtonElement: globalThis.HTMLButtonElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		Event: globalThis.Event,
+		MouseEvent: globalThis.MouseEvent,
+		Node: globalThis.Node,
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+	};
+
 	beforeEach(async () => {
 		win = new Window({ url: "https://example.com" });
 		Object.assign(globalThis, {
@@ -171,6 +184,8 @@ describe("UI component dark-mode & AI parity", () => {
 			root = null;
 		}
 		container.remove();
+		await win.close();
+		Object.assign(globalThis, originalGlobals);
 	});
 
 	it("Button danger and ai variants read theme-aware foreground ink tokens", async () => {
@@ -223,7 +238,12 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(inlineWrapper?.className).toContain("flex");
 		expect(inlineWrapper?.className).not.toContain("inline-flex");
 
-		const settingsSwitches = container.querySelectorAll('#settings-host button[role="switch"]');
+		const appearanceHeading = Array.from(container.querySelectorAll("#settings-host h2")).find(
+			(h) => h.textContent?.includes("Appearance & Behavior"),
+		);
+		expect(appearanceHeading).toBeDefined();
+		const appearanceCard = appearanceHeading?.parentElement?.parentElement;
+		const settingsSwitches = appearanceCard?.querySelectorAll('button[role="switch"]') ?? [];
 		expect(settingsSwitches.length).toBe(3);
 		for (const sw of settingsSwitches) {
 			const card = sw.closest("div.justify-between");
