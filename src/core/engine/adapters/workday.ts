@@ -30,8 +30,18 @@ const WORKDAY_AUTOMATION_MAP: Record<string, CanonicalFieldKey> = {
 	phonenumber: "phone",
 	phone_number: "phone",
 	phone: "phone",
+	countryphonecode: "phoneCountryCode",
+	phonecountrycode: "phoneCountryCode",
+	phone_country_code: "phoneCountryCode",
+	"phone-country-code": "phoneCountryCode",
+	pronouns: "pronouns",
+	preferredpronouns: "pronouns",
 
 	// Address & location
+	addresssection_addressline1: "streetAddress",
+	addressline1: "streetAddress",
+	streetaddress: "streetAddress",
+	street: "streetAddress",
 	addresssection_city: "city",
 	city: "city",
 	addresssection_countryregion: "state",
@@ -100,6 +110,8 @@ const WORKDAY_AUTOMATION_MAP: Record<string, CanonicalFieldKey> = {
 	// EEO / Voluntary self-identification
 	gender: "gender",
 	genderdropdown: "gender",
+	hispanicorlatino: "hispanicLatino",
+	hispaniclatino: "hispanicLatino",
 	ethnicitydropdown: "raceEthnicity",
 	raceethnicity: "raceEthnicity",
 	veteranstatus: "veteranStatus",

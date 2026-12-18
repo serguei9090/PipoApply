@@ -13,9 +13,9 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
 - **Label Normalization (`normalizeLabel.ts`)**
   - `normalizeLabel.ts:normalizeLabel(raw): string` — Standalone leaf module that lowercases, strips punctuation/asterisks, and collapses whitespace; re-exported by `domDistiller.ts` and `index.ts`.
 - **DOM Distillation (`domDistiller.ts`)**
-  - `domDistiller.ts:GateDetectionResult` (`{ hasCaptcha, hasLoginWall, reasons }`), `ReadComboboxValueOptions`, `ReadFieldValueOptions`, `FORM_CONTROL_SELECTOR`.
+  - `domDistiller.ts:GateDetectionResult` (`{ hasCaptcha, hasLoginWall, gateSeverity, reasons }`), `ReadComboboxValueOptions`, `ReadFieldValueOptions`, `FORM_CONTROL_SELECTOR`.
   - `domDistiller.ts:detectAdapter(url, doc): AtsAdapter` — Selects the first matching adapter (`greenhouse`, `lever`, `ashby`, `workday`, `icims`, `smartrecruiters`, `bamboohr`, `taleo`, `rippling`, `workable`, fallback `generic`).
-  - `domDistiller.ts:detectCaptchaOrLoginWall(doc): GateDetectionResult` — Detects reCAPTCHA, hCaptcha, Cloudflare Turnstile, and password login walls.
+  - `domDistiller.ts:detectCaptchaOrLoginWall(doc): GateDetectionResult` — Classifies visible interactive CAPTCHAs (reCAPTCHA, hCaptcha, Cloudflare Turnstile), visible password walls, and visible passwordless email-OTP/SSO walls as `"blocking"`, while classifying invisible CAPTCHA widgets/badges and hidden Turnstile token inputs as `"advisory"`.
   - `domDistiller.ts:buildUniqueSelector(el, doc): string` — Generates a deterministic CSS selector (`#id`, `tag[name]`, `data-testid`/`data-qa`, or `nth-of-type` path).
   - `domDistiller.ts:isComboboxElement(el)`, `readComboboxValue(el, options?)`, `readRadioGroupValue(el, doc?)`, `readFieldValue(el, options?)` — Shared value readers for comboboxes (ignoring placeholder strings), radio groups, Radix `[role="checkbox"]` controls, and Ashby `.ashby-application-form-input-yesno` button groups.
   - `domDistiller.ts:distillDom(doc, url, frameId?): FrameScanSummary` — Scans visible enabled controls (including Radix `[role="checkbox"]`, ARIA `[role="radiogroup"]`, `button[aria-haspopup="listbox"]`, and Ashby `.ashby-application-form-input-yesno` groups), deduplicates radio groups, classifies EEO and open-ended fields, and returns a Zod-validated `FrameScanSummary`.
@@ -38,7 +38,7 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
   - `confirmationWatcher.ts:ConfirmationSignal`, `WatchForConfirmationOptions` (`debounceMs`, default `250`, and `isPaused` guard), `ConfirmationWatcherCleanup` (cleanup function with `.flushPending()`), `getVisibleText(root)`, `detectConfirmation(url, doc)`, `watchForConfirmation(doc, getUrl, onConfirmed, options?)` — Passively detects application submission confirmation via URL patterns, headings, or visible body text (only when no active form is present).
 - **Review Attention, Highlights, Undo & JD Scoring (`attention.ts`, `fieldHighlights.ts`, `fillUndo.ts`, `jdScorer.ts`)**
   - `attention.ts:REVIEW_CONFIDENCE_THRESHOLD`, `FieldReviewMetadata`, `AttentionSummary`, `isUncertainMatch`, `isFieldNeedingReview`, `isMissingRequiredField`, `isFieldNeedingAttention`, `getAttentionSummary`, `getFieldMetadataKey`, `applyFieldMetadata`.
-  - `fieldHighlights.ts:FIELD_HIGHLIGHT_STYLE_ID`, `FIELD_HIGHLIGHT_ATTR`, `FieldHighlightStatus`, `ApplyFieldHighlightsOptions`, `resolveHighlightTarget`, `applyFieldHighlights`, `clearFieldHighlightForElement`, `clearFieldHighlights`.
+  - `fieldHighlights.ts:FIELD_HIGHLIGHT_STYLE_ID`, `FIELD_HIGHLIGHT_ATTR`, `FieldHighlightStatus`, `ApplyFieldHighlightsOptions`, `resolveHighlightTarget`, `setFieldHighlight`, `applyFieldHighlights`, `clearFieldHighlightForElement`, `clearFieldHighlights`.
   - `fillUndo.ts:FieldUndoSnapshot`, `UndoFillResult`, `captureFieldSnapshot`, `undoFillRun`.
   - `jdScorer.ts:MatchScoreBand`, `ResumeMatchResult`, `ScoreableResumeVariant`, `getMatchScoreBand`, `extractJobKeywords`, `scoreResumeAgainstJd`.
 

@@ -1,4 +1,13 @@
-import { FileUp, LoaderCircle, RefreshCw, RotateCcw, Save, TriangleAlert } from "lucide-react";
+import {
+	FileUp,
+	LoaderCircle,
+	Plus,
+	RefreshCw,
+	RotateCcw,
+	Save,
+	TriangleAlert,
+	X,
+} from "lucide-react";
 import {
 	forwardRef,
 	useCallback,
@@ -62,6 +71,28 @@ const REMOTE_OPTIONS = [
 	{ value: "any", label: "Any" },
 ];
 
+function mergeUniqueTokens(existing: readonly string[], rawInput: string): string[] {
+	const result: string[] = [];
+	const seen = new Set<string>();
+	for (const item of existing) {
+		const trimmed = item.trim();
+		if (!trimmed) continue;
+		const key = trimmed.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		result.push(trimmed);
+	}
+	for (const token of rawInput.split(",")) {
+		const trimmed = token.trim();
+		if (!trimmed) continue;
+		const key = trimmed.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		result.push(trimmed);
+	}
+	return result;
+}
+
 function formatSaveError(error: unknown): string {
 	if (error instanceof ZodError) {
 		return "Some profile fields are invalid. Please review your entries and try saving again.";
@@ -86,10 +117,16 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 	} | null>(null);
 	const [toast, setToast] = useState<ToastState | null>(null);
 	const [hasExternalUpdate, setHasExternalUpdate] = useState(false);
+	const [countryInput, setCountryInput] = useState("");
+	const [skillInput, setSkillInput] = useState("");
 
 	const linkedInInputRef = useRef<HTMLInputElement>(null);
 	const draftRef = useRef<CandidateProfile>(draft);
 	draftRef.current = draft;
+	const countryInputRef = useRef(countryInput);
+	countryInputRef.current = countryInput;
+	const skillInputRef = useRef(skillInput);
+	skillInputRef.current = skillInput;
 	const lastSyncedProfileRef = useRef<CandidateProfile>(profile);
 
 	useEffect(() => {
@@ -113,8 +150,11 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 	}, [profile]);
 
 	const isDirty = useMemo(
-		() => JSON.stringify(draft) !== JSON.stringify(profile),
-		[draft, profile],
+		() =>
+			JSON.stringify(draft) !== JSON.stringify(profile) ||
+			countryInput.trim().length > 0 ||
+			skillInput.trim().length > 0,
+		[draft, profile, countryInput, skillInput],
 	);
 
 	useEffect(() => {
@@ -163,8 +203,52 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 
 	const handleReloadExternalProfile = () => {
 		setDraft(profile);
+		setCountryInput("");
+		setSkillInput("");
 		lastSyncedProfileRef.current = profile;
 		setHasExternalUpdate(false);
+	};
+
+	const commitCountryInput = () => {
+		const raw = countryInputRef.current;
+		if (!raw.trim()) return;
+		setDraft((prev) => ({
+			...prev,
+			workAuthorization: {
+				...prev.workAuthorization,
+				authorizedCountries: mergeUniqueTokens(prev.workAuthorization.authorizedCountries, raw),
+			},
+		}));
+		setCountryInput("");
+	};
+
+	const removeAuthorizedCountry = (countryToRemove: string) => {
+		setDraft((prev) => ({
+			...prev,
+			workAuthorization: {
+				...prev.workAuthorization,
+				authorizedCountries: prev.workAuthorization.authorizedCountries.filter(
+					(country) => country !== countryToRemove,
+				),
+			},
+		}));
+	};
+
+	const commitSkillInput = () => {
+		const raw = skillInputRef.current;
+		if (!raw.trim()) return;
+		setDraft((prev) => ({
+			...prev,
+			skills: mergeUniqueTokens(prev.skills, raw),
+		}));
+		setSkillInput("");
+	};
+
+	const removeSkill = (skillToRemove: string) => {
+		setDraft((prev) => ({
+			...prev,
+			skills: prev.skills.filter((skill) => skill !== skillToRemove),
+		}));
 	};
 
 	const handleKeepEditing = () => {
@@ -245,8 +329,18 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 
 	const handleSave = useCallback(async (): Promise<boolean> => {
 		const currentDraft = draftRef.current;
+		const nextAuthorizedCountries = mergeUniqueTokens(
+			currentDraft.workAuthorization.authorizedCountries,
+			countryInputRef.current,
+		);
+		const nextSkills = mergeUniqueTokens(currentDraft.skills, skillInputRef.current);
 		const normalizedProfile: CandidateProfile = {
 			...currentDraft,
+			workAuthorization: {
+				...currentDraft.workAuthorization,
+				authorizedCountries: nextAuthorizedCountries,
+			},
+			skills: nextSkills,
 			experience: currentDraft.experience.map((entry) => ({
 				...entry,
 				bullets: normalizeBullets(entry.bullets),
@@ -256,6 +350,8 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 		try {
 			await localStore.setProfile(normalizedProfile);
 			setDraft(normalizedProfile);
+			setCountryInput("");
+			setSkillInput("");
 			lastSyncedProfileRef.current = normalizedProfile;
 			setHasExternalUpdate(false);
 			onSaved(normalizedProfile);
@@ -427,16 +523,34 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 						placeholder="Optional (defaults to First Name)"
 					/>
 					<Input
+						label="Pronouns"
+						value={draft.personal.pronouns}
+						onChange={(e) => updatePersonal({ pronouns: e.target.value })}
+						placeholder="e.g. she/her, he/him, they/them"
+					/>
+					<Input
 						label="Email"
 						type="email"
 						value={draft.personal.email}
 						onChange={(e) => updatePersonal({ email: e.target.value })}
 					/>
 					<Input
+						label="Phone Country Code"
+						value={draft.personal.phoneCountryCode}
+						onChange={(e) => updatePersonal({ phoneCountryCode: e.target.value })}
+						placeholder="+1"
+					/>
+					<Input
 						label="Phone"
 						type="tel"
 						value={draft.personal.phone}
 						onChange={(e) => updatePersonal({ phone: e.target.value })}
+					/>
+					<Input
+						label="Street Address"
+						value={draft.personal.streetAddress}
+						onChange={(e) => updatePersonal({ streetAddress: e.target.value })}
+						placeholder="123 Main St, Apt 4B"
 					/>
 					<Input
 						label="City"
@@ -511,7 +625,13 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 							onChange={(next) => updateWorkAuth({ willingToRelocate: next })}
 						/>
 					</div>
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+						<Input
+							label="Visa Status"
+							value={draft.workAuthorization.visaStatus}
+							onChange={(e) => updateWorkAuth({ visaStatus: e.target.value })}
+							placeholder="e.g. US Citizen, H-1B, F-1 OPT"
+						/>
 						<Select
 							label="Work Mode Preference"
 							value={draft.workAuthorization.remotePreference}
@@ -528,6 +648,54 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 							onChange={(e) => updateWorkAuth({ noticePeriod: e.target.value })}
 							placeholder="2 weeks"
 						/>
+					</div>
+					<div className="space-y-2">
+						<div className="flex items-end gap-2">
+							<div className="min-w-0 flex-1">
+								<Input
+									label="Authorized Work Countries"
+									value={countryInput}
+									onChange={(e) => setCountryInput(e.target.value)}
+									onBlur={commitCountryInput}
+									onKeyDown={(e) => {
+										if (e.key === "Enter") {
+											e.preventDefault();
+											commitCountryInput();
+										}
+									}}
+									placeholder="e.g. United States, Canada, United Kingdom"
+								/>
+							</div>
+							<Button
+								type="button"
+								variant="secondary"
+								size="sm"
+								leftIcon={<Plus className="h-3.5 w-3.5" />}
+								onClick={commitCountryInput}
+							>
+								Add Country
+							</Button>
+						</div>
+						{draft.workAuthorization.authorizedCountries.length > 0 ? (
+							<div className="flex flex-wrap gap-1.5">
+								{draft.workAuthorization.authorizedCountries.map((country) => (
+									<span
+										key={country}
+										className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle px-2.5 py-1 text-xs text-ink"
+									>
+										<span>{country}</span>
+										<button
+											type="button"
+											aria-label={`Remove authorized country ${country}`}
+											onClick={() => removeAuthorizedCountry(country)}
+											className="text-ink-muted hover:text-ink cursor-pointer"
+										>
+											<X className="h-3 w-3" />
+										</button>
+									</span>
+								))}
+							</div>
+						) : null}
 					</div>
 				</div>
 			</Card>
@@ -585,6 +753,61 @@ export const ProfileForm = forwardRef<ProfileFormHandle, ProfileFormProps>(funct
 				items={draft.education}
 				onChange={(education) => setDraft((prev) => ({ ...prev, education }))}
 			/>
+
+			<Card header={<h2 className="text-sm font-semibold text-ink">Skills</h2>}>
+				<div className="space-y-2.5">
+					<div className="flex items-end gap-2">
+						<div className="min-w-0 flex-1">
+							<Input
+								label="Profile Skills"
+								value={skillInput}
+								onChange={(e) => setSkillInput(e.target.value)}
+								onBlur={commitSkillInput}
+								onKeyDown={(e) => {
+									if (e.key === "Enter") {
+										e.preventDefault();
+										commitSkillInput();
+									}
+								}}
+								placeholder="Add comma-separated skills (e.g. TypeScript, Python, SQL)"
+							/>
+						</div>
+						<Button
+							type="button"
+							variant="secondary"
+							size="sm"
+							leftIcon={<Plus className="h-3.5 w-3.5" />}
+							onClick={commitSkillInput}
+						>
+							Add Skill
+						</Button>
+					</div>
+					{draft.skills.length > 0 ? (
+						<div className="flex flex-wrap gap-1.5">
+							{draft.skills.map((skill) => (
+								<span
+									key={skill}
+									className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle px-2.5 py-1 text-xs text-ink"
+								>
+									<span>{skill}</span>
+									<button
+										type="button"
+										aria-label={`Remove skill ${skill}`}
+										onClick={() => removeSkill(skill)}
+										className="text-ink-muted hover:text-ink cursor-pointer"
+									>
+										<X className="h-3 w-3" />
+									</button>
+								</span>
+							))}
+						</div>
+					) : (
+						<p className="text-xs text-ink-muted">
+							Reusable profile skills appear in quick-copy even without an active resume variant.
+						</p>
+					)}
+				</div>
+			</Card>
 
 			<EeoSection eeo={draft.eeo} onChange={(eeo) => setDraft((prev) => ({ ...prev, eeo }))} />
 

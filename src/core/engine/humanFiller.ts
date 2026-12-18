@@ -12,7 +12,11 @@ import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { matchDictionaryEntry } from "./dictionaryMatcher";
 import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
 import { getWindow } from "./domUtils";
-import { applyFieldHighlights, clearFieldHighlights } from "./fieldHighlights";
+import {
+	applyFieldHighlights,
+	clearFieldHighlights,
+	resolveHighlightTarget,
+} from "./fieldHighlights";
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
 
 export interface ResumeFilePayload {
@@ -29,6 +33,7 @@ export interface FillProgressEvent {
 
 export interface FieldFillOutcome {
 	fieldId: string;
+	selector?: string;
 	label: string;
 	status: "filled" | "skipped" | "needs_manual" | "unmatched";
 	source: FillSource;
@@ -223,6 +228,49 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
+const ATTACHMENT_CHIP_SELECTOR = [
+	'[data-testid*="file" i]',
+	'[data-testid*="attachment" i]',
+	'[data-automation-id*="file" i]',
+	'[data-automation-id*="attachment" i]',
+	'[class*="file-name" i]',
+	'[class*="filename" i]',
+	'[class*="fileName"]',
+	'[class*="attachment-name" i]',
+	'[class*="attached-file" i]',
+	'[class*="uploaded-file" i]',
+	'[class*="file-chip" i]',
+	'[class*="attachment-chip" i]',
+	".attachment",
+	".file-item",
+].join(", ");
+
+const HELPER_TEXT_HINT_RE = /\b(?:upload|attach|example|e\.g\.|max|accept|format|allowed)\b/i;
+
+function getExplicitAttachmentChipNames(container: Element): string[] {
+	const names: string[] = [];
+	for (const chip of Array.from(
+		container.querySelectorAll<HTMLElement>(ATTACHMENT_CHIP_SELECTOR),
+	)) {
+		if (
+			chip.matches(
+				'input, label, [class*="help" i], [class*="hint" i], [class*="description" i], [class*="instruction" i]',
+			)
+		) {
+			continue;
+		}
+		const dataName = chip.getAttribute("data-filename")?.trim().toLowerCase();
+		if (dataName) {
+			names.push(dataName);
+		}
+		const text = (chip.textContent ?? "").trim().toLowerCase();
+		if (text && text.length <= 160 && !HELPER_TEXT_HINT_RE.test(text)) {
+			names.push(text);
+		}
+	}
+	return names;
+}
+
 export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
@@ -240,12 +288,18 @@ export async function replaceOrAttachFile(
 		) ?? input.parentElement;
 
 	if (container) {
-		const containerText = (container.textContent ?? "").toLowerCase();
-		if (containerText.includes(targetName)) {
+		const chipTexts = getExplicitAttachmentChipNames(container);
+		const matchesSameChip = chipTexts.some(
+			(text) =>
+				text === targetName || (text.includes(targetName) && text.length <= targetName.length + 12),
+		);
+		if (matchesSameChip) {
 			return "already_same";
 		}
 
-		const hasOtherFile = Boolean(currentInputFile) || /\.[a-z0-9]{2,4}\b/i.test(containerText);
+		const hasOtherFile =
+			Boolean(currentInputFile) ||
+			chipTexts.some((text) => /\.(?:pdf|docx?|txt|rtf)\b/i.test(text));
 		if (hasOtherFile) {
 			const removeBtn = container.querySelector<HTMLElement>(
 				'button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="clear" i], .remove-attachment, [class*="remove"]',
@@ -331,6 +385,12 @@ export function resolveProfileValue(
 			return resolveNonEmptyString(p.email);
 		case "phone":
 			return resolveNonEmptyString(p.phone);
+		case "phoneCountryCode":
+			return resolveNonEmptyString(p.phoneCountryCode);
+		case "pronouns":
+			return resolveNonEmptyString(p.pronouns);
+		case "streetAddress":
+			return resolveNonEmptyString(p.streetAddress);
 		case "location": {
 			const structured = [p.city.trim(), p.state.trim(), p.country.trim()]
 				.filter(Boolean)
@@ -419,6 +479,8 @@ export function resolveProfileValue(
 			return edu ? resolveNonEmptyString(edu.gpa) : null;
 		case "gender":
 			return resolveNonEmptyString(eeo.gender);
+		case "hispanicLatino":
+			return resolveNonEmptyString(eeo.hispanicLatino);
 		case "raceEthnicity":
 			return resolveNonEmptyString(eeo.raceEthnicity);
 		case "veteranStatus":
@@ -567,6 +629,17 @@ export function formatDateForField(
 
 function parseBooleanString(value: string): boolean {
 	return /^(true|yes|1|checked|agree)$/i.test(value.trim());
+}
+
+function sanitizeNumericValue(raw: string): string {
+	const trimmed = raw.trim();
+	const stripped = trimmed
+		.replace(/^(?:USD|EUR|GBP|CAD|AUD)\s*/i, "")
+		.replace(/\s*(?:USD|EUR|GBP|CAD|AUD)$/i, "")
+		.replace(/[$€£¥,\s]/g, "");
+	if (!stripped) return raw;
+	const parsed = Number(stripped);
+	return Number.isFinite(parsed) ? stripped : raw;
 }
 
 const MAX_REPEATER_ADD_CLICKS = 10;
@@ -727,6 +800,10 @@ export function valuesMatchAfterFill(expected: string, actual: string, kind: Fie
 	const actCollapsed = act.replace(/\s+/g, " ");
 	if (expCollapsed.toLowerCase() === actCollapsed.toLowerCase()) return true;
 
+	if (kind === "checkbox") {
+		return parseBooleanString(exp) === parseBooleanString(act);
+	}
+
 	if (kind === "number") {
 		const expNum = Number(exp.replace(/[^0-9.-]/g, ""));
 		const actNum = Number(act.replace(/[^0-9.-]/g, ""));
@@ -794,24 +871,32 @@ export function computeCompletionStatus(params: {
 	filledCount: number;
 	missingCount: number;
 	truncatedCount: number;
+	needsReviewCount?: number;
 	hasCaptcha: boolean;
 }): FillCompletionStatus {
 	if (params.hasCaptcha) return "blocked_captcha";
 	if (params.filledCount === 0) return "empty";
-	if (params.missingCount > 0 || params.truncatedCount > 0) return "partial";
+	if (params.missingCount > 0 || params.truncatedCount > 0 || (params.needsReviewCount ?? 0) > 0) {
+		return "partial";
+	}
 	return "complete";
 }
 
 export function shouldAutoLogApplication(
-	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields">,
+	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields"> &
+		Partial<Pick<FillFormResult, "outcomes">>,
 	autoLogOnFill: boolean,
 ): boolean {
+	const hasPendingReview = (result.outcomes ?? []).some(
+		(outcome) => outcome.status === "filled" && Boolean(outcome.needsReview),
+	);
 	return (
 		autoLogOnFill &&
 		result.filledCount > 0 &&
 		!result.cancelled &&
 		!result.hasCaptcha &&
-		result.missingFields.length === 0
+		result.missingFields.length === 0 &&
+		!hasPendingReview
 	);
 }
 
@@ -939,8 +1024,10 @@ export async function fillForm(
 	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
 	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
+	const dateSegmentFieldIds = new Set<string>();
 	const undoSnapshots: FieldUndoSnapshot[] = [];
 	const filledSelectors: string[] = [];
+	const reviewSelectors: string[] = [];
 	let filledCount = 0;
 	let completed = 0;
 	let total = summary.fields.length;
@@ -952,23 +1039,35 @@ export async function fillForm(
 			missingFields: DetectedField[];
 			hasCaptcha: boolean;
 			filledSelectors: string[];
+			reviewSelectors: string[];
 		},
 	): FillFormResult => {
 		const finalFilledCount = overrides ? overrides.filledCount : filledCount;
 		const finalMissingFields = overrides ? overrides.missingFields : missingFields;
 		const finalHasCaptcha = overrides ? overrides.hasCaptcha : summary.hasCaptcha;
 		const finalFilledSelectors = overrides ? overrides.filledSelectors : filledSelectors;
+		const finalReviewSelectors = overrides ? overrides.reviewSelectors : reviewSelectors;
 		const truncatedFields = collectTruncatedFields(outcomes);
+		const needsReviewCount = outcomes.filter(
+			(outcome) => outcome.status === "filled" && Boolean(outcome.needsReview),
+		).length;
 		const completionStatus = computeCompletionStatus({
 			filledCount: finalFilledCount,
 			missingCount: finalMissingFields.length,
 			truncatedCount: truncatedFields.length,
+			needsReviewCount,
 			hasCaptcha: finalHasCaptcha,
 		});
 
-		if (applyHighlights && (finalFilledSelectors.length > 0 || finalMissingFields.length > 0)) {
+		if (
+			applyHighlights &&
+			(finalFilledSelectors.length > 0 ||
+				finalReviewSelectors.length > 0 ||
+				finalMissingFields.length > 0)
+		) {
 			applyFieldHighlights(doc, {
 				filledSelectors: finalFilledSelectors,
+				reviewSelectors: finalReviewSelectors,
 				missingSelectors: finalMissingFields.map((f) => f.selector),
 			});
 		}
@@ -976,7 +1075,8 @@ export async function fillForm(
 			const firstMissing = finalMissingFields[0];
 			if (firstMissing?.selector) {
 				try {
-					const targetEl = doc.querySelector<HTMLElement>(firstMissing.selector);
+					const rawEl = doc.querySelector<HTMLElement>(firstMissing.selector);
+					const targetEl = rawEl ? (resolveHighlightTarget(rawEl) ?? rawEl) : null;
 					if (targetEl && typeof targetEl.scrollIntoView === "function") {
 						targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
 					}
@@ -1032,6 +1132,7 @@ export async function fillForm(
 			if (field.filled && !overwriteExisting && field.kind !== "file") {
 				outcomes.push({
 					fieldId: field.fieldId,
+					...(field.selector ? { selector: field.selector } : {}),
 					label: field.label,
 					status: "skipped",
 					source: "manual",
@@ -1044,6 +1145,7 @@ export async function fillForm(
 				if (field.required) missingFields.push(field);
 				outcomes.push({
 					fieldId: field.fieldId,
+					...(field.selector ? { selector: field.selector } : {}),
 					label: field.label,
 					status: "unmatched",
 					source: "none",
@@ -1068,6 +1170,7 @@ export async function fillForm(
 						filledSelectors.push(field.selector);
 						outcomes.push({
 							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
 							label: field.label,
 							status: "filled",
 							source: "resume",
@@ -1076,6 +1179,7 @@ export async function fillForm(
 					} else if (fileRes === "already_same") {
 						outcomes.push({
 							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
 							label: field.label,
 							status: "skipped",
 							source: "resume",
@@ -1084,6 +1188,7 @@ export async function fillForm(
 						if (field.required) missingFields.push(field);
 						outcomes.push({
 							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
 							label: field.label,
 							status: "needs_manual",
 							source: "none",
@@ -1093,6 +1198,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "unmatched",
 						source: "none",
@@ -1127,6 +1233,9 @@ export async function fillForm(
 					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
 					if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
 						dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
+						if (dateSegment) {
+							dateSegmentFieldIds.add(field.fieldId);
+						}
 						profileVal = formatDateForField(profileVal, dateSegment, field.kind);
 					}
 					if (profileVal !== null) {
@@ -1142,6 +1251,7 @@ export async function fillForm(
 				if (field.required) missingFields.push(field);
 				outcomes.push({
 					fieldId: field.fieldId,
+					...(field.selector ? { selector: field.selector } : {}),
 					label: field.label,
 					status: "unmatched",
 					source: "none",
@@ -1179,9 +1289,14 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
@@ -1196,6 +1311,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1207,9 +1323,14 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
@@ -1224,6 +1345,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1235,9 +1357,14 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
@@ -1252,6 +1379,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1289,9 +1417,14 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
@@ -1306,6 +1439,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1313,20 +1447,27 @@ export async function fillForm(
 				}
 			} else {
 				const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
-				setNativeValue(inputEl, valueToApply);
+				const nativeValue =
+					field.kind === "number" ? sanitizeNumericValue(valueToApply) : valueToApply;
+				setNativeValue(inputEl, nativeValue);
 				const domValue = inputEl.value;
 				const readbackKind: FieldKind = dateSegment ? "number" : field.kind;
-				if (valuesMatchAfterFill(valueToApply, domValue, readbackKind)) {
+				if (valuesMatchAfterFill(nativeValue, domValue, readbackKind)) {
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
-					filledSelectors.push(field.selector);
+					if (needsReview) {
+						reviewSelectors.push(field.selector);
+					} else {
+						filledSelectors.push(field.selector);
+					}
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "filled",
 						source,
-						valueApplied: valueToApply,
+						valueApplied: nativeValue,
 						matchTier,
 						matchConfidence,
 						needsReview,
@@ -1337,6 +1478,7 @@ export async function fillForm(
 					if (field.required) missingFields.push(field);
 					outcomes.push({
 						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
@@ -1399,6 +1541,20 @@ export async function fillForm(
 	// 4. Post-fill distillDom audit: downgrade fields reverted by framework validation
 	// and recompute filledCount, missingFields, and hasCaptcha from the live DOM.
 	const postScan = distillDom(doc, url, frameId);
+	const downgradedRequiredFieldIds = new Set<string>();
+	const downgradeOutcome = (outcome: FieldFillOutcome) => {
+		outcome.status = "needs_manual";
+		outcome.source = "none";
+		outcome.valueApplied = undefined;
+		outcome.matchTier = undefined;
+		outcome.matchConfidence = undefined;
+		outcome.needsReview = undefined;
+		outcome.dictionaryEntryId = undefined;
+		outcome.truncated = undefined;
+		outcome.originalLength = undefined;
+		outcome.maxLength = undefined;
+	};
+
 	for (const outcome of outcomes) {
 		if (outcome.status !== "filled") continue;
 		const origField = fieldById.get(outcome.fieldId);
@@ -1416,33 +1572,40 @@ export async function fillForm(
 
 		if (isIntentionallyUncheckedCheckbox) {
 			if (postField.filled) {
-				outcome.status = "needs_manual";
-				outcome.source = "none";
-				outcome.valueApplied = undefined;
-				outcome.dictionaryEntryId = undefined;
-				outcome.truncated = undefined;
-				outcome.originalLength = undefined;
-				outcome.maxLength = undefined;
+				downgradeOutcome(outcome);
+				if (postField.required || origField.required) {
+					downgradedRequiredFieldIds.add(postField.fieldId);
+				}
 			}
 			continue;
 		}
 
-		if (!postField.filled) {
-			outcome.status = "needs_manual";
-			outcome.source = "none";
-			outcome.valueApplied = undefined;
-			outcome.dictionaryEntryId = undefined;
-			outcome.truncated = undefined;
-			outcome.originalLength = undefined;
-			outcome.maxLength = undefined;
+		const auditKind: FieldKind = dateSegmentFieldIds.has(origField.fieldId)
+			? "number"
+			: origField.kind;
+		const valueMismatch =
+			outcome.valueApplied !== undefined &&
+			!valuesMatchAfterFill(outcome.valueApplied, postField.currentValue, auditKind);
+
+		if (!postField.filled || valueMismatch) {
+			downgradeOutcome(outcome);
+			if (postField.required || origField.required) {
+				downgradedRequiredFieldIds.add(postField.fieldId);
+			}
 		}
 	}
 
 	const auditedFilledCount = outcomes.filter((o) => o.status === "filled").length;
-	const auditedMissingFields = postScan.fields.filter((f) => f.required && !f.filled);
+	const auditedMissingFields = postScan.fields.filter(
+		(f) => f.required && (!f.filled || downgradedRequiredFieldIds.has(f.fieldId)),
+	);
 	const auditedFilledSelectors = outcomes
-		.filter((o) => o.status === "filled")
-		.map((o) => fieldById.get(o.fieldId)?.selector)
+		.filter((o) => o.status === "filled" && !o.needsReview)
+		.map((o) => o.selector ?? fieldById.get(o.fieldId)?.selector)
+		.filter((selector): selector is string => Boolean(selector));
+	const auditedReviewSelectors = outcomes
+		.filter((o) => o.status === "filled" && Boolean(o.needsReview))
+		.map((o) => o.selector ?? fieldById.get(o.fieldId)?.selector)
 		.filter((selector): selector is string => Boolean(selector));
 
 	return finalizeResult(false, {
@@ -1450,5 +1613,6 @@ export async function fillForm(
 		missingFields: auditedMissingFields,
 		hasCaptcha: postScan.hasCaptcha,
 		filledSelectors: auditedFilledSelectors,
+		reviewSelectors: auditedReviewSelectors,
 	});
 }

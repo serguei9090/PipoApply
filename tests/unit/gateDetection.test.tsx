@@ -193,7 +193,118 @@ describe("distillDom split gate detection (hasCaptcha, hasLoginWall, gateReasons
 		);
 		expect(summary.hasCaptcha).toBe(false);
 		expect(summary.hasLoginWall).toBe(false);
+		expect(summary.gateSeverity).toBe("none");
 		expect(summary.gateReasons).toEqual([]);
+	});
+
+	it("classifies invisible reCAPTCHA and .grecaptcha-badge as advisory without blocking", () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/stripe/jobs/123" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<input type="text" name="first_name" />
+					<input type="email" name="email" />
+					<div class="g-recaptcha" data-sitekey="site-key" data-size="invisible"></div>
+					<div class="grecaptcha-badge"><iframe src="https://www.google.com/recaptcha/api2/anchor?size=invisible"></iframe></div>
+				</form>
+			</body></html>
+		`);
+		const summary = distillDom(
+			win.document as unknown as Document,
+			"https://boards.greenhouse.io/stripe/jobs/123",
+		);
+		expect(summary.hasCaptcha).toBe(false);
+		expect(summary.hasLoginWall).toBe(false);
+		expect(summary.gateSeverity).toBe("advisory");
+		expect(summary.gateReasons).toEqual(["recaptcha_invisible"]);
+	});
+
+	it("classifies hidden cf-turnstile-response token input as advisory without blocking", () => {
+		const win = new Window({ url: "https://jobs.lever.co/stripe/123/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<input type="text" name="name" />
+					<input type="email" name="email" />
+					<input type="hidden" name="cf-turnstile-response" value="" />
+				</form>
+			</body></html>
+		`);
+		const summary = distillDom(
+			win.document as unknown as Document,
+			"https://jobs.lever.co/stripe/123/apply",
+		);
+		expect(summary.hasCaptcha).toBe(false);
+		expect(summary.hasLoginWall).toBe(false);
+		expect(summary.gateSeverity).toBe("advisory");
+		expect(summary.gateReasons).toEqual(["turnstile_invisible"]);
+	});
+
+	it("ignores hidden login modals containing password inputs on valid job forms", () => {
+		const win = new Window({ url: "https://jobs.ashbyhq.com/stripe/123/application" });
+		win.document.write(`
+			<html><body>
+				<form id="application-form">
+					<label for="first_name">First Name</label>
+					<input id="first_name" type="text" name="first_name" />
+					<label for="email">Email</label>
+					<input id="email" type="email" name="email" />
+				</form>
+				<div id="login-modal" style="display: none">
+					<h2>Sign In</h2>
+					<input type="email" name="login_email" />
+					<input type="password" name="login_password" />
+				</div>
+			</body></html>
+		`);
+		const summary = distillDom(
+			win.document as unknown as Document,
+			"https://jobs.ashbyhq.com/stripe/123/application",
+		);
+		expect(summary.hasCaptcha).toBe(false);
+		expect(summary.hasLoginWall).toBe(false);
+		expect(summary.gateSeverity).toBe("none");
+		expect(summary.gateReasons).toEqual([]);
+	});
+
+	it("detects visible passwordless email-OTP and SSO-only login walls when no application fields exist", () => {
+		const otpWin = new Window({ url: "https://company.wd5.myworkdayjobs.com/verify" });
+		otpWin.document.write(`
+			<html><body>
+				<h1>Sign in to continue</h1>
+				<p>Enter your email to receive a one-time verification code.</p>
+				<form>
+					<label for="email">Email</label>
+					<input id="email" type="email" name="email" />
+					<button type="submit">Send verification code</button>
+				</form>
+			</body></html>
+		`);
+		const otpSummary = distillDom(
+			otpWin.document as unknown as Document,
+			"https://company.wd5.myworkdayjobs.com/verify",
+		);
+		expect(otpSummary.hasLoginWall).toBe(true);
+		expect(otpSummary.hasCaptcha).toBe(false);
+		expect(otpSummary.gateSeverity).toBe("blocking");
+		expect(otpSummary.gateReasons).toEqual(["passwordless_login_wall"]);
+
+		const ssoWin = new Window({ url: "https://company.wd5.myworkdayjobs.com/sso" });
+		ssoWin.document.write(`
+			<html><body>
+				<h1>Sign In</h1>
+				<button type="button">Sign in with Google</button>
+				<button type="button">Continue with LinkedIn</button>
+			</body></html>
+		`);
+		const ssoSummary = distillDom(
+			ssoWin.document as unknown as Document,
+			"https://company.wd5.myworkdayjobs.com/sso",
+		);
+		expect(ssoSummary.hasLoginWall).toBe(true);
+		expect(ssoSummary.hasCaptcha).toBe(false);
+		expect(ssoSummary.gateSeverity).toBe("blocking");
+		expect(ssoSummary.gateReasons).toEqual(["passwordless_login_wall"]);
 	});
 });
 
@@ -261,7 +372,11 @@ describe("content script FILL_FRAME gate blocking", () => {
 		localStore.getSettings = originalLocalStore.getSettings;
 	});
 
-	async function runFillFrameOnHtml(html: string, url: string) {
+	async function runFillFrameOnHtml(
+		html: string,
+		url: string,
+		options: { ignoreGate?: boolean } = {},
+	) {
 		const win = new Window({ url });
 		win.document.write(html);
 
@@ -324,6 +439,7 @@ describe("content script FILL_FRAME gate blocking", () => {
 					frameId: 0,
 					variantId: null,
 					overwriteExisting: false,
+					...(options.ignoreGate ? { ignoreGate: true } : {}),
 				},
 				undefined,
 				(res) => resolve(res as FillCompleteMessage),
@@ -381,6 +497,28 @@ describe("content script FILL_FRAME gate blocking", () => {
 		const emailInput = document.querySelector("#email") as HTMLInputElement | null;
 		expect(emailInput?.value).toBe("");
 	});
+
+	it("fills visible application fields without blocking when ignoreGate is true", async () => {
+		const { response, document } = await runFillFrameOnHtml(
+			`
+				<html><body>
+					<form>
+						<label for="first_name">First Name</label>
+						<input id="first_name" type="text" name="first_name" value="" />
+						<div class="g-recaptcha" data-sitekey="abc"></div>
+					</form>
+				</body></html>
+			`,
+			"https://boards.greenhouse.io/stripe/jobs/123",
+			{ ignoreGate: true },
+		);
+
+		expect(response.type).toBe("FILL_COMPLETE");
+		expect(response.blockedByGate).toBe(false);
+		expect(response.filledCount).toBeGreaterThan(0);
+		const input = document.querySelector("#first_name") as HTMLInputElement | null;
+		expect(input?.value).toBe("Jane");
+	});
 });
 
 describe("SidePanelApp GateAlertBanner & gate-paused controls", () => {
@@ -392,6 +530,7 @@ describe("SidePanelApp GateAlertBanner & gate-paused controls", () => {
 	let currentScan: FrameScanSummary;
 	let scanCalls: number;
 	let fillCalls: number;
+	let fillMessages: PipoMessage[];
 
 	const originalGlobals = {
 		window: globalThis.window,
@@ -442,6 +581,7 @@ describe("SidePanelApp GateAlertBanner & gate-paused controls", () => {
 
 		scanCalls = 0;
 		fillCalls = 0;
+		fillMessages = [];
 		currentScan = makeSummary();
 
 		const readyProfile = CandidateProfileSchema.parse({
@@ -503,6 +643,7 @@ describe("SidePanelApp GateAlertBanner & gate-paused controls", () => {
 					}
 					if (message.type === "FILL_FRAME") {
 						fillCalls += 1;
+						fillMessages.push(message);
 					}
 					return undefined;
 				},
@@ -619,5 +760,66 @@ describe("SidePanelApp GateAlertBanner & gate-paused controls", () => {
 
 		const pausedBtn = findButtonByText(container, "Autofill Paused");
 		expect(pausedBtn.disabled).toBe(true);
+	});
+
+	it("renders non-blocking amber notice for advisory passive CAPTCHAs and keeps Fill Page enabled", async () => {
+		currentScan = makeSummary({
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "advisory",
+			gateReasons: ["recaptcha_invisible"],
+			hasFileInput: true,
+		});
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		const statusEl = container.querySelector('[data-gate-severity="advisory"]');
+		expect(statusEl).not.toBeNull();
+		expect(statusEl?.className).toContain("--color-warning-soft");
+		expect(statusEl?.className).toContain("--color-warning-border");
+		expect(statusEl?.textContent).toContain("Passive Security Check Detected");
+
+		const fillBtn = findButtonByText(container, "Fill Page");
+		expect(fillBtn.disabled).toBe(false);
+	});
+
+	it("sends FILL_FRAME with ignoreGate: true when Fill Anyway is clicked in blocking banner", async () => {
+		currentScan = makeSummary({
+			hasCaptcha: true,
+			hasLoginWall: false,
+			gateSeverity: "blocking",
+			gateReasons: ["recaptcha"],
+			hasFileInput: true,
+		});
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const alertEl = container.querySelector('[role="alert"]');
+		expect(alertEl).not.toBeNull();
+		const fillAnywayBtn = findButtonByText(alertEl as HTMLElement, "Fill Anyway");
+		expect(fillAnywayBtn.disabled).toBe(false);
+		expect(container.textContent).toContain("Resolve the security check or use Fill Anyway above.");
+
+		await act(async () => {
+			fillAnywayBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(fillCalls).toBe(1);
+		expect(fillMessages[0]).toMatchObject({
+			type: "FILL_FRAME",
+			tabId: 101,
+			frameId: 0,
+			ignoreGate: true,
+		});
 	});
 });
