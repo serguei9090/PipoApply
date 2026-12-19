@@ -13,6 +13,8 @@ import {
 	FrameScanSummarySchema,
 	type HistoryStore,
 	HistoryStoreSchema,
+	type QueueState,
+	QueueStateSchema,
 } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
@@ -67,6 +69,8 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 	let createRootFn: typeof import("react-dom/client").createRoot;
 
 	let historyState: HistoryStore;
+	let queueState: QueueState;
+	let badgeTexts: string[];
 	let getHistoryCalls: number;
 	let sentMessages: PipoMessage[];
 	let activeTabUrl: string;
@@ -91,6 +95,8 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		getDictionary: localStore.getDictionary,
 		getHistory: localStore.getHistory,
 		setHistory: localStore.setHistory,
+		getQueueState: localStore.getQueueState,
+		setQueueState: localStore.setQueueState,
 		getSettings: localStore.getSettings,
 	};
 
@@ -128,6 +134,8 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 	beforeEach(async () => {
 		happyWindow = new Window({ url: "https://example.com/sidepanel.html" });
 		historyState = HistoryStoreSchema.parse({ entries: [] });
+		queueState = QueueStateSchema.parse({});
+		badgeTexts = [];
 		getHistoryCalls = 0;
 		sentMessages = [];
 		activeTabUrl = "https://boards.greenhouse.io/acme/jobs/123456";
@@ -167,6 +175,17 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 				},
 				storage: {
 					onChanged: { addListener: noop, removeListener: noop },
+				},
+				action: {
+					setBadgeText: async (details: { text: string }) => {
+						badgeTexts.push(details.text);
+					},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				alarms: {
+					create: async () => {},
+					clear: async () => true,
 				},
 				runtime: {
 					onMessage: { addListener: noop, removeListener: noop },
@@ -213,6 +232,10 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		localStore.setHistory = async (next: HistoryStore) => {
 			historyState = structuredClone(next);
 		};
+		localStore.getQueueState = async () => structuredClone(queueState);
+		localStore.setQueueState = async (next: QueueState) => {
+			queueState = structuredClone(next);
+		};
 
 		const reactDomClient = await import("react-dom/client");
 		createRootFn = reactDomClient.createRoot;
@@ -236,6 +259,8 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		localStore.getDictionary = originalLocalStore.getDictionary;
 		localStore.getHistory = originalLocalStore.getHistory;
 		localStore.setHistory = originalLocalStore.setHistory;
+		localStore.getQueueState = originalLocalStore.getQueueState;
+		localStore.setQueueState = originalLocalStore.setQueueState;
 		localStore.getSettings = originalLocalStore.getSettings;
 
 		Object.assign(globalThis, originalGlobals);
@@ -264,6 +289,7 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		const logMsg = sentMessages.find((m) => m.type === "LOG_APPLICATION");
 		expect(logMsg).toEqual({
 			type: "LOG_APPLICATION",
+			tabId: 42,
 			url: activeTabUrl,
 			company: "Acme Corp",
 			role: "Senior Software Engineer",
@@ -301,6 +327,7 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		const logMsg = sentMessages.find((m) => m.type === "LOG_APPLICATION");
 		expect(logMsg).toEqual({
 			type: "LOG_APPLICATION",
+			tabId: 42,
 			url: activeTabUrl,
 			company: "",
 			role: "",
@@ -351,6 +378,7 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		const updateMsg = sentMessages.find((m) => m.type === "UPDATE_APPLICATION_STATUS");
 		expect(updateMsg).toEqual({
 			type: "UPDATE_APPLICATION_STATUS",
+			tabId: 42,
 			entryId: "entry-existing-1",
 			url: activeTabUrl,
 			status: "submitted",
@@ -466,5 +494,112 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 			error: "No matching application entry found.",
 		});
 		expect(historyState.entries).toHaveLength(0);
+	});
+
+	it("reconciles an unlogged queued tab from needs_user_check to submitted and decrements the Q badge on Mark Submitted", async () => {
+		queueState = QueueStateSchema.parse({
+			status: "completed",
+			items: [
+				{
+					id: "q-unlogged-1",
+					url: "https://boards.greenhouse.io/acme/jobs/123456",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/123456",
+					company: "Acme Corp",
+					role: "Senior Software Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 42,
+					status: "needs_user_check",
+					reason: "Missing required fields",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		// Simulate ATS redirect to a completely different confirmation URL on the same tab.
+		activeTabUrl = "https://acme.example.com/careers/thank-you";
+		activeScanSummary = null;
+
+		await mountSidePanel();
+
+		const button = findButtonByText(container, "Mark Submitted");
+		await act(async () => {
+			button.click();
+		});
+		await flushMicrotasks();
+
+		expect(historyState.entries).toHaveLength(1);
+		expect(historyState.entries[0]?.status).toBe("submitted");
+		expect(queueState.items[0]?.status).toBe("submitted");
+		expect(queueState.items[0]?.reason).toBe("");
+		expect(badgeTexts.at(-1)).toBe("");
+	});
+
+	it("reconciles a logged queued tab across ATS redirect via tabId and jobKey fallback", async () => {
+		const existing: ApplicationHistoryEntry = ApplicationHistoryEntrySchema.parse({
+			id: "entry-redirect-1",
+			canonicalUrl: "https://boards.greenhouse.io/acme/jobs/123456",
+			rawUrl: "https://boards.greenhouse.io/acme/jobs/123456",
+			jobKey: "greenhouse:123456",
+			roleFingerprint: "acme corp::senior software engineer",
+			company: "Acme Corp",
+			role: "Senior Software Engineer",
+			atsPlatform: "greenhouse",
+			resumeVariantId: "var-primary",
+			status: "filled",
+			createdAt: "2026-01-01T00:00:00.000Z",
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		});
+		historyState = HistoryStoreSchema.parse({ entries: [existing] });
+		queueState = QueueStateSchema.parse({
+			status: "completed",
+			items: [
+				{
+					id: "q-redirect-tab",
+					url: "https://boards.greenhouse.io/acme/jobs/123456",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/123456",
+					company: "Acme Corp",
+					role: "Senior Software Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 42,
+					status: "needs_user_check",
+					reason: "Review required",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		// 1. Tab ID match across arbitrary redirect confirmation URL
+		const tabMatchRes = (await dispatchToBackground({
+			type: "UPDATE_APPLICATION_STATUS",
+			tabId: 42,
+			entryId: "entry-redirect-1",
+			url: "https://acme.example.com/application-received",
+			status: "submitted",
+		})) as { ok: boolean };
+		expect(tabMatchRes.ok).toBe(true);
+		expect(queueState.items[0]?.status).toBe("submitted");
+
+		// 2. jobKey fallback when tabId is omitted and URL is a redirected ATS variant
+		queueState = {
+			...queueState,
+			items: queueState.items.map((item) => ({
+				...item,
+				status: "needs_user_check" as const,
+				tabId: 999,
+			})),
+		};
+		historyState = {
+			...historyState,
+			entries: historyState.entries.map((entry) => ({
+				...entry,
+				status: "filled" as const,
+			})),
+		};
+		const jobKeyRes = (await dispatchToBackground({
+			type: "UPDATE_APPLICATION_STATUS",
+			url: "https://careers.acme.com/apply?gh_jid=123456&utm_source=email",
+			status: "submitted",
+		})) as { ok: boolean };
+		expect(jobKeyRes.ok).toBe(true);
+		expect(queueState.items[0]?.status).toBe("submitted");
 	});
 });

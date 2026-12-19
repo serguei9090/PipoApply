@@ -917,8 +917,24 @@ const POST_SUBMIT_STATUSES = new Set<ApplicationHistoryEntry["status"]>([
 	"rejected",
 ]);
 
+async function reconcileSubmittedQueueItem(
+	tabId: number | undefined,
+	matchUrl: string | undefined,
+	matchJobKey?: string,
+): Promise<void> {
+	if (typeof tabId !== "number" && !matchUrl && !matchJobKey) {
+		return;
+	}
+	try {
+		await queueOrchestrator.markItemSubmitted(tabId ?? "", matchUrl, matchJobKey);
+	} catch {
+		// Best-effort queue reconciliation should not block saving application history or status responses.
+	}
+}
+
 export async function handleLogApplication(
 	message: LogApplicationMessage,
+	senderTabId?: number,
 ): Promise<{ ok: boolean; entry: ApplicationHistoryEntry }> {
 	const history = await localStore.getHistory();
 	const canonicalUrl = normalizeCanonicalUrl(message.url);
@@ -928,6 +944,7 @@ export async function handleLogApplication(
 		message.atsPlatform !== "custom" ? message.atsPlatform : extracted.atsPlatform;
 	const roleFingerprint = buildRoleFingerprint(message.company, message.role);
 	const now = new Date().toISOString();
+	const targetTabId = message.tabId ?? senderTabId;
 
 	const incomingJobDescription = (message.jobDescription ?? "")
 		.trim()
@@ -973,6 +990,13 @@ export async function handleLogApplication(
 				};
 				history.entries[idx] = updated;
 				await localStore.setHistory(history);
+				if (updated.status === "submitted") {
+					await reconcileSubmittedQueueItem(
+						targetTabId,
+						updated.rawUrl || updated.canonicalUrl || message.url,
+						updated.jobKey || jobKey,
+					);
+				}
 				return { ok: true, entry: updated };
 			}
 		}
@@ -998,6 +1022,13 @@ export async function handleLogApplication(
 
 	history.entries.unshift(entry);
 	await localStore.setHistory(history);
+	if (entry.status === "submitted") {
+		await reconcileSubmittedQueueItem(
+			targetTabId,
+			entry.rawUrl || entry.canonicalUrl || message.url,
+			entry.jobKey || jobKey,
+		);
+	}
 	return { ok: true, entry };
 }
 
@@ -1007,6 +1038,7 @@ export async function handleUpdateApplicationStatus(
 ): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
 	const history = await localStore.getHistory();
 	const now = new Date().toISOString();
+	const targetTabId = message.tabId ?? senderTabId;
 
 	let idx = -1;
 	if (message.entryId) {
@@ -1020,12 +1052,9 @@ export async function handleUpdateApplicationStatus(
 	}
 
 	if (idx < 0) {
-		if (message.status === "submitted" && (typeof senderTabId === "number" || message.url)) {
-			try {
-				await queueOrchestrator.markItemSubmitted(senderTabId ?? "", message.url);
-			} catch {
-				// Best-effort queue reconciliation should not break status responses
-			}
+		if (message.status === "submitted" && (typeof targetTabId === "number" || message.url)) {
+			const matchJobKey = message.url ? extractJobKey(message.url).jobKey : undefined;
+			await reconcileSubmittedQueueItem(targetTabId, message.url, matchJobKey);
 		}
 		return { ok: false, error: "No matching application entry found." };
 	}
@@ -1043,15 +1072,14 @@ export async function handleUpdateApplicationStatus(
 	};
 	history.entries[idx] = updated;
 	await localStore.setHistory(history);
-	if (message.status === "submitted") {
-		try {
-			await queueOrchestrator.markItemSubmitted(
-				senderTabId ?? "",
-				updated.rawUrl || updated.canonicalUrl || message.url,
-			);
-		} catch {
-			// Best-effort queue reconciliation should not break status responses
-		}
+	if (updated.status === "submitted") {
+		const matchJobKey =
+			updated.jobKey || (message.url ? extractJobKey(message.url).jobKey : undefined);
+		await reconcileSubmittedQueueItem(
+			targetTabId,
+			updated.rawUrl || updated.canonicalUrl || message.url,
+			matchJobKey,
+		);
 	}
 	return { ok: true, entry: updated };
 }
@@ -1665,7 +1693,7 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "LOG_APPLICATION": {
-					sendResponse(await handleLogApplication(message));
+					sendResponse(await handleLogApplication(message, sender.tab?.id));
 					break;
 				}
 				case "UPDATE_APPLICATION_STATUS": {
@@ -1724,6 +1752,13 @@ export function handleBackgroundMessage(
 					sendResponse({
 						ok: true,
 						state: await queueOrchestrator.markItemSubmitted(message.itemId),
+					});
+					break;
+				}
+				case "QUEUE_OPEN_ITEM_TAB": {
+					sendResponse({
+						ok: true,
+						state: await queueOrchestrator.openItemTab(message.itemId),
 					});
 					break;
 				}
