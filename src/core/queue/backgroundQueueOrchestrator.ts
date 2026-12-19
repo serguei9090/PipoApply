@@ -219,7 +219,10 @@ export function createBackgroundQueueOrchestrator(
 		let nextState: QueueState;
 		if (message.error) {
 			nextState = await engine.markTabNeedsUserCheck(tabId, message.error);
-		} else if (message.blockedByGate || message.hasCaptcha || message.hasLoginWall) {
+		} else if (
+			!message.gateOverridden &&
+			(message.blockedByGate || message.hasCaptcha || message.hasLoginWall)
+		) {
 			nextState = await engine.markTabNeedsUserCheck(
 				tabId,
 				message.hasLoginWall && !message.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",

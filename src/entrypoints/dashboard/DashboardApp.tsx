@@ -198,7 +198,34 @@ export function DashboardApp() {
 
 	const renderContent = () => {
 		if (!profile || !dictionary || !history || !settings) {
-			return <p className="text-sm text-ink-muted">Loading local workspace...</p>;
+			return (
+				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
+				<div role="status" aria-label="Loading local workspace" className="space-y-6">
+					<span className="sr-only">Loading local workspace...</span>
+					<div className="space-y-2 animate-pulse">
+						<div className="h-7 w-56 rounded-[var(--radius-md)] bg-subtle" />
+						<div className="h-4 w-80 max-w-full rounded-[var(--radius-sm)] bg-subtle" />
+					</div>
+					<div className="space-y-4">
+						<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)]">
+							<div className="space-y-3 animate-pulse">
+								<div className="h-5 w-40 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+									<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+									<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+								</div>
+								<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+							</div>
+						</div>
+						<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)]">
+							<div className="space-y-3 animate-pulse">
+								<div className="h-5 w-48 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-16 rounded-[var(--radius-md)] bg-subtle" />
+							</div>
+						</div>
+					</div>
+				</div>
+			);
 		}
 
 		const profileStrength = calculateProfileStrength(profile);
@@ -276,13 +303,16 @@ export function DashboardApp() {
 	};
 
 	return (
-		<div className="flex min-h-screen bg-canvas text-ink">
-			<aside className="flex w-[220px] shrink-0 flex-col border-r border-border bg-surface p-3">
-				<div className="mb-4 px-2 pt-1">
+		<div className="flex min-h-screen flex-col bg-canvas text-ink md:flex-row">
+			<aside className="flex w-full shrink-0 flex-col border-b border-border bg-surface p-3 md:w-[220px] md:border-r md:border-b-0">
+				<div className="mb-2 px-2 pt-1 md:mb-4">
 					<div className="text-base font-bold tracking-tight text-brand">PipoApply</div>
 				</div>
 
-				<nav aria-label="Dashboard sections" className="flex-1 space-y-1">
+				<nav
+					aria-label="Dashboard sections"
+					className="flex flex-1 gap-1 overflow-x-auto pb-1 md:flex-col md:gap-0 md:space-y-1 md:overflow-x-visible md:pb-0"
+				>
 					{NAV_ITEMS.map((item) => {
 						const active = activeSection === item.id;
 						return (
@@ -291,7 +321,7 @@ export function DashboardApp() {
 								type="button"
 								aria-current={active ? "page" : undefined}
 								onClick={() => handleSelectSection(item.id)}
-								className={`flex w-full items-center justify-between rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
+								className={`flex shrink-0 items-center justify-between whitespace-nowrap rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] md:w-full ${
 									active
 										? "bg-brand-soft text-brand"
 										: "text-ink-secondary hover:bg-subtle hover:text-ink"
@@ -307,7 +337,7 @@ export function DashboardApp() {
 				</nav>
 			</aside>
 
-			<main className="flex-1 overflow-y-auto px-6 py-6">
+			<main className="flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-6">
 				<div
 					className={`mx-auto ${activeSection === "history" ? "max-w-[1200px]" : "max-w-[1040px]"}`}
 				>

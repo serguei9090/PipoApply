@@ -1015,7 +1015,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 
 		expect(statusRegion?.textContent).toBe("Copied Full Name.");
 		expect(document.activeElement).toBe(copyBtn);
-		expect(copyBtn?.innerHTML).toContain("text-[var(--color-success)]");
+		expect(copyBtn?.innerHTML).toContain("text-ok");
 		expect(copyBtn?.innerHTML).not.toContain("text-success");
 	});
 
