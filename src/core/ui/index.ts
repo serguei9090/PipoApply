@@ -3,3 +3,4 @@ export {
 	getAtsPlatformLabel,
 	getFieldKindLabel,
 } from "./displayLabels";
+export { triggerBlobDownload } from "./downloadBlob";
