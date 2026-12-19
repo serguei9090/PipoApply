@@ -303,7 +303,13 @@ export function DashboardApp() {
 
 			<main className="flex-1 overflow-y-auto px-6 py-6">
 				<div
-					className={`mx-auto ${activeSection === "history" ? "max-w-[1200px]" : "max-w-[1040px]"}`}
+					className={`mx-auto ${
+						activeSection === "discovery"
+							? "max-w-[1280px]"
+							: activeSection === "history"
+								? "max-w-[1200px]"
+								: "max-w-[1040px]"
+					}`}
 				>
 					{activeSection !== "settings" ? (
 						<QuarantineBanner

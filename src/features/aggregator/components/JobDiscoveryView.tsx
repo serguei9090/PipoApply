@@ -1,14 +1,4 @@
-import {
-	Bookmark,
-	Compass,
-	ExternalLink,
-	ListPlus,
-	Plus,
-	RefreshCw,
-	Search,
-	Trash2,
-	X,
-} from "lucide-react";
+import { Compass, FileText, Plus, RefreshCw, RotateCcw, Search, Send, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import {
@@ -20,11 +10,14 @@ import {
 	Select,
 	Switch,
 	Toast,
+	type ToastAction,
+	type ToastVariant,
 	ToggleChip,
 } from "../../../components/ui";
 import {
 	type AggregatorCache,
 	type AggregatorConfig,
+	type CandidateProfile,
 	DEFAULT_AGGREGATOR_CACHE,
 	DEFAULT_AGGREGATOR_CONFIG,
 	type DiscoveredJob,
@@ -32,10 +25,15 @@ import {
 	type SavedSearchProfile,
 	type WatchlistPlatform,
 } from "../../../core/schema";
-import { localStore } from "../../../core/storage";
+import { STORAGE_KEYS, localStore } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
-import { filterDiscoveredJobs } from "../utils/jobPipeline";
+import {
+	computeResumeVariantHash,
+	filterDiscoveredJobs,
+	rescoreCachedJobs,
+} from "../utils/jobPipeline";
 import { CountrySelect } from "./CountrySelect";
+import { JobInspectorPane } from "./JobInspectorPane";
 
 function getScoreVariant(score: number | null): "success" | "warning" | "neutral" {
 	if (score === null) return "neutral";
@@ -51,16 +49,34 @@ function parseCsvTerms(raw: string): string[] {
 		.filter(Boolean);
 }
 
+function isDesktopViewport(): boolean {
+	if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+		return true;
+	}
+	return window.matchMedia("(min-width: 1024px)").matches;
+}
+
+interface ToastState {
+	message: string;
+	variant: ToastVariant;
+	durationMs?: number;
+	action?: ToastAction;
+}
+
 export function JobDiscoveryView() {
 	const [config, setConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
 	const [cache, setCache] = useState<AggregatorCache>(DEFAULT_AGGREGATOR_CACHE);
+	const [profile, setProfile] = useState<CandidateProfile | null>(null);
 	const [historyUrls, setHistoryUrls] = useState<Set<string>>(new Set());
 	const [queuedUrls, setQueuedUrls] = useState<Set<string>>(new Set());
 	const [refreshing, setRefreshing] = useState(false);
-	const [toast, setToast] = useState<{
-		message: string;
-		variant: "success" | "info" | "warning" | "danger";
-	} | null>(null);
+	const [toast, setToast] = useState<ToastState | null>(null);
+
+	// Split-pane selection & batch state
+	const [selectedJobKey, setSelectedJobKey] = useState<string | null>(null);
+	const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+	const [selectedJobKeys, setSelectedJobKeys] = useState<Set<string>>(new Set());
+	const [showHidden, setShowHidden] = useState(false);
 
 	// Live filter state
 	const [searchText, setSearchText] = useState("");
@@ -90,38 +106,134 @@ export function JobDiscoveryView() {
 	const newSearchPanelId = `${idPrefix}-new-search-panel`;
 	const filterInputId = `${idPrefix}-filter-input`;
 
+	const configRef = useRef<AggregatorConfig>(config);
+	configRef.current = config;
+
 	const jobHeadingRefs = useRef<Map<string, HTMLHeadingElement>>(new Map());
 	const emptyStateHeadingRef = useRef<HTMLHeadingElement | null>(null);
 	const pendingFocusTargetRef = useRef<{ type: "job"; jobKey: string } | { type: "empty" } | null>(
 		null,
 	);
 
+	const syncRescoreIfNeeded = useCallback(
+		async (cached: AggregatorCache, currentProfile: CandidateProfile | null) => {
+			if (cached.jobs.length === 0) return cached;
+			const activeVariant =
+				currentProfile?.variants.find((v) => v.id === currentProfile.activeVariantId) ??
+				currentProfile?.variants[0] ??
+				null;
+			const resumeVariant = activeVariant
+				? {
+						rawText: activeVariant.rawText,
+						skills: activeVariant.skills,
+						summary: activeVariant.summary,
+					}
+				: null;
+			const expectedHash = computeResumeVariantHash(resumeVariant);
+			if (cached.scoredResumeHash === expectedHash) {
+				return cached;
+			}
+			if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+				try {
+					await chrome.runtime.sendMessage({ type: "AGGREGATOR_RESCORE", force: false });
+					const updated = await localStore.getAggregatorCache();
+					setCache(updated);
+					return updated;
+				} catch {
+					// Fall back to local rescore below when background worker is unavailable.
+				}
+			}
+			const rescored = rescoreCachedJobs(cached, resumeVariant);
+			if (rescored.rescored) {
+				await localStore.setAggregatorCache(rescored.cache);
+				setCache(rescored.cache);
+				return rescored.cache;
+			}
+			return cached;
+		},
+		[],
+	);
+
 	const loadData = useCallback(async () => {
-		const [cfg, cached, history, queue] = await Promise.all([
+		const [cfg, cached, history, queue, loadedProfile] = await Promise.all([
 			localStore.getAggregatorConfig(),
 			localStore.getAggregatorCache(),
 			localStore.getHistory(),
 			localStore.getQueueState(),
+			localStore.getProfile(),
 		]);
 		setConfig(cfg);
 		setCache(cached);
+		setProfile(loadedProfile);
 		setHistoryUrls(new Set(history.entries.map((e) => normalizeCanonicalUrl(e.canonicalUrl))));
 		setQueuedUrls(new Set(queue.items.map((i) => normalizeCanonicalUrl(i.url))));
-	}, []);
+		await syncRescoreIfNeeded(cached, loadedProfile);
+	}, [syncRescoreIfNeeded]);
 
 	useEffect(() => {
 		void loadData();
 	}, [loadData]);
 
+	useEffect(() => {
+		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) return;
+		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+			if (areaName !== "local") return;
+			if (STORAGE_KEYS.profile in changes) {
+				void Promise.all([localStore.getProfile(), localStore.getAggregatorCache()]).then(
+					async ([nextProfile, latestCache]) => {
+						setProfile(nextProfile);
+						setCache(latestCache);
+						await syncRescoreIfNeeded(latestCache, nextProfile);
+					},
+				);
+			} else if (STORAGE_KEYS.aggregatorCache in changes) {
+				void localStore.getAggregatorCache().then(setCache);
+			}
+		};
+		chrome.storage.onChanged.addListener(listener);
+		return () => {
+			chrome.storage.onChanged.removeListener(listener);
+		};
+	}, [syncRescoreIfNeeded]);
+
+	useEffect(() => {
+		if (!mobileInspectorOpen) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				setMobileInspectorOpen(false);
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [mobileInspectorOpen]);
+
 	const saveConfig = useCallback(async (next: AggregatorConfig) => {
+		configRef.current = next;
 		setConfig(next);
 		await localStore.setAggregatorConfig(next);
 	}, []);
+
+	const activeVariant = useMemo(
+		() =>
+			profile?.variants.find((v) => v.id === profile.activeVariantId) ??
+			profile?.variants[0] ??
+			null,
+		[profile],
+	);
 
 	const activeProfile = useMemo(
 		() => config.savedSearches.find((s) => s.id === config.activeSearchId) ?? null,
 		[config.savedSearches, config.activeSearchId],
 	);
+
+	const dismissedSet = useMemo(() => new Set(config.dismissedJobKeys), [config.dismissedJobKeys]);
+
+	const hiddenCount = useMemo(
+		() => cache.jobs.filter((job) => dismissedSet.has(job.jobKey)).length,
+		[cache.jobs, dismissedSet],
+	);
+
+	const visiblePoolCount = showHidden ? cache.jobs.length : cache.jobs.length - hiddenCount;
 
 	const filteredJobs = useMemo(
 		() =>
@@ -134,6 +246,8 @@ export function JobDiscoveryView() {
 				hideApplied,
 				historyUrls,
 				queuedUrls,
+				dismissedJobKeys: dismissedSet,
+				showHidden,
 			}),
 		[
 			cache.jobs,
@@ -146,8 +260,39 @@ export function JobDiscoveryView() {
 			hideApplied,
 			historyUrls,
 			queuedUrls,
+			dismissedSet,
+			showHidden,
 		],
 	);
+
+	const selectedJob = useMemo(() => {
+		if (filteredJobs.length === 0) return null;
+		return filteredJobs.find((j) => j.jobKey === selectedJobKey) ?? filteredJobs[0] ?? null;
+	}, [filteredJobs, selectedJobKey]);
+
+	const selectedVisibleJobs = useMemo(
+		() => filteredJobs.filter((j) => selectedJobKeys.has(j.jobKey)),
+		[filteredJobs, selectedJobKeys],
+	);
+
+	const handleSelectRow = (job: DiscoveredJob) => {
+		setSelectedJobKey(job.jobKey);
+		if (!isDesktopViewport()) {
+			setMobileInspectorOpen(true);
+		}
+	};
+
+	const handleToggleCheckbox = (jobKey: string) => {
+		setSelectedJobKeys((prev) => {
+			const next = new Set(prev);
+			if (next.has(jobKey)) {
+				next.delete(jobKey);
+			} else {
+				next.add(jobKey);
+			}
+			return next;
+		});
+	};
 
 	const handleRefresh = async (force: boolean) => {
 		setRefreshing(true);
@@ -226,7 +371,7 @@ export function JobDiscoveryView() {
 	const handleCreateSearch = async () => {
 		const name = newSearchName.trim();
 		if (!name) return;
-		const profile: SavedSearchProfile = {
+		const profileItem: SavedSearchProfile = {
 			id: `search-${Date.now()}`,
 			name,
 			keywords: parseCsvTerms(newSearchKeywords),
@@ -237,8 +382,8 @@ export function JobDiscoveryView() {
 		};
 		await saveConfig({
 			...config,
-			savedSearches: [...config.savedSearches, profile],
-			activeSearchId: profile.id,
+			savedSearches: [...config.savedSearches, profileItem],
+			activeSearchId: profileItem.id,
 		});
 		setNewSearchName("");
 		setNewSearchKeywords("");
@@ -265,9 +410,32 @@ export function JobDiscoveryView() {
 				type: "QUEUE_ADD_URLS",
 				urls: [job.url],
 			});
-			setQueuedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
-			setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
 		}
+		setQueuedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+		setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
+	};
+
+	const handleBatchSendToQueue = async () => {
+		if (selectedVisibleJobs.length === 0) return;
+		const urls = selectedVisibleJobs.map((j) => j.url);
+		if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+			await chrome.runtime.sendMessage({
+				type: "QUEUE_ADD_URLS",
+				urls,
+			});
+		}
+		setQueuedUrls((prev) => {
+			const next = new Set(prev);
+			for (const url of urls) {
+				next.add(normalizeCanonicalUrl(url));
+			}
+			return next;
+		});
+		setSelectedJobKeys(new Set());
+		setToast({
+			message: `Sent ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
+			variant: "success",
+		});
 	};
 
 	const handleSaveJob = async (job: DiscoveredJob) => {
@@ -281,35 +449,84 @@ export function JobDiscoveryView() {
 					atsPlatform: job.atsPlatform,
 					status: "saved",
 					matchScore: job.matchScore ?? undefined,
-					jobDescription: job.snippet,
+					jobDescription: job.description || job.snippet,
 				},
 			});
-			setHistoryUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
-			setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
 		}
+		setHistoryUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+		setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
+	};
+
+	const handleRestoreJobs = useCallback(
+		async (jobKeys: string[], label?: string) => {
+			const keysToRestore = new Set(jobKeys);
+			const latest = configRef.current;
+			const nextDismissed = latest.dismissedJobKeys.filter((key) => !keysToRestore.has(key));
+			await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
+			if (jobKeys.length === 1 && jobKeys[0]) {
+				setSelectedJobKey(jobKeys[0]);
+			}
+			setToast({
+				message:
+					jobKeys.length === 1 && label
+						? `Restored "${label}".`
+						: `Restored ${jobKeys.length} job${jobKeys.length === 1 ? "" : "s"}.`,
+				variant: "success",
+			});
+		},
+		[saveConfig],
+	);
+
+	const handleDismissJobs = async (jobsToDismiss: DiscoveredJob[]) => {
+		if (jobsToDismiss.length === 0) return;
+		const dismissKeys = jobsToDismiss.map((j) => j.jobKey);
+		const dismissKeySet = new Set(dismissKeys);
+
+		if (jobsToDismiss.length === 1 && jobsToDismiss[0]) {
+			const currentIndex = filteredJobs.findIndex((j) => j.jobKey === jobsToDismiss[0]?.jobKey);
+			const nextJob =
+				currentIndex >= 0
+					? (filteredJobs[currentIndex + 1] ?? filteredJobs[currentIndex - 1] ?? null)
+					: null;
+			pendingFocusTargetRef.current = nextJob
+				? { type: "job", jobKey: nextJob.jobKey }
+				: { type: "empty" };
+		} else {
+			const nextRemaining = filteredJobs.find((j) => !dismissKeySet.has(j.jobKey)) ?? null;
+			pendingFocusTargetRef.current = nextRemaining
+				? { type: "job", jobKey: nextRemaining.jobKey }
+				: { type: "empty" };
+		}
+
+		const latest = configRef.current;
+		const nextDismissed = Array.from(new Set([...latest.dismissedJobKeys, ...dismissKeys]));
+		await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
+
+		setSelectedJobKeys((prev) => {
+			const next = new Set(prev);
+			for (const key of dismissKeys) next.delete(key);
+			return next;
+		});
+		setMobileInspectorOpen(false);
+
+		const singleJob = jobsToDismiss.length === 1 ? jobsToDismiss[0] : null;
+		setToast({
+			message: singleJob
+				? `Dismissed "${singleJob.title}".`
+				: `Dismissed ${jobsToDismiss.length} jobs.`,
+			variant: "info",
+			durationMs: 5000,
+			action: {
+				label: "Undo",
+				onClick: () => {
+					void handleRestoreJobs(dismissKeys, singleJob?.title);
+				},
+			},
+		});
 	};
 
 	const handleDismissJob = async (job: DiscoveredJob) => {
-		const currentIndex = filteredJobs.findIndex((j) => j.jobKey === job.jobKey);
-		const nextJob =
-			currentIndex >= 0
-				? (filteredJobs[currentIndex + 1] ?? filteredJobs[currentIndex - 1] ?? null)
-				: null;
-		pendingFocusTargetRef.current = nextJob
-			? { type: "job", jobKey: nextJob.jobKey }
-			: { type: "empty" };
-
-		const nextDismissed = Array.from(new Set([...config.dismissedJobKeys, job.jobKey]));
-		const nextCache: AggregatorCache = {
-			...cache,
-			jobs: cache.jobs.filter((j) => j.jobKey !== job.jobKey),
-		};
-		await Promise.all([
-			saveConfig({ ...config, dismissedJobKeys: nextDismissed }),
-			localStore.setAggregatorCache(nextCache),
-		]);
-		setCache(nextCache);
-		setToast({ message: `Dismissed "${job.title}".`, variant: "info" });
+		await handleDismissJobs([job]);
 	};
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: focus transfer runs when filteredJobs updates after dismissal
@@ -324,8 +541,22 @@ export function JobDiscoveryView() {
 		}
 	}, [filteredJobs]);
 
+	const emptyTitle =
+		cache.jobs.length === 0
+			? "No jobs fetched yet"
+			: !showHidden && visiblePoolCount === 0 && hiddenCount > 0
+				? "All cached jobs are hidden"
+				: "No jobs match your filters";
+
+	const emptyDescription =
+		cache.jobs.length === 0
+			? "Click Refresh Jobs to pull openings from your watchlist and public remote boards."
+			: !showHidden && visiblePoolCount === 0 && hiddenCount > 0
+				? "Toggle Show Hidden to review or restore previously dismissed roles."
+				: "Try loosening your search profile, minimum score, or live filter chips.";
+
 	return (
-		<div className="space-y-5">
+		<div className="space-y-4">
 			<PageHeader
 				title="Job Discovery"
 				subtitle="Local, zero-key job discovery from your ATS company watchlist and public boards, scored against your active resume."
@@ -362,7 +593,13 @@ export function JobDiscoveryView() {
 			/>
 
 			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+				<Toast
+					message={toast.message}
+					variant={toast.variant}
+					durationMs={toast.durationMs}
+					action={toast.action}
+					onDismiss={() => setToast(null)}
+				/>
 			) : null}
 
 			{showSourcesPanel ? (
@@ -512,11 +749,20 @@ export function JobDiscoveryView() {
 							New Search
 						</Button>
 					</div>
-					{cache.updatedAt ? (
-						<span className="text-[11px] text-ink-muted">
-							Last updated {new Date(cache.updatedAt).toLocaleString()}
-						</span>
-					) : null}
+
+					<div className="flex flex-wrap items-center gap-3">
+						{activeVariant ? (
+							<span className="inline-flex items-center gap-1.5 rounded-full border border-brand/25 bg-brand-soft px-2.5 py-0.5 text-xs font-medium text-brand">
+								<FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+								<span>Active Resume: {activeVariant.name}</span>
+							</span>
+						) : null}
+						<Switch
+							label={`Show Hidden (${hiddenCount})`}
+							checked={showHidden}
+							onChange={setShowHidden}
+						/>
+					</div>
 				</div>
 
 				{showNewSearch ? (
@@ -566,7 +812,7 @@ export function JobDiscoveryView() {
 				) : null}
 
 				<div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-					<div className="relative min-w-[200px] flex-1">
+					<div className="relative min-w-0 flex-1 sm:min-w-[200px]">
 						<label htmlFor={filterInputId} className="sr-only">
 							Filter jobs by title, company, or skills
 						</label>
@@ -610,130 +856,219 @@ export function JobDiscoveryView() {
 						<option value="40">40%+ Match</option>
 						<option value="60">60%+ Match</option>
 						<option value="75">75%+ Match</option>
+						<option value="85">85%+ Match</option>
 					</select>
 					<Switch label="Remote" checked={remoteOnly} onChange={setRemoteOnly} />
 					<Switch label="Hide Applied" checked={hideApplied} onChange={setHideApplied} />
 				</div>
 			</Card>
 
-			{cache.jobs.length > 0 ? (
-				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for filtered job count
-				<p role="status" aria-live="polite" aria-atomic="true" className="text-xs text-ink-muted">
-					Showing {filteredJobs.length} of {cache.jobs.length} cached jobs
-				</p>
-			) : null}
-
 			{filteredJobs.length === 0 ? (
 				<EmptyState
 					headingRef={emptyStateHeadingRef}
 					icon={<Compass className="h-6 w-6" aria-hidden="true" />}
-					title={cache.jobs.length === 0 ? "No jobs fetched yet" : "No jobs match your filters"}
-					description={
-						cache.jobs.length === 0
-							? "Click Refresh Jobs to pull openings from your watchlist and public remote boards."
-							: "Try loosening your search profile, minimum score, or live filter chips."
-					}
+					title={emptyTitle}
+					description={emptyDescription}
 					action={
 						cache.jobs.length === 0 ? (
 							<Button variant="primary" size="sm" onClick={() => void handleRefresh(false)}>
 								Refresh Jobs
 							</Button>
+						) : !showHidden && visiblePoolCount === 0 && hiddenCount > 0 ? (
+							<Button variant="secondary" size="sm" onClick={() => setShowHidden(true)}>
+								Show Hidden ({hiddenCount})
+							</Button>
 						) : undefined
 					}
 				/>
 			) : (
-				<div className="space-y-2.5">
-					{filteredJobs.map((job) => {
-						const canonical = normalizeCanonicalUrl(job.url);
-						const isQueued = queuedUrls.has(canonical);
-						const isSaved = historyUrls.has(canonical);
-						return (
-							<Card key={job.jobKey} padding="sm">
-								<div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-									<div className="min-w-0 flex-1 space-y-1">
-										<div className="flex flex-wrap items-center gap-1.5">
-											<h3
-												ref={(el) => {
-													if (el) {
-														jobHeadingRefs.current.set(job.jobKey, el);
-													} else {
-														jobHeadingRefs.current.delete(job.jobKey);
-													}
-												}}
-												tabIndex={-1}
-												className="rounded text-sm font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-											>
-												{job.title}
-											</h3>
-											<Badge variant={getScoreVariant(job.matchScore)}>
-												{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
-											</Badge>
-											<Badge variant="neutral">{job.source.toUpperCase()}</Badge>
-											{job.remote ? <Badge variant="primary">Remote</Badge> : null}
-										</div>
-										<p className="text-xs text-ink-secondary">
-											{job.company}
-											{job.location ? ` · ${job.location}` : ""}
-										</p>
-										{job.snippet ? (
-											<p className="line-clamp-2 text-xs text-ink-muted">{job.snippet}</p>
-										) : null}
-										{job.matchedKeywords.length > 0 ? (
-											<div className="flex flex-wrap gap-1 pt-0.5">
-												{job.matchedKeywords.slice(0, 6).map((kw) => (
-													<span
-														key={`${job.jobKey}-${kw}`}
-														className="rounded-full bg-[var(--color-success-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-success)]"
-													>
-														{kw}
-													</span>
-												))}
+				<div className="flex flex-col items-start gap-4 lg:flex-row">
+					<div className="relative flex w-full flex-col gap-2.5 lg:w-[42%]">
+						<div className="flex items-center justify-between px-0.5">
+							{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for filtered job count */}
+							<p
+								role="status"
+								aria-live="polite"
+								aria-atomic="true"
+								className="text-xs text-ink-muted"
+							>
+								Showing {filteredJobs.length} of {visiblePoolCount} cached jobs
+							</p>
+							<span className="text-[11px] font-medium text-ink-muted">Sorted by Match Score</span>
+						</div>
+
+						<div className={`space-y-2 ${selectedVisibleJobs.length > 0 ? "pb-16" : ""}`}>
+							{filteredJobs.map((job) => {
+								const canonical = normalizeCanonicalUrl(job.url);
+								const isQueued = queuedUrls.has(canonical);
+								const isSaved = historyUrls.has(canonical);
+								const isDismissed = dismissedSet.has(job.jobKey);
+								const isSelected = selectedJob?.jobKey === job.jobKey;
+								const isChecked = selectedJobKeys.has(job.jobKey);
+								const hasKeywords =
+									job.matchedKeywords.length > 0 || job.missingKeywords.length > 0;
+
+								return (
+									<div
+										key={job.jobKey}
+										className={`rounded-[var(--radius-lg)] border p-3.5 shadow-[var(--shadow-sm)] transition-colors ${
+											isSelected
+												? "border-brand border-l-4 border-l-brand bg-brand-soft/60"
+												: "border-border bg-surface hover:bg-subtle/60"
+										}`}
+									>
+										<div className="flex items-start gap-2.5">
+											<input
+												type="checkbox"
+												aria-label={`Select ${job.title}`}
+												checked={isChecked}
+												onChange={() => handleToggleCheckbox(job.jobKey)}
+												className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-[var(--color-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+											/>
+											<div className="min-w-0 flex-1">
+												<button
+													type="button"
+													aria-current={isSelected ? "true" : undefined}
+													onClick={() => handleSelectRow(job)}
+													className="block w-full text-left cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+												>
+													<div className="flex items-start justify-between gap-2">
+														<h3
+															ref={(el) => {
+																if (el) {
+																	jobHeadingRefs.current.set(job.jobKey, el);
+																} else {
+																	jobHeadingRefs.current.delete(job.jobKey);
+																}
+															}}
+															tabIndex={-1}
+															className="truncate rounded text-sm font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+														>
+															{job.title}
+														</h3>
+														<Badge variant={getScoreVariant(job.matchScore)} className="shrink-0">
+															{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
+														</Badge>
+													</div>
+
+													<p className="mt-0.5 truncate text-xs text-ink-secondary">
+														{job.company}
+														{job.location ? ` · ${job.location}` : ""}
+													</p>
+												</button>
+
+												<div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+													<div className="flex flex-wrap items-center gap-1.5">
+														<span className="text-[11px] font-medium text-ink-muted">
+															{hasKeywords
+																? `${job.matchedKeywords.length} matched · ${job.missingKeywords.length} missing`
+																: "Unscored"}
+														</span>
+														{isQueued ? <Badge variant="primary">Queued</Badge> : null}
+														{isSaved ? <Badge variant="success">Saved</Badge> : null}
+														{isDismissed ? <Badge variant="warning">Hidden</Badge> : null}
+													</div>
+
+													<div className="flex items-center gap-1.5">
+														{isDismissed ? (
+															<Button
+																variant="secondary"
+																size="xs"
+																leftIcon={<RotateCcw className="h-3 w-3" aria-hidden="true" />}
+																onClick={() => void handleRestoreJobs([job.jobKey], job.title)}
+															>
+																Restore
+															</Button>
+														) : null}
+														<span className="rounded bg-subtle px-1.5 py-0.5 text-[10px] font-semibold uppercase text-ink-muted">
+															{job.source.toUpperCase()}
+														</span>
+													</div>
+												</div>
 											</div>
-										) : null}
+										</div>
 									</div>
-									<div className="flex shrink-0 flex-wrap items-center gap-1.5">
-										<Button
-											variant="primary"
-											size="sm"
-											disabled={isQueued}
-											leftIcon={<ListPlus className="h-3.5 w-3.5" />}
-											onClick={() => void handleSendToQueue(job)}
-										>
-											{isQueued ? "Queued" : "Send to Queue"}
-										</Button>
-										<Button
-											variant="secondary"
-											size="sm"
-											disabled={isSaved}
-											leftIcon={<Bookmark className="h-3.5 w-3.5" />}
-											onClick={() => void handleSaveJob(job)}
-										>
-											{isSaved ? "Saved" : "Save"}
-										</Button>
-										<a
-											href={job.url}
-											target="_blank"
-											rel="noreferrer"
-											className="inline-flex h-8 items-center gap-1 rounded-[var(--radius-md)] border border-border px-2.5 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink"
-										>
-											<ExternalLink className="h-3.5 w-3.5" />
-											Open
-										</a>
-										<Button
-											variant="ghost"
-											size="sm"
-											aria-label={`Dismiss ${job.title}`}
-											onClick={() => void handleDismissJob(job)}
-										>
-											<X className="h-3.5 w-3.5" aria-hidden="true" />
-										</Button>
-									</div>
+								);
+							})}
+						</div>
+
+						{selectedVisibleJobs.length > 0 ? (
+							<section
+								aria-label="Batch actions"
+								className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-border-strong bg-surface px-3.5 py-2.5 shadow-[var(--shadow-md)]"
+							>
+								<span className="text-xs font-semibold text-ink">
+									{selectedVisibleJobs.length} selected
+								</span>
+								<div className="flex items-center gap-1.5">
+									<Button
+										variant="primary"
+										size="sm"
+										leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
+										onClick={() => void handleBatchSendToQueue()}
+									>
+										Send {selectedVisibleJobs.length} to Queue
+									</Button>
+									<Button
+										variant="secondary"
+										size="sm"
+										onClick={() => void handleDismissJobs(selectedVisibleJobs)}
+									>
+										Dismiss
+									</Button>
+									<Button variant="ghost" size="sm" onClick={() => setSelectedJobKeys(new Set())}>
+										Clear
+									</Button>
 								</div>
-							</Card>
-						);
-					})}
+							</section>
+						) : null}
+					</div>
+
+					{selectedJob ? (
+						<div className="hidden w-full lg:sticky lg:top-6 lg:block lg:w-[58%]">
+							<JobInspectorPane
+								job={selectedJob}
+								activeResumeName={activeVariant?.name ?? null}
+								isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+								isSaved={historyUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+								isDismissed={dismissedSet.has(selectedJob.jobKey)}
+								onSendToQueue={(job) => void handleSendToQueue(job)}
+								onSave={(job) => void handleSaveJob(job)}
+								onDismiss={(job) => void handleDismissJob(job)}
+								onRestore={(job) => void handleRestoreJobs([job.jobKey], job.title)}
+							/>
+						</div>
+					) : null}
 				</div>
 			)}
+
+			{mobileInspectorOpen && selectedJob ? (
+				<dialog
+					open
+					aria-modal="true"
+					aria-label={`Job details for ${selectedJob.title}`}
+					className="fixed inset-0 z-40 m-0 flex h-full w-full max-w-none justify-end border-0 bg-black/40 p-0 lg:hidden"
+					onCancel={(e) => {
+						e.preventDefault();
+						setMobileInspectorOpen(false);
+					}}
+				>
+					<div className="h-full w-full max-w-lg overflow-y-auto bg-canvas p-4 shadow-[var(--shadow-overlay)]">
+						<JobInspectorPane
+							job={selectedJob}
+							activeResumeName={activeVariant?.name ?? null}
+							isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+							isSaved={historyUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+							isDismissed={dismissedSet.has(selectedJob.jobKey)}
+							onSendToQueue={(job) => void handleSendToQueue(job)}
+							onSave={(job) => void handleSaveJob(job)}
+							onDismiss={(job) => void handleDismissJob(job)}
+							onRestore={(job) => void handleRestoreJobs([job.jobKey], job.title)}
+							onCloseMobile={() => setMobileInspectorOpen(false)}
+						/>
+					</div>
+				</dialog>
+			) : null}
 
 			<ConfirmDialog
 				open={pendingDeleteSearch !== null}

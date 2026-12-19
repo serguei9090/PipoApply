@@ -60,8 +60,8 @@ import type {
 	FrameScanSummary,
 	GateSeverity,
 } from "../core/schema";
-import { blobVault, localStore } from "../core/storage";
-import { runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
+import { STORAGE_KEYS, blobVault, localStore } from "../core/storage";
+import { rescoreCachedJobs, runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
 import {
 	buildRoleFingerprint,
 	extractJobKey,
@@ -1232,12 +1232,18 @@ export async function handleAggregatorRefresh(force = false) {
 		localStore.getProfile(),
 	]);
 	const activeVariant =
-		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0];
-	const resumeText = activeVariant?.rawText ?? "";
+		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
+	const resumeVariant = activeVariant
+		? {
+				rawText: activeVariant.rawText,
+				skills: activeVariant.skills,
+				summary: activeVariant.summary,
+			}
+		: null;
 	const result = await runAggregatorRefresh({
 		config,
 		cache,
-		resumeText,
+		resumeVariant,
 		force,
 	});
 	await localStore.setAggregatorCache(result.cache);
@@ -1251,6 +1257,41 @@ export async function handleAggregatorRefresh(force = false) {
 		updatedAt: result.cache.updatedAt,
 	};
 }
+
+export async function handleAggregatorRescore(force = false) {
+	const [cache, profile] = await Promise.all([
+		localStore.getAggregatorCache(),
+		localStore.getProfile(),
+	]);
+	const activeVariant =
+		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
+	const resumeVariant = activeVariant
+		? {
+				rawText: activeVariant.rawText,
+				skills: activeVariant.skills,
+				summary: activeVariant.summary,
+			}
+		: null;
+	const result = rescoreCachedJobs(cache, resumeVariant, { force });
+	if (result.rescored) {
+		await localStore.setAggregatorCache(result.cache);
+	}
+	return {
+		ok: true,
+		rescored: result.rescored,
+		rescoredCount: result.rescoredCount,
+		jobCount: result.cache.jobs.length,
+		scoredResumeHash: result.cache.scoredResumeHash,
+	};
+}
+
+chrome.storage?.onChanged?.addListener((changes, areaName) => {
+	if (areaName === "local" && STORAGE_KEYS.profile in changes) {
+		void handleAggregatorRescore(false).catch(() => {
+			// Ignore background rescore errors during storage churn.
+		});
+	}
+});
 
 chrome.alarms?.onAlarm?.addListener((alarm) => {
 	if (alarm.name === QUEUE_ALARM_NAME || alarm.name === QUEUE_TIMEOUT_ALARM_NAME) {
@@ -1625,6 +1666,10 @@ export function handleBackgroundMessage(
 				}
 				case "AGGREGATOR_REFRESH": {
 					sendResponse(await handleAggregatorRefresh(Boolean(message.force)));
+					break;
+				}
+				case "AGGREGATOR_RESCORE": {
+					sendResponse(await handleAggregatorRescore(Boolean(message.force)));
 					break;
 				}
 				case "SCAN_RESULT": {
