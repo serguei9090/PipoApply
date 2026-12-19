@@ -13,7 +13,7 @@ Pure domain calculations for candidate profile readiness and completeness. Evalu
 - `profileStrength.ts:calculateProfileStrength(profile)` — Deterministic scorer returning a `ProfileStrengthResult` for the given `CandidateProfile`.
 - `fillReadiness.ts:PROFILE_INCOMPLETE_NOTICE` — Canonical user-facing status notice shown when `canFillPage` is `false`.
 - `fillReadiness.ts:GateReadinessInput`, `fillReadiness.ts:GateReadiness`, `fillReadiness.ts:FillReadinessInput`, `fillReadiness.ts:FillReadiness` — Interfaces for unified page-gate and profile-readiness evaluation.
-- `fillReadiness.ts:getGateReadiness(input)` — Resolves `effectiveSeverity`, `isBlockedByGate`, and canonical gate wording (`"Sign-In Required"`, `"CAPTCHA Verification Required"`, `"Verification & Sign-In Required"`, or `"Passive Security Check Detected"`).
+- `fillReadiness.ts:getGateReadiness(input)` — Resolves `effectiveSeverity`, `isBlockedByGate`, canonical `gateLabel` (`"Sign-In Required"`, `"CAPTCHA Verification Required"`, `"Verification & Sign-In Required"`, or `"Passive Security Check Detected"`), concise `overlayNotice`, screen-reader `liveAnnouncement`, and `sidePanelPausedHelper` copy.
 - `fillReadiness.ts:evaluateFillReadiness(input)` — Combines `getGateReadiness` with `calculateProfileStrength(profile).canFillPage` to compute `canFillProfile`, `canFill`, and `profileBlockedReason`.
 
 ## Invariants

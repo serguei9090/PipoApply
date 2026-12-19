@@ -54,7 +54,7 @@ export function Toast({ message, variant = "info", action, onDismiss, durationMs
 						<button
 							type="button"
 							onClick={action.onClick}
-							className="inline-flex min-h-6 shrink-0 items-center justify-center rounded border border-current/25 px-2 py-0.5 text-xs font-semibold hover:opacity-80 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+							className="inline-flex min-h-6 shrink-0 items-center justify-center rounded border border-current/25 px-2 py-0.5 text-xs font-semibold hover:bg-current/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 						>
 							{action.label}
 						</button>

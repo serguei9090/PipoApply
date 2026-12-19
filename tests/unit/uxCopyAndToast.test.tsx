@@ -253,6 +253,34 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 			root?.render(<Toast message="Scanning..." variant="info" onDismiss={() => {}} />);
 		});
 		expect(scheduledDelays).toEqual([3500, 3500]);
+
+		// Optional action button renders and invokes callback
+		let undone = 0;
+		await act(async () => {
+			root?.render(
+				<Toast
+					message='Dismissed "Senior Frontend Engineer".'
+					variant="info"
+					durationMs={5000}
+					action={{
+						label: "Undo",
+						onClick: () => {
+							undone += 1;
+						},
+					}}
+					onDismiss={() => {}}
+				/>,
+			);
+		});
+		const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(btn) => btn.textContent?.trim() === "Undo",
+		);
+		expect(undoBtn).toBeDefined();
+		await act(async () => {
+			undoBtn?.click();
+		});
+		expect(undone).toBe(1);
+		expect(scheduledDelays).toEqual([3500, 3500, 5000]);
 	});
 
 	it("renders an optional Toast action button with focus-visible ring, invokes onClick, and resets the timer when message or action changes", async () => {
