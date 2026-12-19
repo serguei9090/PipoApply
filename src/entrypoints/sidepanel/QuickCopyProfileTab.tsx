@@ -111,7 +111,25 @@ export function QuickCopyProfileTab({
 	if (!profile) {
 		return (
 			<Card padding="sm">
-				<p className="text-xs text-ink-muted">Loading profile...</p>
+				{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies */}
+				<div role="status" aria-label="Loading profile" className="space-y-2.5">
+					<span className="sr-only">Loading profile...</span>
+					<div className="h-4 w-28 animate-pulse rounded-[var(--radius-sm)] bg-subtle" />
+					<div className="space-y-2">
+						{["row-1", "row-2", "row-3", "row-4"].map((id) => (
+							<div
+								key={id}
+								className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] bg-subtle/60 px-2 py-2 animate-pulse"
+							>
+								<div className="flex-1 space-y-1.5">
+									<div className="h-2.5 w-16 rounded-[var(--radius-sm)] bg-border" />
+									<div className="h-3.5 w-36 rounded-[var(--radius-sm)] bg-border" />
+								</div>
+								<div className="h-4 w-4 shrink-0 rounded-[var(--radius-sm)] bg-border" />
+							</div>
+						))}
+					</div>
+				</div>
 			</Card>
 		);
 	}
@@ -251,11 +269,7 @@ export function QuickCopyProfileTab({
 					</p>
 				</div>
 				<span className="mt-1 shrink-0 text-ink-muted group-hover:text-brand">
-					{isCopied ? (
-						<Check className="h-3.5 w-3.5 text-[var(--color-success)]" />
-					) : (
-						<Copy className="h-3.5 w-3.5" />
-					)}
+					{isCopied ? <Check className="h-3.5 w-3.5 text-ok" /> : <Copy className="h-3.5 w-3.5" />}
 				</span>
 			</button>
 		);
@@ -408,7 +422,7 @@ export function QuickCopyProfileTab({
 									aria-label={`Copy skill ${skill}`}
 									rightIcon={
 										isCopied ? (
-											<Check className="h-3 w-3 text-[var(--color-success)]" />
+											<Check className="h-3 w-3 text-ok" />
 										) : (
 											<Copy className="h-2.5 w-2.5 text-ink-muted" />
 										)

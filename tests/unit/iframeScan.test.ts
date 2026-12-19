@@ -216,4 +216,471 @@ describe("iframe scan frameId preservation", () => {
 		expect(elected?.gateSeverity).toBe("advisory");
 		expect(elected?.gateReasons).toEqual(["recaptcha_invisible"]);
 	});
+
+	test("mergePushedScanResult preserves top-frame gate flags on child iframe updates and clears on frame 0 updates", () => {
+		const electedWithTopGate = makeSummary({
+			frameId: 42,
+			hasCaptcha: true,
+			hasLoginWall: false,
+			gateSeverity: "blocking",
+			gateReasons: ["recaptcha"],
+		});
+
+		const iframeMutation = makeSummary({
+			frameId: 42,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		});
+
+		const mergedIframe = mergePushedScanResult({
+			currentScan: electedWithTopGate,
+			activeTabId: 10,
+			incoming: iframeMutation,
+			senderTabId: 10,
+			senderFrameId: 42,
+		});
+		expect(mergedIframe?.hasCaptcha).toBe(true);
+		expect(mergedIframe?.gateSeverity).toBe("blocking");
+		expect(mergedIframe?.gateReasons).toEqual(["recaptcha"]);
+
+		const topFrameWithGate = makeSummary({
+			frameId: 0,
+			hasCaptcha: true,
+			gateSeverity: "blocking",
+			gateReasons: ["recaptcha"],
+		});
+		const topFrameCleared = makeSummary({
+			frameId: 0,
+			hasCaptcha: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		});
+		const mergedTop = mergePushedScanResult({
+			currentScan: topFrameWithGate,
+			activeTabId: 10,
+			incoming: topFrameCleared,
+			senderTabId: 10,
+			senderFrameId: 0,
+		});
+		expect(mergedTop?.hasCaptcha).toBe(false);
+		expect(mergedTop?.gateSeverity).toBe("none");
+		expect(mergedTop?.gateReasons).toEqual([]);
+	});
+});
+
+describe("centralized tab gate state, dynamic iframe injection, and shortcut blocking", () => {
+	function createMockSessionStorage() {
+		const store: Record<string, unknown> = {};
+		return {
+			store,
+			api: {
+				get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+					if (typeof keys === "string") return { [keys]: store[keys] };
+					if (Array.isArray(keys)) {
+						const out: Record<string, unknown> = {};
+						for (const k of keys) out[k] = store[k];
+						return out;
+					}
+					return { ...store };
+				},
+				set: async (items: Record<string, unknown>) => {
+					Object.assign(store, items);
+				},
+			},
+		};
+	}
+
+	test("handleScanTab injects content.js when frame 0 has fieldCount: 0, discovers child ATS iframe, persists merged gate state, and syncs SYNC_TAB_GATE_STATE", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		let injected = false;
+		let injectCallCount = 0;
+		const sentTabMessages: Array<{
+			tabId: number;
+			msg: Record<string, unknown>;
+			opts?: { frameId?: number };
+		}> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			scripting: {
+				executeScript: async (injection: { files?: string[]; func?: () => boolean }) => {
+					if (injection.files?.includes("content.js")) {
+						injectCallCount += 1;
+						injected = true;
+						return [];
+					}
+					return injected ? [{ frameId: 0 }, { frameId: 42 }] : [{ frameId: 0 }];
+				},
+			},
+			tabs: {
+				sendMessage: async (
+					tabId: number,
+					msg: Record<string, unknown>,
+					opts?: { frameId?: number },
+				) => {
+					sentTabMessages.push({ tabId, msg, opts });
+					if (msg.type === "SCAN_FRAME") {
+						if (opts?.frameId === 0) {
+							return {
+								type: "SCAN_RESULT",
+								summary: makeSummary({
+									frameId: 0,
+									atsPlatform: "custom",
+									company: "Host Corp",
+									role: "Staff Engineer",
+									fieldCount: 0,
+									requiredCount: 0,
+									hasCaptcha: true,
+									gateSeverity: "blocking",
+									gateReasons: ["recaptcha"],
+									fields: [],
+								}),
+							};
+						}
+						if (opts?.frameId === 42 && injected) {
+							return {
+								type: "SCAN_RESULT",
+								summary: makeSummary({
+									frameId: 42,
+									atsPlatform: "greenhouse",
+									company: "Greenhouse",
+									role: "Job Application",
+									fieldCount: 3,
+									requiredCount: 1,
+									hasCaptcha: false,
+									hasLoginWall: false,
+									gateSeverity: "none",
+									gateReasons: [],
+								}),
+							};
+						}
+					}
+					return { ok: true };
+				},
+				get: async () => ({ id: 77, url: "https://careers.hostcorp.com/apply", title: "Apply" }),
+			},
+			runtime: {
+				sendMessage: async () => ({ ok: true }),
+			},
+		};
+
+		try {
+			const { handleScanTab, ELECTED_FRAMES_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+			const result = await handleScanTab({ type: "SCAN_FRAME", tabId: 77 });
+			expect(injectCallCount).toBe(1);
+			expect(result.summary.frameId).toBe(42);
+			expect(result.summary.fieldCount).toBe(3);
+			expect(result.summary.hasCaptcha).toBe(true);
+			expect(result.summary.gateSeverity).toBe("blocking");
+			expect(result.summary.gateReasons).toEqual(["recaptcha"]);
+
+			const electedMap = session.store[ELECTED_FRAMES_KEY] as Record<
+				string,
+				{
+					frameId: number;
+					hasCaptcha: boolean;
+					hasLoginWall: boolean;
+					gateSeverity: string;
+					gateReasons: string[];
+					topFrameGate?: { hasCaptcha: boolean };
+				}
+			>;
+			expect(electedMap["77"]?.frameId).toBe(42);
+			expect(electedMap["77"]?.hasCaptcha).toBe(true);
+			expect(electedMap["77"]?.gateSeverity).toBe("blocking");
+			expect(electedMap["77"]?.gateReasons).toEqual(["recaptcha"]);
+			expect(electedMap["77"]?.topFrameGate?.hasCaptcha).toBe(true);
+
+			const syncMsg = sentTabMessages.find(
+				(entry) => entry.msg.type === "SYNC_TAB_GATE_STATE" && entry.opts?.frameId === 42,
+			);
+			expect(syncMsg?.msg).toMatchObject({
+				type: "SYNC_TAB_GATE_STATE",
+				tabId: 77,
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["recaptcha"],
+			});
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
+
+	test("handleScanTab runs re-injection at most once and preserves top-frame scan if executeScript throws", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		let injectAttempts = 0;
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			scripting: {
+				executeScript: async (injection: { files?: string[] }) => {
+					if (injection.files?.includes("content.js")) {
+						injectAttempts += 1;
+						throw new Error("Cannot access chrome:// URL");
+					}
+					return [{ frameId: 0 }];
+				},
+			},
+			tabs: {
+				sendMessage: async (_tabId: number, msg: Record<string, unknown>) => {
+					if (msg.type === "SCAN_FRAME") {
+						return {
+							type: "SCAN_RESULT",
+							summary: makeSummary({
+								frameId: 0,
+								atsPlatform: "custom",
+								company: "Host Corp",
+								role: "Careers",
+								fieldCount: 0,
+								requiredCount: 0,
+								hasCaptcha: true,
+								gateSeverity: "blocking",
+								gateReasons: ["recaptcha"],
+								fields: [],
+							}),
+						};
+					}
+					return { ok: true };
+				},
+				get: async () => ({ id: 78, url: "https://careers.hostcorp.com", title: "Careers" }),
+			},
+		};
+
+		try {
+			const { handleScanTab } = await import("../../src/entrypoints/background");
+			const result = await handleScanTab({ type: "SCAN_FRAME", tabId: 78 });
+			expect(injectAttempts).toBe(1);
+			expect(result.summary.company).toBe("Host Corp");
+			expect(result.summary.hasCaptcha).toBe(true);
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
+
+	test("background updates tab gate state on frame 0 and elected iframe SCAN_RESULT and blocks handleFillPageCommand when gated", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		const sentTabMessages: Array<{
+			tabId: number;
+			msg: Record<string, unknown>;
+			opts?: { frameId?: number };
+		}> = [];
+		const runtimeMessages: Array<Record<string, unknown>> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {
+				sendMessage: async (
+					tabId: number,
+					msg: Record<string, unknown>,
+					opts?: { frameId?: number },
+				) => {
+					sentTabMessages.push({ tabId, msg, opts });
+					return { ok: true };
+				},
+			},
+			runtime: {
+				sendMessage: async (msg: Record<string, unknown>) => {
+					runtimeMessages.push(msg);
+					return { ok: true };
+				},
+			},
+		};
+
+		const { localStore } = await import("../../src/core/storage");
+		const { CandidateProfileSchema } = await import("../../src/core/schema");
+		const origGetProfile = localStore.getProfile;
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Jane",
+					lastName: "Doe",
+					email: "jane@example.com",
+					phone: "555-0100",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+			});
+
+		try {
+			const { handleBackgroundMessage, handleFillPageCommand, ELECTED_FRAMES_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+
+			// Seed elected child iframe (frame 42) with no gate initially
+			session.store[ELECTED_FRAMES_KEY] = {
+				"81": {
+					frameId: 42,
+					url: "https://boards.greenhouse.io/embed/job_app",
+					company: "Acme",
+					role: "Engineer",
+					jobKey: "greenhouse:1",
+					atsPlatform: "greenhouse",
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+					topFrameGate: {
+						hasCaptcha: false,
+						hasLoginWall: false,
+						gateSeverity: "none",
+						gateReasons: [],
+					},
+					frameGate: {
+						hasCaptcha: false,
+						hasLoginWall: false,
+						gateSeverity: "none",
+						gateReasons: [],
+					},
+					updatedAt: Date.now(),
+				},
+			};
+
+			// 1. Frame 0 pushes SCAN_RESULT with active login wall -> updates stored gate & syncs to frame 42
+			await new Promise<void>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "SCAN_RESULT",
+						summary: makeSummary({
+							frameId: 0,
+							fieldCount: 0,
+							requiredCount: 0,
+							hasCaptcha: false,
+							hasLoginWall: true,
+							gateSeverity: "blocking",
+							gateReasons: ["login_wall"],
+							fields: [],
+						}),
+					},
+					{ tab: { id: 81, url: "https://careers.acme.com" } as chrome.tabs.Tab, frameId: 0 },
+					() => resolve(),
+				);
+			});
+
+			const electedAfterTopGate = (
+				session.store[ELECTED_FRAMES_KEY] as Record<
+					string,
+					{ hasLoginWall: boolean; gateSeverity: string }
+				>
+			)["81"];
+			expect(electedAfterTopGate?.hasLoginWall).toBe(true);
+			expect(electedAfterTopGate?.gateSeverity).toBe("blocking");
+			expect(sentTabMessages.at(-1)).toMatchObject({
+				tabId: 81,
+				opts: { frameId: 42 },
+				msg: {
+					type: "SYNC_TAB_GATE_STATE",
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["login_wall"],
+				},
+			});
+
+			// 2. Child iframe pushes a clean SCAN_RESULT mutation -> top-frame login wall stays preserved
+			await new Promise<void>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "SCAN_RESULT",
+						summary: makeSummary({
+							frameId: 42,
+							hasCaptcha: false,
+							hasLoginWall: false,
+							gateSeverity: "none",
+							gateReasons: [],
+						}),
+					},
+					{ tab: { id: 81, url: "https://careers.acme.com" } as chrome.tabs.Tab, frameId: 42 },
+					() => resolve(),
+				);
+			});
+
+			const electedAfterIframeMutation = (
+				session.store[ELECTED_FRAMES_KEY] as Record<string, { hasLoginWall: boolean }>
+			)["81"];
+			expect(electedAfterIframeMutation?.hasLoginWall).toBe(true);
+
+			// 3. Pressing fill-page shortcut is blocked before forwardToElectedFrame and emits FILL_COMPLETE
+			const fillCmdResult = await handleFillPageCommand({
+				id: 81,
+				url: "https://careers.acme.com",
+			} as chrome.tabs.Tab);
+			expect(fillCmdResult.ok).toBe(false);
+			expect(fillCmdResult.blocked).toBe(true);
+			expect(sentTabMessages.some((m) => m.msg.type === "FILL_FRAME")).toBe(false);
+			expect(runtimeMessages.at(-1)).toMatchObject({
+				type: "FILL_COMPLETE",
+				tabId: 81,
+				frameId: 42,
+				blockedByGate: true,
+				hasLoginWall: true,
+				completionStatus: "blocked_captcha",
+			});
+
+			// 4. Frame 0 clears the login wall -> stored gate clears and SYNC_TAB_GATE_STATE clears child iframe
+			await new Promise<void>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "SCAN_RESULT",
+						summary: makeSummary({
+							frameId: 0,
+							fieldCount: 0,
+							requiredCount: 0,
+							hasCaptcha: false,
+							hasLoginWall: false,
+							gateSeverity: "none",
+							gateReasons: [],
+							fields: [],
+						}),
+					},
+					{ tab: { id: 81, url: "https://careers.acme.com" } as chrome.tabs.Tab, frameId: 0 },
+					() => resolve(),
+				);
+			});
+
+			const electedAfterClear = (
+				session.store[ELECTED_FRAMES_KEY] as Record<string, { hasLoginWall: boolean }>
+			)["81"];
+			expect(electedAfterClear?.hasLoginWall).toBe(false);
+			expect(sentTabMessages.at(-1)).toMatchObject({
+				tabId: 81,
+				opts: { frameId: 42 },
+				msg: {
+					type: "SYNC_TAB_GATE_STATE",
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+				},
+			});
+		} finally {
+			localStore.getProfile = origGetProfile;
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
 });

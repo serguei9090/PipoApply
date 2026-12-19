@@ -2,8 +2,10 @@ import { expect, test } from "@playwright/test";
 import {
 	attachNeverSubmitGuard,
 	captureE2eEvidence,
+	getSubmitAttempts,
 	launchExtensionContext,
 	loadE2eEnv,
+	scanAndFillTab,
 	seedMockProfile,
 } from "./helpers/extensionFixture";
 
@@ -29,33 +31,24 @@ test.describe("Tier 2 E2E — Live ATS Pages (Never-Submit Guarded)", () => {
 		try {
 			await seedMockProfile(context, extensionId, env.email);
 
+			const extPage = await context.newPage();
+			await extPage.goto(`chrome-extension://${extensionId}/dashboard.html`, {
+				waitUntil: "domcontentloaded",
+			});
+
 			for (const target of targets) {
 				const page = await context.newPage();
 				const guard = await attachNeverSubmitGuard(page, { allowAuthPosts: true });
 				await page.goto(target.url, { waitUntil: "domcontentloaded" });
 				await page.waitForTimeout(2_000);
 
-				const hasCaptcha =
+				const hasDomCaptcha =
 					(await page
 						.locator('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"]')
 						.count()) > 0;
 				const hasPassword = (await page.locator('input[type="password"]').count()) > 0;
 
-				if (hasCaptcha) {
-					await captureE2eEvidence(page, `tier2-${target.name}-captcha`, {
-						suite: `tier2-${target.name}`,
-						fieldsDetected: 0,
-						filledCount: 0,
-						missingRequired: 0,
-						fillRate: 0,
-						gateStatus: "captcha_blocked",
-						blockedSubmits: guard.blockedRequests.length,
-					});
-					await page.close();
-					continue;
-				}
-
-				if (hasPassword && env.email && env.password) {
+				if (hasPassword && !hasDomCaptcha && env.email && env.password) {
 					const emailInput = page.locator('input[type="email"], input[name*="email" i]').first();
 					const passInput = page.locator('input[type="password"]').first();
 					if ((await emailInput.count()) > 0 && (await passInput.count()) > 0) {
@@ -64,25 +57,32 @@ test.describe("Tier 2 E2E — Live ATS Pages (Never-Submit Guarded)", () => {
 					}
 				}
 
-				const controlCount = await page.locator("input, select, textarea").count();
-				await captureE2eEvidence(page, `tier2-${target.name}`, {
+				const result = await scanAndFillTab(context, extensionId, page, { extPage });
+				const effectiveGateStatus =
+					hasDomCaptcha || result.fill.hasCaptcha || result.scan.summary.hasCaptcha
+						? "captcha_blocked"
+						: result.gateStatus;
+
+				const evidenceName =
+					effectiveGateStatus === "captcha_blocked"
+						? `tier2-${target.name}-captcha`
+						: `tier2-${target.name}`;
+
+				await captureE2eEvidence(page, evidenceName, {
 					suite: `tier2-${target.name}`,
-					fieldsDetected: controlCount,
-					filledCount: 0,
-					missingRequired: 0,
-					fillRate: 0,
-					gateStatus: hasPassword ? "login_wall" : "ready",
+					fieldsDetected: result.fieldsDetected,
+					filledCount: result.filledCount,
+					missingRequired: result.missingRequired,
+					fillRate: result.fillRate,
+					gateStatus: effectiveGateStatus,
 					blockedSubmits: guard.blockedRequests.length,
 				});
 
-				const submitAttempts = await page.evaluate(
-					() =>
-						(window as unknown as { __PIPO_E2E_SUBMIT_ATTEMPTS__?: string[] })
-							.__PIPO_E2E_SUBMIT_ATTEMPTS__ ?? [],
-				);
+				const submitAttempts = await getSubmitAttempts(page);
 				expect(submitAttempts).toHaveLength(0);
 				await page.close();
 			}
+			await extPage.close();
 		} finally {
 			await cleanup();
 		}
