@@ -671,6 +671,7 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 		} finally {
 			await localStore.clear();
 			Object.assign(globalThis, prevGlobals);
+			await localStore.clear();
 		}
 	});
 });
