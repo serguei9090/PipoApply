@@ -8,6 +8,7 @@ import type {
 	AggregatorCache,
 	AggregatorConfig,
 	DiscoveredJob,
+	JobSourceId,
 	SavedSearchProfile,
 	SourceFetchMeta,
 } from "../../../core/schema";
@@ -28,6 +29,61 @@ export const PAID_API_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 export const JOB_RETENTION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 export const MAX_CACHED_JOBS = 500;
 const MAX_SNIPPET_LENGTH = 280;
+
+const CANONICAL_SOURCE_ORDER: readonly JobSourceId[] = [
+	"greenhouse",
+	"lever",
+	"ashby",
+	"remotive",
+	"arbeitnow",
+	"themuse",
+	"adzuna",
+	"jsearch",
+];
+
+export const JOB_SOURCE_LABELS: Readonly<Record<JobSourceId, string>> = {
+	greenhouse: "Greenhouse",
+	lever: "Lever",
+	ashby: "Ashby",
+	remotive: "Remotive",
+	arbeitnow: "Arbeitnow",
+	themuse: "The Muse",
+	adzuna: "Adzuna",
+	jsearch: "JSearch",
+};
+
+export function getAvailableSourceOptions(
+	config: AggregatorConfig,
+	cachedJobs: readonly DiscoveredJob[],
+): Array<{ value: string; label: string }> {
+	const available = new Set<JobSourceId>();
+
+	for (const pub of config.enabledPublicSources) {
+		available.add(pub);
+	}
+	for (const company of config.watchlist) {
+		if (company.enabled) {
+			available.add(company.platform);
+		}
+	}
+	if (config.apiKeys.adzunaEnabled && config.apiKeys.adzunaAppId && config.apiKeys.adzunaAppKey) {
+		available.add("adzuna");
+	}
+	if (config.apiKeys.jsearchEnabled && config.apiKeys.jsearchApiKey) {
+		available.add("jsearch");
+	}
+	for (const job of cachedJobs) {
+		available.add(job.source);
+	}
+
+	const options: Array<{ value: string; label: string }> = [{ value: "all", label: "All Sources" }];
+	for (const src of CANONICAL_SOURCE_ORDER) {
+		if (available.has(src)) {
+			options.push({ value: src, label: JOB_SOURCE_LABELS[src] });
+		}
+	}
+	return options;
+}
 
 export function buildJobDedupKey(job: { url: string; company: string; title: string }): string {
 	const canonical = normalizeCanonicalUrl(job.url);

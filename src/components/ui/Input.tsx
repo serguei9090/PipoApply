@@ -1,6 +1,7 @@
-import { type InputHTMLAttributes, useId } from "react";
+import { type InputHTMLAttributes, type Ref, useId } from "react";
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
+	ref?: Ref<HTMLInputElement>;
 	label?: string;
 	hint?: string;
 	error?: string;
