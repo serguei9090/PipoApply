@@ -1,4 +1,11 @@
 import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	getParentOrHost,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
 import { formatTenantName, getDefaultCanonicalAliases, slugifyCompany } from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
@@ -344,7 +351,7 @@ function collectAncestorContext(element: Element | null | undefined): {
 		return { tokens, section, repeaterIndex };
 	}
 
-	let current: Element | null = element.parentElement;
+	let current: Element | null = getParentOrHost(element);
 	for (let depth = 0; depth < 8 && current; depth += 1) {
 		const aid = current.getAttribute("data-automation-id")?.trim() ?? "";
 		const id = current.getAttribute("id")?.trim() ?? "";
@@ -365,7 +372,7 @@ function collectAncestorContext(element: Element | null | undefined): {
 		if (aid === "workExperienceSection" || aid === "educationSection" || aid === "addressSection") {
 			break;
 		}
-		current = current.parentElement;
+		current = getParentOrHost(current);
 	}
 
 	return { tokens, section, repeaterIndex };
@@ -374,44 +381,48 @@ function collectAncestorContext(element: Element | null | undefined): {
 export const workdayAdapter: AtsAdapter = {
 	platform: "workday",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(doc.querySelector(WORKDAY_DOM_SELECTOR));
+		return Boolean(
+			scanContext
+				? querySelectorInRoots(scanContext.roots, WORKDAY_DOM_SELECTOR)
+				: queryDeepSelector(doc, WORKDAY_DOM_SELECTOR),
+		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 		const urlJobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const domJobId =
-			doc
-				.querySelector(
-					'[data-automation-id="requisitionId"], [data-automation-id="jobRequisitionId"]',
-				)
-				?.textContent?.trim() ?? "";
+			querySelectorInRoots(
+				ctx.roots,
+				'[data-automation-id="requisitionId"], [data-automation-id="jobRequisitionId"]',
+			)?.textContent?.trim() ?? "";
 		const jobId = urlJobId || domJobId;
 
 		const role =
-			doc
-				.querySelector(
-					'[data-automation-id="jobPostingHeader"], [data-automation-id="jobTitle"], h1',
-				)
-				?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(
+				ctx.roots,
+				'[data-automation-id="jobPostingHeader"], [data-automation-id="jobTitle"], h1',
+			)?.textContent?.trim() || fallback.role;
 
 		const company =
-			doc
-				.querySelector(
-					'[data-automation-id="companyName"], [data-automation-id="organizationName"]',
-				)
-				?.textContent?.trim() ||
+			querySelectorInRoots(
+				ctx.roots,
+				'[data-automation-id="companyName"], [data-automation-id="organizationName"]',
+			)?.textContent?.trim() ||
 			formatTenantName(tenant) ||
 			fallback.company;
 
 		const jobDescription =
-			extractJobDescriptionBySelectors(doc, WORKDAY_JD_SELECTORS, { minLength: 30 }) ||
-			fallback.jobDescription;
+			extractJobDescriptionBySelectors(doc, WORKDAY_JD_SELECTORS, {
+				minLength: 30,
+				scanContext: ctx,
+			}) || fallback.jobDescription;
 
 		return {
 			company,

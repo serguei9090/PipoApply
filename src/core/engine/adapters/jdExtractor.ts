@@ -1,3 +1,11 @@
+import {
+	type DeepDomScanContext,
+	MAX_SHADOW_DOM_DEPTH,
+	createDeepDomScanContext,
+	getOpenShadowRoot,
+	querySelectorAllInRoots,
+	querySelectorInRoots,
+} from "../domUtils";
 import { MAX_JOB_DESCRIPTION_CHARS } from "./types";
 
 const IGNORED_JD_TAGS = new Set([
@@ -91,10 +99,16 @@ export function extractCleanElementText(
 	if (!root || shouldSkipElement(root, true)) return "";
 
 	const parts: string[] = [];
-	const stack: Array<{ node: Node; isClose?: boolean }> = [];
+	const stack: Array<{ node: Node; isClose?: boolean; shadowDepth: number }> = [];
 
 	for (let child = root.lastChild; child !== null; child = child.previousSibling) {
-		stack.push({ node: child });
+		stack.push({ node: child, shadowDepth: 0 });
+	}
+	const rootShadow = getOpenShadowRoot(root);
+	if (rootShadow && MAX_SHADOW_DOM_DEPTH > 0) {
+		for (let child = rootShadow.lastChild; child !== null; child = child.previousSibling) {
+			stack.push({ node: child, shadowDepth: 1 });
+		}
 	}
 
 	while (stack.length > 0) {
@@ -106,7 +120,7 @@ export function extractCleanElementText(
 			continue;
 		}
 
-		const { node } = item;
+		const { node, shadowDepth } = item;
 		if (node.nodeType === 3 || node.nodeType === 4) {
 			const val = node.nodeValue;
 			if (val) {
@@ -125,10 +139,18 @@ export function extractCleanElementText(
 			const isBlock = BLOCK_TAGS.has(tag);
 			if (isBlock) {
 				parts.push("\n");
-				stack.push({ node, isClose: true });
+				stack.push({ node, isClose: true, shadowDepth });
 			}
 			for (let child = el.lastChild; child !== null; child = child.previousSibling) {
-				stack.push({ node: child });
+				stack.push({ node: child, shadowDepth });
+			}
+			if (shadowDepth < MAX_SHADOW_DOM_DEPTH) {
+				const shadow = getOpenShadowRoot(el);
+				if (shadow) {
+					for (let child = shadow.lastChild; child !== null; child = child.previousSibling) {
+						stack.push({ node: child, shadowDepth: shadowDepth + 1 });
+					}
+				}
 			}
 		}
 	}
@@ -140,6 +162,7 @@ export interface SelectorExtractionOptions {
 	minLength?: number;
 	combineMultiple?: boolean;
 	maxChars?: number;
+	scanContext?: DeepDomScanContext;
 }
 
 /**
@@ -154,11 +177,12 @@ export function extractJobDescriptionBySelectors(
 	const minLength = options.minLength ?? 40;
 	const maxChars = options.maxChars ?? MAX_JOB_DESCRIPTION_CHARS;
 	const combineMultiple = options.combineMultiple ?? false;
+	const roots = (options.scanContext ?? createDeepDomScanContext(doc)).roots;
 
 	for (const selector of selectors) {
 		try {
 			if (combineMultiple) {
-				const matches = Array.from(doc.querySelectorAll(selector));
+				const matches = querySelectorAllInRoots(roots, selector);
 				if (matches.length === 0) continue;
 				const chunks: string[] = [];
 				for (const el of matches) {
@@ -170,7 +194,7 @@ export function extractJobDescriptionBySelectors(
 					return combined;
 				}
 			} else {
-				const el = doc.querySelector(selector);
+				const el = querySelectorInRoots(roots, selector);
 				if (!el) continue;
 				const text = extractCleanElementText(el, maxChars);
 				if (text.length >= minLength) {

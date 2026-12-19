@@ -1,4 +1,10 @@
 import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
 import { getDefaultCanonicalAliases } from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
@@ -34,24 +40,28 @@ const LEVER_NAME_MAP: Record<string, CanonicalFieldKey> = {
 export const leverAdapter: AtsAdapter = {
 	platform: "lever",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
+		const selector =
+			'form.application-form[action*="lever"], .posting-headline, [data-qa="application-form"]';
 		return Boolean(
-			doc.querySelector(
-				'form.application-form[action*="lever"], .posting-headline, [data-qa="application-form"]',
-			),
+			scanContext
+				? querySelectorInRoots(scanContext.roots, selector)
+				: queryDeepSelector(doc, selector),
 		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const urlCompany = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 
 		const role =
-			doc.querySelector(".posting-headline h2, h1")?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(ctx.roots, ".posting-headline h2, h1")?.textContent?.trim() ||
+			fallback.role;
 		const company =
-			doc.querySelector(".main-header-logo img")?.getAttribute("alt")?.trim() ||
+			querySelectorInRoots(ctx.roots, ".main-header-logo img")?.getAttribute("alt")?.trim() ||
 			urlCompany ||
 			fallback.company;
 
@@ -59,8 +69,12 @@ export const leverAdapter: AtsAdapter = {
 			extractJobDescriptionBySelectors(doc, LEVER_JD_MULTI_SELECTORS, {
 				minLength: 30,
 				combineMultiple: true,
+				scanContext: ctx,
 			}) ||
-			extractJobDescriptionBySelectors(doc, LEVER_JD_SINGLE_SELECTORS, { minLength: 30 }) ||
+			extractJobDescriptionBySelectors(doc, LEVER_JD_SINGLE_SELECTORS, {
+				minLength: 30,
+				scanContext: ctx,
+			}) ||
 			fallback.jobDescription;
 
 		return {

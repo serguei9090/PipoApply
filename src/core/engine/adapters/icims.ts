@@ -1,5 +1,11 @@
 import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
 	BASE_ATS_FIELD_MAP,
 	formatTenantName,
 	getDefaultCanonicalAliases,
@@ -59,23 +65,33 @@ function normalizeIcimsCandidates(raw: string): string[] {
 export const icimsAdapter: AtsAdapter = {
 	platform: "icims",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(doc.querySelector(ICIMS_DOM_SELECTOR));
+		return Boolean(
+			scanContext
+				? querySelectorInRoots(scanContext.roots, ICIMS_DOM_SELECTOR)
+				: queryDeepSelector(doc, ICIMS_DOM_SELECTOR),
+		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
-			doc.querySelector("h1.iCIMS_Header, .iCIMS_JobHeaderTag h1, h1")?.textContent?.trim() ||
-			fallback.role;
+			querySelectorInRoots(
+				ctx.roots,
+				"h1.iCIMS_Header, .iCIMS_JobHeaderTag h1, h1",
+			)?.textContent?.trim() || fallback.role;
 
 		const company =
-			doc.querySelector(".iCIMS_CompanyName, .iCIMS_Anchor_Company")?.textContent?.trim() ||
+			querySelectorInRoots(
+				ctx.roots,
+				".iCIMS_CompanyName, .iCIMS_Anchor_Company",
+			)?.textContent?.trim() ||
 			(tenant ? formatTenantName(tenant, { stripPrefix: ICIMS_TENANT_PREFIX }) : "") ||
 			fallback.company;
 

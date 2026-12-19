@@ -15,6 +15,7 @@ import {
 	distillDom,
 	fillCombobox,
 	fillForm,
+	findElementByIdInRoot,
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isComboboxElement,
@@ -126,7 +127,7 @@ function resolveClickedRadioInput(target: HTMLElement): HTMLInputElement | null 
 	const label = target.closest("label");
 	if (label) {
 		if (label.htmlFor) {
-			const control = document.getElementById(label.htmlFor);
+			const control = findElementByIdInRoot(label, label.htmlFor, document);
 			if (control instanceof HTMLInputElement && control.type.toLowerCase() === "radio") {
 				return control;
 			}
@@ -734,18 +735,19 @@ export function initContentScript(): void {
 		if (inlineCombo) return inlineCombo;
 
 		const labelledByIds = listbox?.getAttribute("aria-labelledby")?.split(/\s+/).filter(Boolean);
-		if (labelledByIds && labelledByIds.length > 0) {
+		if (labelledByIds && labelledByIds.length > 0 && listbox) {
 			for (const lblId of labelledByIds) {
-				const labelEl = document.getElementById(lblId);
+				const labelEl = findElementByIdInRoot(listbox, lblId, document);
 				const forId = labelEl?.getAttribute("for");
 				if (forId) {
-					const target = document.getElementById(forId);
+					const target = findElementByIdInRoot(labelEl ?? listbox, forId, document);
 					if (target instanceof HTMLElement) return target;
 				}
 			}
 		}
 
-		return document.querySelector<HTMLElement>(
+		return queryDeepSelector<HTMLElement>(
+			document,
 			'[role="combobox"][aria-expanded="true"], button[aria-haspopup="listbox"][aria-expanded="true"]',
 		);
 	};
