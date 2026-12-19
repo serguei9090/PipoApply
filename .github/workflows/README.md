@@ -12,12 +12,13 @@ GitHub Actions automation for continuous integration, verifiable Chrome MV3 rele
   - `test` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run test` (`bun test tests/unit src`).
   - `build-extension` — Sets up Bun and Node.js `22`, installs dependencies with `bun install --frozen-lockfile`, and runs `bun run build:extension`.
   - `docs-check` — Sets up Bun and Node.js `22` and runs `bun run check:docs` (`node scripts/check-egm-docs.js`) to enforce EGM v0.2.0 documentation synchronization.
+  - `ci-gate` — Aggregator job (`if: always()`) depending on `biome-check`, `typecheck`, `test`, `build-extension`, and `docs-check`; exits `0` only when every upstream job finishes with `success` (failing on `failure`, `cancelled`, or `skipped`).
 - `release.yml` (`name: Release`) — Triggered on `push` of `v*` tags:
   - `build-and-package` (`timeout-minutes: 15`) — Sets up Node.js `22` (`actions/setup-node@v4`), validates semver tag format (`^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$`) against `package.json`, sets up Bun with `~/.bun/install/cache` caching (`actions/cache@v4`), installs dependencies with `bun install --frozen-lockfile`, runs `bun run check`, `bun run test`, `bun run lint`, `bun run check:docs`, and `bun run build:extension`, validates `dist/manifest.json` version parity, packages `dist/` into `pipoapply-v<version>-mv3.zip` with `pipoapply-v<version>-mv3.zip.sha256`, and uploads the versioned workflow artifact.
   - `publish-release` (`timeout-minutes: 10`) — Downloads the packaged artifact, verifies its SHA-256 checksum, generates a GitHub build provenance attestation via `actions/attest-build-provenance@v2`, and publishes the GitHub Release via `gh release create --verify-tag`.
 - [`../rulesets/main-branch-protection.json`](../rulesets/main-branch-protection.json) — Versioned GitHub repository ruleset payload targeting `~DEFAULT_BRANCH` (`main`) with `enforcement: "active"` and `bypass_actors: []`:
   - `pull_request` — Requires all changes to `main` to land through pull requests (`required_approving_review_count` defaults to `0` for solo and automated agent workflows; set to `1` when team review is enabled).
-  - `required_status_checks` — Enables `strict_required_status_checks_policy: true` (branch must be up to date with `main`) and requires all four GitHub Actions (`integration_id: 15368`) checks: `typecheck`, `test`, `build-extension`, and `docs-check`.
+  - `required_status_checks` — Enables `strict_required_status_checks_policy: true` (branch must be up to date with `main`) and requires the single GitHub Actions (`integration_id: 15368`) aggregator check `ci-gate`, which enforces all five CI jobs (`biome-check`, `typecheck`, `test`, `build-extension`, and `docs-check`).
   - `deletion` and `non_fast_forward` — Blocks branch deletion and force pushes on `main`.
 
 ## Invariants
@@ -26,7 +27,7 @@ GitHub Actions automation for continuous integration, verifiable Chrome MV3 rele
 - **Reproducible Installs:** Every job installs dependencies using `bun install --frozen-lockfile`.
 - **Release Version Parity:** `release.yml` fails the build unless the pushed git tag (`v<version>`), `package.json:version`, and generated `dist/manifest.json:version` all match exactly.
 - **Concurrency Safety:** `ci.yml` cancels superseded in-progress pull request runs; `release.yml` sets `cancel-in-progress: false` so release jobs complete atomically.
-- **Exact Status Check Context Parity:** Required check contexts in `.github/rulesets/main-branch-protection.json` (`typecheck`, `test`, `build-extension`, `docs-check`) must match the `name:` fields in `ci.yml` verbatim so GitHub enforces every CI job before merge.
+- **Exact Status Check Context Parity:** The required check context in `.github/rulesets/main-branch-protection.json` (`ci-gate`) must match the aggregator job's `name:` field in `ci.yml` verbatim, and every CI job in `ci.yml` must be listed in `ci-gate`'s `needs:` so GitHub enforces all five checks (`biome-check`, `typecheck`, `test`, `build-extension`, `docs-check`) and any future CI jobs without requiring a ruleset update.
 
 ## Side Effects
 
