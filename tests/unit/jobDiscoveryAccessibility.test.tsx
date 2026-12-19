@@ -526,4 +526,175 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(document.activeElement).not.toBe(document.body);
 		expect(document.activeElement?.textContent).toBe("No jobs fetched yet");
 	});
+
+	it("JobDiscoveryView restores a dismissed job via the 6000ms Undo toast at its prior index, preserves earlier dismissals, and focuses the restored heading", async () => {
+		const scheduledDelays: number[] = [];
+		const originalSetTimeout = happyWindow.setTimeout.bind(happyWindow);
+		happyWindow.setTimeout = ((fn: () => void, delay?: number) => {
+			scheduledDelays.push(delay ?? 0);
+			return originalSetTimeout(fn, delay);
+		}) as unknown as typeof happyWindow.setTimeout;
+
+		const config = AggregatorConfigSchema.parse({
+			...DEFAULT_AGGREGATOR_CONFIG,
+			dismissedJobKeys: [],
+		});
+		const cache = AggregatorCacheSchema.parse({
+			jobs: [
+				makeJob({ jobKey: "j1", title: "Staff Engineer", company: "Stripe" }),
+				makeJob({ jobKey: "j2", title: "Senior Data Analyst", company: "Linear" }),
+				makeJob({ jobKey: "j3", title: "Analytics Engineer", company: "Vercel" }),
+			],
+			sourceMeta: {},
+			updatedAt: "2026-12-17T00:00:00Z",
+		});
+
+		await localStore.setAggregatorConfig(config);
+		await localStore.setAggregatorCache(cache);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		// Dismiss first and second jobs consecutively
+		const dismissFirst = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Dismiss Staff Engineer"]',
+		);
+		await act(async () => {
+			dismissFirst?.click();
+		});
+		await flushMicrotasks();
+
+		const dismissSecond = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Dismiss Senior Data Analyst"]',
+		);
+		await act(async () => {
+			dismissSecond?.click();
+		});
+		await flushMicrotasks();
+
+		// Both dismissals scheduled 6000ms Undo toasts
+		expect(scheduledDelays.filter((d) => d === 6000).length).toBeGreaterThanOrEqual(2);
+
+		const toastEl = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+			el.textContent?.includes('Dismissed "Senior Data Analyst".'),
+		);
+		expect(toastEl).toBeDefined();
+		const undoBtn = Array.from(toastEl?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Undo",
+		);
+		expect(undoBtn).toBeDefined();
+
+		await act(async () => {
+			undoBtn?.click();
+		});
+		await flushMicrotasks();
+
+		// Toast closes after Undo
+		const remainingDismissToast = Array.from(container.querySelectorAll('[role="status"]')).find(
+			(el) => el.textContent?.includes('Dismissed "Senior Data Analyst".'),
+		);
+		expect(remainingDismissToast).toBeUndefined();
+
+		// Restored job is reinserted before Analytics Engineer while Staff Engineer stays dismissed
+		const headings = Array.from(container.querySelectorAll("h3")).map((h) => h.textContent);
+		expect(headings).toEqual(["Senior Data Analyst", "Analytics Engineer"]);
+		expect(document.activeElement?.textContent).toBe("Senior Data Analyst");
+
+		const persistedConfig = await localStore.getAggregatorConfig();
+		const persistedCache = await localStore.getAggregatorCache();
+		expect(persistedConfig.dismissedJobKeys).toEqual(["j1"]);
+		expect(persistedCache.jobs.map((j) => j.jobKey)).toEqual(["j2", "j3"]);
+	});
+
+	it("JobDiscoveryView surfaces Restore dismissed (N) beside job count and inside EmptyState, clears dismissedJobKeys, restores session jobs, and notifies about next refresh", async () => {
+		const config = AggregatorConfigSchema.parse({
+			...DEFAULT_AGGREGATOR_CONFIG,
+			dismissedJobKeys: ["older-session-job"],
+		});
+		const cache = AggregatorCacheSchema.parse({
+			jobs: [
+				makeJob({ jobKey: "j1", title: "Senior Data Analyst", company: "Stripe" }),
+				makeJob({ jobKey: "j2", title: "Analytics Engineer", company: "Linear" }),
+			],
+			sourceMeta: {},
+			updatedAt: "2026-12-17T00:00:00Z",
+		});
+
+		await localStore.setAggregatorConfig(config);
+		await localStore.setAggregatorCache(cache);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		// Restore dismissed (1) appears beside job count for pre-existing dismissed keys
+		const initialRestoreBtn = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("button"),
+		).find((b) => b.textContent?.includes("Restore dismissed (1)"));
+		expect(initialRestoreBtn).toBeDefined();
+
+		// Dismiss both jobs in this session to reach EmptyState
+		await act(async () => {
+			container
+				.querySelector<HTMLButtonElement>('button[aria-label="Dismiss Senior Data Analyst"]')
+				?.click();
+		});
+		await flushMicrotasks();
+		expect(
+			Array.from(container.querySelectorAll<HTMLButtonElement>("button")).some((b) =>
+				b.textContent?.includes("Restore dismissed (2)"),
+			),
+		).toBe(true);
+
+		await act(async () => {
+			container
+				.querySelector<HTMLButtonElement>('button[aria-label="Dismiss Analytics Engineer"]')
+				?.click();
+		});
+		await flushMicrotasks();
+
+		// EmptyState shows Restore dismissed (3) alongside Refresh Jobs
+		expect(container.textContent).toContain("No jobs fetched yet");
+		const emptyRestoreBtn = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("button"),
+		).find((b) => b.textContent?.includes("Restore dismissed (3)"));
+		expect(emptyRestoreBtn).toBeDefined();
+
+		await act(async () => {
+			emptyRestoreBtn?.click();
+		});
+		await flushMicrotasks();
+
+		// All dismissedJobKeys cleared, in-session jobs restored in original order, focus moved to first restored job
+		const persistedConfig = await localStore.getAggregatorConfig();
+		const persistedCache = await localStore.getAggregatorCache();
+		expect(persistedConfig.dismissedJobKeys).toEqual([]);
+		expect(persistedCache.jobs.map((j) => j.jobKey)).toEqual(["j1", "j2"]);
+
+		const headings = Array.from(container.querySelectorAll("h3")).map((h) => h.textContent);
+		expect(headings).toEqual(["Senior Data Analyst", "Analytics Engineer"]);
+		expect(document.activeElement?.textContent).toBe("Senior Data Analyst");
+
+		// Restore button is hidden once dismissedJobKeys is empty
+		expect(
+			Array.from(container.querySelectorAll<HTMLButtonElement>("button")).some((b) =>
+				b.textContent?.includes("Restore dismissed"),
+			),
+		).toBe(false);
+
+		// Toast notes that older dismissed jobs will return on the next refresh
+		const restoreToast = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+			el.textContent?.includes("next refresh"),
+		);
+		expect(restoreToast).toBeDefined();
+		expect(restoreToast?.textContent).toContain("Restored 2 dismissed jobs");
+		expect(restoreToast?.textContent).toContain(
+			"1 older dismissed job will return on the next refresh",
+		);
+	});
 });

@@ -5,6 +5,7 @@ import {
 	ListPlus,
 	Plus,
 	RefreshCw,
+	RotateCcw,
 	Search,
 	Trash2,
 	X,
@@ -20,6 +21,7 @@ import {
 	Select,
 	Switch,
 	Toast,
+	type ToastAction,
 	ToggleChip,
 } from "../../../components/ui";
 import {
@@ -60,6 +62,8 @@ export function JobDiscoveryView() {
 	const [toast, setToast] = useState<{
 		message: string;
 		variant: "success" | "info" | "warning" | "danger";
+		action?: ToastAction;
+		durationMs?: number;
 	} | null>(null);
 
 	// Live filter state
@@ -95,6 +99,13 @@ export function JobDiscoveryView() {
 	const pendingFocusTargetRef = useRef<{ type: "job"; jobKey: string } | { type: "empty" } | null>(
 		null,
 	);
+	const configRef = useRef<AggregatorConfig>(config);
+	configRef.current = config;
+	const cacheRef = useRef<AggregatorCache>(cache);
+	cacheRef.current = cache;
+	const dismissedSessionRef = useRef<Map<string, { job: DiscoveredJob; index: number }>>(new Map());
+
+	const dismissToast = useCallback(() => setToast(null), []);
 
 	const loadData = useCallback(async () => {
 		const [cfg, cached, history, queue] = await Promise.all([
@@ -103,6 +114,8 @@ export function JobDiscoveryView() {
 			localStore.getHistory(),
 			localStore.getQueueState(),
 		]);
+		configRef.current = cfg;
+		cacheRef.current = cached;
 		setConfig(cfg);
 		setCache(cached);
 		setHistoryUrls(new Set(history.entries.map((e) => normalizeCanonicalUrl(e.canonicalUrl))));
@@ -114,6 +127,7 @@ export function JobDiscoveryView() {
 	}, [loadData]);
 
 	const saveConfig = useCallback(async (next: AggregatorConfig) => {
+		configRef.current = next;
 		setConfig(next);
 		await localStore.setAggregatorConfig(next);
 	}, []);
@@ -289,6 +303,102 @@ export function JobDiscoveryView() {
 		}
 	};
 
+	const handleUndoDismiss = useCallback(async (jobKey: string) => {
+		const entry = dismissedSessionRef.current.get(jobKey);
+		if (!entry) return;
+		dismissedSessionRef.current.delete(jobKey);
+
+		const currentConfig = configRef.current;
+		const currentCache = cacheRef.current;
+		const nextConfig: AggregatorConfig = {
+			...currentConfig,
+			dismissedJobKeys: currentConfig.dismissedJobKeys.filter((k) => k !== jobKey),
+		};
+		const nextJobs = [...currentCache.jobs];
+		if (!nextJobs.some((j) => j.jobKey === entry.job.jobKey)) {
+			const insertAt = Math.min(Math.max(0, entry.index), nextJobs.length);
+			nextJobs.splice(insertAt, 0, entry.job);
+		}
+		const nextCache: AggregatorCache = {
+			...currentCache,
+			jobs: nextJobs,
+		};
+
+		pendingFocusTargetRef.current = { type: "job", jobKey: entry.job.jobKey };
+		configRef.current = nextConfig;
+		cacheRef.current = nextCache;
+		setConfig(nextConfig);
+		setCache(nextCache);
+		setToast(null);
+
+		await Promise.all([
+			localStore.setAggregatorConfig(nextConfig),
+			localStore.setAggregatorCache(nextCache),
+		]);
+	}, []);
+
+	const handleRestoreDismissed = useCallback(async () => {
+		const currentConfig = configRef.current;
+		const currentCache = cacheRef.current;
+		const totalCleared = currentConfig.dismissedJobKeys.length;
+		if (totalCleared === 0) return;
+
+		const dismissedKeySet = new Set(currentConfig.dismissedJobKeys);
+		// Reinsert in reverse dismissal order (LIFO) so sequential removals restore their original positions
+		const sessionEntries = Array.from(dismissedSessionRef.current.values())
+			.filter((entry) => dismissedKeySet.has(entry.job.jobKey))
+			.reverse();
+
+		const nextJobs = [...currentCache.jobs];
+		const existingKeys = new Set(nextJobs.map((j) => j.jobKey));
+		const restoredKeys = new Set<string>();
+		for (const entry of sessionEntries) {
+			if (existingKeys.has(entry.job.jobKey)) continue;
+			const insertAt = Math.min(Math.max(0, entry.index), nextJobs.length);
+			nextJobs.splice(insertAt, 0, entry.job);
+			existingKeys.add(entry.job.jobKey);
+			restoredKeys.add(entry.job.jobKey);
+		}
+		dismissedSessionRef.current.clear();
+
+		const restoredCount = restoredKeys.size;
+		const olderCount = totalCleared - restoredCount;
+		const nextConfig: AggregatorConfig = {
+			...currentConfig,
+			dismissedJobKeys: [],
+		};
+		const nextCache: AggregatorCache = {
+			...currentCache,
+			jobs: nextJobs,
+		};
+
+		const firstRestoredJob = nextJobs.find((j) => restoredKeys.has(j.jobKey));
+		if (firstRestoredJob) {
+			pendingFocusTargetRef.current = { type: "job", jobKey: firstRestoredJob.jobKey };
+		} else if (nextJobs.length === 0) {
+			pendingFocusTargetRef.current = { type: "empty" };
+		}
+
+		configRef.current = nextConfig;
+		cacheRef.current = nextCache;
+		setConfig(nextConfig);
+		setCache(nextCache);
+
+		await Promise.all([
+			localStore.setAggregatorConfig(nextConfig),
+			localStore.setAggregatorCache(nextCache),
+		]);
+
+		const message =
+			restoredCount > 0 && olderCount > 0
+				? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. ${olderCount} older dismissed job${olderCount === 1 ? "" : "s"} will return on the next refresh.`
+				: restoredCount > 0
+					? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. Any older dismissed jobs will return on the next refresh.`
+					: `Cleared ${totalCleared} dismissed job${totalCleared === 1 ? "" : "s"}. Older dismissed jobs will return on the next refresh.`;
+
+		setToast({ message, variant: "success" });
+	}, []);
+
 	const handleDismissJob = async (job: DiscoveredJob) => {
 		const currentIndex = filteredJobs.findIndex((j) => j.jobKey === job.jobKey);
 		const nextJob =
@@ -299,17 +409,42 @@ export function JobDiscoveryView() {
 			? { type: "job", jobKey: nextJob.jobKey }
 			: { type: "empty" };
 
-		const nextDismissed = Array.from(new Set([...config.dismissedJobKeys, job.jobKey]));
-		const nextCache: AggregatorCache = {
-			...cache,
-			jobs: cache.jobs.filter((j) => j.jobKey !== job.jobKey),
+		const currentConfig = configRef.current;
+		const currentCache = cacheRef.current;
+		const priorIndex = currentCache.jobs.findIndex((j) => j.jobKey === job.jobKey);
+		dismissedSessionRef.current.set(job.jobKey, {
+			job,
+			index: priorIndex >= 0 ? priorIndex : currentCache.jobs.length,
+		});
+
+		const nextConfig: AggregatorConfig = {
+			...currentConfig,
+			dismissedJobKeys: Array.from(new Set([...currentConfig.dismissedJobKeys, job.jobKey])),
 		};
+		const nextCache: AggregatorCache = {
+			...currentCache,
+			jobs: currentCache.jobs.filter((j) => j.jobKey !== job.jobKey),
+		};
+
+		configRef.current = nextConfig;
+		cacheRef.current = nextCache;
+		setConfig(nextConfig);
+		setCache(nextCache);
+
 		await Promise.all([
-			saveConfig({ ...config, dismissedJobKeys: nextDismissed }),
+			localStore.setAggregatorConfig(nextConfig),
 			localStore.setAggregatorCache(nextCache),
 		]);
-		setCache(nextCache);
-		setToast({ message: `Dismissed "${job.title}".`, variant: "info" });
+
+		setToast({
+			message: `Dismissed "${job.title}".`,
+			variant: "info",
+			durationMs: 6000,
+			action: {
+				label: "Undo",
+				onClick: () => void handleUndoDismiss(job.jobKey),
+			},
+		});
 	};
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: focus transfer runs when filteredJobs updates after dismissal
@@ -362,7 +497,13 @@ export function JobDiscoveryView() {
 			/>
 
 			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+				<Toast
+					message={toast.message}
+					variant={toast.variant}
+					action={toast.action}
+					durationMs={toast.durationMs}
+					onDismiss={dismissToast}
+				/>
 			) : null}
 
 			{showSourcesPanel ? (
@@ -617,10 +758,22 @@ export function JobDiscoveryView() {
 			</Card>
 
 			{cache.jobs.length > 0 ? (
-				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for filtered job count
-				<p role="status" aria-live="polite" aria-atomic="true" className="text-xs text-ink-muted">
-					Showing {filteredJobs.length} of {cache.jobs.length} cached jobs
-				</p>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for filtered job count */}
+					<p role="status" aria-live="polite" aria-atomic="true" className="text-xs text-ink-muted">
+						Showing {filteredJobs.length} of {cache.jobs.length} cached jobs
+					</p>
+					{config.dismissedJobKeys.length > 0 ? (
+						<Button
+							variant="ghost"
+							size="xs"
+							leftIcon={<RotateCcw className="h-3 w-3" aria-hidden="true" />}
+							onClick={() => void handleRestoreDismissed()}
+						>
+							Restore dismissed ({config.dismissedJobKeys.length})
+						</Button>
+					) : null}
+				</div>
 			) : null}
 
 			{filteredJobs.length === 0 ? (
@@ -634,10 +787,24 @@ export function JobDiscoveryView() {
 							: "Try loosening your search profile, minimum score, or live filter chips."
 					}
 					action={
-						cache.jobs.length === 0 ? (
-							<Button variant="primary" size="sm" onClick={() => void handleRefresh(false)}>
-								Refresh Jobs
-							</Button>
+						cache.jobs.length === 0 || config.dismissedJobKeys.length > 0 ? (
+							<div className="flex flex-wrap items-center justify-center gap-2">
+								{cache.jobs.length === 0 ? (
+									<Button variant="primary" size="sm" onClick={() => void handleRefresh(false)}>
+										Refresh Jobs
+									</Button>
+								) : null}
+								{config.dismissedJobKeys.length > 0 ? (
+									<Button
+										variant="secondary"
+										size="sm"
+										leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+										onClick={() => void handleRestoreDismissed()}
+									>
+										Restore dismissed ({config.dismissedJobKeys.length})
+									</Button>
+								) : null}
+							</div>
 						) : undefined
 					}
 				/>
