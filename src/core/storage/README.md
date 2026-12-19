@@ -9,9 +9,9 @@ Local-first persistence layer for PipoApply: schema-validated `chrome.storage.lo
 Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `blobVault.ts`, and `backupJson.ts`:
 
 - **Structured Local Store (`localStore.ts`)**
-  - `localStore.ts:STORAGE_KEYS`, `ALL_STORAGE_KEYS`, `QUARANTINE_KEY_PREFIX`, `getQuarantineStorageKey`, `StorageKey`, `StorageSchemaMap`, `StorageBackend`, `LocalStore` — Key constants, quarantine key helpers, and typed store contracts for `profile`, `dictionary`, `history`, `settings`, and `queueState`.
+  - `localStore.ts:STORAGE_KEYS`, `ALL_STORAGE_KEYS`, `QUARANTINE_KEY_PREFIX`, `getQuarantineStorageKey`, `StorageKey`, `StorageSchemaMap`, `StorageBackend`, `LocalStore` — Key constants, quarantine key helpers, and typed store contracts for `profile`, `dictionary`, `history`, `settings`, `queueState`, `aggregatorConfig`, and `aggregatorCache`.
   - `localStore.ts:MigrationIssue`, `StorageMigrationResult`, `QuarantineSnapshot`, `QuarantineExportOptions` — Migration diagnostic and quarantined snapshot export contracts.
-  - `localStore.ts:migrateStorageValue<K>(key: K, raw: unknown): StorageSchemaMap[K]` / `localStore.ts:migrateStorageValueWithMetadata<K>(key: K, raw: unknown): StorageMigrationResult<StorageSchemaMap[K]>` — Runs sequential schema migrators up to `SCHEMA_VERSION`, validates with Zod, records migration issues/quarantine metadata, and falls back to safe defaults on corruption.
+  - `localStore.ts:migrateStorageValue<K>(key: K, raw: unknown): StorageSchemaMap[K]` / `localStore.ts:migrateStorageValueWithMetadata<K>(key: K, raw: unknown): StorageMigrationResult<StorageSchemaMap[K]>` — Runs sequential schema migrators up to `SCHEMA_VERSION` (including `migrateProfileV1ToV2` for `profile` v1 → v2), validates with Zod, and on corruption performs per-field partial salvage across the five core root stores (`profile`, `dictionary`, `history`, `settings`, `queueState`; falling back to schema defaults for `aggregatorConfig`, `aggregatorCache`, or non-record payloads) while recording `MigrationIssue` diagnostics and salvage/upgrade metadata.
   - `localStore.ts:createMemoryStorageBackend(initialData?): StorageBackend` — In-memory `StorageBackend` using `structuredClone` for tests and non-extension environments.
   - `localStore.ts:createLocalStore(backend?): LocalStore` / `localStore.ts:localStore` — Factory and default singleton wrapping `chrome.storage.local` (or memory fallback).
 - **Binary Resume Vault (`blobVault.ts`)**
@@ -28,13 +28,13 @@ Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `blobVa
 
 ## Invariants
 
-- **Secret Protection:** `backupJson.ts` strips `settings.apiKeys` on both export and parse, and `importBackupJson` preserves the local store's existing `apiKeys` so portable backups never leak or clobber credentials.
+- **Secret Protection:** `backupJson.ts` strips `settings.apiKeys` on both export and parse, and `importBackupJson` preserves the local store's existing `apiKeys` so portable backups never leak or clobber credentials. Likewise, `localStore.ts:exportQuarantineJson` strips `settings.apiKeys` by default via `sanitizeQuarantinedPayload` unless `options.includeSecrets === true`.
 - **15 MB Resume Ceiling:** `blobVault.ts` enforces `MAX_RESUME_BLOB_BYTES` on `put`, `encodeBytesToBase64Chunks`, and `decodeBase64ChunksToBytes`. Chunks are aligned to multiples of 3 bytes so each base64 chunk is independently valid.
-- **Schema Safety:** `localStore.ts:get` automatically migrates older `schemaVersion` payloads and persists the upgraded shape; `localStore.ts:set` validates via Zod before writing.
+- **Schema Safety, Partial Salvage & Quarantine:** `localStore.ts:get` runs sequential schema migrators (including `migrateProfileV1ToV2`) up to `SCHEMA_VERSION`, performs per-field partial salvage across all five core root stores (`profile`, `dictionary`, `history`, `settings`, `queueState`) on validation failure, writes an immutable `quarantine:<key>` (`QuarantineSnapshot`) snapshot before persisting any salvaged value (preserving an existing snapshot if one is already stored), and persists upgraded or salvaged values back to storage; `localStore.ts:set` validates via Zod before writing.
 
 ## Side Effects
 
-- Reads/writes `chrome.storage.local` via `localStore` (persists migrated values on read when `schemaVersion` differs).
+- Reads/writes `chrome.storage.local` via `localStore` (writes immutable `quarantine:<key>` snapshots before persisting salvaged values, and persists upgraded or salvaged values on read).
 - Opens, transacts against, and closes IndexedDB database `pipoapply-vault` on each `blobVault` operation.
 
 ## Verification
