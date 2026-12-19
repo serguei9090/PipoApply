@@ -9,7 +9,7 @@ Single source of truth for all PipoApply domain data contracts, Zod runtime vali
 Barrel re-exports in `index.ts` expose all schemas and types from seven domain modules:
 
 - **Job Aggregator (`aggregatorSchema.ts`)**
-  - `aggregatorSchema.ts:WatchlistPlatformSchema` / `WatchlistPlatform`, `JobSourceIdSchema` / `JobSourceId`, `PublicJobSourceIdSchema` / `PublicJobSourceId`, `WatchlistCompanySchema` / `WatchlistCompany`, `SavedSearchProfileSchema` / `SavedSearchProfile`, `AggregatorApiKeysSchema` / `AggregatorApiKeys`, `DEFAULT_PUBLIC_JOB_SOURCES`, `AggregatorConfigSchema` / `AggregatorConfig`, `DiscoveredJobSchema` / `DiscoveredJob`, `SourceFetchMetaSchema` / `SourceFetchMeta`, `AggregatorCacheSchema` / `AggregatorCache`, `DEFAULT_AGGREGATOR_CONFIG`, `DEFAULT_AGGREGATOR_CACHE`
+  - `aggregatorSchema.ts:WatchlistPlatformSchema` / `WatchlistPlatform`, `JobSourceIdSchema` / `JobSourceId`, `PublicJobSourceIdSchema` / `PublicJobSourceId`, `WatchlistCompanySchema` / `WatchlistCompany`, `SavedSearchProfileSchema` / `SavedSearchProfile`, `AggregatorApiKeysSchema` / `AggregatorApiKeys`, `DEFAULT_PUBLIC_JOB_SOURCES`, `MAX_JOB_DESCRIPTION_LENGTH`, `AggregatorConfigSchema` / `AggregatorConfig`, `DiscoveredJobSchema` / `DiscoveredJob`, `SourceFetchMetaSchema` / `SourceFetchMeta`, `AggregatorCacheSchema` / `AggregatorCache`, `DEFAULT_AGGREGATOR_CONFIG`, `DEFAULT_AGGREGATOR_CACHE`
 - **Candidate Profile (`profileSchema.ts`)**
   - `profileSchema.ts:SCHEMA_VERSION` (`2`)
   - `profileSchema.ts:PersonalInfoSchema` / `PersonalInfo`
