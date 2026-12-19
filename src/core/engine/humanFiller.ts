@@ -12,7 +12,13 @@ import type { CanonicalFieldKey, DateSegment } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictionaryMatcher";
-import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
+import {
+	detectAdapter,
+	distillDom,
+	findAttachmentContainer,
+	getExplicitAttachmentChipNames,
+	normalizeLabel,
+} from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
 	findLabelForInRoot,
@@ -74,6 +80,7 @@ export interface FillFormOptions {
 	resumeFile?: ResumeFilePayload | null;
 	coverLetterFile?: ResumeFilePayload | null;
 	overwriteExisting?: boolean;
+	ignoreGate?: boolean;
 	delayRangeMs?: [number, number];
 	comboboxTimeoutMs?: number;
 	repeaterTimeoutMs?: number;
@@ -252,49 +259,6 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
-const ATTACHMENT_CHIP_SELECTOR = [
-	'[data-testid*="file" i]',
-	'[data-testid*="attachment" i]',
-	'[data-automation-id*="file" i]',
-	'[data-automation-id*="attachment" i]',
-	'[class*="file-name" i]',
-	'[class*="filename" i]',
-	'[class*="fileName"]',
-	'[class*="attachment-name" i]',
-	'[class*="attached-file" i]',
-	'[class*="uploaded-file" i]',
-	'[class*="file-chip" i]',
-	'[class*="attachment-chip" i]',
-	".attachment",
-	".file-item",
-].join(", ");
-
-const HELPER_TEXT_HINT_RE = /\b(?:upload|attach|example|e\.g\.|max|accept|format|allowed)\b/i;
-
-function getExplicitAttachmentChipNames(container: Element): string[] {
-	const names: string[] = [];
-	for (const chip of Array.from(
-		container.querySelectorAll<HTMLElement>(ATTACHMENT_CHIP_SELECTOR),
-	)) {
-		if (
-			chip.matches(
-				'input, label, [class*="help" i], [class*="hint" i], [class*="description" i], [class*="instruction" i]',
-			)
-		) {
-			continue;
-		}
-		const dataName = chip.getAttribute("data-filename")?.trim().toLowerCase();
-		if (dataName) {
-			names.push(dataName);
-		}
-		const text = (chip.textContent ?? "").trim().toLowerCase();
-		if (text && text.length <= 160 && !HELPER_TEXT_HINT_RE.test(text)) {
-			names.push(text);
-		}
-	}
-	return names;
-}
-
 export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
@@ -306,10 +270,7 @@ export async function replaceOrAttachFile(
 		return "already_same";
 	}
 
-	const container =
-		input.closest(
-			'.field, [class*="file"], [class*="upload"], [class*="attachment"], fieldset, .application-field',
-		) ?? input.parentElement;
+	const container = findAttachmentContainer(input);
 
 	if (container) {
 		const chipTexts = getExplicitAttachmentChipNames(container);
@@ -971,8 +932,9 @@ export function computeCompletionStatus(params: {
 	truncatedCount: number;
 	needsReviewCount?: number;
 	hasCaptcha: boolean;
+	ignoreGate?: boolean;
 }): FillCompletionStatus {
-	if (params.hasCaptcha) return "blocked_captcha";
+	if (params.hasCaptcha && !params.ignoreGate) return "blocked_captcha";
 	if (params.filledCount === 0) return "empty";
 	if (params.missingCount > 0 || params.truncatedCount > 0 || (params.needsReviewCount ?? 0) > 0) {
 		return "partial";
@@ -1035,6 +997,7 @@ export async function fillForm(
 		resumeFile = null,
 		coverLetterFile = null,
 		overwriteExisting = false,
+		ignoreGate = false,
 		delayRangeMs = [60, 140],
 		comboboxTimeoutMs = 1500,
 		signal,
@@ -1116,7 +1079,7 @@ export async function fillForm(
 				outcomes: [],
 				matchedDictionaryEntryIds: [],
 				truncatedFields: [],
-				completionStatus: summary.hasCaptcha ? "blocked_captcha" : "empty",
+				completionStatus: summary.hasCaptcha && !ignoreGate ? "blocked_captcha" : "empty",
 				undoSnapshots: [],
 			};
 		}
@@ -1164,6 +1127,7 @@ export async function fillForm(
 			truncatedCount: truncatedFields.length,
 			needsReviewCount,
 			hasCaptcha: finalHasCaptcha,
+			ignoreGate,
 		});
 
 		if (

@@ -26,6 +26,8 @@ import { getFieldKindLabel } from "../../core/ui";
 const OPTIONAL_EEO_LABEL_RE =
 	/\b(gender|hispanic|latino|race|ethnicity|veteran|disability|self[- ]?identification|pronouns?|sexual\s*orientation)\b/i;
 
+const COVER_LETTER_LABEL_RE = /\bcover\s*letter\b/i;
+
 const TEXT_INPUT_KINDS = new Set<DetectedField["kind"]>(["text", "textarea", "number"]);
 
 export function isCustomAssistantField(field: DetectedField): boolean {
@@ -35,6 +37,9 @@ export function isCustomAssistantField(field: DetectedField): boolean {
 	if (field.kind === "file") return false;
 	const label = (field.label || field.name || "").replace(/\*/g, "").trim();
 	if (!label) return false;
+	if ((field.kind === "textarea" || field.kind === "text") && COVER_LETTER_LABEL_RE.test(label)) {
+		return true;
+	}
 	return !STANDARD_PROFILE_LABEL_RE.test(label);
 }
 
@@ -249,8 +254,10 @@ export function FieldAssistantCard({
 		const existsInDictionary = Boolean(normLabel && savedLabelSet.has(normLabel));
 		const isNewUnstored = isSessionFilled && !existsInDictionary && !savedState;
 
+		const isCoverLetterTextField = COVER_LETTER_LABEL_RE.test(field.label || field.name || "");
 		const isCompanySpecific =
-			mentionsCompany(field.label || "", company) || mentionsCompany(draftedText ?? "", company);
+			!isCoverLetterTextField &&
+			(mentionsCompany(field.label || "", company) || mentionsCompany(draftedText ?? "", company));
 
 		return (
 			<li
@@ -403,7 +410,7 @@ export function FieldAssistantCard({
 								</Button>
 							) : null}
 
-							{field.filled && field.kind !== "file" && !needsManual ? (
+							{field.filled && field.kind !== "file" && !needsManual && !isCoverLetterTextField ? (
 								<Button
 									variant={isSessionFilled && !savedState ? "primary" : "secondary"}
 									size="sm"

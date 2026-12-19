@@ -31,7 +31,6 @@ export interface BlobVault {
 	): Promise<ResumeBlobRecord>;
 	get(key: string): Promise<ResumeBlobRecord | null>;
 	delete(key: string): Promise<void>;
-	listKeys(): Promise<string[]>;
 	clear(): Promise<void>;
 	getFilePayload(key: string): Promise<ResumeFilePayload | null>;
 }
@@ -177,9 +176,6 @@ export function createMemoryBlobVault(): BlobVault {
 		async delete(key) {
 			store.delete(key);
 		},
-		async listKeys() {
-			return Array.from(store.keys());
-		},
 		async clear() {
 			store.clear();
 		},
@@ -236,17 +232,6 @@ export function createIndexedDbBlobVault(idbFactory?: IDBFactory): BlobVault {
 			const db = await openVaultDb(factory);
 			try {
 				await runTransaction(db, "readwrite", (store) => store.delete(key));
-			} finally {
-				db.close();
-			}
-		},
-		async listKeys() {
-			const db = await openVaultDb(factory);
-			try {
-				const keys = await runTransaction<IDBValidKey[]>(db, "readonly", (store) =>
-					store.getAllKeys(),
-				);
-				return keys.map((k) => String(k));
 			} finally {
 				db.close();
 			}
