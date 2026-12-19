@@ -22,7 +22,9 @@ import {
 	type CandidateProfile,
 	CandidateProfileSchema,
 	type DictionaryEntry,
+	ExtensionSettingsSchema,
 } from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
 
 function makeProfile(): CandidateProfile {
 	return CandidateProfileSchema.parse({
@@ -593,6 +595,7 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 		let messageListener: MsgListener | null = null;
 
 		try {
+			await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
 			Object.assign(globalThis, {
 				window: win,
 				document: doc,
@@ -671,6 +674,7 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 			await new Promise((r) => setTimeout(r, 25));
 		} finally {
 			Object.assign(globalThis, prevGlobals);
+			await localStore.clear();
 		}
 	});
 });
