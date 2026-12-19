@@ -26,6 +26,7 @@ import {
 	StatusPill,
 	applyDocumentTheme,
 	nextThemeMode,
+	subscribeToSystemTheme,
 } from "../../components/common";
 import {
 	Badge,
@@ -309,6 +310,12 @@ export function SidePanelApp() {
 		scanRef.current = next;
 		setScan(next);
 	}, []);
+
+	const themeMode = settings?.theme;
+	useEffect(() => {
+		if (!themeMode) return;
+		return subscribeToSystemTheme(themeMode);
+	}, [themeMode]);
 
 	const loadStores = useCallback(async () => {
 		const [p, d, h, s] = await Promise.all([
