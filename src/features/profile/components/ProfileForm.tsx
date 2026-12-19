@@ -6,7 +6,6 @@ import {
 	RotateCcw,
 	Save,
 	TriangleAlert,
-	X,
 } from "lucide-react";
 import {
 	type Ref,
@@ -22,6 +21,7 @@ import { PageHeader } from "../../../components/common";
 import {
 	Button,
 	Card,
+	ChipRemoveButton,
 	Input,
 	Modal,
 	NullableBooleanField,
@@ -29,6 +29,7 @@ import {
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
+import type { ProfileStrengthSectionId } from "../../../core/profile/profileStrength";
 import type {
 	ApplicationDefaults,
 	CandidateProfile,
@@ -51,6 +52,7 @@ import { ExperienceList, normalizeBullets } from "./ExperienceList";
 
 export interface ProfileFormHandle {
 	save: () => Promise<boolean>;
+	focusSection: (sectionId: ProfileStrengthSectionId) => void;
 }
 
 export interface ProfileFormProps {
@@ -65,6 +67,13 @@ interface ToastState {
 	message: string;
 	variant: ToastVariant;
 }
+
+const PROFILE_SECTION_ANCHORS: Partial<Record<ProfileStrengthSectionId, string>> = {
+	contact: "profile-section-contact",
+	workAuthorization: "profile-section-work-authorization",
+	linksDefaults: "profile-section-links-defaults",
+	experienceEducation: "profile-section-experience-education",
+};
 
 const REMOTE_OPTIONS = [
 	{ value: "remote", label: "Remote" },
@@ -126,6 +135,7 @@ export function ProfileForm({
 	const [countryInput, setCountryInput] = useState("");
 	const [skillInput, setSkillInput] = useState("");
 
+	const containerRef = useRef<HTMLDivElement>(null);
 	const linkedInInputRef = useRef<HTMLInputElement>(null);
 	const draftRef = useRef<CandidateProfile>(draft);
 	draftRef.current = draft;
@@ -371,12 +381,37 @@ export function ProfileForm({
 		}
 	}, [onSaved]);
 
+	const focusSection = useCallback((sectionId: ProfileStrengthSectionId) => {
+		const anchorId = PROFILE_SECTION_ANCHORS[sectionId];
+		if (!anchorId || !containerRef.current) return;
+		const target = containerRef.current.querySelector<HTMLElement>(`#${anchorId}`);
+		if (!target) return;
+
+		const prefersReducedMotion =
+			typeof window !== "undefined" &&
+			typeof window.matchMedia === "function" &&
+			window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+		if (typeof target.scrollIntoView === "function") {
+			target.scrollIntoView({
+				behavior: prefersReducedMotion ? "auto" : "smooth",
+				block: "start",
+			});
+		}
+
+		const focusable = target.querySelector<HTMLElement>(
+			'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+		);
+		focusable?.focus();
+	}, []);
+
 	useImperativeHandle(
 		ref,
 		() => ({
 			save: handleSave,
+			focusSection,
 		}),
-		[handleSave],
+		[handleSave, focusSection],
 	);
 
 	if (pendingLinkedInDiff) {
@@ -397,7 +432,7 @@ export function ProfileForm({
 	}
 
 	return (
-		<div className="space-y-5">
+		<div ref={containerRef} className="space-y-5">
 			<input
 				ref={linkedInInputRef}
 				type="file"
@@ -566,7 +601,11 @@ export function ProfileForm({
 				</section>
 			) : null}
 
-			<Card header={<h2 className="text-sm font-semibold text-ink">Personal Information</h2>}>
+			<Card
+				id="profile-section-contact"
+				className="scroll-mt-4"
+				header={<h2 className="text-sm font-semibold text-ink">Personal Information</h2>}
+			>
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<Input
 						label="First Name"
@@ -661,6 +700,8 @@ export function ProfileForm({
 			</Card>
 
 			<Card
+				id="profile-section-work-authorization"
+				className="scroll-mt-4"
 				header={
 					<h2 className="text-sm font-semibold text-ink">Work Authorization & Preferences</h2>
 				}
@@ -743,17 +784,13 @@ export function ProfileForm({
 								{draft.workAuthorization.authorizedCountries.map((country) => (
 									<span
 										key={country}
-										className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle px-2.5 py-1 text-xs text-ink"
+										className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle pl-2.5 pr-1 py-0.5 text-xs text-ink"
 									>
 										<span>{country}</span>
-										<button
-											type="button"
+										<ChipRemoveButton
 											aria-label={`Remove authorized country ${country}`}
 											onClick={() => removeAuthorizedCountry(country)}
-											className="text-ink-muted hover:text-ink cursor-pointer"
-										>
-											<X className="h-3 w-3" />
-										</button>
+										/>
 									</span>
 								))}
 							</div>
@@ -762,7 +799,11 @@ export function ProfileForm({
 				</div>
 			</Card>
 
-			<Card header={<h2 className="text-sm font-semibold text-ink">Application Defaults</h2>}>
+			<Card
+				id="profile-section-links-defaults"
+				className="scroll-mt-4"
+				header={<h2 className="text-sm font-semibold text-ink">Application Defaults</h2>}
+			>
 				<div className="space-y-4">
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 						<Input
@@ -806,15 +847,17 @@ export function ProfileForm({
 				</div>
 			</Card>
 
-			<ExperienceList
-				items={draft.experience}
-				onChange={(experience) => setDraft((prev) => ({ ...prev, experience }))}
-			/>
+			<div id="profile-section-experience-education" className="scroll-mt-4 space-y-5">
+				<ExperienceList
+					items={draft.experience}
+					onChange={(experience) => setDraft((prev) => ({ ...prev, experience }))}
+				/>
 
-			<EducationList
-				items={draft.education}
-				onChange={(education) => setDraft((prev) => ({ ...prev, education }))}
-			/>
+				<EducationList
+					items={draft.education}
+					onChange={(education) => setDraft((prev) => ({ ...prev, education }))}
+				/>
+			</div>
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Skills</h2>}>
 				<div className="space-y-2.5">
@@ -849,17 +892,13 @@ export function ProfileForm({
 							{draft.skills.map((skill) => (
 								<span
 									key={skill}
-									className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle px-2.5 py-1 text-xs text-ink"
+									className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle pl-2.5 pr-1 py-0.5 text-xs text-ink"
 								>
 									<span>{skill}</span>
-									<button
-										type="button"
+									<ChipRemoveButton
 										aria-label={`Remove skill ${skill}`}
 										onClick={() => removeSkill(skill)}
-										className="text-ink-muted hover:text-ink cursor-pointer"
-									>
-										<X className="h-3 w-3" />
-									</button>
+									/>
 								</span>
 							))}
 						</div>

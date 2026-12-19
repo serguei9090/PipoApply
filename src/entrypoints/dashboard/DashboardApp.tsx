@@ -226,7 +226,13 @@ export function DashboardApp() {
 							<ProfileStrengthCard
 								profile={profile}
 								strengthOverride={profileStrength}
-								onNavigate={(section) => handleSelectSection(section)}
+								onNavigate={(section, sectionId) => {
+									if (section === "profile" && sectionId) {
+										profileFormRef.current?.focusSection(sectionId);
+										return;
+									}
+									handleSelectSection(section);
+								}}
 							/>
 						) : null}
 						<ProfileForm

@@ -5,7 +5,7 @@ Provides the Master Candidate Profile editor covering personal information, work
 
 ## Interface
 - `ProfileForm.tsx:ProfileForm` — top-level profile editor with optional `ref` prop for its imperative save handle (`ProfileFormHandle`), LinkedIn `.pdf`/`.zip` import (`parseLinkedInImportFile` -> `ProfileDiffView` review), empty-vault "Import from Resume" banner, dirty-state detection and reporting (`onDirtyChange`), external-update conflict banner, `beforeunload` navigation guard, sticky save/reset bar, structured save error handling (`formatSaveError`), and local persistence.
-- `ProfileForm.tsx:ProfileFormHandle` — imperative ref contract (`{ save: () => Promise<boolean> }`) used by parent shells such as `DashboardApp` to save before switching sections.
+- `ProfileForm.tsx:ProfileFormHandle` — imperative ref contract (`{ save: () => Promise<boolean>; focusSection: (sectionId: ProfileStrengthSectionId) => void }`) used by parent shells such as `DashboardApp` to save before switching sections and to scroll/focus matching profile section cards from `ProfileStrengthCard`.
 - `ProfileForm.tsx:ProfileFormProps` — props contract (`profile`, `onSaved`, optional `onDirtyChange`, optional `onImportResume`, optional `ref`).
 - `ExperienceList.tsx:ExperienceList` — dynamic list editor for `ExperienceEntry[]` (add, update, remove, current-role toggle, newline-delimited bullets with `onBlur` normalization).
 - `ExperienceList.tsx:ExperienceListProps` — props contract (`items`, `onChange`).

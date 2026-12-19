@@ -233,6 +233,9 @@ describe("calculateProfileStrength", () => {
 		expect(emptyStrength.score).toBe(0);
 		expect(emptyStrength.canFillPage).toBe(false);
 		expect(emptyStrength.sections.length).toBe(5);
+		const resumeSection = emptyStrength.sections.find((s) => s.id === "resume");
+		expect(resumeSection?.label).toBe("Resume");
+		expect(resumeSection?.missingItems[0]).toContain("PDF, DOCX, or Markdown");
 
 		const contactOnly = CandidateProfileSchema.parse({
 			personal: {
@@ -657,5 +660,111 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		await flushMicrotasks();
 
 		expect(container.textContent).not.toContain("Skip manual typing — import your resume");
+	});
+
+	it("scrolls and focuses matching ProfileForm sections from ProfileStrengthCard without opening the unsaved-changes modal", async () => {
+		happyWindow.location.hash = "#profile";
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				onboardingCompleted: true,
+			});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		const scrolledTargets: Array<{ id: string; behavior: ScrollBehavior | undefined }> = [];
+		const origScrollIntoView = happyWindow.HTMLElement.prototype.scrollIntoView;
+		const origMatchMedia = happyWindow.matchMedia;
+		let reducedMotion = false;
+
+		happyWindow.HTMLElement.prototype.scrollIntoView = function (
+			options?: boolean | ScrollIntoViewOptions,
+		) {
+			scrolledTargets.push({
+				id: this.id,
+				behavior: typeof options === "object" ? options.behavior : undefined,
+			});
+		};
+		happyWindow.matchMedia = ((query: string) => ({
+			matches: query === "(prefers-reduced-motion: reduce)" ? reducedMotion : false,
+			media: query,
+			onchange: null,
+			addListener: () => {},
+			removeListener: () => {},
+			addEventListener: () => {},
+			removeEventListener: () => {},
+			dispatchEvent: () => false,
+		})) as unknown as typeof happyWindow.matchMedia;
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<DashboardApp />);
+			});
+			await flushMicrotasks();
+
+			// Verify multi-format Resume label in checklist
+			expect(container.textContent).not.toContain("Resume PDF");
+			expect(container.textContent).toContain("Upload a PDF, DOCX, or Markdown resume");
+
+			// Make the profile form dirty to ensure in-page checklist clicks do not trigger unsaved modal
+			await act(async () => {
+				setInputValue(findInputByLabel(container, "First Name"), "Ada");
+			});
+			expect(container.textContent).toContain("You have unsaved profile changes.");
+
+			const sectionCases = [
+				{
+					buttonText: "Edit Contact",
+					sectionId: "profile-section-contact",
+					reduced: false,
+					expectedBehavior: "smooth" as const,
+				},
+				{
+					buttonText: "Confirm Auth",
+					sectionId: "profile-section-work-authorization",
+					reduced: true,
+					expectedBehavior: "auto" as const,
+				},
+				{
+					buttonText: "Add History",
+					sectionId: "profile-section-experience-education",
+					reduced: false,
+					expectedBehavior: "smooth" as const,
+				},
+				{
+					buttonText: "Add Links",
+					sectionId: "profile-section-links-defaults",
+					reduced: true,
+					expectedBehavior: "auto" as const,
+				},
+			];
+
+			for (const testCase of sectionCases) {
+				reducedMotion = testCase.reduced;
+				scrolledTargets.length = 0;
+
+				await act(async () => {
+					findButtonByText(container, testCase.buttonText).click();
+				});
+
+				expect(scrolledTargets).toEqual([
+					{ id: testCase.sectionId, behavior: testCase.expectedBehavior },
+				]);
+				const targetSection = container.querySelector<HTMLElement>(`#${testCase.sectionId}`);
+				expect(targetSection).not.toBeNull();
+				expect(targetSection?.contains(document.activeElement)).toBe(true);
+				expect(container.querySelector("dialog")).toBeNull();
+			}
+
+			// Navigating to another dashboard tab ("vault") while dirty still opens the unsaved-changes modal
+			await act(async () => {
+				findButtonByText(container, "Upload Resume").click();
+			});
+			expect(container.querySelector("dialog")?.textContent).toContain("Unsaved profile changes");
+		} finally {
+			happyWindow.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+			happyWindow.matchMedia = origMatchMedia;
+		}
 	});
 });
