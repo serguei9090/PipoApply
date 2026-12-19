@@ -48,8 +48,10 @@ function makeJob(
 		source: overrides.source ?? "greenhouse",
 		atsPlatform: overrides.atsPlatform ?? "greenhouse",
 		snippet: overrides.snippet ?? "SQL, Python, and TypeScript.",
+		...(overrides.description !== undefined ? { description: overrides.description } : {}),
 		matchScore: overrides.matchScore ?? 82,
 		matchedKeywords: overrides.matchedKeywords ?? ["sql", "python"],
+		missingKeywords: overrides.missingKeywords ?? [],
 	});
 }
 
@@ -530,7 +532,192 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		});
 		await flushMicrotasks();
 		expect(document.activeElement).not.toBe(document.body);
-		expect(document.activeElement?.textContent).toBe("No jobs fetched yet");
+		expect(document.activeElement?.textContent).toBe("All cached jobs are hidden");
+	});
+
+	it("JobDiscoveryView renders split-pane inspector, batch queue bar, Undo toast, Show Hidden restore, and local rescoring", async () => {
+		const sentMessages: unknown[] = [];
+		const originalChrome = (globalThis as Record<string, unknown>).chrome;
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async (msg: unknown) => {
+					sentMessages.push(msg);
+					return { ok: true };
+				},
+			},
+		};
+
+		try {
+			const cache = AggregatorCacheSchema.parse({
+				jobs: [
+					makeJob({
+						jobKey: "j1",
+						title: "Senior Frontend Engineer",
+						company: "Linear",
+						location: "Remote (US)",
+						url: "https://boards.greenhouse.io/linear/jobs/1",
+						description:
+							"Build keyboard-first React and TypeScript interfaces.\n\nExperience with GraphQL, Rust, and WebAssembly is a plus.",
+						matchScore: 86,
+						matchedKeywords: ["TypeScript", "React", "GraphQL"],
+						missingKeywords: ["Rust", "WebAssembly"],
+					}),
+					makeJob({
+						jobKey: "j2",
+						title: "Staff UI Engineer",
+						company: "Vercel",
+						location: "Remote (Global)",
+						url: "https://boards.greenhouse.io/vercel/jobs/2",
+						description:
+							"Lead design systems architecture with Next.js, TypeScript, CSS, and Accessibility.",
+						matchScore: 82,
+						matchedKeywords: ["TypeScript", "Next.js", "CSS"],
+						missingKeywords: ["Design Systems"],
+					}),
+					makeJob({
+						jobKey: "j3",
+						title: "Principal Frontend Architect",
+						company: "Raycast",
+						location: "Remote (EU/US)",
+						url: "https://jobs.ashbyhq.com/raycast/jobs/3",
+						source: "ashby",
+						description: "Architect local-first web workspaces in TypeScript and React.",
+						matchScore: 71,
+						matchedKeywords: ["TypeScript", "React"],
+						missingKeywords: ["Swift", "C++"],
+					}),
+				],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+				scoredResumeHash: null,
+			});
+
+			await localStore.setAggregatorConfig(DEFAULT_AGGREGATOR_CONFIG);
+			await localStore.setAggregatorCache(cache);
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<JobDiscoveryView />);
+			});
+			await flushMicrotasks();
+
+			// Right inspector displays first job's full description, matched skills, and missing skills
+			expect(container.textContent).toContain("Match Breakdown");
+			expect(container.textContent).toContain("3 of 5 required skills matched");
+			expect(container.textContent).toContain("WebAssembly");
+			expect(container.textContent).toContain(
+				"Build keyboard-first React and TypeScript interfaces.",
+			);
+
+			// Clicking second row updates the inspector without opening a tab
+			const secondRowHeading = Array.from(container.querySelectorAll("h3")).find(
+				(el) => el.textContent === "Staff UI Engineer",
+			);
+			expect(secondRowHeading).toBeDefined();
+			await act(async () => {
+				secondRowHeading?.click();
+			});
+			expect(container.textContent).toContain(
+				"Lead design systems architecture with Next.js, TypeScript, CSS, and Accessibility.",
+			);
+			expect(container.textContent).toContain("Design Systems");
+
+			// Checking three rows shows floating batch bar and sends all three URLs via QUEUE_ADD_URLS
+			const checkboxes = Array.from(
+				container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+			);
+			expect(checkboxes.length).toBe(3);
+			for (const checkbox of checkboxes) {
+				await act(async () => {
+					checkbox.click();
+				});
+			}
+			expect(container.textContent).toContain("3 selected");
+			const batchQueueBtn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((btn) => btn.textContent?.includes("Send 3 to Queue"));
+			expect(batchQueueBtn).toBeDefined();
+			await act(async () => {
+				batchQueueBtn?.click();
+			});
+			await flushMicrotasks();
+
+			const queueCall = sentMessages.find(
+				(m) =>
+					typeof m === "object" && m !== null && (m as { type?: string }).type === "QUEUE_ADD_URLS",
+			) as { type: string; urls: string[] } | undefined;
+			expect(queueCall).toBeDefined();
+			expect(queueCall?.urls).toEqual([
+				"https://boards.greenhouse.io/linear/jobs/1",
+				"https://boards.greenhouse.io/vercel/jobs/2",
+				"https://jobs.ashbyhq.com/raycast/jobs/3",
+			]);
+			const queuedBadges = Array.from(container.querySelectorAll("span")).filter(
+				(el) => el.textContent?.trim() === "Queued",
+			);
+			expect(queuedBadges.length).toBeGreaterThanOrEqual(3);
+
+			// Dismissing selected job keeps it in cache.jobs, shows Undo toast, and Undo restores it
+			const dismissBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss Staff UI Engineer"]',
+			);
+			expect(dismissBtn).not.toBeNull();
+			await act(async () => {
+				dismissBtn?.click();
+			});
+			await flushMicrotasks();
+
+			const storedCacheAfterDismiss = await localStore.getAggregatorCache();
+			expect(storedCacheAfterDismiss.jobs).toHaveLength(3);
+			expect(container.textContent).toContain("Show Hidden (1)");
+
+			const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+				(btn) => btn.textContent?.trim() === "Undo",
+			);
+			expect(undoBtn).toBeDefined();
+			await act(async () => {
+				undoBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(container.textContent).toContain("Show Hidden (0)");
+
+			// Dismiss again and restore via Show Hidden toggle
+			const secondHeadingAgain = Array.from(container.querySelectorAll("h3")).find(
+				(el) => el.textContent === "Staff UI Engineer",
+			);
+			await act(async () => {
+				secondHeadingAgain?.click();
+			});
+			const dismissBtnAgain = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss Staff UI Engineer"]',
+			);
+			await act(async () => {
+				dismissBtnAgain?.click();
+			});
+			await flushMicrotasks();
+			expect(container.textContent).toContain("Show Hidden (1)");
+
+			const showHiddenSwitch = Array.from(
+				container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+			).find((btn) => btn.parentElement?.textContent?.includes("Show Hidden (1)"));
+			expect(showHiddenSwitch).toBeDefined();
+			await act(async () => {
+				showHiddenSwitch?.click();
+			});
+			await flushMicrotasks();
+
+			const restoreBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+				(btn) => btn.textContent?.trim() === "Restore",
+			);
+			expect(restoreBtn).toBeDefined();
+			await act(async () => {
+				restoreBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(container.textContent).toContain("Show Hidden (0)");
+		} finally {
+			(globalThis as Record<string, unknown>).chrome = originalChrome;
+		}
 	});
 
 	it("surfaces active saved search rules and live filters in summary strip, supports inline edit and form validation, uses shared Select with dynamic sources, recovers from empty filtered state, and explains refresh caching", async () => {
@@ -820,26 +1007,33 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		await flushMicrotasks();
 
 		// With Hide Applied enabled by default: fresh and saved jobs are visible, submitted job is hidden
-		const initialHeadings = Array.from(container.querySelectorAll("h3")).map((h) => h.textContent);
-		expect(initialHeadings).toEqual(["Platform Engineer", "Saved Role"]);
+		const getJobRowHeadings = () =>
+			Array.from(container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]'));
+		expect(getJobRowHeadings().map((h) => h.textContent)).toEqual([
+			"Platform Engineer",
+			"Saved Role",
+		]);
 
-		// Pre-saved job renders disabled "Saved" button
-		const findCardButtons = (title: string) => {
-			const heading = Array.from(container.querySelectorAll("h3")).find(
-				(h) => h.textContent === title,
-			);
-			const card = heading?.closest("div.flex.flex-col");
-			return Array.from(card?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+		// Helper to select a job row in the split-pane list and read buttons from the Job Inspector pane
+		const selectJobAndGetInspectorButtons = async (title: string) => {
+			const heading = getJobRowHeadings().find((h) => h.textContent === title);
+			expect(heading).toBeDefined();
+			await act(async () => {
+				heading?.click();
+			});
+			await flushMicrotasks();
+			return Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
 		};
 
-		const preSavedBtn = findCardButtons("Saved Role").find(
+		// Pre-saved job renders disabled "Saved" button when inspected
+		const preSavedBtn = (await selectJobAndGetInspectorButtons("Saved Role")).find(
 			(b) => b.textContent?.trim() === "Saved",
 		);
 		expect(preSavedBtn).toBeDefined();
 		expect(preSavedBtn?.disabled).toBe(true);
 
-		// Click "Save" on fresh job
-		const saveBtn = findCardButtons("Platform Engineer").find(
+		// Click "Save" on fresh job in the inspector
+		const saveBtn = (await selectJobAndGetInspectorButtons("Platform Engineer")).find(
 			(b) => b.textContent?.trim() === "Save",
 		);
 		expect(saveBtn).toBeDefined();
@@ -869,11 +1063,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		});
 
 		// Card stays mounted under Hide Applied with disabled "Saved" button and success toast
-		const afterSaveHeadings = Array.from(container.querySelectorAll("h3")).map(
-			(h) => h.textContent,
-		);
-		expect(afterSaveHeadings).toEqual(["Platform Engineer", "Saved Role"]);
-		const updatedSaveBtn = findCardButtons("Platform Engineer").find(
+		expect(getJobRowHeadings().map((h) => h.textContent)).toEqual([
+			"Platform Engineer",
+			"Saved Role",
+		]);
+		const updatedSaveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
 			(b) => b.textContent?.trim() === "Saved",
 		);
 		expect(updatedSaveBtn).toBeDefined();
@@ -895,9 +1089,12 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		});
 		await flushMicrotasks();
 
-		const allHeadings = Array.from(container.querySelectorAll("h3")).map((h) => h.textContent);
-		expect(allHeadings).toEqual(["Platform Engineer", "Saved Role", "Already Applied Role"]);
-		const appliedSaveBtn = findCardButtons("Already Applied Role").find(
+		expect(getJobRowHeadings().map((h) => h.textContent)).toEqual([
+			"Platform Engineer",
+			"Saved Role",
+			"Already Applied Role",
+		]);
+		const appliedSaveBtn = (await selectJobAndGetInspectorButtons("Already Applied Role")).find(
 			(b) => b.textContent?.trim() === "Saved",
 		);
 		expect(appliedSaveBtn).toBeDefined();

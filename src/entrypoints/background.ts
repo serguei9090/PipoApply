@@ -69,8 +69,8 @@ import type {
 	FrameScanSummary,
 	GateSeverity,
 } from "../core/schema";
-import { blobVault, localStore } from "../core/storage";
-import { runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
+import { STORAGE_KEYS, blobVault, localStore } from "../core/storage";
+import { rescoreCachedJobs, runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
 import {
 	buildRoleFingerprint,
 	extractJobKey,
@@ -170,33 +170,36 @@ async function syncTabGateStateToChildFrame(
 }
 
 function configureSidePanelBehavior(): void {
+	if (typeof chrome === "undefined") return;
 	void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
 		// Ignore if sidePanel API is unavailable in a non-standard environment.
 	});
 }
 
-chrome.runtime?.onInstalled?.addListener((details) => {
-	configureSidePanelBehavior();
-	void handleExtensionInstalled(details);
-	void syncCustomOriginContentScripts();
-});
+if (typeof chrome !== "undefined") {
+	chrome.runtime?.onInstalled?.addListener((details) => {
+		configureSidePanelBehavior();
+		void handleExtensionInstalled(details);
+		void syncCustomOriginContentScripts();
+	});
 
-chrome.runtime?.onStartup?.addListener(() => {
-	configureSidePanelBehavior();
-	void syncCustomOriginContentScripts();
-});
+	chrome.runtime?.onStartup?.addListener(() => {
+		configureSidePanelBehavior();
+		void syncCustomOriginContentScripts();
+	});
 
-chrome.permissions?.onAdded?.addListener((permissions) => {
-	for (const origin of permissions.origins ?? []) {
-		void registerCustomOriginScript(origin);
-	}
-});
+	chrome.permissions?.onAdded?.addListener((permissions) => {
+		for (const origin of permissions.origins ?? []) {
+			void registerCustomOriginScript(origin);
+		}
+	});
 
-chrome.permissions?.onRemoved?.addListener((permissions) => {
-	for (const origin of permissions.origins ?? []) {
-		void unregisterCustomOriginScript(origin);
-	}
-});
+	chrome.permissions?.onRemoved?.addListener((permissions) => {
+		for (const origin of permissions.origins ?? []) {
+			void unregisterCustomOriginScript(origin);
+		}
+	});
+}
 
 configureSidePanelBehavior();
 
@@ -466,13 +469,15 @@ export async function handleTabRemovedEvent(tabId: number): Promise<void> {
 	await clearTabFrameState(tabId);
 }
 
-chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
-	void handleTabUpdatedEvent(tabId, changeInfo, tab);
-});
+if (typeof chrome !== "undefined") {
+	chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
+		void handleTabUpdatedEvent(tabId, changeInfo, tab);
+	});
 
-chrome.tabs?.onRemoved?.addListener((tabId) => {
-	void handleTabRemovedEvent(tabId);
-});
+	chrome.tabs?.onRemoved?.addListener((tabId) => {
+		void handleTabRemovedEvent(tabId);
+	});
+}
 
 async function resolveTargetTabId(explicitTabId?: number): Promise<number | null> {
 	if (typeof explicitTabId === "number") {
@@ -1348,12 +1353,18 @@ export async function handleAggregatorRefresh(force = false) {
 		localStore.getProfile(),
 	]);
 	const activeVariant =
-		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0];
-	const resumeText = activeVariant?.rawText ?? "";
+		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
+	const resumeVariant = activeVariant
+		? {
+				rawText: activeVariant.rawText,
+				skills: activeVariant.skills,
+				summary: activeVariant.summary,
+			}
+		: null;
 	const result = await runAggregatorRefresh({
 		config,
 		cache,
-		resumeText,
+		resumeVariant,
 		force,
 	});
 	await localStore.setAggregatorCache(result.cache);
@@ -1368,13 +1379,50 @@ export async function handleAggregatorRefresh(force = false) {
 	};
 }
 
-chrome.alarms?.onAlarm?.addListener((alarm) => {
-	if (alarm.name === QUEUE_ALARM_NAME || alarm.name === QUEUE_TIMEOUT_ALARM_NAME) {
-		void queueOrchestrator.handleAlarm(alarm.name);
-	} else if (alarm.name === AGGREGATOR_REFRESH_ALARM_NAME) {
-		void handleAggregatorRefresh(false);
+export async function handleAggregatorRescore(force = false) {
+	const [cache, profile] = await Promise.all([
+		localStore.getAggregatorCache(),
+		localStore.getProfile(),
+	]);
+	const activeVariant =
+		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
+	const resumeVariant = activeVariant
+		? {
+				rawText: activeVariant.rawText,
+				skills: activeVariant.skills,
+				summary: activeVariant.summary,
+			}
+		: null;
+	const result = rescoreCachedJobs(cache, resumeVariant, { force });
+	if (result.rescored) {
+		await localStore.setAggregatorCache(result.cache);
 	}
-});
+	return {
+		ok: true,
+		rescored: result.rescored,
+		rescoredCount: result.rescoredCount,
+		jobCount: result.cache.jobs.length,
+		scoredResumeHash: result.cache.scoredResumeHash,
+	};
+}
+
+if (typeof chrome !== "undefined") {
+	chrome.storage?.onChanged?.addListener((changes, areaName) => {
+		if (areaName === "local" && STORAGE_KEYS.profile in changes) {
+			void handleAggregatorRescore(false).catch(() => {
+				// Ignore background rescore errors during storage churn.
+			});
+		}
+	});
+
+	chrome.alarms?.onAlarm?.addListener((alarm) => {
+		if (alarm.name === QUEUE_ALARM_NAME || alarm.name === QUEUE_TIMEOUT_ALARM_NAME) {
+			void queueOrchestrator.handleAlarm(alarm.name);
+		} else if (alarm.name === AGGREGATOR_REFRESH_ALARM_NAME) {
+			void handleAggregatorRefresh(false);
+		}
+	});
+}
 
 function isSupportedWebUrl(url?: string): boolean {
 	if (!url) return false;
@@ -1438,7 +1486,9 @@ export function handleSidePanelPortConnect(port: chrome.runtime.Port): void {
 	});
 }
 
-chrome.runtime?.onConnect?.addListener(handleSidePanelPortConnect);
+if (typeof chrome !== "undefined") {
+	chrome.runtime?.onConnect?.addListener(handleSidePanelPortConnect);
+}
 
 export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 	ok: boolean;
@@ -1630,22 +1680,24 @@ export function handleToggleSidePanelCommand(tab?: chrome.tabs.Tab): void {
 	}
 }
 
-chrome.commands?.onCommand?.addListener((command, tab) => {
-	if (command === "fill-page") {
-		void handleFillPageCommand(tab).catch((err) => {
-			const msg =
-				err instanceof Error && err.message
-					? err.message
-					: "Could not autofill this page. Open a supported job application form and try again.";
-			void notifyFillCommandError(msg, tab);
-		});
-		return;
-	}
+if (typeof chrome !== "undefined") {
+	chrome.commands?.onCommand?.addListener((command, tab) => {
+		if (command === "fill-page") {
+			void handleFillPageCommand(tab).catch((err) => {
+				const msg =
+					err instanceof Error && err.message
+						? err.message
+						: "Could not autofill this page. Open a supported job application form and try again.";
+				void notifyFillCommandError(msg, tab);
+			});
+			return;
+		}
 
-	if (command === "toggle-sidepanel") {
-		handleToggleSidePanelCommand(tab);
-	}
-});
+		if (command === "toggle-sidepanel") {
+			handleToggleSidePanelCommand(tab);
+		}
+	});
+}
 
 export function handleBackgroundMessage(
 	rawMessage: unknown,
@@ -1801,6 +1853,10 @@ export function handleBackgroundMessage(
 					sendResponse(await handleAggregatorRefresh(Boolean(message.force)));
 					break;
 				}
+				case "AGGREGATOR_RESCORE": {
+					sendResponse(await handleAggregatorRescore(Boolean(message.force)));
+					break;
+				}
 				case "SCAN_RESULT": {
 					const targetTabId = sender.tab?.id ?? message.tabId;
 					const resolvedFrameId =
@@ -1950,4 +2006,6 @@ export function handleBackgroundMessage(
 	return true;
 }
 
-chrome.runtime?.onMessage?.addListener(handleBackgroundMessage);
+if (typeof chrome !== "undefined") {
+	chrome.runtime?.onMessage?.addListener(handleBackgroundMessage);
+}
