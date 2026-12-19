@@ -283,6 +283,16 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			clickedDownloads.push({ href: this.href, download: this.download });
 		};
 
+		const deferredRevokes: Array<{ fn: () => void; delay: number }> = [];
+		const origSetTimeout = globalThis.setTimeout;
+		globalThis.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+			if (typeof fn === "function" && typeof delay === "number" && delay >= 1000) {
+				deferredRevokes.push({ fn: () => fn(...args), delay });
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}
+			return origSetTimeout(fn, delay, ...args);
+		}) as typeof setTimeout;
+
 		try {
 			const profile = CandidateProfileSchema.parse({
 				activeVariantId: "var-pdf",
@@ -308,7 +318,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 				root?.render(<ResumeVaultView profile={profile} onProfileChange={() => {}} />);
 			});
 
-			// 1. Download button triggers download and revokes object URL
+			// 1. Download button triggers download and defers revoking object URL
 			const downloadBtn = container.querySelector(
 				'button[aria-label="Download Staff Engineer PDF"]',
 			) as HTMLButtonElement | null;
@@ -319,6 +329,10 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			await flushMicrotasks();
 
 			expect(clickedDownloads).toEqual([{ href: "blob:mock-1", download: "staff.pdf" }]);
+			expect(revokedUrls).not.toContain("blob:mock-1");
+			expect(deferredRevokes).toHaveLength(1);
+			expect(deferredRevokes[0]?.delay).toBeGreaterThanOrEqual(1000);
+			deferredRevokes[0]?.fn();
 			expect(revokedUrls).toContain("blob:mock-1");
 
 			// 2. Click-to-preview on variant name opens PDF iframe modal
@@ -361,6 +375,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			root = null;
 			expect(revokedUrls).toContain("blob:mock-3");
 		} finally {
+			globalThis.setTimeout = origSetTimeout;
 			window.HTMLAnchorElement.prototype.click = origAnchorClick;
 		}
 	});
@@ -515,7 +530,9 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		expect(container.textContent).toContain("Replace Resume File");
 		expect(container.textContent).toContain("staff-backend-v2.md");
 
-		const confirmBtn = Array.from(container.querySelectorAll("button")).find(
+		const dialog = container.querySelector("dialog");
+		expect(dialog).not.toBeNull();
+		const confirmBtn = Array.from(dialog?.querySelectorAll("button") ?? []).find(
 			(b) => b.textContent?.trim() === "Replace File",
 		);
 		expect(confirmBtn).toBeDefined();
@@ -572,5 +589,420 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		expect(container.textContent).toContain("Acme Corp");
 		expect(container.textContent).toContain("Staff Backend");
 		expect(container.textContent).not.toContain("Saved resume (removed)");
+	});
+
+	it("drops stale async PDF preview results when another preview opens or the modal closes mid-load", async () => {
+		const pdfBytesA = new TextEncoder().encode("%PDF-1.4 A");
+		const pdfBytesB = new TextEncoder().encode("%PDF-1.4 B");
+		const resolvers: Record<string, (record: ResumeBlobRecord | null) => void> = {};
+
+		blobVault.get = (key) =>
+			new Promise<ResumeBlobRecord | null>((resolve) => {
+				resolvers[key] = resolve;
+			});
+
+		let urlCounter = 0;
+		const createdUrls: string[] = [];
+		const revokedUrls: string[] = [];
+		URL.createObjectURL = () => {
+			const url = `blob:race-${++urlCounter}`;
+			createdUrls.push(url);
+			return url;
+		};
+		URL.revokeObjectURL = (url: string) => {
+			revokedUrls.push(url);
+		};
+
+		const profile = CandidateProfileSchema.parse({
+			activeVariantId: "var-a",
+			variants: [
+				{
+					id: "var-a",
+					name: "Slow PDF A",
+					fileName: "a.pdf",
+					mimeType: "application/pdf",
+					fileSizeBytes: pdfBytesA.byteLength,
+					blobKey: "resume:var-a",
+					summary: "",
+					skills: [],
+					rawText: "A text",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "var-b",
+					name: "Fast PDF B",
+					fileName: "b.pdf",
+					mimeType: "application/pdf",
+					fileSizeBytes: pdfBytesB.byteLength,
+					blobKey: "resume:var-b",
+					summary: "",
+					skills: [],
+					rawText: "B text",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ResumeVaultView profile={profile} onProfileChange={() => {}} />);
+		});
+
+		const previewA = container.querySelector(
+			'button[aria-label="Preview Slow PDF A"]',
+		) as HTMLButtonElement | null;
+		const previewB = container.querySelector(
+			'button[aria-label="Preview Fast PDF B"]',
+		) as HTMLButtonElement | null;
+
+		// Click A (slow), then click B (fast)
+		await act(async () => {
+			previewA?.click();
+			previewB?.click();
+		});
+
+		// Resolve B first -> opens modal with blob:race-1
+		await act(async () => {
+			resolvers["resume:var-b"]?.({
+				key: "resume:var-b",
+				fileName: "b.pdf",
+				mimeType: "application/pdf",
+				sizeBytes: pdfBytesB.byteLength,
+				data: pdfBytesB.buffer,
+				updatedAt: "2026-01-02T00:00:00.000Z",
+			});
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("iframe")?.getAttribute("src")).toBe("blob:race-1");
+		expect(container.textContent).toContain("Preview: Fast PDF B");
+
+		// Now resolve stale A -> must NOT create a new object URL or overwrite B
+		await act(async () => {
+			resolvers["resume:var-a"]?.({
+				key: "resume:var-a",
+				fileName: "a.pdf",
+				mimeType: "application/pdf",
+				sizeBytes: pdfBytesA.byteLength,
+				data: pdfBytesA.buffer,
+				updatedAt: "2026-01-02T00:00:00.000Z",
+			});
+		});
+		await flushMicrotasks();
+
+		expect(createdUrls).toEqual(["blob:race-1"]);
+		expect(container.querySelector("iframe")?.getAttribute("src")).toBe("blob:race-1");
+		expect(container.textContent).toContain("Preview: Fast PDF B");
+
+		// Start another slow preview for A, then close the open modal before A resolves
+		await act(async () => {
+			previewA?.click();
+		});
+		const closeBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Close",
+		);
+		expect(closeBtn).toBeDefined();
+		await act(async () => {
+			closeBtn?.click();
+		});
+
+		// Resolve A after close -> modal must stay closed and no new object URL created
+		await act(async () => {
+			resolvers["resume:var-a"]?.({
+				key: "resume:var-a",
+				fileName: "a.pdf",
+				mimeType: "application/pdf",
+				sizeBytes: pdfBytesA.byteLength,
+				data: pdfBytesA.buffer,
+				updatedAt: "2026-01-02T00:00:00.000Z",
+			});
+		});
+		await flushMicrotasks();
+
+		expect(createdUrls).toEqual(["blob:race-1"]);
+		expect(revokedUrls).toEqual(["blob:race-1"]);
+		expect(container.querySelector("iframe")).toBeNull();
+	});
+
+	it("manages inline rename focus, allows text-only title preview, and disambiguates Replace labels", async () => {
+		localStore.setProfile = async () => {};
+
+		const profile = CandidateProfileSchema.parse({
+			activeVariantId: "var-text",
+			variants: [
+				{
+					id: "var-text",
+					name: "Text Only Resume",
+					fileName: "",
+					mimeType: "text/plain",
+					fileSizeBytes: 0,
+					blobKey: null,
+					coverLetterBlobKey: "cover-var-text",
+					coverLetterFileName: "cover.pdf",
+					coverLetterMimeType: "application/pdf",
+					coverLetterSizeBytes: 256,
+					summary: "",
+					skills: [],
+					rawText: "Plain text resume body",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ResumeVaultView profile={profile} onProfileChange={() => {}} />);
+		});
+
+		// Initial mount must not steal focus to Rename button
+		const renameBtnInitial = container.querySelector(
+			'button[aria-label="Rename Text Only Resume"]',
+		) as HTMLButtonElement | null;
+		expect(renameBtnInitial).not.toBeNull();
+		expect(document.activeElement).not.toBe(renameBtnInitial);
+
+		// Distinct Replace File and Replace Cover Letter labels and aria-labels
+		const replaceFileBtn = container.querySelector(
+			'button[aria-label="Replace file for Text Only Resume"]',
+		) as HTMLButtonElement | null;
+		expect(replaceFileBtn?.textContent?.trim()).toBe("Replace File");
+
+		const replaceCoverBtn = container.querySelector(
+			'button[aria-label="Replace cover letter for Text Only Resume"]',
+		) as HTMLButtonElement | null;
+		expect(replaceCoverBtn?.textContent?.trim()).toBe("Replace Cover Letter");
+
+		// Text-only variant (blobKey: null, rawText non-empty) has clickable title button
+		const titleBtn = container.querySelector("h3 button") as HTMLButtonElement | null;
+		expect(titleBtn).not.toBeNull();
+		expect(titleBtn?.textContent?.trim()).toBe("Text Only Resume");
+		await act(async () => {
+			titleBtn?.click();
+		});
+		expect(container.querySelector("pre")?.textContent).toContain("Plain text resume body");
+		const closeBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Close",
+		);
+		await act(async () => {
+			closeBtn?.click();
+		});
+
+		// Clicking Rename focuses the input; Escape restores focus to Rename button
+		await act(async () => {
+			renameBtnInitial?.click();
+		});
+		const renameInput = container.querySelector(
+			'input[aria-label="Rename resume"]',
+		) as HTMLInputElement | null;
+		expect(renameInput).not.toBeNull();
+		expect(document.activeElement).toBe(renameInput);
+
+		await act(async () => {
+			renameInput?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		});
+		const renameBtnAfterCancel = container.querySelector(
+			'button[aria-label="Rename Text Only Resume"]',
+		) as HTMLButtonElement | null;
+		expect(document.activeElement).toBe(renameBtnAfterCancel);
+
+		// Clicking Rename again and committing via Enter restores focus to Rename button
+		await act(async () => {
+			renameBtnAfterCancel?.click();
+		});
+		const renameInput2 = container.querySelector(
+			'input[aria-label="Rename resume"]',
+		) as HTMLInputElement | null;
+		expect(document.activeElement).toBe(renameInput2);
+		await act(async () => {
+			renameInput2?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		});
+		const renameBtnAfterSave = container.querySelector(
+			'button[aria-label="Rename Text Only Resume"]',
+		) as HTMLButtonElement | null;
+		expect(document.activeElement).toBe(renameBtnAfterSave);
+	});
+
+	it("shows danger toasts on storage failures for rename, set active, remove cover letter, delete, and apply diff", async () => {
+		const initialProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Existing",
+				lastName: "User",
+				email: "existing@example.com",
+			},
+			activeVariantId: "var-1",
+			variants: [
+				{
+					id: "var-1",
+					name: "Primary Resume",
+					fileName: "primary.md",
+					mimeType: "text/markdown",
+					fileSizeBytes: 64,
+					blobKey: "resume:var-1",
+					coverLetterBlobKey: "cover-var-1",
+					coverLetterFileName: "cover.pdf",
+					coverLetterMimeType: "application/pdf",
+					coverLetterSizeBytes: 128,
+					summary: "",
+					skills: [],
+					rawText: "Primary text",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "var-2",
+					name: "Secondary Resume",
+					fileName: "secondary.md",
+					mimeType: "text/markdown",
+					fileSizeBytes: 64,
+					blobKey: "resume:var-2",
+					summary: "",
+					skills: [],
+					rawText: "Secondary text",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ResumeVaultView profile={initialProfile} onProfileChange={() => {}} />);
+		});
+
+		// 1. Rename storage failure
+		localStore.setProfile = async () => {
+			throw new Error("Rename storage failure");
+		};
+		const renameBtn = container.querySelector(
+			'button[aria-label="Rename Primary Resume"]',
+		) as HTMLButtonElement | null;
+		await act(async () => {
+			renameBtn?.click();
+		});
+		const renameInput = container.querySelector(
+			'input[aria-label="Rename resume"]',
+		) as HTMLInputElement | null;
+		await act(async () => {
+			if (renameInput) setInputValue(renameInput, "Renamed Resume");
+		});
+		await act(async () => {
+			renameInput?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Rename storage failure",
+		);
+
+		// 2. Set active storage failure
+		localStore.setProfile = async () => {
+			throw new Error("Set active storage failure");
+		};
+		const setActiveBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Set Active",
+		);
+		await act(async () => {
+			setActiveBtn?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Set active storage failure",
+		);
+
+		// 3. Remove cover letter storage failure
+		blobVault.delete = async () => {
+			throw new Error("Cover letter delete failure");
+		};
+		const removeCoverBtn = container.querySelector(
+			'button[aria-label="Remove cover letter from Primary Resume"]',
+		) as HTMLButtonElement | null;
+		await act(async () => {
+			removeCoverBtn?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Cover letter delete failure",
+		);
+
+		// 4. Delete variant storage failure closes confirmation dialog and shows danger toast
+		blobVault.delete = async () => {
+			throw new Error("Delete variant failure");
+		};
+		const deleteBtn = container.querySelector(
+			'button[aria-label="Delete Primary Resume"]',
+		) as HTMLButtonElement | null;
+		await act(async () => {
+			deleteBtn?.click();
+		});
+		const deleteDialog = container.querySelector("dialog");
+		expect(deleteDialog).not.toBeNull();
+		const confirmDeleteBtn = Array.from(deleteDialog?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Delete",
+		);
+		await act(async () => {
+			confirmDeleteBtn?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Delete variant failure",
+		);
+
+		// 5. Apply profile diff failure shows danger toast and keeps diff review open for retry
+		const memVault = createMemoryBlobVault();
+		blobVault.put = memVault.put.bind(memVault);
+		let setProfileCalls = 0;
+		localStore.setProfile = async () => {
+			setProfileCalls += 1;
+			if (setProfileCalls >= 2) {
+				throw new Error("Diff apply storage failure");
+			}
+		};
+
+		const uploadInput = container.querySelector(
+			'input[type="file"]:not([aria-label])',
+		) as HTMLInputElement | null;
+		expect(uploadInput).not.toBeNull();
+		const diffMd = "# New Person\nnew.person@example.com\n\n## Skills\nTypeScript";
+		const uploadFile = new File([diffMd], "new-resume.md", { type: "text/markdown" });
+		await act(async () => {
+			if (uploadInput) {
+				Object.defineProperty(uploadInput, "files", {
+					value: [uploadFile],
+					configurable: true,
+				});
+				uploadInput.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		await flushMicrotasks();
+
+		const reviewBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Yes, Review Differences",
+		);
+		expect(reviewBtn).toBeDefined();
+		await act(async () => {
+			reviewBtn?.click();
+		});
+
+		const applyBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+			b.textContent?.includes("Apply"),
+		);
+		expect(applyBtn).toBeDefined();
+		await act(async () => {
+			applyBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Diff apply storage failure",
+		);
+		// Diff review view remains open so user can retry
+		expect(
+			Array.from(container.querySelectorAll("button")).some((b) =>
+				b.textContent?.includes("Apply"),
+			),
+		).toBe(true);
 	});
 });

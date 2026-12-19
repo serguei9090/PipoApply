@@ -12,7 +12,7 @@ import {
 	Upload,
 	X,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 import type { ResumeVariant } from "../../../core/schema";
 
@@ -67,9 +67,23 @@ export function VariantCard({
 }: VariantCardProps) {
 	const coverInputRef = useRef<HTMLInputElement>(null);
 	const replaceInputRef = useRef<HTMLInputElement>(null);
+	const renameInputRef = useRef<HTMLInputElement>(null);
+	const renameButtonRef = useRef<HTMLButtonElement>(null);
+	const wasEditingRef = useRef(false);
 	const [isEditing, setIsEditing] = useState(false);
 	const [draftName, setDraftName] = useState(variant.name);
 	const [renameError, setRenameError] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (isEditing) {
+			wasEditingRef.current = true;
+			renameInputRef.current?.focus();
+			renameInputRef.current?.select();
+		} else if (wasEditingRef.current) {
+			wasEditingRef.current = false;
+			renameButtonRef.current?.focus();
+		}
+	}, [isEditing]);
 
 	const startRename = () => {
 		setDraftName(variant.name);
@@ -87,6 +101,7 @@ export function VariantCard({
 		const trimmed = draftName.trim();
 		if (!trimmed) {
 			setRenameError("Resume name cannot be empty.");
+			renameInputRef.current?.focus();
 			return;
 		}
 		setRenameError(null);
@@ -110,6 +125,7 @@ export function VariantCard({
 							<div className="space-y-1">
 								<div className="flex flex-wrap items-center gap-1.5">
 									<input
+										ref={renameInputRef}
 										type="text"
 										aria-label="Rename resume"
 										value={draftName}
@@ -150,7 +166,7 @@ export function VariantCard({
 							</div>
 						) : (
 							<div className="flex items-center gap-2 flex-wrap">
-								{onPreview && variant.blobKey ? (
+								{canPreview && onPreview ? (
 									<h3 className="text-sm font-semibold text-ink truncate">
 										<button
 											type="button"
@@ -230,6 +246,7 @@ export function VariantCard({
 					) : null}
 					{onRename && !isEditing ? (
 						<Button
+							ref={renameButtonRef}
 							variant="ghost"
 							size="sm"
 							aria-label={`Rename ${variant.name}`}
@@ -247,7 +264,7 @@ export function VariantCard({
 							leftIcon={<Upload className="h-3.5 w-3.5" />}
 							onClick={() => replaceInputRef.current?.click()}
 						>
-							Replace
+							Replace File
 						</Button>
 					) : null}
 					{!isActive ? (
@@ -295,10 +312,11 @@ export function VariantCard({
 								<Button
 									variant="ghost"
 									size="sm"
+									aria-label={`Replace cover letter for ${variant.name}`}
 									leftIcon={<RefreshCw className="h-3 w-3" />}
 									onClick={() => coverInputRef.current?.click()}
 								>
-									Replace
+									Replace Cover Letter
 								</Button>
 								{onRemoveCoverLetter ? (
 									<Button
