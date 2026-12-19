@@ -4,6 +4,7 @@ import { type ReactNode, useMemo, useState } from "react";
 export interface DataTableColumn<T> {
 	key: string;
 	header: string;
+	headerVisuallyHidden?: boolean;
 	sortable?: boolean;
 	sortValue?: (row: T) => string | number;
 	render: (row: T) => ReactNode;
@@ -17,7 +18,6 @@ export interface DataTableProps<T> {
 	empty?: ReactNode;
 	defaultSortKey?: string;
 	defaultSortDir?: "asc" | "desc";
-	onRowClick?: (row: T) => void;
 	selectedRowKey?: string | null;
 }
 
@@ -28,7 +28,6 @@ export function DataTable<T>({
 	empty,
 	defaultSortKey,
 	defaultSortDir = "desc",
-	onRowClick,
 	selectedRowKey,
 }: DataTableProps<T>) {
 	const [sortKey, setSortKey] = useState<string | null>(defaultSortKey ?? null);
@@ -90,7 +89,9 @@ export function DataTable<T>({
 											onClick={() => handleSort(col.key)}
 											className="inline-flex items-center gap-1 hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
 										>
-											<span>{col.header}</span>
+											<span className={col.headerVisuallyHidden ? "sr-only" : undefined}>
+												{col.header}
+											</span>
 											{sortKey === col.key ? (
 												sortDir === "asc" ? (
 													<ArrowUp className="h-3 w-3" aria-hidden="true" />
@@ -99,6 +100,8 @@ export function DataTable<T>({
 												)
 											) : null}
 										</button>
+									) : col.headerVisuallyHidden ? (
+										<span className="sr-only">{col.header}</span>
 									) : (
 										col.header
 									)}
@@ -114,23 +117,7 @@ export function DataTable<T>({
 						return (
 							<tr
 								key={rowKey}
-								tabIndex={onRowClick ? 0 : undefined}
-								aria-selected={onRowClick ? isSelected : undefined}
-								onClick={onRowClick ? () => onRowClick(row) : undefined}
-								onKeyDown={
-									onRowClick
-										? (event) => {
-												if (
-													event.target === event.currentTarget &&
-													(event.key === "Enter" || event.key === " ")
-												) {
-													event.preventDefault();
-													onRowClick(row);
-												}
-											}
-										: undefined
-								}
-								className={`transition-colors ${onRowClick ? "cursor-pointer focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-[var(--color-focus-ring)]" : ""} ${
+								className={`transition-colors ${
 									isSelected ? "bg-brand-soft/45 hover:bg-brand-soft/60" : "hover:bg-subtle/40"
 								}`}
 							>
