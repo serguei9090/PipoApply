@@ -107,14 +107,17 @@ export function JobDiscoveryView() {
 	const newSearchPanelId = `${idPrefix}-new-search-panel`;
 	const filterInputId = `${idPrefix}-filter-input`;
 
-	const configRef = useRef<AggregatorConfig>(config);
-	configRef.current = config;
-
 	const jobHeadingRefs = useRef<Map<string, HTMLHeadingElement>>(new Map());
 	const emptyStateHeadingRef = useRef<HTMLHeadingElement | null>(null);
 	const pendingFocusTargetRef = useRef<{ type: "job"; jobKey: string } | { type: "empty" } | null>(
 		null,
 	);
+	const configRef = useRef<AggregatorConfig>(config);
+	configRef.current = config;
+	const cacheRef = useRef<AggregatorCache>(cache);
+	cacheRef.current = cache;
+
+	const dismissToast = useCallback(() => setToast(null), []);
 
 	const syncRescoreIfNeeded = useCallback(
 		async (cached: AggregatorCache, currentProfile: CandidateProfile | null) => {
@@ -163,6 +166,8 @@ export function JobDiscoveryView() {
 			localStore.getQueueState(),
 			localStore.getProfile(),
 		]);
+		configRef.current = cfg;
+		cacheRef.current = cached;
 		setConfig(cfg);
 		setCache(cached);
 		setProfile(loadedProfile);
@@ -568,24 +573,63 @@ export function JobDiscoveryView() {
 	};
 
 	const handleRestoreJobs = useCallback(
-		async (jobKeys: string[], label?: string) => {
+		async (jobKeys: string[], label?: string, options?: { closeToast?: boolean }) => {
 			const keysToRestore = new Set(jobKeys);
 			const latest = configRef.current;
 			const nextDismissed = latest.dismissedJobKeys.filter((key) => !keysToRestore.has(key));
-			await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
-			if (jobKeys.length === 1 && jobKeys[0]) {
-				setSelectedJobKey(jobKeys[0]);
+			const firstKey = jobKeys[0];
+			if (firstKey) {
+				pendingFocusTargetRef.current = { type: "job", jobKey: firstKey };
 			}
-			setToast({
-				message:
-					jobKeys.length === 1 && label
-						? `Restored "${label}".`
-						: `Restored ${jobKeys.length} job${jobKeys.length === 1 ? "" : "s"}.`,
-				variant: "success",
-			});
+			await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
+			if (jobKeys.length === 1 && firstKey) {
+				setSelectedJobKey(firstKey);
+			}
+			if (options?.closeToast) {
+				setToast(null);
+			} else {
+				setToast({
+					message:
+						jobKeys.length === 1 && label
+							? `Restored "${label}".`
+							: `Restored ${jobKeys.length} job${jobKeys.length === 1 ? "" : "s"}.`,
+					variant: "success",
+				});
+			}
 		},
 		[saveConfig],
 	);
+
+	const handleRestoreDismissed = useCallback(async () => {
+		const latestConfig = configRef.current;
+		const latestCache = cacheRef.current;
+		const totalCleared = latestConfig.dismissedJobKeys.length;
+		if (totalCleared === 0) return;
+
+		const dismissedKeySet = new Set(latestConfig.dismissedJobKeys);
+		const restoredJobs = latestCache.jobs.filter((job) => dismissedKeySet.has(job.jobKey));
+		const restoredCount = restoredJobs.length;
+		const olderCount = totalCleared - restoredCount;
+
+		const firstRestoredJob = restoredJobs[0] ?? null;
+		if (firstRestoredJob) {
+			pendingFocusTargetRef.current = { type: "job", jobKey: firstRestoredJob.jobKey };
+			setSelectedJobKey(firstRestoredJob.jobKey);
+		} else if (latestCache.jobs.length === 0) {
+			pendingFocusTargetRef.current = { type: "empty" };
+		}
+
+		await saveConfig({ ...latestConfig, dismissedJobKeys: [] });
+
+		const message =
+			restoredCount > 0 && olderCount > 0
+				? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. ${olderCount} older dismissed job${olderCount === 1 ? "" : "s"} will return on the next refresh.`
+				: restoredCount > 0
+					? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. Any older dismissed jobs will return on the next refresh.`
+					: `Cleared ${totalCleared} dismissed job${totalCleared === 1 ? "" : "s"}. Older dismissed jobs will return on the next refresh.`;
+
+		setToast({ message, variant: "success" });
+	}, [saveConfig]);
 
 	const handleDismissJobs = async (jobsToDismiss: DiscoveredJob[]) => {
 		if (jobsToDismiss.length === 0) return;
@@ -625,11 +669,11 @@ export function JobDiscoveryView() {
 				? `Dismissed "${singleJob.title}".`
 				: `Dismissed ${jobsToDismiss.length} jobs.`,
 			variant: "info",
-			durationMs: 5000,
+			durationMs: 6000,
 			action: {
 				label: "Undo",
 				onClick: () => {
-					void handleRestoreJobs(dismissKeys, singleJob?.title);
+					void handleRestoreJobs(dismissKeys, singleJob?.title, { closeToast: true });
 				},
 			},
 		});
@@ -706,9 +750,9 @@ export function JobDiscoveryView() {
 				<Toast
 					message={toast.message}
 					variant={toast.variant}
-					durationMs={toast.durationMs}
 					action={toast.action}
-					onDismiss={() => setToast(null)}
+					durationMs={toast.durationMs}
+					onDismiss={dismissToast}
 				/>
 			) : null}
 
@@ -980,21 +1024,38 @@ export function JobDiscoveryView() {
 					title={emptyTitle}
 					description={emptyDescription}
 					action={
-						cache.jobs.length === 0 ? (
-							<Button variant="primary" size="sm" onClick={() => void handleRefresh(false)}>
-								Refresh Jobs
-							</Button>
-						) : !showHidden && visiblePoolCount === 0 && hiddenCount > 0 ? (
-							<Button variant="secondary" size="sm" onClick={() => setShowHidden(true)}>
-								Show Hidden ({hiddenCount})
-							</Button>
+						cache.jobs.length === 0 ||
+						(!showHidden && visiblePoolCount === 0 && hiddenCount > 0) ||
+						config.dismissedJobKeys.length > 0 ? (
+							<div className="flex flex-wrap items-center justify-center gap-2">
+								{cache.jobs.length === 0 ? (
+									<Button variant="primary" size="sm" onClick={() => void handleRefresh(false)}>
+										Refresh Jobs
+									</Button>
+								) : null}
+								{!showHidden && visiblePoolCount === 0 && hiddenCount > 0 ? (
+									<Button variant="secondary" size="sm" onClick={() => setShowHidden(true)}>
+										Show Hidden ({hiddenCount})
+									</Button>
+								) : null}
+								{config.dismissedJobKeys.length > 0 ? (
+									<Button
+										variant="secondary"
+										size="sm"
+										leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+										onClick={() => void handleRestoreDismissed()}
+									>
+										Restore dismissed ({config.dismissedJobKeys.length})
+									</Button>
+								) : null}
+							</div>
 						) : undefined
 					}
 				/>
 			) : (
 				<div className="flex flex-col items-start gap-4 lg:flex-row">
 					<div className="relative flex w-full flex-col gap-2.5 lg:w-[42%]">
-						<div className="flex items-center justify-between px-0.5">
+						<div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
 							{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for filtered job count */}
 							<p
 								role="status"
@@ -1004,7 +1065,21 @@ export function JobDiscoveryView() {
 							>
 								Showing {filteredJobs.length} of {visiblePoolCount} cached jobs
 							</p>
-							<span className="text-[11px] font-medium text-ink-muted">Sorted by Match Score</span>
+							<div className="flex items-center gap-2">
+								{config.dismissedJobKeys.length > 0 ? (
+									<Button
+										variant="ghost"
+										size="xs"
+										leftIcon={<RotateCcw className="h-3 w-3" aria-hidden="true" />}
+										onClick={() => void handleRestoreDismissed()}
+									>
+										Restore dismissed ({config.dismissedJobKeys.length})
+									</Button>
+								) : null}
+								<span className="text-[11px] font-medium text-ink-muted">
+									Sorted by Match Score
+								</span>
+							</div>
 						</div>
 
 						<div className={`space-y-2 ${selectedVisibleJobs.length > 0 ? "pb-16" : ""}`}>
