@@ -137,6 +137,7 @@ export function ProfileForm({
 
 	const containerRef = useRef<HTMLDivElement>(null);
 	const linkedInInputRef = useRef<HTMLInputElement>(null);
+	const isMountedRef = useRef(true);
 	const draftRef = useRef<CandidateProfile>(draft);
 	draftRef.current = draft;
 	const countryInputRef = useRef(countryInput);
@@ -144,6 +145,13 @@ export function ProfileForm({
 	const skillInputRef = useRef(skillInput);
 	skillInputRef.current = skillInput;
 	const lastSyncedProfileRef = useRef<CandidateProfile>(profile);
+
+	useEffect(() => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+		};
+	}, []);
 
 	useEffect(() => {
 		const nextSerialized = JSON.stringify(profile);
@@ -287,6 +295,7 @@ export function ProfileForm({
 		setToast(null);
 		try {
 			const imported = await parseLinkedInImportFile(file);
+			if (!isMountedRef.current) return;
 			const diff = computeProfileDiff(draftRef.current, imported.profilePatch);
 			if (!diff.hasChanges) {
 				setToast({
@@ -301,12 +310,15 @@ export function ProfileForm({
 				diff,
 			});
 		} catch (error) {
+			if (!isMountedRef.current) return;
 			setToast({
 				message: error instanceof Error ? error.message : "Failed to import LinkedIn export file.",
 				variant: "danger",
 			});
 		} finally {
-			setImportingLinkedIn(false);
+			if (isMountedRef.current) {
+				setImportingLinkedIn(false);
+			}
 		}
 	};
 

@@ -24,7 +24,7 @@ Provides extension appearance/behavior controls (theme, auto-logging, floating a
 - Writes `ExtensionSettings` via `localStore.setSettings` and mutates document theme attributes via `applyDocumentTheme`.
 - `AggregatorKeysPanel` reads and writes `AggregatorConfig` via `localStore.getAggregatorConfig()` and `localStore.setAggregatorConfig()`, and invokes `chrome.permissions.request` on demand for Adzuna (`https://api.adzuna.com/*`) and JSearch (`https://jsearch.p.rapidapi.com/*`) origins when enabling those sources.
 - Reads quarantined snapshots via `localStore.listQuarantines()` on mount and after quarantine changes or clear-all when controlled `quarantines` / `onQuarantinesChanged` props are not provided.
-- Triggers browser file download (`URL.createObjectURL` / `a.click()` / `URL.revokeObjectURL`) on export and reads uploaded `.json` files via `importBackupJson`.
+- Triggers browser file download via `triggerBlobDownload` (deferred `URL.revokeObjectURL`) on export and reads uploaded `.json` files via `importBackupJson`.
 - Wipes `localStore.clear()` and `blobVault.clear()` on confirmed clear-all.
 
 ## Verification

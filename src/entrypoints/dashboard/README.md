@@ -2,11 +2,11 @@
 
 ## Overview
 
-Full-page React application for `dashboard.html` that provides local workspace management across nine active navigation sections: Setup Wizard, Profile, Resume Vault, Dictionary, History, Allowed Sites, AI Providers, Tab Queue, and Backup & Settings.
+Full-page React application for `dashboard.html` that provides local workspace management across ten active navigation sections: Setup Wizard, Profile, Resume Vault, Dictionary, History, Allowed Sites, AI Providers, Job Discovery, Tab Queue, and Backup & Settings.
 
 ## Interface
 
-- `DashboardApp.tsx:DashboardApp` — Root dashboard component. Loads `profile`, `dictionary`, `history`, `settings`, and quarantine snapshots from `localStore`, syncs active navigation section from `window.location.hash` (defaulting to `"profile"`), guards unsaved profile navigation via a confirmation `Modal` wired to `ProfileForm`'s `ProfileFormHandle` ref and `onDirtyChange` callback, routes same-tab `ProfileStrengthCard` profile checklist clicks to `ProfileFormHandle.focusSection(sectionId)`, wires `ProfileForm`'s `onImportResume` action to `"vault"`, and renders the sidebar navigation shell, `QuarantineBanner`, and active feature view (`OnboardingWizard`, `ProfileStrengthCard` + `ProfileForm`, `ResumeVaultView`, `DictionaryView`, `HistoryView`, `AllowedSitesView`, `AiProvidersView`, `TabQueueView`, or `SettingsView`).
+- `DashboardApp.tsx:DashboardApp` — Root dashboard component. Loads `profile`, `dictionary`, `history`, `settings`, and quarantine snapshots from `localStore`, syncs active navigation section from `window.location.hash` (defaulting to `"profile"`), guards unsaved profile navigation via a confirmation `Modal` wired to `ProfileForm`'s `ProfileFormHandle` ref and `onDirtyChange` callback, routes same-tab `ProfileStrengthCard` profile checklist clicks to `ProfileFormHandle.focusSection(sectionId)`, wires `ProfileForm`'s `onImportResume` action to `"vault"`, and renders the sidebar navigation shell, `QuarantineBanner`, and active feature view (`OnboardingWizard`, `ProfileStrengthCard` + `ProfileForm`, `ResumeVaultView`, `DictionaryView`, `HistoryView`, `AllowedSitesView`, `AiProvidersView`, `JobDiscoveryView`, `TabQueueView`, or `SettingsView`).
 - `main.tsx` — Entrypoint script that imports `../../styles/tokens.css` and mounts `DashboardApp` into `#root` inside `React.StrictMode`.
 
 ## Invariants
