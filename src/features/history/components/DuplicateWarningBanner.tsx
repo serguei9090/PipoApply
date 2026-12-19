@@ -6,7 +6,11 @@ export interface DuplicateWarningBannerProps {
 }
 
 export function DuplicateWarningBanner({ duplicate }: DuplicateWarningBannerProps) {
-	if (duplicate.matchType === "none" || !duplicate.matchedEntry) {
+	if (
+		duplicate.matchType === "none" ||
+		!duplicate.matchedEntry ||
+		duplicate.matchedEntry.status === "saved"
+	) {
 		return null;
 	}
 

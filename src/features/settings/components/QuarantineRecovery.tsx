@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, Download, TriangleAlert, X } from "lucide-re
 import { useState } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 import { type QuarantineSnapshot, type StorageKey, localStore } from "../../../core/storage";
+import { triggerBlobDownload } from "../../../core/ui";
 
 export const STORAGE_KEY_LABELS: Record<StorageKey, string> = {
 	profile: "Profile",
@@ -19,16 +20,11 @@ export async function downloadQuarantineBackup(key: StorageKey): Promise<boolean
 		return false;
 	}
 	const blob = new Blob([json], { type: "application/json" });
-	const url = URL.createObjectURL(blob);
-	try {
-		const a = document.createElement("a");
-		a.href = url;
-		a.download = `pipoapply-quarantine-${key}-${new Date().toISOString().slice(0, 10)}.json`;
-		a.click();
-		return true;
-	} finally {
-		URL.revokeObjectURL(url);
-	}
+	triggerBlobDownload(
+		blob,
+		`pipoapply-quarantine-${key}-${new Date().toISOString().slice(0, 10)}.json`,
+	);
+	return true;
 }
 
 function formatPlainIssueSummary(snapshot: QuarantineSnapshot): string {

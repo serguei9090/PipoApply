@@ -187,6 +187,41 @@ function resolvePiercingSelectorFirst<T extends Element = Element>(
 }
 
 /**
+ * Queries all elements matching `selector` across a pre-collected list of roots
+ * (for example `[root, ...collectOpenShadowRoots(root)]`) without re-walking
+ * the DOM for open ShadowRoots.
+ */
+export function querySelectorAllInRoots<T extends Element = Element>(
+	roots: readonly ParentNode[],
+	selector: string,
+): T[] {
+	const trimmed = selector.trim();
+	if (!trimmed) return [];
+
+	const results: T[] = [];
+	const seen = new Set<Element>();
+	const visitedRoots = new Set<ParentNode>();
+
+	for (const currentRoot of roots) {
+		if (visitedRoots.has(currentRoot)) continue;
+		visitedRoots.add(currentRoot);
+
+		try {
+			for (const match of Array.from(currentRoot.querySelectorAll<T>(trimmed))) {
+				if (!seen.has(match)) {
+					seen.add(match);
+					results.push(match);
+				}
+			}
+		} catch {
+			// Skip roots where selector matching fails
+		}
+	}
+
+	return results;
+}
+
+/**
  * Queries all elements matching `selector` across light DOM and open Shadow DOM trees
  * (bounded by `maxDepth`), or resolves a `>>>`-delimited shadow-piercing selector.
  */
