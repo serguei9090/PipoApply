@@ -93,6 +93,15 @@ export {
 	tokenize,
 } from "./dictionaryMatcher";
 export {
+	type DictionaryUpsertAction,
+	type DictionaryUpsertInput,
+	type UpsertDictionaryBatchResult,
+	type UpsertDictionaryEntryOptions,
+	type UpsertDictionaryEntryResult,
+	upsertDictionaryBatch,
+	upsertDictionaryEntry,
+} from "./dictionaryUpsert";
+export {
 	FORM_CONTROL_SELECTOR,
 	buildUniqueSelector,
 	detectAdapter,
