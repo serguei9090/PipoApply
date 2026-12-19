@@ -141,8 +141,10 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			});
 
 			await page.getByRole("button", { name: "Job Discovery" }).click();
-			await expect(page.getByText("Senior Data Analyst")).toBeVisible();
-			await expect(page.getByText("BI Engineer")).toBeVisible();
+			await expect(
+				page.getByRole("heading", { level: 3, name: "Senior Data Analyst" }),
+			).toBeVisible();
+			await expect(page.getByRole("heading", { level: 3, name: "BI Engineer" })).toBeVisible();
 
 			// Use searchable CountrySelect to filter to United States
 			await page.getByRole("button", { name: /Any Country|Filter by country/i }).click();
@@ -153,8 +155,10 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				.first()
 				.click();
 
-			await expect(page.getByText("Senior Data Analyst")).toBeVisible();
-			await expect(page.getByText("BI Engineer")).toBeHidden();
+			await expect(
+				page.getByRole("heading", { level: 3, name: "Senior Data Analyst" }),
+			).toBeVisible();
+			await expect(page.getByRole("heading", { level: 3, name: "BI Engineer" })).toBeHidden();
 
 			// Send to Queue & Save
 			await page.getByRole("button", { name: "Send to Queue" }).first().click();
