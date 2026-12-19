@@ -20,7 +20,7 @@ import {
 } from "../../src/core/permissions/originRegistry";
 import { CandidateProfileSchema, ExtensionSettingsSchema } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
-import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
+import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { extractJobKey } from "../../src/features/history/utils/historyDedup";
 import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
@@ -220,7 +220,7 @@ describe("dynamicScripts", () => {
 	});
 });
 
-describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
+describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 	let happyWindow: Window;
 	let container: HTMLDivElement;
 	let root: Root | null = null;
@@ -332,7 +332,8 @@ describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
 		expect(container.textContent ?? "").toContain("No custom sites granted yet");
 	});
 
-	it("ProfileQuickCopyCard copies name, email, phone, and links on click", async () => {
+	it("QuickCopyProfileTab copies name, email, phone, and links on click with execCommand fallback", async () => {
+		const copiedLabels: string[] = [];
 		const copiedValues: string[] = [];
 		const profile = CandidateProfileSchema.parse({
 			personal: {
@@ -361,54 +362,85 @@ describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
 			],
 		});
 
-		await act(async () => {
-			root = createRootFn(container);
-			root.render(
-				<ProfileQuickCopyCard
-					profile={profile}
-					defaultExpanded={true}
-					onCopyText={(val) => {
-						copiedValues.push(val);
-					}}
-				/>,
-			);
+		const originalExecCommand = document.execCommand;
+		const originalClipboard = navigator.clipboard;
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: undefined,
 		});
-		await flushMicrotasks();
-
-		const copyEmailBtn = container.querySelector(
-			'button[aria-label="Copy Email"]',
-		) as HTMLButtonElement;
-		const copyPhoneBtn = container.querySelector(
-			'button[aria-label="Copy Phone"]',
-		) as HTMLButtonElement;
-		const copyLinkedinBtn = container.querySelector(
-			'button[aria-label="Copy LinkedIn"]',
-		) as HTMLButtonElement;
-		const copyFullNameBtn = container.querySelector(
-			'button[aria-label="Copy Full Name"]',
-		) as HTMLButtonElement;
-
-		expect(copyEmailBtn).not.toBeNull();
-		expect(copyPhoneBtn).not.toBeNull();
-		expect(copyLinkedinBtn).not.toBeNull();
-		expect(copyFullNameBtn).not.toBeNull();
-
-		await act(async () => {
-			copyFullNameBtn.click();
-			copyEmailBtn.click();
-			copyPhoneBtn.click();
-			copyLinkedinBtn.click();
+		Object.defineProperty(document, "execCommand", {
+			configurable: true,
+			value: (cmd: string) => {
+				if (cmd === "copy") {
+					const textarea = document.querySelector("textarea");
+					if (textarea) copiedValues.push(textarea.value);
+					return true;
+				}
+				return false;
+			},
 		});
 
-		expect(copiedValues).toEqual([
-			"Ada Lovelace",
-			"ada@example.com",
-			"+1-555-0100",
-			"https://linkedin.com/in/adalovelace",
-		]);
+		try {
+			await act(async () => {
+				root = createRootFn(container);
+				root.render(
+					<QuickCopyProfileTab
+						profile={profile}
+						activeVariant={null}
+						onOpenDashboard={() => {}}
+						onCopied={(label) => {
+							copiedLabels.push(label);
+						}}
+					/>,
+				);
+			});
+			await flushMicrotasks();
+
+			const copyEmailBtn = container.querySelector(
+				'button[aria-label="Copy Email"]',
+			) as HTMLButtonElement;
+			const copyPhoneBtn = container.querySelector(
+				'button[aria-label="Copy Phone"]',
+			) as HTMLButtonElement;
+			const copyLinkedinBtn = container.querySelector(
+				'button[aria-label="Copy LinkedIn"]',
+			) as HTMLButtonElement;
+			const copyFullNameBtn = container.querySelector(
+				'button[aria-label="Copy Full Name"]',
+			) as HTMLButtonElement;
+
+			expect(copyEmailBtn).not.toBeNull();
+			expect(copyPhoneBtn).not.toBeNull();
+			expect(copyLinkedinBtn).not.toBeNull();
+			expect(copyFullNameBtn).not.toBeNull();
+
+			await act(async () => {
+				copyFullNameBtn.click();
+				copyEmailBtn.click();
+				copyPhoneBtn.click();
+				copyLinkedinBtn.click();
+			});
+
+			expect(copiedValues).toEqual([
+				"Ada Lovelace",
+				"ada@example.com",
+				"+1-555-0100",
+				"https://linkedin.com/in/adalovelace",
+			]);
+			expect(copiedLabels).toEqual(["Full Name", "Email", "Phone", "LinkedIn"]);
+		} finally {
+			Object.defineProperty(navigator, "clipboard", {
+				configurable: true,
+				value: originalClipboard,
+			});
+			Object.defineProperty(document, "execCommand", {
+				configurable: true,
+				value: originalExecCommand,
+			});
+		}
 	});
 
-	it("SidePanelApp enables Fill Page without permission prompt on new built-in ATS portals and expands Quick-Copy on unpermitted sites", async () => {
+	it("SidePanelApp enables Fill Page without permission prompt on new built-in ATS portals and shows Profile tab prompt on unpermitted sites", async () => {
 		const profile = CandidateProfileSchema.parse({
 			personal: {
 				firstName: "Ada",
@@ -497,6 +529,16 @@ describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
 
 		expect(permissionContainsCalls).toBe(1);
 		expect(container.textContent ?? "").toContain("Allow This Site & Scan");
+		// Compact manual-copy banner switches to the canonical Profile tab on click
+		const openProfileBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Open Profile",
+		);
+		expect(openProfileBtn).toBeDefined();
+		await act(async () => {
+			openProfileBtn?.click();
+		});
+		const profileTab = container.querySelector<HTMLButtonElement>("#sidepanel-tab-profile");
+		expect(profileTab?.getAttribute("aria-selected")).toBe("true");
 		expect(container.textContent ?? "").toContain("ada@example.com");
 		expect(container.querySelector('button[aria-label="Copy Email"]')).not.toBeNull();
 	});

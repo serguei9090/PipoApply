@@ -1,4 +1,15 @@
-import { ArrowRight, Circle, CircleAlert, CircleCheck, ShieldAlert, Sparkles } from "lucide-react";
+import {
+	ArrowRight,
+	ChevronDown,
+	ChevronUp,
+	Circle,
+	CircleAlert,
+	CircleCheck,
+	ShieldAlert,
+	Sparkles,
+	X,
+} from "lucide-react";
+import { useEffect, useState } from "react";
 import { Badge, Button, Card, ProgressBar } from "../../../components/ui";
 import {
 	type ProfileStrengthResult,
@@ -10,6 +21,9 @@ import type { CandidateProfile } from "../../../core/schema";
 export interface ProfileStrengthCardProps {
 	profile: CandidateProfile;
 	compact?: boolean;
+	collapsible?: boolean;
+	defaultCollapsed?: boolean;
+	onDismiss?: () => void;
 	onNavigate: (section: ProfileStrengthTargetSection) => void;
 	strengthOverride?: ProfileStrengthResult;
 }
@@ -17,13 +31,82 @@ export interface ProfileStrengthCardProps {
 export function ProfileStrengthCard({
 	profile,
 	compact = false,
+	collapsible,
+	defaultCollapsed,
+	onDismiss,
 	onNavigate,
 	strengthOverride,
 }: ProfileStrengthCardProps) {
 	const strength = strengthOverride ?? calculateProfileStrength(profile);
+	const canCollapse = Boolean((collapsible ?? compact) && strength.canFillPage);
+	const initialCollapsed = Boolean((defaultCollapsed ?? true) && canCollapse);
+
+	const [collapsed, setCollapsed] = useState(initialCollapsed);
+	const [dismissed, setDismissed] = useState(false);
+
+	useEffect(() => {
+		if (!canCollapse) {
+			setCollapsed(false);
+			setDismissed(false);
+			return;
+		}
+		if (defaultCollapsed ?? true) {
+			setCollapsed(true);
+		}
+	}, [canCollapse, defaultCollapsed]);
+
+	if (canCollapse && dismissed) {
+		return null;
+	}
 
 	const scoreVariant =
 		strength.score >= 80 ? "success" : strength.canFillPage ? "primary" : "warning";
+	const remainingCount = Math.max(0, strength.totalCount - strength.completedCount);
+
+	const handleDismiss = () => {
+		setDismissed(true);
+		onDismiss?.();
+	};
+
+	if (canCollapse && collapsed) {
+		return (
+			<Card padding="sm">
+				<div className="flex items-center justify-between gap-2">
+					<div className="flex min-w-0 items-center gap-1.5">
+						<Sparkles className="h-4 w-4 shrink-0 text-brand" />
+						<span className="text-xs font-semibold text-ink whitespace-nowrap">
+							Profile Strength
+						</span>
+						<Badge variant={scoreVariant}>{strength.score}%</Badge>
+						{remainingCount > 0 ? (
+							<span className="text-xs text-ink-muted truncate">
+								{remainingCount} optional {remainingCount === 1 ? "item" : "items"}
+							</span>
+						) : null}
+					</div>
+					<div className="flex items-center gap-0.5 shrink-0">
+						<button
+							type="button"
+							aria-expanded={false}
+							aria-label="Expand profile strength"
+							onClick={() => setCollapsed(false)}
+							className="rounded-[var(--radius-sm)] p-1 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+						>
+							<ChevronDown className="h-4 w-4" />
+						</button>
+						<button
+							type="button"
+							aria-label="Dismiss profile strength"
+							onClick={handleDismiss}
+							className="rounded-[var(--radius-sm)] p-1 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+						>
+							<X className="h-3.5 w-3.5" />
+						</button>
+					</div>
+				</div>
+			</Card>
+		);
+	}
 
 	return (
 		<Card padding={compact ? "sm" : "md"}>
@@ -44,7 +127,30 @@ export function ProfileStrengthCard({
 									: "Confirm contact details and work authorization before autofilling."}
 						</p>
 					</div>
-					<Badge variant={scoreVariant}>{strength.score}%</Badge>
+					<div className="flex items-center gap-1 shrink-0">
+						<Badge variant={scoreVariant}>{strength.score}%</Badge>
+						{canCollapse ? (
+							<>
+								<button
+									type="button"
+									aria-expanded={true}
+									aria-label="Collapse profile strength"
+									onClick={() => setCollapsed(true)}
+									className="rounded-[var(--radius-sm)] p-1 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+								>
+									<ChevronUp className="h-4 w-4" />
+								</button>
+								<button
+									type="button"
+									aria-label="Dismiss profile strength"
+									onClick={handleDismiss}
+									className="rounded-[var(--radius-sm)] p-1 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+								>
+									<X className="h-3.5 w-3.5" />
+								</button>
+							</>
+						) : null}
+					</div>
 				</div>
 
 				<ProgressBar

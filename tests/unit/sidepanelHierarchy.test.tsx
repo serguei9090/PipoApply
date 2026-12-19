@@ -1,0 +1,373 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Window } from "happy-dom";
+import { act } from "react";
+import type { Root } from "react-dom/client";
+import {
+	CandidateProfileSchema,
+	DictionaryStoreSchema,
+	ExtensionSettingsSchema,
+	HistoryStoreSchema,
+} from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
+
+async function flushMicrotasks() {
+	for (let i = 0; i < 6; i++) {
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+	}
+}
+
+describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quick-copy prompt", () => {
+	let happyWindow: Window;
+	let container: HTMLDivElement;
+	let root: Root | null = null;
+	let createRootFn: typeof import("react-dom/client").createRoot;
+
+	const origGlobals = new Map<string, unknown>();
+	const origGetProfile = localStore.getProfile;
+	const origGetDictionary = localStore.getDictionary;
+	const origGetHistory = localStore.getHistory;
+	const origGetSettings = localStore.getSettings;
+
+	beforeEach(async () => {
+		happyWindow = new Window({ url: "chrome-extension://test-id/sidepanel.html" });
+		const keys = [
+			"window",
+			"document",
+			"navigator",
+			"HTMLElement",
+			"Element",
+			"Node",
+			"Event",
+			"KeyboardEvent",
+			"MouseEvent",
+			"IS_REACT_ACT_ENVIRONMENT",
+			"chrome",
+		];
+		for (const key of keys) {
+			origGlobals.set(key, (globalThis as Record<string, unknown>)[key]);
+		}
+
+		Object.assign(globalThis, {
+			window: happyWindow,
+			document: happyWindow.document,
+			navigator: happyWindow.navigator,
+			HTMLElement: happyWindow.HTMLElement,
+			Element: happyWindow.Element,
+			Node: happyWindow.Node,
+			Event: happyWindow.Event,
+			KeyboardEvent: happyWindow.KeyboardEvent,
+			MouseEvent: happyWindow.MouseEvent,
+			IS_REACT_ACT_ENVIRONMENT: true,
+		});
+
+		const reactDomClient = await import("react-dom/client");
+		createRootFn = reactDomClient.createRoot;
+
+		container = document.createElement("div");
+		document.body.appendChild(container);
+	});
+
+	afterEach(async () => {
+		if (root) {
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+		}
+		localStore.getProfile = origGetProfile;
+		localStore.getDictionary = origGetDictionary;
+		localStore.getHistory = origGetHistory;
+		localStore.getSettings = origGetSettings;
+
+		await happyWindow.close();
+		for (const [key, value] of origGlobals.entries()) {
+			if (value === undefined) {
+				delete (globalThis as Record<string, unknown>)[key];
+			} else {
+				(globalThis as Record<string, unknown>)[key] = value;
+			}
+		}
+		origGlobals.clear();
+	});
+
+	it("ProfileStrengthCard collapses and dismisses by default when compact and canFillPage is true, but stays expanded when not compact or !canFillPage", async () => {
+		const { ProfileStrengthCard } = await import(
+			"../../src/features/onboarding/components/ProfileStrengthCard"
+		);
+
+		const readyProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				email: "ada@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+
+		const incompleteCoreProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				email: "ada@example.com",
+			},
+		});
+
+		let dismissCount = 0;
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<div id="compact-ready">
+						<ProfileStrengthCard
+							profile={readyProfile}
+							compact
+							onDismiss={() => {
+								dismissCount += 1;
+							}}
+							onNavigate={() => {}}
+						/>
+					</div>
+					<div id="compact-incomplete">
+						<ProfileStrengthCard profile={incompleteCoreProfile} compact onNavigate={() => {}} />
+					</div>
+					<div id="full-ready">
+						<ProfileStrengthCard profile={readyProfile} onNavigate={() => {}} />
+					</div>
+				</div>,
+			);
+		});
+
+		// Compact + canFillPage=true starts collapsed
+		const compactReady = container.querySelector("#compact-ready");
+		expect(compactReady?.textContent).toContain("Profile Strength");
+		expect(compactReady?.textContent).toContain("50%");
+		expect(compactReady?.textContent).toContain("3 optional items");
+		expect(compactReady?.querySelector("ul")).toBeNull();
+
+		// Expanding shows checklist and collapse button
+		const expandBtn = compactReady?.querySelector<HTMLButtonElement>(
+			'button[aria-label="Expand profile strength"]',
+		);
+		expect(expandBtn?.getAttribute("aria-expanded")).toBe("false");
+		await act(async () => {
+			expandBtn?.click();
+		});
+		expect(compactReady?.querySelector("ul")).not.toBeNull();
+		const collapseBtn = compactReady?.querySelector<HTMLButtonElement>(
+			'button[aria-label="Collapse profile strength"]',
+		);
+		expect(collapseBtn?.getAttribute("aria-expanded")).toBe("true");
+
+		// Dismissing hides card and invokes onDismiss
+		const dismissBtn = compactReady?.querySelector<HTMLButtonElement>(
+			'button[aria-label="Dismiss profile strength"]',
+		);
+		await act(async () => {
+			dismissBtn?.click();
+		});
+		expect(dismissCount).toBe(1);
+		expect(compactReady?.textContent).toBe("");
+
+		// Compact + canFillPage=false remains expanded with no dismiss/collapse
+		const compactIncomplete = container.querySelector("#compact-incomplete");
+		expect(compactIncomplete?.querySelector("ul")).not.toBeNull();
+		expect(compactIncomplete?.textContent).toContain("Finish Setup Wizard");
+		expect(
+			compactIncomplete?.querySelector('button[aria-label="Dismiss profile strength"]'),
+		).toBeNull();
+
+		// Non-compact (Dashboard / OnboardingWizard) remains expanded even when canFillPage=true
+		const fullReady = container.querySelector("#full-ready");
+		expect(fullReady?.querySelector("ul")).not.toBeNull();
+		expect(fullReady?.querySelector('button[aria-label="Expand profile strength"]')).toBeNull();
+	});
+
+	it("SidePanelApp renders Fill Page before collapsed ProfileStrengthCard when canFillProfile is true, and uses compact AI: OpenAI badge", async () => {
+		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
+
+		const readyProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				email: "ada@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			variants: [
+				{
+					id: "v1",
+					name: "Frontend Staff Resume",
+					fileName: "frontend-staff-resume.pdf",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+			activeVariantId: "v1",
+		});
+
+		localStore.getProfile = async () => readyProfile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () =>
+			ExtensionSettingsSchema.parse({ aiProvider: "openai-compat" });
+
+		const activeUrl = "https://boards.greenhouse.io/acme/jobs/12345";
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 10, url: activeUrl }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async () => ({
+					type: "SCAN_RESULT",
+					summary: {
+						frameId: 0,
+						url: activeUrl,
+						atsPlatform: "greenhouse",
+						company: "Acme Labs",
+						role: "Senior Frontend Engineer",
+						jobKey: "greenhouse:acme/12345",
+						fieldCount: 18,
+						requiredCount: 5,
+						hasFileInput: true,
+						hasCaptcha: false,
+						fields: [],
+					},
+				}),
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		// Compact PrivacyBadge in header
+		const header = container.querySelector("header");
+		expect(header?.className).toContain("flex-nowrap");
+		expect(header?.textContent).toContain("AI: OpenAI");
+		const badge = header?.querySelector('[aria-label="AI Active: OpenAI-Compat"]');
+		expect(badge).not.toBeNull();
+
+		// Fill Page appears BEFORE Profile Strength in DOM order
+		const fillBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Fill Page",
+		);
+		const expandStrengthBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Expand profile strength"]',
+		);
+		expect(fillBtn).toBeDefined();
+		expect(expandStrengthBtn).not.toBeNull();
+		expect(
+			Boolean(
+				fillBtn &&
+					expandStrengthBtn &&
+					(fillBtn.compareDocumentPosition(expandStrengthBtn) &
+						Node.DOCUMENT_POSITION_FOLLOWING) !==
+						0,
+			),
+		).toBe(true);
+
+		// No manual-copy banner when fields are detected on a supported site
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Open Profile",
+			),
+		).toBeUndefined();
+	});
+
+	it("SidePanelApp keeps ProfileStrengthCard above Fill Page when !canFillProfile and shows compact Profile prompt on zero-field scan", async () => {
+		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
+
+		const incompleteCoreProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				email: "ada@example.com",
+			},
+		});
+
+		localStore.getProfile = async () => incompleteCoreProfile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		const activeUrl = "https://boards.greenhouse.io/acme/jobs/12345";
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 10, url: activeUrl }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async () => ({
+					type: "SCAN_RESULT",
+					summary: {
+						frameId: 0,
+						url: activeUrl,
+						atsPlatform: "greenhouse",
+						company: "Acme Labs",
+						role: "Senior Frontend Engineer",
+						jobKey: "greenhouse:acme/12345",
+						fieldCount: 0,
+						requiredCount: 0,
+						hasFileInput: false,
+						hasCaptcha: false,
+						fields: [],
+					},
+				}),
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		// ProfileStrengthCard (Finish Setup Wizard) appears BEFORE Fill Page
+		const setupBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Finish Setup Wizard",
+		);
+		const fillBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Fill Page",
+		);
+		expect(setupBtn).toBeDefined();
+		expect(fillBtn).toBeDefined();
+		expect(
+			Boolean(
+				setupBtn &&
+					fillBtn &&
+					(setupBtn.compareDocumentPosition(fillBtn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+			),
+		).toBe(true);
+
+		// Zero-field scan shows compact banner with one-click switch to Profile tab
+		const openProfileBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Open Profile",
+		);
+		expect(openProfileBtn).toBeDefined();
+		await act(async () => {
+			openProfileBtn?.click();
+		});
+		const profileTab = container.querySelector<HTMLButtonElement>("#sidepanel-tab-profile");
+		expect(profileTab?.getAttribute("aria-selected")).toBe("true");
+	});
+});

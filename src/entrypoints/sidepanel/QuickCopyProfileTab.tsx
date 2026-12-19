@@ -9,7 +9,7 @@ import {
 	User,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card } from "../../components/ui";
+import { Badge, Button, Card, LiveStatus } from "../../components/ui";
 import type { CandidateProfile, ResumeVariant } from "../../core/schema";
 
 export interface QuickCopyProfileTabProps {
@@ -25,6 +25,33 @@ interface CopyRowItem {
 	label: string;
 	value: string;
 	multiline?: boolean;
+}
+
+async function copyToClipboard(value: string): Promise<boolean> {
+	try {
+		if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(value);
+			return true;
+		}
+	} catch {
+		// Fall through to execCommand fallback
+	}
+
+	if (typeof document === "undefined") return false;
+	try {
+		const textarea = document.createElement("textarea");
+		textarea.value = value;
+		textarea.setAttribute("readonly", "");
+		textarea.style.position = "fixed";
+		textarea.style.opacity = "0";
+		document.body.appendChild(textarea);
+		textarea.select();
+		const copied = document.execCommand("copy");
+		textarea.remove();
+		return copied;
+	} catch {
+		return false;
+	}
 }
 
 function formatBooleanAnswer(val: boolean | null | undefined): string {
@@ -48,6 +75,7 @@ export function QuickCopyProfileTab({
 	onCopyError,
 }: QuickCopyProfileTabProps) {
 	const [copiedKey, setCopiedKey] = useState<string | null>(null);
+	const [copyStatus, setCopyStatus] = useState("");
 	const resetTimerRef = useRef<number | null>(null);
 
 	useEffect(() => {
@@ -61,23 +89,23 @@ export function QuickCopyProfileTab({
 	const handleCopy = async (key: string, label: string, value: string) => {
 		const trimmed = value.trim();
 		if (!trimmed) return;
-		try {
-			if (!navigator.clipboard?.writeText) {
-				throw new Error("Clipboard unavailable");
-			}
-			await navigator.clipboard.writeText(trimmed);
-			setCopiedKey(key);
-			if (resetTimerRef.current !== null) {
-				window.clearTimeout(resetTimerRef.current);
-			}
-			resetTimerRef.current = window.setTimeout(() => {
-				setCopiedKey(null);
-				resetTimerRef.current = null;
-			}, 1500);
-			onCopied?.(label);
-		} catch {
+		const ok = await copyToClipboard(trimmed);
+		if (!ok) {
+			setCopyStatus(`Could not copy ${label}.`);
 			onCopyError?.();
+			return;
 		}
+		setCopiedKey(key);
+		setCopyStatus(`Copied ${label}.`);
+		if (resetTimerRef.current !== null) {
+			window.clearTimeout(resetTimerRef.current);
+		}
+		resetTimerRef.current = window.setTimeout(() => {
+			setCopiedKey((current) => (current === key ? null : current));
+			setCopyStatus("");
+			resetTimerRef.current = null;
+		}, 1500);
+		onCopied?.(label);
 	};
 
 	if (!profile) {
@@ -241,11 +269,7 @@ export function QuickCopyProfileTab({
 					</p>
 				</div>
 				<span className="mt-1 shrink-0 text-ink-muted group-hover:text-brand">
-					{isCopied ? (
-						<Check className="h-3.5 w-3.5 text-[var(--color-success)]" />
-					) : (
-						<Copy className="h-3.5 w-3.5" />
-					)}
+					{isCopied ? <Check className="h-3.5 w-3.5 text-ok" /> : <Copy className="h-3.5 w-3.5" />}
 				</span>
 			</button>
 		);
@@ -253,6 +277,7 @@ export function QuickCopyProfileTab({
 
 	return (
 		<div className="space-y-3">
+			<LiveStatus message={copyStatus} />
 			<div className="flex items-center justify-between gap-2 px-0.5">
 				<p className="text-[11px] text-ink-muted">Click any item to copy for manual entry.</p>
 				<Button
@@ -397,7 +422,7 @@ export function QuickCopyProfileTab({
 									aria-label={`Copy skill ${skill}`}
 									rightIcon={
 										isCopied ? (
-											<Check className="h-3 w-3 text-[var(--color-success)]" />
+											<Check className="h-3 w-3 text-ok" />
 										) : (
 											<Copy className="h-2.5 w-2.5 text-ink-muted" />
 										)
