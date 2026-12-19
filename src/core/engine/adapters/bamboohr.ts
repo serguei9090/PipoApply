@@ -1,5 +1,11 @@
 import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
 	BASE_ATS_FIELD_MAP,
 	formatTenantName,
 	getDefaultCanonicalAliases,
@@ -47,26 +53,33 @@ const BAMBOOHR_DOM_SELECTOR = [
 export const bamboohrAdapter: AtsAdapter = {
 	platform: "bamboohr",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(doc.querySelector(BAMBOOHR_DOM_SELECTOR));
+		return Boolean(
+			scanContext
+				? querySelectorInRoots(scanContext.roots, BAMBOOHR_DOM_SELECTOR)
+				: queryDeepSelector(doc, BAMBOOHR_DOM_SELECTOR),
+		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
-			doc
-				.querySelector("h2.fab-Header__title, .BambooHR-ATS-JobTitle, h1, h2")
-				?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(
+				ctx.roots,
+				"h2.fab-Header__title, .BambooHR-ATS-JobTitle, h1, h2",
+			)?.textContent?.trim() || fallback.role;
 
 		const company =
-			doc
-				.querySelector(".fab-Header__companyName, .BambooHR-ATS-CompanyName")
-				?.textContent?.trim() ||
+			querySelectorInRoots(
+				ctx.roots,
+				".fab-Header__companyName, .BambooHR-ATS-CompanyName",
+			)?.textContent?.trim() ||
 			(tenant ? formatTenantName(tenant) : "") ||
 			fallback.company;
 

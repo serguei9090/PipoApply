@@ -27,6 +27,7 @@ import {
 	isElementVisible,
 	queryDeepSelector,
 	queryNamedRadios,
+	queryNamedRadiosForElement,
 	setCheckboxValue,
 	setNativeValue,
 } from "./domUtils";
@@ -220,7 +221,11 @@ export function selectRadioOption(
 		el && el.tagName.toLowerCase() === "input" && el.getAttribute("type")?.toLowerCase() === "radio"
 			? (el as HTMLInputElement)
 			: null;
-	const namedRadios = groupName ? queryNamedRadios(doc, groupName) : [];
+	const namedRadios = groupName
+		? el
+			? queryNamedRadiosForElement(el, groupName, doc)
+			: queryNamedRadios(doc, groupName)
+		: [];
 	const radios = namedRadios.length > 0 ? namedRadios : fallbackRadio ? [fallbackRadio] : [];
 	if (radios.length === 0) return null;
 

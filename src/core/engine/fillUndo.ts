@@ -3,7 +3,7 @@ import {
 	YESNO_GROUP_SELECTOR,
 	getWindow,
 	queryDeepSelector,
-	queryNamedRadios,
+	queryNamedRadiosForElement,
 	setCheckboxValue,
 	setNativeValue,
 } from "./domUtils";
@@ -79,7 +79,9 @@ export function captureFieldSnapshot(
 			};
 		}
 
-		const radios = field.name ? queryNamedRadios(doc, field.name) : [el as HTMLInputElement];
+		const radios = field.name
+			? queryNamedRadiosForElement(el, field.name, doc)
+			: [el as HTMLInputElement];
 		const checked = radios.find((r) => r.checked) ?? null;
 		return {
 			...base,
@@ -225,7 +227,9 @@ export function undoFillRun(
 				continue;
 			}
 
-			const radios = snap.name ? queryNamedRadios(doc, snap.name) : [el as HTMLInputElement];
+			const radios = snap.name
+				? queryNamedRadiosForElement(el, snap.name, doc)
+				: [el as HTMLInputElement];
 
 			if (snap.previousCheckedRadioId || snap.previousCheckedRadioValue !== null) {
 				const prev = radios.find(
