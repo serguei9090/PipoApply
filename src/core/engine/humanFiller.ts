@@ -80,6 +80,7 @@ export interface FillFormOptions {
 	resumeFile?: ResumeFilePayload | null;
 	coverLetterFile?: ResumeFilePayload | null;
 	overwriteExisting?: boolean;
+	ignoreGate?: boolean;
 	delayRangeMs?: [number, number];
 	comboboxTimeoutMs?: number;
 	repeaterTimeoutMs?: number;
@@ -931,8 +932,9 @@ export function computeCompletionStatus(params: {
 	truncatedCount: number;
 	needsReviewCount?: number;
 	hasCaptcha: boolean;
+	ignoreGate?: boolean;
 }): FillCompletionStatus {
-	if (params.hasCaptcha) return "blocked_captcha";
+	if (params.hasCaptcha && !params.ignoreGate) return "blocked_captcha";
 	if (params.filledCount === 0) return "empty";
 	if (params.missingCount > 0 || params.truncatedCount > 0 || (params.needsReviewCount ?? 0) > 0) {
 		return "partial";
@@ -995,6 +997,7 @@ export async function fillForm(
 		resumeFile = null,
 		coverLetterFile = null,
 		overwriteExisting = false,
+		ignoreGate = false,
 		delayRangeMs = [60, 140],
 		comboboxTimeoutMs = 1500,
 		signal,
@@ -1076,7 +1079,7 @@ export async function fillForm(
 				outcomes: [],
 				matchedDictionaryEntryIds: [],
 				truncatedFields: [],
-				completionStatus: summary.hasCaptcha ? "blocked_captcha" : "empty",
+				completionStatus: summary.hasCaptcha && !ignoreGate ? "blocked_captcha" : "empty",
 				undoSnapshots: [],
 			};
 		}
@@ -1124,6 +1127,7 @@ export async function fillForm(
 			truncatedCount: truncatedFields.length,
 			needsReviewCount,
 			hasCaptcha: finalHasCaptcha,
+			ignoreGate,
 		});
 
 		if (

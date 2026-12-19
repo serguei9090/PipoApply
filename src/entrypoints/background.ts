@@ -34,12 +34,18 @@ import {
 	type SaveDictionaryEntryMessage,
 	type ScanFrameMessage,
 	type ScanResultMessage,
+	type SyncTabGateStateMessage,
 	type TestAiConnectionMessage,
 	type UndoDictionaryBatchMessage,
 	type UndoLastFillMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import { isGenericScanTitle, resolveEffectiveGateSeverity } from "../core/messaging/scanHelpers";
+import {
+	type GateState,
+	isGenericScanTitle,
+	mergeGateStates,
+	resolveEffectiveGateSeverity,
+} from "../core/messaging/scanHelpers";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
 	registerCustomOriginScript,
@@ -107,7 +113,57 @@ interface ElectedFrameRecord {
 	role: string;
 	jobKey: string;
 	atsPlatform: FrameScanSummary["atsPlatform"];
+	hasCaptcha: boolean;
+	hasLoginWall: boolean;
+	gateSeverity: GateSeverity;
+	gateReasons: string[];
+	topFrameGate?: GateState;
+	frameGate?: GateState;
 	updatedAt: number;
+}
+
+const EMPTY_GATE_STATE: GateState = {
+	hasCaptcha: false,
+	hasLoginWall: false,
+	gateSeverity: "none",
+	gateReasons: [],
+};
+
+function extractGateState(summary: FrameScanSummary): GateState {
+	return {
+		hasCaptcha: summary.hasCaptcha,
+		hasLoginWall: summary.hasLoginWall,
+		gateSeverity: resolveEffectiveGateSeverity(summary),
+		gateReasons: [...summary.gateReasons],
+	};
+}
+
+async function syncTabGateStateToChildFrame(
+	tabId: number,
+	frameId: number,
+	topFrameGate: GateState | undefined,
+): Promise<void> {
+	if (
+		frameId === 0 ||
+		typeof chrome === "undefined" ||
+		typeof chrome.tabs?.sendMessage !== "function"
+	) {
+		return;
+	}
+	const gate = topFrameGate ?? EMPTY_GATE_STATE;
+	const syncMsg: SyncTabGateStateMessage = {
+		type: "SYNC_TAB_GATE_STATE",
+		tabId,
+		hasCaptcha: gate.hasCaptcha,
+		hasLoginWall: gate.hasLoginWall,
+		gateSeverity: gate.gateSeverity,
+		gateReasons: [...gate.gateReasons],
+	};
+	try {
+		await chrome.tabs.sendMessage(tabId, syncMsg, { frameId });
+	} catch {
+		// Ignore if child iframe is unavailable or uninjected.
+	}
 }
 
 function configureSidePanelBehavior(): void {
@@ -151,9 +207,19 @@ async function getElectedFramesMap(): Promise<Record<string, ElectedFrameRecord>
 	return {};
 }
 
-async function setElectedFrame(tabId: number, summary: FrameScanSummary): Promise<void> {
+async function setElectedFrame(
+	tabId: number,
+	summary: FrameScanSummary,
+	gateContext?: { topFrameGate?: GateState; frameGate?: GateState },
+): Promise<void> {
 	if (!chrome.storage?.session) return;
 	const map = await getElectedFramesMap();
+	const summaryGate = extractGateState(summary);
+	const topFrameGate =
+		gateContext?.topFrameGate ?? (summary.frameId === 0 ? summaryGate : EMPTY_GATE_STATE);
+	const frameGate = gateContext?.frameGate ?? summaryGate;
+	const mergedGate =
+		summary.frameId === 0 ? topFrameGate : mergeGateStates(frameGate, topFrameGate);
 	map[String(tabId)] = {
 		frameId: summary.frameId,
 		url: summary.url,
@@ -161,6 +227,12 @@ async function setElectedFrame(tabId: number, summary: FrameScanSummary): Promis
 		role: summary.role,
 		jobKey: summary.jobKey,
 		atsPlatform: summary.atsPlatform,
+		hasCaptcha: mergedGate.hasCaptcha,
+		hasLoginWall: mergedGate.hasLoginWall,
+		gateSeverity: mergedGate.gateSeverity,
+		gateReasons: mergedGate.gateReasons,
+		topFrameGate,
+		frameGate,
 		updatedAt: Date.now(),
 	};
 	await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: map });
@@ -471,12 +543,6 @@ function scoreFrameSummary(summary: FrameScanSummary): number {
 	return score;
 }
 
-const GATE_SEVERITY_RANK: Record<GateSeverity, number> = {
-	none: 0,
-	advisory: 1,
-	blocking: 2,
-};
-
 export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
 	if (summaries.length === 0) return null;
 
@@ -486,17 +552,7 @@ export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary 
 
 	const topFrame = summaries.find((s) => s.frameId === 0);
 	if (winner.frameId !== 0 && topFrame) {
-		const mergedHasCaptcha = winner.hasCaptcha || topFrame.hasCaptcha;
-		const mergedHasLoginWall = winner.hasLoginWall || topFrame.hasLoginWall;
-		const winnerSeverity = resolveEffectiveGateSeverity(winner);
-		const topSeverity = resolveEffectiveGateSeverity(topFrame);
-		const mergedSeverity: GateSeverity =
-			mergedHasCaptcha || mergedHasLoginWall
-				? "blocking"
-				: GATE_SEVERITY_RANK[topSeverity] > GATE_SEVERITY_RANK[winnerSeverity]
-					? topSeverity
-					: winnerSeverity;
-		const mergedGateReasons = Array.from(new Set([...winner.gateReasons, ...topFrame.gateReasons]));
+		const mergedGate = mergeGateStates(winner, topFrame);
 
 		return {
 			...winner,
@@ -505,10 +561,10 @@ export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary 
 			role: isGenericScanTitle(winner.role) && topFrame.role ? topFrame.role : winner.role,
 			jobKey: winner.jobKey || topFrame.jobKey,
 			jobDescription: winner.jobDescription || topFrame.jobDescription,
-			hasCaptcha: mergedHasCaptcha,
-			hasLoginWall: mergedHasLoginWall,
-			gateSeverity: mergedSeverity,
-			gateReasons: mergedGateReasons,
+			hasCaptcha: mergedGate.hasCaptcha,
+			hasLoginWall: mergedGate.hasLoginWall,
+			gateSeverity: mergedGate.gateSeverity,
+			gateReasons: mergedGate.gateReasons,
 		};
 	}
 
@@ -545,27 +601,42 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 		await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
 	).filter((s): s is SingleFrameScanResult => s !== null);
 
-	// If no frame responded (e.g. newly permitted custom domain), inject content.js and retry once.
-	if (scanResults.length === 0) {
+	// If no frame responded or every responding frame reported zero fields
+	// (e.g. newly permitted custom domain or dynamically mounted child ATS iframe),
+	// inject content.js across all frames and re-scan once.
+	const needsFrameInjection =
+		scanResults.length === 0 || scanResults.every((r) => r.summary.fieldCount === 0);
+	if (needsFrameInjection) {
 		try {
 			await chrome.scripting.executeScript({
 				target: { tabId, allFrames: true },
 				files: ["content.js"],
 			});
 			frameIds = await discoverFrameIds(tabId);
-			scanResults = (
+			const retryResults = (
 				await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
 			).filter((s): s is SingleFrameScanResult => s !== null);
+			if (retryResults.length > 0) {
+				scanResults = retryResults;
+			}
 		} catch {
-			// Permission not granted or restricted URL (chrome://, etc.)
+			// Permission not granted or restricted URL (chrome://, etc.) — keep existing scanResults.
 		}
 	}
 
 	const elected = electBestFrame(scanResults.map((r) => r.summary));
 	if (elected) {
-		await setElectedFrame(tabId, elected);
-		void updateTabAttentionBadge(tabId, getAttentionSummary(elected.fields).attentionCount);
+		const topFrameSummary = scanResults.find((r) => r.summary.frameId === 0)?.summary;
 		const electedResult = scanResults.find((r) => r.summary.frameId === elected.frameId);
+		const topFrameGate = topFrameSummary ? extractGateState(topFrameSummary) : EMPTY_GATE_STATE;
+		const frameGate = electedResult
+			? extractGateState(electedResult.summary)
+			: extractGateState(elected);
+		await setElectedFrame(tabId, elected, { topFrameGate, frameGate });
+		if (elected.frameId !== 0) {
+			await syncTabGateStateToChildFrame(tabId, elected.frameId, topFrameGate);
+		}
+		void updateTabAttentionBadge(tabId, getAttentionSummary(elected.fields).attentionCount);
 		return {
 			type: "SCAN_RESULT",
 			tabId,
@@ -1370,9 +1441,50 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		return { ok: false, blocked: true, notice };
 	}
 
-	const electedMap = await getElectedFramesMap();
+	const emitGateBlockedIfActive = (
+		record: ElectedFrameRecord | undefined,
+	): { ok: false; blocked: true; notice: string } | null => {
+		if (!record || (!record.hasCaptcha && !record.hasLoginWall)) {
+			return null;
+		}
+		const notice =
+			record.hasLoginWall && !record.hasCaptcha
+				? "Autofill blocked: sign-in required on this page."
+				: "Autofill blocked: CAPTCHA or security check detected on this page.";
+		const blockedMsg: FillCompleteMessage = {
+			type: "FILL_COMPLETE",
+			tabId,
+			frameId: record.frameId,
+			filledCount: 0,
+			totalCount: 0,
+			missingFields: [],
+			outcomes: [],
+			truncatedFields: [],
+			completionStatus: "blocked_captcha",
+			cancelled: false,
+			hasCaptcha: record.hasCaptcha,
+			hasLoginWall: record.hasLoginWall,
+			blockedByGate: true,
+			canUndo: false,
+			undoableFieldCount: 0,
+		};
+		if (typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function") {
+			void chrome.runtime.sendMessage(blockedMsg).catch(() => {
+				// Ignore when side panel is closed.
+			});
+		}
+		return { ok: false, blocked: true, notice };
+	};
+
+	let electedMap = await getElectedFramesMap();
 	if (!(String(tabId) in electedMap)) {
 		await handleScanTab({ type: "SCAN_FRAME", tabId });
+		electedMap = await getElectedFramesMap();
+	}
+
+	const blockedBeforeFill = emitGateBlockedIfActive(electedMap[String(tabId)]);
+	if (blockedBeforeFill) {
+		return blockedBeforeFill;
 	}
 
 	const fillMessage: FillFrameMessage = {
@@ -1411,6 +1523,10 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		await handleScanTab({ type: "SCAN_FRAME", tabId });
 		const refreshedMap = await getElectedFramesMap();
 		if (String(tabId) in refreshedMap) {
+			const blockedAfterRescan = emitGateBlockedIfActive(refreshedMap[String(tabId)]);
+			if (blockedAfterRescan) {
+				return blockedAfterRescan;
+			}
 			try {
 				const retryResponse = await forwardToElectedFrame(fillMessage);
 				const retryError = await surfaceResponseError(retryResponse);
@@ -1640,22 +1756,65 @@ export function handleBackgroundMessage(
 					if (typeof targetTabId === "number") {
 						const electedMap = await getElectedFramesMap();
 						const elected = electedMap[String(targetTabId)];
-						const isNonElectedFrame =
-							elected !== undefined &&
-							typeof sender.frameId === "number" &&
-							elected.frameId !== sender.frameId;
-						if (!isNonElectedFrame) {
+						const isElectedFrame = elected !== undefined && elected.frameId === resolvedFrameId;
+						const isTopFrameWithChildElected =
+							elected !== undefined && resolvedFrameId === 0 && elected.frameId !== 0;
+
+						if (isTopFrameWithChildElected) {
+							const nextTopFrameGate = extractGateState(message.summary);
+							const existingFrameGate = elected.frameGate ?? EMPTY_GATE_STATE;
+							const mergedGate = mergeGateStates(existingFrameGate, nextTopFrameGate);
+							electedMap[String(targetTabId)] = {
+								...elected,
+								hasCaptcha: mergedGate.hasCaptcha,
+								hasLoginWall: mergedGate.hasLoginWall,
+								gateSeverity: mergedGate.gateSeverity,
+								gateReasons: mergedGate.gateReasons,
+								topFrameGate: nextTopFrameGate,
+								updatedAt: Date.now(),
+							};
+							if (chrome.storage?.session) {
+								await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: electedMap });
+							}
+							await syncTabGateStateToChildFrame(targetTabId, elected.frameId, nextTopFrameGate);
+						} else if (isElectedFrame) {
+							const nextFrameGate = extractGateState(message.summary);
+							const nextTopFrameGate =
+								resolvedFrameId === 0 ? nextFrameGate : (elected.topFrameGate ?? EMPTY_GATE_STATE);
+							const mergedGate =
+								resolvedFrameId === 0
+									? nextTopFrameGate
+									: mergeGateStates(nextFrameGate, nextTopFrameGate);
+							electedMap[String(targetTabId)] = {
+								...elected,
+								hasCaptcha: mergedGate.hasCaptcha,
+								hasLoginWall: mergedGate.hasLoginWall,
+								gateSeverity: mergedGate.gateSeverity,
+								gateReasons: mergedGate.gateReasons,
+								topFrameGate: nextTopFrameGate,
+								frameGate: nextFrameGate,
+								updatedAt: Date.now(),
+							};
+							if (chrome.storage?.session) {
+								await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: electedMap });
+							}
+							if (elected.frameId !== 0) {
+								await syncTabGateStateToChildFrame(targetTabId, elected.frameId, nextTopFrameGate);
+							}
+							await updateTabAttentionBadge(
+								targetTabId,
+								getAttentionSummary(message.summary.fields).attentionCount,
+							);
+						} else if (elected === undefined) {
 							const hasActiveForm =
 								message.summary.fieldCount > 0 ||
 								message.summary.hasCaptcha ||
 								message.summary.hasLoginWall;
-							if (elected === undefined && hasActiveForm) {
+							if (hasActiveForm) {
 								await setElectedFrame(targetTabId, {
 									...message.summary,
 									frameId: resolvedFrameId,
 								});
-							}
-							if (elected !== undefined || hasActiveForm) {
 								await updateTabAttentionBadge(
 									targetTabId,
 									getAttentionSummary(message.summary.fields).attentionCount,

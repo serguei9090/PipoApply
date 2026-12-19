@@ -17,7 +17,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:FillProgressMessageSchema` / `FillProgressMessage` (`FILL_PROGRESS`)
   - `protocol.ts:FillCompletionStatusSchema` / `FillCompletionStatus`
   - `protocol.ts:TruncatedFieldSchema` / `TruncatedField`
-  - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes optional `canUndo` and `undoableFieldCount`
+  - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
   - `protocol.ts:CancelFillMessageSchema` / `CancelFillMessage` (`CANCEL_FILL`)
   - `protocol.ts:UndoLastFillMessageSchema` / `UndoLastFillMessage` (`UNDO_LAST_FILL`)
   - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`)
@@ -27,6 +27,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:ConfirmFieldReviewMessageSchema` / `ConfirmFieldReviewMessage` (`CONFIRM_FIELD_REVIEW`)
   - `protocol.ts:AggregatorRefreshMessageSchema` / `AggregatorRefreshMessage` (`AGGREGATOR_REFRESH`)
   - `protocol.ts:ShowStatusNoticeMessageSchema` / `ShowStatusNoticeMessage` (`SHOW_STATUS_NOTICE`)
+  - `protocol.ts:SyncTabGateStateMessageSchema` / `SyncTabGateStateMessage` (`SYNC_TAB_GATE_STATE`)
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)
   - `protocol.ts:ResumeFileResponseSchema` / `ResumeFileResponse` (`RESUME_FILE_RESPONSE`)
@@ -54,13 +55,15 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:QueueMarkSubmittedMessageSchema` / `QueueMarkSubmittedMessage` (`QUEUE_MARK_SUBMITTED`)
   - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
-  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 36 message schemas discriminated on `type`.
+  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 37 message schemas discriminated on `type`.
 - **Scan, Gate & Review Helpers (`scanHelpers.ts`)**
   - `scanHelpers.ts:GENERIC_SCAN_TITLES` — Canonical 9-entry set of generic ATS/page titles ignored during metadata merging.
   - `scanHelpers.ts:isGenericScanTitle` — Normalizes (`trim().toLowerCase()`) and checks whether a company or role string is generic.
   - `scanHelpers.ts:GateSeverityInput` — Structural gate-flag input accepted by gate severity helpers (`FrameScanSummary`, `GateAlertBannerProps`, or nullish).
+  - `scanHelpers.ts:GateState` — Canonical gate state shape (`hasCaptcha`, `hasLoginWall`, `gateSeverity`, `gateReasons`).
   - `scanHelpers.ts:resolveEffectiveGateSeverity` — Resolves `"blocking" | "advisory" | "none"` from gate severity and CAPTCHA/login-wall flags.
   - `scanHelpers.ts:isBlockingGate` — Convenience predicate (`resolveEffectiveGateSeverity(gate) === "blocking"`).
+  - `scanHelpers.ts:mergeGateStates` — Merges two partial `GateState` values (OR-ing blocking flags, taking the higher `gateSeverity`, and deduplicating `gateReasons`).
   - `scanHelpers.ts:getFillCompleteReviewLabels` — Extracts review-needed field labels from `FillCompleteMessage` via `getAttentionSummary` when `summary.fields` is non-empty, with `outcomes` fallback otherwise.
 
 ## Invariants

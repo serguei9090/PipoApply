@@ -54,6 +54,7 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
+import { type GateState, mergeGateStates } from "../core/messaging/scanHelpers";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
 	type DetectedField,
@@ -272,6 +273,12 @@ export function initContentScript(): void {
 	let currentFrameId = 0;
 	let lastKnownCompany = "";
 	let scanPushTimer: number | null = null;
+	let syncedTopFrameGate: GateState = {
+		hasCaptcha: false,
+		hasLoginWall: false,
+		gateSeverity: "none",
+		gateReasons: [],
+	};
 	const pendingEditedFieldIds = new Set<string>();
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
 	const sessionAnswerTracker = createSessionAnswerTracker();
@@ -302,24 +309,48 @@ export function initContentScript(): void {
 		return enrichScanSummary(raw);
 	};
 
+	const withSyncedTopFrameGate = (summary: FrameScanSummary): FrameScanSummary => {
+		if (
+			!syncedTopFrameGate.hasCaptcha &&
+			!syncedTopFrameGate.hasLoginWall &&
+			syncedTopFrameGate.gateSeverity === "none" &&
+			syncedTopFrameGate.gateReasons.length === 0
+		) {
+			return summary;
+		}
+		const merged = mergeGateStates(summary, syncedTopFrameGate);
+		return {
+			...summary,
+			hasCaptcha: merged.hasCaptcha,
+			hasLoginWall: merged.hasLoginWall,
+			gateSeverity: merged.gateSeverity,
+			gateReasons: merged.gateReasons,
+		};
+	};
+
 	const syncOverlayFromSummary = (summary: FrameScanSummary): void => {
 		if (!showOverlayEnabled) {
 			overlay.setEnabled(false);
 			return;
 		}
-		if (summary.fields.length === 0 && !summary.hasCaptcha && !summary.hasLoginWall) {
+		const effectiveSummary = withSyncedTopFrameGate(summary);
+		if (
+			effectiveSummary.fields.length === 0 &&
+			!effectiveSummary.hasCaptcha &&
+			!effectiveSummary.hasLoginWall
+		) {
 			overlay.hide();
 			return;
 		}
 		if (overlayDismissed) return;
-		const filledCount = summary.fields.filter((f) => f.filled).length;
-		const attention = getAttentionSummary(summary.fields);
+		const filledCount = effectiveSummary.fields.filter((f) => f.filled).length;
+		const attention = getAttentionSummary(effectiveSummary.fields);
 		overlay.updateFillStatus(
 			filledCount,
-			summary.fields.length,
+			effectiveSummary.fields.length,
 			attention.missingRequiredFields,
 			attention.uncertainFields,
-			{ hasCaptcha: summary.hasCaptcha, hasLoginWall: summary.hasLoginWall },
+			{ hasCaptcha: effectiveSummary.hasCaptcha, hasLoginWall: effectiveSummary.hasLoginWall },
 		);
 	};
 
@@ -878,7 +909,11 @@ export function initContentScript(): void {
 					currentSignature: event.currentSignature,
 					fieldCount: event.fieldCount,
 					isFilling,
-					hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
+					hasCaptcha:
+						gate.hasCaptcha ||
+						gate.hasLoginWall ||
+						syncedTopFrameGate.hasCaptcha ||
+						syncedTopFrameGate.hasLoginWall,
 				});
 				if (nextRequest) {
 					void handleFillFrame(nextRequest, false);
@@ -1007,7 +1042,7 @@ export function initContentScript(): void {
 				currentFrameId = message.frameId;
 			}
 			const frameId = message.frameId ?? currentFrameId;
-			const preScan = distillDom(document, window.location.href, frameId);
+			const preScan = withSyncedTopFrameGate(distillDom(document, window.location.href, frameId));
 			lastScannedFields = preScan.fields;
 
 			if (!readiness.canFillProfile) {
@@ -1161,6 +1196,7 @@ export function initContentScript(): void {
 				resumeFile,
 				coverLetterFile,
 				overwriteExisting: message.overwriteExisting,
+				ignoreGate: Boolean(message.ignoreGate),
 				signal: controller.signal,
 				frameId,
 				applyHighlights: true,
@@ -1270,7 +1306,11 @@ export function initContentScript(): void {
 				userInitiated,
 				request: message,
 				cancelled: result.cancelled,
-				hasCaptcha: result.hasCaptcha || postScan.hasLoginWall,
+				hasCaptcha:
+					result.hasCaptcha ||
+					postScan.hasLoginWall ||
+					syncedTopFrameGate.hasCaptcha ||
+					syncedTopFrameGate.hasLoginWall,
 				preSignature,
 				postSignature,
 			});
@@ -1293,6 +1333,7 @@ export function initContentScript(): void {
 				hasCaptcha: result.hasCaptcha,
 				hasLoginWall: postScan.hasLoginWall,
 				blockedByGate: false,
+				...(message.ignoreGate ? { gateOverridden: true } : {}),
 				canUndo: lastFillSnapshots.length > 0,
 				undoableFieldCount: lastFillSnapshots.length,
 			};
@@ -1354,18 +1395,7 @@ export function initContentScript(): void {
 				showOverlayEnabled = nextShowOverlay;
 				overlay.setEnabled(showOverlayEnabled);
 				if (showOverlayEnabled && !overlayDismissed) {
-					if (lastScannedFields.length > 0) {
-						const filledCount = lastScannedFields.filter((f) => f.filled).length;
-						const attention = getAttentionSummary(lastScannedFields);
-						overlay.updateFillStatus(
-							filledCount,
-							lastScannedFields.length,
-							attention.missingRequiredFields,
-							attention.uncertainFields,
-						);
-					} else {
-						syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
-					}
+					syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
 				}
 			}
 			if (changes.profile) {
@@ -1594,6 +1624,17 @@ export function initContentScript(): void {
 			}
 			case "SHOW_STATUS_NOTICE": {
 				overlay.setStatusNotice(message.message, message.durationMs ?? 4500);
+				sendResponse({ ok: true });
+				return false;
+			}
+			case "SYNC_TAB_GATE_STATE": {
+				syncedTopFrameGate = {
+					hasCaptcha: message.hasCaptcha,
+					hasLoginWall: message.hasLoginWall,
+					gateSeverity: message.gateSeverity,
+					gateReasons: [...message.gateReasons],
+				};
+				syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
 				sendResponse({ ok: true });
 				return false;
 			}
