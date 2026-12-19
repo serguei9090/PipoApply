@@ -8,6 +8,7 @@ import type {
 	FrameScanSummary,
 	MatchTier,
 } from "../schema";
+import { validateCanonicalKeyForField } from "./adapters/adapterUtils";
 import type { CanonicalFieldKey, DateSegment } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
@@ -1302,7 +1303,10 @@ export async function fillForm(
 				needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
 				matchedDictionaryEntryId = dictMatch.entry.id;
 			} else {
-				const canonicalKey = adapter.resolveCanonicalKey(field, el);
+				const canonicalKey = validateCanonicalKeyForField(
+					adapter.resolveCanonicalKey(field, el),
+					field,
+				);
 				resolvedCanonicalKey = canonicalKey;
 				if (canonicalKey) {
 					const repeaterIndex = adapter.resolveRepeaterIndex?.(field, el) ?? null;

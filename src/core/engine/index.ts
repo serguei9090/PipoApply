@@ -45,8 +45,14 @@ export {
 	workdayAdapter,
 } from "./adapters/workday";
 export {
+	hasNonApplicantModifier,
+	validateCanonicalKeyForField,
+} from "./adapters/adapterUtils";
+export {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
+	CANONICAL_FIELD_CONTRACTS,
+	type CanonicalFieldContract,
 	type CanonicalFieldKey,
 	type DateSegment,
 	type FieldIdentity,

@@ -2853,3 +2853,134 @@ describe("attachment chip detection in readFieldValue and distillDom", () => {
 		expect(result.completionStatus).toBe("complete");
 	});
 });
+
+describe("canonical field classification contract in distillDom, dictionaryMatcher, and fillForm", () => {
+	test("keeps textarea controls isOpenEnded=true even with EEO keywords and leaves essay/accommodation textareas unmatched in fillForm", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" />
+
+					<label for="why_org">Why do you want to join our organization?</label>
+					<textarea id="why_org" name="why_org"></textarea>
+
+					<label for="disability_accomm">If you have a disability and need accommodations, please describe them</label>
+					<textarea id="disability_accomm" name="disability_accomm"></textarea>
+
+					<label for="role_desc">Role Description</label>
+					<textarea id="role_desc" name="role_desc"></textarea>
+
+					<label for="skills_box">Skills</label>
+					<textarea id="skills_box" name="skills_box"></textarea>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const scan = distillDom(doc, url);
+		const whyOrgField = scan.fields.find((f) => f.id === "why_org");
+		const disabilityField = scan.fields.find((f) => f.id === "disability_accomm");
+		expect(whyOrgField?.isOpenEnded).toBe(true);
+		expect(disabilityField?.isEeo).toBe(true);
+		expect(disabilityField?.isOpenEnded).toBe(true);
+
+		const profile = CandidateProfileSchema.parse({
+			...makeSampleProfile(),
+			skills: ["SQL", "Python", "TypeScript"],
+			experience: [
+				{
+					id: "exp-1",
+					company: "Acme Corp",
+					title: "Senior Data Analyst",
+					summary: "Led analytics engineering initiatives.",
+				},
+			],
+			eeo: {
+				gender: "Female",
+				disabilityStatus: "No, I do not have a disability",
+			},
+		});
+
+		const result = await fillForm(doc, url, {
+			profile,
+			delayRangeMs: [0, 0],
+		});
+
+		const whyOutcome = result.outcomes.find((o) => o.selector === "#why_org");
+		const disabilityOutcome = result.outcomes.find((o) => o.selector === "#disability_accomm");
+		const roleDescOutcome = result.outcomes.find((o) => o.selector === "#role_desc");
+		const skillsOutcome = result.outcomes.find((o) => o.selector === "#skills_box");
+
+		expect(whyOutcome?.status).toBe("unmatched");
+		expect((doc.getElementById("why_org") as HTMLTextAreaElement).value).toBe("");
+
+		expect(disabilityOutcome?.status).toBe("unmatched");
+		expect((doc.getElementById("disability_accomm") as HTMLTextAreaElement).value).toBe("");
+
+		expect(roleDescOutcome?.status).toBe("filled");
+		expect((doc.getElementById("role_desc") as HTMLTextAreaElement).value).toBe(
+			"Led analytics engineering initiatives.",
+		);
+
+		expect(skillsOutcome?.status).toBe("filled");
+		expect((doc.getElementById("skills_box") as HTMLTextAreaElement).value).toBe(
+			"SQL, Python, TypeScript",
+		);
+	});
+
+	test("blocks Tier 2 canonical alias matches on disallowed textareas while preserving Tier 1 exact matches", () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="why_org">Why do you want to join our organization?</label>
+					<textarea id="why_org" name="why_org"></textarea>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const scan = distillDom(doc, url);
+		const whyOrgField = scan.fields.find((f) => f.id === "why_org");
+		if (!whyOrgField) throw new Error("Expected why_org field");
+
+		// Even if a custom adapter returns "currentCompany" without validating, dictionaryMatcher gates Tier 2
+		const unvalidatedAdapter = {
+			...genericAdapter,
+			resolveCanonicalKey: () => "currentCompany" as const,
+		};
+
+		const aliasOnlyEntries: DictionaryEntry[] = [
+			{
+				id: "d-company",
+				normalizedLabel: "organization",
+				keywords: ["organization", "company"],
+				answerValue: "Acme Corp",
+				fieldType: "textarea",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		expect(matchDictionaryEntry(whyOrgField, aliasOnlyEntries, unvalidatedAdapter)).toBeNull();
+
+		// Tier 1 exact normalized-label match on textarea remains supported
+		const exactEntries: DictionaryEntry[] = [
+			...aliasOnlyEntries,
+			{
+				id: "d-essay-exact",
+				normalizedLabel: "why do you want to join our organization",
+				keywords: ["why", "join", "organization"],
+				answerValue: "I admire the team's data-driven product culture.",
+				fieldType: "textarea",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+		];
+		const exactMatch = matchDictionaryEntry(whyOrgField, exactEntries, unvalidatedAdapter);
+		expect(exactMatch?.tier).toBe("exact");
+		expect(exactMatch?.entry.id).toBe("d-essay-exact");
+	});
+});

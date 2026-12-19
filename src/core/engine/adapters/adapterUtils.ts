@@ -1,5 +1,57 @@
 import { resolveGenericCanonicalKey } from "./generic";
-import { CANONICAL_ALIASES, type CanonicalFieldKey, type FieldIdentity } from "./types";
+import {
+	CANONICAL_ALIASES,
+	CANONICAL_FIELD_CONTRACTS,
+	type CanonicalFieldKey,
+	type FieldIdentity,
+} from "./types";
+
+const NON_APPLICANT_MODIFIER_RE = /\b(reference|references|emergency|emergencycontact|referrer)\b/i;
+const PERSONAL_INFO_TITLE_RE = /\bpersonal[\s_-]*info(?:--|[\s_-]+)title\b/i;
+
+function normalizeIdentifierTokens(text: string): string {
+	return text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-./[\]]+/g, " ");
+}
+
+export function hasNonApplicantModifier(text: string): boolean {
+	if (!text.trim()) return false;
+	if (PERSONAL_INFO_TITLE_RE.test(text)) return true;
+	const normalized = normalizeIdentifierTokens(text);
+	return (
+		NON_APPLICANT_MODIFIER_RE.test(normalized) || /\bpersonal\s+info\s+title\b/i.test(normalized)
+	);
+}
+
+export function validateCanonicalKeyForField(
+	key: CanonicalFieldKey | null,
+	field: FieldIdentity,
+): CanonicalFieldKey | null {
+	if (!key) return null;
+	const contract = CANONICAL_FIELD_CONTRACTS[key];
+	if (!contract.allowedKinds.includes(field.kind)) {
+		return null;
+	}
+	if (field.isOpenEnded && !contract.allowOpenEnded) {
+		return null;
+	}
+	if (contract.rejectNonApplicantModifier) {
+		const identityText = [
+			field.automationId ?? "",
+			field.id,
+			field.name,
+			field.label,
+			field.normalizedLabel,
+			field.ariaLabel,
+			field.placeholder,
+		]
+			.filter((part) => part.trim().length > 0)
+			.join(" ");
+		if (hasNonApplicantModifier(identityText)) {
+			return null;
+		}
+	}
+	return key;
+}
 
 export interface FormatTenantNameOptions {
 	stripPrefix?: RegExp;
@@ -85,8 +137,8 @@ export function resolveMappedCanonicalKey(
 		const tokens = typeof normalized === "string" ? [normalized] : normalized;
 		for (const token of tokens) {
 			if (!token) continue;
-			const direct = fieldMap[token];
-			if (direct && (direct === "resumeFile") === (field.kind === "file")) {
+			const direct = validateCanonicalKeyForField(fieldMap[token] ?? null, field);
+			if (direct) {
 				return direct;
 			}
 		}
