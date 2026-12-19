@@ -207,6 +207,7 @@ export interface JobFilterOptions {
 	remoteOnly?: boolean;
 	minScore?: number;
 	hideApplied?: boolean;
+	appliedUrls?: ReadonlySet<string>;
 	historyUrls?: ReadonlySet<string>;
 	queuedUrls?: ReadonlySet<string>;
 	dismissedJobKeys?: ReadonlySet<string>;
@@ -261,6 +262,8 @@ export function filterDiscoveredJobs(
 	const profileKeywords = (profile?.keywords ?? []).map((k) => k.toLowerCase()).filter(Boolean);
 	const excludedTerms = (profile?.excludedTerms ?? []).map((k) => k.toLowerCase()).filter(Boolean);
 
+	const appliedUrls = options.appliedUrls ?? options.historyUrls;
+
 	return jobs.filter((job) => {
 		if (
 			options.dismissedJobKeys &&
@@ -270,7 +273,7 @@ export function filterDiscoveredJobs(
 			return false;
 		}
 		const canonicalUrl = normalizeCanonicalUrl(job.url);
-		if (options.hideApplied && options.historyUrls?.has(canonicalUrl)) {
+		if (options.hideApplied && appliedUrls?.has(canonicalUrl)) {
 			return false;
 		}
 		if (

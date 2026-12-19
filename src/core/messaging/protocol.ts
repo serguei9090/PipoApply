@@ -9,6 +9,7 @@ import {
 	FieldFillOutcomeSchema,
 	FillSourceSchema,
 	FrameScanSummarySchema,
+	GateSeveritySchema,
 } from "../schema";
 
 export const ScanFrameMessageSchema = z.object({
@@ -75,6 +76,7 @@ export const FillCompleteMessageSchema = z.object({
 	hasCaptcha: z.boolean().default(false),
 	hasLoginWall: z.boolean().default(false),
 	blockedByGate: z.boolean().default(false),
+	gateOverridden: z.boolean().optional(),
 	canUndo: z.boolean().optional(),
 	undoableFieldCount: z.number().int().nonnegative().optional(),
 	error: z.string().optional(),
@@ -170,6 +172,29 @@ export const AskAiDraftMessageSchema = z.object({
 	jobTitle: z.string().default(""),
 	company: z.string().default(""),
 	jobDescriptionSnippet: z.string().default(""),
+});
+
+export const CoverLetterToneSchema = z.enum(["balanced", "concise"]);
+
+export const AskAiCoverLetterMessageSchema = z.object({
+	type: z.literal("ASK_AI_COVER_LETTER"),
+	company: z.string().default(""),
+	role: z.string().default(""),
+	jobDescription: z.string().default(""),
+	tone: CoverLetterToneSchema.default("balanced"),
+	variantId: z.string().nullable().optional(),
+});
+
+export const AttachGeneratedFileMessageSchema = z.object({
+	type: z.literal("ATTACH_GENERATED_FILE"),
+	tabId: z.number().int().nonnegative().optional(),
+	frameId: z.number().int().nonnegative().optional(),
+	fieldId: z.string().optional(),
+	selector: z.string().min(1).optional(),
+	targetKind: z.enum(["cover_letter", "resume"]).default("cover_letter"),
+	fileName: z.string().min(1),
+	mimeType: z.string().default("application/pdf"),
+	base64Chunks: z.array(z.string()).min(1),
 });
 
 export const TestAiConnectionMessageSchema = z.object({
@@ -302,6 +327,15 @@ export const ShowStatusNoticeMessageSchema = z.object({
 	durationMs: z.number().int().positive().optional(),
 });
 
+export const SyncTabGateStateMessageSchema = z.object({
+	type: z.literal("SYNC_TAB_GATE_STATE"),
+	tabId: z.number().int().optional(),
+	hasCaptcha: z.boolean().default(false),
+	hasLoginWall: z.boolean().default(false),
+	gateSeverity: GateSeveritySchema.default("none"),
+	gateReasons: z.array(z.string()).default([]),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -318,6 +352,8 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	LogApplicationMessageSchema,
 	UpdateApplicationStatusMessageSchema,
 	AskAiDraftMessageSchema,
+	AskAiCoverLetterMessageSchema,
+	AttachGeneratedFileMessageSchema,
 	TestAiConnectionMessageSchema,
 	ParseResumeAiMessageSchema,
 	QueueAddUrlsMessageSchema,
@@ -340,6 +376,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	AggregatorRefreshMessageSchema,
 	AggregatorRescoreMessageSchema,
 	ShowStatusNoticeMessageSchema,
+	SyncTabGateStateMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -361,6 +398,9 @@ export type UndoDictionaryBatchMessage = z.infer<typeof UndoDictionaryBatchMessa
 export type LogApplicationMessage = z.infer<typeof LogApplicationMessageSchema>;
 export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationStatusMessageSchema>;
 export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;
+export type CoverLetterToneMessage = z.infer<typeof CoverLetterToneSchema>;
+export type AskAiCoverLetterMessage = z.infer<typeof AskAiCoverLetterMessageSchema>;
+export type AttachGeneratedFileMessage = z.infer<typeof AttachGeneratedFileMessageSchema>;
 export type TestAiConnectionMessage = z.infer<typeof TestAiConnectionMessageSchema>;
 export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
 export type QueueRetryItemMessage = z.infer<typeof QueueRetryItemMessageSchema>;
@@ -380,4 +420,5 @@ export type UnregisterCustomOriginScriptMessage = z.infer<
 export type AggregatorRefreshMessage = z.infer<typeof AggregatorRefreshMessageSchema>;
 export type AggregatorRescoreMessage = z.infer<typeof AggregatorRescoreMessageSchema>;
 export type ShowStatusNoticeMessage = z.infer<typeof ShowStatusNoticeMessageSchema>;
+export type SyncTabGateStateMessage = z.infer<typeof SyncTabGateStateMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

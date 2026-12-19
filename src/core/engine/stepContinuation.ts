@@ -21,11 +21,17 @@ export interface StepContinuationController<TRequest> {
 	pause: () => void;
 }
 
+export interface StepContinuationControllerOptions<TRequest> {
+	prepareContinuationRequest?: (request: TRequest) => TRequest;
+}
+
 /**
  * Tracks active multi-step autofill state across SPA wizard flows.
  * Deduplicates filled step signatures and pauses on CAPTCHA, cancellation, or submission.
  */
-export function createStepContinuationController<TRequest>(): StepContinuationController<TRequest> {
+export function createStepContinuationController<TRequest>(
+	options?: StepContinuationControllerOptions<TRequest>,
+): StepContinuationController<TRequest> {
 	let active = false;
 	let lastRequest: TRequest | null = null;
 	const filledSignatures = new Set<string>();
@@ -72,7 +78,9 @@ export function createStepContinuationController<TRequest>(): StepContinuationCo
 				return null;
 			}
 			filledSignatures.add(currentSignature);
-			return lastRequest;
+			return options?.prepareContinuationRequest
+				? options.prepareContinuationRequest(lastRequest)
+				: lastRequest;
 		},
 
 		pause,

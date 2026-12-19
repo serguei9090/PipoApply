@@ -67,7 +67,8 @@ export function JobDiscoveryView() {
 	const [config, setConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
 	const [cache, setCache] = useState<AggregatorCache>(DEFAULT_AGGREGATOR_CACHE);
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
-	const [historyUrls, setHistoryUrls] = useState<Set<string>>(new Set());
+	const [savedUrls, setSavedUrls] = useState<Set<string>>(new Set());
+	const [appliedUrls, setAppliedUrls] = useState<Set<string>>(new Set());
 	const [queuedUrls, setQueuedUrls] = useState<Set<string>>(new Set());
 	const [refreshing, setRefreshing] = useState(false);
 	const [toast, setToast] = useState<ToastState | null>(null);
@@ -165,7 +166,18 @@ export function JobDiscoveryView() {
 		setConfig(cfg);
 		setCache(cached);
 		setProfile(loadedProfile);
-		setHistoryUrls(new Set(history.entries.map((e) => normalizeCanonicalUrl(e.canonicalUrl))));
+		const nextSavedUrls = new Set<string>();
+		const nextAppliedUrls = new Set<string>();
+		for (const entry of history.entries) {
+			const canonical = normalizeCanonicalUrl(entry.canonicalUrl);
+			if (entry.status === "saved") {
+				nextSavedUrls.add(canonical);
+			} else {
+				nextAppliedUrls.add(canonical);
+			}
+		}
+		setSavedUrls(nextSavedUrls);
+		setAppliedUrls(nextAppliedUrls);
 		setQueuedUrls(new Set(queue.items.map((i) => normalizeCanonicalUrl(i.url))));
 		await syncRescoreIfNeeded(cached, loadedProfile);
 	}, [syncRescoreIfNeeded]);
@@ -244,7 +256,7 @@ export function JobDiscoveryView() {
 				remoteOnly,
 				minScore,
 				hideApplied,
-				historyUrls,
+				appliedUrls,
 				queuedUrls,
 				dismissedJobKeys: dismissedSet,
 				showHidden,
@@ -258,7 +270,7 @@ export function JobDiscoveryView() {
 			remoteOnly,
 			minScore,
 			hideApplied,
-			historyUrls,
+			appliedUrls,
 			queuedUrls,
 			dismissedSet,
 			showHidden,
@@ -405,56 +417,117 @@ export function JobDiscoveryView() {
 	};
 
 	const handleSendToQueue = async (job: DiscoveredJob) => {
-		if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-			await chrome.runtime.sendMessage({
+		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+			setToast({
+				message: `Failed to send "${job.title}" to Tab Queue.`,
+				variant: "danger",
+			});
+			return;
+		}
+		try {
+			const response = (await chrome.runtime.sendMessage({
 				type: "QUEUE_ADD_URLS",
 				urls: [job.url],
+			})) as { ok?: boolean; error?: string } | undefined;
+			if (response?.ok) {
+				setQueuedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+				setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
+				return;
+			}
+			setToast({
+				message: response?.error ?? `Failed to send "${job.title}" to Tab Queue.`,
+				variant: "danger",
+			});
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : `Failed to send "${job.title}" to Tab Queue.`,
+				variant: "danger",
 			});
 		}
-		setQueuedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
-		setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
 	};
 
 	const handleBatchSendToQueue = async () => {
 		if (selectedVisibleJobs.length === 0) return;
 		const urls = selectedVisibleJobs.map((j) => j.url);
-		if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-			await chrome.runtime.sendMessage({
+		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+			setToast({
+				message: `Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
+				variant: "danger",
+			});
+			return;
+		}
+		try {
+			const response = (await chrome.runtime.sendMessage({
 				type: "QUEUE_ADD_URLS",
 				urls,
+			})) as { ok?: boolean; error?: string } | undefined;
+			if (response?.ok) {
+				setQueuedUrls((prev) => {
+					const next = new Set(prev);
+					for (const url of urls) {
+						next.add(normalizeCanonicalUrl(url));
+					}
+					return next;
+				});
+				setSelectedJobKeys(new Set());
+				setToast({
+					message: `Sent ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
+					variant: "success",
+				});
+				return;
+			}
+			setToast({
+				message:
+					response?.error ??
+					`Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
+				variant: "danger",
+			});
+		} catch (err) {
+			setToast({
+				message:
+					err instanceof Error
+						? err.message
+						: `Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
+				variant: "danger",
 			});
 		}
-		setQueuedUrls((prev) => {
-			const next = new Set(prev);
-			for (const url of urls) {
-				next.add(normalizeCanonicalUrl(url));
-			}
-			return next;
-		});
-		setSelectedJobKeys(new Set());
-		setToast({
-			message: `Sent ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
-			variant: "success",
-		});
 	};
 
 	const handleSaveJob = async (job: DiscoveredJob) => {
-		if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-			await chrome.runtime.sendMessage({
+		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+			setToast({
+				message: `Failed to save "${job.title}" to History.`,
+				variant: "danger",
+			});
+			return;
+		}
+		try {
+			const response = (await chrome.runtime.sendMessage({
 				type: "LOG_APPLICATION",
-				entry: {
-					url: job.url,
-					company: job.company,
-					role: job.title,
-					atsPlatform: job.atsPlatform,
-					status: "saved",
-					matchScore: job.matchScore ?? undefined,
-					jobDescription: job.description || job.snippet,
-				},
+				url: job.url,
+				company: job.company,
+				role: job.title,
+				atsPlatform: job.atsPlatform,
+				jobKey: job.jobKey,
+				status: "saved",
+				matchScore: job.matchScore ?? undefined,
+				jobDescription: job.description || job.snippet,
+			})) as { ok?: boolean; error?: string } | undefined;
+			if (response?.ok) {
+				setSavedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+				setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
+				return;
+			}
+			setToast({
+				message: response?.error ?? `Failed to save "${job.title}" to History.`,
+				variant: "danger",
+			});
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : `Failed to save "${job.title}" to History.`,
+				variant: "danger",
 			});
 		}
-		setHistoryUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
-		setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
 	};
 
 	const handleRestoreJobs = useCallback(
@@ -901,7 +974,7 @@ export function JobDiscoveryView() {
 							{filteredJobs.map((job) => {
 								const canonical = normalizeCanonicalUrl(job.url);
 								const isQueued = queuedUrls.has(canonical);
-								const isSaved = historyUrls.has(canonical);
+								const isSaved = savedUrls.has(canonical) || appliedUrls.has(canonical);
 								const isDismissed = dismissedSet.has(job.jobKey);
 								const isSelected = selectedJob?.jobKey === job.jobKey;
 								const isChecked = selectedJobKeys.has(job.jobKey);
@@ -1030,7 +1103,10 @@ export function JobDiscoveryView() {
 								job={selectedJob}
 								activeResumeName={activeVariant?.name ?? null}
 								isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-								isSaved={historyUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+								isSaved={
+									savedUrls.has(normalizeCanonicalUrl(selectedJob.url)) ||
+									appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))
+								}
 								isDismissed={dismissedSet.has(selectedJob.jobKey)}
 								onSendToQueue={(job) => void handleSendToQueue(job)}
 								onSave={(job) => void handleSaveJob(job)}
@@ -1058,7 +1134,10 @@ export function JobDiscoveryView() {
 							job={selectedJob}
 							activeResumeName={activeVariant?.name ?? null}
 							isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-							isSaved={historyUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+							isSaved={
+								savedUrls.has(normalizeCanonicalUrl(selectedJob.url)) ||
+								appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))
+							}
 							isDismissed={dismissedSet.has(selectedJob.jobKey)}
 							onSendToQueue={(job) => void handleSendToQueue(job)}
 							onSave={(job) => void handleSaveJob(job)}

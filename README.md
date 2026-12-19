@@ -10,9 +10,9 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 | Path | Contract | Purpose |
 | :--- | :--- | :--- |
-| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.js`), plus EGM v0.2.0 documentation validator (`check-egm-docs.cjs`). |
+| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.js`), plus EGM v0.2.0 documentation validator (`check-egm-docs.js`). |
 | `src/` | [src/README.md](./src/README.md) | Core engine, 3-layer React/Tailwind UI, design tokens (`styles/`), domain features, and MV3 entrypoints. |
-| `tests/` | [tests/README.md](./tests/README.md) | Bun unit test suite (`tests/unit/`) and deterministic ATS HTML fixtures (`tests/fixtures/`). |
+| `tests/` | [tests/README.md](./tests/README.md) | Bun unit test suite (`tests/unit/`), Playwright E2E specs (`tests/e2e/`), and deterministic ATS HTML fixtures (`tests/fixtures/`). |
 | `.github/workflows/` | [.github/workflows/README.md](./.github/workflows/README.md) | GitHub Actions CI (`ci.yml`) and tagged MV3 release packaging/attestation (`release.yml`). |
 | `docs/` | [docs/README.md](./docs/README.md) | Design system specification and historical architecture documents (`docs/designs/`). |
 | `AGENTS.md` | [AGENTS.md](./AGENTS.md) | Canonical contributor and AI agent guidelines (prerequisites, verification, formatting, and EGM v0.2.0 rules). |
@@ -22,7 +22,7 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 - **100% Local Data Ownership**: Profile, dictionary, history, settings, and API keys live exclusively in `chrome.storage.local`; PDF blobs live in IndexedDB (`pipoapply-vault`).
 - **Human-in-the-Loop**: Never auto-submits applications and never bypasses CAPTCHAs or login walls.
 - **Privacy-First AI**: AI calls occur only when explicitly triggered by the user, and EEO fields (`profile.eeo`) are strictly stripped before any prompt leaves the browser.
-- **Schema Safety**: All persisted records and runtime messages are validated through Zod schemas (`schemaVersion: 1`).
+- **Schema Safety**: All persisted records and runtime messages are validated through Zod schemas (`schemaVersion: 2`).
 
 ## Side Effects
 
@@ -37,17 +37,22 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 bun install --frozen-lockfile
 bunx biome check .
 bun run lint
-bun test
+bun run test
 bun run build:extension
 bun run check:docs
+# Optional Playwright E2E suites:
+bun run test:e2e
+bun run test:e2e:live
 ```
 
 - `bunx biome check .` (or `bun run check`) — Runs strict Biome linting and formatting checks across the repository (configured in [`biome.json`](./biome.json)).
 - `bun run lint` — Executes strict TypeScript typechecking (`tsc --noEmit`).
-- `bun test` — Runs the Bun unit test suite (`tests/unit/`).
+- `bun run test` (or `bun test`) — Runs the Bun unit test suite (`bun test tests/unit src`; [`bunfig.toml`](./bunfig.toml) ignores `tests/e2e/**` during `bun test`).
+- `bun run test:e2e` — Builds the MV3 extension and runs Tier 1 Playwright E2E fixture specs (`tests/e2e/tier1-fixtures.spec.ts`).
+- `bun run test:e2e:live` — Builds the MV3 extension and runs Tier 2 live Playwright E2E specs (`tests/e2e/tier2-live.spec.ts`).
 - `bun run format` — Formats and checks code with Biome (`biome check --write .`, configured in [`biome.json`](./biome.json)).
 - `bun run build:extension` — Compiles the Chrome MV3 bundle into `dist/` and generates `dist/manifest.json`.
-- `bun run check:docs` — Runs `node scripts/check-egm-docs.cjs` to validate EGM v0.2.0 headings, relative Markdown links, directory indexing, and exported symbol coverage.
+- `bun run check:docs` — Runs `node scripts/check-egm-docs.js` to validate EGM v0.2.0 headings, relative Markdown links, directory indexing, and exported symbol coverage.
 
 ### Pre-Commit Hooks
 
