@@ -60,8 +60,8 @@ bun run test:e2e
 The `main` branch is protected by a versioned GitHub ruleset ([`.github/rulesets/main-branch-protection.json`](./.github/rulesets/main-branch-protection.json)):
 
 - All changes to `main` must land through pull requests — direct pushes, force pushes, and branch deletion are blocked.
-- Pull request branches must be up to date with `main` (`strict_required_status_checks_policy: true`) and pass all four required GitHub Actions CI checks (`typecheck`, `test`, `build-extension`, and `docs-check`) before merge.
-- Do not rename the four job `name:` values in `.github/workflows/ci.yml` without updating `.github/rulesets/main-branch-protection.json` and re-applying the ruleset; see [`.github/workflows/README.md`](./.github/workflows/README.md) for the administrator `gh api` apply and verification runbook.
+- Pull request branches must be up to date with `main` (`strict_required_status_checks_policy: true`) and pass the required GitHub Actions `ci-gate` aggregator check (which enforces all six CI jobs: `biome-check`, `typecheck`, `test`, `build-extension`, `docs-check`, and `e2e-tier1`) before merge.
+- Do not rename the `ci-gate` job `name:` in `.github/workflows/ci.yml` without updating `.github/rulesets/main-branch-protection.json` and re-applying the ruleset; when adding new CI jobs to `ci.yml`, wire them into `ci-gate`'s `needs:` list so they are automatically enforced. See [`.github/workflows/README.md`](./.github/workflows/README.md) for the administrator `gh api` apply and verification runbook.
 
 ## Formatting (`biome.json`)
 

@@ -22,6 +22,18 @@ const TRACKING_PARAMS = new Set([
 	"ashby_jid",
 ]);
 
+export function isSafeHttpUrl(rawUrl: string): boolean {
+	const trimmed = rawUrl.trim();
+	if (!trimmed) return false;
+
+	try {
+		const parsed = new URL(trimmed);
+		return parsed.protocol === "http:" || parsed.protocol === "https:";
+	} catch {
+		return false;
+	}
+}
+
 export function normalizeCanonicalUrl(rawUrl: string): string {
 	const trimmed = rawUrl.trim();
 	if (!trimmed) return "";

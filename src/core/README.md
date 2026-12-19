@@ -28,7 +28,7 @@ Each submodule exposes a barrel `index.ts` (or dedicated entry module such as `m
 
 - `schema/index.ts` — `SCHEMA_VERSION`, `CandidateProfileSchema`, `DictionaryStoreSchema`, `DetectedFieldSchema`, `FrameScanSummarySchema`, `HistoryStoreSchema`, `QueueStateSchema`, `ExtensionSettingsSchema`, and all inferred types.
 - `storage/index.ts` — `localStore`, `createLocalStore`, `createMemoryStorageBackend`, `migrateStorageValue`, `blobVault`, `createIndexedDbBlobVault`, `createMemoryBlobVault`, `encodeBytesToBase64Chunks`, `decodeBase64ChunksToBytes`, `exportBackupJson`, `importBackupJson`.
-- `messaging/protocol.ts` — `PipoMessageSchema`, `PipoMessage`, and all 25 individual message schemas/types (including `QUEUE_REMOVE_ITEM`, `editedFieldId` on `SCAN_RESULT`, `kind` on `GET_RESUME_FILE`, and `CONFIRM_FIELD_REVIEW`).
+- `messaging/protocol.ts` — `PipoMessageSchema`, `PipoMessage`, and all 37 individual message schemas/types (including `QUEUE_REMOVE_ITEM`, `editedFieldId` on `SCAN_RESULT`, `kind` on `GET_RESUME_FILE`, and `CONFIRM_FIELD_REVIEW`).
 - `engine/index.ts` — `normalizeLabel`, `distillDom`, `detectAdapter`, `detectCaptchaOrLoginWall`, `readComboboxValue`, `readFieldValue`, `readRadioGroupValue`, `matchDictionaryEntry`, `fillForm`, `fillCombobox`, `setNativeValue`, `attachPdfFromBase64`, `createMutationWatcher`, `createStepContinuationController`, `detectConfirmation`, `getVisibleText`, `watchForConfirmation`, `WatchForConfirmationOptions`, `ConfirmationWatcherCleanup`, attention/highlight/undo/JD-scoring helpers, and all ATS adapters (`greenhouseAdapter`, `leverAdapter`, `ashbyAdapter`, `workdayAdapter`, `icimsAdapter`, `smartrecruitersAdapter`, `bamboohrAdapter`, `taleoAdapter`, `ripplingAdapter`, `workableAdapter`, `genericAdapter`). Module-local symbols (`replaceOrAttachFile`, `StepChangeEvent`, `StepSnapshot`, `engine/comboboxFiller.ts` whole-word matchers, and `engine/domUtils.ts` visibility helpers) are imported directly from their defining modules.
 - `queue/index.ts` — `createTabQueueEngine`, `createBackgroundQueueOrchestrator`, `computeCooldownMs`, `QUEUE_ALARM_NAME`, `QUEUE_TIMEOUT_ALARM_NAME`, `DEFAULT_TAB_TIMEOUT_MS`, `QUEUE_TAB_GROUP_TITLE`, `QUEUE_TAB_GROUP_COLOR`.
 - `ai/index.ts` — `chatCompletion`, `structuredCompletion`, `testConnection`, `fetchAvailableModels`, `resolveProviderConfig`, `withRetry`, `AiProviderError`, `buildResumeParseMessages`, `buildFieldDraftMessages`, `cleanAndParseJson`, `parseJsonWithSchema`.
@@ -40,7 +40,7 @@ Each submodule exposes a barrel `index.ts` (or dedicated entry module such as `m
 
 ## Invariants
 
-- **Single Schema Authority:** All persistence, IPC messages, engine outputs, and AI structured responses validate against Zod schemas rooted in `src/core/schema` (`SCHEMA_VERSION = 1`).
+- **Single Schema Authority:** All persistence, IPC messages, engine outputs, and AI structured responses validate against Zod schemas rooted in `src/core/schema` (`SCHEMA_VERSION = 2`).
 - **Privacy & Safety Boundaries:** `src/core/ai` never sends `profile.eeo` to LLMs; `src/core/storage` strips `settings.apiKeys` from portable backups; `src/core/engine` never auto-submits forms or steals OS window focus.
 - **Testability via Dependency Injection:** Storage backends (`StorageBackend`), IndexedDB factories, Chrome APIs (`QueueChromeApi`), clocks/RNGs, and `fetchFn` are all injectable so `src/core` runs cleanly in `bun test` without a live Chrome runtime.
 

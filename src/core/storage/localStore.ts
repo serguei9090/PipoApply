@@ -649,8 +649,8 @@ function hasChromeLocalStorage(): boolean {
 }
 
 function getDefaultBackend(): StorageBackend {
+	const fallback = createMemoryStorageBackend();
 	if (hasChromeLocalStorage()) {
-		const fallback = createMemoryStorageBackend();
 		return {
 			get: (keys) =>
 				hasChromeLocalStorage() ? chrome.storage.local.get(keys) : fallback.get(keys),
@@ -661,7 +661,7 @@ function getDefaultBackend(): StorageBackend {
 			clear: () => (hasChromeLocalStorage() ? chrome.storage.local.clear() : fallback.clear()),
 		};
 	}
-	return createMemoryStorageBackend();
+	return fallback;
 }
 
 export interface LocalStore {
