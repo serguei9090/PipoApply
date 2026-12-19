@@ -263,10 +263,12 @@ export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
 	signal?: AbortSignal,
+	options?: { forceReplace?: boolean },
 ): Promise<"attached" | "already_same" | "failed"> {
+	const forceReplace = options?.forceReplace === true;
 	const targetName = (fileData.fileName || "resume.pdf").trim().toLowerCase();
 	const currentInputFile = input.files?.[0]?.name?.trim().toLowerCase();
-	if (currentInputFile && currentInputFile === targetName) {
+	if (!forceReplace && currentInputFile && currentInputFile === targetName) {
 		return "already_same";
 	}
 
@@ -278,12 +280,13 @@ export async function replaceOrAttachFile(
 			(text) =>
 				text === targetName || (text.includes(targetName) && text.length <= targetName.length + 12),
 		);
-		if (matchesSameChip) {
+		if (!forceReplace && matchesSameChip) {
 			return "already_same";
 		}
 
 		const hasOtherFile =
 			Boolean(currentInputFile) ||
+			matchesSameChip ||
 			chipTexts.some((text) => /\.(?:pdf|docx?|txt|rtf)\b/i.test(text));
 		if (hasOtherFile) {
 			const removeBtn = container.querySelector<HTMLElement>(

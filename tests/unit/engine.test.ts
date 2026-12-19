@@ -2436,6 +2436,71 @@ describe("select placeholder detection and file helper-text isolation", () => {
 		const chipRes = await replaceOrAttachFile(chipInput, payload);
 		expect(chipRes).toBe("already_same");
 	});
+
+	test("replaceOrAttachFile overwrites matching filenames when forceReplace is true and keeps already_same by default", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acmegames/jobs/9012" });
+		win.document.write(`
+			<html><body>
+				<div class="field" id="direct-wrap">
+					<label for="cover-direct">Cover Letter</label>
+					<input id="cover-direct" type="file" />
+				</div>
+				<div class="field" id="chip-wrap">
+					<label for="cover-chip">Cover Letter</label>
+					<span class="file-name">Alex_Chen_Acme_Cover_Letter.pdf</span>
+					<button type="button" aria-label="Remove attachment">×</button>
+					<input id="cover-chip" type="file" />
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const v1Payload = {
+			fileName: "Alex_Chen_Acme_Cover_Letter.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 draft-v1")],
+		};
+		const v2Payload = {
+			fileName: "Alex_Chen_Acme_Cover_Letter.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 draft-v2-updated")],
+		};
+
+		const directInput = doc.getElementById("cover-direct") as HTMLInputElement;
+		expect(await replaceOrAttachFile(directInput, v1Payload)).toBe("attached");
+		expect(await directInput.files?.[0]?.text()).toBe("%PDF-1.4 draft-v1");
+
+		// Default behavior skips when filename matches
+		expect(await replaceOrAttachFile(directInput, v2Payload)).toBe("already_same");
+		expect(await directInput.files?.[0]?.text()).toBe("%PDF-1.4 draft-v1");
+
+		// forceReplace: true overwrites the attached file with updated bytes
+		expect(
+			await replaceOrAttachFile(directInput, v2Payload, undefined, { forceReplace: true }),
+		).toBe("attached");
+		expect(directInput.files?.length).toBe(1);
+		expect(directInput.files?.[0]?.name).toBe("Alex_Chen_Acme_Cover_Letter.pdf");
+		expect(await directInput.files?.[0]?.text()).toBe("%PDF-1.4 draft-v2-updated");
+
+		// Matching explicit chip: default returns already_same without clicking remove
+		const chipInput = doc.getElementById("cover-chip") as HTMLInputElement;
+		const removeBtn = doc.querySelector('#chip-wrap button[aria-label="Remove attachment"]');
+		let removeClicks = 0;
+		removeBtn?.addEventListener("click", () => {
+			removeClicks += 1;
+		});
+
+		expect(await replaceOrAttachFile(chipInput, v2Payload)).toBe("already_same");
+		expect(removeClicks).toBe(0);
+
+		// forceReplace: true clicks remove button and attaches new PDF bytes
+		expect(await replaceOrAttachFile(chipInput, v2Payload, undefined, { forceReplace: true })).toBe(
+			"attached",
+		);
+		expect(removeClicks).toBe(1);
+		expect(chipInput.files?.length).toBe(1);
+		expect(await chipInput.files?.[0]?.text()).toBe("%PDF-1.4 draft-v2-updated");
+	});
 });
 
 describe("dictionaryMatcher pre-indexed parity & lazy token caching", () => {

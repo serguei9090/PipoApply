@@ -50,7 +50,7 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
 
 Not re-exported by `index.ts`; import directly from the defining module:
 
-- `humanFiller.ts:replaceOrAttachFile(input, fileData, signal?)` — Checks existing filename/container text, clicks a nearby remove button if a different file is attached, and delegates to `attachPdfFromBase64`.
+- `humanFiller.ts:replaceOrAttachFile(input, fileData, signal?, options?)` — Checks existing filename/container text (skipping `"already_same"` deduplication when `options?.forceReplace` is `true`), clicks a nearby remove button if a file is attached, and delegates to `attachPdfFromBase64`.
 - `mutationWatcher.ts:StepChangeEvent`, `mutationWatcher.ts:StepSnapshot`, `mutationWatcher.ts:MutationWatcherOptions` — Step transition event, snapshot, and watcher pause-options interfaces.
 - `comboboxFiller.ts:startsWithWholeWord`, `containsWholeWord`, `matchesWholeWord` — Whole-word matching helpers shared with `humanFiller.ts`.
 - `domUtils.ts:ElementVisibilityOptions`, `YESNO_GROUP_SELECTOR`, `getWindow(node)`, `escapeCssIdent(value)`, `getOpenShadowRoot(el)`, `getParentOrHost(node)`, `collectOpenShadowRoots(root, maxDepth?)`, `querySelectorAllInRoots(roots, selector)`, `findElementByIdInRoot(el, id, doc)`, `findLabelForInRoot(el, id, doc)`, `queryNamedRadios(doc, name)`, `setNativeValue(element, value)`, `setCheckboxValue(input, checked)`, `isElementVisible(el, options?)` — Shared DOM window lookup, CSS identifier escaping, open ShadowRoot traversal/ID/label helpers, pre-collected root selector querying, named radio group queries, Ashby yes/no container selector, framework-safe value/checkbox setters, and computed-style + `ShadowRoot.host`-aware visibility walk helpers.

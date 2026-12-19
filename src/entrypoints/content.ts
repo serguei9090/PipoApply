@@ -1536,27 +1536,114 @@ export function initContentScript(): void {
 						buildEnrichedScan(currentFrameId);
 					}
 					const isCoverTarget = attachMsg.targetKind !== "resume";
-					let targetField: DetectedField | undefined;
-					if (attachMsg.selector) {
-						targetField = lastScannedFields.find((f) => f.selector === attachMsg.selector);
+					const resolveTargetField = (): DetectedField | undefined => {
+						let field: DetectedField | undefined;
+						if (attachMsg.selector) {
+							field = lastScannedFields.find((f) => f.selector === attachMsg.selector);
+						}
+						if (!field && attachMsg.fieldId) {
+							field = lastScannedFields.find((f) => f.fieldId === attachMsg.fieldId);
+						}
+						if (!field) {
+							const fileFields = lastScannedFields.filter((f) => f.kind === "file");
+							field = isCoverTarget
+								? fileFields.find((f) =>
+										/\bcover\s*letter\b/i.test(`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`),
+									)
+								: fileFields.find(
+										(f) =>
+											!/\bcover\s*letter\b/i.test(
+												`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`,
+											),
+									);
+						}
+						return field;
+					};
+
+					const queryFileInput = (sel?: string): HTMLInputElement | null => {
+						if (!sel) return null;
+						let candidate: HTMLElement | null = null;
+						try {
+							candidate = queryDeepSelector<HTMLElement>(document, sel);
+						} catch {
+							candidate = null;
+						}
+						const isFile =
+							candidate !== null &&
+							candidate.tagName?.toLowerCase() === "input" &&
+							(
+								(candidate as HTMLInputElement).type ||
+								candidate.getAttribute("type") ||
+								""
+							).toLowerCase() === "file";
+						return isFile ? (candidate as HTMLInputElement) : null;
+					};
+
+					const clearScopedAttachmentChip = (): boolean => {
+						const targetSectionRe = isCoverTarget ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i;
+						const otherSectionRe = isCoverTarget ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i;
+						const candidates = Array.from(
+							document.querySelectorAll<HTMLElement>("span, p, div, a, li"),
+						);
+						for (const node of candidates) {
+							if (node.children.length > 2) continue;
+							const ownText = (node.textContent ?? "").trim();
+							if (!ownText || ownText.length > 140) continue;
+							if (!/\.(pdf|docx?|txt|rtf)$/i.test(ownText)) continue;
+
+							let ancestor: HTMLElement | null = node.parentElement;
+							for (let depth = 0; depth < 4 && ancestor; depth += 1) {
+								const tag = ancestor.tagName?.toLowerCase();
+								if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
+									break;
+								}
+								const ctxText = (ancestor.textContent ?? "").toLowerCase();
+								const matchesTarget = targetSectionRe.test(ctxText);
+								const matchesOther = otherSectionRe.test(ctxText);
+								if (matchesOther) {
+									break;
+								}
+								if (matchesTarget) {
+									const buttons = Array.from(
+										ancestor.querySelectorAll<HTMLElement>('button, [role="button"]'),
+									);
+									const removeBtn = buttons.find((btn) => {
+										const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`
+											.trim()
+											.toLowerCase();
+										if (/attach|upload|google drive|dropbox|enter manually|choose/.test(label)) {
+											return false;
+										}
+										return (
+											label === "" ||
+											label === "×" ||
+											label === "x" ||
+											/remove|delete|clear|close/.test(label)
+										);
+									});
+									if (removeBtn) {
+										removeBtn.click();
+										return true;
+									}
+								}
+								ancestor = ancestor.parentElement;
+							}
+						}
+						return false;
+					};
+
+					let targetField = resolveTargetField();
+					let selector = attachMsg.selector || targetField?.selector;
+					let el = queryFileInput(selector) ?? queryFileInput(targetField?.selector);
+
+					if (!el && clearScopedAttachmentChip()) {
+						await new Promise((resolve) => setTimeout(resolve, 250));
+						buildEnrichedScan(currentFrameId);
+						targetField = resolveTargetField();
+						selector = targetField?.selector || attachMsg.selector;
+						el = queryFileInput(targetField?.selector) ?? queryFileInput(attachMsg.selector);
 					}
-					if (!targetField && attachMsg.fieldId) {
-						targetField = lastScannedFields.find((f) => f.fieldId === attachMsg.fieldId);
-					}
-					if (!targetField) {
-						const fileFields = lastScannedFields.filter((f) => f.kind === "file");
-						targetField = isCoverTarget
-							? fileFields.find((f) =>
-									/\bcover\s*letter\b/i.test(`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`),
-								)
-							: fileFields.find(
-									(f) =>
-										!/\bcover\s*letter\b/i.test(
-											`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`,
-										),
-								);
-					}
-					const selector = attachMsg.selector || targetField?.selector;
+
 					if (!selector) {
 						sendResponse({
 							ok: false,
@@ -1566,19 +1653,7 @@ export function initContentScript(): void {
 						});
 						return;
 					}
-
-					let el: HTMLElement | null = null;
-					try {
-						el = queryDeepSelector<HTMLElement>(document, selector);
-					} catch {
-						el = null;
-					}
-					const isFileInput =
-						el !== null &&
-						el.tagName?.toLowerCase() === "input" &&
-						((el as HTMLInputElement).type || el.getAttribute("type") || "").toLowerCase() ===
-							"file";
-					if (!isFileInput || !el) {
+					if (!el) {
 						sendResponse({
 							ok: false,
 							error: "Detected upload field is not a file input.",
@@ -1591,10 +1666,11 @@ export function initContentScript(): void {
 						mimeType: attachMsg.mimeType || "application/pdf",
 						base64Chunks: attachMsg.base64Chunks,
 					};
-					const status = await replaceOrAttachFile(el as HTMLInputElement, payload);
+					const status = await replaceOrAttachFile(el, payload, undefined, { forceReplace: true });
 					if (status === "failed") {
 						sendResponse({
 							ok: false,
+							status,
 							error: "Could not attach generated PDF to the file input.",
 						});
 						return;
