@@ -22,7 +22,9 @@ import {
 	type CandidateProfile,
 	CandidateProfileSchema,
 	type DictionaryEntry,
+	ExtensionSettingsSchema,
 } from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
 
 function makeProfile(): CandidateProfile {
 	return CandidateProfileSchema.parse({
@@ -624,6 +626,7 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 				},
 			});
 
+			await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
 			const { initContentScript } = await import("../../src/entrypoints/content");
 			initContentScript();
 			expect(messageListener).not.toBeNull();
@@ -670,6 +673,7 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 			win.dispatchEvent(new win.Event("pagehide"));
 			await new Promise((r) => setTimeout(r, 25));
 		} finally {
+			await localStore.clear();
 			Object.assign(globalThis, prevGlobals);
 		}
 	});
