@@ -6,7 +6,7 @@ Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named sa
 
 ## Interface
 
-- `JobDiscoveryView.tsx:JobDiscoveryView` — Full Dashboard view for browsing, filtering, refreshing, queuing, saving, and dismissing discovered jobs; renders saved-search and filter chips with shared `ToggleChip` and `ChipRemoveButton` components.
+- `JobDiscoveryView.tsx:JobDiscoveryView` — Full Dashboard view for browsing, filtering, refreshing, queuing, saving, dismissing (with an immediate Undo toast), and restoring dismissed jobs; renders saved-search and filter chips with shared `ToggleChip` and `ChipRemoveButton` components.
 - `CountrySelect.tsx:CountryOption`, `COUNTRY_OPTIONS`, `CountrySelectProps`, `CountrySelect` — Searchable country/region dropdown wrapping the shared `Combobox` component with alias search and clear button.
 
 ## Invariants

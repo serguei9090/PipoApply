@@ -19,7 +19,7 @@ Barrel re-exports in `index.ts`:
 - `Switch.tsx:Switch`, `Switch.tsx:SwitchProps` — Controlled `role="switch"` toggle button with `checked`, `onChange`, optional `label`/`description`, and `"inline" | "card"` layout variants.
 - `Tabs.tsx:Tabs`, `Tabs.tsx:TabsProps`, `Tabs.tsx:TabList`, `Tabs.tsx:TabListProps`, `Tabs.tsx:Tab`, `Tabs.tsx:TabProps`, `Tabs.tsx:TabPanel`, `Tabs.tsx:TabPanelProps` — Accessible tabs compound primitive wiring `role="tablist"`, `role="tab"`, `role="tabpanel"`, `aria-selected`, `aria-controls`, `aria-labelledby`, roving `tabIndex`, and `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation.
 - `Textarea.tsx:Textarea`, `Textarea.tsx:TextareaProps` — Labeled `<textarea>` (default `rows={3}`) with `hint`, `error`, and `monospace` support.
-- `Toast.tsx:Toast`, `Toast.tsx:ToastProps`, `Toast.tsx:ToastVariant` — Notification banner (`"info" | "success" | "warning" | "danger"`) with optional `onDismiss` and auto-dismiss timer (`durationMs`, defaulting to `0` ms for `"danger"` so danger banners stay visible until dismissed, and `3500` ms for all other variants).
+- `Toast.tsx:Toast`, `Toast.tsx:ToastAction`, `Toast.tsx:ToastProps`, `Toast.tsx:ToastVariant` — Notification banner (`"info" | "success" | "warning" | "danger"`) with optional `action` button (`label`, `onClick`), optional `onDismiss`, and auto-dismiss timer (`durationMs`, defaulting to `0` ms for `"danger"` so danger banners stay visible until dismissed, and `3500` ms for all other variants).
 - `ToggleChip.tsx:ToggleChip`, `ToggleChip.tsx:ToggleChipProps`, `ToggleChip.tsx:ToggleChipVariant` — Native `<button type="button">` toggle chip exposing `aria-pressed={pressed}`, `min-h-6` target height, `"outline" | "solid"` variants, and `--color-focus-ring` focus indicator.
 
 ## Invariants
@@ -38,7 +38,7 @@ Barrel re-exports in `index.ts`:
 ## Side Effects
 - `Combobox.tsx:Combobox`: While `open` is `true`, focuses the search input, scrolls the active option into view, and attaches `document` `mousedown` and `keydown` listeners; cleans up listeners on close/unmount.
 - `Modal.tsx:Modal`: Calls `dialog.showModal()` (with `open` attribute fallback), focuses the dialog when focus is outside it, and registers a `<dialog>` `cancel` listener (`event.preventDefault()` -> `onClose`) while `open` is `true`; on close/unmount, removes the listener, closes the dialog (`dialog.close()` or removes `open`), and restores focus to `previousActive` if still connected.
-- `Toast.tsx:Toast`: Schedules `window.setTimeout(onDismiss, effectiveDurationMs)` when `onDismiss` is provided and `effectiveDurationMs > 0` (`durationMs ?? (variant === "danger" ? 0 : 3500)`); clears the timer on cleanup.
+- `Toast.tsx:Toast`: Schedules `window.setTimeout(onDismiss, effectiveDurationMs)` when `onDismiss` is provided and `effectiveDurationMs > 0` (`durationMs ?? (variant === "danger" ? 0 : 3500)`), resetting the timer when `message` or `action` changes; clears the timer on cleanup.
 - `Tabs.tsx:TabList`: Calls `focus()` on the newly activated tab button during keyboard navigation (`ArrowLeft`, `ArrowRight`, `Home`, `End`).
 - All other components (`Badge`, `Button`, `Card`, `ChipRemoveButton`, `Input`, `LiveStatus`, `NullableBooleanField`, `ProgressBar`, `Select`, `Switch`, `Textarea`, `ToggleChip`) are pure render functions with no external side effects.
 
