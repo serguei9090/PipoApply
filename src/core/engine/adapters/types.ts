@@ -68,7 +68,119 @@ export type FieldIdentity = Pick<
 	DetectedField,
 	"name" | "id" | "label" | "normalizedLabel" | "ariaLabel" | "placeholder" | "kind"
 > &
-	Partial<Pick<DetectedField, "automationId">>;
+	Partial<Pick<DetectedField, "automationId" | "isOpenEnded">>;
+
+export interface CanonicalFieldContract {
+	readonly allowedKinds: ReadonlyArray<FieldIdentity["kind"]>;
+	readonly allowOpenEnded: boolean;
+	readonly rejectNonApplicantModifier: boolean;
+}
+
+const TEXT_ONLY_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["text"];
+const EMAIL_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["email", "text"];
+const PHONE_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["tel", "text", "number"];
+const URL_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["url", "text"];
+const BOOLEAN_CHOICE_KINDS: ReadonlyArray<FieldIdentity["kind"]> = [
+	"select",
+	"combobox",
+	"radio",
+	"checkbox",
+];
+const SELECTABLE_TEXT_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["text", "select", "combobox"];
+const DATE_FIELD_KINDS: ReadonlyArray<FieldIdentity["kind"]> = [
+	"date",
+	"text",
+	"number",
+	"select",
+	"combobox",
+];
+const NUMERIC_TEXT_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["text", "number"];
+const SALARY_FIELD_KINDS: ReadonlyArray<FieldIdentity["kind"]> = [
+	"text",
+	"number",
+	"select",
+	"combobox",
+];
+const FLEXIBLE_CHOICE_KINDS: ReadonlyArray<FieldIdentity["kind"]> = [
+	"text",
+	"select",
+	"combobox",
+	"radio",
+];
+const DEMOGRAPHIC_TEXT_OR_CHOICE_KINDS: ReadonlyArray<FieldIdentity["kind"]> = [
+	"select",
+	"combobox",
+	"radio",
+	"checkbox",
+	"text",
+];
+
+function contract(
+	allowedKinds: ReadonlyArray<FieldIdentity["kind"]>,
+	options?: { allowOpenEnded?: boolean; rejectNonApplicantModifier?: boolean },
+): CanonicalFieldContract {
+	return {
+		allowedKinds,
+		allowOpenEnded: options?.allowOpenEnded ?? false,
+		rejectNonApplicantModifier: options?.rejectNonApplicantModifier ?? true,
+	};
+}
+
+export const CANONICAL_FIELD_CONTRACTS: Readonly<
+	Record<CanonicalFieldKey, CanonicalFieldContract>
+> = {
+	firstName: contract(TEXT_ONLY_KINDS),
+	lastName: contract(TEXT_ONLY_KINDS),
+	preferredName: contract(TEXT_ONLY_KINDS),
+	fullName: contract(TEXT_ONLY_KINDS),
+	email: contract(EMAIL_KINDS),
+	phone: contract(PHONE_KINDS),
+	phoneCountryCode: contract(["text", "tel", "select", "combobox"]),
+	pronouns: contract(FLEXIBLE_CHOICE_KINDS),
+	streetAddress: contract(TEXT_ONLY_KINDS),
+	location: contract(SELECTABLE_TEXT_KINDS),
+	city: contract(SELECTABLE_TEXT_KINDS),
+	state: contract(SELECTABLE_TEXT_KINDS),
+	country: contract(SELECTABLE_TEXT_KINDS),
+	postalCode: contract(NUMERIC_TEXT_KINDS),
+	linkedinUrl: contract(URL_KINDS),
+	githubUrl: contract(URL_KINDS),
+	portfolioUrl: contract(URL_KINDS),
+	websiteUrl: contract(URL_KINDS),
+	authorizedInUS: contract(BOOLEAN_CHOICE_KINDS),
+	authorizedWithoutSponsorship: contract(BOOLEAN_CHOICE_KINDS),
+	requiresSponsorship: contract(BOOLEAN_CHOICE_KINDS),
+	visaStatus: contract(FLEXIBLE_CHOICE_KINDS),
+	willingToRelocate: contract(BOOLEAN_CHOICE_KINDS),
+	remotePreference: contract(FLEXIBLE_CHOICE_KINDS),
+	noticePeriod: contract(DATE_FIELD_KINDS),
+	salaryExpectation: contract(SALARY_FIELD_KINDS),
+	referralSource: contract(FLEXIBLE_CHOICE_KINDS),
+	underNonCompete: contract(BOOLEAN_CHOICE_KINDS),
+	previouslyEmployed: contract(BOOLEAN_CHOICE_KINDS),
+	referredBy: contract(TEXT_ONLY_KINDS, { rejectNonApplicantModifier: false }),
+	currentCompany: contract(["text", "combobox"]),
+	currentTitle: contract(["text", "combobox"]),
+	experienceLocation: contract(SELECTABLE_TEXT_KINDS),
+	experienceStartDate: contract(DATE_FIELD_KINDS),
+	experienceEndDate: contract(DATE_FIELD_KINDS),
+	experienceCurrent: contract(BOOLEAN_CHOICE_KINDS),
+	experienceDescription: contract(["textarea", "text"], { allowOpenEnded: true }),
+	school: contract(SELECTABLE_TEXT_KINDS),
+	degree: contract(SELECTABLE_TEXT_KINDS),
+	fieldOfStudy: contract(SELECTABLE_TEXT_KINDS),
+	educationStartDate: contract(DATE_FIELD_KINDS),
+	educationEndDate: contract(DATE_FIELD_KINDS),
+	gpa: contract(NUMERIC_TEXT_KINDS),
+	skills: contract(["text", "textarea", "combobox"], { allowOpenEnded: true }),
+	gender: contract(DEMOGRAPHIC_TEXT_OR_CHOICE_KINDS),
+	hispanicLatino: contract(BOOLEAN_CHOICE_KINDS),
+	raceEthnicity: contract(BOOLEAN_CHOICE_KINDS),
+	veteranStatus: contract(BOOLEAN_CHOICE_KINDS),
+	disabilityStatus: contract(BOOLEAN_CHOICE_KINDS),
+	sexualOrientation: contract(DEMOGRAPHIC_TEXT_OR_CHOICE_KINDS),
+	resumeFile: contract(["file"]),
+};
 
 export interface AtsAdapter {
 	readonly platform: AtsPlatform;
