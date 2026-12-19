@@ -8,7 +8,7 @@ Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, opti
 - `ResumeVaultView.tsx:ResumeVaultViewProps` — props contract (`profile`, optional `settings`, `onProfileChange`).
 - `ResumeUploadDropzone.tsx:ResumeUploadDropzone` — drag-and-drop and file-picker dropzone for `.pdf`, `.docx`, and `.md` resumes with optional AI enhancement checkbox.
 - `ResumeUploadDropzone.tsx:ResumeUploadDropzoneProps` — props contract (`loading?`, `aiConfigured?`, `enhanceWithAi?`, `onEnhanceWithAiChange?`, `onFileSelected`).
-- `VariantCard.tsx:VariantCard`, `VariantCard.tsx:getAttachmentBadgeLabel` — card displaying a `ResumeVariant` (click-to-preview name, inline rename editor, active badge, format-accurate attachment badge for PDF/DOCX/Markdown, file size, up to 8 skill badges, Preview, Download, Rename, Replace, Set Active, and Delete actions, plus optional paired cover letter attachment, replacement, and removal controls).
+- `VariantCard.tsx:VariantCard`, `VariantCard.tsx:getAttachmentBadgeLabel` — card displaying a `ResumeVariant` (click-to-preview name, inline rename editor with keyboard focus management, active badge, format-accurate attachment badge for PDF/DOCX/Markdown, file size, up to 8 skill badges, Preview, Download, Rename, Replace File, Set Active, and Delete actions, plus optional paired cover letter attachment, Replace Cover Letter, and removal controls).
 - `VariantCard.tsx:VariantCardProps` — props contract (`variant`, `isActive`, `onSetActive`, `onDelete`, `onPreview?`, `onDownload?`, `onRename?`, `onReplaceFile?`, `onAttachCoverLetter?`, `onRemoveCoverLetter?`).
 - `ProfileDiffModal.tsx:ProfileDiffView` — full-page diff review view for selectively applying personal info, experience, and education updates from an uploaded resume or LinkedIn export to the Master Profile.
 - `ProfileDiffModal.tsx:ProfileDiffViewProps` — props contract (`variantName`, `diff`, `onApply`, `onKeepCurrent`, optional `backLabel`, `subtitle`, `incomingLabel`, `keepCurrentLabel`).
@@ -23,6 +23,7 @@ Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, opti
 
 ## Side Effects
 - Reads/writes/deletes resume blobs (PDF, DOCX, Markdown) and paired cover letter blobs (`cover-${variantId}`) in IndexedDB via `blobVault.put` and `blobVault.delete`.
+- In `ResumeVaultView.tsx`, creates temporary browser object URLs via `URL.createObjectURL` for PDF previews and file downloads, and revokes them via `URL.revokeObjectURL` after download, when replacing or closing a preview, and on component unmount.
 - Persists `CandidateProfile` updates via `localStore.setProfile`.
 - Sends `PARSE_RESUME_AI` messages via `chrome.runtime.sendMessage` when AI enhancement is enabled.
 

@@ -1,17 +1,19 @@
 # Permissions Feature (`src/features/permissions`)
 
 ## Overview
-Domain feature module for viewing built-in ATS host permissions and revoking optional Chrome host permissions granted to custom company career sites.
+Domain feature module for viewing built-in ATS host permissions and non-revocable manifest-required AI origins (`REQUIRED_AI_ORIGINS`), and for revoking optional Chrome host permissions granted to custom company career sites. See [`components/README.md`](./components/README.md) for component-level contracts.
 
 ## Interface
-- `components/AllowedSitesView.tsx:AllowedSitesView` — view for listing built-in ATS hosts and managing/revoking custom granted origins.
+- `components/AllowedSitesView.tsx:AllowedSitesView` — view for listing built-in ATS hosts, non-revocable manifest-required AI origins (`REQUIRED_AI_ORIGINS`), and revocable custom granted origins. See [`components/README.md`](./components/README.md).
 
 ## Invariants
-- Built-in ATS portals cannot be revoked from this view.
+- Built-in ATS portals and manifest-required AI origins (`REQUIRED_AI_ORIGINS`) are read-only and cannot be revoked from this view.
+- After revoking a custom origin, its dynamic content script is unregistered via `UNREGISTER_CUSTOM_ORIGIN_SCRIPT` (falling back to `unregisterCustomOriginScript`).
 - Gracefully handles environments where `chrome.permissions` is undefined.
 
 ## Side Effects
 - Reads and revokes browser host permissions via `chrome.permissions.getAll` and `chrome.permissions.remove`.
+- Sends `UNREGISTER_CUSTOM_ORIGIN_SCRIPT` via `chrome.runtime.sendMessage` after revoking a custom origin, falling back to direct `unregisterCustomOriginScript(origin)` when messaging is unavailable or fails.
 
 ## Verification
 ```bash

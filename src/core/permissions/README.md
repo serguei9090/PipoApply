@@ -2,11 +2,11 @@
 
 ## Overview
 
-Canonical origin registry and dynamic Chrome content-script registration for PipoApply. Centralizes built-in ATS host match patterns and required AI provider origins in `originRegistry.json`, and manages persistent `chrome.scripting` registrations for user-granted custom ATS sites.
+Canonical origin registry and dynamic Chrome content-script registration for PipoApply. Centralizes built-in ATS host match patterns, required AI provider origins, and six Job Discovery API origins (`jobDiscoveryOrigins`) in `originRegistry.json`, and manages persistent `chrome.scripting` registrations for user-granted custom ATS sites.
 
 ## Interface
 
-- `originRegistry.json` — Declarative JSON source of truth listing `builtinAtsPortals` (Greenhouse, Lever, Ashby, Workday, iCIMS, SmartRecruiters, BambooHR, Taleo, Rippling, Workable) and `requiredAiOrigins` (Gemini, OpenRouter, OpenAI, Anthropic, Ollama, LM Studio). Also read by `scripts/compile-extension.js` when generating `dist/manifest.json`.
+- `originRegistry.json` — Declarative JSON source of truth listing `builtinAtsPortals` (Greenhouse, Lever, Ashby, Workday, iCIMS, SmartRecruiters, BambooHR, Taleo, Rippling, Workable), `requiredAiOrigins` (Gemini, OpenRouter, OpenAI, Anthropic, Ollama, LM Studio), and `jobDiscoveryOrigins` (Greenhouse Boards API, Lever Postings API, Ashby Job Board API, Remotive Public API, Arbeitnow Public API, The Muse Public API). Also read by `scripts/compile-extension.js` when generating `dist/manifest.json`.
 - `originRegistry.ts:BuiltinAtsPortalEntry`, `originRegistry.ts:RequiredAiOriginEntry` — Typed shapes for entries in `originRegistry.json`.
 - `originRegistry.ts:BUILTIN_ATS_PORTALS`, `originRegistry.ts:REQUIRED_AI_ORIGINS`, `originRegistry.ts:JOB_DISCOVERY_ORIGINS`, `originRegistry.ts:BUILTIN_ATS_HOSTS`, `originRegistry.ts:BUILTIN_ATS_MATCH_PATTERNS`, `originRegistry.ts:REQUIRED_AI_ORIGIN_PATTERNS`, `originRegistry.ts:JOB_DISCOVERY_ORIGIN_PATTERNS`, `originRegistry.ts:MANIFEST_REQUIRED_HOST_PERMISSIONS`, `originRegistry.ts:DYNAMIC_SCRIPT_ID_PREFIX` — Derived constants and prefix (`"pipoapply-custom-origin-"`) for dynamic script IDs.
 - `originRegistry.ts:isBuiltinAtsHostname`, `originRegistry.ts:isBuiltinAtsUrl`, `originRegistry.ts:normalizeOriginPattern`, `originRegistry.ts:isManifestDeclaredOrigin`, `originRegistry.ts:filterCustomGrantedOrigins`, `originRegistry.ts:buildDynamicScriptId` — Pure helpers for hostname matching, Chrome match-pattern normalization, filtering custom granted origins, and generating deterministic script IDs.
@@ -15,7 +15,7 @@ Canonical origin registry and dynamic Chrome content-script registration for Pip
 
 ## Invariants
 
-- Built-in ATS portals and required AI provider origins declared in `originRegistry.json` are never duplicated as dynamic custom-origin scripts (`isManifestDeclaredOrigin` returns `true` and `registerCustomOriginScript` skips them).
+- Built-in ATS portals (`builtinAtsPortals`), required AI provider origins (`requiredAiOrigins`), and Job Discovery API origins (`jobDiscoveryOrigins`) declared in `originRegistry.json` are merged into `MANIFEST_REQUIRED_HOST_PERMISSIONS` and are never duplicated as dynamic custom-origin scripts (`isManifestDeclaredOrigin` returns `true` and `registerCustomOriginScript` skips them).
 - Only `http:` and `https:` origins are normalized by `normalizeOriginPattern`; invalid URLs or unsupported schemes return `null`.
 - All Chrome API calls (`chrome.scripting`, `chrome.permissions`) degrade safely when APIs are unavailable and handle concurrent registration races idempotently.
 

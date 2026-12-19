@@ -714,7 +714,12 @@ export function SidePanelApp() {
 		);
 	}, [activeVariant, matchByVariantId, scan?.jobDescription]);
 
-	const isJobSaved = Boolean(duplicate.matchedEntry);
+	const matchedEntryStatus = duplicate.matchedEntry?.status ?? null;
+	const isJobBookmarked = matchedEntryStatus === "saved";
+	const isJobTracked = matchedEntryStatus !== null;
+	const matchedStatusLabel = matchedEntryStatus
+		? matchedEntryStatus.charAt(0).toUpperCase() + matchedEntryStatus.slice(1)
+		: null;
 
 	const readiness = useMemo(
 		() =>
@@ -1332,7 +1337,7 @@ export function SidePanelApp() {
 			return;
 		}
 		const jd = scan?.jobDescription?.trim() ?? "";
-		const wasAlreadySaved = isJobSaved;
+		const previousStatus = matchedEntryStatus;
 		setSavingJob(true);
 		try {
 			const response = (await chrome.runtime.sendMessage({
@@ -1352,7 +1357,12 @@ export function SidePanelApp() {
 			if (response?.ok) {
 				await loadStores();
 				setToast({
-					message: wasAlreadySaved ? "Saved job updated in History." : "Job saved to History.",
+					message:
+						previousStatus === null
+							? "Job saved to History."
+							: previousStatus === "saved"
+								? "Saved job updated in History."
+								: "Application details updated in History.",
 					variant: "success",
 				});
 				return;
@@ -1515,25 +1525,29 @@ export function SidePanelApp() {
 									</div>
 									<div className="flex shrink-0 items-center gap-1">
 										<Button
-											variant={isJobSaved ? "secondary" : "ghost"}
+											variant={isJobTracked ? "secondary" : "ghost"}
 											size="xs"
 											disabled={savingJob || !tabUrl || !isSupportedWebUrl(tabUrl)}
 											leftIcon={
-												isJobSaved ? (
+												isJobBookmarked ? (
 													<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
+												) : isJobTracked ? (
+													<CircleCheck className="h-3.5 w-3.5" />
 												) : (
 													<Bookmark className="h-3.5 w-3.5" />
 												)
 											}
 											onClick={() => void handleSaveJob()}
 											title={
-												isJobSaved
+												isJobBookmarked
 													? "Update this saved job in Application History"
-													: "Save this job to Application History"
+													: isJobTracked
+														? "Update application details in Application History"
+														: "Save this job to Application History"
 											}
 											className="whitespace-nowrap"
 										>
-											{isJobSaved ? "Saved" : "Save Job"}
+											{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
 										</Button>
 										<Button
 											variant="ghost"

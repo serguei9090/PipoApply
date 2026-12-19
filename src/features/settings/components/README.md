@@ -4,9 +4,9 @@
 Provides extension appearance/behavior controls (theme, auto-logging, floating assistant overlay, and `autoSaveAnswers`), quarantine recovery, portable JSON backup export/import, a Supported Platforms & Disclaimer card (ATS platform coverage and human-in-the-loop responsibility), and a Danger Zone to wipe all local data.
 
 ## Interface
-- `SettingsView.tsx:SettingsView` — main settings screen with `QuarantineRecoverySection`, theme selector, behavior toggles (`autoLogOnFill`, `showOverlay`, `autoSaveAnswers`), `JsonBackupPanel`, `AggregatorKeysPanel`, the Supported Platforms & Disclaimer card (Greenhouse and Ashby tested coverage, built-in Lever and Workday adapters, opt-in generic autofill for custom career sites, and human-in-the-loop responsibility stating PipoApply never auto-submits applications or bypasses CAPTCHAs and users must review autofilled answers, AI-drafted responses, attached files, and consent checkboxes before submitting), and confirmed clear-all-data action.
+- `SettingsView.tsx:SettingsView` — main settings screen with `QuarantineRecoverySection`, theme selector, behavior toggles (`autoLogOnFill`, `showOverlay`, `autoSaveAnswers`), `JsonBackupPanel`, `AggregatorKeysPanel`, the Supported Platforms & Disclaimer card (dynamically renders all 10 `BUILTIN_ATS_PORTALS` from `src/core/permissions/originRegistry.json`, plus opt-in autofill for custom career sites and human-in-the-loop responsibility stating PipoApply never auto-submits applications or bypasses CAPTCHAs and users must review autofilled answers, AI-drafted responses, attached files, and consent checkboxes before submitting), and confirmed clear-all-data action.
 - `SettingsView.tsx:SettingsViewProps` — props contract (`settings`, `onSettingsChange`, `onDataReloaded`, optional `quarantines`, optional `onQuarantinesChanged`).
-- `AggregatorKeysPanel.tsx:AggregatorKeysPanel` — Optional Job Discovery API key settings card (Adzuna & JSearch) with on-demand host permission requests and backup-stripped secret storage.
+- `AggregatorKeysPanel.tsx:AggregatorKeysPanel` — Optional Job Discovery API key settings card (Adzuna & JSearch) that reads/writes `AggregatorConfig` via `localStore.getAggregatorConfig()` and `localStore.setAggregatorConfig()`, requests on-demand host permissions via `chrome.permissions.request`, and stores secrets stripped from JSON backups.
 - `JsonBackupPanel.tsx:JsonBackupPanel` — card component for exporting a non-secret JSON backup file (including attached resume/cover letter files) and importing/validating a backup JSON file with warning toasts when any referenced files were absent or skipped.
 - `JsonBackupPanel.tsx:JsonBackupPanelProps` — props contract (`onImported`).
 - `QuarantineRecovery.tsx:STORAGE_KEY_LABELS`, `downloadQuarantineBackup` — display labels for storage keys and helper to download a quarantined JSON snapshot.
@@ -18,11 +18,13 @@ Provides extension appearance/behavior controls (theme, auto-logging, floating a
 - Clearing all local data is gated behind `ConfirmDialog` and clears both `localStore` and `blobVault` before calling `onDataReloaded`.
 - Import errors from `importBackupJson` surface as danger toasts without invoking `onImported`.
 - When `quarantines` is omitted, `SettingsView` loads and refreshes quarantined snapshots locally via `localStore.listQuarantines()`.
+- `AggregatorKeysPanel` only enables Adzuna or JSearch after the corresponding on-demand `chrome.permissions.request` grant succeeds (when running in Chrome extension context).
 
 ## Side Effects
 - Writes `ExtensionSettings` via `localStore.setSettings` and mutates document theme attributes via `applyDocumentTheme`.
+- `AggregatorKeysPanel` reads and writes `AggregatorConfig` via `localStore.getAggregatorConfig()` and `localStore.setAggregatorConfig()`, and invokes `chrome.permissions.request` on demand for Adzuna (`https://api.adzuna.com/*`) and JSearch (`https://jsearch.p.rapidapi.com/*`) origins when enabling those sources.
 - Reads quarantined snapshots via `localStore.listQuarantines()` on mount and after quarantine changes or clear-all when controlled `quarantines` / `onQuarantinesChanged` props are not provided.
-- Triggers browser file download (`URL.createObjectURL` / `a.click()` / `URL.revokeObjectURL`) on export and reads uploaded `.json` files via `importBackupJson`.
+- Triggers browser file download via `triggerBlobDownload` (deferred `URL.revokeObjectURL`) on export and reads uploaded `.json` files via `importBackupJson`.
 - Wipes `localStore.clear()` and `blobVault.clear()` on confirmed clear-all.
 
 ## Verification
