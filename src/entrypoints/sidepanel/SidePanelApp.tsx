@@ -1157,9 +1157,16 @@ export function SidePanelApp() {
 				fileName: payload.fileName,
 				mimeType: payload.mimeType,
 				base64Chunks: payload.base64Chunks,
-			})) as { ok?: boolean; fileName?: string; error?: string } | undefined;
+			})) as
+				| {
+						ok?: boolean;
+						status?: "attached" | "already_same" | "failed";
+						fileName?: string;
+						error?: string;
+				  }
+				| undefined;
 
-			if (res?.ok) {
+			if (res?.ok && res.status === "attached") {
 				if (activeTabIdRef.current === targetTabId) {
 					setToast({
 						message: `Attached ${res.fileName ?? payload.fileName} to the cover letter field.`,
@@ -1168,9 +1175,16 @@ export function SidePanelApp() {
 				}
 				return { ok: true };
 			}
+			if (res?.ok && res.status === "already_same") {
+				const infoMsg = `${res.fileName ?? payload.fileName} is already attached to the cover letter field.`;
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({ message: infoMsg, variant: "info" });
+				}
+				return { ok: false, error: infoMsg };
+			}
 			const errMsg = res?.error ?? "No cover letter upload field detected on this page.";
 			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: errMsg, variant: "info" });
+				setToast({ message: errMsg, variant: res?.status === "failed" ? "danger" : "info" });
 			}
 			return { ok: false, error: errMsg };
 		} catch (err) {
