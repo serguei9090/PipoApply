@@ -302,7 +302,12 @@ export function initContentScript(): void {
 			overlay.setEnabled(false);
 			return;
 		}
-		if (summary.fields.length === 0 && !summary.hasCaptcha && !summary.hasLoginWall) {
+		const hasActiveGate =
+			summary.hasCaptcha ||
+			summary.hasLoginWall ||
+			summary.gateSeverity === "blocking" ||
+			summary.gateSeverity === "advisory";
+		if (summary.fields.length === 0 && !hasActiveGate) {
 			overlay.hide();
 			return;
 		}
@@ -314,7 +319,11 @@ export function initContentScript(): void {
 			summary.fields.length,
 			attention.missingRequiredFields,
 			attention.uncertainFields,
-			{ hasCaptcha: summary.hasCaptcha, hasLoginWall: summary.hasLoginWall },
+			{
+				hasCaptcha: summary.hasCaptcha,
+				hasLoginWall: summary.hasLoginWall,
+				gateSeverity: summary.gateSeverity,
+			},
 		);
 	};
 
@@ -594,6 +603,15 @@ export function initContentScript(): void {
 				frameId: currentFrameId,
 				variantId: currentActiveVariantId,
 				overwriteExisting: false,
+			});
+		},
+		onFillAnyway: async () => {
+			await handleFillFrame({
+				type: "FILL_FRAME",
+				frameId: currentFrameId,
+				variantId: currentActiveVariantId,
+				overwriteExisting: false,
+				ignoreGate: true,
 			});
 		},
 		onCancelFill: () => {

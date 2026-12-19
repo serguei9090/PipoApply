@@ -765,6 +765,33 @@ describe("SidePanelApp GateAlertBanner & gate-paused controls", () => {
 
 		const pausedBtn = findButtonByText(container, "Autofill Paused");
 		expect(pausedBtn.disabled).toBe(true);
+		expect(container.textContent).toContain("Sign in to your account or use Fill Anyway above.");
+		expect(container.textContent).not.toContain(
+			"Resolve the security check or use Fill Anyway above.",
+		);
+	});
+
+	it("renders combined sign-in and security check paused helper copy when both gates are active", async () => {
+		currentScan = makeSummary({
+			url: "https://acme.wd5.myworkdayjobs.com/login",
+			atsPlatform: "workday",
+			hasCaptcha: true,
+			hasLoginWall: true,
+			gateSeverity: "blocking",
+			gateReasons: ["recaptcha", "login_wall"],
+			hasFileInput: false,
+		});
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Verification & Sign-In Required");
+		expect(container.textContent).toContain(
+			"Sign in and resolve the security check, or use Fill Anyway above.",
+		);
 	});
 
 	it("renders non-blocking amber notice for advisory passive CAPTCHAs and keeps Fill Page enabled", async () => {

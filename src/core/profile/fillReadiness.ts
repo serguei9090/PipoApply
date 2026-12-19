@@ -16,6 +16,9 @@ export interface GateReadiness {
 	effectiveSeverity: GateSeverity;
 	isBlockedByGate: boolean;
 	gateLabel: string | null;
+	overlayNotice: string | null;
+	liveAnnouncement: string | null;
+	sidePanelPausedHelper: string | null;
 }
 
 export interface FillReadinessInput extends GateReadinessInput {
@@ -41,17 +44,29 @@ export function getGateReadiness(input: GateReadinessInput): GateReadiness {
 	const isBlockedByGate = effectiveSeverity === "blocking";
 
 	let gateLabel: string | null = null;
+	let overlayNotice: string | null = null;
+	let sidePanelPausedHelper: string | null = null;
+
 	if (isBlockedByGate) {
 		if (hasCaptcha && hasLoginWall) {
 			gateLabel = "Verification & Sign-In Required";
+			overlayNotice = "Sign-in and security check detected. Rescan or override if false positive.";
+			sidePanelPausedHelper = "Sign in and resolve the security check, or use Fill Anyway above.";
 		} else if (hasCaptcha || !hasLoginWall) {
 			gateLabel = "CAPTCHA Verification Required";
+			overlayNotice = "Security check detected. Rescan or override if false positive.";
+			sidePanelPausedHelper = "Resolve the security check or use Fill Anyway above.";
 		} else {
 			gateLabel = "Sign-In Required";
+			overlayNotice = "Sign-in required. Sign in and rescan, or override if false positive.";
+			sidePanelPausedHelper = "Sign in to your account or use Fill Anyway above.";
 		}
 	} else if (effectiveSeverity === "advisory") {
 		gateLabel = "Passive Security Check Detected";
+		overlayNotice = "Passive security check detected. Autofill remains available.";
 	}
+
+	const liveAnnouncement = gateLabel ? `PipoApply: ${gateLabel}` : null;
 
 	return {
 		hasCaptcha,
@@ -59,6 +74,9 @@ export function getGateReadiness(input: GateReadinessInput): GateReadiness {
 		effectiveSeverity,
 		isBlockedByGate,
 		gateLabel,
+		overlayNotice,
+		liveAnnouncement,
+		sidePanelPausedHelper,
 	};
 }
 
