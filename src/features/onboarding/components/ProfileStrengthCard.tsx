@@ -2,6 +2,7 @@ import { ArrowRight, Circle, CircleAlert, CircleCheck, ShieldAlert, Sparkles } f
 import { Badge, Button, Card, ProgressBar } from "../../../components/ui";
 import {
 	type ProfileStrengthResult,
+	type ProfileStrengthSectionId,
 	type ProfileStrengthTargetSection,
 	calculateProfileStrength,
 } from "../../../core/profile/profileStrength";
@@ -10,7 +11,7 @@ import type { CandidateProfile } from "../../../core/schema";
 export interface ProfileStrengthCardProps {
 	profile: CandidateProfile;
 	compact?: boolean;
-	onNavigate: (section: ProfileStrengthTargetSection) => void;
+	onNavigate: (section: ProfileStrengthTargetSection, sectionId?: ProfileStrengthSectionId) => void;
 	strengthOverride?: ProfileStrengthResult;
 }
 
@@ -112,7 +113,7 @@ export function ProfileStrengthCard({
 									variant="ghost"
 									size="xs"
 									rightIcon={<ArrowRight className="h-3 w-3" />}
-									onClick={() => onNavigate(section.targetSection)}
+									onClick={() => onNavigate(section.targetSection, section.id)}
 									className="shrink-0 text-brand hover:bg-brand-soft hover:text-brand"
 								>
 									{section.actionLabel}

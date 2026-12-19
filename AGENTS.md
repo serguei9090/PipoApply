@@ -35,28 +35,32 @@ bun run lint
 
 ## Verification Commands (CI-Matched)
 
-Run all verification checks locally before pushing or opening a pull request. The `check`, `lint`, `test`, `build:extension`, and `check:docs` commands match the `biome-check`, `typecheck`, `test`, `build-extension`, and `docs-check` jobs in `.github/workflows/ci.yml`:
+Run all verification checks locally before pushing or opening a pull request. The `check`, `lint`, `test`, `build:extension`, `check:docs`, and `test:e2e` commands match the `biome-check`, `typecheck`, `test`, `build-extension`, `docs-check`, and `e2e-tier1` jobs in `.github/workflows/ci.yml`:
 
 ```bash
+bunx playwright install --with-deps chromium # one-time Chromium setup for E2E (use `bunx playwright install chromium` on macOS/Windows)
 bunx biome check .
 bun run lint
 bun run test
 bun run build:extension
 bun run check:docs
+bun run test:e2e
 ```
 
+- `bunx playwright install --with-deps chromium` (or `bunx playwright install chromium` on macOS/Windows) — Installs the Playwright Chromium binary (and Linux system libraries with `--with-deps`) required to launch the compiled MV3 extension in E2E tests.
 - `bunx biome check .` (or `bun run check`) — Runs strict Biome linting and formatting checks across the repository.
 - `bun run lint` — Runs strict TypeScript typechecking (`tsc --noEmit`).
 - `bun run test` — Runs the Bun unit test suite (`bun test tests/unit src`), excluding Playwright E2E specs in `tests/e2e/`.
 - `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.js` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.
 - `bun run check:docs` — Runs `node scripts/check-egm-docs.js` to verify EGM v0.2.0 headings and relative Markdown links across top-level contracts (`README.md`, `tests/README.md`, `.github/workflows/README.md`, `docs/README.md`), mandatory `README.md` presence and direct child-directory indexing across every directory in `src/` and `scripts/`, sibling non-barrel file coverage (`.ts`, `.tsx`, `.cjs`, `.js`, `.css`, `.json`), exported symbol coverage (`.ts`/`.tsx`), and stale sibling file references.
+- `bun run test:e2e` — Builds the MV3 extension and runs the CI-safe Tier 1 Playwright suite (`tests/e2e/tier1-fixtures.spec.ts`) against local HTML fixtures with no external network calls (set `CI=true` for `--headless=new` headless execution; `bun run test:e2e:live` targets live external ATS sites and is intentionally excluded from CI).
 
 ## Branch Protection (`main`)
 
 The `main` branch is protected by a versioned GitHub ruleset ([`.github/rulesets/main-branch-protection.json`](./.github/rulesets/main-branch-protection.json)):
 
 - All changes to `main` must land through pull requests — direct pushes, force pushes, and branch deletion are blocked.
-- Pull request branches must be up to date with `main` (`strict_required_status_checks_policy: true`) and pass the required GitHub Actions `ci-gate` aggregator check (which enforces all five CI jobs: `biome-check`, `typecheck`, `test`, `build-extension`, and `docs-check`) before merge.
+- Pull request branches must be up to date with `main` (`strict_required_status_checks_policy: true`) and pass the required GitHub Actions `ci-gate` aggregator check (which enforces all six CI jobs: `biome-check`, `typecheck`, `test`, `build-extension`, `docs-check`, and `e2e-tier1`) before merge.
 - Do not rename the `ci-gate` job `name:` in `.github/workflows/ci.yml` without updating `.github/rulesets/main-branch-protection.json` and re-applying the ruleset; when adding new CI jobs to `ci.yml`, wire them into `ci-gate`'s `needs:` list so they are automatically enforced. See [`.github/workflows/README.md`](./.github/workflows/README.md) for the administrator `gh api` apply and verification runbook.
 
 ## Formatting (`biome.json`)

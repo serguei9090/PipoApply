@@ -6,9 +6,11 @@ import * as jdScorer from "../../src/core/engine/jdScorer";
 import {
 	AggregatorCacheSchema,
 	AggregatorConfigSchema,
+	CandidateProfileSchema,
 	DEFAULT_AGGREGATOR_CACHE,
 	DEFAULT_AGGREGATOR_CONFIG,
 	DiscoveredJobSchema,
+	MAX_JOB_DESCRIPTION_LENGTH,
 } from "../../src/core/schema";
 import {
 	STORAGE_KEYS,
@@ -16,6 +18,7 @@ import {
 	exportBackupPayload,
 	localStore,
 } from "../../src/core/storage";
+import { handleAggregatorRescore } from "../../src/entrypoints/background";
 import { JobDiscoveryView } from "../../src/features/aggregator/components/JobDiscoveryView";
 import {
 	fetchAshbyBoard,
@@ -26,11 +29,15 @@ import {
 import {
 	PAID_API_COOLDOWN_MS,
 	ZERO_KEY_CACHE_TTL_MS,
+	computeResumeVariantHash,
 	filterDiscoveredJobs,
 	matchesCountryFilter,
 	mergeAndPruneJobs,
+	rescoreCachedJobs,
 	runAggregatorRefresh,
+	sanitizeJobDescription,
 	shouldFetchSource,
+	toDiscoveredJob,
 } from "../../src/features/aggregator/utils/jobPipeline";
 import { normalizeCanonicalUrl } from "../../src/features/history/utils/historyDedup";
 
@@ -442,6 +449,144 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 		expect(res.cache.jobs).toHaveLength(500);
 		expect(res.cache.sourceMeta["watchlist:greenhouse:benchco0"]?.itemCount).toBe(300);
 		expect(elapsedMs).toBeLessThan(1500);
+	});
+
+	test("sanitizes and caps full descriptions at 8,000 chars while remaining backward-compatible with legacy cached jobs", () => {
+		const rawHtml =
+			"<script>alert('xss')</script><p>Build <strong>TypeScript</strong> and React apps.</p><p>Second paragraph with GraphQL.</p>";
+		const sanitized = sanitizeJobDescription(rawHtml);
+		expect(sanitized).not.toContain("<script>");
+		expect(sanitized).not.toContain("alert");
+		expect(sanitized).not.toContain("<strong>");
+		expect(sanitized).toContain("Build TypeScript and React apps.");
+		expect(sanitized).toContain("Second paragraph with GraphQL.");
+
+		const oversized = "A".repeat(MAX_JOB_DESCRIPTION_LENGTH + 500);
+		const capped = sanitizeJobDescription(oversized);
+		expect(capped.length).toBeLessThanOrEqual(MAX_JOB_DESCRIPTION_LENGTH);
+		expect(capped.endsWith("…")).toBe(true);
+
+		const job = toDiscoveredJob(
+			{
+				source: "greenhouse",
+				title: "Senior Frontend Engineer",
+				company: "Linear",
+				location: "Remote",
+				remote: true,
+				url: "https://boards.greenhouse.io/linear/jobs/1",
+				description: oversized,
+				postedAt: "2026-12-17T00:00:00Z",
+				atsPlatform: "greenhouse",
+			},
+			null,
+			"2026-12-17T00:00:00Z",
+		);
+		expect(job.snippet.length).toBeLessThanOrEqual(280);
+		expect(job.description?.length).toBe(MAX_JOB_DESCRIPTION_LENGTH);
+
+		// Legacy cached job lacking description and cache lacking scoredResumeHash parse cleanly
+		const legacyCache = AggregatorCacheSchema.parse({
+			jobs: [
+				DiscoveredJobSchema.parse({
+					jobKey: "legacy-1",
+					source: "lever",
+					title: "Legacy Role",
+					url: "https://jobs.lever.co/acme/legacy-1",
+					snippet: "Legacy snippet only",
+				}),
+			],
+			sourceMeta: {},
+			updatedAt: "2026-12-16T00:00:00Z",
+		});
+		expect(legacyCache.scoredResumeHash).toBeNull();
+		expect(legacyCache.jobs[0]?.description).toBeUndefined();
+	});
+
+	test("scores with full ScoreableResumeVariant (skills + summary + rawText) and rescoreCachedJobs updates locally with zero network calls", async () => {
+		const frontendVariant = {
+			rawText: "Frontend engineer building web applications.",
+			skills: ["TypeScript", "React", "GraphQL", "CSS"],
+			summary: "Staff Frontend specialist in Next.js and design systems.",
+		};
+		const dataVariant = {
+			rawText: "Data engineer building analytics pipelines.",
+			skills: ["Python", "SQL", "Snowflake", "dbt"],
+			summary: "Analytics engineering lead.",
+		};
+
+		const initialJob = toDiscoveredJob(
+			{
+				source: "greenhouse",
+				title: "Senior Frontend Engineer",
+				company: "Linear",
+				location: "Remote (US)",
+				remote: true,
+				url: "https://boards.greenhouse.io/linear/jobs/42",
+				description:
+					"Seeking an engineer experienced in TypeScript, React, Next.js, GraphQL, CSS, Rust, and WebAssembly.",
+				postedAt: "2026-12-17T00:00:00Z",
+				atsPlatform: "greenhouse",
+			},
+			frontendVariant,
+			"2026-12-17T00:00:00Z",
+		);
+		expect(initialJob.matchScore).toBeGreaterThan(50);
+		expect(initialJob.matchedKeywords).toContain("TypeScript");
+		expect(initialJob.matchedKeywords).toContain("Next.js");
+		expect(initialJob.missingKeywords).toContain("Rust");
+
+		const initialCache = AggregatorCacheSchema.parse({
+			jobs: [initialJob],
+			sourceMeta: {},
+			updatedAt: "2026-12-17T00:00:00Z",
+			scoredResumeHash: computeResumeVariantHash(frontendVariant),
+		});
+
+		// Same resume variant -> no-op
+		const sameResult = rescoreCachedJobs(initialCache, frontendVariant);
+		expect(sameResult.rescored).toBe(false);
+		expect(sameResult.rescoredCount).toBe(0);
+
+		// Switching resume variant -> locally rescored with lower match for frontend role
+		const switchedResult = rescoreCachedJobs(initialCache, dataVariant);
+		expect(switchedResult.rescored).toBe(true);
+		expect(switchedResult.rescoredCount).toBe(1);
+		expect(switchedResult.cache.scoredResumeHash).toBe(computeResumeVariantHash(dataVariant));
+		expect(switchedResult.cache.jobs[0]?.matchScore ?? 100).toBeLessThan(
+			initialJob.matchScore ?? 0,
+		);
+
+		// handleAggregatorRescore persists rescored cache via localStore without network calls
+		try {
+			await localStore.setAggregatorCache(initialCache);
+			await localStore.setProfile(
+				CandidateProfileSchema.parse({
+					activeVariantId: "v-data",
+					variants: [
+						{
+							id: "v-data",
+							name: "Data Resume",
+							rawText: dataVariant.rawText,
+							skills: dataVariant.skills,
+							summary: dataVariant.summary,
+							createdAt: "2026-12-17T00:00:00Z",
+							updatedAt: "2026-12-17T00:00:00Z",
+						},
+					],
+				}),
+			);
+
+			const bgRes = await handleAggregatorRescore(false);
+			expect(bgRes.ok).toBe(true);
+			expect(bgRes.rescored).toBe(true);
+			expect(bgRes.rescoredCount).toBe(1);
+
+			const persisted = await localStore.getAggregatorCache();
+			expect(persisted.scoredResumeHash).toBe(computeResumeVariantHash(dataVariant));
+			expect(persisted.jobs[0]?.matchScore).toBe(switchedResult.cache.jobs[0]?.matchScore);
+		} finally {
+			await localStore.clear();
+		}
 	});
 
 	test("filterDiscoveredJobs hides only appliedUrls when provided and falls back to historyUrls", () => {
