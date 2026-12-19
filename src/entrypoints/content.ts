@@ -22,6 +22,7 @@ import {
 	queryDeepSelector,
 	queryDeepSelectorAll,
 	readFieldValue,
+	replaceOrAttachFile,
 	resolveHighlightTarget,
 	sanitizeNumericValue,
 	scoreResumeAgainstJd,
@@ -36,6 +37,7 @@ import {
 	watchForConfirmation,
 } from "../core/engine";
 import {
+	type AttachGeneratedFileMessage,
 	type ConfirmFieldReviewMessage,
 	type DictionaryBatchUndoItem,
 	type FillCompleteMessage,
@@ -54,6 +56,7 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
+import { type GateState, mergeGateStates } from "../core/messaging/scanHelpers";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
 	type DetectedField,
@@ -272,10 +275,21 @@ export function initContentScript(): void {
 	let currentFrameId = 0;
 	let lastKnownCompany = "";
 	let scanPushTimer: number | null = null;
+	let syncedTopFrameGate: GateState = {
+		hasCaptcha: false,
+		hasLoginWall: false,
+		gateSeverity: "none",
+		gateReasons: [],
+	};
 	const pendingEditedFieldIds = new Set<string>();
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
 	const sessionAnswerTracker = createSessionAnswerTracker();
-	const stepContinuation = createStepContinuationController<FillFrameMessage>();
+	const stepContinuation = createStepContinuationController<FillFrameMessage>({
+		prepareContinuationRequest: (request) => ({
+			...request,
+			variantId: null,
+		}),
+	});
 
 	const enrichScanSummary = (raw: FrameScanSummary): FrameScanSummary => {
 		const enrichedFields = applyFieldMetadata(raw.fields, fieldMetadataByKey);
@@ -297,32 +311,52 @@ export function initContentScript(): void {
 		return enrichScanSummary(raw);
 	};
 
+	const withSyncedTopFrameGate = (summary: FrameScanSummary): FrameScanSummary => {
+		if (
+			!syncedTopFrameGate.hasCaptcha &&
+			!syncedTopFrameGate.hasLoginWall &&
+			syncedTopFrameGate.gateSeverity === "none" &&
+			syncedTopFrameGate.gateReasons.length === 0
+		) {
+			return summary;
+		}
+		const merged = mergeGateStates(summary, syncedTopFrameGate);
+		return {
+			...summary,
+			hasCaptcha: merged.hasCaptcha,
+			hasLoginWall: merged.hasLoginWall,
+			gateSeverity: merged.gateSeverity,
+			gateReasons: merged.gateReasons,
+		};
+	};
+
 	const syncOverlayFromSummary = (summary: FrameScanSummary): void => {
 		if (!showOverlayEnabled) {
 			overlay.setEnabled(false);
 			return;
 		}
+		const effectiveSummary = withSyncedTopFrameGate(summary);
 		const hasActiveGate =
-			summary.hasCaptcha ||
-			summary.hasLoginWall ||
-			summary.gateSeverity === "blocking" ||
-			summary.gateSeverity === "advisory";
-		if (summary.fields.length === 0 && !hasActiveGate) {
+			effectiveSummary.hasCaptcha ||
+			effectiveSummary.hasLoginWall ||
+			effectiveSummary.gateSeverity === "blocking" ||
+			effectiveSummary.gateSeverity === "advisory";
+		if (effectiveSummary.fields.length === 0 && !hasActiveGate) {
 			overlay.hide();
 			return;
 		}
 		if (overlayDismissed) return;
-		const filledCount = summary.fields.filter((f) => f.filled).length;
-		const attention = getAttentionSummary(summary.fields);
+		const filledCount = effectiveSummary.fields.filter((f) => f.filled).length;
+		const attention = getAttentionSummary(effectiveSummary.fields);
 		overlay.updateFillStatus(
 			filledCount,
-			summary.fields.length,
+			effectiveSummary.fields.length,
 			attention.missingRequiredFields,
 			attention.uncertainFields,
 			{
-				hasCaptcha: summary.hasCaptcha,
-				hasLoginWall: summary.hasLoginWall,
-				gateSeverity: summary.gateSeverity,
+				hasCaptcha: effectiveSummary.hasCaptcha,
+				hasLoginWall: effectiveSummary.hasLoginWall,
+				gateSeverity: effectiveSummary.gateSeverity,
 			},
 		);
 	};
@@ -891,7 +925,11 @@ export function initContentScript(): void {
 					currentSignature: event.currentSignature,
 					fieldCount: event.fieldCount,
 					isFilling,
-					hasCaptcha: gate.hasCaptcha || gate.hasLoginWall,
+					hasCaptcha:
+						gate.hasCaptcha ||
+						gate.hasLoginWall ||
+						syncedTopFrameGate.hasCaptcha ||
+						syncedTopFrameGate.hasLoginWall,
 				});
 				if (nextRequest) {
 					void handleFillFrame(nextRequest, false);
@@ -1020,7 +1058,7 @@ export function initContentScript(): void {
 				currentFrameId = message.frameId;
 			}
 			const frameId = message.frameId ?? currentFrameId;
-			const preScan = distillDom(document, window.location.href, frameId);
+			const preScan = withSyncedTopFrameGate(distillDom(document, window.location.href, frameId));
 			lastScannedFields = preScan.fields;
 
 			if (!readiness.canFillProfile) {
@@ -1096,56 +1134,75 @@ export function initContentScript(): void {
 			let resumeFile: ResumeFilePayload | null = null;
 			let coverLetterFile: ResumeFilePayload | null = null;
 			const warnings: string[] = [];
-			if (preScan.hasFileInput) {
-				const targetVariant =
-					profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+			const targetVariant =
+				profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+			const shouldLoadResume = preScan.hasFileInput || Boolean(targetVariant?.blobKey);
+			const shouldLoadCoverLetter =
+				preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey);
+			if (shouldLoadResume || shouldLoadCoverLetter) {
 				try {
 					const [fileRes, coverRes] = (await Promise.all([
-						chrome.runtime.sendMessage({
-							type: "GET_RESUME_FILE",
-							variantId: targetVariantId,
-							kind: "resume",
-						} as GetResumeFileMessage),
-						chrome.runtime.sendMessage({
-							type: "GET_RESUME_FILE",
-							variantId: targetVariantId,
-							kind: "cover_letter",
-						} as GetResumeFileMessage),
+						shouldLoadResume
+							? chrome.runtime.sendMessage({
+									type: "GET_RESUME_FILE",
+									variantId: targetVariantId,
+									kind: "resume",
+								} as GetResumeFileMessage)
+							: Promise.resolve(undefined),
+						shouldLoadCoverLetter
+							? chrome.runtime.sendMessage({
+									type: "GET_RESUME_FILE",
+									variantId: targetVariantId,
+									kind: "cover_letter",
+								} as GetResumeFileMessage)
+							: Promise.resolve(undefined),
 					])) as [ResumeFileResponse | undefined, ResumeFileResponse | undefined];
 
-					if (fileRes?.found && fileRes.base64Chunks.length > 0) {
-						resumeFile = {
-							fileName: fileRes.fileName,
-							mimeType: fileRes.mimeType,
-							base64Chunks: fileRes.base64Chunks,
-						};
-					} else if (fileRes?.error) {
-						warnings.push(fileRes.error);
-					} else if (fileRes?.found && fileRes.base64Chunks.length === 0) {
-						warnings.push("Resume PDF file was empty and could not be attached.");
-					} else if (targetVariant?.blobKey) {
-						warnings.push("Resume PDF blob not found in local vault.");
-					} else {
-						warnings.push("No resume PDF found to attach — attach manually or upload in Vault.");
+					if (shouldLoadResume) {
+						if (fileRes?.found && fileRes.base64Chunks.length > 0) {
+							resumeFile = {
+								fileName: fileRes.fileName,
+								mimeType: fileRes.mimeType,
+								base64Chunks: fileRes.base64Chunks,
+							};
+						} else if (preScan.hasFileInput) {
+							if (fileRes?.error) {
+								warnings.push(fileRes.error);
+							} else if (fileRes?.found && fileRes.base64Chunks.length === 0) {
+								warnings.push("Resume PDF file was empty and could not be attached.");
+							} else if (targetVariant?.blobKey) {
+								warnings.push("Resume PDF blob not found in local vault.");
+							} else {
+								warnings.push(
+									"No resume PDF found to attach — attach manually or upload in Vault.",
+								);
+							}
+						}
 					}
 
-					if (coverRes?.found && coverRes.base64Chunks.length > 0) {
-						coverLetterFile = {
-							fileName: coverRes.fileName,
-							mimeType: coverRes.mimeType,
-							base64Chunks: coverRes.base64Chunks,
-						};
-					} else if (coverRes?.error) {
-						warnings.push(`Cover letter: ${coverRes.error}`);
-					} else if (targetVariant?.coverLetterBlobKey) {
-						warnings.push("Cover letter file not found in local vault.");
+					if (shouldLoadCoverLetter) {
+						if (coverRes?.found && coverRes.base64Chunks.length > 0) {
+							coverLetterFile = {
+								fileName: coverRes.fileName,
+								mimeType: coverRes.mimeType,
+								base64Chunks: coverRes.base64Chunks,
+							};
+						} else if (preScan.hasFileInput) {
+							if (coverRes?.error) {
+								warnings.push(`Cover letter: ${coverRes.error}`);
+							} else if (targetVariant?.coverLetterBlobKey) {
+								warnings.push("Cover letter file not found in local vault.");
+							}
+						}
 					}
 				} catch (err) {
-					warnings.push(
-						err instanceof Error
-							? `Failed to load resume file: ${err.message}`
-							: "Failed to load resume file from local vault.",
-					);
+					if (preScan.hasFileInput) {
+						warnings.push(
+							err instanceof Error
+								? `Failed to load resume file: ${err.message}`
+								: "Failed to load resume file from local vault.",
+						);
+					}
 				}
 			}
 
@@ -1155,6 +1212,7 @@ export function initContentScript(): void {
 				resumeFile,
 				coverLetterFile,
 				overwriteExisting: message.overwriteExisting,
+				ignoreGate: Boolean(message.ignoreGate),
 				signal: controller.signal,
 				frameId,
 				applyHighlights: true,
@@ -1264,7 +1322,11 @@ export function initContentScript(): void {
 				userInitiated,
 				request: message,
 				cancelled: result.cancelled,
-				hasCaptcha: result.hasCaptcha || postScan.hasLoginWall,
+				hasCaptcha:
+					result.hasCaptcha ||
+					postScan.hasLoginWall ||
+					syncedTopFrameGate.hasCaptcha ||
+					syncedTopFrameGate.hasLoginWall,
 				preSignature,
 				postSignature,
 			});
@@ -1287,6 +1349,7 @@ export function initContentScript(): void {
 				hasCaptcha: result.hasCaptcha,
 				hasLoginWall: postScan.hasLoginWall,
 				blockedByGate: false,
+				...(message.ignoreGate ? { gateOverridden: true } : {}),
 				canUndo: lastFillSnapshots.length > 0,
 				undoableFieldCount: lastFillSnapshots.length,
 			};
@@ -1348,18 +1411,7 @@ export function initContentScript(): void {
 				showOverlayEnabled = nextShowOverlay;
 				overlay.setEnabled(showOverlayEnabled);
 				if (showOverlayEnabled && !overlayDismissed) {
-					if (lastScannedFields.length > 0) {
-						const filledCount = lastScannedFields.filter((f) => f.filled).length;
-						const attention = getAttentionSummary(lastScannedFields);
-						overlay.updateFillStatus(
-							filledCount,
-							lastScannedFields.length,
-							attention.missingRequiredFields,
-							attention.uncertainFields,
-						);
-					} else {
-						syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
-					}
+					syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
 				}
 			}
 			if (changes.profile) {
@@ -1491,6 +1543,98 @@ export function initContentScript(): void {
 				});
 				return true;
 			}
+			case "ATTACH_GENERATED_FILE": {
+				const attachMsg = message as AttachGeneratedFileMessage;
+				void (async () => {
+					if (lastScannedFields.length === 0) {
+						buildEnrichedScan(currentFrameId);
+					}
+					const isCoverTarget = attachMsg.targetKind !== "resume";
+					let targetField: DetectedField | undefined;
+					if (attachMsg.selector) {
+						targetField = lastScannedFields.find((f) => f.selector === attachMsg.selector);
+					}
+					if (!targetField && attachMsg.fieldId) {
+						targetField = lastScannedFields.find((f) => f.fieldId === attachMsg.fieldId);
+					}
+					if (!targetField) {
+						const fileFields = lastScannedFields.filter((f) => f.kind === "file");
+						targetField = isCoverTarget
+							? fileFields.find((f) =>
+									/\bcover\s*letter\b/i.test(`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`),
+								)
+							: fileFields.find(
+									(f) =>
+										!/\bcover\s*letter\b/i.test(
+											`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`,
+										),
+								);
+					}
+					const selector = attachMsg.selector || targetField?.selector;
+					if (!selector) {
+						sendResponse({
+							ok: false,
+							error: isCoverTarget
+								? "No cover letter upload field detected on this page."
+								: "No resume upload field detected on this page.",
+						});
+						return;
+					}
+
+					let el: HTMLElement | null = null;
+					try {
+						el = queryDeepSelector<HTMLElement>(document, selector);
+					} catch {
+						el = null;
+					}
+					const isFileInput =
+						el !== null &&
+						el.tagName?.toLowerCase() === "input" &&
+						((el as HTMLInputElement).type || el.getAttribute("type") || "").toLowerCase() ===
+							"file";
+					if (!isFileInput || !el) {
+						sendResponse({
+							ok: false,
+							error: "Detected upload field is not a file input.",
+						});
+						return;
+					}
+
+					const payload: ResumeFilePayload = {
+						fileName: attachMsg.fileName,
+						mimeType: attachMsg.mimeType || "application/pdf",
+						base64Chunks: attachMsg.base64Chunks,
+					};
+					const status = await replaceOrAttachFile(el as HTMLInputElement, payload);
+					if (status === "failed") {
+						sendResponse({
+							ok: false,
+							error: "Could not attach generated PDF to the file input.",
+						});
+						return;
+					}
+
+					const metaKey = targetField ? getFieldMetadataKey(targetField) : selector;
+					fieldMetadataByKey.set(metaKey, {
+						fillSource: "ai",
+						matchTier: null,
+						matchConfidence: null,
+						needsReview: false,
+						reviewStatus: "confirmed",
+						valueApplied: attachMsg.fileName,
+						needsManual: false,
+					});
+					clearFieldHighlightForElement(el);
+					pushScanToSidePanel();
+					sendResponse({
+						ok: true,
+						status,
+						fileName: attachMsg.fileName,
+						fieldId: targetField?.fieldId ?? attachMsg.fieldId,
+					});
+				})();
+				return true;
+			}
 			case "READ_FIELD_VALUE": {
 				const readMsg = message as ReadFieldValueMessage;
 				let value = "";
@@ -1588,6 +1732,17 @@ export function initContentScript(): void {
 			}
 			case "SHOW_STATUS_NOTICE": {
 				overlay.setStatusNotice(message.message, message.durationMs ?? 4500);
+				sendResponse({ ok: true });
+				return false;
+			}
+			case "SYNC_TAB_GATE_STATE": {
+				syncedTopFrameGate = {
+					hasCaptcha: message.hasCaptcha,
+					hasLoginWall: message.hasLoginWall,
+					gateSeverity: message.gateSeverity,
+					gateReasons: [...message.gateReasons],
+				};
+				syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
 				sendResponse({ ok: true });
 				return false;
 			}

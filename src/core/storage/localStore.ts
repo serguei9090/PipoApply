@@ -653,7 +653,6 @@ function getDefaultBackend(): StorageBackend {
 export interface LocalStore {
 	get<K extends StorageKey>(key: K): Promise<StorageSchemaMap[K]>;
 	set<K extends StorageKey>(key: K, value: StorageSchemaMap[K]): Promise<void>;
-	remove(key: StorageKey): Promise<void>;
 	clear(): Promise<void>;
 	getProfile(): Promise<CandidateProfile>;
 	setProfile(profile: CandidateProfile): Promise<void>;
@@ -772,7 +771,6 @@ export function createLocalStore(backend: StorageBackend = getDefaultBackend()):
 	return {
 		get,
 		set,
-		remove: (key) => backend.remove(key),
 		clear: () => backend.clear(),
 		getProfile: () => get("profile"),
 		setProfile: (profile) => set("profile", profile),

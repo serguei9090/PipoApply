@@ -23,6 +23,7 @@
 	--color-success: #15803d;
 	--color-success-soft: #f0fdf4;
 	--color-success-border: #bbf7d0;
+	--color-success-text: #ffffff;
 
 	/* Semantic: Warning / Missing Required / Duplicate / Needs Check — Amber */
 	--color-warning: #b45309;
@@ -82,6 +83,7 @@
 	--color-success: #22c55e;
 	--color-success-soft: rgba(34, 197, 94, 0.14);
 	--color-success-border: rgba(34, 197, 94, 0.35);
+	--color-success-text: #052e16;
 
 	--color-warning: #f59e0b;
 	--color-warning-soft: rgba(245, 158, 11, 0.14);

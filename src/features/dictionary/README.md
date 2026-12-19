@@ -10,8 +10,9 @@ Domain feature module for managing the user's Q&A Dictionary—persistent mappin
 - `components/DictionaryRow.tsx:DictionaryRowProps` — props interface for `DictionaryRow`.
 
 ## Invariants
-- Question labels are normalized (trimmed, lowercased) before persistence.
-- Empty labels or answers cannot be added or saved.
+- Question labels are normalized via `normalizeLabel` (lowercased, punctuation stripped, whitespace collapsed) before persistence; empty or punctuation-only labels and empty answers are rejected.
+- Editing an entry's question label in `components/DictionaryRow.tsx` recomputes `keywords` via `tokenize`.
+- Entries are deduplicated by `(normalizeLabel, fieldType)` in `components/DictionaryView.tsx`: adding a duplicate updates the existing entry in place (merging keywords), while editing an entry into an existing `(normalizeLabel, fieldType)` is rejected with a warning toast.
 - Destructive deletion is gated behind a confirmation dialog.
 
 ## Side Effects
