@@ -1,11 +1,22 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { Window } from "happy-dom";
+import { act, createElement } from "react";
+import type { Root } from "react-dom/client";
 import * as jdScorer from "../../src/core/engine/jdScorer";
 import {
+	AggregatorCacheSchema,
 	AggregatorConfigSchema,
 	DEFAULT_AGGREGATOR_CACHE,
 	DEFAULT_AGGREGATOR_CONFIG,
+	DiscoveredJobSchema,
 } from "../../src/core/schema";
-import { createLocalStore, exportBackupPayload } from "../../src/core/storage";
+import {
+	STORAGE_KEYS,
+	createLocalStore,
+	exportBackupPayload,
+	localStore,
+} from "../../src/core/storage";
+import { JobDiscoveryView } from "../../src/features/aggregator/components/JobDiscoveryView";
 import {
 	fetchAshbyBoard,
 	fetchGreenhouseBoard,
@@ -430,5 +441,482 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 		expect(res.cache.jobs).toHaveLength(500);
 		expect(res.cache.sourceMeta["watchlist:greenhouse:benchco0"]?.itemCount).toBe(300);
 		expect(elapsedMs).toBeLessThan(1500);
+	});
+});
+
+async function flushAsync(turns = 4): Promise<void> {
+	for (let i = 0; i < turns; i += 1) {
+		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	}
+}
+
+function createChromeTestHarness() {
+	const storageData = new Map<string, unknown>();
+	const alarmsMap = new Map<string, chrome.alarms.Alarm>();
+	const onInstalledListeners: Array<(details: chrome.runtime.InstalledDetails) => void> = [];
+	const onStartupListeners: Array<() => void> = [];
+	const onStorageChangedListeners = new Set<
+		(changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void
+	>();
+	const onAlarmListeners: Array<(alarm: chrome.alarms.Alarm) => void> = [];
+
+	const createCalls: Array<{ name: string; alarmInfo: chrome.alarms.AlarmCreateInfo }> = [];
+	const clearCalls: string[] = [];
+
+	const chromeMock = {
+		runtime: {
+			onInstalled: {
+				addListener: (fn: (details: chrome.runtime.InstalledDetails) => void) => {
+					onInstalledListeners.push(fn);
+				},
+			},
+			onStartup: {
+				addListener: (fn: () => void) => {
+					onStartupListeners.push(fn);
+				},
+			},
+			onConnect: { addListener: () => {} },
+			onMessage: { addListener: () => {} },
+			getURL: (path: string) => `chrome-extension://test/${path}`,
+		},
+		sidePanel: {
+			setPanelBehavior: async () => {},
+		},
+		permissions: {
+			onAdded: { addListener: () => {} },
+			onRemoved: { addListener: () => {} },
+			getAll: async () => ({ origins: [], permissions: [] }),
+		},
+		scripting: {
+			getRegisteredContentScripts: async () => [],
+			registerContentScripts: async () => {},
+			unregisterContentScripts: async () => {},
+		},
+		tabs: {
+			onUpdated: { addListener: () => {} },
+			onRemoved: { addListener: () => {} },
+			query: async () => [],
+		},
+		commands: {
+			onCommand: { addListener: () => {} },
+		},
+		storage: {
+			local: {
+				get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+					if (typeof keys === "string") {
+						return { [keys]: storageData.get(keys) };
+					}
+					if (Array.isArray(keys)) {
+						const out: Record<string, unknown> = {};
+						for (const key of keys) out[key] = storageData.get(key);
+						return out;
+					}
+					return Object.fromEntries(storageData.entries());
+				},
+				set: async (items: Record<string, unknown>) => {
+					for (const [k, v] of Object.entries(items)) {
+						storageData.set(k, v);
+					}
+				},
+				remove: async (keys: string | string[]) => {
+					const list = Array.isArray(keys) ? keys : [keys];
+					for (const k of list) storageData.delete(k);
+				},
+				clear: async () => {
+					storageData.clear();
+				},
+			},
+			session: {
+				get: async () => ({}),
+				set: async () => {},
+				remove: async () => {},
+			},
+			onChanged: {
+				addListener: (
+					fn: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void,
+				) => {
+					onStorageChangedListeners.add(fn);
+				},
+				removeListener: (
+					fn: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void,
+				) => {
+					onStorageChangedListeners.delete(fn);
+				},
+			},
+		},
+		alarms: {
+			get: async (name: string) => alarmsMap.get(name),
+			create: async (name: string, alarmInfo: chrome.alarms.AlarmCreateInfo) => {
+				createCalls.push({ name, alarmInfo });
+				alarmsMap.set(name, {
+					name,
+					scheduledTime: Date.now() + (alarmInfo.periodInMinutes ?? 0) * 60_000,
+					periodInMinutes: alarmInfo.periodInMinutes,
+				});
+			},
+			clear: async (name: string) => {
+				clearCalls.push(name);
+				return alarmsMap.delete(name);
+			},
+			onAlarm: {
+				addListener: (fn: (alarm: chrome.alarms.Alarm) => void) => {
+					onAlarmListeners.push(fn);
+				},
+			},
+		},
+	};
+
+	return {
+		chromeMock,
+		storageData,
+		alarmsMap,
+		createCalls,
+		clearCalls,
+		onInstalledListeners,
+		onStartupListeners,
+		onStorageChangedListeners,
+		onAlarmListeners,
+		emitStorageChanged(changes: Record<string, chrome.storage.StorageChange>, areaName = "local") {
+			for (const listener of onStorageChangedListeners) {
+				listener(changes, areaName);
+			}
+		},
+	};
+}
+
+describe("Aggregator refresh alarm synchronization and JobDiscoveryView live updates", () => {
+	test("syncAggregatorAlarm creates, preserves matching schedule, updates changed period, clears when disabled, and guards missing chrome.alarms", async () => {
+		const originalChrome = globalThis.chrome;
+		const harness = createChromeTestHarness();
+		Object.assign(globalThis, { chrome: harness.chromeMock });
+
+		try {
+			const { AGGREGATOR_REFRESH_ALARM_NAME, syncAggregatorAlarm } = await import(
+				"../../src/entrypoints/background"
+			);
+
+			// Enabled with no existing alarm -> creates alarm
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 12,
+			});
+			await syncAggregatorAlarm();
+			expect(harness.createCalls).toHaveLength(1);
+			expect(harness.createCalls[0]).toEqual({
+				name: AGGREGATOR_REFRESH_ALARM_NAME,
+				alarmInfo: { periodInMinutes: 720 },
+			});
+
+			// Unrelated config edit with same period -> preserves existing alarm without calling create again
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 12,
+				dismissedJobKeys: ["https://example.com/job/1"],
+			});
+			await syncAggregatorAlarm();
+			expect(harness.createCalls).toHaveLength(1);
+
+			// Changed period -> recreates alarm with new period
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 24,
+			});
+			await syncAggregatorAlarm();
+			expect(harness.createCalls).toHaveLength(2);
+			expect(harness.createCalls[1]).toEqual({
+				name: AGGREGATOR_REFRESH_ALARM_NAME,
+				alarmInfo: { periodInMinutes: 1440 },
+			});
+
+			// Disabled -> clears alarm
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: false,
+				autoRefreshHours: 24,
+			});
+			await syncAggregatorAlarm();
+			expect(harness.clearCalls).toEqual([AGGREGATOR_REFRESH_ALARM_NAME]);
+			expect(harness.alarmsMap.has(AGGREGATOR_REFRESH_ALARM_NAME)).toBe(false);
+
+			// Missing chrome.alarms -> safely no-ops
+			Object.assign(globalThis, {
+				chrome: { ...harness.chromeMock, alarms: undefined },
+			});
+			await expect(syncAggregatorAlarm()).resolves.toBeUndefined();
+		} finally {
+			Object.assign(globalThis, { chrome: originalChrome });
+		}
+	});
+
+	test("onInstalled, onStartup, storage.onChanged, and alarms.onAlarm synchronize the refresh alarm and guard disabled alarm firings", async () => {
+		const originalChrome = globalThis.chrome;
+		const harness = createChromeTestHarness();
+		Object.assign(globalThis, { chrome: harness.chromeMock });
+
+		try {
+			const bg = (await import(
+				`../../src/entrypoints/background?aggregator-alarm-lifecycle=${Date.now()}`
+			)) as typeof import("../../src/entrypoints/background");
+			const alarmName = bg.AGGREGATOR_REFRESH_ALARM_NAME;
+
+			expect(harness.onInstalledListeners.length).toBeGreaterThan(0);
+			expect(harness.onStartupListeners.length).toBeGreaterThan(0);
+			expect(harness.onStorageChangedListeners.size).toBeGreaterThan(0);
+			expect(harness.onAlarmListeners.length).toBeGreaterThan(0);
+
+			// onInstalled creates alarm when autoRefreshEnabled is true
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 12,
+			});
+			for (const fn of harness.onInstalledListeners) {
+				fn({ reason: "install" as chrome.runtime.OnInstalledReason });
+			}
+			await flushAsync();
+			expect(harness.alarmsMap.get(alarmName)?.periodInMinutes).toBe(720);
+			expect(harness.createCalls).toHaveLength(1);
+
+			// onStartup restores alarm if missing
+			harness.alarmsMap.clear();
+			for (const fn of harness.onStartupListeners) {
+				fn();
+			}
+			await flushAsync();
+			expect(harness.alarmsMap.get(alarmName)?.periodInMinutes).toBe(720);
+			expect(harness.createCalls).toHaveLength(2);
+
+			// storage.onChanged for local aggregatorConfig clears alarm when disabled
+			const disabledConfig = AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: false,
+				autoRefreshHours: 12,
+			});
+			await localStore.setAggregatorConfig(disabledConfig);
+			harness.emitStorageChanged(
+				{ [STORAGE_KEYS.aggregatorConfig]: { newValue: disabledConfig } },
+				"local",
+			);
+			await flushAsync();
+			expect(harness.alarmsMap.has(alarmName)).toBe(false);
+			expect(harness.clearCalls).toContain(alarmName);
+
+			// Non-local area and unrelated keys are ignored
+			const enabledConfig = AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 12,
+			});
+			await localStore.setAggregatorConfig(enabledConfig);
+			harness.emitStorageChanged(
+				{ [STORAGE_KEYS.aggregatorConfig]: { newValue: enabledConfig } },
+				"sync",
+			);
+			harness.emitStorageChanged({ [STORAGE_KEYS.history]: { newValue: {} } }, "local");
+			await flushAsync();
+			expect(harness.alarmsMap.has(alarmName)).toBe(false);
+
+			// Local aggregatorConfig change creates alarm
+			harness.emitStorageChanged(
+				{ [STORAGE_KEYS.aggregatorConfig]: { newValue: enabledConfig } },
+				"local",
+			);
+			await flushAsync();
+			expect(harness.alarmsMap.get(alarmName)?.periodInMinutes).toBe(720);
+
+			// Queued alarm firing after autoRefreshEnabled became false skips background fetch and clears alarm
+			await localStore.setAggregatorConfig(disabledConfig);
+			const setCacheSpy = spyOn(localStore, "setAggregatorCache");
+			try {
+				for (const fn of harness.onAlarmListeners) {
+					fn({ name: alarmName, scheduledTime: Date.now() });
+				}
+				await flushAsync();
+				expect(setCacheSpy).not.toHaveBeenCalled();
+				expect(harness.alarmsMap.has(alarmName)).toBe(false);
+			} finally {
+				setCacheSpy.mockRestore();
+			}
+		} finally {
+			Object.assign(globalThis, { chrome: originalChrome });
+		}
+	});
+
+	test("JobDiscoveryView reflects background aggregatorCache and aggregatorConfig updates live and removes listener on unmount", async () => {
+		const originalChrome = globalThis.chrome;
+		const originalGlobals = {
+			window: globalThis.window,
+			document: globalThis.document,
+			navigator: globalThis.navigator,
+			HTMLElement: globalThis.HTMLElement,
+			HTMLInputElement: globalThis.HTMLInputElement,
+			HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
+			HTMLSelectElement: globalThis.HTMLSelectElement,
+			HTMLDialogElement: globalThis.HTMLDialogElement,
+			Node: globalThis.Node,
+			Event: globalThis.Event,
+			MouseEvent: globalThis.MouseEvent,
+			KeyboardEvent: globalThis.KeyboardEvent,
+			MutationObserver: globalThis.MutationObserver,
+			CSSStyleSheet: globalThis.CSSStyleSheet,
+			CSS: globalThis.CSS,
+			matchMedia: globalThis.matchMedia,
+			IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+		};
+
+		const harness = createChromeTestHarness();
+		const happyWindow = new Window({ url: "https://example.com/dashboard.html" });
+		Object.assign(globalThis, {
+			chrome: harness.chromeMock,
+			window: happyWindow,
+			document: happyWindow.document,
+			navigator: happyWindow.navigator,
+			HTMLElement: happyWindow.HTMLElement,
+			HTMLInputElement: happyWindow.HTMLInputElement,
+			HTMLTextAreaElement: happyWindow.HTMLTextAreaElement,
+			HTMLSelectElement: happyWindow.HTMLSelectElement,
+			HTMLDialogElement: happyWindow.HTMLDialogElement,
+			Node: happyWindow.Node,
+			Event: happyWindow.Event,
+			MouseEvent: happyWindow.MouseEvent,
+			KeyboardEvent: happyWindow.KeyboardEvent,
+			MutationObserver: happyWindow.MutationObserver,
+			CSSStyleSheet: happyWindow.CSSStyleSheet,
+			CSS: happyWindow.CSS ?? { escape: (v: string) => v },
+			matchMedia: () => ({
+				matches: false,
+				media: "",
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			}),
+			IS_REACT_ACT_ENVIRONMENT: true,
+		});
+
+		const container = document.createElement("div");
+		document.body.appendChild(container);
+		let root: Root | null = null;
+
+		try {
+			const { createRoot } = await import("react-dom/client");
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: false,
+			});
+			await localStore.setAggregatorCache(DEFAULT_AGGREGATOR_CACHE);
+
+			root = createRoot(container);
+			await act(async () => {
+				root?.render(createElement(JobDiscoveryView));
+			});
+			await act(async () => {
+				await flushAsync();
+			});
+
+			expect(harness.onStorageChangedListeners.size).toBe(1);
+			expect(container.textContent).not.toContain("Staff Platform Engineer");
+
+			// Non-local storage event is ignored
+			const ignoredCache = AggregatorCacheSchema.parse({
+				...DEFAULT_AGGREGATOR_CACHE,
+				jobs: [
+					DiscoveredJobSchema.parse({
+						jobKey: "https://boards.greenhouse.io/ignored/jobs/1",
+						title: "Ignored Sync Job",
+						company: "Ignored Corp",
+						location: "Remote",
+						remote: true,
+						url: "https://boards.greenhouse.io/ignored/jobs/1",
+						source: "greenhouse",
+						atsPlatform: "greenhouse",
+						snippet: "Should not appear.",
+						matchScore: 90,
+						matchedKeywords: ["typescript"],
+					}),
+				],
+			});
+			await act(async () => {
+				harness.emitStorageChanged(
+					{ [STORAGE_KEYS.aggregatorCache]: { newValue: ignoredCache } },
+					"sync",
+				);
+				await flushAsync();
+			});
+			expect(container.textContent).not.toContain("Ignored Sync Job");
+
+			// Local aggregatorCache update appears live in the open view
+			const updatedCache = AggregatorCacheSchema.parse({
+				...DEFAULT_AGGREGATOR_CACHE,
+				updatedAt: "2026-12-19T10:00:00Z",
+				jobs: [
+					DiscoveredJobSchema.parse({
+						jobKey: "https://boards.greenhouse.io/orbit/jobs/42",
+						title: "Staff Platform Engineer",
+						company: "Orbit Labs",
+						location: "Remote - US",
+						remote: true,
+						url: "https://boards.greenhouse.io/orbit/jobs/42",
+						source: "greenhouse",
+						atsPlatform: "greenhouse",
+						snippet: "TypeScript, distributed systems, and reliability.",
+						matchScore: 88,
+						matchedKeywords: ["typescript"],
+					}),
+				],
+			});
+			await act(async () => {
+				harness.emitStorageChanged(
+					{ [STORAGE_KEYS.aggregatorCache]: { newValue: updatedCache } },
+					"local",
+				);
+				await flushAsync();
+			});
+			expect(container.textContent).toContain("Staff Platform Engineer");
+			expect(container.textContent).toContain("Orbit Labs");
+
+			// Open Sources panel and verify local aggregatorConfig updates reflect live on the auto-refresh switch
+			const sourcesBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+				btn.textContent?.includes("Sources"),
+			);
+			expect(sourcesBtn).toBeDefined();
+			await act(async () => {
+				sourcesBtn?.click();
+				await flushAsync();
+			});
+			const switchEl = container.querySelector('[role="switch"]');
+			expect(switchEl?.getAttribute("aria-checked")).toBe("false");
+
+			const updatedConfig = AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+			});
+			await act(async () => {
+				harness.emitStorageChanged(
+					{ [STORAGE_KEYS.aggregatorConfig]: { newValue: updatedConfig } },
+					"local",
+				);
+				await flushAsync();
+			});
+			expect(switchEl?.getAttribute("aria-checked")).toBe("true");
+
+			// Unmount removes listener
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+			expect(harness.onStorageChangedListeners.size).toBe(0);
+		} finally {
+			if (root) {
+				await act(async () => {
+					root?.unmount();
+				});
+			}
+			container.remove();
+			happyWindow.close();
+			Object.assign(globalThis, originalGlobals, { chrome: originalChrome });
+		}
 	});
 });

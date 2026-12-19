@@ -16,7 +16,7 @@ Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named sa
 
 ## Side Effects
 
-- Mutates `localStore` (`aggregatorConfig`, `aggregatorCache`) and sends runtime messages to the background service worker.
+- Mutates `localStore` (`aggregatorConfig`, `aggregatorCache`), subscribes to `chrome.storage.onChanged` for live `"local"` updates to `aggregatorCache` and `aggregatorConfig`, and sends runtime messages to the background service worker.
 
 ## Verification
 
