@@ -14,7 +14,7 @@ import {
 	type DetectedField,
 	DetectedFieldSchema,
 } from "@/core/schema";
-import { decodeBase64ChunksToBytes } from "@/core/storage/blobVault";
+import { decodeBase64ChunksToBytes, localStore } from "@/core/storage";
 import { Window } from "happy-dom";
 
 function makeProfile(overrides: Partial<CandidateProfile> = {}): CandidateProfile {
@@ -330,6 +330,7 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 				g[key] = savedGlobals[key];
 			}
 		}
+		await localStore.clear();
 	});
 
 	it("attaches generated cover letter PDF to a detected file input via ATTACH_GENERATED_FILE", async () => {

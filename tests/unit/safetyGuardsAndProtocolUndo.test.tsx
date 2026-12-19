@@ -173,13 +173,16 @@ function setupDomGlobals(
 }
 
 describe("fillReadiness shared helper", () => {
-	test("computes identical canonical gate labels for sign-in, CAPTCHA, combined, and advisory gates", () => {
+	test("computes identical canonical gate labels and shared copy for sign-in, CAPTCHA, combined, and advisory gates", () => {
 		expect(getGateReadiness({ hasCaptcha: false, hasLoginWall: true })).toEqual({
 			hasCaptcha: false,
 			hasLoginWall: true,
 			effectiveSeverity: "blocking",
 			isBlockedByGate: true,
 			gateLabel: "Sign-In Required",
+			overlayNotice: "Sign-in required. Sign in and rescan, or override if false positive.",
+			liveAnnouncement: "PipoApply: Sign-In Required",
+			sidePanelPausedHelper: "Sign in to your account or use Fill Anyway above.",
 		});
 
 		expect(getGateReadiness({ hasCaptcha: true, hasLoginWall: false })).toEqual({
@@ -188,6 +191,9 @@ describe("fillReadiness shared helper", () => {
 			effectiveSeverity: "blocking",
 			isBlockedByGate: true,
 			gateLabel: "CAPTCHA Verification Required",
+			overlayNotice: "Security check detected. Rescan or override if false positive.",
+			liveAnnouncement: "PipoApply: CAPTCHA Verification Required",
+			sidePanelPausedHelper: "Resolve the security check or use Fill Anyway above.",
 		});
 
 		expect(getGateReadiness({ hasCaptcha: true, hasLoginWall: true })).toEqual({
@@ -196,6 +202,9 @@ describe("fillReadiness shared helper", () => {
 			effectiveSeverity: "blocking",
 			isBlockedByGate: true,
 			gateLabel: "Verification & Sign-In Required",
+			overlayNotice: "Sign-in and security check detected. Rescan or override if false positive.",
+			liveAnnouncement: "PipoApply: Verification & Sign-In Required",
+			sidePanelPausedHelper: "Sign in and resolve the security check, or use Fill Anyway above.",
 		});
 
 		expect(
@@ -206,6 +215,9 @@ describe("fillReadiness shared helper", () => {
 			effectiveSeverity: "advisory",
 			isBlockedByGate: false,
 			gateLabel: "Passive Security Check Detected",
+			overlayNotice: "Passive security check detected. Autofill remains available.",
+			liveAnnouncement: "PipoApply: Passive Security Check Detected",
+			sidePanelPausedHelper: null,
 		});
 	});
 
@@ -297,6 +309,314 @@ describe("Floating Overlay unified gate labels, Rescan Page, and Finish Setup co
 		await act(async () => {
 			overlay.unmount();
 		});
+	});
+
+	test("exposes rose dot, compact rose notice, and trusted Fill Anyway override on blocking gates with disabled guards", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		let resolveRescan!: () => void;
+		const onRescan = mock(
+			() =>
+				new Promise<void>((resolve) => {
+					resolveRescan = resolve;
+				}),
+		);
+		const onFillAnyway = mock(() => {});
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+			onFillPage: () => {},
+			onRescan,
+			onFillAnyway,
+		});
+
+		await act(async () => {
+			overlay.updateFillStatus(0, 3, [], [], {
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+			});
+		});
+
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow?.querySelector(".pipo-dot--danger")).not.toBeNull();
+		const statusRegion = shadow?.querySelector('[role="status"][aria-live="polite"]');
+		expect(statusRegion?.textContent).toBe("PipoApply: CAPTCHA Verification Required");
+
+		const pillToggle = shadow?.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		await act(async () => {
+			if (pillToggle) dispatchTrustedClick(pillToggle);
+		});
+
+		const noticeEl = shadow?.querySelector('[role="alert"][data-gate-severity="blocking"]');
+		expect(noticeEl?.textContent).toContain(
+			"Security check detected. Rescan or override if false positive.",
+		);
+
+		const findButton = (label: string) =>
+			Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(btn) => btn.textContent?.trim() === label,
+			);
+
+		const fillAnywayBtn = findButton("Fill Anyway");
+		expect(fillAnywayBtn).toBeDefined();
+		expect(fillAnywayBtn?.disabled).toBe(false);
+		expect(fillAnywayBtn?.className).toContain("pipo-btn--danger");
+
+		// Untrusted click must be rejected
+		await act(async () => {
+			fillAnywayBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+		});
+		expect(onFillAnyway).not.toHaveBeenCalled();
+
+		// Trusted click invokes onFillAnyway
+		await act(async () => {
+			if (fillAnywayBtn) dispatchTrustedClick(fillAnywayBtn);
+		});
+		expect(onFillAnyway).toHaveBeenCalledTimes(1);
+
+		// While rescanning is in flight, Fill Anyway is disabled
+		const rescanBtn = findButton("Rescan Page");
+		await act(async () => {
+			if (rescanBtn) dispatchTrustedClick(rescanBtn);
+		});
+		expect(findButton("Fill Anyway")?.disabled).toBe(true);
+		await act(async () => {
+			resolveRescan();
+			await Promise.resolve();
+		});
+		expect(findButton("Fill Anyway")?.disabled).toBe(false);
+
+		// When profile is incomplete, Fill Anyway is disabled
+		await act(async () => {
+			overlay.setCanFillProfile(false);
+		});
+		expect(findButton("Fill Anyway")?.disabled).toBe(true);
+		await act(async () => {
+			const disabledBtn = findButton("Fill Anyway");
+			if (disabledBtn) dispatchTrustedClick(disabledBtn);
+		});
+		expect(onFillAnyway).toHaveBeenCalledTimes(1);
+
+		// Live announcements match getGateReadiness for sign-in and combined blocking gates
+		await act(async () => {
+			overlay.updateFillStatus(0, 3, [], [], {
+				hasCaptcha: false,
+				hasLoginWall: true,
+				gateSeverity: "blocking",
+			});
+		});
+		expect(statusRegion?.textContent).toBe("PipoApply: Sign-In Required");
+
+		await act(async () => {
+			overlay.updateFillStatus(0, 3, [], [], {
+				hasCaptcha: true,
+				hasLoginWall: true,
+				gateSeverity: "blocking",
+			});
+		});
+		expect(statusRegion?.textContent).toBe("PipoApply: Verification & Sign-In Required");
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("displays amber dot, enabled Fill Page, advisory strip, and live announcement on passive advisory gates", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const onFillPage = mock(() => {});
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+			onFillPage,
+			onRescan: () => {},
+			onFillAnyway: () => {},
+		});
+
+		await act(async () => {
+			overlay.updateFillStatus(0, 3, [], [], {
+				hasCaptcha: false,
+				hasLoginWall: false,
+				gateSeverity: "advisory",
+			});
+		});
+
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		const shadow = getClosedShadowRoot(host);
+		expect(overlay.getState().visible).toBe(true);
+		expect(overlay.getState().gateSeverity).toBe("advisory");
+		expect(shadow?.querySelector(".pipo-dot--warning")).not.toBeNull();
+		expect(shadow?.querySelector(".pipo-dot--danger")).toBeNull();
+
+		const statusRegion = shadow?.querySelector('[role="status"][aria-live="polite"]');
+		expect(statusRegion?.textContent).toBe("PipoApply: Passive Security Check Detected");
+
+		const pillToggle = shadow?.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		await act(async () => {
+			if (pillToggle) dispatchTrustedClick(pillToggle);
+		});
+
+		const advisoryNotice = shadow?.querySelector('output[data-gate-severity="advisory"]');
+		expect(advisoryNotice).not.toBeNull();
+		expect(advisoryNotice?.textContent).toContain(
+			"Passive security check detected. Autofill remains available.",
+		);
+
+		const findButton = (label: string) =>
+			Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(btn) => btn.textContent?.trim() === label,
+			);
+
+		const fillBtn = findButton("Fill Page");
+		expect(fillBtn).toBeDefined();
+		expect(fillBtn?.disabled).toBe(false);
+		expect(findButton("Fill Anyway")).toBeUndefined();
+
+		await act(async () => {
+			if (fillBtn) dispatchTrustedClick(fillBtn);
+		});
+		expect(onFillPage).toHaveBeenCalledTimes(1);
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("initContentScript forwards advisory gateSeverity and wires overlay Fill Anyway with ignoreGate: true", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name</label>
+				<input id="first_name" name="first_name" type="text" value="" />
+				<div class="g-recaptcha" data-sitekey="abc"></div>
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: true }));
+		await localStore.setProfile(makeReadyProfile());
+		await localStore.setDictionary(DictionaryStoreSchema.parse({}));
+
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async () => ({ ok: true }),
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+		await act(async () => {
+			initContentScript();
+			for (let i = 0; i < 6; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow?.querySelector(".pipo-dot--danger")).not.toBeNull();
+		expect(shadow?.textContent).toContain("PipoApply: CAPTCHA Verification Required");
+
+		const pillToggle = shadow?.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		await act(async () => {
+			if (pillToggle) dispatchTrustedClick(pillToggle);
+		});
+
+		const fillAnywayBtn = Array.from(
+			shadow?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((btn) => btn.textContent?.trim() === "Fill Anyway");
+		expect(fillAnywayBtn).toBeDefined();
+		expect(fillAnywayBtn?.disabled).toBe(false);
+
+		await act(async () => {
+			if (fillAnywayBtn) dispatchTrustedClick(fillAnywayBtn);
+			await new Promise((r) => setTimeout(r, 40));
+		});
+
+		expect((win.document.getElementById("first_name") as unknown as HTMLInputElement).value).toBe(
+			"Ada",
+		);
+	});
+
+	test("initContentScript forwards advisory gateSeverity from syncOverlayFromSummary and keeps Fill Page enabled", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name</label>
+				<input id="first_name" name="first_name" type="text" value="" />
+				<div class="g-recaptcha" data-sitekey="abc" data-size="invisible"></div>
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: true }));
+		await localStore.setProfile(makeReadyProfile());
+		await localStore.setDictionary(DictionaryStoreSchema.parse({}));
+
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async () => ({ ok: true }),
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+		await act(async () => {
+			initContentScript();
+			for (let i = 0; i < 6; i += 1) {
+				await Promise.resolve();
+			}
+		});
+
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow?.querySelector(".pipo-dot--warning")).not.toBeNull();
+		expect(shadow?.querySelector(".pipo-dot--danger")).toBeNull();
+
+		const pillToggle = shadow?.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		await act(async () => {
+			if (pillToggle) dispatchTrustedClick(pillToggle);
+		});
+
+		const advisoryNotice = shadow?.querySelector('output[data-gate-severity="advisory"]');
+		expect(advisoryNotice?.textContent).toContain(
+			"Passive security check detected. Autofill remains available.",
+		);
+		const fillBtn = Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+			(btn) => btn.textContent?.trim() === "Fill Page",
+		);
+		expect(fillBtn).toBeDefined();
+		expect(fillBtn?.disabled).toBe(false);
 	});
 
 	test("disables Fill Page and offers Finish Setup when canFillProfile is false", async () => {
