@@ -27,7 +27,6 @@ import {
 import { localStore } from "../../src/core/storage";
 import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
 import { FieldAssistantCard } from "../../src/entrypoints/sidepanel/FieldAssistantCard";
-import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { AiProvidersView } from "../../src/features/ai/components/AiProvidersView";
@@ -677,6 +676,15 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(progressBar?.getAttribute("aria-valuemax")).toBe("100");
 		expect(progressBar?.getAttribute("aria-valuenow")).toBe("50");
 
+		const expandStrengthBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Expand profile strength"]',
+		);
+		if (expandStrengthBtn) {
+			await act(async () => {
+				expandStrengthBtn.click();
+			});
+		}
+
 		const profileStrengthBar = container.querySelector(
 			'[role="progressbar"][aria-label="Profile strength"]',
 		);
@@ -978,7 +986,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(backBtn?.className).toContain("focus-visible:outline-2");
 	});
 
-	it("ProfileQuickCopyCard announces copies via LiveStatus, uses --color-success token, and adds accordion focus ring", async () => {
+	it("QuickCopyProfileTab announces copies via LiveStatus, uses --color-success token, and supports execCommand fallback", async () => {
 		const profile = CandidateProfileSchema.parse({
 			personal: {
 				firstName: "Ada",
@@ -988,36 +996,65 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			},
 		});
 
-		root = createRootFn(container);
-		await act(async () => {
-			root?.render(
-				<ProfileQuickCopyCard profile={profile} defaultExpanded onCopyText={async () => {}} />,
+		const execCommandCalls: string[] = [];
+		const originalExecCommand = document.execCommand;
+		const originalClipboard = navigator.clipboard;
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: {
+				writeText: async () => {
+					throw new Error("Clipboard permission denied");
+				},
+			},
+		});
+		Object.defineProperty(document, "execCommand", {
+			configurable: true,
+			value: (cmd: string) => {
+				execCommandCalls.push(cmd);
+				return true;
+			},
+		});
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<QuickCopyProfileTab profile={profile} activeVariant={null} onOpenDashboard={() => {}} />,
+				);
+			});
+
+			// LiveStatus container must be mounted BEFORE any copy happens
+			const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
+			expect(statusRegion).not.toBeNull();
+			expect(statusRegion?.textContent).toBe("");
+
+			const copyBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Full Name"]',
 			);
-		});
+			expect(copyBtn).not.toBeNull();
+			expect(copyBtn?.className).toContain("focus-visible:outline-2");
+			copyBtn?.focus();
 
-		// LiveStatus container must be mounted BEFORE any copy happens
-		const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
-		expect(statusRegion).not.toBeNull();
-		expect(statusRegion?.textContent).toBe("");
+			await act(async () => {
+				copyBtn?.click();
+			});
+			await flushMicrotasks();
 
-		const accordionBtn = container.querySelector<HTMLButtonElement>("button[aria-expanded]");
-		expect(accordionBtn?.className).toContain("focus-visible:outline-2");
-
-		const copyBtn = container.querySelector<HTMLButtonElement>(
-			'button[aria-label="Copy Full Name"]',
-		);
-		expect(copyBtn).not.toBeNull();
-		copyBtn?.focus();
-
-		await act(async () => {
-			copyBtn?.click();
-		});
-		await flushMicrotasks();
-
-		expect(statusRegion?.textContent).toBe("Copied Full Name.");
-		expect(document.activeElement).toBe(copyBtn);
-		expect(copyBtn?.innerHTML).toContain("text-ok");
-		expect(copyBtn?.innerHTML).not.toContain("text-success");
+			expect(execCommandCalls).toEqual(["copy"]);
+			expect(statusRegion?.textContent).toBe("Copied Full Name.");
+			expect(document.activeElement).toBe(copyBtn);
+			expect(copyBtn?.innerHTML).toContain("text-ok");
+			expect(copyBtn?.innerHTML).not.toContain("text-success");
+		} finally {
+			Object.defineProperty(navigator, "clipboard", {
+				configurable: true,
+				value: originalClipboard,
+			});
+			Object.defineProperty(document, "execCommand", {
+				configurable: true,
+				value: originalExecCommand,
+			});
+		}
 	});
 
 	it("OnboardingWizard sets aria-current='step', disables unreachable steps, adds focus rings, and links required Input errors", async () => {

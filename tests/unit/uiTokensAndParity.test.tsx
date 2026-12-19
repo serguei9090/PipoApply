@@ -27,7 +27,6 @@ import {
 import { localStore } from "../../src/core/storage";
 import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
 import { FieldAssistantCard } from "../../src/entrypoints/sidepanel/FieldAssistantCard";
-import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
@@ -324,7 +323,7 @@ describe("UI component dark-mode & AI parity", () => {
 		}
 	});
 
-	it("PrivacyBadge displays 100% Local or AI Active provider label", async () => {
+	it("PrivacyBadge displays 100% Local or AI Active provider label and supports compact mode", async () => {
 		root = createRootFn(container);
 		await act(async () => {
 			root?.render(
@@ -335,12 +334,28 @@ describe("UI component dark-mode & AI parity", () => {
 					<div id="ai-badge">
 						<PrivacyBadge aiProvider="gemini" />
 					</div>
+					<div id="compact-local">
+						<PrivacyBadge aiProvider="none" compact />
+					</div>
+					<div id="compact-openai">
+						<PrivacyBadge aiProvider="openai-compat" compact />
+					</div>
 				</div>,
 			);
 		});
 
 		expect(container.querySelector("#local-badge")?.textContent).toContain("100% Local");
 		expect(container.querySelector("#ai-badge")?.textContent).toContain("AI Active: Gemini");
+
+		const compactLocal = container.querySelector("#compact-local span");
+		expect(compactLocal?.textContent).toBe("Local");
+		expect(compactLocal?.getAttribute("title")).toBe("100% Local");
+		expect(compactLocal?.getAttribute("aria-label")).toBe("100% Local");
+
+		const compactOpenAi = container.querySelector("#compact-openai span");
+		expect(compactOpenAi?.textContent).toBe("AI: OpenAI");
+		expect(compactOpenAi?.getAttribute("title")).toBe("AI Active: OpenAI-Compat");
+		expect(compactOpenAi?.getAttribute("aria-label")).toBe("AI Active: OpenAI-Compat");
 	});
 
 	it("FieldAssistantCard renders Ask Pipo and Redraft with Indigo AI button variant", async () => {
@@ -487,7 +502,7 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(step2Circle?.className).not.toContain("text-white");
 	});
 
-	it("ProfileQuickCopyCard renders copied checkmark with text-ok utility class", async () => {
+	it("QuickCopyProfileTab renders copied checkmark with text-ok utility class", async () => {
 		const profile = CandidateProfileSchema.parse({
 			personal: {
 				firstName: "Jane",
@@ -495,28 +510,38 @@ describe("UI component dark-mode & AI parity", () => {
 				email: "jane.doe@example.com",
 			},
 		});
-
-		root = createRootFn(container);
-		await act(async () => {
-			root?.render(
-				<ProfileQuickCopyCard
-					profile={profile}
-					defaultExpanded={true}
-					onCopyText={async () => {}}
-				/>,
-			);
+		const originalClipboard = navigator.clipboard;
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: {
+				writeText: async () => {},
+			},
 		});
 
-		const copyEmailBtn = container.querySelector('button[aria-label="Copy Email"]');
-		expect(copyEmailBtn).not.toBeNull();
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<QuickCopyProfileTab profile={profile} activeVariant={null} onOpenDashboard={() => {}} />,
+				);
+			});
 
-		await act(async () => {
-			copyEmailBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-		});
+			const copyEmailBtn = container.querySelector('button[aria-label="Copy Email"]');
+			expect(copyEmailBtn).not.toBeNull();
 
-		const checkIcon = copyEmailBtn?.querySelector("svg");
-		expect(checkIcon?.getAttribute("class")).toContain("text-ok");
-		expect(checkIcon?.getAttribute("class")).not.toContain("text-success");
+			await act(async () => {
+				copyEmailBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			});
+
+			const checkIcon = copyEmailBtn?.querySelector("svg");
+			expect(checkIcon?.getAttribute("class")).toContain("text-ok");
+			expect(checkIcon?.getAttribute("class")).not.toContain("text-success");
+		} finally {
+			Object.defineProperty(navigator, "clipboard", {
+				configurable: true,
+				value: originalClipboard,
+			});
+		}
 	});
 
 	it("DashboardApp renders responsive sidebar and role=status loading skeleton", async () => {

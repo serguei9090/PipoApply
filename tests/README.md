@@ -56,6 +56,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `safetyGuardsAndProtocolUndo.test.tsx` — Shared `fillReadiness` gate-label helper and floating overlay gate/setup controls.
 - `scanHelpers.test.ts` — Canonical generic scan title filtering (`GENERIC_SCAN_TITLES`, `isGenericScanTitle`) and gate severity helpers (`resolveEffectiveGateSeverity`, `isBlockingGate`).
 - `shadowDomDeepScan.test.ts` — Deep-DOM scan context and root-scoped radio indexing tests.
+- `sidepanelHierarchy.test.tsx` — Side Panel Autofill hierarchy and Profile tab quick-copy consolidation tests.
 - `sidepanelTabScoping.test.tsx` — `SidePanelApp` tab-scoped messaging, `FieldAssistantCard` remount on tab switch, SPA state preservation, and in-flight scan guards.
 - `storage.test.ts` — `localStore` defaults and migrations (`SCHEMA_VERSION = 2` from `src/core/schema/profileSchema.ts`), `blobVault` chunking, and secret-stripped backup JSON export/import.
 - `uiTokensAndParity.test.tsx` — WCAG AA contrast ratios for light/dark design tokens, `overlay.css` token parity, and dark-mode button ink tokens.
