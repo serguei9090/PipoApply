@@ -23,6 +23,7 @@ Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, opti
 
 ## Side Effects
 - Reads/writes/deletes resume blobs (PDF, DOCX, Markdown) and paired cover letter blobs (`cover-${variantId}`) in IndexedDB via `blobVault.put` and `blobVault.delete`.
+- In `ResumeVaultView.tsx`, creates temporary browser object URLs via `URL.createObjectURL` for PDF previews and file downloads, and revokes them via `URL.revokeObjectURL` after download, when replacing or closing a preview, and on component unmount.
 - Persists `CandidateProfile` updates via `localStore.setProfile`.
 - Sends `PARSE_RESUME_AI` messages via `chrome.runtime.sendMessage` when AI enhancement is enabled.
 

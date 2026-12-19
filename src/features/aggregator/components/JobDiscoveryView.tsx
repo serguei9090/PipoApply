@@ -56,7 +56,8 @@ function parseCsvTerms(raw: string): string[] {
 export function JobDiscoveryView() {
 	const [config, setConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
 	const [cache, setCache] = useState<AggregatorCache>(DEFAULT_AGGREGATOR_CACHE);
-	const [historyUrls, setHistoryUrls] = useState<Set<string>>(new Set());
+	const [savedUrls, setSavedUrls] = useState<Set<string>>(new Set());
+	const [appliedUrls, setAppliedUrls] = useState<Set<string>>(new Set());
 	const [queuedUrls, setQueuedUrls] = useState<Set<string>>(new Set());
 	const [refreshing, setRefreshing] = useState(false);
 	const [toast, setToast] = useState<{
@@ -118,7 +119,18 @@ export function JobDiscoveryView() {
 		cacheRef.current = cached;
 		setConfig(cfg);
 		setCache(cached);
-		setHistoryUrls(new Set(history.entries.map((e) => normalizeCanonicalUrl(e.canonicalUrl))));
+		const nextSavedUrls = new Set<string>();
+		const nextAppliedUrls = new Set<string>();
+		for (const entry of history.entries) {
+			const canonical = normalizeCanonicalUrl(entry.canonicalUrl);
+			if (entry.status === "saved") {
+				nextSavedUrls.add(canonical);
+			} else {
+				nextAppliedUrls.add(canonical);
+			}
+		}
+		setSavedUrls(nextSavedUrls);
+		setAppliedUrls(nextAppliedUrls);
 		setQueuedUrls(new Set(queue.items.map((i) => normalizeCanonicalUrl(i.url))));
 	}, []);
 
@@ -146,7 +158,7 @@ export function JobDiscoveryView() {
 				remoteOnly,
 				minScore,
 				hideApplied,
-				historyUrls,
+				appliedUrls,
 				queuedUrls,
 			}),
 		[
@@ -158,7 +170,7 @@ export function JobDiscoveryView() {
 			remoteOnly,
 			minScore,
 			hideApplied,
-			historyUrls,
+			appliedUrls,
 			queuedUrls,
 		],
 	);
@@ -274,32 +286,69 @@ export function JobDiscoveryView() {
 	};
 
 	const handleSendToQueue = async (job: DiscoveredJob) => {
-		if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-			await chrome.runtime.sendMessage({
+		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+			setToast({
+				message: `Failed to send "${job.title}" to Tab Queue.`,
+				variant: "danger",
+			});
+			return;
+		}
+		try {
+			const response = (await chrome.runtime.sendMessage({
 				type: "QUEUE_ADD_URLS",
 				urls: [job.url],
+			})) as { ok?: boolean; error?: string } | undefined;
+			if (response?.ok) {
+				setQueuedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+				setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
+				return;
+			}
+			setToast({
+				message: response?.error ?? `Failed to send "${job.title}" to Tab Queue.`,
+				variant: "danger",
 			});
-			setQueuedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
-			setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : `Failed to send "${job.title}" to Tab Queue.`,
+				variant: "danger",
+			});
 		}
 	};
 
 	const handleSaveJob = async (job: DiscoveredJob) => {
-		if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-			await chrome.runtime.sendMessage({
-				type: "LOG_APPLICATION",
-				entry: {
-					url: job.url,
-					company: job.company,
-					role: job.title,
-					atsPlatform: job.atsPlatform,
-					status: "saved",
-					matchScore: job.matchScore ?? undefined,
-					jobDescription: job.snippet,
-				},
+		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+			setToast({
+				message: `Failed to save "${job.title}" to History.`,
+				variant: "danger",
 			});
-			setHistoryUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
-			setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
+			return;
+		}
+		try {
+			const response = (await chrome.runtime.sendMessage({
+				type: "LOG_APPLICATION",
+				url: job.url,
+				company: job.company,
+				role: job.title,
+				atsPlatform: job.atsPlatform,
+				jobKey: job.jobKey,
+				status: "saved",
+				matchScore: job.matchScore ?? undefined,
+				jobDescription: job.snippet,
+			})) as { ok?: boolean; error?: string } | undefined;
+			if (response?.ok) {
+				setSavedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+				setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
+				return;
+			}
+			setToast({
+				message: response?.error ?? `Failed to save "${job.title}" to History.`,
+				variant: "danger",
+			});
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : `Failed to save "${job.title}" to History.`,
+				variant: "danger",
+			});
 		}
 	};
 
@@ -813,7 +862,7 @@ export function JobDiscoveryView() {
 					{filteredJobs.map((job) => {
 						const canonical = normalizeCanonicalUrl(job.url);
 						const isQueued = queuedUrls.has(canonical);
-						const isSaved = historyUrls.has(canonical);
+						const isSaved = savedUrls.has(canonical) || appliedUrls.has(canonical);
 						return (
 							<Card key={job.jobKey} padding="sm">
 								<div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">

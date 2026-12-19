@@ -6,17 +6,17 @@ Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named sa
 
 ## Interface
 
-- `JobDiscoveryView.tsx:JobDiscoveryView` — Full Dashboard view for browsing, filtering, refreshing, queuing, saving, dismissing (with an immediate Undo toast), and restoring dismissed jobs.
-- `CountrySelect.tsx:CountryOption`, `COUNTRY_OPTIONS`, `CountrySelectProps`, `CountrySelect` — Searchable country/region dropdown (LinkedIn-style) with alias search and clear button.
+- `JobDiscoveryView.tsx:JobDiscoveryView` — Full Dashboard view for browsing, filtering, refreshing, queuing, saving, dismissing (with an immediate Undo toast), and restoring dismissed jobs; renders saved-search and filter chips with shared `ToggleChip` and `ChipRemoveButton` components.
+- `CountrySelect.tsx:CountryOption`, `COUNTRY_OPTIONS`, `CountrySelectProps`, `CountrySelect` — Searchable country/region dropdown wrapping the shared `Combobox` component with alias search and clear button.
 
 ## Invariants
 
-- Reads and writes `aggregatorConfig` and `aggregatorCache` via `localStore`.
+- Reads and writes `aggregatorConfig` and `aggregatorCache` via `localStore`, and reads `localStore.getHistory()` and `localStore.getQueueState()` to detect and filter already-applied or queued job URLs.
 - Delegates background fetching, queue insertion, and history saving through Chrome runtime messages (`AGGREGATOR_REFRESH`, `QUEUE_ADD_URLS`, `LOG_APPLICATION`).
 
 ## Side Effects
 
-- Mutates `localStore` (`aggregatorConfig`, `aggregatorCache`) and sends runtime messages to the background service worker.
+- Reads `localStore` (`getAggregatorConfig`, `getAggregatorCache`, `getHistory`, `getQueueState`), mutates `localStore` (`aggregatorConfig`, `aggregatorCache`), and sends runtime messages to the background service worker.
 
 ## Verification
 
