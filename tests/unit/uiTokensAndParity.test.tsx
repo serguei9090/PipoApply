@@ -5,9 +5,18 @@ import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { PrivacyBadge } from "../../src/components/common";
-import { Button, Switch } from "../../src/components/ui";
-import { DetectedFieldSchema, ExtensionSettingsSchema } from "../../src/core/schema";
+import { Button, NullableBooleanField, Switch } from "../../src/components/ui";
+import {
+	CandidateProfileSchema,
+	DetectedFieldSchema,
+	ExtensionSettingsSchema,
+} from "../../src/core/schema";
+import { localStore } from "../../src/core/storage";
+import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
 import { FieldAssistantCard } from "../../src/entrypoints/sidepanel/FieldAssistantCard";
+import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
+import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
+import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
 import { SettingsView } from "../../src/features/settings/components/SettingsView";
 import { ResumeUploadDropzone } from "../../src/features/vault/components/ResumeUploadDropzone";
 
@@ -89,6 +98,12 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 				requireToken(darkVars, "--color-primary"),
 			),
 		).toBeGreaterThanOrEqual(4.5);
+		expect(
+			contrastRatio(
+				requireToken(darkVars, "--color-success-text"),
+				requireToken(darkVars, "--color-success"),
+			),
+		).toBeGreaterThanOrEqual(4.5);
 
 		for (const bg of ["--bg-canvas", "--bg-surface", "--bg-subtle"]) {
 			expect(
@@ -120,6 +135,12 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 			contrastRatio(
 				requireToken(lightVars, "--color-primary-text"),
 				requireToken(lightVars, "--color-primary"),
+			),
+		).toBeGreaterThanOrEqual(4.5);
+		expect(
+			contrastRatio(
+				requireToken(lightVars, "--color-success-text"),
+				requireToken(lightVars, "--color-success"),
 			),
 		).toBeGreaterThanOrEqual(4.5);
 		expect(
@@ -368,5 +389,152 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(localIconBadge?.className).not.toContain("--color-ai");
 		expect(aiIconBadge?.className).toContain("bg-[var(--color-ai-soft)]");
 		expect(aiIconBadge?.className).toContain("text-[var(--color-ai)]");
+	});
+
+	it("NullableBooleanField uses --color-primary-text instead of text-white on selected Yes/No buttons", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<div id="yes-field">
+						<NullableBooleanField label="Authorized to work" value={true} onChange={() => {}} />
+					</div>
+					<div id="no-field">
+						<NullableBooleanField label="Requires sponsorship" value={false} onChange={() => {}} />
+					</div>
+				</div>,
+			);
+		});
+
+		const yesBtn = container.querySelector('#yes-field button[aria-pressed="true"]');
+		const noBtn = container.querySelector('#no-field button[aria-pressed="true"]');
+		expect(yesBtn?.className).toContain("bg-brand");
+		expect(yesBtn?.className).toContain("text-[var(--color-primary-text)]");
+		expect(yesBtn?.className).not.toContain("text-white");
+		expect(noBtn?.className).toContain("bg-brand");
+		expect(noBtn?.className).toContain("text-[var(--color-primary-text)]");
+		expect(noBtn?.className).not.toContain("text-white");
+	});
+
+	it("OnboardingWizard step circles use theme-aware success and primary text tokens", async () => {
+		const profile = CandidateProfileSchema.parse({});
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard profile={profile} onProfileChange={() => {}} onComplete={() => {}} />,
+			);
+		});
+
+		const stepButtons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Onboarding steps"] button'),
+		);
+		const step2Button = stepButtons[1];
+		expect(step2Button).toBeDefined();
+
+		await act(async () => {
+			step2Button?.click();
+		});
+
+		const updatedStepButtons = Array.from(
+			container.querySelectorAll('nav[aria-label="Onboarding steps"] button'),
+		);
+		const step1Circle = updatedStepButtons[0]?.querySelector("div");
+		const step2Circle = updatedStepButtons[1]?.querySelector("div");
+
+		expect(step1Circle?.className).toContain("bg-[var(--color-success)]");
+		expect(step1Circle?.className).toContain("text-[var(--color-success-text)]");
+		expect(step1Circle?.className).not.toContain("text-white");
+		expect(step2Circle?.className).toContain("bg-brand");
+		expect(step2Circle?.className).toContain("text-[var(--color-primary-text)]");
+		expect(step2Circle?.className).not.toContain("text-white");
+	});
+
+	it("ProfileQuickCopyCard renders copied checkmark with text-ok utility class", async () => {
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane.doe@example.com",
+			},
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<ProfileQuickCopyCard
+					profile={profile}
+					defaultExpanded={true}
+					onCopyText={async () => {}}
+				/>,
+			);
+		});
+
+		const copyEmailBtn = container.querySelector('button[aria-label="Copy Email"]');
+		expect(copyEmailBtn).not.toBeNull();
+
+		await act(async () => {
+			copyEmailBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		});
+
+		const checkIcon = copyEmailBtn?.querySelector("svg");
+		expect(checkIcon?.getAttribute("class")).toContain("text-ok");
+		expect(checkIcon?.getAttribute("class")).not.toContain("text-success");
+	});
+
+	it("DashboardApp renders responsive sidebar and role=status loading skeleton", async () => {
+		const originalGetProfile = localStore.getProfile;
+		const originalGetDictionary = localStore.getDictionary;
+		const originalGetHistory = localStore.getHistory;
+		const originalGetSettings = localStore.getSettings;
+		const originalListQuarantines = localStore.listQuarantines;
+
+		const never = new Promise<never>(() => {});
+		localStore.getProfile = () => never;
+		localStore.getDictionary = () => never;
+		localStore.getHistory = () => never;
+		localStore.getSettings = () => never;
+		localStore.listQuarantines = () => never;
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<DashboardApp />);
+			});
+
+			const shell = container.firstElementChild;
+			const aside = container.querySelector("aside");
+			const nav = container.querySelector('nav[aria-label="Dashboard sections"]');
+			const main = container.querySelector("main");
+			const skeleton = container.querySelector('[role="status"]');
+			const activeNav = nav?.querySelector('button[aria-current="page"]');
+
+			expect(shell?.className).toContain("flex-col");
+			expect(shell?.className).toContain("md:flex-row");
+			expect(aside?.className).toContain("md:w-[220px]");
+			expect(nav?.className).toContain("overflow-x-auto");
+			expect(main?.className).toContain("px-4");
+			expect(main?.className).toContain("md:px-6");
+			expect(activeNav).not.toBeNull();
+			expect(skeleton).not.toBeNull();
+		} finally {
+			localStore.getProfile = originalGetProfile;
+			localStore.getDictionary = originalGetDictionary;
+			localStore.getHistory = originalGetHistory;
+			localStore.getSettings = originalGetSettings;
+			localStore.listQuarantines = originalListQuarantines;
+		}
+	});
+
+	it("QuickCopyProfileTab renders a role=status loading skeleton when profile is null", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<QuickCopyProfileTab profile={null} activeVariant={null} onOpenDashboard={() => {}} />,
+			);
+		});
+
+		const skeleton = container.querySelector('[role="status"]');
+		expect(skeleton).not.toBeNull();
+		expect(skeleton?.querySelectorAll(".animate-pulse").length).toBeGreaterThan(0);
 	});
 });

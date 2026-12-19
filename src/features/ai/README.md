@@ -13,12 +13,15 @@ Domain feature module for configuring optional BYOK and local LLM providers used
 
 ## Invariants
 - All provider credentials remain local to `chrome.storage.local` via `localStore.setSettings`.
+- Text inputs (API key, Base URL, and custom Model) debounce `localStore.setSettings` writes by 300 ms and flush pending edits on blur, provider switch, manual test, or unmount.
+- `TEST_AI_CONNECTION` requests are guarded by a monotonic request sequence so stale responses cannot overwrite newer results, reset loading state, or revert `aiProvider`.
 - Selecting `"none"` disables AI without erasing previously stored provider keys or endpoints.
 - Connection tests gracefully degrade when `chrome.runtime.sendMessage` is unavailable.
+- See [`components/README.md`](./components/README.md) for detailed component-level invariants and auto-ping debounce behavior.
 
 ## Side Effects
-- Persists `ExtensionSettings` to `localStore`.
-- Dispatches `TEST_AI_CONNECTION` messages to the background service worker.
+- Persists `ExtensionSettings` to `localStore` via `localStore.setSettings` (300 ms debounced for text inputs, flushed on blur, provider switch, manual test, or unmount; immediate for provider switches and `<Select>` model changes).
+- Dispatches `TEST_AI_CONNECTION` messages to the background service worker with monotonic request-sequence guards.
 - Writes `OLLAMA_CORS_ENV` to `navigator.clipboard` on user click.
 
 ## Verification

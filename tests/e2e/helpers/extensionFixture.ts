@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { type BrowserContext, type Page, chromium } from "@playwright/test";
+import type { FillCompleteMessage, ScanResultMessage } from "../../../src/core/messaging/protocol";
 
 export interface E2eEnvConfig {
 	email: string;
@@ -68,8 +69,10 @@ export async function launchExtensionContext(options?: {
 		args.push("--headless=new");
 	}
 
+	const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 	const context = await chromium.launchPersistentContext(userDataDir, {
 		headless: false,
+		...(executablePath ? { executablePath } : {}),
 		args,
 		viewport: { width: 1280, height: 840 },
 	});
@@ -92,98 +95,101 @@ export async function launchExtensionContext(options?: {
 	};
 }
 
+export function buildMockProfile(email: string) {
+	return {
+		schemaVersion: 1,
+		personal: {
+			firstName: "Pipo",
+			lastName: "Tester",
+			preferredName: "Pipo",
+			email,
+			phone: "+1 555-019-2026",
+			phoneCountryCode: "+1",
+			location: "Boston, MA",
+			city: "Boston",
+			state: "MA",
+			country: "United States",
+			postalCode: "02110",
+			linkedinUrl: "https://www.linkedin.com/in/pipo-e2e-tester",
+			githubUrl: "https://github.com/pipo-e2e-tester",
+			portfolioUrl: "https://pipoapply.example.com",
+			websiteUrl: "https://pipoapply.example.com",
+			pronouns: "They/Them",
+		},
+		workAuthorization: {
+			authorizedInUS: true,
+			requiresSponsorship: false,
+			visaStatus: "US Citizen",
+		},
+		applicationDefaults: {
+			startDate: "Immediately",
+			noticePeriod: "2 weeks",
+			salaryExpectation: "$140,000",
+			referralSource: "Company Website",
+			willingToRelocate: true,
+			remotePreference: "Remote",
+			previouslyEmployed: false,
+			underNonCompete: false,
+		},
+		experience: [
+			{
+				id: "exp-e2e-1",
+				company: "Acme Analytics",
+				title: "Senior Data Analyst",
+				location: "Boston, MA",
+				startDate: "2022-03",
+				endDate: "Present",
+				current: true,
+				bullets: ["Built SQL and dbt pipelines for executive reporting."],
+			},
+		],
+		education: [
+			{
+				id: "edu-e2e-1",
+				school: "State University",
+				degree: "Bachelor of Science",
+				fieldOfStudy: "Data Science",
+				startDate: "2016-09",
+				endDate: "2020-05",
+				gpa: "3.8",
+			},
+		],
+		eeo: {
+			gender: "Decline to self-identify",
+			raceEthnicity: "Decline to self-identify",
+			hispanicLatino: "Decline to self-identify",
+			veteranStatus: "I am not a protected veteran",
+			disabilityStatus: "I do not wish to answer",
+		},
+		activeVariantId: "var-e2e-1",
+		variants: [
+			{
+				id: "var-e2e-1",
+				name: "Data Analyst Resume",
+				fileName: "pipo_e2e_resume.pdf",
+				blobKey: "",
+				rawText: "Senior Data Analyst with 5 years of SQL, Python, dbt, Snowflake, and Looker.",
+				skills: ["SQL", "Python", "dbt", "Snowflake", "Looker"],
+				summary: "Senior Data Analyst",
+				updatedAt: new Date().toISOString(),
+			},
+		],
+	};
+}
+
 export async function seedMockProfile(
 	context: BrowserContext,
 	extensionId: string,
 	email: string,
 ): Promise<void> {
+	const mockProfile = buildMockProfile(email);
 	const page = await context.newPage();
 	await page.goto(`chrome-extension://${extensionId}/dashboard.html`, {
 		waitUntil: "domcontentloaded",
 	});
-	await page.evaluate(async (testEmail) => {
-		const mockProfile = {
-			schemaVersion: 1,
-			personal: {
-				firstName: "Pipo",
-				lastName: "Tester",
-				preferredName: "Pipo",
-				email: testEmail,
-				phone: "+1 555-019-2026",
-				phoneCountryCode: "+1",
-				location: "Boston, MA",
-				city: "Boston",
-				state: "MA",
-				country: "United States",
-				postalCode: "02110",
-				linkedinUrl: "https://www.linkedin.com/in/pipo-e2e-tester",
-				githubUrl: "https://github.com/pipo-e2e-tester",
-				portfolioUrl: "https://pipoapply.example.com",
-				websiteUrl: "https://pipoapply.example.com",
-				pronouns: "They/Them",
-			},
-			workAuthorization: {
-				authorizedInUS: true,
-				requiresSponsorship: false,
-				visaStatus: "US Citizen",
-			},
-			applicationDefaults: {
-				startDate: "Immediately",
-				noticePeriod: "2 weeks",
-				salaryExpectation: "$140,000",
-				referralSource: "Company Website",
-				willingToRelocate: true,
-				remotePreference: "Remote",
-				previouslyEmployed: false,
-				underNonCompete: false,
-			},
-			experience: [
-				{
-					id: "exp-e2e-1",
-					company: "Acme Analytics",
-					title: "Senior Data Analyst",
-					location: "Boston, MA",
-					startDate: "2022-03",
-					endDate: "Present",
-					current: true,
-					bullets: ["Built SQL and dbt pipelines for executive reporting."],
-				},
-			],
-			education: [
-				{
-					id: "edu-e2e-1",
-					school: "State University",
-					degree: "Bachelor of Science",
-					fieldOfStudy: "Data Science",
-					startDate: "2016-09",
-					endDate: "2020-05",
-					gpa: "3.8",
-				},
-			],
-			eeo: {
-				gender: "Decline to self-identify",
-				raceEthnicity: "Decline to self-identify",
-				hispanicLatino: "Decline to self-identify",
-				veteranStatus: "I am not a protected veteran",
-				disabilityStatus: "I do not wish to answer",
-			},
-			activeVariantId: "var-e2e-1",
-			variants: [
-				{
-					id: "var-e2e-1",
-					name: "Data Analyst Resume",
-					fileName: "pipo_e2e_resume.pdf",
-					blobKey: "",
-					rawText: "Senior Data Analyst with 5 years of SQL, Python, dbt, Snowflake, and Looker.",
-					skills: ["SQL", "Python", "dbt", "Snowflake", "Looker"],
-					summary: "Senior Data Analyst",
-					updatedAt: new Date().toISOString(),
-				},
-			],
-		};
-
+	await page.evaluate(async (profileToSeed) => {
 		await chrome.storage.local.set({
-			profile: mockProfile,
+			profile: profileToSeed,
 			settings: {
 				schemaVersion: 1,
 				theme: "system",
@@ -196,8 +202,150 @@ export async function seedMockProfile(
 				onboardingCompleted: true,
 			},
 		});
-	}, email);
+	}, mockProfile);
 	await page.close();
+}
+
+export interface ScanAndFillTabResult {
+	tabId: number;
+	scan: ScanResultMessage;
+	fill: FillCompleteMessage;
+	fieldsDetected: number;
+	filledCount: number;
+	missingRequired: number;
+	fillRate: number;
+	gateStatus: "ready" | "login_wall" | "captcha_blocked" | "blocked";
+}
+
+export async function resolveTabIdForUrl(extPage: Page, targetUrl: string): Promise<number> {
+	const deadline = Date.now() + 10_000;
+	while (Date.now() < deadline) {
+		const tabId = await extPage.evaluate(async (urlToFind) => {
+			const tabs = await chrome.tabs.query({});
+			const exact = tabs.find((t) => t.url === urlToFind && typeof t.id === "number");
+			if (exact?.id !== undefined) return exact.id;
+			const prefix = tabs.find(
+				(t) => typeof t.url === "string" && t.url.startsWith(urlToFind) && typeof t.id === "number",
+			);
+			if (prefix?.id !== undefined) return prefix.id;
+			try {
+				const parsed = new URL(urlToFind);
+				const base = `${parsed.origin}${parsed.pathname}`;
+				const byPath = tabs.find(
+					(t) => typeof t.url === "string" && t.url.startsWith(base) && typeof t.id === "number",
+				);
+				if (byPath?.id !== undefined) return byPath.id;
+			} catch {
+				// Ignore invalid URL parse.
+			}
+			return null;
+		}, targetUrl);
+		if (tabId !== null) {
+			return tabId;
+		}
+		await extPage.waitForTimeout(100);
+	}
+	throw new Error(`Could not resolve Chrome tab ID for URL: ${targetUrl}`);
+}
+
+export async function scanAndFillTab(
+	context: BrowserContext,
+	extensionId: string,
+	targetPage: Page,
+	options?: {
+		variantId?: string | null;
+		overwriteExisting?: boolean;
+		ignoreGate?: boolean;
+		extPage?: Page;
+	},
+): Promise<ScanAndFillTabResult> {
+	const ownedExtPage = !options?.extPage;
+	const extPage = options?.extPage ?? (await context.newPage());
+	if (ownedExtPage) {
+		await extPage.goto(`chrome-extension://${extensionId}/dashboard.html`, {
+			waitUntil: "domcontentloaded",
+		});
+	}
+
+	try {
+		const tabId = await resolveTabIdForUrl(extPage, targetPage.url());
+
+		const scan = (await extPage.evaluate(async (targetTabId) => {
+			return chrome.runtime.sendMessage({
+				type: "SCAN_FRAME",
+				tabId: targetTabId,
+			});
+		}, tabId)) as ScanResultMessage | undefined;
+
+		if (!scan || scan.type !== "SCAN_RESULT" || !scan.summary) {
+			throw new Error(
+				`SCAN_FRAME did not return a valid ScanResultMessage for tab ${tabId}: ${JSON.stringify(scan)}`,
+			);
+		}
+
+		const fill = (await extPage.evaluate(
+			async (payload) => {
+				return chrome.runtime.sendMessage({
+					type: "FILL_FRAME",
+					tabId: payload.tabId,
+					variantId: payload.variantId,
+					overwriteExisting: payload.overwriteExisting,
+					...(typeof payload.ignoreGate === "boolean" ? { ignoreGate: payload.ignoreGate } : {}),
+				});
+			},
+			{
+				tabId,
+				variantId: options?.variantId ?? null,
+				overwriteExisting: options?.overwriteExisting ?? false,
+				ignoreGate: options?.ignoreGate,
+			},
+		)) as FillCompleteMessage | undefined;
+
+		if (!fill || fill.type !== "FILL_COMPLETE") {
+			throw new Error(
+				`FILL_FRAME did not return a valid FillCompleteMessage for tab ${tabId}: ${JSON.stringify(fill)}`,
+			);
+		}
+
+		await targetPage.bringToFront();
+
+		const fieldsDetected = scan.summary.fieldCount > 0 ? scan.summary.fieldCount : fill.totalCount;
+		const filledCount = fill.filledCount;
+		const missingRequired = Array.isArray(fill.missingFields) ? fill.missingFields.length : 0;
+		const fillRate = fieldsDetected > 0 ? Math.round((filledCount / fieldsDetected) * 100) : 0;
+
+		let gateStatus: ScanAndFillTabResult["gateStatus"] = "ready";
+		if (fill.hasCaptcha || scan.summary.hasCaptcha) {
+			gateStatus = "captcha_blocked";
+		} else if (fill.hasLoginWall || scan.summary.hasLoginWall) {
+			gateStatus = "login_wall";
+		} else if (fill.blockedByGate) {
+			gateStatus = "blocked";
+		}
+
+		return {
+			tabId,
+			scan,
+			fill,
+			fieldsDetected,
+			filledCount,
+			missingRequired,
+			fillRate,
+			gateStatus,
+		};
+	} finally {
+		if (ownedExtPage) {
+			await extPage.close();
+		}
+	}
+}
+
+export async function getSubmitAttempts(page: Page): Promise<string[]> {
+	return page.evaluate(
+		() =>
+			(window as unknown as { __PIPO_E2E_SUBMIT_ATTEMPTS__?: string[] })
+				.__PIPO_E2E_SUBMIT_ATTEMPTS__ ?? [],
+	);
 }
 
 export interface NeverSubmitGuardHandle {

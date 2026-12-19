@@ -2,12 +2,12 @@
 
 ## Overview
 Two-tier shared UI component library for PipoApply:
-- `./ui/README.md` — Domain-agnostic accessible primitives (`Badge`, `Button`, `Card`, `Input`, `Modal`, `NullableBooleanField`, `Select`, `SideDrawer`, `Switch`, `Textarea`, `Toast`).
+- `./ui/README.md` — Domain-agnostic accessible primitives (`Badge`, `Button`, `Card`, `ChipRemoveButton`, `Combobox`, `Input`, `LiveStatus`, `Modal`, `NullableBooleanField`, `ProgressBar`, `Select`, `SideDrawer`, `Switch`, `Tabs`, `Textarea`, `Toast`, `ToggleChip`).
 - `./common/README.md` — Reusable cross-cutting composites (`ConfirmDialog`, `DataTable`, `EmptyState`, `PageHeader`, `PrivacyBadge`, `StatusPill`) and document theme utilities (`common/theme.ts`).
 
 ## Interface
 Subtree entry points:
-- `ui/index.ts` — Re-exports all UI primitives and their prop/variant types (`Badge`, `Button`, `Card`, `Input`, `Modal`, `NullableBooleanField`, `Select`, `SideDrawer`, `Switch`, `Textarea`, `Toast`). See `./ui/README.md`.
+- `ui/index.ts` — Re-exports all 17 UI primitives and their prop/variant types (`Badge`, `Button`, `Card`, `ChipRemoveButton`, `Combobox`, `Input`, `LiveStatus`, `Modal`, `NullableBooleanField`, `ProgressBar`, `Select`, `SideDrawer`, `Switch`, `Tabs`, `Textarea`, `Toast`, `ToggleChip`). See `./ui/README.md`.
 - `common/index.ts` — Re-exports all shared composites and theme helpers (`ConfirmDialog`, `DataTable`, `EmptyState`, `PageHeader`, `PrivacyBadge`, `StatusPill`, `applyDocumentTheme`, `nextThemeMode`, `resolveEffectiveTheme`). See `./common/README.md`.
 
 ## Invariants
@@ -17,8 +17,10 @@ Subtree entry points:
 
 ## Side Effects
 - DOM/window side effects are isolated to:
+  - `ui/Combobox.tsx:Combobox` (focuses the search input, scrolls the active option into view, and attaches `document` `mousedown` and `keydown` listeners while open, cleaning up on close/unmount).
   - `ui/Modal.tsx:Modal` (native `dialog.showModal()` with `open` attribute fallback, `<dialog>` `cancel` listener, dialog focus management, and `previousActive` focus restoration while open, inherited by `common/ConfirmDialog.tsx:ConfirmDialog`).
   - `ui/SideDrawer.tsx:SideDrawer` (`document` `keydown` `Escape` listener, drawer focus transfer, and `previousActive` / `fallbackFocusRef` focus restoration while open).
+  - `ui/Tabs.tsx:TabList` (keyboard focus management calling `focus()` on newly activated tab buttons during `ArrowLeft`/`ArrowRight`/`Home`/`End` navigation).
   - `ui/Toast.tsx:Toast` (`window.setTimeout` auto-dismiss timer).
   - `common/theme.ts:applyDocumentTheme` (`document.documentElement.setAttribute("data-theme", ...)`).
 
