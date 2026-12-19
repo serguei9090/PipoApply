@@ -1,2 +1,3 @@
 [test]
 pathIgnorePatterns = ["tests/e2e/**"]
+preload = ["./src/core/storage/localStore.ts"]

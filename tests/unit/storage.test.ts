@@ -669,4 +669,45 @@ describe("schema salvage and quarantine", () => {
 		expect(await store.getQuarantine("settings")).toBeNull();
 		expect(await store.listQuarantines()).toEqual([]);
 	});
+
+	it("falls back to memory storage when chrome.storage.local is partial or torn down after store creation", async () => {
+		const hadChrome = "chrome" in globalThis;
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		try {
+			// Partial mock missing remove/clear should use memory fallback immediately
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: {
+					local: {
+						get: async () => ({}),
+						set: async () => {},
+					},
+				},
+			};
+			const partialStore = createLocalStore();
+			const partialSettings = await partialStore.getSettings();
+			await partialStore.setSettings({ ...partialSettings, theme: "dark" });
+			expect((await partialStore.getSettings()).theme).toBe("dark");
+			await partialStore.clear();
+
+			// Full mock torn down later should fall back without throwing ReferenceError/TypeError
+			const chromeMem = createMemoryStorageBackend();
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: { local: chromeMem },
+			};
+			const fullStore = createLocalStore();
+			await fullStore.setSettings({ ...partialSettings, theme: "light" });
+			expect((await fullStore.getSettings()).theme).toBe("light");
+
+			Reflect.deleteProperty(globalThis, "chrome");
+			await fullStore.setSettings({ ...partialSettings, theme: "dark" });
+			expect((await fullStore.getSettings()).theme).toBe("dark");
+			await fullStore.clear();
+		} finally {
+			if (hadChrome) {
+				(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			} else {
+				Reflect.deleteProperty(globalThis, "chrome");
+			}
+		}
+	});
 });
