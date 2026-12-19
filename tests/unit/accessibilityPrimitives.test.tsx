@@ -36,6 +36,7 @@ import { OnboardingWizard } from "../../src/features/onboarding/components/Onboa
 import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
 import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
 import { EducationList } from "../../src/features/profile/components/EducationList";
+import { ProfileForm } from "../../src/features/profile/components/ProfileForm";
 import { ProfileDiffView } from "../../src/features/vault/components/ProfileDiffModal";
 
 async function flushMicrotasks() {
@@ -1178,5 +1179,52 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 				overlay.unmount();
 			});
 		}
+	});
+
+	it("ProfileForm renders ChipRemoveButton with 24x24px targets, focus-visible rings, and aria-hidden icons for countries and skills", async () => {
+		const profile = CandidateProfileSchema.parse({
+			workAuthorization: {
+				authorizedCountries: ["United States", "Canada"],
+			},
+			skills: ["TypeScript", "React"],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ProfileForm profile={profile} onSaved={() => {}} />);
+		});
+
+		const countryRemoveBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Remove authorized country United States"]',
+		);
+		const skillRemoveBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Remove skill TypeScript"]',
+		);
+
+		for (const btn of [countryRemoveBtn, skillRemoveBtn]) {
+			expect(btn).not.toBeNull();
+			expect(btn?.getAttribute("type")).toBe("button");
+			expect(btn?.className).toContain("min-h-6");
+			expect(btn?.className).toContain("min-w-6");
+			expect(btn?.className).toContain("focus-visible:outline-2");
+			expect(btn?.className).toContain("focus-visible:outline-[var(--color-focus-ring)]");
+			const icon = btn?.querySelector("svg");
+			expect(icon).not.toBeNull();
+			expect(icon?.getAttribute("aria-hidden")).toBe("true");
+		}
+
+		await act(async () => {
+			countryRemoveBtn?.click();
+			skillRemoveBtn?.click();
+		});
+
+		expect(
+			container.querySelector('button[aria-label="Remove authorized country United States"]'),
+		).toBeNull();
+		expect(
+			container.querySelector('button[aria-label="Remove authorized country Canada"]'),
+		).not.toBeNull();
+		expect(container.querySelector('button[aria-label="Remove skill TypeScript"]')).toBeNull();
+		expect(container.querySelector('button[aria-label="Remove skill React"]')).not.toBeNull();
 	});
 });
