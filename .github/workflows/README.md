@@ -6,7 +6,7 @@ GitHub Actions automation for continuous integration, verifiable Chrome MV3 rele
 
 ## Interface
 
-- `ci.yml` (`name: CI`) — Triggered on `push` to `main` and all `pull_request` events:
+- `ci.yml` (`name: CI`) — Triggered on `push` to `main` and all `pull_request` events; all 16 action steps across `actions/checkout`, `oven-sh/setup-bun`, `actions/cache`, and `actions/setup-node` are pinned to immutable 40-character commit SHAs with trailing version comments:
   - `biome-check` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run check` (`biome check .`).
   - `typecheck` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run lint` (`tsc --noEmit`).
   - `test` — Installs dependencies with `bun install --frozen-lockfile` and runs `bun run test` (`bun test tests/unit src`).
@@ -25,7 +25,7 @@ GitHub Actions automation for continuous integration, verifiable Chrome MV3 rele
 ## Invariants
 
 - **Least-Privilege Permissions:** Both workflows default to `permissions: contents: read`; elevated `contents: write`, `id-token: write`, and `attestations: write` permissions are scoped exclusively to `release.yml:publish-release`, which is skipped on `workflow_dispatch` dry runs.
-- **Immutable Release Action Pinning:** Every `uses:` entry in `release.yml` is pinned to a 40-character commit SHA with a matching version comment and kept current via weekly Dependabot `github-actions` pull requests configured in `.github/dependabot.yml`.
+- **Immutable Workflow Action Pinning:** Every `uses:` entry in `ci.yml` and `release.yml` is pinned to a 40-character commit SHA with a matching trailing version comment and kept current via weekly Dependabot `github-actions` pull requests configured in `.github/dependabot.yml`.
 - **Reproducible Installs:** Every job installs dependencies using `bun install --frozen-lockfile`.
 - **Release Version Parity:** `release.yml` fails the build unless `package.json:version` is valid semver and matches generated `dist/manifest.json:version`; on `v*` tag pushes, the git tag (`v<version>`), `package.json:version`, and `dist/manifest.json:version` must all match exactly.
 - **Concurrency Safety:** `ci.yml` cancels superseded in-progress pull request runs; `release.yml` sets `cancel-in-progress: false` so release jobs complete atomically.
