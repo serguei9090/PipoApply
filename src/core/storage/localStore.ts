@@ -638,13 +638,27 @@ export function createMemoryStorageBackend(
 	};
 }
 
+function hasChromeLocalStorage(): boolean {
+	return (
+		typeof chrome !== "undefined" &&
+		typeof chrome.storage?.local?.get === "function" &&
+		typeof chrome.storage?.local?.set === "function" &&
+		typeof chrome.storage?.local?.remove === "function" &&
+		typeof chrome.storage?.local?.clear === "function"
+	);
+}
+
 function getDefaultBackend(): StorageBackend {
-	if (typeof chrome !== "undefined" && chrome.storage?.local) {
+	if (hasChromeLocalStorage()) {
+		const fallback = createMemoryStorageBackend();
 		return {
-			get: (keys) => chrome.storage.local.get(keys),
-			set: (items) => chrome.storage.local.set(items),
-			remove: (keys) => chrome.storage.local.remove(keys),
-			clear: () => chrome.storage.local.clear(),
+			get: (keys) =>
+				hasChromeLocalStorage() ? chrome.storage.local.get(keys) : fallback.get(keys),
+			set: (items) =>
+				hasChromeLocalStorage() ? chrome.storage.local.set(items) : fallback.set(items),
+			remove: (keys) =>
+				hasChromeLocalStorage() ? chrome.storage.local.remove(keys) : fallback.remove(keys),
+			clear: () => (hasChromeLocalStorage() ? chrome.storage.local.clear() : fallback.clear()),
 		};
 	}
 	return createMemoryStorageBackend();
