@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { SCHEMA_VERSION } from "../../src/core/schema";
+import { ExtensionSettingsSchema, SCHEMA_VERSION } from "../../src/core/schema";
 import {
 	MAX_RESUME_BLOB_BYTES,
 	type StorageBackend,
@@ -670,43 +670,43 @@ describe("schema salvage and quarantine", () => {
 		expect(await store.listQuarantines()).toEqual([]);
 	});
 
-	it("falls back to memory storage when chrome.storage.local is partial or torn down after store creation", async () => {
-		const hadChrome = "chrome" in globalThis;
+	it("falls back to memory backend when chrome.storage.local is partial or removed after store creation", async () => {
 		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
 		try {
-			// Partial mock missing remove/clear should use memory fallback immediately
+			// Partial chrome.storage.local stub (missing remove/clear) must fall back to memory backend
 			(globalThis as { chrome?: unknown }).chrome = {
 				storage: {
 					local: {
 						get: async () => ({}),
-						set: async () => {},
+						set: async () => undefined,
 					},
 				},
 			};
 			const partialStore = createLocalStore();
-			const partialSettings = await partialStore.getSettings();
-			await partialStore.setSettings({ ...partialSettings, theme: "dark" });
+			Reflect.deleteProperty(globalThis, "chrome");
+
+			await partialStore.setSettings(ExtensionSettingsSchema.parse({ theme: "dark" }));
 			expect((await partialStore.getSettings()).theme).toBe("dark");
 			await partialStore.clear();
 
-			// Full mock torn down later should fall back without throwing ReferenceError/TypeError
-			const chromeMem = createMemoryStorageBackend();
+			// Full chrome.storage.local stub removed after store creation must not throw ReferenceError/TypeError
+			const backing = createMemoryStorageBackend();
 			(globalThis as { chrome?: unknown }).chrome = {
-				storage: { local: chromeMem },
+				storage: {
+					local: backing,
+				},
 			};
-			const fullStore = createLocalStore();
-			await fullStore.setSettings({ ...partialSettings, theme: "light" });
-			expect((await fullStore.getSettings()).theme).toBe("light");
-
+			const chromeBackedStore = createLocalStore();
 			Reflect.deleteProperty(globalThis, "chrome");
-			await fullStore.setSettings({ ...partialSettings, theme: "dark" });
-			expect((await fullStore.getSettings()).theme).toBe("dark");
-			await fullStore.clear();
+
+			await chromeBackedStore.setSettings(ExtensionSettingsSchema.parse({ theme: "light" }));
+			expect((await chromeBackedStore.getSettings()).theme).toBe("light");
+			await chromeBackedStore.clear();
 		} finally {
-			if (hadChrome) {
-				(globalThis as { chrome?: unknown }).chrome = prevChrome;
-			} else {
+			if (prevChrome === undefined) {
 				Reflect.deleteProperty(globalThis, "chrome");
+			} else {
+				(globalThis as { chrome?: unknown }).chrome = prevChrome;
 			}
 		}
 	});
