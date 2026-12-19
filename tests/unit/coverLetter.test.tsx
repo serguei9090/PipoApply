@@ -13,7 +13,9 @@ import {
 	CandidateProfileSchema,
 	type DetectedField,
 	DetectedFieldSchema,
+	ExtensionSettingsSchema,
 } from "@/core/schema";
+import { localStore } from "@/core/storage";
 import { decodeBase64ChunksToBytes } from "@/core/storage/blobVault";
 import { Window } from "happy-dom";
 
@@ -317,7 +319,11 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 	}
 
 	afterEach(async () => {
+		if (win) {
+			win.dispatchEvent(new win.Event("pagehide"));
+		}
 		await new Promise((resolve) => setTimeout(resolve, 25));
+		await localStore.clear();
 		if (win) {
 			await win.close();
 			win = null;
@@ -376,6 +382,7 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 			},
 		};
 
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
 		const { initContentScript } = await import("@/entrypoints/content");
 		initContentScript();
 

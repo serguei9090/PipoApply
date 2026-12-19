@@ -623,6 +623,7 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 				},
 			});
 
+			await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
 			const { initContentScript } = await import("../../src/entrypoints/content");
 			initContentScript();
 			expect(messageListener).not.toBeNull();
