@@ -5,7 +5,7 @@ import {
 	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
-import { getDefaultCanonicalAliases } from "./adapterUtils";
+import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -84,15 +84,18 @@ export const greenhouseAdapter: AtsAdapter = {
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		const idKey = GREENHOUSE_ID_MAP[field.id.toLowerCase()];
-		if (idKey && (idKey !== "resumeFile" || field.kind === "file")) return idKey;
+		const idKey = validateCanonicalKeyForField(
+			GREENHOUSE_ID_MAP[field.id.toLowerCase()] ?? null,
+			field,
+		);
+		if (idKey) return idKey;
 
 		const nameClean = field.name
 			.replace(/^job_application\[/, "")
 			.replace(/\]$/, "")
 			.toLowerCase();
-		const nameKey = GREENHOUSE_ID_MAP[nameClean];
-		if (nameKey && (nameKey !== "resumeFile" || field.kind === "file")) return nameKey;
+		const nameKey = validateCanonicalKeyForField(GREENHOUSE_ID_MAP[nameClean] ?? null, field);
+		if (nameKey) return nameKey;
 
 		return resolveGenericCanonicalKey(field);
 	},

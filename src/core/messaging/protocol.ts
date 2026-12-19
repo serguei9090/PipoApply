@@ -145,6 +145,7 @@ export const UndoDictionaryBatchMessageSchema = z.object({
 
 export const LogApplicationMessageSchema = z.object({
 	type: z.literal("LOG_APPLICATION"),
+	tabId: z.number().int().optional(),
 	url: z.string(),
 	company: z.string().default(""),
 	role: z.string().default(""),
@@ -158,6 +159,7 @@ export const LogApplicationMessageSchema = z.object({
 
 export const UpdateApplicationStatusMessageSchema = z.object({
 	type: z.literal("UPDATE_APPLICATION_STATUS"),
+	tabId: z.number().int().optional(),
 	entryId: z.string().optional(),
 	url: z.string().optional(),
 	status: ApplicationStatusSchema,
@@ -260,6 +262,11 @@ export const QueueMarkSubmittedMessageSchema = z.object({
 	itemId: z.string().min(1),
 });
 
+export const QueueOpenItemTabMessageSchema = z.object({
+	type: z.literal("QUEUE_OPEN_ITEM_TAB"),
+	itemId: z.string().min(1),
+});
+
 export const QueueGetStateMessageSchema = z.object({
 	type: z.literal("QUEUE_GET_STATE"),
 });
@@ -316,6 +323,11 @@ export const AggregatorRefreshMessageSchema = z.object({
 	force: z.boolean().default(false),
 });
 
+export const AggregatorRescoreMessageSchema = z.object({
+	type: z.literal("AGGREGATOR_RESCORE"),
+	force: z.boolean().default(false),
+});
+
 export const ShowStatusNoticeMessageSchema = z.object({
 	type: z.literal("SHOW_STATUS_NOTICE"),
 	message: z.string().min(1),
@@ -360,6 +372,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	QueueRetryItemMessageSchema,
 	QueueSkipItemMessageSchema,
 	QueueMarkSubmittedMessageSchema,
+	QueueOpenItemTabMessageSchema,
 	QueueGetStateMessageSchema,
 	FillSingleFieldMessageSchema,
 	ReadFieldValueMessageSchema,
@@ -369,6 +382,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	RegisterCustomOriginScriptMessageSchema,
 	UnregisterCustomOriginScriptMessageSchema,
 	AggregatorRefreshMessageSchema,
+	AggregatorRescoreMessageSchema,
 	ShowStatusNoticeMessageSchema,
 	SyncTabGateStateMessageSchema,
 ]);
@@ -400,6 +414,7 @@ export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
 export type QueueRetryItemMessage = z.infer<typeof QueueRetryItemMessageSchema>;
 export type QueueSkipItemMessage = z.infer<typeof QueueSkipItemMessageSchema>;
 export type QueueMarkSubmittedMessage = z.infer<typeof QueueMarkSubmittedMessageSchema>;
+export type QueueOpenItemTabMessage = z.infer<typeof QueueOpenItemTabMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
 export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
 export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessageSchema>;
@@ -412,6 +427,7 @@ export type UnregisterCustomOriginScriptMessage = z.infer<
 	typeof UnregisterCustomOriginScriptMessageSchema
 >;
 export type AggregatorRefreshMessage = z.infer<typeof AggregatorRefreshMessageSchema>;
+export type AggregatorRescoreMessage = z.infer<typeof AggregatorRescoreMessageSchema>;
 export type ShowStatusNoticeMessage = z.infer<typeof ShowStatusNoticeMessageSchema>;
 export type SyncTabGateStateMessage = z.infer<typeof SyncTabGateStateMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

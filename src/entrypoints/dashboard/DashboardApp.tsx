@@ -11,7 +11,7 @@ import {
 	User,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { applyDocumentTheme } from "../../components/common";
+import { applyDocumentTheme, subscribeToSystemTheme } from "../../components/common";
 import { Button, Modal } from "../../components/ui";
 import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
@@ -147,6 +147,12 @@ export function DashboardApp() {
 		};
 	}, [loadAll, loadQuarantines]);
 
+	const themeMode = settings?.theme;
+	useEffect(() => {
+		if (!themeMode) return;
+		return subscribeToSystemTheme(themeMode);
+	}, [themeMode]);
+
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const onHashChange = () => {
@@ -253,7 +259,13 @@ export function DashboardApp() {
 							<ProfileStrengthCard
 								profile={profile}
 								strengthOverride={profileStrength}
-								onNavigate={(section) => handleSelectSection(section)}
+								onNavigate={(section, sectionId) => {
+									if (section === "profile" && sectionId) {
+										profileFormRef.current?.focusSection(sectionId);
+										return;
+									}
+									handleSelectSection(section);
+								}}
 							/>
 						) : null}
 						<ProfileForm
@@ -333,7 +345,13 @@ export function DashboardApp() {
 
 			<main className="flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-6">
 				<div
-					className={`mx-auto ${activeSection === "history" ? "max-w-[1200px]" : "max-w-[1040px]"}`}
+					className={`mx-auto ${
+						activeSection === "discovery"
+							? "max-w-[1280px]"
+							: activeSection === "history"
+								? "max-w-[1200px]"
+								: "max-w-[1040px]"
+					}`}
 				>
 					{activeSection !== "settings" ? (
 						<QuarantineBanner

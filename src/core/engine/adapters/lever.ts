@@ -5,7 +5,7 @@ import {
 	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
-import { getDefaultCanonicalAliases } from "./adapterUtils";
+import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -86,7 +86,10 @@ export const leverAdapter: AtsAdapter = {
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		const mapped = LEVER_NAME_MAP[field.name.toLowerCase()];
+		const mapped = validateCanonicalKeyForField(
+			LEVER_NAME_MAP[field.name.toLowerCase()] ?? null,
+			field,
+		);
 		if (mapped) return mapped;
 
 		return resolveGenericCanonicalKey(field);

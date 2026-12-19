@@ -669,8 +669,13 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 			win.dispatchEvent(new win.Event("pagehide"));
 			await new Promise((r) => setTimeout(r, 25));
 		} finally {
-			await localStore.clear();
-			Object.assign(globalThis, prevGlobals);
+			for (const [key, value] of Object.entries(prevGlobals)) {
+				if (value === undefined) {
+					delete (globalThis as Record<string, unknown>)[key];
+				} else {
+					(globalThis as Record<string, unknown>)[key] = value;
+				}
+			}
 			await localStore.clear();
 		}
 	});

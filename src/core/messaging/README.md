@@ -26,6 +26,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:ReadFieldValueMessageSchema` / `ReadFieldValueMessage` (`READ_FIELD_VALUE`)
   - `protocol.ts:ConfirmFieldReviewMessageSchema` / `ConfirmFieldReviewMessage` (`CONFIRM_FIELD_REVIEW`)
   - `protocol.ts:AggregatorRefreshMessageSchema` / `AggregatorRefreshMessage` (`AGGREGATOR_REFRESH`)
+  - `protocol.ts:AggregatorRescoreMessageSchema` / `AggregatorRescoreMessage` (`AGGREGATOR_RESCORE`)
   - `protocol.ts:ShowStatusNoticeMessageSchema` / `ShowStatusNoticeMessage` (`SHOW_STATUS_NOTICE`)
   - `protocol.ts:SyncTabGateStateMessageSchema` / `SyncTabGateStateMessage` (`SYNC_TAB_GATE_STATE`)
 - **Resume & Data Persistence**
@@ -34,8 +35,8 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:SaveDictionaryEntryMessageSchema` / `SaveDictionaryEntryMessage` (`SAVE_DICTIONARY_ENTRY`)
   - `protocol.ts:DictionaryBatchItemSchema` / `DictionaryBatchItem`, `protocol.ts:SaveDictionaryBatchMessageSchema` / `SaveDictionaryBatchMessage` (`SAVE_DICTIONARY_BATCH`)
   - `protocol.ts:DictionaryBatchUndoItemSchema` / `DictionaryBatchUndoItem`, `protocol.ts:UndoDictionaryBatchMessageSchema` / `UndoDictionaryBatchMessage` (`UNDO_DICTIONARY_BATCH`)
-  - `protocol.ts:LogApplicationMessageSchema` / `LogApplicationMessage` (`LOG_APPLICATION`) — includes optional `jobDescription` and `matchScore`
-  - `protocol.ts:UpdateApplicationStatusMessageSchema` / `UpdateApplicationStatusMessage` (`UPDATE_APPLICATION_STATUS`)
+  - `protocol.ts:LogApplicationMessageSchema` / `LogApplicationMessage` (`LOG_APPLICATION`) — includes optional `tabId`, `jobDescription`, and `matchScore`
+  - `protocol.ts:UpdateApplicationStatusMessageSchema` / `UpdateApplicationStatusMessage` (`UPDATE_APPLICATION_STATUS`) — includes optional `tabId`
   - `protocol.ts:RegisterCustomOriginScriptMessageSchema` / `RegisterCustomOriginScriptMessage` (`REGISTER_CUSTOM_ORIGIN_SCRIPT`)
   - `protocol.ts:UnregisterCustomOriginScriptMessageSchema` / `UnregisterCustomOriginScriptMessage` (`UNREGISTER_CUSTOM_ORIGIN_SCRIPT`)
 - **AI Operations**
@@ -56,9 +57,10 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:QueueRetryItemMessageSchema` / `QueueRetryItemMessage` (`QUEUE_RETRY_ITEM`)
   - `protocol.ts:QueueSkipItemMessageSchema` / `QueueSkipItemMessage` (`QUEUE_SKIP_ITEM`)
   - `protocol.ts:QueueMarkSubmittedMessageSchema` / `QueueMarkSubmittedMessage` (`QUEUE_MARK_SUBMITTED`)
+  - `protocol.ts:QueueOpenItemTabMessageSchema` / `QueueOpenItemTabMessage` (`QUEUE_OPEN_ITEM_TAB`)
   - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
-  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 37 message schemas discriminated on `type`.
+  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 38 message schemas discriminated on `type`.
 - **Scan, Gate & Review Helpers (`scanHelpers.ts`)**
   - `scanHelpers.ts:GENERIC_SCAN_TITLES` — Canonical 9-entry set of generic ATS/page titles ignored during metadata merging.
   - `scanHelpers.ts:isGenericScanTitle` — Normalizes (`trim().toLowerCase()`) and checks whether a company or role string is generic.

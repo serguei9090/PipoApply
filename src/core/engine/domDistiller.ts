@@ -1339,7 +1339,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const currentValue = readFieldValue(el, { kind, doc });
 		const combinedText = `${label} ${name} ${id}`;
 		const isEeo = EEO_PATTERN.test(combinedText);
-		const isOpenEnded = !isEeo && (kind === "textarea" || OPEN_ENDED_PATTERN.test(label));
+		const isOpenEnded = kind === "textarea" || (!isEeo && OPEN_ENDED_PATTERN.test(label));
 
 		counter += 1;
 		fields.push({

@@ -6,7 +6,13 @@ import {
 	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
-import { formatTenantName, getDefaultCanonicalAliases, slugifyCompany } from "./adapterUtils";
+import {
+	formatTenantName,
+	getDefaultCanonicalAliases,
+	hasNonApplicantModifier,
+	slugifyCompany,
+	validateCanonicalKeyForField,
+} from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type {
@@ -255,6 +261,11 @@ export function resolveWorkdayAutomationId(
 	const raw = automationId.trim();
 	if (!raw) return null;
 
+	// Guard against non-applicant prefixes (reference, emergency, referrer) and salutation prefixes (personalInfo--title)
+	if (hasNonApplicantModifier(raw) || (parentContext && hasNonApplicantModifier(parentContext))) {
+		return null;
+	}
+
 	const rawSection =
 		detectRepeaterSection(raw) ?? (parentContext ? detectRepeaterSection(parentContext) : null);
 
@@ -451,12 +462,12 @@ export const workdayAdapter: AtsAdapter = {
 			if (detectRepeaterSection(candidate)) {
 				const resolved = resolveWorkdayAutomationId(candidate);
 				if (resolved) {
-					if (resolved === "resumeFile" && field.kind !== "file") continue;
 					if (resolved === "noticePeriod" && isSplitDateSection) continue;
 					if (resolved === "location" && isEducationRepeater) {
 						return null;
 					}
-					return resolved;
+					const validated = validateCanonicalKeyForField(resolved, field);
+					if (validated) return validated;
 				}
 			}
 		}
@@ -470,12 +481,12 @@ export const workdayAdapter: AtsAdapter = {
 		for (const candidate of directCandidates) {
 			const resolved = resolveWorkdayAutomationId(candidate, sectionHint);
 			if (resolved) {
-				if (resolved === "resumeFile" && field.kind !== "file") continue;
 				if (resolved === "noticePeriod" && isSplitDateSection) continue;
 				if (resolved === "location" && isEducationRepeater) {
 					return null;
 				}
-				return resolved;
+				const validated = validateCanonicalKeyForField(resolved, field);
+				if (validated) return validated;
 			}
 		}
 
@@ -487,7 +498,8 @@ export const workdayAdapter: AtsAdapter = {
 		) {
 			for (const ancestorToken of ancestor.tokens) {
 				if (resolveWorkdayAutomationId(ancestorToken, sectionHint) === "skills") {
-					return "skills";
+					const validated = validateCanonicalKeyForField("skills", field);
+					if (validated) return validated;
 				}
 			}
 		}
@@ -497,7 +509,10 @@ export const workdayAdapter: AtsAdapter = {
 		const isDateSectionControl = field.kind === "date" || isSplitDateSection;
 		if (isDateSectionControl) {
 			for (const ancestorToken of ancestor.tokens) {
-				const resolved = resolveWorkdayAutomationId(ancestorToken, sectionHint);
+				const resolved = validateCanonicalKeyForField(
+					resolveWorkdayAutomationId(ancestorToken, sectionHint),
+					field,
+				);
 				if (resolved) return resolved;
 			}
 
@@ -507,16 +522,22 @@ export const workdayAdapter: AtsAdapter = {
 				!isSplitDateSection &&
 				/\b((?:earliest|available)\s+start\s+date|availab|notice)\b/i.test(labelText)
 			) {
-				return "noticePeriod";
+				return validateCanonicalKeyForField("noticePeriod", field);
 			}
 
 			if (ancestor.section === "workExperience") {
-				if (/\b(start\s*date|from)\b/i.test(labelText)) return "experienceStartDate";
-				if (/\b(end\s*date|to)\b/i.test(labelText)) return "experienceEndDate";
+				if (/\b(start\s*date|from)\b/i.test(labelText)) {
+					return validateCanonicalKeyForField("experienceStartDate", field);
+				}
+				if (/\b(end\s*date|to)\b/i.test(labelText)) {
+					return validateCanonicalKeyForField("experienceEndDate", field);
+				}
 			} else if (ancestor.section === "education") {
-				if (/\b(start\s*date|from|first\s*year)\b/i.test(labelText)) return "educationStartDate";
+				if (/\b(start\s*date|from|first\s*year)\b/i.test(labelText)) {
+					return validateCanonicalKeyForField("educationStartDate", field);
+				}
 				if (/\b(end\s*date|to|graduation|last\s*year)\b/i.test(labelText)) {
-					return "educationEndDate";
+					return validateCanonicalKeyForField("educationEndDate", field);
 				}
 			}
 

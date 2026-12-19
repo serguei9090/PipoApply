@@ -5,7 +5,7 @@ import {
 	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
-import { getDefaultCanonicalAliases } from "./adapterUtils";
+import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -69,10 +69,16 @@ export const ashbyAdapter: AtsAdapter = {
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		const byId = ASHBY_SYSTEM_MAP[field.id.toLowerCase()];
+		const byId = validateCanonicalKeyForField(
+			ASHBY_SYSTEM_MAP[field.id.toLowerCase()] ?? null,
+			field,
+		);
 		if (byId) return byId;
 
-		const byName = ASHBY_SYSTEM_MAP[field.name.toLowerCase()];
+		const byName = validateCanonicalKeyForField(
+			ASHBY_SYSTEM_MAP[field.name.toLowerCase()] ?? null,
+			field,
+		);
 		if (byName) return byName;
 
 		return resolveGenericCanonicalKey(field);

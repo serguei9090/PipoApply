@@ -11,8 +11,8 @@ export interface ChipRemoveButtonProps
 }
 
 const TONE_CLASSES: Record<ChipRemoveButtonTone, string> = {
-	neutral: "text-ink-muted hover:bg-subtle hover:text-ink",
-	danger: "text-ink-muted hover:bg-subtle hover:text-danger",
+	neutral: "text-ink-muted hover:bg-border-strong/50 hover:text-ink",
+	danger: "text-ink-muted hover:bg-[var(--color-danger-soft)] hover:text-[var(--color-danger)]",
 };
 
 export function ChipRemoveButton({
