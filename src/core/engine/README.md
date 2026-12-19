@@ -40,7 +40,7 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
 - **Deep-DOM & Shadow Piercing (`domUtils.ts`)**
   - `domUtils.ts:SHADOW_SELECTOR_DELIMITER`, `MAX_SHADOW_DOM_DEPTH`, `queryDeepSelector(root, selector, maxDepth?)`, `queryDeepSelectorAll(root, selector, maxDepth?)`, `buildDeepSelector(el, doc, maxDepth?)` — Bounded open Shadow DOM traversal and `>>>`-delimited shadow-piercing selector generation/resolution.
 - **Review Attention, Highlights, Undo, JD Scoring & Cover Letter PDF (`attention.ts`, `fieldHighlights.ts`, `fillUndo.ts`, `jdScorer.ts`, `coverLetterPdf.ts`)**
-  - `attention.ts:REVIEW_CONFIDENCE_THRESHOLD`, `FieldReviewMetadata`, `AttentionSummary`, `isUncertainMatch`, `isFieldNeedingReview`, `isMissingRequiredField`, `isFieldNeedingAttention`, `getAttentionSummary`, `getFieldMetadataKey`, `applyFieldMetadata`.
+  - `attention.ts:REVIEW_CONFIDENCE_THRESHOLD`, `FieldReviewMetadata` (including optional `needsManual` and `attentionReason` for manual-action / framework-reverted fields), `AttentionSummary`, `isUncertainMatch`, `isFieldNeedingReview`, `isMissingRequiredField`, `isFieldNeedingAttention`, `getAttentionSummary`, `getFieldMetadataKey`, `applyFieldMetadata`.
   - `fieldHighlights.ts:FIELD_HIGHLIGHT_STYLE_ID`, `FIELD_HIGHLIGHT_ATTR`, `FieldHighlightStatus`, `ApplyFieldHighlightsOptions`, `resolveHighlightTarget`, `setFieldHighlight`, `applyFieldHighlights`, `clearFieldHighlightForElement`, `clearFieldHighlights`.
   - `fillUndo.ts:FieldUndoSnapshot`, `UndoFillResult`, `captureFieldSnapshot`, `undoFillRun`.
   - `jdScorer.ts:MatchScoreBand`, `PreparedResumeIndex`, `ResumeMatchResult`, `ScoreableResumeVariant`, `getMatchScoreBand`, `extractJobKeywords`, `prepareResumeIndex`, `scorePreparedResumeAgainstJd`, `scoreResumeAgainstJd`.
@@ -62,6 +62,7 @@ Not re-exported by `index.ts`; import directly from the defining module:
 - **Non-Focus-Stealing:** `setNativeValue` and `fillCombobox` dispatch synthetic DOM events without calling `window.focus()`.
 - **Deterministic Precedence & File Swap Exemption:** Value resolution strictly follows `Dictionary (exact → alias → keyword)` before `Adapter Canonical Profile`, and respects existing field values unless `overwriteExisting` is `true` — except `field.kind === "file"`, which is exempt from `overwriteExisting` so resume/cover-letter variant swaps run via `replaceOrAttachFile` (skipping only when the same filename is already attached).
 - **Cancellable:** Both `fillForm` and `fillCombobox` honor `AbortSignal`, returning `cancelled: true` / `status: "cancelled"` promptly.
+- **Mutually Exclusive Post-Fill Attention & Manual-Reset Normalization:** `attention.ts:isFieldNeedingReview` (`filled && !needsManual && needsReview && reviewStatus !== "confirmed"`) and `attention.ts:isMissingRequiredField` (`required && (!filled || needsManual)`) are mutually exclusive via `needsManual`, so a field is never counted as both uncertain and missing required in `getAttentionSummary`. When `applyFieldMetadata` applies metadata with `needsManual: true`, it resets the field to `fillSource: "none"`, `matchTier: null`, `matchConfidence: null`, `needsReview: false`, and `reviewStatus: "none"`, while preserving `needsManual: true` and `attentionReason` (defaulting to `"needs_manual"`).
 
 ## Side Effects
 
