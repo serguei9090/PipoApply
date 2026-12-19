@@ -122,11 +122,15 @@ export {
 	readRadioGroupValue,
 } from "./domDistiller";
 export {
+	type DeepDomScanContext,
 	MAX_SHADOW_DOM_DEPTH,
 	SHADOW_SELECTOR_DELIMITER,
 	buildDeepSelector,
+	createDeepDomScanContext,
+	findElementByIdInRoot,
 	queryDeepSelector,
 	queryDeepSelectorAll,
+	querySelectorInRoots,
 } from "./domUtils";
 export {
 	type ApplyFieldHighlightsOptions,

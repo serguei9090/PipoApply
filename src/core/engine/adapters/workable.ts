@@ -1,5 +1,11 @@
 import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
 	BASE_ATS_FIELD_MAP,
 	formatTenantName,
 	getDefaultCanonicalAliases,
@@ -38,24 +44,31 @@ const WORKABLE_DOM_SELECTOR = [
 export const workableAdapter: AtsAdapter = {
 	platform: "workable",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(doc.querySelector(WORKABLE_DOM_SELECTOR));
+		return Boolean(
+			scanContext
+				? querySelectorInRoots(scanContext.roots, WORKABLE_DOM_SELECTOR)
+				: queryDeepSelector(doc, WORKABLE_DOM_SELECTOR),
+		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const companySlug = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
-			doc.querySelector('[data-ui="job-title"], h1')?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(ctx.roots, '[data-ui="job-title"], h1')?.textContent?.trim() ||
+			fallback.role;
 
 		const company =
-			doc
-				.querySelector('[data-ui="company-name"], [data-ui="overview-company"]')
-				?.textContent?.trim() ||
+			querySelectorInRoots(
+				ctx.roots,
+				'[data-ui="company-name"], [data-ui="overview-company"]',
+			)?.textContent?.trim() ||
 			(companySlug ? formatTenantName(companySlug) : "") ||
 			fallback.company;
 

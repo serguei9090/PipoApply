@@ -18,15 +18,21 @@ import type { AtsAdapter } from "./adapters/types";
 import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
 import {
+	type DeepDomScanContext,
+	MAX_SHADOW_DOM_DEPTH,
 	YESNO_GROUP_SELECTOR,
 	buildDeepSelector,
+	createDeepDomScanContext,
 	escapeCssIdent,
 	findElementByIdInRoot,
 	findLabelForInRoot,
+	getOpenShadowRoot,
+	getTreeRoot,
 	getWindow,
 	isElementVisible,
-	queryDeepSelectorAll,
-	queryNamedRadios,
+	queryNamedRadiosForElement,
+	querySelectorAllInRoots,
+	querySelectorInRoots,
 } from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
 
@@ -50,9 +56,14 @@ const EEO_PATTERN =
 const OPEN_ENDED_PATTERN =
 	/\b(why\s+(do\s+you|are\s+you|this)|tell\s+us|describe|cover\s+letter|additional\s+information|anything\s+else|motivation|project\s+you)\b/i;
 
-export function detectAdapter(url: string, doc: Document): AtsAdapter {
+export function detectAdapter(
+	url: string,
+	doc: Document,
+	scanContext?: DeepDomScanContext,
+): AtsAdapter {
+	const ctx = scanContext ?? createDeepDomScanContext(doc);
 	for (const adapter of ADAPTERS) {
-		if (adapter.matches(url, doc)) {
+		if (adapter.matches(url, doc, ctx)) {
 			return adapter;
 		}
 	}
@@ -105,10 +116,10 @@ function isInvisibleRecaptcha(el: Element): boolean {
 	return false;
 }
 
-function extractVisibleGateText(root: Element | null): string {
+function extractVisibleGateText(root: Element | null, maxDepth = MAX_SHADOW_DOM_DEPTH): string {
 	if (!root) return "";
 	const chunks: string[] = [];
-	const walk = (node: Node) => {
+	const walk = (node: Node, shadowDepth: number) => {
 		if (node.nodeType === 3) {
 			const text = node.textContent?.trim();
 			if (text) chunks.push(text);
@@ -123,11 +134,19 @@ function extractVisibleGateText(root: Element | null): string {
 		if (!isElementVisible(el, { checkAncestors: false })) {
 			return;
 		}
+		if (shadowDepth < maxDepth) {
+			const shadow = getOpenShadowRoot(el);
+			if (shadow) {
+				for (const child of Array.from(shadow.childNodes)) {
+					walk(child, shadowDepth + 1);
+				}
+			}
+		}
 		for (const child of Array.from(el.childNodes)) {
-			walk(child);
+			walk(child, shadowDepth);
 		}
 	};
-	walk(root);
+	walk(root, 0);
 	return chunks.join(" ");
 }
 
@@ -143,8 +162,9 @@ function isOtpLikeInput(el: Element): boolean {
 	return OTP_FIELD_HINT_RE.test(hint);
 }
 
-function hasVisibleApplicationFields(doc: Document): boolean {
-	const controls = queryDeepSelectorAll(doc, "input, textarea, select");
+function hasVisibleApplicationFields(doc: Document, scanContext?: DeepDomScanContext): boolean {
+	const roots = (scanContext ?? createDeepDomScanContext(doc)).roots;
+	const controls = querySelectorAllInRoots(roots, "input, textarea, select");
 	let nonOtpVisibleInputs = 0;
 
 	for (const el of controls) {
@@ -181,15 +201,19 @@ function hasVisibleApplicationFields(doc: Document): boolean {
 	return nonOtpVisibleInputs > 2;
 }
 
-export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
+export function detectCaptchaOrLoginWall(
+	doc: Document,
+	scanContext?: DeepDomScanContext,
+): GateDetectionResult {
+	const ctx = scanContext ?? createDeepDomScanContext(doc);
+	const { roots } = ctx;
 	const blockingReasons: string[] = [];
 	const advisoryReasons: string[] = [];
 
 	// reCAPTCHA detection (visible interactive = blocking; invisible / badge = advisory)
-	const recaptchaEls = Array.from(
-		doc.querySelectorAll(
-			'iframe[src*="recaptcha"], .g-recaptcha, [data-sitekey][class*="recaptcha"], .grecaptcha-badge',
-		),
+	const recaptchaEls = querySelectorAllInRoots(
+		roots,
+		'iframe[src*="recaptcha"], .g-recaptcha, [data-sitekey][class*="recaptcha"], .grecaptcha-badge',
 	);
 	let hasBlockingRecaptcha = false;
 	let hasAdvisoryRecaptcha = false;
@@ -207,7 +231,7 @@ export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
 	}
 
 	// hCaptcha detection
-	const hcaptchaEls = Array.from(doc.querySelectorAll('iframe[src*="hcaptcha"], .h-captcha'));
+	const hcaptchaEls = querySelectorAllInRoots(roots, 'iframe[src*="hcaptcha"], .h-captcha');
 	let hasBlockingHcaptcha = false;
 	let hasAdvisoryHcaptcha = false;
 	for (const el of hcaptchaEls) {
@@ -224,8 +248,9 @@ export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
 	}
 
 	// Cloudflare Turnstile detection
-	const turnstileWidgetEls = Array.from(
-		doc.querySelectorAll('iframe[src*="challenges.cloudflare.com"], .cf-turnstile'),
+	const turnstileWidgetEls = querySelectorAllInRoots(
+		roots,
+		'iframe[src*="challenges.cloudflare.com"], .cf-turnstile',
 	);
 	let hasBlockingTurnstile = false;
 	let hasAdvisoryTurnstile = false;
@@ -236,7 +261,7 @@ export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
 			hasBlockingTurnstile = true;
 		}
 	}
-	if (!hasBlockingTurnstile && doc.querySelector('input[name="cf-turnstile-response"]')) {
+	if (!hasBlockingTurnstile && querySelectorInRoots(roots, 'input[name="cf-turnstile-response"]')) {
 		hasAdvisoryTurnstile = true;
 	}
 	if (hasBlockingTurnstile) {
@@ -249,12 +274,12 @@ export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
 
 	// Login wall detection
 	let hasLoginWall = false;
-	const hasFileInput = Array.from(doc.querySelectorAll('input[type="file"]')).some(
+	const hasFileInput = querySelectorAllInRoots(roots, 'input[type="file"]').some(
 		(el) =>
 			!el.hasAttribute("disabled") &&
 			isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false }),
 	);
-	const hasVisiblePasswordInput = Array.from(doc.querySelectorAll('input[type="password"]')).some(
+	const hasVisiblePasswordInput = querySelectorAllInRoots(roots, 'input[type="password"]').some(
 		(el) => !el.hasAttribute("disabled") && isGateElementVisible(el),
 	);
 	const visibleText = extractVisibleGateText(doc.body);
@@ -264,15 +289,15 @@ export function detectCaptchaOrLoginWall(doc: Document): GateDetectionResult {
 			hasLoginWall = true;
 			blockingReasons.push("login_wall");
 		}
-	} else if (!hasFileInput && !hasVisibleApplicationFields(doc)) {
-		const visibleInputs = Array.from(
-			doc.querySelectorAll(
-				'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"])',
-			),
+	} else if (!hasFileInput && !hasVisibleApplicationFields(doc, ctx)) {
+		const visibleInputs = querySelectorAllInRoots(
+			roots,
+			'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"])',
 		).filter((el) => !el.hasAttribute("disabled") && isGateElementVisible(el));
 		const hasVisibleOtpInput = visibleInputs.some((el) => isOtpLikeInput(el));
-		const visibleActionEls = Array.from(
-			doc.querySelectorAll('button, a, [role="button"], input[type="submit"]'),
+		const visibleActionEls = querySelectorAllInRoots(
+			roots,
+			'button, a, [role="button"], input[type="submit"]',
 		).filter((el) => !el.hasAttribute("disabled") && isGateElementVisible(el));
 		const hasPasswordlessOtpWall =
 			hasVisibleOtpInput ||
@@ -323,7 +348,7 @@ interface DomScanIndex {
 	qaCounts: Map<string, number>;
 	labelForText: Map<string, string>;
 	labelForElement: Map<string, Element>;
-	radiosByName: Map<string, HTMLInputElement[]>;
+	radiosByName: Map<ParentNode, Map<string, HTMLInputElement[]>>;
 	hasStylesheets: boolean;
 }
 
@@ -332,68 +357,127 @@ const SKIPPED_LABEL_CONTROL_TAGS = new Set(["INPUT", "SELECT", "TEXTAREA", "BUTT
 const DOM_INDEX_SELECTOR =
 	'[id], [name], [data-testid], [data-qa], label[for], input[type="radio"][name], style, link[rel="stylesheet"]';
 
-function buildDomScanIndex(doc: Document): DomScanIndex {
+const SHADOW_DOM_INDEX_SELECTOR = 'input[type="radio"][name], style, link[rel="stylesheet"]';
+
+function indexRadioForRoot(
+	radiosByName: Map<ParentNode, Map<string, HTMLInputElement[]>>,
+	root: ParentNode,
+	name: string,
+	radio: HTMLInputElement,
+): void {
+	let rootRadios = radiosByName.get(root);
+	if (!rootRadios) {
+		rootRadios = new Map<string, HTMLInputElement[]>();
+		radiosByName.set(root, rootRadios);
+	}
+	const group = rootRadios.get(name);
+	if (group) {
+		group.push(radio);
+	} else {
+		rootRadios.set(name, [radio]);
+	}
+}
+
+function rootHasStyleSheets(root: ParentNode): boolean {
+	const rootWithSheets = root as ParentNode & {
+		styleSheets?: StyleSheetList;
+		adoptedStyleSheets?: readonly unknown[];
+	};
+	if (rootWithSheets.styleSheets && rootWithSheets.styleSheets.length > 0) {
+		return true;
+	}
+	if (rootWithSheets.adoptedStyleSheets && rootWithSheets.adoptedStyleSheets.length > 0) {
+		return true;
+	}
+	return false;
+}
+
+function buildDomScanIndex(doc: Document, scanContext?: DeepDomScanContext): DomScanIndex {
 	const idCounts = new Map<string, number>();
 	const tagNameCounts = new Map<string, number>();
 	const testIdCounts = new Map<string, number>();
 	const qaCounts = new Map<string, number>();
 	const labelForText = new Map<string, string>();
 	const labelForElement = new Map<string, Element>();
-	const radiosByName = new Map<string, HTMLInputElement[]>();
+	const radiosByName = new Map<ParentNode, Map<string, HTMLInputElement[]>>();
 	let hasStylesheets = false;
 
-	const indexedElements = doc.querySelectorAll(DOM_INDEX_SELECTOR);
-	for (let i = 0; i < indexedElements.length; i += 1) {
-		const el = indexedElements[i];
-		if (!el) continue;
+	const roots = (scanContext ?? createDeepDomScanContext(doc)).roots;
+	const visitedRoots = new Set<ParentNode>();
 
-		const tag = el.tagName.toLowerCase();
-		if (
-			tag === "style" ||
-			(tag === "link" && el.getAttribute("rel")?.toLowerCase() === "stylesheet")
-		) {
+	for (const currentRoot of roots) {
+		if (visitedRoots.has(currentRoot)) continue;
+		visitedRoots.add(currentRoot);
+
+		if (!hasStylesheets && rootHasStyleSheets(currentRoot)) {
 			hasStylesheets = true;
 		}
-		const id = el.getAttribute("id");
-		if (id) {
-			idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+
+		const isDocRoot = currentRoot === doc;
+		let indexedElements: ArrayLike<Element>;
+		try {
+			indexedElements = currentRoot.querySelectorAll(
+				isDocRoot ? DOM_INDEX_SELECTOR : SHADOW_DOM_INDEX_SELECTOR,
+			);
+		} catch {
+			continue;
 		}
 
-		const name = el.getAttribute("name");
-		if (name) {
-			const key = `${tag}\0${name}`;
-			tagNameCounts.set(key, (tagNameCounts.get(key) ?? 0) + 1);
-		}
+		for (let i = 0; i < indexedElements.length; i += 1) {
+			const el = indexedElements[i];
+			if (!el) continue;
 
-		const testId = el.getAttribute("data-testid");
-		if (testId) {
-			testIdCounts.set(testId, (testIdCounts.get(testId) ?? 0) + 1);
-		}
-
-		const qa = el.getAttribute("data-qa");
-		if (qa) {
-			qaCounts.set(qa, (qaCounts.get(qa) ?? 0) + 1);
-		}
-
-		if (tag === "label") {
-			const forAttr = el.getAttribute("for");
-			if (forAttr) {
-				if (!labelForElement.has(forAttr)) {
-					labelForElement.set(forAttr, el);
-				}
-				if (!labelForText.has(forAttr)) {
-					const text = el.textContent?.trim();
-					if (text) {
-						labelForText.set(forAttr, text);
-					}
-				}
+			const tag = el.tagName.toLowerCase();
+			if (
+				tag === "style" ||
+				(tag === "link" && el.getAttribute("rel")?.toLowerCase() === "stylesheet")
+			) {
+				hasStylesheets = true;
 			}
-		} else if (tag === "input" && name && el.getAttribute("type")?.toLowerCase() === "radio") {
-			const group = radiosByName.get(name);
-			if (group) {
-				group.push(el as HTMLInputElement);
-			} else {
-				radiosByName.set(name, [el as HTMLInputElement]);
+
+			if (isDocRoot) {
+				const id = el.getAttribute("id");
+				if (id) {
+					idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+				}
+
+				const name = el.getAttribute("name");
+				if (name) {
+					const key = `${tag}\0${name}`;
+					tagNameCounts.set(key, (tagNameCounts.get(key) ?? 0) + 1);
+				}
+
+				const testId = el.getAttribute("data-testid");
+				if (testId) {
+					testIdCounts.set(testId, (testIdCounts.get(testId) ?? 0) + 1);
+				}
+
+				const qa = el.getAttribute("data-qa");
+				if (qa) {
+					qaCounts.set(qa, (qaCounts.get(qa) ?? 0) + 1);
+				}
+
+				if (tag === "label") {
+					const forAttr = el.getAttribute("for");
+					if (forAttr) {
+						if (!labelForElement.has(forAttr)) {
+							labelForElement.set(forAttr, el);
+						}
+						if (!labelForText.has(forAttr)) {
+							const text = el.textContent?.trim();
+							if (text) {
+								labelForText.set(forAttr, text);
+							}
+						}
+					}
+				} else if (tag === "input" && name && el.getAttribute("type")?.toLowerCase() === "radio") {
+					indexRadioForRoot(radiosByName, currentRoot, name, el as HTMLInputElement);
+				}
+			} else if (tag === "input" && el.getAttribute("type")?.toLowerCase() === "radio") {
+				const name = el.getAttribute("name");
+				if (name) {
+					indexRadioForRoot(radiosByName, currentRoot, name, el as HTMLInputElement);
+				}
 			}
 		}
 	}
@@ -895,12 +979,11 @@ function readRadioGroupValueInternal(
 
 	const radioEl = el as HTMLInputElement;
 	const groupName = el.getAttribute("name") ?? "";
+	const treeRoot = getTreeRoot(el, doc);
 	const radios = groupName
 		? index
-			? (index.radiosByName.get(groupName) ?? [radioEl])
-			: doc
-				? queryNamedRadios(doc, groupName)
-				: [radioEl]
+			? (index.radiosByName.get(treeRoot)?.get(groupName) ?? [radioEl])
+			: queryNamedRadiosForElement(el, groupName, doc)
 		: [radioEl];
 	const checked = radios.find((r) => r.checked);
 	if (!checked) return "";
@@ -1104,15 +1187,16 @@ export const FORM_CONTROL_SELECTOR =
 	'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select, [role="combobox"], [role="checkbox"], [role="radiogroup"], button[aria-haspopup="listbox"]';
 
 export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSummary {
-	const adapter = detectAdapter(url, doc);
-	const metadata = adapter.extractMetadata(url, doc);
-	const gate = detectCaptchaOrLoginWall(doc);
+	const scanContext = createDeepDomScanContext(doc);
+	const adapter = detectAdapter(url, doc, scanContext);
+	const metadata = adapter.extractMetadata(url, doc, scanContext);
+	const gate = detectCaptchaOrLoginWall(doc, scanContext);
 
-	const rawControls = queryDeepSelectorAll(doc, FORM_CONTROL_SELECTOR);
-	const index = buildDomScanIndex(doc);
+	const rawControls = querySelectorAllInRoots(scanContext.roots, FORM_CONTROL_SELECTOR);
+	const index = buildDomScanIndex(doc, scanContext);
 
 	const fields: DetectedField[] = [];
-	const seenRadioNames = new Set<string>();
+	const seenRadioNames = new Map<ParentNode, Set<string>>();
 	const seenElements = new Set<Element>();
 	let counter = 0;
 
@@ -1171,13 +1255,21 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			}
 
 			const groupName = el.getAttribute("name") ?? "";
-			if (groupName && seenRadioNames.has(groupName)) {
-				continue;
+			const treeRoot = getTreeRoot(el, doc);
+			if (groupName) {
+				let seenInRoot = seenRadioNames.get(treeRoot);
+				if (seenInRoot?.has(groupName)) {
+					continue;
+				}
+				if (!seenInRoot) {
+					seenInRoot = new Set<string>();
+					seenRadioNames.set(treeRoot, seenInRoot);
+				}
+				seenInRoot.add(groupName);
 			}
-			if (groupName) seenRadioNames.add(groupName);
 
 			const radios = groupName
-				? (index.radiosByName.get(groupName) ?? [el as HTMLInputElement])
+				? (index.radiosByName.get(treeRoot)?.get(groupName) ?? [el as HTMLInputElement])
 				: [el as HTMLInputElement];
 
 			const options = radios
