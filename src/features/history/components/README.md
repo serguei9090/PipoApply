@@ -12,9 +12,10 @@ Provides the Application History table view (with search, status filtering, matc
 ## Invariants
 - `DuplicateWarningBanner` returns `null` when `duplicate.matchType === "none"` or `duplicate.matchedEntry` is null.
 - `HistoryView` filters entries by both `statusFilter` (when not `"all"`) and case-insensitive substring match across `company`, `role`, `canonicalUrl`, `atsPlatform`, `notes`, and linked resume `variantName`.
-- Match-score badges render whenever `matchScore` is non-null, colored by `getMatchScoreBand` (`high` -> `"success"`, `medium` -> `"warning"`, `low` -> `"danger"`), and `Copy JD` is disabled when `jobDescription` is empty.
-- Updating an entry's status, linked resume, or notes refreshes its `updatedAt` ISO timestamp before persisting.
-- Deleting a history entry requires confirmation via `ConfirmDialog`.
+- Match-score badges render in a dedicated sortable `Match` column whenever `matchScore` is non-null, colored by `getMatchScoreBand` (`high` -> `"success"`, `medium` -> `"warning"`, `low` -> `"danger"`), and `Copy JD` is disabled when `jobDescription` is empty and resets its copied confirmation after 2 seconds.
+- Updating an entry's status, linked resume, or notes refreshes its `updatedAt` ISO timestamp before persisting, and storage or clipboard failures surface `variant="danger"` alert toasts without mutating state.
+- Switching rows or closing the drawer with unsaved note edits prompts via `ConfirmDialog`; deleting an entry requires confirmation via `ConfirmDialog` and closes the drawer directly if the deleted entry was selected.
+- Manual `Add Job` URLs are validated with `isSafeHttpUrl` (`http:`/`https:` only), and external `<a>` links render only for safe HTTP(S) URLs.
 
 ## Side Effects
 - Persists `HistoryStore` mutations (status updates, linked resume updates, notes saves, manual job creation, and deletions) via `localStore.setHistory` and propagates changes through `onHistoryChange`.
