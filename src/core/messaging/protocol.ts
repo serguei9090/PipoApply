@@ -145,6 +145,7 @@ export const UndoDictionaryBatchMessageSchema = z.object({
 
 export const LogApplicationMessageSchema = z.object({
 	type: z.literal("LOG_APPLICATION"),
+	tabId: z.number().int().optional(),
 	url: z.string(),
 	company: z.string().default(""),
 	role: z.string().default(""),
@@ -158,6 +159,7 @@ export const LogApplicationMessageSchema = z.object({
 
 export const UpdateApplicationStatusMessageSchema = z.object({
 	type: z.literal("UPDATE_APPLICATION_STATUS"),
+	tabId: z.number().int().optional(),
 	entryId: z.string().optional(),
 	url: z.string().optional(),
 	status: ApplicationStatusSchema,
@@ -257,6 +259,11 @@ export const QueueSkipItemMessageSchema = z.object({
 
 export const QueueMarkSubmittedMessageSchema = z.object({
 	type: z.literal("QUEUE_MARK_SUBMITTED"),
+	itemId: z.string().min(1),
+});
+
+export const QueueOpenItemTabMessageSchema = z.object({
+	type: z.literal("QUEUE_OPEN_ITEM_TAB"),
 	itemId: z.string().min(1),
 });
 
@@ -360,6 +367,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	QueueRetryItemMessageSchema,
 	QueueSkipItemMessageSchema,
 	QueueMarkSubmittedMessageSchema,
+	QueueOpenItemTabMessageSchema,
 	QueueGetStateMessageSchema,
 	FillSingleFieldMessageSchema,
 	ReadFieldValueMessageSchema,
@@ -400,6 +408,7 @@ export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
 export type QueueRetryItemMessage = z.infer<typeof QueueRetryItemMessageSchema>;
 export type QueueSkipItemMessage = z.infer<typeof QueueSkipItemMessageSchema>;
 export type QueueMarkSubmittedMessage = z.infer<typeof QueueMarkSubmittedMessageSchema>;
+export type QueueOpenItemTabMessage = z.infer<typeof QueueOpenItemTabMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
 export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
 export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessageSchema>;

@@ -1386,12 +1386,14 @@ export function SidePanelApp() {
 		const message: PipoMessage = existingEntryId
 			? {
 					type: "UPDATE_APPLICATION_STATUS",
+					...(typeof tabId === "number" ? { tabId } : {}),
 					entryId: existingEntryId,
 					url: tabUrl,
 					status: "submitted",
 				}
 			: {
 					type: "LOG_APPLICATION",
+					...(typeof tabId === "number" ? { tabId } : {}),
 					url: tabUrl,
 					company: scan?.company ?? "",
 					role: scan?.role ?? "",

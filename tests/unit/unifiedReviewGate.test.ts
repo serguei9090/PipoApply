@@ -289,12 +289,13 @@ describe("Unified review-gate contract", () => {
 					fields: [],
 				},
 			}),
-			forwardFillFrame: async () => fillCompleteMsg,
+			forwardFillFrame: async () => ({ ok: true }),
 		});
 
 		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/42"]);
 		await orchestrator.startQueue();
 		await orchestrator.handleTabUpdated(100, { status: "complete" });
+		await orchestrator.handleFillComplete(fillCompleteMsg, 100);
 
 		const state = await orchestrator.getState();
 		expect(state.items[0]?.status).toBe("needs_user_check");
@@ -472,12 +473,13 @@ describe("Unified review-gate contract", () => {
 						fields: [],
 					},
 				}),
-				forwardFillFrame: async () => scenario.msg,
+				forwardFillFrame: async () => ({ ok: true }),
 			});
 
 			await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/1"]);
 			await orchestrator.startQueue();
 			await orchestrator.handleTabUpdated(100, { status: "complete" });
+			await orchestrator.handleFillComplete(scenario.msg, 100);
 
 			const state = await orchestrator.getState();
 			expect(state.items[0]?.status).toBe("needs_user_check");
@@ -532,7 +534,7 @@ describe("Unified review-gate contract", () => {
 					},
 				};
 			},
-			forwardFillFrame: async () => makeBaseFillComplete({ tabId: 201, filledCount: 2 }),
+			forwardFillFrame: async () => ({ ok: true }),
 		});
 
 		await orchestratorA.addUrls(["https://boards.greenhouse.io/acme/jobs/201"]);
@@ -542,6 +544,10 @@ describe("Unified review-gate contract", () => {
 
 		// Fire tabs.onUpdated("complete") BEFORE tabs.group resolves
 		await orchestratorA.handleTabUpdated(201, { status: "complete" });
+		await orchestratorA.handleFillComplete(
+			makeBaseFillComplete({ tabId: 201, filledCount: 2 }),
+			201,
+		);
 		expect(scanCallsA).toBe(1);
 
 		// Now resolve tabs.group and ensure groupId is stored without clobbering the filled status
@@ -593,13 +599,18 @@ describe("Unified review-gate contract", () => {
 					},
 				};
 			},
-			forwardFillFrame: async () => makeBaseFillComplete({ tabId: 302, filledCount: 1 }),
+			forwardFillFrame: async () => ({ ok: true }),
 		});
 
 		await orchestratorB.addUrls(["https://boards.greenhouse.io/acme/jobs/302"]);
 		const stateB = await orchestratorB.startQueue();
 		expect(scanCallsB).toBe(1);
-		expect(stateB.items[0]?.status).toBe("filled");
+		expect(stateB.items[0]?.status).toBe("filling");
+		await orchestratorB.handleFillComplete(
+			makeBaseFillComplete({ tabId: 302, filledCount: 1 }),
+			302,
+		);
+		expect((await orchestratorB.getState()).items[0]?.status).toBe("filled");
 	});
 
 	test("AI draft truncates to maxLength, sets needsReview + review highlight, and blocks Dictionary auto-save until confirmed", async () => {
