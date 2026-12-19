@@ -10,6 +10,19 @@ export const YESNO_GROUP_SELECTOR = '.ashby-application-form-input-yesno, [class
 export const SHADOW_SELECTOR_DELIMITER = " >>> ";
 export const MAX_SHADOW_DOM_DEPTH = 8;
 
+export interface DeepDomScanContext {
+	readonly roots: readonly ParentNode[];
+}
+
+export function createDeepDomScanContext(
+	root: ParentNode,
+	maxDepth = MAX_SHADOW_DOM_DEPTH,
+): DeepDomScanContext {
+	return {
+		roots: [root, ...collectOpenShadowRoots(root, maxDepth)],
+	};
+}
+
 export function getWindow(node: Node): Window & typeof globalThis {
 	return ((node as Document).defaultView ??
 		node.ownerDocument?.defaultView ??
@@ -184,6 +197,34 @@ function resolvePiercingSelectorFirst<T extends Element = Element>(
 	};
 
 	return walk(root, 0);
+}
+
+/**
+ * Queries the first element matching `selector` across a pre-collected list of roots
+ * (for example `[root, ...collectOpenShadowRoots(root)]`) without re-walking
+ * the DOM for open ShadowRoots.
+ */
+export function querySelectorInRoots<T extends Element = Element>(
+	roots: readonly ParentNode[],
+	selector: string,
+): T | null {
+	const trimmed = selector.trim();
+	if (!trimmed) return null;
+
+	const visitedRoots = new Set<ParentNode>();
+	for (const currentRoot of roots) {
+		if (visitedRoots.has(currentRoot)) continue;
+		visitedRoots.add(currentRoot);
+
+		try {
+			const match = currentRoot.querySelector<T>(trimmed);
+			if (match) return match;
+		} catch {
+			// Skip roots where selector matching fails
+		}
+	}
+
+	return null;
 }
 
 /**
@@ -459,6 +500,58 @@ export function findLabelForInRoot(el: Element, id: string, doc: Document): Elem
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Returns the owning tree root (`ShadowRoot` or `Document`) for `el`,
+ * falling back to `fallbackDoc` or `el.ownerDocument`.
+ */
+export function getTreeRoot(el: Element, fallbackDoc?: Document | null): ParentNode {
+	if (typeof el.getRootNode === "function") {
+		const root = el.getRootNode();
+		if (root && (root.nodeType === 9 || isShadowRootNode(root))) {
+			return root as Document | ShadowRoot;
+		}
+	}
+	return fallbackDoc ?? el.ownerDocument ?? el;
+}
+
+/**
+ * Queries named radio inputs strictly within a single tree root (`Document` or `ShadowRoot`),
+ * without crossing into nested shadow roots.
+ */
+export function queryNamedRadiosInRoot(root: ParentNode, name: string): HTMLInputElement[] {
+	if (!name) return [];
+	const escaped = escapeCssIdent(name);
+	try {
+		const direct = Array.from(
+			root.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${escaped}"]`),
+		);
+		if (direct.length > 0) {
+			return direct;
+		}
+	} catch {
+		// Fall back to unfiltered query below
+	}
+	try {
+		return Array.from(root.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(
+			(radio) => radio.name === name,
+		);
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Queries named radio inputs within `el`'s owning tree root (`ShadowRoot` or `Document`).
+ */
+export function queryNamedRadiosForElement(
+	el: Element,
+	name: string,
+	fallbackDoc?: Document | null,
+): HTMLInputElement[] {
+	if (!name) return [];
+	return queryNamedRadiosInRoot(getTreeRoot(el, fallbackDoc), name);
 }
 
 export function queryNamedRadios(doc: Document, name: string): HTMLInputElement[] {

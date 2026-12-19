@@ -25,6 +25,7 @@ export {
 	type ProgressBarVariant,
 } from "./ProgressBar";
 export { Select, type SelectOption, type SelectProps } from "./Select";
+export { SideDrawer, type SideDrawerProps } from "./SideDrawer";
 export { Switch, type SwitchProps } from "./Switch";
 export {
 	Tab,

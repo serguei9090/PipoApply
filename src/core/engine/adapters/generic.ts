@@ -1,3 +1,8 @@
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	querySelectorInRoots,
+} from "../domUtils";
 import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -18,14 +23,20 @@ const GENERIC_JD_SELECTORS = [
 
 const GENERIC_FALLBACK_SELECTORS = ["article", "main", '[role="main"]'] as const;
 
-export function extractGenericJobDescription(doc: Document): string {
+export function extractGenericJobDescription(
+	doc: Document,
+	scanContext?: DeepDomScanContext,
+): string {
+	const ctx = scanContext ?? createDeepDomScanContext(doc);
 	const explicit = extractJobDescriptionBySelectors(doc, GENERIC_JD_SELECTORS, {
 		minLength: 30,
+		scanContext: ctx,
 	});
 	if (explicit) return explicit;
 
 	return extractJobDescriptionBySelectors(doc, GENERIC_FALLBACK_SELECTORS, {
 		minLength: 120,
+		scanContext: ctx,
 	});
 }
 
@@ -319,10 +330,17 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 	return null;
 }
 
-export function extractGenericMetadata(url: string, doc: Document): PageMetadata {
-	const h1Text = doc.querySelector("h1")?.textContent?.trim() ?? "";
+export function extractGenericMetadata(
+	url: string,
+	doc: Document,
+	scanContext?: DeepDomScanContext,
+): PageMetadata {
+	const ctx = scanContext ?? createDeepDomScanContext(doc);
+	const h1Text = querySelectorInRoots(ctx.roots, "h1")?.textContent?.trim() ?? "";
 	const ogSite =
-		doc.querySelector('meta[property="og:site_name"]')?.getAttribute("content")?.trim() ?? "";
+		querySelectorInRoots(ctx.roots, 'meta[property="og:site_name"]')
+			?.getAttribute("content")
+			?.trim() ?? "";
 	let hostCompany = "";
 	try {
 		const parsed = new URL(url);
@@ -335,7 +353,7 @@ export function extractGenericMetadata(url: string, doc: Document): PageMetadata
 	const role = h1Text || title.split(/[-|–—]/)[0]?.trim() || "";
 	const company = ogSite || hostCompany;
 
-	const jobDescription = extractGenericJobDescription(doc);
+	const jobDescription = extractGenericJobDescription(doc, ctx);
 
 	return {
 		company,

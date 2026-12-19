@@ -183,11 +183,13 @@ if (typeof chrome !== "undefined") {
 		configureSidePanelBehavior();
 		void handleExtensionInstalled(details);
 		void syncCustomOriginContentScripts();
+		void syncAggregatorAlarm();
 	});
 
 	chrome.runtime?.onStartup?.addListener(() => {
 		configureSidePanelBehavior();
 		void syncCustomOriginContentScripts();
+		void syncAggregatorAlarm();
 	});
 
 	chrome.permissions?.onAdded?.addListener((permissions) => {
@@ -1261,8 +1263,16 @@ export async function syncAggregatorAlarm(): Promise<void> {
 	if (typeof chrome === "undefined" || !chrome.alarms) return;
 	const config = await localStore.getAggregatorConfig();
 	if (config.autoRefreshEnabled) {
+		const periodInMinutes = Math.max(360, config.autoRefreshHours * 60);
+		const existing =
+			typeof chrome.alarms.get === "function"
+				? await chrome.alarms.get(AGGREGATOR_REFRESH_ALARM_NAME)
+				: undefined;
+		if (existing?.periodInMinutes === periodInMinutes) {
+			return;
+		}
 		await chrome.alarms.create(AGGREGATOR_REFRESH_ALARM_NAME, {
-			periodInMinutes: Math.max(360, config.autoRefreshHours * 60),
+			periodInMinutes,
 		});
 	} else {
 		await chrome.alarms.clear(AGGREGATOR_REFRESH_ALARM_NAME);
@@ -1329,9 +1339,22 @@ export async function handleAggregatorRescore(force = false) {
 	};
 }
 
+async function handleAggregatorRefreshAlarm(): Promise<void> {
+	const config = await localStore.getAggregatorConfig();
+	if (!config.autoRefreshEnabled) {
+		await syncAggregatorAlarm();
+		return;
+	}
+	await handleAggregatorRefresh(false);
+}
+
 if (typeof chrome !== "undefined") {
 	chrome.storage?.onChanged?.addListener((changes, areaName) => {
-		if (areaName === "local" && STORAGE_KEYS.profile in changes) {
+		if (areaName !== "local") return;
+		if (STORAGE_KEYS.aggregatorConfig in changes) {
+			void syncAggregatorAlarm();
+		}
+		if (STORAGE_KEYS.profile in changes) {
 			void handleAggregatorRescore(false).catch(() => {
 				// Ignore background rescore errors during storage churn.
 			});
@@ -1342,7 +1365,7 @@ if (typeof chrome !== "undefined") {
 		if (alarm.name === QUEUE_ALARM_NAME || alarm.name === QUEUE_TIMEOUT_ALARM_NAME) {
 			void queueOrchestrator.handleAlarm(alarm.name);
 		} else if (alarm.name === AGGREGATOR_REFRESH_ALARM_NAME) {
-			void handleAggregatorRefresh(false);
+			void handleAggregatorRefreshAlarm();
 		}
 	});
 }

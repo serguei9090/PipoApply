@@ -282,4 +282,82 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 		expect(undone).toBe(1);
 		expect(scheduledDelays).toEqual([3500, 3500, 5000]);
 	});
+
+	it("renders an optional Toast action button with focus-visible ring, invokes onClick, and resets the timer when message or action changes", async () => {
+		const scheduledDelays: number[] = [];
+		const clearedTimers: unknown[] = [];
+		const originalSetTimeout = happyWindow.setTimeout.bind(happyWindow);
+		const originalClearTimeout = happyWindow.clearTimeout.bind(happyWindow);
+		happyWindow.setTimeout = ((fn: () => void, delay?: number) => {
+			scheduledDelays.push(delay ?? 0);
+			return originalSetTimeout(fn, delay);
+		}) as unknown as typeof happyWindow.setTimeout;
+		happyWindow.clearTimeout = ((id: Parameters<typeof happyWindow.clearTimeout>[0]) => {
+			clearedTimers.push(id);
+			return originalClearTimeout(id);
+		}) as unknown as typeof happyWindow.clearTimeout;
+
+		const stableOnDismiss = () => {};
+		let undoClicks = 0;
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Toast message="Saved." variant="info" onDismiss={stableOnDismiss} />);
+		});
+
+		// Without action prop, only the close button is rendered
+		const initialButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+		expect(initialButtons.length).toBe(1);
+		expect(initialButtons[0]?.getAttribute("aria-label")).toBe("Dismiss notification");
+		expect(scheduledDelays).toEqual([3500]);
+
+		// With action prop and 6000ms duration, renders native action button next to close button
+		const firstAction = {
+			label: "Undo",
+			onClick: () => {
+				undoClicks += 1;
+			},
+		};
+		await act(async () => {
+			root?.render(
+				<Toast
+					message='Dismissed "Role A".'
+					variant="info"
+					durationMs={6000}
+					action={firstAction}
+					onDismiss={stableOnDismiss}
+				/>,
+			);
+		});
+
+		const buttonsWithAction = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+		expect(buttonsWithAction.length).toBe(2);
+		const actionBtn = buttonsWithAction[0];
+		expect(actionBtn?.type).toBe("button");
+		expect(actionBtn?.textContent).toBe("Undo");
+		expect(actionBtn?.className).toContain("focus-visible:outline-[var(--color-focus-ring)]");
+		expect(buttonsWithAction[1]?.getAttribute("aria-label")).toBe("Dismiss notification");
+		expect(scheduledDelays).toEqual([3500, 6000]);
+
+		await act(async () => {
+			actionBtn?.click();
+		});
+		expect(undoClicks).toBe(1);
+
+		// Back-to-back dismissal with new message and action resets the countdown even with stable onDismiss
+		const clearedBeforeSecond = clearedTimers.length;
+		await act(async () => {
+			root?.render(
+				<Toast
+					message='Dismissed "Role B".'
+					variant="info"
+					durationMs={6000}
+					action={{ label: "Undo", onClick: () => {} }}
+					onDismiss={stableOnDismiss}
+				/>,
+			);
+		});
+		expect(scheduledDelays).toEqual([3500, 6000, 6000]);
+		expect(clearedTimers.length).toBeGreaterThan(clearedBeforeSecond);
+	});
 });

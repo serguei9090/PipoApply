@@ -6,7 +6,7 @@ Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named sa
 
 ## Interface
 
-- `JobDiscoveryView.tsx:JobDiscoveryView` — Responsive split-pane Dashboard view for browsing, filtering, batch queuing, locally re-scoring, saving, dismissing (with Undo), and restoring discovered jobs; renders saved-search and filter chips with shared `ToggleChip` and `ChipRemoveButton` components.
+- `JobDiscoveryView.tsx:JobDiscoveryView` — Responsive split-pane Dashboard view for browsing, filtering, batch queuing, locally re-scoring, saving, dismissing (with an immediate Undo toast), and restoring dismissed jobs; renders saved-search and filter chips with shared `ToggleChip` and `ChipRemoveButton` components.
 - `JobInspectorPane.tsx:JobInspectorPane`, `JobInspectorPaneProps` — Sticky right-hand (and mobile slide-over) Job Inspector pane showing match breakdown, matched/missing skill chips, full sanitized job description, and job actions.
 - `CountrySelect.tsx:CountryOption`, `COUNTRY_OPTIONS`, `CountrySelectProps`, `CountrySelect` — Searchable country/region dropdown wrapping the shared `Combobox` component with alias search and clear button.
 
@@ -17,7 +17,7 @@ Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named sa
 
 ## Side Effects
 
-- Reads `localStore` (`getAggregatorConfig`, `getAggregatorCache`, `getHistory`, `getQueueState`), mutates `localStore` (`aggregatorConfig`, `aggregatorCache`), and sends runtime messages to the background service worker.
+- Reads `localStore` (`getAggregatorConfig`, `getAggregatorCache`, `getHistory`, `getQueueState`), mutates `localStore` (`aggregatorConfig`, `aggregatorCache`), subscribes to `chrome.storage.onChanged` for live `"local"` updates to `aggregatorCache` and `aggregatorConfig`, and sends runtime messages to the background service worker.
 
 ## Verification
 

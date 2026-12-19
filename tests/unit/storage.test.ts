@@ -111,6 +111,53 @@ describe("localStore", () => {
 		expect(persistedProfile.eeo?.hispanicLatino).toBe("Yes");
 		expect(persistedProfile.eeo?.raceEthnicity).toBe("");
 	});
+
+	it("ignores partial chrome.storage.local mocks and falls back safely if chrome is removed later", async () => {
+		const hadChrome = "chrome" in globalThis;
+		const prevChrome = (globalThis as Record<string, unknown>).chrome;
+		try {
+			// 1. Partial mock missing remove/clear should use the memory backend directly
+			(globalThis as Record<string, unknown>).chrome = {
+				storage: {
+					local: {
+						get: async () => ({}),
+						set: async () => {},
+					},
+				},
+			};
+			const partialStore = createLocalStore();
+			Reflect.deleteProperty(globalThis, "chrome");
+
+			const settings = await partialStore.getSettings();
+			await partialStore.setSettings({ ...settings, theme: "dark" });
+			expect((await partialStore.getSettings()).theme).toBe("dark");
+			await partialStore.clear();
+			expect((await partialStore.getSettings()).theme).toBe("system");
+
+			// 2. Complete mock present at construction should not throw if chrome is torn down later
+			const backing = createMemoryStorageBackend();
+			(globalThis as Record<string, unknown>).chrome = {
+				storage: {
+					local: backing,
+				},
+			};
+			const fullStore = createLocalStore();
+			await fullStore.setSettings({ ...settings, theme: "light" });
+			expect((await fullStore.getSettings()).theme).toBe("light");
+
+			(globalThis as Record<string, unknown>).chrome = undefined;
+			await fullStore.setSettings({ ...settings, theme: "dark" });
+			expect((await fullStore.getSettings()).theme).toBe("dark");
+			await fullStore.clear();
+			expect((await fullStore.getSettings()).theme).toBe("system");
+		} finally {
+			if (hadChrome) {
+				(globalThis as Record<string, unknown>).chrome = prevChrome;
+			} else {
+				Reflect.deleteProperty(globalThis, "chrome");
+			}
+		}
+	});
 });
 
 describe("blobVault & base64 chunking", () => {

@@ -1,4 +1,5 @@
 import type { AtsPlatform, DetectedField } from "../../schema";
+import type { DeepDomScanContext } from "../domUtils";
 
 export type CanonicalFieldKey =
 	| "firstName"
@@ -184,8 +185,8 @@ export const CANONICAL_FIELD_CONTRACTS: Readonly<
 
 export interface AtsAdapter {
 	readonly platform: AtsPlatform;
-	matches(url: string, doc: Document): boolean;
-	extractMetadata(url: string, doc: Document): PageMetadata;
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean;
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata;
 	resolveCanonicalKey(field: FieldIdentity, element?: Element | null): CanonicalFieldKey | null;
 	resolveRepeaterIndex?(field: FieldIdentity, element?: Element | null): number | null;
 	resolveDateSegment?(field: FieldIdentity, element?: Element | null): DateSegment | null;
