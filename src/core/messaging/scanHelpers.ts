@@ -24,6 +24,19 @@ export interface GateSeverityInput {
 	gateSeverity?: GateSeverity;
 }
 
+export interface GateState {
+	hasCaptcha: boolean;
+	hasLoginWall: boolean;
+	gateSeverity: GateSeverity;
+	gateReasons: string[];
+}
+
+const GATE_SEVERITY_RANK: Record<GateSeverity, number> = {
+	none: 0,
+	advisory: 1,
+	blocking: 2,
+};
+
 export function resolveEffectiveGateSeverity(
 	gate: GateSeverityInput | null | undefined,
 ): GateSeverity {
@@ -38,6 +51,31 @@ export function resolveEffectiveGateSeverity(
 
 export function isBlockingGate(gate: GateSeverityInput | null | undefined): boolean {
 	return resolveEffectiveGateSeverity(gate) === "blocking";
+}
+
+export function mergeGateStates(
+	primary: Partial<GateState> | null | undefined,
+	secondary: Partial<GateState> | null | undefined,
+): GateState {
+	const hasCaptcha = Boolean(primary?.hasCaptcha) || Boolean(secondary?.hasCaptcha);
+	const hasLoginWall = Boolean(primary?.hasLoginWall) || Boolean(secondary?.hasLoginWall);
+	const primarySeverity = resolveEffectiveGateSeverity(primary);
+	const secondarySeverity = resolveEffectiveGateSeverity(secondary);
+	const gateSeverity: GateSeverity =
+		hasCaptcha || hasLoginWall
+			? "blocking"
+			: GATE_SEVERITY_RANK[secondarySeverity] > GATE_SEVERITY_RANK[primarySeverity]
+				? secondarySeverity
+				: primarySeverity;
+	const gateReasons = Array.from(
+		new Set([...(primary?.gateReasons ?? []), ...(secondary?.gateReasons ?? [])]),
+	);
+	return {
+		hasCaptcha,
+		hasLoginWall,
+		gateSeverity,
+		gateReasons,
+	};
 }
 
 export function getFillCompleteReviewLabels(message: FillCompleteMessage): string[] {

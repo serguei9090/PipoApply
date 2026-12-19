@@ -1607,3 +1607,64 @@ describe("queue recovery actions and guarded transitions", () => {
 		}
 	});
 });
+
+describe("backgroundQueueOrchestrator gateOverridden handling", () => {
+	it("marks a gated queued tab as filled when gateOverridden is true and no other blockers exist, while keeping non-overridden gated tabs in needs_user_check", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelayMs: 0,
+			scanTab: async () =>
+				makeScanResult({
+					hasCaptcha: true,
+					gateSeverity: "blocking",
+					gateReasons: ["recaptcha"],
+				}),
+			forwardFillFrame: async () => ({ ok: true }),
+		});
+
+		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/override-1"]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+
+		// Initial scan hits CAPTCHA gate -> tab transitions to needs_user_check
+		await orchestrator.handleTabUpdated(tabId, { status: "complete" });
+		const gatedState = await orchestrator.getState();
+		expect(gatedState.items[0]?.status).toBe("needs_user_check");
+
+		// Unoverridden FILL_COMPLETE with hasCaptcha: true stays in needs_user_check
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				filledCount: 5,
+				totalCount: 5,
+				hasCaptcha: true,
+				blockedByGate: false,
+			}),
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+
+		// Fill Anyway override (gateOverridden: true) with no missing/review fields transitions to filled
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				filledCount: 5,
+				totalCount: 5,
+				hasCaptcha: true,
+				hasLoginWall: false,
+				blockedByGate: false,
+				gateOverridden: true,
+			}),
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+	});
+});

@@ -2,16 +2,17 @@
 
 ## Overview
 
-Pure fetchers and local pipeline utilities for pulling job openings from public ATS boards and remote job APIs, deduplicating, pruning, filtering by saved search profiles, and scoring against the active resume variant via `scoreJobDescription`.
+Pure fetchers and local pipeline utilities for pulling job openings from public ATS boards and remote job APIs, deduplicating, pruning, filtering by saved search profiles, and scoring against the active resume variant via `prepareResumeIndex`, `scorePreparedResumeAgainstJd`, and `scoreResumeAgainstJd`.
 
 ## Interface
 
 - `boardFetchers.ts:RawDiscoveredJob`, `FetchLike`, `stripHtmlToText`, `detectAtsPlatformFromUrl`, `fetchGreenhouseBoard`, `fetchLeverBoard`, `fetchAshbyBoard`, `fetchWatchlistBoard`, `fetchRemotiveJobs`, `fetchArbeitnowJobs`, `fetchTheMuseJobs`, `fetchAdzunaJobs`, `fetchJSearchJobs` — Normalized job board fetchers with timeout guards and HTML stripping.
-- `jobPipeline.ts:ZERO_KEY_CACHE_TTL_MS`, `PAID_API_COOLDOWN_MS`, `JOB_RETENTION_TTL_MS`, `MAX_CACHED_JOBS`, `JOB_SOURCE_LABELS`, `JobFilterOptions`, `RefreshAggregatorOptions`, `RefreshAggregatorResult`, `getAvailableSourceOptions`, `buildJobDedupKey`, `shouldFetchSource`, `toDiscoveredJob`, `mergeAndPruneJobs`, `filterDiscoveredJobs`, `matchesCountryFilter`, `runAggregatorRefresh` — Caching, deduplication, 14-day/500-job pruning, saved-search filtering, available source resolution, and refresh orchestration.
+- `jobPipeline.ts:ZERO_KEY_CACHE_TTL_MS`, `PAID_API_COOLDOWN_MS`, `JOB_RETENTION_TTL_MS`, `MAX_CACHED_JOBS`, `JOB_SOURCE_LABELS`, `JobFilterOptions`, `RefreshAggregatorOptions`, `RefreshAggregatorResult`, `getAvailableSourceOptions`, `buildJobDedupKey`, `shouldFetchSource`, `toDiscoveredJob`, `mergeAndPruneJobs`, `filterDiscoveredJobs`, `matchesCountryFilter`, `runAggregatorRefresh` — Caching, deduplication, 14-day/500-job pruning, saved-search filtering, available source resolution, and refresh orchestration. `runAggregatorRefresh` pre-filters dismissed and duplicate raw jobs, builds one `PreparedResumeIndex` via `prepareResumeIndex`, and passes it into `toDiscoveredJob` for scoring via `scorePreparedResumeAgainstJd` (falling back to `scoreResumeAgainstJd` when `toDiscoveredJob` is called without a prepared index).
 
 ## Invariants
 
 - `shouldFetchSource` always enforces `PAID_API_COOLDOWN_MS` (12h) for paid APIs even when `force: true`.
+- `runAggregatorRefresh` pre-filters dismissed and duplicate raw jobs using the same precedence rules as `mergeAndPruneJobs` and builds a single `PreparedResumeIndex` per refresh before scoring via `toDiscoveredJob`.
 - `mergeAndPruneJobs` drops dismissed keys, prunes entries older than `JOB_RETENTION_TTL_MS` (14 days), and caps results at `MAX_CACHED_JOBS` (500).
 
 ## Side Effects

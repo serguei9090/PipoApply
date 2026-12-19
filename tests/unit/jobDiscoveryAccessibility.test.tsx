@@ -3,12 +3,14 @@ import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
 import { ChipRemoveButton, Combobox, ToggleChip } from "../../src/components/ui";
+import { PipoMessageSchema } from "../../src/core/messaging/protocol";
 import {
 	AggregatorCacheSchema,
 	AggregatorConfigSchema,
 	DEFAULT_AGGREGATOR_CONFIG,
 	type DiscoveredJob,
 	DiscoveredJobSchema,
+	HistoryStoreSchema,
 } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
 import { CountrySelect } from "../../src/features/aggregator/components/CountrySelect";
@@ -74,6 +76,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		CSSStyleSheet: globalThis.CSSStyleSheet,
 		CSS: globalThis.CSS,
 		matchMedia: globalThis.matchMedia,
+		chrome: (globalThis as Record<string, unknown>).chrome,
 		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
 	};
 
@@ -120,6 +123,9 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		await localStore.clear();
 		await happyWindow.close();
 		Object.assign(globalThis, originalGlobals);
+		if (originalGlobals.chrome === undefined) {
+			Reflect.deleteProperty(globalThis, "chrome");
+		}
 	});
 
 	it("ToggleChip and ChipRemoveButton enforce native button semantics, aria states, 24x24px target classes, and focus-visible outlines", async () => {
@@ -735,5 +741,249 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		} finally {
 			(globalThis as Record<string, unknown>).chrome = originalChrome;
 		}
+	});
+
+	it("JobDiscoveryView sends a valid top-level LOG_APPLICATION payload, keeps saved cards visible under Hide Applied, and hides only applied statuses", async () => {
+		const sentMessages: unknown[] = [];
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async (message: unknown) => {
+					sentMessages.push(message);
+					return { ok: true };
+				},
+			},
+		};
+
+		const freshJob = makeJob({
+			jobKey: "j-fresh",
+			title: "Platform Engineer",
+			company: "Stripe",
+			atsPlatform: "greenhouse",
+			matchScore: 88,
+			snippet: "Distributed systems with Go and TypeScript.",
+		});
+		const preSavedJob = makeJob({
+			jobKey: "j-saved",
+			title: "Saved Role",
+			company: "Linear",
+		});
+		const appliedJob = makeJob({
+			jobKey: "j-applied",
+			title: "Already Applied Role",
+			company: "Vercel",
+		});
+
+		await localStore.setAggregatorConfig(
+			AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				activeSearchId: null,
+			}),
+		);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [freshJob, preSavedJob, appliedJob],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			}),
+		);
+		await localStore.setHistory(
+			HistoryStoreSchema.parse({
+				entries: [
+					{
+						id: "h-saved",
+						canonicalUrl: preSavedJob.url,
+						rawUrl: preSavedJob.url,
+						company: preSavedJob.company,
+						role: preSavedJob.title,
+						status: "saved",
+						createdAt: "2026-12-17T00:00:00Z",
+						updatedAt: "2026-12-17T00:00:00Z",
+					},
+					{
+						id: "h-applied",
+						canonicalUrl: appliedJob.url,
+						rawUrl: appliedJob.url,
+						company: appliedJob.company,
+						role: appliedJob.title,
+						status: "submitted",
+						createdAt: "2026-12-17T00:00:00Z",
+						updatedAt: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		// With Hide Applied enabled by default: fresh and saved jobs are visible, submitted job is hidden
+		const initialHeadings = Array.from(container.querySelectorAll("h3")).map((h) => h.textContent);
+		expect(initialHeadings).toEqual(["Platform Engineer", "Saved Role"]);
+
+		// Pre-saved job renders disabled "Saved" button
+		const findCardButtons = (title: string) => {
+			const heading = Array.from(container.querySelectorAll("h3")).find(
+				(h) => h.textContent === title,
+			);
+			const card = heading?.closest("div.flex.flex-col");
+			return Array.from(card?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+		};
+
+		const preSavedBtn = findCardButtons("Saved Role").find(
+			(b) => b.textContent?.trim() === "Saved",
+		);
+		expect(preSavedBtn).toBeDefined();
+		expect(preSavedBtn?.disabled).toBe(true);
+
+		// Click "Save" on fresh job
+		const saveBtn = findCardButtons("Platform Engineer").find(
+			(b) => b.textContent?.trim() === "Save",
+		);
+		expect(saveBtn).toBeDefined();
+		expect(saveBtn?.disabled).toBe(false);
+
+		await act(async () => {
+			saveBtn?.click();
+		});
+		await flushMicrotasks();
+
+		// Payload passes PipoMessageSchema with top-level fields and no nested entry
+		expect(sentMessages).toHaveLength(1);
+		const payload = sentMessages[0] as Record<string, unknown>;
+		expect("entry" in payload).toBe(false);
+		const parsed = PipoMessageSchema.safeParse(payload);
+		expect(parsed.success).toBe(true);
+		expect(payload).toMatchObject({
+			type: "LOG_APPLICATION",
+			url: freshJob.url,
+			company: freshJob.company,
+			role: freshJob.title,
+			atsPlatform: freshJob.atsPlatform,
+			jobKey: freshJob.jobKey,
+			status: "saved",
+			matchScore: freshJob.matchScore,
+			jobDescription: freshJob.snippet,
+		});
+
+		// Card stays mounted under Hide Applied with disabled "Saved" button and success toast
+		const afterSaveHeadings = Array.from(container.querySelectorAll("h3")).map(
+			(h) => h.textContent,
+		);
+		expect(afterSaveHeadings).toEqual(["Platform Engineer", "Saved Role"]);
+		const updatedSaveBtn = findCardButtons("Platform Engineer").find(
+			(b) => b.textContent?.trim() === "Saved",
+		);
+		expect(updatedSaveBtn).toBeDefined();
+		expect(updatedSaveBtn?.disabled).toBe(true);
+
+		const successToast = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+			el.textContent?.includes('Saved "Platform Engineer" to History.'),
+		);
+		expect(successToast).toBeDefined();
+
+		// Toggling Hide Applied off reveals the applied job with disabled "Saved" button
+		const hideAppliedSwitch = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+		).find((btn) => btn.closest("label, div")?.textContent?.includes("Hide Applied"));
+		expect(hideAppliedSwitch).toBeDefined();
+
+		await act(async () => {
+			hideAppliedSwitch?.click();
+		});
+		await flushMicrotasks();
+
+		const allHeadings = Array.from(container.querySelectorAll("h3")).map((h) => h.textContent);
+		expect(allHeadings).toEqual(["Platform Engineer", "Saved Role", "Already Applied Role"]);
+		const appliedSaveBtn = findCardButtons("Already Applied Role").find(
+			(b) => b.textContent?.trim() === "Saved",
+		);
+		expect(appliedSaveBtn).toBeDefined();
+		expect(appliedSaveBtn?.disabled).toBe(true);
+	});
+
+	it("JobDiscoveryView shows danger toasts and preserves button state when Save or Send to Queue fails", async () => {
+		let nextBehavior: "error-response" | "undefined-response" | "reject" = "error-response";
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async () => {
+					if (nextBehavior === "error-response") {
+						return { ok: false, error: "Background rejected request." };
+					}
+					if (nextBehavior === "undefined-response") {
+						return undefined;
+					}
+					throw new Error("Extension context invalidated");
+				},
+			},
+		};
+
+		const job = makeJob({ jobKey: "j-fail", title: "Staff Backend Engineer", company: "Acme" });
+		await localStore.setAggregatorConfig(
+			AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				activeSearchId: null,
+			}),
+		);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [job],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		const getSaveBtn = () =>
+			Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+				(b) => b.textContent?.trim() === "Save" || b.textContent?.trim() === "Saved",
+			);
+		const getQueueBtn = () =>
+			Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+				(b) => b.textContent?.trim() === "Send to Queue" || b.textContent?.trim() === "Queued",
+			);
+
+		// 1. Save receives { ok: false, error }
+		nextBehavior = "error-response";
+		await act(async () => {
+			getSaveBtn()?.click();
+		});
+		await flushMicrotasks();
+		expect(getSaveBtn()?.textContent?.trim()).toBe("Save");
+		expect(getSaveBtn()?.disabled).toBe(false);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Background rejected request.",
+		);
+
+		// 2. Save receives undefined (dropped by background validator)
+		nextBehavior = "undefined-response";
+		await act(async () => {
+			getSaveBtn()?.click();
+		});
+		await flushMicrotasks();
+		expect(getSaveBtn()?.textContent?.trim()).toBe("Save");
+		expect(getSaveBtn()?.disabled).toBe(false);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			'Failed to save "Staff Backend Engineer" to History.',
+		);
+
+		// 3. Send to Queue rejects
+		nextBehavior = "reject";
+		await act(async () => {
+			getQueueBtn()?.click();
+		});
+		await flushMicrotasks();
+		expect(getQueueBtn()?.textContent?.trim()).toBe("Send to Queue");
+		expect(getQueueBtn()?.disabled).toBe(false);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Extension context invalidated",
+		);
 	});
 });

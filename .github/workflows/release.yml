@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,39 +27,51 @@ jobs:
       artifact_name: ${{ steps.version.outputs.artifact_name }}
 
     steps:
-      - name: Checkout tag
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
-      - name: Validate tag format and package.json version
+      - name: Validate version format and package.json parity
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_STR: ${{ github.ref }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [[ ! "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Tag '$TAG_NAME' must start with 'v' followed by a valid version (for example, v0.1.0)."
-            exit 1
-          fi
-
-          TAG_VERSION="${TAG_NAME#v}"
           PKG_VERSION="$(node -e "const v = require('./package.json').version; if (typeof v !== 'string' || !v) process.exit(1); process.stdout.write(v);")"
+          SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
 
-          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
-            echo "::error::Version mismatch: git tag '$TAG_NAME' expects version '$TAG_VERSION', but package.json has version '$PKG_VERSION'."
+          if [[ ! "$PKG_VERSION" =~ $SEMVER_RE ]]; then
+            echo "::error::package.json version '$PKG_VERSION' must be a valid semver version (for example, 0.1.0)."
             exit 1
           fi
 
-          echo "Validated tag '$TAG_NAME' against package.json version '$PKG_VERSION'."
+          if [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF_STR" == refs/tags/v* ]]; then
+            if [[ ! "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Tag '$TAG_NAME' must start with 'v' followed by a valid version (for example, v0.1.0)."
+              exit 1
+            fi
+
+            TAG_VERSION="${TAG_NAME#v}"
+            if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+              echo "::error::Version mismatch: git tag '$TAG_NAME' expects version '$TAG_VERSION', but package.json has version '$PKG_VERSION'."
+              exit 1
+            fi
+
+            echo "Validated tag '$TAG_NAME' against package.json version '$PKG_VERSION'."
+          else
+            echo "Validated package.json semver version '$PKG_VERSION' (dry-run via '$EVENT_NAME' on '$TAG_NAME')."
+          fi
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       - name: Cache Bun dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
@@ -86,28 +99,42 @@ jobs:
       - name: Validate generated dist/manifest.json version
         id: version
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_STR: ${{ github.ref }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          TAG_VERSION="${TAG_NAME#v}"
           PKG_VERSION="$(node -e "const v = require('./package.json').version; if (typeof v !== 'string' || !v) process.exit(1); process.stdout.write(v);")"
           MANIFEST_VERSION="$(node -e "const v = require('./dist/manifest.json').version; if (typeof v !== 'string' || !v) process.exit(1); process.stdout.write(v);")"
 
-          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
-            echo "::error::Version mismatch: git tag '$TAG_NAME' expects version '$TAG_VERSION', but package.json has version '$PKG_VERSION'."
+          if [ "$PKG_VERSION" != "$MANIFEST_VERSION" ]; then
+            echo "::error::Version mismatch: package.json has version '$PKG_VERSION', but dist/manifest.json has version '$MANIFEST_VERSION'."
             exit 1
           fi
 
-          if [ "$TAG_VERSION" != "$MANIFEST_VERSION" ]; then
-            echo "::error::Version mismatch: git tag '$TAG_NAME' expects version '$TAG_VERSION', but dist/manifest.json has version '$MANIFEST_VERSION'."
-            exit 1
+          if [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF_STR" == refs/tags/v* ]]; then
+            TAG_VERSION="${TAG_NAME#v}"
+            if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+              echo "::error::Version mismatch: git tag '$TAG_NAME' expects version '$TAG_VERSION', but package.json has version '$PKG_VERSION'."
+              exit 1
+            fi
+
+            if [ "$TAG_VERSION" != "$MANIFEST_VERSION" ]; then
+              echo "::error::Version mismatch: git tag '$TAG_NAME' expects version '$TAG_VERSION', but dist/manifest.json has version '$MANIFEST_VERSION'."
+              exit 1
+            fi
+
+            RELEASE_VERSION="$TAG_VERSION"
+            echo "Validated release version '$RELEASE_VERSION' across git tag, package.json, and dist/manifest.json."
+          else
+            RELEASE_VERSION="$PKG_VERSION"
+            echo "Validated dry-run version '$RELEASE_VERSION' across package.json and dist/manifest.json."
           fi
 
-          echo "Validated release version '$TAG_VERSION' across git tag, package.json, and dist/manifest.json."
-          printf 'version=%s\n' "$TAG_VERSION" >> "$GITHUB_OUTPUT"
-          printf 'archive_name=pipoapply-v%s-mv3.zip\n' "$TAG_VERSION" >> "$GITHUB_OUTPUT"
-          printf 'checksum_name=pipoapply-v%s-mv3.zip.sha256\n' "$TAG_VERSION" >> "$GITHUB_OUTPUT"
-          printf 'artifact_name=pipoapply-mv3-release-%s\n' "$TAG_VERSION" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+          printf 'archive_name=pipoapply-v%s-mv3.zip\n' "$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+          printf 'checksum_name=pipoapply-v%s-mv3.zip.sha256\n' "$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+          printf 'artifact_name=pipoapply-mv3-release-%s\n' "$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Package dist/ archive and SHA-256 checksum
         env:
@@ -121,7 +148,7 @@ jobs:
           (cd release && sha256sum -c "${CHECKSUM_NAME}")
 
       - name: Upload versioned release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.version.outputs.artifact_name }}
           path: |
@@ -135,6 +162,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: build-and-package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
       id-token: write
@@ -142,7 +170,7 @@ jobs:
 
     steps:
       - name: Download versioned release artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ needs.build-and-package.outputs.artifact_name }}
           path: release
@@ -155,7 +183,7 @@ jobs:
           (cd release && sha256sum -c "${CHECKSUM_NAME}")
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: release/${{ needs.build-and-package.outputs.archive_name }}
 

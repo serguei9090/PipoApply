@@ -21,10 +21,11 @@ Local resume parsing utilities for PDF (`pdfjs-dist`), DOCX (`word/document.xml`
 - `profileDiff.ts:computeProfileDiff` — computes `ProfileDiffResult` comparing `currentProfile` against an incoming `ProfilePatch`.
 - `profileDiff.ts:applySelectedProfileDiff` — returns a new `CandidateProfile` applying only the user-selected `ProfileDiffSelection` fields/sections.
 - `profileDiff.ts:PersonalFieldKey`, `profileDiff.ts:ProfilePatch`, `profileDiff.ts:PersonalFieldDiff`, `profileDiff.ts:SectionDiffSummary`, `profileDiff.ts:ProfileDiffResult`, `profileDiff.ts:ProfileDiffSelection` — diff types.
-- `resumeImport.ts:ResumeImportOptions`, `resumeImport.ts:ResumeImportResult`, `resumeImport.ts:importResumeFile`, `resumeImport.ts:mergeResumeIntoProfile` — end-to-end PDF, DOCX, and Markdown resume file ingestion, optional AI parse enhancement, IndexedDB blob storage, and Master Profile merge helper.
+- `resumeImport.ts:ResumeImportOptions`, `resumeImport.ts:ResumeImportResult`, `resumeImport.ts:importResumeFile`, `resumeImport.ts:mergeResumeIntoProfile` — end-to-end PDF, DOCX, and Markdown resume file ingestion, optional AI parse enhancement, IndexedDB blob storage, and Master Profile merge helper; `ResumeImportOptions` supports in-place replacement via `existingVariantId`, `existingBlobKey`, and `existingCreatedAt`.
 
 ## Invariants
 - Shared parser helpers in `resumeParserCommon.ts` (`splitFullName`, `extractContactDetails`, `parseSkillsList`, `buildParsedResumeResult`) as well as `parseResumeText`, `parseMarkdownResume`, `hasPopulatedProfile`, `computeProfileDiff`, and `applySelectedProfileDiff` are pure and do not mutate input objects.
+- `resumeImport.ts:importResumeFile` validates file type/size and parses the PDF, DOCX, or Markdown file before calling `vault.put`, so unsupported, corrupt, or encrypted files never overwrite or pollute `blobVault`.
 - `extractTextFromPdf` always destroys the `pdfjs-dist` document handle in a `finally` block.
 - `computeProfileDiff` ignores empty/blank incoming values so missing parsed fields never overwrite populated Master Profile fields.
 - `hasPopulatedProfile` ignores `personal.country` because it defaults to `"United States"` on empty profiles.
