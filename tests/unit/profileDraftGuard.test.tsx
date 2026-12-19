@@ -18,8 +18,13 @@ type StorageChangeListener = (
 	areaName: string,
 ) => void;
 
-function makeProfile(overrides: Partial<CandidateProfile["personal"]> = {}): CandidateProfile {
+function makeProfile(
+	overrides: Partial<CandidateProfile["personal"]> = {},
+	profileOverrides: Partial<Omit<CandidateProfile, "personal">> = {},
+): CandidateProfile {
 	return CandidateProfileSchema.parse({
+		onboardingCompleted: true,
+		...profileOverrides,
 		personal: {
 			firstName: "Ada",
 			lastName: "Lovelace",
@@ -104,6 +109,7 @@ describe("profile draft guards (sync, navigation, beforeunload, and save errors)
 		getDictionary: localStore.getDictionary,
 		getHistory: localStore.getHistory,
 		getSettings: localStore.getSettings,
+		listQuarantines: localStore.listQuarantines,
 	};
 
 	beforeEach(async () => {
@@ -151,6 +157,7 @@ describe("profile draft guards (sync, navigation, beforeunload, and save errors)
 		localStore.getDictionary = originalLocalStore.getDictionary;
 		localStore.getHistory = originalLocalStore.getHistory;
 		localStore.getSettings = originalLocalStore.getSettings;
+		localStore.listQuarantines = originalLocalStore.listQuarantines;
 
 		Object.assign(globalThis, originalGlobals);
 	});
@@ -438,5 +445,227 @@ describe("profile draft guards (sync, navigation, beforeunload, and save errors)
 		expect(savedProfiles.length).toBe(2);
 		expect(savedProfiles[0]?.personal.firstName).toBe("Grace");
 		expect(container.textContent).toContain("Profile saved locally.");
+	});
+
+	it("synchronizes window.location.hash on clean sidebar clicks, Discard & Switch, and Save & Switch", async () => {
+		const store = setupDashboardStore();
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DashboardApp />);
+		});
+		await flushMicrotasks();
+
+		// Clean click updates hash to #vault
+		await act(async () => {
+			findButtonByText(container, "Resume Vault").click();
+		});
+		expect(window.location.hash).toBe("#vault");
+
+		// Clean click back to Profile updates hash to #profile
+		await act(async () => {
+			findButtonByText(container, "Profile").click();
+		});
+		expect(window.location.hash).toBe("#profile");
+
+		// Dirty edit + Discard & Switch updates hash to #history
+		await act(async () => {
+			setInputValue(findInputByLabel(container, "First Name"), "Grace");
+		});
+		await act(async () => {
+			findButtonByText(container, "History").click();
+		});
+		expect(container.querySelector("dialog")).not.toBeNull();
+		expect(window.location.hash).toBe("#profile");
+
+		await act(async () => {
+			findButtonByText(container, "Discard & Switch").click();
+		});
+		expect(window.location.hash).toBe("#history");
+		expect(container.querySelector("dialog")).toBeNull();
+
+		// Dirty edit + Save & Switch persists and updates hash to #dictionary
+		await act(async () => {
+			findButtonByText(container, "Profile").click();
+		});
+		await act(async () => {
+			setInputValue(findInputByLabel(container, "First Name"), "Katherine");
+		});
+		await act(async () => {
+			findButtonByText(container, "Dictionary").click();
+		});
+		await act(async () => {
+			findButtonByText(container, "Save & Switch").click();
+		});
+		await flushMicrotasks();
+
+		expect(store.getStoredProfile().personal.firstName).toBe("Katherine");
+		expect(window.location.hash).toBe("#dictionary");
+		expect(container.querySelector("dialog")).toBeNull();
+	});
+
+	it("intercepts hashchange when Profile is dirty, restores #profile, and supports Stay, Discard & Switch, and Save & Switch", async () => {
+		const store = setupDashboardStore();
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DashboardApp />);
+		});
+		await flushMicrotasks();
+
+		await act(async () => {
+			setInputValue(findInputByLabel(container, "First Name"), "Grace");
+		});
+
+		// Simulate address-bar / Back-button hashchange to #history while dirty
+		await act(async () => {
+			window.history.replaceState(null, "", "/dashboard.html#history");
+			window.dispatchEvent(new window.Event("hashchange"));
+		});
+
+		expect(container.querySelector("dialog")).not.toBeNull();
+		expect(container.textContent).toContain("Unsaved profile changes");
+		expect(window.location.hash).toBe("#profile");
+		expect(findInputByLabel(container, "First Name").value).toBe("Grace");
+
+		// Stay on Profile keeps draft and #profile
+		await act(async () => {
+			findButtonByText(container, "Stay on Profile").click();
+		});
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(window.location.hash).toBe("#profile");
+		expect(findInputByLabel(container, "First Name").value).toBe("Grace");
+
+		// Trigger hashchange to #vault and choose Discard & Switch
+		await act(async () => {
+			window.history.replaceState(null, "", "/dashboard.html#vault");
+			window.dispatchEvent(new window.Event("hashchange"));
+		});
+		expect(container.querySelector("dialog")).not.toBeNull();
+		expect(window.location.hash).toBe("#profile");
+
+		await act(async () => {
+			findButtonByText(container, "Discard & Switch").click();
+		});
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(window.location.hash).toBe("#vault");
+		expect(container.textContent).not.toContain("Candidate Profile");
+
+		// Return to Profile, make edit, trigger hashchange to #history, and choose Save & Switch
+		await act(async () => {
+			findButtonByText(container, "Profile").click();
+		});
+		await act(async () => {
+			setInputValue(findInputByLabel(container, "First Name"), "Margaret");
+		});
+		await act(async () => {
+			window.history.replaceState(null, "", "/dashboard.html#history");
+			window.dispatchEvent(new window.Event("hashchange"));
+		});
+		expect(container.querySelector("dialog")).not.toBeNull();
+		expect(window.location.hash).toBe("#profile");
+
+		await act(async () => {
+			findButtonByText(container, "Save & Switch").click();
+		});
+		await flushMicrotasks();
+
+		expect(store.getStoredProfile().personal.firstName).toBe("Margaret");
+		expect(window.location.hash).toBe("#history");
+		expect(container.querySelector("dialog")).toBeNull();
+	});
+
+	it("renders an accessible error alert with a Retry button when loadAll fails and recovers on retry", async () => {
+		let shouldFail = true;
+		const workingProfile = makeProfile();
+		localStore.getProfile = async () => {
+			if (shouldFail) {
+				throw new Error("Storage backend unavailable\n    at storageRead:10:5");
+			}
+			return structuredClone(workingProfile);
+		};
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+		localStore.listQuarantines = async () => [];
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DashboardApp />);
+		});
+		await flushMicrotasks();
+
+		// Loading skeleton is replaced by role="alert" error recovery card
+		expect(container.querySelector('[role="status"]')).toBeNull();
+		const alert = container.querySelector('[role="alert"]');
+		expect(alert).not.toBeNull();
+		expect(alert?.textContent).toContain("Couldn't load local workspace");
+		expect(alert?.textContent).toContain("Storage backend unavailable");
+		expect(alert?.textContent).not.toContain("storageRead:10:5");
+
+		// Retry recovers the workspace once storage succeeds
+		shouldFail = false;
+		await act(async () => {
+			findButtonByText(container, "Retry").click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(findInputByLabel(container, "First Name").value).toBe("Ada");
+	});
+
+	it("auto-routes bare dashboard.html to #onboarding with Setup Wizard first when onboardingCompleted is false, and moves Setup Wizard to sidebar footer when true", async () => {
+		// Case 1: New user (onboardingCompleted: false) on bare dashboard.html
+		setupDashboardStore(makeProfile({}, { onboardingCompleted: false }));
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DashboardApp />);
+		});
+		await flushMicrotasks();
+
+		expect(window.location.hash).toBe("#onboarding");
+		const newUserNavButtons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Dashboard sections"] button'),
+		);
+		expect(newUserNavButtons[0]?.textContent?.trim()).toBe("Setup Wizard");
+		expect(newUserNavButtons[0]?.getAttribute("aria-current")).toBe("page");
+		expect(newUserNavButtons[1]?.textContent?.trim()).toBe("Profile");
+
+		// Unmount and reset URL to bare dashboard.html for returning user
+		await act(async () => {
+			root?.unmount();
+		});
+		root = null;
+		window.history.replaceState(null, "", "/dashboard.html");
+
+		// Case 2: Returning user (onboardingCompleted: true) on bare dashboard.html
+		setupDashboardStore(makeProfile({}, { onboardingCompleted: true }));
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DashboardApp />);
+		});
+		await flushMicrotasks();
+
+		const returningNavButtons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Dashboard sections"] button'),
+		);
+		expect(returningNavButtons[0]?.textContent?.trim()).toBe("Profile");
+		expect(returningNavButtons[0]?.getAttribute("aria-current")).toBe("page");
+		expect(returningNavButtons.some((b) => b.textContent?.trim() === "Setup Wizard")).toBe(false);
+
+		// Setup Wizard is rendered in the sidebar footer outside <nav>
+		const asideButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("aside button"));
+		const footerWizardBtn = asideButtons.find((b) => b.textContent?.trim() === "Setup Wizard");
+		expect(footerWizardBtn).toBeDefined();
+		expect(footerWizardBtn?.closest("nav")).toBeNull();
+
+		// Clicking footer Setup Wizard switches to #onboarding
+		await act(async () => {
+			footerWizardBtn?.click();
+		});
+		expect(window.location.hash).toBe("#onboarding");
+		expect(footerWizardBtn?.getAttribute("aria-current")).toBe("page");
 	});
 });
