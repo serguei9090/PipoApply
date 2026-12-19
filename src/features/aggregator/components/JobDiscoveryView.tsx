@@ -21,7 +21,9 @@ import {
 } from "../../../components/ui";
 import {
 	type AggregatorCache,
+	AggregatorCacheSchema,
 	type AggregatorConfig,
+	AggregatorConfigSchema,
 	type CandidateProfile,
 	DEFAULT_AGGREGATOR_CACHE,
 	DEFAULT_AGGREGATOR_CONFIG,
@@ -181,30 +183,67 @@ export function JobDiscoveryView() {
 	}, [syncRescoreIfNeeded]);
 
 	useEffect(() => {
+		let active = true;
 		void loadData();
-	}, [loadData]);
-
-	useEffect(() => {
-		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) return;
-		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+			return () => {
+				active = false;
+			};
+		}
+		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
 			if (areaName !== "local") return;
 			if (STORAGE_KEYS.profile in changes) {
 				void Promise.all([localStore.getProfile(), localStore.getAggregatorCache()]).then(
 					async ([nextProfile, latestCache]) => {
+						if (!active) return;
 						setProfile(nextProfile);
 						setCache(latestCache);
 						await syncRescoreIfNeeded(latestCache, nextProfile);
 					},
 				);
-			} else if (STORAGE_KEYS.aggregatorCache in changes) {
-				void localStore.getAggregatorCache().then(setCache);
+			} else {
+				const cacheChange = changes[STORAGE_KEYS.aggregatorCache];
+				if (cacheChange) {
+					if (cacheChange.newValue !== undefined) {
+						const parsed = AggregatorCacheSchema.safeParse(cacheChange.newValue);
+						if (parsed.success && active) {
+							setCache(parsed.data);
+						} else {
+							void localStore.getAggregatorCache().then((cached) => {
+								if (active) setCache(cached);
+							});
+						}
+					} else {
+						void localStore.getAggregatorCache().then((cached) => {
+							if (active) setCache(cached);
+						});
+					}
+				}
+			}
+			const configChange = changes[STORAGE_KEYS.aggregatorConfig];
+			if (configChange) {
+				if (configChange.newValue !== undefined) {
+					const parsed = AggregatorConfigSchema.safeParse(configChange.newValue);
+					if (parsed.success && active) {
+						setConfig(parsed.data);
+					} else {
+						void localStore.getAggregatorConfig().then((cfg) => {
+							if (active) setConfig(cfg);
+						});
+					}
+				} else {
+					void localStore.getAggregatorConfig().then((cfg) => {
+						if (active) setConfig(cfg);
+					});
+				}
 			}
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => {
+			active = false;
 			chrome.storage.onChanged.removeListener(listener);
 		};
-	}, [syncRescoreIfNeeded]);
+	}, [loadData, syncRescoreIfNeeded]);
 
 	useEffect(() => {
 		if (!mobileInspectorOpen) return;
