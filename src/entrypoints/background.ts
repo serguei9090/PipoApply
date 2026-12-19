@@ -13,8 +13,9 @@ import {
 	LAST_AUTO_SAVE_UNDO_KEY,
 	MAX_JOB_DESCRIPTION_CHARS,
 	getAttentionSummary,
+	upsertDictionaryBatch,
+	upsertDictionaryEntry,
 } from "../core/engine";
-import { normalizeLabel } from "../core/engine/normalizeLabel";
 import {
 	type AskAiCoverLetterMessage,
 	type AskAiDraftMessage,
@@ -749,51 +750,23 @@ async function handleGetResumeFile(message: GetResumeFileMessage): Promise<Resum
 async function handleSaveDictionaryEntry(
 	message: SaveDictionaryEntryMessage,
 ): Promise<{ ok: boolean; entry?: DictionaryEntry }> {
-	const normalized = normalizeLabel(message.label);
-	if (!normalized || !message.answerValue.trim()) {
+	if (!message.label.trim() || !message.answerValue.trim()) {
 		return { ok: false };
 	}
 
 	const store = await localStore.getDictionary();
-	const now = new Date().toISOString();
-	const existingIndex = store.entries.findIndex(
-		(e) => e.normalizedLabel === normalized && e.fieldType === message.fieldType,
-	);
-
-	let savedEntry: DictionaryEntry;
-	if (existingIndex >= 0) {
-		const existing = store.entries[existingIndex];
-		if (!existing) return { ok: false };
-		savedEntry = {
-			...existing,
-			answerValue: message.answerValue.trim(),
-			keywords:
-				message.keywords.length > 0
-					? Array.from(new Set([...existing.keywords, ...message.keywords]))
-					: existing.keywords,
-			updatedAt: now,
-		};
-		store.entries[existingIndex] = savedEntry;
-	} else {
-		const keywords =
-			message.keywords.length > 0
-				? message.keywords
-				: normalized.split(" ").filter((w) => w.length > 2);
-		savedEntry = {
-			id: crypto.randomUUID(),
-			normalizedLabel: normalized,
-			keywords,
-			answerValue: message.answerValue.trim(),
-			fieldType: message.fieldType,
-			createdAt: now,
-			updatedAt: now,
-			usageCount: 0,
-		};
-		store.entries.unshift(savedEntry);
+	const result = upsertDictionaryEntry(store.entries, {
+		label: message.label,
+		answerValue: message.answerValue,
+		fieldType: message.fieldType,
+		keywords: message.keywords,
+	});
+	if (result.action === "skipped" || !result.entry) {
+		return { ok: false };
 	}
 
-	await localStore.setDictionary(store);
-	return { ok: true, entry: savedEntry };
+	await localStore.setDictionary({ ...store, entries: result.entries });
+	return { ok: true, entry: result.entry };
 }
 
 export interface SaveDictionaryBatchResult {
@@ -811,101 +784,22 @@ export async function handleSaveDictionaryBatch(
 		return { ok: true, createdCount: 0, updatedCount: 0, savedCount: 0, undoItems: [] };
 	}
 
-	// Deduplicate incoming items by (normalizedLabel, fieldType) keeping the latest value.
-	const deduped = new Map<
-		string,
-		{
-			normalized: string;
-			answerValue: string;
-			fieldType: DictionaryEntry["fieldType"];
-			keywords: string[];
-		}
-	>();
-	for (const item of message.items) {
-		const normalized = normalizeLabel(item.label);
-		const trimmedValue = item.answerValue.trim();
-		if (!normalized || !trimmedValue) continue;
-		const key = `${normalized}::${item.fieldType}`;
-		deduped.set(key, {
-			normalized,
-			answerValue: trimmedValue,
-			fieldType: item.fieldType,
-			keywords: item.keywords,
-		});
-	}
-
-	if (deduped.size === 0) {
-		return { ok: true, createdCount: 0, updatedCount: 0, savedCount: 0, undoItems: [] };
-	}
-
 	const store = await localStore.getDictionary();
-	const now = new Date().toISOString();
-	const allowOverwrite = message.overwriteExisting === true;
-	let createdCount = 0;
-	let updatedCount = 0;
-	const undoItems: DictionaryBatchUndoItem[] = [];
+	const result = upsertDictionaryBatch(store.entries, message.items, {
+		overwriteExisting: message.overwriteExisting === true,
+		skipUnchanged: true,
+	});
 
-	for (const item of deduped.values()) {
-		const existingIndex = store.entries.findIndex(
-			(e) => e.normalizedLabel === item.normalized && e.fieldType === item.fieldType,
-		);
-
-		if (existingIndex >= 0) {
-			const existing = store.entries[existingIndex];
-			if (!existing) continue;
-			if (!allowOverwrite) {
-				continue;
-			}
-			if (existing.answerValue.trim() === item.answerValue) {
-				continue;
-			}
-			const updatedEntry: DictionaryEntry = {
-				...existing,
-				answerValue: item.answerValue,
-				keywords:
-					item.keywords.length > 0
-						? Array.from(new Set([...existing.keywords, ...item.keywords]))
-						: existing.keywords,
-				updatedAt: now,
-			};
-			store.entries[existingIndex] = updatedEntry;
-			updatedCount += 1;
-			undoItems.push({
-				entryId: existing.id,
-				action: "updated",
-				previousEntry: existing,
-			});
-		} else {
-			const keywords =
-				item.keywords.length > 0
-					? item.keywords
-					: item.normalized.split(" ").filter((w) => w.length > 2);
-			const createdEntry: DictionaryEntry = {
-				id: crypto.randomUUID(),
-				normalizedLabel: item.normalized,
-				keywords,
-				answerValue: item.answerValue,
-				fieldType: item.fieldType,
-				createdAt: now,
-				updatedAt: now,
-				usageCount: 0,
-			};
-			store.entries.unshift(createdEntry);
-			createdCount += 1;
-			undoItems.push({
-				entryId: createdEntry.id,
-				action: "created",
-			});
-		}
-	}
-
-	const savedCount = createdCount + updatedCount;
-	if (savedCount > 0) {
-		await localStore.setDictionary(store);
-		if (undoItems.length > 0 && typeof chrome !== "undefined" && chrome.storage?.session?.set) {
+	if (result.savedCount > 0) {
+		await localStore.setDictionary({ ...store, entries: result.entries });
+		if (
+			result.undoItems.length > 0 &&
+			typeof chrome !== "undefined" &&
+			chrome.storage?.session?.set
+		) {
 			const undoRecord: LastAutoSaveUndoRecord = {
-				undoItems,
-				savedCount,
+				undoItems: result.undoItems,
+				savedCount: result.savedCount,
 				savedAt: Date.now(),
 			};
 			await chrome.storage.session.set({ [LAST_AUTO_SAVE_UNDO_KEY]: undoRecord });
@@ -914,10 +808,10 @@ export async function handleSaveDictionaryBatch(
 
 	return {
 		ok: true,
-		createdCount,
-		updatedCount,
-		savedCount,
-		undoItems,
+		createdCount: result.createdCount,
+		updatedCount: result.updatedCount,
+		savedCount: result.savedCount,
+		undoItems: result.undoItems,
 	};
 }
 
