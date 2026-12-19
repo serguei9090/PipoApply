@@ -11,7 +11,7 @@ import {
 	User,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { applyDocumentTheme } from "../../components/common";
+import { applyDocumentTheme, subscribeToSystemTheme } from "../../components/common";
 import { Button, Modal } from "../../components/ui";
 import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
@@ -146,6 +146,12 @@ export function DashboardApp() {
 			chrome.storage.onChanged.removeListener(listener);
 		};
 	}, [loadAll, loadQuarantines]);
+
+	const themeMode = settings?.theme;
+	useEffect(() => {
+		if (!themeMode) return;
+		return subscribeToSystemTheme(themeMode);
+	}, [themeMode]);
 
 	useEffect(() => {
 		if (typeof window === "undefined") return;
