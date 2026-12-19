@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { getGateReadiness } from "../core/profile/fillReadiness";
-import type { DetectedField, ThemeMode } from "../core/schema";
+import type { DetectedField, GateSeverity, ThemeMode } from "../core/schema";
 import tokensCss from "../styles/tokens.css";
 import overlayCss from "./overlay.css";
 
@@ -36,6 +36,7 @@ export interface OverlayState {
 	focusedTextField: DetectedField | null;
 	hasCaptcha: boolean;
 	hasLoginWall: boolean;
+	gateSeverity: GateSeverity;
 	canFillProfile: boolean;
 	truncatedCount: number;
 	variants: OverlayResumeVariant[];
@@ -51,6 +52,7 @@ export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
 	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
 	onFillPage?: () => Promise<void> | void;
+	onFillAnyway?: () => Promise<void> | void;
 	onCancelFill?: () => void;
 	onRescan?: () => Promise<void> | void;
 	onFinishSetup?: () => Promise<void> | void;
@@ -96,8 +98,12 @@ function formatPillLabel(state: OverlayState, attentionCount: number): string {
 	const gate = getGateReadiness({
 		hasCaptcha: state.hasCaptcha,
 		hasLoginWall: state.hasLoginWall,
+		gateSeverity: state.gateSeverity,
 	});
 	if (gate.isBlockedByGate && gate.gateLabel) {
+		return `PipoApply: ${gate.gateLabel}`;
+	}
+	if (gate.effectiveSeverity === "advisory" && state.totalCount === 0 && gate.gateLabel) {
 		return `PipoApply: ${gate.gateLabel}`;
 	}
 	if (attentionCount > 0 && state.filledCount > 0) {
@@ -127,14 +133,13 @@ function formatLiveAnnouncement(state: OverlayState, attentionCount: number): st
 	if (state.statusNotice) {
 		return `PipoApply: ${state.statusNotice}`;
 	}
-	if (state.hasLoginWall && state.hasCaptcha) {
-		return "PipoApply: Sign in & verify to start";
-	}
-	if (state.hasLoginWall) {
-		return "PipoApply: Sign in to start";
-	}
-	if (state.hasCaptcha) {
-		return `PipoApply: CAPTCHA detected (${state.filledCount}/${state.totalCount} filled)`;
+	const gate = getGateReadiness({
+		hasCaptcha: state.hasCaptcha,
+		hasLoginWall: state.hasLoginWall,
+		gateSeverity: state.gateSeverity,
+	});
+	if (gate.isBlockedByGate && gate.liveAnnouncement) {
+		return gate.liveAnnouncement;
 	}
 	if (state.filledCount > 0) {
 		if (attentionCount > 0) {
@@ -147,7 +152,46 @@ function formatLiveAnnouncement(state: OverlayState, attentionCount: number): st
 		const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
 		return `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
 	}
+	if (gate.effectiveSeverity === "advisory" && gate.liveAnnouncement) {
+		return gate.liveAnnouncement;
+	}
 	return "";
+}
+
+function GateNoticeIcon({ isLoginOnly }: { isLoginOnly: boolean }) {
+	if (isLoginOnly) {
+		return (
+			<svg
+				className="pipo-gate-notice-icon"
+				viewBox="0 0 24 24"
+				fill="none"
+				stroke="currentColor"
+				strokeWidth="2"
+				strokeLinecap="round"
+				strokeLinejoin="round"
+				aria-hidden="true"
+			>
+				<rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+				<path d="M7 11V7a5 5 0 0 1 10 0v4" />
+			</svg>
+		);
+	}
+	return (
+		<svg
+			className="pipo-gate-notice-icon"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+			<path d="M12 8v4" />
+			<path d="M12 16h.01" />
+		</svg>
+	);
 }
 
 function OverlayView({
@@ -173,6 +217,7 @@ function OverlayView({
 	} | null>(null);
 	const draftTimerRef = useRef<number | null>(null);
 	const [undoing, setUndoing] = useState(false);
+	const [rescanning, setRescanning] = useState(false);
 	const [undoingSaveToast, setUndoingSaveToast] = useState(false);
 	const toggleButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -258,6 +303,16 @@ function OverlayView({
 		}
 	};
 
+	const handleRescan = async () => {
+		if (!callbacks.onRescan || rescanning || state.filling) return;
+		setRescanning(true);
+		try {
+			await callbacks.onRescan();
+		} finally {
+			setRescanning(false);
+		}
+	};
+
 	const handleUndoSaveToast = async () => {
 		if (undoingSaveToast) return;
 		setUndoingSaveToast(true);
@@ -271,15 +326,20 @@ function OverlayView({
 	const gate = getGateReadiness({
 		hasCaptcha: state.hasCaptcha,
 		hasLoginWall: state.hasLoginWall,
+		gateSeverity: state.gateSeverity,
 	});
 	const isGated = gate.isBlockedByGate;
+	const isAdvisory = gate.effectiveSeverity === "advisory";
+	const isLoginOnlyGate = isGated && gate.hasLoginWall && !gate.hasCaptcha;
 	const isFillDisabled = isGated || !state.canFillProfile;
+	const isFillAnywayDisabled = state.filling || rescanning || !state.canFillProfile;
 	const showAskPipo = Boolean(
 		state.focusedTextField && callbacks.onAskAiDraft && !state.filling && !isGated,
 	);
 	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
 	const showPill =
-		state.visible && (state.totalCount > 0 || isGated || Boolean(state.statusNotice));
+		state.visible &&
+		(state.totalCount > 0 || gate.effectiveSeverity !== "none" || Boolean(state.statusNotice));
 	const showSaveToast = Boolean(state.saveToast);
 	const pillLabel = formatPillLabel(state, attentionCount);
 	const liveAnnouncement = formatLiveAnnouncement(state, attentionCount);
@@ -363,6 +423,27 @@ function OverlayView({
 				<>
 					{expanded || showAskPipo ? (
 						<div id={OVERLAY_ACTIONS_ID} className="pipo-pill-actions">
+							{expanded && gate.overlayNotice ? (
+								isGated ? (
+									<div
+										role="alert"
+										data-gate-severity="blocking"
+										className="pipo-gate-notice pipo-gate-notice--danger"
+									>
+										<GateNoticeIcon isLoginOnly={isLoginOnlyGate} />
+										<span>{gate.overlayNotice}</span>
+									</div>
+								) : (
+									<output
+										data-gate-severity="advisory"
+										className="pipo-gate-notice pipo-gate-notice--warning"
+									>
+										<GateNoticeIcon isLoginOnly={false} />
+										<span>{gate.overlayNotice}</span>
+									</output>
+								)
+							) : null}
+
 							{expanded && callbacks.onSelectVariant ? (
 								<select
 									className="pipo-select"
@@ -417,12 +498,27 @@ function OverlayView({
 								<button
 									type="button"
 									className="pipo-btn"
+									disabled={rescanning || state.filling}
 									onClick={(e) => {
-										if (!isTrustedInteraction(e)) return;
-										void callbacks.onRescan?.();
+										if (!isTrustedInteraction(e) || rescanning || state.filling) return;
+										void handleRescan();
 									}}
 								>
-									Rescan Page
+									{rescanning ? "Scanning..." : "Rescan Page"}
+								</button>
+							) : null}
+
+							{expanded && isGated && !state.filling && callbacks.onFillAnyway ? (
+								<button
+									type="button"
+									className="pipo-btn pipo-btn--danger"
+									disabled={isFillAnywayDisabled}
+									onClick={(e) => {
+										if (!isTrustedInteraction(e) || isFillAnywayDisabled) return;
+										void callbacks.onFillAnyway?.();
+									}}
+								>
+									Fill Anyway
 								</button>
 							) : null}
 
@@ -502,14 +598,16 @@ function OverlayView({
 								className={`pipo-dot ${
 									state.filling
 										? "pipo-dot--filling"
-										: attentionCount > 0 ||
-												isGated ||
-												!state.canFillProfile ||
-												state.truncatedCount > 0
-											? "pipo-dot--warning"
-											: state.filledCount > 0
-												? "pipo-dot--success"
-												: ""
+										: isGated
+											? "pipo-dot--danger"
+											: isAdvisory ||
+													attentionCount > 0 ||
+													!state.canFillProfile ||
+													state.truncatedCount > 0
+												? "pipo-dot--warning"
+												: state.filledCount > 0
+													? "pipo-dot--success"
+													: ""
 								}`}
 							/>
 							<span>{pillLabel}</span>
@@ -563,6 +661,7 @@ export class ContentOverlayController {
 		focusedTextField: null,
 		hasCaptcha: false,
 		hasLoginWall: false,
+		gateSeverity: "none",
 		canFillProfile: true,
 		truncatedCount: 0,
 		variants: [],
@@ -672,13 +771,31 @@ export class ContentOverlayController {
 		totalCount: number,
 		missingFields: DetectedField[],
 		uncertainFields: DetectedField[] = [],
-		options?: { hasCaptcha?: boolean; hasLoginWall?: boolean; truncatedCount?: number },
+		options?: {
+			hasCaptcha?: boolean;
+			hasLoginWall?: boolean;
+			gateSeverity?: GateSeverity;
+			truncatedCount?: number;
+		},
 	): void {
 		const requiredMissingCount = missingFields.filter((f) => f.required).length;
 		const attentionCount = requiredMissingCount + uncertainFields.length;
 		const nextHasCaptcha = options?.hasCaptcha ?? this.state.hasCaptcha;
 		const nextHasLoginWall = options?.hasLoginWall ?? this.state.hasLoginWall;
-		const hasActiveContent = totalCount > 0 || nextHasCaptcha || nextHasLoginWall;
+		const nextGateSeverity: GateSeverity =
+			options?.gateSeverity !== undefined
+				? options.gateSeverity
+				: options?.hasCaptcha !== undefined || options?.hasLoginWall !== undefined
+					? nextHasCaptcha || nextHasLoginWall
+						? "blocking"
+						: "none"
+					: this.state.gateSeverity;
+		const gate = getGateReadiness({
+			hasCaptcha: nextHasCaptcha,
+			hasLoginWall: nextHasLoginWall,
+			gateSeverity: nextGateSeverity,
+		});
+		const hasActiveContent = totalCount > 0 || gate.effectiveSeverity !== "none";
 		const shouldShow = this.enabled && !this.dismissed && hasActiveContent;
 		this.state = {
 			...this.state,
@@ -690,6 +807,7 @@ export class ContentOverlayController {
 			attentionCount,
 			hasCaptcha: nextHasCaptcha,
 			hasLoginWall: nextHasLoginWall,
+			gateSeverity: nextGateSeverity,
 			truncatedCount: options?.truncatedCount ?? this.state.truncatedCount,
 		};
 		if (shouldShow) {
@@ -772,8 +890,14 @@ export class ContentOverlayController {
 			window.clearTimeout(this.noticeTimer);
 			this.noticeTimer = null;
 		}
+		const gate = getGateReadiness({
+			hasCaptcha: this.state.hasCaptcha,
+			hasLoginWall: this.state.hasLoginWall,
+			gateSeverity: this.state.gateSeverity,
+		});
+		const hasActiveContent = this.state.totalCount > 0 || gate.effectiveSeverity !== "none";
 		const shouldShowForNotice = Boolean(message) && this.enabled;
-		const shouldStayVisible = this.enabled && !this.dismissed && this.state.totalCount > 0;
+		const shouldStayVisible = this.enabled && !this.dismissed && hasActiveContent;
 		this.state = {
 			...this.state,
 			statusNotice: message,
@@ -788,7 +912,15 @@ export class ContentOverlayController {
 		if (message && durationMs > 0) {
 			this.noticeTimer = window.setTimeout(() => {
 				this.noticeTimer = null;
-				const keepVisible = this.enabled && !this.dismissed && this.state.totalCount > 0;
+				const currentGate = getGateReadiness({
+					hasCaptcha: this.state.hasCaptcha,
+					hasLoginWall: this.state.hasLoginWall,
+					gateSeverity: this.state.gateSeverity,
+				});
+				const keepVisible =
+					this.enabled &&
+					!this.dismissed &&
+					(this.state.totalCount > 0 || currentGate.effectiveSeverity !== "none");
 				this.state = { ...this.state, statusNotice: null, visible: keepVisible };
 				if (this.host) {
 					this.render();
@@ -858,8 +990,12 @@ export class ContentOverlayController {
 			}
 			return;
 		}
-		const hasActiveContent =
-			this.state.totalCount > 0 || this.state.hasCaptcha || this.state.hasLoginWall;
+		const gate = getGateReadiness({
+			hasCaptcha: this.state.hasCaptcha,
+			hasLoginWall: this.state.hasLoginWall,
+			gateSeverity: this.state.gateSeverity,
+		});
+		const hasActiveContent = this.state.totalCount > 0 || gate.effectiveSeverity !== "none";
 		const shouldShow = !this.dismissed && hasActiveContent;
 		this.state = { ...this.state, visible: shouldShow };
 		if (shouldShow) {
