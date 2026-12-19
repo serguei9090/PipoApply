@@ -1,5 +1,11 @@
 import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
 	BASE_ATS_FIELD_MAP,
 	getDefaultCanonicalAliases,
 	resolveMappedCanonicalKey,
@@ -48,28 +54,36 @@ const SMARTRECRUITERS_DOM_SELECTOR = [
 export const smartrecruitersAdapter: AtsAdapter = {
 	platform: "smartrecruiters",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(doc.querySelector(SMARTRECRUITERS_DOM_SELECTOR));
+		return Boolean(
+			scanContext
+				? querySelectorInRoots(scanContext.roots, SMARTRECRUITERS_DOM_SELECTOR)
+				: queryDeepSelector(doc, SMARTRECRUITERS_DOM_SELECTOR),
+		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const urlCompany = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
-			doc
-				.querySelector('h1.job-title, [data-test="job-title"], .job-ad-header h1, h1')
-				?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(
+				ctx.roots,
+				'h1.job-title, [data-test="job-title"], .job-ad-header h1, h1',
+			)?.textContent?.trim() || fallback.role;
 
 		const company =
-			doc
-				.querySelector('[data-test="company-name"], .header-logo img, .company-name')
+			querySelectorInRoots(ctx.roots, '[data-test="company-name"], .header-logo img, .company-name')
 				?.getAttribute("alt")
 				?.trim() ||
-			doc.querySelector('[data-test="company-name"], .company-name')?.textContent?.trim() ||
+			querySelectorInRoots(
+				ctx.roots,
+				'[data-test="company-name"], .company-name',
+			)?.textContent?.trim() ||
 			urlCompany ||
 			fallback.company;
 

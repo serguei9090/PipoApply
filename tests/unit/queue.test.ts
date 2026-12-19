@@ -643,7 +643,7 @@ describe("backgroundQueueOrchestrator integration", () => {
 			},
 			forwardFillFrame: async (msg) => {
 				fillCalls.push(msg);
-				return makeFillComplete({ tabId: msg.tabId, filledCount: 4, totalCount: 4 });
+				return { ok: true };
 			},
 		});
 
@@ -656,6 +656,9 @@ describe("backgroundQueueOrchestrator integration", () => {
 		const s1 = await orchestrator.startQueue();
 		const tab1 = s1.items[0]?.tabId ?? -1;
 		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		await orchestrator.handleFillComplete(
+			makeFillComplete({ tabId: tab1, filledCount: 4, totalCount: 4 }),
+		);
 		const after1 = await orchestrator.getState();
 		expect(after1.items[0]?.status).toBe("filled");
 		expect(fillCalls).toHaveLength(1);
@@ -1666,5 +1669,360 @@ describe("backgroundQueueOrchestrator gateOverridden handling", () => {
 			}),
 		);
 		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+	});
+});
+
+describe("serialized queue mutations, tab rebinding, and single-channel FILL_COMPLETE", () => {
+	it("serializes concurrent engine mutations so overlapping operations never lose updates or double-schedule alarms", async () => {
+		const baseBackend = createMemoryStorageBackend();
+		// Inject artificial async latency on get/set to expose any unlocked read-modify-write race.
+		const delayedBackend: StorageBackend = {
+			get: async (keys) => {
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				return baseBackend.get(keys);
+			},
+			set: async (items) => {
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				return baseBackend.set(items);
+			},
+			remove: (keys) => baseBackend.remove(keys),
+			clear: () => baseBackend.clear(),
+		};
+
+		const store = createLocalStore(delayedBackend);
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+			"https://boards.greenhouse.io/gamma/jobs/3",
+			"https://jobs.lever.co/delta/4",
+		]);
+		const started = await engine.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+		const item2Id = started.items[1]?.id ?? "";
+		const item3Id = started.items[2]?.id ?? "";
+
+		// Fire concurrent mutations simultaneously:
+		// - markTabFilled(tab1) transitions item 0 and schedules next alarm
+		// - skipItem(item2Id) skips item 1
+		// - removeItem(item3Id) removes item 2
+		// - addUrls adds a 5th URL
+		await Promise.all([
+			engine.markTabFilled(tab1),
+			engine.skipItem(item2Id),
+			engine.removeItem(item3Id),
+			engine.addUrls(["https://boards.greenhouse.io/epsilon/jobs/5"]),
+		]);
+
+		const finalState = await engine.getState();
+		expect(finalState.items).toHaveLength(4);
+		expect(finalState.items.find((i) => i.tabId === tab1)?.status).toBe("filled");
+		expect(finalState.items.find((i) => i.id === item2Id)?.status).toBe("skipped");
+		expect(finalState.items.find((i) => i.id === item3Id)).toBeUndefined();
+		expect(finalState.items.some((i) => i.url.endsWith("/jobs/5"))).toBe(true);
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
+	});
+
+	it("rebinds item.tabId when reopening a closed tab via openItemTab so subsequent autofills reconcile", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const updatedTabs: number[] = [];
+		const closedTabIds = new Set<number>();
+
+		const chromeApi: QueueChromeApi = {
+			...mock.chromeApi,
+			tabs: {
+				...mock.chromeApi.tabs,
+				update: async (tabId) => {
+					if (closedTabIds.has(tabId)) {
+						throw new Error(`No tab with id: ${tabId}`);
+					}
+					updatedTabs.push(tabId);
+					return { id: tabId };
+				},
+			},
+		};
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: chromeApi.alarms,
+			scanRetryDelayMs: 0,
+			scanTab: async () => makeScanResult({ hasLoginWall: true, fieldCount: 2 }),
+			forwardFillFrame: async () => ({ ok: true }),
+		});
+
+		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/rebind-1"]);
+		const started = await orchestrator.startQueue();
+		const itemId = started.items[0]?.id ?? "";
+		const originalTabId = started.items[0]?.tabId ?? -1;
+
+		// Scan hits login wall -> needs_user_check, badge "1"
+		await orchestrator.handleTabUpdated(originalTabId, { status: "complete" });
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+		expect(mock.badgeTexts.at(-1)).toBe("1");
+
+		// 1. Open Tab while original tab is still open -> focuses existing tab, does NOT create new tab
+		const focused = await orchestrator.openItemTab(itemId);
+		expect(updatedTabs).toEqual([originalTabId]);
+		expect(focused.items[0]?.tabId).toBe(originalTabId);
+		expect(mock.createdTabs).toHaveLength(1);
+
+		// 2. Close original tab, then click Open Tab -> creates fresh active tab and rebinds item.tabId
+		closedTabIds.add(originalTabId);
+		const reopened = await orchestrator.openItemTab(itemId);
+		const reboundTabId = reopened.items[0]?.tabId ?? -1;
+		expect(reboundTabId).not.toBe(originalTabId);
+		expect(mock.createdTabs.at(-1)).toEqual({
+			id: reboundTabId,
+			url: "https://boards.greenhouse.io/acme/jobs/rebind-1",
+			active: true,
+		});
+		expect(reopened.items[0]?.status).toBe("needs_user_check");
+
+		// 3. Subsequent autofill on the reopened tab reconciles the queue item to filled and clears badge
+		await orchestrator.handleFillComplete(
+			makeFillComplete({ tabId: reboundTabId, fillRunId: "run-rebound-1" }),
+		);
+		const afterFill = await orchestrator.getState();
+		expect(afterFill.items[0]?.status).toBe("filled");
+		expect(afterFill.items[0]?.reason).toBe("");
+		expect(mock.badgeTexts.at(-1)).toBe("");
+	});
+
+	it("routes Open Tab in TabQueueView through QUEUE_OPEN_ITEM_TAB background message", async () => {
+		const happyWindow = new Window();
+		const prevWindow = globalThis.window;
+		const prevDocument = globalThis.document;
+		const prevNavigator = globalThis.navigator;
+		const prevHTMLElement = globalThis.HTMLElement;
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+			.IS_REACT_ACT_ENVIRONMENT;
+
+		(globalThis as { window: unknown }).window = happyWindow;
+		(globalThis as { document: unknown }).document = happyWindow.document;
+		(globalThis as { navigator: unknown }).navigator = happyWindow.navigator;
+		(globalThis as { HTMLElement: unknown }).HTMLElement = happyWindow.HTMLElement;
+		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+		const sentMessages: Array<{ type: string; itemId?: string }> = [];
+		let currentState: QueueState = {
+			schemaVersion: 2,
+			groupId: null,
+			activeIndex: 0,
+			status: "completed",
+			nextRunAt: null,
+			items: [
+				{
+					id: "item-reopen-1",
+					url: "https://boards.greenhouse.io/acme/jobs/99",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/99",
+					company: "Acme",
+					role: "Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 10,
+					status: "needs_user_check",
+					reason: "Tab closed",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		};
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: {
+				local: createMemoryStorageBackend(),
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				sendMessage: async (msg: { type: string; itemId?: string }) => {
+					sentMessages.push(msg);
+					if (msg.type === "QUEUE_GET_STATE") {
+						return { ok: true, state: currentState };
+					}
+					if (msg.type === "QUEUE_OPEN_ITEM_TAB") {
+						currentState = {
+							...currentState,
+							items: currentState.items.map((item) =>
+								item.id === msg.itemId ? { ...item, tabId: 777 } : item,
+							),
+						};
+						return { ok: true, state: currentState };
+					}
+					return { ok: false };
+				},
+			},
+		};
+
+		const { createRoot } = await import("react-dom/client");
+		const container = happyWindow.document.createElement("div");
+		happyWindow.document.body.appendChild(container);
+		const root = createRoot(container as unknown as Element);
+
+		try {
+			await act(async () => {
+				root.render(createElement(TabQueueView));
+				await new Promise((r) => setTimeout(r, 15));
+			});
+
+			const openBtn = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Open Tab",
+			) as HTMLButtonElement | undefined;
+			expect(openBtn).toBeDefined();
+
+			await act(async () => {
+				openBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+
+			expect(sentMessages).toContainEqual({
+				type: "QUEUE_OPEN_ITEM_TAB",
+				itemId: "item-reopen-1",
+			});
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+			(globalThis as { window: unknown }).window = prevWindow;
+			(globalThis as { document: unknown }).document = prevDocument;
+			(globalThis as { navigator: unknown }).navigator = prevNavigator;
+			(globalThis as { HTMLElement: unknown }).HTMLElement = prevHTMLElement;
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+		}
+	});
+
+	it("processes FILL_COMPLETE only through the broadcast channel and deduplicates by fillRunId", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelayMs: 0,
+			scanTab: async () => makeScanResult(),
+			// Even when forwardFillFrame returns a FillCompleteMessage (as content.ts does),
+			// handleTabUpdated must NOT directly invoke handleFillComplete.
+			forwardFillFrame: async (msg) =>
+				makeFillComplete({
+					tabId: msg.tabId,
+					fillRunId: "run-single-1",
+					filledCount: 5,
+					totalCount: 5,
+				}),
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+		const started = await orchestrator.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+
+		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		// Still in "filling" until the FILL_COMPLETE broadcast arrives
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filling");
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(0);
+
+		// Concurrent duplicate broadcasts with the same fillRunId execute once and schedule 1 alarm
+		const completeMsg = makeFillComplete({
+			tabId: tab1,
+			fillRunId: "run-single-1",
+			filledCount: 5,
+			totalCount: 5,
+		});
+		await Promise.all([
+			orchestrator.handleFillComplete(completeMsg, tab1),
+			orchestrator.handleFillComplete(completeMsg, tab1),
+		]);
+
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
+	});
+
+	it("handles early-exit FILL_COMPLETE payloads (incomplete profile and gate-blocked) once via broadcast", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelayMs: 0,
+			scanTab: async () => makeScanResult(),
+			forwardFillFrame: async (msg) =>
+				makeFillComplete({
+					tabId: msg.tabId,
+					fillRunId: `run-${msg.tabId}`,
+					filledCount: 0,
+					totalCount: 5,
+					error: "Complete your profile first.",
+				}),
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+		const s1 = await orchestrator.startQueue();
+		const tab1 = s1.items[0]?.tabId ?? -1;
+
+		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filling");
+
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId: tab1,
+				fillRunId: "run-profile-blocked",
+				filledCount: 0,
+				totalCount: 5,
+				error: "Complete your profile first.",
+			}),
+			tab1,
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+		expect((await orchestrator.getState()).items[0]?.reason).toBe("Complete your profile first.");
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
+
+		// Tab 2: gate-blocked early exit
+		await orchestrator.handleAlarm(QUEUE_ALARM_NAME);
+		const tab2 = (await orchestrator.getState()).items[1]?.tabId ?? -1;
+		await orchestrator.handleTabUpdated(tab2, { status: "complete" });
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId: tab2,
+				fillRunId: "run-gate-blocked",
+				filledCount: 0,
+				totalCount: 5,
+				hasCaptcha: true,
+				blockedByGate: true,
+			}),
+			tab2,
+		);
+		expect((await orchestrator.getState()).items[1]?.status).toBe("needs_user_check");
+		expect((await orchestrator.getState()).items[1]?.reason).toBe("CAPTCHA detected");
 	});
 });

@@ -33,6 +33,7 @@ const TEXT_INPUT_KINDS = new Set<DetectedField["kind"]>(["text", "textarea", "nu
 export function isCustomAssistantField(field: DetectedField): boolean {
 	if (isFieldNeedingReview(field)) return true;
 	if (isMissingRequiredField(field)) return true;
+	if (field.needsManual) return true;
 	if (field.kind === "file") return false;
 	const label = (field.label || field.name || "").replace(/\*/g, "").trim();
 	if (!label) return false;
@@ -49,11 +50,20 @@ function isOptionalEeoField(field: DetectedField): boolean {
 }
 
 function formatReviewReason(field: DetectedField): string {
+	if (field.attentionReason === "truncated") return "trimmed to max length";
+	if (field.fillSource === "ai") return "AI draft";
 	if (field.matchTier === "keyword") return "keyword match";
 	if (typeof field.matchConfidence === "number") {
 		return `${Math.round(field.matchConfidence * 100)}% match`;
 	}
 	return "low confidence";
+}
+
+function formatManualReason(field: DetectedField): string {
+	if (field.attentionReason === "value_mismatch") {
+		return "Page reverted the filled value — enter it manually.";
+	}
+	return "Could not autofill this control — enter it manually.";
 }
 
 interface FieldAssistantCardProps {
@@ -129,17 +139,24 @@ export function FieldAssistantCard({
 		const isEeo = isOptionalEeoField(field);
 		const needsReview = isFieldNeedingReview(field);
 		const missingRequired = isMissingRequiredField(field);
+		const needsManual = Boolean(field.needsManual);
 		const isSessionActive =
 			sessionTouchedIds.has(field.fieldId) && !dismissedIds.has(field.fieldId);
 
-		if (needsReview || missingRequired || (!field.filled && !isEeo) || isSessionActive) {
+		if (
+			needsReview ||
+			missingRequired ||
+			needsManual ||
+			(!field.filled && !isEeo) ||
+			isSessionActive
+		) {
 			primaryFields.push(field);
 		} else {
 			secondaryFields.push(field);
 		}
 	}
 
-	// Sort order: 1) Uncertain fills needing review FIRST, 2) Missing required fields (incl. files), 3) Newly manually-filled fields, 4) Optional empty fields.
+	// Sort order: 1) Uncertain fills needing review FIRST, 2) Missing required fields (incl. files), 3) Optional manual-entry fields, 4) Newly manually-filled fields, 5) Optional empty fields.
 	primaryFields.sort((a, b) => {
 		const aReview = isFieldNeedingReview(a) ? 0 : 1;
 		const bReview = isFieldNeedingReview(b) ? 0 : 1;
@@ -148,6 +165,10 @@ export function FieldAssistantCard({
 		const aMissingReq = isMissingRequiredField(a) ? 0 : 1;
 		const bMissingReq = isMissingRequiredField(b) ? 0 : 1;
 		if (aMissingReq !== bMissingReq) return aMissingReq - bMissingReq;
+
+		const aManual = a.needsManual ? 0 : 1;
+		const bManual = b.needsManual ? 0 : 1;
+		if (aManual !== bManual) return aManual - bManual;
 
 		const aNew = sessionTouchedIds.has(a.fieldId) && a.filled ? 0 : 1;
 		const bNew = sessionTouchedIds.has(b.fieldId) && b.filled ? 0 : 1;
@@ -212,6 +233,7 @@ export function FieldAssistantCard({
 		const isTextLike = TEXT_INPUT_KINDS.has(field.kind);
 		const needsReview = isFieldNeedingReview(field);
 		const missingRequired = isMissingRequiredField(field);
+		const needsManual = Boolean(field.needsManual);
 		const isMissingFile = missingRequired && field.kind === "file";
 		const draftedText = draftedTextById[field.fieldId];
 		const wasDrafted = typeof draftedText === "string";
@@ -222,7 +244,11 @@ export function FieldAssistantCard({
 		const savedState = savedStateById[field.fieldId];
 		const needsAiConfig = aiConfigErrorId === field.fieldId;
 		const isSessionFilled =
-			isPrimary && field.filled && !needsReview && sessionTouchedIds.has(field.fieldId);
+			isPrimary &&
+			field.filled &&
+			!needsReview &&
+			!needsManual &&
+			sessionTouchedIds.has(field.fieldId);
 
 		const normLabel = normalizeLabel(field.label || field.name || "");
 		const existsInDictionary = Boolean(normLabel && savedLabelSet.has(normLabel));
@@ -254,6 +280,8 @@ export function FieldAssistantCard({
 						<div className="flex shrink-0 items-center gap-1">
 							{needsReview ? (
 								<Badge variant="warning">Needs review</Badge>
+							) : needsManual ? (
+								<Badge variant="warning">Manual entry</Badge>
 							) : isMissingFile ? (
 								<Badge variant="warning">Required file</Badge>
 							) : missingRequired ? (
@@ -288,9 +316,11 @@ export function FieldAssistantCard({
 						Filled: <span className="font-medium text-ink">{field.currentValue || "—"}</span> (
 						{formatReviewReason(field)})
 					</p>
+				) : needsManual ? (
+					<p className="text-[11px] text-[var(--color-warning)]">{formatManualReason(field)}</p>
 				) : null}
 
-				{isCompanySpecific && (field.filled || wasDrafted) && !needsReview ? (
+				{isCompanySpecific && (field.filled || wasDrafted) && !needsReview && !needsManual ? (
 					<p className="text-[11px] text-[var(--color-warning)]">
 						Company-specific ({company}) — avoid saving if not reusable.
 					</p>
@@ -369,7 +399,7 @@ export function FieldAssistantCard({
 								</Button>
 							) : null}
 
-							{missingRequired ? (
+							{missingRequired || needsManual ? (
 								<Button
 									variant="secondary"
 									size="sm"
@@ -380,7 +410,7 @@ export function FieldAssistantCard({
 								</Button>
 							) : null}
 
-							{field.filled && field.kind !== "file" && !isCoverLetterTextField ? (
+							{field.filled && field.kind !== "file" && !needsManual && !isCoverLetterTextField ? (
 								<Button
 									variant={isSessionFilled && !savedState ? "primary" : "secondary"}
 									size="sm"

@@ -1,5 +1,11 @@
 import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
-import { getDefaultCanonicalAliases } from "./adapterUtils";
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
+import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -26,27 +32,33 @@ const ASHBY_SYSTEM_MAP: Record<string, CanonicalFieldKey> = {
 export const ashbyAdapter: AtsAdapter = {
 	platform: "ashby",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
+		const selector =
+			'[class*="ashby-application-form"], [id^="_systemfield_"], meta[content*="Ashby"]';
 		return Boolean(
-			doc.querySelector(
-				'[class*="ashby-application-form"], [id^="_systemfield_"], meta[content*="Ashby"]',
-			),
+			scanContext
+				? querySelectorInRoots(scanContext.roots, selector)
+				: queryDeepSelector(doc, selector),
 		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const urlCompany = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 
 		const role =
-			doc.querySelector("h1.ashby-job-posting-heading, h1")?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(ctx.roots, "h1.ashby-job-posting-heading, h1")?.textContent?.trim() ||
+			fallback.role;
 		const company = urlCompany || fallback.company;
 
 		const jobDescription =
-			extractJobDescriptionBySelectors(doc, ASHBY_JD_SELECTORS, { minLength: 30 }) ||
-			fallback.jobDescription;
+			extractJobDescriptionBySelectors(doc, ASHBY_JD_SELECTORS, {
+				minLength: 30,
+				scanContext: ctx,
+			}) || fallback.jobDescription;
 
 		return {
 			company,
@@ -57,10 +69,16 @@ export const ashbyAdapter: AtsAdapter = {
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		const byId = ASHBY_SYSTEM_MAP[field.id.toLowerCase()];
+		const byId = validateCanonicalKeyForField(
+			ASHBY_SYSTEM_MAP[field.id.toLowerCase()] ?? null,
+			field,
+		);
 		if (byId) return byId;
 
-		const byName = ASHBY_SYSTEM_MAP[field.name.toLowerCase()];
+		const byName = validateCanonicalKeyForField(
+			ASHBY_SYSTEM_MAP[field.name.toLowerCase()] ?? null,
+			field,
+		);
 		if (byName) return byName;
 
 		return resolveGenericCanonicalKey(field);

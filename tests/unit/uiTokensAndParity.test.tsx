@@ -4,17 +4,31 @@ import { resolve } from "node:path";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { PrivacyBadge } from "../../src/components/common";
-import { Button, NullableBooleanField, Switch } from "../../src/components/ui";
+import {
+	PrivacyBadge,
+	THEME_CACHE_KEY,
+	applyDocumentTheme,
+	subscribeToSystemTheme,
+} from "../../src/components/common";
+import {
+	Button,
+	ChipRemoveButton,
+	NullableBooleanField,
+	Switch,
+	ToggleChip,
+} from "../../src/components/ui";
 import {
 	CandidateProfileSchema,
 	DetectedFieldSchema,
+	DictionaryStoreSchema,
 	ExtensionSettingsSchema,
+	HistoryStoreSchema,
 } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
 import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
 import { FieldAssistantCard } from "../../src/entrypoints/sidepanel/FieldAssistantCard";
 import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
+import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
 import { SettingsView } from "../../src/features/settings/components/SettingsView";
 import { ResumeUploadDropzone } from "../../src/features/vault/components/ResumeUploadDropzone";
@@ -155,6 +169,28 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 		expect(overlayCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
 		expect(overlayCss).toContain("color: var(--color-danger-text);");
 	});
+
+	it("declares color-scheme for light/dark themes and prefers-color-scheme dark fallback for uninitialized :root", () => {
+		expect(lightBlock).toContain("color-scheme: light;");
+		expect(darkBlock).toContain("color-scheme: dark;");
+		expect(tokensCss).toMatch(
+			/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{[\s\S]*?color-scheme:\s*dark;[\s\S]*?--bg-canvas:\s*#0b1120;/,
+		);
+	});
+
+	it("loads CSP-compliant external /theme-init.js in head of dashboard.html and sidepanel.html with no inline scripts", () => {
+		for (const htmlFile of ["dashboard.html", "sidepanel.html"]) {
+			const html = readFileSync(resolve(process.cwd(), htmlFile), "utf8");
+			const head = html.match(/<head>([\s\S]*?)<\/head>/)?.[1] ?? "";
+			expect(head).toContain('<script src="/theme-init.js"></script>');
+			// Ensure no inline <script> tags without a src attribute exist.
+			const scriptTags = html.match(/<script\b[^>]*>/gi) ?? [];
+			expect(scriptTags.length).toBeGreaterThan(0);
+			for (const tag of scriptTags) {
+				expect(tag).toMatch(/\bsrc="/);
+			}
+		}
+	});
 });
 
 describe("UI component dark-mode & AI parity", () => {
@@ -167,6 +203,7 @@ describe("UI component dark-mode & AI parity", () => {
 		"window",
 		"document",
 		"navigator",
+		"localStorage",
 		"HTMLElement",
 		"HTMLButtonElement",
 		"HTMLInputElement",
@@ -186,6 +223,7 @@ describe("UI component dark-mode & AI parity", () => {
 			window: win,
 			document: win.document,
 			navigator: win.navigator,
+			localStorage: win.localStorage,
 			HTMLElement: win.HTMLElement,
 			HTMLButtonElement: win.HTMLButtonElement,
 			HTMLInputElement: win.HTMLInputElement,
@@ -561,5 +599,202 @@ describe("UI component dark-mode & AI parity", () => {
 		const skeleton = container.querySelector('[role="status"]');
 		expect(skeleton).not.toBeNull();
 		expect(skeleton?.querySelectorAll(".animate-pulse").length).toBeGreaterThan(0);
+	});
+
+	it("ToggleChip solid pressed uses --color-primary-text and ChipRemoveButton uses visible hover tokens", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<ToggleChip pressed={true} variant="solid">
+						All Jobs
+					</ToggleChip>
+					<ChipRemoveButton aria-label="Clear filter" tone="neutral" />
+					<ChipRemoveButton aria-label="Remove Stripe" tone="danger" />
+				</div>,
+			);
+		});
+
+		const solidChip = container.querySelector('button[aria-pressed="true"]');
+		expect(solidChip?.className).toContain("bg-brand");
+		expect(solidChip?.className).toContain("text-[var(--color-primary-text)]");
+		expect(solidChip?.className).not.toContain("text-white");
+
+		const neutralBtn = container.querySelector('button[aria-label="Clear filter"]');
+		expect(neutralBtn?.className).toContain("hover:bg-border-strong/50");
+		expect(neutralBtn?.className).not.toContain("hover:bg-subtle");
+
+		const dangerBtn = container.querySelector('button[aria-label="Remove Stripe"]');
+		expect(dangerBtn?.className).toContain("hover:bg-[var(--color-danger-soft)]");
+		expect(dangerBtn?.className).toContain("hover:text-[var(--color-danger)]");
+		expect(dangerBtn?.className).not.toContain("hover:text-danger");
+		expect(dangerBtn?.className).not.toContain("hover:bg-subtle");
+	});
+
+	it("applyDocumentTheme mirrors mode to localStorage and subscribeToSystemTheme updates live on matchMedia change", () => {
+		let prefersDark = false;
+		const listeners = new Set<() => void>();
+		const mockMatchMedia = () =>
+			({
+				get matches() {
+					return prefersDark;
+				},
+				media: "(prefers-color-scheme: dark)",
+				addEventListener: (_event: string, cb: () => void) => {
+					listeners.add(cb);
+				},
+				removeEventListener: (_event: string, cb: () => void) => {
+					listeners.delete(cb);
+				},
+			}) as unknown as MediaQueryList;
+		(win as unknown as { matchMedia: typeof window.matchMedia }).matchMedia = mockMatchMedia;
+
+		applyDocumentTheme("dark");
+		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+		expect(win.localStorage.getItem(THEME_CACHE_KEY)).toBe("dark");
+
+		applyDocumentTheme("system");
+		expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+		expect(win.localStorage.getItem(THEME_CACHE_KEY)).toBe("system");
+
+		const unsubscribe = subscribeToSystemTheme("system");
+		expect(listeners.size).toBe(1);
+
+		prefersDark = true;
+		for (const cb of listeners) cb();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+		prefersDark = false;
+		for (const cb of listeners) cb();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+
+		unsubscribe();
+		expect(listeners.size).toBe(0);
+
+		const noopUnsub = subscribeToSystemTheme("dark");
+		expect(listeners.size).toBe(0);
+		noopUnsub();
+	});
+
+	it("public/theme-init.js synchronously applies data-theme from localStorage cache or matchMedia fallback", () => {
+		const themeInitCode = readFileSync(resolve(process.cwd(), "public/theme-init.js"), "utf8");
+		let prefersDark = true;
+		(win as unknown as { matchMedia: typeof window.matchMedia }).matchMedia = () =>
+			({
+				get matches() {
+					return prefersDark;
+				},
+				media: "(prefers-color-scheme: dark)",
+			}) as unknown as MediaQueryList;
+
+		const runThemeInit = () => {
+			document.documentElement.removeAttribute("data-theme");
+			const fn = new Function("window", "document", themeInitCode);
+			fn(win, document);
+		};
+
+		// No cached value -> falls back to matchMedia (dark)
+		win.localStorage.clear();
+		runThemeInit();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+		// Explicit light cache overrides dark OS preference
+		win.localStorage.setItem(THEME_CACHE_KEY, "light");
+		runThemeInit();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+
+		// Explicit dark cache overrides light OS preference
+		prefersDark = false;
+		win.localStorage.setItem(THEME_CACHE_KEY, "dark");
+		runThemeInit();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+		// System cache follows OS preference
+		win.localStorage.setItem(THEME_CACHE_KEY, "system");
+		runThemeInit();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+	});
+
+	it("DashboardApp and SidePanelApp update data-theme live when OS prefers-color-scheme changes under system theme", async () => {
+		let prefersDark = false;
+		const listeners = new Set<() => void>();
+		(win as unknown as { matchMedia: typeof window.matchMedia }).matchMedia = () =>
+			({
+				get matches() {
+					return prefersDark;
+				},
+				media: "(prefers-color-scheme: dark)",
+				addEventListener: (_event: string, cb: () => void) => {
+					listeners.add(cb);
+				},
+				removeEventListener: (_event: string, cb: () => void) => {
+					listeners.delete(cb);
+				},
+			}) as unknown as MediaQueryList;
+
+		const originalGetProfile = localStore.getProfile;
+		const originalGetDictionary = localStore.getDictionary;
+		const originalGetHistory = localStore.getHistory;
+		const originalGetSettings = localStore.getSettings;
+		const originalListQuarantines = localStore.listQuarantines;
+
+		localStore.getProfile = async () => CandidateProfileSchema.parse({});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ theme: "system" });
+		localStore.listQuarantines = async () => [];
+
+		try {
+			// Verify DashboardApp live theme sync and cleanup
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<DashboardApp />);
+			});
+			await act(async () => {
+				await Promise.resolve();
+			});
+
+			expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+			expect(listeners.size).toBe(1);
+
+			prefersDark = true;
+			for (const cb of listeners) cb();
+			expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+			expect(listeners.size).toBe(0);
+
+			// Verify SidePanelApp live theme sync and cleanup
+			prefersDark = false;
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<SidePanelApp />);
+			});
+			await act(async () => {
+				await Promise.resolve();
+			});
+
+			expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+			expect(listeners.size).toBe(1);
+
+			prefersDark = true;
+			for (const cb of listeners) cb();
+			expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+			expect(listeners.size).toBe(0);
+		} finally {
+			localStore.getProfile = originalGetProfile;
+			localStore.getDictionary = originalGetDictionary;
+			localStore.getHistory = originalGetHistory;
+			localStore.getSettings = originalGetSettings;
+			localStore.listQuarantines = originalListQuarantines;
+		}
 	});
 });

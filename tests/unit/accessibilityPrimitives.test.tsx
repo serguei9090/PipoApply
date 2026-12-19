@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Window } from "happy-dom";
-import { act, useState } from "react";
+import { act, useRef, useState } from "react";
 import type { Root } from "react-dom/client";
 import { ConfirmDialog } from "../../src/components/common/ConfirmDialog";
 import { DataTable, type DataTableColumn } from "../../src/components/common/DataTable";
@@ -12,6 +12,7 @@ import { LiveStatus } from "../../src/components/ui/LiveStatus";
 import { Modal } from "../../src/components/ui/Modal";
 import { ProgressBar } from "../../src/components/ui/ProgressBar";
 import { Select } from "../../src/components/ui/Select";
+import { SideDrawer } from "../../src/components/ui/SideDrawer";
 import { Switch } from "../../src/components/ui/Switch";
 import { Tab, TabList, TabPanel, Tabs } from "../../src/components/ui/Tabs";
 import { Textarea } from "../../src/components/ui/Textarea";
@@ -1214,6 +1215,201 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			await act(async () => {
 				overlay.unmount();
 			});
+		}
+	});
+
+	it("DataTable supports headerVisuallyHidden and never sets tabIndex or aria-selected on table rows", async () => {
+		interface Row {
+			id: string;
+			company: string;
+		}
+		const columns: DataTableColumn<Row>[] = [
+			{ key: "company", header: "Company", render: (r) => r.company },
+			{
+				key: "actions",
+				header: "Actions",
+				headerVisuallyHidden: true,
+				render: () => <button type="button">Edit</button>,
+			},
+		];
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<DataTable
+					rows={[
+						{ id: "1", company: "Stripe" },
+						{ id: "2", company: "Datadog" },
+					]}
+					columns={columns}
+					getRowKey={(r) => r.id}
+					selectedRowKey="1"
+				/>,
+			);
+		});
+
+		const headers = Array.from(container.querySelectorAll("thead th"));
+		expect(headers.length).toBe(2);
+		expect(headers[1]?.getAttribute("scope")).toBe("col");
+		const srOnly = headers[1]?.querySelector("span.sr-only");
+		expect(srOnly?.textContent).toBe("Actions");
+
+		const bodyRows = Array.from(container.querySelectorAll("tbody tr"));
+		expect(bodyRows.length).toBe(2);
+		for (const tr of bodyRows) {
+			expect(tr.getAttribute("tabindex")).toBeNull();
+			expect(tr.getAttribute("aria-selected")).toBeNull();
+		}
+		expect(bodyRows[0]?.className).toContain("bg-brand-soft");
+	});
+
+	it("SideDrawer renders semantic aside named via aria-labelledby, manages focus and Escape, guards modal dialogs, and uses fallbackFocusRef when trigger is removed", async () => {
+		function DrawerHarness() {
+			const [open, setOpen] = useState(false);
+			const [showTrigger, setShowTrigger] = useState(true);
+			const [modalOpen, setModalOpen] = useState(false);
+			const fallbackRef = useRef<HTMLButtonElement>(null);
+
+			return (
+				<div>
+					<button ref={fallbackRef} type="button" id="fallback-btn">
+						Fallback target
+					</button>
+					{showTrigger ? (
+						<button type="button" id="drawer-trigger" onClick={() => setOpen(true)}>
+							Open drawer
+						</button>
+					) : null}
+					<SideDrawer
+						open={open}
+						title="Role Details"
+						subtitle="Stripe"
+						closeLabel="Close detail drawer"
+						fallbackFocusRef={fallbackRef}
+						onClose={() => setOpen(false)}
+					>
+						<button type="button" id="open-nested-modal" onClick={() => setModalOpen(true)}>
+							Open Modal
+						</button>
+						<button
+							type="button"
+							id="remove-trigger-and-close"
+							onClick={() => {
+								setShowTrigger(false);
+								setOpen(false);
+							}}
+						>
+							Delete Trigger
+						</button>
+					</SideDrawer>
+					<Modal open={modalOpen} title="Nested Confirm" onClose={() => setModalOpen(false)}>
+						<p>Confirm?</p>
+					</Modal>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DrawerHarness />);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>("#drawer-trigger");
+		const fallback = container.querySelector<HTMLButtonElement>("#fallback-btn");
+		expect(trigger).not.toBeNull();
+		expect(fallback).not.toBeNull();
+
+		// Open drawer -> moves focus into <aside>
+		trigger?.focus();
+		await act(async () => {
+			trigger?.click();
+		});
+
+		const aside = container.querySelector<HTMLElement>("aside");
+		expect(aside).not.toBeNull();
+		const titleId = aside?.getAttribute("aria-labelledby");
+		expect(titleId).toBeTruthy();
+		const heading = aside?.querySelector<HTMLHeadingElement>(`h2#${CSS.escape(titleId ?? "")}`);
+		expect(heading?.textContent).toBe("Role Details");
+		expect(aside?.contains(document.activeElement)).toBe(true);
+
+		// Open nested modal -> Escape must NOT close SideDrawer
+		const openModalBtn = aside?.querySelector<HTMLButtonElement>("#open-nested-modal");
+		await act(async () => {
+			openModalBtn?.click();
+		});
+		expect(container.querySelector("dialog[open]")).not.toBeNull();
+
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(container.querySelector("aside")).not.toBeNull();
+
+		// Close nested modal via cancel event
+		const dialog = container.querySelector<HTMLDialogElement>("dialog");
+		await act(async () => {
+			dialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
+		});
+		expect(container.querySelector("dialog")).toBeNull();
+
+		// Escape with no modal open closes SideDrawer and restores focus to trigger
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(container.querySelector("aside")).toBeNull();
+		expect(document.activeElement).toBe(trigger);
+
+		// Reopen, remove trigger and close -> restores focus to fallbackFocusRef
+		trigger?.focus();
+		await act(async () => {
+			trigger?.click();
+		});
+		const deleteTriggerBtn = container.querySelector<HTMLButtonElement>(
+			"#remove-trigger-and-close",
+		);
+		await act(async () => {
+			deleteTriggerBtn?.click();
+		});
+		expect(container.querySelector("aside")).toBeNull();
+		expect(document.activeElement).toBe(fallback);
+	});
+
+	it("HistoryView avoids nesting interactive controls inside focusable ancestors", async () => {
+		const history = HistoryStoreSchema.parse({
+			entries: [
+				{
+					id: "h-1",
+					canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/101",
+					company: "Stripe",
+					role: "Staff Engineer",
+					atsPlatform: "greenhouse",
+					status: "saved",
+					notes: "",
+					jobDescription: "Role summary.",
+					createdAt: "2026-02-01T00:00:00.000Z",
+					updatedAt: "2026-02-02T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<HistoryView history={history} onHistoryChange={() => {}} />);
+		});
+
+		const interactiveEls = Array.from(
+			container.querySelectorAll<HTMLElement>("tbody button, tbody select, tbody a"),
+		);
+		expect(interactiveEls.length).toBeGreaterThanOrEqual(4);
+		for (const el of interactiveEls) {
+			const focusableAncestor = el.parentElement?.closest(
+				'button, a[href], select, input, textarea, [tabindex]:not([tabindex="-1"])',
+			);
+			expect(focusableAncestor).toBeNull();
 		}
 	});
 

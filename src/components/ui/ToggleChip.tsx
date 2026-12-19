@@ -13,7 +13,7 @@ const VARIANT_CLASSES: Record<ToggleChipVariant, { pressed: string; unpressed: s
 		unpressed: "border border-border bg-subtle text-ink-muted hover:text-ink",
 	},
 	solid: {
-		pressed: "border border-transparent bg-brand text-white",
+		pressed: "border border-transparent bg-brand text-[var(--color-primary-text)]",
 		unpressed: "border border-transparent bg-subtle text-ink-secondary hover:text-ink",
 	},
 };
