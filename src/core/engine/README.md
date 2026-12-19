@@ -39,11 +39,12 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
   - `confirmationWatcher.ts:ConfirmationSignal`, `WatchForConfirmationOptions` (`debounceMs`, default `250`, and `isPaused` guard), `ConfirmationWatcherCleanup` (cleanup function with `.flushPending()`), `getVisibleText(root)`, `detectConfirmation(url, doc)`, `watchForConfirmation(doc, getUrl, onConfirmed, options?)` — Passively detects application submission confirmation via URL patterns, headings, or visible body text (only when no active form is present).
 - **Deep-DOM & Shadow Piercing (`domUtils.ts`)**
   - `domUtils.ts:SHADOW_SELECTOR_DELIMITER`, `MAX_SHADOW_DOM_DEPTH`, `queryDeepSelector(root, selector, maxDepth?)`, `queryDeepSelectorAll(root, selector, maxDepth?)`, `buildDeepSelector(el, doc, maxDepth?)` — Bounded open Shadow DOM traversal and `>>>`-delimited shadow-piercing selector generation/resolution.
-- **Review Attention, Highlights, Undo & JD Scoring (`attention.ts`, `fieldHighlights.ts`, `fillUndo.ts`, `jdScorer.ts`)**
+- **Review Attention, Highlights, Undo, JD Scoring & Cover Letter PDF (`attention.ts`, `fieldHighlights.ts`, `fillUndo.ts`, `jdScorer.ts`, `coverLetterPdf.ts`)**
   - `attention.ts:REVIEW_CONFIDENCE_THRESHOLD`, `FieldReviewMetadata`, `AttentionSummary`, `isUncertainMatch`, `isFieldNeedingReview`, `isMissingRequiredField`, `isFieldNeedingAttention`, `getAttentionSummary`, `getFieldMetadataKey`, `applyFieldMetadata`.
   - `fieldHighlights.ts:FIELD_HIGHLIGHT_STYLE_ID`, `FIELD_HIGHLIGHT_ATTR`, `FieldHighlightStatus`, `ApplyFieldHighlightsOptions`, `resolveHighlightTarget`, `setFieldHighlight`, `applyFieldHighlights`, `clearFieldHighlightForElement`, `clearFieldHighlights`.
   - `fillUndo.ts:FieldUndoSnapshot`, `UndoFillResult`, `captureFieldSnapshot`, `undoFillRun`.
   - `jdScorer.ts:MatchScoreBand`, `PreparedResumeIndex`, `ResumeMatchResult`, `ScoreableResumeVariant`, `getMatchScoreBand`, `extractJobKeywords`, `prepareResumeIndex`, `scorePreparedResumeAgainstJd`, `scoreResumeAgainstJd`.
+  - `coverLetterPdf.ts:CoverLetterPdfOptions`, `buildCoverLetterFileName(candidateName?, company?)`, `encodeCoverLetterPdfBytes(text)`, `buildCoverLetterPdfPayload(text, options?)` — Zero-dependency local client-side PDF 1.4 encoder converting edited cover letter text into a single-page or multi-page PDF `ResumeFilePayload` for `replaceOrAttachFile` or local download.
 
 ### Module-Local Exports
 

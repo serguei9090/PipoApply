@@ -174,6 +174,29 @@ export const AskAiDraftMessageSchema = z.object({
 	jobDescriptionSnippet: z.string().default(""),
 });
 
+export const CoverLetterToneSchema = z.enum(["balanced", "concise"]);
+
+export const AskAiCoverLetterMessageSchema = z.object({
+	type: z.literal("ASK_AI_COVER_LETTER"),
+	company: z.string().default(""),
+	role: z.string().default(""),
+	jobDescription: z.string().default(""),
+	tone: CoverLetterToneSchema.default("balanced"),
+	variantId: z.string().nullable().optional(),
+});
+
+export const AttachGeneratedFileMessageSchema = z.object({
+	type: z.literal("ATTACH_GENERATED_FILE"),
+	tabId: z.number().int().nonnegative().optional(),
+	frameId: z.number().int().nonnegative().optional(),
+	fieldId: z.string().optional(),
+	selector: z.string().min(1).optional(),
+	targetKind: z.enum(["cover_letter", "resume"]).default("cover_letter"),
+	fileName: z.string().min(1),
+	mimeType: z.string().default("application/pdf"),
+	base64Chunks: z.array(z.string()).min(1),
+});
+
 export const TestAiConnectionMessageSchema = z.object({
 	type: z.literal("TEST_AI_CONNECTION"),
 	provider: AiProviderIdSchema.optional(),
@@ -324,6 +347,8 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	LogApplicationMessageSchema,
 	UpdateApplicationStatusMessageSchema,
 	AskAiDraftMessageSchema,
+	AskAiCoverLetterMessageSchema,
+	AttachGeneratedFileMessageSchema,
 	TestAiConnectionMessageSchema,
 	ParseResumeAiMessageSchema,
 	QueueAddUrlsMessageSchema,
@@ -367,6 +392,9 @@ export type UndoDictionaryBatchMessage = z.infer<typeof UndoDictionaryBatchMessa
 export type LogApplicationMessage = z.infer<typeof LogApplicationMessageSchema>;
 export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationStatusMessageSchema>;
 export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;
+export type CoverLetterToneMessage = z.infer<typeof CoverLetterToneSchema>;
+export type AskAiCoverLetterMessage = z.infer<typeof AskAiCoverLetterMessageSchema>;
+export type AttachGeneratedFileMessage = z.infer<typeof AttachGeneratedFileMessageSchema>;
 export type TestAiConnectionMessage = z.infer<typeof TestAiConnectionMessageSchema>;
 export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
 export type QueueRetryItemMessage = z.infer<typeof QueueRetryItemMessageSchema>;
