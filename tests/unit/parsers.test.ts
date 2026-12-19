@@ -573,14 +573,22 @@ describe("DOCX parsing & vault blob persistence", () => {
 		expect(getAttachmentBadgeLabel(mdResult.variant)).toBe("Markdown Attached");
 
 		// Corrupt DOCX must not leave an orphaned blob in the vault
-		const badVault = createMemoryBlobVault();
+		const baseBadVault = createMemoryBlobVault();
+		let putCalls = 0;
+		const badVault = {
+			...baseBadVault,
+			async put(...args: Parameters<typeof baseBadVault.put>) {
+				putCalls += 1;
+				return baseBadVault.put(...args);
+			},
+		};
 		const corruptFile = new File([new Uint8Array([0, 1, 2, 3])], "broken.docx", {
 			type: DOCX_MIME_TYPE,
 		});
 		await expect(importResumeFile(corruptFile, { vault: badVault })).rejects.toThrow(
 			/Invalid or corrupted DOCX/,
 		);
-		expect(await badVault.listKeys()).toEqual([]);
+		expect(putCalls).toBe(0);
 
 		// Badge fallback checks
 		const pdfVariant = ResumeVariantSchema.parse({

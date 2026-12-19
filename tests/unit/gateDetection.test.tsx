@@ -520,9 +520,142 @@ describe("content script FILL_FRAME gate blocking", () => {
 
 		expect(response.type).toBe("FILL_COMPLETE");
 		expect(response.blockedByGate).toBe(false);
+		expect(response.gateOverridden).toBe(true);
+		expect(response.completionStatus).toBe("complete");
 		expect(response.filledCount).toBeGreaterThan(0);
 		const input = document.querySelector("#first_name") as HTMLInputElement | null;
 		expect(input?.value).toBe("Jane");
+	});
+
+	it("blocks unoverridden iframe fills when SYNC_TAB_GATE_STATE sets a top-frame gate and re-enables when cleared", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/embed/job_app?for=stripe" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="first_name">First Name</label>
+					<input id="first_name" type="text" name="first_name" value="" />
+				</form>
+			</body></html>
+		`);
+		globalThis.window = win as unknown as typeof globalThis.window;
+		globalThis.document = win.document as unknown as Document;
+		globalThis.HTMLElement = win.HTMLElement as unknown as typeof HTMLElement;
+		globalThis.HTMLInputElement = win.HTMLInputElement as unknown as typeof HTMLInputElement;
+		globalThis.HTMLTextAreaElement =
+			win.HTMLTextAreaElement as unknown as typeof HTMLTextAreaElement;
+		globalThis.HTMLSelectElement = win.HTMLSelectElement as unknown as typeof HTMLSelectElement;
+		globalThis.Element = win.Element as unknown as typeof Element;
+		globalThis.Event = win.Event as unknown as typeof Event;
+		globalThis.CSS = {
+			escape: (v: string) => v.replace(/([^a-zA-Z0-9_-])/g, "\\$1"),
+		} as typeof CSS;
+
+		const listeners: RuntimeMessageListener[] = [];
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				id: "test-extension",
+				onMessage: {
+					addListener: (fn: RuntimeMessageListener) => listeners.push(fn),
+				},
+				sendMessage: async () => ({ ok: true }),
+			},
+			storage: {
+				onChanged: { addListener: () => {} },
+			},
+		};
+
+		const readyProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				phone: "555-0100",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+		localStore.getProfile = async () => readyProfile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ showOverlay: false });
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const listener = listeners[listeners.length - 1];
+		expect(listener).toBeDefined();
+
+		// 1. Sync active top-frame CAPTCHA gate to this clean child iframe
+		await new Promise<void>((resolve) => {
+			listener?.(
+				{
+					type: "SYNC_TAB_GATE_STATE",
+					tabId: 10,
+					hasCaptcha: true,
+					hasLoginWall: false,
+					gateSeverity: "blocking",
+					gateReasons: ["recaptcha"],
+				},
+				undefined,
+				() => resolve(),
+			);
+		});
+
+		// 2. Unoverridden FILL_FRAME is blocked
+		const blockedRes = await new Promise<FillCompleteMessage>((resolve) => {
+			listener?.(
+				{
+					type: "FILL_FRAME",
+					tabId: 10,
+					frameId: 42,
+					variantId: null,
+					overwriteExisting: false,
+				},
+				undefined,
+				(res) => resolve(res as FillCompleteMessage),
+			);
+		});
+		expect(blockedRes.blockedByGate).toBe(true);
+		expect(blockedRes.hasCaptcha).toBe(true);
+		expect(blockedRes.filledCount).toBe(0);
+		expect((win.document.querySelector("#first_name") as HTMLInputElement | null)?.value).toBe("");
+
+		// 3. Clear top-frame gate via SYNC_TAB_GATE_STATE -> autofill re-enables
+		await new Promise<void>((resolve) => {
+			listener?.(
+				{
+					type: "SYNC_TAB_GATE_STATE",
+					tabId: 10,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+				},
+				undefined,
+				() => resolve(),
+			);
+		});
+
+		const filledRes = await new Promise<FillCompleteMessage>((resolve) => {
+			listener?.(
+				{
+					type: "FILL_FRAME",
+					tabId: 10,
+					frameId: 42,
+					variantId: null,
+					overwriteExisting: false,
+				},
+				undefined,
+				(res) => resolve(res as FillCompleteMessage),
+			);
+		});
+		expect(filledRes.blockedByGate).toBe(false);
+		expect(filledRes.filledCount).toBeGreaterThan(0);
+		expect((win.document.querySelector("#first_name") as HTMLInputElement | null)?.value).toBe(
+			"Jane",
+		);
 	});
 });
 

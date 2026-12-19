@@ -33,6 +33,11 @@ try {
 	const jobDiscoveryPatterns = (originRegistry.jobDiscoveryOrigins ?? []).map(
 		(origin) => origin.pattern,
 	);
+	const enableE2eLocalhost = process.env.PIPO_E2E_LOCALHOST === "1";
+	const e2eLocalhostPatterns = enableE2eLocalhost ? ["http://127.0.0.1/*"] : [];
+	if (enableE2eLocalhost) {
+		console.log("PIPO_E2E_LOCALHOST=1 enabled: adding http://127.0.0.1/* for Tier 1 E2E.");
+	}
 	const manifest = {
 		manifest_version: 3,
 		name: "PipoApply",
@@ -71,11 +76,16 @@ try {
 			"alarms",
 			"scripting",
 		],
-		host_permissions: [...builtinAtsPatterns, ...requiredAiPatterns, ...jobDiscoveryPatterns],
+		host_permissions: [
+			...builtinAtsPatterns,
+			...requiredAiPatterns,
+			...jobDiscoveryPatterns,
+			...e2eLocalhostPatterns,
+		],
 		optional_host_permissions: ["https://*/*"],
 		content_scripts: [
 			{
-				matches: builtinAtsPatterns,
+				matches: [...builtinAtsPatterns, ...e2eLocalhostPatterns],
 				js: ["content.js"],
 				all_frames: true,
 				run_at: "document_idle",
