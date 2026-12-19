@@ -49,6 +49,7 @@ import {
 	scoreResumeAgainstJd,
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
+import { mergeGateStates } from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
 import type {
@@ -124,6 +125,15 @@ export function mergePushedScanResult(params: {
 			: incoming.role;
 	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
 	const jobDescription = incoming.jobDescription || currentScan?.jobDescription || "";
+	const mergedGate =
+		currentScan && resolvedFrameId !== 0
+			? mergeGateStates(incoming, currentScan)
+			: {
+					hasCaptcha: incoming.hasCaptcha,
+					hasLoginWall: incoming.hasLoginWall,
+					gateSeverity: incoming.gateSeverity,
+					gateReasons: incoming.gateReasons,
+				};
 
 	return {
 		...incoming,
@@ -132,6 +142,10 @@ export function mergePushedScanResult(params: {
 		role,
 		jobKey,
 		jobDescription,
+		hasCaptcha: mergedGate.hasCaptcha,
+		hasLoginWall: mergedGate.hasLoginWall,
+		gateSeverity: mergedGate.gateSeverity,
+		gateReasons: mergedGate.gateReasons,
 		fields: stampedFields,
 	};
 }
@@ -617,11 +631,36 @@ export function SidePanelApp() {
 		if (typeof chrome.runtime?.connect === "function") {
 			try {
 				sidePanelPort = chrome.runtime.connect({ name: "pipoapply-sidepanel" });
-				sidePanelPort.onMessage.addListener((msg: { type?: string }) => {
+				sidePanelPort.onMessage.addListener((msg: { type?: string; message?: string }) => {
 					if (msg?.type === "CLOSE_SIDEPANEL") {
 						window.close();
+					} else if (msg?.type === "COMMAND_ERROR" && typeof msg.message === "string") {
+						setToast({ message: msg.message, variant: "danger" });
 					}
 				});
+
+				const registerWindowId = async () => {
+					try {
+						let windowId: number | undefined;
+						if (typeof chrome.windows?.getCurrent === "function") {
+							const currentWindow = await chrome.windows.getCurrent();
+							windowId = currentWindow?.id;
+						}
+						if (typeof windowId !== "number" && typeof chrome.tabs?.query === "function") {
+							const [activeTabInfo] = await chrome.tabs.query({
+								active: true,
+								currentWindow: true,
+							});
+							windowId = activeTabInfo?.windowId;
+						}
+						if (typeof windowId === "number") {
+							sidePanelPort?.postMessage({ type: "REGISTER_SIDEPANEL", windowId });
+						}
+					} catch {
+						// Ignore if window lookup is unavailable.
+					}
+				};
+				void registerWindowId();
 			} catch {
 				sidePanelPort = null;
 			}
@@ -1260,7 +1299,7 @@ export function SidePanelApp() {
 				</div>
 			</header>
 
-			<Tabs value={activeTab} onChange={setActiveTab}>
+			<Tabs value={activeTab} onChange={setActiveTab} idPrefix="sidepanel">
 				<div className="border-b border-border bg-surface px-3 py-2">
 					<TabList aria-label="Side panel view" className="grid-cols-2">
 						<Tab value="autofill">Autofill</Tab>
@@ -1539,7 +1578,7 @@ export function SidePanelApp() {
 											<button
 												type="button"
 												onClick={() => handleOpenDashboard("profile")}
-												className="text-xs font-medium text-ink-muted underline underline-offset-2 hover:text-brand transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+												className="text-xs font-medium text-ink-muted underline underline-offset-2 hover:text-brand transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
 											>
 												Enter profile manually
 											</button>
@@ -1639,6 +1678,12 @@ export function SidePanelApp() {
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
+									<p className="text-center text-[11px] text-ink-muted">
+										Shortcut:{" "}
+										<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
+											Alt+Shift+F
+										</kbd>
+									</p>
 									{canUndo ? (
 										<div className="space-y-1">
 											<Button
@@ -1719,20 +1764,28 @@ export function SidePanelApp() {
 				</main>
 			</Tabs>
 
-			<footer className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-border bg-surface px-3 py-2.5">
-				<div className="flex items-center gap-2">
-					<span className="text-xs text-ink-muted">Status:</span>
-					<StatusPill status={currentStatus} />
+			<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
+				<div className="flex items-center justify-between gap-2">
+					<div className="flex items-center gap-2">
+						<span className="text-xs text-ink-muted">Status:</span>
+						<StatusPill status={currentStatus} />
+					</div>
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={!tabUrl || !isSupportedWebUrl(tabUrl) || currentStatus === "submitted"}
+						leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
+						onClick={handleMarkSubmitted}
+					>
+						Mark Submitted
+					</Button>
 				</div>
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={!tabUrl || !isSupportedWebUrl(tabUrl) || currentStatus === "submitted"}
-					leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
-					onClick={handleMarkSubmitted}
-				>
-					Mark Submitted
-				</Button>
+				<p className="text-[11px] text-ink-muted">
+					Toggle panel:{" "}
+					<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
+						Alt+Shift+P
+					</kbd>
+				</p>
 			</footer>
 		</div>
 	);

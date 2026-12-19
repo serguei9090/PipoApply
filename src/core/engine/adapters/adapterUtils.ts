@@ -86,7 +86,7 @@ export function resolveMappedCanonicalKey(
 		for (const token of tokens) {
 			if (!token) continue;
 			const direct = fieldMap[token];
-			if (direct && (field.kind !== "file" || direct === "resumeFile")) {
+			if (direct && (direct === "resumeFile") === (field.kind === "file")) {
 				return direct;
 			}
 		}

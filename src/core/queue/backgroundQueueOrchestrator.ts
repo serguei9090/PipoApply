@@ -184,7 +184,10 @@ export function createBackgroundQueueOrchestrator(
 
 	async function isTabStillOpening(tabId: number): Promise<boolean> {
 		const state = await engine.getState();
-		return state.items.some((item) => item.tabId === tabId && item.status === "opening");
+		return (
+			state.status === "running" &&
+			state.items.some((item) => item.tabId === tabId && item.status === "opening")
+		);
 	}
 
 	async function handleFillComplete(
@@ -216,7 +219,10 @@ export function createBackgroundQueueOrchestrator(
 		let nextState: QueueState;
 		if (message.error) {
 			nextState = await engine.markTabNeedsUserCheck(tabId, message.error);
-		} else if (message.blockedByGate || message.hasCaptcha || message.hasLoginWall) {
+		} else if (
+			!message.gateOverridden &&
+			(message.blockedByGate || message.hasCaptcha || message.hasLoginWall)
+		) {
 			nextState = await engine.markTabNeedsUserCheck(
 				tabId,
 				message.hasLoginWall && !message.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",
@@ -416,7 +422,7 @@ export function createBackgroundQueueOrchestrator(
 	async function resumeQueue(): Promise<QueueState> {
 		const nextState = await engine.resumeQueue();
 		await syncTimeoutAlarmForState(nextState);
-		return nextState;
+		return maybeScanAlreadyLoadedTab(nextState);
 	}
 
 	async function clearQueue(): Promise<QueueState> {

@@ -22,6 +22,9 @@ const WORKDAY_AUTOMATION_MAP: Record<string, CanonicalFieldKey> = {
 	firstname: "firstName",
 	legalnamesection_lastname: "lastName",
 	lastname: "lastName",
+	preferredname: "preferredName",
+	"preferredname--firstname": "preferredName",
+	preferrednamesection_firstname: "preferredName",
 	fullname: "fullName",
 
 	// Contact
@@ -93,6 +96,17 @@ const WORKDAY_AUTOMATION_MAP: Record<string, CanonicalFieldKey> = {
 	lastyearattended: "educationEndDate",
 	gpa: "gpa",
 	overallresult: "gpa",
+
+	// Skills
+	skills: "skills",
+	skillsprompt: "skills",
+	skillssection: "skills",
+	addskills: "skills",
+
+	// Application Step 1 & referral / previous worker
+	source: "referralSource",
+	candidateispreviousworker: "previouslyEmployed",
+	previousworker: "previouslyEmployed",
 
 	// Work authorization & logistics
 	workauthorization: "authorizedInUS",
@@ -256,16 +270,20 @@ export function resolveWorkdayAutomationId(
 	const direct = WORKDAY_AUTOMATION_MAP[cleaned];
 	if (direct) return direct;
 
-	// Handle section-prefixed tokens like "addressSection_city" or "education_school"
-	const afterUnderscore = cleaned.split("_").pop() ?? "";
-	if (afterUnderscore) {
+	// Handle section-prefixed tokens like "addressSection_city", "address--countryRegion",
+	// "source--source", "name--preferredName", or "education_school"
+	const afterDoubleDash = cleaned.includes("--") ? (cleaned.split("--").pop() ?? "") : "";
+	const afterUnderscore = cleaned.includes("_") ? (cleaned.split("_").pop() ?? "") : "";
+	const tailTokens = [afterDoubleDash, afterUnderscore].filter(
+		(token, idx, arr) => token.length > 0 && token !== cleaned && arr.indexOf(token) === idx,
+	);
+	for (const tail of tailTokens) {
 		if (rawSection) {
-			const scopedAfter = resolveSectionScopedToken(afterUnderscore, rawSection);
-			if (scopedAfter) return scopedAfter;
+			const scopedTail = resolveSectionScopedToken(tail, rawSection);
+			if (scopedTail) return scopedTail;
 		}
-		if (WORKDAY_AUTOMATION_MAP[afterUnderscore]) {
-			return WORKDAY_AUTOMATION_MAP[afterUnderscore];
-		}
+		const mapped = WORKDAY_AUTOMATION_MAP[tail];
+		if (mapped) return mapped;
 	}
 
 	return null;
@@ -422,6 +440,7 @@ export const workdayAdapter: AtsAdapter = {
 			if (detectRepeaterSection(candidate)) {
 				const resolved = resolveWorkdayAutomationId(candidate);
 				if (resolved) {
+					if (resolved === "resumeFile" && field.kind !== "file") continue;
 					if (resolved === "noticePeriod" && isSplitDateSection) continue;
 					if (resolved === "location" && isEducationRepeater) {
 						return null;
@@ -440,11 +459,25 @@ export const workdayAdapter: AtsAdapter = {
 		for (const candidate of directCandidates) {
 			const resolved = resolveWorkdayAutomationId(candidate, sectionHint);
 			if (resolved) {
+				if (resolved === "resumeFile" && field.kind !== "file") continue;
 				if (resolved === "noticePeriod" && isSplitDateSection) continue;
 				if (resolved === "location" && isEducationRepeater) {
 					return null;
 				}
 				return resolved;
+			}
+		}
+
+		// 2b. Check ancestor tokens for skills inside Workday multiselectInputContainer controls
+		if (
+			element &&
+			(element.getAttribute("data-automation-id")?.toLowerCase() === "multiselectinputcontainer" ||
+				Boolean(element.closest('[data-automation-id="multiselectInputContainer"]')))
+		) {
+			for (const ancestorToken of ancestor.tokens) {
+				if (resolveWorkdayAutomationId(ancestorToken, sectionHint) === "skills") {
+					return "skills";
+				}
 			}
 		}
 

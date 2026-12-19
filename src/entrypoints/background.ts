@@ -34,12 +34,18 @@ import {
 	type SaveDictionaryEntryMessage,
 	type ScanFrameMessage,
 	type ScanResultMessage,
+	type SyncTabGateStateMessage,
 	type TestAiConnectionMessage,
 	type UndoDictionaryBatchMessage,
 	type UndoLastFillMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import { isGenericScanTitle, resolveEffectiveGateSeverity } from "../core/messaging/scanHelpers";
+import {
+	type GateState,
+	isGenericScanTitle,
+	mergeGateStates,
+	resolveEffectiveGateSeverity,
+} from "../core/messaging/scanHelpers";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
 	registerCustomOriginScript,
@@ -72,6 +78,7 @@ import { createBadgeCoordinator } from "./badgeCoordinator";
 
 export const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
 export const FRAME_REGISTRY_KEY = "pipoapply_frame_registry";
+export const LAST_KNOWN_TAB_URLS_KEY = "pipoapply_last_known_tab_urls";
 export { LAST_AUTO_SAVE_UNDO_KEY };
 
 export interface LastAutoSaveUndoRecord {
@@ -80,7 +87,7 @@ export interface LastAutoSaveUndoRecord {
 	savedAt: number;
 }
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
-const openSidePanelPorts = new Set<chrome.runtime.Port>();
+const openSidePanelPorts = new Map<chrome.runtime.Port, number | null>();
 const lastKnownTabUrls = new Map<number, string>();
 const badgeCoordinator = createBadgeCoordinator();
 const tabQueueEngine = createTabQueueEngine({
@@ -106,7 +113,57 @@ interface ElectedFrameRecord {
 	role: string;
 	jobKey: string;
 	atsPlatform: FrameScanSummary["atsPlatform"];
+	hasCaptcha: boolean;
+	hasLoginWall: boolean;
+	gateSeverity: GateSeverity;
+	gateReasons: string[];
+	topFrameGate?: GateState;
+	frameGate?: GateState;
 	updatedAt: number;
+}
+
+const EMPTY_GATE_STATE: GateState = {
+	hasCaptcha: false,
+	hasLoginWall: false,
+	gateSeverity: "none",
+	gateReasons: [],
+};
+
+function extractGateState(summary: FrameScanSummary): GateState {
+	return {
+		hasCaptcha: summary.hasCaptcha,
+		hasLoginWall: summary.hasLoginWall,
+		gateSeverity: resolveEffectiveGateSeverity(summary),
+		gateReasons: [...summary.gateReasons],
+	};
+}
+
+async function syncTabGateStateToChildFrame(
+	tabId: number,
+	frameId: number,
+	topFrameGate: GateState | undefined,
+): Promise<void> {
+	if (
+		frameId === 0 ||
+		typeof chrome === "undefined" ||
+		typeof chrome.tabs?.sendMessage !== "function"
+	) {
+		return;
+	}
+	const gate = topFrameGate ?? EMPTY_GATE_STATE;
+	const syncMsg: SyncTabGateStateMessage = {
+		type: "SYNC_TAB_GATE_STATE",
+		tabId,
+		hasCaptcha: gate.hasCaptcha,
+		hasLoginWall: gate.hasLoginWall,
+		gateSeverity: gate.gateSeverity,
+		gateReasons: [...gate.gateReasons],
+	};
+	try {
+		await chrome.tabs.sendMessage(tabId, syncMsg, { frameId });
+	} catch {
+		// Ignore if child iframe is unavailable or uninjected.
+	}
 }
 
 function configureSidePanelBehavior(): void {
@@ -150,9 +207,19 @@ async function getElectedFramesMap(): Promise<Record<string, ElectedFrameRecord>
 	return {};
 }
 
-async function setElectedFrame(tabId: number, summary: FrameScanSummary): Promise<void> {
+async function setElectedFrame(
+	tabId: number,
+	summary: FrameScanSummary,
+	gateContext?: { topFrameGate?: GateState; frameGate?: GateState },
+): Promise<void> {
 	if (!chrome.storage?.session) return;
 	const map = await getElectedFramesMap();
+	const summaryGate = extractGateState(summary);
+	const topFrameGate =
+		gateContext?.topFrameGate ?? (summary.frameId === 0 ? summaryGate : EMPTY_GATE_STATE);
+	const frameGate = gateContext?.frameGate ?? summaryGate;
+	const mergedGate =
+		summary.frameId === 0 ? topFrameGate : mergeGateStates(frameGate, topFrameGate);
 	map[String(tabId)] = {
 		frameId: summary.frameId,
 		url: summary.url,
@@ -160,6 +227,12 @@ async function setElectedFrame(tabId: number, summary: FrameScanSummary): Promis
 		role: summary.role,
 		jobKey: summary.jobKey,
 		atsPlatform: summary.atsPlatform,
+		hasCaptcha: mergedGate.hasCaptcha,
+		hasLoginWall: mergedGate.hasLoginWall,
+		gateSeverity: mergedGate.gateSeverity,
+		gateReasons: mergedGate.gateReasons,
+		topFrameGate,
+		frameGate,
 		updatedAt: Date.now(),
 	};
 	await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: map });
@@ -279,9 +352,70 @@ function computeFillCompleteAttentionCount(message: FillCompleteMessage): number
 		return getAttentionSummary(message.summary.fields).attentionCount;
 	}
 	const uncertainCount = (message.outcomes ?? []).filter(
-		(outcome) => outcome.status === "filled" && outcome.needsReview,
+		(outcome) => outcome.status === "filled" && (outcome.needsReview || outcome.truncated),
 	).length;
 	return message.missingFields.length + uncertainCount;
+}
+
+async function getLastKnownTabUrlsMap(): Promise<Record<string, string>> {
+	if (!chrome.storage?.session) return {};
+	try {
+		const data = await chrome.storage.session.get(LAST_KNOWN_TAB_URLS_KEY);
+		const raw = data[LAST_KNOWN_TAB_URLS_KEY];
+		if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+			const result: Record<string, string> = {};
+			for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+				if (typeof value === "string") {
+					result[key] = value;
+				}
+			}
+			return result;
+		}
+	} catch {
+		// Fall back to empty map if session storage read fails.
+	}
+	return {};
+}
+
+async function getLastKnownTabUrl(tabId: number): Promise<string | undefined> {
+	if (chrome.storage?.session) {
+		const map = await getLastKnownTabUrlsMap();
+		const persisted = map[String(tabId)];
+		if (typeof persisted === "string") {
+			return persisted;
+		}
+		return undefined;
+	}
+	return lastKnownTabUrls.get(tabId);
+}
+
+async function setLastKnownTabUrl(tabId: number, rawUrl: string): Promise<void> {
+	const baseUrl = stripUrlHash(rawUrl);
+	if (chrome.storage?.session) {
+		try {
+			const map = await getLastKnownTabUrlsMap();
+			map[String(tabId)] = baseUrl;
+			await chrome.storage.session.set({ [LAST_KNOWN_TAB_URLS_KEY]: map });
+			return;
+		} catch {
+			// Fall back to in-memory map if session storage write fails.
+		}
+	}
+	lastKnownTabUrls.set(tabId, baseUrl);
+}
+
+async function removeLastKnownTabUrl(tabId: number): Promise<void> {
+	lastKnownTabUrls.delete(tabId);
+	if (!chrome.storage?.session) return;
+	try {
+		const map = await getLastKnownTabUrlsMap();
+		if (String(tabId) in map) {
+			delete map[String(tabId)];
+			await chrome.storage.session.set({ [LAST_KNOWN_TAB_URLS_KEY]: map });
+		}
+	} catch {
+		// Ignore session storage write failures on tab cleanup.
+	}
 }
 
 export async function handleTabUpdatedEvent(
@@ -292,13 +426,13 @@ export async function handleTabUpdatedEvent(
 	if (changeInfo.status === "loading") {
 		const nextUrl = changeInfo.url ?? tab?.url;
 		if (typeof nextUrl === "string" && nextUrl) {
-			lastKnownTabUrls.set(tabId, stripUrlHash(nextUrl));
+			await setLastKnownTabUrl(tabId, nextUrl);
 		}
 		await clearTabFrameState(tabId);
 		await updateTabAttentionBadge(tabId, 0);
 	} else if (typeof changeInfo.url === "string") {
 		const nextBaseUrl = stripUrlHash(changeInfo.url);
-		let prevBaseUrl = lastKnownTabUrls.get(tabId);
+		let prevBaseUrl = await getLastKnownTabUrl(tabId);
 		if (prevBaseUrl === undefined) {
 			const electedMap = await getElectedFramesMap();
 			const elected = electedMap[String(tabId)];
@@ -306,7 +440,7 @@ export async function handleTabUpdatedEvent(
 				prevBaseUrl = stripUrlHash(elected.url);
 			}
 		}
-		lastKnownTabUrls.set(tabId, nextBaseUrl);
+		await setLastKnownTabUrl(tabId, nextBaseUrl);
 		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 		if (!isHashOnlyChange) {
 			await clearTabFrameState(tabId);
@@ -316,14 +450,14 @@ export async function handleTabUpdatedEvent(
 
 	if (changeInfo.status === "complete") {
 		if (typeof tab?.url === "string" && tab.url) {
-			lastKnownTabUrls.set(tabId, stripUrlHash(tab.url));
+			await setLastKnownTabUrl(tabId, tab.url);
 		}
 		await queueOrchestrator.handleTabUpdated(tabId, changeInfo);
 	}
 }
 
 export async function handleTabRemovedEvent(tabId: number): Promise<void> {
-	lastKnownTabUrls.delete(tabId);
+	await removeLastKnownTabUrl(tabId);
 	await badgeCoordinator.clearTab(tabId);
 	await queueOrchestrator.handleTabRemoved(tabId);
 	await clearTabFrameState(tabId);
@@ -409,12 +543,6 @@ function scoreFrameSummary(summary: FrameScanSummary): number {
 	return score;
 }
 
-const GATE_SEVERITY_RANK: Record<GateSeverity, number> = {
-	none: 0,
-	advisory: 1,
-	blocking: 2,
-};
-
 export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary | null {
 	if (summaries.length === 0) return null;
 
@@ -424,17 +552,7 @@ export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary 
 
 	const topFrame = summaries.find((s) => s.frameId === 0);
 	if (winner.frameId !== 0 && topFrame) {
-		const mergedHasCaptcha = winner.hasCaptcha || topFrame.hasCaptcha;
-		const mergedHasLoginWall = winner.hasLoginWall || topFrame.hasLoginWall;
-		const winnerSeverity = resolveEffectiveGateSeverity(winner);
-		const topSeverity = resolveEffectiveGateSeverity(topFrame);
-		const mergedSeverity: GateSeverity =
-			mergedHasCaptcha || mergedHasLoginWall
-				? "blocking"
-				: GATE_SEVERITY_RANK[topSeverity] > GATE_SEVERITY_RANK[winnerSeverity]
-					? topSeverity
-					: winnerSeverity;
-		const mergedGateReasons = Array.from(new Set([...winner.gateReasons, ...topFrame.gateReasons]));
+		const mergedGate = mergeGateStates(winner, topFrame);
 
 		return {
 			...winner,
@@ -443,10 +561,10 @@ export function electBestFrame(summaries: FrameScanSummary[]): FrameScanSummary 
 			role: isGenericScanTitle(winner.role) && topFrame.role ? topFrame.role : winner.role,
 			jobKey: winner.jobKey || topFrame.jobKey,
 			jobDescription: winner.jobDescription || topFrame.jobDescription,
-			hasCaptcha: mergedHasCaptcha,
-			hasLoginWall: mergedHasLoginWall,
-			gateSeverity: mergedSeverity,
-			gateReasons: mergedGateReasons,
+			hasCaptcha: mergedGate.hasCaptcha,
+			hasLoginWall: mergedGate.hasLoginWall,
+			gateSeverity: mergedGate.gateSeverity,
+			gateReasons: mergedGate.gateReasons,
 		};
 	}
 
@@ -483,27 +601,42 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 		await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
 	).filter((s): s is SingleFrameScanResult => s !== null);
 
-	// If no frame responded (e.g. newly permitted custom domain), inject content.js and retry once.
-	if (scanResults.length === 0) {
+	// If no frame responded or every responding frame reported zero fields
+	// (e.g. newly permitted custom domain or dynamically mounted child ATS iframe),
+	// inject content.js across all frames and re-scan once.
+	const needsFrameInjection =
+		scanResults.length === 0 || scanResults.every((r) => r.summary.fieldCount === 0);
+	if (needsFrameInjection) {
 		try {
 			await chrome.scripting.executeScript({
 				target: { tabId, allFrames: true },
 				files: ["content.js"],
 			});
 			frameIds = await discoverFrameIds(tabId);
-			scanResults = (
+			const retryResults = (
 				await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
 			).filter((s): s is SingleFrameScanResult => s !== null);
+			if (retryResults.length > 0) {
+				scanResults = retryResults;
+			}
 		} catch {
-			// Permission not granted or restricted URL (chrome://, etc.)
+			// Permission not granted or restricted URL (chrome://, etc.) — keep existing scanResults.
 		}
 	}
 
 	const elected = electBestFrame(scanResults.map((r) => r.summary));
 	if (elected) {
-		await setElectedFrame(tabId, elected);
-		void updateTabAttentionBadge(tabId, getAttentionSummary(elected.fields).attentionCount);
+		const topFrameSummary = scanResults.find((r) => r.summary.frameId === 0)?.summary;
 		const electedResult = scanResults.find((r) => r.summary.frameId === elected.frameId);
+		const topFrameGate = topFrameSummary ? extractGateState(topFrameSummary) : EMPTY_GATE_STATE;
+		const frameGate = electedResult
+			? extractGateState(electedResult.summary)
+			: extractGateState(elected);
+		await setElectedFrame(tabId, elected, { topFrameGate, frameGate });
+		if (elected.frameId !== 0) {
+			await syncTabGateStateToChildFrame(tabId, elected.frameId, topFrameGate);
+		}
+		void updateTabAttentionBadge(tabId, getAttentionSummary(elected.fields).attentionCount);
 		return {
 			type: "SCAN_RESULT",
 			tabId,
@@ -1198,14 +1331,69 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
 	}
 });
 
-chrome.runtime.onConnect?.addListener((port) => {
-	if (port.name === SIDEPANEL_PORT_NAME) {
-		openSidePanelPorts.add(port);
-		port.onDisconnect.addListener(() => {
-			openSidePanelPorts.delete(port);
-		});
+function isSupportedWebUrl(url?: string): boolean {
+	if (!url) return false;
+	return url.startsWith("http://") || url.startsWith("https://");
+}
+
+function getPortsForWindow(windowId?: number): chrome.runtime.Port[] {
+	if (typeof windowId === "number") {
+		const matching: chrome.runtime.Port[] = [];
+		for (const [port, portWindowId] of openSidePanelPorts.entries()) {
+			if (portWindowId === windowId) {
+				matching.push(port);
+			}
+		}
+		return matching;
 	}
-});
+	return Array.from(openSidePanelPorts.keys());
+}
+
+async function notifyFillCommandError(
+	message: string,
+	target?: { id?: number; windowId?: number },
+): Promise<void> {
+	const ports = getPortsForWindow(target?.windowId);
+	for (const port of ports) {
+		try {
+			port.postMessage({ type: "COMMAND_ERROR", message });
+		} catch {
+			openSidePanelPorts.delete(port);
+		}
+	}
+
+	if (typeof target?.id === "number" && typeof chrome.tabs?.sendMessage === "function") {
+		try {
+			await chrome.tabs.sendMessage(target.id, {
+				type: "SHOW_STATUS_NOTICE",
+				message,
+				durationMs: 4500,
+			});
+		} catch {
+			// Restricted or non-injectable pages cannot receive content script notices.
+		}
+	}
+}
+
+export function handleSidePanelPortConnect(port: chrome.runtime.Port): void {
+	if (port.name !== SIDEPANEL_PORT_NAME) return;
+	openSidePanelPorts.set(port, null);
+	port.onMessage?.addListener((msg: unknown) => {
+		if (
+			msg &&
+			typeof msg === "object" &&
+			(msg as { type?: unknown }).type === "REGISTER_SIDEPANEL" &&
+			typeof (msg as { windowId?: unknown }).windowId === "number"
+		) {
+			openSidePanelPorts.set(port, (msg as { windowId: number }).windowId);
+		}
+	});
+	port.onDisconnect?.addListener(() => {
+		openSidePanelPorts.delete(port);
+	});
+}
+
+chrome.runtime?.onConnect?.addListener(handleSidePanelPortConnect);
 
 export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 	ok: boolean;
@@ -1214,7 +1402,16 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 }> {
 	const tabId = await resolveTargetTabId(tab?.id);
 	if (tabId === null) {
-		return { ok: false, notice: "No active tab found." };
+		const notice = "No active tab available to autofill.";
+		await notifyFillCommandError(notice, tab);
+		return { ok: false, notice };
+	}
+
+	const targetTab = { id: tabId, windowId: tab?.windowId };
+	if (typeof tab?.url === "string" && tab.url.length > 0 && !isSupportedWebUrl(tab.url)) {
+		const notice = "PipoApply cannot autofill this page. Open a supported web page and try again.";
+		await notifyFillCommandError(notice, targetTab);
+		return { ok: false, notice };
 	}
 
 	const profile = await localStore.getProfile();
@@ -1244,9 +1441,50 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		return { ok: false, blocked: true, notice };
 	}
 
-	const electedMap = await getElectedFramesMap();
+	const emitGateBlockedIfActive = (
+		record: ElectedFrameRecord | undefined,
+	): { ok: false; blocked: true; notice: string } | null => {
+		if (!record || (!record.hasCaptcha && !record.hasLoginWall)) {
+			return null;
+		}
+		const notice =
+			record.hasLoginWall && !record.hasCaptcha
+				? "Autofill blocked: sign-in required on this page."
+				: "Autofill blocked: CAPTCHA or security check detected on this page.";
+		const blockedMsg: FillCompleteMessage = {
+			type: "FILL_COMPLETE",
+			tabId,
+			frameId: record.frameId,
+			filledCount: 0,
+			totalCount: 0,
+			missingFields: [],
+			outcomes: [],
+			truncatedFields: [],
+			completionStatus: "blocked_captcha",
+			cancelled: false,
+			hasCaptcha: record.hasCaptcha,
+			hasLoginWall: record.hasLoginWall,
+			blockedByGate: true,
+			canUndo: false,
+			undoableFieldCount: 0,
+		};
+		if (typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function") {
+			void chrome.runtime.sendMessage(blockedMsg).catch(() => {
+				// Ignore when side panel is closed.
+			});
+		}
+		return { ok: false, blocked: true, notice };
+	};
+
+	let electedMap = await getElectedFramesMap();
 	if (!(String(tabId) in electedMap)) {
 		await handleScanTab({ type: "SCAN_FRAME", tabId });
+		electedMap = await getElectedFramesMap();
+	}
+
+	const blockedBeforeFill = emitGateBlockedIfActive(electedMap[String(tabId)]);
+	if (blockedBeforeFill) {
+		return blockedBeforeFill;
 	}
 
 	const fillMessage: FillFrameMessage = {
@@ -1256,10 +1494,28 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		overwriteExisting: false,
 	};
 
+	const surfaceResponseError = async (response: unknown): Promise<string | null> => {
+		if (
+			response &&
+			typeof response === "object" &&
+			typeof (response as { error?: unknown }).error === "string" &&
+			(response as { error: string }).error.trim().length > 0
+		) {
+			const errorText = (response as { error: string }).error;
+			await notifyFillCommandError(errorText, targetTab);
+			return errorText;
+		}
+		return null;
+	};
+
 	try {
-		await forwardToElectedFrame(fillMessage);
+		const response = await forwardToElectedFrame(fillMessage);
+		const responseError = await surfaceResponseError(response);
+		if (responseError) {
+			return { ok: false, notice: responseError };
+		}
 		return { ok: true };
-	} catch {
+	} catch (firstErr) {
 		// Recover from stale/dead frame targets: clear stale election, re-scan once, and retry once.
 		const staleFrameId = await getElectedFrameId(tabId);
 		await clearElectedFrame(tabId);
@@ -1267,49 +1523,82 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		await handleScanTab({ type: "SCAN_FRAME", tabId });
 		const refreshedMap = await getElectedFramesMap();
 		if (String(tabId) in refreshedMap) {
-			await forwardToElectedFrame(fillMessage);
-			return { ok: true };
+			const blockedAfterRescan = emitGateBlockedIfActive(refreshedMap[String(tabId)]);
+			if (blockedAfterRescan) {
+				return blockedAfterRescan;
+			}
+			try {
+				const retryResponse = await forwardToElectedFrame(fillMessage);
+				const retryError = await surfaceResponseError(retryResponse);
+				if (retryError) {
+					return { ok: false, notice: retryError };
+				}
+				return { ok: true };
+			} catch (retryErr) {
+				const errMsg =
+					retryErr instanceof Error && retryErr.message
+						? retryErr.message
+						: "Could not autofill this page. Open a supported job application form and try again.";
+				await notifyFillCommandError(errMsg, targetTab);
+				return { ok: false, notice: errMsg };
+			}
 		}
-		return { ok: false, notice: "No fillable frame found on the active tab." };
+
+		const fallbackMsg =
+			firstErr instanceof Error && firstErr.message
+				? `Could not autofill this page: ${firstErr.message}`
+				: "Could not autofill this page. No fillable form was detected or access is restricted.";
+		await notifyFillCommandError(fallbackMsg, targetTab);
+		return { ok: false, notice: fallbackMsg };
+	}
+}
+
+export function handleToggleSidePanelCommand(tab?: chrome.tabs.Tab): void {
+	const targetWindowId = typeof tab?.windowId === "number" ? tab.windowId : undefined;
+	const matchingPorts = getPortsForWindow(targetWindowId);
+	if (matchingPorts.length > 0) {
+		for (const port of matchingPorts) {
+			try {
+				port.postMessage({ type: "CLOSE_SIDEPANEL" });
+			} catch {
+				openSidePanelPorts.delete(port);
+			}
+		}
+		return;
+	}
+
+	// Preserve synchronous user gesture for chrome.sidePanel.open
+	if (typeof tab?.windowId === "number") {
+		void chrome.sidePanel?.open({ windowId: tab.windowId }).catch(() => {
+			// Ignore if sidePanel API is unavailable.
+		});
+	} else if (typeof tab?.id === "number") {
+		void chrome.sidePanel?.open({ tabId: tab.id }).catch(() => {
+			// Ignore if sidePanel API is unavailable.
+		});
+	} else {
+		void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([activeTab]) => {
+			if (typeof activeTab?.windowId === "number") {
+				void chrome.sidePanel?.open({ windowId: activeTab.windowId }).catch(() => {});
+			}
+		});
 	}
 }
 
 chrome.commands?.onCommand?.addListener((command, tab) => {
 	if (command === "fill-page") {
-		void handleFillPageCommand(tab).catch(() => {
-			// Ignore if active tab does not have a fillable frame.
+		void handleFillPageCommand(tab).catch((err) => {
+			const msg =
+				err instanceof Error && err.message
+					? err.message
+					: "Could not autofill this page. Open a supported job application form and try again.";
+			void notifyFillCommandError(msg, tab);
 		});
 		return;
 	}
 
 	if (command === "toggle-sidepanel") {
-		if (openSidePanelPorts.size > 0) {
-			for (const port of openSidePanelPorts) {
-				try {
-					port.postMessage({ type: "CLOSE_SIDEPANEL" });
-				} catch {
-					openSidePanelPorts.delete(port);
-				}
-			}
-			return;
-		}
-
-		// Preserve synchronous user gesture for chrome.sidePanel.open
-		if (typeof tab?.windowId === "number") {
-			void chrome.sidePanel?.open({ windowId: tab.windowId }).catch(() => {
-				// Ignore if sidePanel API is unavailable.
-			});
-		} else if (typeof tab?.id === "number") {
-			void chrome.sidePanel?.open({ tabId: tab.id }).catch(() => {
-				// Ignore if sidePanel API is unavailable.
-			});
-		} else {
-			void chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([activeTab]) => {
-				if (typeof activeTab?.windowId === "number") {
-					void chrome.sidePanel?.open({ windowId: activeTab.windowId }).catch(() => {});
-				}
-			});
-		}
+		handleToggleSidePanelCommand(tab);
 	}
 });
 
@@ -1324,13 +1613,21 @@ export function handleBackgroundMessage(
 	}
 
 	const message = parsed.data;
-	const isFromTab = Boolean(sender.tab);
+	const extensionOrigin =
+		typeof chrome !== "undefined" && typeof chrome.runtime?.getURL === "function"
+			? chrome.runtime.getURL("")
+			: "";
+	const isExtensionPage =
+		Boolean(extensionOrigin) &&
+		typeof sender.url === "string" &&
+		sender.url.startsWith(extensionOrigin);
+	const isFromContentScript = Boolean(sender.tab) && !isExtensionPage;
 
 	void (async () => {
 		try {
 			switch (message.type) {
 				case "SCAN_FRAME": {
-					if (!isFromTab) {
+					if (!isFromContentScript) {
 						sendResponse(await handleScanTab(message));
 					} else {
 						sendResponse({ error: "SCAN_FRAME from content script is not supported." });
@@ -1344,7 +1641,7 @@ export function handleBackgroundMessage(
 				case "FILL_SINGLE_FIELD":
 				case "READ_FIELD_VALUE":
 				case "CONFIRM_FIELD_REVIEW": {
-					if (!isFromTab) {
+					if (!isFromContentScript) {
 						sendResponse(await forwardToElectedFrame(message));
 					} else {
 						sendResponse({ ok: false });
@@ -1461,28 +1758,71 @@ export function handleBackgroundMessage(
 					if (typeof sender.tab?.id === "number" && typeof sender.frameId === "number") {
 						await registerTabFrame(sender.tab.id, sender.frameId, message.summary);
 						if (typeof sender.tab.url === "string" && sender.tab.url) {
-							lastKnownTabUrls.set(sender.tab.id, stripUrlHash(sender.tab.url));
+							await setLastKnownTabUrl(sender.tab.id, sender.tab.url);
 						}
 					}
 					if (typeof targetTabId === "number") {
 						const electedMap = await getElectedFramesMap();
 						const elected = electedMap[String(targetTabId)];
-						const isNonElectedFrame =
-							elected !== undefined &&
-							typeof sender.frameId === "number" &&
-							elected.frameId !== sender.frameId;
-						if (!isNonElectedFrame) {
+						const isElectedFrame = elected !== undefined && elected.frameId === resolvedFrameId;
+						const isTopFrameWithChildElected =
+							elected !== undefined && resolvedFrameId === 0 && elected.frameId !== 0;
+
+						if (isTopFrameWithChildElected) {
+							const nextTopFrameGate = extractGateState(message.summary);
+							const existingFrameGate = elected.frameGate ?? EMPTY_GATE_STATE;
+							const mergedGate = mergeGateStates(existingFrameGate, nextTopFrameGate);
+							electedMap[String(targetTabId)] = {
+								...elected,
+								hasCaptcha: mergedGate.hasCaptcha,
+								hasLoginWall: mergedGate.hasLoginWall,
+								gateSeverity: mergedGate.gateSeverity,
+								gateReasons: mergedGate.gateReasons,
+								topFrameGate: nextTopFrameGate,
+								updatedAt: Date.now(),
+							};
+							if (chrome.storage?.session) {
+								await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: electedMap });
+							}
+							await syncTabGateStateToChildFrame(targetTabId, elected.frameId, nextTopFrameGate);
+						} else if (isElectedFrame) {
+							const nextFrameGate = extractGateState(message.summary);
+							const nextTopFrameGate =
+								resolvedFrameId === 0 ? nextFrameGate : (elected.topFrameGate ?? EMPTY_GATE_STATE);
+							const mergedGate =
+								resolvedFrameId === 0
+									? nextTopFrameGate
+									: mergeGateStates(nextFrameGate, nextTopFrameGate);
+							electedMap[String(targetTabId)] = {
+								...elected,
+								hasCaptcha: mergedGate.hasCaptcha,
+								hasLoginWall: mergedGate.hasLoginWall,
+								gateSeverity: mergedGate.gateSeverity,
+								gateReasons: mergedGate.gateReasons,
+								topFrameGate: nextTopFrameGate,
+								frameGate: nextFrameGate,
+								updatedAt: Date.now(),
+							};
+							if (chrome.storage?.session) {
+								await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: electedMap });
+							}
+							if (elected.frameId !== 0) {
+								await syncTabGateStateToChildFrame(targetTabId, elected.frameId, nextTopFrameGate);
+							}
+							await updateTabAttentionBadge(
+								targetTabId,
+								getAttentionSummary(message.summary.fields).attentionCount,
+							);
+						} else if (elected === undefined) {
 							const hasActiveForm =
 								message.summary.fieldCount > 0 ||
 								message.summary.hasCaptcha ||
 								message.summary.hasLoginWall;
-							if (elected === undefined && hasActiveForm) {
+							if (hasActiveForm) {
 								await setElectedFrame(targetTabId, {
 									...message.summary,
 									frameId: resolvedFrameId,
 								});
-							}
-							if (elected !== undefined || hasActiveForm) {
 								await updateTabAttentionBadge(
 									targetTabId,
 									getAttentionSummary(message.summary.fields).attentionCount,

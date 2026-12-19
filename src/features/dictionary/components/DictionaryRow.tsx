@@ -1,12 +1,13 @@
 import { Check, Pencil, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Button, Input } from "../../../components/ui";
+import { normalizeLabel, tokenize } from "../../../core/engine";
 import type { DictionaryEntry } from "../../../core/schema";
 import { getFieldKindLabel } from "../../../core/ui";
 
 export interface DictionaryRowProps {
 	entry: DictionaryEntry;
-	onSave: (updated: DictionaryEntry) => void;
+	onSave: (updated: DictionaryEntry) => boolean | void | Promise<boolean> | Promise<void>;
 	onDelete: (entry: DictionaryEntry) => void;
 }
 
@@ -15,17 +16,34 @@ export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
 	const [label, setLabel] = useState(entry.normalizedLabel);
 	const [answerValue, setAnswerValue] = useState(entry.answerValue);
 
-	const handleSave = () => {
-		const trimmedLabel = label.trim().toLowerCase();
+	useEffect(() => {
+		if (!editing) {
+			setLabel(entry.normalizedLabel);
+			setAnswerValue(entry.answerValue);
+		}
+	}, [editing, entry.normalizedLabel, entry.answerValue]);
+
+	const handleStartEdit = () => {
+		setLabel(entry.normalizedLabel);
+		setAnswerValue(entry.answerValue);
+		setEditing(true);
+	};
+
+	const handleSave = async () => {
+		const cleanLabel = normalizeLabel(label);
 		const trimmedAnswer = answerValue.trim();
-		if (!trimmedLabel || !trimmedAnswer) return;
-		onSave({
+		if (!cleanLabel || !trimmedAnswer) return;
+		const labelChanged = cleanLabel !== normalizeLabel(entry.normalizedLabel);
+		const result = await onSave({
 			...entry,
-			normalizedLabel: trimmedLabel,
+			normalizedLabel: cleanLabel,
+			keywords: labelChanged ? tokenize(cleanLabel) : entry.keywords,
 			answerValue: trimmedAnswer,
 			updatedAt: new Date().toISOString(),
 		});
-		setEditing(false);
+		if (result !== false) {
+			setEditing(false);
+		}
 	};
 
 	const handleCancel = () => {
@@ -53,6 +71,7 @@ export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
 						size="sm"
 						leftIcon={<Check className="h-3.5 w-3.5" />}
 						onClick={handleSave}
+						disabled={!normalizeLabel(label) || !answerValue.trim()}
 					>
 						Save
 					</Button>
@@ -85,7 +104,7 @@ export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
 					size="sm"
 					aria-label={`Edit ${entry.normalizedLabel}`}
 					leftIcon={<Pencil className="h-3.5 w-3.5" />}
-					onClick={() => setEditing(true)}
+					onClick={handleStartEdit}
 				>
 					Edit
 				</Button>

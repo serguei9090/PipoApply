@@ -88,6 +88,37 @@ describe("shared DOM-free ATS URL parser (src/core/ats)", () => {
 			jobId: "998877",
 			jobKey: "greenhouse:998877",
 		});
+
+		expect(
+			parseAtsUrl("https://boards.greenhouse.io/embed/job_app?for=AcmeCorp&token=7654321"),
+		).toEqual({
+			atsPlatform: "greenhouse",
+			tenantOrOrg: "acmecorp",
+			jobId: "7654321",
+			jobKey: "greenhouse:7654321",
+		});
+
+		expect(
+			parseAtsUrl(
+				"https://acmegames.wd5.myworkdayjobs.com/en-US/External/job/Remote/Senior-Data-Analyst_JR-20481/apply/autofillWithResume",
+			),
+		).toEqual({
+			atsPlatform: "workday",
+			tenantOrOrg: "acmegames",
+			jobId: "JR-20481",
+			jobKey: "workday:acmegames/JR-20481",
+		});
+
+		expect(
+			parseAtsUrl(
+				"https://acmegames.wd5.myworkdayjobs.com/en-US/External/job/Remote/Senior-Data-Analyst_JR-20481/apply/useMyLastApplication",
+			),
+		).toEqual({
+			atsPlatform: "workday",
+			tenantOrOrg: "acmegames",
+			jobId: "JR-20481",
+			jobKey: "workday:acmegames/JR-20481",
+		});
 	});
 
 	it("formats canonical job keys via formatAtsJobKey", () => {

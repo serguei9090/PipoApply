@@ -2705,3 +2705,151 @@ describe("dictionaryMatcher pre-indexed parity & lazy token caching", () => {
 		expect(keywordReads).toBe(1000);
 	});
 });
+
+describe("authorizedWithoutSponsorship and skills profile resolution", () => {
+	test("evaluates authorizedWithoutSponsorship with the three-state rule", () => {
+		const resolveFor = (
+			authorizedInUS: boolean | null,
+			requiresSponsorship: boolean | null,
+		): string | null =>
+			resolveProfileValue(
+				"authorizedWithoutSponsorship",
+				CandidateProfileSchema.parse({
+					workAuthorization: { authorizedInUS, requiresSponsorship },
+				}),
+			);
+
+		expect(resolveFor(true, true)).toBe("No");
+		expect(resolveFor(false, false)).toBe("No");
+		expect(resolveFor(false, true)).toBe("No");
+		expect(resolveFor(false, null)).toBe("No");
+		expect(resolveFor(null, true)).toBe("No");
+		expect(resolveFor(true, false)).toBe("Yes");
+		expect(resolveFor(true, null)).toBeNull();
+		expect(resolveFor(null, false)).toBeNull();
+		expect(resolveFor(null, null)).toBeNull();
+	});
+
+	test("resolves skills from profile.skills with fallback to active resume variant skills", () => {
+		const withDirect = CandidateProfileSchema.parse({
+			skills: ["TypeScript", "React", "TypeScript"],
+			activeVariantId: "v1",
+			variants: [
+				{
+					id: "v1",
+					name: "Default",
+					skills: ["Python"],
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+		expect(resolveProfileValue("skills", withDirect)).toBe("TypeScript, React");
+
+		const withVariantFallback = CandidateProfileSchema.parse({
+			skills: [],
+			activeVariantId: "v2",
+			variants: [
+				{
+					id: "v1",
+					name: "Inactive",
+					skills: ["Go"],
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+				{
+					id: "v2",
+					name: "Active",
+					skills: ["Python", "SQL"],
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+		expect(resolveProfileValue("skills", withVariantFallback)).toBe("Python, SQL");
+
+		const empty = CandidateProfileSchema.parse({});
+		expect(resolveProfileValue("skills", empty)).toBeNull();
+	});
+});
+
+describe("attachment chip detection in readFieldValue and distillDom", () => {
+	test("detects attached resume chips via data-filename or document extension while ignoring helper text", () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/42" });
+		win.document.write(`
+			<form>
+				<div class="field" id="chip-text-field">
+					<label for="resume_text">Resume *</label>
+					<input id="resume_text" name="resume" type="file" required />
+					<span class="file-name">Cinthya_Resume.pdf</span>
+				</div>
+				<div class="field" id="chip-data-field">
+					<label for="resume_data">Resume Data *</label>
+					<input id="resume_data" name="resume_data" type="file" required />
+					<div class="attachment-chip" data-filename="Staff_CV.docx">Uploaded</div>
+				</div>
+				<div class="field" id="helper-text-field">
+					<label for="resume_helper">Cover Letter *</label>
+					<input id="resume_helper" name="cover_letter" type="file" required />
+					<div data-testid="file-upload-hint">Accepted formats: PDF, DOCX</div>
+					<div data-testid="file-upload-max">Upload resume.pdf (max 5MB)</div>
+					<div data-testid="file-status">No file chosen</div>
+				</div>
+			</form>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const textInput = doc.getElementById("resume_text") as HTMLInputElement;
+		const dataInput = doc.getElementById("resume_data") as HTMLInputElement;
+		const helperInput = doc.getElementById("resume_helper") as HTMLInputElement;
+
+		expect(readFieldValue(textInput, { kind: "file", doc })).toBe("Cinthya_Resume.pdf");
+		expect(readFieldValue(dataInput, { kind: "file", doc })).toBe("Staff_CV.docx");
+		expect(readFieldValue(helperInput, { kind: "file", doc })).toBe("");
+
+		const summary = distillDom(doc, "https://boards.greenhouse.io/acme/jobs/42");
+		const textField = summary.fields.find((f) => f.id === "resume_text");
+		const dataField = summary.fields.find((f) => f.id === "resume_data");
+		const helperField = summary.fields.find((f) => f.id === "resume_helper");
+
+		expect(textField?.filled).toBe(true);
+		expect(textField?.currentValue).toBe("Cinthya_Resume.pdf");
+		expect(dataField?.filled).toBe(true);
+		expect(dataField?.currentValue).toBe("Staff_CV.docx");
+		expect(helperField?.filled).toBe(false);
+		expect(helperField?.currentValue).toBe("");
+	});
+
+	test("fillForm does not audit a required resume field as missing when already_same matches an attachment chip", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/42" });
+		win.document.write(`
+			<form>
+				<div class="field">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</div>
+				<div class="field">
+					<label for="resume">Resume *</label>
+					<input id="resume" name="resume" type="file" required />
+					<div class="file-chip" data-filename="Cinthya_Resume.pdf">Cinthya_Resume.pdf</div>
+				</div>
+			</form>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const result = await fillForm(doc, "https://boards.greenhouse.io/acme/jobs/42", {
+			profile: makeSampleProfile(),
+			resumeFile: {
+				fileName: "Cinthya_Resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [btoa("%PDF-1.4 fake")],
+			},
+			delayRangeMs: [0, 0],
+		});
+
+		const resumeOutcome = result.outcomes.find((o) => o.label.toLowerCase().includes("resume"));
+		expect(resumeOutcome?.status).toBe("skipped");
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
+	});
+});

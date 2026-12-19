@@ -164,5 +164,6 @@ export {
 	createStepContinuationController,
 	type StepContinuationCheckInput,
 	type StepContinuationController,
+	type StepContinuationControllerOptions,
 	type StepContinuationFillCompleteInput,
 } from "./stepContinuation";

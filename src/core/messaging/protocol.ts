@@ -9,6 +9,7 @@ import {
 	FieldFillOutcomeSchema,
 	FillSourceSchema,
 	FrameScanSummarySchema,
+	GateSeveritySchema,
 } from "../schema";
 
 export const ScanFrameMessageSchema = z.object({
@@ -75,6 +76,7 @@ export const FillCompleteMessageSchema = z.object({
 	hasCaptcha: z.boolean().default(false),
 	hasLoginWall: z.boolean().default(false),
 	blockedByGate: z.boolean().default(false),
+	gateOverridden: z.boolean().optional(),
 	canUndo: z.boolean().optional(),
 	undoableFieldCount: z.number().int().nonnegative().optional(),
 	error: z.string().optional(),
@@ -291,6 +293,21 @@ export const AggregatorRefreshMessageSchema = z.object({
 	force: z.boolean().default(false),
 });
 
+export const ShowStatusNoticeMessageSchema = z.object({
+	type: z.literal("SHOW_STATUS_NOTICE"),
+	message: z.string().min(1),
+	durationMs: z.number().int().positive().optional(),
+});
+
+export const SyncTabGateStateMessageSchema = z.object({
+	type: z.literal("SYNC_TAB_GATE_STATE"),
+	tabId: z.number().int().optional(),
+	hasCaptcha: z.boolean().default(false),
+	hasLoginWall: z.boolean().default(false),
+	gateSeverity: GateSeveritySchema.default("none"),
+	gateReasons: z.array(z.string()).default([]),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -327,6 +344,8 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	RegisterCustomOriginScriptMessageSchema,
 	UnregisterCustomOriginScriptMessageSchema,
 	AggregatorRefreshMessageSchema,
+	ShowStatusNoticeMessageSchema,
+	SyncTabGateStateMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -365,4 +384,6 @@ export type UnregisterCustomOriginScriptMessage = z.infer<
 	typeof UnregisterCustomOriginScriptMessageSchema
 >;
 export type AggregatorRefreshMessage = z.infer<typeof AggregatorRefreshMessageSchema>;
+export type ShowStatusNoticeMessage = z.infer<typeof ShowStatusNoticeMessageSchema>;
+export type SyncTabGateStateMessage = z.infer<typeof SyncTabGateStateMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

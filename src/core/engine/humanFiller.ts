@@ -1,4 +1,5 @@
 import type {
+	AttentionReason,
 	CandidateProfile,
 	DetectedField,
 	DictionaryEntry,
@@ -11,7 +12,13 @@ import type { CanonicalFieldKey, DateSegment } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictionaryMatcher";
-import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
+import {
+	detectAdapter,
+	distillDom,
+	findAttachmentContainer,
+	getExplicitAttachmentChipNames,
+	normalizeLabel,
+} from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
 	findLabelForInRoot,
@@ -55,6 +62,7 @@ export interface FieldFillOutcome {
 	truncated?: boolean;
 	originalLength?: number;
 	maxLength?: number;
+	attentionReason?: AttentionReason;
 }
 
 export interface TruncatedFieldInfo {
@@ -72,6 +80,7 @@ export interface FillFormOptions {
 	resumeFile?: ResumeFilePayload | null;
 	coverLetterFile?: ResumeFilePayload | null;
 	overwriteExisting?: boolean;
+	ignoreGate?: boolean;
 	delayRangeMs?: [number, number];
 	comboboxTimeoutMs?: number;
 	repeaterTimeoutMs?: number;
@@ -250,49 +259,6 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
-const ATTACHMENT_CHIP_SELECTOR = [
-	'[data-testid*="file" i]',
-	'[data-testid*="attachment" i]',
-	'[data-automation-id*="file" i]',
-	'[data-automation-id*="attachment" i]',
-	'[class*="file-name" i]',
-	'[class*="filename" i]',
-	'[class*="fileName"]',
-	'[class*="attachment-name" i]',
-	'[class*="attached-file" i]',
-	'[class*="uploaded-file" i]',
-	'[class*="file-chip" i]',
-	'[class*="attachment-chip" i]',
-	".attachment",
-	".file-item",
-].join(", ");
-
-const HELPER_TEXT_HINT_RE = /\b(?:upload|attach|example|e\.g\.|max|accept|format|allowed)\b/i;
-
-function getExplicitAttachmentChipNames(container: Element): string[] {
-	const names: string[] = [];
-	for (const chip of Array.from(
-		container.querySelectorAll<HTMLElement>(ATTACHMENT_CHIP_SELECTOR),
-	)) {
-		if (
-			chip.matches(
-				'input, label, [class*="help" i], [class*="hint" i], [class*="description" i], [class*="instruction" i]',
-			)
-		) {
-			continue;
-		}
-		const dataName = chip.getAttribute("data-filename")?.trim().toLowerCase();
-		if (dataName) {
-			names.push(dataName);
-		}
-		const text = (chip.textContent ?? "").trim().toLowerCase();
-		if (text && text.length <= 160 && !HELPER_TEXT_HINT_RE.test(text)) {
-			names.push(text);
-		}
-	}
-	return names;
-}
-
 export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
@@ -304,10 +270,7 @@ export async function replaceOrAttachFile(
 		return "already_same";
 	}
 
-	const container =
-		input.closest(
-			'.field, [class*="file"], [class*="upload"], [class*="attachment"], fieldset, .application-field',
-		) ?? input.parentElement;
+	const container = findAttachmentContainer(input);
 
 	if (container) {
 		const chipTexts = getExplicitAttachmentChipNames(container);
@@ -365,6 +328,37 @@ function resolveNullableBoolean(value: boolean | null): "Yes" | "No" | null {
 function resolveNonEmptyString(value: string): string | null {
 	const trimmed = value.trim();
 	return trimmed.length > 0 ? trimmed : null;
+}
+
+function resolveProfileSkills(profile: CandidateProfile): string[] {
+	const dedupe = (items: readonly string[]): string[] => {
+		const seen = new Set<string>();
+		const out: string[] = [];
+		for (const item of items) {
+			const trimmed = item.trim();
+			if (!trimmed) continue;
+			const key = trimmed.toLowerCase();
+			if (seen.has(key)) continue;
+			seen.add(key);
+			out.push(trimmed);
+		}
+		return out;
+	};
+
+	const directSkills = dedupe(profile.skills);
+	if (directSkills.length > 0) return directSkills;
+
+	const activeVariant = profile.activeVariantId
+		? profile.variants.find((variant) => variant.id === profile.activeVariantId)
+		: undefined;
+	return activeVariant ? dedupe(activeVariant.skills) : [];
+}
+
+function isWorkdayMultiselectControl(el: Element): boolean {
+	return (
+		el.getAttribute("data-automation-id")?.toLowerCase() === "multiselectinputcontainer" ||
+		Boolean(el.closest('[data-automation-id="multiselectInputContainer"]'))
+	);
 }
 
 export function resolveProfileValue(
@@ -447,6 +441,15 @@ export function resolveProfileValue(
 			return resolveNonEmptyString(p.websiteUrl) || resolveNonEmptyString(p.portfolioUrl);
 		case "authorizedInUS":
 			return resolveNullableBoolean(w.authorizedInUS);
+		case "authorizedWithoutSponsorship": {
+			if (w.authorizedInUS === false || w.requiresSponsorship === true) {
+				return "No";
+			}
+			if (w.authorizedInUS === true && w.requiresSponsorship === false) {
+				return "Yes";
+			}
+			return null;
+		}
 		case "requiresSponsorship":
 			return resolveNullableBoolean(w.requiresSponsorship);
 		case "visaStatus":
@@ -508,6 +511,10 @@ export function resolveProfileValue(
 			return edu ? resolveNonEmptyString(edu.endDate) : null;
 		case "gpa":
 			return edu ? resolveNonEmptyString(edu.gpa) : null;
+		case "skills": {
+			const skills = resolveProfileSkills(profile);
+			return skills.length > 0 ? skills.join(", ") : null;
+		}
 		case "gender":
 			return resolveNonEmptyString(eeo.gender);
 		case "hispanicLatino":
@@ -925,8 +932,9 @@ export function computeCompletionStatus(params: {
 	truncatedCount: number;
 	needsReviewCount?: number;
 	hasCaptcha: boolean;
+	ignoreGate?: boolean;
 }): FillCompletionStatus {
-	if (params.hasCaptcha) return "blocked_captcha";
+	if (params.hasCaptcha && !params.ignoreGate) return "blocked_captcha";
 	if (params.filledCount === 0) return "empty";
 	if (params.missingCount > 0 || params.truncatedCount > 0 || (params.needsReviewCount ?? 0) > 0) {
 		return "partial";
@@ -936,19 +944,22 @@ export function computeCompletionStatus(params: {
 
 export function shouldAutoLogApplication(
 	result: Pick<FillFormResult, "filledCount" | "cancelled" | "hasCaptcha" | "missingFields"> &
-		Partial<Pick<FillFormResult, "outcomes">>,
+		Partial<Pick<FillFormResult, "outcomes" | "truncatedFields">>,
 	autoLogOnFill: boolean,
 ): boolean {
 	const hasPendingReview = (result.outcomes ?? []).some(
-		(outcome) => outcome.status === "filled" && Boolean(outcome.needsReview),
+		(outcome) =>
+			outcome.status === "filled" && (Boolean(outcome.needsReview) || Boolean(outcome.truncated)),
 	);
+	const hasTruncatedFields = (result.truncatedFields ?? []).length > 0;
 	return (
 		autoLogOnFill &&
 		result.filledCount > 0 &&
 		!result.cancelled &&
 		!result.hasCaptcha &&
 		result.missingFields.length === 0 &&
-		!hasPendingReview
+		!hasPendingReview &&
+		!hasTruncatedFields
 	);
 }
 
@@ -986,6 +997,7 @@ export async function fillForm(
 		resumeFile = null,
 		coverLetterFile = null,
 		overwriteExisting = false,
+		ignoreGate = false,
 		delayRangeMs = [60, 140],
 		comboboxTimeoutMs = 1500,
 		signal,
@@ -1067,7 +1079,7 @@ export async function fillForm(
 				outcomes: [],
 				matchedDictionaryEntryIds: [],
 				truncatedFields: [],
-				completionStatus: summary.hasCaptcha ? "blocked_captcha" : "empty",
+				completionStatus: summary.hasCaptcha && !ignoreGate ? "blocked_captcha" : "empty",
 				undoSnapshots: [],
 			};
 		}
@@ -1115,6 +1127,7 @@ export async function fillForm(
 			truncatedCount: truncatedFields.length,
 			needsReviewCount,
 			hasCaptcha: finalHasCaptcha,
+			ignoreGate,
 		});
 
 		if (
@@ -1252,6 +1265,7 @@ export async function fillForm(
 							label: field.label,
 							status: "needs_manual",
 							source: "none",
+							attentionReason: "needs_manual",
 						});
 					}
 				} else if (!field.filled) {
@@ -1277,6 +1291,7 @@ export async function fillForm(
 			let needsReview = false;
 			let matchedDictionaryEntryId: string | undefined;
 			let dateSegment: DateSegment | null = null;
+			let resolvedCanonicalKey: CanonicalFieldKey | null = null;
 
 			const dictMatch = matchDictionaryEntryWithIndex(field, dictionaryIndex, adapter);
 			if (dictMatch) {
@@ -1288,6 +1303,7 @@ export async function fillForm(
 				matchedDictionaryEntryId = dictMatch.entry.id;
 			} else {
 				const canonicalKey = adapter.resolveCanonicalKey(field, el);
+				resolvedCanonicalKey = canonicalKey;
 				if (canonicalKey) {
 					const repeaterIndex = adapter.resolveRepeaterIndex?.(field, el) ?? null;
 					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
@@ -1327,55 +1343,128 @@ export async function fillForm(
 				originalLength = valueToApply.length;
 				valueToApply = valueToApply.slice(0, field.maxLength);
 				truncated = true;
+				needsReview = true;
 			}
 			const truncationMeta =
 				truncated && originalLength !== undefined && field.maxLength
 					? { truncated: true, originalLength, maxLength: field.maxLength }
 					: {};
+			const filledAttentionReason: AttentionReason | undefined = truncated
+				? "truncated"
+				: needsReview
+					? "uncertain"
+					: undefined;
+			const filledAttentionMeta = filledAttentionReason
+				? { attentionReason: filledAttentionReason }
+				: {};
 
 			// 3. Dispatch field-kind-specific fill with per-control DOM readback
 			const snapshot = captureFieldSnapshot(doc, field, el);
 			let fieldFilled = false;
 			if (field.kind === "combobox") {
-				const res = await fillCombobox(el as HTMLElement, valueToApply, {
-					timeoutMs: comboboxTimeoutMs,
-					preferFirstMatch: field.normalizedLabel.includes("location"),
-					signal,
-				});
-				if (res.status === "cancelled") {
-					return finalizeResult(true);
-				}
-				if (res.status === "filled") {
-					fieldFilled = true;
-					filledCount += 1;
-					undoSnapshots.push(snapshot);
-					if (needsReview) {
-						reviewSelectors.push(field.selector);
-					} else {
-						filledSelectors.push(field.selector);
+				const isSkillsMultiselect =
+					isWorkdayMultiselectControl(el) &&
+					(resolvedCanonicalKey === "skills" ||
+						adapter.resolveCanonicalKey(field, el) === "skills");
+
+				if (isSkillsMultiselect) {
+					const skillsToAdd =
+						source === "profile"
+							? resolveProfileSkills(profile)
+							: valueToApply
+									.split(/[,\n]+/)
+									.map((item) => item.trim())
+									.filter(Boolean);
+					const appliedSkills: string[] = [];
+					for (const skill of skillsToAdd) {
+						if (signal?.aborted) {
+							return finalizeResult(true);
+						}
+						const res = await fillCombobox(el as HTMLElement, skill, {
+							timeoutMs: comboboxTimeoutMs,
+							signal,
+						});
+						if (res.status === "cancelled") {
+							return finalizeResult(true);
+						}
+						if (res.status === "filled") {
+							appliedSkills.push(res.matchedText ?? skill);
+						}
 					}
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "filled",
-						source,
-						valueApplied: res.matchedText ?? valueToApply,
-						matchTier,
-						matchConfidence,
-						needsReview,
-						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
-						...truncationMeta,
-					});
+
+					if (appliedSkills.length > 0) {
+						fieldFilled = true;
+						filledCount += 1;
+						undoSnapshots.push(snapshot);
+						if (needsReview) {
+							reviewSelectors.push(field.selector);
+						} else {
+							filledSelectors.push(field.selector);
+						}
+						outcomes.push({
+							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
+							label: field.label,
+							status: "filled",
+							source,
+							valueApplied: appliedSkills.join(", "),
+							matchTier,
+							matchConfidence,
+							needsReview,
+							...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
+							...truncationMeta,
+						});
+					} else {
+						if (field.required) missingFields.push(field);
+						outcomes.push({
+							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
+							label: field.label,
+							status: "needs_manual",
+							source: "none",
+						});
+					}
 				} else {
-					if (field.required) missingFields.push(field);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "needs_manual",
-						source: "none",
+					const res = await fillCombobox(el as HTMLElement, valueToApply, {
+						timeoutMs: comboboxTimeoutMs,
+						preferFirstMatch: field.normalizedLabel.includes("location"),
+						signal,
 					});
+					if (res.status === "cancelled") {
+						return finalizeResult(true);
+					}
+					if (res.status === "filled") {
+						fieldFilled = true;
+						filledCount += 1;
+						undoSnapshots.push(snapshot);
+						if (needsReview) {
+							reviewSelectors.push(field.selector);
+						} else {
+							filledSelectors.push(field.selector);
+						}
+						outcomes.push({
+							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
+							label: field.label,
+							status: "filled",
+							source,
+							valueApplied: res.matchedText ?? valueToApply,
+							matchTier,
+							matchConfidence,
+							needsReview,
+							...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
+							...truncationMeta,
+						});
+					} else {
+						if (field.required) missingFields.push(field);
+						outcomes.push({
+							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
+							label: field.label,
+							status: "needs_manual",
+							source: "none",
+						});
+					}
 				}
 			} else if (field.kind === "select") {
 				const applied = selectBestOption(el as HTMLSelectElement, valueToApply);
@@ -1400,6 +1489,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1409,6 +1499,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else if (field.kind === "radio") {
@@ -1434,6 +1525,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1443,6 +1535,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else if (field.kind === "checkbox") {
@@ -1495,6 +1588,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1504,6 +1598,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "needs_manual",
 					});
 				}
 			} else {
@@ -1534,6 +1629,7 @@ export async function fillForm(
 						needsReview,
 						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 						...truncationMeta,
+						...filledAttentionMeta,
 					});
 				} else {
 					if (field.required) missingFields.push(field);
@@ -1543,6 +1639,7 @@ export async function fillForm(
 						label: field.label,
 						status: "needs_manual",
 						source: "none",
+						attentionReason: "value_mismatch",
 					});
 				}
 			}
@@ -1618,7 +1715,10 @@ export async function fillForm(
 	// and recompute filledCount, missingFields, and hasCaptcha from the live DOM.
 	const postScan = distillDom(doc, url, frameId);
 	const downgradedRequiredFieldIds = new Set<string>();
-	const downgradeOutcome = (outcome: FieldFillOutcome) => {
+	const downgradeOutcome = (
+		outcome: FieldFillOutcome,
+		reason: AttentionReason = "value_mismatch",
+	) => {
 		outcome.status = "needs_manual";
 		outcome.source = "none";
 		outcome.valueApplied = undefined;
@@ -1629,15 +1729,26 @@ export async function fillForm(
 		outcome.truncated = undefined;
 		outcome.originalLength = undefined;
 		outcome.maxLength = undefined;
+		outcome.attentionReason = reason;
 	};
 
 	for (const outcome of outcomes) {
-		if (outcome.status !== "filled") continue;
+		if (outcome.status !== "filled" && outcome.status !== "needs_manual") continue;
 		const origField = fieldById.get(outcome.fieldId);
 		if (!origField) continue;
 
 		const postField = findMatchingPostField(origField, postScan.fields);
 		if (!postField) continue;
+
+		if (outcome.status === "needs_manual") {
+			if (!outcome.attentionReason) {
+				outcome.attentionReason = "needs_manual";
+			}
+			if (postField.required || origField.required) {
+				downgradedRequiredFieldIds.add(postField.fieldId);
+			}
+			continue;
+		}
 
 		// Native / ARIA checkboxes intentionally set to false read back as empty in distillDom.
 		const isIntentionallyUncheckedCheckbox =

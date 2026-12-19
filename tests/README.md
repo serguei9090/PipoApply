@@ -12,6 +12,7 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 - `attentionParity.test.tsx` — Parity between Side Panel attention checklist items and in-page field highlights.
 - `autofillReadback.test.ts` — Post-fill readback verification and gated status reporting.
 - `check-egm-docs.test.ts` — EGM v0.2.0 documentation validator checks (required headings, relative Markdown links, top-level contract files, directory presence, parent-to-child indexing, non-barrel `.ts`/`.tsx`/`.cjs`/`.js`/`.css`/`.json` coverage, exported symbol coverage, stale sibling reference detection, and CLI exit status).
+- `dictionaryView.test.tsx` — Dashboard Q&A Dictionary label normalization, keyword recomputation/preservation, duplicate handling on add/edit, and row prop synchronization.
 - `domUtils.test.ts` — DOM traversal, visibility, label extraction, and element helper utilities.
 - `engine.test.ts` — DOM distillation, dictionary matching, human-like form filling, combobox filling, and ATS adapters.
 - `experienceBullets.test.tsx` — Resume/profile experience bullet editing and rendering behavior.
@@ -28,9 +29,9 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 
 ### `tests/e2e/`
 
-- `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`dist/`), mock profile seeder, Never-Submit route & form-submit guardrail, and screenshot/JSON summary reporter.
-- `tier1-fixtures.spec.ts` — CI-safe E2E tests for Dashboard Job Discovery (searchable Country dropdown, Send to Queue, Save) and local ATS fixtures with Never-Submit verification.
-- `tier2-live.spec.ts` — Local manual/nightly E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) with Never-Submit guardrails and CAPTCHA/2FA safe-skipping.
+- `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`dist/`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile`), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/JSON summary reporter.
+- `tier1-fixtures.spec.ts` — CI-safe E2E tests for Dashboard Job Discovery (searchable Country dropdown, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback audits across `greenhouse.html`, `lever.html`, `ashby.html`, `workday.html`, and `workday-login.html` with Never-Submit verification.
+- `tier2-live.spec.ts` — Local manual/nightly E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) executing `SCAN_FRAME`/`FILL_FRAME` under Never-Submit guardrails and reporting measured fill metrics or CAPTCHA/login-wall gate states.
 
 ### `tests/fixtures/`
 
