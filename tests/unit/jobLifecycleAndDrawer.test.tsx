@@ -355,6 +355,82 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 		expect(container.querySelector('[role="status"]')?.textContent).toContain(
 			"Job saved to History.",
 		);
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(container.textContent).not.toContain("Duplicate Application Detected");
+
+		const savedBtn = findButtonByText(container, "Saved");
+		expect(savedBtn.title).toBe("Update this saved job in Application History");
+
+		await act(async () => {
+			savedBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			"Saved job updated in History.",
+		);
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(historyState.entries[0]?.status).toBe("saved");
+	});
+
+	it("renders DuplicateWarningBanner and shows tracked status instead of Saved on header button for submitted and interview entries", async () => {
+		const cases = [
+			{ status: "submitted", expectedLabel: "Submitted" },
+			{ status: "interview", expectedLabel: "Interview" },
+		] as const;
+
+		for (const { status, expectedLabel } of cases) {
+			historyState = HistoryStoreSchema.parse({
+				entries: [
+					ApplicationHistoryEntrySchema.parse({
+						id: `entry-${status}`,
+						canonicalUrl: activeTabUrl,
+						rawUrl: activeTabUrl,
+						company: "Stripe",
+						role: "Senior Frontend Engineer",
+						atsPlatform: "custom",
+						resumeVariantId: "var-fe",
+						status,
+						createdAt: "2026-02-10T00:00:00.000Z",
+						updatedAt: "2026-02-10T00:00:00.000Z",
+					}),
+				],
+			});
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<SidePanelApp />);
+			});
+			await flushMicrotasks();
+
+			const alertBanner = container.querySelector('[role="alert"]');
+			expect(alertBanner).not.toBeNull();
+			expect(alertBanner?.textContent).toContain("Duplicate Application Detected");
+			expect(alertBanner?.textContent).toContain(`Already ${status} on 2026-02-10`);
+
+			const statusBtn = findButtonByText(container, expectedLabel);
+			expect(statusBtn.title).toBe("Update application details in Application History");
+			expect(
+				Array.from(container.querySelectorAll("button")).some(
+					(btn) => btn.textContent?.trim() === "Saved",
+				),
+			).toBe(false);
+
+			await act(async () => {
+				statusBtn.click();
+			});
+			await flushMicrotasks();
+
+			expect(container.querySelector('[role="status"]')?.textContent).toContain(
+				"Application details updated in History.",
+			);
+			expect(historyState.entries[0]?.status).toBe(status);
+
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+		}
 	});
 
 	it("renders linked resume badges, filters by Saved/Offer and notes/resume, edits notes & linked resume in drawer, and copies JD", async () => {
