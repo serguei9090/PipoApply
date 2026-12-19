@@ -45,8 +45,14 @@ export {
 	workdayAdapter,
 } from "./adapters/workday";
 export {
+	hasNonApplicantModifier,
+	validateCanonicalKeyForField,
+} from "./adapters/adapterUtils";
+export {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
+	CANONICAL_FIELD_CONTRACTS,
+	type CanonicalFieldContract,
 	type CanonicalFieldKey,
 	type DateSegment,
 	type FieldIdentity,
@@ -93,6 +99,15 @@ export {
 	tokenize,
 } from "./dictionaryMatcher";
 export {
+	type DictionaryUpsertAction,
+	type DictionaryUpsertInput,
+	type UpsertDictionaryBatchResult,
+	type UpsertDictionaryEntryOptions,
+	type UpsertDictionaryEntryResult,
+	upsertDictionaryBatch,
+	upsertDictionaryEntry,
+} from "./dictionaryUpsert";
+export {
 	FORM_CONTROL_SELECTOR,
 	buildUniqueSelector,
 	detectAdapter,
@@ -107,11 +122,15 @@ export {
 	readRadioGroupValue,
 } from "./domDistiller";
 export {
+	type DeepDomScanContext,
 	MAX_SHADOW_DOM_DEPTH,
 	SHADOW_SELECTOR_DELIMITER,
 	buildDeepSelector,
+	createDeepDomScanContext,
+	findElementByIdInRoot,
 	queryDeepSelector,
 	queryDeepSelectorAll,
+	querySelectorInRoots,
 } from "./domUtils";
 export {
 	type ApplyFieldHighlightsOptions,

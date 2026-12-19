@@ -11,7 +11,6 @@ import {
 	HistoryStoreSchema,
 } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
-import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
 import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
@@ -329,9 +328,21 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 		expect(container.textContent).toContain("PipoApply cannot autofill this page.");
 	});
 
-	it("Custom buttons in ProfileQuickCopyCard, ProfileStrengthCard, and ProfileDiffView include standard focus-visible rings", async () => {
+	it("Custom buttons in ProfileStrengthCard and ProfileDiffView include standard focus-visible rings", async () => {
 		const profile = CandidateProfileSchema.parse({
 			personal: { firstName: "Ada", email: "ada@example.com" },
+		});
+		const readyProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				email: "ada@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
 		});
 		const diff: ProfileDiffResult = {
 			isPopulatedProfile: true,
@@ -365,8 +376,8 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 		await act(async () => {
 			root?.render(
 				<div>
-					<div id="quick-copy">
-						<ProfileQuickCopyCard profile={profile} />
+					<div id="strength-card-compact">
+						<ProfileStrengthCard profile={readyProfile} compact onNavigate={() => {}} />
 					</div>
 					<div id="strength-card">
 						<ProfileStrengthCard profile={profile} onNavigate={() => {}} />
@@ -383,10 +394,18 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			);
 		});
 
-		const quickCopyToggle = container.querySelector("#quick-copy button[aria-expanded]");
-		expect(quickCopyToggle).not.toBeNull();
+		const strengthToggle = container.querySelector("#strength-card-compact button[aria-expanded]");
+		expect(strengthToggle).not.toBeNull();
 		for (const cls of FOCUS_RING_CLASSES) {
-			expect(quickCopyToggle?.className).toContain(cls);
+			expect(strengthToggle?.className).toContain(cls);
+		}
+
+		const strengthDismiss = container.querySelector(
+			'#strength-card-compact button[aria-label="Dismiss profile strength"]',
+		);
+		expect(strengthDismiss).not.toBeNull();
+		for (const cls of FOCUS_RING_CLASSES) {
+			expect(strengthDismiss?.className).toContain(cls);
 		}
 
 		const strengthAction = container.querySelector("#strength-card li button");

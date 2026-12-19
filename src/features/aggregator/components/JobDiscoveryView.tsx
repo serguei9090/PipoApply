@@ -1,6 +1,23 @@
-import { Compass, FileText, Plus, RefreshCw, RotateCcw, Search, Send, Trash2 } from "lucide-react";
+import {
+	ChevronDown,
+	Compass,
+	FileText,
+	Info,
+	Pencil,
+	Plus,
+	RefreshCw,
+	RotateCcw,
+	Search,
+	Send,
+	Trash2,
+} from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
+import {
+	ConfirmDialog,
+	EmptyState,
+	PageHeader,
+	getMatchBadgeVariant,
+} from "../../../components/common";
 import {
 	Badge,
 	Button,
@@ -16,11 +33,14 @@ import {
 } from "../../../components/ui";
 import {
 	type AggregatorCache,
+	AggregatorCacheSchema,
 	type AggregatorConfig,
+	AggregatorConfigSchema,
 	type CandidateProfile,
 	DEFAULT_AGGREGATOR_CACHE,
 	DEFAULT_AGGREGATOR_CONFIG,
 	type DiscoveredJob,
+	type JobSourceId,
 	type PublicJobSourceId,
 	type SavedSearchProfile,
 	type WatchlistPlatform,
@@ -28,19 +48,22 @@ import {
 import { STORAGE_KEYS, localStore } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
 import {
+	JOB_SOURCE_LABELS,
 	computeResumeVariantHash,
 	filterDiscoveredJobs,
+	getAvailableSourceOptions,
 	rescoreCachedJobs,
 } from "../utils/jobPipeline";
 import { CountrySelect } from "./CountrySelect";
 import { JobInspectorPane } from "./JobInspectorPane";
 
-function getScoreVariant(score: number | null): "success" | "warning" | "neutral" {
-	if (score === null) return "neutral";
-	if (score >= 70) return "success";
-	if (score >= 40) return "warning";
-	return "neutral";
-}
+const MATCH_SCORE_OPTIONS = [
+	{ value: "0", label: "Any Score" },
+	{ value: "40", label: "40%+ Match" },
+	{ value: "60", label: "60%+ Match" },
+	{ value: "75", label: "75%+ Match" },
+	{ value: "85", label: "85%+ Match" },
+];
 
 function parseCsvTerms(raw: string): string[] {
 	return raw
@@ -95,26 +118,38 @@ export function JobDiscoveryView() {
 
 	// Saved search form state
 	const [showNewSearch, setShowNewSearch] = useState(false);
+	const [editingSearchId, setEditingSearchId] = useState<string | null>(null);
 	const [newSearchName, setNewSearchName] = useState("");
 	const [newSearchKeywords, setNewSearchKeywords] = useState("");
 	const [newSearchLocation, setNewSearchLocation] = useState("");
 	const [newSearchExcluded, setNewSearchExcluded] = useState("");
 	const [newSearchRemoteOnly, setNewSearchRemoteOnly] = useState(false);
+	const [newSearchMinScore, setNewSearchMinScore] = useState(0);
+	const [searchFormError, setSearchFormError] = useState("");
 	const [pendingDeleteSearch, setPendingDeleteSearch] = useState<SavedSearchProfile | null>(null);
+	const [showRefreshMenu, setShowRefreshMenu] = useState(false);
 
 	const idPrefix = useId();
 	const sourcesPanelId = `${idPrefix}-sources-panel`;
 	const newSearchPanelId = `${idPrefix}-new-search-panel`;
 	const filterInputId = `${idPrefix}-filter-input`;
+	const refreshMenuId = `${idPrefix}-refresh-menu`;
 
-	const configRef = useRef<AggregatorConfig>(config);
-	configRef.current = config;
+	const searchNameInputRef = useRef<HTMLInputElement | null>(null);
+	const refreshMenuContainerRef = useRef<HTMLDivElement | null>(null);
+	const refreshMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
 
 	const jobHeadingRefs = useRef<Map<string, HTMLHeadingElement>>(new Map());
 	const emptyStateHeadingRef = useRef<HTMLHeadingElement | null>(null);
 	const pendingFocusTargetRef = useRef<{ type: "job"; jobKey: string } | { type: "empty" } | null>(
 		null,
 	);
+	const configRef = useRef<AggregatorConfig>(config);
+	configRef.current = config;
+	const cacheRef = useRef<AggregatorCache>(cache);
+	cacheRef.current = cache;
+
+	const dismissToast = useCallback(() => setToast(null), []);
 
 	const syncRescoreIfNeeded = useCallback(
 		async (cached: AggregatorCache, currentProfile: CandidateProfile | null) => {
@@ -163,6 +198,8 @@ export function JobDiscoveryView() {
 			localStore.getQueueState(),
 			localStore.getProfile(),
 		]);
+		configRef.current = cfg;
+		cacheRef.current = cached;
 		setConfig(cfg);
 		setCache(cached);
 		setProfile(loadedProfile);
@@ -183,30 +220,67 @@ export function JobDiscoveryView() {
 	}, [syncRescoreIfNeeded]);
 
 	useEffect(() => {
+		let active = true;
 		void loadData();
-	}, [loadData]);
-
-	useEffect(() => {
-		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) return;
-		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+			return () => {
+				active = false;
+			};
+		}
+		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
 			if (areaName !== "local") return;
 			if (STORAGE_KEYS.profile in changes) {
 				void Promise.all([localStore.getProfile(), localStore.getAggregatorCache()]).then(
 					async ([nextProfile, latestCache]) => {
+						if (!active) return;
 						setProfile(nextProfile);
 						setCache(latestCache);
 						await syncRescoreIfNeeded(latestCache, nextProfile);
 					},
 				);
-			} else if (STORAGE_KEYS.aggregatorCache in changes) {
-				void localStore.getAggregatorCache().then(setCache);
+			} else {
+				const cacheChange = changes[STORAGE_KEYS.aggregatorCache];
+				if (cacheChange) {
+					if (cacheChange.newValue !== undefined) {
+						const parsed = AggregatorCacheSchema.safeParse(cacheChange.newValue);
+						if (parsed.success && active) {
+							setCache(parsed.data);
+						} else {
+							void localStore.getAggregatorCache().then((cached) => {
+								if (active) setCache(cached);
+							});
+						}
+					} else {
+						void localStore.getAggregatorCache().then((cached) => {
+							if (active) setCache(cached);
+						});
+					}
+				}
+			}
+			const configChange = changes[STORAGE_KEYS.aggregatorConfig];
+			if (configChange) {
+				if (configChange.newValue !== undefined) {
+					const parsed = AggregatorConfigSchema.safeParse(configChange.newValue);
+					if (parsed.success && active) {
+						setConfig(parsed.data);
+					} else {
+						void localStore.getAggregatorConfig().then((cfg) => {
+							if (active) setConfig(cfg);
+						});
+					}
+				} else {
+					void localStore.getAggregatorConfig().then((cfg) => {
+						if (active) setConfig(cfg);
+					});
+				}
 			}
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => {
+			active = false;
 			chrome.storage.onChanged.removeListener(listener);
 		};
-	}, [syncRescoreIfNeeded]);
+	}, [loadData, syncRescoreIfNeeded]);
 
 	useEffect(() => {
 		if (!mobileInspectorOpen) return;
@@ -237,6 +311,41 @@ export function JobDiscoveryView() {
 		() => config.savedSearches.find((s) => s.id === config.activeSearchId) ?? null,
 		[config.savedSearches, config.activeSearchId],
 	);
+
+	const sourceOptions = useMemo(
+		() => getAvailableSourceOptions(config, cache.jobs),
+		[config, cache.jobs],
+	);
+
+	useEffect(() => {
+		if (sourceFilter !== "all" && !sourceOptions.some((opt) => opt.value === sourceFilter)) {
+			setSourceFilter("all");
+		}
+	}, [sourceFilter, sourceOptions]);
+
+	useEffect(() => {
+		if (!showRefreshMenu) return;
+		const handleMouseDown = (event: MouseEvent) => {
+			if (
+				refreshMenuContainerRef.current &&
+				!refreshMenuContainerRef.current.contains(event.target as Node)
+			) {
+				setShowRefreshMenu(false);
+			}
+		};
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				setShowRefreshMenu(false);
+				refreshMenuTriggerRef.current?.focus();
+			}
+		};
+		document.addEventListener("mousedown", handleMouseDown);
+		document.addEventListener("keydown", handleKeyDown);
+		return () => {
+			document.removeEventListener("mousedown", handleMouseDown);
+			document.removeEventListener("keydown", handleKeyDown);
+		};
+	}, [showRefreshMenu]);
 
 	const dismissedSet = useMemo(() => new Set(config.dismissedJobKeys), [config.dismissedJobKeys]);
 
@@ -277,6 +386,107 @@ export function JobDiscoveryView() {
 		],
 	);
 
+	const presetRulePills = useMemo(() => {
+		if (!activeProfile) return [];
+		const pills: Array<{ key: string; label: string }> = [];
+		if (activeProfile.keywords.length > 0) {
+			pills.push({
+				key: "preset-keywords",
+				label: `Keywords: ${activeProfile.keywords.join(", ")}`,
+			});
+		}
+		if (activeProfile.excludedTerms.length > 0) {
+			pills.push({
+				key: "preset-excluded",
+				label: `Exclude: ${activeProfile.excludedTerms.join(", ")}`,
+			});
+		}
+		if (activeProfile.location.trim()) {
+			pills.push({
+				key: "preset-location",
+				label: `Preset location: ${activeProfile.location.trim()}`,
+			});
+		}
+		if (activeProfile.remoteOnly) {
+			pills.push({
+				key: "preset-remote",
+				label: "Preset: Remote only",
+			});
+		}
+		if (activeProfile.minMatchScore > 0) {
+			pills.push({
+				key: "preset-min-score",
+				label: `Preset: ${activeProfile.minMatchScore}%+ Match`,
+			});
+		}
+		return pills;
+	}, [activeProfile]);
+
+	const liveFilterPills = useMemo(() => {
+		const pills: Array<{ key: string; label: string; removeLabel: string; onRemove: () => void }> =
+			[];
+		const trimmedSearch = searchText.trim();
+		if (trimmedSearch) {
+			pills.push({
+				key: "live-search",
+				label: `Search: "${trimmedSearch}"`,
+				removeLabel: "Clear search text filter",
+				onRemove: () => setSearchText(""),
+			});
+		}
+		const trimmedCountry = countryFilter.trim();
+		if (trimmedCountry) {
+			pills.push({
+				key: "live-country",
+				label: `Country: ${trimmedCountry}`,
+				removeLabel: "Clear country filter",
+				onRemove: () => setCountryFilter(""),
+			});
+		}
+		if (sourceFilter !== "all") {
+			const sourceLabel = JOB_SOURCE_LABELS[sourceFilter as JobSourceId] ?? sourceFilter;
+			pills.push({
+				key: "live-source",
+				label: `Source: ${sourceLabel}`,
+				removeLabel: "Clear source filter",
+				onRemove: () => setSourceFilter("all"),
+			});
+		}
+		if (minScore > 0) {
+			pills.push({
+				key: "live-min-score",
+				label: `${minScore}%+ Match`,
+				removeLabel: "Clear minimum match score filter",
+				onRemove: () => setMinScore(0),
+			});
+		}
+		if (remoteOnly) {
+			pills.push({
+				key: "live-remote",
+				label: "Remote",
+				removeLabel: "Clear remote only filter",
+				onRemove: () => setRemoteOnly(false),
+			});
+		}
+		return pills;
+	}, [searchText, countryFilter, sourceFilter, minScore, remoteOnly]);
+
+	const hasActiveFilters = activeProfile !== null || liveFilterPills.length > 0;
+	const activeFilterCount =
+		(activeProfile ? Math.max(1, presetRulePills.length) : 0) + liveFilterPills.length;
+
+	const handleClearAllFilters = async () => {
+		setSearchText("");
+		setCountryFilter("");
+		setSourceFilter("all");
+		setRemoteOnly(false);
+		setHideApplied(false);
+		setMinScore(0);
+		if (config.activeSearchId !== null) {
+			await saveConfig({ ...config, activeSearchId: null });
+		}
+	};
+
 	const selectedJob = useMemo(() => {
 		if (filteredJobs.length === 0) return null;
 		return filteredJobs.find((j) => j.jobKey === selectedJobKey) ?? filteredJobs[0] ?? null;
@@ -305,8 +515,8 @@ export function JobDiscoveryView() {
 			return next;
 		});
 	};
-
 	const handleRefresh = async (force: boolean) => {
+		setShowRefreshMenu(false);
 		setRefreshing(true);
 		try {
 			if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
@@ -322,13 +532,29 @@ export function JobDiscoveryView() {
 				};
 				await loadData();
 				const errCount = res?.errors?.length ?? 0;
-				setToast({
-					message:
-						errCount > 0
-							? `Refreshed ${res?.fetchedSources ?? 0} sources (${res?.jobCount ?? 0} jobs, ${errCount} source error${errCount === 1 ? "" : "s"}).`
-							: `Updated: ${res?.jobCount ?? 0} jobs (${res?.fetchedSources ?? 0} fetched, ${res?.skippedSources ?? 0} cached).`,
-					variant: errCount > 0 ? "warning" : "success",
-				});
+				const fetchedSources = res?.fetchedSources ?? 0;
+				const skippedSources = res?.skippedSources ?? 0;
+				const jobCount = res?.jobCount ?? 0;
+
+				if (errCount > 0) {
+					setToast({
+						message: `Refreshed ${fetchedSources} sources (${jobCount} jobs, ${errCount} source error${errCount === 1 ? "" : "s"}).`,
+						variant: "warning",
+					});
+				} else if (fetchedSources === 0) {
+					setToast({
+						message:
+							skippedSources > 0
+								? `All ${skippedSources} source${skippedSources === 1 ? "" : "s"} are within their cache window (${jobCount} cached jobs). Use Force Refresh to refresh free boards now.`
+								: `No sources fetched (${jobCount} cached jobs). Enable a public board or add a watchlist company in Sources.`,
+						variant: "info",
+					});
+				} else {
+					setToast({
+						message: `Updated: ${jobCount} jobs (${fetchedSources} fetched, ${skippedSources} cached).`,
+						variant: "success",
+					});
+				}
 			}
 		} catch (err) {
 			setToast({
@@ -380,33 +606,81 @@ export function JobDiscoveryView() {
 		await saveConfig({ ...config, enabledPublicSources: nextSources });
 	};
 
-	const handleCreateSearch = async () => {
-		const name = newSearchName.trim();
-		if (!name) return;
-		const profileItem: SavedSearchProfile = {
-			id: `search-${Date.now()}`,
-			name,
-			keywords: parseCsvTerms(newSearchKeywords),
-			location: newSearchLocation.trim(),
-			remoteOnly: newSearchRemoteOnly,
-			excludedTerms: parseCsvTerms(newSearchExcluded),
-			minMatchScore: 0,
-		};
-		await saveConfig({
-			...config,
-			savedSearches: [...config.savedSearches, profileItem],
-			activeSearchId: profileItem.id,
-		});
+	const resetSearchForm = () => {
+		setEditingSearchId(null);
 		setNewSearchName("");
 		setNewSearchKeywords("");
 		setNewSearchLocation("");
 		setNewSearchExcluded("");
 		setNewSearchRemoteOnly(false);
+		setNewSearchMinScore(0);
+		setSearchFormError("");
+	};
+
+	const handleToggleNewSearch = () => {
+		if (showNewSearch && editingSearchId === null) {
+			setShowNewSearch(false);
+			resetSearchForm();
+			return;
+		}
+		resetSearchForm();
+		setShowNewSearch(true);
+	};
+
+	const handleStartEditSearch = (profile: SavedSearchProfile) => {
+		setEditingSearchId(profile.id);
+		setNewSearchName(profile.name);
+		setNewSearchKeywords(profile.keywords.join(", "));
+		setNewSearchLocation(profile.location);
+		setNewSearchExcluded(profile.excludedTerms.join(", "));
+		setNewSearchRemoteOnly(profile.remoteOnly);
+		setNewSearchMinScore(profile.minMatchScore);
+		setSearchFormError("");
+		setShowNewSearch(true);
+	};
+
+	const handleSaveSearch = async () => {
+		const name = newSearchName.trim();
+		if (!name) {
+			setSearchFormError("Profile name is required.");
+			searchNameInputRef.current?.focus();
+			return;
+		}
+		setSearchFormError("");
+		const profile: SavedSearchProfile = {
+			id: editingSearchId ?? `search-${Date.now()}`,
+			name,
+			keywords: parseCsvTerms(newSearchKeywords),
+			location: newSearchLocation.trim(),
+			remoteOnly: newSearchRemoteOnly,
+			excludedTerms: parseCsvTerms(newSearchExcluded),
+			minMatchScore: newSearchMinScore,
+		};
+
+		if (editingSearchId) {
+			await saveConfig({
+				...config,
+				savedSearches: config.savedSearches.map((s) => (s.id === editingSearchId ? profile : s)),
+				activeSearchId: profile.id,
+			});
+			setToast({ message: `Updated saved search "${name}".`, variant: "success" });
+		} else {
+			await saveConfig({
+				...config,
+				savedSearches: [...config.savedSearches, profile],
+				activeSearchId: profile.id,
+			});
+			setToast({ message: `Saved search "${name}".`, variant: "success" });
+		}
+		resetSearchForm();
 		setShowNewSearch(false);
-		setToast({ message: `Saved search "${name}".`, variant: "success" });
 	};
 
 	const handleDeleteSearch = async (id: string) => {
+		if (editingSearchId === id) {
+			resetSearchForm();
+			setShowNewSearch(false);
+		}
 		const remaining = config.savedSearches.filter((s) => s.id !== id);
 		await saveConfig({
 			...config,
@@ -531,24 +805,63 @@ export function JobDiscoveryView() {
 	};
 
 	const handleRestoreJobs = useCallback(
-		async (jobKeys: string[], label?: string) => {
+		async (jobKeys: string[], label?: string, options?: { closeToast?: boolean }) => {
 			const keysToRestore = new Set(jobKeys);
 			const latest = configRef.current;
 			const nextDismissed = latest.dismissedJobKeys.filter((key) => !keysToRestore.has(key));
-			await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
-			if (jobKeys.length === 1 && jobKeys[0]) {
-				setSelectedJobKey(jobKeys[0]);
+			const firstKey = jobKeys[0];
+			if (firstKey) {
+				pendingFocusTargetRef.current = { type: "job", jobKey: firstKey };
 			}
-			setToast({
-				message:
-					jobKeys.length === 1 && label
-						? `Restored "${label}".`
-						: `Restored ${jobKeys.length} job${jobKeys.length === 1 ? "" : "s"}.`,
-				variant: "success",
-			});
+			await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
+			if (jobKeys.length === 1 && firstKey) {
+				setSelectedJobKey(firstKey);
+			}
+			if (options?.closeToast) {
+				setToast(null);
+			} else {
+				setToast({
+					message:
+						jobKeys.length === 1 && label
+							? `Restored "${label}".`
+							: `Restored ${jobKeys.length} job${jobKeys.length === 1 ? "" : "s"}.`,
+					variant: "success",
+				});
+			}
 		},
 		[saveConfig],
 	);
+
+	const handleRestoreDismissed = useCallback(async () => {
+		const latestConfig = configRef.current;
+		const latestCache = cacheRef.current;
+		const totalCleared = latestConfig.dismissedJobKeys.length;
+		if (totalCleared === 0) return;
+
+		const dismissedKeySet = new Set(latestConfig.dismissedJobKeys);
+		const restoredJobs = latestCache.jobs.filter((job) => dismissedKeySet.has(job.jobKey));
+		const restoredCount = restoredJobs.length;
+		const olderCount = totalCleared - restoredCount;
+
+		const firstRestoredJob = restoredJobs[0] ?? null;
+		if (firstRestoredJob) {
+			pendingFocusTargetRef.current = { type: "job", jobKey: firstRestoredJob.jobKey };
+			setSelectedJobKey(firstRestoredJob.jobKey);
+		} else if (latestCache.jobs.length === 0) {
+			pendingFocusTargetRef.current = { type: "empty" };
+		}
+
+		await saveConfig({ ...latestConfig, dismissedJobKeys: [] });
+
+		const message =
+			restoredCount > 0 && olderCount > 0
+				? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. ${olderCount} older dismissed job${olderCount === 1 ? "" : "s"} will return on the next refresh.`
+				: restoredCount > 0
+					? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. Any older dismissed jobs will return on the next refresh.`
+					: `Cleared ${totalCleared} dismissed job${totalCleared === 1 ? "" : "s"}. Older dismissed jobs will return on the next refresh.`;
+
+		setToast({ message, variant: "success" });
+	}, [saveConfig]);
 
 	const handleDismissJobs = async (jobsToDismiss: DiscoveredJob[]) => {
 		if (jobsToDismiss.length === 0) return;
@@ -588,11 +901,11 @@ export function JobDiscoveryView() {
 				? `Dismissed "${singleJob.title}".`
 				: `Dismissed ${jobsToDismiss.length} jobs.`,
 			variant: "info",
-			durationMs: 5000,
+			durationMs: 6000,
 			action: {
 				label: "Undo",
 				onClick: () => {
-					void handleRestoreJobs(dismissKeys, singleJob?.title);
+					void handleRestoreJobs(dismissKeys, singleJob?.title, { closeToast: true });
 				},
 			},
 		});
@@ -626,7 +939,9 @@ export function JobDiscoveryView() {
 			? "Click Refresh Jobs to pull openings from your watchlist and public remote boards."
 			: !showHidden && visiblePoolCount === 0 && hiddenCount > 0
 				? "Toggle Show Hidden to review or restore previously dismissed roles."
-				: "Try loosening your search profile, minimum score, or live filter chips.";
+				: activeFilterCount > 0
+					? `${activeFilterCount} active ${activeFilterCount === 1 ? "filter is" : "filters are"} hiding all ${visiblePoolCount} cached ${visiblePoolCount === 1 ? "job" : "jobs"}. Clear filters to view all jobs.`
+					: `All ${visiblePoolCount} cached ${visiblePoolCount === 1 ? "job is" : "jobs are"} hidden by your current view settings. Clear filters to view all jobs.`;
 
 	return (
 		<div className="space-y-4">
@@ -644,23 +959,62 @@ export function JobDiscoveryView() {
 						>
 							{showSourcesPanel ? "Hide Sources" : `Sources (${config.watchlist.length} watchlist)`}
 						</Button>
-						<Button
-							variant="secondary"
-							size="sm"
-							disabled={refreshing}
-							onClick={() => void handleRefresh(true)}
-						>
-							Force Refresh
-						</Button>
-						<Button
-							variant="primary"
-							size="sm"
-							disabled={refreshing}
-							leftIcon={<RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />}
-							onClick={() => void handleRefresh(false)}
-						>
-							{refreshing ? "Refreshing..." : "Refresh Jobs"}
-						</Button>
+						<div ref={refreshMenuContainerRef} className="relative inline-flex">
+							<Button
+								variant="primary"
+								size="sm"
+								disabled={refreshing}
+								className="rounded-r-none"
+								leftIcon={
+									<RefreshCw
+										className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+										aria-hidden="true"
+									/>
+								}
+								onClick={() => void handleRefresh(false)}
+							>
+								{refreshing ? "Refreshing..." : "Refresh Jobs"}
+							</Button>
+							<button
+								ref={refreshMenuTriggerRef}
+								type="button"
+								disabled={refreshing}
+								aria-label="Refresh options"
+								aria-expanded={showRefreshMenu}
+								aria-controls={refreshMenuId}
+								aria-haspopup="true"
+								onClick={() => setShowRefreshMenu((v) => !v)}
+								className="inline-flex h-8 items-center justify-center rounded-r-[var(--radius-sm)] border-l border-white/20 bg-brand px-2 text-[var(--color-primary-text)] shadow-[var(--shadow-sm)] transition-colors hover:bg-brand-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+							>
+								<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+							</button>
+							{showRefreshMenu ? (
+								<div
+									id={refreshMenuId}
+									className="absolute right-0 top-full z-20 mt-1.5 w-72 rounded-[var(--radius-lg)] border border-border-strong bg-surface p-3 shadow-[var(--shadow-md)]"
+								>
+									<div className="flex items-start gap-2 text-xs text-ink-secondary">
+										<Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
+										<p className="leading-relaxed">
+											Refresh Jobs uses a 6-hour cache for free boards. Force Refresh refreshes free
+											boards immediately, while paid APIs still observe their 12-hour cooldown.
+										</p>
+									</div>
+									<div className="mt-2.5 border-t border-border pt-2.5">
+										<Button
+											variant="secondary"
+											size="sm"
+											fullWidth
+											disabled={refreshing}
+											leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+											onClick={() => void handleRefresh(true)}
+										>
+											Force Refresh
+										</Button>
+									</div>
+								</div>
+							) : null}
+						</div>
 					</div>
 				}
 			/>
@@ -669,9 +1023,9 @@ export function JobDiscoveryView() {
 				<Toast
 					message={toast.message}
 					variant={toast.variant}
-					durationMs={toast.durationMs}
 					action={toast.action}
-					onDismiss={() => setToast(null)}
+					durationMs={toast.durationMs}
+					onDismiss={dismissToast}
 				/>
 			) : null}
 
@@ -784,7 +1138,51 @@ export function JobDiscoveryView() {
 				</div>
 			) : null}
 
-			<Card padding="sm">
+			<Card
+				padding="sm"
+				footer={
+					hasActiveFilters ? (
+						<div className="flex items-start justify-between gap-3">
+							<div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+								{activeProfile ? (
+									<span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-brand/30 bg-brand-soft pl-2 pr-1 py-0.5 text-xs font-medium text-brand">
+										<span>Preset: {activeProfile.name}</span>
+										<ChipRemoveButton
+											aria-label={`Clear saved search ${activeProfile.name}`}
+											onClick={() => void saveConfig({ ...config, activeSearchId: null })}
+										/>
+									</span>
+								) : null}
+								{presetRulePills.map((pill) => (
+									<span
+										key={pill.key}
+										className="inline-flex min-h-6 items-center rounded-[var(--radius-sm)] border border-border bg-surface px-2 py-0.5 text-xs text-ink-secondary"
+									>
+										{pill.label}
+									</span>
+								))}
+								{liveFilterPills.map((pill) => (
+									<span
+										key={pill.key}
+										className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-border-strong bg-surface pl-2 pr-1 py-0.5 text-xs text-ink"
+									>
+										<span>{pill.label}</span>
+										<ChipRemoveButton aria-label={pill.removeLabel} onClick={pill.onRemove} />
+									</span>
+								))}
+							</div>
+							<Button
+								variant="ghost"
+								size="xs"
+								className="shrink-0 text-brand hover:text-brand-hover"
+								onClick={() => void handleClearAllFilters()}
+							>
+								Clear All Filters
+							</Button>
+						</div>
+					) : undefined
+				}
+			>
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<div className="flex flex-wrap items-center gap-1.5">
 						<ToggleChip
@@ -795,7 +1193,7 @@ export function JobDiscoveryView() {
 							All Jobs
 						</ToggleChip>
 						{config.savedSearches.map((s) => (
-							<span key={s.id} className="inline-flex items-center gap-1">
+							<span key={s.id} className="inline-flex items-center gap-0.5">
 								<ToggleChip
 									pressed={config.activeSearchId === s.id}
 									variant="solid"
@@ -803,6 +1201,12 @@ export function JobDiscoveryView() {
 								>
 									{s.name}
 								</ToggleChip>
+								<ChipRemoveButton
+									aria-label={`Edit saved search ${s.name}`}
+									tone="neutral"
+									icon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
+									onClick={() => handleStartEditSearch(s)}
+								/>
 								<ChipRemoveButton
 									aria-label={`Delete saved search ${s.name}`}
 									tone="danger"
@@ -814,10 +1218,10 @@ export function JobDiscoveryView() {
 						<Button
 							variant="ghost"
 							size="sm"
-							aria-expanded={showNewSearch}
+							aria-expanded={showNewSearch && editingSearchId === null}
 							aria-controls={newSearchPanelId}
 							leftIcon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-							onClick={() => setShowNewSearch((v) => !v)}
+							onClick={handleToggleNewSearch}
 						>
 							New Search
 						</Button>
@@ -839,15 +1243,26 @@ export function JobDiscoveryView() {
 				</div>
 
 				{showNewSearch ? (
-					<div
+					<form
 						id={newSearchPanelId}
+						noValidate
+						onSubmit={(e) => {
+							e.preventDefault();
+							void handleSaveSearch();
+						}}
 						className="mt-3 grid grid-cols-1 gap-2 border-t border-border pt-3 sm:grid-cols-3"
 					>
 						<Input
+							ref={searchNameInputRef}
 							label="Profile Name"
 							placeholder="e.g. Senior Data Analyst - Remote"
+							required
 							value={newSearchName}
-							onChange={(e) => setNewSearchName(e.target.value)}
+							error={searchFormError || undefined}
+							onChange={(e) => {
+								setNewSearchName(e.target.value);
+								if (searchFormError) setSearchFormError("");
+							}}
 						/>
 						<Input
 							label="Keywords (comma-separated)"
@@ -866,6 +1281,12 @@ export function JobDiscoveryView() {
 							value={newSearchExcluded}
 							onChange={(e) => setNewSearchExcluded(e.target.value)}
 						/>
+						<Select
+							label="Minimum Match Score"
+							value={String(newSearchMinScore)}
+							options={MATCH_SCORE_OPTIONS}
+							onChange={(e) => setNewSearchMinScore(Number(e.target.value))}
+						/>
 						<div className="flex items-end pb-1">
 							<Switch
 								label="Remote only"
@@ -873,15 +1294,23 @@ export function JobDiscoveryView() {
 								onChange={setNewSearchRemoteOnly}
 							/>
 						</div>
-						<div className="flex items-end gap-2">
-							<Button variant="primary" size="sm" onClick={() => void handleCreateSearch()}>
-								Save Search
+						<div className="flex items-end gap-2 sm:col-span-3">
+							<Button type="submit" variant="primary" size="sm">
+								{editingSearchId ? "Update Search" : "Save Search"}
 							</Button>
-							<Button variant="ghost" size="sm" onClick={() => setShowNewSearch(false)}>
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								onClick={() => {
+									setShowNewSearch(false);
+									resetSearchForm();
+								}}
+							>
 								Cancel
 							</Button>
 						</div>
-					</div>
+					</form>
 				) : null}
 
 				<div className="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
@@ -903,34 +1332,20 @@ export function JobDiscoveryView() {
 						/>
 					</div>
 					<CountrySelect value={countryFilter} onChange={setCountryFilter} />
-					<select
+					<Select
 						aria-label="Filter by source"
 						value={sourceFilter}
+						options={sourceOptions}
 						onChange={(e) => setSourceFilter(e.target.value)}
-						className="rounded-[var(--radius-md)] border border-border bg-surface px-2.5 py-1.5 text-xs text-ink"
-					>
-						<option value="all">All Sources</option>
-						<option value="greenhouse">Greenhouse</option>
-						<option value="lever">Lever</option>
-						<option value="ashby">Ashby</option>
-						<option value="remotive">Remotive</option>
-						<option value="arbeitnow">Arbeitnow</option>
-						<option value="themuse">The Muse</option>
-						<option value="adzuna">Adzuna</option>
-						<option value="jsearch">JSearch</option>
-					</select>
-					<select
+						className="h-8 min-w-[130px] text-xs"
+					/>
+					<Select
 						aria-label="Minimum match score"
 						value={String(minScore)}
+						options={MATCH_SCORE_OPTIONS}
 						onChange={(e) => setMinScore(Number(e.target.value))}
-						className="rounded-[var(--radius-md)] border border-border bg-surface px-2.5 py-1.5 text-xs text-ink"
-					>
-						<option value="0">Any Score</option>
-						<option value="40">40%+ Match</option>
-						<option value="60">60%+ Match</option>
-						<option value="75">75%+ Match</option>
-						<option value="85">85%+ Match</option>
-					</select>
+						className="h-8 min-w-[125px] text-xs"
+					/>
 					<Switch label="Remote" checked={remoteOnly} onChange={setRemoteOnly} />
 					<Switch label="Hide Applied" checked={hideApplied} onChange={setHideApplied} />
 				</div>
@@ -943,21 +1358,37 @@ export function JobDiscoveryView() {
 					title={emptyTitle}
 					description={emptyDescription}
 					action={
-						cache.jobs.length === 0 ? (
-							<Button variant="primary" size="sm" onClick={() => void handleRefresh(false)}>
-								Refresh Jobs
-							</Button>
-						) : !showHidden && visiblePoolCount === 0 && hiddenCount > 0 ? (
-							<Button variant="secondary" size="sm" onClick={() => setShowHidden(true)}>
-								Show Hidden ({hiddenCount})
-							</Button>
-						) : undefined
+						<div className="flex flex-wrap items-center justify-center gap-2">
+							{cache.jobs.length === 0 ? (
+								<Button variant="primary" size="sm" onClick={() => void handleRefresh(false)}>
+									Refresh Jobs
+								</Button>
+							) : !showHidden && visiblePoolCount === 0 && hiddenCount > 0 ? (
+								<Button variant="secondary" size="sm" onClick={() => setShowHidden(true)}>
+									Show Hidden ({hiddenCount})
+								</Button>
+							) : (
+								<Button variant="primary" size="sm" onClick={() => void handleClearAllFilters()}>
+									Clear Filters
+								</Button>
+							)}
+							{config.dismissedJobKeys.length > 0 ? (
+								<Button
+									variant="secondary"
+									size="sm"
+									leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+									onClick={() => void handleRestoreDismissed()}
+								>
+									Restore dismissed ({config.dismissedJobKeys.length})
+								</Button>
+							) : null}
+						</div>
 					}
 				/>
 			) : (
 				<div className="flex flex-col items-start gap-4 lg:flex-row">
 					<div className="relative flex w-full flex-col gap-2.5 lg:w-[42%]">
-						<div className="flex items-center justify-between px-0.5">
+						<div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
 							{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for filtered job count */}
 							<p
 								role="status"
@@ -967,7 +1398,21 @@ export function JobDiscoveryView() {
 							>
 								Showing {filteredJobs.length} of {visiblePoolCount} cached jobs
 							</p>
-							<span className="text-[11px] font-medium text-ink-muted">Sorted by Match Score</span>
+							<div className="flex items-center gap-2">
+								{config.dismissedJobKeys.length > 0 ? (
+									<Button
+										variant="ghost"
+										size="xs"
+										leftIcon={<RotateCcw className="h-3 w-3" aria-hidden="true" />}
+										onClick={() => void handleRestoreDismissed()}
+									>
+										Restore dismissed ({config.dismissedJobKeys.length})
+									</Button>
+								) : null}
+								<span className="text-[11px] font-medium text-ink-muted">
+									Sorted by Match Score
+								</span>
+							</div>
 						</div>
 
 						<div className={`space-y-2 ${selectedVisibleJobs.length > 0 ? "pb-16" : ""}`}>
@@ -1019,7 +1464,10 @@ export function JobDiscoveryView() {
 														>
 															{job.title}
 														</h3>
-														<Badge variant={getScoreVariant(job.matchScore)} className="shrink-0">
+														<Badge
+															variant={getMatchBadgeVariant(job.matchScore)}
+															className="shrink-0"
+														>
 															{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
 														</Badge>
 													</div>

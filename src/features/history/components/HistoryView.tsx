@@ -8,7 +8,6 @@ import {
 	History,
 	Plus,
 	Trash2,
-	X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -17,6 +16,7 @@ import {
 	type DataTableColumn,
 	EmptyState,
 	PageHeader,
+	getMatchBadgeVariant,
 } from "../../../components/common";
 import {
 	Badge,
@@ -24,11 +24,11 @@ import {
 	Input,
 	Modal,
 	Select,
+	SideDrawer,
 	Textarea,
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
-import { getMatchScoreBand } from "../../../core/engine";
 import {
 	type ApplicationHistoryEntry,
 	type ApplicationStatus,
@@ -90,13 +90,6 @@ const INITIAL_ADD_JOB_FORM: AddJobFormState = {
 	notes: "",
 };
 
-function getMatchBadgeVariant(score: number): "success" | "warning" | "danger" {
-	const band = getMatchScoreBand(score);
-	if (band === "high") return "success";
-	if (band === "medium") return "warning";
-	return "danger";
-}
-
 type PendingNavigation =
 	| { type: "select"; entryId: string; expandJd?: boolean }
 	| { type: "close" };
@@ -115,6 +108,7 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 	const [addForm, setAddForm] = useState<AddJobFormState>(INITIAL_ADD_JOB_FORM);
 	const [addErrors, setAddErrors] = useState<{ company?: string; role?: string; url?: string }>({});
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const filterInputRef = useRef<HTMLInputElement>(null);
 	const jdCopyTimerRef = useRef<number | null>(null);
 
 	const clearJdCopyTimer = useCallback(() => {
@@ -381,18 +375,28 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 				const linkedVariantName = row.resumeVariantId
 					? variantNameById.get(row.resumeVariantId)
 					: undefined;
+				const isSelected = selectedEntryId === row.id;
 				return (
-					<div className="min-w-0">
-						<p className="font-medium text-ink truncate">{row.company || "Unknown Company"}</p>
-						<div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-							<p className="text-xs text-ink-secondary truncate">{row.role || row.canonicalUrl}</p>
+					<button
+						type="button"
+						aria-expanded={isSelected}
+						onClick={() => requestNavigation({ type: "select", entryId: row.id, expandJd: true })}
+						className="group block w-full min-w-0 rounded-[var(--radius-sm)] text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+					>
+						<span className="block font-medium text-ink truncate group-hover:text-brand transition-colors">
+							{row.company || "Unknown Company"}
+						</span>
+						<span className="mt-0.5 flex flex-wrap items-center gap-1.5">
+							<span className="text-xs text-ink-secondary truncate">
+								{row.role || row.canonicalUrl}
+							</span>
 							{linkedVariantName ? (
 								<Badge variant="neutral" className="text-[11px] py-0">
 									{linkedVariantName}
 								</Badge>
 							) : null}
-						</div>
-					</div>
+						</span>
+					</button>
 				);
 			},
 		},
@@ -421,16 +425,13 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 			sortable: true,
 			sortValue: (row) => row.status,
 			render: (row) => (
-				// biome-ignore lint/a11y/useKeyWithClickEvents: stops row-selection bubbling from native select control
-				<div onClick={(e) => e.stopPropagation()}>
-					<Select
-						aria-label={`Status for ${row.company || row.canonicalUrl}`}
-						value={row.status}
-						options={STATUS_OPTIONS}
-						onChange={(e) => void handleStatusChange(row.id, e.target.value as ApplicationStatus)}
-						className="h-8 text-xs min-w-[115px]"
-					/>
-				</div>
+				<Select
+					aria-label={`Status for ${row.company || row.canonicalUrl}`}
+					value={row.status}
+					options={STATUS_OPTIONS}
+					onChange={(e) => void handleStatusChange(row.id, e.target.value as ApplicationStatus)}
+					className="h-8 text-xs min-w-[115px]"
+				/>
 			),
 		},
 		{
@@ -446,11 +447,11 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 		},
 		{
 			key: "actions",
-			header: "",
+			header: "Actions",
+			headerVisuallyHidden: true,
 			className: "text-right",
 			render: (row) => (
-				// biome-ignore lint/a11y/useKeyWithClickEvents: stops row-selection bubbling from row action controls
-				<div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+				<div className="inline-flex items-center gap-1">
 					{row.jobDescription ? (
 						<Button
 							variant="ghost"
@@ -468,7 +469,7 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 							target="_blank"
 							rel="noreferrer"
 							aria-label={`Open ${row.company || "job"} link`}
-							className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] text-ink-secondary hover:bg-subtle hover:text-ink"
+							className="inline-flex h-8 w-8 items-center justify-center rounded-[var(--radius-sm)] text-ink-secondary hover:bg-subtle hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 						>
 							<ExternalLink className="h-3.5 w-3.5" />
 						</a>
@@ -510,6 +511,7 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 				<div className="sm:col-span-2">
 					<Input
+						ref={filterInputRef}
 						aria-label="Filter application history"
 						placeholder="Filter by company, role, URL, or platform..."
 						value={query}
@@ -533,9 +535,6 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 						defaultSortKey="date"
 						defaultSortDir="desc"
 						selectedRowKey={selectedEntry?.id ?? null}
-						onRowClick={(row) =>
-							requestNavigation({ type: "select", entryId: row.id, expandJd: true })
-						}
 						empty={
 							<EmptyState
 								icon={<History className="h-5 w-5" />}
@@ -568,31 +567,17 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 					/>
 				</div>
 
-				{selectedEntry ? (
-					<aside
-						aria-label="Application detail drawer"
-						className="w-full shrink-0 rounded-[var(--radius-lg)] border border-border bg-surface shadow-[var(--shadow-sm)] lg:w-[380px]"
-					>
-						<div className="flex items-start justify-between gap-2 border-b border-border p-4">
-							<div className="min-w-0">
-								<h2 className="text-sm font-semibold text-ink truncate">
-									{selectedEntry.role || "Untitled Role"}
-								</h2>
-								<p className="mt-0.5 text-xs text-ink-secondary truncate">
-									{selectedEntry.company || "Unknown Company"}
-								</p>
-							</div>
-							<button
-								type="button"
-								aria-label="Close detail drawer"
-								onClick={() => requestNavigation({ type: "close" })}
-								className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)]"
-							>
-								<X className="h-4 w-4" aria-hidden="true" />
-							</button>
-						</div>
-
-						<div className="space-y-4 p-4">
+				<SideDrawer
+					open={selectedEntry !== null}
+					title={selectedEntry?.role || "Untitled Role"}
+					subtitle={selectedEntry?.company || "Unknown Company"}
+					closeLabel="Close detail drawer"
+					focusKey={selectedEntry?.id ?? null}
+					fallbackFocusRef={filterInputRef}
+					onClose={() => requestNavigation({ type: "close" })}
+				>
+					{selectedEntry ? (
+						<div className="space-y-4">
 							<div className="grid grid-cols-2 gap-3">
 								<Select
 									label="Status"
@@ -701,7 +686,14 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 									</Button>
 								</div>
 								{jdExpanded ? (
-									<div className="max-h-48 overflow-y-auto p-3">
+									<div
+										// biome-ignore lint/a11y/noNoninteractiveTabindex: WCAG 2.2 SC 2.1.1 (G202) requires scrollable container to be keyboard-focusable
+										tabIndex={0}
+										// biome-ignore lint/a11y/useSemanticElements: explicit role="region" names the scrollable JD container consistently across assistive technologies
+										role="region"
+										aria-label="Archived job description"
+										className="max-h-48 overflow-y-auto p-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus-ring)]"
+									>
 										{selectedEntry.jobDescription ? (
 											<pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-ink-secondary">
 												{selectedEntry.jobDescription}
@@ -715,8 +707,8 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 								) : null}
 							</div>
 						</div>
-					</aside>
-				) : null}
+					) : null}
+				</SideDrawer>
 			</div>
 
 			<ConfirmDialog

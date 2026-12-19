@@ -6,8 +6,10 @@ import {
 	buildPlatformJobKey,
 	formatTenantName,
 	getDefaultCanonicalAliases,
+	hasNonApplicantModifier,
 	resolveMappedCanonicalKey,
 	slugifyCompany,
+	validateCanonicalKeyForField,
 } from "./adapterUtils";
 import { ashbyAdapter } from "./ashby";
 import { bamboohrAdapter } from "./bamboohr";
@@ -18,9 +20,15 @@ import { leverAdapter } from "./lever";
 import { ripplingAdapter } from "./rippling";
 import { smartrecruitersAdapter } from "./smartrecruiters";
 import { taleoAdapter } from "./taleo";
-import { type AtsAdapter, CANONICAL_ALIASES, type FieldIdentity } from "./types";
+import {
+	type AtsAdapter,
+	CANONICAL_ALIASES,
+	CANONICAL_FIELD_CONTRACTS,
+	type CanonicalFieldKey,
+	type FieldIdentity,
+} from "./types";
 import { workableAdapter } from "./workable";
-import { workdayAdapter } from "./workday";
+import { resolveWorkdayAutomationId, workdayAdapter } from "./workday";
 
 function createDoc(url: string, html: string): Document {
 	const win = new Window({ url });
@@ -951,5 +959,306 @@ describe("adapterUtils", () => {
 		for (const adapter of allAdapters) {
 			expect(adapter.getCanonicalAliases).toBe(getDefaultCanonicalAliases);
 		}
+	});
+});
+
+describe("canonical field classification contract regression suite", () => {
+	test("declares an explicit classification contract for every CanonicalFieldKey", () => {
+		const aliasKeys = Object.keys(CANONICAL_ALIASES).sort();
+		const contractKeys = Object.keys(CANONICAL_FIELD_CONTRACTS).sort();
+		expect(contractKeys).toEqual(aliasKeys);
+		expect(contractKeys.length).toBe(51);
+
+		for (const key of contractKeys as CanonicalFieldKey[]) {
+			expect(CANONICAL_FIELD_CONTRACTS[key].allowedKinds.length).toBeGreaterThan(0);
+		}
+	});
+
+	test("rejects all 16 reproduced edge-case misclassifications across generic, workday, ashby, lever, greenhouse, and shared map adapters", () => {
+		const cases: ReadonlyArray<{
+			name: string;
+			adapter: AtsAdapter;
+			field: Partial<FieldIdentity>;
+		}> = [
+			// Open-ended essays & EEO accommodation textareas
+			{
+				name: "generic essay textarea mentioning organization",
+				adapter: genericAdapter,
+				field: {
+					label: "Why do you want to join our organization?",
+					normalizedLabel: "why do you want to join our organization",
+					kind: "textarea",
+					isOpenEnded: true,
+				},
+			},
+			{
+				name: "generic disability accommodation textarea",
+				adapter: genericAdapter,
+				field: {
+					label: "If you have a disability and need accommodations, please describe them",
+					normalizedLabel: "if you have a disability and need accommodations please describe them",
+					kind: "textarea",
+					isOpenEnded: true,
+				},
+			},
+			{
+				name: "generic relocation essay textarea",
+				adapter: genericAdapter,
+				field: {
+					label: "Please describe your relocation timeline and constraints",
+					normalizedLabel: "please describe your relocation timeline and constraints",
+					kind: "textarea",
+					isOpenEnded: true,
+				},
+			},
+			{
+				name: "generic non-compete explanation textarea",
+				adapter: genericAdapter,
+				field: {
+					label: "Explain any non-compete restrictions that apply to you",
+					normalizedLabel: "explain any non compete restrictions that apply to you",
+					kind: "textarea",
+					isOpenEnded: true,
+				},
+			},
+			{
+				name: "generic location essay textarea",
+				adapter: genericAdapter,
+				field: {
+					label: "Tell us about your preferred location and work setup",
+					normalizedLabel: "tell us about your preferred location and work setup",
+					kind: "textarea",
+					isOpenEnded: true,
+				},
+			},
+			// Boolean screening questions mentioning profile keywords
+			{
+				name: "generic boolean radio mentioning organization (currentCompany)",
+				adapter: genericAdapter,
+				field: {
+					label: "Have you previously led a team at a public organization?",
+					normalizedLabel: "have you previously led a team at a public organization",
+					kind: "radio",
+				},
+			},
+			{
+				name: "generic boolean radio mentioning GitHub (githubUrl)",
+				adapter: genericAdapter,
+				field: {
+					label: "Do you maintain a public GitHub account?",
+					normalizedLabel: "do you maintain a public github account",
+					kind: "radio",
+				},
+			},
+			{
+				name: "generic boolean radio mentioning degree (degree)",
+				adapter: genericAdapter,
+				field: {
+					label: "Do you hold a Bachelor's degree or equivalent?",
+					normalizedLabel: "do you hold a bachelor s degree or equivalent",
+					kind: "radio",
+				},
+			},
+			{
+				name: "generic boolean radio mentioning salary (salaryExpectation)",
+				adapter: genericAdapter,
+				field: {
+					label: "Are you comfortable with the listed salary range?",
+					normalizedLabel: "are you comfortable with the listed salary range",
+					kind: "radio",
+				},
+			},
+			{
+				name: "generic boolean checkbox mentioning LinkedIn (linkedinUrl)",
+				adapter: genericAdapter,
+				field: {
+					label: "Do you have an active LinkedIn profile?",
+					normalizedLabel: "do you have an active linkedin profile",
+					kind: "checkbox",
+				},
+			},
+			// Workday salutation & non-applicant secondary section prefixes
+			{
+				name: "workday personalInfo--title salutation",
+				adapter: workdayAdapter,
+				field: {
+					automationId: "personalInfo--title",
+					id: "personalInfo--title",
+					label: "Title",
+					normalizedLabel: "title",
+					kind: "select",
+				},
+			},
+			{
+				name: "workday reference-1--company",
+				adapter: workdayAdapter,
+				field: {
+					automationId: "reference-1--company",
+					id: "reference-1--company",
+					label: "Company",
+					normalizedLabel: "company",
+					kind: "text",
+				},
+			},
+			{
+				name: "workday emergencyContact_phone",
+				adapter: workdayAdapter,
+				field: {
+					automationId: "emergencyContact_phone",
+					id: "emergencyContact_phone",
+					label: "Phone Number",
+					normalizedLabel: "phone number",
+					kind: "tel",
+				},
+			},
+			{
+				name: "workday reference-1--location",
+				adapter: workdayAdapter,
+				field: {
+					automationId: "reference-1--location",
+					id: "reference-1--location",
+					label: "Location",
+					normalizedLabel: "location",
+					kind: "text",
+				},
+			},
+			// Non-file resume fields on Ashby and Lever
+			{
+				name: "ashby non-file _systemfield_resume textarea",
+				adapter: ashbyAdapter,
+				field: {
+					id: "_systemfield_resume",
+					name: "_systemfield_resume",
+					label: "Resume",
+					normalizedLabel: "resume",
+					kind: "textarea",
+				},
+			},
+			{
+				name: "lever non-file resume textarea",
+				adapter: leverAdapter,
+				field: {
+					id: "resume-text",
+					name: "resume",
+					label: "Resume",
+					normalizedLabel: "resume",
+					kind: "textarea",
+				},
+			},
+			// Additional cross-adapter coverage (Greenhouse & shared map adapters)
+			{
+				name: "greenhouse non-file resume text input",
+				adapter: greenhouseAdapter,
+				field: {
+					id: "resume",
+					name: "job_application[resume]",
+					label: "Resume",
+					normalizedLabel: "resume",
+					kind: "text",
+				},
+			},
+			{
+				name: "icims non-file resume textarea",
+				adapter: icimsAdapter,
+				field: {
+					name: "PersonProfileFields.Resume",
+					label: "Resume",
+					normalizedLabel: "resume",
+					kind: "textarea",
+				},
+			},
+			{
+				name: "rippling non-file resume textarea",
+				adapter: ripplingAdapter,
+				field: {
+					name: "resume",
+					label: "Resume",
+					normalizedLabel: "resume",
+					kind: "textarea",
+				},
+			},
+		];
+
+		for (const testCase of cases) {
+			expect(
+				testCase.adapter.resolveCanonicalKey(makeField(testCase.field)),
+				testCase.name,
+			).toBeNull();
+		}
+	});
+
+	test("preserves valid file resume inputs, Workday repeaters, referredBy, and allowed open-ended textareas", () => {
+		// Ashby and Lever still resolve kind: "file" to resumeFile
+		expect(
+			ashbyAdapter.resolveCanonicalKey(
+				makeField({ id: "_systemfield_resume", name: "_systemfield_resume", kind: "file" }),
+			),
+		).toBe("resumeFile");
+		expect(leverAdapter.resolveCanonicalKey(makeField({ name: "resume", kind: "file" }))).toBe(
+			"resumeFile",
+		);
+
+		// Workday automation IDs guard non-applicant/salutation prefixes while preserving valid repeaters
+		expect(resolveWorkdayAutomationId("personalInfo--title")).toBeNull();
+		expect(resolveWorkdayAutomationId("reference-1--company")).toBeNull();
+		expect(resolveWorkdayAutomationId("emergencyContact_phone")).toBeNull();
+		expect(resolveWorkdayAutomationId("reference-1--location")).toBeNull();
+
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({ automationId: "workExperience-1--location", kind: "text" }),
+			),
+		).toBe("experienceLocation");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({ automationId: "workExperience-1--company", kind: "text" }),
+			),
+		).toBe("currentCompany");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({ automationId: "education-1--school", kind: "text" }),
+			),
+		).toBe("school");
+
+		// Valid open-ended textareas for experienceDescription and skills remain supported
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Role Description",
+					normalizedLabel: "role description",
+					kind: "textarea",
+					isOpenEnded: true,
+				}),
+			),
+		).toBe("experienceDescription");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Skills",
+					normalizedLabel: "skills",
+					kind: "textarea",
+					isOpenEnded: true,
+				}),
+			),
+		).toBe("skills");
+
+		// referredBy permits referrer wording while applicant-scoped keys reject it
+		expect(hasNonApplicantModifier("emergencyContact_phone")).toBe(true);
+		expect(hasNonApplicantModifier("personalInfo--title")).toBe(true);
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Referrer Name",
+					normalizedLabel: "referrer name",
+					kind: "text",
+				}),
+			),
+		).toBe("referredBy");
+		expect(
+			validateCanonicalKeyForField(
+				"currentCompany",
+				makeField({ id: "reference-1--company", kind: "text" }),
+			),
+		).toBeNull();
 	});
 });

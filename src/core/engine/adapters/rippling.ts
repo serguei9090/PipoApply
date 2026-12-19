@@ -1,5 +1,11 @@
 import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
 	BASE_ATS_FIELD_MAP,
 	formatTenantName,
 	getDefaultCanonicalAliases,
@@ -47,22 +53,28 @@ const RIPPLING_DOM_SELECTOR = [
 export const ripplingAdapter: AtsAdapter = {
 	platform: "rippling",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(doc.querySelector(RIPPLING_DOM_SELECTOR));
+		return Boolean(
+			scanContext
+				? querySelectorInRoots(scanContext.roots, RIPPLING_DOM_SELECTOR)
+				: queryDeepSelector(doc, RIPPLING_DOM_SELECTOR),
+		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const companySlug = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
-			doc.querySelector('[data-testid="job-title"], h1')?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(ctx.roots, '[data-testid="job-title"], h1')?.textContent?.trim() ||
+			fallback.role;
 
 		const company =
-			doc.querySelector('[data-testid="company-name"]')?.textContent?.trim() ||
+			querySelectorInRoots(ctx.roots, '[data-testid="company-name"]')?.textContent?.trim() ||
 			(companySlug ? formatTenantName(companySlug) : "") ||
 			fallback.company;
 
