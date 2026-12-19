@@ -26,6 +26,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `coverLetter.test.tsx` — Cover letter prompt builder (`buildCoverLetterMessages`) EEO exclusion/tone switching and client-side PDF 1.4 encoder (`coverLetterPdf`).
 - `customControlsAndShadowDom.test.ts` — Nested open Shadow DOM end-to-end distillation/fill/undo, generic `button[aria-haspopup='listbox']` comboboxes, and ARIA `role='radiogroup'` controls.
 - `destructiveGuards.test.tsx` — Confirmation dialogs (`ConfirmDialog`) for `JsonBackupPanel` imports and safe non-blocking profile merges in `OnboardingWizard`.
+- `dictionaryUpsert.test.ts` — Shared dictionary upsert helpers and duplicate detection.
 - `dictionaryView.test.tsx` — Dashboard Q&A Dictionary label normalization, keyword recomputation/preservation, duplicate handling on add/edit, and row prop synchronization.
 - `domUtils.test.ts` — DOM traversal, visibility, label extraction, and element helper utilities.
 - `engine.test.ts` — DOM distillation, dictionary matching, human-like form filling, combobox filling, and ATS adapters.

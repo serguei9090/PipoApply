@@ -1,6 +1,11 @@
 import { Compass, FileText, Plus, RefreshCw, RotateCcw, Search, Send, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
+import {
+	ConfirmDialog,
+	EmptyState,
+	PageHeader,
+	getMatchBadgeVariant,
+} from "../../../components/common";
 import {
 	Badge,
 	Button,
@@ -34,13 +39,6 @@ import {
 } from "../utils/jobPipeline";
 import { CountrySelect } from "./CountrySelect";
 import { JobInspectorPane } from "./JobInspectorPane";
-
-function getScoreVariant(score: number | null): "success" | "warning" | "neutral" {
-	if (score === null) return "neutral";
-	if (score >= 70) return "success";
-	if (score >= 40) return "warning";
-	return "neutral";
-}
 
 function parseCsvTerms(raw: string): string[] {
 	return raw
@@ -1019,7 +1017,10 @@ export function JobDiscoveryView() {
 														>
 															{job.title}
 														</h3>
-														<Badge variant={getScoreVariant(job.matchScore)} className="shrink-0">
+														<Badge
+															variant={getMatchBadgeVariant(job.matchScore)}
+															className="shrink-0"
+														>
 															{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
 														</Badge>
 													</div>
