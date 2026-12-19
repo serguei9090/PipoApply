@@ -17,7 +17,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:FillProgressMessageSchema` / `FillProgressMessage` (`FILL_PROGRESS`)
   - `protocol.ts:FillCompletionStatusSchema` / `FillCompletionStatus`
   - `protocol.ts:TruncatedFieldSchema` / `TruncatedField`
-  - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
+  - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes gate flags (`hasCaptcha`, `hasLoginWall`, `blockedByGate`, defaulting to `false`) and optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
   - `protocol.ts:CancelFillMessageSchema` / `CancelFillMessage` (`CANCEL_FILL`)
   - `protocol.ts:UndoLastFillMessageSchema` / `UndoLastFillMessage` (`UNDO_LAST_FILL`)
   - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`)
@@ -35,7 +35,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:SaveDictionaryEntryMessageSchema` / `SaveDictionaryEntryMessage` (`SAVE_DICTIONARY_ENTRY`)
   - `protocol.ts:DictionaryBatchItemSchema` / `DictionaryBatchItem`, `protocol.ts:SaveDictionaryBatchMessageSchema` / `SaveDictionaryBatchMessage` (`SAVE_DICTIONARY_BATCH`)
   - `protocol.ts:DictionaryBatchUndoItemSchema` / `DictionaryBatchUndoItem`, `protocol.ts:UndoDictionaryBatchMessageSchema` / `UndoDictionaryBatchMessage` (`UNDO_DICTIONARY_BATCH`)
-  - `protocol.ts:LogApplicationMessageSchema` / `LogApplicationMessage` (`LOG_APPLICATION`)
+  - `protocol.ts:LogApplicationMessageSchema` / `LogApplicationMessage` (`LOG_APPLICATION`) — includes optional `jobDescription` and `matchScore`
   - `protocol.ts:UpdateApplicationStatusMessageSchema` / `UpdateApplicationStatusMessage` (`UPDATE_APPLICATION_STATUS`)
   - `protocol.ts:RegisterCustomOriginScriptMessageSchema` / `RegisterCustomOriginScriptMessage` (`REGISTER_CUSTOM_ORIGIN_SCRIPT`)
   - `protocol.ts:UnregisterCustomOriginScriptMessageSchema` / `UnregisterCustomOriginScriptMessage` (`UNREGISTER_CUSTOM_ORIGIN_SCRIPT`)
