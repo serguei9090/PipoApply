@@ -616,10 +616,6 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 						},
 					},
 					storage: {
-						local: {
-							get: async () => ({ settings: { showOverlay: false } }),
-							set: async () => undefined,
-						},
 						onChanged: {
 							addListener: () => undefined,
 						},
