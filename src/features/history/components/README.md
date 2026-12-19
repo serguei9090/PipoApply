@@ -10,7 +10,7 @@ Provides the Application History table view (with search, status filtering, matc
 - `DuplicateWarningBanner.tsx:DuplicateWarningBannerProps` — props contract (`duplicate: DuplicateLookupResult`).
 
 ## Invariants
-- `DuplicateWarningBanner` returns `null` when `duplicate.matchType === "none"` or `duplicate.matchedEntry` is null.
+- `DuplicateWarningBanner` returns `null` when `duplicate.matchType === "none"`, `duplicate.matchedEntry` is null, or `duplicate.matchedEntry.status === "saved"`.
 - `HistoryView` filters entries by both `statusFilter` (when not `"all"`) and case-insensitive substring match across `company`, `role`, `canonicalUrl`, `atsPlatform`, `notes`, and linked resume `variantName`.
 - Match-score badges render whenever `matchScore` is non-null, colored by `getMatchScoreBand` (`high` -> `"success"`, `medium` -> `"warning"`, `low` -> `"danger"`), and `Copy JD` is disabled when `jobDescription` is empty.
 - Updating an entry's status, linked resume, or notes refreshes its `updatedAt` ISO timestamp before persisting.
