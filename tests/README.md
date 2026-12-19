@@ -26,7 +26,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `coverLetter.test.tsx` — Cover letter prompt builder (`buildCoverLetterMessages`) EEO exclusion/tone switching and client-side PDF 1.4 encoder (`coverLetterPdf`).
 - `customControlsAndShadowDom.test.ts` — Nested open Shadow DOM end-to-end distillation/fill/undo, generic `button[aria-haspopup='listbox']` comboboxes, and ARIA `role='radiogroup'` controls.
 - `destructiveGuards.test.tsx` — Confirmation dialogs (`ConfirmDialog`) for `JsonBackupPanel` imports and safe non-blocking profile merges in `OnboardingWizard`.
-- `dictionaryUpsert.test.ts` — Pure dictionary upsert helpers (`computeDictionaryEntryUpsert`, `normalizeLabel`, `extractKeywords`) including duplicate merging and keyword recomputation.
+- `dictionaryUpsert.test.ts` — Shared dictionary upsert helpers and duplicate detection.
 - `dictionaryView.test.tsx` — Dashboard Q&A Dictionary label normalization, keyword recomputation/preservation, duplicate handling on add/edit, and row prop synchronization.
 - `domUtils.test.ts` — DOM traversal, visibility, label extraction, and element helper utilities.
 - `engine.test.ts` — DOM distillation, dictionary matching, human-like form filling, combobox filling, and ATS adapters.
@@ -55,7 +55,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `resumeVaultLifecycle.test.tsx` — Resume Vault preview, download, object URL revocation, inline rename, and in-place file replacement.
 - `safetyGuardsAndProtocolUndo.test.tsx` — Shared `fillReadiness` gate-label helper and floating overlay gate/setup controls.
 - `scanHelpers.test.ts` — Canonical generic scan title filtering (`GENERIC_SCAN_TITLES`, `isGenericScanTitle`) and gate severity helpers (`resolveEffectiveGateSeverity`, `isBlockingGate`).
-- `shadowDomDeepScan.test.ts` — Unified `DeepDomScanContext` single-walk `distillDom`, root-scoped radio indexing/filling/undo across separate open Shadow DOM trees, shadow stylesheets/`adoptedStyleSheets`, shadow CAPTCHA/login gates, shadow ATS embed detection + Workday repeater ancestor context, and shadow manual edit listeners.
+- `shadowDomDeepScan.test.ts` — Deep-DOM scan context and root-scoped radio indexing tests.
 - `sidepanelTabScoping.test.tsx` — `SidePanelApp` tab-scoped messaging, `FieldAssistantCard` remount on tab switch, SPA state preservation, and in-flight scan guards.
 - `storage.test.ts` — `localStore` defaults and migrations (`SCHEMA_VERSION = 2` from `src/core/schema/profileSchema.ts`), `blobVault` chunking, and secret-stripped backup JSON export/import.
 - `uiTokensAndParity.test.tsx` — WCAG AA contrast ratios for light/dark design tokens, `overlay.css` token parity, and dark-mode button ink tokens.
