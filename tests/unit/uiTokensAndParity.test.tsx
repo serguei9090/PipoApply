@@ -265,7 +265,7 @@ describe("UI component dark-mode & AI parity", () => {
 		}
 	});
 
-	it("PrivacyBadge displays 100% Local or AI Active provider label", async () => {
+	it("PrivacyBadge displays 100% Local or AI Active provider label and supports compact mode", async () => {
 		root = createRootFn(container);
 		await act(async () => {
 			root?.render(
@@ -276,12 +276,28 @@ describe("UI component dark-mode & AI parity", () => {
 					<div id="ai-badge">
 						<PrivacyBadge aiProvider="gemini" />
 					</div>
+					<div id="compact-local">
+						<PrivacyBadge aiProvider="none" compact />
+					</div>
+					<div id="compact-openai">
+						<PrivacyBadge aiProvider="openai-compat" compact />
+					</div>
 				</div>,
 			);
 		});
 
 		expect(container.querySelector("#local-badge")?.textContent).toContain("100% Local");
 		expect(container.querySelector("#ai-badge")?.textContent).toContain("AI Active: Gemini");
+
+		const compactLocal = container.querySelector("#compact-local span");
+		expect(compactLocal?.textContent).toBe("Local");
+		expect(compactLocal?.getAttribute("title")).toBe("100% Local");
+		expect(compactLocal?.getAttribute("aria-label")).toBe("100% Local");
+
+		const compactOpenAi = container.querySelector("#compact-openai span");
+		expect(compactOpenAi?.textContent).toBe("AI: OpenAI");
+		expect(compactOpenAi?.getAttribute("title")).toBe("AI Active: OpenAI-Compat");
+		expect(compactOpenAi?.getAttribute("aria-label")).toBe("AI Active: OpenAI-Compat");
 	});
 
 	it("FieldAssistantCard renders Ask Pipo and Redraft with Indigo AI button variant", async () => {

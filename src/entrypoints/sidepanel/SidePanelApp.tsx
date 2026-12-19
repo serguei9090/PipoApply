@@ -3,6 +3,7 @@ import {
 	Bookmark,
 	BookmarkCheck,
 	ChevronDown,
+	ChevronRight,
 	ChevronUp,
 	CircleCheck,
 	ExternalLink,
@@ -18,6 +19,7 @@ import {
 	Sun,
 	SunMoon,
 	Undo2,
+	User,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -70,7 +72,6 @@ import {
 import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
 import { FieldAssistantCard } from "./FieldAssistantCard";
 import { GateAlertBanner } from "./GateAlertBanner";
-import { ProfileQuickCopyCard } from "./ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
 import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
 
@@ -1247,38 +1248,47 @@ export function SidePanelApp() {
 	const ThemeIcon = settings?.theme === "dark" ? Moon : settings?.theme === "light" ? Sun : SunMoon;
 	const progressPct =
 		progress.total > 0 ? Math.min(100, Math.round((progress.completed / progress.total) * 100)) : 0;
+	const showManualCopyPrompt =
+		needsPermission ||
+		!isSupportedWebUrl(tabUrl) ||
+		(!scanning && (!scan || scan.fieldCount === 0));
 
 	return (
 		<div className="flex min-h-screen flex-col bg-canvas text-ink">
-			<header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2.5">
-				<div className="flex flex-wrap items-center gap-2 min-w-0">
-					<h1 className="text-sm font-bold tracking-tight text-brand">PipoApply</h1>
-					<PrivacyBadge aiProvider={settings?.aiProvider} />
+			<header className="sticky top-0 z-10 flex flex-nowrap items-center justify-between gap-1 border-b border-border bg-surface px-2 py-2">
+				<div className="flex min-w-0 items-center gap-1">
+					<h1 className="shrink-0 text-sm font-bold tracking-tight text-brand whitespace-nowrap">
+						PipoApply
+					</h1>
+					<PrivacyBadge aiProvider={settings?.aiProvider} compact />
 				</div>
-				<div className="flex items-center gap-1">
+				<div className="flex shrink-0 items-center gap-0.5">
 					<Button
 						variant="ghost"
-						size="sm"
+						size="xs"
 						aria-label="Report broken form"
 						title="Report broken form"
 						onClick={() => void handleReportIssue()}
+						className="!h-7 !px-1"
 					>
-						<Flag className="h-4 w-4" />
+						<Flag className="h-3.5 w-3.5" />
 					</Button>
 					<Button
 						variant="ghost"
-						size="sm"
+						size="xs"
 						aria-label={`Theme: ${settings?.theme ?? "system"}`}
 						onClick={handleToggleTheme}
+						className="!h-7 !px-1"
 					>
-						<ThemeIcon className="h-4 w-4" />
+						<ThemeIcon className="h-3.5 w-3.5" />
 					</Button>
 					<Button
 						variant="secondary"
-						size="sm"
+						size="xs"
 						aria-label="Open Dashboard"
-						rightIcon={<ExternalLink className="h-3.5 w-3.5" />}
+						rightIcon={<ExternalLink className="h-3 w-3" />}
 						onClick={() => handleOpenDashboard()}
+						className="!h-7 !px-1.5 whitespace-nowrap"
 					>
 						Dashboard
 					</Button>
@@ -1316,53 +1326,59 @@ export function SidePanelApp() {
 
 					<TabPanel value="autofill" className="space-y-3">
 						<Card padding="sm">
-							<div className="flex items-start justify-between gap-2">
-								<div className="min-w-0">
-									<div className="flex items-center gap-1.5">
+							<div className="space-y-2">
+								<div className="flex items-center justify-between gap-2">
+									<div className="flex min-w-0 items-center gap-1.5">
 										<Badge variant={scan ? "primary" : "neutral"}>
 											{getAtsPlatformLabel(scan?.atsPlatform ?? "custom")}
 										</Badge>
 										{scan ? (
-											<span className="text-xs text-ink-muted">{scan.fieldCount} fields</span>
+											<span className="text-xs text-ink-muted whitespace-nowrap">
+												{scan.fieldCount} fields
+											</span>
 										) : null}
 									</div>
-									<p className="mt-1.5 text-sm font-semibold text-ink truncate">
+									<div className="flex shrink-0 items-center gap-1">
+										<Button
+											variant={isJobSaved ? "secondary" : "ghost"}
+											size="xs"
+											disabled={savingJob || !tabUrl || !isSupportedWebUrl(tabUrl)}
+											leftIcon={
+												isJobSaved ? (
+													<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
+												) : (
+													<Bookmark className="h-3.5 w-3.5" />
+												)
+											}
+											onClick={() => void handleSaveJob()}
+											title={
+												isJobSaved
+													? "Update this saved job in Application History"
+													: "Save this job to Application History"
+											}
+											className="whitespace-nowrap"
+										>
+											{isJobSaved ? "Saved" : "Save Job"}
+										</Button>
+										<Button
+											variant="ghost"
+											size="xs"
+											aria-label="Rescan page"
+											disabled={scanning}
+											onClick={() => void scanActiveTab()}
+										>
+											<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+										</Button>
+									</div>
+								</div>
+
+								<div className="min-w-0">
+									<p className="text-sm font-semibold leading-snug text-ink break-words">
 										{scan?.role || "Job Application Page"}
 									</p>
 									<p className="text-xs text-ink-secondary truncate">
 										{scan?.company || tabUrl || "Open a job application page"}
 									</p>
-								</div>
-								<div className="flex items-center gap-1 shrink-0">
-									<Button
-										variant={isJobSaved ? "secondary" : "ghost"}
-										size="sm"
-										disabled={savingJob || !tabUrl || !isSupportedWebUrl(tabUrl)}
-										leftIcon={
-											isJobSaved ? (
-												<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
-											) : (
-												<Bookmark className="h-3.5 w-3.5" />
-											)
-										}
-										onClick={() => void handleSaveJob()}
-										title={
-											isJobSaved
-												? "Update this saved job in Application History"
-												: "Save this job to Application History"
-										}
-									>
-										{isJobSaved ? "Saved" : "Save Job"}
-									</Button>
-									<Button
-										variant="ghost"
-										size="sm"
-										aria-label="Rescan page"
-										disabled={scanning}
-										onClick={() => void scanActiveTab()}
-									>
-										<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-									</Button>
 								</div>
 							</div>
 
@@ -1394,7 +1410,11 @@ export function SidePanelApp() {
 
 						<DuplicateWarningBanner duplicate={duplicate} />
 
-						{profile && !emptyProfile && profileStrength && profileStrength.score < 100 ? (
+						{profile &&
+						!emptyProfile &&
+						!canFillProfile &&
+						profileStrength &&
+						profileStrength.score < 100 ? (
 							<ProfileStrengthCard
 								profile={profile}
 								compact
@@ -1602,17 +1622,20 @@ export function SidePanelApp() {
 									</div>
 								</div>
 							)}
+							<div className="mt-2.5 border-t border-border pt-2">
+								<button
+									type="button"
+									onClick={() => handleOpenDashboard("dictionary")}
+									className="flex w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] py-0.5 text-xs font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+								>
+									<span className="inline-flex min-w-0 items-center gap-1.5">
+										<BookOpen className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+										<span className="truncate">Dictionary ({dictionaryEntries.length} saved)</span>
+									</span>
+									<ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+								</button>
+							</div>
 						</Card>
-
-						<Button
-							variant="secondary"
-							size="sm"
-							fullWidth
-							leftIcon={<BookOpen className="h-3.5 w-3.5" />}
-							onClick={() => handleOpenDashboard("dictionary")}
-						>
-							Dictionary ({dictionaryEntries.length} saved)
-						</Button>
 
 						<div className="space-y-2">
 							{filling ? (
@@ -1715,7 +1738,10 @@ export function SidePanelApp() {
 							)}
 						</div>
 
-						{profile && emptyProfile && profileStrength && profileStrength.score < 100 ? (
+						{profile &&
+						profileStrength &&
+						profileStrength.score < 100 &&
+						(emptyProfile || canFillProfile) ? (
 							<ProfileStrengthCard
 								profile={profile}
 								compact
@@ -1739,13 +1765,30 @@ export function SidePanelApp() {
 							onOpenAiSettings={() => handleOpenDashboard("ai")}
 						/>
 
-						<ProfileQuickCopyCard
-							profile={profile}
-							defaultExpanded={
-								needsPermission || !isSupportedWebUrl(tabUrl) || !scan || scan.fieldCount === 0
-							}
-							onOpenProfile={() => handleOpenDashboard("profile")}
-						/>
+						{showManualCopyPrompt ? (
+							<Card padding="sm">
+								<div className="flex items-center justify-between gap-2">
+									<div className="flex min-w-0 items-center gap-1.5">
+										<User className="h-3.5 w-3.5 shrink-0 text-brand" />
+										<p className="text-xs text-ink-secondary truncate">
+											{!isSupportedWebUrl(tabUrl)
+												? "Unsupported page — copy from Profile."
+												: needsPermission
+													? "Site not allowed yet — copy from Profile."
+													: "No form fields found — copy from Profile."}
+										</p>
+									</div>
+									<Button
+										variant="secondary"
+										size="xs"
+										onClick={() => setActiveTab("profile")}
+										className="shrink-0 whitespace-nowrap"
+									>
+										Open Profile
+									</Button>
+								</div>
+							</Card>
+						) : null}
 					</TabPanel>
 				</main>
 			</Tabs>

@@ -11,8 +11,8 @@ React components implementing the 3-step first-run onboarding wizard and the Pro
   1. Offline PDF/Markdown resume upload via `../../vault/components/ResumeUploadDropzone.tsx` and `../../vault/utils/resumeImport.ts` (`importResumeFile`, `mergeResumeIntoProfile`).
   2. Contact details and required legal work-authorization confirmation (`NullableBooleanField` for `authorizedInUS` and `requiresSponsorship`) plus optional application defaults.
   3. Profile Strength review (`ProfileStrengthCard`) and completion (`onboardingCompleted: true`).
-- `ProfileStrengthCard.tsx:ProfileStrengthCardProps` — Props interface (`profile`, optional `compact`, `onNavigate`, optional `strengthOverride`).
-- `ProfileStrengthCard.tsx:ProfileStrengthCard` — Displays the `0`–`100%` Profile Strength progress bar, core autofill readiness warning when `!strength.canFillPage`, per-section checklist with deep-link actions (`onNavigate`), and a compact CTA button for Side Panel surfaces.
+- `ProfileStrengthCard.tsx:ProfileStrengthCardProps` — Props interface (`profile`, optional `compact`, optional `collapsible`, optional `defaultCollapsed`, optional `onDismiss`, `onNavigate`, optional `strengthOverride`).
+- `ProfileStrengthCard.tsx:ProfileStrengthCard` — Displays the `0`–`100%` Profile Strength progress bar, core autofill readiness warning when `!strength.canFillPage`, per-section checklist with deep-link actions (`onNavigate`), a compact CTA button for Side Panel surfaces, and collapsible/dismissible single-line summary bar behavior when `compact` (or `collapsible`) and `strength.canFillPage` are true.
 
 ## Invariants
 
