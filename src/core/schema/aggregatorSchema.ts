@@ -69,6 +69,8 @@ export const AggregatorConfigSchema = z.object({
 });
 export type AggregatorConfig = z.infer<typeof AggregatorConfigSchema>;
 
+export const MAX_JOB_DESCRIPTION_LENGTH = 8_000;
+
 export const DiscoveredJobSchema = z.object({
 	jobKey: z.string().min(1),
 	source: JobSourceIdSchema,
@@ -78,6 +80,7 @@ export const DiscoveredJobSchema = z.object({
 	remote: z.boolean().default(false),
 	url: z.string().url(),
 	snippet: z.string().default(""),
+	description: z.string().max(MAX_JOB_DESCRIPTION_LENGTH).optional(),
 	postedAt: z.string().default(""),
 	fetchedAt: z.string().default(""),
 	matchScore: z.number().int().min(0).max(100).nullable().default(null),
@@ -98,6 +101,7 @@ export const AggregatorCacheSchema = z.object({
 	jobs: z.array(DiscoveredJobSchema).default([]),
 	sourceMeta: z.record(z.string(), SourceFetchMetaSchema).default({}),
 	updatedAt: z.string().default(""),
+	scoredResumeHash: z.string().nullable().default(null),
 });
 export type AggregatorCache = z.infer<typeof AggregatorCacheSchema>;
 
