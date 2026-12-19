@@ -402,16 +402,21 @@ export function TabQueueView() {
 	};
 
 	const handleOpenTab = async (item: QueueItem) => {
-		if (typeof chrome !== "undefined" && chrome.tabs) {
-			if (item.tabId !== null) {
-				try {
-					await chrome.tabs.update(item.tabId, { active: true });
-					return;
-				} catch {
-					// Tab may have been closed; fall through to create
-				}
+		if (typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function") {
+			const result = await sendQueueMessage(
+				"QUEUE_OPEN_ITEM_TAB",
+				{ itemId: item.id },
+				"Could not reach the background worker to open this job tab.",
+			);
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				return;
 			}
-			await chrome.tabs.create({ url: item.url, active: true });
+			setErrorBanner({
+				message: result.error ?? "Could not reach the background worker to open this job tab.",
+				retry: () => handleOpenTab(item),
+			});
 			return;
 		}
 		window.open(item.url, "_blank", "noopener,noreferrer");

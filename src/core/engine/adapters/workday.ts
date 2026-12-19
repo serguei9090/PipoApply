@@ -1,5 +1,18 @@
 import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
-import { formatTenantName, getDefaultCanonicalAliases, slugifyCompany } from "./adapterUtils";
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	getParentOrHost,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
+	formatTenantName,
+	getDefaultCanonicalAliases,
+	hasNonApplicantModifier,
+	slugifyCompany,
+	validateCanonicalKeyForField,
+} from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type {
@@ -248,6 +261,11 @@ export function resolveWorkdayAutomationId(
 	const raw = automationId.trim();
 	if (!raw) return null;
 
+	// Guard against non-applicant prefixes (reference, emergency, referrer) and salutation prefixes (personalInfo--title)
+	if (hasNonApplicantModifier(raw) || (parentContext && hasNonApplicantModifier(parentContext))) {
+		return null;
+	}
+
 	const rawSection =
 		detectRepeaterSection(raw) ?? (parentContext ? detectRepeaterSection(parentContext) : null);
 
@@ -344,7 +362,7 @@ function collectAncestorContext(element: Element | null | undefined): {
 		return { tokens, section, repeaterIndex };
 	}
 
-	let current: Element | null = element.parentElement;
+	let current: Element | null = getParentOrHost(element);
 	for (let depth = 0; depth < 8 && current; depth += 1) {
 		const aid = current.getAttribute("data-automation-id")?.trim() ?? "";
 		const id = current.getAttribute("id")?.trim() ?? "";
@@ -365,7 +383,7 @@ function collectAncestorContext(element: Element | null | undefined): {
 		if (aid === "workExperienceSection" || aid === "educationSection" || aid === "addressSection") {
 			break;
 		}
-		current = current.parentElement;
+		current = getParentOrHost(current);
 	}
 
 	return { tokens, section, repeaterIndex };
@@ -374,44 +392,48 @@ function collectAncestorContext(element: Element | null | undefined): {
 export const workdayAdapter: AtsAdapter = {
 	platform: "workday",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(doc.querySelector(WORKDAY_DOM_SELECTOR));
+		return Boolean(
+			scanContext
+				? querySelectorInRoots(scanContext.roots, WORKDAY_DOM_SELECTOR)
+				: queryDeepSelector(doc, WORKDAY_DOM_SELECTOR),
+		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 		const urlJobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const domJobId =
-			doc
-				.querySelector(
-					'[data-automation-id="requisitionId"], [data-automation-id="jobRequisitionId"]',
-				)
-				?.textContent?.trim() ?? "";
+			querySelectorInRoots(
+				ctx.roots,
+				'[data-automation-id="requisitionId"], [data-automation-id="jobRequisitionId"]',
+			)?.textContent?.trim() ?? "";
 		const jobId = urlJobId || domJobId;
 
 		const role =
-			doc
-				.querySelector(
-					'[data-automation-id="jobPostingHeader"], [data-automation-id="jobTitle"], h1',
-				)
-				?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(
+				ctx.roots,
+				'[data-automation-id="jobPostingHeader"], [data-automation-id="jobTitle"], h1',
+			)?.textContent?.trim() || fallback.role;
 
 		const company =
-			doc
-				.querySelector(
-					'[data-automation-id="companyName"], [data-automation-id="organizationName"]',
-				)
-				?.textContent?.trim() ||
+			querySelectorInRoots(
+				ctx.roots,
+				'[data-automation-id="companyName"], [data-automation-id="organizationName"]',
+			)?.textContent?.trim() ||
 			formatTenantName(tenant) ||
 			fallback.company;
 
 		const jobDescription =
-			extractJobDescriptionBySelectors(doc, WORKDAY_JD_SELECTORS, { minLength: 30 }) ||
-			fallback.jobDescription;
+			extractJobDescriptionBySelectors(doc, WORKDAY_JD_SELECTORS, {
+				minLength: 30,
+				scanContext: ctx,
+			}) || fallback.jobDescription;
 
 		return {
 			company,
@@ -440,12 +462,12 @@ export const workdayAdapter: AtsAdapter = {
 			if (detectRepeaterSection(candidate)) {
 				const resolved = resolveWorkdayAutomationId(candidate);
 				if (resolved) {
-					if (resolved === "resumeFile" && field.kind !== "file") continue;
 					if (resolved === "noticePeriod" && isSplitDateSection) continue;
 					if (resolved === "location" && isEducationRepeater) {
 						return null;
 					}
-					return resolved;
+					const validated = validateCanonicalKeyForField(resolved, field);
+					if (validated) return validated;
 				}
 			}
 		}
@@ -459,12 +481,12 @@ export const workdayAdapter: AtsAdapter = {
 		for (const candidate of directCandidates) {
 			const resolved = resolveWorkdayAutomationId(candidate, sectionHint);
 			if (resolved) {
-				if (resolved === "resumeFile" && field.kind !== "file") continue;
 				if (resolved === "noticePeriod" && isSplitDateSection) continue;
 				if (resolved === "location" && isEducationRepeater) {
 					return null;
 				}
-				return resolved;
+				const validated = validateCanonicalKeyForField(resolved, field);
+				if (validated) return validated;
 			}
 		}
 
@@ -476,7 +498,8 @@ export const workdayAdapter: AtsAdapter = {
 		) {
 			for (const ancestorToken of ancestor.tokens) {
 				if (resolveWorkdayAutomationId(ancestorToken, sectionHint) === "skills") {
-					return "skills";
+					const validated = validateCanonicalKeyForField("skills", field);
+					if (validated) return validated;
 				}
 			}
 		}
@@ -486,7 +509,10 @@ export const workdayAdapter: AtsAdapter = {
 		const isDateSectionControl = field.kind === "date" || isSplitDateSection;
 		if (isDateSectionControl) {
 			for (const ancestorToken of ancestor.tokens) {
-				const resolved = resolveWorkdayAutomationId(ancestorToken, sectionHint);
+				const resolved = validateCanonicalKeyForField(
+					resolveWorkdayAutomationId(ancestorToken, sectionHint),
+					field,
+				);
 				if (resolved) return resolved;
 			}
 
@@ -496,16 +522,22 @@ export const workdayAdapter: AtsAdapter = {
 				!isSplitDateSection &&
 				/\b((?:earliest|available)\s+start\s+date|availab|notice)\b/i.test(labelText)
 			) {
-				return "noticePeriod";
+				return validateCanonicalKeyForField("noticePeriod", field);
 			}
 
 			if (ancestor.section === "workExperience") {
-				if (/\b(start\s*date|from)\b/i.test(labelText)) return "experienceStartDate";
-				if (/\b(end\s*date|to)\b/i.test(labelText)) return "experienceEndDate";
+				if (/\b(start\s*date|from)\b/i.test(labelText)) {
+					return validateCanonicalKeyForField("experienceStartDate", field);
+				}
+				if (/\b(end\s*date|to)\b/i.test(labelText)) {
+					return validateCanonicalKeyForField("experienceEndDate", field);
+				}
 			} else if (ancestor.section === "education") {
-				if (/\b(start\s*date|from|first\s*year)\b/i.test(labelText)) return "educationStartDate";
+				if (/\b(start\s*date|from|first\s*year)\b/i.test(labelText)) {
+					return validateCanonicalKeyForField("educationStartDate", field);
+				}
 				if (/\b(end\s*date|to|graduation|last\s*year)\b/i.test(labelText)) {
-					return "educationEndDate";
+					return validateCanonicalKeyForField("educationEndDate", field);
 				}
 			}
 

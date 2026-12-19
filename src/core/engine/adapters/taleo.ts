@@ -1,5 +1,11 @@
 import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
 	BASE_ATS_FIELD_MAP,
 	formatTenantName,
 	getDefaultCanonicalAliases,
@@ -69,32 +75,37 @@ function normalizeTaleoCandidates(raw: string): string[] {
 export const taleoAdapter: AtsAdapter = {
 	platform: "taleo",
 
-	matches(url: string, doc: Document): boolean {
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
 		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(doc.querySelector(TALEO_DOM_SELECTOR));
+		return Boolean(
+			scanContext
+				? querySelectorInRoots(scanContext.roots, TALEO_DOM_SELECTOR)
+				: queryDeepSelector(doc, TALEO_DOM_SELECTOR),
+		);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 		const urlJobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const domJobId =
-			doc
-				.querySelector(
-					'[id*="reqContestNumberValue"], [id*="requisitionNumber"], .requisition-number',
-				)
-				?.textContent?.trim() ?? "";
+			querySelectorInRoots(
+				ctx.roots,
+				'[id*="reqContestNumberValue"], [id*="requisitionNumber"], .requisition-number',
+			)?.textContent?.trim() ?? "";
 		const jobId = urlJobId || domJobId;
 
 		const role =
-			doc
-				.querySelector('[id*="reqTitleLinkAction"], .titlepage, h1.requisition-title, h1')
-				?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(
+				ctx.roots,
+				'[id*="reqTitleLinkAction"], .titlepage, h1.requisition-title, h1',
+			)?.textContent?.trim() || fallback.role;
 
 		const company =
-			doc.querySelector(".company-name, [id*='companyName']")?.textContent?.trim() ||
+			querySelectorInRoots(ctx.roots, ".company-name, [id*='companyName']")?.textContent?.trim() ||
 			(tenant ? formatTenantName(tenant) : "") ||
 			fallback.company;
 

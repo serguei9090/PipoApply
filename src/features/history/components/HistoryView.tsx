@@ -16,6 +16,7 @@ import {
 	type DataTableColumn,
 	EmptyState,
 	PageHeader,
+	getMatchBadgeVariant,
 } from "../../../components/common";
 import {
 	Badge,
@@ -28,7 +29,6 @@ import {
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
-import { getMatchScoreBand } from "../../../core/engine";
 import {
 	type ApplicationHistoryEntry,
 	type ApplicationStatus,
@@ -89,13 +89,6 @@ const INITIAL_ADD_JOB_FORM: AddJobFormState = {
 	resumeVariantId: "",
 	notes: "",
 };
-
-function getMatchBadgeVariant(score: number): "success" | "warning" | "danger" {
-	const band = getMatchScoreBand(score);
-	if (band === "high") return "success";
-	if (band === "medium") return "warning";
-	return "danger";
-}
 
 type PendingNavigation =
 	| { type: "select"; entryId: string; expandJd?: boolean }

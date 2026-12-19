@@ -25,12 +25,14 @@ Commits are guarded by cross-platform [Lefthook](./lefthook.yml) `pre-commit` ho
 
 - **`biome-check`** — Runs `bunx biome check --staged --no-errors-on-unmatched` in strict mode (formatting, linting, and import organization on staged files).
 - **`typecheck`** — Runs `bun run lint` (`tsc --noEmit`) whenever any `*.{ts,tsx}` files are staged.
+- **`docs-check`** — Runs `bun run check:docs` (`node scripts/check-egm-docs.js`) to validate EGM v0.2.0 documentation contracts on every commit.
 
 To run the same checks manually across the whole repository before committing:
 
 ```bash
 bunx biome check .
 bun run lint
+bun run check:docs
 ```
 
 ## Verification Commands (CI-Matched)

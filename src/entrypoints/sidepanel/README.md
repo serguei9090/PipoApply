@@ -39,7 +39,7 @@ Chrome Side Panel React application (`sidepanel.html`) with a two-tab `Autofill`
 - Sends runtime messages (`SCAN_FRAME`, `FILL_FRAME`, `CANCEL_FILL`, `UNDO_LAST_FILL`, `FOCUS_FIELD`, `CONFIRM_FIELD_REVIEW`, `ASK_AI_DRAFT`, `FILL_SINGLE_FIELD`, `READ_FIELD_VALUE`, `SAVE_DICTIONARY_ENTRY`, `LOG_APPLICATION` — including `Save JD` archiving with `jobDescription` and `matchScore` — `UPDATE_APPLICATION_STATUS`, `REGISTER_CUSTOM_ORIGIN_SCRIPT`) to the background service worker.
 - Reads/writes `localStore` (profile active variant, theme settings) and opens dashboard or GitHub issue tabs (`Report broken form`) via `chrome.tabs.create` (with clipboard fallback for diagnostic text).
 - Requests optional host permissions via `chrome.permissions.request`.
-- Mutates document theme attributes via `applyDocumentTheme` and mounts a React root into `#root` in `main.tsx`.
+- Mutates document theme attributes via `applyDocumentTheme`, subscribes to live OS theme changes via `subscribeToSystemTheme` when `settings.theme === "system"`, and mounts a React root into `#root` in `main.tsx`.
 
 ## Verification
 
