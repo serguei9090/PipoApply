@@ -32,6 +32,7 @@ import {
 	runAggregatorRefresh,
 	shouldFetchSource,
 } from "../../src/features/aggregator/utils/jobPipeline";
+import { normalizeCanonicalUrl } from "../../src/features/history/utils/historyDedup";
 
 function mockJsonResponse(payload: unknown): Response {
 	return new Response(JSON.stringify(payload), {
@@ -441,6 +442,66 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 		expect(res.cache.jobs).toHaveLength(500);
 		expect(res.cache.sourceMeta["watchlist:greenhouse:benchco0"]?.itemCount).toBe(300);
 		expect(elapsedMs).toBeLessThan(1500);
+	});
+
+	test("filterDiscoveredJobs hides only appliedUrls when provided and falls back to historyUrls", () => {
+		const savedJob = DiscoveredJobSchema.parse({
+			jobKey: "saved-1",
+			title: "Saved Engineer",
+			company: "Acme",
+			location: "Remote",
+			remote: true,
+			url: "https://boards.greenhouse.io/acme/jobs/101?utm_source=feed",
+			source: "greenhouse",
+			atsPlatform: "greenhouse",
+		});
+		const appliedJob = DiscoveredJobSchema.parse({
+			jobKey: "applied-2",
+			title: "Applied Engineer",
+			company: "Beta",
+			location: "Remote",
+			remote: true,
+			url: "https://boards.greenhouse.io/beta/jobs/202",
+			source: "greenhouse",
+			atsPlatform: "greenhouse",
+		});
+		const freshJob = DiscoveredJobSchema.parse({
+			jobKey: "fresh-3",
+			title: "Fresh Engineer",
+			company: "Gamma",
+			location: "Remote",
+			remote: true,
+			url: "https://boards.greenhouse.io/gamma/jobs/303",
+			source: "greenhouse",
+			atsPlatform: "greenhouse",
+		});
+		const jobs = [savedJob, appliedJob, freshJob];
+		const savedCanonical = normalizeCanonicalUrl(savedJob.url);
+		const appliedCanonical = normalizeCanonicalUrl(appliedJob.url);
+		const allHistoryUrls = new Set([savedCanonical, appliedCanonical]);
+		const appliedOnlyUrls = new Set([appliedCanonical]);
+
+		// When appliedUrls is provided, saved bookmarks remain visible while applied jobs are hidden
+		const withAppliedUrls = filterDiscoveredJobs(jobs, null, {
+			hideApplied: true,
+			appliedUrls: appliedOnlyUrls,
+			historyUrls: allHistoryUrls,
+		});
+		expect(withAppliedUrls.map((j) => j.jobKey)).toEqual(["saved-1", "fresh-3"]);
+
+		// When appliedUrls is omitted, hideApplied falls back to historyUrls for backward compatibility
+		const withHistoryFallback = filterDiscoveredJobs(jobs, null, {
+			hideApplied: true,
+			historyUrls: allHistoryUrls,
+		});
+		expect(withHistoryFallback.map((j) => j.jobKey)).toEqual(["fresh-3"]);
+
+		// When hideApplied is false, all jobs remain visible
+		const withHideDisabled = filterDiscoveredJobs(jobs, null, {
+			hideApplied: false,
+			appliedUrls: appliedOnlyUrls,
+		});
+		expect(withHideDisabled.map((j) => j.jobKey)).toEqual(["saved-1", "applied-2", "fresh-3"]);
 	});
 });
 

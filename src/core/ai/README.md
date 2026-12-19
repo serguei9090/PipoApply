@@ -15,8 +15,10 @@ Barrel re-exports in `index.ts` expose all symbols from `jsonParser.ts`, `prompt
 - **Prompt Builders (`promptBuilders.ts`)**
   - `promptBuilders.ts:ParsedResumeOutputSchema` / `promptBuilders.ts:ParsedResumeOutput` — Zod schema and inferred type for structured resume extraction (`personal`, `experience`, `education`, `summary`, `skills`).
   - `promptBuilders.ts:FieldDraftParams` — Input contract for drafting open-ended application answers.
+  - `promptBuilders.ts:CoverLetterTone` / `promptBuilders.ts:CoverLetterParams` — Tone selector (`"balanced" | "concise"`) and input contract for cover letter generation.
   - `promptBuilders.ts:buildResumeParseMessages(rawText: string): ChatMessage[]` — Builds system/user messages for strict JSON resume parsing (truncating input to 40,000 chars).
   - `promptBuilders.ts:buildFieldDraftMessages(params: FieldDraftParams): ChatMessage[]` — Builds system/user messages for drafting concise application answers (truncating job descriptions to 8,000 chars and resume excerpts to 6,000 chars).
+  - `promptBuilders.ts:buildCoverLetterMessages(params: CoverLetterParams): ChatMessage[]` — Builds system/user messages for generating a tailored three-paragraph first-person cover letter from the sanitized candidate profile, active resume variant, company, role, and job description while strictly excluding `profile.eeo` and placeholder tokens.
 - **Provider Factory & Execution (`providerFactory.ts`)**
   - `providerFactory.ts:DEFAULT_AI_TIMEOUT_MS` — Default per-request HTTP timeout constant for AI provider calls.
   - `providerFactory.ts:AiErrorCode` / `providerFactory.ts:AiProviderError` — Structured error class with `code` (`PROVIDER_NOT_CONFIGURED`, `MISSING_API_KEY`, `OLLAMA_CORS_ERROR`, `HTTP_ERROR`, `NETWORK_ERROR`, `EMPTY_RESPONSE`, `INVALID_JSON`) and optional HTTP `status`.
