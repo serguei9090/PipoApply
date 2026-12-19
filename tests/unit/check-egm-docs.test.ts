@@ -298,4 +298,96 @@ describe("scripts/check-egm-docs.js", () => {
 			'src/README.md: stale sibling file reference "old.json"',
 		]);
 	});
+
+	test("enforces tests/ file coverage across unit, e2e (including helpers), and fixtures without recursive READMEs", () => {
+		const validRoot = createTempRepo({
+			"tests/README.md": validEgmReadme(
+				[
+					"- `alpha.test.ts`",
+					"- `helpers/extensionFixture.ts`",
+					"- `tier1.spec.ts`",
+					"- `greenhouse.html`",
+				].join("\n"),
+			),
+			"tests/unit/alpha.test.ts": "export const ok = true;\n",
+			"tests/e2e/helpers/extensionFixture.ts": "export const helper = true;\n",
+			"tests/e2e/tier1.spec.ts": "export const spec = true;\n",
+			"tests/fixtures/greenhouse.html": "<html></html>\n",
+		});
+
+		const validResult = validateEgmDocs(validRoot);
+		expect(validResult.checkedReadmes).toBe(1);
+		expect(validResult.errors).toEqual([]);
+
+		const missingRoot = createTempRepo({
+			"tests/README.md": validEgmReadme("- `alpha.test.ts` and `other-beta.test.ts`."),
+			"tests/unit/alpha.test.ts": "export const ok = true;\n",
+			"tests/unit/other-beta.test.ts": "export const ok2 = true;\n",
+			"tests/unit/beta.test.ts": "export const undocumented = true;\n",
+			"tests/e2e/helpers/extensionFixture.ts": "export const helper = true;\n",
+			"tests/e2e/tier1.spec.ts": "export const spec = true;\n",
+			"tests/fixtures/ashby.html": "<html></html>\n",
+		});
+
+		const missingResult = validateEgmDocs(missingRoot);
+		expect(missingResult.errors).toEqual([
+			'tests/README.md: missing test or fixture file "unit/beta.test.ts"',
+			'tests/README.md: missing test or fixture file "e2e/helpers/extensionFixture.ts"',
+			'tests/README.md: missing test or fixture file "e2e/tier1.spec.ts"',
+			'tests/README.md: missing test or fixture file "fixtures/ashby.html"',
+		]);
+	});
+
+	test("detects stale backticked test and fixture filenames in tests/README.md while ignoring fenced blocks, config files, and routes", () => {
+		const root = createTempRepo({
+			"tests/README.md": validEgmReadme(
+				[
+					"- `present.test.ts`, `helpers/presentHelper.ts`, `tier1.spec.ts`, and `ashby.html`.",
+					"- Stale refs: `deleted.test.ts`, `removed.spec.tsx`, `missing.html`, `helpers/oldHelper.ts`, `tests/unit/ghost.test.ts`.",
+					"- Ignored non-test tokens: `playwright.config.ts`, `bunfig.toml`, `tests/e2e/**`, `/workday-login.html`, `dist/manifest.json`, `test-results/e2e-summary.json`.",
+					"```bash",
+					"bun test `inCodeBlock.test.ts`",
+					"```",
+				].join("\n"),
+			),
+			"tests/unit/present.test.ts": "export const ok = true;\n",
+			"tests/e2e/helpers/presentHelper.ts": "export const helper = true;\n",
+			"tests/e2e/tier1.spec.ts": "export const spec = true;\n",
+			"tests/fixtures/ashby.html": "<html></html>\n",
+		});
+
+		const result = validateEgmDocs(root);
+		expect(result.errors).toEqual([
+			'tests/README.md: stale test or fixture file reference "deleted.test.ts"',
+			'tests/README.md: stale test or fixture file reference "removed.spec.tsx"',
+			'tests/README.md: stale test or fixture file reference "missing.html"',
+			'tests/README.md: stale test or fixture file reference "helpers/oldHelper.ts"',
+			'tests/README.md: stale test or fixture file reference "tests/unit/ghost.test.ts"',
+		]);
+	});
+
+	test("CLI rejects unknown flags starting with '-' and extra positional arguments with exit code 1", () => {
+		const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+		const longFlag = spawnSync(process.execPath, [validatorPath, "--invalid-flag"], {
+			cwd: repoRoot,
+			encoding: "utf8",
+		});
+		expect(longFlag.status).toBe(1);
+		expect(longFlag.stderr).toContain("Unknown flag: --invalid-flag");
+
+		const shortFlag = spawnSync(process.execPath, [validatorPath, "-x"], {
+			cwd: repoRoot,
+			encoding: "utf8",
+		});
+		expect(shortFlag.status).toBe(1);
+		expect(shortFlag.stderr).toContain("Unknown flag: -x");
+
+		const extraArg = spawnSync(process.execPath, [validatorPath, repoRoot, repoRoot], {
+			cwd: repoRoot,
+			encoding: "utf8",
+		});
+		expect(extraArg.status).toBe(1);
+		expect(extraArg.stderr).toContain("Unexpected extra argument:");
+	});
 });

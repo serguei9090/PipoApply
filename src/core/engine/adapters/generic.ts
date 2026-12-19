@@ -1,4 +1,4 @@
-import { getDefaultCanonicalAliases } from "./adapterUtils";
+import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
@@ -275,7 +275,7 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 			return null;
 		}
 		if (/\b(resume|cv|curriculum)\b/i.test(combined)) {
-			return "resumeFile";
+			return validateCanonicalKeyForField("resumeFile", field);
 		}
 		return null;
 	}
@@ -302,13 +302,19 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		}
 		for (const candidate of candidates) {
 			if (rule.pattern.test(candidate)) {
-				return rule.key;
+				const validated = validateCanonicalKeyForField(rule.key, field);
+				if (validated) return validated;
+				break;
 			}
 		}
 	}
 
-	if (field.kind === "email" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) return "email";
-	if (field.kind === "tel" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) return "phone";
+	if (field.kind === "email" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) {
+		return validateCanonicalKeyForField("email", field);
+	}
+	if (field.kind === "tel" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) {
+		return validateCanonicalKeyForField("phone", field);
+	}
 
 	return null;
 }

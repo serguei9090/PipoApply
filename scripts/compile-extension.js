@@ -14,6 +14,7 @@ try {
 		"background.js",
 		"content.js",
 		"pdf.worker.min.mjs",
+		"theme-init.js",
 		"sidepanel.html",
 		"dashboard.html",
 	];

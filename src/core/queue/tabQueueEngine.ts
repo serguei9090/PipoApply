@@ -1,4 +1,4 @@
-import { detectAtsPlatformFromUrl } from "../ats";
+import { detectAtsPlatformFromUrl, parseAtsUrl } from "../ats";
 import { type AtsPlatform, type QueueItem, type QueueState, QueueStateSchema } from "../schema";
 import { type LocalStore, localStore as defaultLocalStore } from "../storage/localStore";
 
@@ -27,6 +27,10 @@ export interface QueueChromeTabsApi {
 		active?: boolean;
 	}): Promise<{ id?: number; status?: string }>;
 	get?(tabId: number): Promise<{ id?: number; status?: string }>;
+	update?(
+		tabId: number,
+		updateProperties: { active?: boolean },
+	): Promise<{ id?: number; status?: string } | undefined>;
 	group(options: { groupId?: number; tabIds: number | [number, ...number[]] }): Promise<number>;
 }
 
@@ -86,7 +90,12 @@ export interface TabQueueEngine {
 	removeItem(itemId: string): Promise<QueueState>;
 	retryItem(itemId: string): Promise<QueueState>;
 	skipItem(itemId: string): Promise<QueueState>;
-	markItemSubmitted(tabIdOrItemId: number | string, matchUrl?: string): Promise<QueueState>;
+	openItemTab(itemId: string): Promise<QueueState>;
+	markItemSubmitted(
+		tabIdOrItemId: number | string,
+		matchUrl?: string,
+		matchJobKey?: string,
+	): Promise<QueueState>;
 	markTabFilling(tabIdOrItemId: number | string, metadata?: QueueTabMetadata): Promise<QueueState>;
 	markTabNeedsUserCheck(tabIdOrItemId: number | string, reason: string): Promise<QueueState>;
 	markTabFailed(tabIdOrItemId: number | string, reason: string): Promise<QueueState>;
@@ -99,6 +108,7 @@ function getDefaultChromeApi(): QueueChromeApi {
 		tabs: {
 			create: (props) => chrome.tabs.create(props),
 			get: (tabId) => chrome.tabs.get(tabId),
+			update: (tabId, props) => chrome.tabs.update(tabId, props),
 			group: (opts) => chrome.tabs.group(opts),
 		},
 		tabGroups: {
@@ -180,6 +190,17 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				? crypto.randomUUID()
 				: `q-${now()}-${Math.floor(random() * 1_000_000)}`);
 
+	let mutationChain: Promise<void> = Promise.resolve();
+
+	function enqueueMutation<T>(task: () => Promise<T>): Promise<T> {
+		const result = mutationChain.then(task, task);
+		mutationChain = result.then(
+			() => undefined,
+			() => undefined,
+		);
+		return result;
+	}
+
 	async function syncBadge(state: QueueState): Promise<void> {
 		const count = countNeedsUserCheck(state.items);
 		if (deps.onBadgeCountChange) {
@@ -244,15 +265,19 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		return updatedState;
 	}
 
-	async function openNextPendingItem(state: QueueState): Promise<QueueState> {
+	type OpenNextPhase1Result =
+		| { done: true; state: QueueState }
+		| { done: false; tabId: number | null; existingGroupId: number | null };
+
+	async function openNextPendingItemPhase1(state: QueueState): Promise<OpenNextPhase1Result> {
 		const nextPendingIdx = state.items.findIndex((item) => item.status === "pending");
 		if (nextPendingIdx === -1) {
-			return completeEmptyPendingQueue(state);
+			return { done: true, state: await completeEmptyPendingQueue(state) };
 		}
 
 		const targetItem = state.items[nextPendingIdx];
 		if (!targetItem) {
-			return state;
+			return { done: true, state };
 		}
 
 		let createdTab: { id?: number };
@@ -277,7 +302,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				activeIndex: nextPendingIdx,
 				nextRunAt: null,
 			};
-			return scheduleNextPending(failedState);
+			return { done: true, state: await scheduleNextPending(failedState) };
 		}
 		const tabId = typeof createdTab.id === "number" ? createdTab.id : null;
 
@@ -304,8 +329,14 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		// Persist tabId and "opening" status immediately before grouping so early
 		// tabs.onUpdated("complete") events are never dropped while tabs.group awaits.
 		await store.setQueueState(openingState);
+		return { done: false, tabId, existingGroupId: state.groupId };
+	}
 
-		let groupId = state.groupId;
+	async function finalizeOpenedTabGrouping(
+		tabId: number | null,
+		existingGroupId: number | null,
+	): Promise<QueueState> {
+		let groupId = existingGroupId;
 		if (tabId !== null) {
 			if (groupId !== null) {
 				try {
@@ -318,14 +349,16 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 			}
 		}
 
-		const latestState = await store.getQueueState();
-		const finalState: QueueState =
-			groupId !== latestState.groupId ? { ...latestState, groupId } : latestState;
-		if (groupId !== latestState.groupId) {
-			await store.setQueueState(finalState);
-		}
-		await syncBadge(finalState);
-		return finalState;
+		return enqueueMutation(async () => {
+			const latestState = await store.getQueueState();
+			const shouldUpdateGroup = latestState.items.length > 0 && groupId !== latestState.groupId;
+			const finalState: QueueState = shouldUpdateGroup ? { ...latestState, groupId } : latestState;
+			if (shouldUpdateGroup) {
+				await store.setQueueState(finalState);
+			}
+			await syncBadge(finalState);
+			return finalState;
+		});
 	}
 
 	async function getState(): Promise<QueueState> {
@@ -333,194 +366,256 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 	}
 
 	async function addUrls(inputs: Array<string | QueueUrlInput>): Promise<QueueState> {
-		const state = await store.getQueueState();
-		const existingCanonical = new Set(
-			state.items.map((item) => item.canonicalUrl || canonicalizeQueueUrl(item.url)),
-		);
-		const timestamp = new Date(now()).toISOString();
-		const newItems: QueueItem[] = [];
+		return enqueueMutation(async () => {
+			const state = await store.getQueueState();
+			const existingCanonical = new Set(
+				state.items.map((item) => item.canonicalUrl || canonicalizeQueueUrl(item.url)),
+			);
+			const timestamp = new Date(now()).toISOString();
+			const newItems: QueueItem[] = [];
 
-		for (const input of inputs) {
-			const rawUrl = typeof input === "string" ? input : input.url;
-			const canonicalUrl = canonicalizeQueueUrl(rawUrl);
-			if (!canonicalUrl || existingCanonical.has(canonicalUrl)) {
-				continue;
+			for (const input of inputs) {
+				const rawUrl = typeof input === "string" ? input : input.url;
+				const canonicalUrl = canonicalizeQueueUrl(rawUrl);
+				if (!canonicalUrl || existingCanonical.has(canonicalUrl)) {
+					continue;
+				}
+				existingCanonical.add(canonicalUrl);
+
+				newItems.push({
+					id: idGenerator(),
+					url: rawUrl.trim(),
+					canonicalUrl,
+					company: typeof input === "string" ? "" : (input.company ?? ""),
+					role: typeof input === "string" ? "" : (input.role ?? ""),
+					atsPlatform:
+						typeof input === "string"
+							? detectAtsPlatformFromUrl(canonicalUrl)
+							: (input.atsPlatform ?? detectAtsPlatformFromUrl(canonicalUrl)),
+					tabId: null,
+					status: "pending",
+					reason: "",
+					updatedAt: timestamp,
+				});
 			}
-			existingCanonical.add(canonicalUrl);
 
-			newItems.push({
-				id: idGenerator(),
-				url: rawUrl.trim(),
-				canonicalUrl,
-				company: typeof input === "string" ? "" : (input.company ?? ""),
-				role: typeof input === "string" ? "" : (input.role ?? ""),
-				atsPlatform:
-					typeof input === "string"
-						? detectAtsPlatformFromUrl(canonicalUrl)
-						: (input.atsPlatform ?? detectAtsPlatformFromUrl(canonicalUrl)),
-				tabId: null,
-				status: "pending",
-				reason: "",
-				updatedAt: timestamp,
-			});
-		}
+			if (newItems.length === 0) {
+				return state;
+			}
 
-		if (newItems.length === 0) {
-			return state;
-		}
-
-		const nextStatus = state.status === "completed" ? "idle" : state.status;
-		const nextState: QueueState = {
-			...state,
-			items: [...state.items, ...newItems],
-			status: nextStatus,
-		};
-		await store.setQueueState(nextState);
-		return nextState;
+			const nextStatus = state.status === "completed" ? "idle" : state.status;
+			const nextState: QueueState = {
+				...state,
+				items: [...state.items, ...newItems],
+				status: nextStatus,
+			};
+			await store.setQueueState(nextState);
+			return nextState;
+		});
 	}
 
 	async function startQueue(): Promise<QueueState> {
-		const state = await store.getQueueState();
-		const hasPending = state.items.some((item) => item.status === "pending");
-		if (!hasPending) {
-			const finalState: QueueState = {
-				...state,
-				status: state.items.length > 0 ? "completed" : "idle",
-				nextRunAt: null,
-			};
-			await store.setQueueState(finalState);
-			await syncBadge(finalState);
-			return finalState;
-		}
+		const phase1 = await enqueueMutation(async (): Promise<OpenNextPhase1Result> => {
+			const state = await store.getQueueState();
+			const hasPending = state.items.some((item) => item.status === "pending");
+			if (!hasPending) {
+				const finalState: QueueState = {
+					...state,
+					status: state.items.length > 0 ? "completed" : "idle",
+					nextRunAt: null,
+				};
+				await store.setQueueState(finalState);
+				await syncBadge(finalState);
+				return { done: true, state: finalState };
+			}
 
-		const runningState: QueueState = {
-			...state,
-			status: "running",
-		};
-		await store.setQueueState(runningState);
-		return openNextPendingItem(runningState);
-	}
-
-	async function pauseQueue(): Promise<QueueState> {
-		const state = await store.getQueueState();
-		await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
-		const pausedState: QueueState = {
-			...state,
-			status: state.status === "running" ? "paused" : state.status,
-			nextRunAt: null,
-		};
-		await store.setQueueState(pausedState);
-		return pausedState;
-	}
-
-	async function resumeQueue(): Promise<QueueState> {
-		const state = await store.getQueueState();
-		if (state.status !== "paused") {
-			return state;
-		}
-
-		const hasInFlight = state.items.some((item) => isInFlightStatus(item.status));
-		if (hasInFlight) {
 			const runningState: QueueState = {
 				...state,
 				status: "running",
 			};
 			await store.setQueueState(runningState);
-			return runningState;
-		}
+			return openNextPendingItemPhase1(runningState);
+		});
 
-		return scheduleNextPending({
-			...state,
-			status: "running",
+		if (phase1.done) {
+			return phase1.state;
+		}
+		return finalizeOpenedTabGrouping(phase1.tabId, phase1.existingGroupId);
+	}
+
+	async function pauseQueue(): Promise<QueueState> {
+		return enqueueMutation(async () => {
+			const state = await store.getQueueState();
+			await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+			const pausedState: QueueState = {
+				...state,
+				status: state.status === "running" ? "paused" : state.status,
+				nextRunAt: null,
+			};
+			await store.setQueueState(pausedState);
+			return pausedState;
+		});
+	}
+
+	async function resumeQueue(): Promise<QueueState> {
+		return enqueueMutation(async () => {
+			const state = await store.getQueueState();
+			if (state.status !== "paused") {
+				return state;
+			}
+
+			const hasInFlight = state.items.some((item) => isInFlightStatus(item.status));
+			if (hasInFlight) {
+				const runningState: QueueState = {
+					...state,
+					status: "running",
+				};
+				await store.setQueueState(runningState);
+				return runningState;
+			}
+
+			return scheduleNextPending({
+				...state,
+				status: "running",
+			});
 		});
 	}
 
 	async function clearQueue(): Promise<QueueState> {
-		await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
-		const emptyState = QueueStateSchema.parse({});
-		await store.setQueueState(emptyState);
-		await syncBadge(emptyState);
-		return emptyState;
+		return enqueueMutation(async () => {
+			await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+			const emptyState = QueueStateSchema.parse({});
+			await store.setQueueState(emptyState);
+			await syncBadge(emptyState);
+			return emptyState;
+		});
 	}
 
 	async function removeItem(itemId: string): Promise<QueueState> {
-		const state = await store.getQueueState();
-		const idx = state.items.findIndex((item) => item.id === itemId);
-		if (idx === -1) {
-			return state;
-		}
+		return enqueueMutation(async () => {
+			const state = await store.getQueueState();
+			const idx = state.items.findIndex((item) => item.id === itemId);
+			if (idx === -1) {
+				return state;
+			}
 
-		const removedItem = state.items[idx];
-		const remainingItems = state.items.filter((item) => item.id !== itemId);
+			const removedItem = state.items[idx];
+			const remainingItems = state.items.filter((item) => item.id !== itemId);
 
-		if (remainingItems.length === 0) {
-			await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
-			const idleState: QueueState = {
+			if (remainingItems.length === 0) {
+				await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+				const idleState: QueueState = {
+					...state,
+					items: [],
+					activeIndex: 0,
+					status: "idle",
+					nextRunAt: null,
+				};
+				await store.setQueueState(idleState);
+				await syncBadge(idleState);
+				return idleState;
+			}
+
+			const nextActiveIndex = Math.max(0, Math.min(state.activeIndex, remainingItems.length - 1));
+			const updatedState: QueueState = {
 				...state,
-				items: [],
-				activeIndex: 0,
-				status: "idle",
-				nextRunAt: null,
+				items: remainingItems,
+				activeIndex: nextActiveIndex,
 			};
-			await store.setQueueState(idleState);
-			await syncBadge(idleState);
-			return idleState;
-		}
 
-		const nextActiveIndex = Math.max(0, Math.min(state.activeIndex, remainingItems.length - 1));
-		const updatedState: QueueState = {
-			...state,
-			items: remainingItems,
-			activeIndex: nextActiveIndex,
-		};
+			const wasInFlight = isInFlightStatus(removedItem?.status);
+			if (wasInFlight && updatedState.status === "running") {
+				return scheduleNextPending(updatedState);
+			}
 
-		const wasInFlight = isInFlightStatus(removedItem?.status);
-		if (wasInFlight && updatedState.status === "running") {
-			return scheduleNextPending(updatedState);
-		}
+			await store.setQueueState(updatedState);
+			await syncBadge(updatedState);
+			return updatedState;
+		});
+	}
 
-		await store.setQueueState(updatedState);
-		await syncBadge(updatedState);
-		return updatedState;
+	async function openItemTab(itemId: string): Promise<QueueState> {
+		return enqueueMutation(async () => {
+			const state = await store.getQueueState();
+			const idx = state.items.findIndex((item) => item.id === itemId);
+			if (idx === -1) {
+				return state;
+			}
+
+			const target = state.items[idx];
+			if (!target) {
+				return state;
+			}
+
+			if (target.tabId !== null && chromeApi.tabs.update) {
+				try {
+					await chromeApi.tabs.update(target.tabId, { active: true });
+					return state;
+				} catch {
+					// Tab was closed; fall through to create a fresh active tab and rebind tabId.
+				}
+			}
+
+			const createdTab = await chromeApi.tabs.create({ url: target.url, active: true });
+			const newTabId = typeof createdTab.id === "number" ? createdTab.id : null;
+			const timestamp = new Date(now()).toISOString();
+			const updatedItems = state.items.map((item, i) =>
+				i === idx
+					? {
+							...item,
+							tabId: newTabId,
+							updatedAt: timestamp,
+						}
+					: item,
+			);
+			const updatedState: QueueState = {
+				...state,
+				items: updatedItems,
+			};
+			await store.setQueueState(updatedState);
+			return updatedState;
+		});
 	}
 
 	async function transitionQueueItem(options: TransitionQueueItemOptions): Promise<QueueState> {
-		const state = await store.getQueueState();
-		const idx = options.resolveIndex(state.items);
-		if (idx === -1) {
-			return state;
-		}
+		return enqueueMutation(async () => {
+			const state = await store.getQueueState();
+			const idx = options.resolveIndex(state.items);
+			if (idx === -1) {
+				return state;
+			}
 
-		const target = state.items[idx];
-		if (!target || (options.canTransition && !options.canTransition(target))) {
-			return state;
-		}
+			const target = state.items[idx];
+			if (!target || (options.canTransition && !options.canTransition(target))) {
+				return state;
+			}
 
-		const timestamp = new Date(now()).toISOString();
-		const updatedItems = state.items.map((item, i) =>
-			i === idx ? options.updateItem(item, timestamp) : item,
-		);
+			const timestamp = new Date(now()).toISOString();
+			const updatedItems = state.items.map((item, i) =>
+				i === idx ? options.updateItem(item, timestamp) : item,
+			);
 
-		const updatedState: QueueState = options.nextQueueStatus
-			? {
-					...state,
-					items: updatedItems,
-					status: options.nextQueueStatus(state),
-				}
-			: {
-					...state,
-					items: updatedItems,
-				};
+			const updatedState: QueueState = options.nextQueueStatus
+				? {
+						...state,
+						items: updatedItems,
+						status: options.nextQueueStatus(state),
+					}
+				: {
+						...state,
+						items: updatedItems,
+					};
 
-		if (options.shouldScheduleNext?.({ target, updatedState })) {
-			return scheduleNextPending(updatedState);
-		}
+			if (options.shouldScheduleNext?.({ target, updatedState })) {
+				return scheduleNextPending(updatedState);
+			}
 
-		await store.setQueueState(updatedState);
-		if (options.shouldSyncBadge !== false) {
-			await syncBadge(updatedState);
-		}
-		return updatedState;
+			await store.setQueueState(updatedState);
+			if (options.shouldSyncBadge !== false) {
+				await syncBadge(updatedState);
+			}
+			return updatedState;
+		});
 	}
 
 	async function retryItem(itemId: string): Promise<QueueState> {
@@ -566,6 +661,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 	async function markItemSubmitted(
 		tabIdOrItemId: number | string,
 		matchUrl?: string,
+		matchJobKey?: string,
 	): Promise<QueueState> {
 		return transitionQueueItem({
 			resolveIndex: (items) => {
@@ -573,6 +669,25 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 					typeof tabIdOrItemId === "number" || tabIdOrItemId.length > 0
 						? findItemIndex(items, tabIdOrItemId)
 						: -1;
+
+				if (idx === -1) {
+					const targetJobKeys = new Set<string>();
+					if (matchJobKey?.trim()) {
+						targetJobKeys.add(matchJobKey.trim());
+					}
+					if (matchUrl) {
+						const extractedJobKey = parseAtsUrl(matchUrl).jobKey.trim();
+						if (extractedJobKey) {
+							targetJobKeys.add(extractedJobKey);
+						}
+					}
+					if (targetJobKeys.size > 0) {
+						idx = items.findIndex((item) => {
+							const itemJobKey = parseAtsUrl(item.canonicalUrl || item.url).jobKey.trim();
+							return Boolean(itemJobKey) && targetJobKeys.has(itemJobKey);
+						});
+					}
+				}
 
 				if (idx === -1 && matchUrl) {
 					const canonicalTarget = canonicalizeQueueUrl(matchUrl);
@@ -672,11 +787,17 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 	}
 
 	async function processNextAlarm(): Promise<QueueState> {
-		const state = await store.getQueueState();
-		if (state.status !== "running") {
-			return state;
+		const phase1 = await enqueueMutation(async (): Promise<OpenNextPhase1Result> => {
+			const state = await store.getQueueState();
+			if (state.status !== "running") {
+				return { done: true, state };
+			}
+			return openNextPendingItemPhase1(state);
+		});
+		if (phase1.done) {
+			return phase1.state;
 		}
-		return openNextPendingItem(state);
+		return finalizeOpenedTabGrouping(phase1.tabId, phase1.existingGroupId);
 	}
 
 	return {
@@ -689,6 +810,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		removeItem,
 		retryItem,
 		skipItem,
+		openItemTab,
 		markItemSubmitted,
 		markTabFilling,
 		markTabNeedsUserCheck,

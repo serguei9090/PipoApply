@@ -1,4 +1,5 @@
 import { Bookmark, ExternalLink, RotateCcw, Send, X } from "lucide-react";
+import { getMatchBadgeVariant } from "../../../components/common";
 import { Badge, Button, Card } from "../../../components/ui";
 import type { DiscoveredJob } from "../../../core/schema";
 
@@ -13,13 +14,6 @@ export interface JobInspectorPaneProps {
 	onDismiss: (job: DiscoveredJob) => void;
 	onRestore: (job: DiscoveredJob) => void;
 	onCloseMobile?: () => void;
-}
-
-function getScoreVariant(score: number | null): "success" | "warning" | "neutral" {
-	if (score === null) return "neutral";
-	if (score >= 70) return "success";
-	if (score >= 40) return "warning";
-	return "neutral";
 }
 
 function splitPlainTextParagraphs(text: string): string[] {
@@ -53,7 +47,7 @@ export function JobInspectorPane({
 			<div className="flex flex-col gap-4 border-b border-border pb-4 sm:flex-row sm:items-start sm:justify-between">
 				<div className="min-w-0 space-y-1.5">
 					<div className="flex flex-wrap items-center gap-1.5">
-						<Badge variant={getScoreVariant(job.matchScore)}>
+						<Badge variant={getMatchBadgeVariant(job.matchScore)}>
 							{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
 						</Badge>
 						<Badge variant="neutral">{job.source.toUpperCase()}</Badge>
