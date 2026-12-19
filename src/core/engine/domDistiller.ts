@@ -935,6 +935,82 @@ function readRadioGroupValueInternal(
 	return checked.value.trim();
 }
 
+const ATTACHMENT_CONTAINER_SELECTOR =
+	'.field, [class*="file"], [class*="upload"], [class*="attachment"], fieldset, .application-field';
+
+const ATTACHMENT_CHIP_SELECTOR = [
+	'[data-testid*="file" i]',
+	'[data-testid*="attachment" i]',
+	'[data-automation-id*="file" i]',
+	'[data-automation-id*="attachment" i]',
+	'[class*="file-name" i]',
+	'[class*="filename" i]',
+	'[class*="fileName"]',
+	'[class*="attachment-name" i]',
+	'[class*="attached-file" i]',
+	'[class*="uploaded-file" i]',
+	'[class*="file-chip" i]',
+	'[class*="attachment-chip" i]',
+	".attachment",
+	".file-item",
+].join(", ");
+
+const ATTACHMENT_CHIP_IGNORE_SELECTOR =
+	'input, label, [class*="help" i], [class*="hint" i], [class*="description" i], [class*="instruction" i]';
+
+const HELPER_TEXT_HINT_RE = /\b(?:upload|attach|example|e\.g\.|max|accept|format|allowed)\b/i;
+const ATTACHMENT_FILENAME_EXT_RE = /\.(?:pdf|docx?|txt|rtf)\b/i;
+
+export function findAttachmentContainer(el: Element): Element | null {
+	return el.closest(ATTACHMENT_CONTAINER_SELECTOR) ?? el.parentElement;
+}
+
+export function getExplicitAttachmentChipNames(container: Element): string[] {
+	const names: string[] = [];
+	for (const chip of Array.from(
+		container.querySelectorAll<HTMLElement>(ATTACHMENT_CHIP_SELECTOR),
+	)) {
+		if (chip.matches(ATTACHMENT_CHIP_IGNORE_SELECTOR)) {
+			continue;
+		}
+		const dataName = chip.getAttribute("data-filename")?.trim().toLowerCase();
+		if (dataName) {
+			names.push(dataName);
+		}
+		const text = (chip.textContent ?? "").trim().toLowerCase();
+		if (text && text.length <= 160 && !HELPER_TEXT_HINT_RE.test(text)) {
+			names.push(text);
+		}
+	}
+	return names;
+}
+
+function readAttachmentChipFileName(el: Element): string {
+	const container = findAttachmentContainer(el);
+	if (!container) return "";
+	for (const chip of Array.from(
+		container.querySelectorAll<HTMLElement>(ATTACHMENT_CHIP_SELECTOR),
+	)) {
+		if (chip.matches(ATTACHMENT_CHIP_IGNORE_SELECTOR)) {
+			continue;
+		}
+		const dataName = chip.getAttribute("data-filename")?.trim();
+		if (dataName) {
+			return dataName;
+		}
+		const text = (chip.textContent ?? "").trim();
+		if (
+			text &&
+			text.length <= 160 &&
+			!HELPER_TEXT_HINT_RE.test(text) &&
+			ATTACHMENT_FILENAME_EXT_RE.test(text)
+		) {
+			return text;
+		}
+	}
+	return "";
+}
+
 export function readRadioGroupValue(el: Element, doc: Document | null = el.ownerDocument): string {
 	return readRadioGroupValueInternal(el, doc);
 }
@@ -989,7 +1065,11 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 
 	if (kind === "file" || (!kind && inputType === "file")) {
 		const files = (el as HTMLInputElement).files;
-		return files && files.length > 0 ? (files[0]?.name ?? "") : "";
+		const inputFileName = files && files.length > 0 ? (files[0]?.name ?? "") : "";
+		if (inputFileName) {
+			return inputFileName;
+		}
+		return readAttachmentChipFileName(el);
 	}
 
 	if (kind === "select" || (!kind && tag === "select")) {

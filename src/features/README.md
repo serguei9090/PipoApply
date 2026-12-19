@@ -10,10 +10,10 @@ Colocated domain feature modules powering the PipoApply Dashboard and Side Panel
 - `history/README.md` (`history/components/HistoryView.tsx:HistoryView`, `DuplicateWarningBanner.tsx:DuplicateWarningBanner`, `history/utils/historyDedup.ts:findDuplicateApplication`) — Application history table and 3-tier URL/job-key/role duplicate detection.
 - `onboarding/README.md` (`onboarding/components/OnboardingWizard.tsx:OnboardingWizard`, `onboarding/components/ProfileStrengthCard.tsx:ProfileStrengthCard`) — 3-step first-run onboarding wizard and Profile Strength readiness card.
 - `permissions/README.md` (`permissions/components/AllowedSitesView.tsx:AllowedSitesView`) — Built-in ATS host display and custom Chrome host-permission revocation.
-- `profile/README.md` (`profile/components/ProfileForm.tsx:ProfileForm`, `ExperienceList.tsx:ExperienceList`, `EducationList.tsx:EducationList`, `EeoSection.tsx:EeoSection`) — Master Candidate Profile editor with dirty-state tracking and local-only EEO fields.
+- `profile/README.md` (`profile/components/ProfileForm.tsx:ProfileForm`, `ExperienceList.tsx:ExperienceList`, `EducationList.tsx:EducationList`, `EeoSection.tsx:EeoSection`, `profile/utils/linkedinImport.ts`) — Master Candidate Profile editor with LinkedIn PDF/ZIP import, dirty-state tracking, and local-only EEO fields.
 - `queue/README.md` (`queue/components/index.ts:TabQueueView`) — Batch job URL ingestion and sequential tab-queue controls.
-- `settings/README.md` (`settings/components/SettingsView.tsx:SettingsView`, `JsonBackupPanel.tsx:JsonBackupPanel`) — Theme/behavior settings, non-secret JSON backup export/import, and local data wipe.
-- `vault/README.md` (`vault/components/ResumeVaultView.tsx:ResumeVaultView`, `ProfileDiffModal.tsx:ProfileDiffView`, `vault/utils/pdfParser.ts:parsePdfResume`, `markdownParser.ts:parseMarkdownResume`, `profileDiff.ts:computeProfileDiff`) — Resume Vault PDF/Markdown ingestion, IndexedDB blob storage, and interactive Master Profile diffing.
+- `settings/README.md` (`settings/components/SettingsView.tsx:SettingsView`, `JsonBackupPanel.tsx:JsonBackupPanel`, `settings/components/AggregatorKeysPanel.tsx`, `settings/components/QuarantineRecovery.tsx`) — Theme/behavior settings, aggregator API keys, quarantine recovery, non-secret JSON backup export/import, and local data wipe.
+- `vault/README.md` (`vault/components/ResumeVaultView.tsx:ResumeVaultView`, `ProfileDiffModal.tsx:ProfileDiffView`, `vault/utils/pdfParser.ts:parsePdfResume`, `vault/utils/docxParser.ts`, `vault/utils/zipReader.ts`, `vault/utils/resumeImport.ts`, `markdownParser.ts:parseMarkdownResume`, `profileDiff.ts:computeProfileDiff`) — Resume Vault PDF/DOCX/Markdown ingestion, IndexedDB blob storage, and interactive Master Profile diffing.
 
 ## Invariants
 - All candidate data, EEO disclosures, API keys, and resume PDFs remain strictly local (`chrome.storage.local` via `localStore` and IndexedDB via `blobVault`).
@@ -23,7 +23,7 @@ Colocated domain feature modules powering the PipoApply Dashboard and Side Panel
 
 ## Side Effects
 - Reads and writes extension state via `localStore` and `blobVault`.
-- Communicates with the background service worker via `chrome.runtime.sendMessage` (`TEST_AI_CONNECTION`, `QUEUE_*`, `PARSE_RESUME_AI`).
+- Communicates with the background service worker via `chrome.runtime.sendMessage` (`TEST_AI_CONNECTION`, `QUEUE_*`, `PARSE_RESUME_AI`, `AGGREGATOR_REFRESH`, `LOG_APPLICATION`, `UNREGISTER_CUSTOM_ORIGIN_SCRIPT`).
 - Interacts with browser APIs (`chrome.permissions`, `chrome.tabs`, `navigator.clipboard`, `URL.createObjectURL`, and document theme attributes).
 
 ## Verification

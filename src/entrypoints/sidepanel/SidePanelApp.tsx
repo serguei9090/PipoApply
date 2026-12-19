@@ -41,14 +41,17 @@ import {
 	Toast,
 	type ToastVariant,
 } from "../../components/ui";
+import type { CoverLetterTone } from "../../core/ai";
 import {
 	type MatchScoreBand,
+	type ResumeFilePayload,
 	type ResumeMatchResult,
 	getAttentionSummary,
 	isMissingRequiredField,
 	scoreResumeAgainstJd,
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
+import { mergeGateStates } from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
 import type {
@@ -68,6 +71,7 @@ import {
 	normalizeCanonicalUrl,
 } from "../../features/history/utils/historyDedup";
 import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
+import { CoverLetterCard } from "./CoverLetterCard";
 import { FieldAssistantCard } from "./FieldAssistantCard";
 import { GateAlertBanner } from "./GateAlertBanner";
 import { ProfileQuickCopyCard } from "./ProfileQuickCopyCard";
@@ -124,6 +128,15 @@ export function mergePushedScanResult(params: {
 			: incoming.role;
 	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
 	const jobDescription = incoming.jobDescription || currentScan?.jobDescription || "";
+	const mergedGate =
+		currentScan && resolvedFrameId !== 0
+			? mergeGateStates(incoming, currentScan)
+			: {
+					hasCaptcha: incoming.hasCaptcha,
+					hasLoginWall: incoming.hasLoginWall,
+					gateSeverity: incoming.gateSeverity,
+					gateReasons: incoming.gateReasons,
+				};
 
 	return {
 		...incoming,
@@ -132,6 +145,10 @@ export function mergePushedScanResult(params: {
 		role,
 		jobKey,
 		jobDescription,
+		hasCaptcha: mergedGate.hasCaptcha,
+		hasLoginWall: mergedGate.hasLoginWall,
+		gateSeverity: mergedGate.gateSeverity,
+		gateReasons: mergedGate.gateReasons,
 		fields: stampedFields,
 	};
 }
@@ -696,7 +713,12 @@ export function SidePanelApp() {
 		);
 	}, [activeVariant, matchByVariantId, scan?.jobDescription]);
 
-	const isJobSaved = Boolean(duplicate.matchedEntry);
+	const matchedEntryStatus = duplicate.matchedEntry?.status ?? null;
+	const isJobBookmarked = matchedEntryStatus === "saved";
+	const isJobTracked = matchedEntryStatus !== null;
+	const matchedStatusLabel = matchedEntryStatus
+		? matchedEntryStatus.charAt(0).toUpperCase() + matchedEntryStatus.slice(1)
+		: null;
 
 	const readiness = useMemo(
 		() =>
@@ -1079,6 +1101,164 @@ export function SidePanelApp() {
 		}
 	};
 
+	const detectedCoverLetterFileField = useMemo(() => {
+		const fields = scan?.fields ?? [];
+		return (
+			fields.find(
+				(f) =>
+					f.kind === "file" &&
+					/\bcover\s*letter\b/i.test(`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`),
+			) ?? null
+		);
+	}, [scan?.fields]);
+
+	const detectedCoverLetterTextField = useMemo(() => {
+		const fields = scan?.fields ?? [];
+		return (
+			fields.find(
+				(f) =>
+					(f.kind === "textarea" || f.kind === "text") &&
+					/\bcover\s*letter\b/i.test(`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`),
+			) ?? null
+		);
+	}, [scan?.fields]);
+
+	const isAiConfigured = useMemo(() => {
+		if (!settings || settings.aiProvider === "none") return false;
+		const provider = settings.aiProvider;
+		if (provider === "ollama" || provider === "openai-compat") {
+			return true;
+		}
+		return Boolean(settings.apiKeys[provider]?.trim());
+	}, [settings]);
+
+	const handleGenerateCoverLetter = async (
+		tone: CoverLetterTone,
+	): Promise<{ ok: boolean; text?: string; error?: string; code?: string }> => {
+		if (typeof chrome === "undefined") {
+			return { ok: false, error: "Extension messaging unavailable." };
+		}
+		const targetTabId = tabId;
+		try {
+			const res = (await chrome.runtime.sendMessage({
+				type: "ASK_AI_COVER_LETTER",
+				company: scan?.company ?? "",
+				role: scan?.role ?? "",
+				jobDescription: scan?.jobDescription ?? "",
+				tone,
+				variantId: activeVariant?.id ?? null,
+			})) as { ok?: boolean; text?: string; error?: string; code?: string } | undefined;
+
+			if (!res?.ok || !res.text) {
+				const errMsg = res?.error ?? "AI cover letter generation failed.";
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({ message: errMsg, variant: "danger" });
+				}
+				return { ok: false, error: errMsg, code: res?.code };
+			}
+			return { ok: true, text: res.text };
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "AI cover letter generation failed.";
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({ message: msg, variant: "danger" });
+			}
+			return { ok: false, error: msg };
+		}
+	};
+
+	const handleAttachCoverLetterPdf = async (
+		payload: ResumeFilePayload,
+		targetField?: DetectedField | null,
+	): Promise<{ ok: boolean; error?: string }> => {
+		if (!tabId || typeof chrome === "undefined") {
+			return { ok: false, error: "No active tab." };
+		}
+		const targetTabId = tabId;
+		try {
+			const res = (await chrome.runtime.sendMessage({
+				type: "ATTACH_GENERATED_FILE",
+				tabId: targetTabId,
+				frameId: targetField?.frameId ?? scan?.frameId,
+				...(targetField?.fieldId ? { fieldId: targetField.fieldId } : {}),
+				...(targetField?.selector ? { selector: targetField.selector } : {}),
+				targetKind: "cover_letter",
+				fileName: payload.fileName,
+				mimeType: payload.mimeType,
+				base64Chunks: payload.base64Chunks,
+			})) as { ok?: boolean; fileName?: string; error?: string } | undefined;
+
+			if (res?.ok) {
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({
+						message: `Attached ${res.fileName ?? payload.fileName} to the cover letter field.`,
+						variant: "success",
+					});
+				}
+				return { ok: true };
+			}
+			const errMsg = res?.error ?? "No cover letter upload field detected on this page.";
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({ message: errMsg, variant: "info" });
+			}
+			return { ok: false, error: errMsg };
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Could not attach cover letter PDF.";
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({ message: msg, variant: "danger" });
+			}
+			return { ok: false, error: msg };
+		}
+	};
+
+	const handleFillCoverLetterTextBox = async (
+		text: string,
+		targetField?: DetectedField | null,
+	): Promise<{ ok: boolean; error?: string }> => {
+		if (!tabId || typeof chrome === "undefined") {
+			return { ok: false, error: "No active tab." };
+		}
+		const field = targetField ?? detectedCoverLetterTextField;
+		if (!field) {
+			const msg = "No cover letter text box detected on this page.";
+			setToast({ message: msg, variant: "info" });
+			return { ok: false, error: msg };
+		}
+		const targetTabId = tabId;
+		try {
+			const fillRes = (await chrome.runtime.sendMessage({
+				type: "FILL_SINGLE_FIELD",
+				tabId: targetTabId,
+				frameId: field.frameId ?? scan?.frameId,
+				fieldId: field.fieldId,
+				selector: field.selector,
+				value: text,
+				fillSource: "ai",
+				needsReview: true,
+			})) as { ok?: boolean } | undefined;
+
+			if (fillRes?.ok) {
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({
+						message: "Filled cover letter text box — review before submitting.",
+						variant: "success",
+					});
+				}
+				return { ok: true };
+			}
+			const errMsg = "Could not fill cover letter text box on this page.";
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({ message: errMsg, variant: "danger" });
+			}
+			return { ok: false, error: errMsg };
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Could not fill cover letter text box.";
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({ message: msg, variant: "danger" });
+			}
+			return { ok: false, error: msg };
+		}
+	};
+
 	const handleSaveFieldToDictionary = async (
 		field: DetectedField,
 	): Promise<{ ok: boolean; error?: string }> => {
@@ -1156,7 +1336,7 @@ export function SidePanelApp() {
 			return;
 		}
 		const jd = scan?.jobDescription?.trim() ?? "";
-		const wasAlreadySaved = isJobSaved;
+		const previousStatus = matchedEntryStatus;
 		setSavingJob(true);
 		try {
 			const response = (await chrome.runtime.sendMessage({
@@ -1176,7 +1356,12 @@ export function SidePanelApp() {
 			if (response?.ok) {
 				await loadStores();
 				setToast({
-					message: wasAlreadySaved ? "Saved job updated in History." : "Job saved to History.",
+					message:
+						previousStatus === null
+							? "Job saved to History."
+							: previousStatus === "saved"
+								? "Saved job updated in History."
+								: "Application details updated in History.",
 					variant: "success",
 				});
 				return;
@@ -1335,24 +1520,28 @@ export function SidePanelApp() {
 								</div>
 								<div className="flex items-center gap-1 shrink-0">
 									<Button
-										variant={isJobSaved ? "secondary" : "ghost"}
+										variant={isJobTracked ? "secondary" : "ghost"}
 										size="sm"
 										disabled={savingJob || !tabUrl || !isSupportedWebUrl(tabUrl)}
 										leftIcon={
-											isJobSaved ? (
+											isJobBookmarked ? (
 												<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
+											) : isJobTracked ? (
+												<CircleCheck className="h-3.5 w-3.5" />
 											) : (
 												<Bookmark className="h-3.5 w-3.5" />
 											)
 										}
 										onClick={() => void handleSaveJob()}
 										title={
-											isJobSaved
+											isJobBookmarked
 												? "Update this saved job in Application History"
-												: "Save this job to Application History"
+												: isJobTracked
+													? "Update application details in Application History"
+													: "Save this job to Application History"
 										}
 									>
-										{isJobSaved ? "Saved" : "Save Job"}
+										{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
 									</Button>
 									<Button
 										variant="ghost"
@@ -1603,6 +1792,36 @@ export function SidePanelApp() {
 								</div>
 							)}
 						</Card>
+
+						{profile && !emptyProfile ? (
+							<CoverLetterCard
+								key={`cover-letter:${fieldAssistantKey}`}
+								company={scan?.company}
+								role={scan?.role}
+								candidateName={
+									profile.personal.fullName ||
+									`${profile.personal.firstName} ${profile.personal.lastName}`.trim()
+								}
+								staticCoverLetterFileName={activeVariant?.coverLetterFileName ?? null}
+								aiConfigured={isAiConfigured}
+								hasActiveTab={Boolean(tabId)}
+								coverLetterFileField={detectedCoverLetterFileField}
+								coverLetterTextField={detectedCoverLetterTextField}
+								onGenerate={handleGenerateCoverLetter}
+								onAttachPdf={handleAttachCoverLetterPdf}
+								onFillTextBox={handleFillCoverLetterTextBox}
+								onOpenAiSettings={() => handleOpenDashboard("ai")}
+								onCopySuccess={() =>
+									setToast({ message: "Copied cover letter to clipboard.", variant: "success" })
+								}
+								onCopyError={() =>
+									setToast({ message: "Could not copy cover letter.", variant: "danger" })
+								}
+								onDownloadSuccess={(fileName) =>
+									setToast({ message: `Downloaded ${fileName}.`, variant: "success" })
+								}
+							/>
+						) : null}
 
 						<Button
 							variant="secondary"

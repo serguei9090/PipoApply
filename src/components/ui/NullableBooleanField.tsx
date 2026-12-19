@@ -68,7 +68,7 @@ export function NullableBooleanField({
 								selected
 									? opt.optionValue === null
 										? "bg-subtle text-ink"
-										: "bg-brand text-white"
+										: "bg-brand text-[var(--color-primary-text)]"
 									: "text-ink-secondary hover:bg-subtle hover:text-ink"
 							}`}
 						>
