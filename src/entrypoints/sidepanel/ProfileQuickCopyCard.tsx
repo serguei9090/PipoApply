@@ -250,7 +250,7 @@ export function ProfileQuickCopyCard({
 													className="!px-1.5 !py-1 shrink-0"
 												>
 													{isCopied ? (
-														<Check className="h-3.5 w-3.5 text-[var(--color-success)]" />
+														<Check className="h-3.5 w-3.5 text-ok" />
 													) : (
 														<Copy className="h-3.5 w-3.5" />
 													)}

@@ -1106,6 +1106,87 @@ describe("Workday step-change continuation guards", () => {
 			expect(controller.isActive()).toBe(false);
 		}
 	});
+
+	test("applies prepareContinuationRequest on Step 2+ to clear stale variantId without mutating the cached request", () => {
+		type ContinuationRequest = {
+			tabId: number;
+			frameId: number;
+			variantId: string | null;
+			overwriteExisting: boolean;
+		};
+		const controller = createStepContinuationController<ContinuationRequest>({
+			prepareContinuationRequest: (request) => ({
+				...request,
+				variantId: null,
+			}),
+		});
+		const step1Request: ContinuationRequest = {
+			tabId: 15,
+			frameId: 0,
+			variantId: "variant-step-1",
+			overwriteExisting: false,
+		};
+
+		controller.onFillComplete({
+			userInitiated: true,
+			request: step1Request,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "step-1|aid:firstName",
+			postSignature: "step-1|aid:firstName",
+		});
+
+		const step2Request = controller.shouldContinue({
+			currentSignature: "step-2|aid:resume",
+			fieldCount: 2,
+			isFilling: false,
+			hasCaptcha: false,
+		});
+		expect(step2Request).toEqual({
+			tabId: 15,
+			frameId: 0,
+			variantId: null,
+			overwriteExisting: false,
+		});
+		// Original Step 1 request object was not mutated
+		expect(step1Request.variantId).toBe("variant-step-1");
+
+		// Step 2 signature is deduplicated
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-2|aid:resume",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toBeNull();
+
+		// Step 3 also gets normalized variantId: null
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-3|aid:review",
+				fieldCount: 1,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toEqual({
+			tabId: 15,
+			frameId: 0,
+			variantId: null,
+			overwriteExisting: false,
+		});
+
+		// CAPTCHA still pauses continuation
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-4|aid:captcha",
+				fieldCount: 1,
+				isFilling: false,
+				hasCaptcha: true,
+			}),
+		).toBeNull();
+		expect(controller.isActive()).toBe(false);
+	});
 });
 
 describe("Workday DOM distillation & data-automation-id regressions", () => {
