@@ -356,6 +356,213 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 			root.unmount();
 		});
 	});
+
+	test("surfaces truncation and AI draft review reasons instead of 100% match or low confidence", async () => {
+		const { win, cleanup } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { createRoot } = await import("react-dom/client");
+		const container = win.document.createElement("div");
+		win.document.body.appendChild(container);
+		const root = createRoot(container as unknown as HTMLElement);
+
+		const fields: DetectedField[] = [
+			DetectedFieldSchema.parse({
+				fieldId: "f-bio",
+				label: "Short bio",
+				kind: "textarea",
+				required: false,
+				filled: true,
+				currentValue: "Staff engineer building...",
+				fillSource: "profile",
+				matchTier: null,
+				matchConfidence: 1.0,
+				needsReview: true,
+				reviewStatus: "pending",
+				attentionReason: "truncated",
+				selector: "#bio",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "f-ai",
+				label: "Why Acme?",
+				kind: "textarea",
+				required: true,
+				filled: true,
+				currentValue: "I admire Acme's engineering culture.",
+				fillSource: "ai",
+				matchTier: null,
+				matchConfidence: null,
+				needsReview: true,
+				reviewStatus: "pending",
+				attentionReason: "uncertain",
+				selector: "#why-acme",
+			}),
+		];
+
+		await act(async () => {
+			root.render(
+				<FieldAssistantCard
+					fields={fields}
+					company="Acme"
+					onFocusField={() => {}}
+					onConfirmField={() => {}}
+					onAskPipo={async () => ({ ok: true })}
+					onSaveField={async () => ({ ok: true })}
+					onOpenAiSettings={() => {}}
+				/>,
+			);
+		});
+
+		const items = Array.from(container.querySelectorAll("li"));
+		expect(items.length).toBe(2);
+
+		const bioItem = items.find((li) => li.textContent?.includes("Short bio"));
+		expect(bioItem?.textContent).toContain("Needs review");
+		expect(bioItem?.textContent).toContain(
+			"Filled: Staff engineer building... (trimmed to max length)",
+		);
+		expect(bioItem?.textContent).not.toContain("100% match");
+
+		const aiItem = items.find((li) => li.textContent?.includes("Why Acme?"));
+		expect(aiItem?.textContent).toContain("Needs review");
+		expect(aiItem?.textContent).toContain(
+			"Filled: I admire Acme's engineering culture. (AI draft)",
+		);
+		expect(aiItem?.textContent).not.toContain("low confidence");
+
+		await act(async () => {
+			root.unmount();
+		});
+	});
+
+	test("surfaces required and optional needsManual fields in primary order with safe actions and no save buttons", async () => {
+		const { win, cleanup } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { createRoot } = await import("react-dom/client");
+		const container = win.document.createElement("div");
+		win.document.body.appendChild(container);
+		const root = createRoot(container as unknown as HTMLElement);
+
+		const fields: DetectedField[] = [
+			DetectedFieldSchema.parse({
+				fieldId: "f-opt-empty",
+				label: "Referral source",
+				kind: "text",
+				required: false,
+				filled: false,
+				selector: "#referral",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "f-opt-custom-manual",
+				label: "Portfolio note",
+				kind: "text",
+				required: false,
+				filled: true,
+				currentValue: "Select an option",
+				needsManual: true,
+				selector: "#portfolio-note",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "f-opt-standard-manual",
+				label: "Phone",
+				kind: "tel",
+				required: false,
+				filled: false,
+				needsManual: true,
+				attentionReason: "needs_manual",
+				selector: "#phone",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "f-req-reverted",
+				label: "Why do you want to join Acme?",
+				kind: "text",
+				required: true,
+				filled: true,
+				currentValue: "Default placeholder",
+				needsManual: true,
+				attentionReason: "value_mismatch",
+				selector: "#why-acme",
+			}),
+		];
+
+		// Standard optional field flagged needsManual must pass isCustomAssistantField
+		expect(isCustomAssistantField(fields[2] as DetectedField)).toBe(true);
+		// Attention summary count stays scoped to uncertain + missing required (1 here)
+		expect(getAttentionSummary(fields).attentionCount).toBe(1);
+
+		const focusedIds: string[] = [];
+
+		await act(async () => {
+			root.render(
+				<FieldAssistantCard
+					fields={fields}
+					company="Acme"
+					onFocusField={(f) => focusedIds.push(f.fieldId)}
+					onConfirmField={() => {}}
+					onAskPipo={async () => ({ ok: true })}
+					onSaveField={async () => ({ ok: true })}
+					onOpenAiSettings={() => {}}
+				/>,
+			);
+		});
+
+		expect(container.textContent).toContain("Needs Attention (1)");
+		// All 4 fields stay in primaryFields (none demoted to secondary)
+		expect(container.textContent).not.toContain("Show filled & optional EEO");
+
+		const items = Array.from(container.querySelectorAll("li"));
+		expect(items.length).toBe(4);
+
+		// 1) Required reverted field sorts first (missingRequired)
+		expect(items[0]?.textContent).toContain("Why do you want to join Acme?");
+		expect(items[0]?.textContent).toContain("Manual entry");
+		expect(items[0]?.textContent).toContain("Page reverted the filled value — enter it manually.");
+		expect(items[0]?.textContent).toContain("Jump to field");
+		expect(items[0]?.textContent).not.toContain("+ Save");
+		expect(items[0]?.textContent).not.toContain("Update");
+		expect(items[0]?.textContent).not.toContain("Filled");
+		expect(items[0]?.textContent).not.toContain("Company-specific");
+
+		// 2-3) Optional needsManual fields sort after missingRequired and before optional empty fields
+		const midLabels = [items[1]?.textContent ?? "", items[2]?.textContent ?? ""];
+		expect(midLabels.some((t) => t.includes("Phone"))).toBe(true);
+		expect(midLabels.some((t) => t.includes("Portfolio note"))).toBe(true);
+
+		const phoneItem = items.find((li) => li.textContent?.includes("Phone"));
+		expect(phoneItem?.textContent).toContain("Manual entry");
+		expect(phoneItem?.textContent).toContain(
+			"Could not autofill this control — enter it manually.",
+		);
+		expect(phoneItem?.textContent).toContain("Jump to field");
+		expect(phoneItem?.textContent).not.toContain("+ Save");
+
+		// Fallback explanation when attentionReason is omitted, and no green Filled or Save button
+		const portfolioItem = items.find((li) => li.textContent?.includes("Portfolio note"));
+		expect(portfolioItem?.textContent).toContain("Manual entry");
+		expect(portfolioItem?.textContent).toContain(
+			"Could not autofill this control — enter it manually.",
+		);
+		expect(portfolioItem?.textContent).toContain("Jump to field");
+		expect(portfolioItem?.textContent).not.toContain("Filled");
+		expect(portfolioItem?.textContent).not.toContain("+ Save");
+		expect(portfolioItem?.textContent).not.toContain("Update");
+
+		// 4) Optional empty field sorts last
+		expect(items[3]?.textContent).toContain("Referral source");
+
+		// Clicking Jump to field on an optional needsManual row focuses it
+		const phoneJumpBtn = Array.from(phoneItem?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Jump to field",
+		);
+		expect(phoneJumpBtn).toBeDefined();
+		await act(async () => {
+			phoneJumpBtn?.click();
+		});
+		expect(focusedIds).toContain("f-opt-standard-manual");
+
+		await act(async () => {
+			root.unmount();
+		});
+	});
 });
 
 describe("ContentOverlayController unified count and dismissal persistence", () => {
