@@ -275,7 +275,12 @@ export function initContentScript(): void {
 	const pendingEditedFieldIds = new Set<string>();
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
 	const sessionAnswerTracker = createSessionAnswerTracker();
-	const stepContinuation = createStepContinuationController<FillFrameMessage>();
+	const stepContinuation = createStepContinuationController<FillFrameMessage>({
+		prepareContinuationRequest: (request) => ({
+			...request,
+			variantId: null,
+		}),
+	});
 
 	const enrichScanSummary = (raw: FrameScanSummary): FrameScanSummary => {
 		const enrichedFields = applyFieldMetadata(raw.fields, fieldMetadataByKey);
@@ -1078,56 +1083,75 @@ export function initContentScript(): void {
 			let resumeFile: ResumeFilePayload | null = null;
 			let coverLetterFile: ResumeFilePayload | null = null;
 			const warnings: string[] = [];
-			if (preScan.hasFileInput) {
-				const targetVariant =
-					profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+			const targetVariant =
+				profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+			const shouldLoadResume = preScan.hasFileInput || Boolean(targetVariant?.blobKey);
+			const shouldLoadCoverLetter =
+				preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey);
+			if (shouldLoadResume || shouldLoadCoverLetter) {
 				try {
 					const [fileRes, coverRes] = (await Promise.all([
-						chrome.runtime.sendMessage({
-							type: "GET_RESUME_FILE",
-							variantId: targetVariantId,
-							kind: "resume",
-						} as GetResumeFileMessage),
-						chrome.runtime.sendMessage({
-							type: "GET_RESUME_FILE",
-							variantId: targetVariantId,
-							kind: "cover_letter",
-						} as GetResumeFileMessage),
+						shouldLoadResume
+							? chrome.runtime.sendMessage({
+									type: "GET_RESUME_FILE",
+									variantId: targetVariantId,
+									kind: "resume",
+								} as GetResumeFileMessage)
+							: Promise.resolve(undefined),
+						shouldLoadCoverLetter
+							? chrome.runtime.sendMessage({
+									type: "GET_RESUME_FILE",
+									variantId: targetVariantId,
+									kind: "cover_letter",
+								} as GetResumeFileMessage)
+							: Promise.resolve(undefined),
 					])) as [ResumeFileResponse | undefined, ResumeFileResponse | undefined];
 
-					if (fileRes?.found && fileRes.base64Chunks.length > 0) {
-						resumeFile = {
-							fileName: fileRes.fileName,
-							mimeType: fileRes.mimeType,
-							base64Chunks: fileRes.base64Chunks,
-						};
-					} else if (fileRes?.error) {
-						warnings.push(fileRes.error);
-					} else if (fileRes?.found && fileRes.base64Chunks.length === 0) {
-						warnings.push("Resume PDF file was empty and could not be attached.");
-					} else if (targetVariant?.blobKey) {
-						warnings.push("Resume PDF blob not found in local vault.");
-					} else {
-						warnings.push("No resume PDF found to attach — attach manually or upload in Vault.");
+					if (shouldLoadResume) {
+						if (fileRes?.found && fileRes.base64Chunks.length > 0) {
+							resumeFile = {
+								fileName: fileRes.fileName,
+								mimeType: fileRes.mimeType,
+								base64Chunks: fileRes.base64Chunks,
+							};
+						} else if (preScan.hasFileInput) {
+							if (fileRes?.error) {
+								warnings.push(fileRes.error);
+							} else if (fileRes?.found && fileRes.base64Chunks.length === 0) {
+								warnings.push("Resume PDF file was empty and could not be attached.");
+							} else if (targetVariant?.blobKey) {
+								warnings.push("Resume PDF blob not found in local vault.");
+							} else {
+								warnings.push(
+									"No resume PDF found to attach — attach manually or upload in Vault.",
+								);
+							}
+						}
 					}
 
-					if (coverRes?.found && coverRes.base64Chunks.length > 0) {
-						coverLetterFile = {
-							fileName: coverRes.fileName,
-							mimeType: coverRes.mimeType,
-							base64Chunks: coverRes.base64Chunks,
-						};
-					} else if (coverRes?.error) {
-						warnings.push(`Cover letter: ${coverRes.error}`);
-					} else if (targetVariant?.coverLetterBlobKey) {
-						warnings.push("Cover letter file not found in local vault.");
+					if (shouldLoadCoverLetter) {
+						if (coverRes?.found && coverRes.base64Chunks.length > 0) {
+							coverLetterFile = {
+								fileName: coverRes.fileName,
+								mimeType: coverRes.mimeType,
+								base64Chunks: coverRes.base64Chunks,
+							};
+						} else if (preScan.hasFileInput) {
+							if (coverRes?.error) {
+								warnings.push(`Cover letter: ${coverRes.error}`);
+							} else if (targetVariant?.coverLetterBlobKey) {
+								warnings.push("Cover letter file not found in local vault.");
+							}
+						}
 					}
 				} catch (err) {
-					warnings.push(
-						err instanceof Error
-							? `Failed to load resume file: ${err.message}`
-							: "Failed to load resume file from local vault.",
-					);
+					if (preScan.hasFileInput) {
+						warnings.push(
+							err instanceof Error
+								? `Failed to load resume file: ${err.message}`
+								: "Failed to load resume file from local vault.",
+						);
+					}
 				}
 			}
 

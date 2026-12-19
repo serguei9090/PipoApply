@@ -12,7 +12,13 @@ import type { CanonicalFieldKey, DateSegment } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictionaryMatcher";
-import { detectAdapter, distillDom, normalizeLabel } from "./domDistiller";
+import {
+	detectAdapter,
+	distillDom,
+	findAttachmentContainer,
+	getExplicitAttachmentChipNames,
+	normalizeLabel,
+} from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
 	findLabelForInRoot,
@@ -252,49 +258,6 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
-const ATTACHMENT_CHIP_SELECTOR = [
-	'[data-testid*="file" i]',
-	'[data-testid*="attachment" i]',
-	'[data-automation-id*="file" i]',
-	'[data-automation-id*="attachment" i]',
-	'[class*="file-name" i]',
-	'[class*="filename" i]',
-	'[class*="fileName"]',
-	'[class*="attachment-name" i]',
-	'[class*="attached-file" i]',
-	'[class*="uploaded-file" i]',
-	'[class*="file-chip" i]',
-	'[class*="attachment-chip" i]',
-	".attachment",
-	".file-item",
-].join(", ");
-
-const HELPER_TEXT_HINT_RE = /\b(?:upload|attach|example|e\.g\.|max|accept|format|allowed)\b/i;
-
-function getExplicitAttachmentChipNames(container: Element): string[] {
-	const names: string[] = [];
-	for (const chip of Array.from(
-		container.querySelectorAll<HTMLElement>(ATTACHMENT_CHIP_SELECTOR),
-	)) {
-		if (
-			chip.matches(
-				'input, label, [class*="help" i], [class*="hint" i], [class*="description" i], [class*="instruction" i]',
-			)
-		) {
-			continue;
-		}
-		const dataName = chip.getAttribute("data-filename")?.trim().toLowerCase();
-		if (dataName) {
-			names.push(dataName);
-		}
-		const text = (chip.textContent ?? "").trim().toLowerCase();
-		if (text && text.length <= 160 && !HELPER_TEXT_HINT_RE.test(text)) {
-			names.push(text);
-		}
-	}
-	return names;
-}
-
 export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
@@ -306,10 +269,7 @@ export async function replaceOrAttachFile(
 		return "already_same";
 	}
 
-	const container =
-		input.closest(
-			'.field, [class*="file"], [class*="upload"], [class*="attachment"], fieldset, .application-field',
-		) ?? input.parentElement;
+	const container = findAttachmentContainer(input);
 
 	if (container) {
 		const chipTexts = getExplicitAttachmentChipNames(container);
