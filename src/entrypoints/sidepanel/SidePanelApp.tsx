@@ -25,11 +25,12 @@ import {
 	PrivacyBadge,
 	StatusPill,
 	applyDocumentTheme,
+	getMatchBadgeVariant,
 	nextThemeMode,
+	subscribeToSystemTheme,
 } from "../../components/common";
 import {
 	Badge,
-	type BadgeVariant,
 	Button,
 	Card,
 	ProgressBar,
@@ -43,15 +44,17 @@ import {
 } from "../../components/ui";
 import type { CoverLetterTone } from "../../core/ai";
 import {
-	type MatchScoreBand,
 	type ResumeFilePayload,
 	type ResumeMatchResult,
-	getAttentionSummary,
 	isMissingRequiredField,
 	scoreResumeAgainstJd,
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
-import { mergeGateStates } from "../../core/messaging/scanHelpers";
+import {
+	getFillCompleteReviewLabels,
+	isGenericScanTitle,
+	mergeGateStates,
+} from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
 import type {
@@ -68,6 +71,7 @@ import { SUPPORTED_RESUME_FORMATS_TEXT, getAtsPlatformLabel } from "../../core/u
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import {
 	findDuplicateApplication,
+	isSafeHttpUrl,
 	normalizeCanonicalUrl,
 } from "../../features/history/utils/historyDedup";
 import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
@@ -77,22 +81,6 @@ import { GateAlertBanner } from "./GateAlertBanner";
 import { ProfileQuickCopyCard } from "./ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
 import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
-
-const GENERIC_SCAN_TITLES = new Set([
-	"",
-	"application",
-	"job application",
-	"apply",
-	"careers",
-	"jobs",
-	"greenhouse",
-	"lever",
-	"ashby",
-]);
-
-function isGenericScanTitle(value: string): boolean {
-	return GENERIC_SCAN_TITLES.has(value.trim().toLowerCase());
-}
 
 export function mergePushedScanResult(params: {
 	currentScan: FrameScanSummary | null;
@@ -153,15 +141,6 @@ export function mergePushedScanResult(params: {
 	};
 }
 
-function isSupportedWebUrl(rawUrl: string): boolean {
-	try {
-		const parsed = new URL(rawUrl);
-		return parsed.protocol === "https:" || parsed.protocol === "http:";
-	} catch {
-		return false;
-	}
-}
-
 function getOriginPattern(rawUrl: string): string | null {
 	try {
 		const parsed = new URL(rawUrl);
@@ -205,14 +184,7 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	}
 
 	const missingCount = message.missingFields.length;
-	const reviewLabels =
-		message.summary && message.summary.fields.length > 0
-			? getAttentionSummary(message.summary.fields).uncertainFields.map(
-					(f) => f.label || f.name || f.id,
-				)
-			: (message.outcomes ?? [])
-					.filter((o) => o.status === "filled" && Boolean(o.needsReview))
-					.map((o) => o.label || o.fieldId);
+	const reviewLabels = getFillCompleteReviewLabels(message);
 	const reviewCount = reviewLabels.length;
 	const truncatedFields = message.truncatedFields ?? [];
 	const truncatedCount = truncatedFields.length;
@@ -284,19 +256,6 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	};
 }
 
-function getMatchBadgeVariant(band: MatchScoreBand): BadgeVariant {
-	switch (band) {
-		case "high":
-			return "success";
-		case "medium":
-			return "warning";
-		case "low":
-			return "danger";
-		default:
-			return "neutral";
-	}
-}
-
 export function SidePanelApp() {
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
 	const [dictionaryEntries, setDictionaryEntries] = useState<DictionaryEntry[]>([]);
@@ -337,6 +296,12 @@ export function SidePanelApp() {
 		scanRef.current = next;
 		setScan(next);
 	}, []);
+
+	const themeMode = settings?.theme;
+	useEffect(() => {
+		if (!themeMode) return;
+		return subscribeToSystemTheme(themeMode);
+	}, [themeMode]);
 
 	const loadStores = useCallback(async () => {
 		const [p, d, h, s] = await Promise.all([
@@ -441,7 +406,7 @@ export function SidePanelApp() {
 				setMissingFields([]);
 			}
 
-			if (!activeId || !activeUrl || !isSupportedWebUrl(activeUrl)) {
+			if (!activeId || !activeUrl || !isSafeHttpUrl(activeUrl)) {
 				setCustomOriginPattern(null);
 				setNeedsPermission(false);
 				setCanUndo(false);
@@ -829,7 +794,7 @@ export function SidePanelApp() {
 			});
 			return;
 		}
-		if (!tabId || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
+		if (!tabId || !isSafeHttpUrl(tabUrl) || typeof chrome === "undefined") {
 			setToast({
 				message: "Open a supported job application tab before filling.",
 				variant: "info",
@@ -1185,9 +1150,16 @@ export function SidePanelApp() {
 				fileName: payload.fileName,
 				mimeType: payload.mimeType,
 				base64Chunks: payload.base64Chunks,
-			})) as { ok?: boolean; fileName?: string; error?: string } | undefined;
+			})) as
+				| {
+						ok?: boolean;
+						status?: "attached" | "already_same" | "failed";
+						fileName?: string;
+						error?: string;
+				  }
+				| undefined;
 
-			if (res?.ok) {
+			if (res?.ok && res.status === "attached") {
 				if (activeTabIdRef.current === targetTabId) {
 					setToast({
 						message: `Attached ${res.fileName ?? payload.fileName} to the cover letter field.`,
@@ -1196,9 +1168,16 @@ export function SidePanelApp() {
 				}
 				return { ok: true };
 			}
+			if (res?.ok && res.status === "already_same") {
+				const infoMsg = `${res.fileName ?? payload.fileName} is already attached to the cover letter field.`;
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({ message: infoMsg, variant: "info" });
+				}
+				return { ok: false, error: infoMsg };
+			}
 			const errMsg = res?.error ?? "No cover letter upload field detected on this page.";
 			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: errMsg, variant: "info" });
+				setToast({ message: errMsg, variant: res?.status === "failed" ? "danger" : "info" });
 			}
 			return { ok: false, error: errMsg };
 		} catch (err) {
@@ -1328,7 +1307,7 @@ export function SidePanelApp() {
 	};
 
 	const handleSaveJob = async () => {
-		if (!tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") {
+		if (!tabUrl || !isSafeHttpUrl(tabUrl) || typeof chrome === "undefined") {
 			setToast({
 				message: "Open a supported web page to save this job.",
 				variant: "info",
@@ -1381,17 +1360,19 @@ export function SidePanelApp() {
 	};
 
 	const handleMarkSubmitted = async () => {
-		if (!tabUrl || !isSupportedWebUrl(tabUrl) || typeof chrome === "undefined") return;
+		if (!tabUrl || !isSafeHttpUrl(tabUrl) || typeof chrome === "undefined") return;
 		const existingEntryId = duplicate.matchedEntry?.id;
 		const message: PipoMessage = existingEntryId
 			? {
 					type: "UPDATE_APPLICATION_STATUS",
+					...(typeof tabId === "number" ? { tabId } : {}),
 					entryId: existingEntryId,
 					url: tabUrl,
 					status: "submitted",
 				}
 			: {
 					type: "LOG_APPLICATION",
+					...(typeof tabId === "number" ? { tabId } : {}),
 					url: tabUrl,
 					company: scan?.company ?? "",
 					role: scan?.role ?? "",
@@ -1522,7 +1503,7 @@ export function SidePanelApp() {
 									<Button
 										variant={isJobTracked ? "secondary" : "ghost"}
 										size="sm"
-										disabled={savingJob || !tabUrl || !isSupportedWebUrl(tabUrl)}
+										disabled={savingJob || !tabUrl || !isSafeHttpUrl(tabUrl)}
 										leftIcon={
 											isJobBookmarked ? (
 												<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
@@ -1612,7 +1593,7 @@ export function SidePanelApp() {
 													<div className="flex items-center justify-between gap-2">
 														<div className="flex items-center gap-1.5 min-w-0">
 															<Badge
-																variant={getMatchBadgeVariant(activeVariantMatch.band)}
+																variant={getMatchBadgeVariant(activeVariantMatch.score)}
 																data-match-band={activeVariantMatch.band}
 															>
 																{activeVariantMatch.band === "low"
@@ -1964,7 +1945,7 @@ export function SidePanelApp() {
 						<ProfileQuickCopyCard
 							profile={profile}
 							defaultExpanded={
-								needsPermission || !isSupportedWebUrl(tabUrl) || !scan || scan.fieldCount === 0
+								needsPermission || !isSafeHttpUrl(tabUrl) || !scan || scan.fieldCount === 0
 							}
 							onOpenProfile={() => handleOpenDashboard("profile")}
 						/>
@@ -1981,7 +1962,7 @@ export function SidePanelApp() {
 					<Button
 						variant="secondary"
 						size="sm"
-						disabled={!tabUrl || !isSupportedWebUrl(tabUrl) || currentStatus === "submitted"}
+						disabled={!tabUrl || !isSafeHttpUrl(tabUrl) || currentStatus === "submitted"}
 						leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
 						onClick={handleMarkSubmitted}
 					>

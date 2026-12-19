@@ -49,7 +49,7 @@ function makeJob(
 		atsPlatform: overrides.atsPlatform ?? "greenhouse",
 		snippet: overrides.snippet ?? "SQL, Python, and TypeScript.",
 		...(overrides.description !== undefined ? { description: overrides.description } : {}),
-		matchScore: overrides.matchScore ?? 82,
+		matchScore: overrides.matchScore === undefined ? 82 : overrides.matchScore,
 		matchedKeywords: overrides.matchedKeywords ?? ["sql", "python"],
 		missingKeywords: overrides.missingKeywords ?? [],
 	});
@@ -1147,5 +1147,75 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(restoreToast?.textContent).toContain(
 			"1 older dismissed job will return on the next refresh",
 		);
+	});
+
+	it("JobDiscoveryView renders match badges using canonical getMatchScoreBand thresholds", async () => {
+		const jobs = [
+			makeJob({ jobKey: "j-high", title: "High Match Role", matchScore: 80 }),
+			makeJob({ jobKey: "j-medium", title: "Medium Match Role", matchScore: 75 }),
+			makeJob({ jobKey: "j-low-edge", title: "Low Edge Match Role", matchScore: 70 }),
+			makeJob({ jobKey: "j-low", title: "Low Match Role", matchScore: 55 }),
+			makeJob({ jobKey: "j-unscored", title: "Unscored Role", matchScore: null }),
+		];
+
+		await localStore.setAggregatorConfig(
+			AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				activeSearchId: null,
+			}),
+		);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs,
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		const findBadgeByText = (label: string) =>
+			Array.from(container.querySelectorAll("span")).find((el) => el.textContent?.trim() === label);
+
+		const highBadge = findBadgeByText("80% Match");
+		expect(highBadge).toBeDefined();
+		expect(highBadge?.className).toContain("--color-success");
+
+		const mediumBadge = findBadgeByText("75% Match");
+		expect(mediumBadge).toBeDefined();
+		expect(mediumBadge?.className).toContain("--color-warning");
+
+		const lowEdgeBadge = findBadgeByText("70% Match");
+		expect(lowEdgeBadge).toBeDefined();
+		expect(lowEdgeBadge?.className).toContain("--color-danger");
+
+		// Selecting the 70% job also updates JobInspectorPane with the canonical danger badge
+		const lowEdgeHeading = Array.from(container.querySelectorAll("h3")).find(
+			(el) => el.textContent === "Low Edge Match Role",
+		);
+		expect(lowEdgeHeading).toBeDefined();
+		await act(async () => {
+			lowEdgeHeading?.click();
+		});
+		const lowEdgeBadges = Array.from(container.querySelectorAll("span")).filter(
+			(el) => el.textContent?.trim() === "70% Match",
+		);
+		expect(lowEdgeBadges.length).toBeGreaterThanOrEqual(2);
+		for (const badge of lowEdgeBadges) {
+			expect(badge.className).toContain("--color-danger");
+		}
+
+		const lowBadge = findBadgeByText("55% Match");
+		expect(lowBadge).toBeDefined();
+		expect(lowBadge?.className).toContain("--color-danger");
+
+		const unscoredBadge = findBadgeByText("Unscored");
+		expect(unscoredBadge).toBeDefined();
+		expect(unscoredBadge?.className).toContain("bg-subtle");
+		expect(unscoredBadge?.className).toContain("text-ink-secondary");
 	});
 });

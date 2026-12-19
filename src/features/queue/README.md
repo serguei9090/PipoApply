@@ -14,7 +14,7 @@ See also [./components/README.md](./components/README.md), [../../core/messaging
 
 ## Side Effects
 - Hydrates queue state via `QUEUE_GET_STATE` (falling back to read-only `localStore.getQueueState` when the background worker is unavailable) and subscribes to `chrome.storage.onChanged` (`local` area) for live `queueState` updates.
-- Sends `QUEUE_GET_STATE`, `QUEUE_ADD_URLS`, `QUEUE_START`, `QUEUE_PAUSE`, `QUEUE_RESUME`, `QUEUE_CLEAR`, `QUEUE_REMOVE_ITEM`, `QUEUE_RETRY_ITEM`, `QUEUE_SKIP_ITEM`, and `QUEUE_MARK_SUBMITTED` runtime messages to the background worker and displays an inline error banner with retry when a command fails.
+- Sends `QUEUE_GET_STATE`, `QUEUE_ADD_URLS`, `QUEUE_START`, `QUEUE_PAUSE`, `QUEUE_RESUME`, `QUEUE_CLEAR`, `QUEUE_REMOVE_ITEM`, `QUEUE_RETRY_ITEM`, `QUEUE_SKIP_ITEM`, `QUEUE_MARK_SUBMITTED`, and `QUEUE_OPEN_ITEM_TAB` runtime messages to the background worker and displays an inline error banner with retry when a command fails.
 - Activates or opens browser tabs for queued job URLs.
 
 ## Verification

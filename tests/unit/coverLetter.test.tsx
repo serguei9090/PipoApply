@@ -418,6 +418,224 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 		expect(resumeInput.files?.length ?? 0).toBe(0);
 	});
 
+	it("force-replaces cover letter PDF bytes on re-attach with the same deterministic filename without touching resume", async () => {
+		const happyWin = setupDom(`
+			<!doctype html>
+			<html>
+				<body>
+					<h1>Senior Frontend Engineer</h1>
+					<form>
+						<label for="resume_file">Resume/CV</label>
+						<input id="resume_file" name="resume" type="file" />
+						<label for="cover_letter_file">Cover Letter</label>
+						<input id="cover_letter_file" name="cover_letter" type="file" />
+					</form>
+				</body>
+			</html>
+		`);
+
+		type MessageListener = (
+			msg: unknown,
+			sender: unknown,
+			sendResponse: (res?: unknown) => void,
+		) => boolean | undefined;
+		const listeners: MessageListener[] = [];
+
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				id: "test-ext-id",
+				onMessage: {
+					addListener: (fn: MessageListener) => {
+						listeners.push(fn);
+					},
+				},
+				sendMessage: async () => ({ ok: true, frameId: 0 }),
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+				},
+				onChanged: {
+					addListener: () => {},
+				},
+			},
+		};
+
+		const { initContentScript } = await import("@/entrypoints/content");
+		initContentScript();
+
+		const sendAttach = (payload: ResumeFilePayload) =>
+			new Promise<Record<string, unknown>>((resolve) => {
+				for (const listener of listeners) {
+					listener(
+						{
+							type: "ATTACH_GENERATED_FILE",
+							targetKind: "cover_letter",
+							fileName: payload.fileName,
+							mimeType: payload.mimeType,
+							base64Chunks: payload.base64Chunks,
+						},
+						{},
+						(res) => resolve((res ?? {}) as Record<string, unknown>),
+					);
+				}
+			});
+
+		const firstPayload = buildCoverLetterPdfPayload(
+			"Dear Acme Corp Hiring Team,\n\nInitial draft paragraph for the role.",
+			{ candidateName: "Alex Chen", company: "Acme Corp" },
+		);
+		const firstResponse = await sendAttach(firstPayload);
+		expect(firstResponse.ok).toBe(true);
+		expect(firstResponse.status).toBe("attached");
+
+		const coverInput = happyWin.document.getElementById(
+			"cover_letter_file",
+		) as unknown as HTMLInputElement;
+		const firstBytes = await coverInput.files?.[0]?.text();
+		expect(firstBytes).toContain("Initial draft paragraph for the role.");
+
+		// Edit draft text and re-attach with the same deterministic filename
+		const editedPayload = buildCoverLetterPdfPayload(
+			"Dear Acme Corp Hiring Team,\n\nRevised draft highlighting TypeScript systems.",
+			{ candidateName: "Alex Chen", company: "Acme Corp" },
+		);
+		expect(editedPayload.fileName).toBe(firstPayload.fileName);
+
+		const secondResponse = await sendAttach(editedPayload);
+		expect(secondResponse.ok).toBe(true);
+		expect(secondResponse.status).toBe("attached");
+		expect(secondResponse.fileName).toBe("Alex_Chen_Acme_Corp_Cover_Letter.pdf");
+
+		expect(coverInput.files?.length).toBe(1);
+		expect(coverInput.files?.[0]?.name).toBe("Alex_Chen_Acme_Corp_Cover_Letter.pdf");
+		const updatedBytes = await coverInput.files?.[0]?.text();
+		expect(updatedBytes).toContain("Revised draft highlighting TypeScript systems.");
+		expect(updatedBytes).not.toBe(firstBytes);
+
+		// Resume input must remain untouched
+		const resumeInput = happyWin.document.getElementById(
+			"resume_file",
+		) as unknown as HTMLInputElement;
+		expect(resumeInput.files?.length ?? 0).toBe(0);
+	});
+
+	it("clears unmounted cover letter chip and re-attaches without clearing the resume chip", async () => {
+		const happyWin = setupDom(`
+			<!doctype html>
+			<html>
+				<body>
+					<h1>Senior Frontend Engineer</h1>
+					<form>
+						<div class="field" id="resume_section">
+							<label>Resume/CV</label>
+							<div class="attachment-chip" id="resume_chip">
+								<span>Alex_Resume.pdf</span>
+								<button type="button" id="remove_resume" aria-label="Remove resume">×</button>
+							</div>
+						</div>
+						<div class="field" id="cover_letter_section">
+							<label>Cover Letter</label>
+							<div class="attachment-chip" id="cover_chip">
+								<span>Alex_Chen_Acme_Corp_Cover_Letter.pdf</span>
+								<button type="button" id="remove_cover" aria-label="Remove cover letter">×</button>
+							</div>
+						</div>
+					</form>
+				</body>
+			</html>
+		`);
+
+		let resumeRemoveClicks = 0;
+		const removeResumeBtn = happyWin.document.getElementById("remove_resume");
+		removeResumeBtn?.addEventListener("click", () => {
+			resumeRemoveClicks += 1;
+		});
+
+		let coverRemoveClicks = 0;
+		const removeCoverBtn = happyWin.document.getElementById("remove_cover");
+		removeCoverBtn?.addEventListener("click", () => {
+			coverRemoveClicks += 1;
+			const section = happyWin.document.getElementById("cover_letter_section");
+			const chip = happyWin.document.getElementById("cover_chip");
+			chip?.remove();
+			if (section) {
+				const newInput = happyWin.document.createElement("input");
+				newInput.id = "cover_letter_file";
+				newInput.name = "cover_letter";
+				newInput.type = "file";
+				section.appendChild(newInput);
+			}
+		});
+
+		type MessageListener = (
+			msg: unknown,
+			sender: unknown,
+			sendResponse: (res?: unknown) => void,
+		) => boolean | undefined;
+		const listeners: MessageListener[] = [];
+
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				id: "test-ext-id",
+				onMessage: {
+					addListener: (fn: MessageListener) => {
+						listeners.push(fn);
+					},
+				},
+				sendMessage: async () => ({ ok: true, frameId: 0 }),
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+				},
+				onChanged: {
+					addListener: () => {},
+				},
+			},
+		};
+
+		const { initContentScript } = await import("@/entrypoints/content");
+		initContentScript();
+
+		const payload = buildCoverLetterPdfPayload(
+			"Dear Acme Corp Hiring Team,\n\nRemounted cover letter PDF content.",
+			{ candidateName: "Alex Chen", company: "Acme Corp" },
+		);
+
+		const response = await new Promise<Record<string, unknown>>((resolve) => {
+			for (const listener of listeners) {
+				listener(
+					{
+						type: "ATTACH_GENERATED_FILE",
+						targetKind: "cover_letter",
+						fileName: payload.fileName,
+						mimeType: payload.mimeType,
+						base64Chunks: payload.base64Chunks,
+					},
+					{},
+					(res) => resolve((res ?? {}) as Record<string, unknown>),
+				);
+			}
+		});
+
+		expect(response.ok).toBe(true);
+		expect(response.status).toBe("attached");
+		expect(coverRemoveClicks).toBe(1);
+		expect(resumeRemoveClicks).toBe(0);
+		expect(happyWin.document.getElementById("resume_chip")).not.toBeNull();
+
+		const coverInput = happyWin.document.getElementById(
+			"cover_letter_file",
+		) as unknown as HTMLInputElement;
+		expect(coverInput).not.toBeNull();
+		expect(coverInput.files?.length).toBe(1);
+		expect(coverInput.files?.[0]?.name).toBe("Alex_Chen_Acme_Corp_Cover_Letter.pdf");
+		expect(await coverInput.files?.[0]?.text()).toContain("Remounted cover letter PDF content.");
+	});
+
 	it("renders CoverLetterCard with tone toggles, generation, Attach as PDF, Fill Text Box, and Configure AI", async () => {
 		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
 
