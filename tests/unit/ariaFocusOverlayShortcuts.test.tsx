@@ -11,7 +11,6 @@ import {
 	HistoryStoreSchema,
 } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
-import { ContentOverlayController, OVERLAY_HOST_ID } from "../../src/entrypoints/contentOverlay";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
 import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
@@ -469,6 +468,9 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			return shadow;
 		};
 
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
 		const overlay = new ContentOverlayController({ onJumpToField: () => {} });
 		try {
 			await act(async () => {

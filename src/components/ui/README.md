@@ -19,7 +19,7 @@ Barrel re-exports in `index.ts`:
 - `Switch.tsx:Switch`, `Switch.tsx:SwitchProps` — Controlled `role="switch"` toggle button with `checked`, `onChange`, optional `label`/`description`, and `"inline" | "card"` layout variants.
 - `Tabs.tsx:Tabs`, `Tabs.tsx:TabsProps`, `Tabs.tsx:TabList`, `Tabs.tsx:TabListProps`, `Tabs.tsx:Tab`, `Tabs.tsx:TabProps`, `Tabs.tsx:TabPanel`, `Tabs.tsx:TabPanelProps` — Accessible tabs compound primitive wiring `role="tablist"`, `role="tab"`, `role="tabpanel"`, `aria-selected`, `aria-controls`, `aria-labelledby`, roving `tabIndex`, and `ArrowLeft`/`ArrowRight`/`Home`/`End` keyboard navigation.
 - `Textarea.tsx:Textarea`, `Textarea.tsx:TextareaProps` — Labeled `<textarea>` (default `rows={3}`) with `hint`, `error`, and `monospace` support.
-- `Toast.tsx:Toast`, `Toast.tsx:ToastProps`, `Toast.tsx:ToastVariant` — Notification banner (`"info" | "success" | "warning" | "danger"`) with optional `onDismiss` and auto-dismiss timer (`durationMs`, defaulting to `0` ms for `"danger"` so danger banners stay visible until dismissed, and `3500` ms for all other variants).
+- `Toast.tsx:Toast`, `Toast.tsx:ToastAction`, `Toast.tsx:ToastProps`, `Toast.tsx:ToastVariant` — Notification banner (`"info" | "success" | "warning" | "danger"`) with optional `action` button, optional `onDismiss`, and auto-dismiss timer (`durationMs`, defaulting to `0` ms for `"danger"` so danger banners stay visible until dismissed, and `3500` ms for all other variants).
 - `ToggleChip.tsx:ToggleChip`, `ToggleChip.tsx:ToggleChipProps`, `ToggleChip.tsx:ToggleChipVariant` — Native `<button type="button">` toggle chip exposing `aria-pressed={pressed}`, `min-h-6` target height, `"outline" | "solid"` variants, and `--color-focus-ring` focus indicator.
 
 ## Invariants

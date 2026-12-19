@@ -1901,9 +1901,12 @@ export function SidePanelApp() {
 											</p>
 										</div>
 									) : null}
-									{isBlockedByGate && !emptyProfile && canFillProfile ? (
+									{isBlockedByGate &&
+									!emptyProfile &&
+									canFillProfile &&
+									readiness.sidePanelPausedHelper ? (
 										<p className="text-center text-[11px] text-ink-muted">
-											Resolve the security check or use Fill Anyway above.
+											{readiness.sidePanelPausedHelper}
 										</p>
 									) : null}
 									{emptyProfile ? (

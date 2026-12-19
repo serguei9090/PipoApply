@@ -102,7 +102,7 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 		},
 		{
 			id: "resume",
-			label: "Resume PDF",
+			label: "Resume",
 			weight: 20,
 			complete: hasResume,
 			requiredForFill: false,

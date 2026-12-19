@@ -12,7 +12,7 @@ React components implementing the 3-step first-run onboarding wizard and the Pro
   2. Contact details (with inline per-field `fieldErrors` validation for `firstName`, `lastName`, `email`, and `country`) and required legal work-authorization confirmation (`NullableBooleanField` for `authorizedInUS` and `requiresSponsorship`) plus optional application defaults.
   3. Profile Strength review (`ProfileStrengthCard`) and completion (`onboardingCompleted: true`).
 - `ProfileStrengthCard.tsx:ProfileStrengthCardProps` — Props interface (`profile`, optional `compact`, optional `collapsible`, optional `defaultCollapsed`, optional `onDismiss`, `onNavigate`, optional `strengthOverride`).
-- `ProfileStrengthCard.tsx:ProfileStrengthCard` — Displays the `0`–`100%` Profile Strength score via the shared `ProgressBar` component, core autofill readiness warning when `!strength.canFillPage`, per-section checklist with deep-link actions (`onNavigate`), a compact CTA button for Side Panel surfaces, and collapsible/dismissible single-line summary bar behavior when `compact` (or `collapsible`) and `strength.canFillPage` are true.
+- `ProfileStrengthCard.tsx:ProfileStrengthCard` — Displays the `0`–`100%` Profile Strength score via the shared `ProgressBar` component, core autofill readiness warning when `!strength.canFillPage`, per-section checklist with deep-link actions (`onNavigate(section, sectionId)`), a compact CTA button for Side Panel surfaces, and collapsible/dismissible single-line summary bar behavior when `compact` (or `collapsible`) and `strength.canFillPage` are true.
 
 ## Invariants
 
