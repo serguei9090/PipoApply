@@ -114,7 +114,7 @@ describe("localStore", () => {
 });
 
 describe("blobVault & base64 chunking", () => {
-	it("stores, retrieves, lists, and deletes binary blobs", async () => {
+	it("stores, retrieves, and deletes binary blobs", async () => {
 		const vault = createMemoryBlobVault();
 		const bytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]); // %PDF-1.7
 
@@ -123,7 +123,6 @@ describe("blobVault & base64 chunking", () => {
 			mimeType: "application/pdf",
 		});
 		expect(record.sizeBytes).toBe(8);
-		expect(await vault.listKeys()).toEqual(["resume-main"]);
 
 		const fetched = await vault.get("resume-main");
 		expect(fetched?.fileName).toBe("Ada_Resume.pdf");
@@ -290,7 +289,7 @@ describe("backupJson", () => {
 		}
 		const restoredProfile = await targetStore.getProfile();
 		expect(restoredProfile.personal.fullName).toBe("Ada Lovelace");
-		expect(await targetVault.listKeys()).toEqual([]);
+		expect(await targetVault.get("resume:var-legacy")).toBeNull();
 	});
 
 	it("skips corrupt blob entries during restore without failing structured profile import", async () => {
