@@ -17,6 +17,7 @@ Automated unit test suite and static ATS HTML fixtures for PipoApply. Tests run 
 - `engine.test.ts` — DOM distillation, dictionary matching, human-like form filling, combobox filling, and ATS adapters.
 - `experienceBullets.test.tsx` — Resume/profile experience bullet editing and rendering behavior.
 - `markSubmitted.test.tsx` — Manual and detected application submission marking flows.
+- `mutationWatcher.test.ts` — Incremental Shadow DOM observation, `isPaused`/`flushPending` gating, and single-walk `computeFormStepSignature` regressions.
 - `onboarding.test.tsx` — First-run onboarding flows and install handling.
 - `overlayAndUndo.test.ts` — Shadow DOM content overlay lifecycle and field-level fill undo behavior.
 - `parsers.test.ts` — Resume and structured data parser behavior.
