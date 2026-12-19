@@ -8,7 +8,7 @@ Two-tier shared UI component library for PipoApply:
 ## Interface
 Subtree entry points:
 - `ui/index.ts` — Re-exports all 16 UI primitives and their prop/variant types (`Badge`, `Button`, `Card`, `ChipRemoveButton`, `Combobox`, `Input`, `LiveStatus`, `Modal`, `NullableBooleanField`, `ProgressBar`, `Select`, `Switch`, `Tabs`, `Textarea`, `Toast`, `ToggleChip`). See `./ui/README.md`.
-- `common/index.ts` — Re-exports all shared composites and helpers (`ConfirmDialog`, `DataTable`, `EmptyState`, `PageHeader`, `PrivacyBadge`, `StatusPill`, `getMatchBadgeVariant`, `applyDocumentTheme`, `nextThemeMode`, `resolveEffectiveTheme`). See `./common/README.md`.
+- `common/index.ts` — Re-exports all shared composites and theme helpers (`ConfirmDialog`, `DataTable`, `EmptyState`, `PageHeader`, `PrivacyBadge`, `StatusPill`, `getMatchBadgeVariant`, `THEME_CACHE_KEY`, `applyDocumentTheme`, `nextThemeMode`, `resolveEffectiveTheme`, `subscribeToSystemTheme`). See `./common/README.md`.
 
 ## Invariants
 - **One-way layering:** `common/` may depend on `ui/`, schema types (`../../core/schema`), and engine helpers (`../../core/engine`), while `ui/` remains strictly domain-agnostic with zero imports from `common/` or feature modules.
@@ -21,7 +21,8 @@ Subtree entry points:
   - `ui/Modal.tsx:Modal` (native `dialog.showModal()` with `open` attribute fallback, `<dialog>` `cancel` listener, dialog focus management, and `previousActive` focus restoration while open, inherited by `common/ConfirmDialog.tsx:ConfirmDialog`).
   - `ui/Tabs.tsx:TabList` (keyboard focus management calling `focus()` on newly activated tab buttons during `ArrowLeft`/`ArrowRight`/`Home`/`End` navigation).
   - `ui/Toast.tsx:Toast` (`window.setTimeout` auto-dismiss timer).
-  - `common/theme.ts:applyDocumentTheme` (`document.documentElement.setAttribute("data-theme", ...)`).
+  - `common/theme.ts:applyDocumentTheme` (`document.documentElement.setAttribute("data-theme", ...)` and `localStorage` paint-cache mirroring).
+  - `common/theme.ts:subscribeToSystemTheme` (`window.matchMedia("(prefers-color-scheme: dark)")` `change` listener when `mode === "system"`).
 
 ## Verification
 ```bash

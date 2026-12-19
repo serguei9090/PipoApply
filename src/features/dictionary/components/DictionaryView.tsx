@@ -2,7 +2,7 @@ import { BookOpen, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import { Button, Card, Input, Select, Toast, type ToastVariant } from "../../../components/ui";
-import { normalizeLabel, tokenize } from "../../../core/engine";
+import { normalizeLabel, upsertDictionaryEntry } from "../../../core/engine";
 import type { DictionaryEntry, DictionaryFieldType, DictionaryStore } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { getFieldKindLabel } from "../../../core/ui";
@@ -51,47 +51,19 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 	};
 
 	const handleAdd = async () => {
-		const cleanLabel = normalizeLabel(newLabel);
-		const cleanAnswer = newAnswer.trim();
-		if (!cleanLabel || !cleanAnswer) return;
-
-		const keywords = tokenize(cleanLabel);
-		const now = new Date().toISOString();
-		const existingIndex = dictionary.entries.findIndex(
-			(e) => normalizeLabel(e.normalizedLabel) === cleanLabel && e.fieldType === newType,
-		);
-
-		if (existingIndex >= 0) {
-			const existing = dictionary.entries[existingIndex];
-			if (!existing) return;
-			const updatedEntry: DictionaryEntry = {
-				...existing,
-				normalizedLabel: cleanLabel,
-				answerValue: cleanAnswer,
-				keywords:
-					keywords.length > 0
-						? Array.from(new Set([...existing.keywords, ...keywords]))
-						: existing.keywords,
-				updatedAt: now,
-			};
-			const next = dictionary.entries.map((e, i) => (i === existingIndex ? updatedEntry : e));
-			await persist(next, "Updated existing dictionary entry.");
-			setNewLabel("");
-			setNewAnswer("");
-			return;
-		}
-
-		const entry: DictionaryEntry = {
-			id: `dict-${Date.now()}`,
-			normalizedLabel: cleanLabel,
-			keywords,
-			answerValue: cleanAnswer,
+		const result = upsertDictionaryEntry(dictionary.entries, {
+			label: newLabel,
+			answerValue: newAnswer,
 			fieldType: newType,
-			createdAt: now,
-			usageCount: 0,
-		};
+		});
+		if (result.action === "skipped") return;
 
-		await persist([entry, ...dictionary.entries], "Added dictionary entry.");
+		await persist(
+			result.entries,
+			result.action === "updated"
+				? "Updated existing dictionary entry."
+				: "Added dictionary entry.",
+		);
 		setNewLabel("");
 		setNewAnswer("");
 	};

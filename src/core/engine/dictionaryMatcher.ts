@@ -5,6 +5,7 @@ import type {
 	FieldKind,
 	MatchTier,
 } from "../schema";
+import { validateCanonicalKeyForField } from "./adapters/adapterUtils";
 import { type AtsAdapter, CANONICAL_ALIASES } from "./adapters/types";
 import { normalizeLabel } from "./domDistiller";
 
@@ -264,7 +265,7 @@ export function matchDictionaryEntryWithIndex(
 
 	// Tier 2: Adapter canonical alias match
 	if (adapter) {
-		const canonicalKey = adapter.resolveCanonicalKey(field);
+		const canonicalKey = validateCanonicalKeyForField(adapter.resolveCanonicalKey(field), field);
 		if (canonicalKey) {
 			const rawAliases =
 				adapter.getCanonicalAliases?.(canonicalKey) ?? CANONICAL_ALIASES[canonicalKey] ?? [];

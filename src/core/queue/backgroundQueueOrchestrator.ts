@@ -1,8 +1,7 @@
-import {
-	type FillCompleteMessage,
-	FillCompleteMessageSchema,
-	type FillFrameMessage,
-	type ScanResultMessage,
+import type {
+	FillCompleteMessage,
+	FillFrameMessage,
+	ScanResultMessage,
 } from "../messaging/protocol";
 import { getFillCompleteReviewLabels, isBlockingGate } from "../messaging/scanHelpers";
 import type { QueueItem, QueueState } from "../schema";
@@ -17,6 +16,7 @@ import {
 
 export const DEFAULT_MAX_SCAN_RETRIES = 2;
 export const DEFAULT_SCAN_RETRY_DELAY_MS = 500;
+const MAX_HANDLED_FILL_RUN_IDS = 100;
 
 export interface BackgroundQueueOrchestratorDeps {
 	engine: TabQueueEngine;
@@ -40,7 +40,12 @@ export interface BackgroundQueueOrchestrator {
 	removeItem(itemId: string): Promise<QueueState>;
 	retryItem(itemId: string): Promise<QueueState>;
 	skipItem(itemId: string): Promise<QueueState>;
-	markItemSubmitted(tabIdOrItemId: number | string, matchUrl?: string): Promise<QueueState>;
+	openItemTab(itemId: string): Promise<QueueState>;
+	markItemSubmitted(
+		tabIdOrItemId: number | string,
+		matchUrl?: string,
+		matchJobKey?: string,
+	): Promise<QueueState>;
 	handleTabUpdated(tabId: number, changeInfo: { status?: string }): Promise<void>;
 	handleTabRemoved(tabId: number): Promise<void>;
 	handleFillComplete(message: FillCompleteMessage, senderTabId?: number): Promise<void>;
@@ -162,6 +167,8 @@ export function createBackgroundQueueOrchestrator(
 
 	// Prevents concurrent duplicate tabs.onUpdated("complete") scans for the same opening tab.
 	const processingTabIds = new Set<number>();
+	// Tracks recently handled fillRunIds to guard against duplicate or replayed FILL_COMPLETE broadcasts.
+	const handledFillRunIds = new Set<string>();
 
 	async function armTimeoutAlarm(): Promise<void> {
 		await alarms.create(QUEUE_TIMEOUT_ALARM_NAME, {
@@ -202,6 +209,20 @@ export function createBackgroundQueueOrchestrator(
 					: null;
 		if (tabId === null) {
 			return;
+		}
+
+		const fillRunId = typeof message.fillRunId === "string" ? message.fillRunId.trim() : "";
+		if (fillRunId) {
+			if (handledFillRunIds.has(fillRunId)) {
+				return;
+			}
+			if (handledFillRunIds.size >= MAX_HANDLED_FILL_RUN_IDS) {
+				const oldest = handledFillRunIds.values().next().value;
+				if (oldest !== undefined) {
+					handledFillRunIds.delete(oldest);
+				}
+			}
+			handledFillRunIds.add(fillRunId);
 		}
 
 		const state = await engine.getState();
@@ -323,11 +344,7 @@ export function createBackgroundQueueOrchestrator(
 			};
 
 			try {
-				const response = await forwardFillFrame(fillMessage);
-				const parsedComplete = FillCompleteMessageSchema.safeParse(response);
-				if (parsedComplete.success) {
-					await handleFillComplete(parsedComplete.data, tabId);
-				}
+				await forwardFillFrame(fillMessage);
 			} catch (err) {
 				const reason = err instanceof Error ? err.message : "Failed to start autofill on tab";
 				const nextState = await engine.markTabNeedsUserCheck(tabId, reason);
@@ -448,11 +465,16 @@ export function createBackgroundQueueOrchestrator(
 		return nextState;
 	}
 
+	async function openItemTab(itemId: string): Promise<QueueState> {
+		return engine.openItemTab(itemId);
+	}
+
 	async function markItemSubmitted(
 		tabIdOrItemId: number | string,
 		matchUrl?: string,
+		matchJobKey?: string,
 	): Promise<QueueState> {
-		const nextState = await engine.markItemSubmitted(tabIdOrItemId, matchUrl);
+		const nextState = await engine.markItemSubmitted(tabIdOrItemId, matchUrl, matchJobKey);
 		await syncTimeoutAlarmForState(nextState);
 		return nextState;
 	}
@@ -467,6 +489,7 @@ export function createBackgroundQueueOrchestrator(
 		removeItem,
 		retryItem,
 		skipItem,
+		openItemTab,
 		markItemSubmitted,
 		handleTabUpdated,
 		handleTabRemoved,

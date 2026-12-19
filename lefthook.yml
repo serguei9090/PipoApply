@@ -8,3 +8,5 @@ pre-commit:
     typecheck:
       glob: "*.{ts,tsx}"
       run: bun run lint
+    docs-check:
+      run: bun run check:docs

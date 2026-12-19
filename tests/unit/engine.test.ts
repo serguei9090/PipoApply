@@ -2436,6 +2436,71 @@ describe("select placeholder detection and file helper-text isolation", () => {
 		const chipRes = await replaceOrAttachFile(chipInput, payload);
 		expect(chipRes).toBe("already_same");
 	});
+
+	test("replaceOrAttachFile overwrites matching filenames when forceReplace is true and keeps already_same by default", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acmegames/jobs/9012" });
+		win.document.write(`
+			<html><body>
+				<div class="field" id="direct-wrap">
+					<label for="cover-direct">Cover Letter</label>
+					<input id="cover-direct" type="file" />
+				</div>
+				<div class="field" id="chip-wrap">
+					<label for="cover-chip">Cover Letter</label>
+					<span class="file-name">Alex_Chen_Acme_Cover_Letter.pdf</span>
+					<button type="button" aria-label="Remove attachment">×</button>
+					<input id="cover-chip" type="file" />
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const v1Payload = {
+			fileName: "Alex_Chen_Acme_Cover_Letter.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 draft-v1")],
+		};
+		const v2Payload = {
+			fileName: "Alex_Chen_Acme_Cover_Letter.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 draft-v2-updated")],
+		};
+
+		const directInput = doc.getElementById("cover-direct") as HTMLInputElement;
+		expect(await replaceOrAttachFile(directInput, v1Payload)).toBe("attached");
+		expect(await directInput.files?.[0]?.text()).toBe("%PDF-1.4 draft-v1");
+
+		// Default behavior skips when filename matches
+		expect(await replaceOrAttachFile(directInput, v2Payload)).toBe("already_same");
+		expect(await directInput.files?.[0]?.text()).toBe("%PDF-1.4 draft-v1");
+
+		// forceReplace: true overwrites the attached file with updated bytes
+		expect(
+			await replaceOrAttachFile(directInput, v2Payload, undefined, { forceReplace: true }),
+		).toBe("attached");
+		expect(directInput.files?.length).toBe(1);
+		expect(directInput.files?.[0]?.name).toBe("Alex_Chen_Acme_Cover_Letter.pdf");
+		expect(await directInput.files?.[0]?.text()).toBe("%PDF-1.4 draft-v2-updated");
+
+		// Matching explicit chip: default returns already_same without clicking remove
+		const chipInput = doc.getElementById("cover-chip") as HTMLInputElement;
+		const removeBtn = doc.querySelector('#chip-wrap button[aria-label="Remove attachment"]');
+		let removeClicks = 0;
+		removeBtn?.addEventListener("click", () => {
+			removeClicks += 1;
+		});
+
+		expect(await replaceOrAttachFile(chipInput, v2Payload)).toBe("already_same");
+		expect(removeClicks).toBe(0);
+
+		// forceReplace: true clicks remove button and attaches new PDF bytes
+		expect(await replaceOrAttachFile(chipInput, v2Payload, undefined, { forceReplace: true })).toBe(
+			"attached",
+		);
+		expect(removeClicks).toBe(1);
+		expect(chipInput.files?.length).toBe(1);
+		expect(await chipInput.files?.[0]?.text()).toBe("%PDF-1.4 draft-v2-updated");
+	});
 });
 
 describe("dictionaryMatcher pre-indexed parity & lazy token caching", () => {
@@ -2851,5 +2916,136 @@ describe("attachment chip detection in readFieldValue and distillDom", () => {
 		expect(resumeOutcome?.status).toBe("skipped");
 		expect(result.missingFields).toHaveLength(0);
 		expect(result.completionStatus).toBe("complete");
+	});
+});
+
+describe("canonical field classification contract in distillDom, dictionaryMatcher, and fillForm", () => {
+	test("keeps textarea controls isOpenEnded=true even with EEO keywords and leaves essay/accommodation textareas unmatched in fillForm", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" />
+
+					<label for="why_org">Why do you want to join our organization?</label>
+					<textarea id="why_org" name="why_org"></textarea>
+
+					<label for="disability_accomm">If you have a disability and need accommodations, please describe them</label>
+					<textarea id="disability_accomm" name="disability_accomm"></textarea>
+
+					<label for="role_desc">Role Description</label>
+					<textarea id="role_desc" name="role_desc"></textarea>
+
+					<label for="skills_box">Skills</label>
+					<textarea id="skills_box" name="skills_box"></textarea>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const scan = distillDom(doc, url);
+		const whyOrgField = scan.fields.find((f) => f.id === "why_org");
+		const disabilityField = scan.fields.find((f) => f.id === "disability_accomm");
+		expect(whyOrgField?.isOpenEnded).toBe(true);
+		expect(disabilityField?.isEeo).toBe(true);
+		expect(disabilityField?.isOpenEnded).toBe(true);
+
+		const profile = CandidateProfileSchema.parse({
+			...makeSampleProfile(),
+			skills: ["SQL", "Python", "TypeScript"],
+			experience: [
+				{
+					id: "exp-1",
+					company: "Acme Corp",
+					title: "Senior Data Analyst",
+					summary: "Led analytics engineering initiatives.",
+				},
+			],
+			eeo: {
+				gender: "Female",
+				disabilityStatus: "No, I do not have a disability",
+			},
+		});
+
+		const result = await fillForm(doc, url, {
+			profile,
+			delayRangeMs: [0, 0],
+		});
+
+		const whyOutcome = result.outcomes.find((o) => o.selector === "#why_org");
+		const disabilityOutcome = result.outcomes.find((o) => o.selector === "#disability_accomm");
+		const roleDescOutcome = result.outcomes.find((o) => o.selector === "#role_desc");
+		const skillsOutcome = result.outcomes.find((o) => o.selector === "#skills_box");
+
+		expect(whyOutcome?.status).toBe("unmatched");
+		expect((doc.getElementById("why_org") as HTMLTextAreaElement).value).toBe("");
+
+		expect(disabilityOutcome?.status).toBe("unmatched");
+		expect((doc.getElementById("disability_accomm") as HTMLTextAreaElement).value).toBe("");
+
+		expect(roleDescOutcome?.status).toBe("filled");
+		expect((doc.getElementById("role_desc") as HTMLTextAreaElement).value).toBe(
+			"Led analytics engineering initiatives.",
+		);
+
+		expect(skillsOutcome?.status).toBe("filled");
+		expect((doc.getElementById("skills_box") as HTMLTextAreaElement).value).toBe(
+			"SQL, Python, TypeScript",
+		);
+	});
+
+	test("blocks Tier 2 canonical alias matches on disallowed textareas while preserving Tier 1 exact matches", () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="why_org">Why do you want to join our organization?</label>
+					<textarea id="why_org" name="why_org"></textarea>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const scan = distillDom(doc, url);
+		const whyOrgField = scan.fields.find((f) => f.id === "why_org");
+		if (!whyOrgField) throw new Error("Expected why_org field");
+
+		// Even if a custom adapter returns "currentCompany" without validating, dictionaryMatcher gates Tier 2
+		const unvalidatedAdapter = {
+			...genericAdapter,
+			resolveCanonicalKey: () => "currentCompany" as const,
+		};
+
+		const aliasOnlyEntries: DictionaryEntry[] = [
+			{
+				id: "d-company",
+				normalizedLabel: "organization",
+				keywords: ["organization", "company"],
+				answerValue: "Acme Corp",
+				fieldType: "textarea",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		expect(matchDictionaryEntry(whyOrgField, aliasOnlyEntries, unvalidatedAdapter)).toBeNull();
+
+		// Tier 1 exact normalized-label match on textarea remains supported
+		const exactEntries: DictionaryEntry[] = [
+			...aliasOnlyEntries,
+			{
+				id: "d-essay-exact",
+				normalizedLabel: "why do you want to join our organization",
+				keywords: ["why", "join", "organization"],
+				answerValue: "I admire the team's data-driven product culture.",
+				fieldType: "textarea",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+		];
+		const exactMatch = matchDictionaryEntry(whyOrgField, exactEntries, unvalidatedAdapter);
+		expect(exactMatch?.tier).toBe("exact");
+		expect(exactMatch?.entry.id).toBe("d-essay-exact");
 	});
 });

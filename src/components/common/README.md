@@ -12,8 +12,10 @@ Barrel re-exports in `index.ts`:
 - `PrivacyBadge.tsx:PrivacyBadge`, `PrivacyBadge.tsx:PrivacyBadgeProps` — Displays local-only (`100% Local`, success badge) vs. external AI (`AI Active: <provider>`, AI badge) status based on `aiProvider`.
 - `StatusPill.tsx:StatusPill`, `StatusPill.tsx:StatusPillProps`, `StatusPill.tsx:PillStatus` — Maps application lifecycle statuses (`"saved" | "filled" | "submitted" | "interview" | "offer" | "rejected" | "archived" | "needs_check" | "not_logged"`) to `../ui/Badge:Badge` labels and variants.
 - `matchScoreBadge.ts:getMatchBadgeVariant` — Maps a numeric match score (`number | null | undefined`) to a `BadgeVariant` via `../../core/engine:getMatchScoreBand` (`"high"` -> `"success"`, `"medium"` -> `"warning"`, `"low"` -> `"danger"`, `"unavailable"` -> `"neutral"`).
+- `theme.ts:THEME_CACHE_KEY` — `localStorage` key (`"pipoapply-theme"`) used as a synchronous pre-paint cache for `ThemeMode` while `localStore` in `chrome.storage.local` remains authoritative.
 - `theme.ts:resolveEffectiveTheme` — Resolves `ThemeMode` (`"light" | "dark" | "system"`) to `"light" | "dark"` using `window.matchMedia("(prefers-color-scheme: dark)")` when `"system"`.
-- `theme.ts:applyDocumentTheme` — Applies the resolved theme to `document.documentElement`'s `data-theme` attribute.
+- `theme.ts:applyDocumentTheme` — Applies the resolved theme to `document.documentElement`'s `data-theme` attribute and mirrors the `ThemeMode` into `localStorage` under `THEME_CACHE_KEY` for synchronous pre-paint initialization.
+- `theme.ts:subscribeToSystemTheme` — Subscribes to `window.matchMedia("(prefers-color-scheme: dark)")` `"change"` events when `mode === "system"`, re-applying `applyDocumentTheme("system")` on OS theme changes and returning a cleanup function.
 - `theme.ts:nextThemeMode` — Cycles theme modes in deterministic order: `"system" -> "light" -> "dark" -> "system"`.
 
 ## Invariants
@@ -21,10 +23,11 @@ Barrel re-exports in `index.ts`:
 - `DataTable.tsx:DataTable` renders `empty` directly when `rows.length === 0 && empty` is truthy.
 - `DataTable.tsx:DataTable` sets `scope="col"` on all `<th>` column headers and `aria-sort` (`"ascending"`, `"descending"`, or `"none"`) on sortable headers (`sortable && sortValue`).
 - `StatusPill.tsx:StatusPill` exhaustively maps every `PillStatus` union member via `Record<PillStatus, { label: string; variant: BadgeVariant }>`.
-- `theme.ts:resolveEffectiveTheme` and `theme.ts:applyDocumentTheme` guard against non-browser environments (`typeof window === "undefined"` / `typeof document === "undefined"`).
+- `theme.ts:resolveEffectiveTheme`, `theme.ts:applyDocumentTheme`, and `theme.ts:subscribeToSystemTheme` guard against non-browser environments (`typeof window === "undefined"` / `typeof document === "undefined"` / missing `matchMedia` or `localStorage`).
 
 ## Side Effects
-- `theme.ts:applyDocumentTheme`: Mutates `document.documentElement.setAttribute("data-theme", ...)` in the DOM.
+- `theme.ts:applyDocumentTheme`: Mutates `document.documentElement.setAttribute("data-theme", ...)` in the DOM and mirrors the `ThemeMode` to `localStorage` under `THEME_CACHE_KEY` (catching storage errors).
+- `theme.ts:subscribeToSystemTheme`: Registers and cleans up a `change` event listener on `window.matchMedia("(prefers-color-scheme: dark)")` when `mode === "system"`.
 - `ConfirmDialog.tsx:ConfirmDialog`: Inherits `Modal`'s native `dialog.showModal()` (with `open` attribute fallback), `<dialog>` `cancel` listener, dialog focus management, and `previousActive` focus restoration side effects while `open` is `true`.
 - All other exports (`DataTable`, `EmptyState`, `PageHeader`, `PrivacyBadge`, `StatusPill`, `resolveEffectiveTheme`, `nextThemeMode`) have no external side effects.
 

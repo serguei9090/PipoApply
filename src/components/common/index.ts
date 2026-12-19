@@ -5,4 +5,10 @@ export { PageHeader, type PageHeaderProps } from "./PageHeader";
 export { PrivacyBadge, type PrivacyBadgeProps } from "./PrivacyBadge";
 export { type PillStatus, StatusPill, type StatusPillProps } from "./StatusPill";
 export { getMatchBadgeVariant } from "./matchScoreBadge";
-export { applyDocumentTheme, nextThemeMode, resolveEffectiveTheme } from "./theme";
+export {
+	THEME_CACHE_KEY,
+	applyDocumentTheme,
+	nextThemeMode,
+	resolveEffectiveTheme,
+	subscribeToSystemTheme,
+} from "./theme";
