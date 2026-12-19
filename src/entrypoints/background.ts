@@ -75,6 +75,7 @@ import {
 	buildRoleFingerprint,
 	extractJobKey,
 	findDuplicateApplication,
+	isSafeHttpUrl,
 	normalizeCanonicalUrl,
 } from "../features/history/utils/historyDedup";
 import { createBadgeCoordinator } from "./badgeCoordinator";
@@ -1376,11 +1377,6 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
 	}
 });
 
-function isSupportedWebUrl(url?: string): boolean {
-	if (!url) return false;
-	return url.startsWith("http://") || url.startsWith("https://");
-}
-
 function getPortsForWindow(windowId?: number): chrome.runtime.Port[] {
 	if (typeof windowId === "number") {
 		const matching: chrome.runtime.Port[] = [];
@@ -1453,7 +1449,7 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 	}
 
 	const targetTab = { id: tabId, windowId: tab?.windowId };
-	if (typeof tab?.url === "string" && tab.url.length > 0 && !isSupportedWebUrl(tab.url)) {
+	if (typeof tab?.url === "string" && tab.url.length > 0 && !isSafeHttpUrl(tab.url)) {
 		const notice = "PipoApply cannot autofill this page. Open a supported web page and try again.";
 		await notifyFillCommandError(notice, targetTab);
 		return { ok: false, notice };
