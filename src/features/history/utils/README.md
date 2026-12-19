@@ -4,6 +4,7 @@
 Pure URL normalization, ATS job-key extraction, role fingerprinting, and 3-tier duplicate application detection utilities.
 
 ## Interface
+- `historyDedup.ts:isSafeHttpUrl` — returns `true` only when a trimmed string parses as a valid `URL` with an `http:` or `https:` protocol.
 - `historyDedup.ts:normalizeCanonicalUrl` — lowercases hostname, strips hash and tracking query parameters (`utm_*`, `rx_*`, `mc_*`, `gh_src`, `lever-*`, `ashby_jid`, etc.), sorts remaining query params, and trims trailing slashes.
 - `historyDedup.ts:extractJobKey` — thin wrapper over `src/core/ats/urlParser.ts:parseAtsUrl` that identifies `atsPlatform` across all ten built-in ATS platforms (or `"custom"`) and extracts the canonical `jobKey`.
 - `historyDedup.ts:ExtractedJobIdentity` — return type `{ atsPlatform, jobKey }`.
