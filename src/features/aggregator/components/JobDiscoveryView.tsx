@@ -24,7 +24,9 @@ import {
 } from "../../../components/ui";
 import {
 	type AggregatorCache,
+	AggregatorCacheSchema,
 	type AggregatorConfig,
+	AggregatorConfigSchema,
 	DEFAULT_AGGREGATOR_CACHE,
 	DEFAULT_AGGREGATOR_CONFIG,
 	type DiscoveredJob,
@@ -32,7 +34,7 @@ import {
 	type SavedSearchProfile,
 	type WatchlistPlatform,
 } from "../../../core/schema";
-import { localStore } from "../../../core/storage";
+import { STORAGE_KEYS, localStore } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
 import { filterDiscoveredJobs } from "../utils/jobPipeline";
 import { CountrySelect } from "./CountrySelect";
@@ -122,7 +124,55 @@ export function JobDiscoveryView() {
 	}, []);
 
 	useEffect(() => {
+		let active = true;
 		void loadData();
+		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+			return () => {
+				active = false;
+			};
+		}
+		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
+			if (areaName !== "local") return;
+			const cacheChange = changes[STORAGE_KEYS.aggregatorCache];
+			if (cacheChange) {
+				if (cacheChange.newValue !== undefined) {
+					const parsed = AggregatorCacheSchema.safeParse(cacheChange.newValue);
+					if (parsed.success && active) {
+						setCache(parsed.data);
+					} else {
+						void localStore.getAggregatorCache().then((cached) => {
+							if (active) setCache(cached);
+						});
+					}
+				} else {
+					void localStore.getAggregatorCache().then((cached) => {
+						if (active) setCache(cached);
+					});
+				}
+			}
+			const configChange = changes[STORAGE_KEYS.aggregatorConfig];
+			if (configChange) {
+				if (configChange.newValue !== undefined) {
+					const parsed = AggregatorConfigSchema.safeParse(configChange.newValue);
+					if (parsed.success && active) {
+						setConfig(parsed.data);
+					} else {
+						void localStore.getAggregatorConfig().then((cfg) => {
+							if (active) setConfig(cfg);
+						});
+					}
+				} else {
+					void localStore.getAggregatorConfig().then((cfg) => {
+						if (active) setConfig(cfg);
+					});
+				}
+			}
+		};
+		chrome.storage.onChanged.addListener(listener);
+		return () => {
+			active = false;
+			chrome.storage.onChanged.removeListener(listener);
+		};
 	}, [loadData]);
 
 	const saveConfig = useCallback(async (next: AggregatorConfig) => {
