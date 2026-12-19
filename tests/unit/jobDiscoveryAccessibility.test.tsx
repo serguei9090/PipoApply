@@ -720,6 +720,216 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		}
 	});
 
+	it("surfaces active saved search rules and live filters in summary strip, supports inline edit and form validation, uses shared Select with dynamic sources, recovers from empty filtered state, and explains refresh caching", async () => {
+		const config = AggregatorConfigSchema.parse({
+			...DEFAULT_AGGREGATOR_CONFIG,
+			enabledPublicSources: ["remotive"],
+			watchlist: [
+				{ id: "w1", platform: "greenhouse", slug: "stripe", label: "Stripe", enabled: true },
+				{ id: "w2", platform: "ashby", slug: "disabledco", label: "DisabledCo", enabled: false },
+			],
+			savedSearches: [
+				{
+					id: "s1",
+					name: "Senior Data Analyst - Remote",
+					keywords: ["sql", "python"],
+					location: "United States",
+					remoteOnly: true,
+					excludedTerms: ["intern"],
+					minMatchScore: 60,
+				},
+			],
+			activeSearchId: "s1",
+		});
+		const cache = AggregatorCacheSchema.parse({
+			jobs: [
+				makeJob({
+					jobKey: "j1",
+					title: "Senior Data Analyst",
+					company: "Stripe",
+					location: "United States (Remote)",
+					remote: true,
+					source: "greenhouse",
+					matchScore: 88,
+				}),
+				makeJob({
+					jobKey: "j2",
+					title: "Frontend Engineer",
+					company: "Linear",
+					location: "London, UK",
+					remote: false,
+					source: "lever",
+					matchScore: 50,
+				}),
+			],
+			sourceMeta: {},
+			updatedAt: "2026-12-17T00:00:00Z",
+		});
+
+		await localStore.setAggregatorConfig(config);
+		await localStore.setAggregatorCache(cache);
+
+		const sentMessages: unknown[] = [];
+		const originalChrome = (globalThis as Record<string, unknown>).chrome;
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async (msg: unknown) => {
+					sentMessages.push(msg);
+					const typed = msg as { type?: string; force?: boolean };
+					if (typed.type === "AGGREGATOR_REFRESH") {
+						return {
+							ok: true,
+							jobCount: 2,
+							fetchedSources: typed.force ? 2 : 0,
+							skippedSources: typed.force ? 0 : 2,
+							errors: [],
+						};
+					}
+					return { ok: true };
+				},
+			},
+		};
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<JobDiscoveryView />);
+			});
+			await flushMicrotasks();
+
+			// 1. Active filter summary strip shows all active saved search rules and Clear All Filters
+			expect(container.textContent).toContain("Preset: Senior Data Analyst - Remote");
+			expect(container.textContent).toContain("Keywords: sql, python");
+			expect(container.textContent).toContain("Exclude: intern");
+			expect(container.textContent).toContain("Preset location: United States");
+			expect(container.textContent).toContain("Preset: Remote only");
+			expect(container.textContent).toContain("Preset: 60%+ Match");
+
+			// 2. Both dropdowns use shared Select with focus-visible rings and dynamic sources only
+			const sourceSelect = container.querySelector<HTMLSelectElement>(
+				'select[aria-label="Filter by source"]',
+			);
+			const scoreSelect = container.querySelector<HTMLSelectElement>(
+				'select[aria-label="Minimum match score"]',
+			);
+			expect(sourceSelect).not.toBeNull();
+			expect(scoreSelect).not.toBeNull();
+			expect(sourceSelect?.className).toContain("focus-visible:outline-[var(--color-focus-ring)]");
+			expect(scoreSelect?.className).toContain("focus-visible:outline-[var(--color-focus-ring)]");
+
+			const sourceValues = Array.from(sourceSelect?.options ?? []).map((o) => o.value);
+			// Enabled watchlist (greenhouse), cached job (lever), enabled public board (remotive)
+			expect(sourceValues).toEqual(["all", "greenhouse", "lever", "remotive"]);
+			// Unconfigured paid APIs and disabled watchlist platforms must not appear
+			expect(sourceValues).not.toContain("adzuna");
+			expect(sourceValues).not.toContain("jsearch");
+			expect(sourceValues).not.toContain("ashby");
+
+			// 3. Adding a live filter that returns 0 matches shows accurate EmptyState + Clear Filters button
+			const filterInput = container.querySelector<HTMLInputElement>(
+				'input[placeholder="Filter titles, companies, skills..."]',
+			);
+			if (!filterInput) throw new Error("Expected filter input");
+			await act(async () => {
+				setNativeInputValue(filterInput, "nonexistent-role-xyz");
+			});
+			expect(container.textContent).toContain('Search: "nonexistent-role-xyz"');
+			expect(container.textContent).toContain("No jobs match your filters");
+			expect(container.textContent).not.toContain("live filter chips");
+
+			const clearFiltersBtn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((b) => b.textContent?.trim() === "Clear Filters");
+			expect(clearFiltersBtn).toBeDefined();
+			await act(async () => {
+				clearFiltersBtn?.click();
+			});
+			await flushMicrotasks();
+
+			// All live filters and activeSearchId are reset; both cached jobs are visible again
+			expect(container.textContent).toContain("Showing 2 of 2 cached jobs");
+			const updatedAfterClear = await localStore.getAggregatorConfig();
+			expect(updatedAfterClear.activeSearchId).toBeNull();
+
+			// 4. Inline Edit on saved search chip pre-fills semantic form and updates storage while keeping it active
+			const editSearchBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Edit saved search Senior Data Analyst - Remote"]',
+			);
+			expect(editSearchBtn).not.toBeNull();
+			await act(async () => {
+				editSearchBtn?.click();
+			});
+
+			const searchForm = container.querySelector<HTMLFormElement>("form");
+			expect(searchForm).not.toBeNull();
+			const nameInput = container.querySelector<HTMLInputElement>(
+				'input[placeholder="e.g. Senior Data Analyst - Remote"]',
+			);
+			expect(nameInput?.value).toBe("Senior Data Analyst - Remote");
+
+			// Submitting with blank name shows inline error and focuses name input
+			if (!nameInput) throw new Error("Expected profile name input");
+			await act(async () => {
+				setNativeInputValue(nameInput, "   ");
+			});
+			await act(async () => {
+				searchForm?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+			});
+			const alertEl = searchForm?.querySelector('[role="alert"]');
+			expect(alertEl?.textContent).toContain("Profile name is required.");
+			expect(document.activeElement).toBe(nameInput);
+
+			// Entering a valid updated name and submitting updates storage and keeps profile active
+			await act(async () => {
+				setNativeInputValue(nameInput, "Staff Data Analyst - US");
+			});
+			await act(async () => {
+				searchForm?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+			});
+			await flushMicrotasks();
+
+			const updatedConfig = await localStore.getAggregatorConfig();
+			expect(updatedConfig.savedSearches[0]?.name).toBe("Staff Data Analyst - US");
+			expect(updatedConfig.activeSearchId).toBe("s1");
+			expect(container.textContent).toContain("Preset: Staff Data Analyst - US");
+
+			// 5. Split Refresh Jobs button shows cache guidance popover and 0-fetched refresh shows info toast
+			const refreshOptionsBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Refresh options"]',
+			);
+			expect(refreshOptionsBtn).not.toBeNull();
+			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("false");
+			await act(async () => {
+				refreshOptionsBtn?.click();
+			});
+			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("true");
+			const popover = document.getElementById(
+				refreshOptionsBtn?.getAttribute("aria-controls") ?? "",
+			);
+			expect(popover?.textContent).toContain("6-hour cache");
+			expect(popover?.textContent).toContain("12-hour cooldown");
+
+			// Trigger Refresh Jobs (returns fetchedSources: 0, skippedSources: 2) -> info toast
+			const refreshJobsBtn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((b) => b.textContent?.trim() === "Refresh Jobs");
+			await act(async () => {
+				refreshJobsBtn?.click();
+			});
+			await flushMicrotasks();
+
+			const infoToast = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+				el.textContent?.includes("within their cache window"),
+			);
+			expect(infoToast).toBeDefined();
+			expect(infoToast?.className).toContain("bg-surface");
+			expect(infoToast?.className).not.toContain("color-success-soft");
+			expect(sentMessages).toContainEqual({ type: "AGGREGATOR_REFRESH", force: false });
+		} finally {
+			(globalThis as Record<string, unknown>).chrome = originalChrome;
+		}
+	});
+
 	it("JobDiscoveryView sends a valid top-level LOG_APPLICATION payload, keeps saved cards visible under Hide Applied, and hides only applied statuses", async () => {
 		const sentMessages: unknown[] = [];
 		(globalThis as Record<string, unknown>).chrome = {

@@ -31,6 +31,7 @@ import {
 	ZERO_KEY_CACHE_TTL_MS,
 	computeResumeVariantHash,
 	filterDiscoveredJobs,
+	getAvailableSourceOptions,
 	matchesCountryFilter,
 	mergeAndPruneJobs,
 	rescoreCachedJobs,
@@ -449,6 +450,52 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 		expect(res.cache.jobs).toHaveLength(500);
 		expect(res.cache.sourceMeta["watchlist:greenhouse:benchco0"]?.itemCount).toBe(300);
 		expect(elapsedMs).toBeLessThan(1500);
+	});
+
+	test("getAvailableSourceOptions includes enabled public boards, configured paid APIs, active watchlist platforms, and cached job sources only", () => {
+		const config = AggregatorConfigSchema.parse({
+			...DEFAULT_AGGREGATOR_CONFIG,
+			enabledPublicSources: ["remotive"],
+			watchlist: [
+				{ id: "w1", platform: "greenhouse", slug: "stripe", label: "Stripe", enabled: true },
+				{ id: "w2", platform: "ashby", slug: "hidden", label: "Hidden", enabled: false },
+			],
+			apiKeys: {
+				adzunaEnabled: true,
+				adzunaAppId: "id",
+				adzunaAppKey: "key",
+				adzunaCountry: "us",
+				jsearchEnabled: true,
+				jsearchApiKey: "", // enabled without key -> not configured
+			},
+		});
+
+		const options = getAvailableSourceOptions(config, [
+			{
+				jobKey: "https://jobs.lever.co/linear/1",
+				source: "lever",
+				title: "Staff Data Analyst",
+				company: "Linear",
+				location: "Remote",
+				remote: true,
+				url: "https://jobs.lever.co/linear/1",
+				snippet: "SQL",
+				postedAt: "",
+				fetchedAt: "",
+				matchScore: 84,
+				matchedKeywords: [],
+				missingKeywords: [],
+				atsPlatform: "lever",
+			},
+		]);
+
+		expect(options).toEqual([
+			{ value: "all", label: "All Sources" },
+			{ value: "greenhouse", label: "Greenhouse" },
+			{ value: "lever", label: "Lever" },
+			{ value: "remotive", label: "Remotive" },
+			{ value: "adzuna", label: "Adzuna" },
+		]);
 	});
 
 	test("sanitizes and caps full descriptions at 8,000 chars while remaining backward-compatible with legacy cached jobs", () => {

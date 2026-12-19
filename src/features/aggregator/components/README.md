@@ -2,7 +2,7 @@
 
 ## Overview
 
-Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named saved search profiles, live filter chips, and scored job cards with 1-click "Send to Queue", "Save", and "Dismiss" actions.
+Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named saved search profiles, live filter controls with an active filter summary strip, and scored job cards with 1-click "Send to Queue", "Save", and "Dismiss" actions.
 
 ## Interface
 
