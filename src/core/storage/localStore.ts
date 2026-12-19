@@ -639,28 +639,34 @@ export function createMemoryStorageBackend(
 }
 
 function getDefaultBackend(): StorageBackend {
-	if (typeof chrome !== "undefined" && chrome.storage?.local) {
-		const fallback = createMemoryStorageBackend();
+	const fallback = createMemoryStorageBackend();
+	if (
+		typeof chrome !== "undefined" &&
+		typeof chrome.storage?.local?.get === "function" &&
+		typeof chrome.storage?.local?.set === "function" &&
+		typeof chrome.storage?.local?.remove === "function" &&
+		typeof chrome.storage?.local?.clear === "function"
+	) {
 		return {
 			get: (keys) =>
-				typeof chrome !== "undefined" && chrome.storage?.local?.get
+				typeof chrome !== "undefined" && typeof chrome.storage?.local?.get === "function"
 					? chrome.storage.local.get(keys)
 					: fallback.get(keys),
 			set: (items) =>
-				typeof chrome !== "undefined" && chrome.storage?.local?.set
+				typeof chrome !== "undefined" && typeof chrome.storage?.local?.set === "function"
 					? chrome.storage.local.set(items)
 					: fallback.set(items),
 			remove: (keys) =>
-				typeof chrome !== "undefined" && chrome.storage?.local?.remove
+				typeof chrome !== "undefined" && typeof chrome.storage?.local?.remove === "function"
 					? chrome.storage.local.remove(keys)
 					: fallback.remove(keys),
 			clear: () =>
-				typeof chrome !== "undefined" && chrome.storage?.local?.clear
+				typeof chrome !== "undefined" && typeof chrome.storage?.local?.clear === "function"
 					? chrome.storage.local.clear()
 					: fallback.clear(),
 		};
 	}
-	return createMemoryStorageBackend();
+	return fallback;
 }
 
 export interface LocalStore {

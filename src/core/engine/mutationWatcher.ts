@@ -1,9 +1,11 @@
 import { FORM_CONTROL_SELECTOR } from "./domDistiller";
 import {
+	MAX_SHADOW_DOM_DEPTH,
 	collectOpenShadowRoots,
+	getOpenShadowRoot,
 	getWindow,
 	isElementVisible,
-	queryDeepSelectorAll,
+	querySelectorAllInRoots,
 } from "./domUtils";
 
 export interface StepChangeEvent {
@@ -53,9 +55,9 @@ function isVisibleControl(el: Element): boolean {
 	return isElementVisible(el);
 }
 
-function extractStepHeader(root: ParentNode): string {
+function extractStepHeader(roots: readonly ParentNode[]): string {
 	for (const selector of STEP_HEADER_SELECTORS) {
-		const matches = queryDeepSelectorAll(root, selector);
+		const matches = querySelectorAllInRoots(roots, selector);
 		for (const el of matches) {
 			if (!isElementVisible(el)) continue;
 			const text = el.textContent?.trim();
@@ -79,17 +81,29 @@ function getControlToken(el: Element): string {
 	return type ? `${tag}:${type}` : tag;
 }
 
-export function computeFormStepSignature(root: ParentNode): StepSnapshot {
-	const stepHeader = extractStepHeader(root);
-	const controls = queryDeepSelectorAll(root, FORM_CONTROL_SELECTOR).filter(isVisibleControl);
+function computeFormStepSnapshotWithShadows(root: ParentNode): {
+	snapshot: StepSnapshot;
+	shadowRoots: ShadowRoot[];
+} {
+	const shadowRoots = collectOpenShadowRoots(root);
+	const roots: ParentNode[] = [root, ...shadowRoots];
+	const stepHeader = extractStepHeader(roots);
+	const controls = querySelectorAllInRoots(roots, FORM_CONTROL_SELECTOR).filter(isVisibleControl);
 	const tokens = controls.map(getControlToken);
 	const signature = `${stepHeader.toLowerCase()}|${tokens.join(",")}`;
 
 	return {
-		signature,
-		stepHeader,
-		fieldCount: controls.length,
+		snapshot: {
+			signature,
+			stepHeader,
+			fieldCount: controls.length,
+		},
+		shadowRoots,
 	};
+}
+
+export function computeFormStepSignature(root: ParentNode): StepSnapshot {
+	return computeFormStepSnapshotWithShadows(root).snapshot;
 }
 
 export function createMutationWatcher(
@@ -99,40 +113,11 @@ export function createMutationWatcher(
 	options?: MutationWatcherOptions,
 ): MutationWatcherHandle {
 	const queryRoot = root as ParentNode;
-	let lastSignature = computeFormStepSignature(queryRoot).signature;
+	const initial = computeFormStepSnapshotWithShadows(queryRoot);
+	let lastSignature = initial.snapshot.signature;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let disconnected = false;
 	let hasPendingEvaluation = false;
-
-	const evaluate = () => {
-		timer = null;
-		if (disconnected) return;
-		if (options?.isPaused?.()) {
-			hasPendingEvaluation = true;
-			return;
-		}
-		hasPendingEvaluation = false;
-
-		const snapshot = computeFormStepSignature(queryRoot);
-		if (snapshot.signature !== lastSignature) {
-			const previousSignature = lastSignature;
-			lastSignature = snapshot.signature;
-			onStepChange({
-				previousSignature,
-				currentSignature: snapshot.signature,
-				stepHeader: snapshot.stepHeader,
-				fieldCount: snapshot.fieldCount,
-			});
-		}
-	};
-
-	const scheduleEvaluate = () => {
-		if (disconnected) return;
-		if (timer !== null) {
-			clearTimeout(timer);
-		}
-		timer = setTimeout(evaluate, debounceMs);
-	};
 
 	const ownerWindow = getWindow(root);
 	const ObserverCtor = ownerWindow.MutationObserver ?? MutationObserver;
@@ -153,28 +138,85 @@ export function createMutationWatcher(
 		],
 	};
 
-	const observedRoots = new Set<Node>();
-	const observeOpenShadows = () => {
-		for (const shadow of collectOpenShadowRoots(queryRoot)) {
-			if (!observedRoots.has(shadow)) {
-				observedRoots.add(shadow);
-				try {
-					observer.observe(shadow, observeOptions);
-				} catch {
-					// Ignore unobservable shadow roots
-				}
-			}
+	const observedRoots = new WeakSet<Node>();
+	const observeShadowRoot = (shadow: ShadowRoot) => {
+		if (observedRoots.has(shadow)) return;
+		observedRoots.add(shadow);
+		try {
+			observer.observe(shadow, observeOptions);
+		} catch {
+			// Ignore unobservable shadow roots
 		}
 	};
 
-	const observer = new ObserverCtor(() => {
-		observeOpenShadows();
+	const observeShadowRoots = (shadows: readonly ShadowRoot[]) => {
+		for (const shadow of shadows) {
+			observeShadowRoot(shadow);
+		}
+	};
+
+	const observeAddedElement = (el: Element) => {
+		const ownShadow = getOpenShadowRoot(el);
+		if (ownShadow && !observedRoots.has(ownShadow)) {
+			observeShadowRoot(ownShadow);
+			observeShadowRoots(collectOpenShadowRoots(ownShadow, MAX_SHADOW_DOM_DEPTH - 1));
+		}
+		observeShadowRoots(collectOpenShadowRoots(el));
+	};
+
+	const evaluate = () => {
+		timer = null;
+		if (disconnected) return;
+		if (options?.isPaused?.()) {
+			hasPendingEvaluation = true;
+			return;
+		}
+		hasPendingEvaluation = false;
+
+		const { snapshot, shadowRoots } = computeFormStepSnapshotWithShadows(queryRoot);
+		observeShadowRoots(shadowRoots);
+		if (snapshot.signature !== lastSignature) {
+			const previousSignature = lastSignature;
+			lastSignature = snapshot.signature;
+			onStepChange({
+				previousSignature,
+				currentSignature: snapshot.signature,
+				stepHeader: snapshot.stepHeader,
+				fieldCount: snapshot.fieldCount,
+			});
+		}
+	};
+
+	const scheduleEvaluate = () => {
+		if (disconnected) return;
+		if (timer !== null) {
+			clearTimeout(timer);
+		}
+		timer = setTimeout(evaluate, debounceMs);
+	};
+
+	const observer = new ObserverCtor((mutations) => {
+		if (disconnected) return;
+		if (options?.isPaused?.()) {
+			hasPendingEvaluation = true;
+			return;
+		}
+
+		for (const record of mutations) {
+			if (record.type !== "childList") continue;
+			for (let i = 0; i < record.addedNodes.length; i += 1) {
+				const node = record.addedNodes[i];
+				if (node && node.nodeType === 1) {
+					observeAddedElement(node as Element);
+				}
+			}
+		}
 		scheduleEvaluate();
 	});
 
 	observedRoots.add(root);
 	observer.observe(root, observeOptions);
-	observeOpenShadows();
+	observeShadowRoots(initial.shadowRoots);
 
 	return {
 		disconnect() {
@@ -194,7 +236,8 @@ export function createMutationWatcher(
 				clearTimeout(timer);
 				timer = null;
 			}
-			if (hasPendingEvaluation || computeFormStepSignature(queryRoot).signature !== lastSignature) {
+			// Evaluate once (also attaches any deferred or late-attached shadow roots)
+			if (hasPendingEvaluation || timer === null) {
 				evaluate();
 			}
 		},

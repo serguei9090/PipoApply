@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { ConfirmDialog } from "../../../components/common";
 import { Button, Card, Toast, type ToastVariant } from "../../../components/ui";
 import { exportBackupJson, importBackupJson, parseBackupJson } from "../../../core/storage";
+import { triggerBlobDownload } from "../../../core/ui";
 
 export interface JsonBackupPanelProps {
 	onImported: () => Promise<void>;
@@ -22,12 +23,7 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 		try {
 			const json = await exportBackupJson();
 			const blob = new Blob([json], { type: "application/json" });
-			const url = URL.createObjectURL(blob);
-			const a = document.createElement("a");
-			a.href = url;
-			a.download = `pipoapply-backup-${new Date().toISOString().slice(0, 10)}.json`;
-			a.click();
-			URL.revokeObjectURL(url);
+			triggerBlobDownload(blob, `pipoapply-backup-${new Date().toISOString().slice(0, 10)}.json`);
 			setToast({ message: "Backup JSON downloaded (API keys excluded).", variant: "success" });
 		} catch (err) {
 			setToast({
