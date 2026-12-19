@@ -493,6 +493,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		const dictionary = DictionaryStoreSchema.parse({});
 		const history = HistoryStoreSchema.parse({});
 		const profile = CandidateProfileSchema.parse({
+			onboardingCompleted: true,
 			personal: {
 				firstName: "Ada",
 				lastName: "Lovelace",
