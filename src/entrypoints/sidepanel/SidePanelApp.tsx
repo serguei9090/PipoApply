@@ -25,11 +25,11 @@ import {
 	PrivacyBadge,
 	StatusPill,
 	applyDocumentTheme,
+	getMatchBadgeVariant,
 	nextThemeMode,
 } from "../../components/common";
 import {
 	Badge,
-	type BadgeVariant,
 	Button,
 	Card,
 	ProgressBar,
@@ -43,7 +43,6 @@ import {
 } from "../../components/ui";
 import type { CoverLetterTone } from "../../core/ai";
 import {
-	type MatchScoreBand,
 	type ResumeFilePayload,
 	type ResumeMatchResult,
 	getAttentionSummary,
@@ -282,19 +281,6 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 		variant: "success",
 		shouldReloadStores: true,
 	};
-}
-
-function getMatchBadgeVariant(band: MatchScoreBand): BadgeVariant {
-	switch (band) {
-		case "high":
-			return "success";
-		case "medium":
-			return "warning";
-		case "low":
-			return "danger";
-		default:
-			return "neutral";
-	}
 }
 
 export function SidePanelApp() {
@@ -1612,7 +1598,7 @@ export function SidePanelApp() {
 													<div className="flex items-center justify-between gap-2">
 														<div className="flex items-center gap-1.5 min-w-0">
 															<Badge
-																variant={getMatchBadgeVariant(activeVariantMatch.band)}
+																variant={getMatchBadgeVariant(activeVariantMatch.score)}
 																data-match-band={activeVariantMatch.band}
 															>
 																{activeVariantMatch.band === "low"

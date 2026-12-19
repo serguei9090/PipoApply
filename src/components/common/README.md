@@ -11,6 +11,7 @@ Barrel re-exports in `index.ts`:
 - `PageHeader.tsx:PageHeader`, `PageHeader.tsx:PageHeaderProps` — Page title bar (`<h1>`) with optional `subtitle` and right-aligned `actions` slot.
 - `PrivacyBadge.tsx:PrivacyBadge`, `PrivacyBadge.tsx:PrivacyBadgeProps` — Displays local-only (`100% Local`, success badge) vs. external AI (`AI Active: <provider>`, AI badge) status based on `aiProvider`.
 - `StatusPill.tsx:StatusPill`, `StatusPill.tsx:StatusPillProps`, `StatusPill.tsx:PillStatus` — Maps application lifecycle statuses (`"saved" | "filled" | "submitted" | "interview" | "offer" | "rejected" | "archived" | "needs_check" | "not_logged"`) to `../ui/Badge:Badge` labels and variants.
+- `matchScoreBadge.ts:getMatchBadgeVariant` — Maps a numeric match score (`number | null | undefined`) to a `BadgeVariant` via `../../core/engine:getMatchScoreBand` (`"high"` -> `"success"`, `"medium"` -> `"warning"`, `"low"` -> `"danger"`, `"unavailable"` -> `"neutral"`).
 - `theme.ts:resolveEffectiveTheme` — Resolves `ThemeMode` (`"light" | "dark" | "system"`) to `"light" | "dark"` using `window.matchMedia("(prefers-color-scheme: dark)")` when `"system"`.
 - `theme.ts:applyDocumentTheme` — Applies the resolved theme to `document.documentElement`'s `data-theme` attribute.
 - `theme.ts:nextThemeMode` — Cycles theme modes in deterministic order: `"system" -> "light" -> "dark" -> "system"`.

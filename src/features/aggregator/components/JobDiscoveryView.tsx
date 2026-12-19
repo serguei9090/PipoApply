@@ -10,7 +10,12 @@ import {
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
+import {
+	ConfirmDialog,
+	EmptyState,
+	PageHeader,
+	getMatchBadgeVariant,
+} from "../../../components/common";
 import {
 	Badge,
 	Button,
@@ -36,13 +41,6 @@ import { localStore } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
 import { filterDiscoveredJobs } from "../utils/jobPipeline";
 import { CountrySelect } from "./CountrySelect";
-
-function getScoreVariant(score: number | null): "success" | "warning" | "neutral" {
-	if (score === null) return "neutral";
-	if (score >= 70) return "success";
-	if (score >= 40) return "warning";
-	return "neutral";
-}
 
 function parseCsvTerms(raw: string): string[] {
 	return raw
@@ -714,7 +712,7 @@ export function JobDiscoveryView() {
 											>
 												{job.title}
 											</h3>
-											<Badge variant={getScoreVariant(job.matchScore)}>
+											<Badge variant={getMatchBadgeVariant(job.matchScore)}>
 												{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
 											</Badge>
 											<Badge variant="neutral">{job.source.toUpperCase()}</Badge>
