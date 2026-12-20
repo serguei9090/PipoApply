@@ -188,6 +188,16 @@ export async function seedMockProfile(
 		waitUntil: "domcontentloaded",
 	});
 	await page.evaluate(async (profileToSeed) => {
+		// On a fresh temp browser profile, background onInstalled runs handleExtensionInstalled
+		// asynchronously (getProfile -> setProfile({ ...empty, onboardingCompleted: false })).
+		// Wait for that initial profile write to complete before seeding so it cannot overwrite
+		// the mock profile with an empty default profile.
+		const deadline = Date.now() + 5_000;
+		while (Date.now() < deadline) {
+			const existing = await chrome.storage.local.get("profile");
+			if (existing.profile !== undefined) break;
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		}
 		await chrome.storage.local.set({
 			profile: profileToSeed,
 			settings: {
