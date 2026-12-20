@@ -12,7 +12,7 @@ Domain feature module for managing the user's Q&A Dictionary—persistent mappin
 ## Invariants
 - Question labels are normalized via `normalizeLabel` (lowercased, punctuation stripped, whitespace collapsed) before persistence; empty or punctuation-only labels and empty answers are rejected.
 - Editing an entry's question label in `components/DictionaryRow.tsx` recomputes `keywords` via `tokenize`.
-- Entries are deduplicated by `(normalizeLabel, fieldType)` in `components/DictionaryView.tsx`: adding a duplicate updates the existing entry in place (merging keywords), while editing an entry into an existing `(normalizeLabel, fieldType)` is rejected with a warning toast.
+- Adding entries in `components/DictionaryView.tsx` delegates entry creation, upsert deduplication by `(normalizeLabel, fieldType)`, and keyword derivation to `upsertDictionaryEntry` in `src/core/engine`, while editing an entry into an existing `(normalizeLabel, fieldType)` is rejected with a warning toast.
 - Destructive deletion is gated behind a confirmation dialog.
 
 ## Side Effects

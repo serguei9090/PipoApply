@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+	AI_PROVIDER_DEFAULTS,
 	AiProviderError,
 	DEFAULT_AI_TIMEOUT_MS,
 	buildFieldDraftMessages,
@@ -8,6 +9,7 @@ import {
 	cleanAndParseJson,
 	fetchAvailableModels,
 	parseJsonWithSchema,
+	resolveProviderConfig,
 	structuredCompletion,
 	testConnection,
 } from "@/core/ai";
@@ -511,6 +513,138 @@ describe("providerFactory", () => {
 		]);
 		expect(result.ok).toBe(true);
 		expect(result.models).toEqual([]);
+	});
+
+	it("exports canonical AI_PROVIDER_DEFAULTS and resolves all supported providers and legacy aliases consistently", () => {
+		expect(AI_PROVIDER_DEFAULTS).toEqual({
+			gemini: {
+				defaultModel: "gemini-2.5-flash",
+				defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+				requiresApiKey: true,
+			},
+			openrouter: {
+				defaultModel: "google/gemini-2.5-flash",
+				defaultEndpoint: "https://openrouter.ai/api/v1/chat/completions",
+				requiresApiKey: true,
+			},
+			"openai-compat": {
+				defaultModel: "gpt-4o-mini",
+				defaultEndpoint: "https://api.openai.com/v1/chat/completions",
+				defaultBaseUrl: "https://api.openai.com/v1",
+				requiresApiKey: false,
+			},
+			ollama: {
+				defaultModel: "llama3.2",
+				defaultEndpoint: "http://localhost:11434/v1/chat/completions",
+				defaultBaseUrl: "http://localhost:11434",
+				requiresApiKey: false,
+			},
+			anthropic: {
+				defaultModel: "claude-3-5-haiku-latest",
+				defaultEndpoint: "https://api.anthropic.com/v1/messages",
+				requiresApiKey: true,
+			},
+		});
+
+		expect(
+			resolveProviderConfig(makeSettings({ aiProvider: "gemini", apiKeys: { gemini: "gem-key" } })),
+		).toEqual({
+			provider: "gemini",
+			endpoint: AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint,
+			apiKey: "gem-key",
+			model: AI_PROVIDER_DEFAULTS.gemini.defaultModel,
+			protocol: "openai",
+		});
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({ aiProvider: "openrouter", apiKeys: { openrouter: "or-key" } }),
+			),
+		).toEqual({
+			provider: "openrouter",
+			endpoint: AI_PROVIDER_DEFAULTS.openrouter.defaultEndpoint,
+			apiKey: "or-key",
+			model: AI_PROVIDER_DEFAULTS.openrouter.defaultModel,
+			protocol: "openai",
+		});
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({ aiProvider: "anthropic", apiKeys: { anthropic: "ant-key" } }),
+			),
+		).toEqual({
+			provider: "anthropic",
+			endpoint: AI_PROVIDER_DEFAULTS.anthropic.defaultEndpoint,
+			apiKey: "ant-key",
+			model: AI_PROVIDER_DEFAULTS.anthropic.defaultModel,
+			protocol: "anthropic",
+		});
+
+		// openai-compat default base URL normalizes to the canonical completion endpoint
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "openai-compat",
+					endpoints: {
+						"openai-compat": AI_PROVIDER_DEFAULTS["openai-compat"].defaultBaseUrl ?? "",
+					},
+				}),
+			),
+		).toEqual({
+			provider: "openai-compat",
+			endpoint: AI_PROVIDER_DEFAULTS["openai-compat"].defaultEndpoint,
+			apiKey: "",
+			model: AI_PROVIDER_DEFAULTS["openai-compat"].defaultModel,
+			protocol: "openai",
+		});
+
+		expect(resolveProviderConfig(makeSettings({ aiProvider: "ollama" }))).toEqual({
+			provider: "ollama",
+			endpoint: AI_PROVIDER_DEFAULTS.ollama.defaultEndpoint,
+			apiKey: "",
+			model: AI_PROVIDER_DEFAULTS.ollama.defaultModel,
+			protocol: "openai",
+		});
+
+		// Legacy runtime provider keys remain intact
+		const makeLegacySettings = (provider: string): ExtensionSettings => ({
+			...makeSettings(),
+			aiProvider: provider as ExtensionSettings["aiProvider"],
+		});
+
+		expect(resolveProviderConfig(makeLegacySettings("openai"))).toEqual({
+			provider: "openai",
+			endpoint: "https://api.openai.com/v1/chat/completions",
+			apiKey: "",
+			model: "gpt-4o-mini",
+			protocol: "openai",
+		});
+		expect(resolveProviderConfig(makeLegacySettings("lmstudio"))).toEqual({
+			provider: "lmstudio",
+			endpoint: "http://localhost:1234/v1/chat/completions",
+			apiKey: "",
+			model: "local-model",
+			protocol: "openai",
+		});
+		expect(resolveProviderConfig(makeLegacySettings("custom"))).toEqual({
+			provider: "custom",
+			endpoint: "http://localhost:8080/v1/chat/completions",
+			apiKey: "",
+			model: "local-model",
+			protocol: "openai",
+		});
+
+		// Missing API key and disabled provider errors remain unchanged
+		expect(() => resolveProviderConfig(makeSettings({ aiProvider: "none" }))).toThrow(
+			AiProviderError,
+		);
+		try {
+			resolveProviderConfig(makeSettings({ aiProvider: "gemini" }));
+			throw new Error("Expected MISSING_API_KEY error");
+		} catch (err) {
+			expect(err).toBeInstanceOf(AiProviderError);
+			expect((err as AiProviderError).code).toBe("MISSING_API_KEY");
+		}
 	});
 });
 

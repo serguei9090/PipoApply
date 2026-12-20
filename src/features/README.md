@@ -4,7 +4,7 @@
 Colocated domain feature modules powering the PipoApply Dashboard and Side Panel UI. Each feature encapsulates its own React components and domain-specific utilities while persisting state through `src/core/storage` (`localStore`, `blobVault`) and `src/core/schema`.
 
 ## Interface
-- `aggregator/README.md` (`aggregator/components/JobDiscoveryView.tsx:JobDiscoveryView`, `aggregator/utils/boardFetchers.ts`, `aggregator/utils/jobPipeline.ts`) — Local-first Job Discovery from ATS watchlists and public boards with local skill scoring and 1-click Tab Queue integration.
+- `aggregator/README.md` (`aggregator/components/JobDiscoveryView.tsx:JobDiscoveryView`, `aggregator/components/JobInspectorPane.tsx:JobInspectorPane`, `aggregator/components/CountrySelect.tsx:CountrySelect`, `aggregator/utils/boardFetchers.ts`, `aggregator/utils/jobPipeline.ts`) — Local-first Job Discovery from ATS watchlists and public boards with local skill scoring and 1-click Tab Queue integration.
 - `ai/README.md` (`ai/components/index.ts:AiProvidersView`, `OllamaCorsHelper`, `OLLAMA_CORS_ENV`) — BYOK and local LLM provider configuration, model discovery, and Ollama CORS remediation.
 - `dictionary/README.md` (`dictionary/components/DictionaryView.tsx:DictionaryView`, `DictionaryRow.tsx:DictionaryRow`) — Q&A Dictionary CRUD and search for recurring ATS questions.
 - `history/README.md` (`history/components/HistoryView.tsx:HistoryView`, `DuplicateWarningBanner.tsx:DuplicateWarningBanner`, `history/utils/historyDedup.ts:findDuplicateApplication`) — Application history table and 3-tier URL/job-key/role duplicate detection.
@@ -23,7 +23,7 @@ Colocated domain feature modules powering the PipoApply Dashboard and Side Panel
 
 ## Side Effects
 - Reads and writes extension state via `localStore` and `blobVault`.
-- Communicates with the background service worker via `chrome.runtime.sendMessage` (`TEST_AI_CONNECTION`, `QUEUE_*`, `PARSE_RESUME_AI`, `AGGREGATOR_REFRESH`, `LOG_APPLICATION`, `UNREGISTER_CUSTOM_ORIGIN_SCRIPT`).
+- Communicates with the background service worker via `chrome.runtime.sendMessage` (`TEST_AI_CONNECTION`, `QUEUE_*`, `PARSE_RESUME_AI`, `AGGREGATOR_REFRESH`, `AGGREGATOR_RESCORE`, `LOG_APPLICATION`, `UNREGISTER_CUSTOM_ORIGIN_SCRIPT`).
 - Interacts with browser APIs (`chrome.permissions`, `chrome.tabs`, `navigator.clipboard`, `URL.createObjectURL`, and document theme attributes).
 
 ## Verification
