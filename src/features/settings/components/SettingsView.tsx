@@ -1,7 +1,15 @@
 import { Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog, PageHeader, applyDocumentTheme } from "../../../components/common";
-import { Badge, Button, Card, Select, Switch, Toast } from "../../../components/ui";
+import {
+	Badge,
+	Button,
+	Card,
+	Select,
+	Switch,
+	Toast,
+	type ToastVariant,
+} from "../../../components/ui";
 import { BUILTIN_ATS_PORTALS } from "../../../core/permissions/originRegistry";
 import type { ExtensionSettings, ThemeMode } from "../../../core/schema";
 import { type QuarantineSnapshot, blobVault, localStore } from "../../../core/storage";
@@ -31,12 +39,19 @@ export function SettingsView({
 	onQuarantinesChanged,
 }: SettingsViewProps) {
 	const [confirmClear, setConfirmClear] = useState(false);
-	const [toast, setToast] = useState<string | null>(null);
+	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const [localQuarantines, setLocalQuarantines] = useState<QuarantineSnapshot[]>([]);
 
 	const refreshLocalQuarantines = useCallback(async () => {
-		const list = await localStore.listQuarantines();
-		setLocalQuarantines(list);
+		try {
+			const list = await localStore.listQuarantines();
+			setLocalQuarantines(list);
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to load quarantined snapshots.",
+				variant: "danger",
+			});
+		}
 	}, []);
 
 	useEffect(() => {
@@ -49,21 +64,36 @@ export function SettingsView({
 
 	const updateSettings = async (patch: Partial<ExtensionSettings>) => {
 		const next: ExtensionSettings = { ...settings, ...patch };
-		await localStore.setSettings(next);
-		if (patch.theme) {
-			applyDocumentTheme(patch.theme);
+		try {
+			await localStore.setSettings(next);
+			if (patch.theme) {
+				applyDocumentTheme(patch.theme);
+			}
+			onSettingsChange(next);
+			setToast({ message: "Settings saved.", variant: "success" });
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to save settings.",
+				variant: "danger",
+			});
 		}
-		onSettingsChange(next);
-		setToast("Settings saved.");
 	};
 
 	const handleClearAll = async () => {
-		await localStore.clear();
-		await blobVault.clear();
-		setConfirmClear(false);
-		await onDataReloaded();
-		await handleQuarantinesChanged();
-		setToast("All local PipoApply data cleared.");
+		try {
+			await localStore.clear();
+			await blobVault.clear();
+			setConfirmClear(false);
+			await onDataReloaded();
+			await handleQuarantinesChanged();
+			setToast({ message: "All local PipoApply data cleared.", variant: "success" });
+		} catch (err) {
+			setConfirmClear(false);
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to clear local data.",
+				variant: "danger",
+			});
+		}
 	};
 
 	return (
@@ -73,12 +103,14 @@ export function SettingsView({
 				subtitle="Appearance, autofill behavior, JSON backup, and local data controls."
 			/>
 
-			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
+			{toast ? (
+				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+			) : null}
 
 			<QuarantineRecoverySection
 				quarantines={activeQuarantines}
 				onQuarantinesChanged={handleQuarantinesChanged}
-				onStatusMessage={setToast}
+				onStatusMessage={(message) => setToast({ message, variant: "success" })}
 			/>
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Appearance & Behavior</h2>}>
@@ -157,10 +189,12 @@ export function SettingsView({
 				header={<h2 className="text-sm font-semibold text-[var(--color-danger)]">Danger Zone</h2>}
 			>
 				<div className="flex flex-wrap items-center justify-between gap-3">
-					<div>
+					<div className="max-w-2xl">
 						<p className="text-sm font-medium text-ink">Clear All Local Data</p>
 						<p className="text-xs text-ink-muted">
-							Permanently deletes your profile, resume files, dictionary, and application history.
+							Permanently deletes your profile, resume files, dictionary, history, settings, AI and
+							Job Discovery API keys, watchlists, saved searches, and queue state. JSON backups do
+							not include API keys.
 						</p>
 					</div>
 					<Button
@@ -177,7 +211,7 @@ export function SettingsView({
 			<ConfirmDialog
 				open={confirmClear}
 				title="Clear All Local Data"
-				message="This will permanently erase your profile, resume files, Q&A dictionary, and application history. Export a JSON backup first if you want to keep a copy."
+				message="This will permanently erase your profile, resume files, Q&A dictionary, application history, settings, AI and Job Discovery API keys, watchlists, saved searches, cached jobs, and tab queue state. Export a JSON backup first if you want to keep a copy—note that JSON backups do not include API keys."
 				confirmLabel="Yes, Clear Everything"
 				onConfirm={handleClearAll}
 				onCancel={() => setConfirmClear(false)}

@@ -1,7 +1,7 @@
 import { Globe, Lock, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { EmptyState, PageHeader } from "../../../components/common";
-import { Badge, Button, Card, Toast } from "../../../components/ui";
+import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
+import { Badge, Button, Card, Toast, type ToastVariant } from "../../../components/ui";
 import { unregisterCustomOriginScript } from "../../../core/permissions/dynamicScripts";
 import {
 	BUILTIN_ATS_PORTALS,
@@ -11,16 +11,24 @@ import {
 
 export function AllowedSitesView() {
 	const [origins, setOrigins] = useState<string[]>([]);
-	const [toast, setToast] = useState<string | null>(null);
+	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const [pendingRevokeOrigin, setPendingRevokeOrigin] = useState<string | null>(null);
 
 	const loadOrigins = useCallback(async () => {
 		if (typeof chrome === "undefined" || !chrome.permissions?.getAll) {
 			setOrigins([]);
 			return;
 		}
-		const perms = await chrome.permissions.getAll();
-		const granted = filterCustomGrantedOrigins(perms.origins ?? []);
-		setOrigins(granted);
+		try {
+			const perms = await chrome.permissions.getAll();
+			const granted = filterCustomGrantedOrigins(perms.origins ?? []);
+			setOrigins(granted);
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to load granted site permissions.",
+				variant: "danger",
+			});
+		}
 	}, []);
 
 	useEffect(() => {
@@ -28,9 +36,28 @@ export function AllowedSitesView() {
 	}, [loadOrigins]);
 
 	const handleRevoke = async (origin: string) => {
+		setPendingRevokeOrigin(null);
 		if (typeof chrome === "undefined" || !chrome.permissions?.remove) return;
-		const removed = await chrome.permissions.remove({ origins: [origin] });
-		if (removed) {
+		let removed = false;
+		try {
+			removed = await chrome.permissions.remove({ origins: [origin] });
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : `Failed to revoke access for ${origin}.`,
+				variant: "danger",
+			});
+			return;
+		}
+
+		if (!removed) {
+			setToast({
+				message: `Could not revoke access for ${origin}.`,
+				variant: "danger",
+			});
+			return;
+		}
+
+		try {
 			let unregisteredViaBackground = false;
 			if (typeof chrome.runtime?.sendMessage === "function") {
 				try {
@@ -46,9 +73,18 @@ export function AllowedSitesView() {
 			if (!unregisteredViaBackground) {
 				await unregisterCustomOriginScript(origin);
 			}
-			setToast(`Revoked access for ${origin}`);
-			await loadOrigins();
+			setToast({ message: `Revoked access for ${origin}`, variant: "success" });
+		} catch (err) {
+			setToast({
+				message:
+					err instanceof Error
+						? err.message
+						: `Revoked access for ${origin}, but failed to unregister its content script.`,
+				variant: "danger",
+			});
 		}
+
+		await loadOrigins();
 	};
 
 	return (
@@ -58,7 +94,9 @@ export function AllowedSitesView() {
 				subtitle="Manage the job boards PipoApply supports automatically and any custom career sites you have allowed."
 			/>
 
-			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
+			{toast ? (
+				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+			) : null}
 
 			<Card
 				header={
@@ -125,7 +163,7 @@ export function AllowedSitesView() {
 									size="sm"
 									aria-label={`Revoke access for ${origin}`}
 									leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-									onClick={() => void handleRevoke(origin)}
+									onClick={() => setPendingRevokeOrigin(origin)}
 								>
 									Revoke
 								</Button>
@@ -134,6 +172,23 @@ export function AllowedSitesView() {
 					</div>
 				</Card>
 			)}
+
+			<ConfirmDialog
+				open={pendingRevokeOrigin !== null}
+				title="Revoke Site Access?"
+				message={
+					pendingRevokeOrigin
+						? `Remove PipoApply permission for ${pendingRevokeOrigin}? You will need to grant access again from the Side Panel to autofill forms on this site.`
+						: ""
+				}
+				confirmLabel="Revoke Access"
+				onConfirm={() => {
+					if (pendingRevokeOrigin) {
+						void handleRevoke(pendingRevokeOrigin);
+					}
+				}}
+				onCancel={() => setPendingRevokeOrigin(null)}
+			/>
 		</div>
 	);
 }
