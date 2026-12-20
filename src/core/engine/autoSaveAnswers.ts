@@ -372,12 +372,9 @@ export function isSubmitButtonElement(target: EventTarget | null): boolean {
 }
 
 export interface TrackedSessionAnswer {
-	key: string;
 	field: DetectedField;
 	answerValue: string;
 	company: string;
-	isPassword: boolean;
-	updatedAt: number;
 }
 
 export interface SessionAnswerTracker {
@@ -387,10 +384,8 @@ export interface SessionAnswerTracker {
 		options?: { company?: string; element?: Element | null },
 	) => void;
 	refreshFieldValue: (doc: Document, fieldKey: string) => void;
-	refreshAllLiveValues: (doc: Document) => void;
 	drainEligibleItems: (doc: Document, currentCompany?: string) => DictionaryBatchItem[];
 	getTrackedCount: () => number;
-	clear: () => void;
 }
 
 /**
@@ -424,19 +419,15 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 
 	const recordEdit: SessionAnswerTracker["recordEdit"] = (field, value, options) => {
 		if (field.kind === "file" || field.kind === "date") return;
-		const password = isPasswordField(field, options?.element);
-		if (password || isSensitiveOrEphemeralField(field, options?.element)) return;
+		if (isSensitiveOrEphemeralField(field, options?.element)) return;
 		if (isStandardProfileField(field)) return;
 
 		const key = getFieldMetadataKey(field);
 		const existing = tracked.get(key);
 		tracked.set(key, {
-			key,
 			field,
 			answerValue: value,
 			company: options?.company ?? existing?.company ?? "",
-			isPassword: password,
-			updatedAt: Date.now(),
 		});
 	};
 
@@ -450,13 +441,6 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 			return;
 		}
 		entry.answerValue = live.value;
-		entry.updatedAt = Date.now();
-	};
-
-	const refreshAllLiveValues: SessionAnswerTracker["refreshAllLiveValues"] = (doc) => {
-		for (const key of Array.from(tracked.keys())) {
-			refreshFieldValue(doc, key);
-		}
 	};
 
 	const drainEligibleItems: SessionAnswerTracker["drainEligibleItems"] = (
@@ -464,14 +448,15 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 		currentCompany = "",
 	) => {
 		if (tracked.size === 0) return [];
-		refreshAllLiveValues(doc);
+		for (const key of Array.from(tracked.keys())) {
+			refreshFieldValue(doc, key);
+		}
 
 		const items: DictionaryBatchItem[] = [];
 		const snapshot = Array.from(tracked.values());
 		tracked.clear();
 
 		for (const entry of snapshot) {
-			if (entry.isPassword) continue;
 			const liveEl = entry.field.selector
 				? (() => {
 						try {
@@ -505,9 +490,7 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 	return {
 		recordEdit,
 		refreshFieldValue,
-		refreshAllLiveValues,
 		drainEligibleItems,
 		getTrackedCount: () => tracked.size,
-		clear: () => tracked.clear(),
 	};
 }
