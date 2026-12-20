@@ -14,6 +14,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card } from "../../components/ui";
 import {
 	STANDARD_PROFILE_LABEL_RE,
+	formatAttentionReason,
 	getAttentionSummary,
 	isFieldNeedingReview,
 	isMissingRequiredField,
@@ -49,21 +50,8 @@ function isOptionalEeoField(field: DetectedField): boolean {
 	return OPTIONAL_EEO_LABEL_RE.test(label);
 }
 
-function formatReviewReason(field: DetectedField): string {
-	if (field.attentionReason === "truncated") return "trimmed to max length";
-	if (field.fillSource === "ai") return "AI draft";
-	if (field.matchTier === "keyword") return "keyword match";
-	if (typeof field.matchConfidence === "number") {
-		return `${Math.round(field.matchConfidence * 100)}% match`;
-	}
-	return "low confidence";
-}
-
-function formatManualReason(field: DetectedField): string {
-	if (field.attentionReason === "value_mismatch") {
-		return "Page reverted the filled value — enter it manually.";
-	}
-	return "Could not autofill this control — enter it manually.";
+function formatManualGuidance(field: DetectedField): string {
+	return `${formatAttentionReason(field)} — enter manually on page`;
 }
 
 interface FieldAssistantCardProps {
@@ -279,9 +267,13 @@ export function FieldAssistantCard({
 						</span>
 						<div className="flex shrink-0 items-center gap-1">
 							{needsReview ? (
-								<Badge variant="warning">Needs review</Badge>
+								<Badge variant="warning">
+									{field.attentionReason === "truncated" ? "Truncated" : "Needs review"}
+								</Badge>
 							) : needsManual ? (
-								<Badge variant="warning">Manual entry</Badge>
+								<Badge variant="warning">
+									{field.attentionReason === "value_mismatch" ? "Check value" : "Manual entry"}
+								</Badge>
 							) : isMissingFile ? (
 								<Badge variant="warning">Required file</Badge>
 							) : missingRequired ? (
@@ -314,10 +306,10 @@ export function FieldAssistantCard({
 				{needsReview ? (
 					<p className="text-[11px] text-ink-secondary">
 						Filled: <span className="font-medium text-ink">{field.currentValue || "—"}</span> (
-						{formatReviewReason(field)})
+						{formatAttentionReason(field)})
 					</p>
 				) : needsManual ? (
-					<p className="text-[11px] text-[var(--color-warning)]">{formatManualReason(field)}</p>
+					<p className="text-[11px] text-[var(--color-warning)]">{formatManualGuidance(field)}</p>
 				) : null}
 
 				{isCompanySpecific && (field.filled || wasDrafted) && !needsReview && !needsManual ? (

@@ -364,7 +364,11 @@ function computeFillCompleteAttentionCount(message: FillCompleteMessage): number
 	const uncertainCount = (message.outcomes ?? []).filter(
 		(outcome) => outcome.status === "filled" && (outcome.needsReview || outcome.truncated),
 	).length;
-	return message.missingFields.length + uncertainCount;
+	const missingFieldIds = new Set(message.missingFields.map((field) => field.fieldId));
+	const optionalManualCount = (message.outcomes ?? []).filter(
+		(outcome) => outcome.status === "needs_manual" && !missingFieldIds.has(outcome.fieldId),
+	).length;
+	return message.missingFields.length + uncertainCount + optionalManualCount;
 }
 
 async function getLastKnownTabUrlsMap(): Promise<Record<string, string>> {
