@@ -1,4 +1,4 @@
-import { normalizeLabel, readComboboxValue } from "./domDistiller";
+import { normalizeLabel, readComboboxRenderedValues, readComboboxValue } from "./domDistiller";
 import {
 	findElementByIdInRoot,
 	getWindow,
@@ -129,17 +129,43 @@ function scoreOptionMatch(target: string, candidate: string): number {
 	return Math.max(overlap / union, targetCoverage * 0.85);
 }
 
+function isOptionDisabled(opt: HTMLElement): boolean {
+	if (opt.getAttribute("aria-disabled")?.toLowerCase() === "true") return true;
+	if (opt.hasAttribute("disabled")) return true;
+	if ((opt as unknown as { disabled?: boolean }).disabled === true) return true;
+	if (
+		opt.classList.contains("ant-select-item-option-disabled") ||
+		opt.classList.contains("select__option--is-disabled")
+	) {
+		return true;
+	}
+	return false;
+}
+
+function isOptionSelected(opt: HTMLElement): boolean {
+	if (opt.getAttribute("aria-selected")?.toLowerCase() === "true") return true;
+	if (opt.getAttribute("aria-checked")?.toLowerCase() === "true") return true;
+	if (opt.getAttribute("data-selected")?.toLowerCase() === "true") return true;
+	if (
+		opt.classList.contains("ant-select-item-option-selected") ||
+		opt.classList.contains("select__option--is-selected")
+	) {
+		return true;
+	}
+	return false;
+}
+
 function collectOptionsFromElement(
 	root: HTMLElement,
 	seen: Set<HTMLElement>,
 	out: HTMLElement[],
 ): void {
-	if (root.matches(OPTION_SELECTOR) && !seen.has(root)) {
+	if (root.matches(OPTION_SELECTOR) && !seen.has(root) && isElementVisible(root)) {
 		seen.add(root);
 		out.push(root);
 	}
 	for (const opt of Array.from(root.querySelectorAll<HTMLElement>(OPTION_SELECTOR))) {
-		if (!seen.has(opt)) {
+		if (!seen.has(opt) && isElementVisible(opt)) {
 			seen.add(opt);
 			out.push(opt);
 		}
@@ -208,13 +234,15 @@ function queryComboboxOptions(
 		".select__container, .select-shell, .select, .ant-select, [class*='select']",
 	);
 	if (container) {
-		const opts = Array.from(container.querySelectorAll<HTMLElement>(OPTION_SELECTOR));
+		const opts = Array.from(container.querySelectorAll<HTMLElement>(OPTION_SELECTOR)).filter(
+			(opt) => isElementVisible(opt),
+		);
 		if (opts.length > 0) return opts;
 	}
 
 	if (preExistingOptions) {
 		return queryDeepSelectorAll<HTMLElement>(doc, OPTION_SELECTOR).filter(
-			(opt) => !preExistingOptions.has(opt),
+			(opt) => isElementVisible(opt) && !preExistingOptions.has(opt),
 		);
 	}
 
@@ -293,29 +321,85 @@ function setInputValueSilently(input: HTMLInputElement, value: string): void {
 	input.dispatchEvent(new win.Event("input", { bubbles: true }));
 }
 
-const SINGLE_VALUE_SELECTOR =
-	'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], .ant-select-selection-item, [data-automation-id="selectedItem"], [data-automation-id="promptOption"]';
-const COMBOBOX_CONTAINER_SELECTOR =
-	'[data-automation-id="multiselectInputContainer"], .select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"], .ant-select-selector, .ant-select';
-const PLACEHOLDER_SINGLE_VALUE_RE =
-	/^(?:select(?:\s+one)?\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i;
+function collectExpandedTargets(element: HTMLElement): HTMLElement[] {
+	const targets: HTMLElement[] = [];
+	const seen = new Set<HTMLElement>();
+	const add = (node: Element | null | undefined) => {
+		if (node && node.nodeType === 1 && !seen.has(node as HTMLElement)) {
+			seen.add(node as HTMLElement);
+			targets.push(node as HTMLElement);
+		}
+	};
+	add(element);
+	let current: Element | null = element.parentElement;
+	let depth = 0;
+	while (current && depth < 5) {
+		if (current.hasAttribute("aria-expanded")) {
+			add(current);
+		}
+		current = current.parentElement;
+		depth += 1;
+	}
+	return targets;
+}
 
-function readRenderedSingleValue(element: HTMLElement): string {
-	const combobox =
-		element.getAttribute("role")?.toLowerCase() === "combobox" ||
-		element.getAttribute("aria-haspopup")?.toLowerCase() === "listbox"
-			? element
-			: (element.closest('[role="combobox"], button[aria-haspopup="listbox"]') ?? element);
-	const container =
-		combobox.closest(COMBOBOX_CONTAINER_SELECTOR) ??
-		combobox.parentElement?.parentElement ??
-		combobox.parentElement;
-	if (!container) return "";
-	const singleValueEls = Array.from(container.querySelectorAll(SINGLE_VALUE_SELECTOR));
-	const texts = singleValueEls
-		.map((node) => node.textContent?.trim() ?? "")
-		.filter((text) => text.length > 0 && !PLACEHOLDER_SINGLE_VALUE_RE.test(text));
-	return texts.join(", ");
+function withInputMutationTracker(inputEl: HTMLInputElement | null, fn: () => void): boolean {
+	if (!inputEl) {
+		fn();
+		return false;
+	}
+	let mutated = false;
+	const beforeValue = inputEl.value;
+	const beforeAttr = inputEl.getAttribute("value");
+	const onEvent = () => {
+		mutated = true;
+	};
+	inputEl.addEventListener("input", onEvent);
+	inputEl.addEventListener("change", onEvent);
+
+	const ownDesc = Object.getOwnPropertyDescriptor(inputEl, "value");
+	const proto = Object.getPrototypeOf(inputEl);
+	const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : undefined;
+	const baseDesc = ownDesc ?? protoDesc;
+	let wrapped = false;
+
+	if (baseDesc && baseDesc.configurable !== false && typeof baseDesc.set === "function") {
+		try {
+			Object.defineProperty(inputEl, "value", {
+				configurable: true,
+				enumerable: baseDesc.enumerable ?? true,
+				get() {
+					return baseDesc.get ? baseDesc.get.call(this) : beforeValue;
+				},
+				set(next: string) {
+					mutated = true;
+					baseDesc.set?.call(this, next);
+				},
+			});
+			wrapped = true;
+		} catch {
+			wrapped = false;
+		}
+	}
+
+	try {
+		fn();
+	} finally {
+		if (wrapped) {
+			if (ownDesc) {
+				Object.defineProperty(inputEl, "value", ownDesc);
+			} else {
+				Reflect.deleteProperty(inputEl, "value");
+			}
+		}
+		inputEl.removeEventListener("input", onEvent);
+		inputEl.removeEventListener("change", onEvent);
+	}
+
+	if (inputEl.value !== beforeValue || inputEl.getAttribute("value") !== beforeAttr) {
+		mutated = true;
+	}
+	return mutated;
 }
 
 function dispatchFocusOut(target: HTMLElement, win: Window & typeof globalThis): void {
@@ -332,46 +416,64 @@ function isSelectionCommitted(params: {
 	inputEl: HTMLInputElement | null;
 	bestOpt: HTMLElement;
 	bestText: string;
-	targetValue: string;
-	wasExpanded: boolean;
 	persistedValue: string;
+	preClickChips: readonly string[];
+	expandedClosed: boolean;
+	inputMutatedDuringSelect: boolean;
+	preClickInputValue: string | null;
 }): boolean {
-	const { element, inputEl, bestOpt, bestText, targetValue, wasExpanded, persistedValue } = params;
+	const {
+		element,
+		inputEl,
+		bestOpt,
+		bestText,
+		persistedValue,
+		preClickChips,
+		expandedClosed,
+		inputMutatedDuringSelect,
+		preClickInputValue,
+	} = params;
 	if (!persistedValue) return false;
 
 	const normBest = normalizeLabel(bestText);
-	const normTarget = normalizeLabel(targetValue);
-	const normPersisted = normalizeLabel(persistedValue);
+	const matchesBest = (value: string): boolean => {
+		const normVal = normalizeLabel(value);
+		return normVal === normBest || scoreOptionMatch(bestText, value) >= 0.6;
+	};
 
-	// 1. Rendered single-value node matching bestText
-	const singleValueText = readRenderedSingleValue(element);
+	// 1. Rendered chip delta or updated single-value display
+	const postClickChips = readComboboxRenderedValues(element);
+	if (postClickChips.length > 0) {
+		const preMatchCount = preClickChips.filter((chip) => matchesBest(chip)).length;
+		const postMatchCount = postClickChips.filter((chip) => matchesBest(chip)).length;
+		if (postMatchCount > preMatchCount) {
+			return true;
+		}
+	}
+
+	// 2. State-transition check: listbox closed/hidden, ancestor aria-expanded collapsed,
+	// option selection attribute applied, or input value mutated/updated during selection.
+	const listboxClosed = !bestOpt.isConnected || !isElementVisible(bestOpt);
+	const optionSelected = isOptionSelected(bestOpt);
+	const inputValueChanged =
+		inputEl !== null &&
+		preClickInputValue !== null &&
+		normalizeLabel(inputEl.value) !== normalizeLabel(preClickInputValue);
+
 	if (
-		singleValueText &&
-		(normalizeLabel(singleValueText) === normBest ||
-			scoreOptionMatch(bestText, singleValueText) >= 0.6)
+		(listboxClosed ||
+			expandedClosed ||
+			optionSelected ||
+			inputMutatedDuringSelect ||
+			inputValueChanged) &&
+		matchesBest(persistedValue)
 	) {
 		return true;
 	}
 
-	// 2. Closed listbox state (option detached/hidden, aria-expanded transitioned to false, or aria-selected)
-	const listboxClosed =
-		!bestOpt.isConnected ||
-		!isElementVisible(bestOpt) ||
-		(wasExpanded && element.getAttribute("aria-expanded") === "false") ||
-		bestOpt.getAttribute("aria-selected") === "true";
-	if (
-		listboxClosed &&
-		(normPersisted === normBest || scoreOptionMatch(bestText, persistedValue) >= 0.6)
-	) {
-		return true;
-	}
-
-	// 3. Readback matching bestText without relying on raw typed query text in inputEl.value
+	// 3. Non-input comboboxes (e.g. button[aria-haspopup="listbox"]) do not echo typed queries
 	if (!inputEl) {
-		return normPersisted === normBest || scoreOptionMatch(bestText, persistedValue) >= 0.6;
-	}
-	if (normBest !== normTarget && normPersisted === normBest) {
-		return true;
+		return matchesBest(persistedValue);
 	}
 
 	return false;
@@ -390,7 +492,9 @@ export async function fillCombobox(
 
 	const win = getWindow(element);
 	const preExistingOptions = new Set(
-		queryDeepSelectorAll<HTMLElement>(element.ownerDocument, OPTION_SELECTOR),
+		queryDeepSelectorAll<HTMLElement>(element.ownerDocument, OPTION_SELECTOR).filter((opt) =>
+			isElementVisible(opt),
+		),
 	);
 	const findInputEl = (): HTMLInputElement | null =>
 		element.tagName.toLowerCase() === "input"
@@ -443,12 +547,20 @@ export async function fillCombobox(
 		return { status: "needs_manual", matchedText: null, confidence: 0 };
 	}
 
-	// 4. Fuzzy-match options
+	// 4. Filter out hidden or disabled options before fuzzy-matching
+	const eligibleOptions = optionEls.filter(
+		(opt) => isElementVisible(opt) && !isOptionDisabled(opt),
+	);
+	if (eligibleOptions.length === 0) {
+		cleanupFailedCombobox();
+		return { status: "needs_manual", matchedText: null, confidence: 0 };
+	}
+
 	let bestOpt: HTMLElement | null = null;
 	let bestText = "";
 	let bestScore = 0;
 
-	for (const opt of optionEls) {
+	for (const opt of eligibleOptions) {
 		const text = opt.textContent?.trim() ?? "";
 		const score = scoreOptionMatch(targetValue, text);
 		if (score > bestScore) {
@@ -459,7 +571,7 @@ export async function fillCombobox(
 	}
 
 	if (!bestOpt || bestScore < minConfidence) {
-		const firstOpt = optionEls[0];
+		const firstOpt = eligibleOptions[0];
 		const firstText = firstOpt?.textContent?.trim() ?? "";
 		const firstScore = firstOpt ? scoreOptionMatch(targetValue, firstText) : 0;
 		if (preferFirstMatch && firstOpt && bestScore > 0 && firstScore > 0) {
@@ -477,10 +589,22 @@ export async function fillCombobox(
 	}
 
 	// 5. Select the matched option and verify committed widget state before dispatching Enter fallback
-	const wasExpanded = element.getAttribute("aria-expanded") === "true";
-	bestOpt.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-	bestOpt.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true }));
-	bestOpt.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
+	const preClickChips = readComboboxRenderedValues(element);
+	const preClickInputValue = inputEl ? inputEl.value : null;
+	const expandedTargetsBefore = collectExpandedTargets(element).filter(
+		(target) => target.getAttribute("aria-expanded") === "true",
+	);
+	const hasExpandedClosed = () =>
+		expandedTargetsBefore.some(
+			(target) =>
+				target.getAttribute("aria-expanded") === "false" || !target.hasAttribute("aria-expanded"),
+		);
+
+	let inputMutatedDuringSelect = withInputMutationTracker(inputEl, () => {
+		bestOpt.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+		bestOpt.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+		bestOpt.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
+	});
 
 	let persistedValue = readComboboxValue(element);
 	let committed = isSelectionCommitted({
@@ -488,24 +612,31 @@ export async function fillCombobox(
 		inputEl,
 		bestOpt,
 		bestText,
-		targetValue,
-		wasExpanded,
 		persistedValue,
+		preClickChips,
+		expandedClosed: hasExpandedClosed(),
+		inputMutatedDuringSelect,
+		preClickInputValue,
 	});
 	if (!committed) {
 		const enterTarget = inputEl ?? element;
-		enterTarget.dispatchEvent(
-			new win.KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }),
-		);
+		const enterMutated = withInputMutationTracker(inputEl, () => {
+			enterTarget.dispatchEvent(
+				new win.KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }),
+			);
+		});
+		inputMutatedDuringSelect = inputMutatedDuringSelect || enterMutated;
 		persistedValue = readComboboxValue(element);
 		committed = isSelectionCommitted({
 			element,
 			inputEl,
 			bestOpt,
 			bestText,
-			targetValue,
-			wasExpanded,
 			persistedValue,
+			preClickChips,
+			expandedClosed: hasExpandedClosed(),
+			inputMutatedDuringSelect,
+			preClickInputValue,
 		});
 	}
 
@@ -519,9 +650,11 @@ export async function fillCombobox(
 			inputEl,
 			bestOpt,
 			bestText,
-			targetValue,
-			wasExpanded,
 			persistedValue,
+			preClickChips,
+			expandedClosed: hasExpandedClosed(),
+			inputMutatedDuringSelect,
+			preClickInputValue,
 		});
 	} else if (!committed) {
 		dispatchFocusOut(element, win);

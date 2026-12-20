@@ -13,12 +13,13 @@ Provides extension appearance/behavior controls (theme, auto-logging, floating a
 - `QuarantineRecovery.tsx:QuarantineBanner`, `QuarantineBannerProps`, `QuarantineRecoverySection`, `QuarantineRecoverySectionProps` — alert banner and settings recovery section for inspecting, exporting, and dismissing quarantined storage snapshots.
 
 ## Invariants
-- Exported JSON backups exclude API keys (enforced by `exportBackupJson`).
+- Exported JSON backups exclude API keys (enforced by `exportBackupJson`), and Danger Zone / `ConfirmDialog` copy explicitly lists all wiped data areas and notes that JSON backups do not include API keys.
 - Changing `theme` immediately applies the theme to the document via `applyDocumentTheme` in addition to persisting settings.
 - Clearing all local data is gated behind `ConfirmDialog` and clears both `localStore` and `blobVault` before calling `onDataReloaded`.
+- Storage and vault mutations in `SettingsView` and `AggregatorKeysPanel` are wrapped in `try/catch` and surface failures as danger toasts (`variant="danger"`).
 - Import errors from `importBackupJson` surface as danger toasts without invoking `onImported`.
 - When `quarantines` is omitted, `SettingsView` loads and refreshes quarantined snapshots locally via `localStore.listQuarantines()`.
-- `AggregatorKeysPanel` only enables Adzuna or JSearch after the corresponding on-demand `chrome.permissions.request` grant succeeds (when running in Chrome extension context).
+- `AggregatorKeysPanel` only enables Adzuna or JSearch after the corresponding on-demand `chrome.permissions.request` grant succeeds (when running in Chrome extension context), validates required credentials and 2-letter Adzuna ISO country codes on save before persisting, and provides show/hide password toggles and setup doc links.
 
 ## Side Effects
 - Writes `ExtensionSettings` via `localStore.setSettings` and mutates document theme attributes via `applyDocumentTheme`.

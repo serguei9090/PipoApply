@@ -3,7 +3,7 @@
 > **Historical Snapshot:** This document is a pre-implementation blueprint preserved for historical context. For live contracts and current architecture, see [`scripts/README.md`](../../scripts/README.md), [`src/core/messaging/README.md`](../../src/core/messaging/README.md), and [`src/README.md`](../../src/README.md).
 >
 > **Key drifts from the shipped implementation:**
-> - **Blueprint directories:** `public/icons/`, `src/features/aggregator/`, and `tests/e2e/` were not shipped, and the manifest build script moved from `scripts/compile-extension.cjs` to `scripts/compile-extension.js`.
+> - **Blueprint directories:** Only `public/icons/` remains unshipped (`src/features/aggregator/` and `tests/e2e/` are now shipped), and the manifest build script moved from `scripts/compile-extension.cjs` to `scripts/compile-extension.js`.
 > - **Manifest & permissions (Section 2.2):** `scripts/compile-extension.js` ships `tabGroups`, `alarms`, AI provider `host_permissions`, and Workday (`*://*.myworkdayjobs.com/*`) in both `host_permissions` and `content_scripts` (driven by `src/core/permissions/originRegistry.json`) rather than phasing them separately.
 > - **Message protocol (Section 3):** `src/core/messaging/protocol.ts` defines an expanded discriminated union (`PipoMessageSchema`) beyond the 11 message types originally drafted below.
 

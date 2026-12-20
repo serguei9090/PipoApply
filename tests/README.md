@@ -22,6 +22,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `autoSaveAnswers.test.tsx` — Custom answer auto-save guardrails, multi-step SPA session retention, submit button detection, and PII/ephemeral-field filtering.
 - `autofillReadback.test.ts` — Post-fill per-control DOM readback verification, `maxLength` truncation tracking, and gated status reporting.
 - `check-egm-docs.test.ts` — EGM v0.2.0 documentation validator checks (required headings, relative Markdown links, top-level contract files, directory presence, parent-to-child indexing, non-barrel `.ts`/`.tsx`/`.cjs`/`.js`/`.css`/`.json` coverage, exported symbol coverage, stale sibling reference detection, `tests/` file coverage and stale reference detection, and CLI exit/flag handling).
+- `comboboxStateAndAudit.test.ts` — Combobox pre-mounted hidden portal visibility, disabled option filtering, exact-match state-transition commit verification, unified multi-select chip readback across React-Select/Ant Design/Workday, partial Workday skills review metadata, pre-existing pill auditing, and combobox `attentionReason` parity.
 - `contentOverlay.test.ts` — `ContentOverlayController` dismiss/enabled state handling and `initContentScript` `showOverlay` setting synchronization with `SCAN_RESULT`.
 - `coverLetter.test.tsx` — Cover letter prompt builder (`buildCoverLetterMessages`) EEO exclusion/tone switching and client-side PDF 1.4 encoder (`coverLetterPdf`).
 - `customControlsAndShadowDom.test.ts` — Nested open Shadow DOM end-to-end distillation/fill/undo, generic `button[aria-haspopup='listbox']` comboboxes, and ARIA `role='radiogroup'` controls.
@@ -55,6 +56,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `resumeVaultLifecycle.test.tsx` — Resume Vault preview, download, object URL revocation, inline rename, and in-place file replacement.
 - `safetyGuardsAndProtocolUndo.test.tsx` — Shared `fillReadiness` gate-label helper and floating overlay gate/setup controls.
 - `scanHelpers.test.ts` — Canonical generic scan title filtering (`GENERIC_SCAN_TITLES`, `isGenericScanTitle`) and gate severity helpers (`resolveEffectiveGateSeverity`, `isBlockingGate`).
+- `settingsValidationAndErrors.test.tsx` — `AggregatorKeysPanel` inline validation, country `Select`, key visibility toggles, and error toasts; `AiProvidersView` manual empty-key validation/focus and persistence error toasts; `SettingsView` Danger Zone copy and storage/vault error toasts.
 - `shadowDomDeepScan.test.ts` — Deep-DOM scan context and root-scoped radio indexing tests.
 - `sidepanelHierarchy.test.tsx` — Side Panel Autofill hierarchy and Profile tab quick-copy consolidation tests.
 - `sidepanelTabScoping.test.tsx` — `SidePanelApp` tab-scoped messaging, `FieldAssistantCard` remount on tab switch, SPA state preservation, and in-flight scan guards.
