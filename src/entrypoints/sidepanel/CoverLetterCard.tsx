@@ -6,9 +6,12 @@ import {
 	Download,
 	FilePenLine,
 	FileText,
+	Info,
 	LoaderCircle,
 	Paperclip,
+	RefreshCw,
 	Sparkles,
+	X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card } from "../../components/ui";
@@ -35,6 +38,8 @@ export interface CoverLetterCardProps {
 	role?: string;
 	candidateName?: string;
 	staticCoverLetterFileName?: string | null;
+	hasActiveResume?: boolean;
+	hasJobDescription?: boolean;
 	aiConfigured: boolean;
 	hasActiveTab: boolean;
 	coverLetterFileField?: DetectedField | null;
@@ -62,6 +67,8 @@ export function CoverLetterCard({
 	role,
 	candidateName,
 	staticCoverLetterFileName,
+	hasActiveResume = false,
+	hasJobDescription = false,
 	aiConfigured,
 	hasActiveTab,
 	coverLetterFileField = null,
@@ -75,10 +82,17 @@ export function CoverLetterCard({
 	onCopyError,
 	onDownloadSuccess,
 }: CoverLetterCardProps) {
-	const hasDetectedCoverField = Boolean(coverLetterFileField || coverLetterTextField);
+	const hasFileField = Boolean(coverLetterFileField);
+	const hasTextField = Boolean(coverLetterTextField);
+	const hasDetectedCoverField = hasFileField || hasTextField;
 	const [expanded, setExpanded] = useState(defaultExpanded || hasDetectedCoverField);
 	const [tone, setTone] = useState<CoverLetterTone>("balanced");
 	const [draft, setDraft] = useState("");
+	const [draftTone, setDraftTone] = useState<CoverLetterTone | null>(null);
+	const [previousDraft, setPreviousDraft] = useState<{
+		text: string;
+		tone: CoverLetterTone | null;
+	} | null>(null);
 	const [generating, setGenerating] = useState(false);
 	const [attaching, setAttaching] = useState(false);
 	const [fillingText, setFillingText] = useState(false);
@@ -121,10 +135,18 @@ export function CoverLetterCard({
 		setGenerating(true);
 		setErrorMessage(null);
 		setNeedsAiConfig(false);
+		const priorDraft = draft;
+		const priorTone = draftTone;
 		try {
 			const res = await onGenerate(tone);
 			if (res.ok && res.text) {
+				if (priorDraft.trim().length > 0) {
+					setPreviousDraft({ text: priorDraft, tone: priorTone });
+				} else {
+					setPreviousDraft(null);
+				}
 				setDraft(res.text);
+				setDraftTone(tone);
 			} else {
 				const err = res.error ?? "Could not generate cover letter.";
 				if (
@@ -157,8 +179,8 @@ export function CoverLetterCard({
 				company,
 			});
 			const res = await onAttachPdf(payload, coverLetterFileField);
-			if (!res.ok && res.error) {
-				setErrorMessage(res.error);
+			if (!res.ok) {
+				setErrorMessage(res.error ?? "Could not attach PDF.");
 			}
 		} catch (err) {
 			setErrorMessage(err instanceof Error ? err.message : "Could not attach PDF.");
@@ -173,8 +195,8 @@ export function CoverLetterCard({
 		setErrorMessage(null);
 		try {
 			const res = await onFillTextBox(draft, coverLetterTextField);
-			if (!res.ok && res.error) {
-				setErrorMessage(res.error);
+			if (!res.ok) {
+				setErrorMessage(res.error ?? "Could not fill text box.");
 			}
 		} catch (err) {
 			setErrorMessage(err instanceof Error ? err.message : "Could not fill text box.");
@@ -222,6 +244,25 @@ export function CoverLetterCard({
 	};
 
 	const targetContextLabel = [role, company].filter(Boolean).join(" at ");
+	const contextSources =
+		hasActiveResume && hasJobDescription
+			? "your active resume and job description"
+			: hasActiveResume
+				? "your active resume"
+				: hasJobDescription
+					? "the job description"
+					: "your profile";
+	const preGenerationCopy = targetContextLabel
+		? `Draft a tailored 3-paragraph cover letter for ${targetContextLabel} using ${contextSources}.`
+		: `Draft a tailored 3-paragraph cover letter using ${contextSources}.`;
+	const hasPendingToneChange = hasDraft && draftTone !== null && tone !== draftTone;
+
+	const handleUndoReplace = () => {
+		if (!previousDraft) return;
+		setDraft(previousDraft.text);
+		setDraftTone(previousDraft.tone);
+		setPreviousDraft(null);
+	};
 
 	return (
 		<Card padding="sm">
@@ -250,7 +291,7 @@ export function CoverLetterCard({
 							variant="secondary"
 							size="xs"
 							onClick={onOpenAiSettings}
-							className="shrink-0 !text-[var(--color-danger)] !border-[var(--color-danger-border)]"
+							className="shrink-0 !border-[var(--color-ai-border)] !bg-[var(--color-ai-soft)] !text-[var(--color-ai)] hover:!bg-[var(--color-ai)] hover:!text-[var(--color-ai-text)]"
 						>
 							Configure AI
 						</Button>
@@ -310,12 +351,20 @@ export function CoverLetterCard({
 						</span>
 					</div>
 
-					{/* Static vault cover letter preservation notice */}
+					{/* Tone change hint when an active draft already exists */}
+					{hasPendingToneChange ? (
+						<p className="text-[11px] text-[var(--color-ai)]">
+							Tone switched to {tone === "balanced" ? "Balanced" : "Concise"} — click Regenerate to
+							apply.
+						</p>
+					) : null}
+
+					{/* Static vault cover letter notice */}
 					{staticCoverLetterFileName ? (
 						<div className="flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-dashed border-border bg-subtle/40 px-2 py-1 text-[11px] text-ink-muted">
 							<FileText className="h-3 w-3 shrink-0 text-brand" aria-hidden="true" />
 							<span className="truncate">
-								Vault file preserved:{" "}
+								Saved cover letter:{" "}
 								<span className="font-mono text-ink-secondary">{staticCoverLetterFileName}</span>
 							</span>
 						</div>
@@ -323,35 +372,43 @@ export function CoverLetterCard({
 
 					{/* Inline Configure AI notice */}
 					{showConfigureAi ? (
-						<div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-2.5 py-2">
-							<p className="text-[11px] text-[var(--color-danger)]">
+						<div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-ai-border)] bg-[var(--color-ai-soft)] px-2.5 py-2">
+							<p className="text-[11px] text-[var(--color-ai)]">
 								Configure an AI provider key to generate tailored cover letters.
 							</p>
 							<Button
 								variant="secondary"
 								size="xs"
 								onClick={onOpenAiSettings}
-								className="shrink-0 !text-[var(--color-danger)] !border-[var(--color-danger-border)]"
+								className="shrink-0 !border-[var(--color-ai-border)] !text-[var(--color-ai)]"
 							>
 								Configure AI
 							</Button>
 						</div>
 					) : null}
 
+					{/* Single dismissible inline error alert */}
 					{errorMessage && !showConfigureAi ? (
-						<p role="alert" className="text-[11px] text-[var(--color-danger)]">
-							{errorMessage}
-						</p>
+						<div
+							role="alert"
+							className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-2.5 py-2 text-[11px] text-[var(--color-danger)]"
+						>
+							<span className="min-w-0 flex-1 leading-relaxed">{errorMessage}</span>
+							<button
+								type="button"
+								aria-label="Dismiss error"
+								onClick={() => setErrorMessage(null)}
+								className="shrink-0 rounded p-0.5 text-[var(--color-danger)] hover:bg-[var(--color-danger)]/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus-ring)]"
+							>
+								<X className="h-3.5 w-3.5" aria-hidden="true" />
+							</button>
+						</div>
 					) : null}
 
 					{/* Pre-generation CTA or Editable Draft */}
 					{!hasDraft ? (
 						<div className="space-y-2 rounded-[var(--radius-sm)] border border-border bg-subtle/30 p-2.5">
-							<p className="text-xs leading-relaxed text-ink-secondary">
-								{targetContextLabel
-									? `Draft a tailored 3-paragraph cover letter for ${targetContextLabel} from your active resume.`
-									: "Draft a tailored 3-paragraph cover letter grounded in your active resume and job description."}
-							</p>
+							<p className="text-xs leading-relaxed text-ink-secondary">{preGenerationCopy}</p>
 							<Button
 								variant="ai"
 								size="sm"
@@ -371,19 +428,91 @@ export function CoverLetterCard({
 						</div>
 					) : (
 						<>
+							{/* Inline Undo banner after Regenerate replaces an existing draft */}
+							{previousDraft ? (
+								<div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-ai-border)] bg-[var(--color-ai-soft)] px-2.5 py-1.5">
+									<div className="flex min-w-0 items-center gap-1.5">
+										<Info
+											className="h-3.5 w-3.5 shrink-0 text-[var(--color-ai)]"
+											aria-hidden="true"
+										/>
+										<span className="truncate text-[11px] font-medium text-[var(--color-ai)]">
+											Draft replaced.
+										</span>
+									</div>
+									<div className="flex shrink-0 items-center gap-1">
+										<Button
+											variant="secondary"
+											size="xs"
+											onClick={handleUndoReplace}
+											className="!border-[var(--color-ai-border)] !text-[var(--color-ai)]"
+										>
+											Undo
+										</Button>
+										<button
+											type="button"
+											aria-label="Dismiss undo notice"
+											onClick={() => setPreviousDraft(null)}
+											className="rounded p-0.5 text-[var(--color-ai)] hover:bg-[var(--color-ai)]/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus-ring)]"
+										>
+											<X className="h-3.5 w-3.5" aria-hidden="true" />
+										</button>
+									</div>
+								</div>
+							) : null}
+
 							<textarea
 								aria-label="Cover letter editor"
 								rows={9}
 								value={draft}
-								onChange={(e) => setDraft(e.target.value)}
+								onChange={(e) => {
+									setDraft(e.target.value);
+									if (previousDraft !== null) {
+										setPreviousDraft(null);
+									}
+								}}
 								className="w-full resize-y rounded-[var(--radius-sm)] border border-border-strong bg-surface p-2.5 text-xs leading-relaxed text-ink focus:border-brand focus:outline-none focus:ring-2 focus:ring-[var(--color-focus-ring)]/20"
 							/>
 
-							{/* Primary 2-column actions: Attach as PDF & Fill Text Box */}
-							<div className="grid grid-cols-2 gap-2">
+							{/* Context-aware primary delivery actions */}
+							{hasFileField && hasTextField ? (
+								<div className="grid grid-cols-2 gap-2">
+									<Button
+										variant="primary"
+										size="sm"
+										disabled={!hasDraft || !hasActiveTab || attaching}
+										leftIcon={
+											attaching ? (
+												<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+											) : (
+												<Paperclip className="h-3.5 w-3.5" />
+											)
+										}
+										onClick={() => void handleAttachPdfClick()}
+									>
+										{attaching ? "Attaching..." : "Attach as PDF"}
+									</Button>
+									<Button
+										variant="secondary"
+										size="sm"
+										disabled={!hasDraft || !hasActiveTab || fillingText}
+										leftIcon={
+											fillingText ? (
+												<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+											) : (
+												<FilePenLine className="h-3.5 w-3.5" />
+											)
+										}
+										onClick={() => void handleFillTextBoxClick()}
+									>
+										{fillingText ? "Filling..." : "Fill Text Box"}
+									</Button>
+								</div>
+							) : hasFileField ? (
 								<Button
 									variant="primary"
 									size="sm"
+									fullWidth
 									disabled={!hasDraft || !hasActiveTab || attaching}
 									leftIcon={
 										attaching ? (
@@ -396,9 +525,11 @@ export function CoverLetterCard({
 								>
 									{attaching ? "Attaching..." : "Attach as PDF"}
 								</Button>
+							) : hasTextField ? (
 								<Button
-									variant="secondary"
+									variant="primary"
 									size="sm"
+									fullWidth
 									disabled={!hasDraft || !hasActiveTab || fillingText}
 									leftIcon={
 										fillingText ? (
@@ -411,36 +542,74 @@ export function CoverLetterCard({
 								>
 									{fillingText ? "Filling..." : "Fill Text Box"}
 								</Button>
-							</div>
-
-							{/* Compact secondary actions: Copy, Download PDF, Regenerate */}
-							<div className="flex items-center justify-between gap-1.5 border-t border-border/60 pt-2">
-								<div className="flex items-center gap-1.5">
-									<Button
-										variant="secondary"
-										size="xs"
-										disabled={!hasDraft}
-										leftIcon={
-											copied ? (
-												<Check className="h-3 w-3 text-[var(--color-success)]" />
-											) : (
-												<Copy className="h-3 w-3" />
-											)
-										}
-										onClick={() => void handleCopyClick()}
-									>
-										{copied ? "Copied" : "Copy"}
-									</Button>
-									<Button
-										variant="secondary"
-										size="xs"
-										disabled={!hasDraft}
-										leftIcon={<Download className="h-3 w-3" />}
-										onClick={handleDownloadPdfClick}
-									>
-										Download PDF
-									</Button>
+							) : (
+								<div className="space-y-1.5">
+									<p className="text-[11px] text-ink-muted">
+										No cover letter field detected on this page.
+									</p>
+									<div className="grid grid-cols-2 gap-2">
+										<Button
+											variant="primary"
+											size="sm"
+											disabled={!hasDraft}
+											leftIcon={
+												copied ? (
+													<Check className="h-3.5 w-3.5" />
+												) : (
+													<Copy className="h-3.5 w-3.5" />
+												)
+											}
+											onClick={() => void handleCopyClick()}
+										>
+											{copied ? "Copied" : "Copy"}
+										</Button>
+										<Button
+											variant="secondary"
+											size="sm"
+											disabled={!hasDraft}
+											leftIcon={<Download className="h-3.5 w-3.5" />}
+											onClick={handleDownloadPdfClick}
+										>
+											Download PDF
+										</Button>
+									</div>
 								</div>
+							)}
+
+							{/* Compact secondary actions */}
+							<div
+								className={`flex items-center gap-1.5 border-t border-border/60 pt-2 ${
+									hasDetectedCoverField ? "justify-between" : "justify-end"
+								}`}
+							>
+								{hasDetectedCoverField ? (
+									<div className="flex items-center gap-1.5">
+										<Button
+											variant="secondary"
+											size="xs"
+											disabled={!hasDraft}
+											leftIcon={
+												copied ? (
+													<Check className="h-3 w-3 text-[var(--color-success)]" />
+												) : (
+													<Copy className="h-3 w-3" />
+												)
+											}
+											onClick={() => void handleCopyClick()}
+										>
+											{copied ? "Copied" : "Copy"}
+										</Button>
+										<Button
+											variant="secondary"
+											size="xs"
+											disabled={!hasDraft}
+											leftIcon={<Download className="h-3 w-3" />}
+											onClick={handleDownloadPdfClick}
+										>
+											Download PDF
+										</Button>
+									</div>
+								) : null}
 								<Button
 									variant="secondary"
 									size="xs"
@@ -449,7 +618,7 @@ export function CoverLetterCard({
 										generating ? (
 											<LoaderCircle className="h-3 w-3 animate-spin" />
 										) : (
-											<Sparkles className="h-3 w-3" />
+											<RefreshCw className="h-3 w-3" />
 										)
 									}
 									onClick={() => void handleGenerateClick()}
