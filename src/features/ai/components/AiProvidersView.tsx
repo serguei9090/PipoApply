@@ -1,7 +1,8 @@
 import { CircleCheck, CircleX, ExternalLink, Eye, EyeOff, Lock, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "../../../components/common";
-import { Button, Card, Input, Select, Toast } from "../../../components/ui";
+import { Button, Card, Input, Select, Toast, type ToastVariant } from "../../../components/ui";
+import { AI_PROVIDER_DEFAULTS, type ConfiguredAiProviderId } from "../../../core/ai";
 import type { AiProviderId, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { OllamaCorsHelper } from "./OllamaCorsHelper";
@@ -24,27 +25,28 @@ export interface AiProvidersViewProps {
 	) => Promise<AiTestConnectionResult>;
 }
 
-interface ProviderMeta {
-	id: Exclude<AiProviderId, "none">;
+interface ProviderUiMeta {
+	id: ConfiguredAiProviderId;
 	name: string;
 	description: string;
 	keyUrl: string;
 	keyLabel: string;
-	defaultModel: string;
-	defaultEndpoint?: string;
-	requiresApiKey: boolean;
 	supportsEndpoint: boolean;
 }
 
-const PROVIDERS: ProviderMeta[] = [
+interface ProviderMeta extends ProviderUiMeta {
+	defaultModel: string;
+	defaultEndpoint?: string;
+	requiresApiKey: boolean;
+}
+
+const PROVIDER_UI_METADATA: ProviderUiMeta[] = [
 	{
 		id: "gemini",
 		name: "Google Gemini",
 		description: "Google AI Studio API for Gemini and Gemma models.",
 		keyUrl: "https://aistudio.google.com/apikey",
 		keyLabel: "Get Gemini API Key",
-		defaultModel: "gemini-2.0-flash",
-		requiresApiKey: true,
 		supportsEndpoint: false,
 	},
 	{
@@ -53,8 +55,6 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "Single API key for Gemini, Claude, Llama, and community models.",
 		keyUrl: "https://openrouter.ai/keys",
 		keyLabel: "Get OpenRouter Key",
-		defaultModel: "google/gemini-2.0-flash-001",
-		requiresApiKey: true,
 		supportsEndpoint: false,
 	},
 	{
@@ -63,9 +63,6 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "OpenAI API, LM Studio, vLLM, or any OpenAI-compatible endpoint.",
 		keyUrl: "https://platform.openai.com/api-keys",
 		keyLabel: "OpenAI API Keys",
-		defaultModel: "gpt-4o-mini",
-		defaultEndpoint: "http://localhost:1234/v1",
-		requiresApiKey: false,
 		supportsEndpoint: true,
 	},
 	{
@@ -74,9 +71,6 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "Run open-weight models locally on your machine.",
 		keyUrl: "https://ollama.com/download",
 		keyLabel: "Install Ollama",
-		defaultModel: "llama3.2",
-		defaultEndpoint: "http://localhost:11434",
-		requiresApiKey: false,
 		supportsEndpoint: true,
 	},
 	{
@@ -85,11 +79,19 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "Direct Claude API access for concise, high-quality application drafts.",
 		keyUrl: "https://console.anthropic.com/settings/keys",
 		keyLabel: "Get Anthropic Key",
-		defaultModel: "claude-3-5-haiku-latest",
-		requiresApiKey: true,
 		supportsEndpoint: false,
 	},
 ];
+
+const PROVIDERS: ProviderMeta[] = PROVIDER_UI_METADATA.map((ui) => {
+	const defaults = AI_PROVIDER_DEFAULTS[ui.id];
+	return {
+		...ui,
+		defaultModel: defaults.defaultModel,
+		defaultEndpoint: ui.supportsEndpoint ? defaults.defaultBaseUrl : undefined,
+		requiresApiKey: defaults.requiresApiKey,
+	};
+});
 
 function isOllamaCorsFailure(provider: AiProviderId, result: AiTestConnectionResult | null) {
 	if (provider !== "ollama" || !result || result.ok) return false;
@@ -143,8 +145,10 @@ export function AiProvidersView({
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<AiTestConnectionResult | null>(null);
 	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
-	const [toast, setToast] = useState<string | null>(null);
+	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const [apiKeyError, setApiKeyError] = useState<string | null>(null);
 
+	const apiKeyInputRef = useRef<HTMLInputElement>(null);
 	const autoPingTimerRef = useRef<number | null>(null);
 	const saveTimerRef = useRef<number | null>(null);
 	const pendingSaveSettingsRef = useRef<ExtensionSettings | null>(null);
@@ -179,10 +183,18 @@ export function AiProvidersView({
 	const persistSettings = useCallback(
 		async (next: ExtensionSettings, notice?: string) => {
 			const seq = ++persistSeqRef.current;
-			await localStore.setSettings(next);
-			if (seq !== persistSeqRef.current) return;
-			onSettingsChange(next);
-			if (notice) setToast(notice);
+			try {
+				await localStore.setSettings(next);
+				if (seq !== persistSeqRef.current) return;
+				onSettingsChange(next);
+				if (notice) setToast({ message: notice, variant: "success" });
+			} catch (err) {
+				if (seq !== persistSeqRef.current) return;
+				setToast({
+					message: err instanceof Error ? err.message : "Failed to save AI provider settings.",
+					variant: "danger",
+				});
+			}
 		},
 		[onSettingsChange],
 	);
@@ -199,12 +211,17 @@ export function AiProvidersView({
 	}, [clearSaveTimer, persistSettings]);
 
 	const runPingAndFetchModels = useCallback(
-		async (provider: AiProviderId, effectiveSettings: ExtensionSettings) => {
+		async (
+			provider: AiProviderId,
+			effectiveSettings: ExtensionSettings,
+			options?: { manual?: boolean },
+		) => {
 			clearAutoPingTimer();
 			const seq = ++testSeqRef.current;
 			if (provider === "none") {
 				setTesting(false);
 				setTestResult(null);
+				setApiKeyError(null);
 				return;
 			}
 			const meta = PROVIDERS.find((p) => p.id === provider);
@@ -212,9 +229,14 @@ export function AiProvidersView({
 			if (meta?.requiresApiKey && !key) {
 				setTesting(false);
 				setTestResult(null);
+				if (options?.manual) {
+					setApiKeyError(`Enter your ${meta.name} API key before testing the connection.`);
+					apiKeyInputRef.current?.focus();
+				}
 				return;
 			}
 
+			setApiKeyError(null);
 			setTesting(true);
 			setTestResult(null);
 			try {
@@ -299,6 +321,7 @@ export function AiProvidersView({
 		pendingSaveSettingsRef.current = null;
 		setTesting(false);
 		setTestResult(null);
+		setApiKeyError(null);
 		setShowKey(false);
 
 		const current = latestSettingsRef.current;
@@ -373,6 +396,10 @@ export function AiProvidersView({
 			}, 300);
 		}
 
+		if (field === "apiKeys") {
+			setApiKeyError(null);
+		}
+
 		if (field === "apiKeys" || field === "endpoints") {
 			setTestResult(null);
 			scheduleAutoPing(provider, nextSettings);
@@ -383,7 +410,7 @@ export function AiProvidersView({
 		await flushPendingSave();
 		const current = latestSettingsRef.current;
 		if (current.aiProvider === "none") return;
-		void runPingAndFetchModels(current.aiProvider, current);
+		void runPingAndFetchModels(current.aiProvider, current, { manual: true });
 	};
 
 	const fetchedModels = activeProvider !== "none" ? (availableModels[activeProvider] ?? []) : [];
@@ -399,7 +426,9 @@ export function AiProvidersView({
 				subtitle="Connect your own AI provider key or local model to draft open-ended application answers."
 			/>
 
-			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
+			{toast ? (
+				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+			) : null}
 
 			<Card>
 				<div className="flex items-start gap-3 text-xs text-ink-secondary">
@@ -482,14 +511,16 @@ export function AiProvidersView({
 				>
 					<div className="space-y-4">
 						{activeMeta.requiresApiKey || activeMeta.id === "openai-compat" ? (
-							<div className="flex items-end gap-2">
+							<div className="flex items-start gap-2">
 								<div className="flex-1">
 									<Input
+										ref={apiKeyInputRef}
 										label={activeMeta.requiresApiKey ? "API Key" : "API Key (Optional)"}
 										type={showKey ? "text" : "password"}
 										className="font-mono"
 										placeholder="Paste your API key — auto-saves & fetches models"
 										value={draftSettings.apiKeys[activeMeta.id] ?? ""}
+										error={apiKeyError ?? undefined}
 										onChange={(e) => handleFieldChange("apiKeys", e.target.value)}
 										onBlur={() => void flushPendingSave()}
 									/>
@@ -498,6 +529,7 @@ export function AiProvidersView({
 									type="button"
 									variant="secondary"
 									size="md"
+									className="mt-5 shrink-0"
 									aria-label={showKey ? "Hide API key" : "Show API key"}
 									onClick={() => setShowKey((prev) => !prev)}
 								>

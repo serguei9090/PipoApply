@@ -857,6 +857,15 @@ function extractOptions(el: Element, kind: FieldKind, doc: Document): string[] {
 const PLACEHOLDER_VALUE_REGEX =
 	/^(?:select(?:\s+one)?\.{0,3}|choose\.{0,3}|search(?:\s+for\s+\w+)?|--)$/i;
 
+const COMBOBOX_CONTAINER_SELECTOR =
+	'[data-automation-id="multiselectInputContainer"], .select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"], .ant-select-selector, .ant-select';
+
+const WORKDAY_MULTISELECT_CHIP_SELECTOR =
+	'[data-automation-id="selectedItem"], [data-automation-id="promptOption"], [class*="multi-value__label"]';
+
+const COMBOBOX_VALUE_CHIP_SELECTOR =
+	'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], .ant-select-selection-item, [data-automation-id="selectedItem"], [data-automation-id="promptOption"]';
+
 export interface ReadComboboxValueOptions {
 	fallbackToTextContent?: boolean;
 	filterInputPlaceholder?: boolean;
@@ -878,24 +887,38 @@ export function isComboboxElement(el: Element): boolean {
 	);
 }
 
-export function readComboboxValue(el: Element, options?: ReadComboboxValueOptions): string {
-	const fallbackToTextContent = options?.fallbackToTextContent ?? false;
-	const filterInputPlaceholder = options?.filterInputPlaceholder ?? true;
-
-	const combobox =
-		el.getAttribute("role")?.toLowerCase() === "combobox" ||
+function resolveComboboxElement(el: Element): Element {
+	return el.getAttribute("role")?.toLowerCase() === "combobox" ||
 		el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox"
-			? el
-			: (el.closest('[role="combobox"], button[aria-haspopup="listbox"]') ?? el);
+		? el
+		: (el.closest('[role="combobox"], button[aria-haspopup="listbox"]') ?? el);
+}
+
+function extractChipText(node: Element): string {
+	const target = node.classList.contains("ant-select-selection-item")
+		? (node.querySelector(".ant-select-selection-item-content") ?? node)
+		: node;
+	return extractTextSkippingControls(target).trim();
+}
+
+function filterOutNestedMatches(nodes: Element[]): Element[] {
+	if (nodes.length <= 1) return nodes;
+	return nodes.filter((node) => !nodes.some((other) => other !== node && other.contains(node)));
+}
+
+/**
+ * Shared combobox chip / single-value reader across Workday, React-Select, and Ant Design controls.
+ * Returns all rendered non-placeholder values in DOM order.
+ */
+export function readComboboxRenderedValues(el: Element): string[] {
+	const combobox = resolveComboboxElement(el);
 	const multiselectContainer =
 		combobox.getAttribute("data-automation-id")?.toLowerCase() === "multiselectinputcontainer"
 			? combobox
 			: combobox.closest('[data-automation-id="multiselectInputContainer"]');
 	if (multiselectContainer) {
-		const pillEls = Array.from(
-			multiselectContainer.querySelectorAll(
-				'[data-automation-id="selectedItem"], [data-automation-id="promptOption"], [class*="multi-value__label"]',
-			),
+		const pillEls = filterOutNestedMatches(
+			Array.from(multiselectContainer.querySelectorAll(WORKDAY_MULTISELECT_CHIP_SELECTOR)),
 		);
 		const sourceEls =
 			pillEls.length > 0
@@ -904,29 +927,37 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 						multiselectContainer.querySelectorAll('[data-automation-id="selectedItemList"] li'),
 					);
 		const selectedTexts = sourceEls
-			.map((node) => extractTextSkippingControls(node).trim())
+			.map((node) => extractChipText(node))
 			.filter((text) => text.length > 0 && !PLACEHOLDER_VALUE_REGEX.test(text));
 		if (selectedTexts.length > 0) {
-			return selectedTexts.join(", ");
+			return selectedTexts;
 		}
 	}
 
 	const container =
-		combobox.closest(
-			'.select__control, [class*="select__control"], [class*="select-control"], [class*="Control"], .select-shell, .select__container, [class*="select-container"], [class*="value-container"], .ant-select-selector, .ant-select',
-		) ??
+		combobox.closest(COMBOBOX_CONTAINER_SELECTOR) ??
 		combobox.parentElement?.parentElement ??
 		combobox.parentElement;
+	if (!container) return [];
 
-	if (container) {
-		const singleValueEl = container.querySelector(
-			'.select__single-value, [class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], .ant-select-selection-item',
-		);
-		const text = singleValueEl?.textContent?.trim() ?? "";
-		if (text && !PLACEHOLDER_VALUE_REGEX.test(text)) {
-			return text;
-		}
+	const valueEls = filterOutNestedMatches(
+		Array.from(container.querySelectorAll(COMBOBOX_VALUE_CHIP_SELECTOR)),
+	);
+	return valueEls
+		.map((node) => extractChipText(node))
+		.filter((text) => text.length > 0 && !PLACEHOLDER_VALUE_REGEX.test(text));
+}
+
+export function readComboboxValue(el: Element, options?: ReadComboboxValueOptions): string {
+	const fallbackToTextContent = options?.fallbackToTextContent ?? false;
+	const filterInputPlaceholder = options?.filterInputPlaceholder ?? true;
+
+	const renderedValues = readComboboxRenderedValues(el);
+	if (renderedValues.length > 0) {
+		return renderedValues.join(", ");
 	}
+
+	const combobox = resolveComboboxElement(el);
 
 	if (combobox.tagName.toLowerCase() === "button") {
 		const text = combobox.textContent?.trim() ?? "";

@@ -201,6 +201,15 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 		});
 		await flushMicrotasks();
 
+		const confirmRevokeBtn = Array.from(container.querySelectorAll("button")).find(
+			(btn) => btn.textContent?.trim() === "Revoke Access",
+		);
+		expect(confirmRevokeBtn).toBeDefined();
+		await act(async () => {
+			confirmRevokeBtn?.click();
+		});
+		await flushMicrotasks();
+
 		expect(revoked).toEqual(["https://careers.acme.com/*"]);
 		expect(container.textContent ?? "").toContain("Revoked access for https://careers.acme.com/*");
 		expect(container.textContent ?? "").toContain("No custom sites granted yet");

@@ -8,9 +8,10 @@ Displays built-in ATS host permissions, manifest-required AI API origins, and al
 
 ## Invariants
 - Built-in ATS hosts and required AI origins declared in [`src/core/permissions/originRegistry.json`](../../../core/permissions/originRegistry.json) are excluded from the revocable custom origins list (via `filterCustomGrantedOrigins`).
-- The `REQUIRED_AI_ORIGINS` card is read-only (`Required by manifest`) and cannot be revoked individually.
+- The `REQUIRED_AI_ORIGINS` card renders under the `"AI Service Connections"` heading with a `"Built-in"` badge and is read-only (cannot be revoked individually).
 - When `chrome.permissions` is unavailable (e.g., standalone preview or test environment), `origins` safely defaults to an empty array and revoke actions are no-ops.
-- After a successful `chrome.permissions.remove`, the view unregisters the dynamic content script for the revoked origin and reloads the granted origins list from `chrome.permissions.getAll()`.
+- Revoking a custom granted origin is gated behind `ConfirmDialog` naming the exact origin before calling `chrome.permissions.remove`.
+- After a successful `chrome.permissions.remove`, the view unregisters the dynamic content script for the revoked origin and reloads the granted origins list from `chrome.permissions.getAll()`. If permission removal returns `false` or throws, the row remains intact and a danger toast (`variant="danger"`) is displayed; script unregistration failures also surface a danger toast.
 
 ## Side Effects
 - Queries Chrome optional host permissions via `chrome.permissions.getAll`.

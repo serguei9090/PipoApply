@@ -1104,7 +1104,6 @@ export function SidePanelApp() {
 		if (typeof chrome === "undefined") {
 			return { ok: false, error: "Extension messaging unavailable." };
 		}
-		const targetTabId = tabId;
 		try {
 			const res = (await chrome.runtime.sendMessage({
 				type: "ASK_AI_COVER_LETTER",
@@ -1117,17 +1116,11 @@ export function SidePanelApp() {
 
 			if (!res?.ok || !res.text) {
 				const errMsg = res?.error ?? "AI cover letter generation failed.";
-				if (activeTabIdRef.current === targetTabId) {
-					setToast({ message: errMsg, variant: "danger" });
-				}
 				return { ok: false, error: errMsg, code: res?.code };
 			}
 			return { ok: true, text: res.text };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "AI cover letter generation failed.";
-			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: msg, variant: "danger" });
-			}
 			return { ok: false, error: msg };
 		}
 	};
@@ -1171,21 +1164,12 @@ export function SidePanelApp() {
 			}
 			if (res?.ok && res.status === "already_same") {
 				const infoMsg = `${res.fileName ?? payload.fileName} is already attached to the cover letter field.`;
-				if (activeTabIdRef.current === targetTabId) {
-					setToast({ message: infoMsg, variant: "info" });
-				}
 				return { ok: false, error: infoMsg };
 			}
 			const errMsg = res?.error ?? "No cover letter upload field detected on this page.";
-			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: errMsg, variant: res?.status === "failed" ? "danger" : "info" });
-			}
 			return { ok: false, error: errMsg };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Could not attach cover letter PDF.";
-			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: msg, variant: "danger" });
-			}
 			return { ok: false, error: msg };
 		}
 	};
@@ -1200,7 +1184,6 @@ export function SidePanelApp() {
 		const field = targetField ?? detectedCoverLetterTextField;
 		if (!field) {
 			const msg = "No cover letter text box detected on this page.";
-			setToast({ message: msg, variant: "info" });
 			return { ok: false, error: msg };
 		}
 		const targetTabId = tabId;
@@ -1226,15 +1209,9 @@ export function SidePanelApp() {
 				return { ok: true };
 			}
 			const errMsg = "Could not fill cover letter text box on this page.";
-			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: errMsg, variant: "danger" });
-			}
 			return { ok: false, error: errMsg };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Could not fill cover letter text box.";
-			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: msg, variant: "danger" });
-			}
 			return { ok: false, error: msg };
 		}
 	};
@@ -1966,6 +1943,8 @@ export function SidePanelApp() {
 									`${profile.personal.firstName} ${profile.personal.lastName}`.trim()
 								}
 								staticCoverLetterFileName={activeVariant?.coverLetterFileName ?? null}
+								hasActiveResume={Boolean(activeVariant?.fileName)}
+								hasJobDescription={Boolean(scan?.jobDescription?.trim())}
 								aiConfigured={isAiConfigured}
 								hasActiveTab={Boolean(tabId)}
 								coverLetterFileField={detectedCoverLetterFileField}

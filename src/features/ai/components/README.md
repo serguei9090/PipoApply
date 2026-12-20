@@ -15,7 +15,8 @@ Provides the UI for selecting, configuring, and testing optional BYOK or local L
 
 ## Invariants
 - API keys, endpoints, and model selections are persisted strictly to local extension storage (`localStore.setSettings`); no backend server is contacted.
-- Providers with `requiresApiKey: true` (Gemini, OpenRouter, Anthropic) do not trigger connection pings when the API key is blank.
+- Providers with `requiresApiKey: true` (Gemini, OpenRouter, Anthropic) do not trigger background connection pings when the API key is blank; clicking `Test & Refresh Models` manually with a blank key displays an inline error on the `API Key` field and focuses the input.
+- Storage persistence failures in `localStore.setSettings` are caught and surfaced as danger toasts (`variant="danger"`).
 - Connection tests are guarded by a monotonic request sequence so stale responses cannot overwrite `testResult`, reset `testing` for a newer request, or revert `aiProvider`.
 - Changing an API key or endpoint debounces auto-pinging by 700 ms and clears pending timers on provider switch, manual test, or unmount.
 - Text inputs (API key, Base URL, and custom Model input) update local draft state immediately and debounce `localStore.setSettings` writes by 300 ms, flushing pending edits on blur, provider switch, manual test, or unmount, while provider switches and `<Select>` model changes persist immediately.

@@ -6,7 +6,7 @@ Domain feature module for editing and persisting the user's Master Candidate Pro
 ## Interface
 - `components/ProfileForm.tsx:ProfileForm` — master profile form with optional `ref` prop for its imperative save handle, personal info, work authorization, application defaults, `Import from LinkedIn` (.pdf / .zip) diff merge flow, inline `Import from Resume` banner when no resume variants exist, dirty-state protection, external-update conflict banner, `beforeunload` guard, and sticky unsaved-changes bar.
 - `utils/linkedinImport.ts:parseLinkedInImportFile` — parses LinkedIn Save to PDF exports and LinkedIn data archive ZIPs (`Profile.csv`, `Positions.csv`, `Education.csv`) into a `ProfilePatch`.
-- `components/ProfileForm.tsx:ProfileFormHandle` — imperative ref handle (`{ save: () => Promise<boolean> }`) allowing parent navigation shells (`DashboardApp`) to save unsaved profile edits before switching sections.
+- `components/ProfileForm.tsx:ProfileFormHandle` — imperative ref handle (`{ save: () => Promise<boolean>; focusSection: (sectionId: ProfileStrengthSectionId) => void }`) allowing parent navigation shells (`DashboardApp`) to save unsaved profile edits before switching sections and to focus matching profile section cards.
 - `components/ProfileForm.tsx:ProfileFormProps` — props interface for `ProfileForm` (`profile`, `onSaved`, optional `onDirtyChange`, optional `onImportResume`, optional `ref`).
 - `components/ExperienceList.tsx:ExperienceList` — work history list editor.
 - `components/EducationList.tsx:EducationList` — education history list editor.
