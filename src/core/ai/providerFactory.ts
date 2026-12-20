@@ -1,4 +1,4 @@
-import type { ExtensionSettings } from "@/core/schema";
+import type { AiProviderId, ExtensionSettings } from "@/core/schema";
 import type { z } from "zod";
 import { parseJsonWithSchema } from "./jsonParser";
 
@@ -65,29 +65,72 @@ export interface ResolvedProviderConfig {
 	protocol: "openai" | "anthropic";
 }
 
+export type ConfiguredAiProviderId = Exclude<AiProviderId, "none">;
+
+export interface AiProviderDefaults {
+	readonly defaultModel: string;
+	readonly defaultEndpoint: string;
+	readonly defaultBaseUrl?: string;
+	readonly requiresApiKey: boolean;
+}
+
+export const AI_PROVIDER_DEFAULTS: Readonly<Record<ConfiguredAiProviderId, AiProviderDefaults>> = {
+	gemini: {
+		defaultModel: "gemini-2.5-flash",
+		defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+		requiresApiKey: true,
+	},
+	openrouter: {
+		defaultModel: "google/gemini-2.5-flash",
+		defaultEndpoint: "https://openrouter.ai/api/v1/chat/completions",
+		requiresApiKey: true,
+	},
+	"openai-compat": {
+		defaultModel: "gpt-4o-mini",
+		defaultEndpoint: "https://api.openai.com/v1/chat/completions",
+		defaultBaseUrl: "https://api.openai.com/v1",
+		requiresApiKey: false,
+	},
+	ollama: {
+		defaultModel: "llama3.2",
+		defaultEndpoint: "http://localhost:11434/v1/chat/completions",
+		defaultBaseUrl: "http://localhost:11434",
+		requiresApiKey: false,
+	},
+	anthropic: {
+		defaultModel: "claude-3-5-haiku-latest",
+		defaultEndpoint: "https://api.anthropic.com/v1/messages",
+		requiresApiKey: true,
+	},
+};
+
 const DEFAULT_ENDPOINTS: Record<string, string> = {
-	gemini: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-	openrouter: "https://openrouter.ai/api/v1/chat/completions",
-	"openai-compat": "https://api.openai.com/v1/chat/completions",
-	openai: "https://api.openai.com/v1/chat/completions",
+	gemini: AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint,
+	openrouter: AI_PROVIDER_DEFAULTS.openrouter.defaultEndpoint,
+	"openai-compat": AI_PROVIDER_DEFAULTS["openai-compat"].defaultEndpoint,
+	openai: AI_PROVIDER_DEFAULTS["openai-compat"].defaultEndpoint,
 	lmstudio: "http://localhost:1234/v1/chat/completions",
 	custom: "http://localhost:8080/v1/chat/completions",
-	ollama: "http://localhost:11434/v1/chat/completions",
-	anthropic: "https://api.anthropic.com/v1/messages",
+	ollama: AI_PROVIDER_DEFAULTS.ollama.defaultEndpoint,
+	anthropic: AI_PROVIDER_DEFAULTS.anthropic.defaultEndpoint,
 };
 
 const DEFAULT_MODELS: Record<string, string> = {
-	gemini: "gemini-2.5-flash",
-	openrouter: "google/gemini-2.5-flash",
-	"openai-compat": "gpt-4o-mini",
-	openai: "gpt-4o-mini",
+	gemini: AI_PROVIDER_DEFAULTS.gemini.defaultModel,
+	openrouter: AI_PROVIDER_DEFAULTS.openrouter.defaultModel,
+	"openai-compat": AI_PROVIDER_DEFAULTS["openai-compat"].defaultModel,
+	openai: AI_PROVIDER_DEFAULTS["openai-compat"].defaultModel,
 	lmstudio: "local-model",
 	custom: "local-model",
-	ollama: "llama3.2",
-	anthropic: "claude-3-5-haiku-latest",
+	ollama: AI_PROVIDER_DEFAULTS.ollama.defaultModel,
+	anthropic: AI_PROVIDER_DEFAULTS.anthropic.defaultModel,
 };
 
-const PROVIDERS_REQUIRING_KEY = new Set(["gemini", "openrouter", "anthropic"]);
+const PROVIDERS_REQUIRING_KEY = new Set<string>(
+	(Object.entries(AI_PROVIDER_DEFAULTS) as Array<[ConfiguredAiProviderId, AiProviderDefaults]>)
+		.filter(([, defaults]) => defaults.requiresApiKey)
+		.map(([provider]) => provider),
+);
 
 function defaultSleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
