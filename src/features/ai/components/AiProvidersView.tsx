@@ -1,7 +1,7 @@
 import { CircleCheck, CircleX, ExternalLink, Eye, EyeOff, Lock, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "../../../components/common";
-import { Button, Card, Input, Select, Toast } from "../../../components/ui";
+import { Button, Card, Input, Select, Toast, type ToastVariant } from "../../../components/ui";
 import { AI_PROVIDER_DEFAULTS, type ConfiguredAiProviderId } from "../../../core/ai";
 import type { AiProviderId, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
@@ -145,8 +145,10 @@ export function AiProvidersView({
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<AiTestConnectionResult | null>(null);
 	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
-	const [toast, setToast] = useState<string | null>(null);
+	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const [apiKeyError, setApiKeyError] = useState<string | null>(null);
 
+	const apiKeyInputRef = useRef<HTMLInputElement>(null);
 	const autoPingTimerRef = useRef<number | null>(null);
 	const saveTimerRef = useRef<number | null>(null);
 	const pendingSaveSettingsRef = useRef<ExtensionSettings | null>(null);
@@ -181,10 +183,18 @@ export function AiProvidersView({
 	const persistSettings = useCallback(
 		async (next: ExtensionSettings, notice?: string) => {
 			const seq = ++persistSeqRef.current;
-			await localStore.setSettings(next);
-			if (seq !== persistSeqRef.current) return;
-			onSettingsChange(next);
-			if (notice) setToast(notice);
+			try {
+				await localStore.setSettings(next);
+				if (seq !== persistSeqRef.current) return;
+				onSettingsChange(next);
+				if (notice) setToast({ message: notice, variant: "success" });
+			} catch (err) {
+				if (seq !== persistSeqRef.current) return;
+				setToast({
+					message: err instanceof Error ? err.message : "Failed to save AI provider settings.",
+					variant: "danger",
+				});
+			}
 		},
 		[onSettingsChange],
 	);
@@ -201,12 +211,17 @@ export function AiProvidersView({
 	}, [clearSaveTimer, persistSettings]);
 
 	const runPingAndFetchModels = useCallback(
-		async (provider: AiProviderId, effectiveSettings: ExtensionSettings) => {
+		async (
+			provider: AiProviderId,
+			effectiveSettings: ExtensionSettings,
+			options?: { manual?: boolean },
+		) => {
 			clearAutoPingTimer();
 			const seq = ++testSeqRef.current;
 			if (provider === "none") {
 				setTesting(false);
 				setTestResult(null);
+				setApiKeyError(null);
 				return;
 			}
 			const meta = PROVIDERS.find((p) => p.id === provider);
@@ -214,9 +229,14 @@ export function AiProvidersView({
 			if (meta?.requiresApiKey && !key) {
 				setTesting(false);
 				setTestResult(null);
+				if (options?.manual) {
+					setApiKeyError(`Enter your ${meta.name} API key before testing the connection.`);
+					apiKeyInputRef.current?.focus();
+				}
 				return;
 			}
 
+			setApiKeyError(null);
 			setTesting(true);
 			setTestResult(null);
 			try {
@@ -301,6 +321,7 @@ export function AiProvidersView({
 		pendingSaveSettingsRef.current = null;
 		setTesting(false);
 		setTestResult(null);
+		setApiKeyError(null);
 		setShowKey(false);
 
 		const current = latestSettingsRef.current;
@@ -375,6 +396,10 @@ export function AiProvidersView({
 			}, 300);
 		}
 
+		if (field === "apiKeys") {
+			setApiKeyError(null);
+		}
+
 		if (field === "apiKeys" || field === "endpoints") {
 			setTestResult(null);
 			scheduleAutoPing(provider, nextSettings);
@@ -385,7 +410,7 @@ export function AiProvidersView({
 		await flushPendingSave();
 		const current = latestSettingsRef.current;
 		if (current.aiProvider === "none") return;
-		void runPingAndFetchModels(current.aiProvider, current);
+		void runPingAndFetchModels(current.aiProvider, current, { manual: true });
 	};
 
 	const fetchedModels = activeProvider !== "none" ? (availableModels[activeProvider] ?? []) : [];
@@ -401,7 +426,9 @@ export function AiProvidersView({
 				subtitle="Connect your own AI provider key or local model to draft open-ended application answers."
 			/>
 
-			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
+			{toast ? (
+				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+			) : null}
 
 			<Card>
 				<div className="flex items-start gap-3 text-xs text-ink-secondary">
@@ -484,14 +511,16 @@ export function AiProvidersView({
 				>
 					<div className="space-y-4">
 						{activeMeta.requiresApiKey || activeMeta.id === "openai-compat" ? (
-							<div className="flex items-end gap-2">
+							<div className="flex items-start gap-2">
 								<div className="flex-1">
 									<Input
+										ref={apiKeyInputRef}
 										label={activeMeta.requiresApiKey ? "API Key" : "API Key (Optional)"}
 										type={showKey ? "text" : "password"}
 										className="font-mono"
 										placeholder="Paste your API key — auto-saves & fetches models"
 										value={draftSettings.apiKeys[activeMeta.id] ?? ""}
+										error={apiKeyError ?? undefined}
 										onChange={(e) => handleFieldChange("apiKeys", e.target.value)}
 										onBlur={() => void flushPendingSave()}
 									/>
@@ -500,6 +529,7 @@ export function AiProvidersView({
 									type="button"
 									variant="secondary"
 									size="md"
+									className="mt-5 shrink-0"
 									aria-label={showKey ? "Hide API key" : "Show API key"}
 									onClick={() => setShowKey((prev) => !prev)}
 								>
