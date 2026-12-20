@@ -19,6 +19,7 @@ import {
 	findAttachmentContainer,
 	getExplicitAttachmentChipNames,
 	normalizeLabel,
+	readComboboxRenderedValues,
 } from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
@@ -1103,6 +1104,14 @@ export async function fillForm(
 	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
 	const dateSegmentFieldIds = new Set<string>();
+	const multiselectAuditByFieldId = new Map<
+		string,
+		{
+			preFillChips: string[];
+			requestedSkills: string[];
+			appliedSkills: string[];
+		}
+	>();
 	const undoSnapshots: FieldUndoSnapshot[] = [];
 	const filledSelectors: string[] = [];
 	const reviewSelectors: string[] = [];
@@ -1380,7 +1389,9 @@ export async function fillForm(
 						adapter.resolveCanonicalKey(field, el) === "skills");
 
 				if (isSkillsMultiselect) {
-					const skillsToAdd =
+					const preFillChips = readComboboxRenderedValues(el);
+					const presentChipKeys = new Set(preFillChips.map((chip) => normalizeLabel(chip)));
+					const requestedSkills =
 						source === "profile"
 							? resolveProfileSkills(profile)
 							: valueToApply
@@ -1388,9 +1399,14 @@ export async function fillForm(
 									.map((item) => item.trim())
 									.filter(Boolean);
 					const appliedSkills: string[] = [];
-					for (const skill of skillsToAdd) {
+					let alreadyPresentCount = 0;
+					for (const skill of requestedSkills) {
 						if (signal?.aborted) {
 							return finalizeResult(true);
+						}
+						if (presentChipKeys.has(normalizeLabel(skill))) {
+							alreadyPresentCount += 1;
+							continue;
 						}
 						const res = await fillCombobox(el as HTMLElement, skill, {
 							timeoutMs: comboboxTimeoutMs,
@@ -1400,15 +1416,38 @@ export async function fillForm(
 							return finalizeResult(true);
 						}
 						if (res.status === "filled") {
-							appliedSkills.push(res.matchedText ?? skill);
+							const appliedSkill = res.matchedText ?? skill;
+							appliedSkills.push(appliedSkill);
+							presentChipKeys.add(normalizeLabel(appliedSkill));
 						}
 					}
 
+					const failedSkillCount = Math.max(
+						0,
+						requestedSkills.length - alreadyPresentCount - appliedSkills.length,
+					);
+
 					if (appliedSkills.length > 0) {
+						const isPartialFill = failedSkillCount > 0;
+						const skillsNeedsReview = needsReview || isPartialFill;
+						const skillsAttentionReason: AttentionReason | undefined = truncated
+							? "truncated"
+							: skillsNeedsReview
+								? "uncertain"
+								: undefined;
+						const skillsAttentionMeta = skillsAttentionReason
+							? { attentionReason: skillsAttentionReason }
+							: {};
+
 						fieldFilled = true;
 						filledCount += 1;
 						undoSnapshots.push(snapshot);
-						if (needsReview) {
+						multiselectAuditByFieldId.set(field.fieldId, {
+							preFillChips,
+							requestedSkills,
+							appliedSkills,
+						});
+						if (skillsNeedsReview) {
 							reviewSelectors.push(field.selector);
 						} else {
 							filledSelectors.push(field.selector);
@@ -1422,9 +1461,18 @@ export async function fillForm(
 							valueApplied: appliedSkills.join(", "),
 							matchTier,
 							matchConfidence,
-							needsReview,
+							needsReview: skillsNeedsReview,
 							...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 							...truncationMeta,
+							...skillsAttentionMeta,
+						});
+					} else if (alreadyPresentCount > 0 && failedSkillCount === 0) {
+						outcomes.push({
+							fieldId: field.fieldId,
+							...(field.selector ? { selector: field.selector } : {}),
+							label: field.label,
+							status: "skipped",
+							source: "manual",
 						});
 					} else {
 						if (field.required) missingFields.push(field);
@@ -1434,9 +1482,11 @@ export async function fillForm(
 							label: field.label,
 							status: "needs_manual",
 							source: "none",
+							attentionReason: "needs_manual",
 						});
 					}
 				} else {
+					const preFillChips = readComboboxRenderedValues(el);
 					const res = await fillCombobox(el as HTMLElement, valueToApply, {
 						timeoutMs: comboboxTimeoutMs,
 						preferFirstMatch: field.normalizedLabel.includes("location"),
@@ -1446,9 +1496,17 @@ export async function fillForm(
 						return finalizeResult(true);
 					}
 					if (res.status === "filled") {
+						const appliedValue = res.matchedText ?? valueToApply;
 						fieldFilled = true;
 						filledCount += 1;
 						undoSnapshots.push(snapshot);
+						if (preFillChips.length > 0) {
+							multiselectAuditByFieldId.set(field.fieldId, {
+								preFillChips,
+								requestedSkills: [valueToApply],
+								appliedSkills: [appliedValue],
+							});
+						}
 						if (needsReview) {
 							reviewSelectors.push(field.selector);
 						} else {
@@ -1460,12 +1518,13 @@ export async function fillForm(
 							label: field.label,
 							status: "filled",
 							source,
-							valueApplied: res.matchedText ?? valueToApply,
+							valueApplied: appliedValue,
 							matchTier,
 							matchConfidence,
 							needsReview,
 							...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
 							...truncationMeta,
+							...filledAttentionMeta,
 						});
 					} else {
 						if (field.required) missingFields.push(field);
@@ -1475,6 +1534,7 @@ export async function fillForm(
 							label: field.label,
 							status: "needs_manual",
 							source: "none",
+							attentionReason: "needs_manual",
 						});
 					}
 				}
@@ -1771,6 +1831,33 @@ export async function fillForm(
 
 		if (isIntentionallyUncheckedCheckbox) {
 			if (postField.filled) {
+				downgradeOutcome(outcome);
+				if (postField.required || origField.required) {
+					downgradedRequiredFieldIds.add(postField.fieldId);
+				}
+			}
+			continue;
+		}
+
+		const multiselectAudit = multiselectAuditByFieldId.get(origField.fieldId);
+		if (multiselectAudit) {
+			const postEl = postField.selector ? queryDeepSelector(doc, postField.selector) : null;
+			const renderedPostChips = postEl ? readComboboxRenderedValues(postEl) : [];
+			const postChips =
+				renderedPostChips.length > 0
+					? renderedPostChips
+					: postField.currentValue
+							.split(",")
+							.map((chip) => chip.trim())
+							.filter(Boolean);
+			const allAppliedPresent = multiselectAudit.appliedSkills.every((applied) =>
+				postChips.some(
+					(chip) =>
+						normalizeLabel(chip) === normalizeLabel(applied) ||
+						valuesMatchAfterFill(applied, chip, "combobox"),
+				),
+			);
+			if (!postField.filled || !allAppliedPresent) {
 				downgradeOutcome(outcome);
 				if (postField.required || origField.required) {
 					downgradedRequiredFieldIds.add(postField.fieldId);
