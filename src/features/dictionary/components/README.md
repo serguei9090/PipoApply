@@ -12,8 +12,8 @@ Provides the Q&A Dictionary management UI for adding, searching, inline-editing,
 ## Invariants
 - Both `normalizeLabel(label)` and `answerValue.trim()` must be non-empty before adding or saving an entry (punctuation-only labels are rejected).
 - `normalizedLabel` is always normalized via `normalizeLabel` on creation and edit.
-- Newly created entries derive `keywords` via `tokenize(cleanLabel)` with `usageCount` initialized to `0`. Editing a row's label recomputes `keywords` via `tokenize(cleanLabel)`, while answer-only edits preserve existing `keywords`.
-- Adding an entry matching an existing `(normalizeLabel(normalizedLabel), fieldType)` updates the existing entry in place; editing an entry into a duplicate `(normalizeLabel(normalizedLabel), fieldType)` is rejected with a warning toast and keeps the row in edit mode.
+- Adding entries in `DictionaryView.tsx` delegates entry creation, upsert deduplication, and keyword derivation to `upsertDictionaryEntry` in `src/core/engine`. Editing a row's label in `DictionaryRow.tsx` recomputes `keywords` via `tokenize(cleanLabel)`, while answer-only edits preserve existing `keywords`.
+- Upserting an entry matching an existing `(normalizeLabel(normalizedLabel), fieldType)` updates the existing entry in place via `upsertDictionaryEntry`; editing an entry into a duplicate `(normalizeLabel(normalizedLabel), fieldType)` is rejected with a warning toast and keeps the row in edit mode.
 - `DictionaryRow` syncs local draft inputs with incoming `entry` prop updates whenever not actively editing and refreshes them upon entering edit mode.
 - Search filtering matches case-insensitively against `normalizedLabel`, `answerValue`, and `keywords`.
 - Deletion always requires explicit confirmation via `ConfirmDialog`.

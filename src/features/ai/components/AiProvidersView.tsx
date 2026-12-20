@@ -2,6 +2,7 @@ import { CircleCheck, CircleX, ExternalLink, Eye, EyeOff, Lock, RefreshCw } from
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "../../../components/common";
 import { Button, Card, Input, Select, Toast, type ToastVariant } from "../../../components/ui";
+import { AI_PROVIDER_DEFAULTS, type ConfiguredAiProviderId } from "../../../core/ai";
 import type { AiProviderId, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { OllamaCorsHelper } from "./OllamaCorsHelper";
@@ -24,27 +25,28 @@ export interface AiProvidersViewProps {
 	) => Promise<AiTestConnectionResult>;
 }
 
-interface ProviderMeta {
-	id: Exclude<AiProviderId, "none">;
+interface ProviderUiMeta {
+	id: ConfiguredAiProviderId;
 	name: string;
 	description: string;
 	keyUrl: string;
 	keyLabel: string;
-	defaultModel: string;
-	defaultEndpoint?: string;
-	requiresApiKey: boolean;
 	supportsEndpoint: boolean;
 }
 
-const PROVIDERS: ProviderMeta[] = [
+interface ProviderMeta extends ProviderUiMeta {
+	defaultModel: string;
+	defaultEndpoint?: string;
+	requiresApiKey: boolean;
+}
+
+const PROVIDER_UI_METADATA: ProviderUiMeta[] = [
 	{
 		id: "gemini",
 		name: "Google Gemini",
 		description: "Google AI Studio API for Gemini and Gemma models.",
 		keyUrl: "https://aistudio.google.com/apikey",
 		keyLabel: "Get Gemini API Key",
-		defaultModel: "gemini-2.0-flash",
-		requiresApiKey: true,
 		supportsEndpoint: false,
 	},
 	{
@@ -53,8 +55,6 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "Single API key for Gemini, Claude, Llama, and community models.",
 		keyUrl: "https://openrouter.ai/keys",
 		keyLabel: "Get OpenRouter Key",
-		defaultModel: "google/gemini-2.0-flash-001",
-		requiresApiKey: true,
 		supportsEndpoint: false,
 	},
 	{
@@ -63,9 +63,6 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "OpenAI API, LM Studio, vLLM, or any OpenAI-compatible endpoint.",
 		keyUrl: "https://platform.openai.com/api-keys",
 		keyLabel: "OpenAI API Keys",
-		defaultModel: "gpt-4o-mini",
-		defaultEndpoint: "http://localhost:1234/v1",
-		requiresApiKey: false,
 		supportsEndpoint: true,
 	},
 	{
@@ -74,9 +71,6 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "Run open-weight models locally on your machine.",
 		keyUrl: "https://ollama.com/download",
 		keyLabel: "Install Ollama",
-		defaultModel: "llama3.2",
-		defaultEndpoint: "http://localhost:11434",
-		requiresApiKey: false,
 		supportsEndpoint: true,
 	},
 	{
@@ -85,11 +79,19 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "Direct Claude API access for concise, high-quality application drafts.",
 		keyUrl: "https://console.anthropic.com/settings/keys",
 		keyLabel: "Get Anthropic Key",
-		defaultModel: "claude-3-5-haiku-latest",
-		requiresApiKey: true,
 		supportsEndpoint: false,
 	},
 ];
+
+const PROVIDERS: ProviderMeta[] = PROVIDER_UI_METADATA.map((ui) => {
+	const defaults = AI_PROVIDER_DEFAULTS[ui.id];
+	return {
+		...ui,
+		defaultModel: defaults.defaultModel,
+		defaultEndpoint: ui.supportsEndpoint ? defaults.defaultBaseUrl : undefined,
+		requiresApiKey: defaults.requiresApiKey,
+	};
+});
 
 function isOllamaCorsFailure(provider: AiProviderId, result: AiTestConnectionResult | null) {
 	if (provider !== "ollama" || !result || result.ok) return false;
