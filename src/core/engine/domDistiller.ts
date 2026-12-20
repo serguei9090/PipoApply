@@ -963,6 +963,46 @@ function extractAriaRadioLabel(el: Element): string {
 	);
 }
 
+export function resolveInputLabelText(
+	input: HTMLInputElement,
+	doc: Document | null = input.ownerDocument,
+	index?: DomScanIndex,
+): string {
+	const inputId = input.getAttribute("id");
+	if (inputId) {
+		if (!isInsideShadowRoot(input) && index) {
+			const labelText = index.labelForText.get(inputId);
+			if (labelText) return labelText;
+		} else if (doc) {
+			const labelFor = findLabelForInRoot(input, inputId, doc);
+			const labelText = labelFor?.textContent?.trim();
+			if (labelText) return labelText;
+		}
+	}
+
+	const wrappingLabel = input.closest("label");
+	if (wrappingLabel) {
+		const text = extractTextSkippingControls(wrappingLabel).trim();
+		if (text) return text;
+	}
+
+	const ariaLabelledBy = input.getAttribute("aria-labelledby");
+	if (ariaLabelledBy && doc) {
+		const texts = ariaLabelledBy
+			.split(/\s+/)
+			.map((refId) =>
+				refId ? (findElementByIdInRoot(input, refId, doc)?.textContent?.trim() ?? "") : "",
+			)
+			.filter(Boolean);
+		if (texts.length > 0) return texts.join(" ");
+	}
+
+	const ariaLabel = input.getAttribute("aria-label")?.trim();
+	if (ariaLabel) return ariaLabel;
+
+	return input.value.trim();
+}
+
 function readRadioGroupValueInternal(
 	el: Element,
 	doc: Document | null = el.ownerDocument,
@@ -988,34 +1028,7 @@ function readRadioGroupValueInternal(
 	const checked = radios.find((r) => r.checked);
 	if (!checked) return "";
 
-	const checkedId = checked.getAttribute("id");
-	if (checkedId) {
-		if (!isInsideShadowRoot(checked) && index) {
-			const labelText = index.labelForText.get(checkedId);
-			if (labelText) return labelText;
-		} else if (doc) {
-			const labelFor = findLabelForInRoot(checked, checkedId, doc);
-			const labelText = labelFor?.textContent?.trim();
-			if (labelText) return labelText;
-		}
-	}
-
-	const wrappingLabel = checked.closest("label");
-	if (wrappingLabel) {
-		const text = extractTextSkippingControls(wrappingLabel).trim();
-		if (text) return text;
-	}
-
-	if (doc) {
-		const ariaLabelledBy = checked.getAttribute("aria-labelledby");
-		const ariaLabel = checked.getAttribute("aria-label")?.trim();
-		if (ariaLabelledBy || ariaLabel) {
-			const resolved = resolveFieldLabel(checked, doc, index);
-			if (resolved) return resolved;
-		}
-	}
-
-	return checked.value.trim();
+	return resolveInputLabelText(checked, doc, index);
 }
 
 const ATTACHMENT_CONTAINER_SELECTOR =

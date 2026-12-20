@@ -19,10 +19,11 @@ import {
 	findAttachmentContainer,
 	getExplicitAttachmentChipNames,
 	normalizeLabel,
+	readComboboxValue,
+	resolveInputLabelText,
 } from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
-	findLabelForInRoot,
 	getWindow,
 	isElementVisible,
 	queryDeepSelector,
@@ -163,12 +164,7 @@ export function selectBestOption(select: HTMLSelectElement, targetValue: string)
 }
 
 function getInputLabelText(doc: Document | null, input: HTMLInputElement): string {
-	const id = input.getAttribute("id");
-	return (
-		(id && doc ? findLabelForInRoot(input, id, doc)?.textContent : null) ??
-		input.closest("label")?.textContent ??
-		input.value
-	);
+	return resolveInputLabelText(input, doc);
 }
 
 export function selectRadioOption(
@@ -851,12 +847,87 @@ async function expandWorkdayRepeaters(
 	return expanded;
 }
 
+export interface ValueMatchOptions {
+	acceptedValues?: readonly string[];
+	multiselectValues?: readonly string[];
+}
+
+function normalizeCollapsedLower(raw: string): string {
+	return raw.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function parseParentheticalDisplay(raw: string): { base: string; code: string } | null {
+	const collapsed = raw.trim().replace(/\s+/g, " ");
+	const match = /^(.+?)\s*\(([^()]+)\)$/.exec(collapsed);
+	if (!match) return null;
+	const base = match[1]?.trim() ?? "";
+	const code = match[2]?.trim() ?? "";
+	if (!base || !code) return null;
+	return { base, code };
+}
+
+function addAcceptedValue(target: string[], candidate: string | null | undefined): void {
+	const trimmed = candidate?.trim();
+	if (!trimmed) return;
+	const norm = normalizeCollapsedLower(trimmed);
+	if (!target.some((existing) => normalizeCollapsedLower(existing) === norm)) {
+		target.push(trimmed);
+	}
+}
+
+function collectRadioAcceptedValues(
+	doc: Document,
+	groupName: string,
+	el: Element,
+	applied: string,
+): string[] {
+	const accepted: string[] = [];
+	addAcceptedValue(accepted, applied);
+
+	if (
+		el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
+		!el.querySelector('input[type="radio"]')
+	) {
+		const checked = Array.from(el.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+			(radio) => radio.getAttribute("aria-checked") === "true",
+		);
+		if (checked) {
+			addAcceptedValue(accepted, checked.textContent);
+			addAcceptedValue(accepted, checked.getAttribute("aria-label"));
+			addAcceptedValue(accepted, checked.getAttribute("data-value"));
+		}
+		return accepted;
+	}
+
+	const fallbackRadio =
+		el.tagName.toLowerCase() === "input" && el.getAttribute("type")?.toLowerCase() === "radio"
+			? (el as HTMLInputElement)
+			: null;
+	const namedRadios = groupName ? queryNamedRadiosForElement(el, groupName, doc) : [];
+	const radios = namedRadios.length > 0 ? namedRadios : fallbackRadio ? [fallbackRadio] : [];
+	const checked = radios.find((radio) => radio.checked);
+	if (checked) {
+		const resolvedLabel = getInputLabelText(doc, checked);
+		addAcceptedValue(accepted, resolvedLabel);
+		if (checked.hasAttribute("value") || accepted.length === 0) {
+			addAcceptedValue(accepted, checked.value);
+		}
+	}
+	return accepted;
+}
+
 /**
  * Compares an intended value against the live DOM readback value, tolerating
  * harmless formatting such as trimmed/collapsed whitespace, case normalization,
- * phone punctuation masks, and numeric formatting.
+ * phone punctuation masks, numeric formatting, and kind-aware canonical selection
+ * metadata for combobox, select, and radio controls.
  */
-export function valuesMatchAfterFill(expected: string, actual: string, kind: FieldKind): boolean {
+export function valuesMatchAfterFill(
+	expected: string,
+	actual: string,
+	kind: FieldKind,
+	options?: ValueMatchOptions,
+): boolean {
 	const exp = expected.trim();
 	const act = actual.trim();
 	if (!exp) return true;
@@ -890,6 +961,68 @@ export function valuesMatchAfterFill(expected: string, actual: string, kind: Fie
 		if (Number.isFinite(expTime) && Number.isFinite(actTime) && expTime === actTime) {
 			return true;
 		}
+		return false;
+	}
+
+	if (kind === "select" || kind === "radio" || kind === "combobox") {
+		const normAct = normalizeCollapsedLower(act);
+		const acceptedValues = options?.acceptedValues ?? [];
+		for (const candidate of acceptedValues) {
+			const normCandidate = normalizeCollapsedLower(candidate);
+			if (normCandidate && normCandidate === normAct) {
+				return true;
+			}
+		}
+
+		if (kind === "combobox") {
+			const explicitPills = options?.multiselectValues;
+			if (explicitPills && explicitPills.length > 0) {
+				const expSet = new Set(explicitPills.map(normalizeCollapsedLower).filter(Boolean));
+				const actSet = new Set(act.split(",").map(normalizeCollapsedLower).filter(Boolean));
+				if (
+					expSet.size > 0 &&
+					expSet.size === actSet.size &&
+					Array.from(expSet).every((item) => actSet.has(item))
+				) {
+					return true;
+				}
+			} else if (exp.includes(",") && act.includes(",")) {
+				const expItems = exp.split(",").map(normalizeCollapsedLower).filter(Boolean);
+				const actItems = act.split(",").map(normalizeCollapsedLower).filter(Boolean);
+				if (expItems.length >= 2 && actItems.length >= 2) {
+					const expSet = new Set(expItems);
+					const actSet = new Set(actItems);
+					if (expSet.size === actSet.size && Array.from(expSet).every((item) => actSet.has(item))) {
+						return true;
+					}
+				}
+			}
+
+			const candidates = [exp, ...acceptedValues];
+			const parsedAct = parseParentheticalDisplay(act);
+			for (const candidate of candidates) {
+				const normCand = normalizeCollapsedLower(candidate);
+				if (!normCand) continue;
+				const parsedCand = parseParentheticalDisplay(candidate);
+				if (parsedCand) {
+					if (
+						normAct === normalizeCollapsedLower(parsedCand.code) ||
+						normAct === normalizeCollapsedLower(parsedCand.base)
+					) {
+						return true;
+					}
+				}
+				if (parsedAct) {
+					if (
+						normCand === normalizeCollapsedLower(parsedAct.code) ||
+						normCand === normalizeCollapsedLower(parsedAct.base)
+					) {
+						return true;
+					}
+				}
+			}
+		}
+
 		return false;
 	}
 
@@ -977,18 +1110,31 @@ function findMatchingPostField(
 	postFields: readonly DetectedField[],
 ): DetectedField | undefined {
 	if (original.selector) {
-		const bySelector = postFields.find((f) => f.selector === original.selector);
+		const isStructuralSelector = original.selector.includes(" > ");
+		const bySelector = postFields.find(
+			(f) =>
+				f.selector === original.selector &&
+				(!isStructuralSelector ||
+					(f.kind === original.kind && f.normalizedLabel === original.normalizedLabel)),
+		);
 		if (bySelector) return bySelector;
 	}
 	if (original.id) {
-		const byId = postFields.find((f) => f.id === original.id);
+		const byId = postFields.find((f) => f.id === original.id && f.kind === original.kind);
 		if (byId) return byId;
 	}
 	if (original.name) {
 		const byName = postFields.find((f) => f.name === original.name && f.kind === original.kind);
 		if (byName) return byName;
 	}
-	return postFields.find((f) => f.fieldId === original.fieldId);
+	return postFields.find(
+		(f) =>
+			f.fieldId === original.fieldId &&
+			f.kind === original.kind &&
+			f.normalizedLabel === original.normalizedLabel &&
+			(!original.id || f.id === original.id) &&
+			(!original.name || f.name === original.name),
+	);
 }
 
 /**
@@ -1103,6 +1249,7 @@ export async function fillForm(
 	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
 	const dateSegmentFieldIds = new Set<string>();
+	const auditMetaByFieldId = new Map<string, ValueMatchOptions>();
 	const undoSnapshots: FieldUndoSnapshot[] = [];
 	const filledSelectors: string[] = [];
 	const reviewSelectors: string[] = [];
@@ -1408,6 +1555,10 @@ export async function fillForm(
 						fieldFilled = true;
 						filledCount += 1;
 						undoSnapshots.push(snapshot);
+						auditMetaByFieldId.set(field.fieldId, {
+							acceptedValues: [appliedSkills.join(", ")],
+							multiselectValues: [...appliedSkills],
+						});
 						if (needsReview) {
 							reviewSelectors.push(field.selector);
 						} else {
@@ -1449,6 +1600,24 @@ export async function fillForm(
 						fieldFilled = true;
 						filledCount += 1;
 						undoSnapshots.push(snapshot);
+						const appliedComboValue = res.matchedText ?? valueToApply;
+						const comboAccepted: string[] = [];
+						addAcceptedValue(comboAccepted, appliedComboValue);
+						const parsedCombo = parseParentheticalDisplay(appliedComboValue);
+						if (parsedCombo) {
+							addAcceptedValue(comboAccepted, parsedCombo.code);
+							addAcceptedValue(comboAccepted, parsedCombo.base);
+						}
+						const committedReadback = readComboboxValue(el);
+						if (
+							committedReadback &&
+							valuesMatchAfterFill(appliedComboValue, committedReadback, "combobox", {
+								acceptedValues: comboAccepted,
+							})
+						) {
+							addAcceptedValue(comboAccepted, committedReadback);
+						}
+						auditMetaByFieldId.set(field.fieldId, { acceptedValues: comboAccepted });
 						if (needsReview) {
 							reviewSelectors.push(field.selector);
 						} else {
@@ -1460,7 +1629,7 @@ export async function fillForm(
 							label: field.label,
 							status: "filled",
 							source,
-							valueApplied: res.matchedText ?? valueToApply,
+							valueApplied: appliedComboValue,
 							matchTier,
 							matchConfidence,
 							needsReview,
@@ -1479,11 +1648,18 @@ export async function fillForm(
 					}
 				}
 			} else if (field.kind === "select") {
-				const applied = selectBestOption(el as HTMLSelectElement, valueToApply);
+				const selectEl = el as HTMLSelectElement;
+				const applied = selectBestOption(selectEl, valueToApply);
 				if (applied) {
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
+					const selectedOpt = selectEl.options[selectEl.selectedIndex];
+					const selectAccepted: string[] = [];
+					addAcceptedValue(selectAccepted, applied);
+					addAcceptedValue(selectAccepted, selectedOpt?.value);
+					addAcceptedValue(selectAccepted, selectedOpt?.textContent);
+					auditMetaByFieldId.set(field.fieldId, { acceptedValues: selectAccepted });
 					if (needsReview) {
 						reviewSelectors.push(field.selector);
 					} else {
@@ -1520,6 +1696,8 @@ export async function fillForm(
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
+					const radioAccepted = collectRadioAcceptedValues(doc, field.name, el, applied);
+					auditMetaByFieldId.set(field.fieldId, { acceptedValues: radioAccepted });
 					if (needsReview) {
 						reviewSelectors.push(field.selector);
 					} else {
@@ -1744,13 +1922,30 @@ export async function fillForm(
 		outcome.attentionReason = reason;
 	};
 
+	const markUnmountedAsSkipped = (outcome: FieldFillOutcome) => {
+		outcome.status = "skipped";
+		outcome.source = "none";
+		outcome.valueApplied = undefined;
+		outcome.matchTier = undefined;
+		outcome.matchConfidence = undefined;
+		outcome.needsReview = undefined;
+		outcome.dictionaryEntryId = undefined;
+		outcome.truncated = undefined;
+		outcome.originalLength = undefined;
+		outcome.maxLength = undefined;
+		outcome.attentionReason = undefined;
+	};
+
 	for (const outcome of outcomes) {
 		if (outcome.status !== "filled" && outcome.status !== "needs_manual") continue;
 		const origField = fieldById.get(outcome.fieldId);
 		if (!origField) continue;
 
 		const postField = findMatchingPostField(origField, postScan.fields);
-		if (!postField) continue;
+		if (!postField) {
+			markUnmountedAsSkipped(outcome);
+			continue;
+		}
 
 		if (outcome.status === "needs_manual") {
 			if (!outcome.attentionReason) {
@@ -1782,9 +1977,10 @@ export async function fillForm(
 		const auditKind: FieldKind = dateSegmentFieldIds.has(origField.fieldId)
 			? "number"
 			: origField.kind;
+		const auditMeta = auditMetaByFieldId.get(origField.fieldId);
 		const valueMismatch =
 			outcome.valueApplied !== undefined &&
-			!valuesMatchAfterFill(outcome.valueApplied, postField.currentValue, auditKind);
+			!valuesMatchAfterFill(outcome.valueApplied, postField.currentValue, auditKind, auditMeta);
 
 		if (!postField.filled || valueMismatch) {
 			downgradeOutcome(outcome);
