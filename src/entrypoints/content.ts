@@ -1580,19 +1580,14 @@ export function initContentScript(): void {
 					let selector = attachMsg.selector || targetField?.selector;
 					let el = queryFileInput(selector) ?? queryFileInput(targetField?.selector);
 
-					const targetSectionRe = isCoverTarget ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i;
-					const otherSectionRe = isCoverTarget ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i;
-
 					if (
 						!el &&
-						(await clearScopedAttachmentChip({
-							doc: document,
-							targetSectionRe,
-							otherSectionRe,
-							boundaryTags: ["form", "body", "html", "main"],
-							settleMs: 250,
-						}))
+						clearScopedAttachmentChip(document, {
+							targetSectionRe: isCoverTarget ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i,
+							otherSectionRe: isCoverTarget ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i,
+						})
 					) {
+						await new Promise((resolve) => setTimeout(resolve, 250));
 						buildEnrichedScan(currentFrameId);
 						targetField = resolveTargetField();
 						selector = targetField?.selector || attachMsg.selector;

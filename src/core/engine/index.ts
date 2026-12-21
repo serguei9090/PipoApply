@@ -122,10 +122,12 @@ export {
 	readRadioGroupValue,
 } from "./domDistiller";
 export {
+	type ClearScopedAttachmentChipOptions,
 	type DeepDomScanContext,
 	MAX_SHADOW_DOM_DEPTH,
 	SHADOW_SELECTOR_DELIMITER,
 	buildDeepSelector,
+	clearScopedAttachmentChip,
 	createDeepDomScanContext,
 	findElementByIdInRoot,
 	queryDeepSelector,
@@ -157,9 +159,7 @@ export {
 } from "./coverLetterPdf";
 export {
 	type CheckboxFillResult,
-	type ClearScopedAttachmentChipOptions,
 	attachPdfFromBase64,
-	clearScopedAttachmentChip,
 	computeCompletionStatus,
 	type FieldFillOutcome,
 	type FillCompletionStatus,
