@@ -17,7 +17,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:FillProgressMessageSchema` / `FillProgressMessage` (`FILL_PROGRESS`)
   - `protocol.ts:FillCompletionStatusSchema` / `FillCompletionStatus`
   - `protocol.ts:TruncatedFieldSchema` / `TruncatedField`
-  - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes gate flags (`hasCaptcha`, `hasLoginWall`, `blockedByGate`, defaulting to `false`) and optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
+  - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes optional `fillRunId`, gate flags (`hasCaptcha`, `hasLoginWall`, `blockedByGate`, defaulting to `false`), and optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
   - `protocol.ts:CancelFillMessageSchema` / `CancelFillMessage` (`CANCEL_FILL`)
   - `protocol.ts:UndoLastFillMessageSchema` / `UndoLastFillMessage` (`UNDO_LAST_FILL`)
   - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`)
@@ -60,7 +60,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:QueueOpenItemTabMessageSchema` / `QueueOpenItemTabMessage` (`QUEUE_OPEN_ITEM_TAB`)
   - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
-  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 38 message schemas discriminated on `type`.
+  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 41 message schemas discriminated on `type`.
 - **Scan, Gate & Review Helpers (`scanHelpers.ts`)**
   - `scanHelpers.ts:GENERIC_SCAN_TITLES` — Canonical 9-entry set of generic ATS/page titles ignored during metadata merging.
   - `scanHelpers.ts:isGenericScanTitle` — Normalizes (`trim().toLowerCase()`) and checks whether a company or role string is generic.
