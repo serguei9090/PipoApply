@@ -1,87 +1,202 @@
 import { Check, Pencil, Trash2, X } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Badge, Button, Input } from "../../../components/ui";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { Badge, Button, Input, Select, Textarea } from "../../../components/ui";
 import { normalizeLabel, tokenize } from "../../../core/engine";
-import type { DictionaryEntry } from "../../../core/schema";
+import type { DictionaryEntry, DictionaryFieldType } from "../../../core/schema";
 import { getFieldKindLabel } from "../../../core/ui";
+
+export const DICTIONARY_FIELD_TYPE_OPTIONS: Array<{ value: DictionaryFieldType; label: string }> = (
+	["text", "select", "combobox", "radio", "checkbox", "number", "date", "textarea"] as const
+).map((value) => ({
+	value,
+	label: getFieldKindLabel(value),
+}));
+
+const LONG_ANSWER_CHAR_THRESHOLD = 100;
 
 export interface DictionaryRowProps {
 	entry: DictionaryEntry;
 	onSave: (updated: DictionaryEntry) => boolean | void | Promise<boolean> | Promise<void>;
 	onDelete: (entry: DictionaryEntry) => void;
+	disabled?: boolean;
 }
 
-export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
+export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: DictionaryRowProps) {
 	const [editing, setEditing] = useState(false);
+	const [submitting, setSubmitting] = useState(false);
+	const [expanded, setExpanded] = useState(false);
+	const [isOverflowing, setIsOverflowing] = useState(false);
 	const [label, setLabel] = useState(entry.normalizedLabel);
 	const [answerValue, setAnswerValue] = useState(entry.answerValue);
+	const [fieldType, setFieldType] = useState<DictionaryFieldType>(entry.fieldType);
+	const answerRef = useRef<HTMLParagraphElement | null>(null);
 
 	useEffect(() => {
 		if (!editing) {
 			setLabel(entry.normalizedLabel);
 			setAnswerValue(entry.answerValue);
+			setFieldType(entry.fieldType);
 		}
-	}, [editing, entry.normalizedLabel, entry.answerValue]);
+	}, [editing, entry.normalizedLabel, entry.answerValue, entry.fieldType]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: re-measure overflow when answer text changes
+	useEffect(() => {
+		if (editing || expanded) return;
+		const el = answerRef.current;
+		if (!el) return;
+
+		const measure = () => {
+			setIsOverflowing(el.scrollWidth > el.clientWidth);
+		};
+		measure();
+
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [editing, expanded, entry.answerValue]);
+
+	const isBusy = disabled || submitting;
+	const isMultiline = fieldType === "textarea" || answerValue.includes("\n");
+	const canExpand =
+		entry.answerValue.includes("\n") ||
+		entry.answerValue.length > LONG_ANSWER_CHAR_THRESHOLD ||
+		isOverflowing;
 
 	const handleStartEdit = () => {
+		if (isBusy) return;
 		setLabel(entry.normalizedLabel);
 		setAnswerValue(entry.answerValue);
+		setFieldType(entry.fieldType);
 		setEditing(true);
 	};
 
 	const handleSave = async () => {
+		if (isBusy) return;
 		const cleanLabel = normalizeLabel(label);
 		const trimmedAnswer = answerValue.trim();
 		if (!cleanLabel || !trimmedAnswer) return;
 		const labelChanged = cleanLabel !== normalizeLabel(entry.normalizedLabel);
-		const result = await onSave({
-			...entry,
-			normalizedLabel: cleanLabel,
-			keywords: labelChanged ? tokenize(cleanLabel) : entry.keywords,
-			answerValue: trimmedAnswer,
-			updatedAt: new Date().toISOString(),
-		});
-		if (result !== false) {
-			setEditing(false);
+		setSubmitting(true);
+		try {
+			const result = await onSave({
+				...entry,
+				normalizedLabel: cleanLabel,
+				keywords: labelChanged ? tokenize(cleanLabel) : entry.keywords,
+				answerValue: trimmedAnswer,
+				fieldType,
+				updatedAt: new Date().toISOString(),
+			});
+			if (result !== false) {
+				setEditing(false);
+			}
+		} finally {
+			setSubmitting(false);
 		}
 	};
 
 	const handleCancel = () => {
+		if (isBusy) return;
 		setLabel(entry.normalizedLabel);
 		setAnswerValue(entry.answerValue);
+		setFieldType(entry.fieldType);
 		setEditing(false);
+	};
+
+	const handleSingleLineKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+		if (e.key === "Escape") {
+			e.preventDefault();
+			handleCancel();
+		} else if (e.key === "Enter") {
+			e.preventDefault();
+			void handleSave();
+		}
+	};
+
+	const handleSelectKeyDown = (e: KeyboardEvent<HTMLSelectElement>) => {
+		if (e.key === "Escape") {
+			e.preventDefault();
+			handleCancel();
+		}
+	};
+
+	const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (e.key === "Escape") {
+			e.preventDefault();
+			handleCancel();
+		} else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+			e.preventDefault();
+			void handleSave();
+		}
 	};
 
 	if (editing) {
 		return (
-			<div className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-brand/40 bg-surface p-3 sm:flex-row sm:items-end">
-				<div className="flex-1">
-					<Input label="Question" value={label} onChange={(e) => setLabel(e.target.value)} />
+			<div className="space-y-3 rounded-[var(--radius-md)] border-2 border-brand bg-surface p-3.5">
+				<div className="flex flex-col gap-3 sm:flex-row">
+					<div className="min-w-0 flex-1">
+						<Input
+							label="Question"
+							value={label}
+							onChange={(e) => setLabel(e.target.value)}
+							onKeyDown={handleSingleLineKeyDown}
+							disabled={isBusy}
+						/>
+					</div>
+					<div className="w-full shrink-0 sm:w-44">
+						<Select
+							label="Type"
+							value={fieldType}
+							options={DICTIONARY_FIELD_TYPE_OPTIONS}
+							onChange={(e) => setFieldType(e.target.value as DictionaryFieldType)}
+							onKeyDown={handleSelectKeyDown}
+							disabled={isBusy}
+						/>
+					</div>
 				</div>
-				<div className="flex-1">
-					<Input
-						label="Saved Answer"
-						value={answerValue}
-						onChange={(e) => setAnswerValue(e.target.value)}
-					/>
+				<div>
+					{isMultiline ? (
+						<Textarea
+							label="Saved Answer"
+							rows={3}
+							value={answerValue}
+							onChange={(e) => setAnswerValue(e.target.value)}
+							onKeyDown={handleTextareaKeyDown}
+							disabled={isBusy}
+						/>
+					) : (
+						<Input
+							label="Saved Answer"
+							value={answerValue}
+							onChange={(e) => setAnswerValue(e.target.value)}
+							onKeyDown={handleSingleLineKeyDown}
+							disabled={isBusy}
+						/>
+					)}
 				</div>
-				<div className="flex items-center gap-1.5">
-					<Button
-						variant="primary"
-						size="sm"
-						leftIcon={<Check className="h-3.5 w-3.5" />}
-						onClick={handleSave}
-						disabled={!normalizeLabel(label) || !answerValue.trim()}
-					>
-						Save
-					</Button>
+				<div className="flex flex-wrap items-center justify-end gap-2">
+					<span className="mr-auto text-xs text-ink-muted">
+						{isMultiline
+							? "Cmd/Ctrl+Enter to save · Esc to cancel"
+							: "Enter to save · Esc to cancel"}
+					</span>
 					<Button
 						variant="ghost"
 						size="sm"
 						leftIcon={<X className="h-3.5 w-3.5" />}
 						onClick={handleCancel}
+						disabled={isBusy}
 					>
 						Cancel
+					</Button>
+					<Button
+						variant="primary"
+						size="sm"
+						leftIcon={<Check className="h-3.5 w-3.5" />}
+						onClick={() => void handleSave()}
+						disabled={isBusy || !normalizeLabel(label) || !answerValue.trim()}
+					>
+						Save
 					</Button>
 				</div>
 			</div>
@@ -89,14 +204,33 @@ export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
 	}
 
 	return (
-		<div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-border bg-surface px-3.5 py-2.5">
+		<div className="flex flex-wrap items-start justify-between gap-3 rounded-[var(--radius-md)] border border-border bg-surface px-3.5 py-2.5">
 			<div className="min-w-0 flex-1">
-				<div className="flex items-center gap-2">
+				<div className="flex flex-wrap items-center gap-2">
 					<span className="text-sm font-medium text-ink truncate">{entry.normalizedLabel}</span>
 					<Badge variant="neutral">{getFieldKindLabel(entry.fieldType)}</Badge>
 					<span className="text-xs text-ink-muted">Used {entry.usageCount}×</span>
 				</div>
-				<p className="mt-0.5 text-xs text-ink-secondary truncate">{entry.answerValue}</p>
+				<div className="mt-1">
+					<p
+						ref={answerRef}
+						className={`text-xs text-ink-secondary ${
+							expanded ? "whitespace-pre-wrap break-words leading-relaxed" : "truncate"
+						}`}
+					>
+						{entry.answerValue}
+					</p>
+					{canExpand ? (
+						<button
+							type="button"
+							aria-expanded={expanded}
+							onClick={() => setExpanded((prev) => !prev)}
+							className="mt-1 rounded text-xs font-medium text-brand hover:underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+						>
+							{expanded ? "Show less" : "Show more"}
+						</button>
+					) : null}
+				</div>
 			</div>
 			<div className="flex items-center gap-1 shrink-0">
 				<Button
@@ -105,6 +239,7 @@ export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
 					aria-label={`Edit ${entry.normalizedLabel}`}
 					leftIcon={<Pencil className="h-3.5 w-3.5" />}
 					onClick={handleStartEdit}
+					disabled={isBusy}
 				>
 					Edit
 				</Button>
@@ -114,6 +249,7 @@ export function DictionaryRow({ entry, onSave, onDelete }: DictionaryRowProps) {
 					aria-label={`Delete ${entry.normalizedLabel}`}
 					leftIcon={<Trash2 className="h-3.5 w-3.5" />}
 					onClick={() => onDelete(entry)}
+					disabled={isBusy}
 				>
 					Delete
 				</Button>

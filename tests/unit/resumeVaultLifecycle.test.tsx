@@ -19,7 +19,7 @@ import { ProfileDiffView } from "../../src/features/vault/components/ProfileDiff
 import { ResumeUploadDropzone } from "../../src/features/vault/components/ResumeUploadDropzone";
 import { ResumeVaultView } from "../../src/features/vault/components/ResumeVaultView";
 import { computeProfileDiff } from "../../src/features/vault/utils/profileDiff";
-import { importResumeFile } from "../../src/features/vault/utils/resumeImport";
+import { applyProfilePatch, importResumeFile } from "../../src/features/vault/utils/resumeImport";
 
 async function flushMicrotasks() {
 	await act(async () => {
@@ -50,6 +50,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		Element: globalThis.Element,
 		Event: globalThis.Event,
 		KeyboardEvent: globalThis.KeyboardEvent,
+		chrome: (globalThis as Record<string, unknown>).chrome,
 		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
 	};
 
@@ -1019,6 +1020,457 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 				b.textContent?.includes("Apply"),
 			),
 		).toBe(true);
+	});
+
+	it("applyProfilePatch ignores whitespace-only personal fields and respects overwriteEmptyOnly without mutating input", () => {
+		const baseProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Existing",
+				lastName: "   ",
+				email: "existing@example.com",
+				phone: "",
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Acme",
+					title: "Engineer",
+					startDate: "2022",
+					endDate: "Present",
+					location: "Remote",
+					bullets: [],
+				},
+			],
+			education: [],
+		});
+
+		const patch = {
+			personal: {
+				firstName: "Incoming",
+				lastName: "Rivera",
+				email: "   ",
+				phone: "\t\n  ",
+				city: "Seattle",
+			},
+			experience: [
+				{
+					id: "exp-2",
+					company: "NewCo",
+					title: "Staff Engineer",
+					startDate: "2024",
+					endDate: "Present",
+					current: true,
+					location: "Seattle",
+					summary: "",
+					bullets: [],
+				},
+			],
+			education: [
+				{
+					id: "edu-1",
+					school: "UW",
+					degree: "BS",
+					fieldOfStudy: "CS",
+					startDate: "2016",
+					endDate: "2020",
+					gpa: "",
+				},
+			],
+		};
+
+		const emptyOnlyResult = applyProfilePatch(baseProfile, patch);
+		expect(emptyOnlyResult.personal.firstName).toBe("Existing");
+		expect(emptyOnlyResult.personal.lastName).toBe("Rivera");
+		expect(emptyOnlyResult.personal.email).toBe("existing@example.com");
+		expect(emptyOnlyResult.personal.phone).toBe("");
+		expect(emptyOnlyResult.personal.city).toBe("Seattle");
+		expect(emptyOnlyResult.experience).toHaveLength(1);
+		expect(emptyOnlyResult.experience[0]?.company).toBe("Acme");
+		expect(emptyOnlyResult.education).toHaveLength(1);
+		expect(emptyOnlyResult.education[0]?.school).toBe("UW");
+		// Original profile is not mutated
+		expect(baseProfile.personal.city).toBe("");
+		expect(baseProfile.education).toHaveLength(0);
+
+		const overwriteResult = applyProfilePatch(baseProfile, patch, { overwriteEmptyOnly: false });
+		expect(overwriteResult.personal.firstName).toBe("Incoming");
+		expect(overwriteResult.personal.email).toBe("existing@example.com");
+		expect(overwriteResult.personal.phone).toBe("");
+		expect(overwriteResult.experience[0]?.company).toBe("NewCo");
+	});
+
+	it("auto-merges empty profiles on both add and replace flows and ignores whitespace-only personal fields", async () => {
+		const memVault = createMemoryBlobVault();
+		blobVault.get = memVault.get.bind(memVault);
+		blobVault.put = memVault.put.bind(memVault);
+		blobVault.delete = memVault.delete.bind(memVault);
+
+		let currentProfile = CandidateProfileSchema.parse({});
+		localStore.setProfile = async (next) => {
+			currentProfile = next;
+		};
+
+		root = createRootFn(container);
+		const renderVault = async (settings = ExtensionSettingsSchema.parse({})) => {
+			await act(async () => {
+				root?.render(
+					<ResumeVaultView
+						profile={currentProfile}
+						settings={settings}
+						onProfileChange={(next) => {
+							currentProfile = next;
+						}}
+					/>,
+				);
+			});
+		};
+
+		await renderVault();
+
+		// 1. Add flow on empty profile auto-merges personal, experience, and education
+		const uploadInput = container.querySelector(
+			'input[type="file"]:not([aria-label])',
+		) as HTMLInputElement | null;
+		expect(uploadInput).not.toBeNull();
+		const addMd = [
+			"# Jordan Lee",
+			"jordan@example.com | (555) 123-4567",
+			"",
+			"## Experience",
+			"### Senior Engineer — Orbit Labs (2021 - Present)",
+			"- Built local-first tools",
+			"",
+			"## Education",
+			"### State University — BS Computer Science (2017 - 2021)",
+		].join("\n");
+		const addFile = new File([addMd], "jordan-resume.md", { type: "text/markdown" });
+		await act(async () => {
+			if (uploadInput) {
+				Object.defineProperty(uploadInput, "files", { value: [addFile], configurable: true });
+				uploadInput.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		await flushMicrotasks();
+
+		expect(currentProfile.variants).toHaveLength(1);
+		expect(currentProfile.personal.fullName).toBe("Jordan Lee");
+		expect(currentProfile.personal.email).toBe("jordan@example.com");
+		expect(currentProfile.experience.length).toBeGreaterThan(0);
+		expect(currentProfile.education.length).toBeGreaterThan(0);
+		expect(container.textContent).toContain('Added "jordan-resume" to Resume Vault.');
+
+		// 2. Replace flow on empty profile auto-merges and ignores whitespace-only AI personal fields
+		currentProfile = CandidateProfileSchema.parse({
+			activeVariantId: "var-empty-replace",
+			variants: [
+				{
+					id: "var-empty-replace",
+					name: "General Resume",
+					fileName: "old.md",
+					mimeType: "text/markdown",
+					fileSizeBytes: 10,
+					blobKey: "resume:var-empty-replace",
+					summary: "",
+					skills: [],
+					rawText: "# Old",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		const aiSettings = ExtensionSettingsSchema.parse({ aiProvider: "gemini" });
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async () => ({
+					ok: true,
+					data: {
+						summary: "Enhanced summary",
+						skills: ["TypeScript"],
+						personal: {
+							firstName: "   ",
+							phone: "\t ",
+							city: "Austin",
+						},
+						experience: [],
+						education: [],
+					},
+				}),
+			},
+		};
+		await renderVault(aiSettings);
+
+		const aiCheckbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+		expect(aiCheckbox).not.toBeNull();
+		await act(async () => {
+			aiCheckbox?.click();
+		});
+
+		const replaceInput = container.querySelector(
+			'input[aria-label="Replace file input for General Resume"]',
+		) as HTMLInputElement | null;
+		expect(replaceInput).not.toBeNull();
+		const replaceMd = "# Taylor Kim\ntaylor@example.com\n\n## Skills\nTypeScript";
+		const replaceFile = new File([replaceMd], "taylor-v2.md", { type: "text/markdown" });
+		await act(async () => {
+			if (replaceInput) {
+				Object.defineProperty(replaceInput, "files", { value: [replaceFile], configurable: true });
+				replaceInput.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		const confirmBtn = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("dialog button"),
+		).find((b) => b.textContent?.trim() === "Replace File");
+		expect(confirmBtn).toBeDefined();
+		await act(async () => {
+			confirmBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(currentProfile.personal.fullName).toBe("Taylor Kim");
+		expect(currentProfile.personal.firstName).toBe("");
+		expect(currentProfile.personal.lastName).toBe("Kim");
+		expect(currentProfile.personal.email).toBe("taylor@example.com");
+		expect(currentProfile.personal.phone).toBe("");
+		expect(currentProfile.personal.city).toBe("Austin");
+		expect(container.textContent).toContain('Replaced file for "General Resume".');
+	});
+
+	it("prompts populated-profile diff for added and updated actions, respects mergeIntoProfile disabled, prioritizes aiWarning, and shows error fallback toasts", async () => {
+		const memVault = createMemoryBlobVault();
+		blobVault.get = memVault.get.bind(memVault);
+		blobVault.put = memVault.put.bind(memVault);
+		blobVault.delete = memVault.delete.bind(memVault);
+
+		const populatedBase = () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					fullName: "Existing User",
+					firstName: "Existing",
+					lastName: "User",
+					email: "existing@example.com",
+				},
+				activeVariantId: "var-1",
+				variants: [
+					{
+						id: "var-1",
+						name: "Core Resume",
+						fileName: "core.md",
+						mimeType: "text/markdown",
+						fileSizeBytes: 32,
+						blobKey: "resume:var-1",
+						summary: "",
+						skills: ["TypeScript"],
+						rawText: "# Existing User\nexisting@example.com",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					},
+				],
+			});
+
+		let currentProfile = populatedBase();
+		localStore.setProfile = async (next) => {
+			currentProfile = next;
+		};
+
+		const aiSettings = ExtensionSettingsSchema.parse({ aiProvider: "gemini" });
+		root = createRootFn(container);
+		const renderVault = async (settings = aiSettings) => {
+			await act(async () => {
+				root?.render(
+					<ResumeVaultView
+						profile={currentProfile}
+						settings={settings}
+						onProfileChange={(next) => {
+							currentProfile = next;
+						}}
+					/>,
+				);
+			});
+		};
+
+		await renderVault();
+
+		// 1. Add flow on populated profile prompts with "added" wording
+		const uploadInput = () =>
+			container.querySelector('input[type="file"]:not([aria-label])') as HTMLInputElement | null;
+		const diffFile = new File(["# Morgan Chen\nmorgan@example.com"], "morgan.md", {
+			type: "text/markdown",
+		});
+		await act(async () => {
+			const input = uploadInput();
+			if (input) {
+				Object.defineProperty(input, "files", { value: [diffFile], configurable: true });
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Update Master Profile?");
+		expect(container.textContent).toContain("morgan was added to your Resume Vault.");
+		const keepBtnAdd = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "No, Keep Current Profile",
+		);
+		await act(async () => {
+			keepBtnAdd?.click();
+		});
+		expect(container.textContent).toContain(
+			'Added "morgan" in Resume Vault (Master Profile unchanged).',
+		);
+
+		// 2. Replace flow on populated profile prompts with "updated" wording
+		currentProfile = populatedBase();
+		await renderVault();
+		const replaceInput = () =>
+			container.querySelector(
+				'input[aria-label="Replace file input for Core Resume"]',
+			) as HTMLInputElement | null;
+		await act(async () => {
+			const input = replaceInput();
+			if (input) {
+				Object.defineProperty(input, "files", { value: [diffFile], configurable: true });
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		const confirmReplace1 = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("dialog button"),
+		).find((b) => b.textContent?.trim() === "Replace File");
+		await act(async () => {
+			confirmReplace1?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Update Master Profile?");
+		expect(container.textContent).toContain("Core Resume was updated in your Resume Vault.");
+		const keepBtnReplace = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "No, Keep Current Profile",
+		);
+		await act(async () => {
+			keepBtnReplace?.click();
+		});
+		expect(container.textContent).toContain(
+			'Updated "Core Resume" in Resume Vault (Master Profile unchanged).',
+		);
+
+		// 3. mergeIntoProfile disabled skips diff prompt and auto-merge for both add and replace
+		currentProfile = populatedBase();
+		await renderVault();
+		const mergeSwitch = container.querySelector(
+			'button[role="switch"]',
+		) as HTMLButtonElement | null;
+		expect(mergeSwitch).not.toBeNull();
+		await act(async () => {
+			mergeSwitch?.click();
+		});
+
+		await act(async () => {
+			const input = uploadInput();
+			if (input) {
+				Object.defineProperty(input, "files", { value: [diffFile], configurable: true });
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		await flushMicrotasks();
+		expect(container.textContent).not.toContain("Update Master Profile?");
+		expect(currentProfile.personal.email).toBe("existing@example.com");
+		expect(container.textContent).toContain('Added "morgan" to Resume Vault.');
+
+		await renderVault();
+		await act(async () => {
+			const input = replaceInput();
+			if (input) {
+				Object.defineProperty(input, "files", { value: [diffFile], configurable: true });
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		const confirmReplace2 = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("dialog button"),
+		).find((b) => b.textContent?.trim() === "Replace File");
+		await act(async () => {
+			confirmReplace2?.click();
+		});
+		await flushMicrotasks();
+		expect(container.textContent).not.toContain("Update Master Profile?");
+		expect(currentProfile.personal.email).toBe("existing@example.com");
+		expect(container.textContent).toContain('Replaced file for "Core Resume".');
+
+		// 4. aiWarning takes precedence over success toast on both add and replace
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async () => ({ ok: false, error: "Rate limited" }),
+			},
+		};
+		const aiCheckbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+		expect(aiCheckbox).not.toBeNull();
+		await act(async () => {
+			aiCheckbox?.click();
+		});
+
+		await act(async () => {
+			const input = uploadInput();
+			if (input) {
+				Object.defineProperty(input, "files", { value: [diffFile], configurable: true });
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		await flushMicrotasks();
+		expect(container.textContent).toContain(
+			"AI resume parsing failed (Rate limited). Used local parser instead.",
+		);
+		expect(container.textContent).not.toContain('Added "morgan" to Resume Vault.');
+
+		await renderVault();
+		await act(async () => {
+			const input = replaceInput();
+			if (input) {
+				Object.defineProperty(input, "files", { value: [diffFile], configurable: true });
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		const confirmReplace3 = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("dialog button"),
+		).find((b) => b.textContent?.trim() === "Replace File");
+		await act(async () => {
+			confirmReplace3?.click();
+		});
+		await flushMicrotasks();
+		expect(container.textContent).toContain(
+			"AI resume parsing failed (Rate limited). Used local parser instead.",
+		);
+		expect(container.textContent).not.toContain('Replaced file for "Core Resume".');
+
+		// 5. Non-Error throws show flow-specific fallback error toasts
+		localStore.setProfile = async () => {
+			throw "non-error-failure";
+		};
+		await act(async () => {
+			const input = uploadInput();
+			if (input) {
+				Object.defineProperty(input, "files", { value: [diffFile], configurable: true });
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Failed to parse resume file.",
+		);
+
+		await act(async () => {
+			const input = replaceInput();
+			if (input) {
+				Object.defineProperty(input, "files", { value: [diffFile], configurable: true });
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		const confirmReplace4 = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("dialog button"),
+		).find((b) => b.textContent?.trim() === "Replace File");
+		await act(async () => {
+			confirmReplace4?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Failed to replace resume file.",
+		);
 	});
 
 	it("confirms cover letter removal before deleting blob and supports cancel", async () => {

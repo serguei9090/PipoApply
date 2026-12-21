@@ -2,6 +2,7 @@ export {
 	createBackgroundQueueOrchestrator,
 	DEFAULT_MAX_SCAN_RETRIES,
 	DEFAULT_SCAN_RETRY_DELAY_MS,
+	DEFAULT_SCAN_RETRY_DELAYS_MS,
 	type BackgroundQueueOrchestrator,
 	type BackgroundQueueOrchestratorDeps,
 } from "./backgroundQueueOrchestrator";

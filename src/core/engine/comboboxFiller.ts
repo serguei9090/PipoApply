@@ -90,6 +90,7 @@ function expandLocationTokens(norm: string): Set<string> {
 }
 
 const OPTION_SELECTOR = '[role="option"], .select__option, .ant-select-item-option';
+const MAX_COMMIT_SETTLE_MS = 150;
 
 export function startsWithWholeWord(text: string, prefix: string): boolean {
 	return text.length > 0 && prefix.length > 0 && (text === prefix || text.startsWith(`${prefix} `));
@@ -479,6 +480,222 @@ function isSelectionCommitted(params: {
 	return false;
 }
 
+interface CommitSettlementResult {
+	committed: boolean;
+	persistedValue: string;
+	inputMutatedDuringSelect: boolean;
+}
+
+function waitForCommitSettlement(params: {
+	element: HTMLElement;
+	inputEl: HTMLInputElement | null;
+	bestOpt: HTMLElement;
+	bestText: string;
+	preClickChips: readonly string[];
+	hasExpandedClosed: () => boolean;
+	inputMutatedDuringSelect: boolean;
+	preClickInputValue: string | null;
+	timeoutMs: number;
+	signal?: AbortSignal;
+}): Promise<CommitSettlementResult> {
+	const {
+		element,
+		inputEl,
+		bestOpt,
+		bestText,
+		preClickChips,
+		hasExpandedClosed,
+		preClickInputValue,
+		timeoutMs,
+		signal,
+	} = params;
+	let inputMutated = params.inputMutatedDuringSelect;
+	const beforeAttr = inputEl ? inputEl.getAttribute("value") : null;
+
+	const evaluate = (): CommitSettlementResult => {
+		if (inputEl && inputEl.getAttribute("value") !== beforeAttr) {
+			inputMutated = true;
+		}
+		const persistedValue = readComboboxValue(element);
+		const committed = isSelectionCommitted({
+			element,
+			inputEl,
+			bestOpt,
+			bestText,
+			persistedValue,
+			preClickChips,
+			expandedClosed: hasExpandedClosed(),
+			inputMutatedDuringSelect: inputMutated,
+			preClickInputValue,
+		});
+		return {
+			committed,
+			persistedValue,
+			inputMutatedDuringSelect: inputMutated,
+		};
+	};
+
+	if (signal?.aborted) {
+		return Promise.resolve({
+			committed: false,
+			persistedValue: "",
+			inputMutatedDuringSelect: inputMutated,
+		});
+	}
+
+	const immediate = evaluate();
+	if (immediate.committed) {
+		return Promise.resolve(immediate);
+	}
+
+	const settleMs = Math.max(0, Math.min(timeoutMs, MAX_COMMIT_SETTLE_MS));
+	const win = getWindow(element);
+	const ObserverCtor = win.MutationObserver ?? MutationObserver;
+	const doc = element.ownerDocument;
+
+	return new Promise<CommitSettlementResult>((resolve) => {
+		if (signal?.aborted) {
+			resolve({
+				committed: false,
+				persistedValue: "",
+				inputMutatedDuringSelect: inputMutated,
+			});
+			return;
+		}
+
+		let settled = false;
+		let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+		let rafId: number | null = null;
+
+		let wrappedValueProp = false;
+		let ownValueDesc: PropertyDescriptor | undefined;
+
+		const finish = (result: CommitSettlementResult) => {
+			if (settled) return;
+			settled = true;
+			observer.disconnect();
+			clearTimeout(timer);
+			if (fallbackTimer !== null) {
+				clearTimeout(fallbackTimer);
+				fallbackTimer = null;
+			}
+			if (rafId !== null && typeof win.cancelAnimationFrame === "function") {
+				win.cancelAnimationFrame(rafId);
+				rafId = null;
+			}
+			if (inputEl) {
+				if (wrappedValueProp) {
+					if (ownValueDesc) {
+						Object.defineProperty(inputEl, "value", ownValueDesc);
+					} else {
+						Reflect.deleteProperty(inputEl, "value");
+					}
+					wrappedValueProp = false;
+				}
+				inputEl.removeEventListener("input", onInputEvent);
+				inputEl.removeEventListener("change", onInputEvent);
+			}
+			signal?.removeEventListener("abort", onAbort);
+			resolve(result);
+		};
+
+		const check = () => {
+			if (settled) return;
+			const result = evaluate();
+			if (result.committed) {
+				finish(result);
+			}
+		};
+
+		const onAbort = () =>
+			finish({
+				committed: false,
+				persistedValue: "",
+				inputMutatedDuringSelect: inputMutated,
+			});
+		signal?.addEventListener("abort", onAbort, { once: true });
+
+		const onInputEvent = () => {
+			inputMutated = true;
+			check();
+		};
+		if (inputEl) {
+			inputEl.addEventListener("input", onInputEvent);
+			inputEl.addEventListener("change", onInputEvent);
+
+			ownValueDesc = Object.getOwnPropertyDescriptor(inputEl, "value");
+			const proto = Object.getPrototypeOf(inputEl);
+			const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : undefined;
+			const baseDesc = ownValueDesc ?? protoDesc;
+			const beforeValue = inputEl.value;
+			if (baseDesc && baseDesc.configurable !== false && typeof baseDesc.set === "function") {
+				try {
+					Object.defineProperty(inputEl, "value", {
+						configurable: true,
+						enumerable: baseDesc.enumerable ?? true,
+						get() {
+							return baseDesc.get ? baseDesc.get.call(this) : beforeValue;
+						},
+						set(next: string) {
+							inputMutated = true;
+							baseDesc.set?.call(this, next);
+							check();
+						},
+					});
+					wrappedValueProp = true;
+				} catch {
+					wrappedValueProp = false;
+				}
+			}
+		}
+
+		const observer = new ObserverCtor(() => {
+			check();
+		});
+		const observeRoot = doc.body ?? doc.documentElement;
+		if (observeRoot) {
+			observer.observe(observeRoot, {
+				childList: true,
+				subtree: true,
+				attributes: true,
+				characterData: true,
+			});
+		}
+		const rootNode = typeof element.getRootNode === "function" ? element.getRootNode() : null;
+		if (rootNode && rootNode.nodeType === 11 && "host" in rootNode) {
+			observer.observe(rootNode, {
+				childList: true,
+				subtree: true,
+				attributes: true,
+				characterData: true,
+			});
+		}
+
+		queueMicrotask(() => {
+			check();
+		});
+
+		if (typeof win.requestAnimationFrame === "function") {
+			rafId = win.requestAnimationFrame(() => {
+				rafId = null;
+				check();
+			});
+		} else {
+			fallbackTimer = setTimeout(
+				() => {
+					fallbackTimer = null;
+					check();
+				},
+				Math.min(16, settleMs),
+			);
+		}
+
+		const timer = setTimeout(() => {
+			finish(evaluate());
+		}, settleMs);
+	});
+}
+
 export async function fillCombobox(
 	element: HTMLElement,
 	targetValue: string,
@@ -606,18 +823,26 @@ export async function fillCombobox(
 		bestOpt.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
 	});
 
-	let persistedValue = readComboboxValue(element);
-	let committed = isSelectionCommitted({
+	const clickSettlement = await waitForCommitSettlement({
 		element,
 		inputEl,
 		bestOpt,
 		bestText,
-		persistedValue,
 		preClickChips,
-		expandedClosed: hasExpandedClosed(),
+		hasExpandedClosed,
 		inputMutatedDuringSelect,
 		preClickInputValue,
+		timeoutMs,
+		signal,
 	});
+	if (signal?.aborted) {
+		cleanupFailedCombobox();
+		return { status: "cancelled", matchedText: null, confidence: 0 };
+	}
+	inputMutatedDuringSelect = clickSettlement.inputMutatedDuringSelect;
+	let persistedValue = clickSettlement.persistedValue;
+	let committed = clickSettlement.committed;
+
 	if (!committed) {
 		const enterTarget = inputEl ?? element;
 		const enterMutated = withInputMutationTracker(inputEl, () => {
@@ -626,18 +851,25 @@ export async function fillCombobox(
 			);
 		});
 		inputMutatedDuringSelect = inputMutatedDuringSelect || enterMutated;
-		persistedValue = readComboboxValue(element);
-		committed = isSelectionCommitted({
+		const enterSettlement = await waitForCommitSettlement({
 			element,
 			inputEl,
 			bestOpt,
 			bestText,
-			persistedValue,
 			preClickChips,
-			expandedClosed: hasExpandedClosed(),
+			hasExpandedClosed,
 			inputMutatedDuringSelect,
 			preClickInputValue,
+			timeoutMs,
+			signal,
 		});
+		if (signal?.aborted) {
+			cleanupFailedCombobox();
+			return { status: "cancelled", matchedText: null, confidence: 0 };
+		}
+		inputMutatedDuringSelect = enterSettlement.inputMutatedDuringSelect;
+		persistedValue = enterSettlement.persistedValue;
+		committed = enterSettlement.committed;
 	}
 
 	if (inputEl) {

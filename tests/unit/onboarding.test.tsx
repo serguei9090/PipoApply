@@ -196,6 +196,58 @@ describe("schema v1 -> v2 migration & install lifecycle", () => {
 		expect(stored.onboardingCompleted).toBe(false);
 	});
 
+	it("preserves an existing populated profile and skips onboarding on install", async () => {
+		const backend = createMemoryStorageBackend({
+			profile: {
+				schemaVersion: SCHEMA_VERSION,
+				onboardingCompleted: false,
+				personal: {
+					firstName: "Pipo",
+					lastName: "Tester",
+					email: "pipo.e2e.tester@example.com",
+				},
+				variants: [
+					{
+						id: "var-1",
+						name: "Data Analyst Resume",
+						fileName: "resume.pdf",
+						createdAt: "2026-01-01T00:00:00Z",
+						updatedAt: "2026-01-01T00:00:00Z",
+					},
+				],
+				activeVariantId: "var-1",
+			},
+		});
+		const store = createLocalStore(backend);
+		const originalSetProfile = store.setProfile;
+		let setProfileCalls = 0;
+		store.setProfile = async (profile) => {
+			setProfileCalls += 1;
+			return originalSetProfile(profile);
+		};
+		const openedUrls: string[] = [];
+
+		const res = await handleExtensionInstalled(
+			{ reason: "install" },
+			{
+				store,
+				getUrl: (path) => `chrome-extension://test-id/${path}`,
+				openTab: (url) => {
+					openedUrls.push(url);
+				},
+			},
+		);
+
+		expect(res.openedOnboarding).toBe(false);
+		expect(openedUrls).toEqual([]);
+		expect(setProfileCalls).toBe(0);
+		const stored = await store.getProfile();
+		expect(stored.personal.firstName).toBe("Pipo");
+		expect(stored.personal.lastName).toBe("Tester");
+		expect(stored.personal.email).toBe("pipo.e2e.tester@example.com");
+		expect(stored.variants).toHaveLength(1);
+	});
+
 	it("does NOT open onboarding on update and migrates existing v1 profile silently", async () => {
 		const backend = createMemoryStorageBackend({
 			profile: {

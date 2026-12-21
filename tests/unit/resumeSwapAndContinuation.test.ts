@@ -272,7 +272,7 @@ describe("content script resume swap, text-only warning suppression, and step re
 			tabId: 101,
 			frameId: 0,
 			variantId: null,
-			overwriteExisting: false,
+			overwriteExisting: true,
 		});
 
 		const fileRequests = sentMessages.filter(
@@ -460,5 +460,235 @@ describe("content script resume swap, text-only warning suppression, and step re
 
 		expect(attachedName).toBe("Resume_V2.pdf");
 		expect(requestedVariants).toEqual(["v1", "v2"]);
+	});
+
+	test("preserves existing unmounted resume chip when overwriteExisting is false", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<div class="field">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</div>
+				<div class="resume-section" id="resume-section">
+					<h3>Resume *</h3>
+					<span class="attached-name">Manual_Resume.pdf</span>
+					<button type="button" id="remove-resume" aria-label="Remove resume">×</button>
+				</div>
+			</form>
+		`);
+
+		const removeBtn = env.doc.getElementById("remove-resume") as HTMLButtonElement;
+		let removeClicked = false;
+		removeBtn.addEventListener("click", () => {
+			removeClicked = true;
+		});
+
+		const profile = makeBaseProfile({
+			activeVariantId: "v-new",
+			variants: [
+				{
+					id: "v-new",
+					name: "Staff Engineer",
+					fileName: "Vault_Resume.pdf",
+					blobKey: "blob-new",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock((msg) => {
+			const m = msg as GetResumeFileMessage;
+			if (m.type === "GET_RESUME_FILE" && m.kind === "resume") {
+				const res: ResumeFileResponse = {
+					type: "RESUME_FILE_RESPONSE",
+					found: true,
+					fileName: "Vault_Resume.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [btoa("%PDF-1.4 vault")],
+				};
+				return res;
+			}
+			return { ok: true };
+		});
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 104,
+			frameId: 0,
+			variantId: null,
+			overwriteExisting: false,
+		});
+
+		expect(removeClicked).toBe(false);
+		expect(env.doc.querySelector(".attached-name")?.textContent).toBe("Manual_Resume.pdf");
+		expect((env.doc.getElementById("first_name") as HTMLInputElement).value).toBe("Ada");
+	});
+
+	test("rejects unlabeled preview icon buttons and clicks explicit remove controls", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<div class="resume-section" id="resume-only-unlabeled">
+					<h3>Resume *</h3>
+					<span class="attached-name">Manual_Resume.pdf</span>
+					<button type="button" id="preview-only-btn" class="icon-btn"><svg></svg></button>
+				</div>
+			</form>
+		`);
+
+		activeCleanup = async () => {
+			await env.cleanup();
+		};
+
+		const { clearScopedAttachmentChip } = await import("../../src/core/engine");
+
+		const previewOnlyBtn = env.doc.getElementById("preview-only-btn") as HTMLButtonElement;
+		let previewOnlyClicked = false;
+		previewOnlyBtn.addEventListener("click", () => {
+			previewOnlyClicked = true;
+		});
+
+		const clearedUnlabeled = clearScopedAttachmentChip(env.doc, {
+			targetSectionRe: /\bresume\b|\bcv\b/i,
+			otherSectionRe: /\bcover\s*letter\b/i,
+			skipIfMatchesFileName: "New_Resume.pdf",
+		});
+		expect(clearedUnlabeled).toBe(false);
+		expect(previewOnlyClicked).toBe(false);
+
+		// Add an icon-only remove button with explicit title alongside the unlabeled preview button
+		const section = env.doc.getElementById("resume-only-unlabeled") as HTMLDivElement;
+		section.innerHTML = `
+			<h3>Resume *</h3>
+			<span class="attached-name">Old_Resume.pdf</span>
+			<button type="button" id="preview-btn" class="icon-btn"><svg></svg></button>
+			<button type="button" id="upload-btn" aria-label="Upload resume">Attach</button>
+			<button type="button" id="icon-remove-btn" data-testid="delete-resume-chip"><svg></svg></button>
+		`;
+		let previewClicked = false;
+		let uploadClicked = false;
+		let iconRemoveClicked = false;
+		(env.doc.getElementById("preview-btn") as HTMLButtonElement).addEventListener("click", () => {
+			previewClicked = true;
+		});
+		(env.doc.getElementById("upload-btn") as HTMLButtonElement).addEventListener("click", () => {
+			uploadClicked = true;
+		});
+		(env.doc.getElementById("icon-remove-btn") as HTMLButtonElement).addEventListener(
+			"click",
+			() => {
+				iconRemoveClicked = true;
+			},
+		);
+
+		const clearedExplicit = clearScopedAttachmentChip(env.doc, {
+			targetSectionRe: /\bresume\b|\bcv\b/i,
+			otherSectionRe: /\bcover\s*letter\b/i,
+			skipIfMatchesFileName: "New_Resume.pdf",
+		});
+		expect(clearedExplicit).toBe(true);
+		expect(previewClicked).toBe(false);
+		expect(uploadClicked).toBe(false);
+		expect(iconRemoveClicked).toBe(true);
+	});
+
+	test("removes unmounted resume chip inside open Shadow DOM on overwriteExisting: true without touching cover letter chip", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<div class="cover-letter-section" id="cover-section">
+					<h3>Cover Letter</h3>
+					<span>My_Cover_Letter.pdf</span>
+					<button type="button" id="remove-cover" aria-label="Remove cover letter">×</button>
+				</div>
+				<div id="shadow-host"></div>
+			</form>
+		`);
+
+		const coverRemoveBtn = env.doc.getElementById("remove-cover") as HTMLButtonElement;
+		let coverRemoveClicked = false;
+		coverRemoveBtn.addEventListener("click", () => {
+			coverRemoveClicked = true;
+		});
+
+		const host = env.doc.getElementById("shadow-host") as HTMLDivElement;
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = `
+			<div class="resume-section" id="shadow-resume-section">
+				<h3>Resume *</h3>
+				<span class="attached-name">Shadow_Old_Resume.pdf</span>
+				<button type="button" id="shadow-preview" class="icon-btn"><svg></svg></button>
+				<button type="button" id="shadow-remove" title="Remove resume"><svg></svg></button>
+			</div>
+		`;
+
+		const shadowPreview = shadow.getElementById("shadow-preview") as HTMLButtonElement;
+		const shadowRemove = shadow.getElementById("shadow-remove") as HTMLButtonElement;
+		const shadowSection = shadow.getElementById("shadow-resume-section") as HTMLDivElement;
+		let shadowPreviewClicked = false;
+		let shadowRemoveClicked = false;
+		shadowPreview.addEventListener("click", () => {
+			shadowPreviewClicked = true;
+		});
+		shadowRemove.addEventListener("click", () => {
+			shadowRemoveClicked = true;
+			shadowSection.innerHTML = `
+				<label for="shadow_resume_input">Resume *</label>
+				<input id="shadow_resume_input" name="resume" type="file" required />
+			`;
+		});
+
+		const profile = makeBaseProfile({
+			activeVariantId: "v-shadow",
+			variants: [
+				{
+					id: "v-shadow",
+					name: "Shadow Variant",
+					fileName: "Shadow_New_Resume.pdf",
+					blobKey: "blob-shadow",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { fillForm } = await import("../../src/core/engine");
+
+		const result = await fillForm(env.doc, "https://boards.greenhouse.io/acme/jobs/77", {
+			profile,
+			resumeFile: {
+				fileName: "Shadow_New_Resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [btoa("%PDF-1.4 shadow new")],
+			},
+			overwriteExisting: true,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+
+		expect(coverRemoveClicked).toBe(false);
+		expect(shadowPreviewClicked).toBe(false);
+		expect(shadowRemoveClicked).toBe(true);
+		const mountedShadowInput = shadow.getElementById(
+			"shadow_resume_input",
+		) as HTMLInputElement | null;
+		expect(mountedShadowInput).not.toBeNull();
+		expect(mountedShadowInput?.files?.[0]?.name).toBe("Shadow_New_Resume.pdf");
+		expect(result.missingFields).toHaveLength(0);
 	});
 });
