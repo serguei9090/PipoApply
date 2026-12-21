@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { detectAdapter, distillDom } from "../domDistiller";
+import { createDeepDomScanContext } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
 	buildPlatformJobKey,
+	fieldExplicitlyMentionsUS,
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	hasNonApplicantModifier,
+	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
 	slugifyCompany,
 	validateCanonicalKeyForField,
@@ -960,6 +963,80 @@ describe("adapterUtils", () => {
 			expect(adapter.getCanonicalAliases).toBe(getDefaultCanonicalAliases);
 		}
 	});
+
+	test("matchesAtsPlatform matches by URL, scanContext roots, doc deep-selector fallback, and rejects non-matching pages", () => {
+		const markerSelector = '[data-marker="ats-root"]';
+
+		// URL match short-circuits without querying doc or scanContext
+		const throwingDoc = {
+			querySelector() {
+				throw new Error("should not query doc when URL matches");
+			},
+		} as unknown as Document;
+		expect(
+			matchesAtsPlatform(
+				"greenhouse",
+				markerSelector,
+				"https://boards.greenhouse.io/acme/jobs/12345",
+				throwingDoc,
+			),
+		).toBe(true);
+
+		// scanContext root queries (including open shadow roots) are used when provided
+		const shadowDoc = createDoc("https://careers.example.com/apply", '<div id="host"></div>');
+		const host = shadowDoc.getElementById("host") as HTMLElement;
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = '<section data-marker="ats-root"></section>';
+		const scanContext = createDeepDomScanContext(shadowDoc);
+
+		expect(
+			matchesAtsPlatform(
+				"ashby",
+				markerSelector,
+				"https://careers.example.com/apply",
+				throwingDoc,
+				scanContext,
+			),
+		).toBe(true);
+
+		// scanContext with no matching root returns false even if doc differs
+		const emptyDoc = createDoc("https://careers.example.com/apply", "<main>No ATS markers</main>");
+		const emptyScanContext = createDeepDomScanContext(emptyDoc);
+		expect(
+			matchesAtsPlatform(
+				"ashby",
+				markerSelector,
+				"https://careers.example.com/apply",
+				shadowDoc,
+				emptyScanContext,
+			),
+		).toBe(false);
+
+		// doc deep-selector fallback when scanContext is omitted (light DOM and shadow DOM)
+		const lightDomDoc = createDoc(
+			"https://careers.example.com/apply",
+			'<div data-marker="ats-root"></div>',
+		);
+		expect(
+			matchesAtsPlatform("lever", markerSelector, "https://careers.example.com/apply", lightDomDoc),
+		).toBe(true);
+		expect(
+			matchesAtsPlatform("lever", markerSelector, "https://careers.example.com/apply", shadowDoc),
+		).toBe(true);
+
+		// Non-matching URL and DOM returns false
+		expect(
+			matchesAtsPlatform("workday", markerSelector, "https://careers.example.com/apply", emptyDoc),
+		).toBe(false);
+		expect(
+			matchesAtsPlatform(
+				"workday",
+				markerSelector,
+				"https://boards.greenhouse.io/acme/jobs/12345",
+				emptyDoc,
+			),
+		).toBe(false);
+	});
 });
 
 describe("canonical field classification contract regression suite", () => {
@@ -1260,5 +1337,52 @@ describe("canonical field classification contract regression suite", () => {
 				makeField({ id: "reference-1--company", kind: "text" }),
 			),
 		).toBeNull();
+	});
+
+	test("guards Workday and Rippling work authorization keys against explicit non-US country labels and detects explicit US mentions", () => {
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "workAuthorization",
+					label: "Are you legally authorized to work in Germany?",
+					normalizedLabel: "are you legally authorized to work in germany",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+		expect(
+			ripplingAdapter.resolveCanonicalKey(
+				makeField({
+					name: "work_authorization",
+					label: "Are you legally authorized to work in the United Kingdom?",
+					normalizedLabel: "are you legally authorized to work in the united kingdom",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+
+		expect(
+			fieldExplicitlyMentionsUS(
+				makeField({ label: "Are you legally authorized to work in the United States?" }),
+			),
+		).toBe(true);
+		expect(
+			fieldExplicitlyMentionsUS(
+				makeField({ label: "Are you legally authorized to work in the U.S.?" }),
+			),
+		).toBe(true);
+		expect(
+			fieldExplicitlyMentionsUS(makeField({ label: "US Work Authorization", kind: "select" })),
+		).toBe(true);
+		expect(
+			fieldExplicitlyMentionsUS(
+				makeField({ label: "Are you legally authorized to work?", kind: "select" }),
+			),
+		).toBe(false);
+		expect(
+			fieldExplicitlyMentionsUS(
+				makeField({ label: "Are you legally authorized to work for us?", kind: "select" }),
+			),
+		).toBe(false);
 	});
 });

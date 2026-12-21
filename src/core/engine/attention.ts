@@ -23,7 +23,9 @@ export interface AttentionSummary {
 	attentionCount: number;
 	uncertainFields: DetectedField[];
 	missingRequiredFields: DetectedField[];
+	manualFailureFields: DetectedField[];
 	attentionFields: DetectedField[];
+	truncatedCount: number;
 }
 
 /**
@@ -42,8 +44,16 @@ export function isUncertainMatch(
 }
 
 /**
+ * Returns true for fields flagged `needsManual` (both required and optional),
+ * including framework-reverted non-empty values and controls that could not be autofilled.
+ */
+export function isManualFailureField(field: DetectedField): boolean {
+	return Boolean(field.needsManual);
+}
+
+/**
  * Returns true for auto-filled fields that still require user confirmation.
- * Mutually exclusive with `isMissingRequiredField` via `!field.needsManual`.
+ * Mutually exclusive with `isManualFailureField` and `isMissingRequiredField` via `!field.needsManual`.
  */
 export function isFieldNeedingReview(field: DetectedField): boolean {
 	return Boolean(
@@ -60,34 +70,80 @@ export function isMissingRequiredField(field: DetectedField): boolean {
 }
 
 /**
- * Returns true if a field requires user attention (either uncertain fill or missing required).
- * These two sets are mutually exclusive (`filled && !needsManual` vs `!filled || needsManual`).
+ * Returns true if a field requires user attention (uncertain fill, missing required, or manual failure).
  */
 export function isFieldNeedingAttention(field: DetectedField): boolean {
-	return isFieldNeedingReview(field) || isMissingRequiredField(field);
+	return (
+		isFieldNeedingReview(field) || isMissingRequiredField(field) || isManualFailureField(field)
+	);
+}
+
+/**
+ * Formats a plain user-facing audit reason shared across the Side Panel and in-page overlay.
+ */
+export function formatAttentionReason(
+	field: Pick<
+		DetectedField,
+		| "attentionReason"
+		| "fillSource"
+		| "matchTier"
+		| "matchConfidence"
+		| "needsManual"
+		| "required"
+		| "filled"
+	>,
+): string {
+	if (field.attentionReason === "truncated") return "Truncated to max length";
+	if (field.attentionReason === "value_mismatch") return "Value did not stick";
+	if (field.attentionReason === "needs_manual" || field.needsManual) return "Needs manual entry";
+	if (field.fillSource === "ai") return "AI draft";
+	if (field.matchTier === "keyword") return "keyword match";
+	if (
+		typeof field.matchConfidence === "number" &&
+		field.matchConfidence < REVIEW_CONFIDENCE_THRESHOLD
+	) {
+		return `${Math.round(field.matchConfidence * 100)}% match`;
+	}
+	if (field.attentionReason === "uncertain") return "Needs review";
+	if (field.required && !field.filled) return "Required field";
+	if (typeof field.matchConfidence === "number") {
+		return `${Math.round(field.matchConfidence * 100)}% match`;
+	}
+	return "Needs review";
 }
 
 /**
  * Computes the single unified attention summary shared across the Side Panel,
  * in-page status pill, and tab-scoped toolbar badge.
+ * `uncertainFields`, `missingRequiredFields`, and `manualFailureFields` are mutually exclusive.
  */
 export function getAttentionSummary(fields: readonly DetectedField[]): AttentionSummary {
 	const uncertainFields: DetectedField[] = [];
 	const missingRequiredFields: DetectedField[] = [];
+	const manualFailureFields: DetectedField[] = [];
 
 	for (const field of fields) {
-		if (isFieldNeedingReview(field)) {
+		if (isManualFailureField(field)) {
+			manualFailureFields.push(field);
+		} else if (isFieldNeedingReview(field)) {
 			uncertainFields.push(field);
 		} else if (isMissingRequiredField(field)) {
 			missingRequiredFields.push(field);
 		}
 	}
 
+	const truncatedCount = uncertainFields.filter(
+		(field) => field.attentionReason === "truncated",
+	).length;
+
 	return {
-		attentionCount: uncertainFields.length + missingRequiredFields.length,
+		attentionCount:
+			uncertainFields.length + missingRequiredFields.length + manualFailureFields.length,
 		uncertainFields,
 		missingRequiredFields,
-		attentionFields: [...uncertainFields, ...missingRequiredFields],
+		manualFailureFields,
+		attentionFields: [...uncertainFields, ...missingRequiredFields, ...manualFailureFields],
+		truncatedCount,
 	};
 }
 

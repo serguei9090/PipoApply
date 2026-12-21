@@ -439,6 +439,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 	});
 
 	it("remounts FieldAssistantCard and clears drafts, saved badges, touched indicators, and dismissals on tab switch even when both tabs share f-0-1", async () => {
+		currentSettings = ExtensionSettingsSchema.parse({ aiProvider: "ollama" });
 		await mountSidePanel();
 		expect(container.textContent).toContain("Why Alpha Corp?");
 
@@ -501,6 +502,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 	});
 
 	it("preserves FieldAssistantCard state during SPA updates on the same canonical URL", async () => {
+		currentSettings = ExtensionSettingsSchema.parse({ aiProvider: "ollama" });
 		await mountSidePanel();
 
 		const askBtn = findButtonByText(container, "Ask Pipo");

@@ -1,32 +1,55 @@
-import { BookOpen, Plus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { AlertTriangle, BookOpen, Plus, Search } from "lucide-react";
+import { type FormEvent, type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
-import { Button, Card, Input, Select, type ToastVariant, useToast } from "../../../components/ui";
+import {
+	Button,
+	Card,
+	Input,
+	Select,
+	Textarea,
+	type ToastVariant,
+	useToast,
+} from "../../../components/ui";
 import { normalizeLabel, upsertDictionaryEntry } from "../../../core/engine";
 import type { DictionaryEntry, DictionaryFieldType, DictionaryStore } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { getFieldKindLabel } from "../../../core/ui";
-import { DictionaryRow } from "./DictionaryRow";
+import { DICTIONARY_FIELD_TYPE_OPTIONS, DictionaryRow } from "./DictionaryRow";
 
 export interface DictionaryViewProps {
 	dictionary: DictionaryStore;
 	onDictionaryChange: (next: DictionaryStore) => void;
 }
 
-const FIELD_TYPE_OPTIONS: Array<{ value: DictionaryFieldType; label: string }> = (
-	["text", "select", "combobox", "radio", "checkbox", "number", "date", "textarea"] as const
-).map((value) => ({
-	value,
-	label: getFieldKindLabel(value),
-}));
+const DUPLICATE_PREVIEW_MAX_CHARS = 80;
+
+function formatAnswerPreview(value: string): string {
+	const compact = value.replace(/\s+/g, " ").trim();
+	if (compact.length <= DUPLICATE_PREVIEW_MAX_CHARS) return compact;
+	return `${compact.slice(0, DUPLICATE_PREVIEW_MAX_CHARS - 1)}…`;
+}
 
 export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryViewProps) {
 	const [query, setQuery] = useState("");
 	const [newLabel, setNewLabel] = useState("");
 	const [newAnswer, setNewAnswer] = useState("");
 	const [newType, setNewType] = useState<DictionaryFieldType>("text");
+	const [isSaving, setIsSaving] = useState(false);
 	const [pendingDelete, setPendingDelete] = useState<DictionaryEntry | null>(null);
 	const { showToast } = useToast();
+	const isSavingRef = useRef(false);
+	const replaceButtonRef = useRef<HTMLButtonElement | null>(null);
+
+	const normalizedNewLabel = useMemo(() => normalizeLabel(newLabel), [newLabel]);
+
+	const existingMatch = useMemo(() => {
+		if (!normalizedNewLabel) return null;
+		return (
+			dictionary.entries.find(
+				(e) => normalizeLabel(e.normalizedLabel) === normalizedNewLabel && e.fieldType === newType,
+			) ?? null
+		);
+	}, [dictionary.entries, normalizedNewLabel, newType]);
 
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
@@ -43,14 +66,38 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		entries: DictionaryEntry[],
 		message: string,
 		variant: ToastVariant = "success",
-	) => {
-		const next: DictionaryStore = { ...dictionary, entries };
-		await localStore.setDictionary(next);
-		onDictionaryChange(next);
-		showToast({ message, variant });
+	): Promise<boolean> => {
+		if (isSavingRef.current) return false;
+		isSavingRef.current = true;
+		setIsSaving(true);
+		try {
+			const next: DictionaryStore = { ...dictionary, entries };
+			await localStore.setDictionary(next);
+			onDictionaryChange(next);
+			showToast({ message, variant });
+			return true;
+		} catch (err) {
+			const reason = err instanceof Error && err.message ? ` (${err.message})` : "";
+			showToast({
+				message: `Failed to save dictionary changes${reason}. Please try again.`,
+				variant: "danger",
+			});
+			return false;
+		} finally {
+			isSavingRef.current = false;
+			setIsSaving(false);
+		}
 	};
 
-	const handleAdd = async () => {
+	const handleAdd = async (options: { allowOverwrite?: boolean } = {}) => {
+		if (isSavingRef.current) return;
+		if (!normalizedNewLabel || !newAnswer.trim()) return;
+
+		if (existingMatch && !options.allowOverwrite) {
+			replaceButtonRef.current?.focus();
+			return;
+		}
+
 		const result = upsertDictionaryEntry(dictionary.entries, {
 			label: newLabel,
 			answerValue: newAnswer,
@@ -58,17 +105,32 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		});
 		if (result.action === "skipped") return;
 
-		await persist(
+		const ok = await persist(
 			result.entries,
 			result.action === "updated"
 				? "Updated existing dictionary entry."
 				: "Added dictionary entry.",
 		);
-		setNewLabel("");
-		setNewAnswer("");
+		if (ok) {
+			setNewLabel("");
+			setNewAnswer("");
+		}
+	};
+
+	const handleAddSubmit = (e: FormEvent<HTMLFormElement>) => {
+		e.preventDefault();
+		void handleAdd();
+	};
+
+	const handleAddTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+		if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+			e.preventDefault();
+			void handleAdd();
+		}
 	};
 
 	const handleUpdate = async (updated: DictionaryEntry): Promise<boolean> => {
+		if (isSavingRef.current) return false;
 		const targetLabel = normalizeLabel(updated.normalizedLabel);
 		const hasDuplicate = dictionary.entries.some(
 			(e) =>
@@ -85,16 +147,20 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		}
 
 		const next = dictionary.entries.map((e) => (e.id === updated.id ? updated : e));
-		await persist(next, "Updated dictionary entry.");
-		return true;
+		return persist(next, "Updated dictionary entry.");
 	};
 
 	const handleConfirmDelete = async () => {
-		if (!pendingDelete) return;
+		if (!pendingDelete || isSavingRef.current) return;
 		const next = dictionary.entries.filter((e) => e.id !== pendingDelete.id);
-		await persist(next, "Deleted dictionary entry.");
-		setPendingDelete(null);
+		const ok = await persist(next, "Deleted dictionary entry.");
+		if (ok) {
+			setPendingDelete(null);
+		}
 	};
+
+	const isTextareaAdd = newType === "textarea";
+	const hasEntries = dictionary.entries.length > 0;
 
 	return (
 		<div className="space-y-5">
@@ -104,58 +170,124 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 			/>
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Add Saved Answer</h2>}>
-				<div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
-					<div className="sm:col-span-5">
-						<Input
-							label="Question"
-							value={newLabel}
-							onChange={(e) => setNewLabel(e.target.value)}
-							placeholder="how did you hear about us"
-						/>
+				<form onSubmit={handleAddSubmit} className="space-y-3">
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
+						<div className={isTextareaAdd ? "sm:col-span-8" : "sm:col-span-5"}>
+							<Input
+								label="Question"
+								value={newLabel}
+								onChange={(e) => setNewLabel(e.target.value)}
+								placeholder="how did you hear about us"
+								disabled={isSaving}
+							/>
+						</div>
+						{!isTextareaAdd ? (
+							<div className="sm:col-span-4">
+								<Input
+									label="Answer"
+									value={newAnswer}
+									onChange={(e) => setNewAnswer(e.target.value)}
+									placeholder="LinkedIn"
+									disabled={isSaving}
+								/>
+							</div>
+						) : null}
+						<div className={isTextareaAdd ? "sm:col-span-3" : "sm:col-span-2"}>
+							<Select
+								label="Type"
+								value={newType}
+								options={DICTIONARY_FIELD_TYPE_OPTIONS}
+								onChange={(e) => setNewType(e.target.value as DictionaryFieldType)}
+								disabled={isSaving}
+							/>
+						</div>
+						<div className="sm:col-span-1">
+							<Button
+								type="submit"
+								variant="primary"
+								size="md"
+								fullWidth
+								aria-label="Add dictionary entry"
+								disabled={isSaving || !normalizedNewLabel || !newAnswer.trim()}
+							>
+								<Plus className="h-4 w-4" />
+							</Button>
+						</div>
+						{isTextareaAdd ? (
+							<div className="sm:col-span-12">
+								<Textarea
+									label="Answer"
+									rows={3}
+									value={newAnswer}
+									onChange={(e) => setNewAnswer(e.target.value)}
+									onKeyDown={handleAddTextareaKeyDown}
+									placeholder="Write a multi-line saved answer..."
+									disabled={isSaving}
+								/>
+							</div>
+						) : null}
 					</div>
-					<div className="sm:col-span-4">
-						<Input
-							label="Answer"
-							value={newAnswer}
-							onChange={(e) => setNewAnswer(e.target.value)}
-							placeholder="LinkedIn"
-						/>
-					</div>
-					<div className="sm:col-span-2">
-						<Select
-							label="Type"
-							value={newType}
-							options={FIELD_TYPE_OPTIONS}
-							onChange={(e) => setNewType(e.target.value as DictionaryFieldType)}
-						/>
-					</div>
-					<div className="sm:col-span-1">
-						<Button
-							variant="primary"
-							size="md"
-							fullWidth
-							aria-label="Add dictionary entry"
-							onClick={handleAdd}
-							disabled={!normalizeLabel(newLabel) || !newAnswer.trim()}
+
+					{existingMatch ? (
+						<div
+							role="alert"
+							className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-[var(--color-warning)]"
 						>
-							<Plus className="h-4 w-4" />
-						</Button>
-					</div>
-				</div>
+							<div className="flex min-w-0 flex-1 items-start gap-2">
+								<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+								<span className="min-w-0 break-words leading-relaxed">
+									An entry for &ldquo;{normalizedNewLabel}&rdquo; ({getFieldKindLabel(newType)})
+									already exists. Current answer:{" "}
+									<span className="font-medium">
+										&ldquo;{formatAnswerPreview(existingMatch.answerValue)}&rdquo;
+									</span>
+								</span>
+							</div>
+							<Button
+								ref={replaceButtonRef}
+								type="button"
+								variant="secondary"
+								size="sm"
+								disabled={isSaving || !newAnswer.trim()}
+								onClick={() => void handleAdd({ allowOverwrite: true })}
+							>
+								Replace existing
+							</Button>
+						</div>
+					) : null}
+				</form>
 			</Card>
 
-			<Input
-				aria-label="Search saved questions or answers"
-				placeholder="Search saved questions or answers..."
-				value={query}
-				onChange={(e) => setQuery(e.target.value)}
-			/>
+			<div className="relative">
+				<Search
+					className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+					aria-hidden="true"
+				/>
+				<Input
+					aria-label="Search saved questions or answers"
+					placeholder="Search saved questions or answers..."
+					value={query}
+					onChange={(e) => setQuery(e.target.value)}
+					className="pl-9"
+				/>
+			</div>
 
 			{filtered.length === 0 ? (
 				<EmptyState
 					icon={<BookOpen className="h-5 w-5" />}
-					title={dictionary.entries.length === 0 ? "No saved answers yet" : "No matches found"}
-					description="Use the form above or click '+ Save' next to any filled field on a job portal."
+					title={hasEntries ? "No matches found" : "No saved answers yet"}
+					description={
+						hasEntries
+							? "Try a different keyword or clear your search."
+							: "Use the form above or click '+ Save' next to any filled field on a job portal."
+					}
+					action={
+						hasEntries ? (
+							<Button variant="secondary" size="sm" onClick={() => setQuery("")}>
+								Clear search
+							</Button>
+						) : undefined
+					}
 				/>
 			) : (
 				<div className="space-y-2">
@@ -165,6 +297,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 							entry={entry}
 							onSave={handleUpdate}
 							onDelete={setPendingDelete}
+							disabled={isSaving}
 						/>
 					))}
 				</div>
@@ -175,7 +308,8 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 				title="Delete Dictionary Entry"
 				message={`Delete saved answer for "${pendingDelete?.normalizedLabel ?? ""}"?`}
 				confirmLabel="Delete"
-				onConfirm={handleConfirmDelete}
+				confirmDisabled={isSaving}
+				onConfirm={() => void handleConfirmDelete()}
 				onCancel={() => setPendingDelete(null)}
 			/>
 		</div>
