@@ -15,7 +15,10 @@ import {
 	localStore,
 } from "../../src/core/storage";
 import { HistoryView } from "../../src/features/history/components/HistoryView";
+import { ProfileDiffView } from "../../src/features/vault/components/ProfileDiffModal";
+import { ResumeUploadDropzone } from "../../src/features/vault/components/ResumeUploadDropzone";
 import { ResumeVaultView } from "../../src/features/vault/components/ResumeVaultView";
+import { computeProfileDiff } from "../../src/features/vault/utils/profileDiff";
 import { applyProfilePatch, importResumeFile } from "../../src/features/vault/utils/resumeImport";
 
 async function flushMicrotasks() {
@@ -912,7 +915,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			"Set active storage failure",
 		);
 
-		// 3. Remove cover letter storage failure
+		// 3. Remove cover letter storage failure closes confirmation dialog and shows danger toast
 		blobVault.delete = async () => {
 			throw new Error("Cover letter delete failure");
 		};
@@ -922,7 +925,19 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		await act(async () => {
 			removeCoverBtn?.click();
 		});
+		const removeCoverDialog = container.querySelector("dialog");
+		expect(removeCoverDialog).not.toBeNull();
+		expect(removeCoverDialog?.textContent).toContain("cover.pdf");
+		expect(removeCoverDialog?.textContent).toContain("Primary Resume");
+		const confirmRemoveCoverBtn = Array.from(
+			removeCoverDialog?.querySelectorAll("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Remove");
+		expect(confirmRemoveCoverBtn).toBeDefined();
+		await act(async () => {
+			confirmRemoveCoverBtn?.click();
+		});
 		await flushMicrotasks();
+		expect(container.querySelector("dialog")).toBeNull();
 		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
 			"Cover letter delete failure",
 		);
@@ -1456,5 +1471,465 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
 			"Failed to replace resume file.",
 		);
+	});
+
+	it("confirms cover letter removal before deleting blob and supports cancel", async () => {
+		const deletedKeys: string[] = [];
+		const savedProfiles: CandidateProfile[] = [];
+		blobVault.delete = async (key) => {
+			deletedKeys.push(key);
+		};
+		localStore.setProfile = async (next) => {
+			savedProfiles.push(next);
+		};
+
+		let currentProfile = CandidateProfileSchema.parse({
+			activeVariantId: "var-1",
+			variants: [
+				{
+					id: "var-1",
+					name: "Primary Resume",
+					fileName: "primary.md",
+					mimeType: "text/markdown",
+					fileSizeBytes: 64,
+					blobKey: "resume:var-1",
+					coverLetterBlobKey: "cover-var-1",
+					coverLetterFileName: "my-cover-letter.pdf",
+					coverLetterMimeType: "application/pdf",
+					coverLetterSizeBytes: 256,
+					summary: "",
+					skills: [],
+					rawText: "Primary text",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		const renderView = async () => {
+			await act(async () => {
+				root?.render(
+					<ResumeVaultView
+						profile={currentProfile}
+						onProfileChange={(next) => {
+							currentProfile = next;
+						}}
+					/>,
+				);
+			});
+		};
+		await renderView();
+
+		const removeBtn = container.querySelector(
+			'button[aria-label="Remove cover letter from Primary Resume"]',
+		) as HTMLButtonElement | null;
+		expect(removeBtn).not.toBeNull();
+
+		// Clicking remove opens confirmation dialog without deleting yet
+		await act(async () => {
+			removeBtn?.click();
+		});
+		const dialog = container.querySelector("dialog");
+		expect(dialog).not.toBeNull();
+		expect(dialog?.textContent).toContain("Remove Cover Letter");
+		expect(dialog?.textContent).toContain("my-cover-letter.pdf");
+		expect(dialog?.textContent).toContain("Primary Resume");
+		expect(deletedKeys).toHaveLength(0);
+		expect(savedProfiles).toHaveLength(0);
+
+		// Cancel leaves cover letter intact
+		const cancelBtn = Array.from(dialog?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Cancel",
+		);
+		expect(cancelBtn).toBeDefined();
+		await act(async () => {
+			cancelBtn?.click();
+		});
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(deletedKeys).toHaveLength(0);
+		expect(savedProfiles).toHaveLength(0);
+		expect(currentProfile.variants[0]?.coverLetterBlobKey).toBe("cover-var-1");
+
+		// Confirm deletes blob, clears metadata, closes dialog, and shows success toast
+		await act(async () => {
+			removeBtn?.click();
+		});
+		const confirmDialog = container.querySelector("dialog");
+		const confirmBtn = Array.from(confirmDialog?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Remove",
+		);
+		expect(confirmBtn).toBeDefined();
+		await act(async () => {
+			confirmBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(deletedKeys).toEqual(["cover-var-1"]);
+		expect(savedProfiles).toHaveLength(1);
+		expect(currentProfile.variants[0]?.coverLetterBlobKey).toBeNull();
+		expect(currentProfile.variants[0]?.coverLetterFileName).toBe("");
+		expect(container.textContent).toContain("Removed paired cover letter.");
+	});
+
+	it("shows per-card replacing spinner and disables conflicting actions until replace settles", async () => {
+		let resolvePut: ((record: ResumeBlobRecord) => void) | null = null;
+		let rejectPut: ((err: Error) => void) | null = null;
+		let lastPutRecord: ResumeBlobRecord | null = null;
+		blobVault.put = (key, _data, meta) => {
+			lastPutRecord = {
+				key,
+				fileName: meta.fileName,
+				mimeType: meta.mimeType ?? "application/octet-stream",
+				sizeBytes: 0,
+				data: new ArrayBuffer(0),
+				updatedAt: new Date().toISOString(),
+			};
+			return new Promise<ResumeBlobRecord>((resolve, reject) => {
+				resolvePut = resolve;
+				rejectPut = reject;
+			});
+		};
+		localStore.setProfile = async () => {};
+
+		let currentProfile = CandidateProfileSchema.parse({
+			activeVariantId: "var-1",
+			variants: [
+				{
+					id: "var-1",
+					name: "Primary Resume",
+					fileName: "primary.md",
+					mimeType: "text/markdown",
+					fileSizeBytes: 64,
+					blobKey: "resume:var-1",
+					coverLetterBlobKey: "cover-var-1",
+					coverLetterFileName: "cover.pdf",
+					coverLetterMimeType: "application/pdf",
+					coverLetterSizeBytes: 128,
+					summary: "",
+					skills: ["TypeScript"],
+					rawText: "Primary text",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "var-2",
+					name: "Secondary Resume",
+					fileName: "secondary.md",
+					mimeType: "text/markdown",
+					fileSizeBytes: 64,
+					blobKey: "resume:var-2",
+					summary: "",
+					skills: ["Go"],
+					rawText: "Secondary text",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		const renderView = async () => {
+			await act(async () => {
+				root?.render(
+					<ResumeVaultView
+						profile={currentProfile}
+						onProfileChange={(next) => {
+							currentProfile = next;
+						}}
+					/>,
+				);
+			});
+		};
+		await renderView();
+
+		const replaceInput = container.querySelector(
+			'input[aria-label="Replace file input for Primary Resume"]',
+		) as HTMLInputElement | null;
+		expect(replaceInput).not.toBeNull();
+
+		const nextFile = new File(["# Updated\n\n## Skills\nRust"], "primary-v2.md", {
+			type: "text/markdown",
+		});
+		await act(async () => {
+			if (replaceInput) {
+				Object.defineProperty(replaceInput, "files", {
+					value: [nextFile],
+					configurable: true,
+				});
+				replaceInput.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+
+		const confirmReplaceBtn = Array.from(
+			container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Replace File");
+		expect(confirmReplaceBtn).toBeDefined();
+
+		await act(async () => {
+			confirmReplaceBtn?.click();
+		});
+
+		// While replace is in-flight, target card shows spinner and disables conflicting actions
+		const primaryReplaceBtn = container.querySelector(
+			'button[aria-label="Replace file for Primary Resume"]',
+		) as HTMLButtonElement | null;
+		expect(primaryReplaceBtn?.textContent?.trim()).toBe("Replacing...");
+		expect(primaryReplaceBtn?.disabled).toBe(true);
+		expect(primaryReplaceBtn?.querySelector(".animate-spin")).not.toBeNull();
+
+		expect(
+			(
+				container.querySelector(
+					'button[aria-label="Preview Primary Resume"]',
+				) as HTMLButtonElement | null
+			)?.disabled,
+		).toBe(true);
+		expect(
+			(
+				container.querySelector(
+					'button[aria-label="Download Primary Resume"]',
+				) as HTMLButtonElement | null
+			)?.disabled,
+		).toBe(true);
+		expect(
+			(
+				container.querySelector(
+					'button[aria-label="Rename Primary Resume"]',
+				) as HTMLButtonElement | null
+			)?.disabled,
+		).toBe(true);
+		expect(
+			(
+				container.querySelector(
+					'button[aria-label="Delete Primary Resume"]',
+				) as HTMLButtonElement | null
+			)?.disabled,
+		).toBe(true);
+		expect(
+			(
+				container.querySelector(
+					'button[aria-label="Remove cover letter from Primary Resume"]',
+				) as HTMLButtonElement | null
+			)?.disabled,
+		).toBe(true);
+
+		// Other card remains enabled
+		expect(
+			(
+				container.querySelector(
+					'button[aria-label="Replace file for Secondary Resume"]',
+				) as HTMLButtonElement | null
+			)?.disabled,
+		).toBe(false);
+		expect(
+			(
+				container.querySelector(
+					'button[aria-label="Delete Secondary Resume"]',
+				) as HTMLButtonElement | null
+			)?.disabled,
+		).toBe(false);
+
+		// Resolve replace -> state clears and buttons re-enable
+		await act(async () => {
+			if (lastPutRecord) resolvePut?.(lastPutRecord);
+		});
+		await flushMicrotasks();
+
+		expect(primaryReplaceBtn?.textContent?.trim()).toBe("Replace File");
+		expect(primaryReplaceBtn?.disabled).toBe(false);
+		expect(primaryReplaceBtn?.querySelector(".animate-spin")).toBeNull();
+
+		// Error during replace also clears replacing state in finally
+		await act(async () => {
+			if (replaceInput) {
+				Object.defineProperty(replaceInput, "files", {
+					value: [nextFile],
+					configurable: true,
+				});
+				replaceInput.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		const confirmReplaceBtn2 = Array.from(
+			container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Replace File");
+		await act(async () => {
+			confirmReplaceBtn2?.click();
+		});
+		expect(primaryReplaceBtn?.disabled).toBe(true);
+
+		await act(async () => {
+			rejectPut?.(new Error("Replace write failed"));
+		});
+		await flushMicrotasks();
+
+		expect(primaryReplaceBtn?.disabled).toBe(false);
+		expect(primaryReplaceBtn?.textContent?.trim()).toBe("Replace File");
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Replace write failed",
+		);
+	});
+
+	it("blocks concurrent file drops in ResumeUploadDropzone while loading is active", async () => {
+		const selectedFiles: File[] = [];
+		root = createRootFn(container);
+
+		await act(async () => {
+			root?.render(
+				<ResumeUploadDropzone
+					loading={true}
+					onFileSelected={(file) => {
+						selectedFiles.push(file);
+					}}
+				/>,
+			);
+		});
+
+		const dropzone = container.firstElementChild as HTMLDivElement | null;
+		expect(dropzone).not.toBeNull();
+
+		const file = new File(["# Concurrent\n"], "concurrent.md", { type: "text/markdown" });
+
+		// DragOver while loading prevents default but does not set dragging highlight
+		const dragOverEvent = new Event("dragover", { bubbles: true, cancelable: true });
+		await act(async () => {
+			dropzone?.dispatchEvent(dragOverEvent);
+		});
+		expect(dragOverEvent.defaultPrevented).toBe(true);
+		expect(dropzone?.className).not.toContain("bg-brand-soft");
+
+		// Drop while loading prevents default and ignores the file
+		const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+		Object.defineProperty(dropEvent, "dataTransfer", {
+			value: { files: [file] },
+		});
+		await act(async () => {
+			dropzone?.dispatchEvent(dropEvent);
+		});
+		expect(dropEvent.defaultPrevented).toBe(true);
+		expect(selectedFiles).toHaveLength(0);
+
+		// When loading finishes, drop works normally
+		await act(async () => {
+			root?.render(
+				<ResumeUploadDropzone
+					loading={false}
+					onFileSelected={(f) => {
+						selectedFiles.push(f);
+					}}
+				/>,
+			);
+		});
+
+		const dropEvent2 = new Event("drop", { bubbles: true, cancelable: true });
+		Object.defineProperty(dropEvent2, "dataTransfer", {
+			value: { files: [file] },
+		});
+		await act(async () => {
+			dropzone?.dispatchEvent(dropEvent2);
+		});
+		expect(dropEvent2.defaultPrevented).toBe(true);
+		expect(selectedFiles).toEqual([file]);
+	});
+
+	it("displays replace-mode copy in ProfileDiffView after file replacement and respects explicit overrides", async () => {
+		const memVault = createMemoryBlobVault();
+		blobVault.put = memVault.put.bind(memVault);
+		localStore.setProfile = async () => {};
+
+		let currentProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Alex",
+				lastName: "Rivera",
+				email: "alex@example.com",
+			},
+			activeVariantId: "var-1",
+			variants: [
+				{
+					id: "var-1",
+					name: "Backend Resume",
+					fileName: "backend-v1.md",
+					mimeType: "text/markdown",
+					fileSizeBytes: 64,
+					blobKey: "resume:var-1",
+					summary: "",
+					skills: ["Go"],
+					rawText: "Backend v1",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<ResumeVaultView
+					profile={currentProfile}
+					onProfileChange={(next) => {
+						currentProfile = next;
+					}}
+				/>,
+			);
+		});
+
+		const replaceInput = container.querySelector(
+			'input[aria-label="Replace file input for Backend Resume"]',
+		) as HTMLInputElement | null;
+		expect(replaceInput).not.toBeNull();
+
+		const updatedMd = "# Jordan Lee\njordan@example.com\n\n## Skills\nRust";
+		const updatedFile = new File([updatedMd], "backend-v2.md", { type: "text/markdown" });
+		await act(async () => {
+			if (replaceInput) {
+				Object.defineProperty(replaceInput, "files", {
+					value: [updatedFile],
+					configurable: true,
+				});
+				replaceInput.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+
+		const confirmReplaceBtn = Array.from(
+			container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Replace File");
+		await act(async () => {
+			confirmReplaceBtn?.click();
+		});
+		await flushMicrotasks();
+
+		const reviewBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Yes, Review Differences",
+		);
+		expect(reviewBtn).toBeDefined();
+		await act(async () => {
+			reviewBtn?.click();
+		});
+
+		expect(container.textContent).toContain("Backend Resume was updated in your Resume Vault.");
+		expect(container.textContent).toContain("Keep Current Profile (Keep Updated File Only)");
+
+		// Explicit subtitle and keepCurrentLabel still override mode="replace" defaults
+		const diff = computeProfileDiff(currentProfile, {
+			personal: { email: "override@example.com" },
+		});
+		await act(async () => {
+			root?.render(
+				<ProfileDiffView
+					variantName="Backend Resume"
+					diff={diff}
+					mode="replace"
+					subtitle="Custom override subtitle."
+					keepCurrentLabel="Custom Keep Label"
+					onApply={() => {}}
+					onKeepCurrent={() => {}}
+				/>,
+			);
+		});
+
+		expect(container.textContent).toContain("Custom override subtitle.");
+		expect(container.textContent).toContain("Custom Keep Label");
+		expect(container.textContent).not.toContain("Keep Current Profile (Keep Updated File Only)");
 	});
 });

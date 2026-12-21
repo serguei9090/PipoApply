@@ -16,6 +16,7 @@ export interface ProfileDiffViewProps {
 	subtitle?: string;
 	incomingLabel?: string;
 	keepCurrentLabel?: string;
+	mode?: "add" | "replace";
 }
 
 export function ProfileDiffView({
@@ -26,8 +27,14 @@ export function ProfileDiffView({
 	backLabel = "Back to Resume Vault",
 	subtitle,
 	incomingLabel = "New Resume",
-	keepCurrentLabel = "Keep Current Profile (Add Variant Only)",
+	keepCurrentLabel,
+	mode = "add",
 }: ProfileDiffViewProps) {
+	const resolvedKeepCurrentLabel =
+		keepCurrentLabel ??
+		(mode === "replace"
+			? "Keep Current Profile (Keep Updated File Only)"
+			: "Keep Current Profile (Add Variant Only)");
 	const [selectedPersonal, setSelectedPersonal] = useState<Set<PersonalFieldKey>>(new Set());
 	const [replaceExperience, setReplaceExperience] = useState(false);
 	const [replaceEducation, setReplaceEducation] = useState(false);
@@ -98,8 +105,9 @@ export function ProfileDiffView({
 					<p className="text-sm text-ink-secondary">
 						{subtitle ?? (
 							<>
-								<span className="font-medium text-ink">{variantName}</span> was added to your Resume
-								Vault. Select any differences below to apply to your Master Profile.
+								<span className="font-medium text-ink">{variantName}</span> was{" "}
+								{mode === "replace" ? "updated in" : "added to"} your Resume Vault. Select any
+								differences below to apply to your Master Profile.
 							</>
 						)}
 					</p>
@@ -301,7 +309,7 @@ export function ProfileDiffView({
 
 			<div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
 				<Button variant="secondary" size="md" onClick={onKeepCurrent}>
-					{keepCurrentLabel}
+					{resolvedKeepCurrentLabel}
 				</Button>
 				<Button variant="primary" size="md" disabled={selectedCount === 0} onClick={handleApply}>
 					Apply Selected Updates{selectedCount > 0 ? ` (${selectedCount})` : ""}
