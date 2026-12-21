@@ -161,6 +161,7 @@ async function sendQueueMessage(
 }
 
 export function TabQueueView() {
+	const [initialLoading, setInitialLoading] = useState(true);
 	const [state, setState] = useState<QueueState>(() => QueueStateSchema.parse({}));
 	const [urlInput, setUrlInput] = useState("");
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
@@ -175,17 +176,21 @@ export function TabQueueView() {
 	useEffect(() => {
 		let active = true;
 		const loadState = async () => {
-			const fromBg = await sendQueueMessage(
-				"QUEUE_GET_STATE",
-				undefined,
-				"Could not load the tab queue from the background worker.",
-			);
-			if (fromBg.ok && fromBg.state) {
-				if (active) setState(fromBg.state);
-				return;
+			try {
+				const fromBg = await sendQueueMessage(
+					"QUEUE_GET_STATE",
+					undefined,
+					"Could not load the tab queue from the background worker.",
+				);
+				if (fromBg.ok && fromBg.state) {
+					if (active) setState(fromBg.state);
+					return;
+				}
+				const loaded = await localStore.getQueueState();
+				if (active) setState(loaded);
+			} finally {
+				if (active) setInitialLoading(false);
 			}
-			const loaded = await localStore.getQueueState();
-			if (active) setState(loaded);
 		};
 		void loadState();
 		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
@@ -505,7 +510,9 @@ export function TabQueueView() {
 				header={
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<h2 className="text-sm font-semibold text-ink">
-							Queue ({state.items.length} {state.items.length === 1 ? "item" : "items"})
+							{initialLoading
+								? "Queue"
+								: `Queue (${state.items.length} ${state.items.length === 1 ? "item" : "items"})`}
 						</h2>
 						<div className="flex flex-wrap items-center gap-2">
 							{state.status === "running" ? (
@@ -513,6 +520,7 @@ export function TabQueueView() {
 									type="button"
 									variant="secondary"
 									size="sm"
+									disabled={initialLoading}
 									leftIcon={<Pause className="h-3.5 w-3.5" />}
 									onClick={() => void handlePause()}
 								>
@@ -523,6 +531,7 @@ export function TabQueueView() {
 									type="button"
 									variant="primary"
 									size="sm"
+									disabled={initialLoading}
 									leftIcon={<RotateCw className="h-3.5 w-3.5" />}
 									onClick={() => void handleResume()}
 								>
@@ -533,7 +542,7 @@ export function TabQueueView() {
 									type="button"
 									variant="primary"
 									size="sm"
-									disabled={pendingCount === 0}
+									disabled={initialLoading || pendingCount === 0}
 									leftIcon={<Play className="h-3.5 w-3.5" />}
 									onClick={() => void handleStart()}
 								>
@@ -544,7 +553,7 @@ export function TabQueueView() {
 								type="button"
 								variant="ghost"
 								size="sm"
-								disabled={!hasItems}
+								disabled={initialLoading || !hasItems}
 								leftIcon={<Trash2 className="h-3.5 w-3.5" />}
 								onClick={() => setConfirmClearOpen(true)}
 							>
@@ -554,7 +563,34 @@ export function TabQueueView() {
 					</div>
 				}
 			>
-				{!hasItems ? (
+				{initialLoading ? (
+					// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
+					<div role="status" aria-label="Loading queued jobs" className="divide-y divide-border">
+						<span className="sr-only">Loading queued jobs...</span>
+						{["queue-row-1", "queue-row-2", "queue-row-3"].map((id, idx) => (
+							<div
+								key={id}
+								className="flex min-h-[60px] flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0 animate-pulse"
+							>
+								<div className="min-w-0 flex-1 space-y-2">
+									<div className="flex items-center gap-2">
+										<div
+											className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${
+												idx === 0 ? "w-44" : idx === 1 ? "w-52" : "w-36"
+											}`}
+										/>
+										<div className="h-5 w-16 rounded-[var(--radius-full)] bg-subtle" />
+									</div>
+									<div className="h-3 w-3/4 max-w-md rounded-[var(--radius-sm)] bg-subtle" />
+								</div>
+								<div className="flex shrink-0 items-center gap-1.5">
+									<div className="h-7 w-20 rounded-[var(--radius-md)] bg-subtle" />
+									<div className="h-7 w-16 rounded-[var(--radius-md)] bg-subtle" />
+								</div>
+							</div>
+						))}
+					</div>
+				) : !hasItems ? (
 					<EmptyState
 						icon={<ListChecks className="h-5 w-5" />}
 						title="No jobs queued yet"

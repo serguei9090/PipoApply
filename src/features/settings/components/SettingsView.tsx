@@ -1,4 +1,4 @@
-import { Trash2 } from "lucide-react";
+import { RotateCcw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog, PageHeader, applyDocumentTheme } from "../../../components/common";
 import {
@@ -11,7 +11,12 @@ import {
 	type ToastVariant,
 } from "../../../components/ui";
 import { BUILTIN_ATS_PORTALS } from "../../../core/permissions/originRegistry";
-import type { ExtensionSettings, ThemeMode } from "../../../core/schema";
+import {
+	type AutofillCategoryKey,
+	DEFAULT_AUTOFILL_CATEGORIES,
+	type ExtensionSettings,
+	type ThemeMode,
+} from "../../../core/schema";
 import { type QuarantineSnapshot, blobVault, localStore } from "../../../core/storage";
 import { AggregatorKeysPanel } from "./AggregatorKeysPanel";
 import { JsonBackupPanel } from "./JsonBackupPanel";
@@ -29,6 +34,39 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
 	{ value: "system", label: "System Default" },
 	{ value: "light", label: "Light Mode" },
 	{ value: "dark", label: "Dark Mode" },
+];
+
+const AUTOFILL_CATEGORY_ITEMS: ReadonlyArray<{
+	key: AutofillCategoryKey;
+	label: string;
+	description: string;
+}> = [
+	{
+		key: "contactPersonal",
+		label: "Contact & Personal",
+		description: "Name, email, phone, address, and portfolio links from your Master Profile.",
+	},
+	{
+		key: "experienceEducation",
+		label: "Work Experience & Education",
+		description: "Job history, education, skills, and Workday experience/education repeaters.",
+	},
+	{
+		key: "documents",
+		label: "Resume & Cover Letter",
+		description: "Attach active resume and paired cover letter files from your Vault.",
+	},
+	{
+		key: "workAuthEeo",
+		label: "Work Authorization & EEO",
+		description:
+			"Work eligibility, sponsorship, application preferences, and voluntary EEO demographics.",
+	},
+	{
+		key: "customQa",
+		label: "Custom Q&A Dictionary",
+		description: "Fill matching custom application questions from your saved Q&A Dictionary.",
+	},
 ];
 
 export function SettingsView({
@@ -61,6 +99,10 @@ export function SettingsView({
 
 	const activeQuarantines = controlledQuarantines ?? localQuarantines;
 	const handleQuarantinesChanged = onQuarantinesChanged ?? refreshLocalQuarantines;
+	const autofillCategories = settings.autofillCategories ?? DEFAULT_AUTOFILL_CATEGORIES;
+	const allCategoriesEnabled = AUTOFILL_CATEGORY_ITEMS.every(
+		(item) => autofillCategories[item.key],
+	);
 
 	const updateSettings = async (patch: Partial<ExtensionSettings>) => {
 		const next: ExtensionSettings = { ...settings, ...patch };
@@ -144,6 +186,53 @@ export function SettingsView({
 						checked={settings.autoSaveAnswers}
 						onChange={(checked) => void updateSettings({ autoSaveAnswers: checked })}
 					/>
+				</div>
+			</Card>
+
+			<Card
+				header={
+					<div className="flex items-center justify-between gap-2">
+						<h2 className="text-sm font-semibold text-ink">Autofill Categories</h2>
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled={allCategoriesEnabled}
+							leftIcon={<RotateCcw className="h-3 w-3" />}
+							onClick={() =>
+								void updateSettings({
+									autofillCategories: { ...DEFAULT_AUTOFILL_CATEGORIES },
+								})
+							}
+						>
+							Reset defaults
+						</Button>
+					</div>
+				}
+			>
+				<div className="space-y-3">
+					<p className="text-xs text-ink-muted">
+						Choose which categories PipoApply fills by default. Turning a category off skips those
+						fields without removing data from your Master Profile, Vault, or Q&amp;A Dictionary.
+					</p>
+					<div className="space-y-2.5">
+						{AUTOFILL_CATEGORY_ITEMS.map((item) => (
+							<Switch
+								key={item.key}
+								variant="card"
+								label={item.label}
+								description={item.description}
+								checked={autofillCategories[item.key]}
+								onChange={(checked) =>
+									void updateSettings({
+										autofillCategories: {
+											...autofillCategories,
+											[item.key]: checked,
+										},
+									})
+								}
+							/>
+						))}
+					</div>
 				</div>
 			</Card>
 

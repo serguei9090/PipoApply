@@ -3,10 +3,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Window } from "happy-dom";
 import {
+	createDictionaryIndex,
 	createStepContinuationController,
 	distillDom,
 	fillForm,
 	formatDateForField,
+	matchDictionaryEntry,
+	matchDictionaryEntryWithIndex,
 	parseProfileDate,
 	readComboboxValue,
 	resolveProfileValue,
@@ -23,7 +26,11 @@ import {
 	computeFormStepSignature,
 	createMutationWatcher,
 } from "../../src/core/engine/mutationWatcher";
-import { type CandidateProfile, CandidateProfileSchema } from "../../src/core/schema";
+import {
+	type CandidateProfile,
+	CandidateProfileSchema,
+	DictionaryEntrySchema,
+} from "../../src/core/schema";
 
 const FIXTURE_PATH = join(import.meta.dir, "..", "fixtures", "workday.html");
 const WORKDAY_URL =
@@ -1536,5 +1543,268 @@ describe("Workday DOM distillation & data-automation-id regressions", () => {
 		expect(textInput.value).toBe("TypeScript, SQL");
 		expect(readComboboxValue(searchBox)).toBe("TypeScript, SQL");
 		expect(result.filledCount).toBe(2);
+	});
+});
+
+describe("Workday repeater-aware dictionary lookup & fill precedence", () => {
+	test("Tier 2 canonical alias matching uses live Workday DOM element context for repeater location fields", () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<div data-automation-id="addressSection">
+					<label for="personal-location">Location</label>
+					<input id="personal-location" name="location" data-automation-id="location" type="text" />
+				</div>
+				<div data-automation-id="workExperience-1">
+					<label for="work-location">Location</label>
+					<input id="work-location" name="location" data-automation-id="location" type="text" />
+				</div>
+				<div data-automation-id="education-1">
+					<label for="edu-location">Location</label>
+					<input id="edu-location" name="location" data-automation-id="location" type="text" />
+				</div>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+		const summary = distillDom(doc, WORKDAY_URL);
+
+		const personalField = summary.fields.find((f) => f.id === "personal-location");
+		const workField = summary.fields.find((f) => f.id === "work-location");
+		const eduField = summary.fields.find((f) => f.id === "edu-location");
+		expect(personalField).toBeDefined();
+		expect(workField).toBeDefined();
+		expect(eduField).toBeDefined();
+
+		const personalEl = doc.getElementById("personal-location");
+		const workEl = doc.getElementById("work-location");
+		const eduEl = doc.getElementById("edu-location");
+
+		const entries = [
+			DictionaryEntrySchema.parse({
+				id: "dict-current-loc",
+				label: "Current Location",
+				normalizedLabel: "current location",
+				answerValue: "San Francisco, CA",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				updatedAt: "2026-01-01T00:00:00Z",
+			}),
+			DictionaryEntrySchema.parse({
+				id: "dict-work-loc",
+				label: "Work Location",
+				normalizedLabel: "work location",
+				answerValue: "Austin, TX",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				updatedAt: "2026-01-01T00:00:00Z",
+			}),
+		];
+		const index = createDictionaryIndex(entries);
+
+		if (personalField && workField && eduField) {
+			// Standalone location resolves to top-level `location` -> "Current Location"
+			expect(
+				matchDictionaryEntry(personalField, entries, workdayAdapter, personalEl)?.entry.id,
+			).toBe("dict-current-loc");
+			expect(
+				matchDictionaryEntryWithIndex(personalField, index, workdayAdapter, personalEl)?.entry.id,
+			).toBe("dict-current-loc");
+
+			// Work experience location resolves to `experienceLocation` -> "Work Location"
+			expect(workdayAdapter.resolveCanonicalKey(workField, workEl)).toBe("experienceLocation");
+			const workMatch = matchDictionaryEntry(workField, entries, workdayAdapter, workEl);
+			expect(workMatch?.tier).toBe("alias");
+			expect(workMatch?.entry.id).toBe("dict-work-loc");
+			expect(
+				matchDictionaryEntryWithIndex(workField, index, workdayAdapter, workEl)?.entry.id,
+			).toBe("dict-work-loc");
+
+			// Education location resolves to null and must NOT match top-level `location` alias
+			expect(workdayAdapter.resolveCanonicalKey(eduField, eduEl)).toBeNull();
+			expect(matchDictionaryEntry(eduField, entries, workdayAdapter, eduEl)).toBeNull();
+			expect(matchDictionaryEntryWithIndex(eduField, index, workdayAdapter, eduEl)).toBeNull();
+		}
+	});
+
+	test("fillForm isolates multi-row Workday repeaters from flat dictionary entries while keeping standalone dictionary overrides", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<div data-automation-id="workExperienceSection">
+					<div data-automation-id="workExperience-1">
+						<label for="workExperience-1--jobTitle">Job Title</label>
+						<input id="workExperience-1--jobTitle" name="workExperience-1--jobTitle" data-automation-id="jobTitle" type="text" />
+						<label for="workExperience-1--companyName">Company</label>
+						<input id="workExperience-1--companyName" name="workExperience-1--companyName" data-automation-id="companyName" type="text" />
+						<label for="workExperience-1--location">Location</label>
+						<input id="workExperience-1--location" name="workExperience-1--location" data-automation-id="location" type="text" />
+					</div>
+					<div data-automation-id="workExperience-2">
+						<label for="workExperience-2--jobTitle">Job Title</label>
+						<input id="workExperience-2--jobTitle" name="workExperience-2--jobTitle" data-automation-id="jobTitle" type="text" />
+						<label for="workExperience-2--companyName">Company</label>
+						<input id="workExperience-2--companyName" name="workExperience-2--companyName" data-automation-id="companyName" type="text" />
+						<label for="workExperience-2--location">Location</label>
+						<input id="workExperience-2--location" name="workExperience-2--location" data-automation-id="location" type="text" />
+					</div>
+					<div data-automation-id="workExperience-3">
+						<label for="workExperience-3--jobTitle">Job Title</label>
+						<input id="workExperience-3--jobTitle" name="workExperience-3--jobTitle" data-automation-id="jobTitle" type="text" />
+						<label for="workExperience-3--companyName">Company</label>
+						<input id="workExperience-3--companyName" name="workExperience-3--companyName" data-automation-id="companyName" type="text" />
+					</div>
+				</div>
+				<div data-automation-id="educationSection">
+					<div data-automation-id="education-1">
+						<label for="education-1--school">School</label>
+						<input id="education-1--school" name="education-1--school" data-automation-id="school" type="text" />
+						<label for="education-1--degree">Degree</label>
+						<input id="education-1--degree" name="education-1--degree" data-automation-id="degree" type="text" />
+						<label for="education-1--location">Location</label>
+						<input id="education-1--location" name="education-1--location" data-automation-id="location" type="text" />
+					</div>
+					<div data-automation-id="education-2">
+						<label for="education-2--school">School</label>
+						<input id="education-2--school" name="education-2--school" data-automation-id="school" type="text" />
+						<label for="education-2--degree">Degree</label>
+						<input id="education-2--degree" name="education-2--degree" data-automation-id="degree" type="text" />
+					</div>
+					<div data-automation-id="education-3">
+						<label for="education-3--school">School</label>
+						<input id="education-3--school" name="education-3--school" data-automation-id="school" type="text" />
+					</div>
+				</div>
+				<div data-automation-id="customQuestionsSection">
+					<label for="notice-period">Notice Period</label>
+					<input id="notice-period" name="noticePeriod" type="text" />
+				</div>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const dictionary = [
+			DictionaryEntrySchema.parse({
+				id: "dict-title",
+				label: "Job Title",
+				normalizedLabel: "job title",
+				answerValue: "STALE DICT TITLE",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				updatedAt: "2026-01-01T00:00:00Z",
+			}),
+			DictionaryEntrySchema.parse({
+				id: "dict-company",
+				label: "Company",
+				normalizedLabel: "company",
+				answerValue: "STALE DICT COMPANY",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				updatedAt: "2026-01-01T00:00:00Z",
+			}),
+			DictionaryEntrySchema.parse({
+				id: "dict-school",
+				label: "School",
+				normalizedLabel: "school",
+				answerValue: "STALE DICT SCHOOL",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				updatedAt: "2026-01-01T00:00:00Z",
+			}),
+			DictionaryEntrySchema.parse({
+				id: "dict-degree",
+				label: "Degree",
+				normalizedLabel: "degree",
+				answerValue: "STALE DICT DEGREE",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				updatedAt: "2026-01-01T00:00:00Z",
+			}),
+			DictionaryEntrySchema.parse({
+				id: "dict-location",
+				label: "Current Location",
+				normalizedLabel: "current location",
+				answerValue: "STALE DICT LOCATION",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				updatedAt: "2026-01-01T00:00:00Z",
+			}),
+			DictionaryEntrySchema.parse({
+				id: "dict-notice",
+				label: "Notice Period",
+				normalizedLabel: "notice period",
+				answerValue: "4 weeks (from dictionary)",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				updatedAt: "2026-01-01T00:00:00Z",
+			}),
+		];
+
+		const profile = makeMultiEntryProfile();
+		const result = await fillForm(doc, WORKDAY_URL, {
+			profile,
+			dictionary,
+			delayRangeMs: [0, 0],
+		});
+
+		// Work rows 1 & 2 get distinct profile entries
+		expect((doc.getElementById("workExperience-1--jobTitle") as HTMLInputElement).value).toBe(
+			"Senior Data Analyst",
+		);
+		expect((doc.getElementById("workExperience-1--companyName") as HTMLInputElement).value).toBe(
+			"Stillfront Group",
+		);
+		expect((doc.getElementById("workExperience-1--location") as HTMLInputElement).value).toBe(
+			"Miami, FL",
+		);
+		expect((doc.getElementById("workExperience-2--jobTitle") as HTMLInputElement).value).toBe(
+			"Data Analyst",
+		);
+		expect((doc.getElementById("workExperience-2--companyName") as HTMLInputElement).value).toBe(
+			"Acme Analytics",
+		);
+		expect((doc.getElementById("workExperience-2--location") as HTMLInputElement).value).toBe(
+			"Orlando, FL",
+		);
+
+		// Out-of-range work row 3 remains empty and unmatched (never receives flat dictionary value)
+		expect((doc.getElementById("workExperience-3--jobTitle") as HTMLInputElement).value).toBe("");
+		expect((doc.getElementById("workExperience-3--companyName") as HTMLInputElement).value).toBe(
+			"",
+		);
+		const row3TitleOutcome = result.outcomes.find(
+			(o) => o.selector === "#workExperience-3--jobTitle",
+		);
+		expect(row3TitleOutcome?.status).toBe("unmatched");
+		expect(row3TitleOutcome?.source).toBe("none");
+
+		// Education rows 1 & 2 get distinct profile entries, while education location stays unmatched
+		expect((doc.getElementById("education-1--school") as HTMLInputElement).value).toBe(
+			"University of Florida",
+		);
+		expect((doc.getElementById("education-1--degree") as HTMLInputElement).value).toBe(
+			"Master of Science",
+		);
+		expect((doc.getElementById("education-1--location") as HTMLInputElement).value).toBe("");
+		expect((doc.getElementById("education-2--school") as HTMLInputElement).value).toBe(
+			"Florida International University",
+		);
+		expect((doc.getElementById("education-2--degree") as HTMLInputElement).value).toBe(
+			"Bachelor of Science",
+		);
+
+		// Out-of-range education row 3 remains empty and unmatched
+		expect((doc.getElementById("education-3--school") as HTMLInputElement).value).toBe("");
+		const row3SchoolOutcome = result.outcomes.find((o) => o.selector === "#education-3--school");
+		expect(row3SchoolOutcome?.status).toBe("unmatched");
+		expect(row3SchoolOutcome?.source).toBe("none");
+
+		// Standalone non-repeater question still uses dictionary-first override
+		expect((doc.getElementById("notice-period") as HTMLInputElement).value).toBe(
+			"4 weeks (from dictionary)",
+		);
+		const noticeOutcome = result.outcomes.find((o) => o.selector === "#notice-period");
+		expect(noticeOutcome?.status).toBe("filled");
+		expect(noticeOutcome?.source).toBe("dictionary");
+		expect(result.matchedDictionaryEntryIds).toEqual(["dict-notice"]);
 	});
 });

@@ -1887,6 +1887,17 @@ export function handleBackgroundMessage(
 								);
 							}
 						}
+						await queueOrchestrator.handleScanResult(
+							{
+								...message,
+								tabId: targetTabId,
+								summary: {
+									...message.summary,
+									frameId: resolvedFrameId,
+								},
+							},
+							targetTabId,
+						);
 					}
 					sendResponse({
 						ok: true,

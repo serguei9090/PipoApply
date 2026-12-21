@@ -58,6 +58,7 @@ interface FieldAssistantCardProps {
 	fields: DetectedField[];
 	company?: string;
 	dictionaryEntries?: DictionaryEntry[];
+	aiConfigured?: boolean;
 	isAutoFilling?: boolean;
 	lastEditedFieldId?: string | null;
 	lastEditedTick?: number;
@@ -72,6 +73,7 @@ export function FieldAssistantCard({
 	fields,
 	company,
 	dictionaryEntries = [],
+	aiConfigured = false,
 	isAutoFilling = false,
 	lastEditedFieldId = null,
 	lastEditedTick = 0,
@@ -97,6 +99,12 @@ export function FieldAssistantCard({
 		}
 		return set;
 	}, [dictionaryEntries]);
+
+	useEffect(() => {
+		if (aiConfigured) {
+			setAiConfigErrorId(null);
+		}
+	}, [aiConfigured]);
 
 	// Surface ONLY real human edits (event.isTrusted === true) in the Side Panel for Update / + Save.
 	useEffect(() => {
@@ -225,8 +233,8 @@ export function FieldAssistantCard({
 		const isMissingFile = missingRequired && field.kind === "file";
 		const draftedText = draftedTextById[field.fieldId];
 		const wasDrafted = typeof draftedText === "string";
-		const showAskPipo = isTextLike && !field.filled && !wasDrafted;
-		const showRedraft = isTextLike && wasDrafted;
+		const showAskPipo = aiConfigured && isTextLike && !field.filled && !wasDrafted;
+		const showRedraft = aiConfigured && isTextLike && wasDrafted;
 		const isDrafting = draftingId === field.fieldId;
 		const isSaving = savingId === field.fieldId;
 		const savedState = savedStateById[field.fieldId];

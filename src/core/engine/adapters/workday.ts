@@ -1,15 +1,15 @@
-import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
+import { formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
 	type DeepDomScanContext,
 	createDeepDomScanContext,
 	getParentOrHost,
-	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
 import {
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	hasNonApplicantModifier,
+	matchesAtsPlatform,
 	slugifyCompany,
 	validateCanonicalKeyForField,
 } from "./adapterUtils";
@@ -393,12 +393,7 @@ export const workdayAdapter: AtsAdapter = {
 	platform: "workday",
 
 	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
-		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(
-			scanContext
-				? querySelectorInRoots(scanContext.roots, WORKDAY_DOM_SELECTOR)
-				: queryDeepSelector(doc, WORKDAY_DOM_SELECTOR),
-		);
+		return matchesAtsPlatform(this.platform, WORKDAY_DOM_SELECTOR, url, doc, scanContext);
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {

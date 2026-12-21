@@ -36,6 +36,7 @@ export interface OverlayState {
 	manualFailureFields: DetectedField[];
 	attentionCount: number;
 	focusedTextField: DetectedField | null;
+	aiConfigured: boolean;
 	hasCaptcha: boolean;
 	hasLoginWall: boolean;
 	gateSeverity: GateSeverity;
@@ -53,7 +54,8 @@ export interface OverlayState {
 export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
 	onConfirmField?: (field: DetectedField) => Promise<void> | void;
-	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
+	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string; code?: string }>;
+	onOpenAiSettings?: () => void;
 	onFillPage?: () => Promise<void> | void;
 	onFillAnyway?: () => Promise<void> | void;
 	onCancelFill?: () => void;
@@ -161,6 +163,46 @@ function formatLiveAnnouncement(state: OverlayState, attentionCount: number): st
 	return "";
 }
 
+const ACTIONABLE_AI_ERROR_CODES = new Set([
+	"PROVIDER_NOT_CONFIGURED",
+	"MISSING_API_KEY",
+	"OLLAMA_CORS_ERROR",
+	"HTTP_ERROR",
+	"NETWORK_ERROR",
+	"TIMEOUT_ERROR",
+	"EMPTY_RESPONSE",
+	"INVALID_JSON",
+]);
+
+const ACTIONABLE_AI_ERROR_RE =
+	/api[\s_-]?key|not configured|configure|provider|unauthorized|forbidden|401|403|429|quota|rate[\s_-]?limit|billing|credits|missing key|endpoint|model|ollama|cors/i;
+
+function isActionableAiError(message: string, code?: string): boolean {
+	if (code && ACTIONABLE_AI_ERROR_CODES.has(code)) {
+		return true;
+	}
+	return ACTIONABLE_AI_ERROR_RE.test(message);
+}
+
+function DraftErrorIcon() {
+	return (
+		<svg
+			className="pipo-draft-error-icon"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<circle cx="12" cy="12" r="10" />
+			<path d="M12 8v4" />
+			<path d="M12 16h.01" />
+		</svg>
+	);
+}
+
 function GateNoticeIcon({ isLoginOnly }: { isLoginOnly: boolean }) {
 	if (isLoginOnly) {
 		return (
@@ -214,6 +256,10 @@ function OverlayView({
 	const [attentionIndex, setAttentionIndex] = useState(0);
 	const [drafting, setDrafting] = useState(false);
 	const [draftNote, setDraftNote] = useState<string | null>(null);
+	const [draftError, setDraftError] = useState<{
+		message: string;
+		actionable: boolean;
+	} | null>(null);
 	const [draftAnnouncement, setDraftAnnouncement] = useState<{
 		text: string;
 		isError: boolean;
@@ -224,13 +270,41 @@ function OverlayView({
 	const [confirming, setConfirming] = useState(false);
 	const [undoingSaveToast, setUndoingSaveToast] = useState(false);
 	const toggleButtonRef = useRef<HTMLButtonElement | null>(null);
+	const askPipoButtonRef = useRef<HTMLButtonElement | null>(null);
+
+	const dismissDraftError = () => {
+		setDraftError(null);
+		setDraftAnnouncement((prev) => (prev?.isError ? null : prev));
+		if (askPipoButtonRef.current) {
+			askPipoButtonRef.current.focus();
+		} else {
+			toggleButtonRef.current?.focus();
+		}
+	};
 
 	useEffect(() => {
-		if (!expanded || typeof document === "undefined") return;
+		if (!state.aiConfigured || !state.visible) {
+			setDraftError(null);
+			setDraftAnnouncement((prev) => (prev?.isError ? null : prev));
+		}
+	}, [state.aiConfigured, state.visible]);
+
+	useEffect(() => {
+		if ((!expanded && !draftError) || typeof document === "undefined") return;
 		const handleDocumentKeyDown = (event: KeyboardEvent) => {
 			if (event.key !== "Escape") return;
 			event.preventDefault();
 			event.stopPropagation();
+			if (draftError) {
+				setDraftError(null);
+				setDraftAnnouncement((prev) => (prev?.isError ? null : prev));
+				if (askPipoButtonRef.current) {
+					askPipoButtonRef.current.focus();
+				} else {
+					toggleButtonRef.current?.focus();
+				}
+				return;
+			}
 			setExpanded(false);
 			toggleButtonRef.current?.focus();
 		};
@@ -238,7 +312,7 @@ function OverlayView({
 		return () => {
 			document.removeEventListener("keydown", handleDocumentKeyDown);
 		};
-	}, [expanded]);
+	}, [expanded, draftError]);
 
 	useEffect(() => {
 		return () => {
@@ -298,13 +372,15 @@ function OverlayView({
 	};
 
 	const handleAskPipo = async () => {
-		if (!state.focusedTextField || !callbacks.onAskAiDraft || drafting) return;
+		if (!state.aiConfigured || !state.focusedTextField || !callbacks.onAskAiDraft || drafting)
+			return;
 		if (draftTimerRef.current !== null) {
 			window.clearTimeout(draftTimerRef.current);
 			draftTimerRef.current = null;
 		}
 		setDrafting(true);
 		setDraftNote(null);
+		setDraftError(null);
 		setDraftAnnouncement(null);
 		try {
 			const res = await callbacks.onAskAiDraft(state.focusedTextField);
@@ -317,14 +393,12 @@ function OverlayView({
 					draftTimerRef.current = null;
 				}, 1800);
 			} else {
-				const errText = res.error ? res.error.slice(0, 36) : "AI error";
-				setDraftNote(errText);
+				const errText = res.error?.trim() || "AI drafting failed.";
+				setDraftError({
+					message: errText,
+					actionable: isActionableAiError(errText, res.code),
+				});
 				setDraftAnnouncement({ text: errText, isError: true });
-				draftTimerRef.current = window.setTimeout(() => {
-					setDraftNote(null);
-					setDraftAnnouncement(null);
-					draftTimerRef.current = null;
-				}, 3000);
 			}
 		} finally {
 			setDrafting(false);
@@ -372,7 +446,11 @@ function OverlayView({
 	const isFillDisabled = isGated || !state.canFillProfile;
 	const isFillAnywayDisabled = state.filling || rescanning || !state.canFillProfile;
 	const showAskPipo = Boolean(
-		state.focusedTextField && callbacks.onAskAiDraft && !state.filling && !isGated,
+		state.aiConfigured &&
+			state.focusedTextField &&
+			callbacks.onAskAiDraft &&
+			!state.filling &&
+			!isGated,
 	);
 	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
 	const showPill =
@@ -391,7 +469,14 @@ function OverlayView({
 			className="pipo-pill-container"
 			aria-label="PipoApply status"
 			onKeyDown={(e) => {
-				if (expanded && e.key === "Escape") {
+				if (e.key !== "Escape") return;
+				if (draftError) {
+					e.preventDefault();
+					e.stopPropagation();
+					dismissDraftError();
+					return;
+				}
+				if (expanded) {
 					e.preventDefault();
 					e.stopPropagation();
 					setExpanded(false);
@@ -459,6 +544,43 @@ function OverlayView({
 
 			{showPill ? (
 				<>
+					{draftError ? (
+						<section
+							aria-label="Ask Pipo error"
+							className="pipo-draft-error"
+							data-testid="pipo-draft-error-popover"
+						>
+							<DraftErrorIcon />
+							<div className="pipo-draft-error-body">
+								<p className="pipo-draft-error-msg">{draftError.message}</p>
+								<div className="pipo-draft-error-actions">
+									{draftError.actionable && callbacks.onOpenAiSettings ? (
+										<button
+											type="button"
+											className="pipo-btn pipo-btn--primary"
+											onClick={(e) => {
+												if (!isTrustedInteraction(e)) return;
+												callbacks.onOpenAiSettings?.();
+											}}
+										>
+											Configure AI
+										</button>
+									) : null}
+									<button
+										type="button"
+										className="pipo-pill-link"
+										onClick={(e) => {
+											if (!isTrustedInteraction(e)) return;
+											dismissDraftError();
+										}}
+									>
+										Dismiss
+									</button>
+								</div>
+							</div>
+						</section>
+					) : null}
+
 					{expanded || showAskPipo ? (
 						<div id={OVERLAY_ACTIONS_ID} className="pipo-pill-actions">
 							{expanded && gate.overlayNotice ? (
@@ -632,6 +754,7 @@ function OverlayView({
 
 							{showAskPipo ? (
 								<button
+									ref={askPipoButtonRef}
 									type="button"
 									className="pipo-btn"
 									disabled={drafting}
@@ -728,6 +851,7 @@ export class ContentOverlayController {
 		manualFailureFields: [],
 		attentionCount: 0,
 		focusedTextField: null,
+		aiConfigured: false,
 		hasCaptcha: false,
 		hasLoginWall: false,
 		gateSeverity: "none",
@@ -1055,6 +1179,14 @@ export class ContentOverlayController {
 	setFocusedTextField(field: DetectedField | null): void {
 		if (this.state.focusedTextField?.fieldId === field?.fieldId) return;
 		this.state = { ...this.state, focusedTextField: field };
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setAiConfigured(enabled: boolean): void {
+		if (this.state.aiConfigured === enabled) return;
+		this.state = { ...this.state, aiConfigured: enabled };
 		if (this.host) {
 			this.render();
 		}

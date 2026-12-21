@@ -13,7 +13,9 @@ import {
 	CandidateProfileSchema,
 	type DetectedField,
 	DetectedFieldSchema,
+	DictionaryStoreSchema,
 	ExtensionSettingsSchema,
+	HistoryStoreSchema,
 } from "@/core/schema";
 import { decodeBase64ChunksToBytes, localStore } from "@/core/storage";
 import { Window } from "happy-dom";
@@ -660,6 +662,20 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 
 		const sampleDraft =
 			"Dear Acme Corp Hiring Team,\n\nI am excited to apply for the Senior Frontend Engineer role.";
+		const fileField = makeField({
+			fieldId: "cover-file-1",
+			kind: "file",
+			selector: "#cover_letter_file",
+			label: "Cover Letter",
+			normalizedLabel: "cover letter",
+		});
+		const textField = makeField({
+			fieldId: "cover-text-1",
+			kind: "textarea",
+			selector: "#cover_letter_text",
+			label: "Cover Letter",
+			normalizedLabel: "cover letter",
+		});
 
 		await act(async () => {
 			root.render(
@@ -669,6 +685,8 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 					candidateName: "Alex Chen",
 					aiConfigured: true,
 					hasActiveTab: true,
+					coverLetterFileField: fileField,
+					coverLetterTextField: textField,
 					defaultExpanded: true,
 					onGenerate: async (tone) => {
 						generatedTone = tone;
@@ -740,7 +758,7 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 		});
 		expect(filledText).toBe(sampleDraft);
 
-		// Re-render unconfigured state -> shows Configure AI button
+		// Re-render unconfigured state -> shows Configure AI button with indigo AI tokens
 		await act(async () => {
 			root.render(
 				React.createElement(CoverLetterCard, {
@@ -772,5 +790,739 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 		await act(async () => {
 			root.unmount();
 		});
+	});
+
+	it("adapts delivery buttons to detected cover letter fields (file-only, text-only, neither)", async () => {
+		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const fileField = makeField({
+			fieldId: "cover-file-only",
+			kind: "file",
+			selector: "#cover_file",
+			label: "Cover Letter",
+			normalizedLabel: "cover letter",
+		});
+		const textField = makeField({
+			fieldId: "cover-text-only",
+			kind: "textarea",
+			selector: "#cover_text",
+			label: "Cover Letter",
+			normalizedLabel: "cover letter",
+		});
+
+		const baseProps = {
+			company: "Acme Corp",
+			role: "Senior Frontend Engineer",
+			candidateName: "Alex Chen",
+			aiConfigured: true,
+			hasActiveTab: true,
+			defaultExpanded: true,
+			onGenerate: async () => ({ ok: true, text: "Dear Hiring Team,\n\nHello world." }),
+			onAttachPdf: async () => ({ ok: true }),
+			onFillTextBox: async () => ({ ok: true }),
+			onOpenAiSettings: () => {},
+		};
+
+		// 1. File field only -> Attach as PDF primary, no Fill Text Box
+		await act(async () => {
+			root.render(
+				React.createElement(CoverLetterCard, {
+					...baseProps,
+					coverLetterFileField: fileField,
+					coverLetterTextField: null,
+				}),
+			);
+		});
+		await act(async () => {
+			Array.from(container.querySelectorAll("button"))
+				.find((b) => b.textContent?.includes("Generate Cover Letter"))
+				?.click();
+		});
+
+		const buttonsFileOnly = Array.from(container.querySelectorAll("button"));
+		const attachOnlyBtn = buttonsFileOnly.find((b) => b.textContent?.includes("Attach as PDF"));
+		const fillMissingBtn = buttonsFileOnly.find((b) => b.textContent?.includes("Fill Text Box"));
+		expect(attachOnlyBtn).toBeDefined();
+		expect(attachOnlyBtn?.disabled).toBe(false);
+		expect(attachOnlyBtn?.className).toContain("bg-brand");
+		expect(fillMissingBtn).toBeUndefined();
+
+		// 2. Text field only -> Fill Text Box primary, no Attach as PDF
+		await act(async () => {
+			root.render(
+				React.createElement(CoverLetterCard, {
+					...baseProps,
+					coverLetterFileField: null,
+					coverLetterTextField: textField,
+				}),
+			);
+		});
+		const buttonsTextOnly = Array.from(container.querySelectorAll("button"));
+		const fillOnlyBtn = buttonsTextOnly.find((b) => b.textContent?.includes("Fill Text Box"));
+		const attachMissingBtn = buttonsTextOnly.find((b) => b.textContent?.includes("Attach as PDF"));
+		expect(fillOnlyBtn).toBeDefined();
+		expect(fillOnlyBtn?.disabled).toBe(false);
+		expect(fillOnlyBtn?.className).toContain("bg-brand");
+		expect(attachMissingBtn).toBeUndefined();
+
+		// 3. Neither field -> Copy (primary) and Download PDF with quiet status note, no page-delivery buttons
+		await act(async () => {
+			root.render(
+				React.createElement(CoverLetterCard, {
+					...baseProps,
+					coverLetterFileField: null,
+					coverLetterTextField: null,
+				}),
+			);
+		});
+		const buttonsNeither = Array.from(container.querySelectorAll("button"));
+		expect(buttonsNeither.find((b) => b.textContent?.includes("Attach as PDF"))).toBeUndefined();
+		expect(buttonsNeither.find((b) => b.textContent?.includes("Fill Text Box"))).toBeUndefined();
+		const copyBtns = buttonsNeither.filter((b) => b.textContent?.trim() === "Copy");
+		const downloadBtns = buttonsNeither.filter((b) => b.textContent?.trim() === "Download PDF");
+		expect(copyBtns).toHaveLength(1);
+		expect(copyBtns[0]?.className).toContain("bg-brand");
+		expect(downloadBtns).toHaveLength(1);
+		expect(container.textContent).toContain("No cover letter field detected on this page.");
+
+		await act(async () => {
+			root.unmount();
+		});
+	});
+
+	it("supports Undo after Regenerate overwrites manual edits, clears on edit/dismiss, and shows tone-change notice", async () => {
+		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		let callCount = 0;
+		await act(async () => {
+			root.render(
+				React.createElement(CoverLetterCard, {
+					company: "Acme Corp",
+					role: "Senior Frontend Engineer",
+					aiConfigured: true,
+					hasActiveTab: true,
+					defaultExpanded: true,
+					onGenerate: async (tone) => {
+						callCount += 1;
+						return { ok: true, text: `Generated draft #${callCount} (${tone})` };
+					},
+					onAttachPdf: async () => ({ ok: true }),
+					onFillTextBox: async () => ({ ok: true }),
+					onOpenAiSettings: () => {},
+				}),
+			);
+		});
+
+		// Initial generate
+		await act(async () => {
+			Array.from(container.querySelectorAll("button"))
+				.find((b) => b.textContent?.includes("Generate Cover Letter"))
+				?.click();
+		});
+		const editor = container.querySelector<HTMLTextAreaElement>(
+			'textarea[aria-label="Cover letter editor"]',
+		);
+		expect(editor?.value).toBe("Generated draft #1 (balanced)");
+		expect(container.textContent).not.toContain("Draft replaced.");
+
+		// Manually edit the draft
+		const manualText = "My carefully edited custom cover letter paragraph.";
+		await act(async () => {
+			const setter = Object.getOwnPropertyDescriptor(
+				window.HTMLTextAreaElement.prototype,
+				"value",
+			)?.set;
+			setter?.call(editor, manualText);
+			editor?.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		expect(editor?.value).toBe(manualText);
+
+		// Switch tone from Balanced -> Concise -> shows regeneration notice
+		await act(async () => {
+			Array.from(container.querySelectorAll("button"))
+				.find((b) => b.textContent?.trim() === "Concise")
+				?.click();
+		});
+		expect(container.textContent).toContain("click Regenerate to apply");
+
+		// Click Regenerate -> replaces draft and reveals Undo banner
+		await act(async () => {
+			Array.from(container.querySelectorAll("button"))
+				.find((b) => b.textContent?.includes("Regenerate"))
+				?.click();
+		});
+		expect(editor?.value).toBe("Generated draft #2 (concise)");
+		expect(container.textContent).toContain("Draft replaced.");
+		expect(container.textContent).not.toContain("click Regenerate to apply");
+
+		// Click Undo -> restores exact manual text and hides Undo banner
+		await act(async () => {
+			Array.from(container.querySelectorAll("button"))
+				.find((b) => b.textContent?.trim() === "Undo")
+				?.click();
+		});
+		expect(editor?.value).toBe(manualText);
+		expect(container.textContent).not.toContain("Draft replaced.");
+
+		// Regenerate again, then dismiss the Undo banner via close button
+		await act(async () => {
+			Array.from(container.querySelectorAll("button"))
+				.find((b) => b.textContent?.includes("Regenerate"))
+				?.click();
+		});
+		expect(container.textContent).toContain("Draft replaced.");
+		await act(async () => {
+			container
+				.querySelector<HTMLButtonElement>('button[aria-label="Dismiss undo notice"]')
+				?.click();
+		});
+		expect(container.textContent).not.toContain("Draft replaced.");
+
+		// Regenerate again, then start typing -> Undo banner clears
+		await act(async () => {
+			Array.from(container.querySelectorAll("button"))
+				.find((b) => b.textContent?.includes("Regenerate"))
+				?.click();
+		});
+		expect(container.textContent).toContain("Draft replaced.");
+		await act(async () => {
+			const setter = Object.getOwnPropertyDescriptor(
+				window.HTMLTextAreaElement.prototype,
+				"value",
+			)?.set;
+			setter?.call(editor, "Started a new edit.");
+			editor?.dispatchEvent(new Event("input", { bubbles: true }));
+		});
+		expect(container.textContent).not.toContain("Draft replaced.");
+
+		await act(async () => {
+			root.unmount();
+		});
+	});
+
+	it("uses indigo --color-ai tokens for unconfigured AI, accurate pre-generation copy, Saved cover letter label, and dismissible inline alert", async () => {
+		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		// Collapsed + unconfigured AI -> uses --color-ai* and zero --color-danger*
+		await act(async () => {
+			root.render(
+				React.createElement(CoverLetterCard, {
+					company: "Acme Corp",
+					role: "Senior Frontend Engineer",
+					staticCoverLetterFileName: "Alex_Cover_Letter.pdf",
+					hasActiveResume: false,
+					hasJobDescription: false,
+					aiConfigured: false,
+					hasActiveTab: true,
+					defaultExpanded: false,
+					onGenerate: async () => ({ ok: false }),
+					onAttachPdf: async () => ({ ok: false }),
+					onFillTextBox: async () => ({ ok: false }),
+					onOpenAiSettings: () => {},
+				}),
+			);
+		});
+		expect(container.innerHTML).toContain("--color-ai");
+		expect(container.innerHTML).not.toContain("--color-danger");
+
+		// Expand the card -> uses --color-ai* and zero --color-danger*, plain-language label, accurate copy
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')?.click();
+		});
+		expect(container.innerHTML).toContain("--color-ai");
+		expect(container.innerHTML).not.toContain("--color-danger");
+		expect(container.textContent).toContain("Saved cover letter: Alex_Cover_Letter.pdf");
+		expect(container.textContent).not.toContain("Vault file preserved");
+		expect(container.textContent).toContain("using your profile");
+		expect(container.textContent).not.toContain("active resume");
+		expect(container.textContent).not.toContain("job description");
+
+		// Resume only
+		await act(async () => {
+			root.render(
+				React.createElement(CoverLetterCard, {
+					company: "Acme Corp",
+					role: "Senior Frontend Engineer",
+					hasActiveResume: true,
+					hasJobDescription: false,
+					aiConfigured: true,
+					hasActiveTab: true,
+					defaultExpanded: true,
+					onGenerate: async () => ({ ok: false, error: "Network request timed out." }),
+					onAttachPdf: async () => ({ ok: false }),
+					onFillTextBox: async () => ({ ok: false }),
+					onOpenAiSettings: () => {},
+				}),
+			);
+		});
+		expect(container.textContent).toContain("using your active resume.");
+		expect(container.textContent).not.toContain("job description");
+
+		// JD only
+		await act(async () => {
+			root.render(
+				React.createElement(CoverLetterCard, {
+					hasActiveResume: false,
+					hasJobDescription: true,
+					aiConfigured: true,
+					hasActiveTab: true,
+					defaultExpanded: true,
+					onGenerate: async () => ({ ok: false, error: "Network request timed out." }),
+					onAttachPdf: async () => ({ ok: false }),
+					onFillTextBox: async () => ({ ok: false }),
+					onOpenAiSettings: () => {},
+				}),
+			);
+		});
+		expect(container.textContent).toContain("using the job description.");
+		expect(container.textContent).not.toContain("active resume");
+
+		// Trigger error -> single dismissible inline role="alert"
+		await act(async () => {
+			Array.from(container.querySelectorAll("button"))
+				.find((b) => b.textContent?.includes("Generate Cover Letter"))
+				?.click();
+		});
+		const alertEl = container.querySelector('[role="alert"]');
+		expect(alertEl).not.toBeNull();
+		expect(alertEl?.textContent).toContain("Network request timed out.");
+
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss error"]')?.click();
+		});
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+
+		await act(async () => {
+			root.unmount();
+		});
+	});
+
+	it("renders cover letter errors only in CoverLetterCard inline alert with zero SidePanelApp error toasts", async () => {
+		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const profile = makeProfile();
+		const settings = ExtensionSettingsSchema.parse({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "AIza-test-key" },
+		});
+		const fileField = makeField({
+			fieldId: "cl-file-1",
+			kind: "file",
+			selector: "#cl_file",
+			label: "Cover Letter",
+			normalizedLabel: "cover letter",
+		});
+
+		const storageData: Record<string, unknown> = {};
+
+		let generateAttempt = 0;
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				id: "test-ext-id",
+				getURL: (path: string) => `chrome-extension://test-ext-id/${path}`,
+				connect: () => ({
+					onMessage: { addListener: () => {} },
+					onDisconnect: { addListener: () => {} },
+					disconnect: () => {},
+				}),
+				onMessage: {
+					addListener: () => {},
+					removeListener: () => {},
+				},
+				sendMessage: async (msg: { type?: string }) => {
+					if (msg.type === "SCAN_FRAME") {
+						return {
+							type: "SCAN_RESULT",
+							summary: {
+								frameId: 0,
+								url: "https://boards.greenhouse.io/acme/jobs/123",
+								atsPlatform: "greenhouse",
+								company: "Acme Corp",
+								role: "Senior Frontend Engineer",
+								jobKey: "greenhouse:123",
+								jobDescription: "Build React UIs.",
+								fieldCount: 1,
+								requiredCount: 0,
+								fields: [fileField],
+								hasFileInput: true,
+								hasCaptcha: false,
+								hasLoginWall: false,
+								gateSeverity: "none",
+								canUndo: false,
+								undoableFieldCount: 0,
+							},
+						};
+					}
+					if (msg.type === "ASK_AI_COVER_LETTER") {
+						generateAttempt += 1;
+						if (generateAttempt === 1) {
+							return { ok: false, error: "Rate limit exceeded. Try again shortly." };
+						}
+						return { ok: true, text: "Dear Acme Corp Hiring Team,\n\nExcited to apply." };
+					}
+					if (msg.type === "ATTACH_GENERATED_FILE") {
+						return { ok: false, status: "failed", error: "Upload input rejected PDF." };
+					}
+					return { ok: true };
+				},
+			},
+			tabs: {
+				query: async () => [
+					{ id: 42, url: "https://boards.greenhouse.io/acme/jobs/123", active: true },
+				],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+				create: async () => ({}),
+			},
+			permissions: {
+				contains: async () => true,
+				request: async () => true,
+			},
+			storage: {
+				local: {
+					get: async (keys: string | string[]) => {
+						if (typeof keys === "string") {
+							return { [keys]: storageData[keys] };
+						}
+						const out: Record<string, unknown> = {};
+						for (const k of keys) out[k] = storageData[k];
+						return out;
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(storageData, items);
+					},
+				},
+				onChanged: {
+					addListener: () => {},
+					removeListener: () => {},
+				},
+			},
+		};
+
+		const origGetProfile = localStore.getProfile;
+		const origGetDictionary = localStore.getDictionary;
+		const origGetHistory = localStore.getHistory;
+		const origGetSettings = localStore.getSettings;
+
+		localStore.getProfile = async () => profile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => settings;
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { SidePanelApp } = await import("@/entrypoints/sidepanel/SidePanelApp");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		try {
+			await act(async () => {
+				root.render(React.createElement(SidePanelApp));
+				await new Promise((resolve) => setTimeout(resolve, 60));
+			});
+
+			// Trigger cover letter generation failure
+			const genBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+				b.textContent?.includes("Generate Cover Letter"),
+			);
+			expect(genBtn).toBeDefined();
+			await act(async () => {
+				genBtn?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+
+			const alertsAfterGenError = container.querySelectorAll('[role="alert"]');
+			expect(alertsAfterGenError).toHaveLength(1);
+			expect(alertsAfterGenError[0]?.textContent).toContain(
+				"Rate limit exceeded. Try again shortly.",
+			);
+			// No top-level toast should contain the error message
+			const statusesAfterGenError = Array.from(
+				container.querySelectorAll('[role="status"], output'),
+			);
+			expect(
+				statusesAfterGenError.some((el) =>
+					el.textContent?.includes("Rate limit exceeded. Try again shortly."),
+				),
+			).toBe(false);
+
+			// Generate succeeds on second attempt, then trigger Attach as PDF failure
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Attach as PDF"))
+					?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+
+			const alertsAfterAttachError = container.querySelectorAll('[role="alert"]');
+			expect(alertsAfterAttachError).toHaveLength(1);
+			expect(alertsAfterAttachError[0]?.textContent).toContain("Upload input rejected PDF.");
+			const statusesAfterAttachError = Array.from(
+				container.querySelectorAll('[role="status"], output'),
+			);
+			expect(
+				statusesAfterAttachError.some((el) =>
+					el.textContent?.includes("Upload input rejected PDF."),
+				),
+			).toBe(false);
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+			localStore.getProfile = origGetProfile;
+			localStore.getDictionary = origGetDictionary;
+			localStore.getHistory = origGetHistory;
+			localStore.getSettings = origGetSettings;
+		}
+	});
+
+	it("downloads cover letter PDF via triggerBlobDownload with onDownloadSuccess and deferred URL revocation", async () => {
+		const happyWin = setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const createdBlobs: Blob[] = [];
+		const revokedUrls: string[] = [];
+		const clickedAnchors: Array<{
+			href: string;
+			download: string;
+			isConnectedDuringClick: boolean;
+		}> = [];
+		const scheduledRevocations: Array<{ fn: () => void; delay: number }> = [];
+		const downloadSuccessFiles: string[] = [];
+
+		const origCreateObjectURL = URL.createObjectURL;
+		const origRevokeObjectURL = URL.revokeObjectURL;
+		const origAnchorClick = happyWin.HTMLAnchorElement.prototype.click;
+		const origSetTimeout = globalThis.setTimeout;
+
+		URL.createObjectURL = ((blob: Blob) => {
+			createdBlobs.push(blob);
+			return "blob:cover-letter-success";
+		}) as typeof URL.createObjectURL;
+		URL.revokeObjectURL = ((url: string) => {
+			revokedUrls.push(url);
+		}) as typeof URL.revokeObjectURL;
+		happyWin.HTMLAnchorElement.prototype.click = function () {
+			clickedAnchors.push({
+				href: this.getAttribute("href") ?? "",
+				download: this.download,
+				isConnectedDuringClick: this.isConnected,
+			});
+		};
+		globalThis.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+			if (delay === 1000 && typeof fn === "function") {
+				scheduledRevocations.push({ fn: () => fn(...args), delay });
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}
+			return origSetTimeout(fn, delay, ...args);
+		}) as typeof setTimeout;
+
+		try {
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						company: "Acme Corp",
+						role: "Senior Frontend Engineer",
+						candidateName: "Alex Chen",
+						aiConfigured: true,
+						hasActiveTab: true,
+						defaultExpanded: true,
+						onGenerate: async () => ({
+							ok: true,
+							text: "Dear Hiring Team,\n\nExcited to join Acme Corp.",
+						}),
+						onAttachPdf: async () => ({ ok: true }),
+						onFillTextBox: async () => ({ ok: true }),
+						onOpenAiSettings: () => {},
+						onDownloadSuccess: (fileName) => {
+							downloadSuccessFiles.push(fileName);
+						},
+					}),
+				);
+			});
+
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+			});
+
+			const downloadBtn = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Download PDF",
+			);
+			expect(downloadBtn).toBeDefined();
+
+			await act(async () => {
+				downloadBtn?.click();
+			});
+
+			const expectedFileName = buildCoverLetterFileName("Alex Chen", "Acme Corp");
+			expect(createdBlobs).toHaveLength(1);
+			expect(createdBlobs[0]?.type).toBe("application/pdf");
+			const pdfText = await createdBlobs[0]?.text();
+			expect(pdfText?.startsWith("%PDF-1.4")).toBe(true);
+
+			expect(clickedAnchors).toEqual([
+				{
+					href: "blob:cover-letter-success",
+					download: expectedFileName,
+					isConnectedDuringClick: true,
+				},
+			]);
+			expect(document.body.querySelectorAll("a")).toHaveLength(0);
+			expect(downloadSuccessFiles).toEqual([expectedFileName]);
+			expect(revokedUrls).toEqual([]);
+			expect(scheduledRevocations).toHaveLength(1);
+			expect(scheduledRevocations[0]?.delay).toBe(1000);
+
+			scheduledRevocations[0]?.fn();
+			expect(revokedUrls).toEqual(["blob:cover-letter-success"]);
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+			happyWin.HTMLAnchorElement.prototype.click = origAnchorClick;
+			URL.createObjectURL = origCreateObjectURL;
+			URL.revokeObjectURL = origRevokeObjectURL;
+			await act(async () => {
+				root.unmount();
+			});
+		}
+	});
+
+	it("removes temporary anchor and schedules URL revocation when anchor.click() throws", async () => {
+		const happyWin = setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const revokedUrls: string[] = [];
+		const scheduledRevocations: Array<{ fn: () => void; delay: number }> = [];
+		const downloadSuccessFiles: string[] = [];
+
+		const origCreateObjectURL = URL.createObjectURL;
+		const origRevokeObjectURL = URL.revokeObjectURL;
+		const origAnchorClick = happyWin.HTMLAnchorElement.prototype.click;
+		const origSetTimeout = globalThis.setTimeout;
+
+		URL.createObjectURL = (() => "blob:cover-letter-error") as typeof URL.createObjectURL;
+		URL.revokeObjectURL = ((url: string) => {
+			revokedUrls.push(url);
+		}) as typeof URL.revokeObjectURL;
+		happyWin.HTMLAnchorElement.prototype.click = () => {
+			throw new Error("Simulated anchor click failure");
+		};
+		globalThis.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+			if (delay === 1000 && typeof fn === "function") {
+				scheduledRevocations.push({ fn: () => fn(...args), delay });
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}
+			return origSetTimeout(fn, delay, ...args);
+		}) as typeof setTimeout;
+
+		try {
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						company: "Acme Corp",
+						role: "Senior Frontend Engineer",
+						candidateName: "Alex Chen",
+						aiConfigured: true,
+						hasActiveTab: true,
+						defaultExpanded: true,
+						onGenerate: async () => ({
+							ok: true,
+							text: "Dear Hiring Team,\n\nExcited to join Acme Corp.",
+						}),
+						onAttachPdf: async () => ({ ok: true }),
+						onFillTextBox: async () => ({ ok: true }),
+						onOpenAiSettings: () => {},
+						onDownloadSuccess: (fileName) => {
+							downloadSuccessFiles.push(fileName);
+						},
+					}),
+				);
+			});
+
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+			});
+
+			const downloadBtn = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Download PDF",
+			);
+			expect(downloadBtn).toBeDefined();
+
+			const reactPropsKey = Object.keys(downloadBtn as object).find((key) =>
+				key.startsWith("__reactProps$"),
+			);
+			expect(reactPropsKey).toBeDefined();
+			const onClick = (
+				downloadBtn as unknown as Record<string, { onClick?: () => void } | undefined>
+			)[reactPropsKey as string]?.onClick;
+			expect(typeof onClick).toBe("function");
+
+			expect(() => onClick?.()).toThrow("Simulated anchor click failure");
+			expect(document.body.querySelectorAll("a")).toHaveLength(0);
+			expect(downloadSuccessFiles).toEqual([]);
+			expect(revokedUrls).toEqual([]);
+			expect(scheduledRevocations).toHaveLength(1);
+			expect(scheduledRevocations[0]?.delay).toBe(1000);
+
+			scheduledRevocations[0]?.fn();
+			expect(revokedUrls).toEqual(["blob:cover-letter-error"]);
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+			happyWin.HTMLAnchorElement.prototype.click = origAnchorClick;
+			URL.createObjectURL = origCreateObjectURL;
+			URL.revokeObjectURL = origRevokeObjectURL;
+			await act(async () => {
+				root.unmount();
+			});
+		}
 	});
 });

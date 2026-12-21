@@ -6,6 +6,7 @@ import {
 	AggregatorConfigSchema,
 	ApplicationDefaultsSchema,
 	ApplicationHistoryEntrySchema,
+	AutofillCategoriesSchema,
 	type CandidateProfile,
 	CandidateProfileSchema,
 	DictionaryEntrySchema,
@@ -406,6 +407,12 @@ function salvageSettings(
 		"autoSaveAnswers",
 		issues,
 	);
+	const autofillCategories = salvageObjectSection(
+		AutofillCategoriesSchema,
+		record.autofillCategories,
+		"autofillCategories",
+		issues,
+	);
 
 	return ExtensionSettingsSchema.parse({
 		schemaVersion: SCHEMA_VERSION,
@@ -417,6 +424,7 @@ function salvageSettings(
 		autoLogOnFill,
 		showOverlay,
 		autoSaveAnswers,
+		autofillCategories,
 	});
 }
 

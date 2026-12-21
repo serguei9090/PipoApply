@@ -124,10 +124,12 @@ export {
 	readRadioGroupValue,
 } from "./domDistiller";
 export {
+	type ClearScopedAttachmentChipOptions,
 	type DeepDomScanContext,
 	MAX_SHADOW_DOM_DEPTH,
 	SHADOW_SELECTOR_DELIMITER,
 	buildDeepSelector,
+	clearScopedAttachmentChip,
 	createDeepDomScanContext,
 	findElementByIdInRoot,
 	queryDeepSelector,
@@ -158,6 +160,7 @@ export {
 	encodeCoverLetterPdfBytes,
 } from "./coverLetterPdf";
 export {
+	type CheckboxFillResult,
 	attachPdfFromBase64,
 	computeCompletionStatus,
 	type FieldFillOutcome,
@@ -165,10 +168,13 @@ export {
 	type FillFormOptions,
 	type FillFormResult,
 	type FillProgressEvent,
+	fillCheckboxControl,
 	fillForm,
 	formatDateForField,
+	getCanonicalFieldCategory,
 	type ParsedProfileDate,
 	parseBooleanString,
+	parseExplicitBoolean,
 	parseProfileDate,
 	type ResumeFilePayload,
 	replaceOrAttachFile,
@@ -180,6 +186,7 @@ export {
 	setNativeValue,
 	shouldAutoLogApplication,
 	type TruncatedFieldInfo,
+	type ValueMatchOptions,
 	valuesMatchAfterFill,
 } from "./humanFiller";
 export {
