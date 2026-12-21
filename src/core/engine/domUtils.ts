@@ -353,16 +353,35 @@ export function queryDeepSelector<T extends Element = Element>(
 	return null;
 }
 
-function buildLocalUniqueSelector(el: Element, root: Document | ShadowRoot): string {
+export interface SelectorUniquenessIndex {
+	readonly idCounts: ReadonlyMap<string, number>;
+	readonly tagNameCounts: ReadonlyMap<string, number>;
+	readonly testIdCounts: ReadonlyMap<string, number>;
+	readonly qaCounts: ReadonlyMap<string, number>;
+}
+
+function buildLocalUniqueSelector(
+	el: Element,
+	root: Document | ShadowRoot,
+	docIndex?: SelectorUniquenessIndex,
+): string {
+	const activeIndex = docIndex && !isShadowRootNode(root) ? docIndex : undefined;
+
 	const id = el.getAttribute("id");
 	if (id) {
 		const candidate = `#${escapeCssIdent(id)}`;
-		try {
-			if (root.querySelectorAll(candidate).length === 1) {
+		if (activeIndex) {
+			if (activeIndex.idCounts.get(id) === 1) {
 				return candidate;
 			}
-		} catch {
-			// Fall through
+		} else {
+			try {
+				if (root.querySelectorAll(candidate).length === 1) {
+					return candidate;
+				}
+			} catch {
+				// Fall through
+			}
 		}
 	}
 
@@ -370,12 +389,18 @@ function buildLocalUniqueSelector(el: Element, root: Document | ShadowRoot): str
 	const tag = el.tagName.toLowerCase();
 	if (name) {
 		const candidate = `${tag}[name="${name.replace(/"/g, '\\"')}"]`;
-		try {
-			if (root.querySelectorAll(candidate).length === 1) {
+		if (activeIndex) {
+			if (activeIndex.tagNameCounts.get(`${tag}\0${name}`) === 1) {
 				return candidate;
 			}
-		} catch {
-			// Fall through
+		} else {
+			try {
+				if (root.querySelectorAll(candidate).length === 1) {
+					return candidate;
+				}
+			} catch {
+				// Fall through
+			}
 		}
 	}
 
@@ -383,12 +408,22 @@ function buildLocalUniqueSelector(el: Element, root: Document | ShadowRoot): str
 	if (testId) {
 		const attr = el.hasAttribute("data-testid") ? "data-testid" : "data-qa";
 		const candidate = `[${attr}="${testId.replace(/"/g, '\\"')}"]`;
-		try {
-			if (root.querySelectorAll(candidate).length === 1) {
+		if (activeIndex) {
+			const count =
+				attr === "data-testid"
+					? activeIndex.testIdCounts.get(testId)
+					: activeIndex.qaCounts.get(testId);
+			if (count === 1) {
 				return candidate;
 			}
-		} catch {
-			// Fall through
+		} else {
+			try {
+				if (root.querySelectorAll(candidate).length === 1) {
+					return candidate;
+				}
+			} catch {
+				// Fall through
+			}
 		}
 	}
 
@@ -437,6 +472,7 @@ export function buildDeepSelector(
 	el: Element,
 	doc: Document,
 	maxDepth = MAX_SHADOW_DOM_DEPTH,
+	docIndex?: SelectorUniquenessIndex,
 ): string {
 	const segments: string[] = [];
 	let current: Element | null = el;
@@ -449,7 +485,7 @@ export function buildDeepSelector(
 			current = rootNode.host ?? null;
 			depth += 1;
 		} else {
-			segments.unshift(buildLocalUniqueSelector(current, doc));
+			segments.unshift(buildLocalUniqueSelector(current, doc, docIndex));
 			break;
 		}
 	}

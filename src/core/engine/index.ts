@@ -157,7 +157,9 @@ export {
 } from "./coverLetterPdf";
 export {
 	type CheckboxFillResult,
+	type ClearScopedAttachmentChipOptions,
 	attachPdfFromBase64,
+	clearScopedAttachmentChip,
 	computeCompletionStatus,
 	type FieldFillOutcome,
 	type FillCompletionStatus,

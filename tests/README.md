@@ -41,7 +41,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `jobLifecycleAndDrawer.test.tsx` — Application lifecycle stages (`saved`, `offer`, etc.), one-click bookmarking, duplicate warnings, resume badges, and history detail drawer editing.
 - `markSubmitted.test.tsx` — Manual and detected application submission marking flows (`LOG_APPLICATION` and `UPDATE_APPLICATION_STATUS`) with error handling.
 - `mutationWatcher.test.ts` — Incremental Shadow DOM observation, `isPaused`/`flushPending` gating, and single-walk `computeFormStepSignature` regressions.
-- `onboarding.test.tsx` — Safe cold-start defaults, schema v1-to-v2 migration, and first-run install/onboarding flows.
+- `onboarding.test.tsx` — Safe cold-start defaults, schema v1-to-v2 migration, and first-run install/onboarding flows (including empty-profile initialization, populated-profile preservation on install, and silent update migration).
 - `overlayAndUndo.test.ts` — Field highlight states, end-of-fill scrolling, and transient fill undo snapshots (including non-undoable file inputs).
 - `parsers.test.ts` — PDF text heuristic (`parseResumeText`) and Markdown (`parseMarkdownResume`) resume parsers.
 - `permissionsAndAllowedSites.test.tsx` — `originRegistry` built-in ATS/AI host permissions, custom-domain filtering, and dynamic content-script registration.
@@ -68,7 +68,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 
 ### `tests/e2e/`
 
-- `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`launchExtensionContext` loading `dist/`), `.env.e2e` loader (`loadE2eEnv`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile`), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/`test-results/e2e-summary.json` reporter (`captureE2eEvidence`).
+- `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`launchExtensionContext` loading `dist/` and waiting with a bounded timeout for `onInstalled` readiness on fresh profiles), `.env.e2e` loader (`loadE2eEnv`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile` which closes unsolicited install onboarding tabs and verifies `chrome.storage.local` persistence), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/`test-results/e2e-summary.json` reporter (`captureE2eEvidence`).
 - `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback audits served over `127.0.0.1` across `greenhouse.html`, `lever.html`, `ashby.html`, `workday.html`, and an inline synthetic `/workday-login.html` login-wall route with Never-Submit verification.
 - `tier2-live.spec.ts` — Manual/nightly Playwright E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) launching Chromium with an optional persistent profile directory, executing `SCAN_FRAME`/`FILL_FRAME` under Never-Submit guardrails, and reporting measured fill metrics or CAPTCHA/login-wall gate states.
 
@@ -89,6 +89,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 ### Playwright E2E Suite (`tests/e2e/`)
 
 - **Built Extension Requirement:** Both `bun run test:e2e` and `bun run test:e2e:live` run `bun run build:extension` before Playwright starts so `launchExtensionContext` can load the compiled MV3 extension from `dist/`. Tier 1 sets `PIPO_E2E_LOCALHOST=1` to allow `http://127.0.0.1/*` fixture injection.
+- **Install Readiness & CI Retry:** `launchExtensionContext` waits (bounded by a safe timeout so persistent profiles in Tier 2 remain compatible) for `onInstalled` initialization before callers seed `chrome.storage.local`, and `seedMockProfile` closes unsolicited onboarding tabs while verifying profile persistence. `playwright.config.ts` sets `retries: process.env.CI ? 1 : 0` and `use.trace: "on-first-retry"` so local runs fail fast while CI retries transient browser startup flakes once and captures traces into `test-results/artifacts/`.
 - **Never-Submit Guardrail:** Both Tier 1 and Tier 2 E2E specs attach `attachNeverSubmitGuard` and assert zero form submission attempts (`getSubmitAttempts`) so external or local applications are never submitted.
 - **Tier 2 Live Opt-In:** `tier2-live.spec.ts` skips automatically when no `E2E_LIVE_*_URL` targets are configured in `.env.e2e` or the environment.
 
