@@ -6,6 +6,7 @@ import {
 	applyFieldMetadata,
 	clearFieldHighlightForElement,
 	clearFieldHighlights,
+	clearScopedAttachmentChip,
 	computeFormStepSignature,
 	createMutationWatcher,
 	createSessionAnswerTracker,
@@ -1595,64 +1596,17 @@ export function initContentScript(): void {
 						return isFile ? (candidate as HTMLInputElement) : null;
 					};
 
-					const clearScopedAttachmentChip = (): boolean => {
-						const targetSectionRe = isCoverTarget ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i;
-						const otherSectionRe = isCoverTarget ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i;
-						const candidates = Array.from(
-							document.querySelectorAll<HTMLElement>("span, p, div, a, li"),
-						);
-						for (const node of candidates) {
-							if (node.children.length > 2) continue;
-							const ownText = (node.textContent ?? "").trim();
-							if (!ownText || ownText.length > 140) continue;
-							if (!/\.(pdf|docx?|txt|rtf)$/i.test(ownText)) continue;
-
-							let ancestor: HTMLElement | null = node.parentElement;
-							for (let depth = 0; depth < 4 && ancestor; depth += 1) {
-								const tag = ancestor.tagName?.toLowerCase();
-								if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
-									break;
-								}
-								const ctxText = (ancestor.textContent ?? "").toLowerCase();
-								const matchesTarget = targetSectionRe.test(ctxText);
-								const matchesOther = otherSectionRe.test(ctxText);
-								if (matchesOther) {
-									break;
-								}
-								if (matchesTarget) {
-									const buttons = Array.from(
-										ancestor.querySelectorAll<HTMLElement>('button, [role="button"]'),
-									);
-									const removeBtn = buttons.find((btn) => {
-										const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`
-											.trim()
-											.toLowerCase();
-										if (/attach|upload|google drive|dropbox|enter manually|choose/.test(label)) {
-											return false;
-										}
-										return (
-											label === "" ||
-											label === "×" ||
-											label === "x" ||
-											/remove|delete|clear|close/.test(label)
-										);
-									});
-									if (removeBtn) {
-										removeBtn.click();
-										return true;
-									}
-								}
-								ancestor = ancestor.parentElement;
-							}
-						}
-						return false;
-					};
-
 					let targetField = resolveTargetField();
 					let selector = attachMsg.selector || targetField?.selector;
 					let el = queryFileInput(selector) ?? queryFileInput(targetField?.selector);
 
-					if (!el && clearScopedAttachmentChip()) {
+					if (
+						!el &&
+						clearScopedAttachmentChip(document, {
+							targetSectionRe: isCoverTarget ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i,
+							otherSectionRe: isCoverTarget ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i,
+						})
+					) {
 						await new Promise((resolve) => setTimeout(resolve, 250));
 						buildEnrichedScan(currentFrameId);
 						targetField = resolveTargetField();

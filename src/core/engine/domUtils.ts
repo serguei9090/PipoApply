@@ -725,3 +725,94 @@ export function isElementVisible(el: Element, options: ElementVisibilityOptions 
 
 	return true;
 }
+
+export interface ClearScopedAttachmentChipOptions {
+	targetSectionRe: RegExp;
+	otherSectionRe?: RegExp;
+	skipIfMatchesFileName?: string;
+}
+
+const ATTACHMENT_FILENAME_RE = /\.(pdf|docx?|txt|rtf)$/i;
+const EXCLUDED_ATTACHMENT_BUTTON_RE = /attach|upload|google drive|dropbox|enter manually|choose/i;
+const REMOVE_ATTACHMENT_INDICATOR_RE = /remove|delete|clear|close/i;
+
+function isExplicitAttachmentRemoveButton(btn: Element): boolean {
+	const ariaLabel = (btn.getAttribute("aria-label") ?? "").trim().toLowerCase();
+	const title = (btn.getAttribute("title") ?? "").trim().toLowerCase();
+	const text = (btn.textContent ?? "").trim().toLowerCase();
+	const visibleAndAccessible = `${ariaLabel} ${title} ${text}`.trim();
+
+	if (EXCLUDED_ATTACHMENT_BUTTON_RE.test(visibleAndAccessible)) {
+		return false;
+	}
+
+	if (text === "×" || text === "x" || text === "✕" || text === "✖") {
+		return true;
+	}
+
+	const testId = (btn.getAttribute("data-testid") ?? "").trim().toLowerCase();
+	const className = (btn.getAttribute("class") ?? "").trim().toLowerCase();
+
+	return (
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(ariaLabel) ||
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(title) ||
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(text) ||
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(testId) ||
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(className)
+	);
+}
+
+/**
+ * Locates an attached filename chip in the target section (traversing open Shadow DOM
+ * roots) and clicks its explicit remove/delete/clear/close button.
+ *
+ * Returns `true` if a remove button was clicked, or `false` otherwise (including when
+ * `skipIfMatchesFileName` matches the already-attached filename in the target section).
+ */
+export function clearScopedAttachmentChip(
+	root: ParentNode,
+	options: ClearScopedAttachmentChipOptions,
+): boolean {
+	const { targetSectionRe, otherSectionRe, skipIfMatchesFileName } = options;
+	const targetName = skipIfMatchesFileName?.trim().toLowerCase() ?? "";
+	const candidates = queryDeepSelectorAll<HTMLElement>(root, "span, p, div, a, li");
+
+	for (const node of candidates) {
+		if (node.children.length > 2) continue;
+		const ownText = (node.textContent ?? "").trim();
+		if (!ownText || ownText.length > 140) continue;
+		if (!ATTACHMENT_FILENAME_RE.test(ownText)) continue;
+
+		let ancestor: Element | null = getParentOrHost(node);
+		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
+			const tag = ancestor.tagName?.toLowerCase();
+			if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
+				break;
+			}
+			const ctxText = (ancestor.textContent ?? "").toLowerCase();
+			if (otherSectionRe?.test(ctxText)) {
+				break;
+			}
+			if (targetSectionRe.test(ctxText)) {
+				if (targetName && ownText.toLowerCase().includes(targetName)) {
+					return false;
+				}
+				const ancestorShadow = getOpenShadowRoot(ancestor);
+				const buttons = [
+					...queryDeepSelectorAll<HTMLElement>(ancestor, 'button, [role="button"]'),
+					...(ancestorShadow
+						? queryDeepSelectorAll<HTMLElement>(ancestorShadow, 'button, [role="button"]')
+						: []),
+				];
+				const removeBtn = buttons.find(isExplicitAttachmentRemoveButton);
+				if (removeBtn) {
+					removeBtn.click();
+					return true;
+				}
+			}
+			ancestor = getParentOrHost(ancestor);
+		}
+	}
+
+	return false;
+}

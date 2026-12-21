@@ -23,6 +23,7 @@ import {
 } from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
+	clearScopedAttachmentChip,
 	findLabelForInRoot,
 	getWindow,
 	isElementVisible,
@@ -1023,52 +1024,17 @@ export async function fillForm(
 	}
 
 	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
-	// locate the attached filename text directly (class-name-agnostic) and click its nearby remove button.
+	// only clear the existing chip when overwriting existing values, using the shared Shadow-DOM-aware helper.
 	let removedExistingAttachment = false;
-	if (resumeFile?.fileName) {
-		const targetName = resumeFile.fileName.trim().toLowerCase();
-		const candidates = Array.from(doc.querySelectorAll<HTMLElement>("span, p, div, a, li"));
-		for (const node of candidates) {
-			if (node.children.length > 2) continue;
-			const ownText = (node.textContent ?? "").trim();
-			if (!ownText || ownText.length > 140) continue;
-			if (!/\.(pdf|docx?|txt|rtf)$/i.test(ownText)) continue;
-			if (ownText.toLowerCase().includes(targetName)) break;
-
-			// Walk up to 4 ancestors to confirm this is the Resume/CV section and find the "×" remove button
-			let ancestor: HTMLElement | null = node.parentElement;
-			let clicked = false;
-			for (let depth = 0; depth < 4 && ancestor; depth += 1) {
-				const ctxText = (ancestor.textContent ?? "").toLowerCase();
-				if (/\bresume\b|\bcv\b/.test(ctxText)) {
-					const buttons = Array.from(
-						ancestor.querySelectorAll<HTMLElement>('button, [role="button"]'),
-					);
-					const removeBtn = buttons.find((btn) => {
-						const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`
-							.trim()
-							.toLowerCase();
-						if (/attach|upload|google drive|dropbox|enter manually|choose/.test(label)) {
-							return false;
-						}
-						return (
-							label === "" ||
-							label === "×" ||
-							label === "x" ||
-							/remove|delete|clear|close/.test(label)
-						);
-					});
-					if (removeBtn) {
-						removeBtn.click();
-						await sleep(250, signal);
-						clicked = true;
-						removedExistingAttachment = true;
-						break;
-					}
-				}
-				ancestor = ancestor.parentElement;
-			}
-			if (clicked) break;
+	if (overwriteExisting && resumeFile?.fileName) {
+		const cleared = clearScopedAttachmentChip(doc, {
+			targetSectionRe: /\bresume\b|\bcv\b/i,
+			otherSectionRe: /\bcover\s*letter\b/i,
+			skipIfMatchesFileName: resumeFile.fileName,
+		});
+		if (cleared) {
+			await sleep(250, signal);
+			removedExistingAttachment = true;
 		}
 	}
 
