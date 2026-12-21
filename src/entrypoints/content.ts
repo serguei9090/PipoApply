@@ -15,6 +15,7 @@ import {
 	detectAdapter,
 	detectCaptchaOrLoginWall,
 	distillDom,
+	fillCheckboxControl,
 	fillCombobox,
 	fillForm,
 	findElementByIdInRoot,
@@ -31,7 +32,6 @@ import {
 	scoreResumeAgainstJd,
 	selectBestOption,
 	selectRadioOption,
-	setCheckboxOption,
 	setFieldHighlight,
 	setNativeValue,
 	shouldAutoLogApplication,
@@ -62,6 +62,8 @@ import {
 import { type GateState, mergeGateStates } from "../core/messaging/scanHelpers";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
+	type AutofillCategories,
+	DEFAULT_AUTOFILL_CATEGORIES,
 	type DetectedField,
 	ExtensionSettingsSchema,
 	type FieldKind,
@@ -190,38 +192,8 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 			return Boolean(selectRadioOption(document, group.getAttribute("name") ?? "", value, group));
 		}
 	}
-	if (role === "checkbox") {
-		const target = value.trim().toLowerCase();
-		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
-			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
-			const isChecked = el.getAttribute("aria-checked") === "true";
-			if (isChecked !== shouldCheck) {
-				el.click();
-			}
-			return (el.getAttribute("aria-checked") === "true") === shouldCheck;
-		}
-		return false;
-	}
-	if (el instanceof HTMLInputElement && el.type === "checkbox") {
-		const target = value.trim().toLowerCase();
-		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
-			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
-			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
-			if (yesnoGroup) {
-				const btn =
-					yesnoGroup.querySelector<HTMLElement>(
-						`button[data-option="${shouldCheck ? "yes" : "no"}"]`,
-					) ??
-					Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
-						(b) => (b.textContent ?? "").trim().toLowerCase() === (shouldCheck ? "yes" : "no"),
-					);
-				if (btn) {
-					btn.click();
-					return btn.getAttribute("aria-pressed") === "true" || el.checked === shouldCheck;
-				}
-			}
-		}
-		return setCheckboxOption(el, value, { doc: document, matchLabelOrValue: true });
+	if (role === "checkbox" || (el instanceof HTMLInputElement && el.type === "checkbox")) {
+		return fillCheckboxControl(el, value, { doc: document, matchLabelOrValue: true }).verified;
 	}
 	if (el instanceof HTMLInputElement && el.type === "radio") {
 		return selectRadioOption(document, el.name, value, el) !== null;
@@ -1143,14 +1115,22 @@ export function initContentScript(): void {
 				overlay.setFilling(true, preScan.fields.length);
 			}
 
+			const enabledCategories: AutofillCategories = {
+				...DEFAULT_AUTOFILL_CATEGORIES,
+				...settings.autofillCategories,
+				...message.enabledCategories,
+			};
+
 			let resumeFile: ResumeFilePayload | null = null;
 			let coverLetterFile: ResumeFilePayload | null = null;
 			const warnings: string[] = [];
 			const targetVariant =
 				profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
-			const shouldLoadResume = preScan.hasFileInput || Boolean(targetVariant?.blobKey);
+			const shouldLoadResume =
+				enabledCategories.documents && (preScan.hasFileInput || Boolean(targetVariant?.blobKey));
 			const shouldLoadCoverLetter =
-				preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey);
+				enabledCategories.documents &&
+				(preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey));
 			if (shouldLoadResume || shouldLoadCoverLetter) {
 				try {
 					const [fileRes, coverRes] = (await Promise.all([
@@ -1225,6 +1205,7 @@ export function initContentScript(): void {
 				coverLetterFile,
 				overwriteExisting: message.overwriteExisting,
 				ignoreGate: Boolean(message.ignoreGate),
+				enabledCategories,
 				signal: controller.signal,
 				frameId,
 				applyHighlights: true,
@@ -1343,6 +1324,19 @@ export function initContentScript(): void {
 				postSignature,
 			});
 
+			const skippedByCategoryKeys = new Set<string>();
+			for (const outcome of result.outcomes) {
+				if (outcome.status === "skipped" && outcome.source === "none") {
+					skippedByCategoryKeys.add(outcome.fieldId);
+					if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
+				}
+			}
+			const missingFieldsForComplete = attention.missingRequiredFields.filter(
+				(field) =>
+					!skippedByCategoryKeys.has(field.fieldId) &&
+					(!field.selector || !skippedByCategoryKeys.has(field.selector)),
+			);
+
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
@@ -1350,7 +1344,7 @@ export function initContentScript(): void {
 				frameId,
 				filledCount: result.filledCount,
 				totalCount: result.totalCount,
-				missingFields: attention.missingRequiredFields,
+				missingFields: missingFieldsForComplete,
 				outcomes: result.outcomes,
 				matchedDictionaryEntryIds: result.matchedDictionaryEntryIds,
 				summary: postScan,
@@ -1619,19 +1613,14 @@ export function initContentScript(): void {
 					let selector = attachMsg.selector || targetField?.selector;
 					let el = queryFileInput(selector) ?? queryFileInput(targetField?.selector);
 
-					const targetSectionRe = isCoverTarget ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i;
-					const otherSectionRe = isCoverTarget ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i;
-
 					if (
 						!el &&
-						(await clearScopedAttachmentChip({
-							doc: document,
-							targetSectionRe,
-							otherSectionRe,
-							boundaryTags: ["form", "body", "html", "main"],
-							settleMs: 250,
-						}))
+						clearScopedAttachmentChip(document, {
+							targetSectionRe: isCoverTarget ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i,
+							otherSectionRe: isCoverTarget ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i,
+						})
 					) {
+						await new Promise((resolve) => setTimeout(resolve, 250));
 						buildEnrichedScan(currentFrameId);
 						targetField = resolveTargetField();
 						selector = targetField?.selector || attachMsg.selector;

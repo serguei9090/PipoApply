@@ -3,6 +3,7 @@ import {
 	AiProviderIdSchema,
 	ApplicationStatusSchema,
 	AtsPlatformSchema,
+	AutofillCategoriesSchema,
 	DetectedFieldSchema,
 	DictionaryEntrySchema,
 	DictionaryFieldTypeSchema,
@@ -34,6 +35,7 @@ export const FillFrameMessageSchema = z.object({
 	variantId: z.string().nullable().default(null),
 	overwriteExisting: z.boolean().default(false),
 	ignoreGate: z.boolean().optional(),
+	enabledCategories: AutofillCategoriesSchema.partial().optional(),
 });
 
 export const FillProgressMessageSchema = z.object({

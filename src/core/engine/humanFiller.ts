@@ -1,12 +1,15 @@
-import type {
-	AttentionReason,
-	CandidateProfile,
-	DetectedField,
-	DictionaryEntry,
-	FieldKind,
-	FillSource,
-	FrameScanSummary,
-	MatchTier,
+import {
+	type AttentionReason,
+	type AutofillCategories,
+	type AutofillCategoryKey,
+	type CandidateProfile,
+	DEFAULT_AUTOFILL_CATEGORIES,
+	type DetectedField,
+	type DictionaryEntry,
+	type FieldKind,
+	type FillSource,
+	type FrameScanSummary,
+	type MatchTier,
 } from "../schema";
 import { validateCanonicalKeyForField } from "./adapters/adapterUtils";
 import type { CanonicalFieldKey, DateSegment } from "./adapters/types";
@@ -25,6 +28,9 @@ import {
 } from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
+	clearScopedAttachmentChip,
+	findElementByIdInRoot,
+	findLabelForInRoot,
 	getWindow,
 	isElementVisible,
 	queryDeepSelector,
@@ -85,6 +91,7 @@ export interface FillFormOptions {
 	coverLetterFile?: ResumeFilePayload | null;
 	overwriteExisting?: boolean;
 	ignoreGate?: boolean;
+	enabledCategories?: Partial<AutofillCategories>;
 	delayRangeMs?: [number, number];
 	comboboxTimeoutMs?: number;
 	repeaterTimeoutMs?: number;
@@ -262,91 +269,6 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
-export interface ClearScopedAttachmentChipOptions {
-	doc: Document;
-	targetSectionRe: RegExp;
-	otherSectionRe?: RegExp;
-	boundaryTags?: readonly string[];
-	skipIfFileName?: string;
-	settleMs?: number;
-	signal?: AbortSignal;
-}
-
-const ATTACHMENT_CHIP_FILENAME_RE = /\.(pdf|docx?|txt|rtf)$/i;
-const ATTACHMENT_NON_REMOVE_LABEL_RE = /attach|upload|google drive|dropbox|enter manually|choose/;
-const ATTACHMENT_REMOVE_LABEL_RE = /remove|delete|clear|close/;
-
-export async function clearScopedAttachmentChip(
-	options: ClearScopedAttachmentChipOptions,
-): Promise<boolean> {
-	const {
-		doc,
-		targetSectionRe,
-		otherSectionRe,
-		boundaryTags,
-		skipIfFileName,
-		settleMs = 0,
-		signal,
-	} = options;
-
-	if (signal?.aborted) {
-		return false;
-	}
-
-	const targetName = skipIfFileName?.trim().toLowerCase() ?? "";
-	const boundaryTagSet =
-		boundaryTags && boundaryTags.length > 0
-			? new Set(boundaryTags.map((tag) => tag.toLowerCase()))
-			: null;
-
-	const candidates = Array.from(doc.querySelectorAll<HTMLElement>("span, p, div, a, li"));
-	for (const node of candidates) {
-		if (node.children.length > 2) continue;
-		const ownText = (node.textContent ?? "").trim();
-		if (!ownText || ownText.length > 140) continue;
-		if (!ATTACHMENT_CHIP_FILENAME_RE.test(ownText)) continue;
-		if (targetName && ownText.toLowerCase().includes(targetName)) return false;
-
-		let ancestor: HTMLElement | null = node.parentElement;
-		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
-			const tag = ancestor.tagName?.toLowerCase();
-			if (boundaryTagSet && tag && boundaryTagSet.has(tag)) {
-				break;
-			}
-			const ctxText = (ancestor.textContent ?? "").toLowerCase();
-			if (otherSectionRe?.test(ctxText)) {
-				break;
-			}
-			if (targetSectionRe.test(ctxText)) {
-				const buttons = Array.from(
-					ancestor.querySelectorAll<HTMLElement>('button, [role="button"]'),
-				);
-				const removeBtn = buttons.find((btn) => {
-					const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`
-						.trim()
-						.toLowerCase();
-					if (ATTACHMENT_NON_REMOVE_LABEL_RE.test(label)) {
-						return false;
-					}
-					return (
-						label === "" || label === "×" || label === "x" || ATTACHMENT_REMOVE_LABEL_RE.test(label)
-					);
-				});
-				if (removeBtn) {
-					removeBtn.click();
-					if (settleMs > 0) {
-						await sleep(settleMs, signal);
-					}
-					return true;
-				}
-			}
-			ancestor = ancestor.parentElement;
-		}
-	}
-
-	return false;
-}
-
 export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
@@ -450,6 +372,70 @@ function isWorkdayMultiselectControl(el: Element): boolean {
 		el.getAttribute("data-automation-id")?.toLowerCase() === "multiselectinputcontainer" ||
 		Boolean(el.closest('[data-automation-id="multiselectInputContainer"]'))
 	);
+}
+
+const CANONICAL_FIELD_CATEGORY: Readonly<Record<CanonicalFieldKey, AutofillCategoryKey>> = {
+	firstName: "contactPersonal",
+	lastName: "contactPersonal",
+	preferredName: "contactPersonal",
+	fullName: "contactPersonal",
+	email: "contactPersonal",
+	phone: "contactPersonal",
+	phoneCountryCode: "contactPersonal",
+	pronouns: "contactPersonal",
+	streetAddress: "contactPersonal",
+	location: "contactPersonal",
+	city: "contactPersonal",
+	state: "contactPersonal",
+	country: "contactPersonal",
+	postalCode: "contactPersonal",
+	linkedinUrl: "contactPersonal",
+	githubUrl: "contactPersonal",
+	portfolioUrl: "contactPersonal",
+	websiteUrl: "contactPersonal",
+	authorizedInUS: "workAuthEeo",
+	authorizedWithoutSponsorship: "workAuthEeo",
+	requiresSponsorship: "workAuthEeo",
+	visaStatus: "workAuthEeo",
+	willingToRelocate: "workAuthEeo",
+	remotePreference: "workAuthEeo",
+	noticePeriod: "workAuthEeo",
+	salaryExpectation: "workAuthEeo",
+	referralSource: "workAuthEeo",
+	underNonCompete: "workAuthEeo",
+	previouslyEmployed: "workAuthEeo",
+	referredBy: "workAuthEeo",
+	currentCompany: "experienceEducation",
+	currentTitle: "experienceEducation",
+	experienceLocation: "experienceEducation",
+	experienceStartDate: "experienceEducation",
+	experienceEndDate: "experienceEducation",
+	experienceCurrent: "experienceEducation",
+	experienceDescription: "experienceEducation",
+	school: "experienceEducation",
+	degree: "experienceEducation",
+	fieldOfStudy: "experienceEducation",
+	educationStartDate: "experienceEducation",
+	educationEndDate: "experienceEducation",
+	gpa: "experienceEducation",
+	skills: "experienceEducation",
+	gender: "workAuthEeo",
+	hispanicLatino: "workAuthEeo",
+	raceEthnicity: "workAuthEeo",
+	veteranStatus: "workAuthEeo",
+	disabilityStatus: "workAuthEeo",
+	sexualOrientation: "workAuthEeo",
+	resumeFile: "documents",
+};
+
+export function getCanonicalFieldCategory(
+	canonicalKey: CanonicalFieldKey,
+	entryIndex?: number | null,
+): AutofillCategoryKey {
+	if (canonicalKey === "location" && typeof entryIndex === "number") {
+		return "experienceEducation";
+	}
+	return CANONICAL_FIELD_CATEGORY[canonicalKey];
 }
 
 export function resolveProfileValue(
@@ -756,10 +742,85 @@ export function formatDateForField(
 	return resolveNonEmptyString(raw);
 }
 
+const EXPLICIT_TRUE_RE = /^(true|yes|1|checked|agree)$/i;
 const EXPLICIT_FALSE_RE = /^(false|no|0)$/i;
 
+export function parseExplicitBoolean(value: string): boolean | null {
+	const trimmed = value.trim();
+	if (EXPLICIT_TRUE_RE.test(trimmed)) return true;
+	if (EXPLICIT_FALSE_RE.test(trimmed)) return false;
+	return null;
+}
+
 export function parseBooleanString(value: string): boolean {
-	return /^(true|yes|1|checked|agree)$/i.test(value.trim());
+	return parseExplicitBoolean(value) === true;
+}
+
+export interface CheckboxFillResult {
+	verified: boolean;
+	resolvedIntent: boolean | null;
+	isYesNoGroup: boolean;
+}
+
+function matchesCheckboxText(candidate: string | null | undefined, target: string): boolean {
+	if (!candidate) return false;
+	const trimmedTarget = target.trim();
+	if (!trimmedTarget) return false;
+	const normTarget = normalizeLabel(trimmedTarget);
+	const targetLower = trimmedTarget.toLowerCase();
+	return (
+		(normTarget !== "" && normalizeLabel(candidate) === normTarget) ||
+		candidate.trim().toLowerCase() === targetLower
+	);
+}
+
+function getAccessibleLabelCandidates(doc: Document | null, el: Element): string[] {
+	const candidates: string[] = [];
+	const ariaLabel = el.getAttribute("aria-label")?.trim();
+	if (ariaLabel) candidates.push(ariaLabel);
+
+	const labelledBy = el.getAttribute("aria-labelledby");
+	if (labelledBy && doc) {
+		const texts = labelledBy
+			.split(/\s+/)
+			.map((refId) =>
+				refId ? (findElementByIdInRoot(el, refId, doc)?.textContent?.trim() ?? "") : "",
+			)
+			.filter(Boolean);
+		if (texts.length > 0) candidates.push(texts.join(" "));
+	}
+
+	const id = el.getAttribute("id");
+	if (id && doc) {
+		const labelFor = findLabelForInRoot(el, id, doc)?.textContent?.trim();
+		if (labelFor) candidates.push(labelFor);
+	}
+
+	const wrappingLabel = el.closest("label")?.textContent?.trim();
+	if (wrappingLabel) candidates.push(wrappingLabel);
+
+	return candidates;
+}
+
+function resolveNativeCheckboxIntent(
+	checkbox: HTMLInputElement,
+	targetValue: string,
+	options?: { doc?: Document; matchLabelOrValue?: boolean },
+): boolean | null {
+	const trimmed = targetValue.trim();
+	const explicit = parseExplicitBoolean(trimmed);
+	if (explicit !== null) return explicit;
+	const matchLabelOrValue = options?.matchLabelOrValue ?? true;
+	if (!matchLabelOrValue || !trimmed) return null;
+	const doc = options?.doc ?? checkbox.ownerDocument;
+	const labelText = getInputLabelText(doc, checkbox);
+	if (matchesCheckboxText(labelText, trimmed) || matchesCheckboxText(checkbox.value, trimmed)) {
+		return true;
+	}
+	for (const candidate of getAccessibleLabelCandidates(doc, checkbox)) {
+		if (matchesCheckboxText(candidate, trimmed)) return true;
+	}
+	return null;
 }
 
 export function setCheckboxOption(
@@ -767,22 +828,88 @@ export function setCheckboxOption(
 	targetValue: string,
 	options?: { doc?: Document; matchLabelOrValue?: boolean },
 ): boolean {
-	const trimmed = targetValue.trim();
-	let shouldCheck = parseBooleanString(trimmed);
-	if (!shouldCheck && !EXPLICIT_FALSE_RE.test(trimmed) && options?.matchLabelOrValue) {
-		if (!trimmed) return false;
-		const labelText = getInputLabelText(options.doc ?? checkbox.ownerDocument, checkbox);
-		const normTarget = normalizeLabel(trimmed);
-		const targetLower = trimmed.toLowerCase();
-		const matches = (candidate: string): boolean =>
-			(normTarget !== "" && normalizeLabel(candidate) === normTarget) ||
-			candidate.trim().toLowerCase() === targetLower;
-		if (!matches(labelText) && !matches(checkbox.value)) return false;
-		shouldCheck = true;
-	}
+	const shouldCheck = resolveNativeCheckboxIntent(checkbox, targetValue, options);
+	if (shouldCheck === null) return false;
 	if (checkbox.checked !== shouldCheck) checkbox.click();
 	if (checkbox.checked !== shouldCheck) setCheckboxValue(checkbox, shouldCheck);
 	return checkbox.checked === shouldCheck;
+}
+
+export function fillCheckboxControl(
+	el: Element,
+	targetValue: string,
+	options?: { doc?: Document; matchLabelOrValue?: boolean },
+): CheckboxFillResult {
+	const doc = options?.doc ?? el.ownerDocument;
+	const matchLabelOrValue = options?.matchLabelOrValue ?? true;
+	const trimmed = targetValue.trim();
+	const explicit = parseExplicitBoolean(trimmed);
+
+	if (el.getAttribute("role")?.toLowerCase() === "checkbox") {
+		let shouldCheck: boolean | null = explicit;
+		if (shouldCheck === null && matchLabelOrValue && trimmed) {
+			const candidates = getAccessibleLabelCandidates(doc, el);
+			const textContent = el.textContent?.trim();
+			if (textContent) candidates.push(textContent);
+			if (candidates.some((candidate) => matchesCheckboxText(candidate, trimmed))) {
+				shouldCheck = true;
+			}
+		}
+		if (shouldCheck === null) {
+			return { verified: false, resolvedIntent: null, isYesNoGroup: false };
+		}
+		const isChecked = el.getAttribute("aria-checked") === "true";
+		if (isChecked !== shouldCheck) {
+			(el as HTMLElement).click();
+		}
+		const verified = (el.getAttribute("aria-checked") === "true") === shouldCheck;
+		return { verified, resolvedIntent: verified ? shouldCheck : null, isYesNoGroup: false };
+	}
+
+	const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
+	if (yesnoGroup) {
+		if (explicit === null) {
+			return { verified: false, resolvedIntent: null, isYesNoGroup: true };
+		}
+		const targetOption = explicit ? "yes" : "no";
+		const yesnoBtn =
+			yesnoGroup.querySelector<HTMLElement>(`button[data-option="${targetOption}"]`) ??
+			Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
+				(b) => normalizeLabel(b.textContent ?? "") === targetOption,
+			) ??
+			null;
+		if (!yesnoBtn) {
+			return { verified: false, resolvedIntent: null, isYesNoGroup: true };
+		}
+		yesnoBtn.click();
+		const isNativeCheckbox =
+			el.tagName.toLowerCase() === "input" &&
+			(el.getAttribute("type") ?? "").toLowerCase() === "checkbox";
+		const verified =
+			yesnoBtn.getAttribute("aria-pressed") === "true" ||
+			(isNativeCheckbox && (el as HTMLInputElement).checked === explicit);
+		return { verified, resolvedIntent: verified ? explicit : null, isYesNoGroup: true };
+	}
+
+	if (
+		el.tagName.toLowerCase() === "input" &&
+		(el.getAttribute("type") ?? "").toLowerCase() === "checkbox"
+	) {
+		const checkbox = el as HTMLInputElement;
+		const shouldCheck = resolveNativeCheckboxIntent(checkbox, targetValue, {
+			doc: doc ?? undefined,
+			matchLabelOrValue,
+		});
+		if (shouldCheck === null) {
+			return { verified: false, resolvedIntent: null, isYesNoGroup: false };
+		}
+		if (checkbox.checked !== shouldCheck) checkbox.click();
+		if (checkbox.checked !== shouldCheck) setCheckboxValue(checkbox, shouldCheck);
+		const verified = checkbox.checked === shouldCheck;
+		return { verified, resolvedIntent: verified ? shouldCheck : null, isYesNoGroup: false };
+	}
+
+	return { verified: false, resolvedIntent: null, isYesNoGroup: false };
 }
 
 export function sanitizeNumericValue(raw: string): string {
@@ -1026,7 +1153,9 @@ export function valuesMatchAfterFill(
 	if (expCollapsed.toLowerCase() === actCollapsed.toLowerCase()) return true;
 
 	if (kind === "checkbox") {
-		return parseBooleanString(exp) === parseBooleanString(act);
+		const expBool = parseExplicitBoolean(exp);
+		const actBool = parseExplicitBoolean(act);
+		return expBool !== null && actBool !== null && expBool === actBool;
 	}
 
 	if (kind === "number") {
@@ -1239,6 +1368,7 @@ export async function fillForm(
 		coverLetterFile = null,
 		overwriteExisting = false,
 		ignoreGate = false,
+		enabledCategories,
 		delayRangeMs = [60, 140],
 		comboboxTimeoutMs = 1500,
 		signal,
@@ -1249,27 +1379,35 @@ export async function fillForm(
 		onProgress,
 	} = options;
 
+	const effectiveCategories: AutofillCategories = {
+		...DEFAULT_AUTOFILL_CATEGORIES,
+		...enabledCategories,
+	};
+
 	if (applyHighlights) {
 		clearFieldHighlights(doc);
 	}
 
 	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
-	// locate the attached filename text directly (class-name-agnostic) and click its nearby remove button.
-	const removedExistingAttachment = resumeFile?.fileName
-		? await clearScopedAttachmentChip({
-				doc,
-				targetSectionRe: /\bresume\b|\bcv\b/i,
-				skipIfFileName: resumeFile.fileName,
-				settleMs: 250,
-				signal,
-			})
-		: false;
+	// only clear the existing chip when overwriting existing values, using the shared Shadow-DOM-aware helper.
+	let removedExistingAttachment = false;
+	if (effectiveCategories.documents && overwriteExisting && resumeFile?.fileName) {
+		const cleared = clearScopedAttachmentChip(doc, {
+			targetSectionRe: /\bresume\b|\bcv\b/i,
+			otherSectionRe: /\bcover\s*letter\b/i,
+			skipIfMatchesFileName: resumeFile.fileName,
+		});
+		if (cleared) {
+			await sleep(250, signal);
+			removedExistingAttachment = true;
+		}
+	}
 
 	let summary =
 		initialSummary && !removedExistingAttachment ? initialSummary : distillDom(doc, url, frameId);
 	const adapter = detectAdapter(url, doc);
 
-	if (adapter.platform === "workday") {
+	if (adapter.platform === "workday" && effectiveCategories.experienceEducation) {
 		const repeaterTimeoutMs = options.repeaterTimeoutMs ?? DEFAULT_REPEATER_TIMEOUT_MS;
 		const didExpand = await expandWorkdayRepeaters(doc, profile, repeaterTimeoutMs, signal);
 		if (signal?.aborted) {
@@ -1293,9 +1431,11 @@ export async function fillForm(
 
 	const outcomes: FieldFillOutcome[] = [];
 	const missingFields: DetectedField[] = [];
+	const skippedByCategoryFieldIds = new Set<string>();
 	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
 	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
+	const checkboxIntentByFieldId = new Map<string, boolean>();
 	const dateSegmentFieldIds = new Set<string>();
 	const auditMetaByFieldId = new Map<string, ValueMatchOptions>();
 	const multiselectAuditByFieldId = new Map<
@@ -1456,6 +1596,18 @@ export async function fillForm(
 
 			// 1. File input handling (Resume PDF & paired Cover Letter — smart swap on variant change)
 			if (field.kind === "file") {
+				if (!effectiveCategories.documents) {
+					skippedByCategoryFieldIds.add(field.fieldId);
+					outcomes.push({
+						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
+						label: field.label,
+						status: "skipped",
+						source: "none",
+					});
+					completed += 1;
+					continue;
+				}
 				const canonicalKey = adapter.resolveCanonicalKey(field);
 				const isCoverLetter = field.normalizedLabel.includes("cover letter");
 				const targetPayload =
@@ -1517,32 +1669,69 @@ export async function fillForm(
 			);
 			const repeaterIndex = adapter.resolveRepeaterIndex?.(field, el) ?? null;
 			const resolvedCanonicalKey: CanonicalFieldKey | null = canonicalKey;
+			const canonicalCategory = canonicalKey
+				? getCanonicalFieldCategory(canonicalKey, repeaterIndex)
+				: null;
+
+			if (
+				(canonicalCategory && !effectiveCategories[canonicalCategory]) ||
+				(field.isEeo && !effectiveCategories.workAuthEeo)
+			) {
+				skippedByCategoryFieldIds.add(field.fieldId);
+				outcomes.push({
+					fieldId: field.fieldId,
+					...(field.selector ? { selector: field.selector } : {}),
+					label: field.label,
+					status: "skipped",
+					source: "none",
+				});
+				completed += 1;
+				continue;
+			}
 
 			const dictMatch =
 				repeaterIndex === null
 					? matchDictionaryEntryWithIndex(field, dictionaryIndex, adapter, el)
 					: null;
-			if (dictMatch) {
+			if (dictMatch && effectiveCategories.customQa) {
 				valueToApply = dictMatch.entry.answerValue;
 				source = "dictionary";
 				matchTier = dictMatch.tier;
 				matchConfidence = dictMatch.confidence;
 				needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
 				matchedDictionaryEntryId = dictMatch.entry.id;
-			} else if (canonicalKey) {
-				let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
-				if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
-					dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
-					if (dateSegment) {
-						dateSegmentFieldIds.add(field.fieldId);
+			} else {
+				if (canonicalKey) {
+					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
+					if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
+						dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
+						if (dateSegment) {
+							dateSegmentFieldIds.add(field.fieldId);
+						}
+						profileVal = formatDateForField(profileVal, dateSegment, field.kind);
 					}
-					profileVal = formatDateForField(profileVal, dateSegment, field.kind);
+					if (profileVal !== null) {
+						valueToApply = profileVal;
+						source = "profile";
+						matchConfidence = 1.0;
+						needsReview = false;
+					}
 				}
-				if (profileVal !== null) {
-					valueToApply = profileVal;
-					source = "profile";
-					matchConfidence = 1.0;
-					needsReview = false;
+				if (
+					(valueToApply === null || valueToApply === "") &&
+					dictMatch &&
+					!effectiveCategories.customQa
+				) {
+					skippedByCategoryFieldIds.add(field.fieldId);
+					outcomes.push({
+						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
+						label: field.label,
+						status: "skipped",
+						source: "none",
+					});
+					completed += 1;
+					continue;
 				}
 			}
 
@@ -1762,35 +1951,16 @@ export async function fillForm(
 					recordNeedsManualOutcome(field);
 				}
 			} else if (field.kind === "checkbox") {
-				const boolVal = parseBooleanString(valueToApply);
-				const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
-				const yesnoBtn =
-					yesnoGroup?.querySelector<HTMLElement>(
-						`button[data-option="${boolVal ? "yes" : "no"}"]`,
-					) ??
-					(yesnoGroup
-						? (Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
-								(b) => normalizeLabel(b.textContent ?? "") === (boolVal ? "yes" : "no"),
-							) ?? null)
-						: null);
-				let verified = false;
-				if (yesnoBtn) {
+				const checkboxResult = fillCheckboxControl(el, valueToApply, {
+					doc,
+					matchLabelOrValue: true,
+				});
+				if (checkboxResult.isYesNoGroup) {
 					yesnoFieldIds.add(field.fieldId);
-					yesnoBtn.click();
-					verified =
-						yesnoBtn.getAttribute("aria-pressed") === "true" ||
-						(el as HTMLInputElement).checked === boolVal;
-				} else if (el.getAttribute("role") === "checkbox") {
-					const isChecked = el.getAttribute("aria-checked") === "true";
-					if (isChecked !== boolVal) {
-						(el as HTMLElement).click();
-					}
-					verified = (el.getAttribute("aria-checked") === "true") === boolVal;
-				} else {
-					verified = setCheckboxOption(el as HTMLInputElement, valueToApply);
 				}
 
-				if (verified) {
+				if (checkboxResult.verified && checkboxResult.resolvedIntent !== null) {
+					checkboxIntentByFieldId.set(field.fieldId, checkboxResult.resolvedIntent);
 					recordFilledOutcome(valueToApply);
 				} else {
 					recordNeedsManualOutcome(field);
@@ -1934,12 +2104,13 @@ export async function fillForm(
 			continue;
 		}
 
+		const resolvedCheckboxIntent = checkboxIntentByFieldId.get(origField.fieldId);
+
 		// Native / ARIA checkboxes intentionally set to false read back as empty in distillDom.
 		const isIntentionallyUncheckedCheckbox =
 			origField.kind === "checkbox" &&
 			!yesnoFieldIds.has(origField.fieldId) &&
-			outcome.valueApplied !== undefined &&
-			!parseBooleanString(outcome.valueApplied);
+			resolvedCheckboxIntent === false;
 
 		if (isIntentionallyUncheckedCheckbox) {
 			if (postField.filled) {
@@ -1981,10 +2152,14 @@ export async function fillForm(
 		const auditKind: FieldKind = dateSegmentFieldIds.has(origField.fieldId)
 			? "number"
 			: origField.kind;
+		const auditExpectedValue =
+			origField.kind === "checkbox" && resolvedCheckboxIntent !== undefined
+				? String(resolvedCheckboxIntent)
+				: outcome.valueApplied;
 		const auditMeta = auditMetaByFieldId.get(origField.fieldId);
 		const valueMismatch =
-			outcome.valueApplied !== undefined &&
-			!valuesMatchAfterFill(outcome.valueApplied, postField.currentValue, auditKind, auditMeta);
+			auditExpectedValue !== undefined &&
+			!valuesMatchAfterFill(auditExpectedValue, postField.currentValue, auditKind, auditMeta);
 
 		if (!postField.filled || valueMismatch) {
 			downgradeOutcome(outcome);
@@ -1994,9 +2169,22 @@ export async function fillForm(
 		}
 	}
 
+	const skippedByCategoryPostFieldIds = new Set<string>();
+	for (const fieldId of skippedByCategoryFieldIds) {
+		const origField = fieldById.get(fieldId);
+		if (!origField) continue;
+		const postField = findMatchingPostField(origField, postScan.fields);
+		if (postField) {
+			skippedByCategoryPostFieldIds.add(postField.fieldId);
+		}
+	}
+
 	const auditedFilledCount = outcomes.filter((o) => o.status === "filled").length;
 	const auditedMissingFields = postScan.fields.filter(
-		(f) => f.required && (!f.filled || downgradedRequiredFieldIds.has(f.fieldId)),
+		(f) =>
+			f.required &&
+			!skippedByCategoryPostFieldIds.has(f.fieldId) &&
+			(!f.filled || downgradedRequiredFieldIds.has(f.fieldId)),
 	);
 	const auditedFilledSelectors = outcomes
 		.filter((o) => o.status === "filled" && !o.needsReview)
