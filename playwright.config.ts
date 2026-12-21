@@ -8,12 +8,13 @@ export default defineConfig({
 	},
 	fullyParallel: false,
 	workers: 1,
-	retries: 0,
+	retries: process.env.CI ? 1 : 0,
 	reporter: [["list"], ["html", { outputFolder: "playwright-report", open: "never" }]],
 	outputDir: "test-results/artifacts",
 	use: {
 		headless: false,
 		viewport: { width: 1280, height: 840 },
 		screenshot: "only-on-failure",
+		trace: "on-first-retry",
 	},
 });

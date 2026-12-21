@@ -1,9 +1,54 @@
+import type { CandidateProfile } from "../schema";
 import { type LocalStore, localStore } from "../storage";
 
 export interface InstallHandlerDeps {
 	store?: LocalStore;
 	openTab?: (url: string) => Promise<unknown> | unknown;
 	getUrl?: (path: string) => string;
+}
+
+function hasNonEmptyString(values: Record<string, unknown>): boolean {
+	return Object.values(values).some(
+		(value) => typeof value === "string" && value.trim().length > 0,
+	);
+}
+
+function hasPopulatedProfile(profile: CandidateProfile): boolean {
+	if (profile.onboardingCompleted) {
+		return true;
+	}
+	if (
+		profile.variants.length > 0 ||
+		profile.experience.length > 0 ||
+		profile.education.length > 0 ||
+		profile.skills.length > 0
+	) {
+		return true;
+	}
+	if (hasNonEmptyString(profile.personal) || hasNonEmptyString(profile.eeo)) {
+		return true;
+	}
+	if (
+		profile.workAuthorization.authorizedInUS !== null ||
+		profile.workAuthorization.requiresSponsorship !== null ||
+		profile.workAuthorization.willingToRelocate !== null ||
+		profile.workAuthorization.authorizedCountries.length > 0 ||
+		profile.workAuthorization.visaStatus.trim().length > 0 ||
+		profile.workAuthorization.noticePeriod.trim().length > 0 ||
+		profile.workAuthorization.salaryExpectation.trim().length > 0
+	) {
+		return true;
+	}
+	if (
+		profile.applicationDefaults.referralSource.trim().length > 0 ||
+		profile.applicationDefaults.salaryExpectation.trim().length > 0 ||
+		profile.applicationDefaults.referredBy.trim().length > 0 ||
+		profile.applicationDefaults.underNonCompete !== null ||
+		profile.applicationDefaults.previouslyEmployed !== null
+	) {
+		return true;
+	}
+	return false;
 }
 
 export async function handleExtensionInstalled(
@@ -14,12 +59,12 @@ export async function handleExtensionInstalled(
 
 	if (details.reason === "install") {
 		const profile = await store.getProfile();
-		if (profile.onboardingCompleted !== false) {
-			await store.setProfile({ ...profile, onboardingCompleted: false });
-		} else {
-			// Persist initial profile record explicitly so onboardingCompleted: false is stored.
-			await store.setProfile({ ...profile, onboardingCompleted: false });
+		if (hasPopulatedProfile(profile)) {
+			return { openedOnboarding: false };
 		}
+
+		// Persist initial profile record explicitly so onboardingCompleted: false is stored.
+		await store.setProfile({ ...profile, onboardingCompleted: false });
 
 		const getUrl =
 			deps.getUrl ??
