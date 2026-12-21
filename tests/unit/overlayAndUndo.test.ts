@@ -516,6 +516,7 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 		});
 
 		await act(async () => {
+			overlay.setAiConfigured(true);
 			overlay.setVariants(
 				[
 					{ id: "v1", name: "SWE Resume" },
@@ -656,7 +657,9 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 		`);
 		overlaySecurityCleanup = cleanup;
 
-		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: true }));
+		await localStore.setSettings(
+			ExtensionSettingsSchema.parse({ showOverlay: true, aiProvider: "ollama" }),
+		);
 		(globalThis as { chrome?: unknown }).chrome = {
 			runtime: {
 				id: "test-extension-id",
