@@ -1,11 +1,14 @@
-import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
+import { parseAtsUrl } from "../../ats";
 import {
 	type DeepDomScanContext,
 	createDeepDomScanContext,
-	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
-import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
+import {
+	getDefaultCanonicalAliases,
+	matchesAtsPlatform,
+	validateCanonicalKeyForField,
+} from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -37,18 +40,14 @@ const GREENHOUSE_ID_MAP: Record<string, CanonicalFieldKey> = {
 	job_application_disability_status: "disabilityStatus",
 };
 
+const GREENHOUSE_DOM_SELECTOR =
+	'#application_form, #grnhse_app, form[action*="greenhouse.io"], [data-source="greenhouse"]';
+
 export const greenhouseAdapter: AtsAdapter = {
 	platform: "greenhouse",
 
 	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
-		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		const selector =
-			'#application_form, #grnhse_app, form[action*="greenhouse.io"], [data-source="greenhouse"]';
-		return Boolean(
-			scanContext
-				? querySelectorInRoots(scanContext.roots, selector)
-				: queryDeepSelector(doc, selector),
-		);
+		return matchesAtsPlatform(this.platform, GREENHOUSE_DOM_SELECTOR, url, doc, scanContext);
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
