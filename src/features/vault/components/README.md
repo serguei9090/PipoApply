@@ -4,14 +4,14 @@
 Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, optionally enhancing extraction via the configured AI provider, reviewing and selectively applying Master Profile diffs, attaching paired cover letters, and managing stored resume variants.
 
 ## Interface
-- `ResumeVaultView.tsx:ResumeVaultView` — main vault view orchestrating file upload, local/AI parsing, diff prompt/review flow, active variant switching, preview modal (PDF iframe or text fallback), file download, inline rename, confirmed in-place file replacement, paired cover letter attachment/removal (`cover-${variantId}` in `blobVault`), and confirmed deletion.
+- `ResumeVaultView.tsx:ResumeVaultView` — main vault view orchestrating file upload, local/AI parsing, diff prompt/review flow, active variant switching, preview modal (PDF iframe or text fallback), file download, inline rename, confirmed in-place file replacement (with per-card busy state), paired cover letter attachment and confirmed removal (`cover-${variantId}` in `blobVault`), and confirmed deletion.
 - `ResumeVaultView.tsx:ResumeVaultViewProps` — props contract (`profile`, optional `settings`, `onProfileChange`).
-- `ResumeUploadDropzone.tsx:ResumeUploadDropzone` — drag-and-drop and file-picker dropzone for `.pdf`, `.docx`, and `.md` resumes with optional AI enhancement checkbox.
+- `ResumeUploadDropzone.tsx:ResumeUploadDropzone` — drag-and-drop and file-picker dropzone for `.pdf`, `.docx`, and `.md` resumes with optional AI enhancement checkbox; ignores concurrent drops while `loading` is true.
 - `ResumeUploadDropzone.tsx:ResumeUploadDropzoneProps` — props contract (`loading?`, `aiConfigured?`, `enhanceWithAi?`, `onEnhanceWithAiChange?`, `onFileSelected`).
-- `VariantCard.tsx:VariantCard`, `VariantCard.tsx:getAttachmentBadgeLabel` — card displaying a `ResumeVariant` (click-to-preview name, inline rename editor with keyboard focus management, active badge, format-accurate attachment badge for PDF/DOCX/Markdown, file size, up to 8 skill badges, Preview, Download, Rename, Replace File, Set Active, and Delete actions, plus optional paired cover letter attachment, Replace Cover Letter, and removal controls).
-- `VariantCard.tsx:VariantCardProps` — props contract (`variant`, `isActive`, `onSetActive`, `onDelete`, `onPreview?`, `onDownload?`, `onRename?`, `onReplaceFile?`, `onAttachCoverLetter?`, `onRemoveCoverLetter?`).
+- `VariantCard.tsx:VariantCard`, `VariantCard.tsx:getAttachmentBadgeLabel` — card displaying a `ResumeVariant` (click-to-preview name, inline rename editor with keyboard focus management, active badge, format-accurate attachment badge for PDF/DOCX/Markdown, file size, up to 8 skill badges, Preview, Download, Rename, Replace File with per-card replacing spinner, Set Active, and Delete actions, plus optional paired cover letter attachment, Replace Cover Letter, and removal controls).
+- `VariantCard.tsx:VariantCardProps` — props contract (`variant`, `isActive`, `isReplacing?`, `onSetActive`, `onDelete`, `onPreview?`, `onDownload?`, `onRename?`, `onReplaceFile?`, `onAttachCoverLetter?`, `onRemoveCoverLetter?`).
 - `ProfileDiffModal.tsx:ProfileDiffView` — full-page diff review view for selectively applying personal info, experience, and education updates from an uploaded resume or LinkedIn export to the Master Profile.
-- `ProfileDiffModal.tsx:ProfileDiffViewProps` — props contract (`variantName`, `diff`, `onApply`, `onKeepCurrent`, optional `backLabel`, `subtitle`, `incomingLabel`, `keepCurrentLabel`).
+- `ProfileDiffModal.tsx:ProfileDiffViewProps` — props contract (`variantName`, `diff`, `onApply`, `onKeepCurrent`, optional `backLabel`, `subtitle`, `incomingLabel`, `keepCurrentLabel`, `mode`).
 
 ## Invariants
 - Only `.pdf`, `.docx`, `.md`, and `.markdown` files are accepted; unsupported, corrupt, or encrypted types show an error toast without mutating storage.

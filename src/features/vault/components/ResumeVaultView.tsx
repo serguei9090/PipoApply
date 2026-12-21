@@ -42,10 +42,14 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const [enhanceWithAi, setEnhanceWithAi] = useState(false);
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const [pendingDelete, setPendingDelete] = useState<ResumeVariant | null>(null);
+	const [pendingRemoveCoverLetter, setPendingRemoveCoverLetter] = useState<ResumeVariant | null>(
+		null,
+	);
 	const [pendingReplace, setPendingReplace] = useState<{
 		variant: ResumeVariant;
 		file: File;
 	} | null>(null);
+	const [replacingId, setReplacingId] = useState<string | null>(null);
 	const [preview, setPreview] = useState<PreviewState | null>(null);
 	const previewUrlRef = useRef<string | null>(null);
 	const previewSeqRef = useRef(0);
@@ -262,6 +266,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		const { variant: target, file } = pendingReplace;
 		setPendingReplace(null);
 		setLoading(true);
+		setReplacingId(target.id);
 		setToast(null);
 		try {
 			const parsed = await importResumeFile(file, {
@@ -326,6 +331,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			});
 		} finally {
 			setLoading(false);
+			setReplacingId(null);
 		}
 	};
 
@@ -409,16 +415,17 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		}
 	};
 
-	const handleRemoveCoverLetter = async (variantId: string) => {
+	const handleConfirmRemoveCoverLetter = async () => {
+		if (!pendingRemoveCoverLetter) return;
+		const target = pendingRemoveCoverLetter;
 		try {
-			const target = profile.variants.find((v) => v.id === variantId);
-			if (target?.coverLetterBlobKey) {
+			if (target.coverLetterBlobKey) {
 				await blobVault.delete(target.coverLetterBlobKey);
 			}
 			const nextProfile: CandidateProfile = {
 				...profile,
 				variants: profile.variants.map((v) =>
-					v.id === variantId
+					v.id === target.id
 						? {
 								...v,
 								coverLetterBlobKey: null,
@@ -437,6 +444,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				message: err instanceof Error ? err.message : "Failed to remove paired cover letter.",
 				variant: "danger",
 			});
+		} finally {
+			setPendingRemoveCoverLetter(null);
 		}
 	};
 
@@ -487,6 +496,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				<ProfileDiffView
 					variantName={pendingDiff.variantName}
 					diff={pendingDiff.diff}
+					mode={pendingDiff.action === "updated" ? "replace" : "add"}
 					onApply={(selection) => void handleApplyProfileDiff(selection)}
 					onKeepCurrent={handleKeepCurrentProfile}
 				/>
@@ -535,6 +545,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							key={variant.id}
 							variant={variant}
 							isActive={profile.activeVariantId === variant.id}
+							isReplacing={replacingId === variant.id}
 							onSetActive={(id) => void handleSetActive(id)}
 							onDelete={setPendingDelete}
 							onPreview={(v) => void handlePreviewVariant(v)}
@@ -542,7 +553,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							onRename={(id, nextName) => void handleRenameVariant(id, nextName)}
 							onReplaceFile={(v, file) => setPendingReplace({ variant: v, file })}
 							onAttachCoverLetter={(id, file) => void handleAttachCoverLetter(id, file)}
-							onRemoveCoverLetter={(id) => void handleRemoveCoverLetter(id)}
+							onRemoveCoverLetter={() => setPendingRemoveCoverLetter(variant)}
 						/>
 					))}
 				</div>
@@ -560,6 +571,15 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				confirmLabel="Delete"
 				onConfirm={() => void handleConfirmDelete()}
 				onCancel={() => setPendingDelete(null)}
+			/>
+
+			<ConfirmDialog
+				open={pendingRemoveCoverLetter !== null}
+				title="Remove Cover Letter"
+				message={`Remove "${pendingRemoveCoverLetter?.coverLetterFileName ?? ""}" from "${pendingRemoveCoverLetter?.name ?? ""}"? This cannot be undone.`}
+				confirmLabel="Remove"
+				onConfirm={() => void handleConfirmRemoveCoverLetter()}
+				onCancel={() => setPendingRemoveCoverLetter(null)}
 			/>
 
 			<ConfirmDialog
