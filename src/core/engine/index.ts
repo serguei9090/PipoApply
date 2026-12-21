@@ -165,6 +165,7 @@ export {
 	type FillProgressEvent,
 	fillForm,
 	formatDateForField,
+	getCanonicalFieldCategory,
 	type ParsedProfileDate,
 	parseBooleanString,
 	parseProfileDate,

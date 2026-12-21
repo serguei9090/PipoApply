@@ -60,6 +60,8 @@ import {
 import { type GateState, mergeGateStates } from "../core/messaging/scanHelpers";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
+	type AutofillCategories,
+	DEFAULT_AUTOFILL_CATEGORIES,
 	type DetectedField,
 	ExtensionSettingsSchema,
 	type FieldKind,
@@ -1133,14 +1135,22 @@ export function initContentScript(): void {
 				overlay.setFilling(true, preScan.fields.length);
 			}
 
+			const enabledCategories: AutofillCategories = {
+				...DEFAULT_AUTOFILL_CATEGORIES,
+				...settings.autofillCategories,
+				...message.enabledCategories,
+			};
+
 			let resumeFile: ResumeFilePayload | null = null;
 			let coverLetterFile: ResumeFilePayload | null = null;
 			const warnings: string[] = [];
 			const targetVariant =
 				profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
-			const shouldLoadResume = preScan.hasFileInput || Boolean(targetVariant?.blobKey);
+			const shouldLoadResume =
+				enabledCategories.documents && (preScan.hasFileInput || Boolean(targetVariant?.blobKey));
 			const shouldLoadCoverLetter =
-				preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey);
+				enabledCategories.documents &&
+				(preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey));
 			if (shouldLoadResume || shouldLoadCoverLetter) {
 				try {
 					const [fileRes, coverRes] = (await Promise.all([
@@ -1215,6 +1225,7 @@ export function initContentScript(): void {
 				coverLetterFile,
 				overwriteExisting: message.overwriteExisting,
 				ignoreGate: Boolean(message.ignoreGate),
+				enabledCategories,
 				signal: controller.signal,
 				frameId,
 				applyHighlights: true,
@@ -1333,6 +1344,19 @@ export function initContentScript(): void {
 				postSignature,
 			});
 
+			const skippedByCategoryKeys = new Set<string>();
+			for (const outcome of result.outcomes) {
+				if (outcome.status === "skipped" && outcome.source === "none") {
+					skippedByCategoryKeys.add(outcome.fieldId);
+					if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
+				}
+			}
+			const missingFieldsForComplete = attention.missingRequiredFields.filter(
+				(field) =>
+					!skippedByCategoryKeys.has(field.fieldId) &&
+					(!field.selector || !skippedByCategoryKeys.has(field.selector)),
+			);
+
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
@@ -1340,7 +1364,7 @@ export function initContentScript(): void {
 				frameId,
 				filledCount: result.filledCount,
 				totalCount: result.totalCount,
-				missingFields: attention.missingRequiredFields,
+				missingFields: missingFieldsForComplete,
 				outcomes: result.outcomes,
 				matchedDictionaryEntryIds: result.matchedDictionaryEntryIds,
 				summary: postScan,
