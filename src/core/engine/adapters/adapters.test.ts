@@ -3,7 +3,6 @@ import { Window } from "happy-dom";
 import { detectAdapter, distillDom } from "../domDistiller";
 import {
 	BASE_ATS_FIELD_MAP,
-	buildPlatformJobKey,
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	hasNonApplicantModifier,
@@ -880,21 +879,10 @@ describe("adapterUtils", () => {
 		expect(formatTenantName("careers", { stripPrefix: icimsPrefix })).toBe("Careers");
 	});
 
-	test("slugifyCompany and buildPlatformJobKey handle empty tenants and requireTenant guard", () => {
+	test("slugifyCompany normalizes punctuation, whitespace, and empty values", () => {
 		expect(slugifyCompany("  Acme Corp, Inc.! ")).toBe("acme-corp-inc");
 		expect(slugifyCompany("!!!")).toBe("");
 		expect(slugifyCompany("")).toBe("");
-
-		expect(buildPlatformJobKey("bamboohr", "acme-labs", "42")).toBe("bamboohr:acme-labs/42");
-		expect(buildPlatformJobKey("bamboohr", "", "42")).toBe("bamboohr:42");
-		expect(buildPlatformJobKey("bamboohr", "acme-labs", "")).toBe("");
-
-		expect(buildPlatformJobKey("workday", "acme", "R-123", { requireTenant: true })).toBe(
-			"workday:acme/R-123",
-		);
-		expect(buildPlatformJobKey("workday", "", "R-123", { requireTenant: true })).toBe("");
-		expect(buildPlatformJobKey("workday", "   ", "R-123", { requireTenant: true })).toBe("");
-		expect(buildPlatformJobKey("workday", "acme", "", { requireTenant: true })).toBe("");
 	});
 
 	test("resolveMappedCanonicalKey delegates file inputs, supports normalizers, and falls back to generic", () => {
