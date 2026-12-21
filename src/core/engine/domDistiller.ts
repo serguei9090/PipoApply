@@ -707,6 +707,105 @@ function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): st
 	return el.getAttribute("name")?.trim() ?? id ?? "";
 }
 
+const NATIVE_RADIO_WRAPPER_SELECTOR =
+	".field, .application-field, .application-question, .ashby-application-form-field-entry, .ant-form-item, fieldset, [class*='field']";
+
+const NATIVE_RADIO_LABEL_CANDIDATE_SELECTOR =
+	"legend, label, .application-label, .ant-form-item-label, [class*='question-title'], [class*='label']";
+
+function isRadioOptionLabelElement(
+	candidate: Element,
+	radioIds: ReadonlySet<string>,
+	doc: Document,
+): boolean {
+	if (candidate.querySelector('input[type="radio"]')) {
+		return true;
+	}
+
+	const forAttr = candidate.getAttribute("for");
+	if (forAttr) {
+		if (radioIds.has(forAttr)) {
+			return true;
+		}
+		const target = findElementByIdInRoot(candidate, forAttr, doc);
+		if (
+			target &&
+			target.tagName.toLowerCase() === "input" &&
+			target.getAttribute("type")?.toLowerCase() === "radio"
+		) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+function resolveNativeRadioGroupLabel(
+	el: Element,
+	radios: readonly HTMLInputElement[],
+	doc: Document,
+	_index: DomScanIndex | undefined,
+	groupName: string,
+): string {
+	const fieldsetLegend = el.closest("fieldset")?.querySelector("legend")?.textContent?.trim();
+	if (fieldsetLegend) {
+		return fieldsetLegend;
+	}
+
+	const wrappingRadioGroup = el.closest('[role="radiogroup"]');
+	if (wrappingRadioGroup) {
+		const labelledBy = wrappingRadioGroup.getAttribute("aria-labelledby");
+		if (labelledBy) {
+			const texts = labelledBy
+				.split(/\s+/)
+				.map(
+					(refId) =>
+						findElementByIdInRoot(wrappingRadioGroup, refId, doc)?.textContent?.trim() ?? "",
+				)
+				.filter(Boolean);
+			if (texts.length > 0) {
+				return texts.join(" ");
+			}
+		}
+
+		const ariaLabel = wrappingRadioGroup.getAttribute("aria-label")?.trim();
+		if (ariaLabel) {
+			return ariaLabel;
+		}
+	}
+
+	const wrapper = el.closest(NATIVE_RADIO_WRAPPER_SELECTOR);
+	if (wrapper) {
+		const radioIds = new Set<string>();
+		for (const radio of radios) {
+			const radioId = radio.getAttribute("id");
+			if (radioId) {
+				radioIds.add(radioId);
+			}
+		}
+
+		const candidates = wrapper.querySelectorAll(NATIVE_RADIO_LABEL_CANDIDATE_SELECTOR);
+		for (const candidate of Array.from(candidates)) {
+			const enclosingLabel = candidate.closest("label");
+			if (
+				isRadioOptionLabelElement(candidate, radioIds, doc) ||
+				(enclosingLabel &&
+					enclosingLabel !== candidate &&
+					isRadioOptionLabelElement(enclosingLabel, radioIds, doc))
+			) {
+				continue;
+			}
+
+			const text = candidate.textContent?.trim();
+			if (text) {
+				return text;
+			}
+		}
+	}
+
+	return groupName;
+}
+
 function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 	const tag = el.tagName.toLowerCase();
 	const role = el.getAttribute("role")?.toLowerCase();
@@ -1255,20 +1354,12 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				.filter(Boolean);
 			const currentValue = readRadioGroupValueInternal(el, doc, index);
 
-			const wrappingRadioGroup = el.closest('[role="radiogroup"]');
-			const fieldsetLegend =
-				el.closest("fieldset")?.querySelector("legend")?.textContent?.trim() ||
-				el
-					.closest(".field, .application-question, [class*='field']")
-					?.querySelector("label, [class*='label']")
-					?.textContent?.trim() ||
-				(wrappingRadioGroup ? resolveFieldLabel(wrappingRadioGroup, doc, index) : "") ||
-				groupName;
+			const groupLabel = resolveNativeRadioGroupLabel(el, radios, doc, index, groupName);
 
-			const normalizedLabel = normalizeLabel(fieldsetLegend);
+			const normalizedLabel = normalizeLabel(groupLabel);
 			const required =
 				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
-				fieldsetLegend.includes("*") ||
+				groupLabel.includes("*") ||
 				hasRequiredLabelIndicator(el, doc, index);
 
 			counter += 1;
@@ -1278,7 +1369,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				name: groupName,
 				id: el.getAttribute("id") ?? "",
 				automationId: el.getAttribute("data-automation-id") ?? "",
-				label: fieldsetLegend,
+				label: groupLabel,
 				normalizedLabel,
 				placeholder: "",
 				ariaLabel: el.getAttribute("aria-label") ?? "",
@@ -1288,7 +1379,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				options,
 				currentValue,
 				selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
-				isEeo: EEO_PATTERN.test(fieldsetLegend) || EEO_PATTERN.test(groupName),
+				isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
 				isOpenEnded: false,
 				filled: currentValue.length > 0,
 				fillSource: "none",
