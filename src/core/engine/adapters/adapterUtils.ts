@@ -1,3 +1,6 @@
+import { detectAtsPlatformFromUrl } from "../../ats";
+import type { AtsPlatform } from "../../schema";
+import { type DeepDomScanContext, queryDeepSelector, querySelectorInRoots } from "../domUtils";
 import { resolveGenericCanonicalKey } from "./generic";
 import {
 	CANONICAL_ALIASES,
@@ -133,4 +136,19 @@ export function resolveMappedCanonicalKey(
 
 export function getDefaultCanonicalAliases(key: CanonicalFieldKey): string[] {
 	return CANONICAL_ALIASES[key] ?? [];
+}
+
+export function matchesAtsPlatform(
+	platform: AtsPlatform,
+	selector: string,
+	url: string,
+	doc: Document,
+	scanContext?: DeepDomScanContext,
+): boolean {
+	if (detectAtsPlatformFromUrl(url) === platform) return true;
+	return Boolean(
+		scanContext
+			? querySelectorInRoots(scanContext.roots, selector)
+			: queryDeepSelector(doc, selector),
+	);
 }
