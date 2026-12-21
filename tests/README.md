@@ -35,6 +35,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `experienceBullets.test.tsx` — Resume/profile experience bullet editing, raw line preservation, and blur normalization.
 - `frameRegistryAndBadge.test.tsx` — `badgeCoordinator` per-tab/queue arbitration with session-storage persistence, push-based frame registry lifecycle, and dead-frame recovery.
 - `gateDetection.test.tsx` — Split gate detection (`hasCaptcha`, `hasLoginWall`, `gateReasons`) across reCAPTCHA, hCaptcha, Cloudflare Turnstile, and password login walls.
+- `hydrationSkeletons.test.tsx` — Explicit `initialLoading` hydration skeletons, scanning placeholders, disabled queue header actions during load, empty-state transitions, and non-blocking `chrome.storage.onChanged` updates across `SidePanelApp`, `JobDiscoveryView`, and `TabQueueView`.
 - `iframeScan.test.ts` — `ScanFrameMessageSchema` `frameId` preservation, non-elected frame filtering, and `electBestFrame` top-frame blocking/advisory gate propagation.
 - `jdScoringAndArchiving.test.tsx` — Job description extraction across Greenhouse, Lever, Ashby, and Workday adapters and `MAX_JOB_DESCRIPTION_CHARS` truncation.
 - `jobDiscoveryAccessibility.test.tsx` — `Combobox`, `ToggleChip`, `ChipRemoveButton`, `CountrySelect`, and `JobDiscoveryView` ARIA semantics, keyboard navigation, and error toasts.

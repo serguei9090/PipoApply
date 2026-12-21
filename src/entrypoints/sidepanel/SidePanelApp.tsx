@@ -258,6 +258,7 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 }
 
 export function SidePanelApp() {
+	const [initialLoading, setInitialLoading] = useState(true);
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
 	const [dictionaryEntries, setDictionaryEntries] = useState<DictionaryEntry[]>([]);
 	const [history, setHistory] = useState<HistoryStore | null>(null);
@@ -305,17 +306,21 @@ export function SidePanelApp() {
 	}, [themeMode]);
 
 	const loadStores = useCallback(async () => {
-		const [p, d, h, s] = await Promise.all([
-			localStore.getProfile(),
-			localStore.getDictionary(),
-			localStore.getHistory(),
-			localStore.getSettings(),
-		]);
-		setProfile(p);
-		setDictionaryEntries(d.entries);
-		setHistory(h);
-		setSettings(s);
-		applyDocumentTheme(s.theme);
+		try {
+			const [p, d, h, s] = await Promise.all([
+				localStore.getProfile(),
+				localStore.getDictionary(),
+				localStore.getHistory(),
+				localStore.getSettings(),
+			]);
+			setProfile(p);
+			setDictionaryEntries(d.entries);
+			setHistory(h);
+			setSettings(s);
+			applyDocumentTheme(s.theme);
+		} finally {
+			setInitialLoading(false);
+		}
 	}, []);
 
 	const handleFillComplete = useCallback(
@@ -1468,66 +1473,105 @@ export function SidePanelApp() {
 
 					<TabPanel value="autofill" keepMounted className="space-y-3">
 						<Card padding="sm">
-							<div className="space-y-2">
-								<div className="flex items-center justify-between gap-2">
-									<div className="flex min-w-0 items-center gap-1.5">
-										<Badge variant={scan ? "primary" : "neutral"}>
-											{getAtsPlatformLabel(scan?.atsPlatform ?? "custom")}
-										</Badge>
-										{scan ? (
-											<span className="text-xs text-ink-muted whitespace-nowrap">
-												{scan.fieldCount} fields
+							{scanning && !scan ? (
+								// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
+								<div role="status" aria-label="Scanning page" className="min-h-[72px] space-y-2">
+									<span className="sr-only">Scanning page...</span>
+									<div className="flex items-center justify-between gap-2">
+										<div className="flex min-w-0 items-center gap-2">
+											<div className="h-5 w-20 animate-pulse rounded-[var(--radius-full)] bg-subtle" />
+											<span aria-hidden="true" className="text-xs text-ink-muted whitespace-nowrap">
+												Scanning page...
 											</span>
-										) : null}
+										</div>
+										<div className="flex shrink-0 items-center gap-1">
+											<Button
+												variant="ghost"
+												size="xs"
+												disabled
+												leftIcon={<Bookmark className="h-3.5 w-3.5" />}
+												className="whitespace-nowrap"
+											>
+												Save Job
+											</Button>
+											<Button
+												variant="ghost"
+												size="xs"
+												aria-label="Rescan page"
+												title="Rescan page"
+												disabled
+											>
+												<RefreshCw className="h-3.5 w-3.5 animate-spin" />
+											</Button>
+										</div>
 									</div>
-									<div className="flex shrink-0 items-center gap-1">
-										<Button
-											variant={isJobTracked ? "secondary" : "ghost"}
-											size="xs"
-											disabled={savingJob || !tabUrl || !isSafeHttpUrl(tabUrl)}
-											leftIcon={
-												isJobBookmarked ? (
-													<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
-												) : isJobTracked ? (
-													<CircleCheck className="h-3.5 w-3.5" />
-												) : (
-													<Bookmark className="h-3.5 w-3.5" />
-												)
-											}
-											onClick={() => void handleSaveJob()}
-											title={
-												isJobBookmarked
-													? "Update this saved job in Application History"
-													: isJobTracked
-														? "Update application details in Application History"
-														: "Save this job to Application History"
-											}
-											className="whitespace-nowrap"
-										>
-											{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
-										</Button>
-										<Button
-											variant="ghost"
-											size="xs"
-											aria-label="Rescan page"
-											title="Rescan page"
-											disabled={scanning}
-											onClick={() => void scanActiveTab()}
-										>
-											<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-										</Button>
+									<div className="space-y-1.5 animate-pulse">
+										<div className="h-4 w-4/5 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-3.5 w-3/5 rounded-[var(--radius-sm)] bg-subtle" />
 									</div>
 								</div>
+							) : (
+								<div className="space-y-2">
+									<div className="flex items-center justify-between gap-2">
+										<div className="flex min-w-0 items-center gap-1.5">
+											<Badge variant={scan ? "primary" : "neutral"}>
+												{getAtsPlatformLabel(scan?.atsPlatform ?? "custom")}
+											</Badge>
+											{scan ? (
+												<span className="text-xs text-ink-muted whitespace-nowrap">
+													{scan.fieldCount} fields
+												</span>
+											) : null}
+										</div>
+										<div className="flex shrink-0 items-center gap-1">
+											<Button
+												variant={isJobTracked ? "secondary" : "ghost"}
+												size="xs"
+												disabled={savingJob || !tabUrl || !isSafeHttpUrl(tabUrl)}
+												leftIcon={
+													isJobBookmarked ? (
+														<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
+													) : isJobTracked ? (
+														<CircleCheck className="h-3.5 w-3.5" />
+													) : (
+														<Bookmark className="h-3.5 w-3.5" />
+													)
+												}
+												onClick={() => void handleSaveJob()}
+												title={
+													isJobBookmarked
+														? "Update this saved job in Application History"
+														: isJobTracked
+															? "Update application details in Application History"
+															: "Save this job to Application History"
+												}
+												className="whitespace-nowrap"
+											>
+												{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
+											</Button>
+											<Button
+												variant="ghost"
+												size="xs"
+												aria-label="Rescan page"
+												title="Rescan page"
+												disabled={scanning}
+												onClick={() => void scanActiveTab()}
+											>
+												<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+											</Button>
+										</div>
+									</div>
 
-								<div className="min-w-0">
-									<p className="text-sm font-semibold leading-snug text-ink break-words">
-										{scan?.role || "Job Application Page"}
-									</p>
-									<p className="text-xs text-ink-secondary truncate">
-										{scan?.company || tabUrl || "Open a job application page"}
-									</p>
+									<div className="min-w-0">
+										<p className="text-sm font-semibold leading-snug text-ink break-words">
+											{scan?.role || "Job Application Page"}
+										</p>
+										<p className="text-xs text-ink-secondary truncate">
+											{scan?.company || tabUrl || "Open a job application page"}
+										</p>
+									</div>
 								</div>
-							</div>
+							)}
 
 							{needsPermission && customOriginPattern ? (
 								<div className="mt-3 border-t border-border pt-3">
@@ -1571,7 +1615,23 @@ export function SidePanelApp() {
 						) : null}
 
 						<Card padding={emptyProfile ? "md" : "sm"}>
-							{profile && profile.variants.length > 0 ? (
+							{initialLoading ? (
+								// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
+								<div
+									role="status"
+									aria-label="Loading resume and profile"
+									className="min-h-[104px] space-y-2.5 animate-pulse"
+								>
+									<span className="sr-only">Loading resume and profile...</span>
+									<div className="h-3.5 w-32 rounded-[var(--radius-sm)] bg-subtle" />
+									<div className="h-9 w-full rounded-[var(--radius-md)] bg-subtle" />
+									<div className="flex items-center justify-between gap-2">
+										<div className="h-4 w-1/2 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-5 w-14 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+									<div className="h-3.5 w-3/4 rounded-[var(--radius-sm)] bg-subtle" />
+								</div>
+							) : profile && profile.variants.length > 0 ? (
 								<>
 									<Select
 										label="Active Resume Variant"
