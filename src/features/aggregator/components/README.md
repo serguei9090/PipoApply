@@ -17,7 +17,7 @@ Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named sa
 
 ## Side Effects
 
-- Reads `localStore` (`getAggregatorConfig`, `getAggregatorCache`, `getHistory`, `getQueueState`, `localStore.getProfile()`), mutates `localStore` (`aggregatorConfig`, `aggregatorCache`), subscribes to `chrome.storage.onChanged` for live `"local"` updates to `STORAGE_KEYS.profile`, `aggregatorCache`, and `aggregatorConfig`, and sends runtime messages (`AGGREGATOR_REFRESH`, `AGGREGATOR_RESCORE`, `QUEUE_ADD_URLS`, `LOG_APPLICATION`) to the background service worker.
+- Reads `localStore` (`getAggregatorConfig`, `getAggregatorCache`, `getHistory`, `getQueueState`, `localStore.getProfile()`), mutates `localStore` (`aggregatorConfig`, `aggregatorCache`), subscribes to `chrome.storage.onChanged` for live `"local"` updates to `STORAGE_KEYS.profile`, `STORAGE_KEYS.history`, `STORAGE_KEYS.queueState`, `aggregatorCache`, and `aggregatorConfig`, and sends runtime messages (`AGGREGATOR_REFRESH`, `AGGREGATOR_RESCORE`, `QUEUE_ADD_URLS`, `LOG_APPLICATION`) to the background service worker.
 
 ## Verification
 
