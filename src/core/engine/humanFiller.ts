@@ -1,12 +1,15 @@
-import type {
-	AttentionReason,
-	CandidateProfile,
-	DetectedField,
-	DictionaryEntry,
-	FieldKind,
-	FillSource,
-	FrameScanSummary,
-	MatchTier,
+import {
+	type AttentionReason,
+	type AutofillCategories,
+	type AutofillCategoryKey,
+	type CandidateProfile,
+	DEFAULT_AUTOFILL_CATEGORIES,
+	type DetectedField,
+	type DictionaryEntry,
+	type FieldKind,
+	type FillSource,
+	type FrameScanSummary,
+	type MatchTier,
 } from "../schema";
 import { validateCanonicalKeyForField } from "./adapters/adapterUtils";
 import type { CanonicalFieldKey, DateSegment } from "./adapters/types";
@@ -88,6 +91,7 @@ export interface FillFormOptions {
 	coverLetterFile?: ResumeFilePayload | null;
 	overwriteExisting?: boolean;
 	ignoreGate?: boolean;
+	enabledCategories?: Partial<AutofillCategories>;
 	delayRangeMs?: [number, number];
 	comboboxTimeoutMs?: number;
 	repeaterTimeoutMs?: number;
@@ -368,6 +372,70 @@ function isWorkdayMultiselectControl(el: Element): boolean {
 		el.getAttribute("data-automation-id")?.toLowerCase() === "multiselectinputcontainer" ||
 		Boolean(el.closest('[data-automation-id="multiselectInputContainer"]'))
 	);
+}
+
+const CANONICAL_FIELD_CATEGORY: Readonly<Record<CanonicalFieldKey, AutofillCategoryKey>> = {
+	firstName: "contactPersonal",
+	lastName: "contactPersonal",
+	preferredName: "contactPersonal",
+	fullName: "contactPersonal",
+	email: "contactPersonal",
+	phone: "contactPersonal",
+	phoneCountryCode: "contactPersonal",
+	pronouns: "contactPersonal",
+	streetAddress: "contactPersonal",
+	location: "contactPersonal",
+	city: "contactPersonal",
+	state: "contactPersonal",
+	country: "contactPersonal",
+	postalCode: "contactPersonal",
+	linkedinUrl: "contactPersonal",
+	githubUrl: "contactPersonal",
+	portfolioUrl: "contactPersonal",
+	websiteUrl: "contactPersonal",
+	authorizedInUS: "workAuthEeo",
+	authorizedWithoutSponsorship: "workAuthEeo",
+	requiresSponsorship: "workAuthEeo",
+	visaStatus: "workAuthEeo",
+	willingToRelocate: "workAuthEeo",
+	remotePreference: "workAuthEeo",
+	noticePeriod: "workAuthEeo",
+	salaryExpectation: "workAuthEeo",
+	referralSource: "workAuthEeo",
+	underNonCompete: "workAuthEeo",
+	previouslyEmployed: "workAuthEeo",
+	referredBy: "workAuthEeo",
+	currentCompany: "experienceEducation",
+	currentTitle: "experienceEducation",
+	experienceLocation: "experienceEducation",
+	experienceStartDate: "experienceEducation",
+	experienceEndDate: "experienceEducation",
+	experienceCurrent: "experienceEducation",
+	experienceDescription: "experienceEducation",
+	school: "experienceEducation",
+	degree: "experienceEducation",
+	fieldOfStudy: "experienceEducation",
+	educationStartDate: "experienceEducation",
+	educationEndDate: "experienceEducation",
+	gpa: "experienceEducation",
+	skills: "experienceEducation",
+	gender: "workAuthEeo",
+	hispanicLatino: "workAuthEeo",
+	raceEthnicity: "workAuthEeo",
+	veteranStatus: "workAuthEeo",
+	disabilityStatus: "workAuthEeo",
+	sexualOrientation: "workAuthEeo",
+	resumeFile: "documents",
+};
+
+export function getCanonicalFieldCategory(
+	canonicalKey: CanonicalFieldKey,
+	entryIndex?: number | null,
+): AutofillCategoryKey {
+	if (canonicalKey === "location" && typeof entryIndex === "number") {
+		return "experienceEducation";
+	}
+	return CANONICAL_FIELD_CATEGORY[canonicalKey];
 }
 
 export function resolveProfileValue(
@@ -1300,6 +1368,7 @@ export async function fillForm(
 		coverLetterFile = null,
 		overwriteExisting = false,
 		ignoreGate = false,
+		enabledCategories,
 		delayRangeMs = [60, 140],
 		comboboxTimeoutMs = 1500,
 		signal,
@@ -1310,6 +1379,11 @@ export async function fillForm(
 		onProgress,
 	} = options;
 
+	const effectiveCategories: AutofillCategories = {
+		...DEFAULT_AUTOFILL_CATEGORIES,
+		...enabledCategories,
+	};
+
 	if (applyHighlights) {
 		clearFieldHighlights(doc);
 	}
@@ -1317,7 +1391,7 @@ export async function fillForm(
 	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
 	// only clear the existing chip when overwriting existing values, using the shared Shadow-DOM-aware helper.
 	let removedExistingAttachment = false;
-	if (overwriteExisting && resumeFile?.fileName) {
+	if (effectiveCategories.documents && overwriteExisting && resumeFile?.fileName) {
 		const cleared = clearScopedAttachmentChip(doc, {
 			targetSectionRe: /\bresume\b|\bcv\b/i,
 			otherSectionRe: /\bcover\s*letter\b/i,
@@ -1333,7 +1407,7 @@ export async function fillForm(
 		initialSummary && !removedExistingAttachment ? initialSummary : distillDom(doc, url, frameId);
 	const adapter = detectAdapter(url, doc);
 
-	if (adapter.platform === "workday") {
+	if (adapter.platform === "workday" && effectiveCategories.experienceEducation) {
 		const repeaterTimeoutMs = options.repeaterTimeoutMs ?? DEFAULT_REPEATER_TIMEOUT_MS;
 		const didExpand = await expandWorkdayRepeaters(doc, profile, repeaterTimeoutMs, signal);
 		if (signal?.aborted) {
@@ -1357,6 +1431,7 @@ export async function fillForm(
 
 	const outcomes: FieldFillOutcome[] = [];
 	const missingFields: DetectedField[] = [];
+	const skippedByCategoryFieldIds = new Set<string>();
 	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
 	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
@@ -1521,6 +1596,18 @@ export async function fillForm(
 
 			// 1. File input handling (Resume PDF & paired Cover Letter — smart swap on variant change)
 			if (field.kind === "file") {
+				if (!effectiveCategories.documents) {
+					skippedByCategoryFieldIds.add(field.fieldId);
+					outcomes.push({
+						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
+						label: field.label,
+						status: "skipped",
+						source: "none",
+					});
+					completed += 1;
+					continue;
+				}
 				const canonicalKey = adapter.resolveCanonicalKey(field);
 				const isCoverLetter = field.normalizedLabel.includes("cover letter");
 				const targetPayload =
@@ -1577,8 +1664,35 @@ export async function fillForm(
 			let dateSegment: DateSegment | null = null;
 			let resolvedCanonicalKey: CanonicalFieldKey | null = null;
 
+			const canonicalKey = validateCanonicalKeyForField(
+				adapter.resolveCanonicalKey(field, el),
+				field,
+			);
+			const repeaterIndex = canonicalKey
+				? (adapter.resolveRepeaterIndex?.(field, el) ?? null)
+				: null;
+			const canonicalCategory = canonicalKey
+				? getCanonicalFieldCategory(canonicalKey, repeaterIndex)
+				: null;
+
+			if (
+				(canonicalCategory && !effectiveCategories[canonicalCategory]) ||
+				(field.isEeo && !effectiveCategories.workAuthEeo)
+			) {
+				skippedByCategoryFieldIds.add(field.fieldId);
+				outcomes.push({
+					fieldId: field.fieldId,
+					...(field.selector ? { selector: field.selector } : {}),
+					label: field.label,
+					status: "skipped",
+					source: "none",
+				});
+				completed += 1;
+				continue;
+			}
+
 			const dictMatch = matchDictionaryEntryWithIndex(field, dictionaryIndex, adapter);
-			if (dictMatch) {
+			if (dictMatch && effectiveCategories.customQa) {
 				valueToApply = dictMatch.entry.answerValue;
 				source = "dictionary";
 				matchTier = dictMatch.tier;
@@ -1586,13 +1700,8 @@ export async function fillForm(
 				needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
 				matchedDictionaryEntryId = dictMatch.entry.id;
 			} else {
-				const canonicalKey = validateCanonicalKeyForField(
-					adapter.resolveCanonicalKey(field, el),
-					field,
-				);
 				resolvedCanonicalKey = canonicalKey;
 				if (canonicalKey) {
-					const repeaterIndex = adapter.resolveRepeaterIndex?.(field, el) ?? null;
 					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
 					if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
 						dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
@@ -1607,6 +1716,22 @@ export async function fillForm(
 						matchConfidence = 1.0;
 						needsReview = false;
 					}
+				}
+				if (
+					(valueToApply === null || valueToApply === "") &&
+					dictMatch &&
+					!effectiveCategories.customQa
+				) {
+					skippedByCategoryFieldIds.add(field.fieldId);
+					outcomes.push({
+						fieldId: field.fieldId,
+						...(field.selector ? { selector: field.selector } : {}),
+						label: field.label,
+						status: "skipped",
+						source: "none",
+					});
+					completed += 1;
+					continue;
 				}
 			}
 
@@ -2044,9 +2169,22 @@ export async function fillForm(
 		}
 	}
 
+	const skippedByCategoryPostFieldIds = new Set<string>();
+	for (const fieldId of skippedByCategoryFieldIds) {
+		const origField = fieldById.get(fieldId);
+		if (!origField) continue;
+		const postField = findMatchingPostField(origField, postScan.fields);
+		if (postField) {
+			skippedByCategoryPostFieldIds.add(postField.fieldId);
+		}
+	}
+
 	const auditedFilledCount = outcomes.filter((o) => o.status === "filled").length;
 	const auditedMissingFields = postScan.fields.filter(
-		(f) => f.required && (!f.filled || downgradedRequiredFieldIds.has(f.fieldId)),
+		(f) =>
+			f.required &&
+			!skippedByCategoryPostFieldIds.has(f.fieldId) &&
+			(!f.filled || downgradedRequiredFieldIds.has(f.fieldId)),
 	);
 	const auditedFilledSelectors = outcomes
 		.filter((o) => o.status === "filled" && !o.needsReview)

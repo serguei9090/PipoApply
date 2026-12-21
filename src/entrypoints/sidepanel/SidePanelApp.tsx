@@ -59,14 +59,17 @@ import {
 } from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
-import type {
-	CandidateProfile,
-	DetectedField,
-	DictionaryEntry,
-	DictionaryFieldType,
-	ExtensionSettings,
-	FrameScanSummary,
-	HistoryStore,
+import {
+	type AutofillCategories,
+	type AutofillCategoryKey,
+	type CandidateProfile,
+	DEFAULT_AUTOFILL_CATEGORIES,
+	type DetectedField,
+	type DictionaryEntry,
+	type DictionaryFieldType,
+	type ExtensionSettings,
+	type FrameScanSummary,
+	type HistoryStore,
 } from "../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../core/storage";
 import { SUPPORTED_RESUME_FORMATS_TEXT, getAtsPlatformLabel } from "../../core/ui";
@@ -257,6 +260,22 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	};
 }
 
+const SIDE_PANEL_CATEGORY_ITEMS: ReadonlyArray<{
+	key: AutofillCategoryKey;
+	label: string;
+	subtext?: string;
+}> = [
+	{ key: "contactPersonal", label: "Contact & Personal" },
+	{
+		key: "experienceEducation",
+		label: "Work Experience & Education",
+		subtext: "Includes Workday repeaters",
+	},
+	{ key: "documents", label: "Resume & Cover Letter" },
+	{ key: "workAuthEeo", label: "Work Authorization & EEO" },
+	{ key: "customQa", label: "Custom Q&A Dictionary" },
+];
+
 export function SidePanelApp() {
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
 	const [dictionaryEntries, setDictionaryEntries] = useState<DictionaryEntry[]>([]);
@@ -281,6 +300,10 @@ export function SidePanelApp() {
 	});
 	const [missingFields, setMissingFields] = useState<DetectedField[]>([]);
 	const [keywordsExpanded, setKeywordsExpanded] = useState(false);
+	const [categoriesExpanded, setCategoriesExpanded] = useState(false);
+	const [categoryOverrides, setCategoryOverrides] = useState<Partial<AutofillCategories> | null>(
+		null,
+	);
 	const [savingJob, setSavingJob] = useState(false);
 	const activeTabIdRef = useRef<number | null>(null);
 	const scanRef = useRef<FrameScanSummary | null>(null);
@@ -358,7 +381,21 @@ export function SidePanelApp() {
 				});
 				if (merged) {
 					updateScan(merged);
-					setMissingFields(merged.fields.filter(isMissingRequiredField));
+					const skippedByCategoryKeys = new Set<string>();
+					for (const outcome of message.outcomes ?? []) {
+						if (outcome.status === "skipped" && outcome.source === "none") {
+							skippedByCategoryKeys.add(outcome.fieldId);
+							if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
+						}
+					}
+					setMissingFields(
+						merged.fields.filter(
+							(field) =>
+								isMissingRequiredField(field) &&
+								!skippedByCategoryKeys.has(field.fieldId) &&
+								(!field.selector || !skippedByCategoryKeys.has(field.selector)),
+						),
+					);
 				}
 			} else {
 				setMissingFields(
@@ -403,6 +440,7 @@ export function SidePanelApp() {
 				setFilling(false);
 				setCanUndo(false);
 				setUndoableFieldCount(0);
+				setCategoryOverrides(null);
 				updateScan(null);
 				setMissingFields([]);
 			}
@@ -701,6 +739,42 @@ export function SidePanelApp() {
 	const canFillProfile = readiness.canFillProfile;
 	const isBlockedByGate = readiness.isBlockedByGate;
 
+	const savedCategories = settings?.autofillCategories ?? DEFAULT_AUTOFILL_CATEGORIES;
+	const effectiveCategories = useMemo<AutofillCategories>(
+		() => ({
+			...savedCategories,
+			...categoryOverrides,
+		}),
+		[savedCategories, categoryOverrides],
+	);
+	const activeCategoryCount = useMemo(
+		() => SIDE_PANEL_CATEGORY_ITEMS.filter((item) => effectiveCategories[item.key]).length,
+		[effectiveCategories],
+	);
+	const hasCategoryOverrides = useMemo(
+		() =>
+			SIDE_PANEL_CATEGORY_ITEMS.some(
+				(item) => effectiveCategories[item.key] !== savedCategories[item.key],
+			),
+		[effectiveCategories, savedCategories],
+	);
+
+	const handleToggleCategory = (key: AutofillCategoryKey) => {
+		setCategoryOverrides((prev) => {
+			const currentValue = prev?.[key] ?? savedCategories[key];
+			const nextValue = !currentValue;
+			const next: Partial<AutofillCategories> = { ...(prev ?? {}), [key]: nextValue };
+			if (nextValue === savedCategories[key]) {
+				delete next[key];
+			}
+			return Object.keys(next).length > 0 ? next : null;
+		});
+	};
+
+	const handleResetCategories = () => {
+		setCategoryOverrides(null);
+	};
+
 	const handleToggleTheme = async () => {
 		if (!settings) return;
 		const nextTheme = nextThemeMode(settings.theme);
@@ -812,6 +886,7 @@ export function SidePanelApp() {
 				frameId: scan?.frameId,
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
+				enabledCategories: effectiveCategories,
 				...(ignoreGate ? { ignoreGate: true } : {}),
 			})) as (PipoMessage | { ok?: boolean; error?: string }) | undefined;
 
@@ -1783,6 +1858,97 @@ export function SidePanelApp() {
 								</button>
 							</div>
 						</Card>
+
+						<section
+							aria-label="Autofill Categories"
+							className="rounded-[var(--radius-md)] border border-border bg-surface overflow-hidden"
+						>
+							<button
+								type="button"
+								aria-expanded={categoriesExpanded}
+								onClick={() => setCategoriesExpanded((prev) => !prev)}
+								className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-subtle/40 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus-ring)]"
+							>
+								<div className="flex items-center gap-2 min-w-0">
+									<span className="text-xs font-semibold text-ink shrink-0">
+										Autofill Categories
+									</span>
+									<span className="inline-flex items-center rounded-[var(--radius-full)] border border-border bg-subtle/60 px-2 py-0.5 text-[11px] font-medium text-ink-secondary truncate">
+										{activeCategoryCount} of {SIDE_PANEL_CATEGORY_ITEMS.length} categories active
+									</span>
+								</div>
+								{categoriesExpanded ? (
+									<ChevronUp className="h-4 w-4 shrink-0 text-ink-muted" />
+								) : (
+									<ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" />
+								)}
+							</button>
+							{categoriesExpanded ? (
+								<div className="border-t border-border divide-y divide-border/70">
+									{SIDE_PANEL_CATEGORY_ITEMS.map((item) => {
+										const enabled = effectiveCategories[item.key];
+										return (
+											<div
+												key={item.key}
+												className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+													enabled
+														? "bg-surface hover:bg-subtle/30"
+														: "bg-subtle/60 hover:bg-subtle/80"
+												}`}
+											>
+												<div className="min-w-0 pr-1">
+													<span
+														className={`block text-xs font-medium truncate ${
+															enabled ? "text-ink" : "text-ink-muted"
+														}`}
+													>
+														{item.label}
+													</span>
+													{item.subtext ? (
+														<span className="block text-[11px] text-ink-muted truncate">
+															{item.subtext}
+														</span>
+													) : null}
+												</div>
+												<button
+													type="button"
+													role="switch"
+													aria-checked={enabled}
+													aria-label={item.label}
+													onClick={() => handleToggleCategory(item.key)}
+													className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-[var(--radius-full)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
+														enabled ? "bg-brand" : "bg-border-strong"
+													}`}
+												>
+													<span
+														className={`inline-block h-[14px] w-[14px] transform rounded-[var(--radius-full)] bg-surface shadow-[var(--shadow-sm)] transition-transform ${
+															enabled ? "translate-x-[16px]" : "translate-x-[2px]"
+														}`}
+													/>
+												</button>
+											</div>
+										);
+									})}
+									<div className="flex items-center justify-between gap-2 bg-surface px-3 py-2">
+										<button
+											type="button"
+											onClick={handleResetCategories}
+											disabled={!hasCategoryOverrides}
+											className="text-[11px] font-medium text-ink-secondary hover:text-ink disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+										>
+											Reset to defaults
+										</button>
+										<button
+											type="button"
+											onClick={() => handleOpenDashboard("settings")}
+											className="text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+										>
+											Settings
+										</button>
+									</div>
+								</div>
+							) : null}
+						</section>
 
 						<div className="space-y-2">
 							{filling ? (
