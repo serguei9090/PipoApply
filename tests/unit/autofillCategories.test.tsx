@@ -1,0 +1,762 @@
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Window } from "happy-dom";
+import { act, useState } from "react";
+import type { Root } from "react-dom/client";
+import { fillForm, getCanonicalFieldCategory } from "../../src/core/engine";
+import {
+	type FillCompleteMessage,
+	FillFrameMessageSchema,
+	type PipoMessage,
+} from "../../src/core/messaging/protocol";
+import {
+	CandidateProfileSchema,
+	DEFAULT_AUTOFILL_CATEGORIES,
+	DictionaryStoreSchema,
+	type ExtensionSettings,
+	ExtensionSettingsSchema,
+	FrameScanSummarySchema,
+	HistoryStoreSchema,
+	SCHEMA_VERSION,
+} from "../../src/core/schema";
+import {
+	createLocalStore,
+	createMemoryStorageBackend,
+	localStore,
+	migrateStorageValueWithMetadata,
+} from "../../src/core/storage";
+import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
+import { SettingsView } from "../../src/features/settings/components/SettingsView";
+
+async function flushMicrotasks() {
+	await act(async () => {
+		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+}
+
+function findButtonByText(container: HTMLElement, text: string): HTMLButtonElement {
+	const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+	const match = buttons.find((b) => b.textContent?.trim() === text);
+	if (!match) {
+		const available = buttons.map((b) => b.textContent?.trim()).join(", ");
+		throw new Error(`Button "${text}" not found. Available: ${available}`);
+	}
+	return match;
+}
+
+describe("Per-category autofill settings, salvage, engine gating, and UI toggles", () => {
+	let happyWindow: Window;
+	let container: HTMLDivElement;
+	let root: Root | null = null;
+	let createRootFn: typeof import("react-dom/client").createRoot;
+
+	const originalGlobals = {
+		window: globalThis.window,
+		document: globalThis.document,
+		navigator: globalThis.navigator,
+		Element: globalThis.Element,
+		HTMLElement: globalThis.HTMLElement,
+		HTMLInputElement: globalThis.HTMLInputElement,
+		HTMLSelectElement: globalThis.HTMLSelectElement,
+		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
+		HTMLDialogElement: globalThis.HTMLDialogElement,
+		Event: globalThis.Event,
+		FocusEvent: globalThis.FocusEvent,
+		MouseEvent: globalThis.MouseEvent,
+		InputEvent: globalThis.InputEvent,
+		KeyboardEvent: globalThis.KeyboardEvent,
+		MutationObserver: globalThis.MutationObserver,
+		Node: globalThis.Node,
+		CSS: globalThis.CSS,
+		CSSStyleSheet: globalThis.CSSStyleSheet,
+		matchMedia: globalThis.matchMedia,
+		chrome: (globalThis as Record<string, unknown>).chrome,
+		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+	};
+
+	const originalLocalStore = {
+		getProfile: localStore.getProfile,
+		setProfile: localStore.setProfile,
+		getDictionary: localStore.getDictionary,
+		getHistory: localStore.getHistory,
+		getSettings: localStore.getSettings,
+		setSettings: localStore.setSettings,
+		listQuarantines: localStore.listQuarantines,
+	};
+
+	beforeEach(async () => {
+		happyWindow = new Window({ url: "https://boards.greenhouse.io/acme/jobs/123" });
+		Object.assign(globalThis, {
+			window: happyWindow,
+			document: happyWindow.document,
+			navigator: happyWindow.navigator,
+			Element: happyWindow.Element,
+			HTMLElement: happyWindow.HTMLElement,
+			HTMLInputElement: happyWindow.HTMLInputElement,
+			HTMLSelectElement: happyWindow.HTMLSelectElement,
+			HTMLTextAreaElement: happyWindow.HTMLTextAreaElement,
+			HTMLDialogElement: happyWindow.HTMLDialogElement,
+			Event: happyWindow.Event,
+			FocusEvent: happyWindow.FocusEvent,
+			MouseEvent: happyWindow.MouseEvent,
+			InputEvent: happyWindow.InputEvent,
+			KeyboardEvent: happyWindow.KeyboardEvent,
+			MutationObserver: happyWindow.MutationObserver,
+			Node: happyWindow.Node,
+			CSS: happyWindow.CSS ?? { escape: (v: string) => v },
+			CSSStyleSheet: happyWindow.CSSStyleSheet,
+			matchMedia: () => ({
+				matches: false,
+				media: "",
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			}),
+			IS_REACT_ACT_ENVIRONMENT: true,
+		});
+		container = document.createElement("div");
+		document.body.appendChild(container);
+		const reactDomClient = await import("react-dom/client");
+		createRootFn = reactDomClient.createRoot;
+	});
+
+	afterEach(async () => {
+		if (root) {
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+		}
+		Object.assign(localStore, originalLocalStore);
+		Object.assign(globalThis, originalGlobals);
+	});
+
+	describe("Schema, protocol, and storage migration", () => {
+		it("parses legacy settings without autofillCategories with all five categories enabled and zero quarantines", async () => {
+			const backend = createMemoryStorageBackend({
+				settings: {
+					schemaVersion: SCHEMA_VERSION,
+					theme: "dark",
+					autoLogOnFill: true,
+					showOverlay: true,
+					autoSaveAnswers: false,
+				},
+			});
+			const store = createLocalStore(backend);
+
+			const loaded = await store.getSettings();
+			const quarantines = await store.listQuarantines();
+
+			expect(loaded.autofillCategories).toEqual({
+				contactPersonal: true,
+				experienceEducation: true,
+				documents: true,
+				workAuthEeo: true,
+				customQa: true,
+			});
+			expect(quarantines).toHaveLength(0);
+		});
+
+		it("salvages partially invalid autofillCategories without losing valid flags", () => {
+			const result = migrateStorageValueWithMetadata("settings", {
+				schemaVersion: SCHEMA_VERSION,
+				theme: "light",
+				autofillCategories: {
+					workAuthEeo: false,
+					documents: "not-a-boolean",
+				},
+			});
+
+			expect(result.data.autofillCategories).toEqual({
+				contactPersonal: true,
+				experienceEducation: true,
+				documents: true,
+				workAuthEeo: false,
+				customQa: true,
+			});
+			expect(result.issues.some((i) => i.path === "autofillCategories.documents")).toBe(true);
+		});
+
+		it("validates optional enabledCategories in FillFrameMessageSchema", () => {
+			const parsed = FillFrameMessageSchema.parse({
+				type: "FILL_FRAME",
+				tabId: 7,
+				enabledCategories: { workAuthEeo: false, documents: false },
+			});
+			expect(parsed.enabledCategories).toEqual({
+				workAuthEeo: false,
+				documents: false,
+			});
+		});
+
+		it("maps location inside repeaters to experienceEducation and personal location to contactPersonal", () => {
+			expect(getCanonicalFieldCategory("location", null)).toBe("contactPersonal");
+			expect(getCanonicalFieldCategory("location", 0)).toBe("experienceEducation");
+			expect(getCanonicalFieldCategory("gender")).toBe("workAuthEeo");
+			expect(getCanonicalFieldCategory("resumeFile")).toBe("documents");
+			expect(getCanonicalFieldCategory("skills")).toBe("experienceEducation");
+		});
+	});
+
+	describe("SettingsView Autofill Categories card", () => {
+		it("renders five category switches, persists toggles via localStore.setSettings, and resets defaults", async () => {
+			const savedSnapshots: ExtensionSettings[] = [];
+			localStore.setSettings = async (next) => {
+				savedSnapshots.push(next);
+			};
+			localStore.listQuarantines = async () => [];
+
+			function Wrapper() {
+				const [settings, setSettings] = useState<ExtensionSettings>(() =>
+					ExtensionSettingsSchema.parse({}),
+				);
+				return (
+					<SettingsView
+						settings={settings}
+						onSettingsChange={setSettings}
+						onDataReloaded={async () => {}}
+						quarantines={[]}
+					/>
+				);
+			}
+
+			await act(async () => {
+				root = createRootFn(container);
+				root.render(<Wrapper />);
+			});
+			await flushMicrotasks();
+
+			expect(container.textContent).toContain("Autofill Categories");
+			const resetBtn = findButtonByText(container, "Reset defaults");
+			expect(resetBtn.disabled).toBe(true);
+
+			const labels = Array.from(container.querySelectorAll("label"));
+			const eeoLabel = labels.find((l) => l.textContent?.trim() === "Work Authorization & EEO");
+			expect(eeoLabel).toBeDefined();
+			const eeoSwitchId = eeoLabel?.getAttribute("for");
+			expect(eeoSwitchId).toBeTruthy();
+			const eeoSwitch = document.getElementById(eeoSwitchId as string) as HTMLButtonElement;
+			expect(eeoSwitch.getAttribute("aria-checked")).toBe("true");
+
+			await act(async () => {
+				eeoSwitch.click();
+			});
+			await flushMicrotasks();
+
+			expect(savedSnapshots).toHaveLength(1);
+			expect(savedSnapshots[0]?.autofillCategories.workAuthEeo).toBe(false);
+			expect(savedSnapshots[0]?.autofillCategories.contactPersonal).toBe(true);
+			expect(eeoSwitch.getAttribute("aria-checked")).toBe("false");
+			expect(container.textContent).toContain("Settings saved.");
+			expect(resetBtn.disabled).toBe(false);
+
+			await act(async () => {
+				resetBtn.click();
+			});
+			await flushMicrotasks();
+
+			expect(savedSnapshots).toHaveLength(2);
+			expect(savedSnapshots[1]?.autofillCategories).toEqual(DEFAULT_AUTOFILL_CATEGORIES);
+			expect(eeoSwitch.getAttribute("aria-checked")).toBe("true");
+			expect(resetBtn.disabled).toBe(true);
+		});
+	});
+
+	describe("SidePanelApp Autofill Categories drawer", () => {
+		it("starts collapsed, overrides FILL_FRAME without mutating Settings, and resets on button or navigation", async () => {
+			let activeTab = { id: 42, url: "https://acme.wd1.myworkdayjobs.com/en-US/jobs/1" };
+			let onTabUpdatedListener:
+				| ((
+						id: number,
+						changeInfo: { status?: string; url?: string },
+						tab: chrome.tabs.Tab,
+				  ) => void)
+				| null = null;
+			const sentFillMessages: PipoMessage[] = [];
+			const openedUrls: string[] = [];
+			let setSettingsCallCount = 0;
+
+			const profile = CandidateProfileSchema.parse({
+				onboardingCompleted: true,
+				personal: {
+					firstName: "Alex",
+					lastName: "Chen",
+					email: "alex@example.com",
+					phone: "555-0100",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+			});
+
+			localStore.getProfile = async () => profile;
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.getHistory = async () => HistoryStoreSchema.parse({});
+			localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+			localStore.setSettings = async () => {
+				setSettingsCallCount += 1;
+			};
+
+			const scanSummary = FrameScanSummarySchema.parse({
+				frameId: 0,
+				url: activeTab.url,
+				atsPlatform: "workday",
+				company: "Acme Corp",
+				role: "Senior Frontend Engineer",
+				fieldCount: 4,
+				requiredCount: 2,
+				fields: [],
+			});
+
+			(globalThis as Record<string, unknown>).chrome = {
+				tabs: {
+					query: async () => [activeTab],
+					create: async ({ url }: { url: string }) => {
+						openedUrls.push(url);
+						return { id: 99, url };
+					},
+					onActivated: { addListener: () => {}, removeListener: () => {} },
+					onUpdated: {
+						addListener: (fn: typeof onTabUpdatedListener) => {
+							onTabUpdatedListener = fn;
+						},
+						removeListener: () => {},
+					},
+				},
+				windows: {
+					getCurrent: async () => ({ id: 1 }),
+				},
+				storage: {
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+				permissions: {
+					contains: async () => true,
+				},
+				runtime: {
+					getURL: (path: string) => `chrome-extension://test-id/${path}`,
+					onMessage: { addListener: () => {}, removeListener: () => {} },
+					connect: () => ({
+						postMessage: () => {},
+						disconnect: () => {},
+						onMessage: { addListener: () => {} },
+					}),
+					sendMessage: async (msg: PipoMessage) => {
+						if (msg.type === "SCAN_FRAME") {
+							return { type: "SCAN_RESULT", tabId: activeTab.id, summary: scanSummary };
+						}
+						if (msg.type === "FILL_FRAME") {
+							sentFillMessages.push(msg);
+							return {
+								type: "FILL_COMPLETE",
+								tabId: activeTab.id,
+								frameId: 0,
+								filledCount: 2,
+								totalCount: 4,
+								missingFields: [],
+								outcomes: [],
+								cancelled: false,
+								hasCaptcha: false,
+								hasLoginWall: false,
+								blockedByGate: false,
+							} as FillCompleteMessage;
+						}
+						return undefined;
+					},
+				},
+			};
+
+			await act(async () => {
+				root = createRootFn(container);
+				root.render(<SidePanelApp />);
+			});
+			await flushMicrotasks();
+
+			const drawerSection = container.querySelector('section[aria-label="Autofill Categories"]');
+			expect(drawerSection).not.toBeNull();
+			const toggleHeader = drawerSection?.querySelector(
+				"button[aria-expanded]",
+			) as HTMLButtonElement;
+			expect(toggleHeader.getAttribute("aria-expanded")).toBe("false");
+			expect(toggleHeader.textContent).toContain("5 of 5 categories active");
+			expect(drawerSection?.querySelectorAll('[role="switch"]')).toHaveLength(0);
+
+			// Expand drawer
+			await act(async () => {
+				toggleHeader.click();
+			});
+			await flushMicrotasks();
+
+			expect(toggleHeader.getAttribute("aria-expanded")).toBe("true");
+			expect(drawerSection?.textContent).toContain("Includes Workday repeaters");
+			const expSwitch = drawerSection?.querySelector(
+				'button[role="switch"][aria-label="Work Experience & Education"]',
+			) as HTMLButtonElement;
+			const docSwitch = drawerSection?.querySelector(
+				'button[role="switch"][aria-label="Resume & Cover Letter"]',
+			) as HTMLButtonElement;
+			expect(expSwitch.getAttribute("aria-checked")).toBe("true");
+			expect(docSwitch.getAttribute("aria-checked")).toBe("true");
+
+			// Toggle two categories off
+			await act(async () => {
+				expSwitch.click();
+				docSwitch.click();
+			});
+			await flushMicrotasks();
+
+			expect(toggleHeader.textContent).toContain("3 of 5 categories active");
+			expect(setSettingsCallCount).toBe(0);
+
+			// Click Fill Page -> verifies FILL_FRAME carries per-run enabledCategories
+			const fillPageBtn = findButtonByText(container, "Fill Page");
+			await act(async () => {
+				fillPageBtn.click();
+			});
+			await flushMicrotasks();
+
+			expect(sentFillMessages).toHaveLength(1);
+			expect(sentFillMessages[0]).toMatchObject({
+				type: "FILL_FRAME",
+				enabledCategories: {
+					contactPersonal: true,
+					experienceEducation: false,
+					documents: false,
+					workAuthEeo: true,
+					customQa: true,
+				},
+			});
+			expect(setSettingsCallCount).toBe(0);
+
+			// Settings link opens dashboard#settings
+			const settingsLink = findButtonByText(drawerSection as HTMLElement, "Settings");
+			await act(async () => {
+				settingsLink.click();
+			});
+			expect(openedUrls).toContain("chrome-extension://test-id/dashboard.html#settings");
+
+			// Reset to defaults restores toggles without mutating settings
+			const resetBtn = findButtonByText(drawerSection as HTMLElement, "Reset to defaults");
+			await act(async () => {
+				resetBtn.click();
+			});
+			await flushMicrotasks();
+			expect(toggleHeader.textContent).toContain("5 of 5 categories active");
+			expect(setSettingsCallCount).toBe(0);
+
+			// Toggle off again, then navigate to a new job URL -> overrides reset automatically
+			await act(async () => {
+				docSwitch.click();
+			});
+			await flushMicrotasks();
+			expect(toggleHeader.textContent).toContain("4 of 5 categories active");
+
+			activeTab = { id: 42, url: "https://acme.wd1.myworkdayjobs.com/en-US/jobs/2" };
+			await act(async () => {
+				onTabUpdatedListener?.(42, { status: "complete", url: activeTab.url }, {
+					active: true,
+					id: 42,
+					url: activeTab.url,
+				} as chrome.tabs.Tab);
+			});
+			await flushMicrotasks();
+
+			expect(toggleHeader.textContent).toContain("5 of 5 categories active");
+		});
+	});
+
+	describe("fillForm category gating", () => {
+		const testProfile = CandidateProfileSchema.parse({
+			onboardingCompleted: true,
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				phone: "555-1234",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			eeo: {
+				gender: "Female",
+				veteranStatus: "I am not a protected veteran",
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Acme Corp",
+					title: "Staff Engineer",
+					location: "San Francisco, CA",
+					startDate: "2022-01",
+					endDate: "",
+					current: true,
+					summary: "Built systems",
+					bullets: [],
+				},
+				{
+					id: "exp-2",
+					company: "Beta Labs",
+					title: "Senior Engineer",
+					location: "Seattle, WA",
+					startDate: "2019-01",
+					endDate: "2021-12",
+					current: false,
+					summary: "Led team",
+					bullets: [],
+				},
+			],
+			education: [
+				{
+					id: "edu-1",
+					school: "State University",
+					degree: "BS",
+					fieldOfStudy: "Computer Science",
+					startDate: "2015-09",
+					endDate: "2019-05",
+					gpa: "3.9",
+				},
+			],
+			skills: ["TypeScript", "React"],
+		});
+
+		const testDictionary = [
+			{
+				id: "dict-1",
+				label: "Why do you want to work here?",
+				normalizedLabel: "why do you want to work here",
+				answerValue: "I love building developer tools.",
+				fieldType: "textarea" as const,
+				keywords: ["why", "work", "here"],
+				usageCount: 1,
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		];
+
+		it("skips workAuthEeo, customQa, and documents fields and omits them from missingFields", async () => {
+			document.body.innerHTML = `
+				<form>
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" required />
+
+					<label for="gender">Gender</label>
+					<select id="gender" name="gender" required>
+						<option value="">Select...</option>
+						<option value="Female">Female</option>
+						<option value="Male">Male</option>
+					</select>
+
+					<label for="why_here">Why do you want to work here?</label>
+					<textarea id="why_here" name="why_here" required></textarea>
+
+					<label for="resume">Resume</label>
+					<input id="resume" name="resume" type="file" required />
+				</form>
+			`;
+
+			const result = await fillForm(document, "https://boards.greenhouse.io/acme/jobs/123", {
+				profile: testProfile,
+				dictionary: testDictionary,
+				resumeFile: {
+					fileName: "resume.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [btoa("%PDF-1.4\n")],
+				},
+				enabledCategories: {
+					contactPersonal: true,
+					experienceEducation: true,
+					documents: false,
+					workAuthEeo: false,
+					customQa: false,
+				},
+				delayRangeMs: [0, 0],
+				applyHighlights: false,
+				scrollToFirstMissing: false,
+			});
+
+			const firstNameInput = document.getElementById("first_name") as HTMLInputElement;
+			const genderSelect = document.getElementById("gender") as HTMLSelectElement;
+			const whyTextarea = document.getElementById("why_here") as HTMLTextAreaElement;
+			const resumeInput = document.getElementById("resume") as HTMLInputElement;
+
+			expect(firstNameInput.value).toBe("Jane");
+			expect(genderSelect.value).toBe("");
+			expect(whyTextarea.value).toBe("");
+			expect(resumeInput.files?.length ?? 0).toBe(0);
+
+			const skippedOutcomes = result.outcomes.filter(
+				(o) => o.status === "skipped" && o.source === "none",
+			);
+			expect(skippedOutcomes.map((o) => o.label)).toEqual(
+				expect.arrayContaining(["Gender", "Why do you want to work here?", "Resume"]),
+			);
+			expect(result.missingFields).toHaveLength(0);
+		});
+
+		it("skips expandWorkdayRepeaters and experience/education/skills fields when experienceEducation is false", async () => {
+			let addButtonClicks = 0;
+			document.body.innerHTML = `
+				<form>
+					<label for="wd-first">First Name</label>
+					<input id="wd-first" data-automation-id="legalNameSection_firstName" type="text" required />
+
+					<div data-automation-id="workExperienceSection">
+						<div data-automation-id="workExperience-1">
+							<label for="wd-title">Job Title</label>
+							<input id="wd-title" data-automation-id="jobTitle" type="text" required />
+							<label for="wd-company">Company</label>
+							<input id="wd-company" data-automation-id="company" type="text" required />
+						</div>
+						<button type="button" id="add-exp" data-automation-id="Add Another">Add Another</button>
+					</div>
+
+					<div data-automation-id="educationSection">
+						<div data-automation-id="education-1">
+							<label for="wd-school">School</label>
+							<input id="wd-school" data-automation-id="school" type="text" required />
+						</div>
+					</div>
+
+					<label for="wd-skills">Skills</label>
+					<input id="wd-skills" name="skills" type="text" required />
+				</form>
+			`;
+			document.getElementById("add-exp")?.addEventListener("click", () => {
+				addButtonClicks += 1;
+			});
+
+			const result = await fillForm(
+				document,
+				"https://acme.wd1.myworkdayjobs.com/en-US/Careers/job/Engineer/apply",
+				{
+					profile: testProfile,
+					enabledCategories: {
+						contactPersonal: true,
+						experienceEducation: false,
+						documents: true,
+						workAuthEeo: true,
+						customQa: true,
+					},
+					delayRangeMs: [0, 0],
+					repeaterTimeoutMs: 50,
+					applyHighlights: false,
+					scrollToFirstMissing: false,
+				},
+			);
+
+			expect(addButtonClicks).toBe(0);
+			expect((document.getElementById("wd-first") as HTMLInputElement).value).toBe("Jane");
+			expect((document.getElementById("wd-title") as HTMLInputElement).value).toBe("");
+			expect((document.getElementById("wd-company") as HTMLInputElement).value).toBe("");
+			expect((document.getElementById("wd-school") as HTMLInputElement).value).toBe("");
+			expect((document.getElementById("wd-skills") as HTMLInputElement).value).toBe("");
+			expect(result.missingFields).toHaveLength(0);
+		});
+	});
+
+	describe("content.ts handleFillFrame documents gate", () => {
+		it("performs zero GET_RESUME_FILE calls and emits no missing-resume warnings when documents is false", async () => {
+			document.body.innerHTML = `
+				<form>
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" required />
+					<label for="resume">Resume</label>
+					<input id="resume" name="resume" type="file" required />
+				</form>
+			`;
+
+			let contentOnMessage:
+				| ((
+						msg: PipoMessage,
+						sender: chrome.runtime.MessageSender,
+						sendResponse: (res?: unknown) => void,
+				  ) => boolean | undefined)
+				| null = null;
+			const sentMessages: PipoMessage[] = [];
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					id: "test-ext",
+					onMessage: {
+						addListener: (fn: typeof contentOnMessage) => {
+							contentOnMessage = fn;
+						},
+						removeListener: () => {},
+					},
+					sendMessage: async (msg: PipoMessage) => {
+						sentMessages.push(msg);
+						return undefined;
+					},
+				},
+				storage: {
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+			};
+
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					onboardingCompleted: true,
+					personal: {
+						firstName: "Jane",
+						lastName: "Doe",
+						email: "jane@example.com",
+						phone: "555-1234",
+						country: "United States",
+					},
+					workAuthorization: {
+						authorizedInUS: true,
+						requiresSponsorship: false,
+					},
+					variants: [
+						{
+							id: "v1",
+							name: "Default",
+							fileName: "jane.pdf",
+							blobKey: "blob-1",
+							coverLetterFileName: "cover.pdf",
+							coverLetterBlobKey: "blob-cover-1",
+							createdAt: "2026-01-01T00:00:00.000Z",
+							updatedAt: "2026-01-01T00:00:00.000Z",
+						},
+					],
+				});
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoLogOnFill: false,
+				});
+
+			(window as unknown as Record<string, unknown>).__PIPOAPPLY_CONTENT_INITIALIZED__ = undefined;
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			initContentScript();
+			expect(contentOnMessage).not.toBeNull();
+
+			const fillResponse = await new Promise<FillCompleteMessage>((resolve) => {
+				contentOnMessage?.(
+					{
+						type: "FILL_FRAME",
+						tabId: 88,
+						frameId: 0,
+						variantId: "v1",
+						overwriteExisting: false,
+						enabledCategories: { documents: false },
+					},
+					{},
+					(res) => resolve(res as FillCompleteMessage),
+				);
+			});
+
+			expect(fillResponse.type).toBe("FILL_COMPLETE");
+			expect(fillResponse.error).toBeUndefined();
+			expect(fillResponse.filledCount).toBe(1);
+			expect(sentMessages.some((m) => m.type === "GET_RESUME_FILE")).toBe(false);
+			expect(fillResponse.warnings ?? []).toHaveLength(0);
+			expect(fillResponse.missingFields).toHaveLength(0);
+			expect((document.getElementById("first_name") as HTMLInputElement).value).toBe("Jane");
+			expect((document.getElementById("resume") as HTMLInputElement).files?.length ?? 0).toBe(0);
+		});
+	});
+});

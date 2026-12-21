@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { useEffect, useRef, useState } from "react";
 import { type Root, createRoot } from "react-dom/client";
+import { formatAttentionReason, isFieldNeedingReview } from "../core/engine";
 import { getGateReadiness } from "../core/profile/fillReadiness";
 import type { DetectedField, GateSeverity, ThemeMode } from "../core/schema";
 import tokensCss from "../styles/tokens.css";
@@ -32,8 +33,10 @@ export interface OverlayState {
 	totalCount: number;
 	missingFields: DetectedField[];
 	uncertainFields: DetectedField[];
+	manualFailureFields: DetectedField[];
 	attentionCount: number;
 	focusedTextField: DetectedField | null;
+	aiConfigured: boolean;
 	hasCaptcha: boolean;
 	hasLoginWall: boolean;
 	gateSeverity: GateSeverity;
@@ -50,7 +53,9 @@ export interface OverlayState {
 
 export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
-	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
+	onConfirmField?: (field: DetectedField) => Promise<void> | void;
+	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string; code?: string }>;
+	onOpenAiSettings?: () => void;
 	onFillPage?: () => Promise<void> | void;
 	onFillAnyway?: () => Promise<void> | void;
 	onCancelFill?: () => void;
@@ -106,19 +111,19 @@ function formatPillLabel(state: OverlayState, attentionCount: number): string {
 	if (gate.effectiveSeverity === "advisory" && state.totalCount === 0 && gate.gateLabel) {
 		return `PipoApply: ${gate.gateLabel}`;
 	}
-	if (attentionCount > 0 && state.filledCount > 0) {
-		return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
-	}
 	const statusParts: string[] = [];
+	if (attentionCount > 0) {
+		statusParts.push(`${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`);
+	}
 	if (state.truncatedCount > 0) {
 		statusParts.push(`${state.truncatedCount} truncated`);
 	}
-	const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
+	const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(" · ")})` : "";
 	if (state.filledCount > 0) {
 		return `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
 	}
-	if (attentionCount > 0) {
-		return `PipoApply: ${state.totalCount} fields ready (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
+	if (statusParts.length > 0) {
+		return `PipoApply: ${state.totalCount} fields ready${statusSuffix}`;
 	}
 	return `PipoApply: ${state.totalCount} fields ready`;
 }
@@ -142,20 +147,60 @@ function formatLiveAnnouncement(state: OverlayState, attentionCount: number): st
 		return gate.liveAnnouncement;
 	}
 	if (state.filledCount > 0) {
-		if (attentionCount > 0) {
-			return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
-		}
 		const statusParts: string[] = [];
+		if (attentionCount > 0) {
+			statusParts.push(`${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`);
+		}
 		if (state.truncatedCount > 0) {
 			statusParts.push(`${state.truncatedCount} truncated`);
 		}
-		const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
+		const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(" · ")})` : "";
 		return `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
 	}
 	if (gate.effectiveSeverity === "advisory" && gate.liveAnnouncement) {
 		return gate.liveAnnouncement;
 	}
 	return "";
+}
+
+const ACTIONABLE_AI_ERROR_CODES = new Set([
+	"PROVIDER_NOT_CONFIGURED",
+	"MISSING_API_KEY",
+	"OLLAMA_CORS_ERROR",
+	"HTTP_ERROR",
+	"NETWORK_ERROR",
+	"TIMEOUT_ERROR",
+	"EMPTY_RESPONSE",
+	"INVALID_JSON",
+]);
+
+const ACTIONABLE_AI_ERROR_RE =
+	/api[\s_-]?key|not configured|configure|provider|unauthorized|forbidden|401|403|429|quota|rate[\s_-]?limit|billing|credits|missing key|endpoint|model|ollama|cors/i;
+
+function isActionableAiError(message: string, code?: string): boolean {
+	if (code && ACTIONABLE_AI_ERROR_CODES.has(code)) {
+		return true;
+	}
+	return ACTIONABLE_AI_ERROR_RE.test(message);
+}
+
+function DraftErrorIcon() {
+	return (
+		<svg
+			className="pipo-draft-error-icon"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<circle cx="12" cy="12" r="10" />
+			<path d="M12 8v4" />
+			<path d="M12 16h.01" />
+		</svg>
+	);
 }
 
 function GateNoticeIcon({ isLoginOnly }: { isLoginOnly: boolean }) {
@@ -211,6 +256,10 @@ function OverlayView({
 	const [attentionIndex, setAttentionIndex] = useState(0);
 	const [drafting, setDrafting] = useState(false);
 	const [draftNote, setDraftNote] = useState<string | null>(null);
+	const [draftError, setDraftError] = useState<{
+		message: string;
+		actionable: boolean;
+	} | null>(null);
 	const [draftAnnouncement, setDraftAnnouncement] = useState<{
 		text: string;
 		isError: boolean;
@@ -218,15 +267,44 @@ function OverlayView({
 	const draftTimerRef = useRef<number | null>(null);
 	const [undoing, setUndoing] = useState(false);
 	const [rescanning, setRescanning] = useState(false);
+	const [confirming, setConfirming] = useState(false);
 	const [undoingSaveToast, setUndoingSaveToast] = useState(false);
 	const toggleButtonRef = useRef<HTMLButtonElement | null>(null);
+	const askPipoButtonRef = useRef<HTMLButtonElement | null>(null);
+
+	const dismissDraftError = () => {
+		setDraftError(null);
+		setDraftAnnouncement((prev) => (prev?.isError ? null : prev));
+		if (askPipoButtonRef.current) {
+			askPipoButtonRef.current.focus();
+		} else {
+			toggleButtonRef.current?.focus();
+		}
+	};
 
 	useEffect(() => {
-		if (!expanded || typeof document === "undefined") return;
+		if (!state.aiConfigured || !state.visible) {
+			setDraftError(null);
+			setDraftAnnouncement((prev) => (prev?.isError ? null : prev));
+		}
+	}, [state.aiConfigured, state.visible]);
+
+	useEffect(() => {
+		if ((!expanded && !draftError) || typeof document === "undefined") return;
 		const handleDocumentKeyDown = (event: KeyboardEvent) => {
 			if (event.key !== "Escape") return;
 			event.preventDefault();
 			event.stopPropagation();
+			if (draftError) {
+				setDraftError(null);
+				setDraftAnnouncement((prev) => (prev?.isError ? null : prev));
+				if (askPipoButtonRef.current) {
+					askPipoButtonRef.current.focus();
+				} else {
+					toggleButtonRef.current?.focus();
+				}
+				return;
+			}
 			setExpanded(false);
 			toggleButtonRef.current?.focus();
 		};
@@ -234,7 +312,7 @@ function OverlayView({
 		return () => {
 			document.removeEventListener("keydown", handleDocumentKeyDown);
 		};
-	}, [expanded]);
+	}, [expanded, draftError]);
 
 	useEffect(() => {
 		return () => {
@@ -244,29 +322,65 @@ function OverlayView({
 		};
 	}, []);
 
-	const requiredMissing = state.missingFields.filter((f) => f.required);
-	const attentionList = [...state.uncertainFields, ...requiredMissing];
+	const manualFailureIds = new Set(state.manualFailureFields.map((f) => f.fieldId));
+	const requiredMissing = state.missingFields.filter(
+		(f) => f.required && !manualFailureIds.has(f.fieldId),
+	);
+	const uncertain = state.uncertainFields.filter((f) => !manualFailureIds.has(f.fieldId));
+	const attentionList = [...uncertain, ...requiredMissing, ...state.manualFailureFields];
 	const attentionCount = state.attentionCount;
 	const hasAttention = attentionList.length > 0;
+	const activeAttentionIndex = hasAttention ? attentionIndex % attentionList.length : 0;
+	const activeAttentionField = hasAttention ? (attentionList[activeAttentionIndex] ?? null) : null;
+	const canConfirmActiveField = Boolean(
+		activeAttentionField && isFieldNeedingReview(activeAttentionField) && callbacks.onConfirmField,
+	);
 
 	const handleReviewNext = () => {
 		const targets = hasAttention ? attentionList : state.missingFields;
 		if (targets.length === 0) return;
-		const target = targets[attentionIndex % targets.length];
+		const nextIndex = targets.length > 1 ? (activeAttentionIndex + 1) % targets.length : 0;
+		const target = targets[nextIndex];
 		if (target) {
 			callbacks.onJumpToField(target);
-			setAttentionIndex((prev) => (prev + 1) % targets.length);
+			setAttentionIndex(nextIndex);
+		}
+	};
+
+	const handlePillReview = () => {
+		const targets = hasAttention ? attentionList : state.missingFields;
+		if (targets.length === 0) return;
+		if (!expanded) {
+			const target = targets[activeAttentionIndex];
+			if (target) {
+				callbacks.onJumpToField(target);
+			}
+			setExpanded(true);
+			return;
+		}
+		handleReviewNext();
+	};
+
+	const handleConfirmActiveField = async () => {
+		if (!activeAttentionField || !canConfirmActiveField || confirming) return;
+		setConfirming(true);
+		try {
+			await callbacks.onConfirmField?.(activeAttentionField);
+		} finally {
+			setConfirming(false);
 		}
 	};
 
 	const handleAskPipo = async () => {
-		if (!state.focusedTextField || !callbacks.onAskAiDraft || drafting) return;
+		if (!state.aiConfigured || !state.focusedTextField || !callbacks.onAskAiDraft || drafting)
+			return;
 		if (draftTimerRef.current !== null) {
 			window.clearTimeout(draftTimerRef.current);
 			draftTimerRef.current = null;
 		}
 		setDrafting(true);
 		setDraftNote(null);
+		setDraftError(null);
 		setDraftAnnouncement(null);
 		try {
 			const res = await callbacks.onAskAiDraft(state.focusedTextField);
@@ -279,14 +393,12 @@ function OverlayView({
 					draftTimerRef.current = null;
 				}, 1800);
 			} else {
-				const errText = res.error ? res.error.slice(0, 36) : "AI error";
-				setDraftNote(errText);
+				const errText = res.error?.trim() || "AI drafting failed.";
+				setDraftError({
+					message: errText,
+					actionable: isActionableAiError(errText, res.code),
+				});
 				setDraftAnnouncement({ text: errText, isError: true });
-				draftTimerRef.current = window.setTimeout(() => {
-					setDraftNote(null);
-					setDraftAnnouncement(null);
-					draftTimerRef.current = null;
-				}, 3000);
 			}
 		} finally {
 			setDrafting(false);
@@ -334,7 +446,11 @@ function OverlayView({
 	const isFillDisabled = isGated || !state.canFillProfile;
 	const isFillAnywayDisabled = state.filling || rescanning || !state.canFillProfile;
 	const showAskPipo = Boolean(
-		state.focusedTextField && callbacks.onAskAiDraft && !state.filling && !isGated,
+		state.aiConfigured &&
+			state.focusedTextField &&
+			callbacks.onAskAiDraft &&
+			!state.filling &&
+			!isGated,
 	);
 	const selectedVariantId = state.activeVariantId ?? state.variants[0]?.id ?? "";
 	const showPill =
@@ -353,7 +469,14 @@ function OverlayView({
 			className="pipo-pill-container"
 			aria-label="PipoApply status"
 			onKeyDown={(e) => {
-				if (expanded && e.key === "Escape") {
+				if (e.key !== "Escape") return;
+				if (draftError) {
+					e.preventDefault();
+					e.stopPropagation();
+					dismissDraftError();
+					return;
+				}
+				if (expanded) {
 					e.preventDefault();
 					e.stopPropagation();
 					setExpanded(false);
@@ -421,6 +544,43 @@ function OverlayView({
 
 			{showPill ? (
 				<>
+					{draftError ? (
+						<section
+							aria-label="Ask Pipo error"
+							className="pipo-draft-error"
+							data-testid="pipo-draft-error-popover"
+						>
+							<DraftErrorIcon />
+							<div className="pipo-draft-error-body">
+								<p className="pipo-draft-error-msg">{draftError.message}</p>
+								<div className="pipo-draft-error-actions">
+									{draftError.actionable && callbacks.onOpenAiSettings ? (
+										<button
+											type="button"
+											className="pipo-btn pipo-btn--primary"
+											onClick={(e) => {
+												if (!isTrustedInteraction(e)) return;
+												callbacks.onOpenAiSettings?.();
+											}}
+										>
+											Configure AI
+										</button>
+									) : null}
+									<button
+										type="button"
+										className="pipo-pill-link"
+										onClick={(e) => {
+											if (!isTrustedInteraction(e)) return;
+											dismissDraftError();
+										}}
+									>
+										Dismiss
+									</button>
+								</div>
+							</div>
+						</section>
+					) : null}
+
 					{expanded || showAskPipo ? (
 						<div id={OVERLAY_ACTIONS_ID} className="pipo-pill-actions">
 							{expanded && gate.overlayNotice ? (
@@ -442,6 +602,49 @@ function OverlayView({
 										<span>{gate.overlayNotice}</span>
 									</output>
 								)
+							) : null}
+
+							{expanded && activeAttentionField && !state.filling && !isGated ? (
+								<div className="pipo-attention-card" data-testid="pipo-attention-card">
+									<div className="pipo-attention-header">
+										<div className="pipo-attention-meta">
+											<span className="pipo-attention-eyebrow">Active flagged field</span>
+											<span className="pipo-attention-label">
+												{activeAttentionField.label ||
+													activeAttentionField.name ||
+													activeAttentionField.fieldId}
+											</span>
+										</div>
+										<span className="pipo-attention-reason">
+											{formatAttentionReason(activeAttentionField)}
+										</span>
+									</div>
+									<div className="pipo-attention-actions">
+										{canConfirmActiveField ? (
+											<button
+												type="button"
+												className="pipo-btn pipo-btn--primary pipo-attention-btn"
+												disabled={confirming}
+												onClick={(e) => {
+													if (!isTrustedInteraction(e) || confirming) return;
+													void handleConfirmActiveField();
+												}}
+											>
+												{confirming ? "Confirming..." : "Confirm"}
+											</button>
+										) : null}
+										<button
+											type="button"
+											className="pipo-btn pipo-attention-btn"
+											onClick={(e) => {
+												if (!isTrustedInteraction(e)) return;
+												handleReviewNext();
+											}}
+										>
+											Review Next
+										</button>
+									</div>
+								</div>
 							) : null}
 
 							{expanded && callbacks.onSelectVariant ? (
@@ -551,6 +754,7 @@ function OverlayView({
 
 							{showAskPipo ? (
 								<button
+									ref={askPipoButtonRef}
 									type="button"
 									className="pipo-btn"
 									disabled={drafting}
@@ -564,19 +768,6 @@ function OverlayView({
 									}}
 								>
 									{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
-								</button>
-							) : null}
-
-							{expanded && hasAttention && !state.filling && !isGated ? (
-								<button
-									type="button"
-									className="pipo-btn"
-									onClick={(e) => {
-										if (!isTrustedInteraction(e)) return;
-										handleReviewNext();
-									}}
-								>
-									Review Next
 								</button>
 							) : null}
 						</div>
@@ -620,7 +811,7 @@ function OverlayView({
 									className="pipo-pill-link pipo-pill-link--primary"
 									onClick={(e) => {
 										if (!isTrustedInteraction(e)) return;
-										handleReviewNext();
+										handlePillReview();
 									}}
 								>
 									Review
@@ -657,8 +848,10 @@ export class ContentOverlayController {
 		totalCount: 0,
 		missingFields: [],
 		uncertainFields: [],
+		manualFailureFields: [],
 		attentionCount: 0,
 		focusedTextField: null,
+		aiConfigured: false,
 		hasCaptcha: false,
 		hasLoginWall: false,
 		gateSeverity: "none",
@@ -776,10 +969,19 @@ export class ContentOverlayController {
 			hasLoginWall?: boolean;
 			gateSeverity?: GateSeverity;
 			truncatedCount?: number;
+			manualFailureFields?: DetectedField[];
 		},
 	): void {
-		const requiredMissingCount = missingFields.filter((f) => f.required).length;
-		const attentionCount = requiredMissingCount + uncertainFields.length;
+		const nextManualFailureFields = options?.manualFailureFields ?? [];
+		const manualFailureIds = new Set(nextManualFailureFields.map((f) => f.fieldId));
+		const requiredMissingCount = missingFields.filter(
+			(f) => f.required && !manualFailureIds.has(f.fieldId),
+		).length;
+		const uncertain = uncertainFields.filter((f) => !manualFailureIds.has(f.fieldId));
+		const attentionCount = requiredMissingCount + uncertain.length + nextManualFailureFields.length;
+		const derivedTruncatedCount = uncertain.filter((f) => f.attentionReason === "truncated").length;
+		const nextTruncatedCount =
+			options?.truncatedCount !== undefined ? options.truncatedCount : derivedTruncatedCount;
 		const nextHasCaptcha = options?.hasCaptcha ?? this.state.hasCaptcha;
 		const nextHasLoginWall = options?.hasLoginWall ?? this.state.hasLoginWall;
 		const nextGateSeverity: GateSeverity =
@@ -803,12 +1005,13 @@ export class ContentOverlayController {
 			filledCount,
 			totalCount,
 			missingFields,
-			uncertainFields,
+			uncertainFields: uncertain,
+			manualFailureFields: nextManualFailureFields,
 			attentionCount,
 			hasCaptcha: nextHasCaptcha,
 			hasLoginWall: nextHasLoginWall,
 			gateSeverity: nextGateSeverity,
-			truncatedCount: options?.truncatedCount ?? this.state.truncatedCount,
+			truncatedCount: nextTruncatedCount,
 		};
 		if (shouldShow) {
 			this.mount();
@@ -976,6 +1179,14 @@ export class ContentOverlayController {
 	setFocusedTextField(field: DetectedField | null): void {
 		if (this.state.focusedTextField?.fieldId === field?.fieldId) return;
 		this.state = { ...this.state, focusedTextField: field };
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	setAiConfigured(enabled: boolean): void {
+		if (this.state.aiConfigured === enabled) return;
+		this.state = { ...this.state, aiConfigured: enabled };
 		if (this.host) {
 			this.render();
 		}

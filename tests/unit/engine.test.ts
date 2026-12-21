@@ -3048,4 +3048,192 @@ describe("canonical field classification contract in distillDom, dictionaryMatch
 		expect(exactMatch?.tier).toBe("exact");
 		expect(exactMatch?.entry.id).toBe("d-essay-exact");
 	});
+
+	test("skips country-unspecified work authorization autofill for non-US candidates across generic, workday, and rippling while preserving explicit US questions", async () => {
+		const nonUsProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "lukas@example.de",
+				country: "Germany",
+			},
+			workAuthorization: {
+				authorizedInUS: false,
+				requiresSponsorship: true,
+			},
+		});
+
+		const usProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+
+		// Direct resolveProfileValue checks
+		expect(
+			resolveProfileValue("authorizedInUS", nonUsProfile, null, {
+				name: "work_authorization",
+				id: "work_authorization",
+				label: "Are you legally authorized to work?",
+				normalizedLabel: "are you legally authorized to work",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBeNull();
+		expect(
+			resolveProfileValue("authorizedWithoutSponsorship", nonUsProfile, null, {
+				name: "work_auth_no_spons",
+				id: "work_auth_no_spons",
+				label: "Are you legally authorized to work without sponsorship?",
+				normalizedLabel: "are you legally authorized to work without sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBeNull();
+		expect(
+			resolveProfileValue("authorizedInUS", nonUsProfile, null, {
+				name: "work_authorization",
+				id: "work_authorization",
+				label: "Are you legally authorized to work in the United States?",
+				normalizedLabel: "are you legally authorized to work in the united states",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("No");
+		expect(
+			resolveProfileValue("authorizedWithoutSponsorship", nonUsProfile, null, {
+				name: "work_auth_no_spons",
+				id: "work_auth_no_spons",
+				label: "Are you legally authorized to work in the United States without sponsorship?",
+				normalizedLabel:
+					"are you legally authorized to work in the united states without sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("No");
+
+		// End-to-end fillForm across generic, workday, and rippling
+		const cases = [
+			{
+				name: "generic",
+				url: "https://careers.example.de/apply",
+				html: `
+					<form>
+						<label for="generic_auth">Are you legally authorized to work?</label>
+						<select id="generic_auth" name="work_auth">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="generic_auth_no_spons">Are you legally authorized to work without sponsorship?</label>
+						<select id="generic_auth_no_spons" name="work_auth_no_spons">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="us_auth">Are you legally authorized to work in the United States?</label>
+						<select id="us_auth" name="us_work_auth">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</form>
+				`,
+				unspecifiedIds: ["generic_auth", "generic_auth_no_spons"],
+				explicitUsId: "us_auth",
+			},
+			{
+				name: "workday",
+				url: "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Berlin/Engineer_R1",
+				html: `
+					<div data-automation-id="workdayApplication">
+						<label for="wd_auth">Work Authorization</label>
+						<select id="wd_auth" data-automation-id="workAuthorization">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="wd_us_auth">Authorized to work in the United States</label>
+						<select id="wd_us_auth" data-automation-id="authorizedToWork">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</div>
+				`,
+				unspecifiedIds: ["wd_auth"],
+				explicitUsId: "wd_us_auth",
+			},
+			{
+				name: "rippling",
+				url: "https://ats.rippling.com/acme/jobs/12345",
+				html: `
+					<form data-testid="rippling-ats-form">
+						<label for="rip_auth">Work Authorization</label>
+						<select id="rip_auth" name="work_authorization">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="rip_us_auth">Authorized to work in the U.S.?</label>
+						<select id="rip_us_auth" name="work_authorization">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</form>
+				`,
+				unspecifiedIds: ["rip_auth"],
+				explicitUsId: "rip_us_auth",
+			},
+		];
+
+		for (const testCase of cases) {
+			const nonUsWin = new Window({ url: testCase.url });
+			nonUsWin.document.write(`<html><body>${testCase.html}</body></html>`);
+			const nonUsDoc = nonUsWin.document as unknown as Document;
+			await fillForm(nonUsDoc, testCase.url, {
+				profile: nonUsProfile,
+				dictionary: [],
+				delayRangeMs: [0, 0],
+			});
+
+			for (const id of testCase.unspecifiedIds) {
+				const select = nonUsDoc.getElementById(id) as HTMLSelectElement | null;
+				expect(select?.value).toBe("");
+			}
+			const explicitUsSelect = nonUsDoc.getElementById(
+				testCase.explicitUsId,
+			) as HTMLSelectElement | null;
+			expect(explicitUsSelect?.value).toBe("No");
+			await nonUsWin.close();
+
+			// US candidate still autofills country-unspecified work authorization
+			const usWin = new Window({ url: testCase.url });
+			usWin.document.write(`<html><body>${testCase.html}</body></html>`);
+			const usDoc = usWin.document as unknown as Document;
+			await fillForm(usDoc, testCase.url, {
+				profile: usProfile,
+				dictionary: [],
+				delayRangeMs: [0, 0],
+			});
+
+			for (const id of testCase.unspecifiedIds) {
+				const select = usDoc.getElementById(id) as HTMLSelectElement | null;
+				expect(select?.value).toBe("Yes");
+			}
+			await usWin.close();
+		}
+	});
 });

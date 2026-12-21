@@ -516,3 +516,311 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 		});
 	});
 });
+
+describe("Ask Pipo AI gating and inline error popover", () => {
+	test("keeps .pipo-pill-actions collapsed and hides Ask Pipo in local-only mode, then reveals Ask Pipo on storage update without reload", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="why_acme">Why do you want to work at Acme? *</label>
+				<textarea id="why_acme" name="why_acme" required></textarea>
+				<label for="years_exp">Years of experience</label>
+				<input id="years_exp" name="years_exp" type="number" />
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		await localStore.setSettings(
+			ExtensionSettingsSchema.parse({ showOverlay: true, aiProvider: "none" }),
+		);
+		const chromeMock = installChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+		await act(async () => {
+			initContentScript();
+			await flushMicrotasks();
+		});
+
+		const host = document.getElementById(OVERLAY_HOST_ID);
+		const shadow = getClosedShadowRoot(host);
+		expect(shadow?.querySelector(".pipo-pill-container")).not.toBeNull();
+
+		const textarea = document.getElementById("why_acme") as HTMLTextAreaElement;
+		const numberInput = document.getElementById("years_exp") as HTMLInputElement;
+
+		const dispatchTrustedFocusin = (el: HTMLElement) => {
+			const evt = new win.FocusEvent("focusin", { bubbles: true }) as unknown as Event;
+			Object.defineProperty(evt, "isTrusted", { value: true });
+			el.dispatchEvent(evt);
+		};
+
+		// Focusing textarea or number input in local-only mode must NOT expand .pipo-pill-actions or show Ask Pipo
+		await act(async () => {
+			dispatchTrustedFocusin(textarea);
+		});
+		expect(shadow?.querySelector(".pipo-pill-actions")).toBeNull();
+		expect(shadow?.textContent ?? "").not.toContain("Ask Pipo");
+
+		await act(async () => {
+			dispatchTrustedFocusin(numberInput);
+		});
+		expect(shadow?.querySelector(".pipo-pill-actions")).toBeNull();
+		expect(shadow?.textContent ?? "").not.toContain("Ask Pipo");
+
+		// Switching to a key-requiring provider without a key keeps Ask Pipo hidden
+		await act(async () => {
+			chromeMock.emitStorageChange({
+				settings: {
+					oldValue: { showOverlay: true, aiProvider: "none" },
+					newValue: { showOverlay: true, aiProvider: "gemini", apiKeys: {} },
+				},
+			});
+			await flushMicrotasks();
+		});
+		expect(shadow?.querySelector(".pipo-pill-actions")).toBeNull();
+
+		// Providing an API key via storage change reveals Ask Pipo immediately without page reload
+		await act(async () => {
+			chromeMock.emitStorageChange({
+				settings: {
+					oldValue: { showOverlay: true, aiProvider: "gemini", apiKeys: {} },
+					newValue: {
+						showOverlay: true,
+						aiProvider: "gemini",
+						apiKeys: { gemini: "AIza-test-key" },
+					},
+				},
+			});
+			await flushMicrotasks();
+		});
+		expect(shadow?.querySelector(".pipo-pill-actions")).not.toBeNull();
+		expect(shadow?.textContent ?? "").toContain("Ask Pipo");
+
+		// Switching back to none hides Ask Pipo and collapses .pipo-pill-actions
+		await act(async () => {
+			chromeMock.emitStorageChange({
+				settings: {
+					oldValue: { showOverlay: true, aiProvider: "gemini" },
+					newValue: { showOverlay: true, aiProvider: "none" },
+				},
+			});
+			await flushMicrotasks();
+		});
+		expect(shadow?.querySelector(".pipo-pill-actions")).toBeNull();
+		expect(shadow?.textContent ?? "").not.toContain("Ask Pipo");
+	});
+
+	test("renders full untruncated error popover with Configure AI and Dismiss, keeps Ask Pipo clean, persists without auto-clear, and closes on Dismiss or Escape", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const fullError =
+			"API key is required for provider 'openai'. Add your key in AI Providers settings to use Ask Pipo.";
+		let nextResult: { ok: boolean; error?: string; code?: string } = {
+			ok: false,
+			error: fullError,
+			code: "MISSING_API_KEY",
+		};
+		let openSettingsCalls = 0;
+
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+			onAskAiDraft: async () => nextResult,
+			onOpenAiSettings: () => {
+				openSettingsCalls += 1;
+			},
+		});
+
+		const field = DetectedFieldSchema.parse({
+			fieldId: "why-acme",
+			label: "Why do you want to work at Acme Robotics?",
+			kind: "textarea",
+			required: true,
+			filled: false,
+			selector: "#why-acme",
+		});
+
+		const scheduledTimeouts: number[] = [];
+		const origSetTimeout = win.setTimeout.bind(win);
+		win.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+			if (typeof delay === "number") scheduledTimeouts.push(delay);
+			return origSetTimeout(fn, delay, ...args);
+		}) as typeof win.setTimeout;
+
+		try {
+			await act(async () => {
+				overlay.setAiConfigured(true);
+				overlay.updateFillStatus(8, 10, [field]);
+				overlay.setFocusedTextField(field);
+			});
+
+			const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+			const findBtn = (label: string) =>
+				Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+					(btn) => btn.textContent?.trim() === label || btn.textContent?.includes(label),
+				);
+
+			const askBtn = findBtn("Ask Pipo");
+			expect(askBtn).toBeDefined();
+
+			// Trigger runtime error
+			scheduledTimeouts.length = 0;
+			await act(async () => {
+				if (askBtn) dispatchTrustedClick(askBtn);
+				await flushMicrotasks();
+			});
+
+			// Error popover shows full untruncated message, Ask Pipo label stays clean, no 3000ms auto-clear timer
+			const popover = shadow?.querySelector('[data-testid="pipo-draft-error-popover"]');
+			expect(popover).not.toBeNull();
+			expect(popover?.textContent).toContain(fullError);
+			expect(askBtn?.textContent).toBe("✨ Ask Pipo");
+			expect(shadow?.querySelector('[data-testid="pipo-draft-alert"]')?.textContent).toBe(
+				fullError,
+			);
+			expect(scheduledTimeouts).not.toContain(3000);
+
+			const configureBtn = Array.from(
+				popover?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Configure AI");
+			const dismissBtn = Array.from(
+				popover?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Dismiss");
+			expect(configureBtn).toBeDefined();
+			expect(dismissBtn).toBeDefined();
+
+			// Untrusted clicks on Configure AI and Dismiss are ignored
+			await act(async () => {
+				configureBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+				dismissBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+			});
+			expect(openSettingsCalls).toBe(0);
+			expect(shadow?.querySelector('[data-testid="pipo-draft-error-popover"]')).not.toBeNull();
+
+			// Trusted click on Configure AI invokes onOpenAiSettings
+			await act(async () => {
+				if (configureBtn) dispatchTrustedClick(configureBtn);
+			});
+			expect(openSettingsCalls).toBe(1);
+
+			// Trusted click on Dismiss closes popover and clears assertive alert
+			await act(async () => {
+				if (dismissBtn) dispatchTrustedClick(dismissBtn);
+			});
+			expect(shadow?.querySelector('[data-testid="pipo-draft-error-popover"]')).toBeNull();
+			expect(shadow?.querySelector('[data-testid="pipo-draft-alert"]')?.textContent).toBe("");
+			expect(shadow?.activeElement).toBe(askBtn);
+
+			// Non-actionable local error omits Configure AI and closes on Escape
+			nextResult = { ok: false, error: "Could not insert drafted text." };
+			await act(async () => {
+				if (askBtn) dispatchTrustedClick(askBtn);
+				await flushMicrotasks();
+			});
+			const localPopover = shadow?.querySelector('[data-testid="pipo-draft-error-popover"]');
+			expect(localPopover).not.toBeNull();
+			expect(localPopover?.textContent).toContain("Could not insert drafted text.");
+			expect(localPopover?.textContent).not.toContain("Configure AI");
+
+			await act(async () => {
+				document.dispatchEvent(
+					new win.KeyboardEvent("keydown", {
+						key: "Escape",
+						bubbles: true,
+						cancelable: true,
+					}) as unknown as Event,
+				);
+			});
+			expect(shadow?.querySelector('[data-testid="pipo-draft-error-popover"]')).toBeNull();
+			expect(shadow?.activeElement).toBe(askBtn);
+		} finally {
+			win.setTimeout = origSetTimeout;
+			await act(async () => {
+				overlay.unmount();
+			});
+		}
+	});
+
+	test("clicking Configure AI in content script overlay sends OPEN_DASHBOARD with section ai", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="why_acme">Why Acme? *</label>
+				<textarea id="why_acme" name="why_acme" required></textarea>
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		await localStore.setSettings(
+			ExtensionSettingsSchema.parse({ showOverlay: true, aiProvider: "openai-compat" }),
+		);
+		const chromeMock = installChromeMock();
+		const origSendMessage = chrome.runtime.sendMessage;
+		chrome.runtime.sendMessage = (async (msg: unknown) => {
+			chromeMock.sentMessages.push(msg);
+			if (
+				typeof msg === "object" &&
+				msg !== null &&
+				(msg as { type?: string }).type === "ASK_AI_DRAFT"
+			) {
+				return {
+					ok: false,
+					fieldId: "why_acme",
+					error:
+						"API key is required for provider 'openai'. Add your key in AI Providers settings.",
+					code: "MISSING_API_KEY",
+				};
+			}
+			return { ok: true };
+		}) as typeof chrome.runtime.sendMessage;
+
+		try {
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+			await act(async () => {
+				initContentScript();
+				await flushMicrotasks();
+			});
+
+			const textarea = document.getElementById("why_acme") as HTMLTextAreaElement;
+			await act(async () => {
+				const evt = new win.FocusEvent("focusin", { bubbles: true }) as unknown as Event;
+				Object.defineProperty(evt, "isTrusted", { value: true });
+				textarea.dispatchEvent(evt);
+			});
+
+			const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+			const askBtn = Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(b) => b.textContent?.includes("Ask Pipo"),
+			);
+			expect(askBtn).toBeDefined();
+
+			await act(async () => {
+				if (askBtn) dispatchTrustedClick(askBtn);
+				await flushMicrotasks();
+			});
+
+			const configureBtn = Array.from(
+				shadow?.querySelectorAll<HTMLButtonElement>(
+					'[data-testid="pipo-draft-error-popover"] button',
+				) ?? [],
+			).find((b) => b.textContent?.trim() === "Configure AI");
+			expect(configureBtn).toBeDefined();
+
+			await act(async () => {
+				if (configureBtn) dispatchTrustedClick(configureBtn);
+				await flushMicrotasks();
+			});
+
+			expect(chromeMock.sentMessages).toContainEqual({
+				type: "OPEN_DASHBOARD",
+				section: "ai",
+			});
+		} finally {
+			chrome.runtime.sendMessage = origSendMessage;
+		}
+	});
+});

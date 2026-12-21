@@ -1,5 +1,6 @@
 import {
 	FileUp,
+	Info,
 	LoaderCircle,
 	Plus,
 	RefreshCw,
@@ -29,7 +30,10 @@ import {
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
-import type { ProfileStrengthSectionId } from "../../../core/profile/profileStrength";
+import {
+	type ProfileStrengthSectionId,
+	isNonUsCountry,
+} from "../../../core/profile/profileStrength";
 import type {
 	ApplicationDefaults,
 	CandidateProfile,
@@ -195,7 +199,6 @@ export function ProfileForm({
 		if (!isDirty) return;
 		const handleBeforeUnload = (event: BeforeUnloadEvent) => {
 			event.preventDefault();
-			event.returnValue = "";
 		};
 		window.addEventListener("beforeunload", handleBeforeUnload);
 		return () => window.removeEventListener("beforeunload", handleBeforeUnload);
@@ -715,22 +718,46 @@ export function ProfileForm({
 				id="profile-section-work-authorization"
 				className="scroll-mt-4"
 				header={
-					<h2 className="text-sm font-semibold text-ink">Work Authorization & Preferences</h2>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<h2 className="text-sm font-semibold text-ink">Work Authorization & Preferences</h2>
+						{isNonUsCountry(draft.personal.country) ? (
+							<span className="text-xs font-medium text-ink-muted">
+								US fields optional for {draft.personal.country.trim()}
+							</span>
+						) : null}
+					</div>
 				}
 			>
 				<div className="space-y-4">
+					{isNonUsCountry(draft.personal.country) ? (
+						<div className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-brand/30 bg-brand-soft/40 px-3.5 py-2.5 text-xs text-ink">
+							<Info className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+							<p>
+								Not applying in the US? Leave these as Not set to skip US work-authorization
+								questions during autofill.
+							</p>
+						</div>
+					) : null}
 					<div className="grid grid-cols-1 gap-3">
 						<NullableBooleanField
 							label="Authorized to work in the US"
-							description="Leave as Not set to skip work-authorization questions during autofill."
-							required
+							description={
+								isNonUsCountry(draft.personal.country)
+									? "Leave as Not set to skip US work-authorization questions during autofill."
+									: "Required for US profiles before autofilling job applications."
+							}
+							required={!isNonUsCountry(draft.personal.country)}
 							value={draft.workAuthorization.authorizedInUS}
 							onChange={(next) => updateWorkAuth({ authorizedInUS: next })}
 						/>
 						<NullableBooleanField
 							label="Requires visa sponsorship"
-							description="Leave as Not set to skip sponsorship questions during autofill."
-							required
+							description={
+								isNonUsCountry(draft.personal.country)
+									? "Leave as Not set to skip US sponsorship questions during autofill."
+									: "Required for US profiles before autofilling job applications."
+							}
+							required={!isNonUsCountry(draft.personal.country)}
 							value={draft.workAuthorization.requiresSponsorship}
 							onChange={(next) => updateWorkAuth({ requiresSponsorship: next })}
 						/>
