@@ -1362,7 +1362,7 @@ export function initContentScript(): void {
 
 			return completeMsg;
 		} catch (err) {
-			return {
+			const errorMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
 				fillRunId,
@@ -1381,6 +1381,16 @@ export function initContentScript(): void {
 				undoableFieldCount: 0,
 				error: err instanceof Error ? err.message : "Failed to fill form.",
 			};
+			if (typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function") {
+				try {
+					void chrome.runtime.sendMessage(errorMsg).catch(() => {
+						// Ignore when side panel or background is unavailable.
+					});
+				} catch {
+					// Ignore if extension context was invalidated.
+				}
+			}
+			return errorMsg;
 		} finally {
 			isFilling = false;
 			overlay.setFilling(false);
