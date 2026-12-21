@@ -370,4 +370,111 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		const profileTab = container.querySelector<HTMLButtonElement>("#sidepanel-tab-profile");
 		expect(profileTab?.getAttribute("aria-selected")).toBe("true");
 	});
+
+	it("SidePanelApp renders a single Save Job and Rescan page button with tooltips on icon-only controls", async () => {
+		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
+
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					email: "ada@example.com",
+					country: "United States",
+				},
+			});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ theme: "dark" });
+
+		const activeUrl = "https://boards.greenhouse.io/acme/jobs/12345";
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 10, url: activeUrl }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async () => ({
+					type: "SCAN_RESULT",
+					summary: {
+						frameId: 0,
+						url: activeUrl,
+						atsPlatform: "greenhouse",
+						company: "Acme Labs",
+						role: "Senior Frontend Engineer",
+						jobKey: "greenhouse:acme/12345",
+						fieldCount: 12,
+						requiredCount: 4,
+						hasFileInput: false,
+						hasCaptcha: false,
+						fields: [],
+					},
+				}),
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		// Only one Save Job button and one Rescan page button in the status card
+		const saveJobButtons = Array.from(container.querySelectorAll("button")).filter(
+			(b) => b.textContent?.trim() === "Save Job",
+		);
+		expect(saveJobButtons).toHaveLength(1);
+		expect(saveJobButtons[0]?.disabled).toBe(false);
+
+		const rescanButtons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('button[aria-label="Rescan page"]'),
+		);
+		expect(rescanButtons).toHaveLength(1);
+		expect(rescanButtons[0]?.getAttribute("title")).toBe("Rescan page");
+
+		// Header icon-only controls have matching title tooltips
+		const reportBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Report broken form"]',
+		);
+		expect(reportBtn?.getAttribute("title")).toBe("Report broken form");
+
+		const themeBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Theme: dark"]');
+		expect(themeBtn?.getAttribute("title")).toBe("Theme: dark");
+
+		// Save Job stays disabled on non-HTTP(S) URLs
+		await act(async () => {
+			root?.unmount();
+		});
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 11, url: "chrome://extensions" }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async () => null,
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const disabledSaveButtons = Array.from(container.querySelectorAll("button")).filter(
+			(b) => b.textContent?.trim() === "Save Job",
+		);
+		expect(disabledSaveButtons).toHaveLength(1);
+		expect(disabledSaveButtons[0]?.disabled).toBe(true);
+	});
 });

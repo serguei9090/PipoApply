@@ -942,6 +942,258 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		expect(loadHistoryCalls).toBe(1);
 		expect(loadSettingsCalls).toBe(0);
 	});
+
+	it("keeps Autofill TabPanel mounted with hidden and tabIndex=-1 when switching to Profile, preserving CoverLetterCard draft/undo history and FieldAssistantCard drafts", async () => {
+		currentSettings = ExtensionSettingsSchema.parse({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "test-gemini-key" },
+		});
+
+		const coverLetterDrafts = [
+			"First tailored cover letter draft for Alpha Corp.",
+			"Second concise cover letter draft for Alpha Corp.",
+		];
+		let coverLetterIndex = 0;
+
+		customSendMessage = async (message: PipoMessage) => {
+			if (message.type === "SCAN_FRAME") {
+				const targetId = message.tabId ?? activeTab.id;
+				const summary = scanByTabId.get(targetId);
+				return summary ? { type: "SCAN_RESULT", tabId: targetId, summary } : undefined;
+			}
+			if (message.type === "ASK_AI_COVER_LETTER") {
+				const text = coverLetterDrafts[coverLetterIndex] ?? coverLetterDrafts[0];
+				coverLetterIndex += 1;
+				return { ok: true, text };
+			}
+			if (message.type === "ASK_AI_DRAFT") {
+				return { ok: true, fieldId: message.fieldId, text: "Custom AI answer" };
+			}
+			if (message.type === "FILL_SINGLE_FIELD") {
+				return { ok: true };
+			}
+			return { ok: true };
+		};
+
+		await mountSidePanel();
+
+		const autofillPanel = container.querySelector<HTMLElement>("#sidepanel-panel-autofill");
+		expect(autofillPanel).not.toBeNull();
+		expect(autofillPanel?.hidden).toBe(false);
+		expect(autofillPanel?.getAttribute("tabindex")).toBe("0");
+
+		// Generate initial cover letter draft
+		await act(async () => {
+			findButtonByText(container, "Generate Cover Letter").click();
+		});
+		await flushMicrotasks();
+
+		const editorBefore = container.querySelector<HTMLTextAreaElement>(
+			'textarea[aria-label="Cover letter editor"]',
+		);
+		expect(editorBefore?.value).toBe(coverLetterDrafts[0]);
+
+		// Switch tone to Concise and regenerate to populate undo history
+		await act(async () => {
+			findButtonByText(container, "Concise").click();
+		});
+		await act(async () => {
+			findButtonByText(container, "Regenerate").click();
+		});
+		await flushMicrotasks();
+
+		expect(
+			container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Cover letter editor"]')
+				?.value,
+		).toBe(coverLetterDrafts[1]);
+		expect(container.textContent).toContain("Draft replaced.");
+
+		// Trigger Ask Pipo draft in FieldAssistantCard
+		await act(async () => {
+			findButtonByText(container, "Ask Pipo").click();
+		});
+		await flushMicrotasks();
+		expect(container.textContent).toContain("Redraft");
+
+		// Switch to Profile tab
+		const profileTab = container.querySelector<HTMLButtonElement>("#sidepanel-tab-profile");
+		expect(profileTab).not.toBeNull();
+		await act(async () => {
+			profileTab?.click();
+		});
+		await flushMicrotasks();
+
+		// Profile panel is visible; Autofill panel stays mounted with hidden + tabIndex=-1
+		const profilePanel = container.querySelector<HTMLElement>("#sidepanel-panel-profile");
+		expect(profilePanel).not.toBeNull();
+		expect(profilePanel?.hidden).toBe(false);
+		expect(autofillPanel?.isConnected).toBe(true);
+		expect(autofillPanel?.hidden).toBe(true);
+		expect(autofillPanel?.getAttribute("tabindex")).toBe("-1");
+
+		// Switch back to Autofill tab
+		const autofillTab = container.querySelector<HTMLButtonElement>("#sidepanel-tab-autofill");
+		expect(autofillTab).not.toBeNull();
+		await act(async () => {
+			autofillTab?.click();
+		});
+		await flushMicrotasks();
+
+		// Profile panel unmounts; Autofill panel is visible and interactive again
+		expect(container.querySelector("#sidepanel-panel-profile")).toBeNull();
+		expect(autofillPanel?.hidden).toBe(false);
+		expect(autofillPanel?.getAttribute("tabindex")).toBe("0");
+
+		// Cover letter draft, selected tone, undo history, and field assistant draft are intact
+		expect(
+			container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Cover letter editor"]')
+				?.value,
+		).toBe(coverLetterDrafts[1]);
+		expect(findButtonByText(container, "Concise").getAttribute("aria-pressed")).toBe("true");
+		expect(container.textContent).toContain("Draft replaced.");
+		expect(container.textContent).toContain("Redraft");
+
+		// Undo restores the previous draft saved before the tab switch
+		await act(async () => {
+			findButtonByText(container, "Undo").click();
+		});
+		await flushMicrotasks();
+		expect(
+			container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Cover letter editor"]')
+				?.value,
+		).toBe(coverLetterDrafts[0]);
+	});
+
+	it("clears Autofill drafts when switching browser tabs or changing the page URL while Profile tab is active", async () => {
+		currentSettings = ExtensionSettingsSchema.parse({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "test-gemini-key" },
+		});
+
+		let coverLetterCounter = 0;
+		customSendMessage = async (message: PipoMessage) => {
+			if (message.type === "SCAN_FRAME") {
+				const targetId = message.tabId ?? activeTab.id;
+				const summary = scanByTabId.get(targetId);
+				return summary ? { type: "SCAN_RESULT", tabId: targetId, summary } : undefined;
+			}
+			if (message.type === "ASK_AI_COVER_LETTER") {
+				coverLetterCounter += 1;
+				return { ok: true, text: `Cover letter draft #${coverLetterCounter}` };
+			}
+			if (message.type === "ASK_AI_DRAFT") {
+				return { ok: true, fieldId: message.fieldId, text: "Custom AI answer" };
+			}
+			if (message.type === "FILL_SINGLE_FIELD") {
+				return { ok: true };
+			}
+			return { ok: true };
+		};
+
+		await mountSidePanel();
+
+		// Populate CoverLetterCard draft + undo history and FieldAssistantCard draft on Tab A
+		await act(async () => {
+			findButtonByText(container, "Generate Cover Letter").click();
+		});
+		await flushMicrotasks();
+		await act(async () => {
+			findButtonByText(container, "Regenerate").click();
+		});
+		await flushMicrotasks();
+		await act(async () => {
+			findButtonByText(container, "Ask Pipo").click();
+		});
+		await flushMicrotasks();
+		expect(
+			container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Cover letter editor"]')
+				?.value,
+		).toBe("Cover letter draft #2");
+		expect(container.textContent).toContain("Draft replaced.");
+		expect(container.textContent).toContain("Redraft");
+
+		// Switch to Profile tab
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>("#sidepanel-tab-profile")?.click();
+		});
+		await flushMicrotasks();
+
+		// Switch browser tabs from Tab A (101) to Tab B (202) while Profile is active
+		await switchActiveTab(202, "https://boards.greenhouse.io/beta/jobs/202");
+
+		// Return to Autofill tab -> drafts from Tab A must be cleared
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>("#sidepanel-tab-autofill")?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Beta Labs");
+		expect(container.textContent).toContain("Why Beta Labs?");
+		expect(
+			container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Cover letter editor"]'),
+		).toBeNull();
+		expect(container.textContent).not.toContain("Draft replaced.");
+		expect(container.textContent).not.toContain("Redraft");
+		expect(container.textContent).toContain("Ask Pipo");
+
+		// Populate drafts on Tab B, then switch to Profile tab
+		await act(async () => {
+			findButtonByText(container, "Generate Cover Letter").click();
+		});
+		await flushMicrotasks();
+		await act(async () => {
+			findButtonByText(container, "Ask Pipo").click();
+		});
+		await flushMicrotasks();
+		expect(
+			container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Cover letter editor"]')
+				?.value,
+		).toBe("Cover letter draft #3");
+		expect(container.textContent).toContain("Redraft");
+
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>("#sidepanel-tab-profile")?.click();
+		});
+		await flushMicrotasks();
+
+		// Navigate Tab B to a new canonical job URL while Profile is active
+		const nextJobUrl = "https://boards.greenhouse.io/beta/jobs/303";
+		activeTab = { id: 202, url: nextJobUrl };
+		scanByTabId.set(
+			202,
+			makeSummary(nextJobUrl, "Beta Labs", "Principal Engineer", [
+				makeField({
+					fieldId: "f-0-1",
+					label: "Why Principal Engineer?",
+					filled: false,
+					required: true,
+				}),
+			]),
+		);
+		await act(async () => {
+			for (const listener of tabUpdatedListeners) {
+				listener(202, { url: nextJobUrl }, {
+					id: 202,
+					url: nextJobUrl,
+					active: true,
+				} as chrome.tabs.Tab);
+			}
+		});
+		await flushMicrotasks();
+
+		// Return to Autofill tab -> drafts from the previous URL must be cleared
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>("#sidepanel-tab-autofill")?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Why Principal Engineer?");
+		expect(
+			container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Cover letter editor"]'),
+		).toBeNull();
+		expect(container.textContent).not.toContain("Redraft");
+		expect(container.textContent).toContain("Ask Pipo");
+	});
 });
 
 describe("content.ts FILL_COMPLETE fillRunId and post-fill SCAN_RESULT refresh", () => {
