@@ -3,6 +3,7 @@ import { Window } from "happy-dom";
 import {
 	FIELD_HIGHLIGHT_ATTR,
 	FORM_CONTROL_SELECTOR,
+	clearScopedAttachmentChip,
 	computeCompletionStatus,
 	distillDom,
 	fillCombobox,
@@ -964,6 +965,196 @@ describe("autofill scan summary reuse & invalidation", () => {
 				prevHTMLTextAreaElement;
 			(globalThis as { HTMLSelectElement?: unknown }).HTMLSelectElement = prevHTMLSelectElement;
 			(globalThis as { Element?: unknown }).Element = prevElement;
+			await win.close();
+		}
+	});
+});
+
+describe("clearScopedAttachmentChip", () => {
+	test("short-circuits without clicking when skipIfFileName matches the attached chip", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/1" });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<div id="resume_section">
+							<label>Resume/CV</label>
+							<div class="chip">
+								<span>Alex_Resume_2026.pdf</span>
+								<button id="remove_resume" type="button" aria-label="Remove resume">×</button>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			let clicks = 0;
+			doc.getElementById("remove_resume")?.addEventListener("click", () => {
+				clicks += 1;
+			});
+
+			const skipped = await clearScopedAttachmentChip({
+				doc,
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				skipIfFileName: "  alex_resume_2026.pdf ",
+			});
+			expect(skipped).toBe(false);
+			expect(clicks).toBe(0);
+
+			const removed = await clearScopedAttachmentChip({
+				doc,
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				skipIfFileName: "Different_Resume.pdf",
+			});
+			expect(removed).toBe(true);
+			expect(clicks).toBe(1);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("respects otherSectionRe to isolate cover letter and resume chips", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/2" });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<div id="resume_section">
+							<label>Resume/CV</label>
+							<div class="chip">
+								<span>Alex_Resume.pdf</span>
+								<button id="remove_resume" type="button" aria-label="Remove resume">×</button>
+							</div>
+						</div>
+						<div id="cover_section">
+							<label>Cover Letter</label>
+							<div class="chip">
+								<span>Alex_Cover_Letter.pdf</span>
+								<button id="attach_cover" type="button">Attach</button>
+								<button id="remove_cover" type="button" aria-label="Remove cover letter">×</button>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			let resumeClicks = 0;
+			let attachClicks = 0;
+			let coverClicks = 0;
+			doc.getElementById("remove_resume")?.addEventListener("click", () => {
+				resumeClicks += 1;
+			});
+			doc.getElementById("attach_cover")?.addEventListener("click", () => {
+				attachClicks += 1;
+			});
+			doc.getElementById("remove_cover")?.addEventListener("click", () => {
+				coverClicks += 1;
+			});
+
+			const removed = await clearScopedAttachmentChip({
+				doc,
+				targetSectionRe: /\bcover\s*letter\b/i,
+				otherSectionRe: /\bresume\b|\bcv\b/i,
+				boundaryTags: ["form", "body", "html", "main"],
+			});
+
+			expect(removed).toBe(true);
+			expect(coverClicks).toBe(1);
+			expect(resumeClicks).toBe(0);
+			expect(attachClicks).toBe(0);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("stops ancestor traversal at configured boundaryTags", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/3" });
+		try {
+			win.document.write(`
+				<html><body>
+					<main>
+						<h2>Resume/CV</h2>
+						<form>
+							<div class="chip">
+								<span>Unscoped_Attachment.pdf</span>
+								<button id="remove_unscoped" type="button" aria-label="Remove file">×</button>
+							</div>
+						</form>
+					</main>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			let clicks = 0;
+			doc.getElementById("remove_unscoped")?.addEventListener("click", () => {
+				clicks += 1;
+			});
+
+			// With boundaryTags stopping at <form>, traversal does not reach <main>'s "Resume/CV" heading
+			const blockedByBoundary = await clearScopedAttachmentChip({
+				doc,
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				boundaryTags: ["form", "body", "html", "main"],
+			});
+			expect(blockedByBoundary).toBe(false);
+			expect(clicks).toBe(0);
+
+			// Without boundaryTags, ancestor walk reaches <main> within 4 levels and clicks the button
+			const withoutBoundary = await clearScopedAttachmentChip({
+				doc,
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+			});
+			expect(withoutBoundary).toBe(true);
+			expect(clicks).toBe(1);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("honors pre-aborted and in-flight AbortSignal cancellation", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/4" });
+		try {
+			win.document.write(`
+				<html><body>
+					<div id="resume_section">
+						<span>Resume</span>
+						<span>Old_Resume.pdf</span>
+						<button id="remove_resume" type="button" aria-label="Remove resume">×</button>
+					</div>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			let clicks = 0;
+			doc.getElementById("remove_resume")?.addEventListener("click", () => {
+				clicks += 1;
+			});
+
+			const preAborted = new AbortController();
+			preAborted.abort();
+			const preResult = await clearScopedAttachmentChip({
+				doc,
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				settleMs: 5000,
+				signal: preAborted.signal,
+			});
+			expect(preResult).toBe(false);
+			expect(clicks).toBe(0);
+
+			const inFlight = new AbortController();
+			const startedAt = Date.now();
+			const timer = setTimeout(() => inFlight.abort(), 30);
+			const result = await clearScopedAttachmentChip({
+				doc,
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				settleMs: 5000,
+				signal: inFlight.signal,
+			});
+			clearTimeout(timer);
+			const elapsedMs = Date.now() - startedAt;
+
+			expect(result).toBe(true);
+			expect(clicks).toBe(1);
+			expect(elapsedMs).toBeLessThan(1000);
+		} finally {
 			await win.close();
 		}
 	});
