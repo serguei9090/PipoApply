@@ -12,6 +12,7 @@ import {
 	createSessionAnswerTracker,
 	createStepContinuationController,
 	deriveFallbackCompanyName,
+	detectAdapter,
 	detectCaptchaOrLoginWall,
 	distillDom,
 	fillCombobox,
@@ -418,6 +419,8 @@ export function initContentScript(): void {
 		});
 	};
 
+	const getActiveAdapter = () => detectAdapter(window.location.href, document);
+
 	const trackUserFieldEdit = (
 		field: DetectedField,
 		targetEl?: EventTarget | null,
@@ -427,14 +430,16 @@ export function initContentScript(): void {
 		pendingEditedFieldIds.add(field.fieldId);
 		const element = targetEl instanceof Element ? targetEl : null;
 		const liveValue = readLiveValueForField(field, element);
+		const activeAdapter = getActiveAdapter();
 		sessionAnswerTracker.recordEdit(field, liveValue, {
 			company: lastKnownCompany,
 			element,
+			adapter: activeAdapter,
 		});
 		if (deferRefresh) {
 			const fieldKey = getFieldMetadataKey(field);
 			window.setTimeout(() => {
-				sessionAnswerTracker.refreshFieldValue(document, fieldKey);
+				sessionAnswerTracker.refreshFieldValue(document, fieldKey, activeAdapter);
 			}, 0);
 		}
 	};
@@ -442,7 +447,11 @@ export function initContentScript(): void {
 	const flushAutoSaveAnswers = (): void => {
 		if (!autoSaveAnswersEnabled) return;
 		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
-		const items = sessionAnswerTracker.drainEligibleItems(document, lastKnownCompany);
+		const items = sessionAnswerTracker.drainEligibleItems(
+			document,
+			lastKnownCompany,
+			getActiveAdapter(),
+		);
 		if (items.length === 0) return;
 
 		const batchMsg: SaveDictionaryBatchMessage = {
@@ -1756,6 +1765,7 @@ export function initContentScript(): void {
 					sessionAnswerTracker.recordEdit(targetField, liveValue, {
 						company: lastKnownCompany,
 						element: targetEl,
+						adapter: getActiveAdapter(),
 					});
 				}
 				const summary = buildEnrichedScan(currentFrameId);

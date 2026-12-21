@@ -1,5 +1,6 @@
 import type { DictionaryBatchItem } from "../messaging/protocol";
 import type { DetectedField, DictionaryFieldType, FieldKind } from "../schema";
+import type { AtsAdapter } from "./adapters/types";
 import { getFieldMetadataKey } from "./attention";
 import { readFieldValue } from "./domDistiller";
 import { YESNO_GROUP_SELECTOR, queryDeepSelector } from "./domUtils";
@@ -8,7 +9,7 @@ import { normalizeLabel } from "./normalizeLabel";
 export const LAST_AUTO_SAVE_UNDO_KEY = "pipoapply_last_auto_save_undo";
 
 export const STANDARD_PROFILE_LABEL_RE =
-	/(?:^search(?:\s+for\s+.*)?\b|\b(?:first\s*name|last\s*name|middle\s*name|full\s*name|legal\s*name|preferred\s*name|given\s*name|family\s*name|surname|email|e-mail|phone|mobile|telephone|country\s*code|selected\s*country|location|city|address|zip(?:\s*code)?|postal\s*code|resume|cv|cover\s*letter|linkedin|github|portfolio|website)\b)/i;
+	/(?:^search(?:\s+for\s+.*)?\b|^(?:(?:current|previous|most\s+recent|highest)\s+)?(?:company|employer|organization|school(?:\s+or\s+university)?|university|college|institution|degree|major|discipline|gpa)(?:\s*\((?:required|optional)\))?$|\b(?:first\s*name|last\s*name|middle\s*name|full\s*name|legal\s*name|preferred\s*name|given\s*name|family\s*name|surname|email|e-mail|phone|mobile|telephone|country\s*code|selected\s*country|location|city|address|zip(?:\s*code)?|postal\s*code|resume|cv|cover\s*letter|linkedin|github|portfolio|website|job\s*title|current\s*title|current\s*company|current\s*employer|company\s*name|role\s*description|job\s*description|work\s*description|(?:i\s+)?currently\s+work\s+here|field\s*of\s*study|grade\s*point\s*average|overall\s*result(?:\s*\(?gpa\)?)?|first\s*year\s*attended|last\s*year\s*attended)\b)/i;
 
 const PASSWORD_LABEL_RE = /\b(password|passcode|pin)\b/i;
 
@@ -286,6 +287,15 @@ function isUncheckedCheckboxAnswer(
 	return UNCHECKED_CHECKBOX_VALUE_RE.test(trimmedValue);
 }
 
+function isRepeaterField(
+	field: DetectedField,
+	adapter?: AtsAdapter | null,
+	element?: Element | null,
+): boolean {
+	if (!adapter?.resolveRepeaterIndex) return false;
+	return adapter.resolveRepeaterIndex(field, element) !== null;
+}
+
 export function isStandardProfileField(field: DetectedField): boolean {
 	if (field.kind === "file") return true;
 	const cleanLabel = (field.label || field.name || "").replace(/\*/g, "").trim();
@@ -296,9 +306,10 @@ export function isStandardProfileField(field: DetectedField): boolean {
 export function isAutoSaveEligibleField(
 	field: DetectedField,
 	answerValue: string,
-	options?: { company?: string; element?: Element | null },
+	options?: { company?: string; element?: Element | null; adapter?: AtsAdapter | null },
 ): boolean {
 	if (field.kind === "file") return false;
+	if (isRepeaterField(field, options?.adapter, options?.element)) return false;
 	if (isSensitiveOrEphemeralField(field, options?.element)) return false;
 	if (isStandardProfileField(field)) return false;
 
@@ -375,16 +386,21 @@ export interface TrackedSessionAnswer {
 	field: DetectedField;
 	answerValue: string;
 	company: string;
+	adapter?: AtsAdapter | null;
 }
 
 export interface SessionAnswerTracker {
 	recordEdit: (
 		field: DetectedField,
 		value: string,
-		options?: { company?: string; element?: Element | null },
+		options?: { company?: string; element?: Element | null; adapter?: AtsAdapter | null },
 	) => void;
-	refreshFieldValue: (doc: Document, fieldKey: string) => void;
-	drainEligibleItems: (doc: Document, currentCompany?: string) => DictionaryBatchItem[];
+	refreshFieldValue: (doc: Document, fieldKey: string, adapter?: AtsAdapter | null) => void;
+	drainEligibleItems: (
+		doc: Document,
+		currentCompany?: string,
+		adapter?: AtsAdapter | null,
+	) => DictionaryBatchItem[];
 	getTrackedCount: () => number;
 }
 
@@ -392,7 +408,10 @@ export interface SessionAnswerTracker {
  * Tracks all trusted user edits to custom fields across a page session,
  * including multi-step SPA transitions where earlier steps unmount from the DOM.
  */
-export function createSessionAnswerTracker(): SessionAnswerTracker {
+export function createSessionAnswerTracker(options?: {
+	adapter?: AtsAdapter | null;
+}): SessionAnswerTracker {
+	const defaultAdapter = options?.adapter ?? null;
 	const tracked = new Map<string, TrackedSessionAnswer>();
 
 	const readLiveDomValue = (
@@ -417,9 +436,11 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 		}
 	};
 
-	const recordEdit: SessionAnswerTracker["recordEdit"] = (field, value, options) => {
+	const recordEdit: SessionAnswerTracker["recordEdit"] = (field, value, editOptions) => {
+		const activeAdapter = editOptions?.adapter ?? defaultAdapter;
 		if (field.kind === "file" || field.kind === "date") return;
-		if (isSensitiveOrEphemeralField(field, options?.element)) return;
+		if (isRepeaterField(field, activeAdapter, editOptions?.element)) return;
+		if (isSensitiveOrEphemeralField(field, editOptions?.element)) return;
 		if (isStandardProfileField(field)) return;
 
 		const key = getFieldMetadataKey(field);
@@ -427,16 +448,21 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 		tracked.set(key, {
 			field,
 			answerValue: value,
-			company: options?.company ?? existing?.company ?? "",
+			company: editOptions?.company ?? existing?.company ?? "",
+			adapter: activeAdapter ?? existing?.adapter ?? null,
 		});
 	};
 
-	const refreshFieldValue: SessionAnswerTracker["refreshFieldValue"] = (doc, fieldKey) => {
+	const refreshFieldValue: SessionAnswerTracker["refreshFieldValue"] = (doc, fieldKey, adapter) => {
 		const entry = tracked.get(fieldKey);
 		if (!entry) return;
 		const live = readLiveDomValue(doc, entry.field);
 		if (!live.found) return;
-		if (isSensitiveOrEphemeralField(entry.field, live.element)) {
+		const activeAdapter = adapter ?? entry.adapter ?? defaultAdapter;
+		if (
+			isRepeaterField(entry.field, activeAdapter, live.element) ||
+			isSensitiveOrEphemeralField(entry.field, live.element)
+		) {
 			tracked.delete(fieldKey);
 			return;
 		}
@@ -445,11 +471,12 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 
 	const drainEligibleItems: SessionAnswerTracker["drainEligibleItems"] = (
 		doc,
-		currentCompany = "",
+		currentCompany,
+		adapter,
 	) => {
 		if (tracked.size === 0) return [];
 		for (const key of Array.from(tracked.keys())) {
-			refreshFieldValue(doc, key);
+			refreshFieldValue(doc, key, adapter);
 		}
 
 		const items: DictionaryBatchItem[] = [];
@@ -467,10 +494,12 @@ export function createSessionAnswerTracker(): SessionAnswerTracker {
 					})()
 				: null;
 			const effectiveCompany = currentCompany || entry.company;
+			const activeAdapter = adapter ?? entry.adapter ?? defaultAdapter;
 			if (
 				!isAutoSaveEligibleField(entry.field, entry.answerValue, {
 					company: effectiveCompany,
 					element: liveEl,
+					adapter: activeAdapter,
 				})
 			) {
 				continue;

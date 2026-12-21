@@ -1502,7 +1502,7 @@ export async function fillForm(
 				continue;
 			}
 
-			// 2. Resolve value: Dictionary (3-tier) -> Adapter Canonical Profile
+			// 2. Resolve value: Repeater fields use indexed Profile only; standalone fields use Dictionary (3-tier) -> Adapter Canonical Profile
 			let valueToApply: string | null = null;
 			let source: FillSource = "none";
 			let matchTier: MatchTier | null = null;
@@ -1510,9 +1510,18 @@ export async function fillForm(
 			let needsReview = false;
 			let matchedDictionaryEntryId: string | undefined;
 			let dateSegment: DateSegment | null = null;
-			let resolvedCanonicalKey: CanonicalFieldKey | null = null;
 
-			const dictMatch = matchDictionaryEntryWithIndex(field, dictionaryIndex, adapter);
+			const canonicalKey = validateCanonicalKeyForField(
+				adapter.resolveCanonicalKey(field, el),
+				field,
+			);
+			const repeaterIndex = adapter.resolveRepeaterIndex?.(field, el) ?? null;
+			const resolvedCanonicalKey: CanonicalFieldKey | null = canonicalKey;
+
+			const dictMatch =
+				repeaterIndex === null
+					? matchDictionaryEntryWithIndex(field, dictionaryIndex, adapter, el)
+					: null;
 			if (dictMatch) {
 				valueToApply = dictMatch.entry.answerValue;
 				source = "dictionary";
@@ -1520,28 +1529,20 @@ export async function fillForm(
 				matchConfidence = dictMatch.confidence;
 				needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
 				matchedDictionaryEntryId = dictMatch.entry.id;
-			} else {
-				const canonicalKey = validateCanonicalKeyForField(
-					adapter.resolveCanonicalKey(field, el),
-					field,
-				);
-				resolvedCanonicalKey = canonicalKey;
-				if (canonicalKey) {
-					const repeaterIndex = adapter.resolveRepeaterIndex?.(field, el) ?? null;
-					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
-					if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
-						dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
-						if (dateSegment) {
-							dateSegmentFieldIds.add(field.fieldId);
-						}
-						profileVal = formatDateForField(profileVal, dateSegment, field.kind);
+			} else if (canonicalKey) {
+				let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
+				if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
+					dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
+					if (dateSegment) {
+						dateSegmentFieldIds.add(field.fieldId);
 					}
-					if (profileVal !== null) {
-						valueToApply = profileVal;
-						source = "profile";
-						matchConfidence = 1.0;
-						needsReview = false;
-					}
+					profileVal = formatDateForField(profileVal, dateSegment, field.kind);
+				}
+				if (profileVal !== null) {
+					valueToApply = profileVal;
+					source = "profile";
+					matchConfidence = 1.0;
+					needsReview = false;
 				}
 			}
 
