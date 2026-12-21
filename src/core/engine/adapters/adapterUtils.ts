@@ -9,8 +9,42 @@ import {
 const NON_APPLICANT_MODIFIER_RE = /\b(reference|references|emergency|emergencycontact|referrer)\b/i;
 const PERSONAL_INFO_TITLE_RE = /\bpersonal[\s_-]*info(?:--|[\s_-]+)title\b/i;
 
+export const NON_US_COUNTRY_RE =
+	/\b(united\s+kingdom|u\.?\s*k\.?|great\s+britain|britain|england|scotland|wales|canada|canadian|australia|australian|new\s+zealand|european\s+union|eu|eea|germany|german|france|french|ireland|irish|netherlands|dutch|spain|spanish|italy|italian|portugal|sweden|swedish|norway|denmark|finland|switzerland|swiss|austria|belgium|poland|czechia|czech\s+republic|romania|ukraine|israel|india|singapore|japan|japanese|south\s+korea|korea|china|hong\s+kong|taiwan|philippines|mexico|brazil|argentina|colombia|chile|united\s+arab\s+emirates|uae|saudi\s+arabia|south\s+africa|nigeria)\b/i;
+
+const EXPLICIT_US_TEXT_RE =
+	/\b(?:united\s+states(?:\s+of\s+america)?|u\.?\s*s\.?\s*a\.?|u\.s\.(?:a\.)?|(?:in|within)\s+(?:the\s+)?u\.?\s*s\.?(?:\s*a\.?)?|u\.?\s*s\.?[\s-]+(?:work|authorization|authorized|employment|visa|citizen|citizenship|resident|based|role|roles|job|jobs|sponsorship))\b/i;
+
+const EXPLICIT_US_UPPERCASE_RE = /\bUS\b/;
+
 function normalizeIdentifierTokens(text: string): string {
 	return text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-./[\]]+/g, " ");
+}
+
+export function hasExplicitNonUsCountryMention(text: string): boolean {
+	if (!text.trim()) return false;
+	return NON_US_COUNTRY_RE.test(normalizeIdentifierTokens(text));
+}
+
+export function fieldExplicitlyMentionsUS(field: FieldIdentity): boolean {
+	const rawParts = [
+		field.label,
+		field.ariaLabel,
+		field.placeholder,
+		field.normalizedLabel,
+		field.name,
+		field.id,
+		field.automationId ?? "",
+	].filter((part) => part.trim().length > 0);
+	if (rawParts.length === 0) return false;
+
+	const rawText = rawParts.join(" ");
+	if (EXPLICIT_US_TEXT_RE.test(rawText) || EXPLICIT_US_UPPERCASE_RE.test(rawText)) {
+		return true;
+	}
+
+	const normalized = normalizeIdentifierTokens(rawText);
+	return EXPLICIT_US_TEXT_RE.test(normalized) || EXPLICIT_US_UPPERCASE_RE.test(normalized);
 }
 
 export function hasNonApplicantModifier(text: string): boolean {
@@ -34,21 +68,26 @@ export function validateCanonicalKeyForField(
 	if (field.isOpenEnded && !contract.allowOpenEnded) {
 		return null;
 	}
-	if (contract.rejectNonApplicantModifier) {
-		const identityText = [
-			field.automationId ?? "",
-			field.id,
-			field.name,
-			field.label,
-			field.normalizedLabel,
-			field.ariaLabel,
-			field.placeholder,
-		]
-			.filter((part) => part.trim().length > 0)
-			.join(" ");
-		if (hasNonApplicantModifier(identityText)) {
-			return null;
-		}
+	const identityText = [
+		field.automationId ?? "",
+		field.id,
+		field.name,
+		field.label,
+		field.normalizedLabel,
+		field.ariaLabel,
+		field.placeholder,
+	]
+		.filter((part) => part.trim().length > 0)
+		.join(" ");
+
+	if (contract.rejectNonApplicantModifier && hasNonApplicantModifier(identityText)) {
+		return null;
+	}
+	if (
+		(key === "authorizedInUS" || key === "authorizedWithoutSponsorship") &&
+		hasExplicitNonUsCountryMention(identityText)
+	) {
+		return null;
 	}
 	return key;
 }

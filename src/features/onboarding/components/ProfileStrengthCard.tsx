@@ -63,6 +63,21 @@ export function ProfileStrengthCard({
 	const scoreVariant =
 		strength.score >= 80 ? "success" : strength.canFillPage ? "primary" : "warning";
 	const remainingCount = Math.max(0, strength.totalCount - strength.completedCount);
+	const missingCoreSections = strength.sections.filter(
+		(section) => section.requiredForFill && !section.complete,
+	);
+	const hasMissingContact = missingCoreSections.some((section) => section.id === "contact");
+	const hasMissingWorkAuth = missingCoreSections.some(
+		(section) => section.id === "workAuthorization",
+	);
+	const pausedSubtitle =
+		hasMissingContact && hasMissingWorkAuth
+			? "Confirm contact details and work authorization before autofilling."
+			: hasMissingContact
+				? "Confirm contact details before autofilling."
+				: hasMissingWorkAuth
+					? "Confirm US work authorization before autofilling."
+					: "Confirm required core details before autofilling.";
 
 	const handleDismiss = () => {
 		setDismissed(true);
@@ -125,7 +140,7 @@ export function ProfileStrengthCard({
 								? "Your profile is complete and ready for fast, accurate autofills."
 								: strength.canFillPage
 									? `${strength.completedCount} of ${strength.totalCount} sections complete.`
-									: "Confirm contact details and work authorization before autofilling."}
+									: pausedSubtitle}
 						</p>
 					</div>
 					<div className="flex items-center gap-1 shrink-0">
