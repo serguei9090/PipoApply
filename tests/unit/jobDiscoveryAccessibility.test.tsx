@@ -611,12 +611,12 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			);
 
 			// Clicking second row updates the inspector without opening a tab
-			const secondRowHeading = Array.from(container.querySelectorAll("h3")).find(
-				(el) => el.textContent === "Staff UI Engineer",
-			);
-			expect(secondRowHeading).toBeDefined();
+			const secondRowButton = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("h3 button"),
+			).find((el) => el.textContent === "Staff UI Engineer");
+			expect(secondRowButton).toBeDefined();
 			await act(async () => {
-				secondRowHeading?.click();
+				secondRowButton?.click();
 			});
 			expect(container.textContent).toContain(
 				"Lead design systems architecture with Next.js, TypeScript, CSS, and Accessibility.",
@@ -683,11 +683,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			expect(container.textContent).toContain("Show Hidden (0)");
 
 			// Dismiss again and restore via Show Hidden toggle
-			const secondHeadingAgain = Array.from(container.querySelectorAll("h3")).find(
-				(el) => el.textContent === "Staff UI Engineer",
-			);
+			const secondButtonAgain = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("h3 button"),
+			).find((el) => el.textContent === "Staff UI Engineer");
 			await act(async () => {
-				secondHeadingAgain?.click();
+				secondButtonAgain?.click();
 			});
 			const dismissBtnAgain = container.querySelector<HTMLButtonElement>(
 				'button[aria-label="Dismiss Staff UI Engineer"]',
@@ -1008,19 +1008,19 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		await flushMicrotasks();
 
 		// With Hide Applied enabled by default: fresh and saved jobs are visible, submitted job is hidden
-		const getJobRowHeadings = () =>
-			Array.from(container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]'));
-		expect(getJobRowHeadings().map((h) => h.textContent)).toEqual([
+		const getJobRowButtons = () =>
+			Array.from(container.querySelectorAll<HTMLButtonElement>("h3 button"));
+		expect(getJobRowButtons().map((b) => b.textContent)).toEqual([
 			"Platform Engineer",
 			"Saved Role",
 		]);
 
 		// Helper to select a job row in the split-pane list and read buttons from the Job Inspector pane
 		const selectJobAndGetInspectorButtons = async (title: string) => {
-			const heading = getJobRowHeadings().find((h) => h.textContent === title);
-			expect(heading).toBeDefined();
+			const rowButton = getJobRowButtons().find((b) => b.textContent === title);
+			expect(rowButton).toBeDefined();
 			await act(async () => {
-				heading?.click();
+				rowButton?.click();
 			});
 			await flushMicrotasks();
 			return Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
@@ -1064,7 +1064,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		});
 
 		// Card stays mounted under Hide Applied with disabled "Saved" button and success toast
-		expect(getJobRowHeadings().map((h) => h.textContent)).toEqual([
+		expect(getJobRowButtons().map((b) => b.textContent)).toEqual([
 			"Platform Engineer",
 			"Saved Role",
 		]);
@@ -1090,7 +1090,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		});
 		await flushMicrotasks();
 
-		expect(getJobRowHeadings().map((h) => h.textContent)).toEqual([
+		expect(getJobRowButtons().map((b) => b.textContent)).toEqual([
 			"Platform Engineer",
 			"Saved Role",
 			"Already Applied Role",
@@ -1257,10 +1257,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(remainingDismissToast).toBeUndefined();
 
 		// Restored job is reinserted before Analytics Engineer while Staff Engineer stays dismissed
-		const headings = Array.from(
-			container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]'),
-		).map((h) => h.textContent);
-		expect(headings).toEqual(["Senior Data Analyst", "Analytics Engineer"]);
+		const rowButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("h3 button")).map(
+			(b) => b.textContent,
+		);
+		expect(rowButtons).toEqual(["Senior Data Analyst", "Analytics Engineer"]);
+		expect(document.activeElement?.tagName).toBe("BUTTON");
 		expect(document.activeElement?.textContent).toBe("Senior Data Analyst");
 
 		const persistedConfig = await localStore.getAggregatorConfig();
@@ -1336,10 +1337,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(persistedConfig.dismissedJobKeys).toEqual([]);
 		expect(persistedCache.jobs.map((j) => j.jobKey)).toEqual(["j1", "j2"]);
 
-		const headings = Array.from(
-			container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]'),
-		).map((h) => h.textContent);
-		expect(headings).toEqual(["Senior Data Analyst", "Analytics Engineer"]);
+		const rowButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("h3 button")).map(
+			(b) => b.textContent,
+		);
+		expect(rowButtons).toEqual(["Senior Data Analyst", "Analytics Engineer"]);
+		expect(document.activeElement?.tagName).toBe("BUTTON");
 		expect(document.activeElement?.textContent).toBe("Senior Data Analyst");
 
 		// Restore button is hidden once dismissedJobKeys is empty
@@ -1405,12 +1407,12 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(lowEdgeBadge?.className).toContain("--color-danger");
 
 		// Selecting the 70% job also updates JobInspectorPane with the canonical danger badge
-		const lowEdgeHeading = Array.from(container.querySelectorAll("h3")).find(
-			(el) => el.textContent === "Low Edge Match Role",
-		);
-		expect(lowEdgeHeading).toBeDefined();
+		const lowEdgeButton = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("h3 button"),
+		).find((el) => el.textContent === "Low Edge Match Role");
+		expect(lowEdgeButton).toBeDefined();
 		await act(async () => {
-			lowEdgeHeading?.click();
+			lowEdgeButton?.click();
 		});
 		const lowEdgeBadges = Array.from(container.querySelectorAll("span")).filter(
 			(el) => el.textContent?.trim() === "70% Match",
@@ -1511,7 +1513,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		await flushMicrotasks();
 
 		// Applied row shows Applied badge (not Saved); Saved row shows Saved badge (not Applied)
-		const rows = Array.from(container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]'));
+		const rows = Array.from(container.querySelectorAll<HTMLButtonElement>("h3 > button"));
 		const appliedRow = rows
 			.find((h) => h.textContent === "Staff Frontend Engineer")
 			?.closest("div.rounded-\\[var\\(--radius-lg\\)\\]");
@@ -1641,7 +1643,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		};
 
 		const getHeadings = () =>
-			Array.from(container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]')).map(
+			Array.from(container.querySelectorAll<HTMLButtonElement>("h3 > button")).map(
 				(h) => h.textContent,
 			);
 		expect(getHeadings()).toEqual(["Staff Engineer", "Product Engineer"]);
@@ -1835,7 +1837,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		);
 		// Select Hidden Role One row to show its Dismiss button in inspector
 		const hidden1Heading = Array.from(
-			container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]'),
+			container.querySelectorAll<HTMLButtonElement>("h3 > button"),
 		).find((h) => h.textContent === "Hidden Role One");
 		await act(async () => {
 			hidden1Heading?.click();
@@ -1891,5 +1893,283 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(dismissToast).toBeDefined();
 		const configAfterDismiss = await localStore.getAggregatorConfig();
 		expect(configAfterDismiss.dismissedJobKeys).toEqual(["j-hid-1", "j-hid-2"]);
+	});
+
+	it("bounds desktop sticky inspector height, decouples h3 from row buttons, and supports ArrowUp/ArrowDown navigation without breaking checkboxes", async () => {
+		const cache = AggregatorCacheSchema.parse({
+			jobs: [
+				makeJob({
+					jobKey: "j1",
+					title: "Staff Frontend Architect",
+					company: "Vercel",
+					description: "Paragraph 1.\n\n".repeat(40),
+					matchScore: 95,
+				}),
+				makeJob({
+					jobKey: "j2",
+					title: "Senior Frontend Engineer",
+					company: "Linear",
+					description: "Linear description text.",
+					matchScore: 92,
+				}),
+				makeJob({
+					jobKey: "j3",
+					title: "Product Engineer",
+					company: "Raycast",
+					description: "Raycast description text.",
+					matchScore: 88,
+				}),
+			],
+			sourceMeta: {},
+			updatedAt: "2026-12-17T00:00:00Z",
+		});
+
+		await localStore.setAggregatorConfig(DEFAULT_AGGREGATOR_CONFIG);
+		await localStore.setAggregatorCache(cache);
+
+		// Simulate desktop viewport (>= 1024px)
+		happyWindow.matchMedia = ((query: string) => ({
+			matches: query.includes("1024px"),
+			media: query,
+			onchange: null,
+			addListener: () => {},
+			removeListener: () => {},
+			addEventListener: () => {},
+			removeEventListener: () => {},
+			dispatchEvent: () => false,
+		})) as unknown as typeof happyWindow.matchMedia;
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		// 1. Desktop sticky inspector wrapper is height-bounded and internally scrollable
+		const desktopInspectorWrapper = container.querySelector<HTMLDivElement>(
+			'div[class*="lg:w-[58%]"]',
+		);
+		expect(desktopInspectorWrapper).not.toBeNull();
+		expect(desktopInspectorWrapper?.className).toContain("lg:sticky");
+		expect(desktopInspectorWrapper?.className).toContain("lg:max-h-[calc(100vh-2rem)]");
+		expect(desktopInspectorWrapper?.className).toContain("lg:overflow-y-auto");
+
+		// 2. No <h3> is nested inside a <button>
+		expect(container.querySelectorAll("button h3").length).toBe(0);
+		const rowButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("h3 > button"));
+		expect(rowButtons.map((b) => b.textContent)).toEqual([
+			"Staff Frontend Architect",
+			"Senior Frontend Engineer",
+			"Product Engineer",
+		]);
+
+		// 3. ArrowDown / ArrowUp moves focus and selection between row buttons
+		rowButtons[0]?.focus();
+		expect(document.activeElement).toBe(rowButtons[0] ?? null);
+
+		await act(async () => {
+			dispatchKey(rowButtons[0] as HTMLButtonElement, "ArrowDown");
+		});
+		expect(document.activeElement).toBe(rowButtons[1] ?? null);
+		expect(rowButtons[1]?.getAttribute("aria-current")).toBe("true");
+		expect(container.textContent).toContain("Linear description text.");
+
+		await act(async () => {
+			dispatchKey(rowButtons[1] as HTMLButtonElement, "ArrowDown");
+		});
+		expect(document.activeElement).toBe(rowButtons[2] ?? null);
+		expect(rowButtons[2]?.getAttribute("aria-current")).toBe("true");
+		expect(container.textContent).toContain("Raycast description text.");
+
+		// Pressing ArrowDown on the last row stays on the last row
+		await act(async () => {
+			dispatchKey(rowButtons[2] as HTMLButtonElement, "ArrowDown");
+		});
+		expect(document.activeElement).toBe(rowButtons[2] ?? null);
+
+		await act(async () => {
+			dispatchKey(rowButtons[2] as HTMLButtonElement, "ArrowUp");
+		});
+		expect(document.activeElement).toBe(rowButtons[1] ?? null);
+		expect(rowButtons[1]?.getAttribute("aria-current")).toBe("true");
+
+		// 4. Checkbox toggling and sticky batch action bar continue to work
+		const firstCheckbox = container.querySelector<HTMLInputElement>(
+			'input[type="checkbox"][aria-label="Select Staff Frontend Architect"]',
+		);
+		expect(firstCheckbox).not.toBeNull();
+		await act(async () => {
+			firstCheckbox?.click();
+		});
+		expect(container.querySelector('section[aria-label="Batch actions"]')).not.toBeNull();
+
+		// 5. Dismissing focuses the next remaining interactive row <button>
+		const dismissBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Dismiss Senior Frontend Engineer"]',
+		);
+		await act(async () => {
+			dismissBtn?.click();
+		});
+		await flushMicrotasks();
+		expect(document.activeElement?.tagName).toBe("BUTTON");
+		expect(document.activeElement?.textContent).toBe("Product Engineer");
+	});
+
+	it("opens mobile inspector with showModal(), exposes Back label-in-name, traps Tab focus, dismisses on backdrop/cancel/Escape, and restores focus to triggering row button", async () => {
+		const cache = AggregatorCacheSchema.parse({
+			jobs: [
+				makeJob({
+					jobKey: "j1",
+					title: "Staff Frontend Architect",
+					company: "Vercel",
+					description: "Vercel job description.",
+				}),
+				makeJob({
+					jobKey: "j2",
+					title: "Senior Frontend Engineer",
+					company: "Linear",
+					description: "Linear job description.",
+				}),
+			],
+			sourceMeta: {},
+			updatedAt: "2026-12-17T00:00:00Z",
+		});
+
+		await localStore.setAggregatorConfig(DEFAULT_AGGREGATOR_CONFIG);
+		await localStore.setAggregatorCache(cache);
+
+		// Simulate mobile viewport (< 1024px)
+		happyWindow.matchMedia = ((query: string) => ({
+			matches: false,
+			media: query,
+			onchange: null,
+			addListener: () => {},
+			removeListener: () => {},
+			addEventListener: () => {},
+			removeEventListener: () => {},
+			dispatchEvent: () => false,
+		})) as unknown as typeof happyWindow.matchMedia;
+
+		let showModalCalls = 0;
+		let closeCalls = 0;
+		const dialogProto = happyWindow.HTMLDialogElement.prototype;
+		const originalShowModal = dialogProto.showModal;
+		const originalClose = dialogProto.close;
+		dialogProto.showModal = function (this: HTMLDialogElement) {
+			showModalCalls += 1;
+			this.setAttribute("open", "");
+		};
+		dialogProto.close = function (this: HTMLDialogElement) {
+			closeCalls += 1;
+			this.removeAttribute("open");
+		};
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<JobDiscoveryView />);
+			});
+			await flushMicrotasks();
+
+			const rowButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("h3 > button"));
+			const secondRowBtn = rowButtons[1];
+			expect(secondRowBtn).toBeDefined();
+
+			// ArrowDown on mobile moves focus without opening the mobile modal
+			rowButtons[0]?.focus();
+			await act(async () => {
+				dispatchKey(rowButtons[0] as HTMLButtonElement, "ArrowDown");
+			});
+			expect(document.activeElement).toBe(secondRowBtn ?? null);
+			expect(container.querySelector("dialog")).toBeNull();
+
+			// Clicking the row button opens mobile inspector via showModal()
+			await act(async () => {
+				secondRowBtn?.click();
+			});
+			expect(showModalCalls).toBe(1);
+
+			const dialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialog).not.toBeNull();
+			expect(dialog?.getAttribute("aria-modal")).toBe("true");
+			expect(dialog?.hasAttribute("open")).toBe(true);
+
+			// Mobile Back button satisfies WCAG 2.5.3 Label in Name
+			const backBtn = Array.from(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Back",
+			);
+			expect(backBtn).toBeDefined();
+			expect(backBtn?.getAttribute("aria-label")?.startsWith("Back")).toBe(true);
+
+			// Tab / Shift+Tab wraps focus inside the mobile drawer
+			const focusable = Array.from(
+				dialog?.querySelectorAll<HTMLElement>(
+					'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+				) ?? [],
+			);
+			expect(focusable.length).toBeGreaterThan(1);
+			const firstFocusable = focusable[0];
+			const lastFocusable = focusable[focusable.length - 1];
+
+			lastFocusable?.focus();
+			await act(async () => {
+				dialog?.dispatchEvent(
+					new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+				);
+			});
+			expect(document.activeElement).toBe(firstFocusable ?? null);
+
+			await act(async () => {
+				dialog?.dispatchEvent(
+					new window.KeyboardEvent("keydown", {
+						key: "Tab",
+						shiftKey: true,
+						bubbles: true,
+						cancelable: true,
+					}),
+				);
+			});
+			expect(document.activeElement).toBe(lastFocusable ?? null);
+
+			// Clicking backdrop (event.target === dialog) closes dialog and restores focus to triggering row button
+			await act(async () => {
+				dialog?.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }));
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(closeCalls).toBe(1);
+			expect(document.activeElement).toBe(secondRowBtn ?? null);
+
+			// Re-open and dismiss via native cancel event -> restores focus
+			await act(async () => {
+				secondRowBtn?.click();
+			});
+			expect(showModalCalls).toBe(2);
+			const reopenedForCancel = container.querySelector<HTMLDialogElement>("dialog");
+			await act(async () => {
+				reopenedForCancel?.dispatchEvent(
+					new window.Event("cancel", { bubbles: false, cancelable: true }),
+				);
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(document.activeElement).toBe(secondRowBtn ?? null);
+
+			// Re-open and dismiss via Back button -> restores focus
+			await act(async () => {
+				secondRowBtn?.click();
+			});
+			expect(showModalCalls).toBe(3);
+			const reopenedForBack = container.querySelector<HTMLDialogElement>("dialog");
+			const backBtnAgain = Array.from(
+				reopenedForBack?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Back");
+			await act(async () => {
+				backBtnAgain?.click();
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(document.activeElement).toBe(secondRowBtn ?? null);
+		} finally {
+			dialogProto.showModal = originalShowModal;
+			dialogProto.close = originalClose;
+		}
 	});
 });

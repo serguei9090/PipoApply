@@ -134,7 +134,7 @@ export function JobInspectorPane({
 						</Button>
 					) : null}
 					{onCloseMobile ? (
-						<Button variant="ghost" size="sm" aria-label="Close inspector" onClick={onCloseMobile}>
+						<Button variant="ghost" size="sm" aria-label="Back to job list" onClick={onCloseMobile}>
 							Back
 						</Button>
 					) : null}

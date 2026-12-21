@@ -1,11 +1,14 @@
-import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
+import { parseAtsUrl } from "../../ats";
 import {
 	type DeepDomScanContext,
 	createDeepDomScanContext,
-	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
-import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
+import {
+	getDefaultCanonicalAliases,
+	matchesAtsPlatform,
+	validateCanonicalKeyForField,
+} from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -29,18 +32,14 @@ const ASHBY_SYSTEM_MAP: Record<string, CanonicalFieldKey> = {
 	_systemfield_website: "websiteUrl",
 };
 
+const ASHBY_DOM_SELECTOR =
+	'[class*="ashby-application-form"], [id^="_systemfield_"], meta[content*="Ashby"]';
+
 export const ashbyAdapter: AtsAdapter = {
 	platform: "ashby",
 
 	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
-		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		const selector =
-			'[class*="ashby-application-form"], [id^="_systemfield_"], meta[content*="Ashby"]';
-		return Boolean(
-			scanContext
-				? querySelectorInRoots(scanContext.roots, selector)
-				: queryDeepSelector(doc, selector),
-		);
+		return matchesAtsPlatform(this.platform, ASHBY_DOM_SELECTOR, url, doc, scanContext);
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {

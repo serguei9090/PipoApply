@@ -11,7 +11,15 @@ import {
 	Send,
 	Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+	type KeyboardEvent as ReactKeyboardEvent,
+	useCallback,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import {
 	ConfirmDialog,
 	EmptyState,
@@ -104,6 +112,15 @@ function deriveQueueUrlSet(queue: QueueState): Set<string> {
 	return new Set(queue.items.map((item) => normalizeCanonicalUrl(item.url)));
 }
 
+const FOCUSABLE_SELECTOR =
+	'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusableElements(root: HTMLElement): HTMLElement[] {
+	return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+		(el) => !el.hasAttribute("inert") && el.getAttribute("aria-hidden") !== "true",
+	);
+}
+
 interface ToastState {
 	message: string;
 	variant: ToastVariant;
@@ -112,6 +129,7 @@ interface ToastState {
 }
 
 export function JobDiscoveryView() {
+	const [initialLoading, setInitialLoading] = useState(true);
 	const [config, setConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
 	const [cache, setCache] = useState<AggregatorCache>(DEFAULT_AGGREGATOR_CACHE);
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
@@ -164,7 +182,8 @@ export function JobDiscoveryView() {
 	const refreshMenuContainerRef = useRef<HTMLDivElement | null>(null);
 	const refreshMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
 
-	const jobHeadingRefs = useRef<Map<string, HTMLHeadingElement>>(new Map());
+	const jobRowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const mobileDialogRef = useRef<HTMLDialogElement | null>(null);
 	const emptyStateHeadingRef = useRef<HTMLHeadingElement | null>(null);
 	const pendingFocusTargetRef = useRef<{ type: "job"; jobKey: string } | { type: "empty" } | null>(
 		null,
@@ -216,24 +235,28 @@ export function JobDiscoveryView() {
 	);
 
 	const loadData = useCallback(async () => {
-		const [cfg, cached, history, queue, loadedProfile] = await Promise.all([
-			localStore.getAggregatorConfig(),
-			localStore.getAggregatorCache(),
-			localStore.getHistory(),
-			localStore.getQueueState(),
-			localStore.getProfile(),
-		]);
-		configRef.current = cfg;
-		cacheRef.current = cached;
-		setConfig(cfg);
-		setCache(cached);
-		setProfile(loadedProfile);
-		const { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls } =
-			deriveHistoryUrlSets(history);
-		setSavedUrls(nextSavedUrls);
-		setAppliedUrls(nextAppliedUrls);
-		setQueuedUrls(deriveQueueUrlSet(queue));
-		await syncRescoreIfNeeded(cached, loadedProfile);
+		try {
+			const [cfg, cached, history, queue, loadedProfile] = await Promise.all([
+				localStore.getAggregatorConfig(),
+				localStore.getAggregatorCache(),
+				localStore.getHistory(),
+				localStore.getQueueState(),
+				localStore.getProfile(),
+			]);
+			configRef.current = cfg;
+			cacheRef.current = cached;
+			setConfig(cfg);
+			setCache(cached);
+			setProfile(loadedProfile);
+			const { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls } =
+				deriveHistoryUrlSets(history);
+			setSavedUrls(nextSavedUrls);
+			setAppliedUrls(nextAppliedUrls);
+			setQueuedUrls(deriveQueueUrlSet(queue));
+			await syncRescoreIfNeeded(cached, loadedProfile);
+		} finally {
+			setInitialLoading(false);
+		}
 	}, [syncRescoreIfNeeded]);
 
 	useEffect(() => {
@@ -336,17 +359,6 @@ export function JobDiscoveryView() {
 		};
 	}, [loadData, syncRescoreIfNeeded]);
 
-	useEffect(() => {
-		if (!mobileInspectorOpen) return;
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				setMobileInspectorOpen(false);
-			}
-		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [mobileInspectorOpen]);
-
 	const saveConfig = useCallback(async (next: AggregatorConfig) => {
 		configRef.current = next;
 		setConfig(next);
@@ -420,7 +432,6 @@ export function JobDiscoveryView() {
 				minScore,
 				hideApplied,
 				appliedUrls,
-				queuedUrls,
 				dismissedJobKeys: dismissedSet,
 				showHidden,
 			}),
@@ -434,7 +445,6 @@ export function JobDiscoveryView() {
 			minScore,
 			hideApplied,
 			appliedUrls,
-			queuedUrls,
 			dismissedSet,
 			showHidden,
 		],
@@ -570,10 +580,94 @@ export function JobDiscoveryView() {
 		[selectedActiveJobs, appliedUrls, queuedUrls],
 	);
 
+	const isMobileDialogOpen = mobileInspectorOpen && selectedJob !== null;
+
+	useEffect(() => {
+		if (!isMobileDialogOpen) return;
+		const dialog = mobileDialogRef.current;
+		if (!dialog) return;
+
+		const previousActive =
+			document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+		if (typeof dialog.showModal === "function") {
+			if (!dialog.open) {
+				dialog.showModal();
+			}
+		} else {
+			dialog.setAttribute("open", "");
+		}
+
+		if (!dialog.contains(document.activeElement)) {
+			dialog.focus();
+		}
+
+		const handleCancel = (event: Event) => {
+			event.preventDefault();
+			setMobileInspectorOpen(false);
+		};
+
+		dialog.addEventListener("cancel", handleCancel);
+
+		return () => {
+			dialog.removeEventListener("cancel", handleCancel);
+			if (dialog.open) {
+				if (typeof dialog.close === "function") {
+					dialog.close();
+				} else {
+					dialog.removeAttribute("open");
+				}
+			}
+			if (!pendingFocusTargetRef.current && previousActive?.isConnected) {
+				previousActive.focus();
+			}
+		};
+	}, [isMobileDialogOpen]);
+
 	const handleSelectRow = (job: DiscoveredJob) => {
 		setSelectedJobKey(job.jobKey);
 		if (!isDesktopViewport()) {
 			setMobileInspectorOpen(true);
+		}
+	};
+
+	const handleRowKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+		if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+		event.preventDefault();
+		const delta = event.key === "ArrowDown" ? 1 : -1;
+		const nextIndex = index + delta;
+		const targetJob = filteredJobs[nextIndex];
+		if (!targetJob) return;
+		setSelectedJobKey(targetJob.jobKey);
+		jobRowButtonRefs.current.get(targetJob.jobKey)?.focus();
+	};
+
+	const handleMobileDialogKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
+		if (event.key === "Escape") {
+			event.preventDefault();
+			setMobileInspectorOpen(false);
+			return;
+		}
+		if (event.key !== "Tab") return;
+		const dialog = mobileDialogRef.current;
+		if (!dialog) return;
+		const focusable = getFocusableElements(dialog);
+		if (focusable.length === 0) {
+			event.preventDefault();
+			dialog.focus();
+			return;
+		}
+		const first = focusable[0];
+		const last = focusable[focusable.length - 1];
+		const active = document.activeElement;
+		if (event.shiftKey) {
+			if (active === first || active === dialog || !dialog.contains(active)) {
+				event.preventDefault();
+				last?.focus();
+			}
+		} else if (active === last || !dialog.contains(active)) {
+			event.preventDefault();
+			first?.focus();
 		}
 	};
 
@@ -1006,7 +1100,7 @@ export function JobDiscoveryView() {
 		if (!target) return;
 		pendingFocusTargetRef.current = null;
 		if (target.type === "job") {
-			jobHeadingRefs.current.get(target.jobKey)?.focus();
+			jobRowButtonRefs.current.get(target.jobKey)?.focus();
 		} else {
 			emptyStateHeadingRef.current?.focus();
 		}
@@ -1104,7 +1198,7 @@ export function JobDiscoveryView() {
 				}
 			/>
 
-			{toast ? (
+			{toast && !isMobileDialogOpen ? (
 				<Toast
 					message={toast.message}
 					variant={toast.variant}
@@ -1436,7 +1530,67 @@ export function JobDiscoveryView() {
 				</div>
 			</Card>
 
-			{filteredJobs.length === 0 ? (
+			{initialLoading ? (
+				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
+				<div
+					role="status"
+					aria-label="Loading cached jobs"
+					className="flex flex-col items-start gap-4 lg:flex-row"
+				>
+					<span className="sr-only">Loading cached jobs...</span>
+					<div className="flex w-full flex-col gap-2.5 lg:w-[42%]">
+						<p aria-hidden="true" className="px-0.5 text-xs text-ink-muted">
+							Loading cached jobs...
+						</p>
+						<div className="space-y-2">
+							{["job-1", "job-2", "job-3", "job-4"].map((id, idx) => (
+								<div
+									key={id}
+									className="min-h-[104px] space-y-2.5 rounded-[var(--radius-lg)] border border-border bg-surface p-3.5 shadow-[var(--shadow-sm)] animate-pulse"
+								>
+									<div className="flex items-center justify-between gap-2">
+										<div
+											className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${
+												idx === 0 ? "w-3/5" : idx === 1 ? "w-2/3" : idx === 2 ? "w-1/2" : "w-3/4"
+											}`}
+										/>
+										<div className="h-5 w-16 shrink-0 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+									<div
+										className={`h-3.5 rounded-[var(--radius-sm)] bg-subtle ${
+											idx % 2 === 0 ? "w-2/3" : "w-1/2"
+										}`}
+									/>
+									<div className="flex items-center gap-1.5 pt-0.5">
+										<div className="h-5 w-16 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-5 w-20 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+								</div>
+							))}
+						</div>
+					</div>
+					<div className="hidden w-full lg:block lg:w-[58%]">
+						<div className="min-h-[420px] space-y-5 rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] animate-pulse">
+							<div className="space-y-2">
+								<div className="h-6 w-2/3 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-4 w-1/3 rounded-[var(--radius-sm)] bg-subtle" />
+							</div>
+							<div className="flex items-center gap-2">
+								<div className="h-8 w-28 rounded-[var(--radius-md)] bg-subtle" />
+								<div className="h-8 w-24 rounded-[var(--radius-md)] bg-subtle" />
+								<div className="h-8 w-24 rounded-[var(--radius-md)] bg-subtle" />
+							</div>
+							<div className="space-y-2.5 border-t border-border pt-4">
+								<div className="h-3.5 w-full rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-11/12 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-4/5 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-5/6 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-2/3 rounded-[var(--radius-sm)] bg-subtle" />
+							</div>
+						</div>
+					</div>
+				</div>
+			) : filteredJobs.length === 0 ? (
 				<EmptyState
 					headingRef={emptyStateHeadingRef}
 					icon={<Compass className="h-6 w-6" aria-hidden="true" />}
@@ -1501,7 +1655,7 @@ export function JobDiscoveryView() {
 						</div>
 
 						<div className={`space-y-2 ${selectedVisibleJobs.length > 0 ? "pb-16" : ""}`}>
-							{filteredJobs.map((job) => {
+							{filteredJobs.map((job, index) => {
 								const canonical = normalizeCanonicalUrl(job.url);
 								const isQueued = queuedUrls.has(canonical);
 								const isApplied = appliedUrls.has(canonical);
@@ -1530,39 +1684,37 @@ export function JobDiscoveryView() {
 												className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-[var(--color-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 											/>
 											<div className="min-w-0 flex-1">
-												<button
-													type="button"
-													aria-current={isSelected ? "true" : undefined}
-													onClick={() => handleSelectRow(job)}
-													className="block w-full text-left cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-												>
-													<div className="flex items-start justify-between gap-2">
-														<h3
+												<div className="flex items-start justify-between gap-2">
+													<h3 className="min-w-0 flex-1">
+														<button
 															ref={(el) => {
 																if (el) {
-																	jobHeadingRefs.current.set(job.jobKey, el);
+																	jobRowButtonRefs.current.set(job.jobKey, el);
 																} else {
-																	jobHeadingRefs.current.delete(job.jobKey);
+																	jobRowButtonRefs.current.delete(job.jobKey);
 																}
 															}}
-															tabIndex={-1}
-															className="truncate rounded text-sm font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+															type="button"
+															aria-current={isSelected ? "true" : undefined}
+															onClick={() => handleSelectRow(job)}
+															onKeyDown={(event) => handleRowKeyDown(event, index)}
+															className="block max-w-full truncate rounded text-left text-sm font-semibold text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 														>
 															{job.title}
-														</h3>
-														<Badge
-															variant={getMatchBadgeVariant(job.matchScore)}
-															className="shrink-0"
-														>
-															{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
-														</Badge>
-													</div>
+														</button>
+													</h3>
+													<Badge
+														variant={getMatchBadgeVariant(job.matchScore)}
+														className="shrink-0"
+													>
+														{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
+													</Badge>
+												</div>
 
-													<p className="mt-0.5 truncate text-xs text-ink-secondary">
-														{job.company}
-														{job.location ? ` · ${job.location}` : ""}
-													</p>
-												</button>
+												<p className="mt-0.5 truncate text-xs text-ink-secondary">
+													{job.company}
+													{job.location ? ` · ${job.location}` : ""}
+												</p>
 
 												<div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
 													<div className="flex flex-wrap items-center gap-1.5">
@@ -1667,7 +1819,7 @@ export function JobDiscoveryView() {
 					</div>
 
 					{selectedJob ? (
-						<div className="hidden w-full lg:sticky lg:top-6 lg:block lg:w-[58%]">
+						<div className="hidden w-full lg:sticky lg:top-6 lg:block lg:max-h-[calc(100vh-2rem)] lg:w-[58%] lg:overflow-y-auto">
 							<JobInspectorPane
 								job={selectedJob}
 								activeResumeName={activeVariant?.name ?? null}
@@ -1685,18 +1837,31 @@ export function JobDiscoveryView() {
 				</div>
 			)}
 
-			{mobileInspectorOpen && selectedJob ? (
+			{isMobileDialogOpen && selectedJob ? (
 				<dialog
-					open
+					ref={mobileDialogRef}
 					aria-modal="true"
 					aria-label={`Job details for ${selectedJob.title}`}
-					className="fixed inset-0 z-40 m-0 flex h-full w-full max-w-none justify-end border-0 bg-black/40 p-0 lg:hidden"
-					onCancel={(e) => {
-						e.preventDefault();
-						setMobileInspectorOpen(false);
+					tabIndex={-1}
+					onKeyDown={handleMobileDialogKeyDown}
+					onMouseDown={(event) => {
+						if (event.target === event.currentTarget) {
+							event.preventDefault();
+							setMobileInspectorOpen(false);
+						}
 					}}
+					className="fixed inset-y-0 right-0 left-auto z-40 m-0 h-full max-h-none w-full max-w-lg border-0 bg-canvas p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] lg:hidden"
 				>
-					<div className="h-full w-full max-w-lg overflow-y-auto bg-canvas p-4 shadow-[var(--shadow-overlay)]">
+					<div className="h-full space-y-3 overflow-y-auto bg-canvas p-4">
+						{toast ? (
+							<Toast
+								message={toast.message}
+								variant={toast.variant}
+								action={toast.action}
+								durationMs={toast.durationMs}
+								onDismiss={dismissToast}
+							/>
+						) : null}
 						<JobInspectorPane
 							job={selectedJob}
 							activeResumeName={activeVariant?.name ?? null}

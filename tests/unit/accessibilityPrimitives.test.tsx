@@ -1168,6 +1168,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 
 		try {
 			await act(async () => {
+				overlay.setAiConfigured(true);
 				overlay.updateFillStatus(1, 3, [focusedField]);
 				overlay.setFocusedTextField(focusedField);
 			});

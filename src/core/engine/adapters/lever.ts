@@ -1,11 +1,14 @@
-import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
+import { parseAtsUrl } from "../../ats";
 import {
 	type DeepDomScanContext,
 	createDeepDomScanContext,
-	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
-import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
+import {
+	getDefaultCanonicalAliases,
+	matchesAtsPlatform,
+	validateCanonicalKeyForField,
+} from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -37,18 +40,14 @@ const LEVER_NAME_MAP: Record<string, CanonicalFieldKey> = {
 	"eeo[veteran]": "veteranStatus",
 };
 
+const LEVER_DOM_SELECTOR =
+	'form.application-form[action*="lever"], .posting-headline, [data-qa="application-form"]';
+
 export const leverAdapter: AtsAdapter = {
 	platform: "lever",
 
 	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
-		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		const selector =
-			'form.application-form[action*="lever"], .posting-headline, [data-qa="application-form"]';
-		return Boolean(
-			scanContext
-				? querySelectorInRoots(scanContext.roots, selector)
-				: queryDeepSelector(doc, selector),
-		);
+		return matchesAtsPlatform(this.platform, LEVER_DOM_SELECTOR, url, doc, scanContext);
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
