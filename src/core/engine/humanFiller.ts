@@ -25,6 +25,7 @@ import {
 } from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
+	clearScopedAttachmentChip,
 	getWindow,
 	isElementVisible,
 	queryDeepSelector,
@@ -260,91 +261,6 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 		bytes[i] = binary.charCodeAt(i);
 	}
 	return bytes;
-}
-
-export interface ClearScopedAttachmentChipOptions {
-	doc: Document;
-	targetSectionRe: RegExp;
-	otherSectionRe?: RegExp;
-	boundaryTags?: readonly string[];
-	skipIfFileName?: string;
-	settleMs?: number;
-	signal?: AbortSignal;
-}
-
-const ATTACHMENT_CHIP_FILENAME_RE = /\.(pdf|docx?|txt|rtf)$/i;
-const ATTACHMENT_NON_REMOVE_LABEL_RE = /attach|upload|google drive|dropbox|enter manually|choose/;
-const ATTACHMENT_REMOVE_LABEL_RE = /remove|delete|clear|close/;
-
-export async function clearScopedAttachmentChip(
-	options: ClearScopedAttachmentChipOptions,
-): Promise<boolean> {
-	const {
-		doc,
-		targetSectionRe,
-		otherSectionRe,
-		boundaryTags,
-		skipIfFileName,
-		settleMs = 0,
-		signal,
-	} = options;
-
-	if (signal?.aborted) {
-		return false;
-	}
-
-	const targetName = skipIfFileName?.trim().toLowerCase() ?? "";
-	const boundaryTagSet =
-		boundaryTags && boundaryTags.length > 0
-			? new Set(boundaryTags.map((tag) => tag.toLowerCase()))
-			: null;
-
-	const candidates = Array.from(doc.querySelectorAll<HTMLElement>("span, p, div, a, li"));
-	for (const node of candidates) {
-		if (node.children.length > 2) continue;
-		const ownText = (node.textContent ?? "").trim();
-		if (!ownText || ownText.length > 140) continue;
-		if (!ATTACHMENT_CHIP_FILENAME_RE.test(ownText)) continue;
-		if (targetName && ownText.toLowerCase().includes(targetName)) return false;
-
-		let ancestor: HTMLElement | null = node.parentElement;
-		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
-			const tag = ancestor.tagName?.toLowerCase();
-			if (boundaryTagSet && tag && boundaryTagSet.has(tag)) {
-				break;
-			}
-			const ctxText = (ancestor.textContent ?? "").toLowerCase();
-			if (otherSectionRe?.test(ctxText)) {
-				break;
-			}
-			if (targetSectionRe.test(ctxText)) {
-				const buttons = Array.from(
-					ancestor.querySelectorAll<HTMLElement>('button, [role="button"]'),
-				);
-				const removeBtn = buttons.find((btn) => {
-					const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`
-						.trim()
-						.toLowerCase();
-					if (ATTACHMENT_NON_REMOVE_LABEL_RE.test(label)) {
-						return false;
-					}
-					return (
-						label === "" || label === "×" || label === "x" || ATTACHMENT_REMOVE_LABEL_RE.test(label)
-					);
-				});
-				if (removeBtn) {
-					removeBtn.click();
-					if (settleMs > 0) {
-						await sleep(settleMs, signal);
-					}
-					return true;
-				}
-			}
-			ancestor = ancestor.parentElement;
-		}
-	}
-
-	return false;
 }
 
 export async function replaceOrAttachFile(
@@ -1254,16 +1170,19 @@ export async function fillForm(
 	}
 
 	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
-	// locate the attached filename text directly (class-name-agnostic) and click its nearby remove button.
-	const removedExistingAttachment = resumeFile?.fileName
-		? await clearScopedAttachmentChip({
-				doc,
-				targetSectionRe: /\bresume\b|\bcv\b/i,
-				skipIfFileName: resumeFile.fileName,
-				settleMs: 250,
-				signal,
-			})
-		: false;
+	// only clear the existing chip when overwriting existing values, using the shared Shadow-DOM-aware helper.
+	let removedExistingAttachment = false;
+	if (overwriteExisting && resumeFile?.fileName) {
+		const cleared = clearScopedAttachmentChip(doc, {
+			targetSectionRe: /\bresume\b|\bcv\b/i,
+			otherSectionRe: /\bcover\s*letter\b/i,
+			skipIfMatchesFileName: resumeFile.fileName,
+		});
+		if (cleared) {
+			await sleep(250, signal);
+			removedExistingAttachment = true;
+		}
+	}
 
 	let summary =
 		initialSummary && !removedExistingAttachment ? initialSummary : distillDom(doc, url, frameId);
