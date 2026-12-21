@@ -7,7 +7,79 @@ const MARGIN_TOP_PT = 72;
 const MARGIN_BOTTOM_PT = 72;
 const FONT_SIZE_PT = 11;
 const LINE_HEIGHT_PT = 15.5;
-const MAX_CHARS_PER_LINE = 82;
+const USABLE_WIDTH_PT = PAGE_WIDTH_PT - MARGIN_LEFT_PT * 2; // 468pt
+const DEFAULT_GLYPH_WIDTH_AFM = 556;
+
+/**
+ * Complete Adobe WinAnsiEncoding (Windows-1252) mapping for bytes 0x80-0x9F.
+ * Undefined slots (0x81, 0x8D, 0x8F, 0x90, 0x9D) are intentionally omitted.
+ */
+const WIN_ANSI_EXTENDED_MAP = new Map<number, number>([
+	[0x20ac, 0x80], // €
+	[0x201a, 0x82], // ‚
+	[0x0192, 0x83], // ƒ
+	[0x201e, 0x84], // „
+	[0x2026, 0x85], // …
+	[0x2020, 0x86], // †
+	[0x2021, 0x87], // ‡
+	[0x02c6, 0x88], // ˆ
+	[0x2030, 0x89], // ‰
+	[0x0160, 0x8a], // Š
+	[0x2039, 0x8b], // ‹
+	[0x0152, 0x8c], // Œ
+	[0x017d, 0x8e], // Ž
+	[0x2018, 0x91], // ‘
+	[0x2019, 0x92], // ’
+	[0x201c, 0x93], // “
+	[0x201d, 0x94], // ”
+	[0x2022, 0x95], // •
+	[0x2013, 0x96], // –
+	[0x2014, 0x97], // —
+	[0x02dc, 0x98], // ˜
+	[0x2122, 0x99], // ™
+	[0x0161, 0x9a], // š
+	[0x203a, 0x9b], // ›
+	[0x0153, 0x9c], // œ
+	[0x017e, 0x9e], // ž
+	[0x0178, 0x9f], // Ÿ
+]);
+
+/**
+ * Adobe Helvetica AFM glyph advance widths (1/1000 em) indexed by WinAnsi byte - 0x20
+ * for bytes 0x20..0xFF.
+ */
+const HELVETICA_WINANSI_WIDTHS: readonly number[] = [
+	// 0x20-0x2F
+	278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+	// 0x30-0x3F
+	556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+	// 0x40-0x4F
+	1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+	// 0x50-0x5F
+	667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+	// 0x60-0x6F
+	333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+	// 0x70-0x7F
+	556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 350,
+	// 0x80-0x8F
+	556, 350, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 350, 611, 350,
+	// 0x90-0x9F
+	350, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 350, 500, 667,
+	// 0xA0-0xAF
+	278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+	// 0xB0-0xBF
+	400, 584, 333, 333, 333, 556, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+	// 0xC0-0xCF
+	667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+	// 0xD0-0xDF
+	722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+	// 0xE0-0xEF
+	556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278,
+	// 0xF0-0xFF
+	556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
+];
+
+const SPACE_WIDTH_AFM = HELVETICA_WINANSI_WIDTHS[0] ?? 278;
 
 export interface CoverLetterPdfOptions {
 	candidateName?: string;
@@ -40,30 +112,74 @@ export function buildCoverLetterFileName(candidateName?: string, company?: strin
 }
 
 /**
- * Normalizes typography and replaces characters outside printable WinAnsi range
- * so the built-in Helvetica Type1 font renders clean glyphs without corruption.
+ * Normalizes line endings, NFC combining marks, non-WinAnsi typographic symbols,
+ * and exotic whitespace so the built-in Helvetica Type1 font (WinAnsiEncoding)
+ * renders clean glyphs without corruption.
  */
 function normalizePdfText(raw: string): string {
 	return raw
+		.normalize("NFC")
 		.replace(/\r\n?/g, "\n")
-		.replace(/[\u2018\u2019\u201A\u2032]/g, "'")
-		.replace(/[\u201C\u201D\u201E\u2033]/g, '"')
-		.replace(/\u2014/g, "--")
-		.replace(/[\u2013\u2212]/g, "-")
-		.replace(/\u2026/g, "...")
-		.replace(/[\u2022\u25CF\u25E6]/g, "-")
+		.replace(/\u2032/g, "'")
+		.replace(/\u2033/g, '"')
+		.replace(/\u2212/g, "-")
+		.replace(/[\u25CF\u25E6]/g, "\u2022")
 		.replace(/[\u00A0\u2000-\u200B\u202F\u205F\u3000]/g, " ")
 		.replace(/\t/g, "    ");
 }
 
-function toWinAnsiByte(codePoint: number): number {
+function mapWinAnsiByte(codePoint: number): number | null {
 	if (codePoint >= 0x20 && codePoint <= 0x7e) {
 		return codePoint;
 	}
 	if (codePoint >= 0xa0 && codePoint <= 0xff) {
 		return codePoint;
 	}
-	return 0x3f; // '?'
+	return WIN_ANSI_EXTENDED_MAP.get(codePoint) ?? null;
+}
+
+function toWinAnsiByte(codePoint: number): number {
+	return mapWinAnsiByte(codePoint) ?? 0x3f; // '?'
+}
+
+function glyphWidthAfm(codePoint: number): number {
+	const byte = toWinAnsiByte(codePoint);
+	return HELVETICA_WINANSI_WIDTHS[byte - 0x20] ?? DEFAULT_GLYPH_WIDTH_AFM;
+}
+
+function measureTextAfmUnits(text: string): number {
+	let total = 0;
+	for (const ch of text) {
+		total += glyphWidthAfm(ch.codePointAt(0) ?? 0x3f);
+	}
+	return total;
+}
+
+/**
+ * Measures the rendered advance width (in points) of a single line of text in
+ * 11pt Helvetica using Adobe Helvetica AFM glyph widths.
+ */
+export function measureHelveticaTextWidthPt(text: string): number {
+	const normalized = normalizePdfText(text).replace(/\n/g, " ");
+	return (measureTextAfmUnits(normalized) * FONT_SIZE_PT) / 1000;
+}
+
+/**
+ * Pre-flight inspection helper that returns all unique normalized characters
+ * in `text` (in first-seen order) that cannot be encoded as WinAnsi bytes and
+ * would otherwise be replaced with `?` in the generated PDF.
+ */
+export function findUnsupportedPdfCharacters(text: string): string[] {
+	const normalized = normalizePdfText(text);
+	const unsupported = new Set<string>();
+	for (const ch of normalized) {
+		if (ch === "\n") continue;
+		const cp = ch.codePointAt(0);
+		if (cp === undefined || mapWinAnsiByte(cp) === null) {
+			unsupported.add(ch);
+		}
+	}
+	return Array.from(unsupported);
 }
 
 function escapePdfLiteralString(line: string): Uint8Array {
@@ -80,47 +196,71 @@ function escapePdfLiteralString(line: string): Uint8Array {
 	return new Uint8Array(out);
 }
 
-function wrapParagraph(paragraph: string, maxChars: number): string[] {
+function fitsWithinWidth(afmUnits: number, maxWidthPt: number): boolean {
+	return afmUnits * FONT_SIZE_PT <= maxWidthPt * 1000;
+}
+
+function splitLongTokenByWidth(
+	word: string,
+	maxWidthPt: number,
+): { completedLines: string[]; remainder: string; remainderAfm: number } {
+	const completedLines: string[] = [];
+	let chunk = "";
+	let chunkAfm = 0;
+
+	for (const ch of word) {
+		const chAfm = glyphWidthAfm(ch.codePointAt(0) ?? 0x3f);
+		if (chunk.length > 0 && !fitsWithinWidth(chunkAfm + chAfm, maxWidthPt)) {
+			completedLines.push(chunk);
+			chunk = ch;
+			chunkAfm = chAfm;
+		} else {
+			chunk += ch;
+			chunkAfm += chAfm;
+		}
+	}
+
+	return { completedLines, remainder: chunk, remainderAfm: chunkAfm };
+}
+
+function wrapParagraph(paragraph: string, maxWidthPt: number): string[] {
 	const trimmed = paragraph.trim();
 	if (!trimmed) return [""];
 
 	const words = trimmed.split(/\s+/);
 	const lines: string[] = [];
 	let current = "";
+	let currentAfm = 0;
 
 	for (const word of words) {
+		const wordAfm = measureTextAfmUnits(word);
+
 		if (!current) {
-			if (word.length <= maxChars) {
+			if (fitsWithinWidth(wordAfm, maxWidthPt)) {
 				current = word;
+				currentAfm = wordAfm;
 			} else {
-				for (let i = 0; i < word.length; i += maxChars) {
-					const chunk = word.slice(i, i + maxChars);
-					if (i + maxChars < word.length) {
-						lines.push(chunk);
-					} else {
-						current = chunk;
-					}
-				}
+				const split = splitLongTokenByWidth(word, maxWidthPt);
+				lines.push(...split.completedLines);
+				current = split.remainder;
+				currentAfm = split.remainderAfm;
 			}
 			continue;
 		}
 
-		if (current.length + 1 + word.length <= maxChars) {
+		if (fitsWithinWidth(currentAfm + SPACE_WIDTH_AFM + wordAfm, maxWidthPt)) {
 			current = `${current} ${word}`;
+			currentAfm += SPACE_WIDTH_AFM + wordAfm;
 		} else {
 			lines.push(current);
-			if (word.length <= maxChars) {
+			if (fitsWithinWidth(wordAfm, maxWidthPt)) {
 				current = word;
+				currentAfm = wordAfm;
 			} else {
-				current = "";
-				for (let i = 0; i < word.length; i += maxChars) {
-					const chunk = word.slice(i, i + maxChars);
-					if (i + maxChars < word.length) {
-						lines.push(chunk);
-					} else {
-						current = chunk;
-					}
-				}
+				const split = splitLongTokenByWidth(word, maxWidthPt);
+				lines.push(...split.completedLines);
+				current = split.remainder;
+				currentAfm = split.remainderAfm;
 			}
 		}
 	}
@@ -148,7 +288,7 @@ function layoutLines(text: string): string[] {
 			continue;
 		}
 		previousWasBlank = false;
-		wrapped.push(...wrapParagraph(rawLine, MAX_CHARS_PER_LINE));
+		wrapped.push(...wrapParagraph(rawLine, USABLE_WIDTH_PT));
 	}
 
 	return wrapped;

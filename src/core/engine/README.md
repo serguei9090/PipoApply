@@ -47,7 +47,7 @@ Deterministic DOM inspection, field matching, non-focus-stealing form filling, m
   - `fieldHighlights.ts:FIELD_HIGHLIGHT_STYLE_ID`, `FIELD_HIGHLIGHT_ATTR`, `FieldHighlightStatus`, `ApplyFieldHighlightsOptions`, `resolveHighlightTarget`, `setFieldHighlight`, `applyFieldHighlights`, `clearFieldHighlightForElement`, `clearFieldHighlights`.
   - `fillUndo.ts:FieldUndoSnapshot`, `UndoFillResult`, `captureFieldSnapshot`, `undoFillRun`.
   - `jdScorer.ts:MatchScoreBand`, `PreparedResumeIndex`, `ResumeMatchResult`, `ScoreableResumeVariant`, `getMatchScoreBand`, `extractJobKeywords`, `prepareResumeIndex`, `scorePreparedResumeAgainstJd`, `scoreResumeAgainstJd`.
-  - `coverLetterPdf.ts:CoverLetterPdfOptions`, `buildCoverLetterFileName(candidateName?, company?)`, `encodeCoverLetterPdfBytes(text)`, `buildCoverLetterPdfPayload(text, options?)` — Zero-dependency local client-side PDF 1.4 encoder converting edited cover letter text into a single-page or multi-page PDF `ResumeFilePayload` for `replaceOrAttachFile` or local download.
+  - `coverLetterPdf.ts:CoverLetterPdfOptions`, `buildCoverLetterFileName(candidateName?, company?)`, `findUnsupportedPdfCharacters(text)`, `measureHelveticaTextWidthPt(text)`, `encodeCoverLetterPdfBytes(text)`, `buildCoverLetterPdfPayload(text, options?)` — Zero-dependency local client-side PDF 1.4 encoder with NFC normalization, full WinAnsiEncoding `0x80-0x9F` mapping, pre-flight unsupported-character detection, and Adobe Helvetica AFM glyph-width line wrapping (`468pt` usable width) converting edited cover letter text into a single-page or multi-page PDF `ResumeFilePayload` for `replaceOrAttachFile` or local download.
 
 ### Module-Local Exports
 
