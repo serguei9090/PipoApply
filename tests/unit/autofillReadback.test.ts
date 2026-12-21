@@ -3,6 +3,7 @@ import { Window } from "happy-dom";
 import {
 	FIELD_HIGHLIGHT_ATTR,
 	FORM_CONTROL_SELECTOR,
+	clearScopedAttachmentChip,
 	computeCompletionStatus,
 	distillDom,
 	fillCombobox,
@@ -964,6 +965,100 @@ describe("autofill scan summary reuse & invalidation", () => {
 				prevHTMLTextAreaElement;
 			(globalThis as { HTMLSelectElement?: unknown }).HTMLSelectElement = prevHTMLSelectElement;
 			(globalThis as { Element?: unknown }).Element = prevElement;
+			await win.close();
+		}
+	});
+});
+
+describe("clearScopedAttachmentChip", () => {
+	test("short-circuits without clicking when skipIfFileName matches the attached chip", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/1" });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<div id="resume_section">
+							<label>Resume/CV</label>
+							<div class="chip">
+								<span>Alex_Resume_2026.pdf</span>
+								<button id="remove_resume" type="button" aria-label="Remove resume">×</button>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			let clicks = 0;
+			doc.getElementById("remove_resume")?.addEventListener("click", () => {
+				clicks += 1;
+			});
+
+			const skipped = clearScopedAttachmentChip(doc, {
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				skipIfMatchesFileName: "  alex_resume_2026.pdf ",
+			});
+			expect(skipped).toBe(false);
+			expect(clicks).toBe(0);
+
+			const removed = clearScopedAttachmentChip(doc, {
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				skipIfMatchesFileName: "Different_Resume.pdf",
+			});
+			expect(removed).toBe(true);
+			expect(clicks).toBe(1);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("respects otherSectionRe to isolate cover letter and resume chips", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/2" });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<div id="resume_section">
+							<label>Resume/CV</label>
+							<div class="chip">
+								<span>Alex_Resume.pdf</span>
+								<button id="remove_resume" type="button" aria-label="Remove resume">×</button>
+							</div>
+						</div>
+						<div id="cover_section">
+							<label>Cover Letter</label>
+							<div class="chip">
+								<span>Alex_Cover_Letter.pdf</span>
+								<button id="attach_cover" type="button">Attach</button>
+								<button id="remove_cover" type="button" aria-label="Remove cover letter">×</button>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			let resumeClicks = 0;
+			let attachClicks = 0;
+			let coverClicks = 0;
+			doc.getElementById("remove_resume")?.addEventListener("click", () => {
+				resumeClicks += 1;
+			});
+			doc.getElementById("attach_cover")?.addEventListener("click", () => {
+				attachClicks += 1;
+			});
+			doc.getElementById("remove_cover")?.addEventListener("click", () => {
+				coverClicks += 1;
+			});
+
+			const removed = clearScopedAttachmentChip(doc, {
+				targetSectionRe: /\bcover\s*letter\b/i,
+				otherSectionRe: /\bresume\b|\bcv\b/i,
+			});
+
+			expect(removed).toBe(true);
+			expect(coverClicks).toBe(1);
+			expect(resumeClicks).toBe(0);
+			expect(attachClicks).toBe(0);
+		} finally {
 			await win.close();
 		}
 	});

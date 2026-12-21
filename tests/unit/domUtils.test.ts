@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { Window as HappyWindow } from "happy-dom";
+import { buildUniqueSelector } from "../../src/core/engine/domDistiller";
 import {
 	MAX_SHADOW_DOM_DEPTH,
 	SHADOW_SELECTOR_DELIMITER,
+	type SelectorUniquenessIndex,
 	YESNO_GROUP_SELECTOR,
 	buildDeepSelector,
 	collectOpenShadowRoots,
@@ -460,6 +462,146 @@ describe("domUtils deep-DOM shadow helpers", () => {
 			);
 		} finally {
 			window.getComputedStyle = origGetComputedStyle;
+		}
+	});
+
+	test("buildUniqueSelector catches malformed attribute selector errors and falls back to nth-of-type", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<form>
+					<input type="text" />
+					<input type="text" />
+				</form>
+			</body></html>
+		`);
+
+		const inputs = document.querySelectorAll("input");
+		const target = inputs[1] as HTMLInputElement;
+		// Malformed attribute values (e.g. unescaped newline/backslash) must not throw
+		target.setAttribute("name", "bad\\\nvalue");
+		target.setAttribute("data-testid", "broken\\\nvalue");
+
+		const selectorFromMalformedAttrs = buildUniqueSelector(target, document);
+		expect(selectorFromMalformedAttrs.length).toBeGreaterThan(0);
+		expect(document.querySelector(selectorFromMalformedAttrs)).toBe(target);
+
+		// Also verify explicit SyntaxError from doc.querySelectorAll on id/name/data-testid/data-qa falls through safely
+		target.setAttribute("id", "throws-id");
+		const origQsa = document.querySelectorAll.bind(document);
+		(document as unknown as { querySelectorAll: (s: string) => never }).querySelectorAll = () => {
+			throw new SyntaxError("invalid selector");
+		};
+		try {
+			const fallbackWithTestId = buildUniqueSelector(target, document);
+			expect(fallbackWithTestId).toBe("body > form > input:nth-of-type(2)");
+			expect(origQsa(fallbackWithTestId)[0]).toBe(target);
+
+			target.removeAttribute("data-testid");
+			target.setAttribute("data-qa", "throws-qa");
+			const fallbackWithQa = buildUniqueSelector(target, document);
+			expect(fallbackWithQa).toBe("body > form > input:nth-of-type(2)");
+			expect(origQsa(fallbackWithQa)[0]).toBe(target);
+		} finally {
+			document.querySelectorAll = origQsa;
+		}
+	});
+
+	test("buildUniqueSelector disambiguates top-level sibling elements under document and shadow roots", () => {
+		const { document } = createDoc(`<html><body><div id="host"></div></body></html>`);
+
+		// ShadowRoot top-level siblings (parentElement === null, parentNode === shadowRoot)
+		const host = document.getElementById("host") as HTMLElement;
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = `<input type="text" /><input type="text" />`;
+		const shadowInputs = shadow.querySelectorAll("input");
+		const firstShadowInput = shadowInputs[0] as HTMLInputElement;
+		const secondShadowInput = shadowInputs[1] as HTMLInputElement;
+
+		expect(buildUniqueSelector(firstShadowInput, document)).toBe("#host >>> input:nth-of-type(1)");
+		expect(buildUniqueSelector(secondShadowInput, document)).toBe("#host >>> input:nth-of-type(2)");
+		expect(queryDeepSelector(document, buildUniqueSelector(secondShadowInput, document))).toBe(
+			secondShadowInput,
+		);
+
+		// Document-root top-level siblings (parentElement === null, parentNode === mockDoc)
+		const firstTop = document.createElement("input");
+		const secondTop = document.createElement("input");
+		const mockDoc = {
+			nodeType: 9,
+			documentElement: null,
+			children: [firstTop, secondTop],
+			querySelectorAll: () => [],
+		} as unknown as Document;
+		Object.defineProperty(firstTop, "parentNode", { value: mockDoc, configurable: true });
+		Object.defineProperty(secondTop, "parentNode", { value: mockDoc, configurable: true });
+		Object.defineProperty(firstTop, "getRootNode", { value: () => mockDoc, configurable: true });
+		Object.defineProperty(secondTop, "getRootNode", { value: () => mockDoc, configurable: true });
+
+		expect(buildUniqueSelector(firstTop, mockDoc)).toBe("input:nth-of-type(1)");
+		expect(buildUniqueSelector(secondTop, mockDoc)).toBe("input:nth-of-type(2)");
+	});
+
+	test("buildDeepSelector uses SelectorUniquenessIndex for O(1) light-DOM and shadow host lookups without querying document", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<input id="unique-id" />
+				<input name="unique-name" />
+				<input data-testid="unique-tid" />
+				<input data-qa="unique-qa" />
+				<div id="shadow-host"></div>
+			</body></html>
+		`);
+
+		const host = document.getElementById("shadow-host") as HTMLElement;
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = `<input id="shadow-inner" />`;
+		const shadowInput = shadow.querySelector("#shadow-inner") as HTMLInputElement;
+
+		const docIndex: SelectorUniquenessIndex = {
+			idCounts: new Map([
+				["unique-id", 1],
+				["shadow-host", 1],
+			]),
+			tagNameCounts: new Map([["input\0unique-name", 1]]),
+			testIdCounts: new Map([["unique-tid", 1]]),
+			qaCounts: new Map([["unique-qa", 1]]),
+		};
+
+		const idInput = document.getElementById("unique-id") as HTMLInputElement;
+		const nameInput = document.querySelector('input[name="unique-name"]') as HTMLInputElement;
+		const tidInput = document.querySelector('[data-testid="unique-tid"]') as HTMLInputElement;
+		const qaInput = document.querySelector('[data-qa="unique-qa"]') as HTMLInputElement;
+
+		const expectedId = buildUniqueSelector(idInput, document);
+		const expectedName = buildUniqueSelector(nameInput, document);
+		const expectedTid = buildUniqueSelector(tidInput, document);
+		const expectedQa = buildUniqueSelector(qaInput, document);
+		const expectedShadow = buildUniqueSelector(shadowInput, document);
+
+		let docQueryCount = 0;
+		const origDocQsa = document.querySelectorAll.bind(document);
+		(
+			document as unknown as { querySelectorAll: typeof document.querySelectorAll }
+		).querySelectorAll = ((selector: string) => {
+			docQueryCount += 1;
+			return origDocQsa(selector);
+		}) as typeof document.querySelectorAll;
+
+		try {
+			expect(buildDeepSelector(idInput, document, MAX_SHADOW_DOM_DEPTH, docIndex)).toBe(expectedId);
+			expect(buildDeepSelector(nameInput, document, MAX_SHADOW_DOM_DEPTH, docIndex)).toBe(
+				expectedName,
+			);
+			expect(buildDeepSelector(tidInput, document, MAX_SHADOW_DOM_DEPTH, docIndex)).toBe(
+				expectedTid,
+			);
+			expect(buildDeepSelector(qaInput, document, MAX_SHADOW_DOM_DEPTH, docIndex)).toBe(expectedQa);
+			expect(buildDeepSelector(shadowInput, document, MAX_SHADOW_DOM_DEPTH, docIndex)).toBe(
+				expectedShadow,
+			);
+			expect(docQueryCount).toBe(0);
+		} finally {
+			document.querySelectorAll = origDocQsa;
 		}
 	});
 });
