@@ -2103,6 +2103,7 @@ export function SidePanelApp() {
 							fields={scan?.fields ?? missingFields}
 							company={scan?.company}
 							dictionaryEntries={dictionaryEntries}
+							aiConfigured={isAiConfigured}
 							isAutoFilling={filling}
 							lastEditedFieldId={lastEditedFieldId}
 							lastEditedTick={lastEditedTick}

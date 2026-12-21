@@ -510,6 +510,23 @@ export function initContentScript(): void {
 	const isTextLikeField = (field: DetectedField): boolean =>
 		field.kind === "text" || field.kind === "textarea" || field.kind === "number";
 
+	const isAiProviderConfigured = (
+		settings:
+			| {
+					aiProvider?: string;
+					apiKeys?: Record<string, string | undefined>;
+			  }
+			| null
+			| undefined,
+	): boolean => {
+		if (!settings || !settings.aiProvider || settings.aiProvider === "none") return false;
+		const provider = settings.aiProvider;
+		if (provider === "ollama" || provider === "openai-compat") {
+			return true;
+		}
+		return Boolean(settings.apiKeys?.[provider]?.trim());
+	};
+
 	const syncProfileVariantsToOverlay = async () => {
 		try {
 			const profile = await localStore.getProfile();
@@ -656,6 +673,20 @@ export function initContentScript(): void {
 				// Ignore if extension context was invalidated.
 			}
 		},
+		onOpenAiSettings: () => {
+			if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
+			const openMsg: OpenDashboardMessage = {
+				type: "OPEN_DASHBOARD",
+				section: "ai",
+			};
+			try {
+				void chrome.runtime.sendMessage(openMsg).catch(() => {
+					// Ignore if background is unavailable.
+				});
+			} catch {
+				// Ignore if extension context was invalidated.
+			}
+		},
 		onUndoLastFill: () => {
 			const result = performUndoLastFill();
 			return result.ok ? result.notice : undefined;
@@ -677,10 +708,14 @@ export function initContentScript(): void {
 				jobTitle: summary.role ?? "",
 				company: summary.company ?? "",
 				jobDescriptionSnippet: summary.jobDescription ?? "",
-			})) as { ok?: boolean; text?: string; error?: string } | undefined;
+			})) as { ok?: boolean; text?: string; error?: string; code?: string } | undefined;
 
 			if (!res?.ok || !res.text) {
-				return { ok: false, error: res?.error ?? "AI drafting failed." };
+				return {
+					ok: false,
+					error: res?.error ?? "AI drafting failed.",
+					...(res?.code ? { code: res.code } : {}),
+				};
 			}
 			const ok = await fillSingleField(field.selector, res.text);
 			if (ok) {
@@ -1024,6 +1059,7 @@ export function initContentScript(): void {
 
 			showOverlayEnabled = settings.showOverlay;
 			autoSaveAnswersEnabled = settings.autoSaveAnswers;
+			overlay.setAiConfigured(isAiProviderConfigured(settings));
 			overlay.setEnabled(showOverlayEnabled);
 			const readiness = evaluateFillReadiness({ profile });
 			overlay.setCanFillProfile(readiness.canFillProfile);
@@ -1413,7 +1449,12 @@ export function initContentScript(): void {
 			if (areaName !== "local") return;
 			if (changes.settings) {
 				const nextSettings = changes.settings.newValue as
-					| { showOverlay?: boolean; autoSaveAnswers?: boolean }
+					| {
+							showOverlay?: boolean;
+							autoSaveAnswers?: boolean;
+							aiProvider?: string;
+							apiKeys?: Record<string, string | undefined>;
+					  }
 					| undefined;
 				const nextShowOverlay =
 					typeof nextSettings?.showOverlay === "boolean"
@@ -1425,6 +1466,7 @@ export function initContentScript(): void {
 						: DEFAULT_AUTO_SAVE_ANSWERS;
 				hasSettingsUpdateFromStorage = true;
 				showOverlayEnabled = nextShowOverlay;
+				overlay.setAiConfigured(isAiProviderConfigured(nextSettings));
 				overlay.setEnabled(showOverlayEnabled);
 				if (showOverlayEnabled && !overlayDismissed) {
 					syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
@@ -1447,6 +1489,7 @@ export function initContentScript(): void {
 			if (!hasSettingsUpdateFromStorage) {
 				showOverlayEnabled = settings.showOverlay;
 				autoSaveAnswersEnabled = settings.autoSaveAnswers;
+				overlay.setAiConfigured(isAiProviderConfigured(settings));
 				overlay.setEnabled(showOverlayEnabled);
 			}
 			pushScanToSidePanel(currentFrameId);

@@ -60,6 +60,51 @@
 	min-width: 0;
 }
 
+.pipo-draft-error {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	width: min(340px, calc(100vw - 32px));
+	padding: 12px;
+	background: linear-gradient(var(--color-danger-soft), var(--color-danger-soft)), var(--bg-surface);
+	color: var(--text-primary);
+	border: 1px solid var(--color-danger-border);
+	border-radius: var(--radius-md);
+	box-shadow: var(--shadow-overlay);
+	font-size: 12px;
+	line-height: 1.5;
+}
+
+.pipo-draft-error-icon {
+	width: 16px;
+	height: 16px;
+	margin-top: 1px;
+	color: var(--color-danger);
+	flex-shrink: 0;
+}
+
+.pipo-draft-error-body {
+	flex: 1;
+	min-width: 0;
+}
+
+.pipo-draft-error-msg {
+	margin: 0;
+	color: var(--text-primary);
+	font-size: 12px;
+	font-weight: 400;
+	line-height: 1.5;
+	word-break: break-word;
+}
+
+.pipo-draft-error-actions {
+	margin-top: 10px;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
 .pipo-pill-status {
 	display: inline-flex;
 	align-items: center;
