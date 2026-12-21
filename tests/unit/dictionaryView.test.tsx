@@ -19,9 +19,16 @@ async function flushMicrotasks() {
 	});
 }
 
-function setInputValue(input: HTMLInputElement | HTMLSelectElement, value: string) {
+function setInputValue(
+	input: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+	value: string,
+) {
 	const proto =
-		input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+		input instanceof HTMLSelectElement
+			? HTMLSelectElement.prototype
+			: input instanceof HTMLTextAreaElement
+				? HTMLTextAreaElement.prototype
+				: HTMLInputElement.prototype;
 	const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
 	if (setter) {
 		setter.call(input, value);
@@ -30,6 +37,22 @@ function setInputValue(input: HTMLInputElement | HTMLSelectElement, value: strin
 	}
 	input.dispatchEvent(new window.Event("input", { bubbles: true }));
 	input.dispatchEvent(new window.Event("change", { bubbles: true }));
+}
+
+function findTextareaByLabel(container: HTMLElement, labelText: string): HTMLTextAreaElement {
+	const labels = Array.from(container.querySelectorAll("label"));
+	const label = labels.find((el) => el.textContent?.trim() === labelText);
+	if (!label) {
+		throw new Error(`Label "${labelText}" not found.`);
+	}
+	const forId = label.getAttribute("for");
+	const textarea = forId
+		? container.querySelector<HTMLTextAreaElement>(`#${CSS.escape(forId)}`)
+		: label.parentElement?.querySelector<HTMLTextAreaElement>("textarea");
+	if (!textarea) {
+		throw new Error(`Textarea for label "${labelText}" not found.`);
+	}
+	return textarea;
 }
 
 function findInputByLabel(container: HTMLElement, labelText: string): HTMLInputElement {
@@ -100,7 +123,9 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		HTMLElement: globalThis.HTMLElement,
 		HTMLInputElement: globalThis.HTMLInputElement,
 		HTMLSelectElement: globalThis.HTMLSelectElement,
+		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
 		Event: globalThis.Event,
+		KeyboardEvent: globalThis.KeyboardEvent,
 		MouseEvent: globalThis.MouseEvent,
 		CSS: globalThis.CSS,
 		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
@@ -117,7 +142,9 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 			HTMLElement: happyWindow.HTMLElement,
 			HTMLInputElement: happyWindow.HTMLInputElement,
 			HTMLSelectElement: happyWindow.HTMLSelectElement,
+			HTMLTextAreaElement: happyWindow.HTMLTextAreaElement,
 			Event: happyWindow.Event,
+			KeyboardEvent: happyWindow.KeyboardEvent,
 			MouseEvent: happyWindow.MouseEvent,
 			CSS: happyWindow.CSS,
 			IS_REACT_ACT_ENVIRONMENT: true,
@@ -292,7 +319,7 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		expect(savedEntries[0]?.keywords).toEqual(["hear", "about", "source", "referral_channel"]);
 	});
 
-	it("updates existing entry in place on duplicate add (including legacy unnormalized labels) and allows different fieldType", async () => {
+	it("warns before overwriting duplicate add (including legacy unnormalized labels), updates on explicit confirm, and allows different fieldType", async () => {
 		const persistedCalls: DictionaryStore[] = [];
 		localStore.setDictionary = async (next) => {
 			persistedCalls.push(next);
@@ -332,13 +359,28 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 			'button[aria-label="Add dictionary entry"]',
 		);
 
-		// Duplicate (same normalized label + same fieldType "text") -> updates in place
+		// Duplicate (same normalized label + same fieldType "text") -> shows inline warning with current answer and blocks silent overwrite
 		await act(async () => {
 			setInputValue(questionInput, "how did you hear about us");
 			setInputValue(answerInput, "Referral");
 		});
+		const warningBanner = container.querySelector('[role="alert"]');
+		expect(warningBanner).not.toBeNull();
+		expect(warningBanner?.textContent).toContain("already exists");
+		expect(warningBanner?.textContent).toContain("Old Answer");
+
 		await act(async () => {
 			addButton?.click();
+		});
+		await flushMicrotasks();
+
+		// Silent overwrite is blocked
+		expect(persistedCalls).toHaveLength(0);
+		expect(store.entries[0]?.answerValue).toBe("Old Answer");
+
+		// Explicit confirmation via "Replace existing" updates in place
+		await act(async () => {
+			findButtonByText(container, "Replace existing").click();
 		});
 		await flushMicrotasks();
 
@@ -510,5 +552,456 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		});
 
 		expect(findInputByLabel(container, "Saved Answer").value).toBe("Permanent Resident");
+	});
+
+	it("handles storage rejection during add, edit, and delete without unhandled rejections and preserves drafts", async () => {
+		let shouldFail = true;
+		localStore.setDictionary = async () => {
+			if (shouldFail) {
+				throw new Error("QuotaExceededError");
+			}
+		};
+
+		let store = DictionaryStoreSchema.parse({
+			entries: [
+				makeEntry({
+					id: "dict-1",
+					normalizedLabel: "work authorization",
+					answerValue: "Yes",
+					usageCount: 4,
+				}),
+			],
+		});
+
+		await act(async () => {
+			root?.render(
+				<DictionaryView
+					dictionary={store}
+					onDictionaryChange={(next) => {
+						store = next;
+					}}
+				/>,
+			);
+		});
+
+		// 1. Add failure: shows error toast, preserves form inputs, re-enables Add button
+		const questionInput = findInputByLabel(container, "Question");
+		const answerInput = findInputByLabel(container, "Answer");
+		const addButton = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Add dictionary entry"]',
+		);
+
+		await act(async () => {
+			setInputValue(questionInput, "relocation willingness");
+			setInputValue(answerInput, "Open to hybrid");
+		});
+		await act(async () => {
+			addButton?.click();
+		});
+		await flushMicrotasks();
+
+		expect(store.entries).toHaveLength(1);
+		expect(questionInput.value).toBe("relocation willingness");
+		expect(answerInput.value).toBe("Open to hybrid");
+		expect(addButton?.disabled).toBe(false);
+		const addErrorToast = container.querySelector('[role="alert"]');
+		expect(addErrorToast?.textContent).toContain("Failed to save dictionary changes");
+		expect(addErrorToast?.textContent).toContain("QuotaExceededError");
+
+		// 2. Edit failure: keeps DictionaryRow in edit mode with user draft intact
+		const editButton = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Edit work authorization"]',
+		);
+		await act(async () => {
+			editButton?.click();
+		});
+		const rowAnswerInput = findInputByLabel(container, "Saved Answer");
+		await act(async () => {
+			setInputValue(rowAnswerInput, "Authorized without sponsorship");
+		});
+		await act(async () => {
+			findButtonByText(container, "Save").click();
+		});
+		await flushMicrotasks();
+
+		expect(store.entries[0]?.answerValue).toBe("Yes");
+		expect(findInputByLabel(container, "Saved Answer").value).toBe(
+			"Authorized without sponsorship",
+		);
+		expect(findButtonByText(container, "Save").disabled).toBe(false);
+
+		// Cancel edit so we can test delete failure
+		await act(async () => {
+			findButtonByText(container, "Cancel").click();
+		});
+
+		// 3. Delete failure: keeps ConfirmDialog open so user can retry or cancel
+		const deleteButton = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Delete work authorization"]',
+		);
+		await act(async () => {
+			deleteButton?.click();
+		});
+		const dialogConfirmButtons = Array.from(container.querySelectorAll("dialog button")).filter(
+			(b) => b.textContent?.trim() === "Delete",
+		);
+		const confirmDeleteBtn = dialogConfirmButtons[0] as HTMLButtonElement | undefined;
+		expect(confirmDeleteBtn).toBeDefined();
+
+		await act(async () => {
+			confirmDeleteBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(store.entries).toHaveLength(1);
+		expect(container.querySelector("dialog")?.hasAttribute("open")).toBe(true);
+		expect(confirmDeleteBtn?.disabled).toBe(false);
+
+		// Retry delete after storage recovers
+		shouldFail = false;
+		await act(async () => {
+			confirmDeleteBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(store.entries).toHaveLength(0);
+	});
+
+	it("guards against concurrent writes and disables mutating buttons while saving", async () => {
+		let resolveSave: (() => void) | null = null;
+		let callCount = 0;
+		localStore.setDictionary = async () => {
+			callCount += 1;
+			await new Promise<void>((resolve) => {
+				resolveSave = resolve;
+			});
+		};
+
+		let store = DictionaryStoreSchema.parse({
+			entries: [makeEntry({ id: "dict-1", normalizedLabel: "notice period", answerValue: "2w" })],
+		});
+
+		await act(async () => {
+			root?.render(
+				<DictionaryView
+					dictionary={store}
+					onDictionaryChange={(next) => {
+						store = next;
+					}}
+				/>,
+			);
+		});
+
+		const questionInput = findInputByLabel(container, "Question");
+		const answerInput = findInputByLabel(container, "Answer");
+		const addButton = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Add dictionary entry"]',
+		);
+
+		await act(async () => {
+			setInputValue(questionInput, "start date");
+			setInputValue(answerInput, "Immediately");
+		});
+
+		// Trigger first save without resolving
+		await act(async () => {
+			addButton?.click();
+		});
+
+		expect(callCount).toBe(1);
+		expect(addButton?.disabled).toBe(true);
+		expect(
+			container.querySelector<HTMLButtonElement>('button[aria-label="Edit notice period"]')
+				?.disabled,
+		).toBe(true);
+		expect(
+			container.querySelector<HTMLButtonElement>('button[aria-label="Delete notice period"]')
+				?.disabled,
+		).toBe(true);
+
+		// Attempt a second submit while in flight
+		const form = container.querySelector("form");
+		await act(async () => {
+			form?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+		});
+		expect(callCount).toBe(1);
+
+		// Complete save
+		await act(async () => {
+			resolveSave?.();
+		});
+		await flushMicrotasks();
+
+		expect(store.entries).toHaveLength(2);
+		expect(
+			container.querySelector<HTMLButtonElement>('button[aria-label="Edit notice period"]')
+				?.disabled,
+		).toBe(false);
+	});
+
+	it("renders Textarea in Add form when Type is textarea and supports form submission", async () => {
+		const persistedCalls: DictionaryStore[] = [];
+		localStore.setDictionary = async (next) => {
+			persistedCalls.push(next);
+		};
+
+		let store = DictionaryStoreSchema.parse({ entries: [] });
+		await act(async () => {
+			root?.render(
+				<DictionaryView
+					dictionary={store}
+					onDictionaryChange={(next) => {
+						store = next;
+					}}
+				/>,
+			);
+		});
+
+		const questionInput = findInputByLabel(container, "Question");
+		const typeSelect = findSelectByLabel(container, "Type");
+
+		await act(async () => {
+			setInputValue(questionInput, "Why do you want to work here?");
+			setInputValue(typeSelect, "textarea");
+		});
+
+		const answerTextarea = findTextareaByLabel(container, "Answer");
+		await act(async () => {
+			setInputValue(answerTextarea, "Line one.\nLine two.");
+		});
+
+		const form = container.querySelector("form");
+		expect(form).not.toBeNull();
+		await act(async () => {
+			form?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+		});
+		await flushMicrotasks();
+
+		expect(persistedCalls).toHaveLength(1);
+		expect(store.entries[0]?.fieldType).toBe("textarea");
+		expect(store.entries[0]?.answerValue).toBe("Line one.\nLine two.");
+	});
+
+	it("edits fieldType and multi-line answers inline while preserving usageCount, id, and createdAt", async () => {
+		const savedEntries: DictionaryEntry[] = [];
+		const entry = makeEntry({
+			id: "dict-cover",
+			normalizedLabel: "cover note",
+			answerValue: "Short intro",
+			fieldType: "text",
+			usageCount: 9,
+			createdAt: "2026-10-01T00:00:00.000Z",
+		});
+
+		await act(async () => {
+			root?.render(
+				<DictionaryRow
+					entry={entry}
+					onSave={(updated) => {
+						savedEntries.push(updated);
+						return true;
+					}}
+					onDelete={() => {}}
+				/>,
+			);
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Edit").click();
+		});
+
+		const typeSelect = findSelectByLabel(container, "Type");
+		expect(typeSelect.value).toBe("text");
+
+		await act(async () => {
+			setInputValue(typeSelect, "textarea");
+		});
+
+		const answerTextarea = findTextareaByLabel(container, "Saved Answer");
+		await act(async () => {
+			setInputValue(answerTextarea, "First paragraph.\nSecond paragraph.");
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Save").click();
+		});
+		await flushMicrotasks();
+
+		expect(savedEntries).toHaveLength(1);
+		expect(savedEntries[0]?.id).toBe("dict-cover");
+		expect(savedEntries[0]?.usageCount).toBe(9);
+		expect(savedEntries[0]?.createdAt).toBe("2026-10-01T00:00:00.000Z");
+		expect(savedEntries[0]?.fieldType).toBe("textarea");
+		expect(savedEntries[0]?.answerValue).toBe("First paragraph.\nSecond paragraph.");
+	});
+
+	it("supports Escape to cancel, Enter to save single-line inputs, and Cmd/Ctrl+Enter to save textareas", async () => {
+		const savedEntries: DictionaryEntry[] = [];
+		const singleLineEntry = makeEntry({
+			id: "dict-single",
+			normalizedLabel: "favorite language",
+			answerValue: "TypeScript",
+			fieldType: "text",
+		});
+
+		await act(async () => {
+			root?.render(
+				<DictionaryRow
+					entry={singleLineEntry}
+					onSave={(updated) => {
+						savedEntries.push(updated);
+						return true;
+					}}
+					onDelete={() => {}}
+				/>,
+			);
+		});
+
+		// Escape cancels edit and restores original value
+		await act(async () => {
+			findButtonByText(container, "Edit").click();
+		});
+		const answerInput = findInputByLabel(container, "Saved Answer");
+		await act(async () => {
+			setInputValue(answerInput, "Rust");
+		});
+		await act(async () => {
+			answerInput.dispatchEvent(
+				new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(savedEntries).toHaveLength(0);
+		expect(findButtonByText(container, "Edit")).toBeDefined();
+
+		// Enter saves single-line input
+		await act(async () => {
+			findButtonByText(container, "Edit").click();
+		});
+		const answerInput2 = findInputByLabel(container, "Saved Answer");
+		await act(async () => {
+			setInputValue(answerInput2, "Rust");
+		});
+		await act(async () => {
+			answerInput2.dispatchEvent(
+				new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+			);
+		});
+		await flushMicrotasks();
+		expect(savedEntries).toHaveLength(1);
+		expect(savedEntries[0]?.answerValue).toBe("Rust");
+
+		// Multi-line textarea: plain Enter does NOT save, Ctrl+Enter saves
+		const multiEntry = makeEntry({
+			id: "dict-multi",
+			normalizedLabel: "why this role",
+			answerValue: "Line 1\nLine 2",
+			fieldType: "textarea",
+		});
+		await act(async () => {
+			root?.render(
+				<DictionaryRow
+					entry={multiEntry}
+					onSave={(updated) => {
+						savedEntries.push(updated);
+						return true;
+					}}
+					onDelete={() => {}}
+				/>,
+			);
+		});
+		await act(async () => {
+			findButtonByText(container, "Edit").click();
+		});
+		const textarea = findTextareaByLabel(container, "Saved Answer");
+		await act(async () => {
+			setInputValue(textarea, "Updated line 1\nUpdated line 2");
+		});
+		await act(async () => {
+			textarea.dispatchEvent(
+				new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+			);
+		});
+		await flushMicrotasks();
+		expect(savedEntries).toHaveLength(1);
+
+		await act(async () => {
+			textarea.dispatchEvent(
+				new window.KeyboardEvent("keydown", {
+					key: "Enter",
+					ctrlKey: true,
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+		});
+		await flushMicrotasks();
+		expect(savedEntries).toHaveLength(2);
+		expect(savedEntries[1]?.answerValue).toBe("Updated line 1\nUpdated line 2");
+	});
+
+	it("expands and collapses long or multi-line answers in read-only rows with Show more / Show less", async () => {
+		const longAnswer =
+			"Led the migration of our core ingestion pipeline from a monolithic batch job to an event-driven architecture, reducing p99 latency by 64% while maintaining zero data loss during peak traffic.";
+		const longEntry = makeEntry({
+			id: "dict-long",
+			normalizedLabel: "describe a challenging engineering project",
+			answerValue: longAnswer,
+			fieldType: "textarea",
+		});
+
+		await act(async () => {
+			root?.render(<DictionaryRow entry={longEntry} onSave={() => true} onDelete={() => {}} />);
+		});
+
+		const showMoreBtn = findButtonByText(container, "Show more");
+		expect(showMoreBtn.getAttribute("aria-expanded")).toBe("false");
+		expect(container.querySelector("p")?.className).toContain("truncate");
+
+		await act(async () => {
+			showMoreBtn.click();
+		});
+
+		const showLessBtn = findButtonByText(container, "Show less");
+		expect(showLessBtn.getAttribute("aria-expanded")).toBe("true");
+		expect(container.querySelector("p")?.className).toContain("whitespace-pre-wrap");
+
+		await act(async () => {
+			showLessBtn.click();
+		});
+		expect(findButtonByText(container, "Show more").getAttribute("aria-expanded")).toBe("false");
+	});
+
+	it("renders search-specific empty state with Clear search button that restores the full list", async () => {
+		const store = DictionaryStoreSchema.parse({
+			entries: [
+				makeEntry({ id: "dict-1", normalizedLabel: "work authorization", answerValue: "Yes" }),
+				makeEntry({ id: "dict-2", normalizedLabel: "desired salary", answerValue: "150000" }),
+			],
+		});
+
+		await act(async () => {
+			root?.render(<DictionaryView dictionary={store} onDictionaryChange={() => {}} />);
+		});
+
+		const searchInput = container.querySelector<HTMLInputElement>(
+			'input[aria-label="Search saved questions or answers"]',
+		);
+		expect(searchInput).not.toBeNull();
+
+		await act(async () => {
+			if (searchInput) setInputValue(searchInput, "nonexistent-keyword-xyz");
+		});
+
+		expect(container.textContent).toContain("No matches found");
+		expect(container.textContent).toContain("Try a different keyword or clear your search.");
+
+		const clearButton = findButtonByText(container, "Clear search");
+		await act(async () => {
+			clearButton.click();
+		});
+
+		expect(searchInput?.value).toBe("");
+		expect(container.textContent).toContain("work authorization");
+		expect(container.textContent).toContain("desired salary");
 	});
 });

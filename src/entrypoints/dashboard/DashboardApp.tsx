@@ -1,5 +1,4 @@
 import {
-	AlertTriangle,
 	BookOpen,
 	Compass,
 	FileText,
@@ -10,6 +9,7 @@ import {
 	Search,
 	Settings,
 	Sparkles,
+	TriangleAlert,
 	User,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -293,7 +293,7 @@ export function DashboardApp() {
 				>
 					<div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
 						<div className="flex items-start gap-3">
-							<AlertTriangle
+							<TriangleAlert
 								className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-danger)]"
 								aria-hidden="true"
 							/>

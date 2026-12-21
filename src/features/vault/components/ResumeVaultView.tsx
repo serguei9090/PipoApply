@@ -12,7 +12,12 @@ import {
 	applySelectedProfileDiff,
 	computeProfileDiff,
 } from "../utils/profileDiff";
-import { importResumeFile } from "../utils/resumeImport";
+import {
+	type ResumeImportOptions,
+	type ResumeImportResult,
+	applyProfilePatch,
+	importResumeFile,
+} from "../utils/resumeImport";
 import { ProfileDiffView } from "./ProfileDiffModal";
 import { ResumeUploadDropzone } from "./ResumeUploadDropzone";
 import { VariantCard } from "./VariantCard";
@@ -80,48 +85,35 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		setPreview(null);
 	};
 
-	const applyIncomingProfilePatch = (
-		baseProfile: CandidateProfile,
-		profilePatch: ProfilePatch,
-	): CandidateProfile => {
-		const nextProfile: CandidateProfile = { ...baseProfile };
-		if (profilePatch.personal) {
-			nextProfile.personal = {
-				...nextProfile.personal,
-				...Object.fromEntries(Object.entries(profilePatch.personal).filter(([, v]) => Boolean(v))),
-			};
-		}
-		if (
-			profilePatch.experience &&
-			profilePatch.experience.length > 0 &&
-			nextProfile.experience.length === 0
-		) {
-			nextProfile.experience = profilePatch.experience;
-		}
-		if (
-			profilePatch.education &&
-			profilePatch.education.length > 0 &&
-			nextProfile.education.length === 0
-		) {
-			nextProfile.education = profilePatch.education;
-		}
-		return nextProfile;
-	};
-
-	const handleFileSelected = async (file: File) => {
+	const runResumeImport = async ({
+		file,
+		importOptions,
+		buildProfileWithVariant,
+		action,
+		successMessage,
+		fallbackErrorMessage,
+	}: {
+		file: File;
+		importOptions?: Omit<ResumeImportOptions, "settings" | "enhanceWithAi">;
+		buildProfileWithVariant: (parsed: ResumeImportResult) => {
+			nextProfile: CandidateProfile;
+			variantName: string;
+		};
+		action: "added" | "updated";
+		successMessage: (variantName: string) => string;
+		fallbackErrorMessage: string;
+	}) => {
 		setLoading(true);
 		setToast(null);
 		try {
 			const parsed = await importResumeFile(file, {
 				settings,
 				enhanceWithAi,
+				...importOptions,
 			});
 
-			let nextProfile: CandidateProfile = {
-				...profile,
-				variants: [parsed.variant, ...profile.variants],
-				activeVariantId: profile.activeVariantId ?? parsed.variant.id,
-			};
+			const built = buildProfileWithVariant(parsed);
+			let nextProfile = built.nextProfile;
 
 			if (mergeIntoProfile) {
 				const diff = computeProfileDiff(profile, parsed.profilePatch);
@@ -132,8 +124,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 						setToast({ message: parsed.aiWarning, variant: "warning" });
 					}
 					setPendingDiff({
-						variantName: parsed.variant.name,
-						action: "added",
+						variantName: built.variantName,
+						action,
 						profilePatch: parsed.profilePatch,
 						diff,
 						step: "prompt",
@@ -141,7 +133,9 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					return;
 				}
 
-				nextProfile = applyIncomingProfilePatch(nextProfile, parsed.profilePatch);
+				nextProfile = applyProfilePatch(nextProfile, parsed.profilePatch, {
+					overwriteEmptyOnly: true,
+				});
 			}
 
 			await localStore.setProfile(nextProfile);
@@ -150,18 +144,35 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				setToast({ message: parsed.aiWarning, variant: "warning" });
 			} else {
 				setToast({
-					message: `Added "${parsed.variant.name}" to Resume Vault.`,
+					message: successMessage(built.variantName),
 					variant: "success",
 				});
 			}
 		} catch (err) {
 			setToast({
-				message: err instanceof Error ? err.message : "Failed to parse resume file.",
+				message: err instanceof Error ? err.message : fallbackErrorMessage,
 				variant: "danger",
 			});
 		} finally {
 			setLoading(false);
 		}
+	};
+
+	const handleFileSelected = async (file: File) => {
+		await runResumeImport({
+			file,
+			buildProfileWithVariant: (parsed) => ({
+				nextProfile: {
+					...profile,
+					variants: [parsed.variant, ...profile.variants],
+					activeVariantId: profile.activeVariantId ?? parsed.variant.id,
+				},
+				variantName: parsed.variant.name,
+			}),
+			action: "added",
+			successMessage: (variantName) => `Added "${variantName}" to Resume Vault.`,
+			fallbackErrorMessage: "Failed to parse resume file.",
+		});
 	};
 
 	const handleRenameVariant = async (variantId: string, nextName: string) => {
@@ -261,72 +272,36 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		if (!pendingReplace) return;
 		const { variant: target, file } = pendingReplace;
 		setPendingReplace(null);
-		setLoading(true);
-		setToast(null);
-		try {
-			const parsed = await importResumeFile(file, {
-				settings,
-				enhanceWithAi,
+		await runResumeImport({
+			file,
+			importOptions: {
 				existingVariantId: target.id,
 				existingBlobKey: target.blobKey ?? undefined,
 				existingCreatedAt: target.createdAt,
-			});
-
-			const replacedVariant: ResumeVariant = {
-				...parsed.variant,
-				id: target.id,
-				name: target.name,
-				createdAt: target.createdAt,
-				coverLetterBlobKey: target.coverLetterBlobKey,
-				coverLetterFileName: target.coverLetterFileName,
-				coverLetterMimeType: target.coverLetterMimeType,
-				coverLetterSizeBytes: target.coverLetterSizeBytes,
-			};
-
-			let nextProfile: CandidateProfile = {
-				...profile,
-				variants: profile.variants.map((v) => (v.id === target.id ? replacedVariant : v)),
-			};
-
-			if (mergeIntoProfile) {
-				const diff = computeProfileDiff(profile, parsed.profilePatch);
-				if (diff.isPopulatedProfile && diff.hasChanges) {
-					await localStore.setProfile(nextProfile);
-					onProfileChange(nextProfile);
-					if (parsed.aiWarning) {
-						setToast({ message: parsed.aiWarning, variant: "warning" });
-					}
-					setPendingDiff({
-						variantName: replacedVariant.name,
-						action: "updated",
-						profilePatch: parsed.profilePatch,
-						diff,
-						step: "prompt",
-					});
-					return;
-				}
-
-				nextProfile = applyIncomingProfilePatch(nextProfile, parsed.profilePatch);
-			}
-
-			await localStore.setProfile(nextProfile);
-			onProfileChange(nextProfile);
-			if (parsed.aiWarning) {
-				setToast({ message: parsed.aiWarning, variant: "warning" });
-			} else {
-				setToast({
-					message: `Replaced file for "${replacedVariant.name}".`,
-					variant: "success",
-				});
-			}
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Failed to replace resume file.",
-				variant: "danger",
-			});
-		} finally {
-			setLoading(false);
-		}
+			},
+			buildProfileWithVariant: (parsed) => {
+				const replacedVariant: ResumeVariant = {
+					...parsed.variant,
+					id: target.id,
+					name: target.name,
+					createdAt: target.createdAt,
+					coverLetterBlobKey: target.coverLetterBlobKey,
+					coverLetterFileName: target.coverLetterFileName,
+					coverLetterMimeType: target.coverLetterMimeType,
+					coverLetterSizeBytes: target.coverLetterSizeBytes,
+				};
+				return {
+					nextProfile: {
+						...profile,
+						variants: profile.variants.map((v) => (v.id === target.id ? replacedVariant : v)),
+					},
+					variantName: replacedVariant.name,
+				};
+			},
+			action: "updated",
+			successMessage: (variantName) => `Replaced file for "${variantName}".`,
+			fallbackErrorMessage: "Failed to replace resume file.",
+		});
 	};
 
 	const handleSetActive = async (id: string) => {

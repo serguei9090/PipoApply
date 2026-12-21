@@ -23,6 +23,7 @@ import {
 	encodeCoverLetterPdfBytes,
 } from "../../core/engine";
 import type { DetectedField } from "../../core/schema";
+import { triggerBlobDownload } from "../../core/ui";
 
 const AI_CONFIG_ERROR_RE =
 	/api[\s_-]?key|not configured|configure|provider|unauthorized|401|missing key/i;
@@ -232,14 +233,7 @@ export function CoverLetterCard({
 			pdfBytes.byteOffset + pdfBytes.byteLength,
 		) as ArrayBuffer;
 		const blob = new Blob([buffer], { type: "application/pdf" });
-		const url = URL.createObjectURL(blob);
-		const anchor = document.createElement("a");
-		anchor.href = url;
-		anchor.download = fileName;
-		document.body.appendChild(anchor);
-		anchor.click();
-		anchor.remove();
-		window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+		triggerBlobDownload(blob, fileName);
 		onDownloadSuccess?.(fileName);
 	};
 

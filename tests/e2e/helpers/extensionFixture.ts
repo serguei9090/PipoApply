@@ -117,21 +117,6 @@ export async function launchExtensionContext(options?: {
 	const extensionId = new URL(sw.url()).hostname;
 	await waitForInstallReadiness(sw, extensionId, isTemp);
 
-	if (isTemp) {
-		// Wait for chrome.runtime.onInstalled (handleExtensionInstalled) to finish persisting
-		// the initial profile record so subsequent seedMockProfile() calls cannot be overwritten.
-		await sw.evaluate(async () => {
-			const deadline = Date.now() + 5_000;
-			while (Date.now() < deadline) {
-				const data = await chrome.storage.local.get("profile");
-				if (data.profile !== undefined) {
-					return;
-				}
-				await new Promise((resolve) => setTimeout(resolve, 25));
-			}
-		});
-	}
-
 	return {
 		context,
 		extensionId,
@@ -240,17 +225,6 @@ export async function seedMockProfile(
 		});
 		await page.evaluate(
 			async ({ profileToSeed, targetOnboardingUrl }) => {
-				// On a fresh temp browser profile, background onInstalled runs handleExtensionInstalled
-				// asynchronously (getProfile -> setProfile({ ...empty, onboardingCompleted: false })).
-				// Wait for that initial profile write to complete before seeding so it cannot overwrite
-				// the mock profile with an empty default profile.
-				const deadline = Date.now() + 5_000;
-				while (Date.now() < deadline) {
-					const existing = await chrome.storage.local.get("profile");
-					if (existing.profile !== undefined) break;
-					await new Promise((resolve) => setTimeout(resolve, 25));
-				}
-
 				await chrome.storage.local.set({
 					profile: profileToSeed,
 					settings: {

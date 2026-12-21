@@ -10,6 +10,10 @@ import {
 	localStore,
 } from "../../src/core/storage";
 import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
+import {
+	QuarantineBanner,
+	QuarantineRecoverySection,
+} from "../../src/features/settings/components/QuarantineRecovery";
 import { SettingsView } from "../../src/features/settings/components/SettingsView";
 
 async function flushMicrotasks() {
@@ -243,6 +247,181 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 
 			expect(container.textContent).not.toContain("Recovered Data Backups");
 			expect(await memStore.getQuarantine("settings")).toBeNull();
+		} finally {
+			URL.createObjectURL = originalCreateObjectURL;
+			URL.revokeObjectURL = originalRevokeObjectURL;
+		}
+	});
+
+	it("returns null when quarantines list is empty for both QuarantineBanner and QuarantineRecoverySection", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<>
+					<QuarantineBanner quarantines={[]} onQuarantinesChanged={async () => {}} />
+					<QuarantineRecoverySection quarantines={[]} onQuarantinesChanged={async () => {}} />
+				</>,
+			);
+		});
+
+		expect(container.innerHTML).toBe("");
+	});
+
+	it("surfaces export and dismiss failure messages in QuarantineBanner and re-enables actions", async () => {
+		const profileSnapshot: QuarantineSnapshot = {
+			key: "profile",
+			quarantinedAt: "2026-05-01T12:00:00.000Z",
+			schemaVersion: SCHEMA_VERSION,
+			rawPayload: { personal: { email: 12345 } },
+			issues: [{ path: "personal.email", message: "Expected string" }],
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<QuarantineBanner quarantines={[profileSnapshot]} onQuarantinesChanged={async () => {}} />,
+			);
+		});
+
+		localStore.exportQuarantineJson = async () => {
+			throw new Error("Export storage read failed");
+		};
+		const exportBtn = findButtonByText(container, "Download Backup Copy");
+		await act(async () => {
+			exportBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Export storage read failed");
+		expect(exportBtn.disabled).toBe(false);
+
+		localStore.exportQuarantineJson = async () => {
+			throw "non-error export failure";
+		};
+		await act(async () => {
+			exportBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Failed to download backup copy.");
+		expect(exportBtn.disabled).toBe(false);
+
+		localStore.dismissQuarantine = async () => {
+			throw "non-error dismiss failure";
+		};
+		const dismissBtn = findButtonByText(container, "Dismiss");
+		await act(async () => {
+			dismissBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Failed to dismiss recovery notice.");
+		expect(dismissBtn.disabled).toBe(false);
+	});
+
+	it("emits status messages for QuarantineRecoverySection actions, skips toast when export returns null, and surfaces failure fallbacks", async () => {
+		const profileSnapshot: QuarantineSnapshot = {
+			key: "profile",
+			quarantinedAt: "2026-05-01T12:00:00.000Z",
+			schemaVersion: SCHEMA_VERSION,
+			rawPayload: { personal: { email: 12345 } },
+			issues: [{ path: "personal.email", message: "Expected string" }],
+		};
+		const settingsSnapshot: QuarantineSnapshot = {
+			key: "settings",
+			quarantinedAt: "2026-05-02T12:00:00.000Z",
+			schemaVersion: SCHEMA_VERSION,
+			rawPayload: { theme: "invalid" },
+			issues: [{ path: "theme", message: "Invalid enum value" }],
+		};
+
+		const statusMessages: string[] = [];
+		const originalCreateObjectURL = URL.createObjectURL;
+		const originalRevokeObjectURL = URL.revokeObjectURL;
+		URL.createObjectURL = (() => "blob:quarantine-status-test") as typeof URL.createObjectURL;
+		URL.revokeObjectURL = () => {};
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<QuarantineRecoverySection
+						quarantines={[profileSnapshot, settingsSnapshot]}
+						onQuarantinesChanged={async () => {}}
+						onStatusMessage={(msg) => statusMessages.push(msg)}
+					/>,
+				);
+			});
+
+			const exportButtons = Array.from(container.querySelectorAll("button")).filter(
+				(btn) => btn.textContent?.trim() === "Download Backup Copy",
+			);
+			const dismissButtons = Array.from(container.querySelectorAll("button")).filter(
+				(btn) => btn.textContent?.trim() === "Dismiss",
+			);
+			expect(exportButtons.length).toBe(2);
+			expect(dismissButtons.length).toBe(2);
+
+			// When exportQuarantineJson returns null, downloadQuarantineBackup returns false -> no status toast
+			localStore.exportQuarantineJson = async () => null;
+			await act(async () => {
+				exportButtons[0]?.click();
+			});
+			await flushMicrotasks();
+			expect(statusMessages).toEqual([]);
+
+			// Successful profile export -> status message without API key note
+			localStore.exportQuarantineJson = async () => JSON.stringify(profileSnapshot);
+			await act(async () => {
+				exportButtons[0]?.click();
+			});
+			await flushMicrotasks();
+			expect(statusMessages).toEqual(["Downloaded Profile backup copy."]);
+
+			// Successful settings export -> status message with API keys stripped note
+			localStore.exportQuarantineJson = async () => JSON.stringify(settingsSnapshot);
+			await act(async () => {
+				exportButtons[1]?.click();
+			});
+			await flushMicrotasks();
+			expect(statusMessages).toEqual([
+				"Downloaded Profile backup copy.",
+				"Downloaded Settings backup copy (API keys stripped).",
+			]);
+
+			// Successful dismiss -> status message emitted
+			localStore.dismissQuarantine = async () => {};
+			await act(async () => {
+				dismissButtons[0]?.click();
+			});
+			await flushMicrotasks();
+			expect(statusMessages).toEqual([
+				"Downloaded Profile backup copy.",
+				"Downloaded Settings backup copy (API keys stripped).",
+				"Dismissed Profile backup copy.",
+			]);
+
+			// Dismiss failure with non-Error -> section fallback string preserved & button re-enabled
+			localStore.dismissQuarantine = async () => {
+				throw "non-error dismiss failure";
+			};
+			await act(async () => {
+				dismissButtons[1]?.click();
+			});
+			await flushMicrotasks();
+			expect(container.textContent).toContain("Failed to dismiss backup copy.");
+			expect(dismissButtons[1]?.disabled).toBe(false);
+
+			// Export failure with Error -> error message surfaced & button re-enabled
+			localStore.exportQuarantineJson = async () => {
+				throw new Error("Disk quota exceeded");
+			};
+			await act(async () => {
+				exportButtons[1]?.click();
+			});
+			await flushMicrotasks();
+			expect(container.textContent).toContain("Disk quota exceeded");
+			expect(exportButtons[1]?.disabled).toBe(false);
 		} finally {
 			URL.createObjectURL = originalCreateObjectURL;
 			URL.revokeObjectURL = originalRevokeObjectURL;

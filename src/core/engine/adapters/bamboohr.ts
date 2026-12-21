@@ -1,14 +1,14 @@
-import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
+import { formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
 	type DeepDomScanContext,
 	createDeepDomScanContext,
-	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
 	formatTenantName,
 	getDefaultCanonicalAliases,
+	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
 	slugifyCompany,
 } from "./adapterUtils";
@@ -54,12 +54,7 @@ export const bamboohrAdapter: AtsAdapter = {
 	platform: "bamboohr",
 
 	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
-		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(
-			scanContext
-				? querySelectorInRoots(scanContext.roots, BAMBOOHR_DOM_SELECTOR)
-				: queryDeepSelector(doc, BAMBOOHR_DOM_SELECTOR),
-		);
+		return matchesAtsPlatform(this.platform, BAMBOOHR_DOM_SELECTOR, url, doc, scanContext);
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
