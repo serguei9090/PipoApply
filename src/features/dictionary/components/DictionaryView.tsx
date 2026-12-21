@@ -1,7 +1,7 @@
 import { BookOpen, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
-import { Button, Card, Input, Select, Toast, type ToastVariant } from "../../../components/ui";
+import { Button, Card, Input, Select, type ToastVariant, useToast } from "../../../components/ui";
 import { normalizeLabel, upsertDictionaryEntry } from "../../../core/engine";
 import type { DictionaryEntry, DictionaryFieldType, DictionaryStore } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
@@ -26,7 +26,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 	const [newAnswer, setNewAnswer] = useState("");
 	const [newType, setNewType] = useState<DictionaryFieldType>("text");
 	const [pendingDelete, setPendingDelete] = useState<DictionaryEntry | null>(null);
-	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const { showToast } = useToast();
 
 	const filtered = useMemo(() => {
 		const q = query.trim().toLowerCase();
@@ -47,7 +47,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		const next: DictionaryStore = { ...dictionary, entries };
 		await localStore.setDictionary(next);
 		onDictionaryChange(next);
-		setToast({ message, variant });
+		showToast({ message, variant });
 	};
 
 	const handleAdd = async () => {
@@ -77,7 +77,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 				e.fieldType === updated.fieldType,
 		);
 		if (hasDuplicate) {
-			setToast({
+			showToast({
 				message: `An entry for "${targetLabel}" (${getFieldKindLabel(updated.fieldType)}) already exists.`,
 				variant: "warning",
 			});
@@ -102,10 +102,6 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 				title="Q&A Dictionary"
 				subtitle="Saved answers automatically matched to recurring application questions."
 			/>
-
-			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-			) : null}
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Add Saved Answer</h2>}>
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">

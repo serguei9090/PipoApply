@@ -1,7 +1,7 @@
 import { CircleCheck, CircleX, ExternalLink, Eye, EyeOff, Lock, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "../../../components/common";
-import { Button, Card, Input, Select, Toast, type ToastVariant } from "../../../components/ui";
+import { Button, Card, Input, Select, useToast } from "../../../components/ui";
 import { AI_PROVIDER_DEFAULTS, type ConfiguredAiProviderId } from "../../../core/ai";
 import type { AiProviderId, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
@@ -145,7 +145,7 @@ export function AiProvidersView({
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<AiTestConnectionResult | null>(null);
 	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
-	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const { showToast } = useToast();
 	const [apiKeyError, setApiKeyError] = useState<string | null>(null);
 
 	const apiKeyInputRef = useRef<HTMLInputElement>(null);
@@ -187,16 +187,16 @@ export function AiProvidersView({
 				await localStore.setSettings(next);
 				if (seq !== persistSeqRef.current) return;
 				onSettingsChange(next);
-				if (notice) setToast({ message: notice, variant: "success" });
+				if (notice) showToast({ message: notice, variant: "success" });
 			} catch (err) {
 				if (seq !== persistSeqRef.current) return;
-				setToast({
+				showToast({
 					message: err instanceof Error ? err.message : "Failed to save AI provider settings.",
 					variant: "danger",
 				});
 			}
 		},
-		[onSettingsChange],
+		[onSettingsChange, showToast],
 	);
 
 	const persistSettingsRef = useRef(persistSettings);
@@ -425,10 +425,6 @@ export function AiProvidersView({
 				title="AI Providers"
 				subtitle="Connect your own AI provider key or local model to draft open-ended application answers."
 			/>
-
-			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-			) : null}
 
 			<Card>
 				<div className="flex items-start gap-3 text-xs text-ink-secondary">

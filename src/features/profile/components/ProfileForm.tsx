@@ -26,8 +26,7 @@ import {
 	Modal,
 	NullableBooleanField,
 	Select,
-	Toast,
-	type ToastVariant,
+	useToast,
 } from "../../../components/ui";
 import type { ProfileStrengthSectionId } from "../../../core/profile/profileStrength";
 import type {
@@ -61,11 +60,6 @@ export interface ProfileFormProps {
 	onDirtyChange?: (isDirty: boolean) => void;
 	onImportResume?: () => void;
 	ref?: Ref<ProfileFormHandle>;
-}
-
-interface ToastState {
-	message: string;
-	variant: ToastVariant;
 }
 
 const PROFILE_SECTION_ANCHORS: Partial<Record<ProfileStrengthSectionId, string>> = {
@@ -130,7 +124,8 @@ export function ProfileForm({
 		profilePatch: ProfilePatch;
 		diff: ProfileDiffResult;
 	} | null>(null);
-	const [toast, setToast] = useState<ToastState | null>(null);
+	const { showToast, dismissToast } = useToast();
+	const lastToastIdRef = useRef<string>("");
 	const [hasExternalUpdate, setHasExternalUpdate] = useState(false);
 	const [countryInput, setCountryInput] = useState("");
 	const [skillInput, setSkillInput] = useState("");
@@ -292,13 +287,16 @@ export function ProfileForm({
 
 	const handleLinkedInFileSelected = async (file: File) => {
 		setImportingLinkedIn(true);
-		setToast(null);
+		if (lastToastIdRef.current) {
+			dismissToast(lastToastIdRef.current);
+			lastToastIdRef.current = "";
+		}
 		try {
 			const imported = await parseLinkedInImportFile(file);
 			if (!isMountedRef.current) return;
 			const diff = computeProfileDiff(draftRef.current, imported.profilePatch);
 			if (!diff.hasChanges) {
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: "No new profile fields were found in this LinkedIn export.",
 					variant: "info",
 				});
@@ -311,7 +309,7 @@ export function ProfileForm({
 			});
 		} catch (error) {
 			if (!isMountedRef.current) return;
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: error instanceof Error ? error.message : "Failed to import LinkedIn export file.",
 				variant: "danger",
 			});
@@ -344,12 +342,12 @@ export function ProfileForm({
 			setHasExternalUpdate(false);
 			onSaved(normalizedProfile);
 			setPendingLinkedInDiff(null);
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: "Imported selected LinkedIn updates into your profile.",
 				variant: "success",
 			});
 		} catch (error) {
-			setToast({ message: formatSaveError(error), variant: "danger" });
+			lastToastIdRef.current = showToast({ message: formatSaveError(error), variant: "danger" });
 		} finally {
 			setSaving(false);
 		}
@@ -383,15 +381,18 @@ export function ProfileForm({
 			lastSyncedProfileRef.current = normalizedProfile;
 			setHasExternalUpdate(false);
 			onSaved(normalizedProfile);
-			setToast({ message: "Profile saved locally.", variant: "success" });
+			lastToastIdRef.current = showToast({
+				message: "Profile saved locally.",
+				variant: "success",
+			});
 			return true;
 		} catch (error) {
-			setToast({ message: formatSaveError(error), variant: "danger" });
+			lastToastIdRef.current = showToast({ message: formatSaveError(error), variant: "danger" });
 			return false;
 		} finally {
 			setSaving(false);
 		}
-	}, [onSaved]);
+	}, [onSaved, showToast]);
 
 	const focusSection = useCallback((sectionId: ProfileStrengthSectionId) => {
 		const anchorId = PROFILE_SECTION_ANCHORS[sectionId];
@@ -548,15 +549,6 @@ export function ProfileForm({
 					</div>
 				}
 			/>
-
-			{toast ? (
-				<Toast
-					message={toast.message}
-					variant={toast.variant}
-					durationMs={toast.variant === "danger" ? 0 : 3500}
-					onDismiss={() => setToast(null)}
-				/>
-			) : null}
 
 			{hasExternalUpdate ? (
 				<output

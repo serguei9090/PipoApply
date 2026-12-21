@@ -1,7 +1,7 @@
 import { Globe, Lock, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
-import { Badge, Button, Card, Toast, type ToastVariant } from "../../../components/ui";
+import { Badge, Button, Card, useToast } from "../../../components/ui";
 import { unregisterCustomOriginScript } from "../../../core/permissions/dynamicScripts";
 import {
 	BUILTIN_ATS_PORTALS,
@@ -11,7 +11,7 @@ import {
 
 export function AllowedSitesView() {
 	const [origins, setOrigins] = useState<string[]>([]);
-	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const { showToast } = useToast();
 	const [pendingRevokeOrigin, setPendingRevokeOrigin] = useState<string | null>(null);
 
 	const loadOrigins = useCallback(async () => {
@@ -24,12 +24,12 @@ export function AllowedSitesView() {
 			const granted = filterCustomGrantedOrigins(perms.origins ?? []);
 			setOrigins(granted);
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to load granted site permissions.",
 				variant: "danger",
 			});
 		}
-	}, []);
+	}, [showToast]);
 
 	useEffect(() => {
 		void loadOrigins();
@@ -42,7 +42,7 @@ export function AllowedSitesView() {
 		try {
 			removed = await chrome.permissions.remove({ origins: [origin] });
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : `Failed to revoke access for ${origin}.`,
 				variant: "danger",
 			});
@@ -50,7 +50,7 @@ export function AllowedSitesView() {
 		}
 
 		if (!removed) {
-			setToast({
+			showToast({
 				message: `Could not revoke access for ${origin}.`,
 				variant: "danger",
 			});
@@ -73,9 +73,9 @@ export function AllowedSitesView() {
 			if (!unregisteredViaBackground) {
 				await unregisterCustomOriginScript(origin);
 			}
-			setToast({ message: `Revoked access for ${origin}`, variant: "success" });
+			showToast({ message: `Revoked access for ${origin}`, variant: "success" });
 		} catch (err) {
-			setToast({
+			showToast({
 				message:
 					err instanceof Error
 						? err.message
@@ -93,10 +93,6 @@ export function AllowedSitesView() {
 				title="Allowed Sites"
 				subtitle="Manage the job boards PipoApply supports automatically and any custom career sites you have allowed."
 			/>
-
-			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-			) : null}
 
 			<Card
 				header={

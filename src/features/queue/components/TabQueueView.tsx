@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader, StatusPill } from "../../../components/common";
-import { Badge, type BadgeVariant, Button, Card, Textarea, Toast } from "../../../components/ui";
+import { Badge, type BadgeVariant, Button, Card, Textarea, useToast } from "../../../components/ui";
 import {
 	type QueueItem,
 	type QueueItemStatus,
@@ -164,9 +164,7 @@ export function TabQueueView() {
 	const [state, setState] = useState<QueueState>(() => QueueStateSchema.parse({}));
 	const [urlInput, setUrlInput] = useState("");
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
-	const [toast, setToast] = useState<{ message: string; variant: "success" | "warning" } | null>(
-		null,
-	);
+	const { showToast } = useToast();
 	const [errorBanner, setErrorBanner] = useState<{
 		message: string;
 		retry: () => Promise<void>;
@@ -216,7 +214,7 @@ export function TabQueueView() {
 	const handleAddUrls = async () => {
 		const { urls, invalidCount, duplicateCount } = parseUrls(urlInput);
 		if (urls.length === 0) {
-			setToast({
+			showToast({
 				message:
 					invalidCount > 0
 						? `No valid http(s) URLs found. Skipped ${invalidCount} invalid ${invalidCount === 1 ? "line" : "lines"}.`
@@ -238,14 +236,14 @@ export function TabQueueView() {
 			setErrorBanner(null);
 			setState(result.state);
 			if (addedCount === 0) {
-				setToast({
+				showToast({
 					message: formatAddUrlsSummary(0, invalidCount, totalDuplicates),
 					variant: "warning",
 				});
 				return;
 			}
 			setUrlInput("");
-			setToast({
+			showToast({
 				message: formatAddUrlsSummary(addedCount, invalidCount, totalDuplicates),
 				variant: "success",
 			});
@@ -318,7 +316,7 @@ export function TabQueueView() {
 		if (result.ok && result.state) {
 			setErrorBanner(null);
 			setState(result.state);
-			setToast({ message: "Queue cleared.", variant: "success" });
+			showToast({ message: "Queue cleared.", variant: "success" });
 			return;
 		}
 		setErrorBanner({
@@ -466,10 +464,6 @@ export function TabQueueView() {
 						</button>
 					</div>
 				</div>
-			) : null}
-
-			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
 			) : null}
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Add Job URLs</h2>}>

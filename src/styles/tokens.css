@@ -194,6 +194,21 @@ select {
 	caret-color: var(--color-primary);
 }
 
+@keyframes pipo-toast-enter {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+.pipo-toast-enter {
+	animation: pipo-toast-enter 160ms ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	*,
 	*::before,
@@ -201,5 +216,9 @@ select {
 		scroll-behavior: auto !important;
 		transition-duration: 0.01ms !important;
 		animation-duration: 0.01ms !important;
+	}
+
+	.pipo-toast-enter {
+		animation: none !important;
 	}
 }

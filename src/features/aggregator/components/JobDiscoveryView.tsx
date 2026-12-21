@@ -26,10 +26,8 @@ import {
 	Input,
 	Select,
 	Switch,
-	Toast,
-	type ToastAction,
-	type ToastVariant,
 	ToggleChip,
+	useToast,
 } from "../../../components/ui";
 import {
 	type AggregatorCache,
@@ -79,13 +77,6 @@ function isDesktopViewport(): boolean {
 	return window.matchMedia("(min-width: 1024px)").matches;
 }
 
-interface ToastState {
-	message: string;
-	variant: ToastVariant;
-	durationMs?: number;
-	action?: ToastAction;
-}
-
 export function JobDiscoveryView() {
 	const [config, setConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
 	const [cache, setCache] = useState<AggregatorCache>(DEFAULT_AGGREGATOR_CACHE);
@@ -94,7 +85,7 @@ export function JobDiscoveryView() {
 	const [appliedUrls, setAppliedUrls] = useState<Set<string>>(new Set());
 	const [queuedUrls, setQueuedUrls] = useState<Set<string>>(new Set());
 	const [refreshing, setRefreshing] = useState(false);
-	const [toast, setToast] = useState<ToastState | null>(null);
+	const { showToast, dismissToast } = useToast();
 
 	// Split-pane selection & batch state
 	const [selectedJobKey, setSelectedJobKey] = useState<string | null>(null);
@@ -148,8 +139,6 @@ export function JobDiscoveryView() {
 	configRef.current = config;
 	const cacheRef = useRef<AggregatorCache>(cache);
 	cacheRef.current = cache;
-
-	const dismissToast = useCallback(() => setToast(null), []);
 
 	const syncRescoreIfNeeded = useCallback(
 		async (cached: AggregatorCache, currentProfile: CandidateProfile | null) => {
@@ -537,12 +526,12 @@ export function JobDiscoveryView() {
 				const jobCount = res?.jobCount ?? 0;
 
 				if (errCount > 0) {
-					setToast({
+					showToast({
 						message: `Refreshed ${fetchedSources} sources (${jobCount} jobs, ${errCount} source error${errCount === 1 ? "" : "s"}).`,
 						variant: "warning",
 					});
 				} else if (fetchedSources === 0) {
-					setToast({
+					showToast({
 						message:
 							skippedSources > 0
 								? `All ${skippedSources} source${skippedSources === 1 ? "" : "s"} are within their cache window (${jobCount} cached jobs). Use Force Refresh to refresh free boards now.`
@@ -550,14 +539,14 @@ export function JobDiscoveryView() {
 						variant: "info",
 					});
 				} else {
-					setToast({
+					showToast({
 						message: `Updated: ${jobCount} jobs (${fetchedSources} fetched, ${skippedSources} cached).`,
 						variant: "success",
 					});
 				}
 			}
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to refresh jobs.",
 				variant: "danger",
 			});
@@ -585,7 +574,7 @@ export function JobDiscoveryView() {
 		await saveConfig(next);
 		setNewSlug("");
 		setNewCompanyLabel("");
-		setToast({
+		showToast({
 			message: `Added ${newCompanyLabel.trim() || slug} to watchlist.`,
 			variant: "success",
 		});
@@ -663,14 +652,14 @@ export function JobDiscoveryView() {
 				savedSearches: config.savedSearches.map((s) => (s.id === editingSearchId ? profile : s)),
 				activeSearchId: profile.id,
 			});
-			setToast({ message: `Updated saved search "${name}".`, variant: "success" });
+			showToast({ message: `Updated saved search "${name}".`, variant: "success" });
 		} else {
 			await saveConfig({
 				...config,
 				savedSearches: [...config.savedSearches, profile],
 				activeSearchId: profile.id,
 			});
-			setToast({ message: `Saved search "${name}".`, variant: "success" });
+			showToast({ message: `Saved search "${name}".`, variant: "success" });
 		}
 		resetSearchForm();
 		setShowNewSearch(false);
@@ -692,7 +681,7 @@ export function JobDiscoveryView() {
 
 	const handleSendToQueue = async (job: DiscoveredJob) => {
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
-			setToast({
+			showToast({
 				message: `Failed to send "${job.title}" to Tab Queue.`,
 				variant: "danger",
 			});
@@ -705,15 +694,15 @@ export function JobDiscoveryView() {
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
 				setQueuedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
-				setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
+				showToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
 				return;
 			}
-			setToast({
+			showToast({
 				message: response?.error ?? `Failed to send "${job.title}" to Tab Queue.`,
 				variant: "danger",
 			});
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : `Failed to send "${job.title}" to Tab Queue.`,
 				variant: "danger",
 			});
@@ -724,7 +713,7 @@ export function JobDiscoveryView() {
 		if (selectedVisibleJobs.length === 0) return;
 		const urls = selectedVisibleJobs.map((j) => j.url);
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
-			setToast({
+			showToast({
 				message: `Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
 				variant: "danger",
 			});
@@ -744,20 +733,20 @@ export function JobDiscoveryView() {
 					return next;
 				});
 				setSelectedJobKeys(new Set());
-				setToast({
+				showToast({
 					message: `Sent ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
 					variant: "success",
 				});
 				return;
 			}
-			setToast({
+			showToast({
 				message:
 					response?.error ??
 					`Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
 				variant: "danger",
 			});
 		} catch (err) {
-			setToast({
+			showToast({
 				message:
 					err instanceof Error
 						? err.message
@@ -769,7 +758,7 @@ export function JobDiscoveryView() {
 
 	const handleSaveJob = async (job: DiscoveredJob) => {
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
-			setToast({
+			showToast({
 				message: `Failed to save "${job.title}" to History.`,
 				variant: "danger",
 			});
@@ -789,15 +778,15 @@ export function JobDiscoveryView() {
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
 				setSavedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
-				setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
+				showToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
 				return;
 			}
-			setToast({
+			showToast({
 				message: response?.error ?? `Failed to save "${job.title}" to History.`,
 				variant: "danger",
 			});
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : `Failed to save "${job.title}" to History.`,
 				variant: "danger",
 			});
@@ -805,7 +794,7 @@ export function JobDiscoveryView() {
 	};
 
 	const handleRestoreJobs = useCallback(
-		async (jobKeys: string[], label?: string, options?: { closeToast?: boolean }) => {
+		async (jobKeys: string[], label?: string, options?: { closeToastId?: string }) => {
 			const keysToRestore = new Set(jobKeys);
 			const latest = configRef.current;
 			const nextDismissed = latest.dismissedJobKeys.filter((key) => !keysToRestore.has(key));
@@ -817,10 +806,10 @@ export function JobDiscoveryView() {
 			if (jobKeys.length === 1 && firstKey) {
 				setSelectedJobKey(firstKey);
 			}
-			if (options?.closeToast) {
-				setToast(null);
+			if (options?.closeToastId) {
+				dismissToast(options.closeToastId);
 			} else {
-				setToast({
+				showToast({
 					message:
 						jobKeys.length === 1 && label
 							? `Restored "${label}".`
@@ -829,7 +818,7 @@ export function JobDiscoveryView() {
 				});
 			}
 		},
-		[saveConfig],
+		[saveConfig, dismissToast, showToast],
 	);
 
 	const handleRestoreDismissed = useCallback(async () => {
@@ -860,8 +849,8 @@ export function JobDiscoveryView() {
 					? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. Any older dismissed jobs will return on the next refresh.`
 					: `Cleared ${totalCleared} dismissed job${totalCleared === 1 ? "" : "s"}. Older dismissed jobs will return on the next refresh.`;
 
-		setToast({ message, variant: "success" });
-	}, [saveConfig]);
+		showToast({ message, variant: "success" });
+	}, [saveConfig, showToast]);
 
 	const handleDismissJobs = async (jobsToDismiss: DiscoveredJob[]) => {
 		if (jobsToDismiss.length === 0) return;
@@ -896,7 +885,8 @@ export function JobDiscoveryView() {
 		setMobileInspectorOpen(false);
 
 		const singleJob = jobsToDismiss.length === 1 ? jobsToDismiss[0] : null;
-		setToast({
+		let undoToastId = "";
+		undoToastId = showToast({
 			message: singleJob
 				? `Dismissed "${singleJob.title}".`
 				: `Dismissed ${jobsToDismiss.length} jobs.`,
@@ -905,7 +895,9 @@ export function JobDiscoveryView() {
 			action: {
 				label: "Undo",
 				onClick: () => {
-					void handleRestoreJobs(dismissKeys, singleJob?.title, { closeToast: true });
+					void handleRestoreJobs(dismissKeys, singleJob?.title, {
+						closeToastId: undoToastId,
+					});
 				},
 			},
 		});
@@ -1018,16 +1010,6 @@ export function JobDiscoveryView() {
 					</div>
 				}
 			/>
-
-			{toast ? (
-				<Toast
-					message={toast.message}
-					variant={toast.variant}
-					action={toast.action}
-					durationMs={toast.durationMs}
-					onDismiss={dismissToast}
-				/>
-			) : null}
 
 			{showSourcesPanel ? (
 				<div id={sourcesPanelId}>

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { Toast } from "../../src/components/ui/Toast";
+import { Toast, ToastProvider, useToast } from "../../src/components/ui";
 import { CandidateProfileSchema, ExtensionSettingsSchema } from "../../src/core/schema";
 import { AiProvidersView } from "../../src/features/ai/components/AiProvidersView";
 import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
@@ -40,6 +40,8 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 		HTMLElement: globalThis.HTMLElement,
 		HTMLInputElement: globalThis.HTMLInputElement,
 		Event: globalThis.Event,
+		MouseEvent: globalThis.MouseEvent,
+		FocusEvent: globalThis.FocusEvent,
 		chrome: (globalThis as Record<string, unknown>).chrome,
 		IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
 	};
@@ -53,6 +55,8 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 			HTMLElement: happyWindow.HTMLElement,
 			HTMLInputElement: happyWindow.HTMLInputElement,
 			Event: happyWindow.Event,
+			MouseEvent: happyWindow.MouseEvent,
+			FocusEvent: happyWindow.FocusEvent,
 			IS_REACT_ACT_ENVIRONMENT: true,
 		});
 		container = document.createElement("div");
@@ -180,7 +184,11 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<AllowedSitesView />);
+			root?.render(
+				<ToastProvider>
+					<AllowedSitesView />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -211,7 +219,9 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 		await flushMicrotasks();
 
 		expect(revoked).toEqual(["https://careers.acme.com/*"]);
-		expect(container.textContent ?? "").toContain("Revoked access for https://careers.acme.com/*");
+		expect(document.body.textContent ?? "").toContain(
+			"Revoked access for https://careers.acme.com/*",
+		);
 		expect(container.textContent ?? "").toContain("No custom sites granted yet");
 	});
 
@@ -368,5 +378,229 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 		});
 		expect(scheduledDelays).toEqual([3500, 6000, 6000]);
 		expect(clearedTimers.length).toBeGreaterThan(clearedBeforeSecond);
+	});
+
+	it("ToastProvider portals toasts into document.body with z-40, pointer-events layering, placement variants, max-3 newest-first stack, and dismiss/clear controls", async () => {
+		let api: ReturnType<typeof useToast> | null = null;
+		function CaptureToastApi() {
+			api = useToast();
+			return <div data-testid="app-content">App Body</div>;
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<ToastProvider placement="bottom-right">
+					<CaptureToastApi />
+				</ToastProvider>,
+			);
+		});
+
+		// Empty stack renders no viewport portal
+		expect(document.body.querySelector("[data-toast-viewport]")).toBeNull();
+
+		let id1 = "";
+		await act(async () => {
+			id1 = api?.showToast({ message: "Toast One", variant: "info" }) ?? "";
+			api?.showToast({ message: "Toast Two", variant: "success" });
+			api?.showToast({ message: "Toast Three", variant: "warning" });
+			api?.showToast({ message: "Toast Four", variant: "danger" });
+		});
+
+		expect(id1).toBeTruthy();
+
+		// Viewport is portaled directly into document.body, NOT inside app container
+		const viewport = document.body.querySelector<HTMLElement>("[data-toast-viewport]");
+		expect(viewport).not.toBeNull();
+		expect(container.contains(viewport)).toBe(false);
+		expect(viewport?.parentElement).toBe(document.body);
+		expect(viewport?.dataset.placement).toBe("bottom-right");
+		expect(viewport?.className).toContain("fixed");
+		expect(viewport?.className).toContain("z-40");
+		expect(viewport?.className).toContain("pointer-events-none");
+		expect(viewport?.className).toContain("bottom-20");
+		expect(viewport?.className).toContain("right-6");
+
+		// Bounded to max 3 visible toasts, newest-first ordering
+		const toastNodes = Array.from(
+			viewport?.querySelectorAll('[role="status"], [role="alert"]') ?? [],
+		);
+		expect(toastNodes).toHaveLength(3);
+		expect(toastNodes[0]?.textContent).toContain("Toast Four");
+		expect(toastNodes[0]?.getAttribute("role")).toBe("alert");
+		expect(toastNodes[0]?.getAttribute("aria-live")).toBe("assertive");
+		expect(toastNodes[1]?.textContent).toContain("Toast Three");
+		expect(toastNodes[1]?.getAttribute("role")).toBe("status");
+		expect(toastNodes[1]?.getAttribute("aria-live")).toBe("polite");
+		expect(toastNodes[2]?.textContent).toContain("Toast Two");
+		expect(viewport?.textContent).not.toContain("Toast One");
+
+		// Each toast wrapper re-enables pointer events
+		for (const toastNode of toastNodes) {
+			expect(toastNode.parentElement?.className).toContain("pointer-events-auto");
+		}
+
+		// Re-render with bottom-center placement (Side Panel)
+		await act(async () => {
+			root?.render(
+				<ToastProvider placement="bottom-center">
+					<CaptureToastApi />
+				</ToastProvider>,
+			);
+		});
+		const centeredViewport = document.body.querySelector<HTMLElement>("[data-toast-viewport]");
+		expect(centeredViewport?.dataset.placement).toBe("bottom-center");
+		expect(centeredViewport?.className).toContain("bottom-24");
+		expect(centeredViewport?.className).toContain("inset-x-3");
+
+		// dismissToast removes a single toast; clearToasts removes all remaining
+		let targetId = "";
+		await act(async () => {
+			targetId = api?.showToast({ message: "Toast Five", variant: "info" }) ?? "";
+		});
+		expect(document.body.textContent).toContain("Toast Five");
+		await act(async () => {
+			api?.dismissToast(targetId);
+		});
+		expect(document.body.textContent).not.toContain("Toast Five");
+
+		await act(async () => {
+			api?.clearToasts();
+		});
+		expect(document.body.querySelector("[data-toast-viewport]")).toBeNull();
+	});
+
+	it("Toast pauses auto-dismiss on hover and focus capture and resumes remaining time when both leave", async () => {
+		const scheduled: Array<{ id: number; fn: () => void; delay: number; cleared: boolean }> = [];
+		let nextTimerId = 1;
+		let now = 1_000;
+		const originalDateNow = Date.now;
+		const originalSetTimeout = happyWindow.setTimeout.bind(happyWindow);
+		const originalClearTimeout = happyWindow.clearTimeout.bind(happyWindow);
+
+		Date.now = () => now;
+		happyWindow.setTimeout = ((fn: () => void, delay?: number) => {
+			const id = nextTimerId++;
+			scheduled.push({ id, fn, delay: delay ?? 0, cleared: false });
+			return id;
+		}) as unknown as typeof happyWindow.setTimeout;
+		happyWindow.clearTimeout = ((id: number) => {
+			const entry = scheduled.find((t) => t.id === id);
+			if (entry) entry.cleared = true;
+		}) as unknown as typeof happyWindow.clearTimeout;
+
+		try {
+			let dismissed = 0;
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<Toast
+						message='Dismissed "Frontend Engineer".'
+						variant="info"
+						durationMs={6000}
+						action={{ label: "Undo", onClick: () => {} }}
+						onDismiss={() => {
+							dismissed += 1;
+						}}
+					/>,
+				);
+			});
+
+			const toastEl = container.querySelector<HTMLElement>('[role="status"]');
+			expect(toastEl).not.toBeNull();
+			expect(toastEl?.dataset.paused).toBeUndefined();
+			expect(scheduled).toHaveLength(1);
+			expect(scheduled[0]?.delay).toBe(6000);
+
+			// Advance 2000ms and hover -> pauses timer with 4000ms remaining
+			now += 2000;
+			await act(async () => {
+				toastEl?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+			});
+			expect(scheduled[0]?.cleared).toBe(true);
+			expect(toastEl?.dataset.paused).toBe("true");
+			expect(toastEl?.textContent).toContain("Paused");
+
+			// Focus Undo button while hovered -> stays paused
+			const undoBtn = Array.from(toastEl?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Undo",
+			);
+			const closeBtn = toastEl?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss notification"]',
+			);
+			expect(undoBtn).toBeDefined();
+			expect(closeBtn).not.toBeNull();
+
+			await act(async () => {
+				undoBtn?.focus();
+			});
+
+			// Mouse leaves while Undo button still has focus -> MUST stay paused
+			now += 1500;
+			await act(async () => {
+				toastEl?.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }));
+			});
+			expect(toastEl?.dataset.paused).toBe("true");
+			expect(scheduled).toHaveLength(1);
+
+			// Focus moves from Undo button to Close button inside the same toast -> MUST stay paused
+			await act(async () => {
+				closeBtn?.focus();
+			});
+			expect(toastEl?.dataset.paused).toBe("true");
+			expect(scheduled).toHaveLength(1);
+
+			// Focus leaves the toast completely -> resumes with remaining 4000ms
+			await act(async () => {
+				closeBtn?.blur();
+			});
+			expect(toastEl?.dataset.paused).toBeUndefined();
+			expect(scheduled).toHaveLength(2);
+			expect(scheduled[1]?.delay).toBe(4000);
+			expect(dismissed).toBe(0);
+
+			// Firing the resumed timer dismisses the toast
+			await act(async () => {
+				scheduled[1]?.fn();
+			});
+			expect(dismissed).toBe(1);
+		} finally {
+			Date.now = originalDateNow;
+			happyWindow.setTimeout = originalSetTimeout;
+			happyWindow.clearTimeout = originalClearTimeout;
+		}
+	});
+
+	it("routes sibling SettingsView and AggregatorKeysPanel notifications into the single shared ToastViewport without inline toast slots", async () => {
+		const settings = ExtensionSettingsSchema.parse({});
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<ToastProvider placement="bottom-right">
+					<SettingsView
+						settings={settings}
+						onSettingsChange={() => {}}
+						onDataReloaded={async () => {}}
+						quarantines={[]}
+					/>
+				</ToastProvider>,
+			);
+		});
+
+		// Trigger Save Discovery API Keys in AggregatorKeysPanel (child panel of SettingsView)
+		const saveKeysBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.trim() === "Save Discovery API Keys",
+		);
+		expect(saveKeysBtn).toBeDefined();
+		await act(async () => {
+			saveKeysBtn?.click();
+		});
+		await flushMicrotasks();
+
+		// Toast renders in the single document.body viewport, not inside container
+		const viewports = document.body.querySelectorAll("[data-toast-viewport]");
+		expect(viewports).toHaveLength(1);
+		expect(container.querySelector('[role="status"]')).toBeNull();
+		expect(viewports[0]?.textContent).toContain("Job Discovery API keys saved locally");
 	});
 });

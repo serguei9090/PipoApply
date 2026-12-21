@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import {
 	type CandidateProfile,
 	CandidateProfileSchema,
@@ -417,7 +418,11 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<ResumeVaultView profile={profile} onProfileChange={() => {}} />);
+			root?.render(
+				<ToastProvider>
+					<ResumeVaultView profile={profile} onProfileChange={() => {}} />
+				</ToastProvider>,
+			);
 		});
 
 		// Markdown preview renders rawText in <pre>
@@ -447,7 +452,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			pdfPreviewBtn?.click();
 		});
 		await flushMicrotasks();
-		expect(container.textContent).toContain("Saved file could not be found on this device");
+		expect(document.body.textContent).toContain("Saved file could not be found on this device");
 		expect(container.querySelector("pre")?.textContent).toContain("Extracted fallback PDF content");
 	});
 
@@ -869,7 +874,11 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<ResumeVaultView profile={initialProfile} onProfileChange={() => {}} />);
+			root?.render(
+				<ToastProvider>
+					<ResumeVaultView profile={initialProfile} onProfileChange={() => {}} />
+				</ToastProvider>,
+			);
 		});
 
 		// 1. Rename storage failure
@@ -892,7 +901,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			renameInput?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 		});
 		await flushMicrotasks();
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Rename storage failure",
 		);
 
@@ -907,7 +916,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			setActiveBtn?.click();
 		});
 		await flushMicrotasks();
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Set active storage failure",
 		);
 
@@ -922,7 +931,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			removeCoverBtn?.click();
 		});
 		await flushMicrotasks();
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Cover letter delete failure",
 		);
 
@@ -946,7 +955,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		});
 		await flushMicrotasks();
 		expect(container.querySelector("dialog")).toBeNull();
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Delete variant failure",
 		);
 
@@ -995,7 +1004,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		});
 		await flushMicrotasks();
 
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Diff apply storage failure",
 		);
 		// Diff review view remains open so user can retry

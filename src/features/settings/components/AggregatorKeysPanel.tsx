@@ -7,8 +7,7 @@ import {
 	Select,
 	type SelectOption,
 	Switch,
-	Toast,
-	type ToastVariant,
+	useToast,
 } from "../../../components/ui";
 import { type AggregatorConfig, DEFAULT_AGGREGATOR_CONFIG } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
@@ -62,7 +61,7 @@ async function requestHostPermission(origin: string): Promise<boolean> {
 
 export function AggregatorKeysPanel() {
 	const [config, setConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
-	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const { showToast } = useToast();
 	const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 	const [showAdzunaKey, setShowAdzunaKey] = useState(false);
 	const [showJSearchKey, setShowJSearchKey] = useState(false);
@@ -71,13 +70,13 @@ export function AggregatorKeysPanel() {
 		try {
 			setConfig(await localStore.getAggregatorConfig());
 		} catch (err) {
-			setToast({
+			showToast({
 				message:
 					err instanceof Error ? err.message : "Failed to load Job Discovery API key settings.",
 				variant: "danger",
 			});
 		}
-	}, []);
+	}, [showToast]);
 
 	useEffect(() => {
 		void load();
@@ -87,7 +86,7 @@ export function AggregatorKeysPanel() {
 		if (enabled) {
 			const granted = await requestHostPermission(ADZUNA_ORIGIN);
 			if (!granted) {
-				setToast({
+				showToast({
 					message: "Host permission for api.adzuna.com was declined.",
 					variant: "warning",
 				});
@@ -111,7 +110,7 @@ export function AggregatorKeysPanel() {
 			await localStore.setAggregatorConfig(next);
 		} catch (err) {
 			setConfig(prev);
-			setToast({
+			showToast({
 				message:
 					err instanceof Error ? err.message : "Failed to update Adzuna API toggle in storage.",
 				variant: "danger",
@@ -123,7 +122,7 @@ export function AggregatorKeysPanel() {
 		if (enabled) {
 			const granted = await requestHostPermission(JSEARCH_ORIGIN);
 			if (!granted) {
-				setToast({
+				showToast({
 					message: "Host permission for jsearch.p.rapidapi.com was declined.",
 					variant: "warning",
 				});
@@ -145,7 +144,7 @@ export function AggregatorKeysPanel() {
 			await localStore.setAggregatorConfig(next);
 		} catch (err) {
 			setConfig(prev);
-			setToast({
+			showToast({
 				message:
 					err instanceof Error ? err.message : "Failed to update JSearch API toggle in storage.",
 				variant: "danger",
@@ -178,7 +177,7 @@ export function AggregatorKeysPanel() {
 
 		if (Object.keys(nextErrors).length > 0) {
 			setFieldErrors(nextErrors);
-			setToast({
+			showToast({
 				message: "Fix the highlighted Job Discovery fields before saving.",
 				variant: "danger",
 			});
@@ -200,12 +199,12 @@ export function AggregatorKeysPanel() {
 			await localStore.setAggregatorConfig(next);
 			setConfig(next);
 			setFieldErrors({});
-			setToast({
+			showToast({
 				message: "Job Discovery API keys saved locally (never included in JSON backups).",
 				variant: "success",
 			});
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to save Job Discovery API keys.",
 				variant: "danger",
 			});
@@ -239,10 +238,6 @@ export function AggregatorKeysPanel() {
 					strict 12-hour cooldown to stay within free-tier limits, and keys are stripped from JSON
 					backups.
 				</p>
-
-				{toast ? (
-					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-				) : null}
 
 				<div className="space-y-2 rounded-[var(--radius-md)] border border-border p-3">
 					<div className="flex flex-wrap items-center justify-between gap-2">

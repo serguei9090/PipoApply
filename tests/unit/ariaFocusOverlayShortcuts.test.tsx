@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import {
 	CandidateProfileSchema,
 	DetectedFieldSchema,
@@ -230,7 +231,11 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<SidePanelApp />);
+			root?.render(
+				<ToastProvider placement="bottom-center">
+					<SidePanelApp />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -325,7 +330,7 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				message: "PipoApply cannot autofill this page.",
 			});
 		});
-		expect(container.textContent).toContain("PipoApply cannot autofill this page.");
+		expect(document.body.textContent).toContain("PipoApply cannot autofill this page.");
 	});
 
 	it("Custom buttons in ProfileStrengthCard and ProfileDiffView include standard focus-visible rings", async () => {

@@ -7,7 +7,7 @@ Full-page React application for `dashboard.html` that provides local workspace m
 ## Interface
 
 - `DashboardApp.tsx:DashboardApp` — Root dashboard component. Loads `profile`, `dictionary`, `history`, `settings`, and quarantine snapshots from `localStore` (with error recovery UI and retry on failure), bidirectionally syncs active navigation section with `window.location.hash` (auto-routing bare `dashboard.html` loads to `"onboarding"` when `profile.onboardingCompleted === false`, otherwise defaulting to `"profile"`), guards unsaved profile navigation for both sidebar clicks and `hashchange` events via a confirmation `Modal` wired to `ProfileForm`'s `ProfileFormHandle` ref and `onDirtyChange` callback, routes same-tab `ProfileStrengthCard` profile checklist clicks to `ProfileFormHandle.focusSection(sectionId)`, wires `ProfileForm`'s `onImportResume` action to `"vault"`, and renders the sidebar navigation shell (moving `Setup Wizard` into a separated footer utility link once `onboardingCompleted` is `true`), `QuarantineBanner`, and active feature view (`OnboardingWizard`, `ProfileStrengthCard` + `ProfileForm`, `ResumeVaultView`, `DictionaryView`, `HistoryView`, `AllowedSitesView`, `AiProvidersView`, `JobDiscoveryView`, `TabQueueView`, or `SettingsView`).
-- `main.tsx` — Entrypoint script that imports `../../styles/tokens.css` and mounts `DashboardApp` into `#root` inside `React.StrictMode`.
+- `main.tsx` — Entrypoint script that imports `../../styles/tokens.css` and mounts `DashboardApp` wrapped in `ToastProvider` (`placement="bottom-right"`) into `#root` inside `React.StrictMode`.
 
 ## Invariants
 

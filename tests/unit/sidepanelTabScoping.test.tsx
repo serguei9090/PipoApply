@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import {
 	type FillCompleteMessage,
 	FillCompleteMessageSchema,
@@ -319,7 +320,11 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 	async function mountSidePanel() {
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<SidePanelApp />);
+			root?.render(
+				<ToastProvider placement="bottom-center">
+					<SidePanelApp />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 	}
@@ -620,7 +625,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		await flushMicrotasks();
 
 		// Exactly one completion toast
-		const toasts = container.querySelectorAll('[role="status"]:not(.sr-only)');
+		const toasts = document.body.querySelectorAll('[role="status"]:not(.sr-only)');
 		expect(toasts.length).toBe(1);
 		expect(toasts[0]?.textContent).toContain("Filled 1 of 1 fields.");
 
@@ -672,7 +677,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			).toBeNull();
 			expect(findButtonByText(container, "Fill Page")).toBeDefined();
 
-			const alertToast = container.querySelector('[role="alert"]');
+			const alertToast = document.body.querySelector('[role="alert"]');
 			expect(alertToast).not.toBeNull();
 			expect(alertToast?.textContent).toContain(expectedMessage);
 		}

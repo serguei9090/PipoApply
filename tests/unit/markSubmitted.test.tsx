@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import type { PipoMessage } from "../../src/core/messaging/protocol";
 import {
 	type ApplicationHistoryEntry,
@@ -269,7 +270,11 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 	async function mountSidePanel() {
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<SidePanelApp />);
+			root?.render(
+				<ToastProvider placement="bottom-center">
+					<SidePanelApp />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 	}
@@ -308,7 +313,7 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 
 		expect(container.textContent).toContain("Submitted");
 		expect(findButtonByText(container, "Mark Submitted").disabled).toBe(true);
-		const toast = container.querySelector('[role="status"]');
+		const toast = document.body.querySelector('[role="status"]:not(.sr-only)');
 		expect(toast?.textContent).toContain("Marked application as Submitted.");
 	});
 
@@ -391,7 +396,7 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 
 		expect(container.textContent).toContain("Submitted");
 		expect(findButtonByText(container, "Mark Submitted").disabled).toBe(true);
-		const toast = container.querySelector('[role="status"]');
+		const toast = document.body.querySelector('[role="status"]:not(.sr-only)');
 		expect(toast?.textContent).toContain("Marked application as Submitted.");
 	});
 
@@ -408,8 +413,8 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		await flushMicrotasks();
 
 		expect(getHistoryCalls).toBe(historyCallsBeforeClick);
-		expect(container.querySelector('[role="status"]:not(.sr-only)')).toBeNull();
-		const alertToast = container.querySelector('[role="alert"]');
+		expect(document.body.querySelector('[role="status"]:not(.sr-only)')).toBeNull();
+		const alertToast = document.body.querySelector('[role="alert"]');
 		expect(alertToast?.textContent).toContain("Storage write failed.");
 		expect(container.textContent).toContain("Not Logged");
 	});
@@ -429,7 +434,7 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		await flushMicrotasks();
 
 		expect(getHistoryCalls).toBe(historyCallsBeforeClick);
-		const alertToast = container.querySelector('[role="alert"]');
+		const alertToast = document.body.querySelector('[role="alert"]');
 		expect(alertToast?.textContent).toContain("Extension context invalidated.");
 		expect(container.textContent).toContain("Not Logged");
 	});
@@ -467,8 +472,8 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		expect(historyState.entries).toHaveLength(0);
 		// Background called getHistory once; SidePanelApp should NOT have called loadStores() on failure.
 		expect(getHistoryCalls).toBe(historyCallsBeforeClick + 1);
-		expect(container.querySelector('[role="status"]:not(.sr-only)')).toBeNull();
-		const alertToast = container.querySelector('[role="alert"]');
+		expect(document.body.querySelector('[role="status"]:not(.sr-only)')).toBeNull();
+		const alertToast = document.body.querySelector('[data-toast-viewport] [role="alert"]');
 		expect(alertToast?.textContent).toContain("No matching application entry found.");
 	});
 

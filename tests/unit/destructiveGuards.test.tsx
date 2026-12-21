@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import {
 	type CandidateProfile,
 	CandidateProfileSchema,
@@ -194,11 +195,13 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			root = createRootFn(container);
 			await act(async () => {
 				root?.render(
-					<JsonBackupPanel
-						onImported={async () => {
-							importedCallbackCalls += 1;
-						}}
-					/>,
+					<ToastProvider>
+						<JsonBackupPanel
+							onImported={async () => {
+								importedCallbackCalls += 1;
+							}}
+						/>
+					</ToastProvider>,
 				);
 			});
 
@@ -266,7 +269,7 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			expect(storedProfile.personal.firstName).toBe("Ada");
 			expect(storedSettings.theme).toBe("dark");
 			expect(storedSettings.apiKeys.gemini).toBe("local-secret-key");
-			expect(container.textContent).toContain("Backup imported and validated successfully.");
+			expect(document.body.textContent).toContain("Backup imported and validated successfully.");
 		});
 
 		it("shows immediate danger Toast for invalid JSON without opening ConfirmDialog", async () => {
@@ -277,7 +280,11 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 
 			root = createRootFn(container);
 			await act(async () => {
-				root?.render(<JsonBackupPanel onImported={async () => {}} />);
+				root?.render(
+					<ToastProvider>
+						<JsonBackupPanel onImported={async () => {}} />
+					</ToastProvider>,
+				);
 			});
 
 			const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
@@ -292,7 +299,9 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 
 			expect(container.querySelector("dialog")).toBeNull();
 			expect(writes).toBe(0);
-			expect(container.textContent).toContain("This file could not be read as a PipoApply backup.");
+			expect(document.body.textContent).toContain(
+				"This file could not be read as a PipoApply backup.",
+			);
 		});
 	});
 
@@ -329,13 +338,15 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			root = createRootFn(container);
 			await act(async () => {
 				root?.render(
-					<OnboardingWizard
-						profile={savedProfile}
-						onProfileChange={(next) => {
-							savedProfile = next;
-						}}
-						onComplete={() => {}}
-					/>,
+					<ToastProvider>
+						<OnboardingWizard
+							profile={savedProfile}
+							onProfileChange={(next) => {
+								savedProfile = next;
+							}}
+							onComplete={() => {}}
+						/>
+					</ToastProvider>,
 				);
 			});
 
@@ -354,7 +365,7 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			expect(savedProfile.personal.email).toBe("ada.lovelace@example.com");
 			expect(savedProfile.personal.firstName).toBe("Ada");
 			expect(savedProfile.experience.length).toBeGreaterThan(0);
-			expect(container.textContent).toContain("pre-filled your profile");
+			expect(document.body.textContent).toContain("pre-filled your profile");
 		});
 
 		it("preserves manual edits on a populated profile and opens Update Master Profile? modal -> ProfileDiffView", async () => {
@@ -395,13 +406,15 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			root = createRootFn(container);
 			await act(async () => {
 				root?.render(
-					<OnboardingWizard
-						profile={savedProfile}
-						onProfileChange={(next) => {
-							savedProfile = next;
-						}}
-						onComplete={() => {}}
-					/>,
+					<ToastProvider>
+						<OnboardingWizard
+							profile={savedProfile}
+							onProfileChange={(next) => {
+								savedProfile = next;
+							}}
+							onComplete={() => {}}
+						/>
+					</ToastProvider>,
 				);
 			});
 
@@ -456,7 +469,7 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			expect(savedProfile.personal.email).toBe("ada.lovelace@example.com");
 			expect(savedProfile.personal.firstName).toBe("Grace");
 			expect(savedProfile.experience[0]?.company).toBe("US Navy");
-			expect(container.textContent).toContain("applied selected profile updates");
+			expect(document.body.textContent).toContain("applied selected profile updates");
 		});
 	});
 
@@ -568,7 +581,11 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 
 			root = createRootFn(container);
 			await act(async () => {
-				root?.render(<TabQueueView />);
+				root?.render(
+					<ToastProvider>
+						<TabQueueView />
+					</ToastProvider>,
+				);
 			});
 			await flushMicrotasks();
 
@@ -587,7 +604,7 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			await flushMicrotasks();
 
 			expect(sentMessages.some((m) => m.type === "QUEUE_CLEAR")).toBe(true);
-			expect(container.textContent).toContain("Queue cleared.");
+			expect(document.body.textContent).toContain("Queue cleared.");
 		});
 	});
 });

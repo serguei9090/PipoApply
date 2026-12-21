@@ -41,8 +41,8 @@ import {
 	TabList,
 	TabPanel,
 	Tabs,
-	Toast,
 	type ToastVariant,
+	useToast,
 } from "../../components/ui";
 import type { CoverLetterTone } from "../../core/ai";
 import {
@@ -287,10 +287,7 @@ export function SidePanelApp() {
 	const activeCanonicalUrlRef = useRef<string>("");
 	const scanRequestIdRef = useRef(0);
 	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
-	const [toast, setToast] = useState<{
-		message: string;
-		variant: ToastVariant;
-	} | null>(null);
+	const { showToast } = useToast();
 	const [activeTab, setActiveTab] = useState<"autofill" | "profile">("autofill");
 
 	const updateScan = useCallback((next: FrameScanSummary | null) => {
@@ -368,12 +365,12 @@ export function SidePanelApp() {
 				);
 			}
 			const nextToast = buildFillCompleteToast(message);
-			setToast({ message: nextToast.message, variant: nextToast.variant });
+			showToast({ message: nextToast.message, variant: nextToast.variant });
 			if (nextToast.shouldReloadStores) {
 				void loadStores();
 			}
 		},
-		[loadStores, updateScan],
+		[loadStores, showToast, updateScan],
 	);
 
 	const scanActiveTab = useCallback(async () => {
@@ -604,7 +601,7 @@ export function SidePanelApp() {
 					if (msg?.type === "CLOSE_SIDEPANEL") {
 						window.close();
 					} else if (msg?.type === "COMMAND_ERROR" && typeof msg.message === "string") {
-						setToast({ message: msg.message, variant: "danger" });
+						showToast({ message: msg.message, variant: "danger" });
 					}
 				});
 
@@ -642,7 +639,7 @@ export function SidePanelApp() {
 			chrome.tabs?.onUpdated?.removeListener(onTabUpdated);
 			sidePanelPort?.disconnect();
 		};
-	}, [handleFillComplete, loadStores, scanActiveTab, updateScan]);
+	}, [handleFillComplete, loadStores, scanActiveTab, showToast, updateScan]);
 
 	const duplicate = useMemo(() => {
 		if (!history || !tabUrl) {
@@ -742,12 +739,12 @@ export function SidePanelApp() {
 				throw new Error("Clipboard unavailable");
 			}
 			await navigator.clipboard.writeText(reportText);
-			setToast({
+			showToast({
 				message: "Copied diagnostic report to clipboard.",
 				variant: "info",
 			});
 		} catch {
-			setToast({
+			showToast({
 				message: "Could not open GitHub issue or copy diagnostic report.",
 				variant: "danger",
 			});
@@ -789,14 +786,14 @@ export function SidePanelApp() {
 			return;
 		}
 		if (!canFillProfile) {
-			setToast({
+			showToast({
 				message: readiness.profileBlockedReason ?? PROFILE_INCOMPLETE_NOTICE,
 				variant: "info",
 			});
 			return;
 		}
 		if (!tabId || !isSafeHttpUrl(tabUrl) || typeof chrome === "undefined") {
-			setToast({
+			showToast({
 				message: "Open a supported job application tab before filling.",
 				variant: "info",
 			});
@@ -824,7 +821,7 @@ export function SidePanelApp() {
 				});
 			} else if (!response) {
 				setFilling(false);
-				setToast({
+				showToast({
 					message: "No fillable form responded on this tab. Click Refresh and try again.",
 					variant: "danger",
 				});
@@ -837,7 +834,7 @@ export function SidePanelApp() {
 						? response.error.trim()
 						: "Failed to start autofill.";
 				setFilling(false);
-				setToast({
+				showToast({
 					message: errorMessage,
 					variant: "danger",
 				});
@@ -845,7 +842,7 @@ export function SidePanelApp() {
 		} catch (err) {
 			if (activeTabIdRef.current !== targetTabId) return;
 			setFilling(false);
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to start autofill.",
 				variant: "danger",
 			});
@@ -919,21 +916,21 @@ export function SidePanelApp() {
 							? `Restored ${restored} of ${total} fields (${skipped} skipped).`
 							: `Restored ${restored} ${restored === 1 ? "field" : "fields"} from the last fill run.`
 						: (response.notice ?? "Restored fields from the last fill run.");
-				setToast({
+				showToast({
 					message: toastMessage,
 					variant: skipped > 0 ? "warning" : "success",
 				});
 			} else {
 				setCanUndo(false);
 				setUndoableFieldCount(0);
-				setToast({
+				showToast({
 					message: response?.error ?? response?.notice ?? "No recent fill run to undo.",
 					variant: response?.error ? "danger" : "info",
 				});
 			}
 		} catch (err) {
 			if (activeTabIdRef.current !== targetTabId) return;
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to undo last fill.",
 				variant: "danger",
 			});
@@ -1029,7 +1026,7 @@ export function SidePanelApp() {
 			if (!aiRes?.ok || !aiRes.text) {
 				const err = aiRes?.error ?? "AI drafting failed.";
 				if (activeTabIdRef.current === targetTabId) {
-					setToast({ message: err, variant: "danger" });
+					showToast({ message: err, variant: "danger" });
 				}
 				return { ok: false, error: err };
 			}
@@ -1048,7 +1045,7 @@ export function SidePanelApp() {
 			if (fillRes?.ok) {
 				if (activeTabIdRef.current === targetTabId) {
 					const label = field.label || field.fieldId;
-					setToast({
+					showToast({
 						message: aiRes.truncated
 							? `Pipo drafted "${label}" (trimmed to ${aiRes.maxLength ?? field.maxLength} chars) — review before submitting.`
 							: `Pipo drafted "${label}" — review before submitting.`,
@@ -1061,7 +1058,7 @@ export function SidePanelApp() {
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "AI drafting failed.";
 			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: msg, variant: "danger" });
+				showToast({ message: msg, variant: "danger" });
 			}
 			return { ok: false, error: msg };
 		}
@@ -1155,7 +1152,7 @@ export function SidePanelApp() {
 
 			if (res?.ok && res.status === "attached") {
 				if (activeTabIdRef.current === targetTabId) {
-					setToast({
+					showToast({
 						message: `Attached ${res.fileName ?? payload.fileName} to the cover letter field.`,
 						variant: "success",
 					});
@@ -1201,7 +1198,7 @@ export function SidePanelApp() {
 
 			if (fillRes?.ok) {
 				if (activeTabIdRef.current === targetTabId) {
-					setToast({
+					showToast({
 						message: "Filled cover letter text box — review before submitting.",
 						variant: "success",
 					});
@@ -1236,7 +1233,7 @@ export function SidePanelApp() {
 			if (!liveValue) {
 				const msg = "Fill or select an answer on the page first before saving.";
 				if (activeTabIdRef.current === targetTabId) {
-					setToast({ message: msg, variant: "info" });
+					showToast({ message: msg, variant: "info" });
 				}
 				return { ok: false, error: msg };
 			}
@@ -1266,19 +1263,19 @@ export function SidePanelApp() {
 			if (saveRes?.ok) {
 				await loadStores();
 				if (activeTabIdRef.current === targetTabId) {
-					setToast({ message: "Saved answer to Dictionary.", variant: "success" });
+					showToast({ message: "Saved answer to Dictionary.", variant: "success" });
 				}
 				return { ok: true };
 			}
 			const errMsg = saveRes?.error ?? "Failed to save to Dictionary.";
 			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: errMsg, variant: "danger" });
+				showToast({ message: errMsg, variant: "danger" });
 			}
 			return { ok: false, error: errMsg };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Failed to save to Dictionary.";
 			if (activeTabIdRef.current === targetTabId) {
-				setToast({ message: msg, variant: "danger" });
+				showToast({ message: msg, variant: "danger" });
 			}
 			return { ok: false, error: msg };
 		}
@@ -1286,7 +1283,7 @@ export function SidePanelApp() {
 
 	const handleSaveJob = async () => {
 		if (!tabUrl || !isSafeHttpUrl(tabUrl) || typeof chrome === "undefined") {
-			setToast({
+			showToast({
 				message: "Open a supported web page to save this job.",
 				variant: "info",
 			});
@@ -1312,7 +1309,7 @@ export function SidePanelApp() {
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
 				await loadStores();
-				setToast({
+				showToast({
 					message:
 						previousStatus === null
 							? "Job saved to History."
@@ -1323,12 +1320,12 @@ export function SidePanelApp() {
 				});
 				return;
 			}
-			setToast({
+			showToast({
 				message: response?.error ?? "Failed to save job.",
 				variant: "danger",
 			});
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to save job.",
 				variant: "danger",
 			});
@@ -1370,15 +1367,15 @@ export function SidePanelApp() {
 				| undefined;
 			if (response?.ok) {
 				await loadStores();
-				setToast({ message: "Marked application as Submitted.", variant: "success" });
+				showToast({ message: "Marked application as Submitted.", variant: "success" });
 				return;
 			}
-			setToast({
+			showToast({
 				message: response?.error ?? "Failed to mark application as Submitted.",
 				variant: "danger",
 			});
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to mark application as Submitted.",
 				variant: "danger",
 			});
@@ -1446,22 +1443,14 @@ export function SidePanelApp() {
 				</div>
 
 				<main className="flex-1 space-y-3 overflow-y-auto p-3">
-					{toast ? (
-						<Toast
-							message={toast.message}
-							variant={toast.variant}
-							onDismiss={() => setToast(null)}
-						/>
-					) : null}
-
 					<TabPanel value="profile" className="space-y-3">
 						<QuickCopyProfileTab
 							profile={profile}
 							activeVariant={activeVariant}
 							onOpenDashboard={handleOpenDashboard}
-							onCopied={(label) => setToast({ message: `Copied ${label}.`, variant: "success" })}
+							onCopied={(label) => showToast({ message: `Copied ${label}.`, variant: "success" })}
 							onCopyError={() =>
-								setToast({ message: "Could not copy to clipboard.", variant: "danger" })
+								showToast({ message: "Could not copy to clipboard.", variant: "danger" })
 							}
 						/>
 					</TabPanel>
@@ -1921,13 +1910,13 @@ export function SidePanelApp() {
 								onFillTextBox={handleFillCoverLetterTextBox}
 								onOpenAiSettings={() => handleOpenDashboard("ai")}
 								onCopySuccess={() =>
-									setToast({ message: "Copied cover letter to clipboard.", variant: "success" })
+									showToast({ message: "Copied cover letter to clipboard.", variant: "success" })
 								}
 								onCopyError={() =>
-									setToast({ message: "Could not copy cover letter.", variant: "danger" })
+									showToast({ message: "Could not copy cover letter.", variant: "danger" })
 								}
 								onDownloadSuccess={(fileName) =>
-									setToast({ message: `Downloaded ${fileName}.`, variant: "success" })
+									showToast({ message: `Downloaded ${fileName}.`, variant: "success" })
 								}
 							/>
 						) : null}

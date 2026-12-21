@@ -1,7 +1,7 @@
 import { Download, FileText } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
-import { Button, Modal, Switch, Toast, type ToastVariant } from "../../../components/ui";
+import { Button, Modal, Switch, useToast } from "../../../components/ui";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
 import { blobVault, localStore } from "../../../core/storage";
 import { triggerBlobDownload } from "../../../core/ui";
@@ -57,7 +57,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		diff: ProfileDiffResult;
 		step: "prompt" | "review";
 	} | null>(null);
-	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const { showToast, dismissToast } = useToast();
+	const lastToastIdRef = useRef<string>("");
 
 	useEffect(() => {
 		mountedRef.current = true;
@@ -110,7 +111,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 
 	const handleFileSelected = async (file: File) => {
 		setLoading(true);
-		setToast(null);
+		if (lastToastIdRef.current) {
+			dismissToast(lastToastIdRef.current);
+			lastToastIdRef.current = "";
+		}
 		try {
 			const parsed = await importResumeFile(file, {
 				settings,
@@ -129,7 +133,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					await localStore.setProfile(nextProfile);
 					onProfileChange(nextProfile);
 					if (parsed.aiWarning) {
-						setToast({ message: parsed.aiWarning, variant: "warning" });
+						lastToastIdRef.current = showToast({ message: parsed.aiWarning, variant: "warning" });
 					}
 					setPendingDiff({
 						variantName: parsed.variant.name,
@@ -147,15 +151,15 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			await localStore.setProfile(nextProfile);
 			onProfileChange(nextProfile);
 			if (parsed.aiWarning) {
-				setToast({ message: parsed.aiWarning, variant: "warning" });
+				lastToastIdRef.current = showToast({ message: parsed.aiWarning, variant: "warning" });
 			} else {
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: `Added "${parsed.variant.name}" to Resume Vault.`,
 					variant: "success",
 				});
 			}
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to parse resume file.",
 				variant: "danger",
 			});
@@ -167,7 +171,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const handleRenameVariant = async (variantId: string, nextName: string) => {
 		const trimmed = nextName.trim();
 		if (!trimmed) {
-			setToast({ message: "Resume name cannot be empty.", variant: "danger" });
+			lastToastIdRef.current = showToast({
+				message: "Resume name cannot be empty.",
+				variant: "danger",
+			});
 			return;
 		}
 		const target = profile.variants.find((v) => v.id === variantId);
@@ -182,9 +189,12 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		try {
 			await localStore.setProfile(nextProfile);
 			onProfileChange(nextProfile);
-			setToast({ message: `Renamed resume to "${trimmed}".`, variant: "success" });
+			lastToastIdRef.current = showToast({
+				message: `Renamed resume to "${trimmed}".`,
+				variant: "success",
+			});
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to rename resume.",
 				variant: "danger",
 			});
@@ -193,13 +203,16 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 
 	const handleDownloadVariant = async (variant: ResumeVariant) => {
 		if (!variant.blobKey) {
-			setToast({ message: "No saved file is available to download.", variant: "danger" });
+			lastToastIdRef.current = showToast({
+				message: "No saved file is available to download.",
+				variant: "danger",
+			});
 			return;
 		}
 		try {
 			const record = await blobVault.get(variant.blobKey);
 			if (!record) {
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: "Saved file could not be found on this device.",
 					variant: "danger",
 				});
@@ -210,7 +223,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			});
 			triggerBlobDownload(blob, record.fileName || variant.fileName || `${variant.name}.pdf`);
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to download resume file.",
 				variant: "danger",
 			});
@@ -237,7 +250,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					setPreview({ variant, pdfUrl: url, textContent: null });
 					return;
 				}
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: "Saved file could not be found on this device. Showing extracted text instead.",
 					variant: "danger",
 				});
@@ -245,7 +258,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				return;
 			} catch (err) {
 				if (!mountedRef.current || seq !== previewSeqRef.current) return;
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: err instanceof Error ? err.message : "Failed to load saved resume file.",
 					variant: "danger",
 				});
@@ -262,7 +275,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		const { variant: target, file } = pendingReplace;
 		setPendingReplace(null);
 		setLoading(true);
-		setToast(null);
+		if (lastToastIdRef.current) {
+			dismissToast(lastToastIdRef.current);
+			lastToastIdRef.current = "";
+		}
 		try {
 			const parsed = await importResumeFile(file, {
 				settings,
@@ -294,7 +310,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					await localStore.setProfile(nextProfile);
 					onProfileChange(nextProfile);
 					if (parsed.aiWarning) {
-						setToast({ message: parsed.aiWarning, variant: "warning" });
+						lastToastIdRef.current = showToast({ message: parsed.aiWarning, variant: "warning" });
 					}
 					setPendingDiff({
 						variantName: replacedVariant.name,
@@ -312,15 +328,15 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			await localStore.setProfile(nextProfile);
 			onProfileChange(nextProfile);
 			if (parsed.aiWarning) {
-				setToast({ message: parsed.aiWarning, variant: "warning" });
+				lastToastIdRef.current = showToast({ message: parsed.aiWarning, variant: "warning" });
 			} else {
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: `Replaced file for "${replacedVariant.name}".`,
 					variant: "success",
 				});
 			}
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to replace resume file.",
 				variant: "danger",
 			});
@@ -334,9 +350,12 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		try {
 			await localStore.setProfile(nextProfile);
 			onProfileChange(nextProfile);
-			setToast({ message: "Updated active default resume.", variant: "success" });
+			lastToastIdRef.current = showToast({
+				message: "Updated active default resume.",
+				variant: "success",
+			});
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to update active default resume.",
 				variant: "danger",
 			});
@@ -352,12 +371,12 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			const name = pendingDiff.variantName;
 			const verb = pendingDiff.action === "updated" ? "Updated" : "Added";
 			setPendingDiff(null);
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: `${verb} "${name}" and applied selected profile updates.`,
 				variant: "success",
 			});
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to apply profile updates.",
 				variant: "danger",
 			});
@@ -369,7 +388,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		const name = pendingDiff.variantName;
 		const verb = pendingDiff.action === "updated" ? "Updated" : "Added";
 		setPendingDiff(null);
-		setToast({
+		lastToastIdRef.current = showToast({
 			message: `${verb} "${name}" in Resume Vault (Master Profile unchanged).`,
 			variant: "success",
 		});
@@ -400,9 +419,12 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			};
 			await localStore.setProfile(nextProfile);
 			onProfileChange(nextProfile);
-			setToast({ message: `Attached cover letter "${file.name}".`, variant: "success" });
+			lastToastIdRef.current = showToast({
+				message: `Attached cover letter "${file.name}".`,
+				variant: "success",
+			});
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to attach cover letter.",
 				variant: "danger",
 			});
@@ -431,9 +453,12 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			};
 			await localStore.setProfile(nextProfile);
 			onProfileChange(nextProfile);
-			setToast({ message: "Removed paired cover letter.", variant: "success" });
+			lastToastIdRef.current = showToast({
+				message: "Removed paired cover letter.",
+				variant: "success",
+			});
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to remove paired cover letter.",
 				variant: "danger",
 			});
@@ -467,9 +492,12 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				previewSeqRef.current += 1;
 			}
 			onProfileChange(nextProfile);
-			setToast({ message: "Resume variant deleted.", variant: "success" });
+			lastToastIdRef.current = showToast({
+				message: "Resume variant deleted.",
+				variant: "success",
+			});
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to delete resume variant.",
 				variant: "danger",
 			});
@@ -481,9 +509,6 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	if (pendingDiff?.step === "review") {
 		return (
 			<div className="space-y-4">
-				{toast ? (
-					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-				) : null}
 				<ProfileDiffView
 					variantName={pendingDiff.variantName}
 					diff={pendingDiff.diff}
@@ -500,10 +525,6 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				title="Resume Vault"
 				subtitle="Manage role-tailored resumes and attached PDFs saved privately on this device."
 			/>
-
-			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-			) : null}
 
 			<div className="space-y-3">
 				<ResumeUploadDropzone

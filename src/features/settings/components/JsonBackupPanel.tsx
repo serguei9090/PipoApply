@@ -1,7 +1,7 @@
 import { Download, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { ConfirmDialog } from "../../../components/common";
-import { Button, Card, Toast, type ToastVariant } from "../../../components/ui";
+import { Button, Card, useToast } from "../../../components/ui";
 import { exportBackupJson, importBackupJson, parseBackupJson } from "../../../core/storage";
 import { triggerBlobDownload } from "../../../core/ui";
 
@@ -16,7 +16,8 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 		fileName: string;
 		rawJson: string;
 	} | null>(null);
-	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const { showToast, dismissToast } = useToast();
+	const lastToastIdRef = useRef<string>("");
 
 	const handleExport = async () => {
 		setBusy(true);
@@ -24,9 +25,12 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 			const json = await exportBackupJson();
 			const blob = new Blob([json], { type: "application/json" });
 			triggerBlobDownload(blob, `pipoapply-backup-${new Date().toISOString().slice(0, 10)}.json`);
-			setToast({ message: "Backup JSON downloaded (API keys excluded).", variant: "success" });
+			lastToastIdRef.current = showToast({
+				message: "Backup JSON downloaded (API keys excluded).",
+				variant: "success",
+			});
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Export failed.",
 				variant: "danger",
 			});
@@ -37,17 +41,20 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 
 	const handleSelectImportFile = async (file: File) => {
 		setBusy(true);
-		setToast(null);
+		if (lastToastIdRef.current) {
+			dismissToast(lastToastIdRef.current);
+			lastToastIdRef.current = "";
+		}
 		try {
 			const text = await file.text();
 			const parsed = parseBackupJson(text);
 			if (!parsed.ok) {
-				setToast({ message: parsed.error, variant: "danger" });
+				lastToastIdRef.current = showToast({ message: parsed.error, variant: "danger" });
 				return;
 			}
 			setPendingImport({ fileName: file.name, rawJson: text });
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Import failed.",
 				variant: "danger",
 			});
@@ -64,20 +71,23 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 		try {
 			const result = await importBackupJson(rawJson);
 			if (!result.ok) {
-				setToast({ message: result.error, variant: "danger" });
+				lastToastIdRef.current = showToast({ message: result.error, variant: "danger" });
 				return;
 			}
 			await onImported();
 			if (result.warnings && result.warnings.length > 0) {
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: `Backup imported with warnings: ${result.warnings.join(" ")}`,
 					variant: "warning",
 				});
 			} else {
-				setToast({ message: "Backup imported and validated successfully.", variant: "success" });
+				lastToastIdRef.current = showToast({
+					message: "Backup imported and validated successfully.",
+					variant: "success",
+				});
 			}
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Import failed.",
 				variant: "danger",
 			});
@@ -99,9 +109,6 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 			}
 		>
 			<div className="space-y-3">
-				{toast ? (
-					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-				) : null}
 				<div className="flex flex-wrap items-center gap-2">
 					<Button
 						variant="secondary"

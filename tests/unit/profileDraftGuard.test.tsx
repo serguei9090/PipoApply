@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import {
 	type CandidateProfile,
 	CandidateProfileSchema,
@@ -342,7 +343,11 @@ describe("profile draft guards (sync, navigation, beforeunload, and save errors)
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<DashboardApp />);
+			root?.render(
+				<ToastProvider>
+					<DashboardApp />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -367,7 +372,7 @@ describe("profile draft guards (sync, navigation, beforeunload, and save errors)
 		// Did NOT navigate; kept draft; showed danger alert toast without stack trace
 		expect(container.textContent).toContain("Candidate Profile");
 		expect(findInputByLabel(container, "First Name").value).toBe("Grace");
-		const alertEl = container.querySelector('[role="alert"]');
+		const alertEl = document.body.querySelector('[role="alert"]');
 		expect(alertEl).not.toBeNull();
 		expect(alertEl?.textContent).toContain("Couldn't save your profile");
 		expect(alertEl?.textContent).not.toContain("internalStack");
@@ -401,12 +406,14 @@ describe("profile draft guards (sync, navigation, beforeunload, and save errors)
 		root = createRootFn(container);
 		await act(async () => {
 			root?.render(
-				<ProfileForm
-					profile={initialProfile}
-					onSaved={(next) => {
-						savedProfiles.push(next);
-					}}
-				/>,
+				<ToastProvider>
+					<ProfileForm
+						profile={initialProfile}
+						onSaved={(next) => {
+							savedProfiles.push(next);
+						}}
+					/>
+				</ToastProvider>,
 			);
 		});
 
@@ -431,7 +438,7 @@ describe("profile draft guards (sync, navigation, beforeunload, and save errors)
 
 		expect(findInputByLabel(container, "First Name").value).toBe("Grace");
 		expect(findButtonByText(container, "Save Profile").disabled).toBe(false);
-		const alertEl = container.querySelector('[role="alert"]');
+		const alertEl = document.body.querySelector('[role="alert"]');
 		expect(alertEl).not.toBeNull();
 		expect(alertEl?.textContent).toContain("Browser storage is full");
 
@@ -444,7 +451,7 @@ describe("profile draft guards (sync, navigation, beforeunload, and save errors)
 
 		expect(savedProfiles.length).toBe(2);
 		expect(savedProfiles[0]?.personal.firstName).toBe("Grace");
-		expect(container.textContent).toContain("Profile saved locally.");
+		expect(document.body.textContent).toContain("Profile saved locally.");
 	});
 
 	it("synchronizes window.location.hash on clean sidebar clicks, Discard & Switch, and Save & Switch", async () => {

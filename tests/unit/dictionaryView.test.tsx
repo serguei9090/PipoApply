@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import { normalizeLabel, tokenize } from "../../src/core/engine";
 import {
 	type DictionaryEntry,
@@ -314,12 +315,14 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		const renderView = async () => {
 			await act(async () => {
 				root?.render(
-					<DictionaryView
-						dictionary={store}
-						onDictionaryChange={(next) => {
-							store = next;
-						}}
-					/>,
+					<ToastProvider>
+						<DictionaryView
+							dictionary={store}
+							onDictionaryChange={(next) => {
+								store = next;
+							}}
+						/>
+					</ToastProvider>,
 				);
 			});
 		};
@@ -349,7 +352,7 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		expect(store.entries[0]?.answerValue).toBe("Referral");
 		expect(store.entries[0]?.usageCount).toBe(5);
 		expect(store.entries[0]?.keywords).toContain("extra_kw");
-		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="status"]')?.textContent).toContain(
 			"Updated existing dictionary entry.",
 		);
 
@@ -398,12 +401,14 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 
 		await act(async () => {
 			root?.render(
-				<DictionaryView
-					dictionary={store}
-					onDictionaryChange={(next) => {
-						store = next;
-					}}
-				/>,
+				<ToastProvider>
+					<DictionaryView
+						dictionary={store}
+						onDictionaryChange={(next) => {
+							store = next;
+						}}
+					/>
+				</ToastProvider>,
 			);
 		});
 
@@ -439,7 +444,7 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 
 		// Save rejected: no persistence, warning toast shown, row stays in edit mode
 		expect(persistedCalls).toHaveLength(0);
-		const toastEl = container.querySelector('[role="status"]');
+		const toastEl = document.body.querySelector('[role="status"]');
 		expect(toastEl).not.toBeNull();
 		expect(toastEl?.className).toContain("var(--color-warning");
 		expect(toastEl?.textContent).toContain("already exists");

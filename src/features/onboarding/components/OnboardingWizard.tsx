@@ -7,7 +7,7 @@ import {
 	Sparkles,
 	UserCheck,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { PageHeader } from "../../../components/common";
 import {
 	Badge,
@@ -16,8 +16,7 @@ import {
 	Input,
 	Modal,
 	NullableBooleanField,
-	Toast,
-	type ToastVariant,
+	useToast,
 } from "../../../components/ui";
 import {
 	type ProfileStrengthTargetSection,
@@ -82,10 +81,8 @@ export function OnboardingWizard({
 	const [fieldErrors, setFieldErrors] = useState<
 		Partial<Record<"firstName" | "lastName" | "email" | "country", string>>
 	>({});
-	const [toast, setToast] = useState<{
-		message: string;
-		variant: ToastVariant;
-	} | null>(null);
+	const { showToast, dismissToast } = useToast();
+	const lastToastIdRef = useRef<string>("");
 
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const strength = calculateProfileStrength(draft);
@@ -128,7 +125,10 @@ export function OnboardingWizard({
 
 	const handleResumeUpload = async (file: File) => {
 		setUploading(true);
-		setToast(null);
+		if (lastToastIdRef.current) {
+			dismissToast(lastToastIdRef.current);
+			lastToastIdRef.current = "";
+		}
 		try {
 			const imported = await importResumeFile(file, {
 				settings,
@@ -152,7 +152,7 @@ export function OnboardingWizard({
 					skillsCount: imported.variant.skills.length,
 				});
 				if (imported.aiWarning) {
-					setToast({
+					lastToastIdRef.current = showToast({
 						message: imported.aiWarning,
 						variant: "warning",
 					});
@@ -179,23 +179,23 @@ export function OnboardingWizard({
 				skillsCount: imported.variant.skills.length,
 			});
 			if (imported.aiWarning) {
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: imported.aiWarning,
 					variant: "warning",
 				});
 			} else if (diff.isPopulatedProfile) {
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: `Added "${imported.variant.name}" to Resume Vault (Master Profile already up to date).`,
 					variant: "success",
 				});
 			} else {
-				setToast({
+				lastToastIdRef.current = showToast({
 					message: `Imported "${imported.variant.name}" and pre-filled your profile.`,
 					variant: "success",
 				});
 			}
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Failed to parse resume file.",
 				variant: "danger",
 			});
@@ -219,12 +219,12 @@ export function OnboardingWizard({
 			});
 			const name = pendingDiff.variantName;
 			setPendingDiff(null);
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: `Added "${name}" and applied selected profile updates.`,
 				variant: "success",
 			});
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Could not apply profile updates.",
 				variant: "danger",
 			});
@@ -235,7 +235,7 @@ export function OnboardingWizard({
 		if (!pendingDiff) return;
 		const name = pendingDiff.variantName;
 		setPendingDiff(null);
-		setToast({
+		lastToastIdRef.current = showToast({
 			message: `Added "${name}" to Resume Vault (Master Profile unchanged).`,
 			variant: "success",
 		});
@@ -270,7 +270,7 @@ export function OnboardingWizard({
 			onProfileChange(draft);
 			setStep(3);
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Could not save profile details.",
 				variant: "danger",
 			});
@@ -291,7 +291,7 @@ export function OnboardingWizard({
 			onProfileChange(completedProfile);
 			onComplete(completedProfile, targetSection);
 		} catch (err) {
-			setToast({
+			lastToastIdRef.current = showToast({
 				message: err instanceof Error ? err.message : "Could not complete onboarding.",
 				variant: "danger",
 			});
@@ -323,10 +323,6 @@ export function OnboardingWizard({
 					</Badge>
 				}
 			/>
-
-			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-			) : null}
 
 			<nav aria-label="Onboarding steps" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
 				{STEPS.map((item) => {

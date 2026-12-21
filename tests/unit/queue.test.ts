@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
+import { ToastProvider } from "../../src/components/ui";
 import type {
 	FillCompleteMessage,
 	FillFrameMessage,
@@ -1465,7 +1466,7 @@ describe("queue recovery actions and guarded transitions", () => {
 
 		try {
 			await act(async () => {
-				root.render(createElement(TabQueueView));
+				root.render(createElement(ToastProvider, null, createElement(TabQueueView)));
 				await new Promise((r) => setTimeout(r, 15));
 			});
 
@@ -1572,7 +1573,7 @@ describe("queue recovery actions and guarded transitions", () => {
 				addBtn?.click();
 				await new Promise((r) => setTimeout(r, 10));
 			});
-			expect(container.textContent).toContain(
+			expect(happyWindow.document.body.textContent).toContain(
 				"Added 1 job. Skipped 2 invalid lines and 2 duplicates.",
 			);
 

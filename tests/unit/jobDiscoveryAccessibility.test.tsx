@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
-import { ChipRemoveButton, Combobox, ToggleChip } from "../../src/components/ui";
+import { ChipRemoveButton, Combobox, ToastProvider, ToggleChip } from "../../src/components/ui";
 import { PipoMessageSchema } from "../../src/core/messaging/protocol";
 import {
 	AggregatorCacheSchema,
@@ -376,7 +376,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<JobDiscoveryView />);
+			root?.render(
+				<ToastProvider>
+					<JobDiscoveryView />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -515,7 +519,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		});
 		await flushMicrotasks();
 
-		const toastStatus = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+		const toastStatus = Array.from(document.body.querySelectorAll('[role="status"]')).find((el) =>
 			el.textContent?.includes('Dismissed "Senior Data Analyst".'),
 		);
 		expect(toastStatus).toBeDefined();
@@ -597,7 +601,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 
 			root = createRootFn(container);
 			await act(async () => {
-				root?.render(<JobDiscoveryView />);
+				root?.render(
+					<ToastProvider>
+						<JobDiscoveryView />
+					</ToastProvider>,
+				);
 			});
 			await flushMicrotasks();
 
@@ -671,7 +679,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			expect(storedCacheAfterDismiss.jobs).toHaveLength(3);
 			expect(container.textContent).toContain("Show Hidden (1)");
 
-			const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			const undoBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
 				(btn) => btn.textContent?.trim() === "Undo",
 			);
 			expect(undoBtn).toBeDefined();
@@ -793,7 +801,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		try {
 			root = createRootFn(container);
 			await act(async () => {
-				root?.render(<JobDiscoveryView />);
+				root?.render(
+					<ToastProvider>
+						<JobDiscoveryView />
+					</ToastProvider>,
+				);
 			});
 			await flushMicrotasks();
 
@@ -918,7 +930,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			});
 			await flushMicrotasks();
 
-			const infoToast = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+			const infoToast = Array.from(document.body.querySelectorAll('[role="status"]')).find((el) =>
 				el.textContent?.includes("within their cache window"),
 			);
 			expect(infoToast).toBeDefined();
@@ -1002,7 +1014,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<JobDiscoveryView />);
+			root?.render(
+				<ToastProvider>
+					<JobDiscoveryView />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -1073,7 +1089,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(updatedSaveBtn).toBeDefined();
 		expect(updatedSaveBtn?.disabled).toBe(true);
 
-		const successToast = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+		const successToast = Array.from(document.body.querySelectorAll('[role="status"]')).find((el) =>
 			el.textContent?.includes('Saved "Platform Engineer" to History.'),
 		);
 		expect(successToast).toBeDefined();
@@ -1134,7 +1150,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<JobDiscoveryView />);
+			root?.render(
+				<ToastProvider>
+					<JobDiscoveryView />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -1155,7 +1175,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		await flushMicrotasks();
 		expect(getSaveBtn()?.textContent?.trim()).toBe("Save");
 		expect(getSaveBtn()?.disabled).toBe(false);
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Background rejected request.",
 		);
 
@@ -1167,7 +1187,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		await flushMicrotasks();
 		expect(getSaveBtn()?.textContent?.trim()).toBe("Save");
 		expect(getSaveBtn()?.disabled).toBe(false);
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			'Failed to save "Staff Backend Engineer" to History.',
 		);
 
@@ -1179,7 +1199,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		await flushMicrotasks();
 		expect(getQueueBtn()?.textContent?.trim()).toBe("Send to Queue");
 		expect(getQueueBtn()?.disabled).toBe(false);
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Extension context invalidated",
 		);
 	});
@@ -1211,7 +1231,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<JobDiscoveryView />);
+			root?.render(
+				<ToastProvider>
+					<JobDiscoveryView />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -1235,7 +1259,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		// Both dismissals scheduled 6000ms Undo toasts
 		expect(scheduledDelays.filter((d) => d === 6000).length).toBeGreaterThanOrEqual(2);
 
-		const toastEl = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+		const toastEl = Array.from(document.body.querySelectorAll('[role="status"]')).find((el) =>
 			el.textContent?.includes('Dismissed "Senior Data Analyst".'),
 		);
 		expect(toastEl).toBeDefined();
@@ -1250,9 +1274,9 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		await flushMicrotasks();
 
 		// Toast closes after Undo
-		const remainingDismissToast = Array.from(container.querySelectorAll('[role="status"]')).find(
-			(el) => el.textContent?.includes('Dismissed "Senior Data Analyst".'),
-		);
+		const remainingDismissToast = Array.from(
+			document.body.querySelectorAll('[role="status"]'),
+		).find((el) => el.textContent?.includes('Dismissed "Senior Data Analyst".'));
 		expect(remainingDismissToast).toBeUndefined();
 
 		// Restored job is reinserted before Analytics Engineer while Staff Engineer stays dismissed
@@ -1287,7 +1311,11 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<JobDiscoveryView />);
+			root?.render(
+				<ToastProvider>
+					<JobDiscoveryView />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -1349,7 +1377,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		).toBe(false);
 
 		// Toast notes that older dismissed jobs will return on the next refresh
-		const restoreToast = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+		const restoreToast = Array.from(document.body.querySelectorAll('[role="status"]')).find((el) =>
 			el.textContent?.includes("next refresh"),
 		);
 		expect(restoreToast).toBeDefined();

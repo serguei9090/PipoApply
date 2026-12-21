@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import { FIELD_HIGHLIGHT_ATTR } from "../../src/core/engine";
 import {
 	type FillCompleteMessage,
@@ -1097,7 +1098,11 @@ describe("SidePanelApp protocol Undo Last Fill button", () => {
 
 		await act(async () => {
 			root = createRoot(container);
-			root.render(<SidePanelApp />);
+			root.render(
+				<ToastProvider placement="bottom-center">
+					<SidePanelApp />
+				</ToastProvider>,
+			);
 		});
 		await act(async () => {
 			await flushMicrotasks();
@@ -1122,6 +1127,6 @@ describe("SidePanelApp protocol Undo Last Fill button", () => {
 				(b) => b.textContent?.trim() === "Undo Last Fill",
 			),
 		).toBeUndefined();
-		expect(container.textContent).toContain("Restored 2 fields from the last fill run.");
+		expect(document.body.textContent).toContain("Restored 2 fields from the last fill run.");
 	});
 });

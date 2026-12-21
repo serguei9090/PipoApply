@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import {
 	type AggregatorConfig,
 	DEFAULT_AGGREGATOR_CONFIG,
@@ -139,7 +140,11 @@ describe("Validation, error handling, and confirmation hardening", () => {
 
 			root = createRootFn(container);
 			await act(async () => {
-				root?.render(<AggregatorKeysPanel />);
+				root?.render(
+					<ToastProvider>
+						<AggregatorKeysPanel />
+					</ToastProvider>,
+				);
 			});
 			await flushMicrotasks();
 
@@ -206,14 +211,14 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			await flushMicrotasks();
 
 			expect(savedConfigs.length).toBe(0);
-			const alerts = Array.from(container.querySelectorAll('[role="alert"]')).map(
+			const alerts = Array.from(document.body.querySelectorAll('[role="alert"]')).map(
 				(el) => el.textContent ?? "",
 			);
 			expect(alerts.some((t) => t.includes("Fix the highlighted Job Discovery fields"))).toBe(true);
 			expect(alerts.some((t) => t.includes("Adzuna App ID is required"))).toBe(true);
 			expect(alerts.some((t) => t.includes("Adzuna App Key is required"))).toBe(true);
 			expect(alerts.some((t) => t.includes("RapidAPI Key is required"))).toBe(true);
-			expect(container.textContent ?? "").not.toContain("Job Discovery API keys saved locally");
+			expect(document.body.textContent ?? "").not.toContain("Job Discovery API keys saved locally");
 
 			// Fill valid credentials and choose gb country, then save
 			const inputs = Array.from(container.querySelectorAll<HTMLInputElement>("input"));
@@ -234,7 +239,7 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			expect(savedConfigs[0]?.apiKeys.adzunaAppKey).toBe("key-456");
 			expect(savedConfigs[0]?.apiKeys.adzunaCountry).toBe("gb");
 			expect(savedConfigs[0]?.apiKeys.jsearchApiKey).toBe("rapid-789");
-			expect(container.textContent ?? "").toContain("Job Discovery API keys saved locally");
+			expect(document.body.textContent ?? "").toContain("Job Discovery API keys saved locally");
 		});
 
 		it("surfaces a danger toast with role=alert when localStore.setAggregatorConfig rejects", async () => {
@@ -245,7 +250,11 @@ describe("Validation, error handling, and confirmation hardening", () => {
 
 			root = createRootFn(container);
 			await act(async () => {
-				root?.render(<AggregatorKeysPanel />);
+				root?.render(
+					<ToastProvider>
+						<AggregatorKeysPanel />
+					</ToastProvider>,
+				);
 			});
 			await flushMicrotasks();
 
@@ -254,7 +263,7 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			});
 			await flushMicrotasks();
 
-			const alert = container.querySelector('[role="alert"]');
+			const alert = document.body.querySelector('[role="alert"]');
 			expect(alert).not.toBeNull();
 			expect(alert?.textContent ?? "").toContain("QuotaExceededError: storage full");
 		});
@@ -313,7 +322,11 @@ describe("Validation, error handling, and confirmation hardening", () => {
 
 			root = createRootFn(container);
 			await act(async () => {
-				root?.render(<AiProvidersView settings={initial} onSettingsChange={() => {}} />);
+				root?.render(
+					<ToastProvider>
+						<AiProvidersView settings={initial} onSettingsChange={() => {}} />
+					</ToastProvider>,
+				);
 			});
 			await flushMicrotasks();
 
@@ -327,7 +340,7 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			});
 			await flushMicrotasks();
 
-			const alert = container.querySelector('[role="alert"]');
+			const alert = document.body.querySelector('[role="alert"]');
 			expect(alert).not.toBeNull();
 			expect(alert?.textContent ?? "").toContain("Storage write failed");
 		});
@@ -391,11 +404,13 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			root = createRootFn(container);
 			await act(async () => {
 				root?.render(
-					<SettingsView
-						settings={settings}
-						onSettingsChange={() => {}}
-						onDataReloaded={async () => {}}
-					/>,
+					<ToastProvider>
+						<SettingsView
+							settings={settings}
+							onSettingsChange={() => {}}
+							onDataReloaded={async () => {}}
+						/>
+					</ToastProvider>,
 				);
 			});
 			await flushMicrotasks();
@@ -408,7 +423,7 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			});
 			await flushMicrotasks();
 
-			expect(container.querySelector('[role="alert"]')?.textContent ?? "").toContain(
+			expect(document.body.querySelector('[role="alert"]')?.textContent ?? "").toContain(
 				"Settings write error",
 			);
 
@@ -421,7 +436,7 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			});
 			await flushMicrotasks();
 
-			expect(container.querySelector('[role="alert"]')?.textContent ?? "").toContain(
+			expect(document.body.querySelector('[role="alert"]')?.textContent ?? "").toContain(
 				"LocalStore clear error",
 			);
 
@@ -435,7 +450,7 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			});
 			await flushMicrotasks();
 
-			expect(container.querySelector('[role="alert"]')?.textContent ?? "").toContain(
+			expect(document.body.querySelector('[role="alert"]')?.textContent ?? "").toContain(
 				"BlobVault clear error",
 			);
 		});

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { ToastProvider } from "../../src/components/ui";
 import {
 	registerCustomOriginScript,
 	syncCustomOriginContentScripts,
@@ -371,7 +372,11 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 
 		await act(async () => {
 			root = createRootFn(container);
-			root.render(<AllowedSitesView />);
+			root.render(
+				<ToastProvider>
+					<AllowedSitesView />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -411,7 +416,7 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 
 		expect(removeCalls).toBe(1);
 		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
-		const alert1 = container.querySelector('[role="alert"]');
+		const alert1 = document.body.querySelector('[role="alert"]');
 		expect(alert1?.textContent ?? "").toContain("Could not revoke access");
 
 		// Confirm when chrome.permissions.remove throws -> danger toast, row intact
@@ -429,7 +434,7 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 
 		expect(removeCalls).toBe(2);
 		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
-		const alert2 = container.querySelector('[role="alert"]');
+		const alert2 = document.body.querySelector('[role="alert"]');
 		expect(alert2?.textContent ?? "").toContain("Permission API unavailable");
 	});
 

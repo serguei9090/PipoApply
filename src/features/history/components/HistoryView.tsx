@@ -26,8 +26,7 @@ import {
 	Select,
 	SideDrawer,
 	Textarea,
-	Toast,
-	type ToastVariant,
+	useToast,
 } from "../../../components/ui";
 import {
 	type ApplicationHistoryEntry,
@@ -107,7 +106,7 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 	const [addModalOpen, setAddModalOpen] = useState(false);
 	const [addForm, setAddForm] = useState<AddJobFormState>(INITIAL_ADD_JOB_FORM);
 	const [addErrors, setAddErrors] = useState<{ company?: string; role?: string; url?: string }>({});
-	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const { showToast } = useToast();
 	const filterInputRef = useRef<HTMLInputElement>(null);
 	const jdCopyTimerRef = useRef<number | null>(null);
 
@@ -211,11 +210,11 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 			await localStore.setHistory(nextStore);
 			onHistoryChange(nextStore);
 			if (toastMessage) {
-				setToast({ message: toastMessage, variant: "success" });
+				showToast({ message: toastMessage, variant: "success" });
 			}
 			return true;
 		} catch {
-			setToast({ message: "Could not save changes to Application History.", variant: "danger" });
+			showToast({ message: "Could not save changes to Application History.", variant: "danger" });
 			return false;
 		}
 	};
@@ -255,10 +254,10 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 				setPendingNavigation(null);
 			}
 			setPendingDelete(null);
-			setToast({ message: "Application entry deleted.", variant: "success" });
+			showToast({ message: "Application entry deleted.", variant: "success" });
 		} catch {
 			setPendingDelete(null);
-			setToast({ message: "Could not delete application entry.", variant: "danger" });
+			showToast({ message: "Could not delete application entry.", variant: "danger" });
 		}
 	};
 
@@ -272,11 +271,11 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 				setJdCopied(false);
 				jdCopyTimerRef.current = null;
 			}, 2000);
-			setToast({ message: "Job description copied to clipboard.", variant: "success" });
+			showToast({ message: "Job description copied to clipboard.", variant: "success" });
 		} catch {
 			clearJdCopyTimer();
 			setJdCopied(false);
-			setToast({ message: "Could not copy job description.", variant: "danger" });
+			showToast({ message: "Could not copy job description.", variant: "danger" });
 		}
 	};
 
@@ -341,9 +340,9 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 			setAddModalOpen(false);
 			setAddForm(INITIAL_ADD_JOB_FORM);
 			setAddErrors({});
-			setToast({ message: "Job added to Application History.", variant: "success" });
+			showToast({ message: "Job added to Application History.", variant: "success" });
 		} catch {
-			setToast({ message: "Could not add job to Application History.", variant: "danger" });
+			showToast({ message: "Could not add job to Application History.", variant: "danger" });
 		}
 	};
 
@@ -503,10 +502,6 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 					</Button>
 				}
 			/>
-
-			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-			) : null}
 
 			<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 				<div className="sm:col-span-2">

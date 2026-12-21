@@ -3,6 +3,7 @@ import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
 import { StatusPill } from "../../src/components/common";
+import { ToastProvider } from "../../src/components/ui";
 import {
 	type ApplicationHistoryEntry,
 	ApplicationHistoryEntrySchema,
@@ -335,7 +336,11 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 	it("bookmarks a supported tab without a JD as saved from SidePanelApp and updates button to Saved", async () => {
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<SidePanelApp />);
+			root?.render(
+				<ToastProvider>
+					<SidePanelApp />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -353,10 +358,10 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 		expect(historyState.entries[0]?.role).toBe("Senior Frontend Engineer");
 		expect(historyState.entries[0]?.resumeVariantId).toBe("var-fe");
 		expect(findButtonByText(container, "Saved")).toBeTruthy();
-		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="status"]')?.textContent).toContain(
 			"Job saved to History.",
 		);
-		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(document.body.querySelector('[role="alert"]')).toBeNull();
 		expect(container.textContent).not.toContain("Duplicate Application Detected");
 
 		const savedBtn = findButtonByText(container, "Saved");
@@ -367,10 +372,10 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 		});
 		await flushMicrotasks();
 
-		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="status"]')?.textContent).toContain(
 			"Saved job updated in History.",
 		);
-		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(document.body.querySelector('[role="alert"]')).toBeNull();
 		expect(historyState.entries[0]?.status).toBe("saved");
 	});
 
@@ -400,7 +405,11 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 
 			root = createRootFn(container);
 			await act(async () => {
-				root?.render(<SidePanelApp />);
+				root?.render(
+					<ToastProvider>
+						<SidePanelApp />
+					</ToastProvider>,
+				);
 			});
 			await flushMicrotasks();
 
@@ -422,7 +431,7 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 			});
 			await flushMicrotasks();
 
-			expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			expect(document.body.querySelector('[role="status"]')?.textContent).toContain(
 				"Application details updated in History.",
 			);
 			expect(historyState.entries[0]?.status).toBe(status);
@@ -872,13 +881,15 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 			root = createRootFn(container);
 			await act(async () => {
 				root?.render(
-					<HistoryView
-						history={historyState}
-						variants={sampleVariants}
-						onHistoryChange={(next) => {
-							historyState = next;
-						}}
-					/>,
+					<ToastProvider>
+						<HistoryView
+							history={historyState}
+							variants={sampleVariants}
+							onHistoryChange={(next) => {
+								historyState = next;
+							}}
+						/>
+					</ToastProvider>,
 				);
 			});
 			await flushMicrotasks();
@@ -898,7 +909,7 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 			});
 			await flushMicrotasks();
 
-			const alertToast = container.querySelector('[role="alert"]');
+			const alertToast = document.body.querySelector('[role="alert"]');
 			expect(alertToast?.textContent).toContain("Could not copy job description.");
 			expect(copyBtn.textContent).toContain("Copy JD");
 
@@ -961,7 +972,11 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<Harness />);
+			root?.render(
+				<ToastProvider>
+					<Harness />
+				</ToastProvider>,
+			);
 		});
 		await flushMicrotasks();
 
@@ -984,7 +999,7 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 		expect(onChangeCalls).toBe(0);
 		expect(historyState.entries[0]?.notes).toBe("Initial note");
 		expect(drawer.textContent).not.toContain("Notes saved");
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Could not save changes to Application History.",
 		);
 
@@ -1003,7 +1018,7 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 
 		expect(onChangeCalls).toBe(0);
 		expect(historyState.entries).toHaveLength(1);
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Could not delete application entry.",
 		);
 
@@ -1025,7 +1040,7 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 		expect(onChangeCalls).toBe(0);
 		expect(historyState.entries).toHaveLength(1);
 		expect(container.querySelector("dialog")).toBeTruthy();
-		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+		expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
 			"Could not add job to Application History.",
 		);
 	});

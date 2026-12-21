@@ -39,4 +39,15 @@ export {
 } from "./Tabs";
 export { Textarea, type TextareaProps } from "./Textarea";
 export { Toast, type ToastAction, type ToastProps, type ToastVariant } from "./Toast";
+export {
+	type ShowToastOptions,
+	type ToastContextValue,
+	type ToastItem,
+	type ToastPlacement,
+	ToastProvider,
+	type ToastProviderProps,
+	ToastViewport,
+	type ToastViewportProps,
+	useToast,
+} from "./ToastProvider";
 export { ToggleChip, type ToggleChipProps, type ToggleChipVariant } from "./ToggleChip";

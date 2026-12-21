@@ -1,15 +1,7 @@
 import { Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ConfirmDialog, PageHeader, applyDocumentTheme } from "../../../components/common";
-import {
-	Badge,
-	Button,
-	Card,
-	Select,
-	Switch,
-	Toast,
-	type ToastVariant,
-} from "../../../components/ui";
+import { Badge, Button, Card, Select, Switch, useToast } from "../../../components/ui";
 import { BUILTIN_ATS_PORTALS } from "../../../core/permissions/originRegistry";
 import type { ExtensionSettings, ThemeMode } from "../../../core/schema";
 import { type QuarantineSnapshot, blobVault, localStore } from "../../../core/storage";
@@ -39,7 +31,7 @@ export function SettingsView({
 	onQuarantinesChanged,
 }: SettingsViewProps) {
 	const [confirmClear, setConfirmClear] = useState(false);
-	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const { showToast } = useToast();
 	const [localQuarantines, setLocalQuarantines] = useState<QuarantineSnapshot[]>([]);
 
 	const refreshLocalQuarantines = useCallback(async () => {
@@ -47,12 +39,12 @@ export function SettingsView({
 			const list = await localStore.listQuarantines();
 			setLocalQuarantines(list);
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to load quarantined snapshots.",
 				variant: "danger",
 			});
 		}
-	}, []);
+	}, [showToast]);
 
 	useEffect(() => {
 		if (controlledQuarantines !== undefined) return;
@@ -70,9 +62,9 @@ export function SettingsView({
 				applyDocumentTheme(patch.theme);
 			}
 			onSettingsChange(next);
-			setToast({ message: "Settings saved.", variant: "success" });
+			showToast({ message: "Settings saved.", variant: "success" });
 		} catch (err) {
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to save settings.",
 				variant: "danger",
 			});
@@ -86,10 +78,10 @@ export function SettingsView({
 			setConfirmClear(false);
 			await onDataReloaded();
 			await handleQuarantinesChanged();
-			setToast({ message: "All local PipoApply data cleared.", variant: "success" });
+			showToast({ message: "All local PipoApply data cleared.", variant: "success" });
 		} catch (err) {
 			setConfirmClear(false);
-			setToast({
+			showToast({
 				message: err instanceof Error ? err.message : "Failed to clear local data.",
 				variant: "danger",
 			});
@@ -103,14 +95,10 @@ export function SettingsView({
 				subtitle="Appearance, autofill behavior, JSON backup, and local data controls."
 			/>
 
-			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-			) : null}
-
 			<QuarantineRecoverySection
 				quarantines={activeQuarantines}
 				onQuarantinesChanged={handleQuarantinesChanged}
-				onStatusMessage={(message) => setToast({ message, variant: "success" })}
+				onStatusMessage={(message) => showToast({ message, variant: "success" })}
 			/>
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Appearance & Behavior</h2>}>
