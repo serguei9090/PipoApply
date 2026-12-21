@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import {
+	FIELD_HIGHLIGHT_ATTR,
 	FORM_CONTROL_SELECTOR,
 	computeCompletionStatus,
 	distillDom,
 	fillCombobox,
 	fillForm,
+	readRadioGroupValue,
+	selectRadioOption,
+	shouldAutoLogApplication,
 	valuesMatchAfterFill,
 } from "../../src/core/engine";
 import {
@@ -962,6 +966,508 @@ describe("autofill scan summary reuse & invalidation", () => {
 			(globalThis as { Element?: unknown }).Element = prevElement;
 			await win.close();
 		}
+	});
+});
+
+describe("kind-aware canonical audit matching and unmount reconciliation", () => {
+	test("valuesMatchAfterFill supports combobox abbreviations, unordered multiselect pills, and canonical acceptedValues without weakening other kinds", () => {
+		// Combobox parenthetical abbreviations
+		expect(valuesMatchAfterFill("California (CA)", "CA", "combobox")).toBe(true);
+		expect(valuesMatchAfterFill("California (CA)", "California", "combobox")).toBe(true);
+		expect(valuesMatchAfterFill("CA", "California (CA)", "combobox")).toBe(true);
+		expect(valuesMatchAfterFill("United States (+1)", "+1", "combobox")).toBe(true);
+		expect(valuesMatchAfterFill("California (CA)", "NY", "combobox")).toBe(false);
+		expect(valuesMatchAfterFill("California (CA)", "", "combobox")).toBe(false);
+		expect(
+			valuesMatchAfterFill("Yes (with sponsorship)", "Yes (without sponsorship)", "combobox"),
+		).toBe(false);
+
+		// Combobox unordered multiselect pill sets
+		expect(valuesMatchAfterFill("TypeScript, React", "React, TypeScript", "combobox")).toBe(true);
+		expect(
+			valuesMatchAfterFill("TypeScript, React", "React, TypeScript", "combobox", {
+				multiselectValues: ["TypeScript", "React"],
+			}),
+		).toBe(true);
+		expect(
+			valuesMatchAfterFill("TypeScript, React", "React", "combobox", {
+				multiselectValues: ["TypeScript", "React"],
+			}),
+		).toBe(false);
+		expect(valuesMatchAfterFill("TypeScript, React", "Vue, Angular", "combobox")).toBe(false);
+		expect(valuesMatchAfterFill("C++, TypeScript", "C#, TypeScript", "combobox")).toBe(false);
+
+		// Canonical acceptedValues for select & radio, with strict no-prefix/substring matching
+		expect(
+			valuesMatchAfterFill("United States", "US", "select", {
+				acceptedValues: ["United States", "US"],
+			}),
+		).toBe(true);
+		expect(
+			valuesMatchAfterFill("United States", "CA", "select", {
+				acceptedValues: ["United States", "US"],
+			}),
+		).toBe(false);
+		expect(
+			valuesMatchAfterFill("Yes, with sponsorship", "Yes, without sponsorship", "radio", {
+				acceptedValues: ["Yes, with sponsorship", "yes_with"],
+			}),
+		).toBe(false);
+		expect(
+			valuesMatchAfterFill("Yes, with sponsorship", "Yes, without sponsorship", "select", {
+				acceptedValues: ["Yes, with sponsorship", "yes_with"],
+			}),
+		).toBe(false);
+
+		// Guardrails: non-choice field kinds must not be weakened
+		expect(valuesMatchAfterFill("California (CA)", "CA", "text")).toBe(false);
+		expect(valuesMatchAfterFill("TypeScript, React", "React, TypeScript", "text")).toBe(false);
+		expect(valuesMatchAfterFill("TypeScript, React", "React, TypeScript", "textarea")).toBe(false);
+		expect(
+			valuesMatchAfterFill("ada@example.com", "other@example.com", "email", {
+				acceptedValues: ["other@example.com"],
+			}),
+		).toBe(false);
+	});
+
+	test("passes post-fill audit for combobox chip abbreviation (California (CA) -> CA) and downgrades reversion", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9601";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="select__container">
+						<label for="state-combo">State *</label>
+						<div class="select__control">
+							<div class="select__single-value"></div>
+							<input id="state-combo" class="select__input" role="combobox" aria-controls="state-list" aria-required="true" />
+						</div>
+						<div id="state-list" role="listbox">
+							<div role="option" id="opt-ca">California (CA)</div>
+							<div role="option" id="opt-ny">New York (NY)</div>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("state-combo") as HTMLInputElement;
+		const singleValue = doc.querySelector(".select__single-value") as HTMLElement;
+		const optCa = doc.getElementById("opt-ca") as HTMLElement;
+
+		optCa.addEventListener("click", () => {
+			input.value = "";
+			singleValue.textContent = "CA";
+		});
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile({
+				personal: {
+					...makeProfile().personal,
+					state: "CA",
+				},
+			}),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(1);
+		expect(result.outcomes[0]?.status).toBe("filled");
+		expect(result.outcomes[0]?.valueApplied).toBe("California (CA)");
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
+		expect(shouldAutoLogApplication(result, true)).toBe(true);
+
+		// Negative case: framework reverts chip to a wrong value ("NY") after fill
+		const winRevert = new Window({ url });
+		winRevert.document.write(`
+			<html><body>
+				<form>
+					<div class="select__container">
+						<label for="state-combo">State *</label>
+						<div class="select__control">
+							<div class="select__single-value"></div>
+							<input id="state-combo" class="select__input" role="combobox" aria-controls="state-list" aria-required="true" />
+						</div>
+						<div id="state-list" role="listbox">
+							<div role="option" id="opt-ca">California (CA)</div>
+						</div>
+					</div>
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</form>
+			</body></html>
+		`);
+		const revertDoc = winRevert.document as unknown as Document;
+		const revertInput = revertDoc.getElementById("state-combo") as HTMLInputElement;
+		const revertSingleValue = revertDoc.querySelector(".select__single-value") as HTMLElement;
+		const revertOptCa = revertDoc.getElementById("opt-ca") as HTMLElement;
+		const emailEl = revertDoc.getElementById("email") as HTMLInputElement;
+
+		revertOptCa.addEventListener("click", () => {
+			revertInput.value = "";
+			revertSingleValue.textContent = "CA";
+		});
+		emailEl.addEventListener("blur", () => {
+			revertSingleValue.textContent = "NY";
+		});
+
+		const revertResult = await fillForm(revertDoc, url, {
+			profile: makeProfile({
+				personal: {
+					...makeProfile().personal,
+					state: "CA",
+				},
+			}),
+			delayRangeMs: [0, 0],
+		});
+
+		const stateOutcome = revertResult.outcomes.find((o) => o.label.includes("State"));
+		expect(stateOutcome?.status).toBe("needs_manual");
+		expect(stateOutcome?.attentionReason).toBe("value_mismatch");
+		expect(revertResult.filledCount).toBe(1);
+		expect(revertResult.missingFields.map((f) => f.id)).toContain("state-combo");
+		await win.close();
+		await winRevert.close();
+	});
+
+	test("passes post-fill audit for reordered Workday multiselect skill pills and downgrades dropped pills", async () => {
+		const url = "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Engineer/apply";
+		const buildWorkdaySkillsDom = () => {
+			const win = new Window({ url });
+			win.document.write(`
+				<html><body>
+					<form>
+						<div data-automation-id="multiselectInputContainer">
+							<label for="skills-input">Skills *</label>
+							<ul data-automation-id="selectedItemList"></ul>
+							<input id="skills-input" role="combobox" aria-controls="skills-listbox" aria-required="true" />
+							<div id="skills-listbox" role="listbox">
+								<div role="option" data-skill="TypeScript">TypeScript</div>
+								<div role="option" data-skill="React">React</div>
+							</div>
+						</div>
+						<label for="email">Email *</label>
+						<input id="email" name="email" type="email" required />
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const input = doc.getElementById("skills-input") as HTMLInputElement;
+			const list = doc.querySelector('[data-automation-id="selectedItemList"]') as HTMLElement;
+			const selected: string[] = [];
+
+			const renderSortedPills = () => {
+				list.innerHTML = [...selected]
+					.sort((a, b) => a.localeCompare(b))
+					.map((skill) => `<li data-automation-id="selectedItem">${skill}</li>`)
+					.join("");
+			};
+
+			for (const opt of Array.from(doc.querySelectorAll<HTMLElement>('[role="option"]'))) {
+				opt.addEventListener("click", () => {
+					const name = opt.getAttribute("data-skill") ?? "";
+					if (name && !selected.includes(name)) {
+						selected.push(name);
+					}
+					input.value = "";
+					renderSortedPills();
+				});
+			}
+
+			return { win, doc, list, selected };
+		};
+
+		const { win, doc } = buildWorkdaySkillsDom();
+		const result = await fillForm(doc, url, {
+			profile: makeProfile({
+				skills: ["TypeScript", "React"],
+			}),
+			delayRangeMs: [0, 0],
+		});
+
+		const skillsOutcome = result.outcomes.find((o) => o.label.includes("Skills"));
+		expect(skillsOutcome?.status).toBe("filled");
+		expect(skillsOutcome?.valueApplied).toBe("TypeScript, React");
+		expect(result.postScan?.fields.find((f) => f.id === "skills-input")?.currentValue).toBe(
+			"React, TypeScript",
+		);
+		expect(result.filledCount).toBe(2);
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
+
+		// Negative case: framework drops one pill on later blur -> downgraded to needs_manual
+		const { win: dropWin, doc: dropDoc, list: dropList } = buildWorkdaySkillsDom();
+		const dropEmail = dropDoc.getElementById("email") as HTMLInputElement;
+		dropEmail.addEventListener("blur", () => {
+			dropList.innerHTML = '<li data-automation-id="selectedItem">React</li>';
+		});
+
+		const dropResult = await fillForm(dropDoc, url, {
+			profile: makeProfile({
+				skills: ["TypeScript", "React"],
+			}),
+			delayRangeMs: [0, 0],
+		});
+
+		const droppedSkillsOutcome = dropResult.outcomes.find((o) => o.label.includes("Skills"));
+		expect(droppedSkillsOutcome?.status).toBe("needs_manual");
+		expect(droppedSkillsOutcome?.attentionReason).toBe("value_mismatch");
+		expect(dropResult.filledCount).toBe(1);
+		expect(dropResult.missingFields.map((f) => f.id)).toContain("skills-input");
+		await win.close();
+		await dropWin.close();
+	});
+
+	test("aligns native radio aria-label and aria-labelledby resolution between selectRadioOption and readRadioGroupValue and downgrades radio reversions", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9602";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset>
+						<legend>Are you legally authorized to work in the US? *</legend>
+						<input id="auth_yes" type="radio" name="work_auth" value="1" aria-label="Yes" required />
+						<input id="auth_no" type="radio" name="work_auth" value="0" aria-label="No" />
+					</fieldset>
+					<fieldset>
+						<legend>Will you require sponsorship? *</legend>
+						<span id="spons_yes_lbl">Yes, with sponsorship</span>
+						<span id="spons_no_lbl">No, without sponsorship</span>
+						<input id="spons_yes" type="radio" name="sponsorship" value="opt_yes" aria-labelledby="spons_yes_lbl" required />
+						<input id="spons_no" type="radio" name="sponsorship" value="opt_no" aria-labelledby="spons_no_lbl" />
+					</fieldset>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		// Direct helper alignment check
+		const authYes = doc.getElementById("auth_yes") as HTMLInputElement;
+		const appliedAuth = selectRadioOption(doc, "work_auth", "Yes", authYes);
+		expect(appliedAuth).toBe("Yes");
+		expect(readRadioGroupValue(authYes, doc)).toBe("Yes");
+		authYes.checked = false;
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(2);
+		expect(result.outcomes.every((o) => o.status === "filled")).toBe(true);
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
+
+		// Negative case: framework switches radio to a different option sharing a prefix
+		const winRevert = new Window({ url });
+		winRevert.document.write(`
+			<html><body>
+				<form>
+					<fieldset>
+						<legend>Work authorization details *</legend>
+						<input id="opt_with" type="radio" name="spons_choice" value="yes_with" aria-label="Yes, with sponsorship" required />
+						<input id="opt_without" type="radio" name="spons_choice" value="yes_without" aria-label="Yes, without sponsorship" />
+					</fieldset>
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</form>
+			</body></html>
+		`);
+		const revertDoc = winRevert.document as unknown as Document;
+		const optWith = revertDoc.getElementById("opt_with") as HTMLInputElement;
+		const optWithout = revertDoc.getElementById("opt_without") as HTMLInputElement;
+		const revertEmail = revertDoc.getElementById("email") as HTMLInputElement;
+		revertEmail.addEventListener("blur", () => {
+			optWith.checked = false;
+			optWithout.checked = true;
+		});
+
+		const dict: DictionaryEntry[] = [
+			{
+				id: "d-spons",
+				normalizedLabel: "work authorization details",
+				keywords: ["work", "authorization", "details"],
+				answerValue: "Yes, with sponsorship",
+				fieldType: "radio",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const revertResult = await fillForm(revertDoc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			delayRangeMs: [0, 0],
+		});
+
+		const radioOutcome = revertResult.outcomes.find((o) =>
+			o.label.includes("Work authorization details"),
+		);
+		expect(radioOutcome?.status).toBe("needs_manual");
+		expect(radioOutcome?.attentionReason).toBe("value_mismatch");
+		expect(revertResult.filledCount).toBe(1);
+		expect(revertResult.missingFields.map((f) => f.name)).toContain("spons_choice");
+		await win.close();
+		await winRevert.close();
+	});
+
+	test("passes post-fill audit when native select option text normalizes asynchronously to option.value and downgrades reversion", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9603";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="country">Country *</label>
+					<select id="country" name="country" required>
+						<option value="">Select...</option>
+						<option value="US">United States</option>
+						<option value="CA">Canada</option>
+					</select>
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const countrySelect = doc.getElementById("country") as HTMLSelectElement;
+		const emailInput = doc.getElementById("email") as HTMLInputElement;
+
+		// Simulate ATS asynchronously normalizing selected option display text from "United States" to "US"
+		emailInput.addEventListener("blur", () => {
+			const usOpt = countrySelect.options[1];
+			if (usOpt) {
+				usOpt.textContent = "US";
+			}
+		});
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		const countryOutcome = result.outcomes.find((o) => o.label.includes("Country"));
+		expect(countryOutcome?.status).toBe("filled");
+		expect(result.postScan?.fields.find((f) => f.id === "country")?.currentValue).toBe("US");
+		expect(result.filledCount).toBe(2);
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
+
+		// Negative case: framework reverts select back to placeholder "" or wrong option "CA"
+		const winRevert = new Window({ url });
+		winRevert.document.write(`
+			<html><body>
+				<form>
+					<label for="country">Country *</label>
+					<select id="country" name="country" required>
+						<option value="">Select...</option>
+						<option value="US">United States</option>
+						<option value="CA">Canada</option>
+					</select>
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</form>
+			</body></html>
+		`);
+		const revertDoc = winRevert.document as unknown as Document;
+		const revertSelect = revertDoc.getElementById("country") as HTMLSelectElement;
+		const revertEmail = revertDoc.getElementById("email") as HTMLInputElement;
+
+		revertEmail.addEventListener("blur", () => {
+			revertSelect.value = "CA";
+		});
+
+		const revertResult = await fillForm(revertDoc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+		});
+
+		const revertedCountryOutcome = revertResult.outcomes.find((o) => o.label.includes("Country"));
+		expect(revertedCountryOutcome?.status).toBe("needs_manual");
+		expect(revertedCountryOutcome?.attentionReason).toBe("value_mismatch");
+		expect(revertResult.filledCount).toBe(1);
+		expect(revertResult.missingFields.map((f) => f.id)).toContain("country");
+		await win.close();
+		await winRevert.close();
+	});
+
+	test("reconciles unmounted conditional fields to skipped and excludes them from filledCount, filledSelectors, and reviewSelectors", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9604";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+
+					<div id="conditional_block">
+						<label for="visa_note">Visa Details</label>
+						<input id="visa_note" name="visa_note" type="text" />
+					</div>
+
+					<label for="sponsorship">Will you now or in the future require sponsorship? *</label>
+					<select id="sponsorship" name="sponsorship" required>
+						<option value="">Select...</option>
+						<option value="Yes">Yes</option>
+						<option value="No">No</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const sponsorshipSelect = doc.getElementById("sponsorship") as HTMLSelectElement;
+		const conditionalBlock = doc.getElementById("conditional_block") as HTMLElement;
+
+		// Selecting "No" on sponsorship unmounts the previously filled conditional field before postScan
+		sponsorshipSelect.addEventListener("change", () => {
+			if (sponsorshipSelect.value === "No") {
+				conditionalBlock.remove();
+			}
+		});
+
+		// Use a low-confidence keyword match so visa_note would have landed in reviewSelectors if not reconciled
+		const dict: DictionaryEntry[] = [
+			{
+				id: "d-visa-note",
+				normalizedLabel: "immigration visa sponsorship note details",
+				keywords: ["visa", "details", "immigration", "sponsorship"],
+				answerValue: "None needed",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			delayRangeMs: [0, 0],
+			applyHighlights: true,
+		});
+
+		const visaOutcome = result.outcomes.find((o) => o.label.includes("Visa Details"));
+		expect(visaOutcome?.status).toBe("skipped");
+		expect(visaOutcome?.source).toBe("none");
+		expect(visaOutcome?.valueApplied).toBeUndefined();
+		expect(visaOutcome?.needsReview).toBeUndefined();
+		expect(visaOutcome?.dictionaryEntryId).toBeUndefined();
+		expect(visaOutcome?.attentionReason).toBeUndefined();
+
+		const firstNameOutcome = result.outcomes.find((o) => o.label.includes("First Name"));
+		const sponsorshipOutcome = result.outcomes.find((o) => o.label.includes("sponsorship"));
+		expect(firstNameOutcome?.status).toBe("filled");
+		expect(sponsorshipOutcome?.status).toBe("filled");
+
+		expect(result.filledCount).toBe(2);
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
+		expect(result.matchedDictionaryEntryIds).not.toContain("d-visa-note");
+		expect(shouldAutoLogApplication(result, true)).toBe(true);
+
+		// Verify highlights only mark mounted filled fields (no review highlight remains)
+		expect(doc.getElementById("first_name")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("filled");
+		expect(doc.getElementById("sponsorship")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("filled");
+		expect(doc.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}="review"]`)).toHaveLength(0);
+		await win.close();
 	});
 });
 
