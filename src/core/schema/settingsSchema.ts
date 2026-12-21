@@ -12,6 +12,19 @@ export const AiProviderIdSchema = z.enum([
 	"anthropic",
 ]);
 
+export const AutofillCategoriesSchema = z.object({
+	contactPersonal: z.boolean().default(true),
+	experienceEducation: z.boolean().default(true),
+	documents: z.boolean().default(true),
+	workAuthEeo: z.boolean().default(true),
+	customQa: z.boolean().default(true),
+});
+
+export type AutofillCategories = z.infer<typeof AutofillCategoriesSchema>;
+export type AutofillCategoryKey = keyof AutofillCategories;
+
+export const DEFAULT_AUTOFILL_CATEGORIES: AutofillCategories = AutofillCategoriesSchema.parse({});
+
 export const ExtensionSettingsSchema = z.object({
 	schemaVersion: z.literal(SCHEMA_VERSION).default(SCHEMA_VERSION),
 	theme: ThemeModeSchema.default("system"),
@@ -22,6 +35,9 @@ export const ExtensionSettingsSchema = z.object({
 	autoLogOnFill: z.boolean().default(true),
 	showOverlay: z.boolean().default(true),
 	autoSaveAnswers: z.boolean().default(false),
+	autofillCategories: AutofillCategoriesSchema.default(() => ({
+		...DEFAULT_AUTOFILL_CATEGORIES,
+	})),
 });
 
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;

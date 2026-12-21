@@ -46,6 +46,7 @@ Barrel re-exports in `index.ts` expose all schemas and types from seven domain m
 - **Extension Settings (`settingsSchema.ts`)**
   - `settingsSchema.ts:ThemeModeSchema` / `ThemeMode`
   - `settingsSchema.ts:AiProviderIdSchema` / `AiProviderId`
+  - `settingsSchema.ts:AutofillCategoriesSchema` / `AutofillCategories` / `AutofillCategoryKey` / `DEFAULT_AUTOFILL_CATEGORIES`
   - `settingsSchema.ts:ExtensionSettingsSchema` / `ExtensionSettings`
 
 ## Invariants

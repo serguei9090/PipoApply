@@ -25,6 +25,7 @@ import {
 	findUnsupportedPdfCharacters,
 } from "../../core/engine";
 import type { DetectedField } from "../../core/schema";
+import { triggerBlobDownload } from "../../core/ui";
 
 const AI_CONFIG_ERROR_RE =
 	/api[\s_-]?key|not configured|configure|provider|unauthorized|401|missing key/i;
@@ -242,8 +243,6 @@ export function CoverLetterCard({
 	const handleDownloadPdfClick = () => {
 		if (!hasDraft) return;
 		setErrorMessage(null);
-		let anchor: HTMLAnchorElement | null = null;
-		let url: string | null = null;
 		try {
 			const fileName = buildCoverLetterFileName(candidateName, company);
 			const pdfBytes = encodeCoverLetterPdfBytes(draft);
@@ -252,27 +251,9 @@ export function CoverLetterCard({
 				pdfBytes.byteOffset + pdfBytes.byteLength,
 			) as ArrayBuffer;
 			const blob = new Blob([buffer], { type: "application/pdf" });
-			url = URL.createObjectURL(blob);
-			anchor = document.createElement("a");
-			anchor.href = url;
-			anchor.download = fileName;
-			document.body.appendChild(anchor);
-			anchor.click();
-			anchor.remove();
-			anchor = null;
-			const revokeUrl = url;
-			url = null;
-			window.setTimeout(() => URL.revokeObjectURL(revokeUrl), 1000);
+			triggerBlobDownload(blob, fileName);
 			onDownloadSuccess?.(fileName);
 		} catch (err) {
-			anchor?.remove();
-			if (url) {
-				try {
-					URL.revokeObjectURL(url);
-				} catch {
-					// Ignore secondary cleanup errors
-				}
-			}
 			setErrorMessage(err instanceof Error ? err.message : "Could not download PDF.");
 		}
 	};

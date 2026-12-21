@@ -589,6 +589,7 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 			},
 		};
 
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
 		const { initContentScript } = await import("@/entrypoints/content");
 		initContentScript();
 
@@ -724,6 +725,7 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 			},
 		};
 
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
 		const { initContentScript } = await import("@/entrypoints/content");
 		initContentScript();
 
@@ -1511,6 +1513,221 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 			expect(alertEl?.textContent).toContain("Blob URL quota exceeded");
 		} finally {
 			URL.createObjectURL = originalCreateObjectURL;
+			await act(async () => {
+				root.unmount();
+			});
+		}
+	});
+
+	it("downloads cover letter PDF via triggerBlobDownload with onDownloadSuccess and deferred URL revocation", async () => {
+		const happyWin = setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const createdBlobs: Blob[] = [];
+		const revokedUrls: string[] = [];
+		const clickedAnchors: Array<{
+			href: string;
+			download: string;
+			isConnectedDuringClick: boolean;
+		}> = [];
+		const scheduledRevocations: Array<{ fn: () => void; delay: number }> = [];
+		const downloadSuccessFiles: string[] = [];
+
+		const origCreateObjectURL = URL.createObjectURL;
+		const origRevokeObjectURL = URL.revokeObjectURL;
+		const origAnchorClick = happyWin.HTMLAnchorElement.prototype.click;
+		const origSetTimeout = globalThis.setTimeout;
+
+		URL.createObjectURL = ((blob: Blob) => {
+			createdBlobs.push(blob);
+			return "blob:cover-letter-success";
+		}) as typeof URL.createObjectURL;
+		URL.revokeObjectURL = ((url: string) => {
+			revokedUrls.push(url);
+		}) as typeof URL.revokeObjectURL;
+		happyWin.HTMLAnchorElement.prototype.click = function () {
+			clickedAnchors.push({
+				href: this.getAttribute("href") ?? "",
+				download: this.download,
+				isConnectedDuringClick: this.isConnected,
+			});
+		};
+		globalThis.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+			if (delay === 1000 && typeof fn === "function") {
+				scheduledRevocations.push({ fn: () => fn(...args), delay });
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}
+			return origSetTimeout(fn, delay, ...args);
+		}) as typeof setTimeout;
+
+		try {
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						company: "Acme Corp",
+						role: "Senior Frontend Engineer",
+						candidateName: "Alex Chen",
+						aiConfigured: true,
+						hasActiveTab: true,
+						defaultExpanded: true,
+						onGenerate: async () => ({
+							ok: true,
+							text: "Dear Hiring Team,\n\nExcited to join Acme Corp.",
+						}),
+						onAttachPdf: async () => ({ ok: true }),
+						onFillTextBox: async () => ({ ok: true }),
+						onOpenAiSettings: () => {},
+						onDownloadSuccess: (fileName) => {
+							downloadSuccessFiles.push(fileName);
+						},
+					}),
+				);
+			});
+
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+			});
+
+			const downloadBtn = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Download PDF",
+			);
+			expect(downloadBtn).toBeDefined();
+
+			await act(async () => {
+				downloadBtn?.click();
+			});
+
+			const expectedFileName = buildCoverLetterFileName("Alex Chen", "Acme Corp");
+			expect(createdBlobs).toHaveLength(1);
+			expect(createdBlobs[0]?.type).toBe("application/pdf");
+			const pdfText = await createdBlobs[0]?.text();
+			expect(pdfText?.startsWith("%PDF-1.4")).toBe(true);
+
+			expect(clickedAnchors).toEqual([
+				{
+					href: "blob:cover-letter-success",
+					download: expectedFileName,
+					isConnectedDuringClick: true,
+				},
+			]);
+			expect(document.body.querySelectorAll("a")).toHaveLength(0);
+			expect(downloadSuccessFiles).toEqual([expectedFileName]);
+			expect(revokedUrls).toEqual([]);
+			expect(scheduledRevocations).toHaveLength(1);
+			expect(scheduledRevocations[0]?.delay).toBe(1000);
+
+			scheduledRevocations[0]?.fn();
+			expect(revokedUrls).toEqual(["blob:cover-letter-success"]);
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+			happyWin.HTMLAnchorElement.prototype.click = origAnchorClick;
+			URL.createObjectURL = origCreateObjectURL;
+			URL.revokeObjectURL = origRevokeObjectURL;
+			await act(async () => {
+				root.unmount();
+			});
+		}
+	});
+
+	it("removes temporary anchor, schedules URL revocation, and reports error alert when anchor.click() throws", async () => {
+		const happyWin = setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const revokedUrls: string[] = [];
+		const scheduledRevocations: Array<{ fn: () => void; delay: number }> = [];
+		const downloadSuccessFiles: string[] = [];
+
+		const origCreateObjectURL = URL.createObjectURL;
+		const origRevokeObjectURL = URL.revokeObjectURL;
+		const origAnchorClick = happyWin.HTMLAnchorElement.prototype.click;
+		const origSetTimeout = globalThis.setTimeout;
+
+		URL.createObjectURL = (() => "blob:cover-letter-error") as typeof URL.createObjectURL;
+		URL.revokeObjectURL = ((url: string) => {
+			revokedUrls.push(url);
+		}) as typeof URL.revokeObjectURL;
+		happyWin.HTMLAnchorElement.prototype.click = () => {
+			throw new Error("Simulated anchor click failure");
+		};
+		globalThis.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+			if (delay === 1000 && typeof fn === "function") {
+				scheduledRevocations.push({ fn: () => fn(...args), delay });
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}
+			return origSetTimeout(fn, delay, ...args);
+		}) as typeof setTimeout;
+
+		try {
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						company: "Acme Corp",
+						role: "Senior Frontend Engineer",
+						candidateName: "Alex Chen",
+						aiConfigured: true,
+						hasActiveTab: true,
+						defaultExpanded: true,
+						onGenerate: async () => ({
+							ok: true,
+							text: "Dear Hiring Team,\n\nExcited to join Acme Corp.",
+						}),
+						onAttachPdf: async () => ({ ok: true }),
+						onFillTextBox: async () => ({ ok: true }),
+						onOpenAiSettings: () => {},
+						onDownloadSuccess: (fileName) => {
+							downloadSuccessFiles.push(fileName);
+						},
+					}),
+				);
+			});
+
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+			});
+
+			const downloadBtn = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Download PDF",
+			);
+			expect(downloadBtn).toBeDefined();
+
+			await act(async () => {
+				downloadBtn?.click();
+			});
+
+			const alertEl = container.querySelector('[role="alert"]');
+			expect(alertEl).not.toBeNull();
+			expect(alertEl?.textContent).toContain("Simulated anchor click failure");
+			expect(document.body.querySelectorAll("a")).toHaveLength(0);
+			expect(downloadSuccessFiles).toEqual([]);
+			expect(revokedUrls).toEqual([]);
+			expect(scheduledRevocations).toHaveLength(1);
+			expect(scheduledRevocations[0]?.delay).toBe(1000);
+
+			scheduledRevocations[0]?.fn();
+			expect(revokedUrls).toEqual(["blob:cover-letter-error"]);
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+			happyWin.HTMLAnchorElement.prototype.click = origAnchorClick;
+			URL.createObjectURL = origCreateObjectURL;
+			URL.revokeObjectURL = origRevokeObjectURL;
 			await act(async () => {
 				root.unmount();
 			});

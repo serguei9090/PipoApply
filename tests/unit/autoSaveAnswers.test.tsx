@@ -10,6 +10,7 @@ import {
 	isAutoSaveEligibleField,
 	isSubmitButtonElement,
 	mentionsCompany,
+	workdayAdapter,
 } from "../../src/core/engine";
 import {
 	PipoMessageSchema,
@@ -869,5 +870,105 @@ describe("autoSaveAnswers setting and ContentOverlayController save toast", () =
 		await act(async () => {
 			controller.unmount();
 		});
+	});
+
+	test("excludes Workday work and education repeater inputs and repeater profile labels from auto-save while keeping standalone custom questions", () => {
+		const env = setupDomGlobals("https://acme.wd5.myworkdayjobs.com/en-US/jobs/apply");
+		activeCleanup = env.cleanup;
+
+		env.doc.body.innerHTML = `
+			<div data-automation-id="workdayApplication">
+				<div data-automation-id="workExperience-1">
+					<label for="workExperience-1--jobTitle">Job Title</label>
+					<input id="workExperience-1--jobTitle" name="workExperience-1--jobTitle" data-automation-id="jobTitle" type="text" value="Staff Engineer" />
+					<label for="workExperience-1--companyName">Company</label>
+					<input id="workExperience-1--companyName" name="workExperience-1--companyName" data-automation-id="companyName" type="text" value="Beta Labs" />
+					<label for="workExperience-1--location">Location</label>
+					<input id="workExperience-1--location" name="workExperience-1--location" data-automation-id="location" type="text" value="New York, NY" />
+					<label for="workExperience-1--roleDescription">Role Description</label>
+					<textarea id="workExperience-1--roleDescription" name="workExperience-1--roleDescription" data-automation-id="roleDescription">Led platform architecture.</textarea>
+					<label for="work-custom-supervisor">Reporting Manager</label>
+					<input id="work-custom-supervisor" name="supervisor" type="text" value="Jane Doe" />
+				</div>
+				<div data-automation-id="education-1">
+					<label for="education-1--school">School</label>
+					<input id="education-1--school" name="education-1--school" data-automation-id="school" type="text" value="MIT" />
+					<label for="education-1--degree">Degree</label>
+					<input id="education-1--degree" name="education-1--degree" data-automation-id="degree" type="text" value="BS Computer Science" />
+					<label for="education-1--fieldOfStudy">Field of Study</label>
+					<input id="education-1--fieldOfStudy" name="education-1--fieldOfStudy" data-automation-id="fieldOfStudy" type="text" value="Computer Science" />
+					<label for="education-1--gpa">GPA</label>
+					<input id="education-1--gpa" name="education-1--gpa" data-automation-id="gpa" type="text" value="3.9" />
+				</div>
+				<div data-automation-id="screeningSection">
+					<label for="q-sponsor">Will you now or in the future require visa sponsorship?</label>
+					<input id="q-sponsor" name="sponsorship" type="text" value="No" />
+					<label for="q-relocate">Are you willing to relocate?</label>
+					<input id="q-relocate" name="relocate" type="text" value="Yes" />
+					<label for="q-role">What interests you in a staff-level engineering role?</label>
+					<input id="q-role" name="roleInterest" type="text" value="High-impact systems" />
+				</div>
+			</div>
+		`;
+
+		const summary = distillDom(env.doc, "https://acme.wd5.myworkdayjobs.com/en-US/jobs/apply");
+		const tracker = createSessionAnswerTracker();
+
+		const repeaterIds = new Set([
+			"workExperience-1--jobTitle",
+			"workExperience-1--companyName",
+			"workExperience-1--location",
+			"workExperience-1--roleDescription",
+			"work-custom-supervisor",
+			"education-1--school",
+			"education-1--degree",
+			"education-1--fieldOfStudy",
+			"education-1--gpa",
+		]);
+		const standaloneIds = new Set(["q-sponsor", "q-relocate", "q-role"]);
+
+		for (const field of summary.fields) {
+			const el = env.doc.getElementById(field.id);
+			if (repeaterIds.has(field.id)) {
+				expect(
+					isAutoSaveEligibleField(field, field.currentValue, {
+						company: "Acme",
+						element: el,
+						adapter: workdayAdapter,
+					}),
+				).toBe(false);
+				// Repeater profile labels (excluding custom-labeled supervisor) are also blocked without adapter
+				if (field.id !== "work-custom-supervisor") {
+					expect(
+						isAutoSaveEligibleField(field, field.currentValue, {
+							company: "Acme",
+							element: el,
+						}),
+					).toBe(false);
+				}
+			} else if (standaloneIds.has(field.id)) {
+				expect(
+					isAutoSaveEligibleField(field, field.currentValue, {
+						company: "Acme",
+						element: el,
+						adapter: workdayAdapter,
+					}),
+				).toBe(true);
+			}
+
+			tracker.recordEdit(field, field.currentValue, {
+				company: "Acme",
+				element: el,
+				adapter: workdayAdapter,
+			});
+		}
+
+		expect(tracker.getTrackedCount()).toBe(3);
+		const drained = tracker.drainEligibleItems(env.doc, "Acme", workdayAdapter);
+		expect(drained.map((item) => [item.label, item.answerValue])).toEqual([
+			["Will you now or in the future require visa sponsorship?", "No"],
+			["Are you willing to relocate?", "Yes"],
+			["What interests you in a staff-level engineering role?", "High-impact systems"],
+		]);
 	});
 });

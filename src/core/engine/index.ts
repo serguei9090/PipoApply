@@ -171,6 +171,7 @@ export {
 	fillCheckboxControl,
 	fillForm,
 	formatDateForField,
+	getCanonicalFieldCategory,
 	type ParsedProfileDate,
 	parseBooleanString,
 	parseExplicitBoolean,
