@@ -416,9 +416,9 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 		expect(items.length).toBe(2);
 
 		const bioItem = items.find((li) => li.textContent?.includes("Short bio"));
-		expect(bioItem?.textContent).toContain("Needs review");
+		expect(bioItem?.textContent).toContain("Truncated");
 		expect(bioItem?.textContent).toContain(
-			"Filled: Staff engineer building... (trimmed to max length)",
+			"Filled: Staff engineer building... (Truncated to max length)",
 		);
 		expect(bioItem?.textContent).not.toContain("100% match");
 
@@ -486,8 +486,11 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 
 		// Standard optional field flagged needsManual must pass isCustomAssistantField
 		expect(isCustomAssistantField(fields[2] as DetectedField)).toBe(true);
-		// Attention summary count stays scoped to uncertain + missing required (1 here)
-		expect(getAttentionSummary(fields).attentionCount).toBe(1);
+		// Attention summary counts all 3 needsManual fields (1 required + 2 optional) once each
+		const attention = getAttentionSummary(fields);
+		expect(attention.attentionCount).toBe(3);
+		expect(attention.manualFailureFields).toHaveLength(3);
+		expect(attention.missingRequiredFields).toHaveLength(0);
 
 		const focusedIds: string[] = [];
 
@@ -496,6 +499,18 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 				<FieldAssistantCard
 					fields={fields}
 					company="Acme"
+					dictionaryEntries={[
+						{
+							id: "dict-portfolio",
+							normalizedLabel: "portfolio note",
+							answerValue: "My saved portfolio note",
+							keywords: ["portfolio", "note"],
+							fieldType: "text",
+							usageCount: 1,
+							createdAt: "2026-01-01T00:00:00.000Z",
+							updatedAt: "2026-01-01T00:00:00.000Z",
+						},
+					]}
 					onFocusField={(f) => focusedIds.push(f.fieldId)}
 					onConfirmField={() => {}}
 					onAskPipo={async () => ({ ok: true })}
@@ -505,7 +520,7 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 			);
 		});
 
-		expect(container.textContent).toContain("Needs Attention (1)");
+		expect(container.textContent).toContain("Needs Attention (3)");
 		// All 4 fields stay in primaryFields (none demoted to secondary)
 		expect(container.textContent).not.toContain("Show filled & optional EEO");
 
@@ -514,8 +529,8 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 
 		// 1) Required reverted field sorts first (missingRequired)
 		expect(items[0]?.textContent).toContain("Why do you want to join Acme?");
-		expect(items[0]?.textContent).toContain("Manual entry");
-		expect(items[0]?.textContent).toContain("Page reverted the filled value — enter it manually.");
+		expect(items[0]?.textContent).toContain("Check value");
+		expect(items[0]?.textContent).toContain("Value did not stick — enter manually on page");
 		expect(items[0]?.textContent).toContain("Jump to field");
 		expect(items[0]?.textContent).not.toContain("+ Save");
 		expect(items[0]?.textContent).not.toContain("Update");
@@ -529,18 +544,15 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 
 		const phoneItem = items.find((li) => li.textContent?.includes("Phone"));
 		expect(phoneItem?.textContent).toContain("Manual entry");
-		expect(phoneItem?.textContent).toContain(
-			"Could not autofill this control — enter it manually.",
-		);
+		expect(phoneItem?.textContent).toContain("Needs manual entry — enter manually on page");
 		expect(phoneItem?.textContent).toContain("Jump to field");
 		expect(phoneItem?.textContent).not.toContain("+ Save");
+		expect(phoneItem?.textContent).not.toContain("Update");
 
-		// Fallback explanation when attentionReason is omitted, and no green Filled or Save button
+		// Fallback explanation when attentionReason is omitted, and no green Filled or Save/Update button even when in dictionary
 		const portfolioItem = items.find((li) => li.textContent?.includes("Portfolio note"));
 		expect(portfolioItem?.textContent).toContain("Manual entry");
-		expect(portfolioItem?.textContent).toContain(
-			"Could not autofill this control — enter it manually.",
-		);
+		expect(portfolioItem?.textContent).toContain("Needs manual entry — enter manually on page");
 		expect(portfolioItem?.textContent).toContain("Jump to field");
 		expect(portfolioItem?.textContent).not.toContain("Filled");
 		expect(portfolioItem?.textContent).not.toContain("+ Save");
@@ -627,6 +639,152 @@ describe("ContentOverlayController unified count and dismissal persistence", () 
 		expect(overlay.getState().visible).toBe(false);
 		expect(overlay.getState().attentionCount).toBe(2);
 
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("displays truncation counts alongside attention counts and supports trusted inline Confirm for reviewable fields", async () => {
+		const { win, cleanup } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
+
+		const confirmedIds: string[] = [];
+		const jumpedIds: string[] = [];
+
+		let capturedShadow: ShadowRoot | null = null;
+		const origAttachShadow = win.HTMLElement.prototype.attachShadow;
+		win.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+			const shadow = origAttachShadow.call(this, init);
+			capturedShadow = shadow as unknown as ShadowRoot;
+			return shadow;
+		};
+
+		const overlay = new ContentOverlayController({
+			onJumpToField: (field) => {
+				jumpedIds.push(field.fieldId);
+			},
+			onConfirmField: (field) => {
+				confirmedIds.push(field.fieldId);
+			},
+		});
+
+		const truncatedField = DetectedFieldSchema.parse({
+			fieldId: "f-linkedin",
+			label: "LinkedIn Profile Summary",
+			kind: "textarea",
+			required: false,
+			filled: true,
+			currentValue: "Senior frontend engineer...",
+			fillSource: "profile",
+			needsReview: true,
+			reviewStatus: "pending",
+			attentionReason: "truncated",
+			selector: "#linkedin-summary",
+		});
+		const aiField = DetectedFieldSchema.parse({
+			fieldId: "f-why",
+			label: "Why do you want to work here?",
+			kind: "textarea",
+			required: false,
+			filled: true,
+			currentValue: "I admire your systems...",
+			fillSource: "ai",
+			needsReview: true,
+			reviewStatus: "pending",
+			attentionReason: "uncertain",
+			selector: "#why",
+		});
+		const optionalManualField = DetectedFieldSchema.parse({
+			fieldId: "f-auth",
+			label: "Work Authorization (Optional)",
+			kind: "select",
+			required: false,
+			filled: true,
+			currentValue: "Select authorization status...",
+			needsManual: true,
+			attentionReason: "value_mismatch",
+			selector: "#auth",
+		});
+
+		await act(async () => {
+			overlay.updateFillStatus(12, 15, [], [truncatedField, aiField], {
+				truncatedCount: 1,
+				manualFailureFields: [optionalManualField],
+			});
+		});
+
+		expect(overlay.getState().attentionCount).toBe(3);
+		expect(overlay.getState().truncatedCount).toBe(1);
+		const shadow = capturedShadow as ShadowRoot | null;
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		const shadowText = () => shadow.textContent ?? "";
+		expect(shadowText()).toContain("PipoApply: 12/15 filled (3 need attention · 1 truncated)");
+		const liveRegion = shadow.querySelector('[role="status"]');
+		expect(liveRegion?.textContent).toBe(
+			"PipoApply: 12/15 filled (3 need attention · 1 truncated)",
+		);
+
+		// Trusted click on pill toggle expands the overlay to show the active flagged field card
+		const toggleBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		const trustedClick = () => {
+			const ev = new win.MouseEvent("click", { bubbles: true, cancelable: true });
+			Object.defineProperty(ev, "isTrusted", { value: true });
+			return ev as unknown as Event;
+		};
+		await act(async () => {
+			toggleBtn?.dispatchEvent(trustedClick());
+		});
+
+		const card = shadow.querySelector('[data-testid="pipo-attention-card"]');
+		expect(card).not.toBeNull();
+		expect(card?.textContent).toContain("LinkedIn Profile Summary");
+		expect(card?.textContent).toContain("Truncated to max length");
+		expect(card?.textContent).toContain("Confirm");
+		expect(card?.textContent).toContain("Review Next");
+
+		// Untrusted click on Confirm must be ignored
+		const findBtn = (label: string) =>
+			Array.from(shadow.querySelectorAll<HTMLButtonElement>("button")).find(
+				(b) => b.textContent?.trim() === label,
+			);
+		await act(async () => {
+			findBtn("Confirm")?.dispatchEvent(
+				new win.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event,
+			);
+		});
+		expect(confirmedIds).toHaveLength(0);
+
+		// Trusted click on Confirm confirms the truncated field
+		await act(async () => {
+			findBtn("Confirm")?.dispatchEvent(trustedClick());
+		});
+		expect(confirmedIds).toEqual(["f-linkedin"]);
+
+		// Simulate state update after confirmation (2 remaining: AI draft + optional manual failure)
+		await act(async () => {
+			overlay.updateFillStatus(12, 15, [], [aiField], {
+				truncatedCount: 0,
+				manualFailureFields: [optionalManualField],
+			});
+		});
+		expect(shadowText()).toContain("PipoApply: 12/15 filled (2 need attention)");
+		expect(shadowText()).not.toContain("truncated");
+		expect(card?.textContent).toContain("Why do you want to work here?");
+		expect(card?.textContent).toContain("AI draft");
+
+		// Trusted click on Review Next advances to the optional manual failure field (no Confirm button)
+		await act(async () => {
+			findBtn("Review Next")?.dispatchEvent(trustedClick());
+		});
+		expect(jumpedIds).toContain("f-auth");
+		expect(card?.textContent).toContain("Work Authorization (Optional)");
+		expect(card?.textContent).toContain("Value did not stick");
+		expect(findBtn("Confirm")).toBeUndefined();
+
+		win.HTMLElement.prototype.attachShadow = origAttachShadow;
 		await act(async () => {
 			overlay.unmount();
 		});

@@ -11,6 +11,7 @@ import {
 	Paperclip,
 	RefreshCw,
 	Sparkles,
+	TriangleAlert,
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -21,6 +22,7 @@ import {
 	buildCoverLetterFileName,
 	buildCoverLetterPdfPayload,
 	encodeCoverLetterPdfBytes,
+	findUnsupportedPdfCharacters,
 } from "../../core/engine";
 import type { DetectedField } from "../../core/schema";
 import { triggerBlobDownload } from "../../core/ui";
@@ -100,6 +102,7 @@ export function CoverLetterCard({
 	const [copied, setCopied] = useState(false);
 	const [needsAiConfig, setNeedsAiConfig] = useState(false);
 	const [errorMessage, setErrorMessage] = useState<string | null>(null);
+	const [dismissedPdfWarningKey, setDismissedPdfWarningKey] = useState<string | null>(null);
 	const copyTimerRef = useRef<number | null>(null);
 
 	useEffect(() => {
@@ -125,6 +128,19 @@ export function CoverLetterCard({
 	const wordCount = useMemo(() => countCoverLetterWords(draft), [draft]);
 	const hasDraft = draft.trim().length > 0;
 	const showConfigureAi = !aiConfigured || needsAiConfig;
+	const unsupportedPdfChars = useMemo(
+		() => (hasDraft ? findUnsupportedPdfCharacters(draft) : []),
+		[draft, hasDraft],
+	);
+	const unsupportedPdfKey = unsupportedPdfChars.join("");
+	const showPdfCharWarning =
+		unsupportedPdfChars.length > 0 && dismissedPdfWarningKey !== unsupportedPdfKey;
+
+	useEffect(() => {
+		if (unsupportedPdfChars.length === 0 && dismissedPdfWarningKey !== null) {
+			setDismissedPdfWarningKey(null);
+		}
+	}, [unsupportedPdfChars.length, dismissedPdfWarningKey]);
 
 	const handleGenerateClick = async () => {
 		if (!aiConfigured) {
@@ -226,15 +242,20 @@ export function CoverLetterCard({
 
 	const handleDownloadPdfClick = () => {
 		if (!hasDraft) return;
-		const fileName = buildCoverLetterFileName(candidateName, company);
-		const pdfBytes = encodeCoverLetterPdfBytes(draft);
-		const buffer = pdfBytes.buffer.slice(
-			pdfBytes.byteOffset,
-			pdfBytes.byteOffset + pdfBytes.byteLength,
-		) as ArrayBuffer;
-		const blob = new Blob([buffer], { type: "application/pdf" });
-		triggerBlobDownload(blob, fileName);
-		onDownloadSuccess?.(fileName);
+		setErrorMessage(null);
+		try {
+			const fileName = buildCoverLetterFileName(candidateName, company);
+			const pdfBytes = encodeCoverLetterPdfBytes(draft);
+			const buffer = pdfBytes.buffer.slice(
+				pdfBytes.byteOffset,
+				pdfBytes.byteOffset + pdfBytes.byteLength,
+			) as ArrayBuffer;
+			const blob = new Blob([buffer], { type: "application/pdf" });
+			triggerBlobDownload(blob, fileName);
+			onDownloadSuccess?.(fileName);
+		} catch (err) {
+			setErrorMessage(err instanceof Error ? err.message : "Could not download PDF.");
+		}
 	};
 
 	const targetContextLabel = [role, company].filter(Boolean).join(" at ");
@@ -467,6 +488,37 @@ export function CoverLetterCard({
 								}}
 								className="w-full resize-y rounded-[var(--radius-sm)] border border-border-strong bg-surface p-2.5 text-xs leading-relaxed text-ink focus:border-brand focus:outline-none focus:ring-2 focus:ring-[var(--color-focus-ring)]/20"
 							/>
+
+							{/* Dismissible pre-flight warning when draft contains non-WinAnsi characters */}
+							{showPdfCharWarning ? (
+								<output
+									data-testid="cover-letter-pdf-warning"
+									className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-2.5 py-2 text-[11px] text-[var(--color-warning)]"
+								>
+									<div className="flex min-w-0 flex-1 items-start gap-1.5">
+										<TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+										<span className="min-w-0 leading-relaxed">
+											PDF export cannot render{" "}
+											<span className="font-mono font-semibold">
+												{unsupportedPdfChars.slice(0, 8).join(" ")}
+												{unsupportedPdfChars.length > 8
+													? ` (+${unsupportedPdfChars.length - 8} more)`
+													: ""}
+											</span>{" "}
+											and will replace them with &quot;?&quot;. Edit the draft or use Fill Text Box
+											or Copy instead.
+										</span>
+									</div>
+									<button
+										type="button"
+										aria-label="Dismiss PDF character warning"
+										onClick={() => setDismissedPdfWarningKey(unsupportedPdfKey)}
+										className="shrink-0 rounded p-0.5 text-[var(--color-warning)] hover:bg-[var(--color-warning)]/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus-ring)]"
+									>
+										<X className="h-3.5 w-3.5" aria-hidden="true" />
+									</button>
+								</output>
+							) : null}
 
 							{/* Context-aware primary delivery actions */}
 							{hasFileField && hasTextField ? (

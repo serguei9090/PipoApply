@@ -17,10 +17,12 @@ export {
 	type FieldReviewMetadata,
 	REVIEW_CONFIDENCE_THRESHOLD,
 	applyFieldMetadata,
+	formatAttentionReason,
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isFieldNeedingAttention,
 	isFieldNeedingReview,
+	isManualFailureField,
 	isMissingRequiredField,
 	isUncertainMatch,
 } from "./attention";
@@ -156,6 +158,8 @@ export {
 	buildCoverLetterFileName,
 	buildCoverLetterPdfPayload,
 	encodeCoverLetterPdfBytes,
+	findUnsupportedPdfCharacters,
+	measureHelveticaTextWidthPt,
 } from "./coverLetterPdf";
 export {
 	type CheckboxFillResult,

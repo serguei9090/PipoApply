@@ -49,15 +49,6 @@ function setInputValue(happyWindow: Window, input: HTMLInputElement, value: stri
 	input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function setSelectValue(happyWindow: Window, select: HTMLSelectElement, value: string): void {
-	const setter = Object.getOwnPropertyDescriptor(
-		happyWindow.HTMLSelectElement.prototype,
-		"value",
-	)?.set;
-	setter?.call(select, value);
-	select.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
 describe("AiProvidersView async guards, timer cancellation, debounced writes, and DashboardApp reload ordering", () => {
 	let happyWindow: Window;
 	let container: HTMLDivElement;
@@ -400,7 +391,7 @@ describe("AiProvidersView async guards, timer cancellation, debounced writes, an
 		expect(persistedSnapshots[3]?.apiKeys.anthropic).toBe("sk-ant-unmount");
 	});
 
-	it("persists Select model changes immediately and syncs external settings updates when idle", async () => {
+	it("persists Combobox model changes immediately and syncs external settings updates when idle", async () => {
 		const persistedSnapshots: ExtensionSettings[] = [];
 		localStore.setSettings = async (next: ExtensionSettings) => {
 			persistedSnapshots.push(next);
@@ -435,7 +426,7 @@ describe("AiProvidersView async guards, timer cancellation, debounced writes, an
 			root?.render(<Harness />);
 		});
 
-		// Trigger test to populate fetchedModels so <Select> renders
+		// Trigger test to populate fetchedModels so <Combobox> renders
 		const testBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
 			b.textContent?.includes("Test & Refresh Models"),
 		);
@@ -444,12 +435,21 @@ describe("AiProvidersView async guards, timer cancellation, debounced writes, an
 		});
 		await flushMicrotasks();
 
-		const selectEl = container.querySelector<HTMLSelectElement>("select");
-		expect(selectEl).not.toBeNull();
+		const comboboxTrigger = container.querySelector<HTMLButtonElement>(
+			'button[aria-haspopup="listbox"]',
+		);
+		expect(comboboxTrigger).not.toBeNull();
 
-		// Changing <Select> saves immediately without debounce
+		// Selecting an option in <Combobox> saves immediately without debounce
 		await act(async () => {
-			if (selectEl) setSelectValue(happyWindow, selectEl, "mistral");
+			comboboxTrigger?.click();
+		});
+		const mistralOption = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+		).find((opt) => opt.textContent?.trim() === "mistral");
+		expect(mistralOption).toBeDefined();
+		await act(async () => {
+			mistralOption?.click();
 		});
 		await flushMicrotasks();
 		expect(persistedSnapshots.length).toBe(1);

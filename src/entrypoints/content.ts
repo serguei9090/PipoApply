@@ -22,6 +22,7 @@ import {
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isComboboxElement,
+	isMissingRequiredField,
 	isSubmitButtonElement,
 	queryDeepSelector,
 	queryDeepSelectorAll,
@@ -332,6 +333,8 @@ export function initContentScript(): void {
 				hasCaptcha: effectiveSummary.hasCaptcha,
 				hasLoginWall: effectiveSummary.hasLoginWall,
 				gateSeverity: effectiveSummary.gateSeverity,
+				truncatedCount: attention.truncatedCount,
+				manualFailureFields: attention.manualFailureFields,
 			},
 		);
 	};
@@ -608,10 +611,89 @@ export function initContentScript(): void {
 		};
 	};
 
+	const confirmFieldReview = (params: {
+		fieldId: string;
+		selector?: string;
+		frameId?: number;
+		tabId?: number;
+	}): FrameScanSummary => {
+		if (typeof params.frameId === "number") {
+			currentFrameId = params.frameId;
+		}
+		if (lastScannedFields.length === 0) {
+			buildEnrichedScan(currentFrameId);
+		}
+		const targetField = lastScannedFields.find(
+			(f) => f.fieldId === params.fieldId || (params.selector && f.selector === params.selector),
+		);
+		const key =
+			params.selector || (targetField ? getFieldMetadataKey(targetField) : params.fieldId);
+		const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(params.fieldId);
+		const wasManualFailure = Boolean(existing?.needsManual || targetField?.needsManual);
+		const confirmedSource = existing?.fillSource ?? targetField?.fillSource ?? "dictionary";
+		fieldMetadataByKey.set(key, {
+			fillSource: confirmedSource,
+			matchTier: existing?.matchTier ?? targetField?.matchTier ?? null,
+			matchConfidence: existing?.matchConfidence ?? targetField?.matchConfidence ?? null,
+			needsReview: false,
+			reviewStatus: "confirmed",
+			valueApplied: existing?.valueApplied ?? targetField?.currentValue,
+			needsManual: false,
+			attentionReason: undefined,
+		});
+		if (params.fieldId && params.fieldId !== key) {
+			fieldMetadataByKey.delete(params.fieldId);
+		}
+		const selectorToClear = params.selector || targetField?.selector;
+		let targetEl: Element | null = null;
+		if (selectorToClear) {
+			try {
+				targetEl = queryDeepSelector(document, selectorToClear);
+			} catch {
+				targetEl = null;
+			}
+		}
+		if (targetEl) {
+			clearFieldHighlightForElement(targetEl);
+		}
+		if (targetField && confirmedSource === "ai" && !wasManualFailure) {
+			const liveValue = readLiveValueForField(targetField, targetEl);
+			sessionAnswerTracker.recordEdit(targetField, liveValue, {
+				company: lastKnownCompany,
+				element: targetEl,
+				adapter: getActiveAdapter(),
+			});
+		}
+		const summary = buildEnrichedScan(currentFrameId);
+		syncOverlayFromSummary(summary);
+		const scanMsg: ScanResultMessage = {
+			type: "SCAN_RESULT",
+			...(typeof params.tabId === "number" ? { tabId: params.tabId } : {}),
+			summary,
+			canUndo: lastFillSnapshots.length > 0,
+			undoableFieldCount: lastFillSnapshots.length,
+		};
+		try {
+			void chrome.runtime.sendMessage(scanMsg).catch(() => {
+				// Ignore if background / side panel is not listening.
+			});
+		} catch {
+			// Ignore if extension context was invalidated.
+		}
+		return summary;
+	};
+
 	const overlay = new ContentOverlayController({
 		onJumpToField: (field) => {
 			focusElementBySelector(field.selector);
 			overlay.setFocusedTextField(isTextLikeField(field) ? field : null);
+		},
+		onConfirmField: (field) => {
+			confirmFieldReview({
+				fieldId: field.fieldId,
+				selector: field.selector,
+				frameId: currentFrameId,
+			});
 		},
 		onSelectVariant: async (variantId) => {
 			const nextId = variantId || null;
@@ -1114,7 +1196,7 @@ export function initContentScript(): void {
 			}
 
 			if (!message.ignoreGate && (preScan.hasCaptcha || preScan.hasLoginWall)) {
-				const attention = getAttentionSummary(preScan.fields);
+				const requiredMissing = preScan.fields.filter(isMissingRequiredField);
 				completedPostScan = preScan;
 				syncOverlayFromSummary(preScan);
 				stepContinuation.pause();
@@ -1125,7 +1207,7 @@ export function initContentScript(): void {
 					frameId,
 					filledCount: 0,
 					totalCount: preScan.fieldCount,
-					missingFields: attention.missingRequiredFields,
+					missingFields: requiredMissing,
 					outcomes: [],
 					summary: preScan,
 					truncatedFields: [],
@@ -1307,7 +1389,7 @@ export function initContentScript(): void {
 
 			const postScan = enrichScanSummary(rawPostScan);
 			completedPostScan = postScan;
-			const attention = getAttentionSummary(postScan.fields);
+			const requiredMissingFields = postScan.fields.filter(isMissingRequiredField);
 			syncOverlayFromSummary(postScan);
 
 			if (shouldAutoLogApplication(result, settings.autoLogOnFill)) {
@@ -1367,7 +1449,7 @@ export function initContentScript(): void {
 					if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
 				}
 			}
-			const missingFieldsForComplete = attention.missingRequiredFields.filter(
+			const missingFieldsForComplete = requiredMissingFields.filter(
 				(field) =>
 					!skippedByCategoryKeys.has(field.fieldId) &&
 					(!field.selector || !skippedByCategoryKeys.has(field.selector)),
@@ -1751,71 +1833,12 @@ export function initContentScript(): void {
 			}
 			case "CONFIRM_FIELD_REVIEW": {
 				const confirmMsg = message as ConfirmFieldReviewMessage;
-				if (typeof confirmMsg.frameId === "number") {
-					currentFrameId = confirmMsg.frameId;
-				}
-				if (lastScannedFields.length === 0) {
-					buildEnrichedScan(currentFrameId);
-				}
-				const targetField = lastScannedFields.find(
-					(f) =>
-						f.fieldId === confirmMsg.fieldId ||
-						(confirmMsg.selector && f.selector === confirmMsg.selector),
-				);
-				const key =
-					confirmMsg.selector ||
-					(targetField ? getFieldMetadataKey(targetField) : confirmMsg.fieldId);
-				const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(confirmMsg.fieldId);
-				const confirmedSource = existing?.fillSource ?? targetField?.fillSource ?? "dictionary";
-				fieldMetadataByKey.set(key, {
-					fillSource: confirmedSource,
-					matchTier: existing?.matchTier ?? targetField?.matchTier ?? null,
-					matchConfidence: existing?.matchConfidence ?? targetField?.matchConfidence ?? null,
-					needsReview: false,
-					reviewStatus: "confirmed",
-					valueApplied: existing?.valueApplied ?? targetField?.currentValue,
-					needsManual: false,
-					attentionReason: undefined,
+				const summary = confirmFieldReview({
+					fieldId: confirmMsg.fieldId,
+					selector: confirmMsg.selector,
+					frameId: confirmMsg.frameId,
+					tabId: confirmMsg.tabId,
 				});
-				if (confirmMsg.fieldId && confirmMsg.fieldId !== key) {
-					fieldMetadataByKey.delete(confirmMsg.fieldId);
-				}
-				const selectorToClear = confirmMsg.selector || targetField?.selector;
-				let targetEl: Element | null = null;
-				if (selectorToClear) {
-					try {
-						targetEl = queryDeepSelector(document, selectorToClear);
-					} catch {
-						targetEl = null;
-					}
-				}
-				if (targetEl) {
-					clearFieldHighlightForElement(targetEl);
-				}
-				if (targetField && confirmedSource === "ai") {
-					const liveValue = readLiveValueForField(targetField, targetEl);
-					sessionAnswerTracker.recordEdit(targetField, liveValue, {
-						company: lastKnownCompany,
-						element: targetEl,
-						adapter: getActiveAdapter(),
-					});
-				}
-				const summary = buildEnrichedScan(currentFrameId);
-				syncOverlayFromSummary(summary);
-				const scanMsg: ScanResultMessage = {
-					type: "SCAN_RESULT",
-					...(typeof confirmMsg.tabId === "number" ? { tabId: confirmMsg.tabId } : {}),
-					summary,
-					canUndo: lastFillSnapshots.length > 0,
-					undoableFieldCount: lastFillSnapshots.length,
-				};
-				try {
-					void chrome.runtime.sendMessage(scanMsg).catch(() => {
-						// Ignore if background / side panel is not listening.
-					});
-				} catch {
-					// Ignore if extension context was invalidated.
-				}
 				sendResponse({ ok: true, summary });
 				return false;
 			}
