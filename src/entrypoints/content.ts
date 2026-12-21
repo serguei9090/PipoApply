@@ -14,6 +14,7 @@ import {
 	deriveFallbackCompanyName,
 	detectCaptchaOrLoginWall,
 	distillDom,
+	fillCheckboxControl,
 	fillCombobox,
 	fillForm,
 	findElementByIdInRoot,
@@ -30,7 +31,6 @@ import {
 	scoreResumeAgainstJd,
 	selectBestOption,
 	selectRadioOption,
-	setCheckboxOption,
 	setFieldHighlight,
 	setNativeValue,
 	shouldAutoLogApplication,
@@ -189,38 +189,8 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 			return Boolean(selectRadioOption(document, group.getAttribute("name") ?? "", value, group));
 		}
 	}
-	if (role === "checkbox") {
-		const target = value.trim().toLowerCase();
-		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
-			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
-			const isChecked = el.getAttribute("aria-checked") === "true";
-			if (isChecked !== shouldCheck) {
-				el.click();
-			}
-			return (el.getAttribute("aria-checked") === "true") === shouldCheck;
-		}
-		return false;
-	}
-	if (el instanceof HTMLInputElement && el.type === "checkbox") {
-		const target = value.trim().toLowerCase();
-		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
-			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
-			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
-			if (yesnoGroup) {
-				const btn =
-					yesnoGroup.querySelector<HTMLElement>(
-						`button[data-option="${shouldCheck ? "yes" : "no"}"]`,
-					) ??
-					Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
-						(b) => (b.textContent ?? "").trim().toLowerCase() === (shouldCheck ? "yes" : "no"),
-					);
-				if (btn) {
-					btn.click();
-					return btn.getAttribute("aria-pressed") === "true" || el.checked === shouldCheck;
-				}
-			}
-		}
-		return setCheckboxOption(el, value, { doc: document, matchLabelOrValue: true });
+	if (role === "checkbox" || (el instanceof HTMLInputElement && el.type === "checkbox")) {
+		return fillCheckboxControl(el, value, { doc: document, matchLabelOrValue: true }).verified;
 	}
 	if (el instanceof HTMLInputElement && el.type === "radio") {
 		return selectRadioOption(document, el.name, value, el) !== null;

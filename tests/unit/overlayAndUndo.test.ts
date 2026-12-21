@@ -8,8 +8,10 @@ import {
 	FIELD_HIGHLIGHT_STYLE_ID,
 	clearFieldHighlightForElement,
 	clearFieldHighlights,
+	fillCheckboxControl,
 	fillForm,
 	parseBooleanString,
+	parseExplicitBoolean,
 	sanitizeNumericValue,
 	selectBestOption,
 	selectRadioOption,
@@ -1311,7 +1313,7 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 });
 
 describe("shared humanFiller control helpers", () => {
-	test("parseBooleanString and sanitizeNumericValue handle expected edge cases", () => {
+	test("parseBooleanString, parseExplicitBoolean, and sanitizeNumericValue handle expected edge cases", () => {
 		expect(parseBooleanString("true")).toBe(true);
 		expect(parseBooleanString(" YES ")).toBe(true);
 		expect(parseBooleanString("agree")).toBe(true);
@@ -1319,13 +1321,25 @@ describe("shared humanFiller control helpers", () => {
 		expect(parseBooleanString("no")).toBe(false);
 		expect(parseBooleanString("custom label")).toBe(false);
 
+		expect(parseExplicitBoolean("true")).toBe(true);
+		expect(parseExplicitBoolean(" YES ")).toBe(true);
+		expect(parseExplicitBoolean("1")).toBe(true);
+		expect(parseExplicitBoolean("checked")).toBe(true);
+		expect(parseExplicitBoolean("agree")).toBe(true);
+		expect(parseExplicitBoolean("false")).toBe(false);
+		expect(parseExplicitBoolean(" No ")).toBe(false);
+		expect(parseExplicitBoolean("0")).toBe(false);
+		expect(parseExplicitBoolean("Remote")).toBeNull();
+		expect(parseExplicitBoolean("custom label")).toBeNull();
+		expect(parseExplicitBoolean("")).toBeNull();
+
 		expect(sanitizeNumericValue("$150,000")).toBe("150000");
 		expect(sanitizeNumericValue("EUR 95,500")).toBe("95500");
 		expect(sanitizeNumericValue("120,000 CAD")).toBe("120000");
 		expect(sanitizeNumericValue("not-a-number")).toBe("not-a-number");
 	});
 
-	test("selectBestOption, selectRadioOption, and setCheckboxOption support fallbacks and preserve fillForm defaults", () => {
+	test("selectBestOption, selectRadioOption, setCheckboxOption, and fillCheckboxControl unify checkbox resolution", () => {
 		const { document } = createFormDoc(`
 			<form>
 				<select id="sel">
@@ -1336,6 +1350,13 @@ describe("shared humanFiller control helpers", () => {
 				<input id="r_unnamed" type="radio" value="solo" />
 				<label for="cb_ctrl">Receive Alerts</label>
 				<input id="cb_ctrl" type="checkbox" value="alerts" />
+				<div id="aria_remote" role="checkbox" aria-checked="false" aria-label="Remote"></div>
+				<div class="ashby-application-form-input-yesno">
+					<label for="ashby_cb">Relocation</label>
+					<input id="ashby_cb" type="checkbox" />
+					<button type="button" data-option="yes" aria-pressed="false">Yes</button>
+					<button type="button" data-option="no" aria-pressed="false">No</button>
+				</div>
 			</form>
 		`);
 
@@ -1354,13 +1375,100 @@ describe("shared humanFiller control helpers", () => {
 
 		const cb = document.getElementById("cb_ctrl") as HTMLInputElement;
 		cb.addEventListener("click", (e) => e.preventDefault());
-		// Label-matched check with click prevented uses setCheckboxValue fallback
-		expect(
-			setCheckboxOption(cb, "Receive Alerts", { doc: document, matchLabelOrValue: true }),
-		).toBe(true);
+		// Label-matched check by default (matchLabelOrValue defaults to true) uses setCheckboxValue fallback
+		expect(setCheckboxOption(cb, "Receive Alerts", { doc: document })).toBe(true);
 		expect(cb.checked).toBe(true);
-		// Default fillForm mode treats non-boolean strings as false (unchecks)
-		expect(setCheckboxOption(cb, "Receive Alerts")).toBe(true);
+		// Unmatched non-boolean string returns false and preserves pre-checked state
+		expect(setCheckboxOption(cb, "Unrelated Option", { doc: document })).toBe(false);
+		expect(cb.checked).toBe(true);
+		// Partial substring does not match (cb.value is "alerts", label is "Receive Alerts")
+		expect(setCheckboxOption(cb, "Receive", { doc: document })).toBe(false);
+		expect(cb.checked).toBe(true);
+		// Opting out of label matching returns false without unchecking
+		expect(
+			setCheckboxOption(cb, "Receive Alerts", { doc: document, matchLabelOrValue: false }),
+		).toBe(false);
+		expect(cb.checked).toBe(true);
+		// Explicit false unchecks the box
+		expect(setCheckboxOption(cb, "no", { doc: document })).toBe(true);
 		expect(cb.checked).toBe(false);
+		// Default mode without explicit options still checks label-matched input
+		expect(setCheckboxOption(cb, "Receive Alerts")).toBe(true);
+		expect(cb.checked).toBe(true);
+
+		// ARIA role="checkbox" supports label match, rejects unmatched without clicking, and handles explicit booleans
+		const ariaRemote = document.getElementById("aria_remote") as HTMLElement;
+		let ariaClicks = 0;
+		ariaRemote.addEventListener("click", () => {
+			ariaClicks += 1;
+			ariaRemote.setAttribute(
+				"aria-checked",
+				ariaRemote.getAttribute("aria-checked") === "true" ? "false" : "true",
+			);
+		});
+		expect(fillCheckboxControl(ariaRemote, "Hybrid", { doc: document })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
+		expect(ariaClicks).toBe(0);
+		expect(ariaRemote.getAttribute("aria-checked")).toBe("false");
+
+		expect(fillCheckboxControl(ariaRemote, "Remote", { doc: document })).toEqual({
+			verified: true,
+			resolvedIntent: true,
+			isYesNoGroup: false,
+		});
+		expect(ariaRemote.getAttribute("aria-checked")).toBe("true");
+
+		// Unmatched non-boolean preserves pre-checked ARIA checkbox
+		const clicksBeforeUnmatched = ariaClicks;
+		expect(fillCheckboxControl(ariaRemote, "On-site", { doc: document })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
+		expect(ariaClicks).toBe(clicksBeforeUnmatched);
+		expect(ariaRemote.getAttribute("aria-checked")).toBe("true");
+
+		// Explicit false unchecks ARIA checkbox
+		expect(fillCheckboxControl(ariaRemote, "false", { doc: document })).toEqual({
+			verified: true,
+			resolvedIntent: false,
+			isYesNoGroup: false,
+		});
+		expect(ariaRemote.getAttribute("aria-checked")).toBe("false");
+
+		// Ashby yes/no group accepts only explicit booleans and never clicks on non-boolean text
+		const ashbyCb = document.getElementById("ashby_cb") as HTMLInputElement;
+		const ashbyYesBtn = document.querySelector<HTMLElement>(
+			'button[data-option="yes"]',
+		) as HTMLElement;
+		const ashbyNoBtn = document.querySelector<HTMLElement>(
+			'button[data-option="no"]',
+		) as HTMLElement;
+		let ashbyClicks = 0;
+		for (const btn of [ashbyYesBtn, ashbyNoBtn]) {
+			btn.addEventListener("click", () => {
+				ashbyClicks += 1;
+				ashbyYesBtn.setAttribute("aria-pressed", btn === ashbyYesBtn ? "true" : "false");
+				ashbyNoBtn.setAttribute("aria-pressed", btn === ashbyNoBtn ? "true" : "false");
+			});
+		}
+		expect(fillCheckboxControl(ashbyCb, "Relocation", { doc: document })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: true,
+		});
+		expect(ashbyClicks).toBe(0);
+		expect(ashbyYesBtn.getAttribute("aria-pressed")).toBe("false");
+		expect(ashbyNoBtn.getAttribute("aria-pressed")).toBe("false");
+
+		expect(fillCheckboxControl(ashbyCb, "No", { doc: document })).toEqual({
+			verified: true,
+			resolvedIntent: false,
+			isYesNoGroup: true,
+		});
+		expect(ashbyNoBtn.getAttribute("aria-pressed")).toBe("true");
 	});
 });

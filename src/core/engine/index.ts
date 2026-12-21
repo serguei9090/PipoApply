@@ -158,6 +158,7 @@ export {
 	encodeCoverLetterPdfBytes,
 } from "./coverLetterPdf";
 export {
+	type CheckboxFillResult,
 	attachPdfFromBase64,
 	computeCompletionStatus,
 	type FieldFillOutcome,
@@ -165,10 +166,12 @@ export {
 	type FillFormOptions,
 	type FillFormResult,
 	type FillProgressEvent,
+	fillCheckboxControl,
 	fillForm,
 	formatDateForField,
 	type ParsedProfileDate,
 	parseBooleanString,
+	parseExplicitBoolean,
 	parseProfileDate,
 	type ResumeFilePayload,
 	replaceOrAttachFile,
