@@ -23,6 +23,7 @@ import {
 } from "./domDistiller";
 import {
 	YESNO_GROUP_SELECTOR,
+	findElementByIdInRoot,
 	findLabelForInRoot,
 	getWindow,
 	isElementVisible,
@@ -675,10 +676,85 @@ export function formatDateForField(
 	return resolveNonEmptyString(raw);
 }
 
+const EXPLICIT_TRUE_RE = /^(true|yes|1|checked|agree)$/i;
 const EXPLICIT_FALSE_RE = /^(false|no|0)$/i;
 
+export function parseExplicitBoolean(value: string): boolean | null {
+	const trimmed = value.trim();
+	if (EXPLICIT_TRUE_RE.test(trimmed)) return true;
+	if (EXPLICIT_FALSE_RE.test(trimmed)) return false;
+	return null;
+}
+
 export function parseBooleanString(value: string): boolean {
-	return /^(true|yes|1|checked|agree)$/i.test(value.trim());
+	return parseExplicitBoolean(value) === true;
+}
+
+export interface CheckboxFillResult {
+	verified: boolean;
+	resolvedIntent: boolean | null;
+	isYesNoGroup: boolean;
+}
+
+function matchesCheckboxText(candidate: string | null | undefined, target: string): boolean {
+	if (!candidate) return false;
+	const trimmedTarget = target.trim();
+	if (!trimmedTarget) return false;
+	const normTarget = normalizeLabel(trimmedTarget);
+	const targetLower = trimmedTarget.toLowerCase();
+	return (
+		(normTarget !== "" && normalizeLabel(candidate) === normTarget) ||
+		candidate.trim().toLowerCase() === targetLower
+	);
+}
+
+function getAccessibleLabelCandidates(doc: Document | null, el: Element): string[] {
+	const candidates: string[] = [];
+	const ariaLabel = el.getAttribute("aria-label")?.trim();
+	if (ariaLabel) candidates.push(ariaLabel);
+
+	const labelledBy = el.getAttribute("aria-labelledby");
+	if (labelledBy && doc) {
+		const texts = labelledBy
+			.split(/\s+/)
+			.map((refId) =>
+				refId ? (findElementByIdInRoot(el, refId, doc)?.textContent?.trim() ?? "") : "",
+			)
+			.filter(Boolean);
+		if (texts.length > 0) candidates.push(texts.join(" "));
+	}
+
+	const id = el.getAttribute("id");
+	if (id && doc) {
+		const labelFor = findLabelForInRoot(el, id, doc)?.textContent?.trim();
+		if (labelFor) candidates.push(labelFor);
+	}
+
+	const wrappingLabel = el.closest("label")?.textContent?.trim();
+	if (wrappingLabel) candidates.push(wrappingLabel);
+
+	return candidates;
+}
+
+function resolveNativeCheckboxIntent(
+	checkbox: HTMLInputElement,
+	targetValue: string,
+	options?: { doc?: Document; matchLabelOrValue?: boolean },
+): boolean | null {
+	const trimmed = targetValue.trim();
+	const explicit = parseExplicitBoolean(trimmed);
+	if (explicit !== null) return explicit;
+	const matchLabelOrValue = options?.matchLabelOrValue ?? true;
+	if (!matchLabelOrValue || !trimmed) return null;
+	const doc = options?.doc ?? checkbox.ownerDocument;
+	const labelText = getInputLabelText(doc, checkbox);
+	if (matchesCheckboxText(labelText, trimmed) || matchesCheckboxText(checkbox.value, trimmed)) {
+		return true;
+	}
+	for (const candidate of getAccessibleLabelCandidates(doc, checkbox)) {
+		if (matchesCheckboxText(candidate, trimmed)) return true;
+	}
+	return null;
 }
 
 export function setCheckboxOption(
@@ -686,22 +762,88 @@ export function setCheckboxOption(
 	targetValue: string,
 	options?: { doc?: Document; matchLabelOrValue?: boolean },
 ): boolean {
-	const trimmed = targetValue.trim();
-	let shouldCheck = parseBooleanString(trimmed);
-	if (!shouldCheck && !EXPLICIT_FALSE_RE.test(trimmed) && options?.matchLabelOrValue) {
-		if (!trimmed) return false;
-		const labelText = getInputLabelText(options.doc ?? checkbox.ownerDocument, checkbox);
-		const normTarget = normalizeLabel(trimmed);
-		const targetLower = trimmed.toLowerCase();
-		const matches = (candidate: string): boolean =>
-			(normTarget !== "" && normalizeLabel(candidate) === normTarget) ||
-			candidate.trim().toLowerCase() === targetLower;
-		if (!matches(labelText) && !matches(checkbox.value)) return false;
-		shouldCheck = true;
-	}
+	const shouldCheck = resolveNativeCheckboxIntent(checkbox, targetValue, options);
+	if (shouldCheck === null) return false;
 	if (checkbox.checked !== shouldCheck) checkbox.click();
 	if (checkbox.checked !== shouldCheck) setCheckboxValue(checkbox, shouldCheck);
 	return checkbox.checked === shouldCheck;
+}
+
+export function fillCheckboxControl(
+	el: Element,
+	targetValue: string,
+	options?: { doc?: Document; matchLabelOrValue?: boolean },
+): CheckboxFillResult {
+	const doc = options?.doc ?? el.ownerDocument;
+	const matchLabelOrValue = options?.matchLabelOrValue ?? true;
+	const trimmed = targetValue.trim();
+	const explicit = parseExplicitBoolean(trimmed);
+
+	if (el.getAttribute("role")?.toLowerCase() === "checkbox") {
+		let shouldCheck: boolean | null = explicit;
+		if (shouldCheck === null && matchLabelOrValue && trimmed) {
+			const candidates = getAccessibleLabelCandidates(doc, el);
+			const textContent = el.textContent?.trim();
+			if (textContent) candidates.push(textContent);
+			if (candidates.some((candidate) => matchesCheckboxText(candidate, trimmed))) {
+				shouldCheck = true;
+			}
+		}
+		if (shouldCheck === null) {
+			return { verified: false, resolvedIntent: null, isYesNoGroup: false };
+		}
+		const isChecked = el.getAttribute("aria-checked") === "true";
+		if (isChecked !== shouldCheck) {
+			(el as HTMLElement).click();
+		}
+		const verified = (el.getAttribute("aria-checked") === "true") === shouldCheck;
+		return { verified, resolvedIntent: verified ? shouldCheck : null, isYesNoGroup: false };
+	}
+
+	const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
+	if (yesnoGroup) {
+		if (explicit === null) {
+			return { verified: false, resolvedIntent: null, isYesNoGroup: true };
+		}
+		const targetOption = explicit ? "yes" : "no";
+		const yesnoBtn =
+			yesnoGroup.querySelector<HTMLElement>(`button[data-option="${targetOption}"]`) ??
+			Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
+				(b) => normalizeLabel(b.textContent ?? "") === targetOption,
+			) ??
+			null;
+		if (!yesnoBtn) {
+			return { verified: false, resolvedIntent: null, isYesNoGroup: true };
+		}
+		yesnoBtn.click();
+		const isNativeCheckbox =
+			el.tagName.toLowerCase() === "input" &&
+			(el.getAttribute("type") ?? "").toLowerCase() === "checkbox";
+		const verified =
+			yesnoBtn.getAttribute("aria-pressed") === "true" ||
+			(isNativeCheckbox && (el as HTMLInputElement).checked === explicit);
+		return { verified, resolvedIntent: verified ? explicit : null, isYesNoGroup: true };
+	}
+
+	if (
+		el.tagName.toLowerCase() === "input" &&
+		(el.getAttribute("type") ?? "").toLowerCase() === "checkbox"
+	) {
+		const checkbox = el as HTMLInputElement;
+		const shouldCheck = resolveNativeCheckboxIntent(checkbox, targetValue, {
+			doc: doc ?? undefined,
+			matchLabelOrValue,
+		});
+		if (shouldCheck === null) {
+			return { verified: false, resolvedIntent: null, isYesNoGroup: false };
+		}
+		if (checkbox.checked !== shouldCheck) checkbox.click();
+		if (checkbox.checked !== shouldCheck) setCheckboxValue(checkbox, shouldCheck);
+		const verified = checkbox.checked === shouldCheck;
+		return { verified, resolvedIntent: verified ? shouldCheck : null, isYesNoGroup: false };
+	}
+
+	return { verified: false, resolvedIntent: null, isYesNoGroup: false };
 }
 
 export function sanitizeNumericValue(raw: string): string {
@@ -870,7 +1012,9 @@ export function valuesMatchAfterFill(expected: string, actual: string, kind: Fie
 	if (expCollapsed.toLowerCase() === actCollapsed.toLowerCase()) return true;
 
 	if (kind === "checkbox") {
-		return parseBooleanString(exp) === parseBooleanString(act);
+		const expBool = parseExplicitBoolean(exp);
+		const actBool = parseExplicitBoolean(act);
+		return expBool !== null && actBool !== null && expBool === actBool;
 	}
 
 	if (kind === "number") {
@@ -1103,6 +1247,7 @@ export async function fillForm(
 	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
 	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
+	const checkboxIntentByFieldId = new Map<string, boolean>();
 	const dateSegmentFieldIds = new Set<string>();
 	const multiselectAuditByFieldId = new Map<
 		string,
@@ -1611,35 +1756,16 @@ export async function fillForm(
 					});
 				}
 			} else if (field.kind === "checkbox") {
-				const boolVal = parseBooleanString(valueToApply);
-				const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
-				const yesnoBtn =
-					yesnoGroup?.querySelector<HTMLElement>(
-						`button[data-option="${boolVal ? "yes" : "no"}"]`,
-					) ??
-					(yesnoGroup
-						? (Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
-								(b) => normalizeLabel(b.textContent ?? "") === (boolVal ? "yes" : "no"),
-							) ?? null)
-						: null);
-				let verified = false;
-				if (yesnoBtn) {
+				const checkboxResult = fillCheckboxControl(el, valueToApply, {
+					doc,
+					matchLabelOrValue: true,
+				});
+				if (checkboxResult.isYesNoGroup) {
 					yesnoFieldIds.add(field.fieldId);
-					yesnoBtn.click();
-					verified =
-						yesnoBtn.getAttribute("aria-pressed") === "true" ||
-						(el as HTMLInputElement).checked === boolVal;
-				} else if (el.getAttribute("role") === "checkbox") {
-					const isChecked = el.getAttribute("aria-checked") === "true";
-					if (isChecked !== boolVal) {
-						(el as HTMLElement).click();
-					}
-					verified = (el.getAttribute("aria-checked") === "true") === boolVal;
-				} else {
-					verified = setCheckboxOption(el as HTMLInputElement, valueToApply);
 				}
 
-				if (verified) {
+				if (checkboxResult.verified && checkboxResult.resolvedIntent !== null) {
+					checkboxIntentByFieldId.set(field.fieldId, checkboxResult.resolvedIntent);
 					fieldFilled = true;
 					filledCount += 1;
 					undoSnapshots.push(snapshot);
@@ -1822,12 +1948,13 @@ export async function fillForm(
 			continue;
 		}
 
+		const resolvedCheckboxIntent = checkboxIntentByFieldId.get(origField.fieldId);
+
 		// Native / ARIA checkboxes intentionally set to false read back as empty in distillDom.
 		const isIntentionallyUncheckedCheckbox =
 			origField.kind === "checkbox" &&
 			!yesnoFieldIds.has(origField.fieldId) &&
-			outcome.valueApplied !== undefined &&
-			!parseBooleanString(outcome.valueApplied);
+			resolvedCheckboxIntent === false;
 
 		if (isIntentionallyUncheckedCheckbox) {
 			if (postField.filled) {
@@ -1869,9 +1996,13 @@ export async function fillForm(
 		const auditKind: FieldKind = dateSegmentFieldIds.has(origField.fieldId)
 			? "number"
 			: origField.kind;
+		const auditExpectedValue =
+			origField.kind === "checkbox" && resolvedCheckboxIntent !== undefined
+				? String(resolvedCheckboxIntent)
+				: outcome.valueApplied;
 		const valueMismatch =
-			outcome.valueApplied !== undefined &&
-			!valuesMatchAfterFill(outcome.valueApplied, postField.currentValue, auditKind);
+			auditExpectedValue !== undefined &&
+			!valuesMatchAfterFill(auditExpectedValue, postField.currentValue, auditKind);
 
 		if (!postField.filled || valueMismatch) {
 			downgradeOutcome(outcome);

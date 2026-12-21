@@ -964,3 +964,327 @@ describe("autofill scan summary reuse & invalidation", () => {
 		}
 	});
 });
+
+describe("unified checkbox resolution and explicit-boolean post-fill audit", () => {
+	test("valuesMatchAfterFill requires explicit booleans on both sides for checkbox fields", () => {
+		expect(valuesMatchAfterFill("Remote", "No", "checkbox")).toBe(false);
+		expect(valuesMatchAfterFill("Remote", "false", "checkbox")).toBe(false);
+		expect(valuesMatchAfterFill("No", "Remote", "checkbox")).toBe(false);
+		expect(valuesMatchAfterFill("Yes", "true", "checkbox")).toBe(true);
+		expect(valuesMatchAfterFill("No", "false", "checkbox")).toBe(true);
+		expect(valuesMatchAfterFill("0", "No", "checkbox")).toBe(true);
+		expect(valuesMatchAfterFill("agree", "1", "checkbox")).toBe(true);
+	});
+
+	test("leaves unmatched non-boolean checkboxes unchanged, reports needs_manual, and adds required fields to missingFields", async () => {
+		const url = "https://jobs.ashbyhq.com/novalabs/uuid-checkbox-unmatched/application";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="native_cb">Background Check Consent *</label>
+					<input id="native_cb" type="checkbox" value="consent" required />
+
+					<div id="aria_cb" role="checkbox" aria-checked="false" aria-label="Privacy Policy" aria-required="true"></div>
+
+					<div class="ashby-application-form-input-yesno">
+						<label for="ashby_toggle">Willing to relocate *</label>
+						<input id="ashby_toggle" type="checkbox" required />
+						<button type="button" data-option="yes" aria-pressed="false">Yes</button>
+						<button type="button" data-option="no" aria-pressed="false">No</button>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		let ashbyNoClicks = 0;
+		const ashbyNoBtn = doc.querySelector<HTMLElement>('button[data-option="no"]') as HTMLElement;
+		const ashbyYesBtn = doc.querySelector<HTMLElement>('button[data-option="yes"]') as HTMLElement;
+		ashbyNoBtn.addEventListener("click", () => {
+			ashbyNoClicks += 1;
+			ashbyNoBtn.setAttribute("aria-pressed", "true");
+		});
+		ashbyYesBtn.addEventListener("click", () => {
+			ashbyYesBtn.setAttribute("aria-pressed", "true");
+		});
+
+		let ariaClicks = 0;
+		const ariaCb = doc.getElementById("aria_cb") as HTMLElement;
+		ariaCb.addEventListener("click", () => {
+			ariaClicks += 1;
+			ariaCb.setAttribute(
+				"aria-checked",
+				ariaCb.getAttribute("aria-checked") === "true" ? "false" : "true",
+			);
+		});
+
+		const dict: DictionaryEntry[] = [
+			{
+				id: "d-native",
+				normalizedLabel: "background check consent",
+				keywords: ["background", "check", "consent"],
+				answerValue: "Remote",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-aria",
+				normalizedLabel: "privacy policy",
+				keywords: ["privacy", "policy"],
+				answerValue: "Hybrid",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-ashby",
+				normalizedLabel: "willing to relocate",
+				keywords: ["willing", "relocate"],
+				answerValue: "Remote",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			delayRangeMs: [0, 0],
+		});
+
+		const nativeCb = doc.getElementById("native_cb") as HTMLInputElement;
+		expect(nativeCb.checked).toBe(false);
+		expect(ariaCb.getAttribute("aria-checked")).toBe("false");
+		expect(ariaClicks).toBe(0);
+		expect(ashbyNoBtn.getAttribute("aria-pressed")).toBe("false");
+		expect(ashbyYesBtn.getAttribute("aria-pressed")).toBe("false");
+		expect(ashbyNoClicks).toBe(0);
+
+		expect(result.filledCount).toBe(0);
+		expect(result.outcomes).toHaveLength(3);
+		for (const outcome of result.outcomes) {
+			expect(outcome.status).toBe("needs_manual");
+			expect(outcome.attentionReason).toBe("needs_manual");
+		}
+		expect(result.missingFields.map((f) => f.id).sort()).toEqual([
+			"aria_cb",
+			"ashby_toggle",
+			"native_cb",
+		]);
+		expect(result.completionStatus).toBe("empty");
+		await win.close();
+	});
+
+	test("preserves pre-checked native and ARIA checkboxes under overwriteExisting: true when answer is unmatched non-boolean", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9101";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="prechecked_native">Email Notifications *</label>
+					<input id="prechecked_native" type="checkbox" checked required />
+
+					<div id="prechecked_aria" role="checkbox" aria-checked="true" aria-label="SMS Alerts" aria-required="true"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const ariaCb = doc.getElementById("prechecked_aria") as HTMLElement;
+		ariaCb.addEventListener("click", () => {
+			ariaCb.setAttribute(
+				"aria-checked",
+				ariaCb.getAttribute("aria-checked") === "true" ? "false" : "true",
+			);
+		});
+
+		const dict: DictionaryEntry[] = [
+			{
+				id: "d-email-notif",
+				normalizedLabel: "email notifications",
+				keywords: ["email", "notifications"],
+				answerValue: "Weekly Digest",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-sms-alerts",
+				normalizedLabel: "sms alerts",
+				keywords: ["sms", "alerts"],
+				answerValue: "Urgent Only",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			overwriteExisting: true,
+			delayRangeMs: [0, 0],
+		});
+
+		const nativeCb = doc.getElementById("prechecked_native") as HTMLInputElement;
+		expect(nativeCb.checked).toBe(true);
+		expect(ariaCb.getAttribute("aria-checked")).toBe("true");
+		expect(result.filledCount).toBe(0);
+		expect(result.outcomes).toHaveLength(2);
+		for (const outcome of result.outcomes) {
+			expect(outcome.status).toBe("needs_manual");
+			expect(outcome.attentionReason).toBe("needs_manual");
+		}
+		expect(result.missingFields.map((f) => f.id).sort()).toEqual([
+			"prechecked_aria",
+			"prechecked_native",
+		]);
+		await win.close();
+	});
+
+	test("checks label-matched native and ARIA checkboxes and passes post-fill audit without false downgrade", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9102";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="alerts_cb">Receive Alerts *</label>
+					<input id="alerts_cb" type="checkbox" value="alerts" required />
+
+					<div id="remote_aria" role="checkbox" aria-checked="false" aria-label="Remote" aria-required="true"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const ariaCb = doc.getElementById("remote_aria") as HTMLElement;
+		ariaCb.addEventListener("click", () => {
+			ariaCb.setAttribute(
+				"aria-checked",
+				ariaCb.getAttribute("aria-checked") === "true" ? "false" : "true",
+			);
+		});
+
+		const dict: DictionaryEntry[] = [
+			{
+				id: "d-alerts",
+				normalizedLabel: "receive alerts",
+				keywords: ["receive", "alerts"],
+				answerValue: "Receive Alerts",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-remote",
+				normalizedLabel: "remote",
+				keywords: ["remote"],
+				answerValue: "Remote",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			delayRangeMs: [0, 0],
+		});
+
+		const alertsCb = doc.getElementById("alerts_cb") as HTMLInputElement;
+		expect(alertsCb.checked).toBe(true);
+		expect(ariaCb.getAttribute("aria-checked")).toBe("true");
+		expect(result.filledCount).toBe(2);
+		expect(result.outcomes.every((o) => o.status === "filled")).toBe(true);
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
+		await win.close();
+	});
+
+	test("applies explicit false values across native, ARIA, and Ashby yes/no checkboxes and passes post-fill audit", async () => {
+		const url = "https://jobs.ashbyhq.com/novalabs/uuid-checkbox-false/application";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="native_opt">Marketing Emails</label>
+					<input id="native_opt" type="checkbox" checked />
+
+					<div id="aria_opt" role="checkbox" aria-checked="true" aria-label="Partner Offers"></div>
+
+					<div class="ashby-application-form-input-yesno">
+						<label for="ashby_sponsor">Require Visa Sponsorship *</label>
+						<input id="ashby_sponsor" type="checkbox" required />
+						<button type="button" data-option="yes" aria-pressed="false">Yes</button>
+						<button type="button" data-option="no" aria-pressed="false">No</button>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const ariaOpt = doc.getElementById("aria_opt") as HTMLElement;
+		ariaOpt.addEventListener("click", () => {
+			ariaOpt.setAttribute(
+				"aria-checked",
+				ariaOpt.getAttribute("aria-checked") === "true" ? "false" : "true",
+			);
+		});
+
+		const ashbyNoBtn = doc.querySelector<HTMLElement>('button[data-option="no"]') as HTMLElement;
+		ashbyNoBtn.addEventListener("click", () => {
+			ashbyNoBtn.setAttribute("aria-pressed", "true");
+		});
+
+		const dict: DictionaryEntry[] = [
+			{
+				id: "d-mkt",
+				normalizedLabel: "marketing emails",
+				keywords: ["marketing", "emails"],
+				answerValue: "false",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-partner",
+				normalizedLabel: "partner offers",
+				keywords: ["partner", "offers"],
+				answerValue: "0",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-sponsor",
+				normalizedLabel: "require visa sponsorship",
+				keywords: ["visa", "sponsorship"],
+				answerValue: "no",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			overwriteExisting: true,
+			delayRangeMs: [0, 0],
+		});
+
+		const nativeOpt = doc.getElementById("native_opt") as HTMLInputElement;
+		expect(nativeOpt.checked).toBe(false);
+		expect(ariaOpt.getAttribute("aria-checked")).toBe("false");
+		expect(ashbyNoBtn.getAttribute("aria-pressed")).toBe("true");
+		expect(result.filledCount).toBe(3);
+		expect(result.outcomes.every((o) => o.status === "filled")).toBe(true);
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.completionStatus).toBe("complete");
+		await win.close();
+	});
+});
