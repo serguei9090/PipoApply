@@ -1119,6 +1119,21 @@ export async function fillForm(
 	let completed = 0;
 	let total = summary.fields.length;
 
+	const recordNeedsManualOutcome = (
+		field: DetectedField,
+		attentionReason: AttentionReason = "needs_manual",
+	): void => {
+		if (field.required) missingFields.push(field);
+		outcomes.push({
+			fieldId: field.fieldId,
+			...(field.selector ? { selector: field.selector } : {}),
+			label: field.label,
+			status: "needs_manual",
+			source: "none",
+			attentionReason,
+		});
+	};
+
 	const finalizeResult = (
 		cancelled: boolean,
 		overrides?: {
@@ -1276,15 +1291,7 @@ export async function fillForm(
 							source: "resume",
 						});
 					} else {
-						if (field.required) missingFields.push(field);
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
-							status: "needs_manual",
-							source: "none",
-							attentionReason: "needs_manual",
-						});
+						recordNeedsManualOutcome(field);
 					}
 				} else if (!field.filled) {
 					if (field.required) missingFields.push(field);
@@ -1382,6 +1389,38 @@ export async function fillForm(
 			// 3. Dispatch field-kind-specific fill with per-control DOM readback
 			const snapshot = captureFieldSnapshot(doc, field, el);
 			let fieldFilled = false;
+			const recordFilledOutcome = (
+				valueApplied: string,
+				overrides?: {
+					needsReview?: boolean;
+					attentionMeta?: { attentionReason?: AttentionReason };
+				},
+			): void => {
+				const effectiveNeedsReview = overrides?.needsReview ?? needsReview;
+				const effectiveAttentionMeta = overrides?.attentionMeta ?? filledAttentionMeta;
+				fieldFilled = true;
+				filledCount += 1;
+				undoSnapshots.push(snapshot);
+				if (effectiveNeedsReview) {
+					reviewSelectors.push(field.selector);
+				} else {
+					filledSelectors.push(field.selector);
+				}
+				outcomes.push({
+					fieldId: field.fieldId,
+					...(field.selector ? { selector: field.selector } : {}),
+					label: field.label,
+					status: "filled",
+					source,
+					valueApplied,
+					matchTier,
+					matchConfidence,
+					needsReview: effectiveNeedsReview,
+					...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
+					...truncationMeta,
+					...effectiveAttentionMeta,
+				});
+			};
 			if (field.kind === "combobox") {
 				const isSkillsMultiselect =
 					isWorkdayMultiselectControl(el) &&
@@ -1439,32 +1478,14 @@ export async function fillForm(
 							? { attentionReason: skillsAttentionReason }
 							: {};
 
-						fieldFilled = true;
-						filledCount += 1;
-						undoSnapshots.push(snapshot);
 						multiselectAuditByFieldId.set(field.fieldId, {
 							preFillChips,
 							requestedSkills,
 							appliedSkills,
 						});
-						if (skillsNeedsReview) {
-							reviewSelectors.push(field.selector);
-						} else {
-							filledSelectors.push(field.selector);
-						}
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
-							status: "filled",
-							source,
-							valueApplied: appliedSkills.join(", "),
-							matchTier,
-							matchConfidence,
+						recordFilledOutcome(appliedSkills.join(", "), {
 							needsReview: skillsNeedsReview,
-							...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
-							...truncationMeta,
-							...skillsAttentionMeta,
+							attentionMeta: skillsAttentionMeta,
 						});
 					} else if (alreadyPresentCount > 0 && failedSkillCount === 0) {
 						outcomes.push({
@@ -1475,15 +1496,7 @@ export async function fillForm(
 							source: "manual",
 						});
 					} else {
-						if (field.required) missingFields.push(field);
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
-							status: "needs_manual",
-							source: "none",
-							attentionReason: "needs_manual",
-						});
+						recordNeedsManualOutcome(field);
 					}
 				} else {
 					const preFillChips = readComboboxRenderedValues(el);
@@ -1497,9 +1510,6 @@ export async function fillForm(
 					}
 					if (res.status === "filled") {
 						const appliedValue = res.matchedText ?? valueToApply;
-						fieldFilled = true;
-						filledCount += 1;
-						undoSnapshots.push(snapshot);
 						if (preFillChips.length > 0) {
 							multiselectAuditByFieldId.set(field.fieldId, {
 								preFillChips,
@@ -1507,108 +1517,24 @@ export async function fillForm(
 								appliedSkills: [appliedValue],
 							});
 						}
-						if (needsReview) {
-							reviewSelectors.push(field.selector);
-						} else {
-							filledSelectors.push(field.selector);
-						}
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
-							status: "filled",
-							source,
-							valueApplied: appliedValue,
-							matchTier,
-							matchConfidence,
-							needsReview,
-							...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
-							...truncationMeta,
-							...filledAttentionMeta,
-						});
+						recordFilledOutcome(appliedValue);
 					} else {
-						if (field.required) missingFields.push(field);
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
-							status: "needs_manual",
-							source: "none",
-							attentionReason: "needs_manual",
-						});
+						recordNeedsManualOutcome(field);
 					}
 				}
 			} else if (field.kind === "select") {
 				const applied = selectBestOption(el as HTMLSelectElement, valueToApply);
 				if (applied) {
-					fieldFilled = true;
-					filledCount += 1;
-					undoSnapshots.push(snapshot);
-					if (needsReview) {
-						reviewSelectors.push(field.selector);
-					} else {
-						filledSelectors.push(field.selector);
-					}
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "filled",
-						source,
-						valueApplied: applied,
-						matchTier,
-						matchConfidence,
-						needsReview,
-						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
-						...truncationMeta,
-						...filledAttentionMeta,
-					});
+					recordFilledOutcome(applied);
 				} else {
-					if (field.required) missingFields.push(field);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "needs_manual",
-						source: "none",
-						attentionReason: "needs_manual",
-					});
+					recordNeedsManualOutcome(field);
 				}
 			} else if (field.kind === "radio") {
 				const applied = selectRadioOption(doc, field.name, valueToApply, el);
 				if (applied) {
-					fieldFilled = true;
-					filledCount += 1;
-					undoSnapshots.push(snapshot);
-					if (needsReview) {
-						reviewSelectors.push(field.selector);
-					} else {
-						filledSelectors.push(field.selector);
-					}
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "filled",
-						source,
-						valueApplied: applied,
-						matchTier,
-						matchConfidence,
-						needsReview,
-						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
-						...truncationMeta,
-						...filledAttentionMeta,
-					});
+					recordFilledOutcome(applied);
 				} else {
-					if (field.required) missingFields.push(field);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "needs_manual",
-						source: "none",
-						attentionReason: "needs_manual",
-					});
+					recordNeedsManualOutcome(field);
 				}
 			} else if (field.kind === "checkbox") {
 				const boolVal = parseBooleanString(valueToApply);
@@ -1640,38 +1566,9 @@ export async function fillForm(
 				}
 
 				if (verified) {
-					fieldFilled = true;
-					filledCount += 1;
-					undoSnapshots.push(snapshot);
-					if (needsReview) {
-						reviewSelectors.push(field.selector);
-					} else {
-						filledSelectors.push(field.selector);
-					}
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "filled",
-						source,
-						valueApplied: valueToApply,
-						matchTier,
-						matchConfidence,
-						needsReview,
-						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
-						...truncationMeta,
-						...filledAttentionMeta,
-					});
+					recordFilledOutcome(valueToApply);
 				} else {
-					if (field.required) missingFields.push(field);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "needs_manual",
-						source: "none",
-						attentionReason: "needs_manual",
-					});
+					recordNeedsManualOutcome(field);
 				}
 			} else {
 				const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
@@ -1681,38 +1578,9 @@ export async function fillForm(
 				const domValue = inputEl.value;
 				const readbackKind: FieldKind = dateSegment ? "number" : field.kind;
 				if (valuesMatchAfterFill(nativeValue, domValue, readbackKind)) {
-					fieldFilled = true;
-					filledCount += 1;
-					undoSnapshots.push(snapshot);
-					if (needsReview) {
-						reviewSelectors.push(field.selector);
-					} else {
-						filledSelectors.push(field.selector);
-					}
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "filled",
-						source,
-						valueApplied: nativeValue,
-						matchTier,
-						matchConfidence,
-						needsReview,
-						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
-						...truncationMeta,
-						...filledAttentionMeta,
-					});
+					recordFilledOutcome(nativeValue);
 				} else {
-					if (field.required) missingFields.push(field);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "needs_manual",
-						source: "none",
-						attentionReason: "value_mismatch",
-					});
+					recordNeedsManualOutcome(field, "value_mismatch");
 				}
 			}
 
