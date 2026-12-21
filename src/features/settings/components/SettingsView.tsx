@@ -79,6 +79,7 @@ export function SettingsView({
 	const [confirmClear, setConfirmClear] = useState(false);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const [localQuarantines, setLocalQuarantines] = useState<QuarantineSnapshot[]>([]);
+	const [aggregatorReloadKey, setAggregatorReloadKey] = useState(0);
 
 	const refreshLocalQuarantines = useCallback(async () => {
 		try {
@@ -126,6 +127,7 @@ export function SettingsView({
 			await localStore.clear();
 			await blobVault.clear();
 			setConfirmClear(false);
+			setAggregatorReloadKey((prev) => prev + 1);
 			await onDataReloaded();
 			await handleQuarantinesChanged();
 			setToast({ message: "All local PipoApply data cleared.", variant: "success" });
@@ -136,6 +138,11 @@ export function SettingsView({
 				variant: "danger",
 			});
 		}
+	};
+
+	const handleBackupImported = async () => {
+		setAggregatorReloadKey((prev) => prev + 1);
+		await onDataReloaded();
 	};
 
 	return (
@@ -236,7 +243,7 @@ export function SettingsView({
 				</div>
 			</Card>
 
-			<JsonBackupPanel onImported={onDataReloaded} />
+			<JsonBackupPanel onImported={handleBackupImported} />
 
 			<Card
 				header={
@@ -272,7 +279,7 @@ export function SettingsView({
 				</div>
 			</Card>
 
-			<AggregatorKeysPanel />
+			<AggregatorKeysPanel reloadTrigger={aggregatorReloadKey} />
 
 			<Card
 				header={<h2 className="text-sm font-semibold text-[var(--color-danger)]">Danger Zone</h2>}

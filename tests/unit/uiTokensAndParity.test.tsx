@@ -319,7 +319,7 @@ describe("UI component dark-mode & AI parity", () => {
 		for (const sw of settingsSwitches) {
 			const card = sw.closest("div.justify-between");
 			expect(card).not.toBeNull();
-			expect(card?.textContent).toContain("Yes");
+			expect(card?.textContent).toContain("On");
 		}
 	});
 
