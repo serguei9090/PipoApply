@@ -389,6 +389,27 @@ describe("UI component dark-mode & AI parity", () => {
 					fields={[openField, filledField]}
 					dictionaryEntries={[]}
 					company="Acme"
+					aiConfigured={false}
+					onFocusField={() => {}}
+					onAskPipo={async () => ({ ok: true, text: "Draft" })}
+					onSaveField={async () => ({ ok: true })}
+					onOpenAiSettings={() => {}}
+				/>,
+			);
+		});
+
+		const hiddenAskBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+			b.textContent?.includes("Ask Pipo"),
+		);
+		expect(hiddenAskBtn).toBeUndefined();
+
+		await act(async () => {
+			root?.render(
+				<FieldAssistantCard
+					fields={[openField, filledField]}
+					dictionaryEntries={[]}
+					company="Acme"
+					aiConfigured={true}
 					onFocusField={() => {}}
 					onAskPipo={async () => ({ ok: true, text: "Draft" })}
 					onSaveField={async () => ({ ok: true })}

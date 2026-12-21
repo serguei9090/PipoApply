@@ -169,21 +169,17 @@ export async function importResumeFile(
 	};
 }
 
-export function mergeResumeIntoProfile(
+export function applyProfilePatch(
 	profile: CandidateProfile,
-	imported: ResumeImportResult,
+	profilePatch: ProfilePatch,
 	options: { overwriteEmptyOnly?: boolean } = {},
 ): CandidateProfile {
 	const { overwriteEmptyOnly = true } = options;
-	const nextProfile: CandidateProfile = {
-		...profile,
-		variants: [imported.variant, ...profile.variants],
-		activeVariantId: profile.activeVariantId ?? imported.variant.id,
-	};
+	const nextProfile: CandidateProfile = { ...profile };
 
-	if (imported.profilePatch.personal) {
+	if (profilePatch.personal) {
 		const nextPersonal = { ...nextProfile.personal };
-		for (const [key, value] of Object.entries(imported.profilePatch.personal)) {
+		for (const [key, value] of Object.entries(profilePatch.personal)) {
 			if (typeof value !== "string" || !value.trim()) continue;
 			const typedKey = key as keyof CandidateProfile["personal"];
 			if (!overwriteEmptyOnly || !nextPersonal[typedKey].trim()) {
@@ -194,20 +190,34 @@ export function mergeResumeIntoProfile(
 	}
 
 	if (
-		imported.profilePatch.experience &&
-		imported.profilePatch.experience.length > 0 &&
+		profilePatch.experience &&
+		profilePatch.experience.length > 0 &&
 		(!overwriteEmptyOnly || nextProfile.experience.length === 0)
 	) {
-		nextProfile.experience = imported.profilePatch.experience;
+		nextProfile.experience = profilePatch.experience;
 	}
 
 	if (
-		imported.profilePatch.education &&
-		imported.profilePatch.education.length > 0 &&
+		profilePatch.education &&
+		profilePatch.education.length > 0 &&
 		(!overwriteEmptyOnly || nextProfile.education.length === 0)
 	) {
-		nextProfile.education = imported.profilePatch.education;
+		nextProfile.education = profilePatch.education;
 	}
 
 	return nextProfile;
+}
+
+export function mergeResumeIntoProfile(
+	profile: CandidateProfile,
+	imported: ResumeImportResult,
+	options: { overwriteEmptyOnly?: boolean } = {},
+): CandidateProfile {
+	const nextProfile: CandidateProfile = {
+		...profile,
+		variants: [imported.variant, ...profile.variants],
+		activeVariantId: profile.activeVariantId ?? imported.variant.id,
+	};
+
+	return applyProfilePatch(nextProfile, imported.profilePatch, options);
 }

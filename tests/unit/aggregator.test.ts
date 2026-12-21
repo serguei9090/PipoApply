@@ -21,10 +21,14 @@ import {
 import { handleAggregatorRescore } from "../../src/entrypoints/background";
 import { JobDiscoveryView } from "../../src/features/aggregator/components/JobDiscoveryView";
 import {
+	fetchAdzunaJobs,
+	fetchArbeitnowJobs,
 	fetchAshbyBoard,
 	fetchGreenhouseBoard,
+	fetchJSearchJobs,
 	fetchLeverBoard,
 	fetchRemotiveJobs,
+	fetchTheMuseJobs,
 } from "../../src/features/aggregator/utils/boardFetchers";
 import {
 	PAID_API_COOLDOWN_MS,
@@ -119,6 +123,155 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 		);
 		expect(remotiveJobs).toHaveLength(1);
 		expect(remotiveJobs[0]?.remote).toBe(true);
+	});
+
+	test("public board fetchers classify canonical ATS edge cases consistently", async () => {
+		const remotiveJobs = await fetchRemotiveJobs("engineer", async () =>
+			mockJsonResponse({
+				jobs: [
+					{
+						title: "Workday Site Role",
+						company_name: "Acme",
+						candidate_required_location: "Remote",
+						url: "https://acme.wd1.myworkdaysite.com/recruiting/acme/External/job/123",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						title: "Custom Domain Greenhouse Role",
+						company_name: "Acme",
+						candidate_required_location: "Remote",
+						url: "https://careers.acme.com/openings?gh_jid=998877",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						title: "Non-ATS Rippling App Link",
+						company_name: "Rippling",
+						candidate_required_location: "Remote",
+						url: "https://app.rippling.com/jobs/123",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						title: "Spoofed Greenhouse Domain",
+						company_name: "Spoof",
+						candidate_required_location: "Remote",
+						url: "https://evilgreenhouse.io/jobs/456",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+		expect(remotiveJobs.map((j) => j.atsPlatform)).toEqual([
+			"workday",
+			"greenhouse",
+			"custom",
+			"custom",
+		]);
+
+		const arbeitnowJobs = await fetchArbeitnowJobs(async () =>
+			mockJsonResponse({
+				data: [
+					{
+						title: "Workday Site Engineer",
+						company_name: "Acme",
+						location: "Remote",
+						remote: true,
+						url: "https://acme.wd5.myworkdaysite.com/recruiting/acme/External/details/Role_JR-42",
+						description: "Go and Kubernetes",
+						created_at: 1734393600,
+					},
+					{
+						title: "Non-ATS Rippling Role",
+						company_name: "Rippling",
+						location: "Remote",
+						remote: true,
+						url: "https://app.rippling.com/careers/role",
+						description: "TypeScript",
+						created_at: 1734393600,
+					},
+				],
+			}),
+		);
+		expect(arbeitnowJobs.map((j) => j.atsPlatform)).toEqual(["workday", "custom"]);
+
+		const museJobs = await fetchTheMuseJobs(async () =>
+			mockJsonResponse({
+				results: [
+					{
+						name: "Custom Greenhouse Role",
+						company: { name: "Acme" },
+						locations: [{ name: "Remote" }],
+						refs: { landing_page: "https://careers.acme.com/jobs?gh_jid=123456" },
+						contents: "<p>React</p>",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						name: "Spoofed Greenhouse Role",
+						company: { name: "Spoof" },
+						locations: [{ name: "Remote" }],
+						refs: { landing_page: "https://evilgreenhouse.io/openings/789" },
+						contents: "<p>React</p>",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+		expect(museJobs.map((j) => j.atsPlatform)).toEqual(["greenhouse", "custom"]);
+
+		const adzunaJobs = await fetchAdzunaJobs(
+			{ appId: "id", appKey: "key", query: "engineer" },
+			async () =>
+				mockJsonResponse({
+					results: [
+						{
+							title: "Workday Role",
+							company: { display_name: "Acme" },
+							location: { display_name: "Remote" },
+							redirect_url: "https://acme.wd1.myworkdaysite.com/recruiting/acme/Careers/job/99",
+							description: "Python",
+							created: "2026-12-17T00:00:00Z",
+						},
+						{
+							title: "Spoofed Role",
+							company: { display_name: "Spoof" },
+							location: { display_name: "Remote" },
+							redirect_url: "https://evilgreenhouse.io/jobs/99",
+							description: "Python",
+							created: "2026-12-17T00:00:00Z",
+						},
+					],
+				}),
+		);
+		expect(adzunaJobs.map((j) => j.atsPlatform)).toEqual(["workday", "custom"]);
+
+		const jsearchJobs = await fetchJSearchJobs(
+			{ apiKey: "key", query: "engineer", remoteOnly: true },
+			async () =>
+				mockJsonResponse({
+					data: [
+						{
+							job_title: "Custom Greenhouse Role",
+							employer_name: "Acme",
+							job_is_remote: true,
+							job_apply_link: "https://careers.acme.com/roles?gh_jid=555123",
+							job_description: "TypeScript",
+							job_posted_at_datetime_utc: "2026-12-17T00:00:00Z",
+						},
+						{
+							job_title: "Rippling App Role",
+							employer_name: "Rippling",
+							job_is_remote: true,
+							job_apply_link: "https://app.rippling.com/careers/555",
+							job_description: "TypeScript",
+							job_posted_at_datetime_utc: "2026-12-17T00:00:00Z",
+						},
+					],
+				}),
+		);
+		expect(jsearchJobs.map((j) => j.atsPlatform)).toEqual(["greenhouse", "custom"]);
 	});
 
 	test("enforces 6h zero-key TTL (force-bypassable) and strict 12h paid cooldown", () => {

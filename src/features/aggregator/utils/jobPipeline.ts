@@ -265,7 +265,6 @@ export interface JobFilterOptions {
 	hideApplied?: boolean;
 	appliedUrls?: ReadonlySet<string>;
 	historyUrls?: ReadonlySet<string>;
-	queuedUrls?: ReadonlySet<string>;
 	dismissedJobKeys?: ReadonlySet<string>;
 	showHidden?: boolean;
 }
