@@ -4,6 +4,7 @@ import { detectAdapter, distillDom } from "../domDistiller";
 import { createDeepDomScanContext } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
+	fieldExplicitlyMentionsUS,
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	hasNonApplicantModifier,
@@ -1324,5 +1325,52 @@ describe("canonical field classification contract regression suite", () => {
 				makeField({ id: "reference-1--company", kind: "text" }),
 			),
 		).toBeNull();
+	});
+
+	test("guards Workday and Rippling work authorization keys against explicit non-US country labels and detects explicit US mentions", () => {
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "workAuthorization",
+					label: "Are you legally authorized to work in Germany?",
+					normalizedLabel: "are you legally authorized to work in germany",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+		expect(
+			ripplingAdapter.resolveCanonicalKey(
+				makeField({
+					name: "work_authorization",
+					label: "Are you legally authorized to work in the United Kingdom?",
+					normalizedLabel: "are you legally authorized to work in the united kingdom",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+
+		expect(
+			fieldExplicitlyMentionsUS(
+				makeField({ label: "Are you legally authorized to work in the United States?" }),
+			),
+		).toBe(true);
+		expect(
+			fieldExplicitlyMentionsUS(
+				makeField({ label: "Are you legally authorized to work in the U.S.?" }),
+			),
+		).toBe(true);
+		expect(
+			fieldExplicitlyMentionsUS(makeField({ label: "US Work Authorization", kind: "select" })),
+		).toBe(true);
+		expect(
+			fieldExplicitlyMentionsUS(
+				makeField({ label: "Are you legally authorized to work?", kind: "select" }),
+			),
+		).toBe(false);
+		expect(
+			fieldExplicitlyMentionsUS(
+				makeField({ label: "Are you legally authorized to work for us?", kind: "select" }),
+			),
+		).toBe(false);
 	});
 });

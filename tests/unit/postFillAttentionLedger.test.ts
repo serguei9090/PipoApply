@@ -7,8 +7,11 @@ import {
 	distillDom,
 	fillCombobox,
 	fillForm,
+	formatAttentionReason,
 	getAttentionSummary,
+	isFieldNeedingAttention,
 	isFieldNeedingReview,
+	isManualFailureField,
 	isMissingRequiredField,
 	shouldAutoLogApplication,
 } from "../../src/core/engine";
@@ -188,6 +191,7 @@ function patchLocalStore(params: {
 	profile?: ReturnType<typeof CandidateProfileSchema.parse>;
 	dictionary?: ReturnType<typeof DictionaryEntrySchema.parse>[];
 	autoLogOnFill?: boolean;
+	showOverlay?: boolean;
 }) {
 	const origGetProfile = localStore.getProfile.bind(localStore);
 	const origGetDictionary = localStore.getDictionary.bind(localStore);
@@ -200,7 +204,7 @@ function patchLocalStore(params: {
 		});
 	localStore.getSettings = async () =>
 		ExtensionSettingsSchema.parse({
-			showOverlay: false,
+			showOverlay: params.showOverlay ?? false,
 			autoLogOnFill: params.autoLogOnFill ?? true,
 		});
 
@@ -304,7 +308,7 @@ describe("fillCombobox failure & cancellation cleanup", () => {
 });
 
 describe("unified attention model & schema compatibility", () => {
-	test("keeps isFieldNeedingReview and isMissingRequiredField mutually exclusive", () => {
+	test("keeps uncertainFields, missingRequiredFields, and manualFailureFields mutually exclusive", () => {
 		const bothFlags = DetectedFieldSchema.parse({
 			fieldId: "req-1",
 			kind: "text",
@@ -316,13 +320,163 @@ describe("unified attention model & schema compatibility", () => {
 			attentionReason: "value_mismatch",
 		});
 
+		expect(isManualFailureField(bothFlags)).toBe(true);
 		expect(isMissingRequiredField(bothFlags)).toBe(true);
 		expect(isFieldNeedingReview(bothFlags)).toBe(false);
+		expect(isFieldNeedingAttention(bothFlags)).toBe(true);
 
 		const summary = getAttentionSummary([bothFlags]);
 		expect(summary.attentionCount).toBe(1);
-		expect(summary.missingRequiredFields).toHaveLength(1);
+		expect(summary.manualFailureFields).toHaveLength(1);
+		expect(summary.missingRequiredFields).toHaveLength(0);
 		expect(summary.uncertainFields).toHaveLength(0);
+		expect(summary.truncatedCount).toBe(0);
+	});
+
+	test("counts optional needsManual fields once in manualFailureFields and computes accurate truncatedCount", () => {
+		const fields = [
+			DetectedFieldSchema.parse({
+				fieldId: "trunc-1",
+				label: "LinkedIn Profile Summary",
+				kind: "textarea",
+				required: false,
+				filled: true,
+				fillSource: "profile",
+				needsReview: true,
+				reviewStatus: "pending",
+				attentionReason: "truncated",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "ai-1",
+				label: "Why Acme?",
+				kind: "textarea",
+				required: false,
+				filled: true,
+				fillSource: "ai",
+				needsReview: true,
+				reviewStatus: "pending",
+				attentionReason: "uncertain",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "req-empty",
+				label: "Resume",
+				kind: "file",
+				required: true,
+				filled: false,
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "opt-manual",
+				label: "Work Authorization (Optional)",
+				kind: "select",
+				required: false,
+				filled: true,
+				currentValue: "Select authorization status...",
+				needsManual: true,
+				attentionReason: "value_mismatch",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "req-manual",
+				label: "City",
+				kind: "text",
+				required: true,
+				filled: false,
+				needsManual: true,
+				attentionReason: "needs_manual",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "trunc-confirmed",
+				label: "Confirmed Bio",
+				kind: "textarea",
+				required: false,
+				filled: true,
+				needsReview: false,
+				reviewStatus: "confirmed",
+				attentionReason: "truncated",
+			}),
+		];
+
+		const summary = getAttentionSummary(fields);
+		expect(summary.uncertainFields.map((f) => f.fieldId)).toEqual(["trunc-1", "ai-1"]);
+		expect(summary.missingRequiredFields.map((f) => f.fieldId)).toEqual(["req-empty"]);
+		expect(summary.manualFailureFields.map((f) => f.fieldId)).toEqual(["opt-manual", "req-manual"]);
+		expect(summary.attentionCount).toBe(5);
+		expect(summary.attentionFields.map((f) => f.fieldId)).toEqual([
+			"trunc-1",
+			"ai-1",
+			"req-empty",
+			"opt-manual",
+			"req-manual",
+		]);
+		expect(summary.truncatedCount).toBe(1);
+	});
+
+	test("formatAttentionReason maps every AttentionReason and fillSource to plain user labels", () => {
+		expect(
+			formatAttentionReason({
+				attentionReason: "truncated",
+				fillSource: "dictionary",
+				matchTier: "exact",
+				matchConfidence: 1,
+				needsManual: false,
+				required: false,
+				filled: true,
+			}),
+		).toBe("Truncated to max length");
+		expect(
+			formatAttentionReason({
+				attentionReason: "value_mismatch",
+				fillSource: "none",
+				matchTier: null,
+				matchConfidence: null,
+				needsManual: true,
+				required: false,
+				filled: true,
+			}),
+		).toBe("Value did not stick");
+		expect(
+			formatAttentionReason({
+				attentionReason: "needs_manual",
+				fillSource: "none",
+				matchTier: null,
+				matchConfidence: null,
+				needsManual: true,
+				required: true,
+				filled: false,
+			}),
+		).toBe("Needs manual entry");
+		expect(
+			formatAttentionReason({
+				attentionReason: "uncertain",
+				fillSource: "ai",
+				matchTier: null,
+				matchConfidence: null,
+				needsManual: false,
+				required: false,
+				filled: true,
+			}),
+		).toBe("AI draft");
+		expect(
+			formatAttentionReason({
+				attentionReason: "uncertain",
+				fillSource: "dictionary",
+				matchTier: "keyword",
+				matchConfidence: 0.72,
+				needsManual: false,
+				required: false,
+				filled: true,
+			}),
+		).toBe("keyword match");
+		expect(
+			formatAttentionReason({
+				attentionReason: undefined,
+				fillSource: "none",
+				matchTier: null,
+				matchConfidence: null,
+				needsManual: false,
+				required: true,
+				filled: false,
+			}),
+		).toBe("Required field");
 	});
 
 	test("applyFieldMetadata preserves needsManual and attentionReason even when field.filled is true", () => {
@@ -352,7 +506,8 @@ describe("unified attention model & schema compatibility", () => {
 		const enriched = applyFieldMetadata([rawField], meta);
 		expect(enriched[0]?.needsManual).toBe(true);
 		expect(enriched[0]?.attentionReason).toBe("value_mismatch");
-		expect(getAttentionSummary(enriched).missingRequiredFields).toHaveLength(1);
+		expect(getAttentionSummary(enriched).manualFailureFields).toHaveLength(1);
+		expect(getAttentionSummary(enriched).missingRequiredFields).toHaveLength(0);
 		expect(getAttentionSummary(enriched).attentionCount).toBe(1);
 	});
 
@@ -418,7 +573,8 @@ describe("post-fill audit & cross-surface attention parity", () => {
 		// Cross-surface parity: badge (getAttentionSummary), Side Panel (filter(isMissingRequiredField)), FILL_COMPLETE
 		const attention = getAttentionSummary(summaryFields);
 		expect(attention.attentionCount).toBe(1);
-		expect(attention.missingRequiredFields.map((f) => f.id)).toEqual(["location_cb"]);
+		expect(attention.manualFailureFields.map((f) => f.id)).toEqual(["location_cb"]);
+		expect(attention.missingRequiredFields).toHaveLength(0);
 		expect(summaryFields.filter(isMissingRequiredField).map((f) => f.id)).toEqual(["location_cb"]);
 
 		// Auto-log must NOT have fired
@@ -475,7 +631,8 @@ describe("post-fill audit & cross-surface attention parity", () => {
 		// Toolbar badge & Side Panel parity
 		const attentionBefore = getAttentionSummary(fillRes.summary?.fields ?? []);
 		expect(attentionBefore.attentionCount).toBe(1);
-		expect(attentionBefore.missingRequiredFields.map((f) => f.id)).toEqual(["email"]);
+		expect(attentionBefore.manualFailureFields.map((f) => f.id)).toEqual(["email"]);
+		expect(attentionBefore.missingRequiredFields).toHaveLength(0);
 		expect((fillRes.summary?.fields ?? []).filter(isMissingRequiredField).map((f) => f.id)).toEqual(
 			["email"],
 		);
@@ -647,9 +804,10 @@ describe("post-fill audit & cross-surface attention parity", () => {
 
 		const attentionBefore = getAttentionSummary(fillRes.summary?.fields ?? []);
 		expect(attentionBefore.attentionCount).toBe(1);
+		expect(attentionBefore.truncatedCount).toBe(1);
 		expect(attentionBefore.uncertainFields.map((f) => f.id)).toEqual(["short_bio"]);
 
-		// Confirming review clears needsReview and drops attentionCount to 0
+		// Confirming review clears needsReview and drops attentionCount and truncatedCount to 0
 		const confirmRes = await dispatchMessage<{
 			ok: boolean;
 			summary: ScanResultMessage["summary"];
@@ -662,6 +820,7 @@ describe("post-fill audit & cross-surface attention parity", () => {
 		});
 		expect(confirmRes.ok).toBe(true);
 		expect(getAttentionSummary(confirmRes.summary.fields).attentionCount).toBe(0);
+		expect(getAttentionSummary(confirmRes.summary.fields).truncatedCount).toBe(0);
 	});
 
 	test("shouldAutoLogApplication returns false when any outcome is truncated or needsReview", () => {
@@ -729,5 +888,113 @@ describe("post-fill audit & cross-surface attention parity", () => {
 		expect(res.missingFields.map((f) => f.id)).toEqual(["req_combo"]);
 		expect(res.completionStatus).toBe("empty");
 		expect(shouldAutoLogApplication(res, true)).toBe(false);
+	});
+
+	test("initContentScript syncs truncatedCount and optional needsManual to overlay and confirms truncated fills inline", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="short_bio">Short Bio</label>
+				<textarea id="short_bio" name="short_bio" maxlength="10"></textarea>
+				<label for="opt_email">Secondary Email</label>
+				<input id="opt_email" name="email" type="email" />
+			</form>
+		`);
+		const longAnswer = "This is a much longer bio answer that exceeds ten characters.";
+		const now = new Date().toISOString();
+		const dictEntry = DictionaryEntrySchema.parse({
+			id: "bio-entry",
+			questionLabel: "Short Bio",
+			normalizedLabel: "short bio",
+			answerValue: longAnswer,
+			fieldType: "textarea",
+			createdAt: now,
+			updatedAt: now,
+		});
+		const restoreStore = patchLocalStore({
+			dictionary: [dictEntry],
+			autoLogOnFill: false,
+			showOverlay: true,
+		});
+		let capturedShadow: ShadowRoot | null = null;
+		const origAttachShadow = env.win.HTMLElement.prototype.attachShadow;
+		env.win.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+			const shadow = origAttachShadow.call(this, init);
+			capturedShadow = shadow as unknown as ShadowRoot;
+			return shadow;
+		};
+		activeCleanup = async () => {
+			env.win.HTMLElement.prototype.attachShadow = origAttachShadow;
+			restoreStore();
+			await env.cleanup();
+		};
+
+		// Simulate ATS reverting optional email field on blur
+		const optEmailEl = env.doc.getElementById("opt_email") as HTMLInputElement;
+		optEmailEl.addEventListener("blur", () => {
+			if (optEmailEl.value === "ada@example.com") {
+				optEmailEl.value = "reverted@placeholder.org";
+			}
+		});
+
+		const { sentMessages, dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 14,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+
+		// Unified summary counts both truncated bio AND optional reverted email
+		const attention = getAttentionSummary(fillRes.summary?.fields ?? []);
+		expect(attention.attentionCount).toBe(2);
+		expect(attention.truncatedCount).toBe(1);
+		expect(attention.uncertainFields.map((f) => f.id)).toEqual(["short_bio"]);
+		expect(attention.manualFailureFields.map((f) => f.id)).toEqual(["opt_email"]);
+
+		// Allow React microtask flush for overlay render
+		await new Promise((r) => setTimeout(r, 20));
+		const shadow = capturedShadow as ShadowRoot | null;
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+		expect(shadow.textContent).toContain("PipoApply: 2/2 filled (2 need attention · 1 truncated)");
+
+		const trustedClick = () => {
+			const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+			Object.defineProperty(ev, "isTrusted", { value: true });
+			return ev;
+		};
+
+		// Expand overlay pill and confirm the truncated field inline
+		const toggleBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		toggleBtn?.dispatchEvent(trustedClick());
+		await new Promise((r) => setTimeout(r, 20));
+
+		const card = shadow.querySelector('[data-testid="pipo-attention-card"]');
+		expect(card?.textContent).toContain("Short Bio");
+		expect(card?.textContent).toContain("Truncated to max length");
+
+		const confirmBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.trim() === "Confirm",
+		);
+		expect(confirmBtn).toBeDefined();
+		confirmBtn?.dispatchEvent(trustedClick());
+		await new Promise((r) => setTimeout(r, 20));
+
+		// Truncated field is confirmed; only the optional manual failure remains (1 needs attention, no truncated)
+		expect(shadow.textContent).toContain("PipoApply: 2/2 filled (1 needs attention)");
+		expect(shadow.textContent).not.toContain("truncated");
+		expect(card?.textContent).toContain("Secondary Email");
+		expect(card?.textContent).toContain("Value did not stick");
+
+		// SCAN_RESULT was pushed to update Side Panel & toolbar badge parity
+		const scanResults = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "SCAN_RESULT",
+		) as ScanResultMessage[];
+		const latestScan = scanResults[scanResults.length - 1];
+		expect(getAttentionSummary(latestScan?.summary.fields ?? []).attentionCount).toBe(1);
+		expect(getAttentionSummary(latestScan?.summary.fields ?? []).truncatedCount).toBe(0);
 	});
 });

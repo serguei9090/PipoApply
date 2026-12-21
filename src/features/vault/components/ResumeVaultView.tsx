@@ -47,10 +47,14 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const [enhanceWithAi, setEnhanceWithAi] = useState(false);
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const [pendingDelete, setPendingDelete] = useState<ResumeVariant | null>(null);
+	const [pendingRemoveCoverLetter, setPendingRemoveCoverLetter] = useState<ResumeVariant | null>(
+		null,
+	);
 	const [pendingReplace, setPendingReplace] = useState<{
 		variant: ResumeVariant;
 		file: File;
 	} | null>(null);
+	const [replacingId, setReplacingId] = useState<string | null>(null);
 	const [preview, setPreview] = useState<PreviewState | null>(null);
 	const previewUrlRef = useRef<string | null>(null);
 	const previewSeqRef = useRef(0);
@@ -272,36 +276,41 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		if (!pendingReplace) return;
 		const { variant: target, file } = pendingReplace;
 		setPendingReplace(null);
-		await runResumeImport({
-			file,
-			importOptions: {
-				existingVariantId: target.id,
-				existingBlobKey: target.blobKey ?? undefined,
-				existingCreatedAt: target.createdAt,
-			},
-			buildProfileWithVariant: (parsed) => {
-				const replacedVariant: ResumeVariant = {
-					...parsed.variant,
-					id: target.id,
-					name: target.name,
-					createdAt: target.createdAt,
-					coverLetterBlobKey: target.coverLetterBlobKey,
-					coverLetterFileName: target.coverLetterFileName,
-					coverLetterMimeType: target.coverLetterMimeType,
-					coverLetterSizeBytes: target.coverLetterSizeBytes,
-				};
-				return {
-					nextProfile: {
-						...profile,
-						variants: profile.variants.map((v) => (v.id === target.id ? replacedVariant : v)),
-					},
-					variantName: replacedVariant.name,
-				};
-			},
-			action: "updated",
-			successMessage: (variantName) => `Replaced file for "${variantName}".`,
-			fallbackErrorMessage: "Failed to replace resume file.",
-		});
+		setReplacingId(target.id);
+		try {
+			await runResumeImport({
+				file,
+				importOptions: {
+					existingVariantId: target.id,
+					existingBlobKey: target.blobKey ?? undefined,
+					existingCreatedAt: target.createdAt,
+				},
+				buildProfileWithVariant: (parsed) => {
+					const replacedVariant: ResumeVariant = {
+						...parsed.variant,
+						id: target.id,
+						name: target.name,
+						createdAt: target.createdAt,
+						coverLetterBlobKey: target.coverLetterBlobKey,
+						coverLetterFileName: target.coverLetterFileName,
+						coverLetterMimeType: target.coverLetterMimeType,
+						coverLetterSizeBytes: target.coverLetterSizeBytes,
+					};
+					return {
+						nextProfile: {
+							...profile,
+							variants: profile.variants.map((v) => (v.id === target.id ? replacedVariant : v)),
+						},
+						variantName: replacedVariant.name,
+					};
+				},
+				action: "updated",
+				successMessage: (variantName) => `Replaced file for "${variantName}".`,
+				fallbackErrorMessage: "Failed to replace resume file.",
+			});
+		} finally {
+			setReplacingId(null);
+		}
 	};
 
 	const handleSetActive = async (id: string) => {
@@ -384,16 +393,17 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		}
 	};
 
-	const handleRemoveCoverLetter = async (variantId: string) => {
+	const handleConfirmRemoveCoverLetter = async () => {
+		if (!pendingRemoveCoverLetter) return;
+		const target = pendingRemoveCoverLetter;
 		try {
-			const target = profile.variants.find((v) => v.id === variantId);
-			if (target?.coverLetterBlobKey) {
+			if (target.coverLetterBlobKey) {
 				await blobVault.delete(target.coverLetterBlobKey);
 			}
 			const nextProfile: CandidateProfile = {
 				...profile,
 				variants: profile.variants.map((v) =>
-					v.id === variantId
+					v.id === target.id
 						? {
 								...v,
 								coverLetterBlobKey: null,
@@ -412,6 +422,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				message: err instanceof Error ? err.message : "Failed to remove paired cover letter.",
 				variant: "danger",
 			});
+		} finally {
+			setPendingRemoveCoverLetter(null);
 		}
 	};
 
@@ -462,6 +474,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				<ProfileDiffView
 					variantName={pendingDiff.variantName}
 					diff={pendingDiff.diff}
+					mode={pendingDiff.action === "updated" ? "replace" : "add"}
 					onApply={(selection) => void handleApplyProfileDiff(selection)}
 					onKeepCurrent={handleKeepCurrentProfile}
 				/>
@@ -510,6 +523,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							key={variant.id}
 							variant={variant}
 							isActive={profile.activeVariantId === variant.id}
+							isReplacing={replacingId === variant.id}
 							onSetActive={(id) => void handleSetActive(id)}
 							onDelete={setPendingDelete}
 							onPreview={(v) => void handlePreviewVariant(v)}
@@ -517,7 +531,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							onRename={(id, nextName) => void handleRenameVariant(id, nextName)}
 							onReplaceFile={(v, file) => setPendingReplace({ variant: v, file })}
 							onAttachCoverLetter={(id, file) => void handleAttachCoverLetter(id, file)}
-							onRemoveCoverLetter={(id) => void handleRemoveCoverLetter(id)}
+							onRemoveCoverLetter={() => setPendingRemoveCoverLetter(variant)}
 						/>
 					))}
 				</div>
@@ -535,6 +549,15 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				confirmLabel="Delete"
 				onConfirm={() => void handleConfirmDelete()}
 				onCancel={() => setPendingDelete(null)}
+			/>
+
+			<ConfirmDialog
+				open={pendingRemoveCoverLetter !== null}
+				title="Remove Cover Letter"
+				message={`Remove "${pendingRemoveCoverLetter?.coverLetterFileName ?? ""}" from "${pendingRemoveCoverLetter?.name ?? ""}"? This cannot be undone.`}
+				confirmLabel="Remove"
+				onConfirm={() => void handleConfirmRemoveCoverLetter()}
+				onCancel={() => setPendingRemoveCoverLetter(null)}
 			/>
 
 			<ConfirmDialog

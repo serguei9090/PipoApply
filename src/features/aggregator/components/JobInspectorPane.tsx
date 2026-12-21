@@ -1,4 +1,4 @@
-import { Bookmark, ExternalLink, RotateCcw, Send, X } from "lucide-react";
+import { Bookmark, CheckCircle2, ExternalLink, RotateCcw, Send, X } from "lucide-react";
 import { getMatchBadgeVariant } from "../../../components/common";
 import { Badge, Button, Card } from "../../../components/ui";
 import type { DiscoveredJob } from "../../../core/schema";
@@ -7,6 +7,7 @@ export interface JobInspectorPaneProps {
 	job: DiscoveredJob;
 	activeResumeName?: string | null;
 	isQueued: boolean;
+	isApplied: boolean;
 	isSaved: boolean;
 	isDismissed: boolean;
 	onSendToQueue: (job: DiscoveredJob) => void;
@@ -27,6 +28,7 @@ export function JobInspectorPane({
 	job,
 	activeResumeName,
 	isQueued,
+	isApplied,
 	isSaved,
 	isDismissed,
 	onSendToQueue,
@@ -52,6 +54,19 @@ export function JobInspectorPane({
 						</Badge>
 						<Badge variant="neutral">{job.source.toUpperCase()}</Badge>
 						{job.remote ? <Badge variant="primary">Remote</Badge> : null}
+						{isApplied ? (
+							<Badge
+								variant="success"
+								icon={
+									<span
+										className="block h-1.5 w-1.5 rounded-full bg-[var(--color-success)]"
+										aria-hidden="true"
+									/>
+								}
+							>
+								Applied
+							</Badge>
+						) : null}
 						{isDismissed ? <Badge variant="warning">Hidden</Badge> : null}
 					</div>
 					<h2 className="text-lg font-semibold leading-snug text-ink">{job.title}</h2>
@@ -76,20 +91,26 @@ export function JobInspectorPane({
 							<Button
 								variant="primary"
 								size="sm"
-								disabled={isQueued}
-								leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
+								disabled={isApplied || isQueued}
+								leftIcon={
+									isApplied ? (
+										<CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+									) : (
+										<Send className="h-3.5 w-3.5" aria-hidden="true" />
+									)
+								}
 								onClick={() => onSendToQueue(job)}
 							>
-								{isQueued ? "Queued" : "Send to Queue"}
+								{isApplied ? "Applied" : isQueued ? "Queued" : "Send to Queue"}
 							</Button>
 							<Button
 								variant="secondary"
 								size="sm"
-								disabled={isSaved}
+								disabled={isApplied || isSaved}
 								leftIcon={<Bookmark className="h-3.5 w-3.5" aria-hidden="true" />}
 								onClick={() => onSave(job)}
 							>
-								{isSaved ? "Saved" : "Save"}
+								{isApplied || isSaved ? "Saved" : "Save"}
 							</Button>
 						</>
 					)}

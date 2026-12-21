@@ -3,7 +3,11 @@ import {
 	createDeepDomScanContext,
 	querySelectorInRoots,
 } from "../domUtils";
-import { getDefaultCanonicalAliases, validateCanonicalKeyForField } from "./adapterUtils";
+import {
+	getDefaultCanonicalAliases,
+	hasExplicitNonUsCountryMention,
+	validateCanonicalKeyForField,
+} from "./adapterUtils";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
@@ -59,9 +63,6 @@ const CONTACT_MODIFIER_EXCLUSION_RE =
 	/\b(country[\s_-]*code|device[\s_-]*type|extension|phone[\s_-]*ext|referrer|emergency|reference)\b/i;
 
 const SCHOOL_MODIFIER_EXCLUSION_RE = /\bhigh[\s_-]*school\b/i;
-
-const NON_US_COUNTRY_RE =
-	/\b(united\s+kingdom|u\.?\s*k\.?|great\s+britain|britain|england|scotland|wales|canada|canadian|australia|australian|new\s+zealand|european\s+union|eu|eea|germany|german|france|french|ireland|irish|netherlands|dutch|spain|spanish|italy|italian|portugal|sweden|swedish|norway|denmark|finland|switzerland|swiss|austria|belgium|poland|czechia|czech\s+republic|romania|ukraine|israel|india|singapore|japan|japanese|south\s+korea|korea|china|hong\s+kong|taiwan|philippines|mexico|brazil|argentina|colombia|chile|united\s+arab\s+emirates|uae|saudi\s+arabia|south\s+africa|nigeria)\b/i;
 
 const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE = /\bwithout\b[^.?!]*\b(sponsorship|visa)\b/i;
 
@@ -130,16 +131,17 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		pattern:
 			/\b(authorized[\s_-]*to[\s_-]*work|work[\s_-]*authorization|legally[\s_-]*authorized|eligible[\s_-]*to[\s_-]*work)\b/i,
 		kinds: BOOLEAN_CHOICE_KINDS,
-		exclude: NON_US_COUNTRY_RE,
-		guard: (combinedText) => COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText),
+		guard: (combinedText) =>
+			!hasExplicitNonUsCountryMention(combinedText) &&
+			COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText),
 	},
 	{
 		key: "authorizedInUS",
 		pattern:
 			/\b(authorized[\s_-]*to[\s_-]*work|work[\s_-]*authorization|legally[\s_-]*authorized|eligible[\s_-]*to[\s_-]*work)\b/i,
 		kinds: BOOLEAN_CHOICE_KINDS,
-		exclude: NON_US_COUNTRY_RE,
 		guard: (combinedText) =>
+			!hasExplicitNonUsCountryMention(combinedText) &&
 			!COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText) &&
 			!PURE_REQUIRE_SPONSORSHIP_RE.test(combinedText),
 	},

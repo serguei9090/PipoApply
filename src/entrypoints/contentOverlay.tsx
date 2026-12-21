@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { useEffect, useRef, useState } from "react";
 import { type Root, createRoot } from "react-dom/client";
+import { formatAttentionReason, isFieldNeedingReview } from "../core/engine";
 import { getGateReadiness } from "../core/profile/fillReadiness";
 import type { DetectedField, GateSeverity, ThemeMode } from "../core/schema";
 import tokensCss from "../styles/tokens.css";
@@ -32,6 +33,7 @@ export interface OverlayState {
 	totalCount: number;
 	missingFields: DetectedField[];
 	uncertainFields: DetectedField[];
+	manualFailureFields: DetectedField[];
 	attentionCount: number;
 	focusedTextField: DetectedField | null;
 	aiConfigured: boolean;
@@ -51,6 +53,7 @@ export interface OverlayState {
 
 export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
+	onConfirmField?: (field: DetectedField) => Promise<void> | void;
 	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string; code?: string }>;
 	onOpenAiSettings?: () => void;
 	onFillPage?: () => Promise<void> | void;
@@ -108,19 +111,19 @@ function formatPillLabel(state: OverlayState, attentionCount: number): string {
 	if (gate.effectiveSeverity === "advisory" && state.totalCount === 0 && gate.gateLabel) {
 		return `PipoApply: ${gate.gateLabel}`;
 	}
-	if (attentionCount > 0 && state.filledCount > 0) {
-		return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
-	}
 	const statusParts: string[] = [];
+	if (attentionCount > 0) {
+		statusParts.push(`${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`);
+	}
 	if (state.truncatedCount > 0) {
 		statusParts.push(`${state.truncatedCount} truncated`);
 	}
-	const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
+	const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(" · ")})` : "";
 	if (state.filledCount > 0) {
 		return `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
 	}
-	if (attentionCount > 0) {
-		return `PipoApply: ${state.totalCount} fields ready (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
+	if (statusParts.length > 0) {
+		return `PipoApply: ${state.totalCount} fields ready${statusSuffix}`;
 	}
 	return `PipoApply: ${state.totalCount} fields ready`;
 }
@@ -144,14 +147,14 @@ function formatLiveAnnouncement(state: OverlayState, attentionCount: number): st
 		return gate.liveAnnouncement;
 	}
 	if (state.filledCount > 0) {
-		if (attentionCount > 0) {
-			return `PipoApply: ${state.filledCount}/${state.totalCount} filled (${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention)`;
-		}
 		const statusParts: string[] = [];
+		if (attentionCount > 0) {
+			statusParts.push(`${attentionCount} ${attentionCount === 1 ? "needs" : "need"} attention`);
+		}
 		if (state.truncatedCount > 0) {
 			statusParts.push(`${state.truncatedCount} truncated`);
 		}
-		const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(", ")})` : "";
+		const statusSuffix = statusParts.length > 0 ? ` (${statusParts.join(" · ")})` : "";
 		return `PipoApply: ${state.filledCount}/${state.totalCount} filled${statusSuffix}`;
 	}
 	if (gate.effectiveSeverity === "advisory" && gate.liveAnnouncement) {
@@ -264,6 +267,7 @@ function OverlayView({
 	const draftTimerRef = useRef<number | null>(null);
 	const [undoing, setUndoing] = useState(false);
 	const [rescanning, setRescanning] = useState(false);
+	const [confirming, setConfirming] = useState(false);
 	const [undoingSaveToast, setUndoingSaveToast] = useState(false);
 	const toggleButtonRef = useRef<HTMLButtonElement | null>(null);
 	const askPipoButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -318,18 +322,52 @@ function OverlayView({
 		};
 	}, []);
 
-	const requiredMissing = state.missingFields.filter((f) => f.required);
-	const attentionList = [...state.uncertainFields, ...requiredMissing];
+	const manualFailureIds = new Set(state.manualFailureFields.map((f) => f.fieldId));
+	const requiredMissing = state.missingFields.filter(
+		(f) => f.required && !manualFailureIds.has(f.fieldId),
+	);
+	const uncertain = state.uncertainFields.filter((f) => !manualFailureIds.has(f.fieldId));
+	const attentionList = [...uncertain, ...requiredMissing, ...state.manualFailureFields];
 	const attentionCount = state.attentionCount;
 	const hasAttention = attentionList.length > 0;
+	const activeAttentionIndex = hasAttention ? attentionIndex % attentionList.length : 0;
+	const activeAttentionField = hasAttention ? (attentionList[activeAttentionIndex] ?? null) : null;
+	const canConfirmActiveField = Boolean(
+		activeAttentionField && isFieldNeedingReview(activeAttentionField) && callbacks.onConfirmField,
+	);
 
 	const handleReviewNext = () => {
 		const targets = hasAttention ? attentionList : state.missingFields;
 		if (targets.length === 0) return;
-		const target = targets[attentionIndex % targets.length];
+		const nextIndex = targets.length > 1 ? (activeAttentionIndex + 1) % targets.length : 0;
+		const target = targets[nextIndex];
 		if (target) {
 			callbacks.onJumpToField(target);
-			setAttentionIndex((prev) => (prev + 1) % targets.length);
+			setAttentionIndex(nextIndex);
+		}
+	};
+
+	const handlePillReview = () => {
+		const targets = hasAttention ? attentionList : state.missingFields;
+		if (targets.length === 0) return;
+		if (!expanded) {
+			const target = targets[activeAttentionIndex];
+			if (target) {
+				callbacks.onJumpToField(target);
+			}
+			setExpanded(true);
+			return;
+		}
+		handleReviewNext();
+	};
+
+	const handleConfirmActiveField = async () => {
+		if (!activeAttentionField || !canConfirmActiveField || confirming) return;
+		setConfirming(true);
+		try {
+			await callbacks.onConfirmField?.(activeAttentionField);
+		} finally {
+			setConfirming(false);
 		}
 	};
 
@@ -566,6 +604,49 @@ function OverlayView({
 								)
 							) : null}
 
+							{expanded && activeAttentionField && !state.filling && !isGated ? (
+								<div className="pipo-attention-card" data-testid="pipo-attention-card">
+									<div className="pipo-attention-header">
+										<div className="pipo-attention-meta">
+											<span className="pipo-attention-eyebrow">Active flagged field</span>
+											<span className="pipo-attention-label">
+												{activeAttentionField.label ||
+													activeAttentionField.name ||
+													activeAttentionField.fieldId}
+											</span>
+										</div>
+										<span className="pipo-attention-reason">
+											{formatAttentionReason(activeAttentionField)}
+										</span>
+									</div>
+									<div className="pipo-attention-actions">
+										{canConfirmActiveField ? (
+											<button
+												type="button"
+												className="pipo-btn pipo-btn--primary pipo-attention-btn"
+												disabled={confirming}
+												onClick={(e) => {
+													if (!isTrustedInteraction(e) || confirming) return;
+													void handleConfirmActiveField();
+												}}
+											>
+												{confirming ? "Confirming..." : "Confirm"}
+											</button>
+										) : null}
+										<button
+											type="button"
+											className="pipo-btn pipo-attention-btn"
+											onClick={(e) => {
+												if (!isTrustedInteraction(e)) return;
+												handleReviewNext();
+											}}
+										>
+											Review Next
+										</button>
+									</div>
+								</div>
+							) : null}
+
 							{expanded && callbacks.onSelectVariant ? (
 								<select
 									className="pipo-select"
@@ -689,19 +770,6 @@ function OverlayView({
 									{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
 								</button>
 							) : null}
-
-							{expanded && hasAttention && !state.filling && !isGated ? (
-								<button
-									type="button"
-									className="pipo-btn"
-									onClick={(e) => {
-										if (!isTrustedInteraction(e)) return;
-										handleReviewNext();
-									}}
-								>
-									Review Next
-								</button>
-							) : null}
 						</div>
 					) : null}
 
@@ -743,7 +811,7 @@ function OverlayView({
 									className="pipo-pill-link pipo-pill-link--primary"
 									onClick={(e) => {
 										if (!isTrustedInteraction(e)) return;
-										handleReviewNext();
+										handlePillReview();
 									}}
 								>
 									Review
@@ -780,6 +848,7 @@ export class ContentOverlayController {
 		totalCount: 0,
 		missingFields: [],
 		uncertainFields: [],
+		manualFailureFields: [],
 		attentionCount: 0,
 		focusedTextField: null,
 		aiConfigured: false,
@@ -900,10 +969,19 @@ export class ContentOverlayController {
 			hasLoginWall?: boolean;
 			gateSeverity?: GateSeverity;
 			truncatedCount?: number;
+			manualFailureFields?: DetectedField[];
 		},
 	): void {
-		const requiredMissingCount = missingFields.filter((f) => f.required).length;
-		const attentionCount = requiredMissingCount + uncertainFields.length;
+		const nextManualFailureFields = options?.manualFailureFields ?? [];
+		const manualFailureIds = new Set(nextManualFailureFields.map((f) => f.fieldId));
+		const requiredMissingCount = missingFields.filter(
+			(f) => f.required && !manualFailureIds.has(f.fieldId),
+		).length;
+		const uncertain = uncertainFields.filter((f) => !manualFailureIds.has(f.fieldId));
+		const attentionCount = requiredMissingCount + uncertain.length + nextManualFailureFields.length;
+		const derivedTruncatedCount = uncertain.filter((f) => f.attentionReason === "truncated").length;
+		const nextTruncatedCount =
+			options?.truncatedCount !== undefined ? options.truncatedCount : derivedTruncatedCount;
 		const nextHasCaptcha = options?.hasCaptcha ?? this.state.hasCaptcha;
 		const nextHasLoginWall = options?.hasLoginWall ?? this.state.hasLoginWall;
 		const nextGateSeverity: GateSeverity =
@@ -927,12 +1005,13 @@ export class ContentOverlayController {
 			filledCount,
 			totalCount,
 			missingFields,
-			uncertainFields,
+			uncertainFields: uncertain,
+			manualFailureFields: nextManualFailureFields,
 			attentionCount,
 			hasCaptcha: nextHasCaptcha,
 			hasLoginWall: nextHasLoginWall,
 			gateSeverity: nextGateSeverity,
-			truncatedCount: options?.truncatedCount ?? this.state.truncatedCount,
+			truncatedCount: nextTruncatedCount,
 		};
 		if (shouldShow) {
 			this.mount();

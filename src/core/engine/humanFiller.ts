@@ -1,3 +1,4 @@
+import { isNonUsCountry } from "../profile/profileStrength";
 import {
 	type AttentionReason,
 	type AutofillCategories,
@@ -11,8 +12,8 @@ import {
 	type FrameScanSummary,
 	type MatchTier,
 } from "../schema";
-import { validateCanonicalKeyForField } from "./adapters/adapterUtils";
-import type { CanonicalFieldKey, DateSegment } from "./adapters/types";
+import { fieldExplicitlyMentionsUS, validateCanonicalKeyForField } from "./adapters/adapterUtils";
+import type { CanonicalFieldKey, DateSegment, FieldIdentity } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
 import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictionaryMatcher";
@@ -442,6 +443,7 @@ export function resolveProfileValue(
 	canonicalKey: CanonicalFieldKey,
 	profile: CandidateProfile,
 	entryIndex?: number | null,
+	field?: FieldIdentity | null,
 ): string | null {
 	const p = profile.personal;
 	const w = profile.workAuthorization;
@@ -517,8 +519,14 @@ export function resolveProfileValue(
 		case "websiteUrl":
 			return resolveNonEmptyString(p.websiteUrl) || resolveNonEmptyString(p.portfolioUrl);
 		case "authorizedInUS":
+			if (isNonUsCountry(p.country) && (!field || !fieldExplicitlyMentionsUS(field))) {
+				return null;
+			}
 			return resolveNullableBoolean(w.authorizedInUS);
 		case "authorizedWithoutSponsorship": {
+			if (isNonUsCountry(p.country) && (!field || !fieldExplicitlyMentionsUS(field))) {
+				return null;
+			}
 			if (w.authorizedInUS === false || w.requiresSponsorship === true) {
 				return "No";
 			}
@@ -1702,7 +1710,7 @@ export async function fillForm(
 				matchedDictionaryEntryId = dictMatch.entry.id;
 			} else {
 				if (canonicalKey) {
-					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex);
+					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex, field);
 					if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
 						dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
 						if (dateSegment) {

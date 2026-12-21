@@ -3,6 +3,7 @@ import {
 	ArrowRight,
 	CircleCheck,
 	FileText,
+	Info,
 	ShieldCheck,
 	Sparkles,
 	UserCheck,
@@ -22,6 +23,7 @@ import {
 import {
 	type ProfileStrengthTargetSection,
 	calculateProfileStrength,
+	isNonUsCountry,
 } from "../../../core/profile/profileStrength";
 import type { CandidateProfile, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
@@ -89,6 +91,9 @@ export function OnboardingWizard({
 
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const strength = calculateProfileStrength(draft);
+	const trimmedCountry = draft.personal.country.trim();
+	const isNonUs = isNonUsCountry(trimmedCountry);
+	const requiresUsWorkAuth = !isNonUs;
 
 	const updatePersonal = (patch: Partial<CandidateProfile["personal"]>) => {
 		setValidationError(null);
@@ -526,24 +531,50 @@ export function OnboardingWizard({
 							</div>
 
 							<div className="space-y-3 border-t border-border pt-4">
-								<div className="flex items-center gap-2">
-									<ShieldCheck className="h-4 w-4 text-brand" />
-									<h3 className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
-										Work Authorization (Required)
-									</h3>
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									<div className="flex items-center gap-2">
+										<ShieldCheck className="h-4 w-4 text-brand" />
+										<h3 className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+											{isNonUs
+												? "US Work Authorization (Optional)"
+												: "Work Authorization (Required)"}
+										</h3>
+									</div>
+									{isNonUs ? (
+										<span className="text-xs font-medium text-ink-muted">
+											Optional for {trimmedCountry}
+										</span>
+									) : null}
 								</div>
+								{isNonUs ? (
+									<div className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-brand/30 bg-brand-soft/40 px-3.5 py-2.5 text-xs text-ink">
+										<Info className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+										<p>
+											Not applying in the US? Leave these as Not set to skip US work-authorization
+											questions during autofill.
+										</p>
+									</div>
+								) : null}
 								<div className="grid grid-cols-1 gap-3">
 									<NullableBooleanField
 										label="Authorized to work in the United States"
-										description="Used for legal work-authorization questions on job forms."
-										required
+										description={
+											isNonUs
+												? "Only used on US job applications. Left blank when Not set."
+												: "Used for legal work-authorization questions on job forms."
+										}
+										required={requiresUsWorkAuth}
 										value={draft.workAuthorization.authorizedInUS}
 										onChange={(next) => updateWorkAuth({ authorizedInUS: next })}
 									/>
 									<NullableBooleanField
-										label="Will you now or in the future require visa sponsorship?"
+										label={
+											isNonUs
+												? "Will you now or in the future require US visa sponsorship?"
+												: "Will you now or in the future require visa sponsorship?"
+										}
 										description="Left blank on forms if not explicitly confirmed."
-										required
+										required={requiresUsWorkAuth}
 										value={draft.workAuthorization.requiresSponsorship}
 										onChange={(next) => updateWorkAuth({ requiresSponsorship: next })}
 									/>
