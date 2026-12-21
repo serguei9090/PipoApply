@@ -180,6 +180,7 @@ export {
 	setNativeValue,
 	shouldAutoLogApplication,
 	type TruncatedFieldInfo,
+	type ValueMatchOptions,
 	valuesMatchAfterFill,
 } from "./humanFiller";
 export {
