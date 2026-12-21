@@ -16,6 +16,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `aggregator.test.ts` — Job aggregator board fetchers (Greenhouse, Lever, Ashby, Remotive), TTL/cooldown gating, resume scoring, country filter matching, and backup key stripping.
 - `ai.test.ts` — AI provider client, retry/error handling, prompt EEO sanitization, and JSON response parsing.
 - `aiProvidersConcurrency.test.tsx` — `AiProvidersView` stale connection-test guards, auto-ping timer cancellation, debounced writes, and `DashboardApp` storage reload ordering.
+- `aiProvidersModelCombobox.test.tsx` — `AiProvidersView` non-destructive connection pings preserving unlisted model IDs, amber warning banner with `Switch to recommended`, searchable custom-capable `Combobox` over 150 models with keyboard navigation, and `100% Local mode` status card.
 - `ariaFocusOverlayShortcuts.test.tsx` — `SidePanelApp` tablist/tabpanel ARIA and keyboard navigation, focus-visible rings, `OnboardingWizard` step semantics, quiet overlay live regions, and window-scoped `toggle-sidepanel` shortcuts.
 - `atsUrlParser.test.ts` — Shared DOM-free ATS URL parser (`src/core/ats`) detection across all ten built-in ATS platforms, canonical job keys, and parity with adapters and `tabQueueEngine`.
 - `attentionParity.test.tsx` — Parity between Side Panel attention checklist items and in-page field highlights, plus confidence propagation and uncertain-fill flagging.
