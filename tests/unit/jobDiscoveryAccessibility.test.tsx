@@ -11,8 +11,9 @@ import {
 	type DiscoveredJob,
 	DiscoveredJobSchema,
 	HistoryStoreSchema,
+	QueueStateSchema,
 } from "../../src/core/schema";
-import { localStore } from "../../src/core/storage";
+import { STORAGE_KEYS, localStore } from "../../src/core/storage";
 import { CountrySelect } from "../../src/features/aggregator/components/CountrySelect";
 import { JobDiscoveryView } from "../../src/features/aggregator/components/JobDiscoveryView";
 
@@ -1427,5 +1428,468 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(unscoredBadge).toBeDefined();
 		expect(unscoredBadge?.className).toContain("bg-subtle");
 		expect(unscoredBadge?.className).toContain("text-ink-secondary");
+	});
+
+	it("JobDiscoveryView separates Applied from Saved badges and disables Send to Queue in both desktop and mobile inspectors", async () => {
+		const sentMessages: unknown[] = [];
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async (message: unknown) => {
+					sentMessages.push(message);
+					return { ok: true };
+				},
+			},
+		};
+
+		const appliedJob = makeJob({
+			jobKey: "j-applied-sep",
+			title: "Staff Frontend Engineer",
+			company: "Stripe",
+			matchScore: 88,
+		});
+		const savedJob = makeJob({
+			jobKey: "j-saved-sep",
+			title: "Principal UI Engineer",
+			company: "Vercel",
+			matchScore: 79,
+		});
+
+		await localStore.setAggregatorConfig(
+			AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				activeSearchId: null,
+			}),
+		);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [appliedJob, savedJob],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			}),
+		);
+		await localStore.setHistory(
+			HistoryStoreSchema.parse({
+				entries: [
+					{
+						id: "h-applied-sep",
+						canonicalUrl: appliedJob.url,
+						rawUrl: appliedJob.url,
+						company: appliedJob.company,
+						role: appliedJob.title,
+						status: "submitted",
+						createdAt: "2026-12-17T00:00:00Z",
+						updatedAt: "2026-12-17T00:00:00Z",
+					},
+					{
+						id: "h-saved-sep",
+						canonicalUrl: savedJob.url,
+						rawUrl: savedJob.url,
+						company: savedJob.company,
+						role: savedJob.title,
+						status: "saved",
+						createdAt: "2026-12-17T00:00:00Z",
+						updatedAt: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		// Turn off Hide Applied to inspect the applied job alongside the saved job
+		const hideAppliedSwitch = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+		).find((btn) => btn.closest("label, div")?.textContent?.includes("Hide Applied"));
+		expect(hideAppliedSwitch).toBeDefined();
+		await act(async () => {
+			hideAppliedSwitch?.click();
+		});
+		await flushMicrotasks();
+
+		// Applied row shows Applied badge (not Saved); Saved row shows Saved badge (not Applied)
+		const rows = Array.from(container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]'));
+		const appliedRow = rows
+			.find((h) => h.textContent === "Staff Frontend Engineer")
+			?.closest("div.rounded-\\[var\\(--radius-lg\\)\\]");
+		const savedRow = rows
+			.find((h) => h.textContent === "Principal UI Engineer")
+			?.closest("div.rounded-\\[var\\(--radius-lg\\)\\]");
+		expect(appliedRow?.textContent).toContain("Applied");
+		expect(appliedRow?.textContent).not.toContain("Saved");
+		expect(savedRow?.textContent).toContain("Saved");
+		expect(savedRow?.textContent).not.toContain("Applied");
+
+		// Stub mobile viewport so clicking a row opens the mobile dialog alongside the desktop inspector
+		happyWindow.matchMedia = (() => ({
+			matches: false,
+			media: "",
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		})) as unknown as typeof happyWindow.matchMedia;
+
+		// Select Applied job -> opens mobile dialog too, so both desktop and mobile inspectors render
+		const appliedHeading = rows.find((h) => h.textContent === "Staff Frontend Engineer");
+		await act(async () => {
+			appliedHeading?.click();
+		});
+		await flushMicrotasks();
+
+		// Both desktop and mobile inspectors show Applied badge, disabled Applied queue button, and disabled Saved button
+		const appliedButtons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("button"),
+		).filter((b) => b.textContent?.trim() === "Applied");
+		expect(appliedButtons.length).toBe(2);
+		for (const btn of appliedButtons) {
+			expect(btn.disabled).toBe(true);
+		}
+		const savedButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).filter(
+			(b) => b.textContent?.trim() === "Saved",
+		);
+		expect(savedButtons.length).toBe(2);
+		for (const btn of savedButtons) {
+			expect(btn.disabled).toBe(true);
+		}
+		const inspectorAppliedBadges = Array.from(container.querySelectorAll("span")).filter(
+			(el) => el.textContent?.trim() === "Applied" && el.className.includes("--color-success"),
+		);
+		// 1 in list row + 1 in desktop inspector + 1 in mobile inspector
+		expect(inspectorAppliedBadges.length).toBe(3);
+
+		// Close mobile dialog and select Saved job -> Send to Queue remains enabled
+		const backBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.trim() === "Back",
+		);
+		await act(async () => {
+			backBtn?.click();
+		});
+		const savedHeading = rows.find((h) => h.textContent === "Principal UI Engineer");
+		await act(async () => {
+			savedHeading?.click();
+		});
+		await flushMicrotasks();
+
+		const queueButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).filter(
+			(b) => b.textContent?.trim() === "Send to Queue",
+		);
+		expect(queueButtons.length).toBe(2);
+		for (const btn of queueButtons) {
+			expect(btn.disabled).toBe(false);
+		}
+		expect(sentMessages).toHaveLength(0);
+	});
+
+	it("JobDiscoveryView live-syncs STORAGE_KEYS.history and STORAGE_KEYS.queueState changes from other extension views", async () => {
+		const storageListeners: Array<
+			(changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void
+		> = [];
+		(globalThis as Record<string, unknown>).chrome = {
+			storage: {
+				onChanged: {
+					addListener: (
+						fn: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void,
+					) => {
+						storageListeners.push(fn);
+					},
+					removeListener: (
+						fn: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void,
+					) => {
+						const idx = storageListeners.indexOf(fn);
+						if (idx >= 0) storageListeners.splice(idx, 1);
+					},
+				},
+			},
+		};
+
+		const jobA = makeJob({ jobKey: "j-live-a", title: "Staff Engineer", company: "Stripe" });
+		const jobB = makeJob({ jobKey: "j-live-b", title: "Product Engineer", company: "Linear" });
+
+		await localStore.setAggregatorConfig(
+			AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				activeSearchId: null,
+			}),
+		);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [jobA, jobB],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		expect(storageListeners).toHaveLength(1);
+		const emitChange = async (
+			changes: Record<string, chrome.storage.StorageChange>,
+			areaName = "local",
+		) => {
+			await act(async () => {
+				for (const listener of [...storageListeners]) {
+					listener(changes, areaName);
+				}
+			});
+			await flushMicrotasks();
+		};
+
+		const getHeadings = () =>
+			Array.from(container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]')).map(
+				(h) => h.textContent,
+			);
+		expect(getHeadings()).toEqual(["Staff Engineer", "Product Engineer"]);
+
+		// 1. Live queueState update marks Product Engineer as Queued
+		const nextQueue = QueueStateSchema.parse({
+			items: [
+				{
+					id: "q-1",
+					url: jobB.url,
+					title: jobB.title,
+					status: "pending",
+					addedAt: "2026-12-17T00:01:00Z",
+					updatedAt: "2026-12-17T00:01:00Z",
+				},
+			],
+		});
+		await emitChange({ [STORAGE_KEYS.queueState]: { newValue: nextQueue } });
+		expect(container.textContent).toContain("Queued");
+
+		// 2. Live history update marks Staff Engineer as submitted -> hidden automatically under Hide Applied
+		const nextHistory = HistoryStoreSchema.parse({
+			entries: [
+				{
+					id: "h-live-1",
+					canonicalUrl: jobA.url,
+					rawUrl: jobA.url,
+					company: jobA.company,
+					role: jobA.title,
+					status: "submitted",
+					createdAt: "2026-12-17T00:02:00Z",
+					updatedAt: "2026-12-17T00:02:00Z",
+				},
+				{
+					id: "h-live-2",
+					canonicalUrl: jobB.url,
+					rawUrl: jobB.url,
+					company: jobB.company,
+					role: jobB.title,
+					status: "saved",
+					createdAt: "2026-12-17T00:02:00Z",
+					updatedAt: "2026-12-17T00:02:00Z",
+				},
+			],
+		});
+		await emitChange({ [STORAGE_KEYS.history]: { newValue: nextHistory } });
+		expect(getHeadings()).toEqual(["Product Engineer"]);
+		expect(container.textContent).toContain("Saved");
+
+		// 3. Turning off Hide Applied shows Staff Engineer with Applied badge immediately
+		const hideAppliedSwitch = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+		).find((btn) => btn.closest("label, div")?.textContent?.includes("Hide Applied"));
+		await act(async () => {
+			hideAppliedSwitch?.click();
+		});
+		await flushMicrotasks();
+		expect(getHeadings()).toEqual(["Staff Engineer", "Product Engineer"]);
+		expect(container.textContent).toContain("Applied");
+
+		// 4. Clearing queueState removes Queued badge live
+		await localStore.setQueueState(QueueStateSchema.parse({ items: [] }));
+		await emitChange({ [STORAGE_KEYS.queueState]: { newValue: undefined } });
+		const queuedBadges = Array.from(container.querySelectorAll("span")).filter(
+			(el) => el.textContent?.trim() === "Queued",
+		);
+		expect(queuedBadges).toHaveLength(0);
+	});
+
+	it("JobDiscoveryView batch bar offers Restore for hidden jobs, excludes applied/queued from batch queue, and skips re-dismissing hidden rows", async () => {
+		const sentMessages: Array<Record<string, unknown>> = [];
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async (message: Record<string, unknown>) => {
+					sentMessages.push(message);
+					return { ok: true };
+				},
+			},
+		};
+
+		const activeJob = makeJob({ jobKey: "j-act", title: "Active Role", company: "Stripe" });
+		const appliedJob = makeJob({ jobKey: "j-app", title: "Applied Role", company: "Linear" });
+		const queuedJob = makeJob({ jobKey: "j-que", title: "Queued Role", company: "Ashby" });
+		const hidden1 = makeJob({ jobKey: "j-hid-1", title: "Hidden Role One", company: "Vercel" });
+		const hidden2 = makeJob({ jobKey: "j-hid-2", title: "Hidden Role Two", company: "Figma" });
+
+		await localStore.setAggregatorConfig(
+			AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				activeSearchId: null,
+				dismissedJobKeys: ["j-hid-1", "j-hid-2"],
+			}),
+		);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [activeJob, appliedJob, queuedJob, hidden1, hidden2],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			}),
+		);
+		await localStore.setHistory(
+			HistoryStoreSchema.parse({
+				entries: [
+					{
+						id: "h-batch-app",
+						canonicalUrl: appliedJob.url,
+						rawUrl: appliedJob.url,
+						company: appliedJob.company,
+						role: appliedJob.title,
+						status: "submitted",
+						createdAt: "2026-12-17T00:00:00Z",
+						updatedAt: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+		await localStore.setQueueState(
+			QueueStateSchema.parse({
+				items: [
+					{
+						id: "q-batch-1",
+						url: queuedJob.url,
+						title: queuedJob.title,
+						status: "pending",
+						addedAt: "2026-12-17T00:00:00Z",
+						updatedAt: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		// Turn on Show Hidden and turn off Hide Applied
+		const switches = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+		);
+		const showHiddenSwitch = switches.find((btn) =>
+			btn.closest("label, div")?.textContent?.includes("Show Hidden"),
+		);
+		const hideAppliedSwitch = switches.find((btn) =>
+			btn.closest("label, div")?.textContent?.includes("Hide Applied"),
+		);
+		await act(async () => {
+			showHiddenSwitch?.click();
+			hideAppliedSwitch?.click();
+		});
+		await flushMicrotasks();
+
+		const toggleCheckbox = async (title: string) => {
+			const cb = container.querySelector<HTMLInputElement>(`input[aria-label="Select ${title}"]`);
+			expect(cb).not.toBeNull();
+			await act(async () => {
+				cb?.click();
+			});
+			await flushMicrotasks();
+		};
+
+		// 1. Select only hidden rows -> shows Restore 2 and Clear, no Send to Queue or Dismiss
+		await toggleCheckbox("Hidden Role One");
+		await toggleCheckbox("Hidden Role Two");
+
+		const batchSection = () =>
+			container.querySelector<HTMLElement>('section[aria-label="Batch actions"]');
+		expect(batchSection()?.textContent).toContain("2 selected");
+		expect(batchSection()?.textContent).toContain("Restore 2");
+		expect(batchSection()?.textContent).not.toContain("to Queue");
+		expect(batchSection()?.textContent).not.toContain("Dismiss");
+
+		// Click Restore 2 -> restores both hidden keys and clears selection
+		const restoreBatchBtn = Array.from(
+			batchSection()?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Restore 2");
+		expect(restoreBatchBtn).toBeDefined();
+		await act(async () => {
+			restoreBatchBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(batchSection()).toBeNull();
+		const configAfterRestore = await localStore.getAggregatorConfig();
+		expect(configAfterRestore.dismissedJobKeys).toEqual([]);
+
+		// 2. Re-dismiss Hidden Role One so we can test mixed selection with applied + queued + active + hidden
+		const dismissHidden1 = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Dismiss Hidden Role One"]',
+		);
+		// Select Hidden Role One row to show its Dismiss button in inspector
+		const hidden1Heading = Array.from(
+			container.querySelectorAll<HTMLHeadingElement>('h3[tabindex="-1"]'),
+		).find((h) => h.textContent === "Hidden Role One");
+		await act(async () => {
+			hidden1Heading?.click();
+		});
+		await flushMicrotasks();
+		const dismissBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Dismiss Hidden Role One"]',
+		);
+		expect(dismissBtn ?? dismissHidden1).not.toBeNull();
+		await act(async () => {
+			(dismissBtn ?? dismissHidden1)?.click();
+		});
+		await flushMicrotasks();
+
+		// Select Active Role + Applied Role + Queued Role + Hidden Role One
+		await toggleCheckbox("Active Role");
+		await toggleCheckbox("Applied Role");
+		await toggleCheckbox("Queued Role");
+		await toggleCheckbox("Hidden Role One");
+
+		expect(batchSection()?.textContent).toContain("4 selected");
+		// Only Active Role is queueable (Applied, Queued, and Hidden are excluded)
+		expect(batchSection()?.textContent).toContain("Send 1 to Queue");
+		expect(batchSection()?.textContent).toContain("Restore 1");
+		expect(batchSection()?.textContent).toContain("Dismiss");
+
+		// Click Send 1 to Queue -> sends ONLY Active Role URL
+		const sendBatchBtn = Array.from(
+			batchSection()?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Send 1 to Queue");
+		await act(async () => {
+			sendBatchBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(sentMessages).toEqual([{ type: "QUEUE_ADD_URLS", urls: [activeJob.url] }]);
+
+		// 3. Selecting Hidden Role Two (active) + Hidden Role One (already hidden) and clicking Dismiss
+		// skips re-dismissing Hidden Role One and only toasts for 1 dismissed job
+		await toggleCheckbox("Hidden Role Two");
+		await toggleCheckbox("Hidden Role One");
+		const dismissBatchBtn = Array.from(
+			batchSection()?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Dismiss");
+		await act(async () => {
+			dismissBatchBtn?.click();
+		});
+		await flushMicrotasks();
+
+		const dismissToast = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+			el.textContent?.includes('Dismissed "Hidden Role Two".'),
+		);
+		expect(dismissToast).toBeDefined();
+		const configAfterDismiss = await localStore.getAggregatorConfig();
+		expect(configAfterDismiss.dismissedJobKeys).toEqual(["j-hid-1", "j-hid-2"]);
 	});
 });
