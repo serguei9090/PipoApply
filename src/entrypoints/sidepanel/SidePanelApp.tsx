@@ -1466,7 +1466,7 @@ export function SidePanelApp() {
 						/>
 					</TabPanel>
 
-					<TabPanel value="autofill" className="space-y-3">
+					<TabPanel value="autofill" keepMounted className="space-y-3">
 						<Card padding="sm">
 							<div className="space-y-2">
 								<div className="flex items-center justify-between gap-2">
