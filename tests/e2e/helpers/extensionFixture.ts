@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { type BrowserContext, type Page, chromium } from "@playwright/test";
+import { type BrowserContext, type Page, type Worker, chromium } from "@playwright/test";
 import type { FillCompleteMessage, ScanResultMessage } from "../../../src/core/messaging/protocol";
 
 export interface E2eEnvConfig {
@@ -47,6 +47,39 @@ export function loadE2eEnv(rootDir = process.cwd()): E2eEnvConfig {
 	};
 }
 
+async function waitForInstallReadiness(
+	sw: Worker,
+	extensionId: string,
+	isTemp: boolean,
+	timeoutMs = 5_000,
+): Promise<void> {
+	const onboardingUrl = `chrome-extension://${extensionId}/dashboard.html#onboarding`;
+	const deadline = Date.now() + timeoutMs;
+
+	while (Date.now() < deadline) {
+		try {
+			const ready = await sw.evaluate(
+				async ({ targetUrl, requireOnboardingTab }) => {
+					const stored = await chrome.storage.local.get("profile");
+					const hasProfile = Boolean(stored.profile && typeof stored.profile === "object");
+					if (!hasProfile) return false;
+					if (!requireOnboardingTab) return true;
+					if (!chrome.tabs?.query) return true;
+					const tabs = await chrome.tabs.query({});
+					return tabs.some((tab) => tab.url === targetUrl || tab.pendingUrl === targetUrl);
+				},
+				{ targetUrl: onboardingUrl, requireOnboardingTab: isTemp },
+			);
+			if (ready) {
+				return;
+			}
+		} catch {
+			// Service worker may still be initializing; retry until deadline.
+		}
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+}
+
 export async function launchExtensionContext(options?: {
 	persistentDir?: string;
 }): Promise<{ context: BrowserContext; extensionId: string; cleanup: () => Promise<void> }> {
@@ -82,6 +115,7 @@ export async function launchExtensionContext(options?: {
 		sw = await context.waitForEvent("serviceworker", { timeout: 15_000 });
 	}
 	const extensionId = new URL(sw.url()).hostname;
+	await waitForInstallReadiness(sw, extensionId, isTemp);
 
 	if (isTemp) {
 		// Wait for chrome.runtime.onInstalled (handleExtensionInstalled) to finish persisting
@@ -198,37 +232,84 @@ export async function seedMockProfile(
 	email: string,
 ): Promise<void> {
 	const mockProfile = buildMockProfile(email);
+	const onboardingUrl = `chrome-extension://${extensionId}/dashboard.html#onboarding`;
 	const page = await context.newPage();
-	await page.goto(`chrome-extension://${extensionId}/dashboard.html`, {
-		waitUntil: "domcontentloaded",
-	});
-	await page.evaluate(async (profileToSeed) => {
-		// On a fresh temp browser profile, background onInstalled runs handleExtensionInstalled
-		// asynchronously (getProfile -> setProfile({ ...empty, onboardingCompleted: false })).
-		// Wait for that initial profile write to complete before seeding so it cannot overwrite
-		// the mock profile with an empty default profile.
-		const deadline = Date.now() + 5_000;
-		while (Date.now() < deadline) {
-			const existing = await chrome.storage.local.get("profile");
-			if (existing.profile !== undefined) break;
-			await new Promise((resolve) => setTimeout(resolve, 25));
-		}
-		await chrome.storage.local.set({
-			profile: profileToSeed,
-			settings: {
-				schemaVersion: 1,
-				theme: "system",
-				autoLogOnFill: false,
-				autoSaveAnswers: false,
-				showOverlay: true,
-				aiProvider: "gemini",
-				aiModel: "",
-				apiKeys: {},
-				onboardingCompleted: true,
-			},
+	try {
+		await page.goto(`chrome-extension://${extensionId}/dashboard.html`, {
+			waitUntil: "domcontentloaded",
 		});
-	}, mockProfile);
-	await page.close();
+		await page.evaluate(
+			async ({ profileToSeed, targetOnboardingUrl }) => {
+				// On a fresh temp browser profile, background onInstalled runs handleExtensionInstalled
+				// asynchronously (getProfile -> setProfile({ ...empty, onboardingCompleted: false })).
+				// Wait for that initial profile write to complete before seeding so it cannot overwrite
+				// the mock profile with an empty default profile.
+				const deadline = Date.now() + 5_000;
+				while (Date.now() < deadline) {
+					const existing = await chrome.storage.local.get("profile");
+					if (existing.profile !== undefined) break;
+					await new Promise((resolve) => setTimeout(resolve, 25));
+				}
+
+				await chrome.storage.local.set({
+					profile: profileToSeed,
+					settings: {
+						schemaVersion: 1,
+						theme: "system",
+						autoLogOnFill: false,
+						autoSaveAnswers: false,
+						showOverlay: true,
+						aiProvider: "gemini",
+						aiModel: "",
+						apiKeys: {},
+						onboardingCompleted: true,
+					},
+				});
+
+				if (chrome.tabs?.query && chrome.tabs?.remove) {
+					const currentTab = chrome.tabs.getCurrent ? await chrome.tabs.getCurrent() : undefined;
+					const tabs = await chrome.tabs.query({});
+					const onboardingTabIds = tabs
+						.filter(
+							(tab) =>
+								typeof tab.id === "number" &&
+								tab.id !== currentTab?.id &&
+								(tab.url === targetOnboardingUrl || tab.pendingUrl === targetOnboardingUrl),
+						)
+						.map((tab) => tab.id as number);
+					if (onboardingTabIds.length > 0) {
+						await chrome.tabs.remove(onboardingTabIds);
+					}
+				}
+			},
+			{ profileToSeed: mockProfile, targetOnboardingUrl: onboardingUrl },
+		);
+
+		const persisted = await page.evaluate(
+			async ({ expectedEmail, expectedFirstName }) => {
+				const stored = await chrome.storage.local.get("profile");
+				const profile = stored.profile as
+					| { personal?: { email?: string; firstName?: string } }
+					| undefined;
+				return (
+					profile?.personal?.email === expectedEmail &&
+					profile?.personal?.firstName === expectedFirstName
+				);
+			},
+			{
+				expectedEmail: mockProfile.personal.email,
+				expectedFirstName: mockProfile.personal.firstName,
+			},
+		);
+
+		if (!persisted) {
+			throw new Error(
+				`Seeded mock profile did not persist in chrome.storage.local for ${mockProfile.personal.email}`,
+			);
+		}
+	} finally {
+		await page.close();
+	}
 }
 
 export interface ScanAndFillTabResult {
