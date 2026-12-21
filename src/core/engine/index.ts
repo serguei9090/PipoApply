@@ -156,7 +156,9 @@ export {
 	encodeCoverLetterPdfBytes,
 } from "./coverLetterPdf";
 export {
+	type ClearScopedAttachmentChipOptions,
 	attachPdfFromBase64,
+	clearScopedAttachmentChip,
 	computeCompletionStatus,
 	type FieldFillOutcome,
 	type FillCompletionStatus,
@@ -178,6 +180,7 @@ export {
 	setNativeValue,
 	shouldAutoLogApplication,
 	type TruncatedFieldInfo,
+	type ValueMatchOptions,
 	valuesMatchAfterFill,
 } from "./humanFiller";
 export {
