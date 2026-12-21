@@ -23,7 +23,6 @@ import {
 	YESNO_GROUP_SELECTOR,
 	buildDeepSelector,
 	createDeepDomScanContext,
-	escapeCssIdent,
 	findElementByIdInRoot,
 	findLabelForInRoot,
 	getOpenShadowRoot,
@@ -518,73 +517,8 @@ function isInsideShadowRoot(el: Element): boolean {
 	return Boolean(root && root.nodeType === 11 && "host" in root);
 }
 
-function buildUniqueSelectorWithIndex(el: Element, doc: Document, index?: DomScanIndex): string {
-	if (isInsideShadowRoot(el)) {
-		return buildDeepSelector(el, doc);
-	}
-
-	const id = el.getAttribute("id");
-	if (id) {
-		const candidate = `#${escapeCssIdent(id)}`;
-		const isUnique = index
-			? index.idCounts.get(id) === 1
-			: doc.querySelectorAll(candidate).length === 1;
-		if (isUnique) {
-			return candidate;
-		}
-	}
-
-	const name = el.getAttribute("name");
-	const tag = el.tagName.toLowerCase();
-	if (name) {
-		const candidate = `${tag}[name="${name.replace(/"/g, '\\"')}"]`;
-		const isUnique = index
-			? index.tagNameCounts.get(`${tag}\0${name}`) === 1
-			: doc.querySelectorAll(candidate).length === 1;
-		if (isUnique) {
-			return candidate;
-		}
-	}
-
-	const testId = el.getAttribute("data-testid") ?? el.getAttribute("data-qa");
-	if (testId) {
-		const attr = el.hasAttribute("data-testid") ? "data-testid" : "data-qa";
-		const candidate = `[${attr}="${testId.replace(/"/g, '\\"')}"]`;
-		const isUnique = index
-			? (attr === "data-testid" ? index.testIdCounts.get(testId) : index.qaCounts.get(testId)) === 1
-			: doc.querySelectorAll(candidate).length === 1;
-		if (isUnique) {
-			return candidate;
-		}
-	}
-
-	// Build hierarchical nth-of-type selector
-	const parts: string[] = [];
-	let current: Element | null = el;
-	while (current && current.nodeType === 1 && current !== doc.documentElement) {
-		const currTag = current.tagName.toLowerCase();
-		const parent: Element | null = current.parentElement;
-		if (!parent) {
-			parts.unshift(currTag);
-			break;
-		}
-		const siblings = Array.from(parent.children).filter(
-			(child) => child.tagName === current?.tagName,
-		);
-		if (siblings.length === 1) {
-			parts.unshift(currTag);
-		} else {
-			const idx = siblings.indexOf(current) + 1;
-			parts.unshift(`${currTag}:nth-of-type(${idx})`);
-		}
-		current = parent;
-	}
-
-	return parts.join(" > ");
-}
-
 export function buildUniqueSelector(el: Element, doc: Document): string {
-	return buildUniqueSelectorWithIndex(el, doc);
+	return buildDeepSelector(el, doc);
 }
 
 function isControlVisible(el: Element, isFileInput: boolean): boolean {
@@ -1276,7 +1210,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 					maxLength: null,
 					options,
 					currentValue,
-					selector: buildUniqueSelectorWithIndex(el, doc, index),
+					selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 					isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
 					isOpenEnded: false,
 					filled: currentValue.length > 0,
@@ -1340,7 +1274,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				maxLength: null,
 				options,
 				currentValue,
-				selector: buildUniqueSelectorWithIndex(el, doc, index),
+				selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 				isEeo: EEO_PATTERN.test(fieldsetLegend) || EEO_PATTERN.test(groupName),
 				isOpenEnded: false,
 				filled: currentValue.length > 0,
@@ -1388,7 +1322,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			maxLength,
 			options,
 			currentValue,
-			selector: buildUniqueSelectorWithIndex(el, doc, index),
+			selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 			isEeo,
 			isOpenEnded,
 			filled: currentValue.length > 0,
