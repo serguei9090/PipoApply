@@ -1418,6 +1418,7 @@ export function SidePanelApp() {
 						variant="ghost"
 						size="xs"
 						aria-label={`Theme: ${settings?.theme ?? "system"}`}
+						title={`Theme: ${settings?.theme ?? "system"}`}
 						onClick={handleToggleTheme}
 						className="!h-7 !px-1"
 					>
@@ -1465,7 +1466,7 @@ export function SidePanelApp() {
 						/>
 					</TabPanel>
 
-					<TabPanel value="autofill" className="space-y-3">
+					<TabPanel value="autofill" keepMounted className="space-y-3">
 						<Card padding="sm">
 							<div className="space-y-2">
 								<div className="flex items-center justify-between gap-2">
@@ -1509,6 +1510,7 @@ export function SidePanelApp() {
 											variant="ghost"
 											size="xs"
 											aria-label="Rescan page"
+											title="Rescan page"
 											disabled={scanning}
 											onClick={() => void scanActiveTab()}
 										>
@@ -1524,41 +1526,6 @@ export function SidePanelApp() {
 									<p className="text-xs text-ink-secondary truncate">
 										{scan?.company || tabUrl || "Open a job application page"}
 									</p>
-								</div>
-								<div className="flex items-center gap-1 shrink-0">
-									<Button
-										variant={isJobTracked ? "secondary" : "ghost"}
-										size="sm"
-										disabled={savingJob || !tabUrl || !isSafeHttpUrl(tabUrl)}
-										leftIcon={
-											isJobBookmarked ? (
-												<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
-											) : isJobTracked ? (
-												<CircleCheck className="h-3.5 w-3.5" />
-											) : (
-												<Bookmark className="h-3.5 w-3.5" />
-											)
-										}
-										onClick={() => void handleSaveJob()}
-										title={
-											isJobBookmarked
-												? "Update this saved job in Application History"
-												: isJobTracked
-													? "Update application details in Application History"
-													: "Save this job to Application History"
-										}
-									>
-										{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
-									</Button>
-									<Button
-										variant="ghost"
-										size="sm"
-										aria-label="Rescan page"
-										disabled={scanning}
-										onClick={() => void scanActiveTab()}
-									>
-										<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-									</Button>
 								</div>
 							</div>
 
