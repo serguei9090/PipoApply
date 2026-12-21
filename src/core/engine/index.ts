@@ -156,6 +156,8 @@ export {
 	buildCoverLetterFileName,
 	buildCoverLetterPdfPayload,
 	encodeCoverLetterPdfBytes,
+	findUnsupportedPdfCharacters,
+	measureHelveticaTextWidthPt,
 } from "./coverLetterPdf";
 export {
 	type CheckboxFillResult,

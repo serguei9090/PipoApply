@@ -5,7 +5,9 @@ import {
 	buildCoverLetterFileName,
 	buildCoverLetterPdfPayload,
 	encodeCoverLetterPdfBytes,
+	findUnsupportedPdfCharacters,
 	isAutoSaveEligibleField,
+	measureHelveticaTextWidthPt,
 } from "@/core/engine";
 import { PipoMessageSchema } from "@/core/messaging/protocol";
 import {
@@ -193,6 +195,123 @@ describe("coverLetterPdf client-side PDF encoder", () => {
 		const decoded = decodeBase64ChunksToBytes(payload.base64Chunks);
 		const header = new TextDecoder("latin1").decode(decoded.subarray(0, 8));
 		expect(header).toBe("%PDF-1.4");
+	});
+
+	it("normalizes NFD accents to NFC and encodes all WinAnsi 0x80-0x9F characters to exact PDF bytes without '?'", () => {
+		const winAnsiEntries: Array<[string, number]> = [
+			["\u20AC", 0x80], // €
+			["\u201A", 0x82], // ‚
+			["\u0192", 0x83], // ƒ
+			["\u201E", 0x84], // „
+			["\u2026", 0x85], // …
+			["\u2020", 0x86], // †
+			["\u2021", 0x87], // ‡
+			["\u02C6", 0x88], // ˆ
+			["\u2030", 0x89], // ‰
+			["\u0160", 0x8a], // Š
+			["\u2039", 0x8b], // ‹
+			["\u0152", 0x8c], // Œ
+			["\u017D", 0x8e], // Ž
+			["\u2018", 0x91], // ‘
+			["\u2019", 0x92], // ’
+			["\u201C", 0x93], // “
+			["\u201D", 0x94], // ”
+			["\u2022", 0x95], // •
+			["\u2013", 0x96], // –
+			["\u2014", 0x97], // —
+			["\u02DC", 0x98], // ˜
+			["\u2122", 0x99], // ™
+			["\u0161", 0x9a], // š
+			["\u203A", 0x9b], // ›
+			["\u0153", 0x9c], // œ
+			["\u017E", 0x9e], // ž
+			["\u0178", 0x9f], // Ÿ
+		];
+
+		const allWinAnsiLine = winAnsiEntries.map(([ch]) => ch).join("");
+		const nfdLine = "Jose\u0301 re\u0301sume\u0301 na\u0308ive fac\u0327ade";
+		const pdfBytes = encodeCoverLetterPdfBytes(`${allWinAnsiLine}\n\n${nfdLine}`);
+		// Decode 1:1 byte-to-charCode (TextDecoder("latin1") aliases windows-1252 and remaps 0x80-0x9F)
+		const rawBinary = Array.from(pdfBytes, (b) => String.fromCharCode(b)).join("");
+
+		// Extract the rendered literal string payloads from the content stream
+		const tjMatches = Array.from(rawBinary.matchAll(/\(([^)]*)\) Tj/g)).map((m) => m[1] ?? "");
+		expect(tjMatches).toHaveLength(2);
+
+		const winAnsiEncoded = tjMatches[0] ?? "";
+		expect(winAnsiEncoded).not.toContain("?");
+		expect(winAnsiEncoded.length).toBe(winAnsiEntries.length);
+		for (let i = 0; i < winAnsiEntries.length; i += 1) {
+			const expectedByte = winAnsiEntries[i]?.[1] ?? -1;
+			expect(winAnsiEncoded.charCodeAt(i)).toBe(expectedByte);
+		}
+
+		const nfdEncoded = tjMatches[1] ?? "";
+		expect(nfdEncoded).not.toContain("?");
+		// José (0xE9), résumé (0xE9), näive (0xEB), façade (0xE7)
+		expect(nfdEncoded).toBe("Jos\xe9 r\xe9sum\xe9 n\xe4ive fa\xe7ade");
+	});
+
+	it("wraps wide uppercase glyphs (W, M) and long URLs within 468pt in 11pt Helvetica", () => {
+		const wideW = "W".repeat(70);
+		const wideM = "M".repeat(70);
+		const longUrl =
+			"https://portfolio.example.com/engineering/projects/2026/distributed-systems-architecture-case-study-with-benchmarks-and-diagrams";
+		const narrowI = "i".repeat(120);
+
+		const pdfBytes = encodeCoverLetterPdfBytes(`${wideW}\n\n${wideM}\n\n${longUrl}\n\n${narrowI}`);
+		const latin1 = new TextDecoder("latin1").decode(pdfBytes);
+
+		const renderedLines = Array.from(latin1.matchAll(/\(([^)]*)\) Tj/g)).map((m) => m[1] ?? "");
+		// Every rendered line must stay within 468pt usable width
+		expect(renderedLines.length).toBeGreaterThanOrEqual(6);
+		for (const line of renderedLines) {
+			expect(measureHelveticaTextWidthPt(line)).toBeLessThanOrEqual(468);
+		}
+
+		// Wide 'W' (944 units => 10.384pt each) fits at most 45 per line, so 70 W's wrap to 2 lines
+		const wLines = renderedLines.filter((l) => /^W+$/.test(l));
+		expect(wLines).toHaveLength(2);
+		expect(wLines[0]?.length).toBe(45);
+		expect(wLines[1]?.length).toBe(25);
+
+		// Wide 'M' (833 units => 9.163pt each) fits at most 51 per line, so 70 M's wrap to 2 lines
+		const mLines = renderedLines.filter((l) => /^M+$/.test(l));
+		expect(mLines).toHaveLength(2);
+		expect(mLines[0]?.length).toBe(51);
+		expect(mLines[1]?.length).toBe(19);
+
+		// Long URL is split across multiple lines and reconstructs intact
+		const urlLines = renderedLines.filter(
+			(l) => !/^W+$/.test(l) && !/^M+$/.test(l) && !/^i+$/.test(l),
+		);
+		expect(urlLines.length).toBeGreaterThanOrEqual(2);
+		expect(urlLines.join("")).toBe(longUrl);
+
+		// Narrow 'i' (222 units => 2.442pt each): 120 i's = 293.04pt <= 468pt, stays on 1 line
+		const iLines = renderedLines.filter((l) => /^i+$/.test(l));
+		expect(iLines).toHaveLength(1);
+		expect(iLines[0]?.length).toBe(120);
+	});
+
+	it("detects unsupported Cyrillic, CJK, Arabic, Latin Extended, and emoji characters via findUnsupportedPdfCharacters", () => {
+		// Valid ASCII, Latin-1, NFD accents, and WinAnsi 0x80-0x9F symbols produce an empty list
+		expect(
+			findUnsupportedPdfCharacters("Dear Jose\u0301, our €120k™ Œuvre — “ready” • 5‰… ŠšŽžŸƒ†‡‹›!"),
+		).toEqual([]);
+
+		// Cyrillic, CJK, Arabic, Latin Extended, and emoji are detected and deduplicated
+		expect(findUnsupportedPdfCharacters("Hello Привет Привет")).toEqual([
+			"П",
+			"р",
+			"и",
+			"в",
+			"е",
+			"т",
+		]);
+		expect(findUnsupportedPdfCharacters("Tokyo 東京 2026")).toEqual(["東", "京"]);
+		expect(findUnsupportedPdfCharacters("Greeting: مرحبا")).toEqual(["م", "ر", "ح", "ب", "ا"]);
+		expect(findUnsupportedPdfCharacters("Shipped 🚀 fast 🚀 with Łukasz")).toEqual(["🚀", "Ł"]);
 	});
 });
 
@@ -1305,6 +1424,96 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 			localStore.getDictionary = origGetDictionary;
 			localStore.getHistory = origGetHistory;
 			localStore.getSettings = origGetSettings;
+		}
+	});
+
+	it("shows a dismissible inline PDF character warning for unsupported Unicode and reports download exceptions in the error alert", async () => {
+		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const originalCreateObjectURL = URL.createObjectURL;
+
+		try {
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						company: "Acme Corp",
+						role: "Staff Engineer",
+						candidateName: "Alex Chen",
+						aiConfigured: true,
+						hasActiveTab: true,
+						defaultExpanded: true,
+						onGenerate: async () => ({
+							ok: true,
+							text: "Dear Jose\u0301, excited about the €150k™ Œuvre role!",
+						}),
+						onAttachPdf: async () => ({ ok: true }),
+						onFillTextBox: async () => ({ ok: true }),
+						onOpenAiSettings: () => {},
+					}),
+				);
+			});
+
+			// Generate valid WinAnsi + NFD draft -> no warning banner
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+			});
+			expect(container.querySelector('[data-testid="cover-letter-pdf-warning"]')).toBeNull();
+
+			// Edit draft to include unsupported characters (emoji + CJK + Cyrillic)
+			const editor = container.querySelector<HTMLTextAreaElement>(
+				'textarea[aria-label="Cover letter editor"]',
+			);
+			const setter = Object.getOwnPropertyDescriptor(
+				window.HTMLTextAreaElement.prototype,
+				"value",
+			)?.set;
+			await act(async () => {
+				setter?.call(editor, "Excited to build 🚀 in 東京 (Привет)!");
+				editor?.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+
+			const warningEl = container.querySelector('[data-testid="cover-letter-pdf-warning"]');
+			expect(warningEl).not.toBeNull();
+			expect(warningEl?.textContent).toContain("🚀");
+			expect(warningEl?.textContent).toContain("東");
+			expect(warningEl?.textContent).toContain("Fill Text Box or Copy");
+
+			// Dismiss warning -> hides banner
+			await act(async () => {
+				container
+					.querySelector<HTMLButtonElement>('button[aria-label="Dismiss PDF character warning"]')
+					?.click();
+			});
+			expect(container.querySelector('[data-testid="cover-letter-pdf-warning"]')).toBeNull();
+
+			// Trigger download failure -> displays inline role="alert" error instead of throwing
+			URL.createObjectURL = () => {
+				throw new Error("Blob URL quota exceeded");
+			};
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.trim() === "Download PDF")
+					?.click();
+			});
+
+			const alertEl = container.querySelector('[role="alert"]');
+			expect(alertEl).not.toBeNull();
+			expect(alertEl?.textContent).toContain("Blob URL quota exceeded");
+		} finally {
+			URL.createObjectURL = originalCreateObjectURL;
+			await act(async () => {
+				root.unmount();
+			});
 		}
 	});
 });
