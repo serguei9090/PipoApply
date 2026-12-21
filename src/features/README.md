@@ -17,7 +17,7 @@ Colocated domain feature modules powering the PipoApply Dashboard and Side Panel
 
 ## Invariants
 - All candidate data, EEO disclosures, API keys, and resume PDFs remain strictly local (`chrome.storage.local` via `localStore` and IndexedDB via `blobVault`).
-- Destructive actions (deleting dictionary entries, history entries, resume variants, or clearing all local data) are gated behind `ConfirmDialog`.
+- Destructive actions (deleting dictionary entries, history entries, resume variants, revoking custom granted origins, or clearing all local data) are gated behind `ConfirmDialog`.
 - Extension API calls (`chrome.runtime`, `chrome.permissions`, `chrome.tabs`) guard against undefined `chrome` globals so views degrade safely in standalone or test environments.
 - Domain utilities (`history/utils/historyDedup.ts`, `vault/utils/markdownParser.ts`, `vault/utils/profileDiff.ts`, and `parseResumeText`) are pure and deterministic.
 

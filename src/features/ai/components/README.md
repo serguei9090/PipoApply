@@ -14,6 +14,7 @@ Provides the UI for selecting, configuring, and testing optional BYOK or local L
 - `OllamaCorsHelper.tsx:OLLAMA_CORS_ENV` — constant `"OLLAMA_ORIGINS=chrome-extension://*"`.
 
 ## Invariants
+- `AiProvidersView` derives `defaultModel`, `defaultEndpoint`, and `requiresApiKey` for each provider from `AI_PROVIDER_DEFAULTS` and `ConfiguredAiProviderId` in `src/core/ai` rather than hardcoding provider defaults in the UI.
 - API keys, endpoints, and model selections are persisted strictly to local extension storage (`localStore.setSettings`); no backend server is contacted.
 - Providers with `requiresApiKey: true` (Gemini, OpenRouter, Anthropic) do not trigger background connection pings when the API key is blank; clicking `Test & Refresh Models` manually with a blank key displays an inline error on the `API Key` field and focuses the input.
 - Storage persistence failures in `localStore.setSettings` are caught and surfaced as danger toasts (`variant="danger"`).
