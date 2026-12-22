@@ -507,4 +507,47 @@ describe("View-specific hydration loading skeletons", () => {
 		expect(container.querySelector('[role="status"][aria-label="Loading queued jobs"]')).toBeNull();
 		expect(container.textContent).toContain("No jobs queued yet");
 	});
+
+	it("DashboardApp renders section-matched hydration skeletons for all 10 sections during initial storage load", async () => {
+		const never = new Promise<never>(() => {});
+		localStore.getProfile = () => never;
+		localStore.getDictionary = () => never;
+		localStore.getHistory = () => never;
+		localStore.getSettings = () => never;
+
+		const { DashboardApp } = await import("../../src/entrypoints/dashboard/DashboardApp");
+
+		const expectedLayouts: Array<{ section: string; layout: string }> = [
+			{ section: "profile", layout: "form" },
+			{ section: "history", layout: "table" },
+			{ section: "vault", layout: "card-grid" },
+			{ section: "permissions", layout: "list" },
+			{ section: "dictionary", layout: "list" },
+			{ section: "queue", layout: "list" },
+			{ section: "discovery", layout: "split-list" },
+			{ section: "ai", layout: "card-grid" },
+			{ section: "settings", layout: "form" },
+			{ section: "onboarding", layout: "form" },
+		];
+
+		for (const { section, layout } of expectedLayouts) {
+			window.history.replaceState(null, "", `/dashboard.html#${section}`);
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<DashboardApp />);
+			});
+
+			const skeleton = container.querySelector(
+				`[role="status"][data-skeleton-section="${section}"]`,
+			);
+			expect(skeleton).not.toBeNull();
+			expect(skeleton?.querySelector(`[data-skeleton-layout="${layout}"]`)).not.toBeNull();
+			expect(skeleton?.querySelectorAll(".animate-pulse").length).toBeGreaterThan(0);
+
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+		}
+	});
 });

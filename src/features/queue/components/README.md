@@ -7,14 +7,14 @@ See also [../README.md](../README.md), [../../../core/messaging/README.md](../..
 
 ## Interface
 - `index.ts:TabQueueView` — barrel re-export from `TabQueueView.tsx`.
-- `TabQueueView.tsx:TabQueueView` — queue management view hydrated via `QUEUE_GET_STATE` (with read-only `localStore.getQueueState` fallback) and `chrome.storage.onChanged` updates.
+- `TabQueueView.tsx:TabQueueView` — queue management view hydrated via `QUEUE_GET_STATE` (with read-only `localStore.getQueueState` fallback) and `chrome.storage.onChanged` updates; while `initialLoading` is true, renders a `role="status"` (`aria-label="Loading queued jobs"`) hydration skeleton and hides the header item count.
 
 ## Invariants
 - **Single-Writer Delegation:** `TabQueueView` never writes queue state to `chrome.storage.local` directly; all queue mutations (`QUEUE_ADD_URLS`, `QUEUE_START`, `QUEUE_PAUSE`, `QUEUE_RESUME`, `QUEUE_CLEAR`, `QUEUE_REMOVE_ITEM`, `QUEUE_RETRY_ITEM`, `QUEUE_SKIP_ITEM`, `QUEUE_MARK_SUBMITTED`, `QUEUE_OPEN_ITEM_TAB`) are sent to the background worker, displaying an inline dismissible error banner with `Retry` when a background command fails.
 - Only valid `http:` and `https:` URLs are accepted from the pasted textarea; invalid lines and duplicates (both within the paste and against existing queue items) are skipped automatically and reported with exact counts in the confirmation toast.
 - Contextual inline row actions are rendered by item status (`Retry`, `Skip`, and `Mark Done` for `needs_user_check` and `failed`; `Mark Done` for `filled`; `Retry` for `skipped`), alongside `Open Tab` and `Remove`.
 - Adding new URLs to a `"completed"` queue resets queue `status` to `"idle"`.
-- The Start button is disabled when no items have `status === "pending"`; the Clear button is disabled when the queue is empty.
+- `Pause`, `Resume`, `Start`, and `Clear` are all disabled while `initialLoading` is true; after hydration, `Start` is disabled when no items have `status === "pending"` and `Clear` is disabled when the queue is empty.
 - Opening an item tab delegates to the background worker via `QUEUE_OPEN_ITEM_TAB` so existing tabs are focused and closed tabs are recreated with an atomically rebound `item.tabId`, falling back to `window.open` when outside the extension runtime.
 
 ## Side Effects
