@@ -433,6 +433,92 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 		expect(alert2?.textContent ?? "").toContain("Permission API unavailable");
 	});
 
+	it("AllowedSitesView shows loading skeleton before permissions resolve, inline Retry error on failure, and EmptyState only on confirmed empty result", async () => {
+		let resolveFirst!: (value: { origins: string[] }) => void;
+		let rejectSecond!: (reason?: unknown) => void;
+		let callCount = 0;
+
+		(globalThis as Record<string, unknown>).chrome = {
+			permissions: {
+				getAll: () => {
+					callCount += 1;
+					if (callCount === 1) {
+						return new Promise<{ origins: string[] }>((resolve) => {
+							resolveFirst = resolve;
+						});
+					}
+					if (callCount === 2) {
+						return new Promise<{ origins: string[] }>((_resolve, reject) => {
+							rejectSecond = reject;
+						});
+					}
+					return Promise.resolve({ origins: [...BUILTIN_ATS_MATCH_PATTERNS] });
+				},
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<AllowedSitesView />);
+		});
+
+		// While initial getAll() is pending: show skeleton, never flash EmptyState
+		expect(
+			container.querySelector('[role="status"][aria-label="Loading granted custom sites"]'),
+		).not.toBeNull();
+		expect(container.textContent ?? "").not.toContain("No custom sites granted yet");
+
+		// Resolve with granted custom site
+		await act(async () => {
+			resolveFirst({ origins: ["https://careers.acme.com/*"] });
+		});
+		await flushMicrotasks();
+
+		expect(
+			container.querySelector('[role="status"][aria-label="Loading granted custom sites"]'),
+		).toBeNull();
+		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
+		expect(container.textContent ?? "").not.toContain("No custom sites granted yet");
+
+		// Remount for rejection + Retry recovery flow
+		await act(async () => {
+			root?.unmount();
+		});
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<AllowedSitesView />);
+		});
+
+		expect(
+			container.querySelector('[role="status"][aria-label="Loading granted custom sites"]'),
+		).not.toBeNull();
+
+		await act(async () => {
+			rejectSecond(new Error("Chrome permissions service unavailable"));
+		});
+		await flushMicrotasks();
+
+		// On error: show inline alert with Retry button, never flash EmptyState
+		const errorAlert = container.querySelector('[role="alert"]');
+		expect(errorAlert).not.toBeNull();
+		expect(errorAlert?.textContent ?? "").toContain("Chrome permissions service unavailable");
+		expect(container.textContent ?? "").not.toContain("No custom sites granted yet");
+
+		const retryBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Retry",
+		);
+		expect(retryBtn).toBeDefined();
+
+		// Clicking Retry succeeds with zero custom origins -> shows EmptyState
+		await act(async () => {
+			retryBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(container.textContent ?? "").toContain("No custom sites granted yet");
+	});
+
 	it("QuickCopyProfileTab copies name, email, phone, and links on click with execCommand fallback", async () => {
 		const copiedLabels: string[] = [];
 		const copiedValues: string[] = [];
