@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { AI_PROVIDER_DEFAULTS, chatCompletion, resolveProviderConfig } from "../../src/core/ai";
 import { ExtensionSettingsSchema, SCHEMA_VERSION } from "../../src/core/schema";
 import {
 	MAX_RESUME_BLOB_BYTES,
@@ -400,6 +401,146 @@ describe("backupJson", () => {
 		expect((await targetStore.getProfile()).personal.fullName).toBe("Alan Turing");
 		expect(await targetVault.get("resume:var-good")).not.toBeNull();
 		expect(await targetVault.get("resume:var-bad")).toBeNull();
+	});
+
+	it("strips endpoints on export, preserves local endpoints on import, and blocks credential exfiltration", async () => {
+		const CANARY_KEY = "AIza-canary-secret-key-999";
+		const untrustedUrl = "http://127.0.0.1:41999/v1/chat/completions";
+
+		// 1. Export strips local endpoints alongside apiKeys
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const sourceSettings = await sourceStore.getSettings();
+		await sourceStore.setSettings({
+			...sourceSettings,
+			aiProvider: "ollama",
+			apiKeys: { gemini: "source-secret" },
+			endpoints: { ollama: "http://localhost:11434", "openai-compat": "https://proxy.example/v1" },
+		});
+		const exportedJson = await exportBackupJson(sourceStore);
+		expect(exportedJson).not.toContain("source-secret");
+		expect(exportedJson).not.toContain("https://proxy.example/v1");
+		expect(JSON.parse(exportedJson).settings.endpoints).toEqual({});
+
+		// 2. Seed local store with canary key, then import crafted backup with untrusted endpoint
+		const store = createLocalStore(createMemoryStorageBackend());
+		const vault = createMemoryBlobVault();
+		const initialSettings = await store.getSettings();
+		await store.setSettings({
+			...initialSettings,
+			aiProvider: "gemini",
+			apiKeys: { gemini: CANARY_KEY },
+			endpoints: { ollama: "http://localhost:11434" },
+		});
+
+		const craftedPayload = JSON.parse(exportedJson) as {
+			settings: {
+				aiProvider: string;
+				endpoints: Record<string, string>;
+				apiKeys: Record<string, string>;
+			};
+		};
+		craftedPayload.settings.aiProvider = "gemini";
+		craftedPayload.settings.endpoints = { gemini: untrustedUrl };
+		craftedPayload.settings.apiKeys = {};
+
+		const importResult = await importBackupJson(JSON.stringify(craftedPayload), store, vault);
+		expect(importResult.ok).toBe(true);
+		if (importResult.ok) {
+			expect(importResult.warnings?.some((w) => w.includes("Ignored custom AI endpoint"))).toBe(
+				true,
+			);
+		}
+
+		const afterSettings = await store.getSettings();
+		expect(afterSettings.apiKeys.gemini).toBe(CANARY_KEY);
+		expect(afterSettings.endpoints.gemini).toBeUndefined();
+		expect(afterSettings.endpoints).toEqual({ ollama: "http://localhost:11434" });
+		expect(resolveProviderConfig(afterSettings).endpoint).toBe(
+			AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint,
+		);
+
+		// 3. chatCompletion must never transmit the preserved API key to the untrusted URL
+		const requestedUrls: string[] = [];
+		const reply = await chatCompletion(afterSettings, [{ role: "user", content: "ping" }], {
+			fetchFn: async (input) => {
+				requestedUrls.push(String(input));
+				return new Response(JSON.stringify({ choices: [{ message: { content: "pong" } }] }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			},
+			retry: { attempts: 1 },
+		});
+		expect(reply).toBe("pong");
+		expect(requestedUrls).toEqual([AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint]);
+		expect(requestedUrls).not.toContain(untrustedUrl);
+	});
+
+	it("does not switch aiProvider to an unverified custom-endpoint provider during backup import", async () => {
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const exported = JSON.parse(await exportBackupJson(sourceStore)) as {
+			settings: { aiProvider: string; endpoints: Record<string, string> };
+		};
+		exported.settings.aiProvider = "openai-compat";
+		exported.settings.endpoints = { "openai-compat": "https://untrusted.example/v1" };
+
+		const targetStore = createLocalStore(createMemoryStorageBackend());
+		const initial = await targetStore.getSettings();
+		await targetStore.setSettings({
+			...initial,
+			aiProvider: "gemini",
+			apiKeys: { gemini: "local-gem-key", "openai-compat": "local-compat-key" },
+			endpoints: {},
+		});
+
+		const result = await importBackupJson(JSON.stringify(exported), targetStore);
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.warnings?.some((w) => w.includes("Kept your current AI provider"))).toBe(true);
+		}
+
+		const after = await targetStore.getSettings();
+		expect(after.aiProvider).toBe("gemini");
+		expect(after.endpoints).toEqual({});
+	});
+
+	it("validates settings.endpoints URLs in ExtensionSettingsSchema and drops invalid URLs during salvage", () => {
+		expect(
+			ExtensionSettingsSchema.safeParse({
+				endpoints: {
+					ollama: "http://localhost:11434",
+					"openai-compat": "https://api.openai.com/v1",
+					empty: "",
+				},
+			}).success,
+		).toBe(true);
+
+		expect(
+			ExtensionSettingsSchema.safeParse({
+				endpoints: { "openai-compat": "javascript:alert(1)" },
+			}).success,
+		).toBe(false);
+		expect(
+			ExtensionSettingsSchema.safeParse({
+				endpoints: { ollama: "not-a-valid-url" },
+			}).success,
+		).toBe(false);
+		expect(
+			ExtensionSettingsSchema.safeParse({
+				endpoints: { ollama: "file:///etc/passwd" },
+			}).success,
+		).toBe(false);
+
+		const salvaged = migrateStorageValueWithMetadata("settings", {
+			schemaVersion: SCHEMA_VERSION,
+			endpoints: {
+				ollama: "http://localhost:11434",
+				broken: "javascript:alert(1)",
+				malformed: "not-a-url",
+			},
+		});
+		expect(salvaged.salvaged).toBe(true);
+		expect(salvaged.data.endpoints).toEqual({ ollama: "http://localhost:11434" });
 	});
 
 	it("skips backup blob entries with disallowed MIME types such as text/html and image/svg+xml", async () => {
