@@ -4,7 +4,11 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { fillForm, resolveProfileValue } from "../../src/core/engine/humanFiller";
 import { handleExtensionInstalled } from "../../src/core/onboarding/installHandler";
-import { calculateProfileStrength } from "../../src/core/profile/profileStrength";
+import {
+	calculateProfileStrength,
+	isNonUsCountry,
+	isUsCountry,
+} from "../../src/core/profile/profileStrength";
 import {
 	type CandidateProfile,
 	CandidateProfileSchema,
@@ -26,6 +30,8 @@ import {
 	isEmptyProfile,
 } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
+import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
+import { ProfileForm } from "../../src/features/profile/components/ProfileForm";
 
 function setInputValue(input: HTMLInputElement, value: string) {
 	const valueTracker = (input as unknown as { _valueTracker?: { setValue: (v: string) => void } })
@@ -196,6 +202,58 @@ describe("schema v1 -> v2 migration & install lifecycle", () => {
 		expect(stored.onboardingCompleted).toBe(false);
 	});
 
+	it("preserves an existing populated profile and skips onboarding on install", async () => {
+		const backend = createMemoryStorageBackend({
+			profile: {
+				schemaVersion: SCHEMA_VERSION,
+				onboardingCompleted: false,
+				personal: {
+					firstName: "Pipo",
+					lastName: "Tester",
+					email: "pipo.e2e.tester@example.com",
+				},
+				variants: [
+					{
+						id: "var-1",
+						name: "Data Analyst Resume",
+						fileName: "resume.pdf",
+						createdAt: "2026-01-01T00:00:00Z",
+						updatedAt: "2026-01-01T00:00:00Z",
+					},
+				],
+				activeVariantId: "var-1",
+			},
+		});
+		const store = createLocalStore(backend);
+		const originalSetProfile = store.setProfile;
+		let setProfileCalls = 0;
+		store.setProfile = async (profile) => {
+			setProfileCalls += 1;
+			return originalSetProfile(profile);
+		};
+		const openedUrls: string[] = [];
+
+		const res = await handleExtensionInstalled(
+			{ reason: "install" },
+			{
+				store,
+				getUrl: (path) => `chrome-extension://test-id/${path}`,
+				openTab: (url) => {
+					openedUrls.push(url);
+				},
+			},
+		);
+
+		expect(res.openedOnboarding).toBe(false);
+		expect(openedUrls).toEqual([]);
+		expect(setProfileCalls).toBe(0);
+		const stored = await store.getProfile();
+		expect(stored.personal.firstName).toBe("Pipo");
+		expect(stored.personal.lastName).toBe("Tester");
+		expect(stored.personal.email).toBe("pipo.e2e.tester@example.com");
+		expect(stored.variants).toHaveLength(1);
+	});
+
 	it("does NOT open onboarding on update and migrates existing v1 profile silently", async () => {
 		const backend = createMemoryStorageBackend({
 			profile: {
@@ -292,6 +350,84 @@ describe("calculateProfileStrength", () => {
 		const fullStrength = calculateProfileStrength(full);
 		expect(fullStrength.score).toBe(100);
 		expect(fullStrength.canFillPage).toBe(true);
+	});
+
+	it("recognizes common US country strings and makes US work authorization optional for non-US countries", () => {
+		for (const us of [
+			"United States",
+			"United States of America",
+			"US",
+			"USA",
+			"U.S.",
+			"U.S.A.",
+			"  u.s.  ",
+		]) {
+			expect(isUsCountry(us)).toBe(true);
+			expect(isNonUsCountry(us)).toBe(false);
+		}
+		expect(isUsCountry("")).toBe(false);
+		expect(isUsCountry(null)).toBe(false);
+		expect(isNonUsCountry("")).toBe(false);
+		expect(isUsCountry("Germany")).toBe(false);
+		expect(isNonUsCountry("Germany")).toBe(true);
+		expect(isNonUsCountry("United Kingdom")).toBe(true);
+		expect(isNonUsCountry("Canada")).toBe(true);
+
+		const nonUsReady = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "lukas.weber@example.de",
+				country: "Germany",
+			},
+			workAuthorization: {
+				authorizedInUS: null,
+				requiresSponsorship: null,
+			},
+		});
+		const nonUsStrength = calculateProfileStrength(nonUsReady);
+		expect(nonUsStrength.canFillPage).toBe(true);
+		expect(nonUsStrength.missingCoreReasons).toEqual([]);
+		const nonUsWorkAuthSection = nonUsStrength.sections.find((s) => s.id === "workAuthorization");
+		expect(nonUsWorkAuthSection?.requiredForFill).toBe(false);
+		expect(nonUsWorkAuthSection?.complete).toBe(false);
+
+		const nonUsMissingContact = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "",
+				country: "United Kingdom",
+			},
+			workAuthorization: {
+				authorizedInUS: null,
+				requiresSponsorship: null,
+			},
+		});
+		const nonUsBlockedStrength = calculateProfileStrength(nonUsMissingContact);
+		expect(nonUsBlockedStrength.canFillPage).toBe(false);
+		expect(nonUsBlockedStrength.missingCoreReasons).toEqual(["Missing contact info: Email"]);
+
+		const usPartialWorkAuth = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "U.S.",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: null,
+			},
+		});
+		const usPartialStrength = calculateProfileStrength(usPartialWorkAuth);
+		expect(usPartialStrength.canFillPage).toBe(false);
+		expect(usPartialStrength.missingCoreReasons).toEqual([
+			"Confirm work authorization: Visa sponsorship",
+		]);
+		expect(
+			usPartialStrength.sections.find((s) => s.id === "workAuthorization")?.requiredForFill,
+		).toBe(true);
 	});
 });
 
@@ -766,5 +902,118 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 			happyWindow.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
 			happyWindow.matchMedia = origMatchMedia;
 		}
+	});
+
+	it("lets non-US applicants complete OnboardingWizard Step 2 without setting US work authorization", async () => {
+		let savedProfile = CandidateProfileSchema.parse({});
+		localStore.setProfile = async (next: CandidateProfile) => {
+			savedProfile = structuredClone(next);
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard
+					profile={savedProfile}
+					onProfileChange={(next) => {
+						savedProfile = next;
+					}}
+					onComplete={(next) => {
+						savedProfile = next;
+					}}
+				/>,
+			);
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Continue to Review").click();
+		});
+
+		await act(async () => {
+			setInputValue(findInputByLabel(container, "First Name *"), "Lukas");
+			setInputValue(findInputByLabel(container, "Last Name *"), "Weber");
+			setInputValue(findInputByLabel(container, "Email *"), "lukas.weber@example.de");
+			setInputValue(findInputByLabel(container, "Country *"), "Germany");
+		});
+
+		expect(container.textContent).toContain("US Work Authorization (Optional)");
+		expect(container.textContent).toContain("Optional for Germany");
+		expect(container.textContent).toContain(
+			"Not applying in the US? Leave these as Not set to skip US work-authorization questions during autofill.",
+		);
+		expect(container.textContent).not.toContain("Work Authorization (Required)");
+		expect(container.textContent).not.toContain("Required");
+
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("You're ready to start applying");
+		expect(savedProfile.personal.country).toBe("Germany");
+		expect(savedProfile.workAuthorization.authorizedInUS).toBeNull();
+		expect(savedProfile.workAuthorization.requiresSponsorship).toBeNull();
+		expect(calculateProfileStrength(savedProfile).canFillPage).toBe(true);
+	});
+
+	it("renders ProfileStrengthCard paused banner with only blocking core sections", async () => {
+		const nonUsMissingEmail = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "",
+				country: "Germany",
+			},
+			workAuthorization: {
+				authorizedInUS: null,
+				requiresSponsorship: null,
+			},
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ProfileStrengthCard profile={nonUsMissingEmail} onNavigate={() => {}} />);
+		});
+
+		expect(container.textContent).toContain("Confirm contact details before autofilling.");
+		expect(container.textContent).toContain("Autofill paused until core details are confirmed");
+		expect(container.textContent).toContain("Missing contact info: Email");
+		expect(container.textContent).not.toContain("Confirm work authorization");
+	});
+
+	it("matches ProfileForm required indicators and helper copy to US vs non-US country", async () => {
+		const nonUsProfile = CandidateProfileSchema.parse({
+			onboardingCompleted: true,
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "lukas@example.de",
+				country: "Germany",
+			},
+			workAuthorization: {
+				authorizedInUS: null,
+				requiresSponsorship: null,
+			},
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ProfileForm profile={nonUsProfile} onSaved={() => {}} />);
+		});
+
+		const workAuthCard = container.querySelector("#profile-section-work-authorization");
+		expect(workAuthCard?.textContent).toContain(
+			"Leave as Not set to skip US work-authorization questions during autofill.",
+		);
+		expect(workAuthCard?.textContent).not.toContain("Required");
+
+		await act(async () => {
+			setInputValue(findInputByLabel(container, "Country"), "United States");
+		});
+
+		expect(workAuthCard?.textContent).toContain(
+			"Required for US profiles before autofilling job applications.",
+		);
+		expect(workAuthCard?.textContent).toContain("Required");
 	});
 });

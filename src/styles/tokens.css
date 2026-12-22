@@ -9,11 +9,13 @@
 	--bg-canvas: #f8fafc;
 	--bg-surface: #ffffff;
 	--bg-subtle: #f1f5f9;
+	--bg-overlay: #ffffff;
 	--border-default: #e2e8f0;
-	--border-strong: #cbd5e1;
+	--border-strong: #788597;
+	--border-overlay: #cbd5e1;
 	--text-primary: #0f172a;
 	--text-secondary: #475569;
-	--text-muted: #64748b;
+	--text-muted: #59687c;
 
 	/* Brand Primary — Deep Teal */
 	--color-primary: #0f766e;
@@ -71,8 +73,10 @@
 	--bg-canvas: #0b1120;
 	--bg-surface: #111827;
 	--bg-subtle: #1e293b;
+	--bg-overlay: #171f33;
 	--border-default: #1e293b;
-	--border-strong: #334155;
+	--border-strong: #64748b;
+	--border-overlay: #475569;
 	--text-primary: #f1f5f9;
 	--text-secondary: #cbd5e1;
 	--text-muted: #94a3b8;
@@ -93,7 +97,7 @@
 	--color-warning-soft: rgba(245, 158, 11, 0.14);
 	--color-warning-border: rgba(245, 158, 11, 0.35);
 
-	--color-danger: #f43f5e;
+	--color-danger: #fb7185;
 	--color-danger-soft: rgba(244, 63, 94, 0.14);
 	--color-danger-border: rgba(244, 63, 94, 0.35);
 	--color-danger-text: #020617;
@@ -118,8 +122,10 @@
 		--bg-canvas: #0b1120;
 		--bg-surface: #111827;
 		--bg-subtle: #1e293b;
+		--bg-overlay: #171f33;
 		--border-default: #1e293b;
-		--border-strong: #334155;
+		--border-strong: #64748b;
+		--border-overlay: #475569;
 		--text-primary: #f1f5f9;
 		--text-secondary: #cbd5e1;
 		--text-muted: #94a3b8;
@@ -140,7 +146,7 @@
 		--color-warning-soft: rgba(245, 158, 11, 0.14);
 		--color-warning-border: rgba(245, 158, 11, 0.35);
 
-		--color-danger: #f43f5e;
+		--color-danger: #fb7185;
 		--color-danger-soft: rgba(244, 63, 94, 0.14);
 		--color-danger-border: rgba(244, 63, 94, 0.35);
 		--color-danger-text: #020617;
@@ -163,8 +169,10 @@
 	--color-canvas: var(--bg-canvas);
 	--color-surface: var(--bg-surface);
 	--color-subtle: var(--bg-subtle);
+	--color-overlay: var(--bg-overlay);
 	--color-border: var(--border-default);
 	--color-border-strong: var(--border-strong);
+	--color-border-overlay: var(--border-overlay);
 	--color-ink: var(--text-primary);
 	--color-ink-secondary: var(--text-secondary);
 	--color-ink-muted: var(--text-muted);

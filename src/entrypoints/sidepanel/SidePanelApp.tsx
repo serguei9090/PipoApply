@@ -53,20 +53,24 @@ import {
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
 import {
+	getFillCompleteManualFailureLabels,
 	getFillCompleteReviewLabels,
 	isGenericScanTitle,
 	mergeGateStates,
 } from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
-import type {
-	CandidateProfile,
-	DetectedField,
-	DictionaryEntry,
-	DictionaryFieldType,
-	ExtensionSettings,
-	FrameScanSummary,
-	HistoryStore,
+import {
+	type AutofillCategories,
+	type AutofillCategoryKey,
+	type CandidateProfile,
+	DEFAULT_AUTOFILL_CATEGORIES,
+	type DetectedField,
+	type DictionaryEntry,
+	type DictionaryFieldType,
+	type ExtensionSettings,
+	type FrameScanSummary,
+	type HistoryStore,
 } from "../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../core/storage";
 import { SUPPORTED_RESUME_FORMATS_TEXT, getAtsPlatformLabel } from "../../core/ui";
@@ -172,7 +176,10 @@ export function isEmptyProfile(profile: CandidateProfile | null): boolean {
 	);
 }
 
-export function buildFillCompleteToast(message: FillCompleteMessage): {
+export function buildFillCompleteToast(
+	message: FillCompleteMessage,
+	options?: { activeCategoryCount?: number },
+): {
 	message: string;
 	variant: ToastVariant;
 	shouldReloadStores: boolean;
@@ -185,6 +192,8 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	}
 
 	const missingCount = message.missingFields.length;
+	const manualFailureLabels = getFillCompleteManualFailureLabels(message);
+	const manualFailureCount = manualFailureLabels.length;
 	const reviewLabels = getFillCompleteReviewLabels(message);
 	const reviewCount = reviewLabels.length;
 	const truncatedFields = message.truncatedFields ?? [];
@@ -198,6 +207,7 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	if (
 		isBlockedByGate ||
 		missingCount > 0 ||
+		manualFailureCount > 0 ||
 		reviewCount > 0 ||
 		truncatedCount > 0 ||
 		warnings.length > 0 ||
@@ -220,6 +230,14 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 					: `${missingCount} required missing`,
 			);
 		}
+		if (manualFailureCount > 0) {
+			const manualPreview = formatFieldLabelPreview(manualFailureLabels);
+			const manualPrefix =
+				manualFailureCount === 1
+					? "1 needs manual entry"
+					: `${manualFailureCount} need manual entry`;
+			issues.push(manualPreview ? `${manualPrefix} (${manualPreview})` : manualPrefix);
+		}
 		if (reviewCount > 0) {
 			const reviewPreview = formatFieldLabelPreview(reviewLabels);
 			const reviewPrefix = reviewCount === 1 ? "1 needs review" : `${reviewCount} need review`;
@@ -240,7 +258,9 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 		const summaryText = isZeroFill
 			? issues.length > 0
 				? `No fields filled — ${issues.join("; ")}.`
-				: `No fields matched (0 of ${message.totalCount}). Update your Profile or Dictionary in the Dashboard and try again.`
+				: options?.activeCategoryCount === 0
+					? "No fields filled because all autofill categories are turned off. Enable at least one category and try again."
+					: `No fields matched (0 of ${message.totalCount}). Update your Profile or Dictionary in the Dashboard and try again.`
 			: `Filled ${message.filledCount} of ${message.totalCount} fields — ${issues.join("; ")}.`;
 
 		return {
@@ -257,7 +277,24 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	};
 }
 
+const SIDE_PANEL_CATEGORY_ITEMS: ReadonlyArray<{
+	key: AutofillCategoryKey;
+	label: string;
+	subtext?: string;
+}> = [
+	{ key: "contactPersonal", label: "Contact & Personal" },
+	{
+		key: "experienceEducation",
+		label: "Work Experience & Education",
+		subtext: "Includes Workday repeaters",
+	},
+	{ key: "documents", label: "Resume & Cover Letter" },
+	{ key: "workAuthEeo", label: "Work Authorization & EEO" },
+	{ key: "customQa", label: "Custom Q&A Dictionary" },
+];
+
 export function SidePanelApp() {
+	const [initialLoading, setInitialLoading] = useState(true);
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
 	const [dictionaryEntries, setDictionaryEntries] = useState<DictionaryEntry[]>([]);
 	const [history, setHistory] = useState<HistoryStore | null>(null);
@@ -281,12 +318,18 @@ export function SidePanelApp() {
 	});
 	const [missingFields, setMissingFields] = useState<DetectedField[]>([]);
 	const [keywordsExpanded, setKeywordsExpanded] = useState(false);
+	const [categoriesExpanded, setCategoriesExpanded] = useState(false);
+	const [categoryOverrides, setCategoryOverrides] = useState<Partial<AutofillCategories> | null>(
+		null,
+	);
 	const [savingJob, setSavingJob] = useState(false);
 	const activeTabIdRef = useRef<number | null>(null);
 	const scanRef = useRef<FrameScanSummary | null>(null);
 	const activeCanonicalUrlRef = useRef<string>("");
 	const scanRequestIdRef = useRef(0);
 	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
+	const categoryOverridesRef = useRef<Partial<AutofillCategories> | null>(null);
+	const activeCategoryCountRef = useRef<number>(SIDE_PANEL_CATEGORY_ITEMS.length);
 	const [toast, setToast] = useState<{
 		message: string;
 		variant: ToastVariant;
@@ -305,17 +348,21 @@ export function SidePanelApp() {
 	}, [themeMode]);
 
 	const loadStores = useCallback(async () => {
-		const [p, d, h, s] = await Promise.all([
-			localStore.getProfile(),
-			localStore.getDictionary(),
-			localStore.getHistory(),
-			localStore.getSettings(),
-		]);
-		setProfile(p);
-		setDictionaryEntries(d.entries);
-		setHistory(h);
-		setSettings(s);
-		applyDocumentTheme(s.theme);
+		try {
+			const [p, d, h, s] = await Promise.all([
+				localStore.getProfile(),
+				localStore.getDictionary(),
+				localStore.getHistory(),
+				localStore.getSettings(),
+			]);
+			setProfile(p);
+			setDictionaryEntries(d.entries);
+			setHistory(h);
+			setSettings(s);
+			applyDocumentTheme(s.theme);
+		} finally {
+			setInitialLoading(false);
+		}
 	}, []);
 
 	const handleFillComplete = useCallback(
@@ -358,7 +405,21 @@ export function SidePanelApp() {
 				});
 				if (merged) {
 					updateScan(merged);
-					setMissingFields(merged.fields.filter(isMissingRequiredField));
+					const skippedByCategoryKeys = new Set<string>();
+					for (const outcome of message.outcomes ?? []) {
+						if (outcome.status === "skipped" && outcome.source === "none") {
+							skippedByCategoryKeys.add(outcome.fieldId);
+							if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
+						}
+					}
+					setMissingFields(
+						merged.fields.filter(
+							(field) =>
+								isMissingRequiredField(field) &&
+								!skippedByCategoryKeys.has(field.fieldId) &&
+								(!field.selector || !skippedByCategoryKeys.has(field.selector)),
+						),
+					);
 				}
 			} else {
 				setMissingFields(
@@ -367,7 +428,9 @@ export function SidePanelApp() {
 					),
 				);
 			}
-			const nextToast = buildFillCompleteToast(message);
+			const nextToast = buildFillCompleteToast(message, {
+				activeCategoryCount: activeCategoryCountRef.current,
+			});
 			setToast({ message: nextToast.message, variant: nextToast.variant });
 			if (nextToast.shouldReloadStores) {
 				void loadStores();
@@ -403,6 +466,8 @@ export function SidePanelApp() {
 				setFilling(false);
 				setCanUndo(false);
 				setUndoableFieldCount(0);
+				categoryOverridesRef.current = null;
+				setCategoryOverrides(null);
 				updateScan(null);
 				setMissingFields([]);
 			}
@@ -415,6 +480,27 @@ export function SidePanelApp() {
 				updateScan(null);
 				setMissingFields([]);
 				return;
+			}
+
+			if (tabContextChanged && typeof chrome.runtime?.sendMessage === "function") {
+				try {
+					const overrideRes = (await chrome.runtime.sendMessage({
+						type: "GET_TAB_CATEGORY_OVERRIDES",
+						tabId: activeId,
+						url: activeUrl,
+					})) as { ok?: boolean; overrides?: Partial<AutofillCategories> | null } | undefined;
+					if (isStale()) return;
+					if (overrideRes && typeof overrideRes === "object" && "overrides" in overrideRes) {
+						const hydrated =
+							overrideRes.overrides && Object.keys(overrideRes.overrides).length > 0
+								? overrideRes.overrides
+								: null;
+						categoryOverridesRef.current = hydrated;
+						setCategoryOverrides(hydrated);
+					}
+				} catch {
+					// Fall back cleanly to saved defaults if session overrides cannot be hydrated.
+				}
 			}
 
 			const originPattern = getOriginPattern(activeUrl);
@@ -701,6 +787,85 @@ export function SidePanelApp() {
 	const canFillProfile = readiness.canFillProfile;
 	const isBlockedByGate = readiness.isBlockedByGate;
 
+	const savedCategories = settings?.autofillCategories ?? DEFAULT_AUTOFILL_CATEGORIES;
+	const effectiveCategories = useMemo<AutofillCategories>(
+		() => ({
+			...savedCategories,
+			...categoryOverrides,
+		}),
+		[savedCategories, categoryOverrides],
+	);
+	const activeCategoryCount = useMemo(
+		() => SIDE_PANEL_CATEGORY_ITEMS.filter((item) => effectiveCategories[item.key]).length,
+		[effectiveCategories],
+	);
+	activeCategoryCountRef.current = activeCategoryCount;
+	const hasNoActiveCategories = activeCategoryCount === 0;
+	const hasCategoryOverrides = useMemo(
+		() =>
+			SIDE_PANEL_CATEGORY_ITEMS.some(
+				(item) => effectiveCategories[item.key] !== savedCategories[item.key],
+			),
+		[effectiveCategories, savedCategories],
+	);
+
+	const syncCategoryOverridesToBackground = useCallback(
+		(nextOverrides: Partial<AutofillCategories> | null) => {
+			const currentTabId = activeTabIdRef.current;
+			if (
+				typeof currentTabId !== "number" ||
+				typeof chrome === "undefined" ||
+				typeof chrome.runtime?.sendMessage !== "function"
+			) {
+				return;
+			}
+			void chrome.runtime
+				.sendMessage({
+					type: "SET_TAB_CATEGORY_OVERRIDES",
+					tabId: currentTabId,
+					url: tabUrl || undefined,
+					overrides: nextOverrides,
+				})
+				.catch(() => {
+					// Ignore if background worker or session storage is unavailable.
+				});
+		},
+		[tabUrl],
+	);
+
+	const handleToggleCategory = (key: AutofillCategoryKey) => {
+		const prev = categoryOverridesRef.current;
+		const currentValue = prev?.[key] ?? savedCategories[key];
+		const nextValue = !currentValue;
+		const next: Partial<AutofillCategories> = { ...(prev ?? {}), [key]: nextValue };
+		if (nextValue === savedCategories[key]) {
+			delete next[key];
+		}
+		const resolved = Object.keys(next).length > 0 ? next : null;
+		categoryOverridesRef.current = resolved;
+		setCategoryOverrides(resolved);
+		syncCategoryOverridesToBackground(resolved);
+	};
+
+	const handleResetCategories = () => {
+		categoryOverridesRef.current = null;
+		setCategoryOverrides(null);
+		syncCategoryOverridesToBackground(null);
+	};
+
+	const handleEnableAllCategoriesForTab = () => {
+		const next: Partial<AutofillCategories> = {};
+		for (const item of SIDE_PANEL_CATEGORY_ITEMS) {
+			if (!savedCategories[item.key]) {
+				next[item.key] = true;
+			}
+		}
+		const resolved = Object.keys(next).length > 0 ? next : null;
+		categoryOverridesRef.current = resolved;
+		setCategoryOverrides(resolved);
+		syncCategoryOverridesToBackground(resolved);
+	};
+
 	const handleToggleTheme = async () => {
 		if (!settings) return;
 		const nextTheme = nextThemeMode(settings.theme);
@@ -795,6 +960,13 @@ export function SidePanelApp() {
 			});
 			return;
 		}
+		if (activeCategoryCount === 0) {
+			setToast({
+				message: "Enable at least one autofill category before filling.",
+				variant: "warning",
+			});
+			return;
+		}
 		if (!tabId || !isSafeHttpUrl(tabUrl) || typeof chrome === "undefined") {
 			setToast({
 				message: "Open a supported job application tab before filling.",
@@ -812,6 +984,7 @@ export function SidePanelApp() {
 				frameId: scan?.frameId,
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
+				enabledCategories: effectiveCategories,
 				...(ignoreGate ? { ignoreGate: true } : {}),
 			})) as (PipoMessage | { ok?: boolean; error?: string }) | undefined;
 
@@ -1418,6 +1591,7 @@ export function SidePanelApp() {
 						variant="ghost"
 						size="xs"
 						aria-label={`Theme: ${settings?.theme ?? "system"}`}
+						title={`Theme: ${settings?.theme ?? "system"}`}
 						onClick={handleToggleTheme}
 						className="!h-7 !px-1"
 					>
@@ -1465,102 +1639,107 @@ export function SidePanelApp() {
 						/>
 					</TabPanel>
 
-					<TabPanel value="autofill" className="space-y-3">
+					<TabPanel value="autofill" keepMounted className="space-y-3">
 						<Card padding="sm">
-							<div className="space-y-2">
-								<div className="flex items-center justify-between gap-2">
-									<div className="flex min-w-0 items-center gap-1.5">
-										<Badge variant={scan ? "primary" : "neutral"}>
-											{getAtsPlatformLabel(scan?.atsPlatform ?? "custom")}
-										</Badge>
-										{scan ? (
-											<span className="text-xs text-ink-muted whitespace-nowrap">
-												{scan.fieldCount} fields
+							{scanning && !scan ? (
+								// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
+								<div role="status" aria-label="Scanning page" className="min-h-[72px] space-y-2">
+									<span className="sr-only">Scanning page...</span>
+									<div className="flex items-center justify-between gap-2">
+										<div className="flex min-w-0 items-center gap-2">
+											<div className="h-5 w-20 animate-pulse rounded-[var(--radius-full)] bg-subtle" />
+											<span aria-hidden="true" className="text-xs text-ink-muted whitespace-nowrap">
+												Scanning page...
 											</span>
-										) : null}
+										</div>
+										<div className="flex shrink-0 items-center gap-1">
+											<Button
+												variant="ghost"
+												size="xs"
+												disabled
+												leftIcon={<Bookmark className="h-3.5 w-3.5" />}
+												className="whitespace-nowrap"
+											>
+												Save Job
+											</Button>
+											<Button
+												variant="ghost"
+												size="xs"
+												aria-label="Rescan page"
+												title="Rescan page"
+												disabled
+											>
+												<RefreshCw className="h-3.5 w-3.5 animate-spin" />
+											</Button>
+										</div>
 									</div>
-									<div className="flex shrink-0 items-center gap-1">
-										<Button
-											variant={isJobTracked ? "secondary" : "ghost"}
-											size="xs"
-											disabled={savingJob || !tabUrl || !isSafeHttpUrl(tabUrl)}
-											leftIcon={
-												isJobBookmarked ? (
-													<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
-												) : isJobTracked ? (
-													<CircleCheck className="h-3.5 w-3.5" />
-												) : (
-													<Bookmark className="h-3.5 w-3.5" />
-												)
-											}
-											onClick={() => void handleSaveJob()}
-											title={
-												isJobBookmarked
-													? "Update this saved job in Application History"
-													: isJobTracked
-														? "Update application details in Application History"
-														: "Save this job to Application History"
-											}
-											className="whitespace-nowrap"
-										>
-											{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
-										</Button>
-										<Button
-											variant="ghost"
-											size="xs"
-											aria-label="Rescan page"
-											disabled={scanning}
-											onClick={() => void scanActiveTab()}
-										>
-											<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-										</Button>
+									<div className="space-y-1.5 animate-pulse">
+										<div className="h-4 w-4/5 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-3.5 w-3/5 rounded-[var(--radius-sm)] bg-subtle" />
 									</div>
 								</div>
+							) : (
+								<div className="space-y-2">
+									<div className="flex items-center justify-between gap-2">
+										<div className="flex min-w-0 items-center gap-1.5">
+											<Badge variant={scan ? "primary" : "neutral"}>
+												{getAtsPlatformLabel(scan?.atsPlatform ?? "custom")}
+											</Badge>
+											{scan ? (
+												<span className="text-xs text-ink-muted whitespace-nowrap">
+													{scan.fieldCount} fields
+												</span>
+											) : null}
+										</div>
+										<div className="flex shrink-0 items-center gap-1">
+											<Button
+												variant={isJobTracked ? "secondary" : "ghost"}
+												size="xs"
+												disabled={savingJob || !tabUrl || !isSafeHttpUrl(tabUrl)}
+												leftIcon={
+													isJobBookmarked ? (
+														<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
+													) : isJobTracked ? (
+														<CircleCheck className="h-3.5 w-3.5" />
+													) : (
+														<Bookmark className="h-3.5 w-3.5" />
+													)
+												}
+												onClick={() => void handleSaveJob()}
+												title={
+													isJobBookmarked
+														? "Update this saved job in Application History"
+														: isJobTracked
+															? "Update application details in Application History"
+															: "Save this job to Application History"
+												}
+												className="whitespace-nowrap"
+											>
+												{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
+											</Button>
+											<Button
+												variant="ghost"
+												size="xs"
+												aria-label="Rescan page"
+												title="Rescan page"
+												disabled={scanning}
+												onClick={() => void scanActiveTab()}
+											>
+												<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+											</Button>
+										</div>
+									</div>
 
-								<div className="min-w-0">
-									<p className="text-sm font-semibold leading-snug text-ink break-words">
-										{scan?.role || "Job Application Page"}
-									</p>
-									<p className="text-xs text-ink-secondary truncate">
-										{scan?.company || tabUrl || "Open a job application page"}
-									</p>
+									<div className="min-w-0">
+										<p className="text-sm font-semibold leading-snug text-ink break-words">
+											{scan?.role || "Job Application Page"}
+										</p>
+										<p className="text-xs text-ink-secondary truncate">
+											{scan?.company || tabUrl || "Open a job application page"}
+										</p>
+									</div>
 								</div>
-								<div className="flex items-center gap-1 shrink-0">
-									<Button
-										variant={isJobTracked ? "secondary" : "ghost"}
-										size="sm"
-										disabled={savingJob || !tabUrl || !isSafeHttpUrl(tabUrl)}
-										leftIcon={
-											isJobBookmarked ? (
-												<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
-											) : isJobTracked ? (
-												<CircleCheck className="h-3.5 w-3.5" />
-											) : (
-												<Bookmark className="h-3.5 w-3.5" />
-											)
-										}
-										onClick={() => void handleSaveJob()}
-										title={
-											isJobBookmarked
-												? "Update this saved job in Application History"
-												: isJobTracked
-													? "Update application details in Application History"
-													: "Save this job to Application History"
-										}
-									>
-										{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
-									</Button>
-									<Button
-										variant="ghost"
-										size="sm"
-										aria-label="Rescan page"
-										disabled={scanning}
-										onClick={() => void scanActiveTab()}
-									>
-										<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-									</Button>
-								</div>
-							</div>
+							)}
 
 							{needsPermission && customOriginPattern ? (
 								<div className="mt-3 border-t border-border pt-3">
@@ -1604,7 +1783,23 @@ export function SidePanelApp() {
 						) : null}
 
 						<Card padding={emptyProfile ? "md" : "sm"}>
-							{profile && profile.variants.length > 0 ? (
+							{initialLoading ? (
+								// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
+								<div
+									role="status"
+									aria-label="Loading resume and profile"
+									className="min-h-[104px] space-y-2.5 animate-pulse"
+								>
+									<span className="sr-only">Loading resume and profile...</span>
+									<div className="h-3.5 w-32 rounded-[var(--radius-sm)] bg-subtle" />
+									<div className="h-9 w-full rounded-[var(--radius-md)] bg-subtle" />
+									<div className="flex items-center justify-between gap-2">
+										<div className="h-4 w-1/2 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-5 w-14 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+									<div className="h-3.5 w-3/4 rounded-[var(--radius-sm)] bg-subtle" />
+								</div>
+							) : profile && profile.variants.length > 0 ? (
 								<>
 									<Select
 										label="Active Resume Variant"
@@ -1817,6 +2012,124 @@ export function SidePanelApp() {
 							</div>
 						</Card>
 
+						<section
+							aria-label="Autofill Categories"
+							className="rounded-[var(--radius-md)] border border-border bg-surface overflow-hidden"
+						>
+							<button
+								type="button"
+								aria-expanded={categoriesExpanded}
+								onClick={() => setCategoriesExpanded((prev) => !prev)}
+								className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-subtle/40 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus-ring)]"
+							>
+								<div className="flex items-center gap-2 min-w-0">
+									<span className="text-xs font-semibold text-ink shrink-0">
+										Autofill Categories
+									</span>
+									<span
+										className={`inline-flex items-center rounded-[var(--radius-full)] border px-2 py-0.5 text-[11px] font-medium truncate ${
+											hasNoActiveCategories
+												? "border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
+												: hasCategoryOverrides
+													? "border-brand/30 bg-brand-soft text-brand"
+													: "border-border bg-subtle/60 text-ink-secondary"
+										}`}
+									>
+										{hasNoActiveCategories
+											? `0 of ${SIDE_PANEL_CATEGORY_ITEMS.length} active`
+											: hasCategoryOverrides
+												? `${activeCategoryCount} of ${SIDE_PANEL_CATEGORY_ITEMS.length} active · Custom`
+												: `${activeCategoryCount} of ${SIDE_PANEL_CATEGORY_ITEMS.length} active`}
+									</span>
+								</div>
+								{categoriesExpanded ? (
+									<ChevronUp className="h-4 w-4 shrink-0 text-ink-muted" />
+								) : (
+									<ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" />
+								)}
+							</button>
+							{categoriesExpanded ? (
+								<div className="border-t border-border divide-y divide-border/70">
+									<div className="bg-subtle/50 px-3 py-1.5">
+										<p className="text-[11px] text-ink-secondary">
+											Tab overrides apply to Fill Page, Alt+Shift+F, and overlay.
+										</p>
+									</div>
+									{SIDE_PANEL_CATEGORY_ITEMS.map((item) => {
+										const enabled = effectiveCategories[item.key];
+										const switchId = `sidepanel-category-${item.key}`;
+										const descriptionId = item.subtext ? `${switchId}-description` : undefined;
+										return (
+											<div
+												key={item.key}
+												className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+													enabled
+														? "bg-surface hover:bg-subtle/30"
+														: "bg-subtle/60 hover:bg-subtle/80"
+												}`}
+											>
+												<label
+													htmlFor={switchId}
+													className="min-w-0 flex-1 pr-1 cursor-pointer select-none"
+												>
+													<span
+														className={`block text-xs font-medium truncate ${
+															enabled ? "text-ink" : "text-ink-muted"
+														}`}
+													>
+														{item.label}
+													</span>
+													{item.subtext ? (
+														<span
+															id={descriptionId}
+															className="block text-[11px] text-ink-muted truncate"
+														>
+															{item.subtext}
+														</span>
+													) : null}
+												</label>
+												<button
+													id={switchId}
+													type="button"
+													role="switch"
+													aria-checked={enabled}
+													aria-label={item.label}
+													aria-describedby={descriptionId}
+													onClick={() => handleToggleCategory(item.key)}
+													className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-[var(--radius-full)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
+														enabled ? "bg-brand" : "bg-border-strong"
+													}`}
+												>
+													<span
+														className={`inline-block h-[14px] w-[14px] transform rounded-[var(--radius-full)] bg-surface shadow-[var(--shadow-sm)] transition-transform ${
+															enabled ? "translate-x-[16px]" : "translate-x-[2px]"
+														}`}
+													/>
+												</button>
+											</div>
+										);
+									})}
+									<div className="flex items-center justify-between gap-2 bg-surface px-3 py-2">
+										<button
+											type="button"
+											onClick={handleResetCategories}
+											disabled={!hasCategoryOverrides}
+											className="text-[11px] font-medium text-brand hover:text-brand-hover disabled:text-ink-secondary disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+										>
+											Reset to defaults
+										</button>
+										<button
+											type="button"
+											onClick={() => handleOpenDashboard("settings")}
+											className="text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+										>
+											Settings
+										</button>
+									</div>
+								</div>
+							) : null}
+						</section>
+
 						<div className="space-y-2">
 							{filling ? (
 								<Card padding="sm">
@@ -1858,7 +2171,8 @@ export function SidePanelApp() {
 											!tabId ||
 											emptyProfile ||
 											!canFillProfile ||
-											isBlockedByGate
+											isBlockedByGate ||
+											hasNoActiveCategories
 										}
 										leftIcon={
 											isBlockedByGate ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />
@@ -1867,6 +2181,22 @@ export function SidePanelApp() {
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
+									{hasNoActiveCategories ? (
+										<output className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-2.5 py-2 text-[11px] text-[var(--color-warning)]">
+											<span>At least one category is required to fill this page.</span>
+											<button
+												type="button"
+												onClick={
+													hasCategoryOverrides
+														? handleResetCategories
+														: handleEnableAllCategoriesForTab
+												}
+												className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+											>
+												{hasCategoryOverrides ? "Reset to defaults" : "Enable all"}
+											</button>
+										</output>
+									) : null}
 									<p className="text-center text-[11px] text-ink-muted">
 										Shortcut:{" "}
 										<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
@@ -1970,6 +2300,7 @@ export function SidePanelApp() {
 							fields={scan?.fields ?? missingFields}
 							company={scan?.company}
 							dictionaryEntries={dictionaryEntries}
+							aiConfigured={isAiConfigured}
 							isAutoFilling={filling}
 							lastEditedFieldId={lastEditedFieldId}
 							lastEditedTick={lastEditedTick}

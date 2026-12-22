@@ -10,6 +10,8 @@ Pure domain calculations for candidate profile readiness and completeness. Evalu
 - `profileStrength.ts:ProfileStrengthTargetSection` — Dashboard navigation target union (`"onboarding"`, `"profile"`, `"vault"`).
 - `profileStrength.ts:ProfileStrengthSection` — Per-section breakdown (`id`, `label`, `weight`, `complete`, `requiredForFill`, `missingItems`, `targetSection`, `actionLabel`).
 - `profileStrength.ts:ProfileStrengthResult` — Aggregated score (`0`–`100`), `completedCount`, `totalCount`, `canFillPage`, `missingCoreReasons`, and `sections`.
+- `profileStrength.ts:isUsCountry(country)` — Normalizes and recognizes common US country strings (`"United States"`, `"United States of America"`, `"US"`, `"USA"`, `"U.S."`, `"U.S.A."`).
+- `profileStrength.ts:isNonUsCountry(country)` — Returns `true` when `country` is non-empty and not recognized by `isUsCountry`.
 - `profileStrength.ts:calculateProfileStrength(profile)` — Deterministic scorer returning a `ProfileStrengthResult` for the given `CandidateProfile`.
 - `fillReadiness.ts:PROFILE_INCOMPLETE_NOTICE` — Canonical user-facing status notice shown when `canFillPage` is `false`.
 - `fillReadiness.ts:GateReadinessInput`, `fillReadiness.ts:GateReadiness`, `fillReadiness.ts:FillReadinessInput`, `fillReadiness.ts:FillReadiness` — Interfaces for unified page-gate and profile-readiness evaluation.
@@ -19,7 +21,7 @@ Pure domain calculations for candidate profile readiness and completeness. Evalu
 ## Invariants
 
 - Section weights sum to `100` (`contact: 25`, `workAuthorization: 25`, `resume: 20`, `experienceEducation: 15`, `linksDefaults: 15`).
-- `canFillPage` is `true` if and only if both required core sections (`contact` and `workAuthorization`) are complete; PipoApply never guesses `country`, `authorizedInUS`, or `requiresSponsorship`.
+- `canFillPage` requires `contact` to be complete for all profiles and additionally requires `workAuthorization` (`authorizedInUS` and `requiresSponsorship`) only when `personal.country` is empty or a US country (`isUsCountry`); for non-US countries, `workAuthorization.requiredForFill` is `false` so international applicants are not blocked on US-specific questions. PipoApply never guesses `country`, `authorizedInUS`, or `requiresSponsorship`.
 - `getGateReadiness` and `evaluateFillReadiness` serve as the single source of truth for gate labels and profile readiness across Side Panel, Floating Overlay, content script, and background command handlers.
 - Completely pure and synchronous with zero storage, DOM, or Chrome API dependencies.
 

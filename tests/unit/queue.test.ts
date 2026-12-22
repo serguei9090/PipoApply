@@ -7,6 +7,8 @@ import type {
 	ScanResultMessage,
 } from "../../src/core/messaging/protocol";
 import {
+	DEFAULT_SCAN_RETRY_DELAYS_MS,
+	DEFAULT_TAB_TIMEOUT_MS,
 	MAX_COOLDOWN_MS,
 	MIN_COOLDOWN_MS,
 	QUEUE_ALARM_NAME,
@@ -18,7 +20,7 @@ import {
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
 } from "../../src/core/queue";
-import type { QueueState } from "../../src/core/schema";
+import { ExtensionSettingsSchema, type QueueState } from "../../src/core/schema";
 import {
 	STORAGE_KEYS,
 	type StorageBackend,
@@ -1904,7 +1906,7 @@ describe("serialized queue mutations, tab rebinding, and single-channel FILL_COM
 		}
 	});
 
-	it("processes FILL_COMPLETE only through the broadcast channel and deduplicates by fillRunId", async () => {
+	it("routes resolved FillCompleteMessage from forwardFillFrame through handleFillComplete and deduplicates broadcasts by fillRunId", async () => {
 		const store = createLocalStore(createMemoryStorageBackend());
 		const mock = createMockChromeApi();
 		const engine = createTabQueueEngine({
@@ -1919,8 +1921,6 @@ describe("serialized queue mutations, tab rebinding, and single-channel FILL_COM
 			alarms: mock.chromeApi.alarms,
 			scanRetryDelayMs: 0,
 			scanTab: async () => makeScanResult(),
-			// Even when forwardFillFrame returns a FillCompleteMessage (as content.ts does),
-			// handleTabUpdated must NOT directly invoke handleFillComplete.
 			forwardFillFrame: async (msg) =>
 				makeFillComplete({
 					tabId: msg.tabId,
@@ -1938,11 +1938,11 @@ describe("serialized queue mutations, tab rebinding, and single-channel FILL_COM
 		const tab1 = started.items[0]?.tabId ?? -1;
 
 		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
-		// Still in "filling" until the FILL_COMPLETE broadcast arrives
-		expect((await orchestrator.getState()).items[0]?.status).toBe("filling");
-		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(0);
+		// Resolved FillCompleteMessage transitions immediately on the same turn
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
 
-		// Concurrent duplicate broadcasts with the same fillRunId execute once and schedule 1 alarm
+		// Concurrent duplicate broadcasts with the same fillRunId are deduplicated (still 1 alarm)
 		const completeMsg = makeFillComplete({
 			tabId: tab1,
 			fillRunId: "run-single-1",
@@ -1958,7 +1958,7 @@ describe("serialized queue mutations, tab rebinding, and single-channel FILL_COM
 		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
 	});
 
-	it("handles early-exit FILL_COMPLETE payloads (incomplete profile and gate-blocked) once via broadcast", async () => {
+	it("handles early-exit FILL_COMPLETE payloads (incomplete profile and gate-blocked) immediately and deduplicates broadcasts", async () => {
 		const store = createLocalStore(createMemoryStorageBackend());
 		const mock = createMockChromeApi();
 		const engine = createTabQueueEngine({
@@ -1974,13 +1974,22 @@ describe("serialized queue mutations, tab rebinding, and single-channel FILL_COM
 			scanRetryDelayMs: 0,
 			scanTab: async () => makeScanResult(),
 			forwardFillFrame: async (msg) =>
-				makeFillComplete({
-					tabId: msg.tabId,
-					fillRunId: `run-${msg.tabId}`,
-					filledCount: 0,
-					totalCount: 5,
-					error: "Complete your profile first.",
-				}),
+				msg.tabId === 100
+					? makeFillComplete({
+							tabId: msg.tabId,
+							fillRunId: "run-profile-blocked",
+							filledCount: 0,
+							totalCount: 5,
+							error: "Complete your profile first.",
+						})
+					: makeFillComplete({
+							tabId: msg.tabId,
+							fillRunId: "run-gate-blocked",
+							filledCount: 0,
+							totalCount: 5,
+							hasCaptcha: true,
+							blockedByGate: true,
+						}),
 		});
 
 		await orchestrator.addUrls([
@@ -1991,8 +2000,11 @@ describe("serialized queue mutations, tab rebinding, and single-channel FILL_COM
 		const tab1 = s1.items[0]?.tabId ?? -1;
 
 		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
-		expect((await orchestrator.getState()).items[0]?.status).toBe("filling");
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+		expect((await orchestrator.getState()).items[0]?.reason).toBe("Complete your profile first.");
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
 
+		// Subsequent runtime broadcast with the same fillRunId is deduplicated
 		await orchestrator.handleFillComplete(
 			makeFillComplete({
 				tabId: tab1,
@@ -2003,14 +2015,14 @@ describe("serialized queue mutations, tab rebinding, and single-channel FILL_COM
 			}),
 			tab1,
 		);
-		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
-		expect((await orchestrator.getState()).items[0]?.reason).toBe("Complete your profile first.");
 		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
 
 		// Tab 2: gate-blocked early exit
 		await orchestrator.handleAlarm(QUEUE_ALARM_NAME);
 		const tab2 = (await orchestrator.getState()).items[1]?.tabId ?? -1;
 		await orchestrator.handleTabUpdated(tab2, { status: "complete" });
+		expect((await orchestrator.getState()).items[1]?.status).toBe("needs_user_check");
+		expect((await orchestrator.getState()).items[1]?.reason).toBe("CAPTCHA detected");
 		await orchestrator.handleFillComplete(
 			makeFillComplete({
 				tabId: tab2,
@@ -2022,7 +2034,436 @@ describe("serialized queue mutations, tab rebinding, and single-channel FILL_COM
 			}),
 			tab2,
 		);
-		expect((await orchestrator.getState()).items[1]?.status).toBe("needs_user_check");
-		expect((await orchestrator.getState()).items[1]?.reason).toBe("CAPTCHA detected");
+		expect((await orchestrator.getState()).status).toBe("completed");
+	});
+});
+
+describe("event-driven SPA readiness and explicit fill error handling", () => {
+	it("transitions immediately to needs_user_check, clears timeout alarm, and schedules next item when forwardFillFrame resolves with an error object", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelayMs: 0,
+			scanTab: async () => makeScanResult(),
+			forwardFillFrame: async () => ({ error: "No active tab found." }),
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+		const started = await orchestrator.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+
+		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+
+		const state = await orchestrator.getState();
+		expect(state.items[0]?.status).toBe("needs_user_check");
+		expect(state.items[0]?.reason).toBe("No active tab found.");
+		expect(mock.alarmsCleared).toContain(QUEUE_TIMEOUT_ALARM_NAME);
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
+	});
+
+	it("broadcasts error FillCompleteMessage from content.ts catch block with fillRunId and deduplicates in orchestrator", async () => {
+		const happyWindow = new Window({ url: "https://boards.greenhouse.io/acme/jobs/1" });
+		const prevWindow = globalThis.window;
+		const prevDocument = globalThis.document;
+		const prevNavigator = globalThis.navigator;
+		const prevHTMLElement = globalThis.HTMLElement;
+		const prevElement = globalThis.Element;
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+
+		(globalThis as { window: unknown }).window = happyWindow;
+		(globalThis as { document: unknown }).document = happyWindow.document;
+		(globalThis as { navigator: unknown }).navigator = happyWindow.navigator;
+		(globalThis as { HTMLElement: unknown }).HTMLElement = happyWindow.HTMLElement;
+		(globalThis as { Element: unknown }).Element = happyWindow.Element;
+		happyWindow.document.body.innerHTML = `<form><label for="name">Name</label><input id="name" name="name" type="text" /></form>`;
+
+		const runtimeListeners: Array<
+			(
+				message: unknown,
+				sender: chrome.runtime.MessageSender,
+				sendResponse: (response?: unknown) => void,
+			) => boolean | undefined
+		> = [];
+		const broadcastedMessages: unknown[] = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: "test-ext-id",
+				sendMessage: async (msg: unknown) => {
+					broadcastedMessages.push(msg);
+					return { ok: true };
+				},
+				onMessage: {
+					addListener: (fn: (typeof runtimeListeners)[number]) => {
+						runtimeListeners.push(fn);
+					},
+					removeListener: () => {},
+				},
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+				},
+				onChanged: {
+					addListener: () => {},
+					removeListener: () => {},
+				},
+			},
+		};
+
+		const { localStore } = await import("../../src/core/storage");
+		const prevGetProfile = localStore.getProfile;
+		const prevGetSettings = localStore.getSettings;
+
+		try {
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoLogOnFill: false,
+					autoSaveAnswers: false,
+				});
+			localStore.getProfile = async () => {
+				throw new Error("Simulated profile read failure");
+			};
+
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			initContentScript();
+			await new Promise((r) => setTimeout(r, 10));
+
+			const dispatchFillFrame = (msg: FillFrameMessage): Promise<unknown> =>
+				new Promise((resolve) => {
+					for (const listener of runtimeListeners) {
+						listener(msg, {} as chrome.runtime.MessageSender, (res) => resolve(res));
+					}
+				});
+
+			const store = createLocalStore(createMemoryStorageBackend());
+			const mock = createMockChromeApi();
+			const engine = createTabQueueEngine({
+				store,
+				chromeApi: mock.chromeApi,
+				now: () => 1_700_000_000_000,
+				random: () => 0.5,
+			});
+
+			const orchestrator = createBackgroundQueueOrchestrator({
+				engine,
+				alarms: mock.chromeApi.alarms,
+				scanRetryDelayMs: 0,
+				scanTab: async () => makeScanResult(),
+				forwardFillFrame: async (msg) => dispatchFillFrame(msg),
+			});
+
+			await orchestrator.addUrls([
+				"https://boards.greenhouse.io/acme/jobs/1",
+				"https://jobs.lever.co/beta/2",
+			]);
+			const started = await orchestrator.startQueue();
+			const tab1 = started.items[0]?.tabId ?? -1;
+
+			await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+
+			const errorBroadcasts = broadcastedMessages.filter(
+				(m): m is FillCompleteMessage =>
+					typeof m === "object" &&
+					m !== null &&
+					(m as { type?: string }).type === "FILL_COMPLETE" &&
+					typeof (m as { error?: unknown }).error === "string",
+			);
+			expect(errorBroadcasts).toHaveLength(1);
+			expect(errorBroadcasts[0]?.error).toBe("Simulated profile read failure");
+			expect(errorBroadcasts[0]?.fillRunId).toBeTruthy();
+
+			// State already transitioned on the same turn from the resolved response
+			const stateAfterResponse = await orchestrator.getState();
+			expect(stateAfterResponse.items[0]?.status).toBe("needs_user_check");
+			expect(stateAfterResponse.items[0]?.reason).toBe("Simulated profile read failure");
+			expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
+
+			// Delivering the broadcasted error FILL_COMPLETE with the same fillRunId is deduplicated
+			if (errorBroadcasts[0]) {
+				await orchestrator.handleFillComplete(errorBroadcasts[0], tab1);
+			}
+			expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
+		} finally {
+			happyWindow.dispatchEvent(new happyWindow.Event("pagehide"));
+			await happyWindow.close();
+			localStore.getProfile = prevGetProfile;
+			localStore.getSettings = prevGetSettings;
+			(globalThis as { window: unknown }).window = prevWindow;
+			(globalThis as { document: unknown }).document = prevDocument;
+			(globalThis as { navigator: unknown }).navigator = prevNavigator;
+			(globalThis as { HTMLElement: unknown }).HTMLElement = prevHTMLElement;
+			(globalThis as { Element: unknown }).Element = prevElement;
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
+
+	it("wakes pending SPA readiness wait immediately when SCAN_RESULT reports fields or a blocking gate", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const scanCalls: number[] = [];
+		const fillCalls: FillFrameMessage[] = [];
+		const waitSignals: AbortSignal[] = [];
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelaysMs: [5_000, 5_000],
+			wait: (_ms, signal) =>
+				new Promise<void>((_resolve, reject) => {
+					if (signal) {
+						waitSignals.push(signal);
+						signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+					}
+				}),
+			scanTab: async (tabId) => {
+				scanCalls.push(tabId);
+				return makeScanResult({ fieldCount: 0 });
+			},
+			forwardFillFrame: async (msg) => {
+				fillCalls.push(msg);
+				return { ok: true };
+			},
+		});
+
+		await orchestrator.addUrls([
+			"https://acme.wd5.myworkdayjobs.com/careers/job/1",
+			"https://jobs.ashbyhq.com/beta/2",
+		]);
+
+		// Tab 1: initial scan finds 0 fields -> wakes immediately on live SCAN_RESULT with fieldCount > 0
+		const started = await orchestrator.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+
+		const tab1Promise = orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		await new Promise((r) => setTimeout(r, 10));
+		expect(scanCalls).toEqual([tab1]);
+		expect(fillCalls).toHaveLength(0);
+
+		// Zero-field SCAN_RESULT does not wake prematurely
+		await orchestrator.handleScanResult(makeScanResult({ fieldCount: 0 }), tab1);
+		expect(fillCalls).toHaveLength(0);
+
+		// Live SPA SCAN_RESULT with fields wakes immediately and dispatches FILL_FRAME once
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 9, fieldCount: 6, company: "Workday Co", role: "Frontend" }),
+			tab1,
+		);
+		await tab1Promise;
+
+		expect(waitSignals[0]?.aborted).toBe(true);
+		expect(scanCalls).toEqual([tab1]);
+		expect(fillCalls).toHaveLength(1);
+		expect(fillCalls[0]).toMatchObject({ type: "FILL_FRAME", tabId: tab1, frameId: 9 });
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filling");
+
+		await orchestrator.handleFillComplete(makeFillComplete({ tabId: tab1 }));
+		await orchestrator.handleAlarm(QUEUE_ALARM_NAME);
+
+		// Tab 2: wakes immediately on blocking gate SCAN_RESULT and marks needs_user_check
+		const tab2 = (await orchestrator.getState()).items[1]?.tabId ?? -1;
+		const tab2Promise = orchestrator.handleTabUpdated(tab2, { status: "complete" });
+		await new Promise((r) => setTimeout(r, 10));
+
+		await orchestrator.handleScanResult(
+			makeScanResult({ fieldCount: 0, hasLoginWall: true, gateSeverity: "blocking" }),
+			tab2,
+		);
+		await tab2Promise;
+
+		const finalState = await orchestrator.getState();
+		expect(finalState.items[1]?.status).toBe("needs_user_check");
+		expect(finalState.items[1]?.reason).toBe("Sign-in required");
+		expect(fillCalls).toHaveLength(1);
+	});
+
+	it("uses bounded adaptive fallback scans (11.5s < 45s) for slow SPA forms and exits cleanly when no fields ever mount", async () => {
+		const totalDefaultWindowMs = DEFAULT_SCAN_RETRY_DELAYS_MS.reduce((sum, ms) => sum + ms, 0);
+		expect(totalDefaultWindowMs).toBe(11_500);
+		expect(totalDefaultWindowMs).toBeLessThan(DEFAULT_TAB_TIMEOUT_MS);
+
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		let elapsedMs = 0;
+		const recordedDelays: number[] = [];
+		const fillCalls: FillFrameMessage[] = [];
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			wait: async (ms) => {
+				recordedDelays.push(ms);
+				elapsedMs += ms;
+			},
+			scanTab: async (tabId) => {
+				// Tab 100: fields mount at 1500ms
+				if (tabId === 100 && elapsedMs >= 1_500) {
+					return makeScanResult({ fieldCount: 4 });
+				}
+				// Tab 101: fields mount at 5000ms
+				if (tabId === 101 && elapsedMs >= 5_000) {
+					return makeScanResult({ fieldCount: 3 });
+				}
+				// Tab 102: never mounts fields
+				return makeScanResult({ fieldCount: 0 });
+			},
+			forwardFillFrame: async (msg) => {
+				fillCalls.push(msg);
+				return { ok: true };
+			},
+		});
+
+		await orchestrator.addUrls([
+			"https://acme.wd5.myworkdayjobs.com/careers/job/1",
+			"https://ats.rippling.com/acme/jobs/2",
+			"https://boards.greenhouse.io/acme/jobs/no-form",
+		]);
+
+		// Tab 1 (100): mounts at 1500ms (after 500 + 1000ms fallback delays)
+		const s1 = await orchestrator.startQueue();
+		const tab1 = s1.items[0]?.tabId ?? -1;
+		await orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		expect(recordedDelays).toEqual([500, 1_000]);
+		expect(fillCalls).toHaveLength(1);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filling");
+		await orchestrator.handleFillComplete(makeFillComplete({ tabId: tab1 }));
+
+		// Tab 2 (101): mounts at 5000ms (after 500 + 1000 + 2000 + 4000ms fallback delays)
+		elapsedMs = 0;
+		recordedDelays.length = 0;
+		await orchestrator.handleAlarm(QUEUE_ALARM_NAME);
+		const tab2 = (await orchestrator.getState()).items[1]?.tabId ?? -1;
+		await orchestrator.handleTabUpdated(tab2, { status: "complete" });
+		expect(recordedDelays).toEqual([500, 1_000, 2_000, 4_000]);
+		expect(fillCalls).toHaveLength(2);
+		expect((await orchestrator.getState()).items[1]?.status).toBe("filling");
+		await orchestrator.handleFillComplete(makeFillComplete({ tabId: tab2 }));
+
+		// Tab 3 (102): never mounts fields -> exhausts full 11.5s schedule and marks needs_user_check
+		elapsedMs = 0;
+		recordedDelays.length = 0;
+		await orchestrator.handleAlarm(QUEUE_ALARM_NAME);
+		const tab3 = (await orchestrator.getState()).items[2]?.tabId ?? -1;
+		await orchestrator.handleTabUpdated(tab3, { status: "complete" });
+		expect(recordedDelays).toEqual([...DEFAULT_SCAN_RETRY_DELAYS_MS]);
+		const finalState = await orchestrator.getState();
+		expect(finalState.status).toBe("completed");
+		expect(finalState.items[2]?.status).toBe("needs_user_check");
+		expect(finalState.items[2]?.reason).toBe("No fillable form fields detected");
+		expect(fillCalls).toHaveLength(2);
+	});
+
+	it("cancels active readiness waits immediately on pauseQueue, skipItem, removeItem, and handleTabRemoved", async () => {
+		const scenarios = ["pause", "skip", "remove", "close"] as const;
+
+		for (const scenario of scenarios) {
+			const store = createLocalStore(createMemoryStorageBackend());
+			const mock = createMockChromeApi();
+			const engine = createTabQueueEngine({
+				store,
+				chromeApi: mock.chromeApi,
+				now: () => 1_700_000_000_000,
+				random: () => 0.5,
+			});
+
+			let scanCount = 0;
+			let fillCount = 0;
+			let aborted = false;
+
+			const orchestrator = createBackgroundQueueOrchestrator({
+				engine,
+				alarms: mock.chromeApi.alarms,
+				scanRetryDelaysMs: [5_000, 5_000],
+				wait: (_ms, signal) =>
+					new Promise<void>((_resolve, reject) => {
+						signal?.addEventListener(
+							"abort",
+							() => {
+								aborted = true;
+								reject(new Error("aborted"));
+							},
+							{ once: true },
+						);
+					}),
+				scanTab: async () => {
+					scanCount += 1;
+					return makeScanResult({ fieldCount: 0 });
+				},
+				forwardFillFrame: async () => {
+					fillCount += 1;
+					return { ok: true };
+				},
+			});
+
+			await orchestrator.addUrls([
+				"https://boards.greenhouse.io/acme/jobs/1",
+				"https://jobs.lever.co/beta/2",
+			]);
+			const started = await orchestrator.startQueue();
+			const item1 = started.items[0];
+			const tab1 = item1?.tabId ?? -1;
+			const itemId1 = item1?.id ?? "";
+
+			const updatePromise = orchestrator.handleTabUpdated(tab1, { status: "complete" });
+			await new Promise((r) => setTimeout(r, 10));
+			expect(scanCount).toBe(1);
+			expect(aborted).toBe(false);
+
+			if (scenario === "pause") {
+				await orchestrator.pauseQueue();
+			} else if (scenario === "skip") {
+				await orchestrator.skipItem(itemId1);
+			} else if (scenario === "remove") {
+				await orchestrator.removeItem(itemId1);
+			} else {
+				await orchestrator.handleTabRemoved(tab1);
+			}
+
+			await updatePromise;
+			expect(aborted).toBe(true);
+			expect(scanCount).toBe(1);
+			expect(fillCount).toBe(0);
+
+			const state = await orchestrator.getState();
+			if (scenario === "pause") {
+				expect(state.status).toBe("paused");
+				expect(state.items[0]?.status).toBe("opening");
+			} else if (scenario === "skip") {
+				expect(state.items[0]?.status).toBe("skipped");
+			} else if (scenario === "remove") {
+				expect(state.items).toHaveLength(1);
+			} else {
+				expect(state.items[0]?.status).toBe("needs_user_check");
+				expect(state.items[0]?.reason).toContain("Tab closed");
+			}
+		}
 	});
 });

@@ -23,7 +23,6 @@ import {
 	YESNO_GROUP_SELECTOR,
 	buildDeepSelector,
 	createDeepDomScanContext,
-	escapeCssIdent,
 	findElementByIdInRoot,
 	findLabelForInRoot,
 	getOpenShadowRoot,
@@ -518,73 +517,8 @@ function isInsideShadowRoot(el: Element): boolean {
 	return Boolean(root && root.nodeType === 11 && "host" in root);
 }
 
-function buildUniqueSelectorWithIndex(el: Element, doc: Document, index?: DomScanIndex): string {
-	if (isInsideShadowRoot(el)) {
-		return buildDeepSelector(el, doc);
-	}
-
-	const id = el.getAttribute("id");
-	if (id) {
-		const candidate = `#${escapeCssIdent(id)}`;
-		const isUnique = index
-			? index.idCounts.get(id) === 1
-			: doc.querySelectorAll(candidate).length === 1;
-		if (isUnique) {
-			return candidate;
-		}
-	}
-
-	const name = el.getAttribute("name");
-	const tag = el.tagName.toLowerCase();
-	if (name) {
-		const candidate = `${tag}[name="${name.replace(/"/g, '\\"')}"]`;
-		const isUnique = index
-			? index.tagNameCounts.get(`${tag}\0${name}`) === 1
-			: doc.querySelectorAll(candidate).length === 1;
-		if (isUnique) {
-			return candidate;
-		}
-	}
-
-	const testId = el.getAttribute("data-testid") ?? el.getAttribute("data-qa");
-	if (testId) {
-		const attr = el.hasAttribute("data-testid") ? "data-testid" : "data-qa";
-		const candidate = `[${attr}="${testId.replace(/"/g, '\\"')}"]`;
-		const isUnique = index
-			? (attr === "data-testid" ? index.testIdCounts.get(testId) : index.qaCounts.get(testId)) === 1
-			: doc.querySelectorAll(candidate).length === 1;
-		if (isUnique) {
-			return candidate;
-		}
-	}
-
-	// Build hierarchical nth-of-type selector
-	const parts: string[] = [];
-	let current: Element | null = el;
-	while (current && current.nodeType === 1 && current !== doc.documentElement) {
-		const currTag = current.tagName.toLowerCase();
-		const parent: Element | null = current.parentElement;
-		if (!parent) {
-			parts.unshift(currTag);
-			break;
-		}
-		const siblings = Array.from(parent.children).filter(
-			(child) => child.tagName === current?.tagName,
-		);
-		if (siblings.length === 1) {
-			parts.unshift(currTag);
-		} else {
-			const idx = siblings.indexOf(current) + 1;
-			parts.unshift(`${currTag}:nth-of-type(${idx})`);
-		}
-		current = parent;
-	}
-
-	return parts.join(" > ");
-}
-
 export function buildUniqueSelector(el: Element, doc: Document): string {
-	return buildUniqueSelectorWithIndex(el, doc);
+	return buildDeepSelector(el, doc);
 }
 
 function isControlVisible(el: Element, isFileInput: boolean): boolean {
@@ -771,6 +705,105 @@ function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): st
 	if (placeholder) return placeholder;
 
 	return el.getAttribute("name")?.trim() ?? id ?? "";
+}
+
+const NATIVE_RADIO_WRAPPER_SELECTOR =
+	".field, .application-field, .application-question, .ashby-application-form-field-entry, .ant-form-item, fieldset, [class*='field']";
+
+const NATIVE_RADIO_LABEL_CANDIDATE_SELECTOR =
+	"legend, label, .application-label, .ant-form-item-label, [class*='question-title'], [class*='label']";
+
+function isRadioOptionLabelElement(
+	candidate: Element,
+	radioIds: ReadonlySet<string>,
+	doc: Document,
+): boolean {
+	if (candidate.querySelector('input[type="radio"]')) {
+		return true;
+	}
+
+	const forAttr = candidate.getAttribute("for");
+	if (forAttr) {
+		if (radioIds.has(forAttr)) {
+			return true;
+		}
+		const target = findElementByIdInRoot(candidate, forAttr, doc);
+		if (
+			target &&
+			target.tagName.toLowerCase() === "input" &&
+			target.getAttribute("type")?.toLowerCase() === "radio"
+		) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+function resolveNativeRadioGroupLabel(
+	el: Element,
+	radios: readonly HTMLInputElement[],
+	doc: Document,
+	_index: DomScanIndex | undefined,
+	groupName: string,
+): string {
+	const fieldsetLegend = el.closest("fieldset")?.querySelector("legend")?.textContent?.trim();
+	if (fieldsetLegend) {
+		return fieldsetLegend;
+	}
+
+	const wrappingRadioGroup = el.closest('[role="radiogroup"]');
+	if (wrappingRadioGroup) {
+		const labelledBy = wrappingRadioGroup.getAttribute("aria-labelledby");
+		if (labelledBy) {
+			const texts = labelledBy
+				.split(/\s+/)
+				.map(
+					(refId) =>
+						findElementByIdInRoot(wrappingRadioGroup, refId, doc)?.textContent?.trim() ?? "",
+				)
+				.filter(Boolean);
+			if (texts.length > 0) {
+				return texts.join(" ");
+			}
+		}
+
+		const ariaLabel = wrappingRadioGroup.getAttribute("aria-label")?.trim();
+		if (ariaLabel) {
+			return ariaLabel;
+		}
+	}
+
+	const wrapper = el.closest(NATIVE_RADIO_WRAPPER_SELECTOR);
+	if (wrapper) {
+		const radioIds = new Set<string>();
+		for (const radio of radios) {
+			const radioId = radio.getAttribute("id");
+			if (radioId) {
+				radioIds.add(radioId);
+			}
+		}
+
+		const candidates = wrapper.querySelectorAll(NATIVE_RADIO_LABEL_CANDIDATE_SELECTOR);
+		for (const candidate of Array.from(candidates)) {
+			const enclosingLabel = candidate.closest("label");
+			if (
+				isRadioOptionLabelElement(candidate, radioIds, doc) ||
+				(enclosingLabel &&
+					enclosingLabel !== candidate &&
+					isRadioOptionLabelElement(enclosingLabel, radioIds, doc))
+			) {
+				continue;
+			}
+
+			const text = candidate.textContent?.trim();
+			if (text) {
+				return text;
+			}
+		}
+	}
+
+	return groupName;
 }
 
 function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
@@ -994,6 +1027,46 @@ function extractAriaRadioLabel(el: Element): string {
 	);
 }
 
+export function resolveInputLabelText(
+	input: HTMLInputElement,
+	doc: Document | null = input.ownerDocument,
+	index?: DomScanIndex,
+): string {
+	const inputId = input.getAttribute("id");
+	if (inputId) {
+		if (!isInsideShadowRoot(input) && index) {
+			const labelText = index.labelForText.get(inputId);
+			if (labelText) return labelText;
+		} else if (doc) {
+			const labelFor = findLabelForInRoot(input, inputId, doc);
+			const labelText = labelFor?.textContent?.trim();
+			if (labelText) return labelText;
+		}
+	}
+
+	const wrappingLabel = input.closest("label");
+	if (wrappingLabel) {
+		const text = extractTextSkippingControls(wrappingLabel).trim();
+		if (text) return text;
+	}
+
+	const ariaLabelledBy = input.getAttribute("aria-labelledby");
+	if (ariaLabelledBy && doc) {
+		const texts = ariaLabelledBy
+			.split(/\s+/)
+			.map((refId) =>
+				refId ? (findElementByIdInRoot(input, refId, doc)?.textContent?.trim() ?? "") : "",
+			)
+			.filter(Boolean);
+		if (texts.length > 0) return texts.join(" ");
+	}
+
+	const ariaLabel = input.getAttribute("aria-label")?.trim();
+	if (ariaLabel) return ariaLabel;
+
+	return input.value.trim();
+}
+
 function readRadioGroupValueInternal(
 	el: Element,
 	doc: Document | null = el.ownerDocument,
@@ -1019,34 +1092,7 @@ function readRadioGroupValueInternal(
 	const checked = radios.find((r) => r.checked);
 	if (!checked) return "";
 
-	const checkedId = checked.getAttribute("id");
-	if (checkedId) {
-		if (!isInsideShadowRoot(checked) && index) {
-			const labelText = index.labelForText.get(checkedId);
-			if (labelText) return labelText;
-		} else if (doc) {
-			const labelFor = findLabelForInRoot(checked, checkedId, doc);
-			const labelText = labelFor?.textContent?.trim();
-			if (labelText) return labelText;
-		}
-	}
-
-	const wrappingLabel = checked.closest("label");
-	if (wrappingLabel) {
-		const text = extractTextSkippingControls(wrappingLabel).trim();
-		if (text) return text;
-	}
-
-	if (doc) {
-		const ariaLabelledBy = checked.getAttribute("aria-labelledby");
-		const ariaLabel = checked.getAttribute("aria-label")?.trim();
-		if (ariaLabelledBy || ariaLabel) {
-			const resolved = resolveFieldLabel(checked, doc, index);
-			if (resolved) return resolved;
-		}
-	}
-
-	return checked.value.trim();
+	return resolveInputLabelText(checked, doc, index);
 }
 
 const ATTACHMENT_CONTAINER_SELECTOR =
@@ -1276,7 +1322,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 					maxLength: null,
 					options,
 					currentValue,
-					selector: buildUniqueSelectorWithIndex(el, doc, index),
+					selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 					isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
 					isOpenEnded: false,
 					filled: currentValue.length > 0,
@@ -1308,20 +1354,12 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				.filter(Boolean);
 			const currentValue = readRadioGroupValueInternal(el, doc, index);
 
-			const wrappingRadioGroup = el.closest('[role="radiogroup"]');
-			const fieldsetLegend =
-				el.closest("fieldset")?.querySelector("legend")?.textContent?.trim() ||
-				el
-					.closest(".field, .application-question, [class*='field']")
-					?.querySelector("label, [class*='label']")
-					?.textContent?.trim() ||
-				(wrappingRadioGroup ? resolveFieldLabel(wrappingRadioGroup, doc, index) : "") ||
-				groupName;
+			const groupLabel = resolveNativeRadioGroupLabel(el, radios, doc, index, groupName);
 
-			const normalizedLabel = normalizeLabel(fieldsetLegend);
+			const normalizedLabel = normalizeLabel(groupLabel);
 			const required =
 				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
-				fieldsetLegend.includes("*") ||
+				groupLabel.includes("*") ||
 				hasRequiredLabelIndicator(el, doc, index);
 
 			counter += 1;
@@ -1331,7 +1369,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				name: groupName,
 				id: el.getAttribute("id") ?? "",
 				automationId: el.getAttribute("data-automation-id") ?? "",
-				label: fieldsetLegend,
+				label: groupLabel,
 				normalizedLabel,
 				placeholder: "",
 				ariaLabel: el.getAttribute("aria-label") ?? "",
@@ -1340,8 +1378,8 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				maxLength: null,
 				options,
 				currentValue,
-				selector: buildUniqueSelectorWithIndex(el, doc, index),
-				isEeo: EEO_PATTERN.test(fieldsetLegend) || EEO_PATTERN.test(groupName),
+				selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
+				isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
 				isOpenEnded: false,
 				filled: currentValue.length > 0,
 				fillSource: "none",
@@ -1388,7 +1426,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			maxLength,
 			options,
 			currentValue,
-			selector: buildUniqueSelectorWithIndex(el, doc, index),
+			selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 			isEeo,
 			isOpenEnded,
 			filled: currentValue.length > 0,

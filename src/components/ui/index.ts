@@ -13,11 +13,17 @@ export {
 	type LiveStatusPoliteness,
 	type LiveStatusProps,
 } from "./LiveStatus";
-export { Modal, type ModalProps } from "./Modal";
+export { Modal, type ModalProps, type ModalVariant } from "./Modal";
 export {
 	NullableBooleanField,
 	type NullableBooleanFieldProps,
 } from "./NullableBooleanField";
+export {
+	Popover,
+	type PopoverAlign,
+	type PopoverProps,
+	type PopoverTriggerProps,
+} from "./Popover";
 export {
 	ProgressBar,
 	type ProgressBarProps,

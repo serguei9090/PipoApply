@@ -10,6 +10,7 @@ import { Button } from "../../src/components/ui/Button";
 import { Input } from "../../src/components/ui/Input";
 import { LiveStatus } from "../../src/components/ui/LiveStatus";
 import { Modal } from "../../src/components/ui/Modal";
+import { Popover } from "../../src/components/ui/Popover";
 import { ProgressBar } from "../../src/components/ui/ProgressBar";
 import { Select } from "../../src/components/ui/Select";
 import { SideDrawer } from "../../src/components/ui/SideDrawer";
@@ -1168,6 +1169,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 
 		try {
 			await act(async () => {
+				overlay.setAiConfigured(true);
 				overlay.updateFillStatus(1, 3, [focusedField]);
 				overlay.setFocusedTextField(focusedField);
 			});
@@ -1459,5 +1461,217 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		).not.toBeNull();
 		expect(container.querySelector('button[aria-label="Remove skill TypeScript"]')).toBeNull();
 		expect(container.querySelector('button[aria-label="Remove skill React"]')).not.toBeNull();
+	});
+
+	it("Modal drawer variant supports hideHeader with ariaLabel, Tab trapping, fallbackFocusRef, and shouldRestoreFocus", async () => {
+		let showModalCalls = 0;
+		const origShowModal = happyWindow.HTMLDialogElement.prototype.showModal;
+		happyWindow.HTMLDialogElement.prototype.showModal = function () {
+			showModalCalls += 1;
+			return origShowModal.call(this);
+		};
+
+		function DrawerHarness() {
+			const [open, setOpen] = useState(false);
+			const [showTrigger, setShowTrigger] = useState(true);
+			const [yieldFocus, setYieldFocus] = useState(false);
+			const fallbackRef = useRef<HTMLButtonElement | null>(null);
+			const customFocusRef = useRef<HTMLButtonElement | null>(null);
+
+			return (
+				<div>
+					{showTrigger ? (
+						<button type="button" id="drawer-trigger" onClick={() => setOpen(true)}>
+							Open Drawer
+						</button>
+					) : null}
+					<button ref={fallbackRef} type="button" id="drawer-fallback">
+						Fallback Target
+					</button>
+					<button ref={customFocusRef} type="button" id="drawer-custom">
+						Custom Target
+					</button>
+					<Modal
+						open={open}
+						variant="drawer"
+						hideHeader
+						ariaLabel="Mobile job details"
+						fallbackFocusRef={fallbackRef}
+						shouldRestoreFocus={() => !yieldFocus}
+						onClose={() => setOpen(false)}
+					>
+						<button type="button" id="drawer-first">
+							First Action
+						</button>
+						<button
+							type="button"
+							id="drawer-remove-trigger"
+							onClick={() => {
+								setShowTrigger(false);
+								setOpen(false);
+							}}
+						>
+							Remove Trigger & Close
+						</button>
+						<button
+							type="button"
+							id="drawer-yield-close"
+							onClick={() => {
+								setYieldFocus(true);
+								setOpen(false);
+								customFocusRef.current?.focus();
+							}}
+						>
+							Yield Focus & Close
+						</button>
+					</Modal>
+				</div>
+			);
+		}
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<DrawerHarness />);
+			});
+
+			const trigger = container.querySelector<HTMLButtonElement>("#drawer-trigger");
+			const fallback = container.querySelector<HTMLButtonElement>("#drawer-fallback");
+			trigger?.focus();
+			await act(async () => {
+				trigger?.click();
+			});
+
+			const dialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialog).not.toBeNull();
+			expect(showModalCalls).toBe(1);
+			expect(dialog?.getAttribute("aria-modal")).toBe("true");
+			expect(dialog?.getAttribute("aria-label")).toBe("Mobile job details");
+			expect(dialog?.getAttribute("aria-labelledby")).toBeNull();
+			expect(dialog?.querySelector("h2")).toBeNull();
+			expect(dialog?.className).toContain("fixed");
+			expect(dialog?.className).toContain("right-0");
+
+			// Tab / Shift+Tab wraps inside drawer
+			const firstBtn = dialog?.querySelector<HTMLButtonElement>("#drawer-first");
+			const lastBtn = dialog?.querySelector<HTMLButtonElement>("#drawer-yield-close");
+			lastBtn?.focus();
+			await act(async () => {
+				dialog?.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+				);
+			});
+			expect(document.activeElement).toBe(firstBtn ?? null);
+
+			await act(async () => {
+				dialog?.dispatchEvent(
+					new KeyboardEvent("keydown", {
+						key: "Tab",
+						shiftKey: true,
+						bubbles: true,
+						cancelable: true,
+					}),
+				);
+			});
+			expect(document.activeElement).toBe(lastBtn ?? null);
+
+			// Escape key closes drawer and restores focus to trigger
+			await act(async () => {
+				dialog?.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+				);
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(document.activeElement).toBe(trigger ?? null);
+
+			// Reopen, unmount trigger, and close -> restores focus to fallbackFocusRef
+			await act(async () => {
+				trigger?.click();
+			});
+			const removeBtn = container.querySelector<HTMLButtonElement>("#drawer-remove-trigger");
+			await act(async () => {
+				removeBtn?.click();
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(document.activeElement).toBe(fallback ?? null);
+		} finally {
+			happyWindow.HTMLDialogElement.prototype.showModal = origShowModal;
+		}
+	});
+
+	it("Popover wires aria-expanded and aria-controls without aria-haspopup, supports alignment, and dismisses on outside click or Escape with focus restoration", async () => {
+		function PopoverHarness() {
+			const [open, setOpen] = useState(false);
+			return (
+				<div>
+					<button type="button" id="outside-btn">
+						Outside
+					</button>
+					<Popover
+						open={open}
+						onOpenChange={setOpen}
+						align="start"
+						trigger={(triggerProps) => (
+							<button {...triggerProps} type="button" id="popover-trigger">
+								Options
+							</button>
+						)}
+					>
+						<p>Cache explanation text</p>
+						<button type="button" id="popover-action" onClick={() => setOpen(false)}>
+							Force Refresh
+						</button>
+					</Popover>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<PopoverHarness />);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>("#popover-trigger");
+		const outside = container.querySelector<HTMLButtonElement>("#outside-btn");
+		expect(trigger).not.toBeNull();
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(trigger?.getAttribute("aria-haspopup")).toBeNull();
+		const panelId = trigger?.getAttribute("aria-controls") ?? "";
+		expect(panelId.length).toBeGreaterThan(0);
+		expect(document.getElementById(panelId)).toBeNull();
+
+		// Open popover
+		await act(async () => {
+			trigger?.click();
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+		const panel = document.getElementById(panelId);
+		expect(panel).not.toBeNull();
+		expect(panel?.className).toContain("left-0");
+		expect(panel?.textContent).toContain("Cache explanation text");
+
+		// Escape closes popover and restores focus to trigger
+		const innerAction = panel?.querySelector<HTMLButtonElement>("#popover-action");
+		innerAction?.focus();
+		expect(document.activeElement).toBe(innerAction ?? null);
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.getElementById(panelId)).toBeNull();
+		expect(document.activeElement).toBe(trigger ?? null);
+
+		// Reopen and dismiss via outside click
+		await act(async () => {
+			trigger?.click();
+		});
+		expect(document.getElementById(panelId)).not.toBeNull();
+		await act(async () => {
+			outside?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.getElementById(panelId)).toBeNull();
 	});
 });

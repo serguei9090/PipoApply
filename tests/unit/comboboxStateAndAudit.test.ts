@@ -496,3 +496,262 @@ describe("Workday skills partial fill, pre-existing pill auditing, and combobox 
 		await win.close();
 	});
 });
+
+describe("combobox async commit settlement", () => {
+	test("settles queueMicrotask option commit without spurious Enter or Escape", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container" id="wrapper" aria-expanded="true">
+					<div class="select__control">
+						<div class="select__single-value" id="single-val"></div>
+						<input id="microtask-combo" role="combobox" aria-controls="microtask-lb" />
+					</div>
+					<div id="microtask-lb" role="listbox">
+						<div role="option" id="opt-us">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const wrapper = doc.getElementById("wrapper") as HTMLElement;
+		const singleVal = doc.getElementById("single-val") as HTMLElement;
+		const input = doc.getElementById("microtask-combo") as HTMLInputElement;
+		const opt = doc.getElementById("opt-us") as HTMLElement;
+
+		let enterCount = 0;
+		let escapeCount = 0;
+		input.addEventListener("keydown", (event) => {
+			if (event.key === "Enter") enterCount += 1;
+			if (event.key === "Escape") escapeCount += 1;
+		});
+
+		opt.addEventListener("click", () => {
+			queueMicrotask(() => {
+				singleVal.textContent = "United States";
+				wrapper.setAttribute("aria-expanded", "false");
+			});
+		});
+
+		const res = await fillCombobox(input, "United States", { timeoutMs: 200 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("United States");
+		expect(enterCount).toBe(0);
+		expect(escapeCount).toBe(0);
+		expect(readComboboxValue(input)).toBe("United States");
+		await win.close();
+	});
+
+	test("settles setTimeout(0) option commit even with Escape cancellation guard", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="field-wrap">
+					<input id="timeout-combo" role="combobox" aria-controls="timeout-lb" />
+					<div id="timeout-lb" role="listbox">
+						<div role="option" id="opt-ca">Canada</div>
+						<div role="option" id="opt-us">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("timeout-combo") as HTMLInputElement;
+		const listbox = doc.getElementById("timeout-lb") as HTMLElement;
+		const usOpt = doc.getElementById("opt-us") as HTMLElement;
+
+		let enterCount = 0;
+		let escapeCount = 0;
+		let pendingCommit: ReturnType<typeof setTimeout> | null = null;
+
+		input.addEventListener("keydown", (event) => {
+			if (event.key === "Enter") enterCount += 1;
+			if (event.key === "Escape") {
+				escapeCount += 1;
+				if (pendingCommit !== null) {
+					clearTimeout(pendingCommit);
+					pendingCommit = null;
+				}
+			}
+		});
+
+		usOpt.addEventListener("click", () => {
+			pendingCommit = setTimeout(() => {
+				pendingCommit = null;
+				input.value = "United States";
+				listbox.style.display = "none";
+			}, 0);
+		});
+
+		const res = await fillCombobox(input, "United States", { timeoutMs: 200 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("United States");
+		expect(enterCount).toBe(0);
+		expect(escapeCount).toBe(0);
+		expect(input.value).toBe("United States");
+		await win.close();
+	});
+
+	test("settles Workday async chip mount without spurious Enter or Escape", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<div data-automation-id="multiselectInputContainer">
+					<ul data-automation-id="selectedItemList"></ul>
+					<input id="wd-async-skills" data-automation-id="searchBox" role="combobox" aria-controls="wd-async-lb" />
+				</div>
+				<div id="wd-async-lb" role="listbox">
+					<div role="option" id="opt-ts">TypeScript</div>
+				</div>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("wd-async-skills") as HTMLInputElement;
+		const listbox = doc.getElementById("wd-async-lb") as HTMLElement;
+		const selectedList = doc.querySelector(
+			'[data-automation-id="selectedItemList"]',
+		) as HTMLElement;
+		const tsOpt = doc.getElementById("opt-ts") as HTMLElement;
+
+		let enterCount = 0;
+		let escapeCount = 0;
+		input.addEventListener("keydown", (event) => {
+			if (event.key === "Enter") enterCount += 1;
+			if (event.key === "Escape") escapeCount += 1;
+		});
+
+		tsOpt.addEventListener("click", () => {
+			setTimeout(() => {
+				const li = doc.createElement("li");
+				const chip = doc.createElement("span");
+				chip.setAttribute("data-automation-id", "selectedItem");
+				chip.textContent = "TypeScript";
+				li.appendChild(chip);
+				selectedList.appendChild(li);
+				input.value = "";
+				listbox.innerHTML = "";
+			}, 10);
+		});
+
+		const res = await fillCombobox(input, "TypeScript", { timeoutMs: 200 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("TypeScript");
+		expect(enterCount).toBe(0);
+		expect(escapeCount).toBe(0);
+		expect(readComboboxValue(input)).toBe("TypeScript");
+		await win.close();
+	});
+
+	test("commits exact-match async input.value write when listbox stays connected", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="async-direct" role="combobox" aria-controls="async-direct-lb" />
+					<div id="async-direct-lb" role="listbox">
+						<div role="option" id="opt-us-async-direct">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("async-direct") as HTMLInputElement;
+		const opt = doc.getElementById("opt-us-async-direct") as HTMLElement;
+
+		let enterCount = 0;
+		let escapeCount = 0;
+		input.addEventListener("keydown", (event) => {
+			if (event.key === "Enter") enterCount += 1;
+			if (event.key === "Escape") escapeCount += 1;
+		});
+
+		opt.addEventListener("click", () => {
+			queueMicrotask(() => {
+				input.value = "United States";
+				input.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+			});
+		});
+
+		const res = await fillCombobox(input, "United States", { timeoutMs: 200 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("United States");
+		expect(enterCount).toBe(0);
+		expect(escapeCount).toBe(0);
+		expect(input.value).toBe("United States");
+		await win.close();
+	});
+
+	test("settles asynchronous Enter fallback commit when option click is ignored", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="field-wrap">
+					<input id="enter-async-combo" role="combobox" aria-controls="enter-async-lb" />
+					<div id="enter-async-lb" role="listbox">
+						<div role="option" id="opt-enter-us">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("enter-async-combo") as HTMLInputElement;
+		const listbox = doc.getElementById("enter-async-lb") as HTMLElement;
+
+		let enterCount = 0;
+		let escapeCount = 0;
+		input.addEventListener("keydown", (event) => {
+			if (event.key === "Enter") {
+				enterCount += 1;
+				setTimeout(() => {
+					input.value = "United States";
+					listbox.style.display = "none";
+				}, 10);
+			}
+			if (event.key === "Escape") escapeCount += 1;
+		});
+
+		const res = await fillCombobox(input, "United States", { timeoutMs: 60 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("United States");
+		expect(enterCount).toBe(1);
+		expect(escapeCount).toBe(0);
+		expect(input.value).toBe("United States");
+		await win.close();
+	});
+
+	test("cancels cleanly during async commit settlement when AbortSignal aborts", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="field-wrap">
+					<input id="abort-combo" role="combobox" aria-controls="abort-lb" value="Initial" />
+					<div id="abort-lb" role="listbox">
+						<div role="option" id="opt-abort-us">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("abort-combo") as HTMLInputElement;
+		const controller = new AbortController();
+
+		let enterCount = 0;
+		input.addEventListener("keydown", (event) => {
+			if (event.key === "Enter") enterCount += 1;
+		});
+
+		setTimeout(() => {
+			controller.abort();
+		}, 15);
+
+		const res = await fillCombobox(input, "United States", {
+			timeoutMs: 150,
+			signal: controller.signal,
+		});
+		expect(res.status).toBe("cancelled");
+		expect(res.matchedText).toBeNull();
+		expect(enterCount).toBe(0);
+		expect(input.value).toBe("Initial");
+		await win.close();
+	});
+});

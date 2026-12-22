@@ -23,6 +23,7 @@ export function ResumeUploadDropzone({
 	const handleDrop = (event: DragEvent<HTMLDivElement>) => {
 		event.preventDefault();
 		setDragging(false);
+		if (loading) return;
 		const file = event.dataTransfer.files?.[0];
 		if (file) onFileSelected(file);
 	};
@@ -31,7 +32,7 @@ export function ResumeUploadDropzone({
 		<div
 			onDragOver={(e) => {
 				e.preventDefault();
-				setDragging(true);
+				if (!loading) setDragging(true);
 			}}
 			onDragLeave={() => setDragging(false)}
 			onDrop={handleDrop}

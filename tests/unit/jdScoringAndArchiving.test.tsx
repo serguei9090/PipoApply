@@ -684,6 +684,7 @@ describe("SidePanelApp match scoring, Save JD, and Ask Pipo jobDescriptionSnippe
 	});
 
 	it("sends jobDescriptionSnippet in ASK_AI_DRAFT from SidePanelApp", async () => {
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ aiProvider: "ollama" });
 		await mountSidePanel();
 
 		const askPipoBtn = findButtonByText(container, "Ask Pipo");

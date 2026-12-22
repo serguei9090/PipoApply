@@ -5,6 +5,7 @@ import {
 	Eye,
 	FilePlus2,
 	FileText,
+	LoaderCircle,
 	Paperclip,
 	Pencil,
 	RefreshCw,
@@ -19,6 +20,7 @@ import type { ResumeVariant } from "../../../core/schema";
 export interface VariantCardProps {
 	variant: ResumeVariant;
 	isActive: boolean;
+	isReplacing?: boolean;
 	onSetActive: (id: string) => void;
 	onDelete: (variant: ResumeVariant) => void;
 	onPreview?: (variant: ResumeVariant) => void;
@@ -56,6 +58,7 @@ export function getAttachmentBadgeLabel(variant: ResumeVariant): string {
 export function VariantCard({
 	variant,
 	isActive,
+	isReplacing = false,
 	onSetActive,
 	onDelete,
 	onPreview,
@@ -170,8 +173,9 @@ export function VariantCard({
 									<h3 className="text-sm font-semibold text-ink truncate">
 										<button
 											type="button"
+											disabled={isReplacing}
 											onClick={() => onPreview(variant)}
-											className="text-left hover:text-brand hover:underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+											className="text-left hover:text-brand hover:underline cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
 										>
 											{variant.name}
 										</button>
@@ -214,6 +218,7 @@ export function VariantCard({
 							type="file"
 							accept=".pdf,.docx,.md,.markdown,application/pdf,text/markdown"
 							aria-label={`Replace file input for ${variant.name}`}
+							disabled={isReplacing}
 							className="hidden"
 							onChange={(e) => {
 								const file = e.target.files?.[0];
@@ -226,6 +231,7 @@ export function VariantCard({
 						<Button
 							variant="ghost"
 							size="sm"
+							disabled={isReplacing}
 							aria-label={`Preview ${variant.name}`}
 							leftIcon={<Eye className="h-3.5 w-3.5" />}
 							onClick={() => onPreview(variant)}
@@ -237,6 +243,7 @@ export function VariantCard({
 						<Button
 							variant="ghost"
 							size="sm"
+							disabled={isReplacing}
 							aria-label={`Download ${variant.name}`}
 							leftIcon={<Download className="h-3.5 w-3.5" />}
 							onClick={() => onDownload(variant)}
@@ -249,6 +256,7 @@ export function VariantCard({
 							ref={renameButtonRef}
 							variant="ghost"
 							size="sm"
+							disabled={isReplacing}
 							aria-label={`Rename ${variant.name}`}
 							leftIcon={<Pencil className="h-3.5 w-3.5" />}
 							onClick={startRename}
@@ -260,21 +268,34 @@ export function VariantCard({
 						<Button
 							variant="ghost"
 							size="sm"
+							disabled={isReplacing}
 							aria-label={`Replace file for ${variant.name}`}
-							leftIcon={<Upload className="h-3.5 w-3.5" />}
+							leftIcon={
+								isReplacing ? (
+									<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+								) : (
+									<Upload className="h-3.5 w-3.5" />
+								)
+							}
 							onClick={() => replaceInputRef.current?.click()}
 						>
-							Replace File
+							{isReplacing ? "Replacing..." : "Replace File"}
 						</Button>
 					) : null}
 					{!isActive ? (
-						<Button variant="secondary" size="sm" onClick={() => onSetActive(variant.id)}>
+						<Button
+							variant="secondary"
+							size="sm"
+							disabled={isReplacing}
+							onClick={() => onSetActive(variant.id)}
+						>
 							Set Active
 						</Button>
 					) : null}
 					<Button
 						variant="ghost"
 						size="sm"
+						disabled={isReplacing}
 						aria-label={`Delete ${variant.name}`}
 						leftIcon={<Trash2 className="h-3.5 w-3.5" />}
 						onClick={() => onDelete(variant)}
@@ -290,6 +311,7 @@ export function VariantCard({
 						ref={coverInputRef}
 						type="file"
 						accept=".pdf,.doc,.docx,.txt,.md,application/pdf,text/plain,text/markdown"
+						disabled={isReplacing}
 						className="hidden"
 						onChange={(e) => {
 							const file = e.target.files?.[0];
@@ -312,6 +334,7 @@ export function VariantCard({
 								<Button
 									variant="ghost"
 									size="sm"
+									disabled={isReplacing}
 									aria-label={`Replace cover letter for ${variant.name}`}
 									leftIcon={<RefreshCw className="h-3 w-3" />}
 									onClick={() => coverInputRef.current?.click()}
@@ -322,6 +345,7 @@ export function VariantCard({
 									<Button
 										variant="ghost"
 										size="sm"
+										disabled={isReplacing}
 										aria-label={`Remove cover letter from ${variant.name}`}
 										onClick={() => onRemoveCoverLetter(variant.id)}
 									>
@@ -334,6 +358,7 @@ export function VariantCard({
 						<Button
 							variant="ghost"
 							size="sm"
+							disabled={isReplacing}
 							leftIcon={<FilePlus2 className="h-3.5 w-3.5 text-brand" />}
 							onClick={() => coverInputRef.current?.click()}
 						>
