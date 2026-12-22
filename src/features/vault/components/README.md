@@ -19,6 +19,7 @@ Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, opti
 - In `ProfileDiffView`, newly added personal fields (and experience/education when current count is 0) are pre-selected by default; existing non-empty values are not pre-selected.
 - AI enhancement (`PARSE_RESUME_AI`) is strictly optional and falls back to the deterministic local parse on any runtime error.
 - Paired cover letters are stored in `blobVault` under `cover-${variantId}` and their `coverLetterBlobKey` is deleted from `blobVault` when the cover letter is removed.
+- PDF preview in `ResumeVaultView` verifies that the stored blob has an allowed PDF MIME type (or legacy empty MIME type) and starts with the `%PDF-` magic header before creating a `Blob` with explicit type `application/pdf`; non-PDF or disallowed blobs fall back to extracted plain text with a warning toast, and downloads with non-allowlisted MIME types default to `application/octet-stream`.
 - Deleting the currently active variant promotes the next remaining variant (or `null` if none remain) as `activeVariantId`, and removes both its IndexedDB resume blob (`blobKey`) and paired cover letter blob (`coverLetterBlobKey`) when present.
 
 ## Side Effects

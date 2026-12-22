@@ -17,6 +17,36 @@ import {
 } from "./blobVault";
 import { type LocalStore, localStore, migrateStorageValue } from "./localStore";
 
+export const SAFE_DOCUMENT_MIME_TYPES = new Set<string>([
+	"application/pdf",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"text/markdown",
+	"text/plain",
+]);
+
+const PDF_MAGIC_HEADER = [0x25, 0x50, 0x44, 0x46, 0x2d] as const; // "%PDF-"
+
+export function normalizeSafeDocumentMimeType(mimeType: string): string | null {
+	const baseMime = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+	if (!baseMime || !SAFE_DOCUMENT_MIME_TYPES.has(baseMime)) {
+		return null;
+	}
+	return baseMime;
+}
+
+export function hasPdfMagicHeader(data: ArrayBuffer | Uint8Array): boolean {
+	const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+	if (bytes.byteLength < PDF_MAGIC_HEADER.length) {
+		return false;
+	}
+	for (let i = 0; i < PDF_MAGIC_HEADER.length; i++) {
+		if (bytes[i] !== PDF_MAGIC_HEADER[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
 export const BackupBlobEntrySchema = z.object({
 	fileName: z.string(),
 	mimeType: z.string(),
@@ -232,9 +262,23 @@ export async function importBackupJson(
 	for (const [key, entry] of Object.entries(embeddedBlobs)) {
 		try {
 			const bytes = decodeBase64ChunksToBytes(entry.base64Chunks);
+			const rawMime = entry.mimeType.trim();
+			let resolvedMime: string | null;
+			if (rawMime === "") {
+				resolvedMime = hasPdfMagicHeader(bytes) ? "application/pdf" : "application/octet-stream";
+			} else {
+				resolvedMime = normalizeSafeDocumentMimeType(rawMime);
+			}
+			if (!resolvedMime) {
+				failedKeys.add(key);
+				warnings.push(
+					`Skipped file "${entry.fileName || key}" (unsupported MIME type "${rawMime}").`,
+				);
+				continue;
+			}
 			await vault.put(key, bytes, {
 				fileName: entry.fileName,
-				mimeType: entry.mimeType,
+				mimeType: resolvedMime,
 			});
 			restoredKeys.add(key);
 		} catch (err) {
