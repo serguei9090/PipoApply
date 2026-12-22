@@ -5,6 +5,7 @@ import { parseJsonWithSchema } from "./jsonParser";
 export type AiErrorCode =
 	| "PROVIDER_NOT_CONFIGURED"
 	| "MISSING_API_KEY"
+	| "INVALID_ENDPOINT"
 	| "OLLAMA_CORS_ERROR"
 	| "TIMEOUT_ERROR"
 	| "HTTP_ERROR"
@@ -132,6 +133,35 @@ const PROVIDERS_REQUIRING_KEY = new Set<string>(
 		.map(([provider]) => provider),
 );
 
+const FIXED_HOST_PROVIDERS = new Set<string>(["gemini", "openrouter", "anthropic"]);
+
+const LOOPBACK_HOSTS = new Set<string>(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function validateCustomEndpoint(rawEndpoint: string, provider: string): string {
+	let parsed: URL;
+	try {
+		parsed = new URL(rawEndpoint);
+	} catch {
+		throw new AiProviderError(
+			"INVALID_ENDPOINT",
+			`Invalid Base URL for provider "${provider}". Enter a valid https:// URL or local http://localhost URL.`,
+		);
+	}
+
+	if (parsed.protocol === "https:") {
+		return rawEndpoint;
+	}
+
+	if (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+		return rawEndpoint;
+	}
+
+	throw new AiProviderError(
+		"INVALID_ENDPOINT",
+		`Unsafe Base URL for provider "${provider}". Only https:// URLs or loopback http:// URLs (localhost, 127.0.0.1, [::1]) are allowed.`,
+	);
+}
+
 function defaultSleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -156,14 +186,21 @@ export function resolveProviderConfig(settings: ExtensionSettings): ResolvedProv
 		);
 	}
 
-	const customEndpoint = settings.endpoints?.[provider]?.trim();
 	const defaultEndpoint = DEFAULT_ENDPOINTS[provider] ?? DEFAULT_ENDPOINTS["openai-compat"] ?? "";
 	const protocol: "openai" | "anthropic" = provider === "anthropic" ? "anthropic" : "openai";
 
+	let resolvedRawEndpoint: string;
+	if (FIXED_HOST_PROVIDERS.has(provider)) {
+		resolvedRawEndpoint = defaultEndpoint;
+	} else {
+		const customEndpoint = settings.endpoints?.[provider]?.trim();
+		resolvedRawEndpoint = customEndpoint
+			? validateCustomEndpoint(customEndpoint, provider)
+			: defaultEndpoint;
+	}
+
 	const endpoint =
-		protocol === "anthropic"
-			? customEndpoint || defaultEndpoint
-			: normalizeOpenAiEndpoint(customEndpoint || defaultEndpoint);
+		protocol === "anthropic" ? resolvedRawEndpoint : normalizeOpenAiEndpoint(resolvedRawEndpoint);
 
 	const apiKey = settings.apiKeys?.[provider]?.trim() ?? "";
 	if (PROVIDERS_REQUIRING_KEY.has(provider) && !apiKey) {

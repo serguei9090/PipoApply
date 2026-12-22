@@ -53,11 +53,23 @@ export interface BackupParseFailure {
 
 export type BackupParseResult = BackupParseSuccess | BackupParseFailure;
 
+const CUSTOM_ENDPOINT_PROVIDERS = new Set<ExtensionSettings["aiProvider"]>([
+	"openai-compat",
+	"ollama",
+]);
+
 function stripSecretsFromSettings(settings: ExtensionSettings): ExtensionSettings {
 	return {
 		...settings,
 		apiKeys: {},
+		endpoints: {},
 	};
+}
+
+function getConfiguredEndpointProviders(endpoints: Record<string, string>): string[] {
+	return Object.entries(endpoints)
+		.filter(([, value]) => value.trim().length > 0)
+		.map(([provider]) => provider);
 }
 
 function stripSecretsFromAggregatorConfig(config: AggregatorConfig): AggregatorConfig {
@@ -179,12 +191,21 @@ export function parseBackupJson(rawJson: string): BackupParseResult {
 		};
 	}
 
+	const ignoredEndpointProviders = getConfiguredEndpointProviders(result.data.settings.endpoints);
+	const parseWarnings: string[] = [];
+	if (ignoredEndpointProviders.length > 0) {
+		parseWarnings.push(
+			`Ignored custom AI endpoint ${ignoredEndpointProviders.length === 1 ? "override" : "overrides"} in backup (${ignoredEndpointProviders.join(", ")}) to protect your local configuration.`,
+		);
+	}
+
 	return {
 		ok: true,
 		data: {
 			...result.data,
 			settings: stripSecretsFromSettings(result.data.settings),
 		},
+		...(parseWarnings.length > 0 ? { warnings: parseWarnings } : {}),
 	};
 }
 
@@ -202,10 +223,25 @@ export async function importBackupJson(
 		store.getSettings(),
 		store.getAggregatorConfig(),
 	]);
+
+	const warnings: string[] = [...(parsed.warnings ?? [])];
+	let resolvedAiProvider = parsed.data.settings.aiProvider;
+	if (
+		CUSTOM_ENDPOINT_PROVIDERS.has(resolvedAiProvider) &&
+		existingSettings.aiProvider !== resolvedAiProvider
+	) {
+		warnings.push(
+			`Kept your current AI provider ("${existingSettings.aiProvider}") instead of switching to "${resolvedAiProvider}". Configure custom endpoints manually in AI Providers settings.`,
+		);
+		resolvedAiProvider = existingSettings.aiProvider;
+	}
+
 	const mergedSettings: ExtensionSettings = {
 		...parsed.data.settings,
-		// Never overwrite local API keys from a portable backup file
+		aiProvider: resolvedAiProvider,
+		// Never overwrite local API keys or endpoints from a portable backup file
 		apiKeys: existingSettings.apiKeys,
+		endpoints: existingSettings.endpoints,
 	};
 
 	const writes: Promise<void>[] = [
@@ -224,7 +260,6 @@ export async function importBackupJson(
 	}
 	await Promise.all(writes);
 
-	const warnings: string[] = [];
 	const restoredKeys = new Set<string>();
 	const failedKeys = new Set<string>();
 	const embeddedBlobs = parsed.data.blobs ?? {};
