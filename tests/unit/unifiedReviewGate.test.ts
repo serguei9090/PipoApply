@@ -734,4 +734,292 @@ describe("Unified review-gate contract", () => {
 		expect(autoSaveAfter.length).toBe(1);
 		expect(autoSaveAfter[0]?.items[0]?.answerValue).toBe(draftRes.text);
 	});
+
+	test("optional needs_manual and value_mismatch failures gate completion, auto-log, amber highlights, warning toast, and Tab Queue needs_user_check", async () => {
+		const { doc, cleanup } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+				<label for="referral_source">Referral Source</label>
+				<select id="referral_source" name="referral_source">
+					<option value="">Select...</option>
+					<option value="website">Company Website</option>
+				</select>
+				<label for="portfolio_note">Portfolio Note</label>
+				<input id="portfolio_note" name="portfolio_note" type="text" />
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		// Simulate framework validation reverting the optional Portfolio Note field on change/blur.
+		const portfolioInput = doc.querySelector<HTMLInputElement>("#portfolio_note");
+		portfolioInput?.addEventListener("blur", () => {
+			portfolioInput.value = "";
+		});
+
+		const referralEntry = DictionaryEntrySchema.parse({
+			id: "dict-referral",
+			label: "Referral Source",
+			normalizedLabel: "referral source",
+			keywords: ["referral", "source"],
+			answerValue: "Conference Booth",
+			fieldType: "select",
+			createdAt: "2026-01-01T00:00:00.000Z",
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		});
+		const portfolioEntry = DictionaryEntrySchema.parse({
+			id: "dict-portfolio",
+			label: "Portfolio Note",
+			normalizedLabel: "portfolio note",
+			keywords: ["portfolio", "note"],
+			answerValue: "https://ada.dev",
+			fieldType: "text",
+			createdAt: "2026-01-01T00:00:00.000Z",
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		});
+
+		const result = await fillForm(doc, "https://boards.greenhouse.io/acme/jobs/42", {
+			profile: BASE_PROFILE,
+			dictionary: [referralEntry, portfolioEntry],
+			delayRangeMs: [0, 0],
+			applyHighlights: true,
+		});
+
+		// 1. Only the required field filled; missingFields stays restricted to required fields (empty here)
+		expect(result.filledCount).toBe(1);
+		expect(result.missingFields).toEqual([]);
+		const manualOutcomes = result.outcomes.filter((o) => o.status === "needs_manual");
+		expect(manualOutcomes.length).toBe(2);
+		expect(manualOutcomes.map((o) => o.attentionReason).sort()).toEqual([
+			"needs_manual",
+			"value_mismatch",
+		]);
+
+		// 2. Completion status is "partial" and auto-logging is suppressed
+		expect(result.completionStatus).toBe("partial");
+		expect(shouldAutoLogApplication(result, true)).toBe(false);
+		expect(
+			computeCompletionStatus({
+				filledCount: 1,
+				missingCount: 0,
+				truncatedCount: 0,
+				manualFailureCount: 2,
+				hasCaptcha: false,
+			}),
+		).toBe("partial");
+		// Backward compatibility when manualFailureCount is omitted
+		expect(
+			computeCompletionStatus({
+				filledCount: 1,
+				missingCount: 0,
+				truncatedCount: 0,
+				hasCaptcha: false,
+			}),
+		).toBe("complete");
+		// Backward compatibility when outcomes is omitted
+		expect(
+			shouldAutoLogApplication(
+				{
+					filledCount: 1,
+					cancelled: false,
+					hasCaptcha: false,
+					missingFields: [],
+				},
+				true,
+			),
+		).toBe(true);
+
+		// 3. Page highlights apply amber "missing" outline to both failed optional fields even with empty missingFields
+		expect(doc.querySelector("#first_name")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("filled");
+		expect(doc.querySelector("#referral_source")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe(
+			"missing",
+		);
+		expect(doc.querySelector("#portfolio_note")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe(
+			"missing",
+		);
+
+		// 4. Side Panel toast switches to warning and names both optional fields
+		const fillCompleteMsg = makeBaseFillComplete({
+			filledCount: result.filledCount,
+			totalCount: result.totalCount,
+			missingFields: result.missingFields,
+			outcomes: result.outcomes,
+			completionStatus: result.completionStatus,
+		});
+		const toast = buildFillCompleteToast(fillCompleteMsg);
+		expect(toast.variant).toBe("warning");
+		expect(toast.message).toContain("2 need manual entry");
+		expect(toast.message).toContain("Referral Source");
+		expect(toast.message).toContain("Portfolio Note");
+
+		// 5. Tab Queue marks item needs_user_check with manual-entry reason instead of filled
+		const store = createLocalStore(createMemoryStorageBackend());
+		const chromeApi: QueueChromeApi = {
+			tabs: {
+				create: async () => ({ id: 100 }),
+				group: async () => 500,
+			},
+			tabGroups: { update: async () => {} },
+			alarms: { create: async () => {}, clear: async () => true },
+			action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+		};
+		const engine = createTabQueueEngine({ store, chromeApi });
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: chromeApi.alarms,
+			scanTab: async () => ({
+				type: "SCAN_RESULT",
+				summary: {
+					frameId: 0,
+					url: "https://boards.greenhouse.io/acme/jobs/42",
+					atsPlatform: "greenhouse",
+					company: "Acme",
+					role: "Engineer",
+					jobKey: "42",
+					jobDescription: "",
+					fieldCount: 3,
+					requiredCount: 1,
+					hasFileInput: false,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+					fields: [],
+				},
+			}),
+			forwardFillFrame: async () => ({ ok: true }),
+		});
+
+		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/42"]);
+		await orchestrator.startQueue();
+		await orchestrator.handleTabUpdated(100, { status: "complete" });
+		await orchestrator.handleFillComplete(fillCompleteMsg, 100);
+
+		const state = await orchestrator.getState();
+		expect(state.items[0]?.status).toBe("needs_user_check");
+		expect(state.items[0]?.reason).toContain("Needs manual entry (2)");
+		expect(state.items[0]?.reason).toContain("Referral Source");
+		expect(state.items[0]?.reason).toContain("Portfolio Note");
+	});
+
+	test("mixed required and optional needs_manual failures deduplicate the required field out of manual-entry clauses", async () => {
+		const { doc, cleanup } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+				<label for="req_location_type">Work Arrangement</label>
+				<select id="req_location_type" name="req_location_type" required>
+					<option value="">Select...</option>
+					<option value="onsite">Onsite</option>
+				</select>
+				<label for="opt_referral">Referral Source</label>
+				<select id="opt_referral" name="opt_referral">
+					<option value="">Select...</option>
+					<option value="website">Company Website</option>
+				</select>
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		const reqEntry = DictionaryEntrySchema.parse({
+			id: "dict-req-arr",
+			label: "Work Arrangement",
+			normalizedLabel: "work arrangement",
+			keywords: ["work", "arrangement"],
+			answerValue: "Remote Only",
+			fieldType: "select",
+			createdAt: "2026-01-01T00:00:00.000Z",
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		});
+		const optEntry = DictionaryEntrySchema.parse({
+			id: "dict-opt-ref",
+			label: "Referral Source",
+			normalizedLabel: "referral source",
+			keywords: ["referral", "source"],
+			answerValue: "Conference Booth",
+			fieldType: "select",
+			createdAt: "2026-01-01T00:00:00.000Z",
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		});
+
+		const result = await fillForm(doc, "https://boards.greenhouse.io/acme/jobs/42", {
+			profile: BASE_PROFILE,
+			dictionary: [reqEntry, optEntry],
+			delayRangeMs: [0, 0],
+			applyHighlights: true,
+		});
+
+		// missingFields contains ONLY the required field
+		expect(result.missingFields.map((f) => f.label)).toEqual(["Work Arrangement"]);
+		expect(result.completionStatus).toBe("partial");
+		expect(shouldAutoLogApplication(result, true)).toBe(false);
+		expect(doc.querySelector("#req_location_type")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe(
+			"missing",
+		);
+		expect(doc.querySelector("#opt_referral")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("missing");
+
+		const fillCompleteMsg = makeBaseFillComplete({
+			filledCount: result.filledCount,
+			totalCount: result.totalCount,
+			missingFields: result.missingFields,
+			outcomes: result.outcomes,
+			completionStatus: result.completionStatus,
+		});
+
+		// Toast lists Work Arrangement ONLY in required missing and Referral Source ONLY in manual entry
+		const toast = buildFillCompleteToast(fillCompleteMsg);
+		expect(toast.variant).toBe("warning");
+		expect(toast.message).toContain("1 required missing (Work Arrangement)");
+		expect(toast.message).toContain("1 needs manual entry (Referral Source)");
+		expect(toast.message.match(/Work Arrangement/g)?.length).toBe(1);
+
+		// Tab Queue reason lists Work Arrangement ONLY under Missing required fields and Referral Source ONLY under Needs manual entry
+		const store = createLocalStore(createMemoryStorageBackend());
+		const chromeApi: QueueChromeApi = {
+			tabs: {
+				create: async () => ({ id: 100 }),
+				group: async () => 500,
+			},
+			tabGroups: { update: async () => {} },
+			alarms: { create: async () => {}, clear: async () => true },
+			action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+		};
+		const engine = createTabQueueEngine({ store, chromeApi });
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: chromeApi.alarms,
+			scanTab: async () => ({
+				type: "SCAN_RESULT",
+				summary: {
+					frameId: 0,
+					url: "https://boards.greenhouse.io/acme/jobs/42",
+					atsPlatform: "greenhouse",
+					company: "Acme",
+					role: "Engineer",
+					jobKey: "42",
+					jobDescription: "",
+					fieldCount: 3,
+					requiredCount: 2,
+					hasFileInput: false,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+					fields: [],
+				},
+			}),
+			forwardFillFrame: async () => ({ ok: true }),
+		});
+
+		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/42"]);
+		await orchestrator.startQueue();
+		await orchestrator.handleTabUpdated(100, { status: "complete" });
+		await orchestrator.handleFillComplete(fillCompleteMsg, 100);
+
+		const state = await orchestrator.getState();
+		expect(state.items[0]?.status).toBe("needs_user_check");
+		expect(state.items[0]?.reason).toContain("Missing required fields (1): Work Arrangement");
+		expect(state.items[0]?.reason).toContain("Needs manual entry (1): Referral Source");
+		expect(state.items[0]?.reason?.match(/Work Arrangement/g)?.length).toBe(1);
+	});
 });

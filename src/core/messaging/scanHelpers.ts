@@ -88,3 +88,27 @@ export function getFillCompleteReviewLabels(message: FillCompleteMessage): strin
 		.filter((outcome) => outcome.status === "filled" && Boolean(outcome.needsReview))
 		.map((outcome) => outcome.label || outcome.fieldId);
 }
+
+export function getFillCompleteManualFailureLabels(message: FillCompleteMessage): string[] {
+	const missingFieldIds = new Set(
+		message.missingFields.map((field) => field.fieldId).filter(Boolean),
+	);
+	const missingSelectors = new Set(
+		message.missingFields.map((field) => field.selector).filter(Boolean),
+	);
+	const isAlreadyMissing = (fieldId?: string, selector?: string): boolean =>
+		(Boolean(fieldId) && missingFieldIds.has(fieldId as string)) ||
+		(Boolean(selector) && missingSelectors.has(selector as string));
+
+	if (message.summary && message.summary.fields.length > 0) {
+		return getAttentionSummary(message.summary.fields)
+			.manualFailureFields.filter((field) => !isAlreadyMissing(field.fieldId, field.selector))
+			.map((field) => field.label || field.name || field.id || field.fieldId);
+	}
+	return (message.outcomes ?? [])
+		.filter(
+			(outcome) =>
+				outcome.status === "needs_manual" && !isAlreadyMissing(outcome.fieldId, outcome.selector),
+		)
+		.map((outcome) => outcome.label || outcome.fieldId);
+}

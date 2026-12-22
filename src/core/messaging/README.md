@@ -70,6 +70,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `scanHelpers.ts:isBlockingGate` — Convenience predicate (`resolveEffectiveGateSeverity(gate) === "blocking"`).
   - `scanHelpers.ts:mergeGateStates` — Merges two partial `GateState` values (OR-ing blocking flags, taking the higher `gateSeverity`, and deduplicating `gateReasons`).
   - `scanHelpers.ts:getFillCompleteReviewLabels` — Extracts review-needed field labels from `FillCompleteMessage` via `getAttentionSummary` when `summary.fields` is non-empty, with `outcomes` fallback otherwise.
+  - `scanHelpers.ts:getFillCompleteManualFailureLabels` — Extracts optional manual-failure field labels from `FillCompleteMessage` via `getAttentionSummary(message.summary.fields).manualFailureFields` (or `outcomes` where `status === "needs_manual"` fallback), excluding fields already present in `message.missingFields` by `fieldId` or `selector`.
 
 ## Invariants
 
