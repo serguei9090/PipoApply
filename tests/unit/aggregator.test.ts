@@ -1076,6 +1076,7 @@ function createChromeTestHarness() {
 					name,
 					scheduledTime: Date.now() + (alarmInfo.periodInMinutes ?? 0) * 60_000,
 					periodInMinutes: alarmInfo.periodInMinutes,
+					persistAcrossSessions: true,
 				});
 			},
 			clear: async (name: string) => {
@@ -1198,7 +1199,7 @@ describe("Aggregator refresh alarm synchronization and JobDiscoveryView live upd
 				autoRefreshHours: 12,
 			});
 			for (const fn of harness.onInstalledListeners) {
-				fn({ reason: "install" as chrome.runtime.OnInstalledReason });
+				fn({ reason: "install" });
 			}
 			await flushAsync();
 			expect(harness.alarmsMap.get(alarmName)?.periodInMinutes).toBe(720);
@@ -1256,7 +1257,7 @@ describe("Aggregator refresh alarm synchronization and JobDiscoveryView live upd
 			const setCacheSpy = spyOn(localStore, "setAggregatorCache");
 			try {
 				for (const fn of harness.onAlarmListeners) {
-					fn({ name: alarmName, scheduledTime: Date.now() });
+					fn({ name: alarmName, scheduledTime: Date.now(), persistAcrossSessions: true });
 				}
 				await flushAsync();
 				expect(setCacheSpy).not.toHaveBeenCalled();

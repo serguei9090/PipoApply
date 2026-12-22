@@ -77,7 +77,7 @@ interface TabReadinessController {
 
 function getDefaultAlarmsApi(): QueueChromeAlarmsApi {
 	return {
-		create: (name, info) => chrome.alarms?.create?.(name, info),
+		create: (name, info) => chrome.alarms?.create?.(name, info as chrome.alarms.AlarmCreateInfo),
 		clear: (name) =>
 			chrome.alarms?.clear ? (name ? chrome.alarms.clear(name) : chrome.alarms.clear()) : false,
 	};
