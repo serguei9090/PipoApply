@@ -20,6 +20,7 @@ import { localStore } from "../../src/core/storage";
 import type * as BackgroundModule from "../../src/entrypoints/background";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { HistoryView } from "../../src/features/history/components/HistoryView";
+import { isSafeHttpUrl } from "../../src/features/history/utils/historyDedup";
 
 async function flushMicrotasks(): Promise<void> {
 	for (let i = 0; i < 6; i += 1) {
@@ -527,19 +528,27 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 		expect(container.textContent).toContain("Datadog");
 		expect(container.textContent).not.toContain("Stripe");
 
-		// Clear search and click Stripe row to open detail drawer
+		// Clear search and click Stripe Company & Role trigger button to open detail drawer
 		await act(async () => {
 			setReactInputValue(searchInput, "", happyWindow);
 		});
 		const rows = Array.from(container.querySelectorAll("tbody tr"));
 		const stripeRow = rows.find((tr) => tr.textContent?.includes("Stripe"));
 		expect(stripeRow).toBeTruthy();
+		const stripeTrigger = stripeRow?.querySelector<HTMLButtonElement>("button[aria-expanded]");
+		expect(stripeTrigger).toBeTruthy();
+		expect(stripeTrigger?.getAttribute("aria-expanded")).toBe("false");
+		stripeTrigger?.focus();
 		await act(async () => {
-			(stripeRow as HTMLElement).click();
+			stripeTrigger?.click();
 		});
+		expect(stripeTrigger?.getAttribute("aria-expanded")).toBe("true");
 
-		const drawer = container.querySelector('aside[aria-label="Application detail drawer"]');
+		const drawer = container.querySelector<HTMLElement>("aside[aria-labelledby]");
 		expect(drawer).toBeTruthy();
+		const titleId = drawer?.getAttribute("aria-labelledby");
+		expect(titleId).toBeTruthy();
+		expect(document.getElementById(titleId ?? "")?.textContent).toBe("Senior Frontend Engineer");
 		expect(drawer?.textContent).toContain("Senior Frontend Engineer");
 		expect(drawer?.textContent).toContain("92% Match");
 		expect(drawer?.textContent).toContain("Stripe is looking for a Senior Frontend Engineer.");
@@ -645,5 +654,690 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 		expect(historyState.entries[0]?.notes).toBe("Referred by Alex via email.");
 		expect(container.textContent).toContain("Linear");
 		expect(container.textContent).toContain("Product Engineer");
+	});
+
+	it("manages SideDrawer focus on open/close/Escape, guards nested ConfirmDialog Escape, restores fallback focus on delete, and enables keyboard-focusable JD scrolling", async () => {
+		const entries: ApplicationHistoryEntry[] = [
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-stripe",
+				canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/101",
+				company: "Stripe",
+				role: "Senior Frontend Engineer",
+				atsPlatform: "greenhouse",
+				resumeVariantId: "var-fe",
+				status: "offer",
+				matchScore: 92,
+				notes: "Offer stage.",
+				jobDescription: "Line 1\nLine 2\nLine 3\nDetailed archived job description.",
+				createdAt: "2026-02-01T00:00:00.000Z",
+				updatedAt: "2026-02-18T00:00:00.000Z",
+			}),
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-datadog",
+				canonicalUrl: "https://boards.greenhouse.io/datadog/jobs/202",
+				company: "Datadog",
+				role: "Senior UI Engineer",
+				atsPlatform: "greenhouse",
+				resumeVariantId: "var-ds",
+				status: "saved",
+				matchScore: 78,
+				notes: "Bookmarked.",
+				jobDescription: "Datadog JD content.",
+				createdAt: "2026-02-02T00:00:00.000Z",
+				updatedAt: "2026-02-08T00:00:00.000Z",
+			}),
+		];
+		historyState = HistoryStoreSchema.parse({ entries });
+
+		function Harness() {
+			const [store, setStore] = useState<HistoryStore>(historyState);
+			return (
+				<HistoryView
+					history={store}
+					variants={sampleVariants}
+					onHistoryChange={(next) => {
+						historyState = next;
+						setStore(next);
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+		await flushMicrotasks();
+
+		// Semantic table: no <tr> carries tabIndex or aria-selected
+		const bodyRows = Array.from(container.querySelectorAll("tbody tr"));
+		expect(bodyRows.length).toBe(2);
+		for (const tr of bodyRows) {
+			expect(tr.getAttribute("tabindex")).toBeNull();
+			expect(tr.getAttribute("aria-selected")).toBeNull();
+		}
+
+		// Actions column header is visually hidden with accessible name
+		const headers = Array.from(container.querySelectorAll("thead th"));
+		const actionsHeader = headers[headers.length - 1];
+		expect(actionsHeader?.getAttribute("scope")).toBe("col");
+		expect(actionsHeader?.querySelector("span.sr-only")?.textContent).toBe("Actions");
+
+		// Open via Company & Role button -> moves focus into SideDrawer
+		const stripeRow = bodyRows.find((tr) => tr.textContent?.includes("Stripe"));
+		const stripeTrigger = stripeRow?.querySelector<HTMLButtonElement>("button[aria-expanded]");
+		expect(stripeTrigger).toBeTruthy();
+		stripeTrigger?.focus();
+		expect(document.activeElement).toBe(stripeTrigger ?? null);
+
+		await act(async () => {
+			stripeTrigger?.click();
+		});
+
+		const drawer = container.querySelector<HTMLElement>("aside[aria-labelledby]");
+		expect(drawer).toBeTruthy();
+		expect(drawer?.contains(document.activeElement)).toBe(true);
+
+		// Scrollable archived job description region is keyboard-focusable with region role and label
+		const jdRegion = drawer?.querySelector<HTMLElement>(
+			'[role="region"][aria-label="Archived job description"]',
+		);
+		expect(jdRegion).toBeTruthy();
+		expect(jdRegion?.getAttribute("tabindex")).toBe("0");
+		expect(jdRegion?.className).toContain("focus-visible:outline-2");
+		jdRegion?.focus();
+		expect(document.activeElement).toBe(jdRegion ?? null);
+
+		// Press Escape -> closes SideDrawer and restores focus to Company & Role button
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(container.querySelector("aside")).toBeNull();
+		expect(document.activeElement).toBe(stripeTrigger ?? null);
+
+		// Open via View archived JD button -> moves focus into SideDrawer, Close button restores focus
+		const viewJdBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="View archived JD for Stripe"]',
+		);
+		expect(viewJdBtn).toBeTruthy();
+		viewJdBtn?.focus();
+		await act(async () => {
+			viewJdBtn?.click();
+		});
+		const reopenedDrawer = container.querySelector<HTMLElement>("aside[aria-labelledby]");
+		expect(reopenedDrawer).toBeTruthy();
+		expect(reopenedDrawer?.contains(document.activeElement)).toBe(true);
+
+		const closeBtn = reopenedDrawer?.querySelector<HTMLButtonElement>(
+			'button[aria-label="Close detail drawer"]',
+		);
+		expect(closeBtn).toBeTruthy();
+		await act(async () => {
+			closeBtn?.click();
+		});
+		expect(container.querySelector("aside")).toBeNull();
+		expect(document.activeElement).toBe(viewJdBtn);
+
+		// Open drawer for Stripe, then open ConfirmDialog to delete Stripe:
+		// Escape while ConfirmDialog is open must NOT close SideDrawer
+		stripeTrigger?.focus();
+		await act(async () => {
+			stripeTrigger?.click();
+		});
+		expect(container.querySelector("aside")).not.toBeNull();
+
+		const deleteStripeBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Delete Stripe"]',
+		);
+		expect(deleteStripeBtn).toBeTruthy();
+		deleteStripeBtn?.focus();
+		await act(async () => {
+			deleteStripeBtn?.click();
+		});
+		const confirmDialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(confirmDialog).not.toBeNull();
+
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		// SideDrawer remains open while ConfirmDialog is active
+		expect(container.querySelector("aside")).not.toBeNull();
+
+		// Confirm delete -> removes Stripe row, closes SideDrawer, moves focus to fallback filter input
+		const confirmDeleteBtn = findButtonByText(confirmDialog as HTMLElement, "Delete");
+		await act(async () => {
+			confirmDeleteBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("aside")).toBeNull();
+		expect(container.querySelector("dialog")).toBeNull();
+		const filterInput = container.querySelector<HTMLInputElement>(
+			'input[aria-label="Filter application history"]',
+		);
+		expect(document.activeElement).toBe(filterInput);
+	});
+
+	it("shows a danger alert toast on clipboard copy failure and resets jdCopied after 2000ms", async () => {
+		const entries: ApplicationHistoryEntry[] = [
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-copy",
+				canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/101",
+				company: "Stripe",
+				role: "Staff Engineer",
+				atsPlatform: "greenhouse",
+				status: "saved",
+				jobDescription: "Build financial infrastructure.",
+				createdAt: "2026-02-01T00:00:00.000Z",
+				updatedAt: "2026-02-18T00:00:00.000Z",
+			}),
+		];
+		historyState = HistoryStoreSchema.parse({ entries });
+
+		let shouldFailClipboard = true;
+		Object.defineProperty(happyWindow.navigator, "clipboard", {
+			configurable: true,
+			value: {
+				writeText: async (text: string) => {
+					if (shouldFailClipboard) {
+						throw new Error("Clipboard permission denied");
+					}
+					copiedText = text;
+				},
+			},
+		});
+
+		const scheduledTimers: Array<{ fn: () => void; ms: number }> = [];
+		const originalSetTimeout = happyWindow.setTimeout.bind(happyWindow);
+		const originalClearTimeout = happyWindow.clearTimeout.bind(happyWindow);
+		let nextTimerId = 1000;
+		happyWindow.setTimeout = ((fn: () => void, ms?: number) => {
+			if (typeof fn === "function" && ms === 2000) {
+				scheduledTimers.push({ fn, ms });
+				nextTimerId += 1;
+				return nextTimerId;
+			}
+			return originalSetTimeout(fn, ms);
+		}) as unknown as typeof happyWindow.setTimeout;
+		happyWindow.clearTimeout = ((id?: unknown) => {
+			if (typeof id === "number" && id > 1000) return;
+			originalClearTimeout(id as Parameters<typeof originalClearTimeout>[0]);
+		}) as unknown as typeof happyWindow.clearTimeout;
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<HistoryView
+						history={historyState}
+						variants={sampleVariants}
+						onHistoryChange={(next) => {
+							historyState = next;
+						}}
+					/>,
+				);
+			});
+			await flushMicrotasks();
+
+			const trigger = container.querySelector<HTMLButtonElement>("tbody tr button[aria-expanded]");
+			expect(trigger).toBeTruthy();
+			await act(async () => {
+				trigger?.click();
+			});
+
+			const drawer = container.querySelector<HTMLElement>("aside[aria-labelledby]") as HTMLElement;
+			const copyBtn = findButtonByText(drawer, "Copy JD");
+
+			// Clipboard failure renders role="alert" danger toast
+			await act(async () => {
+				copyBtn.click();
+			});
+			await flushMicrotasks();
+
+			const alertToast = container.querySelector('[role="alert"]');
+			expect(alertToast?.textContent).toContain("Could not copy job description.");
+			expect(copyBtn.textContent).toContain("Copy JD");
+
+			// Clipboard success sets "Copied" and resets after 2000ms timer fires
+			shouldFailClipboard = false;
+			await act(async () => {
+				copyBtn.click();
+			});
+			await flushMicrotasks();
+
+			expect(copiedText).toBe("Build financial infrastructure.");
+			expect(copyBtn.textContent).toContain("Copied");
+			expect(scheduledTimers).toHaveLength(1);
+
+			await act(async () => {
+				scheduledTimers[0]?.fn();
+			});
+			expect(copyBtn.textContent).toContain("Copy JD");
+		} finally {
+			happyWindow.setTimeout = originalSetTimeout;
+			happyWindow.clearTimeout = originalClearTimeout;
+		}
+	});
+
+	it("shows danger alert toasts without mutating state when localStore.setHistory fails", async () => {
+		const entries: ApplicationHistoryEntry[] = [
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-fail",
+				canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/101",
+				company: "Stripe",
+				role: "Frontend Engineer",
+				atsPlatform: "greenhouse",
+				status: "saved",
+				notes: "Initial note",
+				createdAt: "2026-02-01T00:00:00.000Z",
+				updatedAt: "2026-02-18T00:00:00.000Z",
+			}),
+		];
+		historyState = HistoryStoreSchema.parse({ entries });
+
+		let onChangeCalls = 0;
+		localStore.setHistory = async () => {
+			throw new Error("Quota exceeded");
+		};
+
+		function Harness() {
+			const [store, setStore] = useState<HistoryStore>(historyState);
+			return (
+				<HistoryView
+					history={store}
+					variants={sampleVariants}
+					onHistoryChange={(next) => {
+						onChangeCalls += 1;
+						historyState = next;
+						setStore(next);
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+		await flushMicrotasks();
+
+		// 1. Failing note save does not mutate state or show "Notes saved"
+		const trigger = container.querySelector<HTMLButtonElement>("tbody tr button[aria-expanded]");
+		expect(trigger).toBeTruthy();
+		await act(async () => {
+			trigger?.click();
+		});
+		const drawer = container.querySelector<HTMLElement>("aside[aria-labelledby]") as HTMLElement;
+		const notesTextarea = drawer.querySelector("textarea") as HTMLTextAreaElement;
+		await act(async () => {
+			setReactInputValue(notesTextarea, "Edited note", happyWindow);
+		});
+		await act(async () => {
+			findButtonByText(drawer, "Save Notes").click();
+		});
+		await flushMicrotasks();
+
+		expect(onChangeCalls).toBe(0);
+		expect(historyState.entries[0]?.notes).toBe("Initial note");
+		expect(drawer.textContent).not.toContain("Notes saved");
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Could not save changes to Application History.",
+		);
+
+		// 2. Failing delete keeps entry intact and emits danger toast
+		const deleteBtn = container.querySelector(
+			'button[aria-label="Delete Stripe"]',
+		) as HTMLButtonElement;
+		await act(async () => {
+			deleteBtn.click();
+		});
+		const deleteDialog = container.querySelector("dialog") as HTMLElement;
+		await act(async () => {
+			findButtonByText(deleteDialog, "Delete").click();
+		});
+		await flushMicrotasks();
+
+		expect(onChangeCalls).toBe(0);
+		expect(historyState.entries).toHaveLength(1);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Could not delete application entry.",
+		);
+
+		// 3. Failing manual job creation keeps modal open and emits danger toast
+		await act(async () => {
+			findButtonByText(container, "Add Job").click();
+		});
+		const addDialog = container.querySelector("dialog") as HTMLElement;
+		const inputs = Array.from(addDialog.querySelectorAll("input"));
+		await act(async () => {
+			setReactInputValue(inputs[0] as HTMLInputElement, "Vercel", happyWindow);
+			setReactInputValue(inputs[1] as HTMLInputElement, "Staff Engineer", happyWindow);
+		});
+		await act(async () => {
+			findButtonByText(addDialog, "Save Job").click();
+		});
+		await flushMicrotasks();
+
+		expect(onChangeCalls).toBe(0);
+		expect(historyState.entries).toHaveLength(1);
+		expect(container.querySelector("dialog")).toBeTruthy();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Could not add job to Application History.",
+		);
+	});
+
+	it("protects unsaved drawer notes on row switch, JD click, and close, but allows direct delete of selected entry", async () => {
+		const entries: ApplicationHistoryEntry[] = [
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-a",
+				canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/101",
+				company: "Stripe",
+				role: "Frontend Engineer",
+				atsPlatform: "greenhouse",
+				status: "saved",
+				notes: "Original Stripe note",
+				jobDescription: "Stripe JD",
+				createdAt: "2026-02-01T00:00:00.000Z",
+				updatedAt: "2026-02-18T00:00:00.000Z",
+			}),
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-b",
+				canonicalUrl: "https://boards.greenhouse.io/datadog/jobs/202",
+				company: "Datadog",
+				role: "UI Engineer",
+				atsPlatform: "greenhouse",
+				status: "interview",
+				notes: "Original Datadog note",
+				jobDescription: "Datadog JD",
+				createdAt: "2026-02-02T00:00:00.000Z",
+				updatedAt: "2026-02-19T00:00:00.000Z",
+			}),
+		];
+		historyState = HistoryStoreSchema.parse({ entries });
+
+		function Harness() {
+			const [store, setStore] = useState<HistoryStore>(historyState);
+			return (
+				<HistoryView
+					history={store}
+					variants={sampleVariants}
+					onHistoryChange={(next) => {
+						historyState = next;
+						setStore(next);
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+		await flushMicrotasks();
+
+		const getRowTrigger = (name: string) => {
+			const row = Array.from(container.querySelectorAll("tbody tr")).find((tr) =>
+				tr.textContent?.includes(name),
+			) as HTMLElement;
+			return row.querySelector<HTMLButtonElement>("button[aria-expanded]") as HTMLButtonElement;
+		};
+
+		// Select Stripe and edit notes without saving
+		await act(async () => {
+			getRowTrigger("Stripe").click();
+		});
+		const drawer = container.querySelector<HTMLElement>("aside[aria-labelledby]") as HTMLElement;
+		const notesTextarea = drawer.querySelector("textarea") as HTMLTextAreaElement;
+		await act(async () => {
+			setReactInputValue(notesTextarea, "Unsaved Stripe draft", happyWindow);
+		});
+		expect(drawer.textContent).toContain("Unsaved changes");
+
+		// Attempt to switch to Datadog via row trigger click -> confirmation dialog appears
+		await act(async () => {
+			getRowTrigger("Datadog").click();
+		});
+		let confirmDialog = container.querySelector("dialog") as HTMLElement;
+		expect(confirmDialog).toBeTruthy();
+		expect(confirmDialog.textContent).toContain("Discard Unsaved Notes?");
+
+		// Keep editing preserves Stripe and draft notes
+		await act(async () => {
+			findButtonByText(confirmDialog, "Keep Editing").click();
+		});
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(drawer.textContent).toContain("Stripe");
+		expect((drawer.querySelector("textarea") as HTMLTextAreaElement).value).toBe(
+			"Unsaved Stripe draft",
+		);
+
+		// Attempt to switch via Datadog's JD button -> confirm Discard switches to Datadog
+		const datadogJdBtn = container.querySelector(
+			'button[aria-label="View archived JD for Datadog"]',
+		) as HTMLButtonElement;
+		await act(async () => {
+			datadogJdBtn.click();
+		});
+		confirmDialog = container.querySelector("dialog") as HTMLElement;
+		expect(confirmDialog.textContent).toContain("Discard Unsaved Notes?");
+		await act(async () => {
+			findButtonByText(confirmDialog, "Discard").click();
+		});
+		expect(drawer.textContent).toContain("Datadog");
+		expect((drawer.querySelector("textarea") as HTMLTextAreaElement).value).toBe(
+			"Original Datadog note",
+		);
+
+		// Edit Datadog notes and attempt to close drawer -> cancel keeps drawer open
+		await act(async () => {
+			setReactInputValue(
+				drawer.querySelector("textarea") as HTMLTextAreaElement,
+				"Unsaved Datadog draft",
+				happyWindow,
+			);
+		});
+		const closeBtn = drawer.querySelector(
+			'button[aria-label="Close detail drawer"]',
+		) as HTMLButtonElement;
+		await act(async () => {
+			closeBtn.click();
+		});
+		confirmDialog = container.querySelector("dialog") as HTMLElement;
+		expect(confirmDialog.textContent).toContain("Discard Unsaved Notes?");
+		await act(async () => {
+			findButtonByText(confirmDialog, "Keep Editing").click();
+		});
+		expect(container.querySelector("aside[aria-labelledby]")).toBeTruthy();
+
+		// Deleting the currently selected entry with unsaved notes closes drawer directly without unsaved-notes prompt
+		const deleteDatadogBtn = container.querySelector(
+			'button[aria-label="Delete Datadog"]',
+		) as HTMLButtonElement;
+		await act(async () => {
+			deleteDatadogBtn.click();
+		});
+		const deleteDialog = container.querySelector("dialog") as HTMLElement;
+		expect(deleteDialog.textContent).toContain("Delete Application History Entry");
+		await act(async () => {
+			findButtonByText(deleteDialog, "Delete").click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("aside[aria-labelledby]")).toBeNull();
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(historyState.entries.map((e) => e.id)).toEqual(["entry-a"]);
+	});
+
+	it("validates manual URLs, guards unsafe legacy links, supports Enter-key form submit, filter recovery, and Match column sorting", async () => {
+		expect(isSafeHttpUrl("https://boards.greenhouse.io/stripe/jobs/1")).toBe(true);
+		expect(isSafeHttpUrl("http://example.com/jobs/1")).toBe(true);
+		expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
+		expect(isSafeHttpUrl("ftp://files.example.com/job")).toBe(false);
+		expect(isSafeHttpUrl("not a url")).toBe(false);
+		expect(isSafeHttpUrl("   ")).toBe(false);
+
+		const entries: ApplicationHistoryEntry[] = [
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-unsafe",
+				canonicalUrl: "javascript:alert(1)",
+				company: "LegacyCorp",
+				role: "Legacy Engineer",
+				atsPlatform: "custom",
+				status: "saved",
+				matchScore: null,
+				createdAt: "2026-02-01T00:00:00.000Z",
+				updatedAt: "2026-02-10T00:00:00.000Z",
+			}),
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-mid",
+				canonicalUrl: "https://boards.greenhouse.io/mid/jobs/1",
+				company: "MidScoreCo",
+				role: "UI Engineer",
+				atsPlatform: "greenhouse",
+				status: "interview",
+				matchScore: 74,
+				createdAt: "2026-02-02T00:00:00.000Z",
+				updatedAt: "2026-02-12T00:00:00.000Z",
+			}),
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-high",
+				canonicalUrl: "https://boards.greenhouse.io/high/jobs/2",
+				company: "HighScoreCo",
+				role: "Staff Engineer",
+				atsPlatform: "greenhouse",
+				status: "offer",
+				matchScore: 95,
+				createdAt: "2026-02-03T00:00:00.000Z",
+				updatedAt: "2026-02-15T00:00:00.000Z",
+			}),
+		];
+		historyState = HistoryStoreSchema.parse({ entries });
+
+		function Harness() {
+			const [store, setStore] = useState<HistoryStore>(historyState);
+			return (
+				<HistoryView
+					history={store}
+					variants={sampleVariants}
+					onHistoryChange={(next) => {
+						historyState = next;
+						setStore(next);
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+		await flushMicrotasks();
+
+		// Legacy unsafe URL has no <a> link in table or drawer, but displays plain text in drawer
+		expect(container.querySelector('a[href="javascript:alert(1)"]')).toBeNull();
+		const legacyRow = Array.from(container.querySelectorAll("tbody tr")).find((tr) =>
+			tr.textContent?.includes("LegacyCorp"),
+		) as HTMLElement;
+		const legacyTrigger = legacyRow.querySelector<HTMLButtonElement>(
+			"button[aria-expanded]",
+		) as HTMLButtonElement;
+		await act(async () => {
+			legacyTrigger.click();
+		});
+		const drawer = container.querySelector<HTMLElement>("aside[aria-labelledby]") as HTMLElement;
+		expect(drawer.textContent).toContain("javascript:alert(1)");
+		expect(drawer.querySelector("a")).toBeNull();
+
+		// Match column sorting (ascending: unscored null first, then 74, then 95; descending: 95, 74, null)
+		const matchHeaderBtn = findButtonByText(
+			container.querySelector("thead") as HTMLElement,
+			"Match",
+		);
+		await act(async () => {
+			matchHeaderBtn.click();
+		});
+		const ascOrder = Array.from(container.querySelectorAll("tbody tr")).map((tr) =>
+			tr.textContent?.includes("LegacyCorp")
+				? "LegacyCorp"
+				: tr.textContent?.includes("MidScoreCo")
+					? "MidScoreCo"
+					: "HighScoreCo",
+		);
+		expect(ascOrder).toEqual(["LegacyCorp", "MidScoreCo", "HighScoreCo"]);
+
+		await act(async () => {
+			matchHeaderBtn.click();
+		});
+		const descOrder = Array.from(container.querySelectorAll("tbody tr")).map((tr) =>
+			tr.textContent?.includes("LegacyCorp")
+				? "LegacyCorp"
+				: tr.textContent?.includes("MidScoreCo")
+					? "MidScoreCo"
+					: "HighScoreCo",
+		);
+		expect(descOrder).toEqual(["HighScoreCo", "MidScoreCo", "LegacyCorp"]);
+
+		// Filtered empty state shows "Clear filters" action and recovers rows
+		const searchInput = container.querySelector(
+			'input[aria-label="Filter application history"]',
+		) as HTMLInputElement;
+		const statusSelect = container.querySelector(
+			'select[aria-label="Filter by status"]',
+		) as HTMLSelectElement;
+		await act(async () => {
+			setReactInputValue(searchInput, "nonexistent-company", happyWindow);
+			setReactSelectValue(statusSelect, "rejected", happyWindow);
+		});
+		expect(container.textContent).toContain("No matching applications");
+		const clearFiltersBtn = findButtonByText(container, "Clear filters");
+		await act(async () => {
+			clearFiltersBtn.click();
+		});
+		expect(searchInput.value).toBe("");
+		expect(statusSelect.value).toBe("all");
+		expect(container.querySelectorAll("tbody tr")).toHaveLength(3);
+
+		// Add Job rejects invalid / non-HTTP URLs and submits cleanly via form submit
+		await act(async () => {
+			findButtonByText(container, "Add Job").click();
+		});
+		const dialog = container.querySelector("dialog") as HTMLElement;
+		const form = dialog.querySelector("form#add-job-form") as HTMLFormElement;
+		expect(form).toBeTruthy();
+
+		const inputs = Array.from(form.querySelectorAll("input"));
+		const companyInput = inputs[0] as HTMLInputElement;
+		const roleInput = inputs[1] as HTMLInputElement;
+		const urlInput = inputs[2] as HTMLInputElement;
+
+		await act(async () => {
+			setReactInputValue(companyInput, "Figma", happyWindow);
+			setReactInputValue(roleInput, "Design Engineer", happyWindow);
+			setReactInputValue(urlInput, "javascript:alert(1)", happyWindow);
+		});
+		await act(async () => {
+			form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+		});
+		expect(dialog.textContent).toContain("Enter a valid http:// or https:// URL.");
+		expect(historyState.entries).toHaveLength(3);
+
+		// Fixing URL to https:// and submitting form creates the entry
+		await act(async () => {
+			setReactInputValue(urlInput, "https://boards.greenhouse.io/figma/jobs/999", happyWindow);
+		});
+		await act(async () => {
+			form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+		});
+		await flushMicrotasks();
+
+		expect(historyState.entries).toHaveLength(4);
+		expect(historyState.entries[0]?.company).toBe("Figma");
+		expect(historyState.entries[0]?.canonicalUrl).toBe(
+			"https://boards.greenhouse.io/figma/jobs/999",
+		);
 	});
 });

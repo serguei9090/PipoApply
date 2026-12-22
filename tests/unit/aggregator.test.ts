@@ -1,27 +1,52 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { Window } from "happy-dom";
+import { act, createElement } from "react";
+import type { Root } from "react-dom/client";
 import * as jdScorer from "../../src/core/engine/jdScorer";
 import {
+	AggregatorCacheSchema,
 	AggregatorConfigSchema,
+	CandidateProfileSchema,
 	DEFAULT_AGGREGATOR_CACHE,
 	DEFAULT_AGGREGATOR_CONFIG,
 	DiscoveredJobSchema,
+	MAX_JOB_DESCRIPTION_LENGTH,
 } from "../../src/core/schema";
-import { createLocalStore, exportBackupPayload } from "../../src/core/storage";
 import {
+	STORAGE_KEYS,
+	createLocalStore,
+	exportBackupPayload,
+	localStore,
+} from "../../src/core/storage";
+import { handleAggregatorRescore } from "../../src/entrypoints/background";
+import { JobDiscoveryView } from "../../src/features/aggregator/components/JobDiscoveryView";
+import {
+	fetchAdzunaJobs,
+	fetchArbeitnowJobs,
 	fetchAshbyBoard,
 	fetchGreenhouseBoard,
+	fetchJSearchJobs,
 	fetchLeverBoard,
 	fetchRemotiveJobs,
+	fetchTheMuseJobs,
 } from "../../src/features/aggregator/utils/boardFetchers";
 import {
 	PAID_API_COOLDOWN_MS,
 	ZERO_KEY_CACHE_TTL_MS,
+	buildDiscoveredJobIndex,
+	computeResumeVariantHash,
 	filterDiscoveredJobs,
+	filterIndexedDiscoveredJobs,
+	getAvailableSourceOptions,
 	matchesCountryFilter,
 	mergeAndPruneJobs,
+	rescoreCachedJobs,
 	runAggregatorRefresh,
+	sanitizeJobDescription,
 	shouldFetchSource,
+	toDiscoveredJob,
 } from "../../src/features/aggregator/utils/jobPipeline";
+import * as historyDedup from "../../src/features/history/utils/historyDedup";
 import { normalizeCanonicalUrl } from "../../src/features/history/utils/historyDedup";
 
 function mockJsonResponse(payload: unknown): Response {
@@ -101,6 +126,155 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 		);
 		expect(remotiveJobs).toHaveLength(1);
 		expect(remotiveJobs[0]?.remote).toBe(true);
+	});
+
+	test("public board fetchers classify canonical ATS edge cases consistently", async () => {
+		const remotiveJobs = await fetchRemotiveJobs("engineer", async () =>
+			mockJsonResponse({
+				jobs: [
+					{
+						title: "Workday Site Role",
+						company_name: "Acme",
+						candidate_required_location: "Remote",
+						url: "https://acme.wd1.myworkdaysite.com/recruiting/acme/External/job/123",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						title: "Custom Domain Greenhouse Role",
+						company_name: "Acme",
+						candidate_required_location: "Remote",
+						url: "https://careers.acme.com/openings?gh_jid=998877",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						title: "Non-ATS Rippling App Link",
+						company_name: "Rippling",
+						candidate_required_location: "Remote",
+						url: "https://app.rippling.com/jobs/123",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						title: "Spoofed Greenhouse Domain",
+						company_name: "Spoof",
+						candidate_required_location: "Remote",
+						url: "https://evilgreenhouse.io/jobs/456",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+		expect(remotiveJobs.map((j) => j.atsPlatform)).toEqual([
+			"workday",
+			"greenhouse",
+			"custom",
+			"custom",
+		]);
+
+		const arbeitnowJobs = await fetchArbeitnowJobs(async () =>
+			mockJsonResponse({
+				data: [
+					{
+						title: "Workday Site Engineer",
+						company_name: "Acme",
+						location: "Remote",
+						remote: true,
+						url: "https://acme.wd5.myworkdaysite.com/recruiting/acme/External/details/Role_JR-42",
+						description: "Go and Kubernetes",
+						created_at: 1734393600,
+					},
+					{
+						title: "Non-ATS Rippling Role",
+						company_name: "Rippling",
+						location: "Remote",
+						remote: true,
+						url: "https://app.rippling.com/careers/role",
+						description: "TypeScript",
+						created_at: 1734393600,
+					},
+				],
+			}),
+		);
+		expect(arbeitnowJobs.map((j) => j.atsPlatform)).toEqual(["workday", "custom"]);
+
+		const museJobs = await fetchTheMuseJobs(async () =>
+			mockJsonResponse({
+				results: [
+					{
+						name: "Custom Greenhouse Role",
+						company: { name: "Acme" },
+						locations: [{ name: "Remote" }],
+						refs: { landing_page: "https://careers.acme.com/jobs?gh_jid=123456" },
+						contents: "<p>React</p>",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						name: "Spoofed Greenhouse Role",
+						company: { name: "Spoof" },
+						locations: [{ name: "Remote" }],
+						refs: { landing_page: "https://evilgreenhouse.io/openings/789" },
+						contents: "<p>React</p>",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+		expect(museJobs.map((j) => j.atsPlatform)).toEqual(["greenhouse", "custom"]);
+
+		const adzunaJobs = await fetchAdzunaJobs(
+			{ appId: "id", appKey: "key", query: "engineer" },
+			async () =>
+				mockJsonResponse({
+					results: [
+						{
+							title: "Workday Role",
+							company: { display_name: "Acme" },
+							location: { display_name: "Remote" },
+							redirect_url: "https://acme.wd1.myworkdaysite.com/recruiting/acme/Careers/job/99",
+							description: "Python",
+							created: "2026-12-17T00:00:00Z",
+						},
+						{
+							title: "Spoofed Role",
+							company: { display_name: "Spoof" },
+							location: { display_name: "Remote" },
+							redirect_url: "https://evilgreenhouse.io/jobs/99",
+							description: "Python",
+							created: "2026-12-17T00:00:00Z",
+						},
+					],
+				}),
+		);
+		expect(adzunaJobs.map((j) => j.atsPlatform)).toEqual(["workday", "custom"]);
+
+		const jsearchJobs = await fetchJSearchJobs(
+			{ apiKey: "key", query: "engineer", remoteOnly: true },
+			async () =>
+				mockJsonResponse({
+					data: [
+						{
+							job_title: "Custom Greenhouse Role",
+							employer_name: "Acme",
+							job_is_remote: true,
+							job_apply_link: "https://careers.acme.com/roles?gh_jid=555123",
+							job_description: "TypeScript",
+							job_posted_at_datetime_utc: "2026-12-17T00:00:00Z",
+						},
+						{
+							job_title: "Rippling App Role",
+							employer_name: "Rippling",
+							job_is_remote: true,
+							job_apply_link: "https://app.rippling.com/careers/555",
+							job_description: "TypeScript",
+							job_posted_at_datetime_utc: "2026-12-17T00:00:00Z",
+						},
+					],
+				}),
+		);
+		expect(jsearchJobs.map((j) => j.atsPlatform)).toEqual(["greenhouse", "custom"]);
 	});
 
 	test("enforces 6h zero-key TTL (force-bypassable) and strict 12h paid cooldown", () => {
@@ -434,6 +608,190 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 		expect(elapsedMs).toBeLessThan(1500);
 	});
 
+	test("getAvailableSourceOptions includes enabled public boards, configured paid APIs, active watchlist platforms, and cached job sources only", () => {
+		const config = AggregatorConfigSchema.parse({
+			...DEFAULT_AGGREGATOR_CONFIG,
+			enabledPublicSources: ["remotive"],
+			watchlist: [
+				{ id: "w1", platform: "greenhouse", slug: "stripe", label: "Stripe", enabled: true },
+				{ id: "w2", platform: "ashby", slug: "hidden", label: "Hidden", enabled: false },
+			],
+			apiKeys: {
+				adzunaEnabled: true,
+				adzunaAppId: "id",
+				adzunaAppKey: "key",
+				adzunaCountry: "us",
+				jsearchEnabled: true,
+				jsearchApiKey: "", // enabled without key -> not configured
+			},
+		});
+
+		const options = getAvailableSourceOptions(config, [
+			{
+				jobKey: "https://jobs.lever.co/linear/1",
+				source: "lever",
+				title: "Staff Data Analyst",
+				company: "Linear",
+				location: "Remote",
+				remote: true,
+				url: "https://jobs.lever.co/linear/1",
+				snippet: "SQL",
+				postedAt: "",
+				fetchedAt: "",
+				matchScore: 84,
+				matchedKeywords: [],
+				missingKeywords: [],
+				atsPlatform: "lever",
+			},
+		]);
+
+		expect(options).toEqual([
+			{ value: "all", label: "All Sources" },
+			{ value: "greenhouse", label: "Greenhouse" },
+			{ value: "lever", label: "Lever" },
+			{ value: "remotive", label: "Remotive" },
+			{ value: "adzuna", label: "Adzuna" },
+		]);
+	});
+
+	test("sanitizes and caps full descriptions at 8,000 chars while remaining backward-compatible with legacy cached jobs", () => {
+		const rawHtml =
+			"<script>alert('xss')</script><p>Build <strong>TypeScript</strong> and React apps.</p><p>Second paragraph with GraphQL.</p>";
+		const sanitized = sanitizeJobDescription(rawHtml);
+		expect(sanitized).not.toContain("<script>");
+		expect(sanitized).not.toContain("alert");
+		expect(sanitized).not.toContain("<strong>");
+		expect(sanitized).toContain("Build TypeScript and React apps.");
+		expect(sanitized).toContain("Second paragraph with GraphQL.");
+
+		const oversized = "A".repeat(MAX_JOB_DESCRIPTION_LENGTH + 500);
+		const capped = sanitizeJobDescription(oversized);
+		expect(capped.length).toBeLessThanOrEqual(MAX_JOB_DESCRIPTION_LENGTH);
+		expect(capped.endsWith("…")).toBe(true);
+
+		const job = toDiscoveredJob(
+			{
+				source: "greenhouse",
+				title: "Senior Frontend Engineer",
+				company: "Linear",
+				location: "Remote",
+				remote: true,
+				url: "https://boards.greenhouse.io/linear/jobs/1",
+				description: oversized,
+				postedAt: "2026-12-17T00:00:00Z",
+				atsPlatform: "greenhouse",
+			},
+			null,
+			"2026-12-17T00:00:00Z",
+		);
+		expect(job.snippet.length).toBeLessThanOrEqual(280);
+		expect(job.description?.length).toBe(MAX_JOB_DESCRIPTION_LENGTH);
+
+		// Legacy cached job lacking description and cache lacking scoredResumeHash parse cleanly
+		const legacyCache = AggregatorCacheSchema.parse({
+			jobs: [
+				DiscoveredJobSchema.parse({
+					jobKey: "legacy-1",
+					source: "lever",
+					title: "Legacy Role",
+					url: "https://jobs.lever.co/acme/legacy-1",
+					snippet: "Legacy snippet only",
+				}),
+			],
+			sourceMeta: {},
+			updatedAt: "2026-12-16T00:00:00Z",
+		});
+		expect(legacyCache.scoredResumeHash).toBeNull();
+		expect(legacyCache.jobs[0]?.description).toBeUndefined();
+	});
+
+	test("scores with full ScoreableResumeVariant (skills + summary + rawText) and rescoreCachedJobs updates locally with zero network calls", async () => {
+		const frontendVariant = {
+			rawText: "Frontend engineer building web applications.",
+			skills: ["TypeScript", "React", "GraphQL", "CSS"],
+			summary: "Staff Frontend specialist in Next.js and design systems.",
+		};
+		const dataVariant = {
+			rawText: "Data engineer building analytics pipelines.",
+			skills: ["Python", "SQL", "Snowflake", "dbt"],
+			summary: "Analytics engineering lead.",
+		};
+
+		const initialJob = toDiscoveredJob(
+			{
+				source: "greenhouse",
+				title: "Senior Frontend Engineer",
+				company: "Linear",
+				location: "Remote (US)",
+				remote: true,
+				url: "https://boards.greenhouse.io/linear/jobs/42",
+				description:
+					"Seeking an engineer experienced in TypeScript, React, Next.js, GraphQL, CSS, Rust, and WebAssembly.",
+				postedAt: "2026-12-17T00:00:00Z",
+				atsPlatform: "greenhouse",
+			},
+			frontendVariant,
+			"2026-12-17T00:00:00Z",
+		);
+		expect(initialJob.matchScore).toBeGreaterThan(50);
+		expect(initialJob.matchedKeywords).toContain("TypeScript");
+		expect(initialJob.matchedKeywords).toContain("Next.js");
+		expect(initialJob.missingKeywords).toContain("Rust");
+
+		const initialCache = AggregatorCacheSchema.parse({
+			jobs: [initialJob],
+			sourceMeta: {},
+			updatedAt: "2026-12-17T00:00:00Z",
+			scoredResumeHash: computeResumeVariantHash(frontendVariant),
+		});
+
+		// Same resume variant -> no-op
+		const sameResult = rescoreCachedJobs(initialCache, frontendVariant);
+		expect(sameResult.rescored).toBe(false);
+		expect(sameResult.rescoredCount).toBe(0);
+
+		// Switching resume variant -> locally rescored with lower match for frontend role
+		const switchedResult = rescoreCachedJobs(initialCache, dataVariant);
+		expect(switchedResult.rescored).toBe(true);
+		expect(switchedResult.rescoredCount).toBe(1);
+		expect(switchedResult.cache.scoredResumeHash).toBe(computeResumeVariantHash(dataVariant));
+		expect(switchedResult.cache.jobs[0]?.matchScore ?? 100).toBeLessThan(
+			initialJob.matchScore ?? 0,
+		);
+
+		// handleAggregatorRescore persists rescored cache via localStore without network calls
+		try {
+			await localStore.setAggregatorCache(initialCache);
+			await localStore.setProfile(
+				CandidateProfileSchema.parse({
+					activeVariantId: "v-data",
+					variants: [
+						{
+							id: "v-data",
+							name: "Data Resume",
+							rawText: dataVariant.rawText,
+							skills: dataVariant.skills,
+							summary: dataVariant.summary,
+							createdAt: "2026-12-17T00:00:00Z",
+							updatedAt: "2026-12-17T00:00:00Z",
+						},
+					],
+				}),
+			);
+
+			const bgRes = await handleAggregatorRescore(false);
+			expect(bgRes.ok).toBe(true);
+			expect(bgRes.rescored).toBe(true);
+			expect(bgRes.rescoredCount).toBe(1);
+
+			const persisted = await localStore.getAggregatorCache();
+			expect(persisted.scoredResumeHash).toBe(computeResumeVariantHash(dataVariant));
+			expect(persisted.jobs[0]?.matchScore).toBe(switchedResult.cache.jobs[0]?.matchScore);
+		} finally {
+			await localStore.clear();
+		}
+	});
+
 	test("filterDiscoveredJobs hides only appliedUrls when provided and falls back to historyUrls", () => {
 		const savedJob = DiscoveredJobSchema.parse({
 			jobKey: "saved-1",
@@ -492,5 +850,596 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 			appliedUrls: appliedOnlyUrls,
 		});
 		expect(withHideDisabled.map((j) => j.jobKey)).toEqual(["saved-1", "applied-2", "fresh-3"]);
+	});
+
+	test("buildDiscoveredJobIndex and filterIndexedDiscoveredJobs preserve exact parity, perform zero normalizeCanonicalUrl calls per filter pass, and stay well under 5ms at 500 jobs", () => {
+		const longDescription =
+			"Build local-first TypeScript, React, SQL, and Python workflows for distributed teams. ".repeat(
+				90,
+			);
+		const jobs = Array.from({ length: 500 }, (_, i) =>
+			DiscoveredJobSchema.parse({
+				jobKey: `job-${i}`,
+				title: i % 10 === 0 ? `Staff Data Intern ${i}` : `Senior Software Engineer ${i}`,
+				company: `Company ${i % 20}`,
+				location: i % 3 === 0 ? "Remote - US" : i % 3 === 1 ? "London, UK" : "Berlin, Germany",
+				remote: i % 2 === 0,
+				url: `https://boards.greenhouse.io/company${i % 20}/jobs/${10000 + i}?utm_source=feed&gh_src=abc&team=eng`,
+				source:
+					i % 4 === 0 ? "greenhouse" : i % 4 === 1 ? "lever" : i % 4 === 2 ? "ashby" : "remotive",
+				atsPlatform:
+					i % 4 === 0 ? "greenhouse" : i % 4 === 1 ? "lever" : i % 4 === 2 ? "ashby" : "custom",
+				snippet: longDescription.slice(0, 280),
+				description: longDescription,
+				matchScore: 40 + (i % 60),
+				matchedKeywords: ["typescript", "react"],
+				missingKeywords: ["rust"],
+			}),
+		);
+
+		const appliedUrls = new Set([
+			normalizeCanonicalUrl(jobs[0]?.url ?? ""),
+			normalizeCanonicalUrl(jobs[1]?.url ?? ""),
+		]);
+		const dismissedJobKeys = new Set(["job-2", "job-3"]);
+		const profile = {
+			id: "p1",
+			name: "Remote TS",
+			keywords: ["typescript"],
+			location: "United States",
+			remoteOnly: true,
+			excludedTerms: ["intern"],
+			minMatchScore: 60,
+		};
+
+		const normalizeSpy = spyOn(historyDedup, "normalizeCanonicalUrl");
+		try {
+			const index = buildDiscoveredJobIndex(jobs);
+			expect(normalizeSpy).toHaveBeenCalledTimes(jobs.length);
+			expect(index.canonicalUrlByJobKey.size).toBe(jobs.length);
+
+			normalizeSpy.mockClear();
+
+			// Indexed filtering with hideApplied=true and full profile performs 0 URL parses
+			const indexedFiltered = filterIndexedDiscoveredJobs(index, profile, {
+				searchText: "Company 4",
+				countryFilter: "United States",
+				sourceFilter: "greenhouse",
+				remoteOnly: true,
+				minScore: 65,
+				hideApplied: true,
+				appliedUrls,
+				dismissedJobKeys,
+				showHidden: false,
+			});
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+
+			// Exact parity with filterDiscoveredJobs
+			const directFiltered = filterDiscoveredJobs(jobs, profile, {
+				searchText: "Company 4",
+				countryFilter: "United States",
+				sourceFilter: "greenhouse",
+				remoteOnly: true,
+				minScore: 65,
+				hideApplied: true,
+				appliedUrls,
+				dismissedJobKeys,
+				showHidden: false,
+			});
+			expect(indexedFiltered.map((j) => j.jobKey)).toEqual(directFiltered.map((j) => j.jobKey));
+
+			// Direct filterDiscoveredJobs skips normalizeCanonicalUrl when hideApplied is false
+			normalizeSpy.mockClear();
+			const directNoHide = filterDiscoveredJobs(jobs, null, {
+				searchText: "software",
+				hideApplied: false,
+				appliedUrls,
+			});
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+			const indexedNoHide = filterIndexedDiscoveredJobs(index, null, {
+				searchText: "software",
+				hideApplied: false,
+				appliedUrls,
+			});
+			expect(indexedNoHide.map((j) => j.jobKey)).toEqual(directNoHide.map((j) => j.jobKey));
+
+			// Latency budget check at 500 jobs: filter + visible page URL map lookups stay well below 5ms
+			normalizeSpy.mockClear();
+			const iterations = 10;
+			const start = performance.now();
+			for (let i = 0; i < iterations; i += 1) {
+				const matches = filterIndexedDiscoveredJobs(index, null, {
+					searchText: "typescript",
+					hideApplied: true,
+					appliedUrls,
+				});
+				for (const job of matches.slice(0, 40)) {
+					const canonical = index.canonicalUrlByJobKey.get(job.jobKey) ?? "";
+					appliedUrls.has(canonical);
+				}
+			}
+			const avgMs = (performance.now() - start) / iterations;
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+			expect(avgMs).toBeLessThan(5);
+		} finally {
+			normalizeSpy.mockRestore();
+		}
+	});
+});
+
+async function flushAsync(turns = 4): Promise<void> {
+	for (let i = 0; i < turns; i += 1) {
+		await Promise.resolve();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	}
+}
+
+function createChromeTestHarness() {
+	const storageData = new Map<string, unknown>();
+	const alarmsMap = new Map<string, chrome.alarms.Alarm>();
+	const onInstalledListeners: Array<(details: chrome.runtime.InstalledDetails) => void> = [];
+	const onStartupListeners: Array<() => void> = [];
+	const onStorageChangedListeners = new Set<
+		(changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void
+	>();
+	const onAlarmListeners: Array<(alarm: chrome.alarms.Alarm) => void> = [];
+
+	const createCalls: Array<{ name: string; alarmInfo: chrome.alarms.AlarmCreateInfo }> = [];
+	const clearCalls: string[] = [];
+
+	const chromeMock = {
+		runtime: {
+			onInstalled: {
+				addListener: (fn: (details: chrome.runtime.InstalledDetails) => void) => {
+					onInstalledListeners.push(fn);
+				},
+			},
+			onStartup: {
+				addListener: (fn: () => void) => {
+					onStartupListeners.push(fn);
+				},
+			},
+			onConnect: { addListener: () => {} },
+			onMessage: { addListener: () => {} },
+			getURL: (path: string) => `chrome-extension://test/${path}`,
+		},
+		sidePanel: {
+			setPanelBehavior: async () => {},
+		},
+		permissions: {
+			onAdded: { addListener: () => {} },
+			onRemoved: { addListener: () => {} },
+			getAll: async () => ({ origins: [], permissions: [] }),
+		},
+		scripting: {
+			getRegisteredContentScripts: async () => [],
+			registerContentScripts: async () => {},
+			unregisterContentScripts: async () => {},
+		},
+		tabs: {
+			onUpdated: { addListener: () => {} },
+			onRemoved: { addListener: () => {} },
+			query: async () => [],
+		},
+		commands: {
+			onCommand: { addListener: () => {} },
+		},
+		storage: {
+			local: {
+				get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+					if (typeof keys === "string") {
+						return { [keys]: storageData.get(keys) };
+					}
+					if (Array.isArray(keys)) {
+						const out: Record<string, unknown> = {};
+						for (const key of keys) out[key] = storageData.get(key);
+						return out;
+					}
+					return Object.fromEntries(storageData.entries());
+				},
+				set: async (items: Record<string, unknown>) => {
+					for (const [k, v] of Object.entries(items)) {
+						storageData.set(k, v);
+					}
+				},
+				remove: async (keys: string | string[]) => {
+					const list = Array.isArray(keys) ? keys : [keys];
+					for (const k of list) storageData.delete(k);
+				},
+				clear: async () => {
+					storageData.clear();
+				},
+			},
+			session: {
+				get: async () => ({}),
+				set: async () => {},
+				remove: async () => {},
+			},
+			onChanged: {
+				addListener: (
+					fn: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void,
+				) => {
+					onStorageChangedListeners.add(fn);
+				},
+				removeListener: (
+					fn: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void,
+				) => {
+					onStorageChangedListeners.delete(fn);
+				},
+			},
+		},
+		alarms: {
+			get: async (name: string) => alarmsMap.get(name),
+			create: async (name: string, alarmInfo: chrome.alarms.AlarmCreateInfo) => {
+				createCalls.push({ name, alarmInfo });
+				alarmsMap.set(name, {
+					name,
+					scheduledTime: Date.now() + (alarmInfo.periodInMinutes ?? 0) * 60_000,
+					periodInMinutes: alarmInfo.periodInMinutes,
+				});
+			},
+			clear: async (name: string) => {
+				clearCalls.push(name);
+				return alarmsMap.delete(name);
+			},
+			onAlarm: {
+				addListener: (fn: (alarm: chrome.alarms.Alarm) => void) => {
+					onAlarmListeners.push(fn);
+				},
+			},
+		},
+	};
+
+	return {
+		chromeMock,
+		storageData,
+		alarmsMap,
+		createCalls,
+		clearCalls,
+		onInstalledListeners,
+		onStartupListeners,
+		onStorageChangedListeners,
+		onAlarmListeners,
+		emitStorageChanged(changes: Record<string, chrome.storage.StorageChange>, areaName = "local") {
+			for (const listener of onStorageChangedListeners) {
+				listener(changes, areaName);
+			}
+		},
+	};
+}
+
+describe("Aggregator refresh alarm synchronization and JobDiscoveryView live updates", () => {
+	test("syncAggregatorAlarm creates, preserves matching schedule, updates changed period, clears when disabled, and guards missing chrome.alarms", async () => {
+		const originalChrome = globalThis.chrome;
+		const harness = createChromeTestHarness();
+		Object.assign(globalThis, { chrome: harness.chromeMock });
+
+		try {
+			const { AGGREGATOR_REFRESH_ALARM_NAME, syncAggregatorAlarm } = await import(
+				"../../src/entrypoints/background"
+			);
+
+			// Enabled with no existing alarm -> creates alarm
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 12,
+			});
+			await syncAggregatorAlarm();
+			expect(harness.createCalls).toHaveLength(1);
+			expect(harness.createCalls[0]).toEqual({
+				name: AGGREGATOR_REFRESH_ALARM_NAME,
+				alarmInfo: { periodInMinutes: 720 },
+			});
+
+			// Unrelated config edit with same period -> preserves existing alarm without calling create again
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 12,
+				dismissedJobKeys: ["https://example.com/job/1"],
+			});
+			await syncAggregatorAlarm();
+			expect(harness.createCalls).toHaveLength(1);
+
+			// Changed period -> recreates alarm with new period
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 24,
+			});
+			await syncAggregatorAlarm();
+			expect(harness.createCalls).toHaveLength(2);
+			expect(harness.createCalls[1]).toEqual({
+				name: AGGREGATOR_REFRESH_ALARM_NAME,
+				alarmInfo: { periodInMinutes: 1440 },
+			});
+
+			// Disabled -> clears alarm
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: false,
+				autoRefreshHours: 24,
+			});
+			await syncAggregatorAlarm();
+			expect(harness.clearCalls).toEqual([AGGREGATOR_REFRESH_ALARM_NAME]);
+			expect(harness.alarmsMap.has(AGGREGATOR_REFRESH_ALARM_NAME)).toBe(false);
+
+			// Missing chrome.alarms -> safely no-ops
+			Object.assign(globalThis, {
+				chrome: { ...harness.chromeMock, alarms: undefined },
+			});
+			await expect(syncAggregatorAlarm()).resolves.toBeUndefined();
+		} finally {
+			Object.assign(globalThis, { chrome: originalChrome });
+		}
+	});
+
+	test("onInstalled, onStartup, storage.onChanged, and alarms.onAlarm synchronize the refresh alarm and guard disabled alarm firings", async () => {
+		const originalChrome = globalThis.chrome;
+		const harness = createChromeTestHarness();
+		Object.assign(globalThis, { chrome: harness.chromeMock });
+
+		try {
+			const bg = (await import(
+				`../../src/entrypoints/background?aggregator-alarm-lifecycle=${Date.now()}`
+			)) as typeof import("../../src/entrypoints/background");
+			const alarmName = bg.AGGREGATOR_REFRESH_ALARM_NAME;
+
+			expect(harness.onInstalledListeners.length).toBeGreaterThan(0);
+			expect(harness.onStartupListeners.length).toBeGreaterThan(0);
+			expect(harness.onStorageChangedListeners.size).toBeGreaterThan(0);
+			expect(harness.onAlarmListeners.length).toBeGreaterThan(0);
+
+			// onInstalled creates alarm when autoRefreshEnabled is true
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 12,
+			});
+			for (const fn of harness.onInstalledListeners) {
+				fn({ reason: "install" as chrome.runtime.OnInstalledReason });
+			}
+			await flushAsync();
+			expect(harness.alarmsMap.get(alarmName)?.periodInMinutes).toBe(720);
+			expect(harness.createCalls).toHaveLength(1);
+
+			// onStartup restores alarm if missing
+			harness.alarmsMap.clear();
+			for (const fn of harness.onStartupListeners) {
+				fn();
+			}
+			await flushAsync();
+			expect(harness.alarmsMap.get(alarmName)?.periodInMinutes).toBe(720);
+			expect(harness.createCalls).toHaveLength(2);
+
+			// storage.onChanged for local aggregatorConfig clears alarm when disabled
+			const disabledConfig = AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: false,
+				autoRefreshHours: 12,
+			});
+			await localStore.setAggregatorConfig(disabledConfig);
+			harness.emitStorageChanged(
+				{ [STORAGE_KEYS.aggregatorConfig]: { newValue: disabledConfig } },
+				"local",
+			);
+			await flushAsync();
+			expect(harness.alarmsMap.has(alarmName)).toBe(false);
+			expect(harness.clearCalls).toContain(alarmName);
+
+			// Non-local area and unrelated keys are ignored
+			const enabledConfig = AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+				autoRefreshHours: 12,
+			});
+			await localStore.setAggregatorConfig(enabledConfig);
+			harness.emitStorageChanged(
+				{ [STORAGE_KEYS.aggregatorConfig]: { newValue: enabledConfig } },
+				"sync",
+			);
+			harness.emitStorageChanged({ [STORAGE_KEYS.history]: { newValue: {} } }, "local");
+			await flushAsync();
+			expect(harness.alarmsMap.has(alarmName)).toBe(false);
+
+			// Local aggregatorConfig change creates alarm
+			harness.emitStorageChanged(
+				{ [STORAGE_KEYS.aggregatorConfig]: { newValue: enabledConfig } },
+				"local",
+			);
+			await flushAsync();
+			expect(harness.alarmsMap.get(alarmName)?.periodInMinutes).toBe(720);
+
+			// Queued alarm firing after autoRefreshEnabled became false skips background fetch and clears alarm
+			await localStore.setAggregatorConfig(disabledConfig);
+			const setCacheSpy = spyOn(localStore, "setAggregatorCache");
+			try {
+				for (const fn of harness.onAlarmListeners) {
+					fn({ name: alarmName, scheduledTime: Date.now() });
+				}
+				await flushAsync();
+				expect(setCacheSpy).not.toHaveBeenCalled();
+				expect(harness.alarmsMap.has(alarmName)).toBe(false);
+			} finally {
+				setCacheSpy.mockRestore();
+			}
+		} finally {
+			Object.assign(globalThis, { chrome: originalChrome });
+		}
+	});
+
+	test("JobDiscoveryView reflects background aggregatorCache and aggregatorConfig updates live and removes listener on unmount", async () => {
+		const originalChrome = globalThis.chrome;
+		const originalGlobals = {
+			window: globalThis.window,
+			document: globalThis.document,
+			navigator: globalThis.navigator,
+			HTMLElement: globalThis.HTMLElement,
+			HTMLInputElement: globalThis.HTMLInputElement,
+			HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
+			HTMLSelectElement: globalThis.HTMLSelectElement,
+			HTMLDialogElement: globalThis.HTMLDialogElement,
+			Node: globalThis.Node,
+			Event: globalThis.Event,
+			MouseEvent: globalThis.MouseEvent,
+			KeyboardEvent: globalThis.KeyboardEvent,
+			MutationObserver: globalThis.MutationObserver,
+			CSSStyleSheet: globalThis.CSSStyleSheet,
+			CSS: globalThis.CSS,
+			matchMedia: globalThis.matchMedia,
+			IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+		};
+
+		const harness = createChromeTestHarness();
+		const happyWindow = new Window({ url: "https://example.com/dashboard.html" });
+		Object.assign(globalThis, {
+			chrome: harness.chromeMock,
+			window: happyWindow,
+			document: happyWindow.document,
+			navigator: happyWindow.navigator,
+			HTMLElement: happyWindow.HTMLElement,
+			HTMLInputElement: happyWindow.HTMLInputElement,
+			HTMLTextAreaElement: happyWindow.HTMLTextAreaElement,
+			HTMLSelectElement: happyWindow.HTMLSelectElement,
+			HTMLDialogElement: happyWindow.HTMLDialogElement,
+			Node: happyWindow.Node,
+			Event: happyWindow.Event,
+			MouseEvent: happyWindow.MouseEvent,
+			KeyboardEvent: happyWindow.KeyboardEvent,
+			MutationObserver: happyWindow.MutationObserver,
+			CSSStyleSheet: happyWindow.CSSStyleSheet,
+			CSS: happyWindow.CSS ?? { escape: (v: string) => v },
+			matchMedia: () => ({
+				matches: false,
+				media: "",
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			}),
+			IS_REACT_ACT_ENVIRONMENT: true,
+		});
+
+		const container = document.createElement("div");
+		document.body.appendChild(container);
+		let root: Root | null = null;
+
+		try {
+			const { createRoot } = await import("react-dom/client");
+			await localStore.setAggregatorConfig({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: false,
+			});
+			await localStore.setAggregatorCache(DEFAULT_AGGREGATOR_CACHE);
+
+			root = createRoot(container);
+			await act(async () => {
+				root?.render(createElement(JobDiscoveryView));
+			});
+			await act(async () => {
+				await flushAsync();
+			});
+
+			expect(harness.onStorageChangedListeners.size).toBe(1);
+			expect(container.textContent).not.toContain("Staff Platform Engineer");
+
+			// Non-local storage event is ignored
+			const ignoredCache = AggregatorCacheSchema.parse({
+				...DEFAULT_AGGREGATOR_CACHE,
+				jobs: [
+					DiscoveredJobSchema.parse({
+						jobKey: "https://boards.greenhouse.io/ignored/jobs/1",
+						title: "Ignored Sync Job",
+						company: "Ignored Corp",
+						location: "Remote",
+						remote: true,
+						url: "https://boards.greenhouse.io/ignored/jobs/1",
+						source: "greenhouse",
+						atsPlatform: "greenhouse",
+						snippet: "Should not appear.",
+						matchScore: 90,
+						matchedKeywords: ["typescript"],
+					}),
+				],
+			});
+			await act(async () => {
+				harness.emitStorageChanged(
+					{ [STORAGE_KEYS.aggregatorCache]: { newValue: ignoredCache } },
+					"sync",
+				);
+				await flushAsync();
+			});
+			expect(container.textContent).not.toContain("Ignored Sync Job");
+
+			// Local aggregatorCache update appears live in the open view
+			const updatedCache = AggregatorCacheSchema.parse({
+				...DEFAULT_AGGREGATOR_CACHE,
+				updatedAt: "2026-12-19T10:00:00Z",
+				jobs: [
+					DiscoveredJobSchema.parse({
+						jobKey: "https://boards.greenhouse.io/orbit/jobs/42",
+						title: "Staff Platform Engineer",
+						company: "Orbit Labs",
+						location: "Remote - US",
+						remote: true,
+						url: "https://boards.greenhouse.io/orbit/jobs/42",
+						source: "greenhouse",
+						atsPlatform: "greenhouse",
+						snippet: "TypeScript, distributed systems, and reliability.",
+						matchScore: 88,
+						matchedKeywords: ["typescript"],
+					}),
+				],
+			});
+			await act(async () => {
+				harness.emitStorageChanged(
+					{ [STORAGE_KEYS.aggregatorCache]: { newValue: updatedCache } },
+					"local",
+				);
+				await flushAsync();
+			});
+			expect(container.textContent).toContain("Staff Platform Engineer");
+			expect(container.textContent).toContain("Orbit Labs");
+
+			// Open Sources panel and verify local aggregatorConfig updates reflect live on the auto-refresh switch
+			const sourcesBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+				btn.textContent?.includes("Sources"),
+			);
+			expect(sourcesBtn).toBeDefined();
+			await act(async () => {
+				sourcesBtn?.click();
+				await flushAsync();
+			});
+			const switchEl = container.querySelector('[role="switch"]');
+			expect(switchEl?.getAttribute("aria-checked")).toBe("false");
+
+			const updatedConfig = AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				autoRefreshEnabled: true,
+			});
+			await act(async () => {
+				harness.emitStorageChanged(
+					{ [STORAGE_KEYS.aggregatorConfig]: { newValue: updatedConfig } },
+					"local",
+				);
+				await flushAsync();
+			});
+			expect(switchEl?.getAttribute("aria-checked")).toBe("true");
+
+			// Unmount removes listener
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+			expect(harness.onStorageChangedListeners.size).toBe(0);
+		} finally {
+			if (root) {
+				await act(async () => {
+					root?.unmount();
+				});
+			}
+			container.remove();
+			happyWindow.close();
+			Object.assign(globalThis, originalGlobals, { chrome: originalChrome });
+		}
 	});
 });

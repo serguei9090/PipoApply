@@ -13,8 +13,9 @@ import {
 	LAST_AUTO_SAVE_UNDO_KEY,
 	MAX_JOB_DESCRIPTION_CHARS,
 	getAttentionSummary,
+	upsertDictionaryBatch,
+	upsertDictionaryEntry,
 } from "../core/engine";
-import { normalizeLabel } from "../core/engine/normalizeLabel";
 import {
 	type AskAiCoverLetterMessage,
 	type AskAiDraftMessage,
@@ -33,10 +34,12 @@ import {
 	PipoMessageSchema,
 	type ReadFieldValueMessage,
 	type ResumeFileResponse,
+	type RouteChangedMessage,
 	type SaveDictionaryBatchMessage,
 	type SaveDictionaryEntryMessage,
 	type ScanFrameMessage,
 	type ScanResultMessage,
+	type SyncTabCategoryOverridesMessage,
 	type SyncTabGateStateMessage,
 	type TestAiConnectionMessage,
 	type UndoDictionaryBatchMessage,
@@ -48,6 +51,7 @@ import {
 	isGenericScanTitle,
 	mergeGateStates,
 	resolveEffectiveGateSeverity,
+	stripUrlHash,
 } from "../core/messaging/scanHelpers";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
@@ -62,19 +66,22 @@ import {
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
 } from "../core/queue";
-import type {
-	ApplicationHistoryEntry,
-	DictionaryEntry,
-	ExtensionSettings,
-	FrameScanSummary,
-	GateSeverity,
+import {
+	type ApplicationHistoryEntry,
+	type AutofillCategories,
+	DEFAULT_AUTOFILL_CATEGORIES,
+	type DictionaryEntry,
+	type ExtensionSettings,
+	type FrameScanSummary,
+	type GateSeverity,
 } from "../core/schema";
-import { blobVault, localStore } from "../core/storage";
-import { runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
+import { STORAGE_KEYS, blobVault, localStore } from "../core/storage";
+import { rescoreCachedJobs, runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
 import {
 	buildRoleFingerprint,
 	extractJobKey,
 	findDuplicateApplication,
+	isSafeHttpUrl,
 	normalizeCanonicalUrl,
 } from "../features/history/utils/historyDedup";
 import { createBadgeCoordinator } from "./badgeCoordinator";
@@ -82,7 +89,16 @@ import { createBadgeCoordinator } from "./badgeCoordinator";
 export const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
 export const FRAME_REGISTRY_KEY = "pipoapply_frame_registry";
 export const LAST_KNOWN_TAB_URLS_KEY = "pipoapply_last_known_tab_urls";
+export const TAB_CATEGORY_OVERRIDES_KEY = "pipoapply_tab_category_overrides";
+export const ZERO_CATEGORIES_ACTIVE_NOTICE =
+	"Autofill paused: enable at least one category in the Side Panel or Settings.";
 export { LAST_AUTO_SAVE_UNDO_KEY };
+
+export interface TabCategoryOverrideRecord {
+	canonicalUrl: string;
+	overrides: Partial<AutofillCategories>;
+	updatedAt: number;
+}
 
 export interface LastAutoSaveUndoRecord {
 	undoItems: DictionaryBatchUndoItem[];
@@ -169,34 +185,197 @@ async function syncTabGateStateToChildFrame(
 	}
 }
 
+const AUTOFILL_CATEGORY_KEYS: ReadonlyArray<keyof AutofillCategories> = [
+	"contactPersonal",
+	"experienceEducation",
+	"documents",
+	"workAuthEeo",
+	"customQa",
+];
+
+function sanitizeCategoryOverrides(
+	raw: Partial<AutofillCategories> | null | undefined,
+): Partial<AutofillCategories> | null {
+	if (!raw || typeof raw !== "object") return null;
+	const cleaned: Partial<AutofillCategories> = {};
+	for (const key of AUTOFILL_CATEGORY_KEYS) {
+		if (typeof raw[key] === "boolean") {
+			cleaned[key] = raw[key];
+		}
+	}
+	return Object.keys(cleaned).length > 0 ? cleaned : null;
+}
+
+async function getTabCategoryOverridesMap(): Promise<Record<string, TabCategoryOverrideRecord>> {
+	if (typeof chrome === "undefined" || !chrome.storage?.session) return {};
+	try {
+		const data = await chrome.storage.session.get(TAB_CATEGORY_OVERRIDES_KEY);
+		const raw = data[TAB_CATEGORY_OVERRIDES_KEY];
+		if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+			return raw as Record<string, TabCategoryOverrideRecord>;
+		}
+	} catch {
+		// Fall back cleanly when chrome.storage.session is unavailable or throws.
+	}
+	return {};
+}
+
+async function getTabCategoryOverrides(
+	tabId: number,
+	currentUrl?: string,
+): Promise<Partial<AutofillCategories> | null> {
+	const map = await getTabCategoryOverridesMap();
+	const record = map[String(tabId)];
+	if (!record || typeof record !== "object") return null;
+	if (currentUrl && record.canonicalUrl) {
+		if (normalizeCanonicalUrl(currentUrl) !== record.canonicalUrl) {
+			return null;
+		}
+	}
+	return sanitizeCategoryOverrides(record.overrides);
+}
+
+async function syncTabCategoryOverridesToFrames(
+	tabId: number,
+	overrides: Partial<AutofillCategories> | null,
+	specificFrameId?: number,
+): Promise<void> {
+	if (typeof chrome === "undefined" || typeof chrome.tabs?.sendMessage !== "function") {
+		return;
+	}
+	const syncMsg: SyncTabCategoryOverridesMessage = {
+		type: "SYNC_TAB_CATEGORY_OVERRIDES",
+		tabId,
+		overrides,
+	};
+	const targetFrameIds =
+		typeof specificFrameId === "number"
+			? [specificFrameId]
+			: Array.from(
+					new Set<number>([
+						...(await getRegisteredFrameIds(tabId)),
+						await getElectedFrameId(tabId),
+						0,
+					]),
+				);
+	await Promise.allSettled(
+		targetFrameIds.map(async (frameId) => {
+			try {
+				await chrome.tabs.sendMessage(tabId, syncMsg, { frameId });
+			} catch {
+				// Ignore if frame is unavailable or uninjected.
+			}
+		}),
+	);
+}
+
+async function setTabCategoryOverrides(
+	tabId: number,
+	url: string,
+	overrides: Partial<AutofillCategories> | null,
+): Promise<Partial<AutofillCategories> | null> {
+	const cleaned = sanitizeCategoryOverrides(overrides);
+	if (typeof chrome !== "undefined" && chrome.storage?.session) {
+		try {
+			const map = await getTabCategoryOverridesMap();
+			const tabKey = String(tabId);
+			if (cleaned) {
+				map[tabKey] = {
+					canonicalUrl: url ? normalizeCanonicalUrl(url) : "",
+					overrides: cleaned,
+					updatedAt: Date.now(),
+				};
+			} else {
+				delete map[tabKey];
+			}
+			await chrome.storage.session.set({ [TAB_CATEGORY_OVERRIDES_KEY]: map });
+		} catch {
+			// Fall back cleanly when chrome.storage.session write fails.
+		}
+	}
+	await syncTabCategoryOverridesToFrames(tabId, cleaned);
+	return cleaned;
+}
+
+async function clearTabCategoryOverrides(
+	tabId: number,
+	options?: { syncFrames?: boolean },
+): Promise<void> {
+	if (typeof chrome !== "undefined" && chrome.storage?.session) {
+		try {
+			const map = await getTabCategoryOverridesMap();
+			const tabKey = String(tabId);
+			if (tabKey in map) {
+				delete map[tabKey];
+				await chrome.storage.session.set({ [TAB_CATEGORY_OVERRIDES_KEY]: map });
+			}
+		} catch {
+			// Ignore session storage write failures on cleanup.
+		}
+	}
+	if (options?.syncFrames !== false) {
+		await syncTabCategoryOverridesToFrames(tabId, null);
+	}
+}
+
+async function resolveEffectiveCategoriesForTab(
+	tabId: number,
+	currentUrl?: string,
+): Promise<AutofillCategories> {
+	const [settings, overrides] = await Promise.all([
+		localStore.getSettings(),
+		getTabCategoryOverrides(tabId, currentUrl),
+	]);
+	return {
+		...DEFAULT_AUTOFILL_CATEGORIES,
+		...settings.autofillCategories,
+		...(overrides ?? {}),
+	};
+}
+
+function hasAnyActiveCategory(categories: AutofillCategories): boolean {
+	return AUTOFILL_CATEGORY_KEYS.some((key) => categories[key]);
+}
+
+export async function hydrateStartupBadge(): Promise<void> {
+	await badgeCoordinator.hydrateQueueBadge();
+}
+
 function configureSidePanelBehavior(): void {
+	if (typeof chrome === "undefined") return;
 	void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
 		// Ignore if sidePanel API is unavailable in a non-standard environment.
 	});
 }
 
-chrome.runtime?.onInstalled?.addListener((details) => {
-	configureSidePanelBehavior();
-	void handleExtensionInstalled(details);
-	void syncCustomOriginContentScripts();
-});
+if (typeof chrome !== "undefined") {
+	chrome.runtime?.onInstalled?.addListener((details) => {
+		configureSidePanelBehavior();
+		void handleExtensionInstalled(details);
+		void syncCustomOriginContentScripts();
+		void syncAggregatorAlarm();
+		void hydrateStartupBadge();
+	});
 
-chrome.runtime?.onStartup?.addListener(() => {
-	configureSidePanelBehavior();
-	void syncCustomOriginContentScripts();
-});
+	chrome.runtime?.onStartup?.addListener(() => {
+		configureSidePanelBehavior();
+		void syncCustomOriginContentScripts();
+		void syncAggregatorAlarm();
+		void hydrateStartupBadge();
+	});
 
-chrome.permissions?.onAdded?.addListener((permissions) => {
-	for (const origin of permissions.origins ?? []) {
-		void registerCustomOriginScript(origin);
-	}
-});
+	chrome.permissions?.onAdded?.addListener((permissions) => {
+		for (const origin of permissions.origins ?? []) {
+			void registerCustomOriginScript(origin);
+		}
+	});
 
-chrome.permissions?.onRemoved?.addListener((permissions) => {
-	for (const origin of permissions.origins ?? []) {
-		void unregisterCustomOriginScript(origin);
-	}
-});
+	chrome.permissions?.onRemoved?.addListener((permissions) => {
+		for (const origin of permissions.origins ?? []) {
+			void unregisterCustomOriginScript(origin);
+		}
+	});
+}
 
 configureSidePanelBehavior();
 
@@ -326,15 +505,37 @@ async function clearTabFrameState(tabId: number): Promise<void> {
 	}
 }
 
-export function stripUrlHash(rawUrl: string): string {
-	try {
-		const parsed = new URL(rawUrl);
-		parsed.hash = "";
-		return parsed.toString();
-	} catch {
-		const hashIdx = rawUrl.indexOf("#");
-		return hashIdx === -1 ? rawUrl : rawUrl.slice(0, hashIdx);
+export { stripUrlHash };
+
+const RESTRICTED_ROUTE_URL_RE = /^(chrome|chrome-extension|edge|about|devtools):/i;
+
+async function notifyTabRouteChanged(
+	tabId: number,
+	url: string,
+	registeredFrameIds: number[],
+): Promise<void> {
+	if (
+		typeof chrome === "undefined" ||
+		typeof chrome.tabs?.sendMessage !== "function" ||
+		RESTRICTED_ROUTE_URL_RE.test(url)
+	) {
+		return;
 	}
+	const frameIds = Array.from(new Set<number>([0, ...registeredFrameIds]));
+	const msg: RouteChangedMessage = {
+		type: "ROUTE_CHANGED",
+		tabId,
+		url,
+	};
+	await Promise.all(
+		frameIds.map(async (frameId) => {
+			try {
+				await chrome.tabs.sendMessage(tabId, msg, { frameId });
+			} catch {
+				// Ignore missing, uninjected, or restricted frames.
+			}
+		}),
+	);
 }
 
 async function getElectedFrameId(tabId: number): Promise<number> {
@@ -357,7 +558,11 @@ function computeFillCompleteAttentionCount(message: FillCompleteMessage): number
 	const uncertainCount = (message.outcomes ?? []).filter(
 		(outcome) => outcome.status === "filled" && (outcome.needsReview || outcome.truncated),
 	).length;
-	return message.missingFields.length + uncertainCount;
+	const missingFieldIds = new Set(message.missingFields.map((field) => field.fieldId));
+	const optionalManualCount = (message.outcomes ?? []).filter(
+		(outcome) => outcome.status === "needs_manual" && !missingFieldIds.has(outcome.fieldId),
+	).length;
+	return message.missingFields.length + uncertainCount + optionalManualCount;
 }
 
 async function getLastKnownTabUrlsMap(): Promise<Record<string, string>> {
@@ -428,11 +633,21 @@ export async function handleTabUpdatedEvent(
 ): Promise<void> {
 	if (changeInfo.status === "loading") {
 		const nextUrl = changeInfo.url ?? tab?.url;
+		const prevBaseUrl = await getLastKnownTabUrl(tabId);
 		if (typeof nextUrl === "string" && nextUrl) {
 			await setLastKnownTabUrl(tabId, nextUrl);
 		}
 		await clearTabFrameState(tabId);
 		await updateTabAttentionBadge(tabId, 0);
+		const nextBaseUrl = typeof nextUrl === "string" && nextUrl ? stripUrlHash(nextUrl) : undefined;
+		const isSameCanonicalUrl = Boolean(
+			prevBaseUrl &&
+				nextBaseUrl &&
+				normalizeCanonicalUrl(prevBaseUrl) === normalizeCanonicalUrl(nextBaseUrl),
+		);
+		if (!isSameCanonicalUrl) {
+			await clearTabCategoryOverrides(tabId, { syncFrames: true });
+		}
 	} else if (typeof changeInfo.url === "string") {
 		const nextBaseUrl = stripUrlHash(changeInfo.url);
 		let prevBaseUrl = await getLastKnownTabUrl(tabId);
@@ -446,8 +661,11 @@ export async function handleTabUpdatedEvent(
 		await setLastKnownTabUrl(tabId, nextBaseUrl);
 		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 		if (!isHashOnlyChange) {
+			const frameIdsToNotify = await getRegisteredFrameIds(tabId);
 			await clearTabFrameState(tabId);
 			await updateTabAttentionBadge(tabId, 0);
+			await clearTabCategoryOverrides(tabId, { syncFrames: true });
+			await notifyTabRouteChanged(tabId, nextBaseUrl, frameIdsToNotify);
 		}
 	}
 
@@ -461,18 +679,21 @@ export async function handleTabUpdatedEvent(
 
 export async function handleTabRemovedEvent(tabId: number): Promise<void> {
 	await removeLastKnownTabUrl(tabId);
+	await clearTabCategoryOverrides(tabId, { syncFrames: false });
 	await badgeCoordinator.clearTab(tabId);
 	await queueOrchestrator.handleTabRemoved(tabId);
 	await clearTabFrameState(tabId);
 }
 
-chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
-	void handleTabUpdatedEvent(tabId, changeInfo, tab);
-});
+if (typeof chrome !== "undefined") {
+	chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
+		void handleTabUpdatedEvent(tabId, changeInfo, tab);
+	});
 
-chrome.tabs?.onRemoved?.addListener((tabId) => {
-	void handleTabRemovedEvent(tabId);
-});
+	chrome.tabs?.onRemoved?.addListener((tabId) => {
+		void handleTabRemovedEvent(tabId);
+	});
+}
 
 async function resolveTargetTabId(explicitTabId?: number): Promise<number | null> {
 	if (typeof explicitTabId === "number") {
@@ -749,51 +970,23 @@ async function handleGetResumeFile(message: GetResumeFileMessage): Promise<Resum
 async function handleSaveDictionaryEntry(
 	message: SaveDictionaryEntryMessage,
 ): Promise<{ ok: boolean; entry?: DictionaryEntry }> {
-	const normalized = normalizeLabel(message.label);
-	if (!normalized || !message.answerValue.trim()) {
+	if (!message.label.trim() || !message.answerValue.trim()) {
 		return { ok: false };
 	}
 
 	const store = await localStore.getDictionary();
-	const now = new Date().toISOString();
-	const existingIndex = store.entries.findIndex(
-		(e) => e.normalizedLabel === normalized && e.fieldType === message.fieldType,
-	);
-
-	let savedEntry: DictionaryEntry;
-	if (existingIndex >= 0) {
-		const existing = store.entries[existingIndex];
-		if (!existing) return { ok: false };
-		savedEntry = {
-			...existing,
-			answerValue: message.answerValue.trim(),
-			keywords:
-				message.keywords.length > 0
-					? Array.from(new Set([...existing.keywords, ...message.keywords]))
-					: existing.keywords,
-			updatedAt: now,
-		};
-		store.entries[existingIndex] = savedEntry;
-	} else {
-		const keywords =
-			message.keywords.length > 0
-				? message.keywords
-				: normalized.split(" ").filter((w) => w.length > 2);
-		savedEntry = {
-			id: crypto.randomUUID(),
-			normalizedLabel: normalized,
-			keywords,
-			answerValue: message.answerValue.trim(),
-			fieldType: message.fieldType,
-			createdAt: now,
-			updatedAt: now,
-			usageCount: 0,
-		};
-		store.entries.unshift(savedEntry);
+	const result = upsertDictionaryEntry(store.entries, {
+		label: message.label,
+		answerValue: message.answerValue,
+		fieldType: message.fieldType,
+		keywords: message.keywords,
+	});
+	if (result.action === "skipped" || !result.entry) {
+		return { ok: false };
 	}
 
-	await localStore.setDictionary(store);
-	return { ok: true, entry: savedEntry };
+	await localStore.setDictionary({ ...store, entries: result.entries });
+	return { ok: true, entry: result.entry };
 }
 
 export interface SaveDictionaryBatchResult {
@@ -811,101 +1004,22 @@ export async function handleSaveDictionaryBatch(
 		return { ok: true, createdCount: 0, updatedCount: 0, savedCount: 0, undoItems: [] };
 	}
 
-	// Deduplicate incoming items by (normalizedLabel, fieldType) keeping the latest value.
-	const deduped = new Map<
-		string,
-		{
-			normalized: string;
-			answerValue: string;
-			fieldType: DictionaryEntry["fieldType"];
-			keywords: string[];
-		}
-	>();
-	for (const item of message.items) {
-		const normalized = normalizeLabel(item.label);
-		const trimmedValue = item.answerValue.trim();
-		if (!normalized || !trimmedValue) continue;
-		const key = `${normalized}::${item.fieldType}`;
-		deduped.set(key, {
-			normalized,
-			answerValue: trimmedValue,
-			fieldType: item.fieldType,
-			keywords: item.keywords,
-		});
-	}
-
-	if (deduped.size === 0) {
-		return { ok: true, createdCount: 0, updatedCount: 0, savedCount: 0, undoItems: [] };
-	}
-
 	const store = await localStore.getDictionary();
-	const now = new Date().toISOString();
-	const allowOverwrite = message.overwriteExisting === true;
-	let createdCount = 0;
-	let updatedCount = 0;
-	const undoItems: DictionaryBatchUndoItem[] = [];
+	const result = upsertDictionaryBatch(store.entries, message.items, {
+		overwriteExisting: message.overwriteExisting === true,
+		skipUnchanged: true,
+	});
 
-	for (const item of deduped.values()) {
-		const existingIndex = store.entries.findIndex(
-			(e) => e.normalizedLabel === item.normalized && e.fieldType === item.fieldType,
-		);
-
-		if (existingIndex >= 0) {
-			const existing = store.entries[existingIndex];
-			if (!existing) continue;
-			if (!allowOverwrite) {
-				continue;
-			}
-			if (existing.answerValue.trim() === item.answerValue) {
-				continue;
-			}
-			const updatedEntry: DictionaryEntry = {
-				...existing,
-				answerValue: item.answerValue,
-				keywords:
-					item.keywords.length > 0
-						? Array.from(new Set([...existing.keywords, ...item.keywords]))
-						: existing.keywords,
-				updatedAt: now,
-			};
-			store.entries[existingIndex] = updatedEntry;
-			updatedCount += 1;
-			undoItems.push({
-				entryId: existing.id,
-				action: "updated",
-				previousEntry: existing,
-			});
-		} else {
-			const keywords =
-				item.keywords.length > 0
-					? item.keywords
-					: item.normalized.split(" ").filter((w) => w.length > 2);
-			const createdEntry: DictionaryEntry = {
-				id: crypto.randomUUID(),
-				normalizedLabel: item.normalized,
-				keywords,
-				answerValue: item.answerValue,
-				fieldType: item.fieldType,
-				createdAt: now,
-				updatedAt: now,
-				usageCount: 0,
-			};
-			store.entries.unshift(createdEntry);
-			createdCount += 1;
-			undoItems.push({
-				entryId: createdEntry.id,
-				action: "created",
-			});
-		}
-	}
-
-	const savedCount = createdCount + updatedCount;
-	if (savedCount > 0) {
-		await localStore.setDictionary(store);
-		if (undoItems.length > 0 && typeof chrome !== "undefined" && chrome.storage?.session?.set) {
+	if (result.savedCount > 0) {
+		await localStore.setDictionary({ ...store, entries: result.entries });
+		if (
+			result.undoItems.length > 0 &&
+			typeof chrome !== "undefined" &&
+			chrome.storage?.session?.set
+		) {
 			const undoRecord: LastAutoSaveUndoRecord = {
-				undoItems,
-				savedCount,
+				undoItems: result.undoItems,
+				savedCount: result.savedCount,
 				savedAt: Date.now(),
 			};
 			await chrome.storage.session.set({ [LAST_AUTO_SAVE_UNDO_KEY]: undoRecord });
@@ -914,10 +1028,10 @@ export async function handleSaveDictionaryBatch(
 
 	return {
 		ok: true,
-		createdCount,
-		updatedCount,
-		savedCount,
-		undoItems,
+		createdCount: result.createdCount,
+		updatedCount: result.updatedCount,
+		savedCount: result.savedCount,
+		undoItems: result.undoItems,
 	};
 }
 
@@ -1017,8 +1131,24 @@ const POST_SUBMIT_STATUSES = new Set<ApplicationHistoryEntry["status"]>([
 	"rejected",
 ]);
 
+async function reconcileSubmittedQueueItem(
+	tabId: number | undefined,
+	matchUrl: string | undefined,
+	matchJobKey?: string,
+): Promise<void> {
+	if (typeof tabId !== "number" && !matchUrl && !matchJobKey) {
+		return;
+	}
+	try {
+		await queueOrchestrator.markItemSubmitted(tabId ?? "", matchUrl, matchJobKey);
+	} catch {
+		// Best-effort queue reconciliation should not block saving application history or status responses.
+	}
+}
+
 export async function handleLogApplication(
 	message: LogApplicationMessage,
+	senderTabId?: number,
 ): Promise<{ ok: boolean; entry: ApplicationHistoryEntry }> {
 	const history = await localStore.getHistory();
 	const canonicalUrl = normalizeCanonicalUrl(message.url);
@@ -1028,6 +1158,7 @@ export async function handleLogApplication(
 		message.atsPlatform !== "custom" ? message.atsPlatform : extracted.atsPlatform;
 	const roleFingerprint = buildRoleFingerprint(message.company, message.role);
 	const now = new Date().toISOString();
+	const targetTabId = message.tabId ?? senderTabId;
 
 	const incomingJobDescription = (message.jobDescription ?? "")
 		.trim()
@@ -1073,6 +1204,13 @@ export async function handleLogApplication(
 				};
 				history.entries[idx] = updated;
 				await localStore.setHistory(history);
+				if (updated.status === "submitted") {
+					await reconcileSubmittedQueueItem(
+						targetTabId,
+						updated.rawUrl || updated.canonicalUrl || message.url,
+						updated.jobKey || jobKey,
+					);
+				}
 				return { ok: true, entry: updated };
 			}
 		}
@@ -1098,6 +1236,13 @@ export async function handleLogApplication(
 
 	history.entries.unshift(entry);
 	await localStore.setHistory(history);
+	if (entry.status === "submitted") {
+		await reconcileSubmittedQueueItem(
+			targetTabId,
+			entry.rawUrl || entry.canonicalUrl || message.url,
+			entry.jobKey || jobKey,
+		);
+	}
 	return { ok: true, entry };
 }
 
@@ -1107,6 +1252,7 @@ export async function handleUpdateApplicationStatus(
 ): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
 	const history = await localStore.getHistory();
 	const now = new Date().toISOString();
+	const targetTabId = message.tabId ?? senderTabId;
 
 	let idx = -1;
 	if (message.entryId) {
@@ -1120,12 +1266,9 @@ export async function handleUpdateApplicationStatus(
 	}
 
 	if (idx < 0) {
-		if (message.status === "submitted" && (typeof senderTabId === "number" || message.url)) {
-			try {
-				await queueOrchestrator.markItemSubmitted(senderTabId ?? "", message.url);
-			} catch {
-				// Best-effort queue reconciliation should not break status responses
-			}
+		if (message.status === "submitted" && (typeof targetTabId === "number" || message.url)) {
+			const matchJobKey = message.url ? extractJobKey(message.url).jobKey : undefined;
+			await reconcileSubmittedQueueItem(targetTabId, message.url, matchJobKey);
 		}
 		return { ok: false, error: "No matching application entry found." };
 	}
@@ -1143,15 +1286,14 @@ export async function handleUpdateApplicationStatus(
 	};
 	history.entries[idx] = updated;
 	await localStore.setHistory(history);
-	if (message.status === "submitted") {
-		try {
-			await queueOrchestrator.markItemSubmitted(
-				senderTabId ?? "",
-				updated.rawUrl || updated.canonicalUrl || message.url,
-			);
-		} catch {
-			// Best-effort queue reconciliation should not break status responses
-		}
+	if (updated.status === "submitted") {
+		const matchJobKey =
+			updated.jobKey || (message.url ? extractJobKey(message.url).jobKey : undefined);
+		await reconcileSubmittedQueueItem(
+			targetTabId,
+			updated.rawUrl || updated.canonicalUrl || message.url,
+			matchJobKey,
+		);
 	}
 	return { ok: true, entry: updated };
 }
@@ -1333,8 +1475,16 @@ export async function syncAggregatorAlarm(): Promise<void> {
 	if (typeof chrome === "undefined" || !chrome.alarms) return;
 	const config = await localStore.getAggregatorConfig();
 	if (config.autoRefreshEnabled) {
+		const periodInMinutes = Math.max(360, config.autoRefreshHours * 60);
+		const existing =
+			typeof chrome.alarms.get === "function"
+				? await chrome.alarms.get(AGGREGATOR_REFRESH_ALARM_NAME)
+				: undefined;
+		if (existing?.periodInMinutes === periodInMinutes) {
+			return;
+		}
 		await chrome.alarms.create(AGGREGATOR_REFRESH_ALARM_NAME, {
-			periodInMinutes: Math.max(360, config.autoRefreshHours * 60),
+			periodInMinutes,
 		});
 	} else {
 		await chrome.alarms.clear(AGGREGATOR_REFRESH_ALARM_NAME);
@@ -1348,12 +1498,18 @@ export async function handleAggregatorRefresh(force = false) {
 		localStore.getProfile(),
 	]);
 	const activeVariant =
-		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0];
-	const resumeText = activeVariant?.rawText ?? "";
+		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
+	const resumeVariant = activeVariant
+		? {
+				rawText: activeVariant.rawText,
+				skills: activeVariant.skills,
+				summary: activeVariant.summary,
+			}
+		: null;
 	const result = await runAggregatorRefresh({
 		config,
 		cache,
-		resumeText,
+		resumeVariant,
 		force,
 	});
 	await localStore.setAggregatorCache(result.cache);
@@ -1368,17 +1524,62 @@ export async function handleAggregatorRefresh(force = false) {
 	};
 }
 
-chrome.alarms?.onAlarm?.addListener((alarm) => {
-	if (alarm.name === QUEUE_ALARM_NAME || alarm.name === QUEUE_TIMEOUT_ALARM_NAME) {
-		void queueOrchestrator.handleAlarm(alarm.name);
-	} else if (alarm.name === AGGREGATOR_REFRESH_ALARM_NAME) {
-		void handleAggregatorRefresh(false);
+export async function handleAggregatorRescore(force = false) {
+	const [cache, profile] = await Promise.all([
+		localStore.getAggregatorCache(),
+		localStore.getProfile(),
+	]);
+	const activeVariant =
+		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
+	const resumeVariant = activeVariant
+		? {
+				rawText: activeVariant.rawText,
+				skills: activeVariant.skills,
+				summary: activeVariant.summary,
+			}
+		: null;
+	const result = rescoreCachedJobs(cache, resumeVariant, { force });
+	if (result.rescored) {
+		await localStore.setAggregatorCache(result.cache);
 	}
-});
+	return {
+		ok: true,
+		rescored: result.rescored,
+		rescoredCount: result.rescoredCount,
+		jobCount: result.cache.jobs.length,
+		scoredResumeHash: result.cache.scoredResumeHash,
+	};
+}
 
-function isSupportedWebUrl(url?: string): boolean {
-	if (!url) return false;
-	return url.startsWith("http://") || url.startsWith("https://");
+async function handleAggregatorRefreshAlarm(): Promise<void> {
+	const config = await localStore.getAggregatorConfig();
+	if (!config.autoRefreshEnabled) {
+		await syncAggregatorAlarm();
+		return;
+	}
+	await handleAggregatorRefresh(false);
+}
+
+if (typeof chrome !== "undefined") {
+	chrome.storage?.onChanged?.addListener((changes, areaName) => {
+		if (areaName !== "local") return;
+		if (STORAGE_KEYS.aggregatorConfig in changes) {
+			void syncAggregatorAlarm();
+		}
+		if (STORAGE_KEYS.profile in changes) {
+			void handleAggregatorRescore(false).catch(() => {
+				// Ignore background rescore errors during storage churn.
+			});
+		}
+	});
+
+	chrome.alarms?.onAlarm?.addListener((alarm) => {
+		if (alarm.name === QUEUE_ALARM_NAME || alarm.name === QUEUE_TIMEOUT_ALARM_NAME) {
+			void queueOrchestrator.handleAlarm(alarm.name);
+		} else if (alarm.name === AGGREGATOR_REFRESH_ALARM_NAME) {
+			void handleAggregatorRefreshAlarm();
+		}
+	});
 }
 
 function getPortsForWindow(windowId?: number): chrome.runtime.Port[] {
@@ -1438,7 +1639,9 @@ export function handleSidePanelPortConnect(port: chrome.runtime.Port): void {
 	});
 }
 
-chrome.runtime?.onConnect?.addListener(handleSidePanelPortConnect);
+if (typeof chrome !== "undefined") {
+	chrome.runtime?.onConnect?.addListener(handleSidePanelPortConnect);
+}
 
 export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 	ok: boolean;
@@ -1453,7 +1656,7 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 	}
 
 	const targetTab = { id: tabId, windowId: tab?.windowId };
-	if (typeof tab?.url === "string" && tab.url.length > 0 && !isSupportedWebUrl(tab.url)) {
+	if (typeof tab?.url === "string" && tab.url.length > 0 && !isSafeHttpUrl(tab.url)) {
 		const notice = "PipoApply cannot autofill this page. Open a supported web page and try again.";
 		await notifyFillCommandError(notice, targetTab);
 		return { ok: false, notice };
@@ -1532,11 +1735,20 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		return blockedBeforeFill;
 	}
 
+	const effectiveUrl =
+		tab?.url ?? electedMap[String(tabId)]?.url ?? (await getLastKnownTabUrl(tabId));
+	const effectiveCategories = await resolveEffectiveCategoriesForTab(tabId, effectiveUrl);
+	if (!hasAnyActiveCategory(effectiveCategories)) {
+		await notifyFillCommandError(ZERO_CATEGORIES_ACTIVE_NOTICE, targetTab);
+		return { ok: false, blocked: true, notice: ZERO_CATEGORIES_ACTIVE_NOTICE };
+	}
+
 	const fillMessage: FillFrameMessage = {
 		type: "FILL_FRAME",
 		tabId,
 		variantId: profile.activeVariantId ?? null,
 		overwriteExisting: false,
+		enabledCategories: effectiveCategories,
 	};
 
 	const surfaceResponseError = async (response: unknown): Promise<string | null> => {
@@ -1630,22 +1842,24 @@ export function handleToggleSidePanelCommand(tab?: chrome.tabs.Tab): void {
 	}
 }
 
-chrome.commands?.onCommand?.addListener((command, tab) => {
-	if (command === "fill-page") {
-		void handleFillPageCommand(tab).catch((err) => {
-			const msg =
-				err instanceof Error && err.message
-					? err.message
-					: "Could not autofill this page. Open a supported job application form and try again.";
-			void notifyFillCommandError(msg, tab);
-		});
-		return;
-	}
+if (typeof chrome !== "undefined") {
+	chrome.commands?.onCommand?.addListener((command, tab) => {
+		if (command === "fill-page") {
+			void handleFillPageCommand(tab).catch((err) => {
+				const msg =
+					err instanceof Error && err.message
+						? err.message
+						: "Could not autofill this page. Open a supported job application form and try again.";
+				void notifyFillCommandError(msg, tab);
+			});
+			return;
+		}
 
-	if (command === "toggle-sidepanel") {
-		handleToggleSidePanelCommand(tab);
-	}
-});
+		if (command === "toggle-sidepanel") {
+			handleToggleSidePanelCommand(tab);
+		}
+	});
+}
 
 export function handleBackgroundMessage(
 	rawMessage: unknown,
@@ -1723,7 +1937,7 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "LOG_APPLICATION": {
-					sendResponse(await handleLogApplication(message));
+					sendResponse(await handleLogApplication(message, sender.tab?.id));
 					break;
 				}
 				case "UPDATE_APPLICATION_STATUS": {
@@ -1785,6 +1999,13 @@ export function handleBackgroundMessage(
 					});
 					break;
 				}
+				case "QUEUE_OPEN_ITEM_TAB": {
+					sendResponse({
+						ok: true,
+						state: await queueOrchestrator.openItemTab(message.itemId),
+					});
+					break;
+				}
 				case "QUEUE_GET_STATE": {
 					sendResponse({ ok: true, state: await queueOrchestrator.getState() });
 					break;
@@ -1799,6 +2020,49 @@ export function handleBackgroundMessage(
 				}
 				case "AGGREGATOR_REFRESH": {
 					sendResponse(await handleAggregatorRefresh(Boolean(message.force)));
+					break;
+				}
+				case "AGGREGATOR_RESCORE": {
+					sendResponse(await handleAggregatorRescore(Boolean(message.force)));
+					break;
+				}
+				case "GET_TAB_CATEGORY_OVERRIDES": {
+					const targetTabId = isFromContentScript
+						? (sender.tab?.id ?? message.tabId)
+						: message.tabId;
+					const currentUrl =
+						message.url ?? sender.tab?.url ?? (await getLastKnownTabUrl(targetTabId));
+					const overrides = await getTabCategoryOverrides(targetTabId, currentUrl);
+					sendResponse({ ok: true, overrides });
+					break;
+				}
+				case "SET_TAB_CATEGORY_OVERRIDES": {
+					if (isFromContentScript) {
+						sendResponse({
+							ok: false,
+							error: "SET_TAB_CATEGORY_OVERRIDES from content script is not supported.",
+						});
+						break;
+					}
+					let resolvedUrl = message.url ?? (await getLastKnownTabUrl(message.tabId)) ?? "";
+					if (
+						!resolvedUrl &&
+						typeof chrome !== "undefined" &&
+						typeof chrome.tabs?.get === "function"
+					) {
+						try {
+							const tabInfo = await chrome.tabs.get(message.tabId);
+							resolvedUrl = tabInfo?.url ?? "";
+						} catch {
+							// Ignore if tab lookup fails.
+						}
+					}
+					const overrides = await setTabCategoryOverrides(
+						message.tabId,
+						resolvedUrl,
+						message.overrides,
+					);
+					sendResponse({ ok: true, overrides });
 					break;
 				}
 				case "SCAN_RESULT": {
@@ -1879,6 +2143,24 @@ export function handleBackgroundMessage(
 								);
 							}
 						}
+						await queueOrchestrator.handleScanResult(
+							{
+								...message,
+								tabId: targetTabId,
+								summary: {
+									...message.summary,
+									frameId: resolvedFrameId,
+								},
+							},
+							targetTabId,
+						);
+						const activeOverrides = await getTabCategoryOverrides(
+							targetTabId,
+							sender.tab?.url ?? message.summary.url,
+						);
+						if (activeOverrides) {
+							await syncTabCategoryOverridesToFrames(targetTabId, activeOverrides, resolvedFrameId);
+						}
 					}
 					sendResponse({
 						ok: true,
@@ -1950,4 +2232,6 @@ export function handleBackgroundMessage(
 	return true;
 }
 
-chrome.runtime?.onMessage?.addListener(handleBackgroundMessage);
+if (typeof chrome !== "undefined") {
+	chrome.runtime?.onMessage?.addListener(handleBackgroundMessage);
+}

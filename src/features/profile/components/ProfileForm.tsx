@@ -1,12 +1,12 @@
 import {
 	FileUp,
+	Info,
 	LoaderCircle,
 	Plus,
 	RefreshCw,
 	RotateCcw,
 	Save,
 	TriangleAlert,
-	X,
 } from "lucide-react";
 import {
 	type Ref,
@@ -22,6 +22,7 @@ import { PageHeader } from "../../../components/common";
 import {
 	Button,
 	Card,
+	ChipRemoveButton,
 	Input,
 	Modal,
 	NullableBooleanField,
@@ -29,6 +30,10 @@ import {
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
+import {
+	type ProfileStrengthSectionId,
+	isNonUsCountry,
+} from "../../../core/profile/profileStrength";
 import type {
 	ApplicationDefaults,
 	CandidateProfile,
@@ -51,6 +56,7 @@ import { ExperienceList, normalizeBullets } from "./ExperienceList";
 
 export interface ProfileFormHandle {
 	save: () => Promise<boolean>;
+	focusSection: (sectionId: ProfileStrengthSectionId) => void;
 }
 
 export interface ProfileFormProps {
@@ -65,6 +71,13 @@ interface ToastState {
 	message: string;
 	variant: ToastVariant;
 }
+
+const PROFILE_SECTION_ANCHORS: Partial<Record<ProfileStrengthSectionId, string>> = {
+	contact: "profile-section-contact",
+	workAuthorization: "profile-section-work-authorization",
+	linksDefaults: "profile-section-links-defaults",
+	experienceEducation: "profile-section-experience-education",
+};
 
 const REMOTE_OPTIONS = [
 	{ value: "remote", label: "Remote" },
@@ -126,7 +139,9 @@ export function ProfileForm({
 	const [countryInput, setCountryInput] = useState("");
 	const [skillInput, setSkillInput] = useState("");
 
+	const containerRef = useRef<HTMLDivElement>(null);
 	const linkedInInputRef = useRef<HTMLInputElement>(null);
+	const isMountedRef = useRef(true);
 	const draftRef = useRef<CandidateProfile>(draft);
 	draftRef.current = draft;
 	const countryInputRef = useRef(countryInput);
@@ -134,6 +149,13 @@ export function ProfileForm({
 	const skillInputRef = useRef(skillInput);
 	skillInputRef.current = skillInput;
 	const lastSyncedProfileRef = useRef<CandidateProfile>(profile);
+
+	useEffect(() => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+		};
+	}, []);
 
 	useEffect(() => {
 		const nextSerialized = JSON.stringify(profile);
@@ -177,7 +199,6 @@ export function ProfileForm({
 		if (!isDirty) return;
 		const handleBeforeUnload = (event: BeforeUnloadEvent) => {
 			event.preventDefault();
-			event.returnValue = "";
 		};
 		window.addEventListener("beforeunload", handleBeforeUnload);
 		return () => window.removeEventListener("beforeunload", handleBeforeUnload);
@@ -277,6 +298,7 @@ export function ProfileForm({
 		setToast(null);
 		try {
 			const imported = await parseLinkedInImportFile(file);
+			if (!isMountedRef.current) return;
 			const diff = computeProfileDiff(draftRef.current, imported.profilePatch);
 			if (!diff.hasChanges) {
 				setToast({
@@ -291,12 +313,15 @@ export function ProfileForm({
 				diff,
 			});
 		} catch (error) {
+			if (!isMountedRef.current) return;
 			setToast({
 				message: error instanceof Error ? error.message : "Failed to import LinkedIn export file.",
 				variant: "danger",
 			});
 		} finally {
-			setImportingLinkedIn(false);
+			if (isMountedRef.current) {
+				setImportingLinkedIn(false);
+			}
 		}
 	};
 
@@ -371,12 +396,37 @@ export function ProfileForm({
 		}
 	}, [onSaved]);
 
+	const focusSection = useCallback((sectionId: ProfileStrengthSectionId) => {
+		const anchorId = PROFILE_SECTION_ANCHORS[sectionId];
+		if (!anchorId || !containerRef.current) return;
+		const target = containerRef.current.querySelector<HTMLElement>(`#${anchorId}`);
+		if (!target) return;
+
+		const prefersReducedMotion =
+			typeof window !== "undefined" &&
+			typeof window.matchMedia === "function" &&
+			window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+		if (typeof target.scrollIntoView === "function") {
+			target.scrollIntoView({
+				behavior: prefersReducedMotion ? "auto" : "smooth",
+				block: "start",
+			});
+		}
+
+		const focusable = target.querySelector<HTMLElement>(
+			'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+		);
+		focusable?.focus();
+	}, []);
+
 	useImperativeHandle(
 		ref,
 		() => ({
 			save: handleSave,
+			focusSection,
 		}),
-		[handleSave],
+		[handleSave, focusSection],
 	);
 
 	if (pendingLinkedInDiff) {
@@ -397,7 +447,7 @@ export function ProfileForm({
 	}
 
 	return (
-		<div className="space-y-5">
+		<div ref={containerRef} className="space-y-5">
 			<input
 				ref={linkedInInputRef}
 				type="file"
@@ -566,7 +616,11 @@ export function ProfileForm({
 				</section>
 			) : null}
 
-			<Card header={<h2 className="text-sm font-semibold text-ink">Personal Information</h2>}>
+			<Card
+				id="profile-section-contact"
+				className="scroll-mt-4"
+				header={<h2 className="text-sm font-semibold text-ink">Personal Information</h2>}
+			>
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<Input
 						label="First Name"
@@ -661,23 +715,49 @@ export function ProfileForm({
 			</Card>
 
 			<Card
+				id="profile-section-work-authorization"
+				className="scroll-mt-4"
 				header={
-					<h2 className="text-sm font-semibold text-ink">Work Authorization & Preferences</h2>
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<h2 className="text-sm font-semibold text-ink">Work Authorization & Preferences</h2>
+						{isNonUsCountry(draft.personal.country) ? (
+							<span className="text-xs font-medium text-ink-muted">
+								US fields optional for {draft.personal.country.trim()}
+							</span>
+						) : null}
+					</div>
 				}
 			>
 				<div className="space-y-4">
+					{isNonUsCountry(draft.personal.country) ? (
+						<div className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-brand/30 bg-brand-soft/40 px-3.5 py-2.5 text-xs text-ink">
+							<Info className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
+							<p>
+								Not applying in the US? Leave these as Not set to skip US work-authorization
+								questions during autofill.
+							</p>
+						</div>
+					) : null}
 					<div className="grid grid-cols-1 gap-3">
 						<NullableBooleanField
 							label="Authorized to work in the US"
-							description="Leave as Not set to skip work-authorization questions during autofill."
-							required
+							description={
+								isNonUsCountry(draft.personal.country)
+									? "Leave as Not set to skip US work-authorization questions during autofill."
+									: "Required for US profiles before autofilling job applications."
+							}
+							required={!isNonUsCountry(draft.personal.country)}
 							value={draft.workAuthorization.authorizedInUS}
 							onChange={(next) => updateWorkAuth({ authorizedInUS: next })}
 						/>
 						<NullableBooleanField
 							label="Requires visa sponsorship"
-							description="Leave as Not set to skip sponsorship questions during autofill."
-							required
+							description={
+								isNonUsCountry(draft.personal.country)
+									? "Leave as Not set to skip US sponsorship questions during autofill."
+									: "Required for US profiles before autofilling job applications."
+							}
+							required={!isNonUsCountry(draft.personal.country)}
 							value={draft.workAuthorization.requiresSponsorship}
 							onChange={(next) => updateWorkAuth({ requiresSponsorship: next })}
 						/>
@@ -743,17 +823,13 @@ export function ProfileForm({
 								{draft.workAuthorization.authorizedCountries.map((country) => (
 									<span
 										key={country}
-										className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle px-2.5 py-1 text-xs text-ink"
+										className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle pl-2.5 pr-1 py-0.5 text-xs text-ink"
 									>
 										<span>{country}</span>
-										<button
-											type="button"
+										<ChipRemoveButton
 											aria-label={`Remove authorized country ${country}`}
 											onClick={() => removeAuthorizedCountry(country)}
-											className="text-ink-muted hover:text-ink cursor-pointer"
-										>
-											<X className="h-3 w-3" />
-										</button>
+										/>
 									</span>
 								))}
 							</div>
@@ -762,7 +838,11 @@ export function ProfileForm({
 				</div>
 			</Card>
 
-			<Card header={<h2 className="text-sm font-semibold text-ink">Application Defaults</h2>}>
+			<Card
+				id="profile-section-links-defaults"
+				className="scroll-mt-4"
+				header={<h2 className="text-sm font-semibold text-ink">Application Defaults</h2>}
+			>
 				<div className="space-y-4">
 					<div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 						<Input
@@ -806,15 +886,17 @@ export function ProfileForm({
 				</div>
 			</Card>
 
-			<ExperienceList
-				items={draft.experience}
-				onChange={(experience) => setDraft((prev) => ({ ...prev, experience }))}
-			/>
+			<div id="profile-section-experience-education" className="scroll-mt-4 space-y-5">
+				<ExperienceList
+					items={draft.experience}
+					onChange={(experience) => setDraft((prev) => ({ ...prev, experience }))}
+				/>
 
-			<EducationList
-				items={draft.education}
-				onChange={(education) => setDraft((prev) => ({ ...prev, education }))}
-			/>
+				<EducationList
+					items={draft.education}
+					onChange={(education) => setDraft((prev) => ({ ...prev, education }))}
+				/>
+			</div>
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Skills</h2>}>
 				<div className="space-y-2.5">
@@ -849,17 +931,13 @@ export function ProfileForm({
 							{draft.skills.map((skill) => (
 								<span
 									key={skill}
-									className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle px-2.5 py-1 text-xs text-ink"
+									className="inline-flex items-center gap-1 rounded-[var(--radius-full)] border border-border bg-subtle pl-2.5 pr-1 py-0.5 text-xs text-ink"
 								>
 									<span>{skill}</span>
-									<button
-										type="button"
+									<ChipRemoveButton
 										aria-label={`Remove skill ${skill}`}
 										onClick={() => removeSkill(skill)}
-										className="text-ink-muted hover:text-ink cursor-pointer"
-									>
-										<X className="h-3 w-3" />
-									</button>
+									/>
 								</span>
 							))}
 						</div>

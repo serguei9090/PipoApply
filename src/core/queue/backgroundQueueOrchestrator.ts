@@ -4,7 +4,11 @@ import {
 	type FillFrameMessage,
 	type ScanResultMessage,
 } from "../messaging/protocol";
-import { getFillCompleteReviewLabels, isBlockingGate } from "../messaging/scanHelpers";
+import {
+	getFillCompleteManualFailureLabels,
+	getFillCompleteReviewLabels,
+	isBlockingGate,
+} from "../messaging/scanHelpers";
 import type { QueueItem, QueueState } from "../schema";
 import {
 	DEFAULT_TAB_TIMEOUT_MS,
@@ -15,8 +19,10 @@ import {
 	type TabQueueEngine,
 } from "./tabQueueEngine";
 
-export const DEFAULT_MAX_SCAN_RETRIES = 2;
-export const DEFAULT_SCAN_RETRY_DELAY_MS = 500;
+export const DEFAULT_SCAN_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 4_000] as const;
+export const DEFAULT_MAX_SCAN_RETRIES = DEFAULT_SCAN_RETRY_DELAYS_MS.length;
+export const DEFAULT_SCAN_RETRY_DELAY_MS = DEFAULT_SCAN_RETRY_DELAYS_MS[0];
+const MAX_HANDLED_FILL_RUN_IDS = 100;
 
 export interface BackgroundQueueOrchestratorDeps {
 	engine: TabQueueEngine;
@@ -27,7 +33,8 @@ export interface BackgroundQueueOrchestratorDeps {
 	tabTimeoutMs?: number;
 	maxScanRetries?: number;
 	scanRetryDelayMs?: number;
-	wait?: (ms: number) => Promise<void>;
+	scanRetryDelaysMs?: readonly number[];
+	wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 export interface BackgroundQueueOrchestrator {
@@ -40,11 +47,32 @@ export interface BackgroundQueueOrchestrator {
 	removeItem(itemId: string): Promise<QueueState>;
 	retryItem(itemId: string): Promise<QueueState>;
 	skipItem(itemId: string): Promise<QueueState>;
-	markItemSubmitted(tabIdOrItemId: number | string, matchUrl?: string): Promise<QueueState>;
+	openItemTab(itemId: string): Promise<QueueState>;
+	markItemSubmitted(
+		tabIdOrItemId: number | string,
+		matchUrl?: string,
+		matchJobKey?: string,
+	): Promise<QueueState>;
 	handleTabUpdated(tabId: number, changeInfo: { status?: string }): Promise<void>;
 	handleTabRemoved(tabId: number): Promise<void>;
+	handleScanResult(message: ScanResultMessage, senderTabId?: number): Promise<void>;
 	handleFillComplete(message: FillCompleteMessage, senderTabId?: number): Promise<void>;
 	handleAlarm(alarmName: string): Promise<void>;
+}
+
+type ReadinessWaitOutcome =
+	| { kind: "ready"; scanResult: ScanResultMessage }
+	| { kind: "timeout" }
+	| { kind: "cancelled" };
+
+interface TabReadinessController {
+	tabId: number;
+	itemId: string;
+	cancelled: boolean;
+	wokenResult: ScanResultMessage | null;
+	notifyReady(scanResult: ScanResultMessage): void;
+	cancel(): void;
+	waitForStep(delayMs: number): Promise<ReadinessWaitOutcome>;
 }
 
 function getDefaultAlarmsApi(): QueueChromeAlarmsApi {
@@ -55,8 +83,132 @@ function getDefaultAlarmsApi(): QueueChromeAlarmsApi {
 	};
 }
 
-function defaultWait(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms));
+function resolveScanRetryDelaysMs(deps: BackgroundQueueOrchestratorDeps): number[] {
+	if (deps.scanRetryDelaysMs !== undefined) {
+		return deps.scanRetryDelaysMs.map((ms) => Math.max(0, ms));
+	}
+	if (deps.maxScanRetries !== undefined || deps.scanRetryDelayMs !== undefined) {
+		const count = Math.max(0, deps.maxScanRetries ?? DEFAULT_SCAN_RETRY_DELAYS_MS.length);
+		if (deps.scanRetryDelayMs !== undefined) {
+			const delay = Math.max(0, deps.scanRetryDelayMs);
+			return Array.from({ length: count }, () => delay);
+		}
+		const lastDefault =
+			DEFAULT_SCAN_RETRY_DELAYS_MS[DEFAULT_SCAN_RETRY_DELAYS_MS.length - 1] ?? 4_000;
+		return Array.from(
+			{ length: count },
+			(_, idx) => DEFAULT_SCAN_RETRY_DELAYS_MS[idx] ?? lastDefault,
+		);
+	}
+	return [...DEFAULT_SCAN_RETRY_DELAYS_MS];
+}
+
+function extractResponseError(response: unknown): string | null {
+	if (
+		response &&
+		typeof response === "object" &&
+		typeof (response as { error?: unknown }).error === "string"
+	) {
+		const trimmed = (response as { error: string }).error.trim();
+		if (trimmed.length > 0) {
+			return trimmed;
+		}
+	}
+	return null;
+}
+
+function createTabReadinessController(
+	tabId: number,
+	itemId: string,
+	customWait?: (ms: number, signal?: AbortSignal) => Promise<void>,
+): TabReadinessController {
+	let activeResolve: ((outcome: ReadinessWaitOutcome) => void) | null = null;
+	let activeTimer: ReturnType<typeof setTimeout> | null = null;
+	let activeAbortController: AbortController | null = null;
+
+	const clearActiveWait = () => {
+		if (activeTimer !== null) {
+			clearTimeout(activeTimer);
+			activeTimer = null;
+		}
+		if (activeAbortController !== null) {
+			activeAbortController.abort();
+			activeAbortController = null;
+		}
+	};
+
+	const settleActiveWait = (outcome: ReadinessWaitOutcome) => {
+		const resolve = activeResolve;
+		activeResolve = null;
+		clearActiveWait();
+		resolve?.(outcome);
+	};
+
+	const controller: TabReadinessController = {
+		tabId,
+		itemId,
+		cancelled: false,
+		wokenResult: null,
+		notifyReady(scanResult: ScanResultMessage) {
+			if (controller.cancelled) {
+				return;
+			}
+			controller.wokenResult = scanResult;
+			if (activeResolve) {
+				settleActiveWait({ kind: "ready", scanResult });
+			}
+		},
+		cancel() {
+			if (controller.cancelled) {
+				return;
+			}
+			controller.cancelled = true;
+			settleActiveWait({ kind: "cancelled" });
+		},
+		waitForStep(delayMs: number): Promise<ReadinessWaitOutcome> {
+			if (controller.cancelled) {
+				return Promise.resolve({ kind: "cancelled" });
+			}
+			if (controller.wokenResult) {
+				const ready = controller.wokenResult;
+				controller.wokenResult = null;
+				return Promise.resolve({ kind: "ready", scanResult: ready });
+			}
+			if (delayMs <= 0 && !customWait) {
+				return Promise.resolve({ kind: "timeout" });
+			}
+
+			return new Promise<ReadinessWaitOutcome>((resolve) => {
+				activeResolve = resolve;
+				if (customWait) {
+					const abortController = new AbortController();
+					activeAbortController = abortController;
+					void Promise.resolve(customWait(delayMs, abortController.signal)).then(
+						() => {
+							if (activeResolve === resolve) {
+								settleActiveWait({ kind: "timeout" });
+							}
+						},
+						() => {
+							if (activeResolve === resolve) {
+								settleActiveWait({
+									kind: controller.cancelled ? "cancelled" : "timeout",
+								});
+							}
+						},
+					);
+				} else {
+					activeTimer = setTimeout(() => {
+						if (activeResolve === resolve) {
+							settleActiveWait({ kind: "timeout" });
+						}
+					}, delayMs);
+				}
+			});
+		},
+	};
+
+	return controller;
 }
 
 function findInFlightItem(state: QueueState): QueueItem | undefined {
@@ -100,6 +252,19 @@ function collectNeedsUserCheckReason(message: FillCompleteMessage): string | nul
 
 	if (message.missingFields.length > 0) {
 		reasons.push(formatMissingFieldsReason(message));
+	}
+
+	const manualFailureLabels = getFillCompleteManualFailureLabels(message);
+	if (manualFailureLabels.length > 0) {
+		reasons.push(
+			formatLabelListReason(
+				"Needs manual entry",
+				"1 field needs manual entry",
+				`${manualFailureLabels.length} fields need manual entry`,
+				manualFailureLabels,
+				manualFailureLabels.length,
+			),
+		);
 	}
 
 	const reviewLabels = getFillCompleteReviewLabels(message);
@@ -156,12 +321,38 @@ export function createBackgroundQueueOrchestrator(
 	const getTab = deps.getTab ?? getDefaultGetTab();
 	const alarms = deps.alarms ?? getDefaultAlarmsApi();
 	const tabTimeoutMs = deps.tabTimeoutMs ?? DEFAULT_TAB_TIMEOUT_MS;
-	const maxScanRetries = deps.maxScanRetries ?? DEFAULT_MAX_SCAN_RETRIES;
-	const scanRetryDelayMs = deps.scanRetryDelayMs ?? DEFAULT_SCAN_RETRY_DELAY_MS;
-	const wait = deps.wait ?? defaultWait;
+	const scanRetryDelaysMs = resolveScanRetryDelaysMs(deps);
 
 	// Prevents concurrent duplicate tabs.onUpdated("complete") scans for the same opening tab.
 	const processingTabIds = new Set<number>();
+	// Tracks active SPA readiness waits per opening tab so SCAN_RESULT can wake them and queue controls can cancel them.
+	const activeReadinessByTabId = new Map<number, TabReadinessController>();
+	// Tracks recently handled fillRunIds to guard against duplicate or replayed FILL_COMPLETE broadcasts.
+	const handledFillRunIds = new Set<string>();
+
+	function cancelReadinessWait(tabId: number): void {
+		const controller = activeReadinessByTabId.get(tabId);
+		if (controller) {
+			controller.cancel();
+			activeReadinessByTabId.delete(tabId);
+		}
+	}
+
+	function cancelReadinessWaitByItemId(itemId: string): void {
+		for (const [tabId, controller] of activeReadinessByTabId.entries()) {
+			if (controller.itemId === itemId) {
+				controller.cancel();
+				activeReadinessByTabId.delete(tabId);
+			}
+		}
+	}
+
+	function cancelAllReadinessWaits(): void {
+		for (const controller of activeReadinessByTabId.values()) {
+			controller.cancel();
+		}
+		activeReadinessByTabId.clear();
+	}
 
 	async function armTimeoutAlarm(): Promise<void> {
 		await alarms.create(QUEUE_TIMEOUT_ALARM_NAME, {
@@ -182,12 +373,39 @@ export function createBackgroundQueueOrchestrator(
 		}
 	}
 
-	async function isTabStillOpening(tabId: number): Promise<boolean> {
+	async function findOpeningItem(tabId: number): Promise<QueueItem | undefined> {
 		const state = await engine.getState();
-		return (
-			state.status === "running" &&
-			state.items.some((item) => item.tabId === tabId && item.status === "opening")
-		);
+		if (state.status !== "running") {
+			return undefined;
+		}
+		return state.items.find((item) => item.tabId === tabId && item.status === "opening");
+	}
+
+	async function isTabStillOpening(tabId: number): Promise<boolean> {
+		return (await findOpeningItem(tabId)) !== undefined;
+	}
+
+	async function handleScanResult(message: ScanResultMessage, senderTabId?: number): Promise<void> {
+		const tabId =
+			typeof senderTabId === "number"
+				? senderTabId
+				: typeof message.tabId === "number"
+					? message.tabId
+					: null;
+		if (tabId === null) {
+			return;
+		}
+		if (!isBlockingGate(message.summary) && message.summary.fieldCount <= 0) {
+			return;
+		}
+		const readiness = activeReadinessByTabId.get(tabId);
+		if (!readiness) {
+			return;
+		}
+		readiness.notifyReady({
+			...message,
+			tabId,
+		});
 	}
 
 	async function handleFillComplete(
@@ -202,6 +420,20 @@ export function createBackgroundQueueOrchestrator(
 					: null;
 		if (tabId === null) {
 			return;
+		}
+
+		const fillRunId = typeof message.fillRunId === "string" ? message.fillRunId.trim() : "";
+		if (fillRunId) {
+			if (handledFillRunIds.has(fillRunId)) {
+				return;
+			}
+			if (handledFillRunIds.size >= MAX_HANDLED_FILL_RUN_IDS) {
+				const oldest = handledFillRunIds.values().next().value;
+				if (oldest !== undefined) {
+					handledFillRunIds.delete(oldest);
+				}
+			}
+			handledFillRunIds.add(fillRunId);
 		}
 
 		const state = await engine.getState();
@@ -248,33 +480,57 @@ export function createBackgroundQueueOrchestrator(
 		if (processingTabIds.has(tabId)) {
 			return;
 		}
-		if (!(await isTabStillOpening(tabId))) {
+		const openingItem = await findOpeningItem(tabId);
+		if (!openingItem) {
 			return;
 		}
 
 		processingTabIds.add(tabId);
+		const readiness = createTabReadinessController(tabId, openingItem.id, deps.wait);
+		activeReadinessByTabId.set(tabId, readiness);
 		try {
 			let scanResult: ScanResultMessage;
 			try {
 				scanResult = await scanTab(tabId);
-				let attempt = 0;
 
-				while (
-					!isBlockingGate(scanResult.summary) &&
-					scanResult.summary.fieldCount === 0 &&
-					attempt < maxScanRetries
-				) {
-					attempt += 1;
-					if (scanRetryDelayMs > 0) {
-						await wait(scanRetryDelayMs);
+				for (const delayMs of scanRetryDelaysMs) {
+					if (readiness.cancelled) {
+						return;
 					}
-					if (!(await isTabStillOpening(tabId))) {
+					if (isBlockingGate(scanResult.summary) || scanResult.summary.fieldCount > 0) {
+						break;
+					}
+					if (readiness.wokenResult) {
+						scanResult = readiness.wokenResult;
+						readiness.wokenResult = null;
+						break;
+					}
+
+					const outcome = await readiness.waitForStep(delayMs);
+					if (outcome.kind === "cancelled" || readiness.cancelled) {
+						return;
+					}
+					if (outcome.kind === "ready") {
+						scanResult = outcome.scanResult;
+						break;
+					}
+					if (!(await isTabStillOpening(tabId)) || readiness.cancelled) {
 						return;
 					}
 					scanResult = await scanTab(tabId);
 				}
+
+				if (
+					!readiness.cancelled &&
+					!isBlockingGate(scanResult.summary) &&
+					scanResult.summary.fieldCount === 0 &&
+					readiness.wokenResult
+				) {
+					scanResult = readiness.wokenResult;
+					readiness.wokenResult = null;
+				}
 			} catch {
-				if (await isTabStillOpening(tabId)) {
+				if (!readiness.cancelled && (await isTabStillOpening(tabId))) {
 					const nextState = await engine.markTabFailed(
 						tabId,
 						"Could not scan job page. Open the tab to inspect or retry.",
@@ -284,7 +540,7 @@ export function createBackgroundQueueOrchestrator(
 				return;
 			}
 
-			if (!(await isTabStillOpening(tabId))) {
+			if (readiness.cancelled || !(await isTabStillOpening(tabId))) {
 				return;
 			}
 
@@ -327,6 +583,12 @@ export function createBackgroundQueueOrchestrator(
 				const parsedComplete = FillCompleteMessageSchema.safeParse(response);
 				if (parsedComplete.success) {
 					await handleFillComplete(parsedComplete.data, tabId);
+					return;
+				}
+				const responseError = extractResponseError(response);
+				if (responseError) {
+					const nextState = await engine.markTabNeedsUserCheck(tabId, responseError);
+					await syncTimeoutAlarmForState(nextState);
 				}
 			} catch (err) {
 				const reason = err instanceof Error ? err.message : "Failed to start autofill on tab";
@@ -334,11 +596,16 @@ export function createBackgroundQueueOrchestrator(
 				await syncTimeoutAlarmForState(nextState);
 			}
 		} finally {
+			readiness.cancel();
+			if (activeReadinessByTabId.get(tabId) === readiness) {
+				activeReadinessByTabId.delete(tabId);
+			}
 			processingTabIds.delete(tabId);
 		}
 	}
 
 	async function handleTabRemoved(tabId: number): Promise<void> {
+		cancelReadinessWait(tabId);
 		const state = await engine.getState();
 		const item = state.items.find((entry) => entry.tabId === tabId);
 		if (!item || (item.status !== "opening" && item.status !== "filling")) {
@@ -357,6 +624,9 @@ export function createBackgroundQueueOrchestrator(
 		if (!inFlight) {
 			await clearTimeoutAlarm();
 			return;
+		}
+		if (typeof inFlight.tabId === "number") {
+			cancelReadinessWait(inFlight.tabId);
 		}
 		const reason =
 			inFlight.status === "opening"
@@ -415,6 +685,7 @@ export function createBackgroundQueueOrchestrator(
 	}
 
 	async function pauseQueue(): Promise<QueueState> {
+		cancelAllReadinessWaits();
 		await clearTimeoutAlarm();
 		return engine.pauseQueue();
 	}
@@ -426,33 +697,47 @@ export function createBackgroundQueueOrchestrator(
 	}
 
 	async function clearQueue(): Promise<QueueState> {
+		cancelAllReadinessWaits();
 		await clearTimeoutAlarm();
 		return engine.clearQueue();
 	}
 
 	async function removeItem(itemId: string): Promise<QueueState> {
+		cancelReadinessWaitByItemId(itemId);
 		const nextState = await engine.removeItem(itemId);
 		await syncTimeoutAlarmForState(nextState);
 		return nextState;
 	}
 
 	async function retryItem(itemId: string): Promise<QueueState> {
+		cancelReadinessWaitByItemId(itemId);
 		const nextState = await engine.retryItem(itemId);
 		await syncTimeoutAlarmForState(nextState);
 		return nextState;
 	}
 
 	async function skipItem(itemId: string): Promise<QueueState> {
+		cancelReadinessWaitByItemId(itemId);
 		const nextState = await engine.skipItem(itemId);
 		await syncTimeoutAlarmForState(nextState);
 		return nextState;
 	}
 
+	async function openItemTab(itemId: string): Promise<QueueState> {
+		return engine.openItemTab(itemId);
+	}
+
 	async function markItemSubmitted(
 		tabIdOrItemId: number | string,
 		matchUrl?: string,
+		matchJobKey?: string,
 	): Promise<QueueState> {
-		const nextState = await engine.markItemSubmitted(tabIdOrItemId, matchUrl);
+		if (typeof tabIdOrItemId === "number") {
+			cancelReadinessWait(tabIdOrItemId);
+		} else if (tabIdOrItemId) {
+			cancelReadinessWaitByItemId(tabIdOrItemId);
+		}
+		const nextState = await engine.markItemSubmitted(tabIdOrItemId, matchUrl, matchJobKey);
 		await syncTimeoutAlarmForState(nextState);
 		return nextState;
 	}
@@ -467,9 +752,11 @@ export function createBackgroundQueueOrchestrator(
 		removeItem,
 		retryItem,
 		skipItem,
+		openItemTab,
 		markItemSubmitted,
 		handleTabUpdated,
 		handleTabRemoved,
+		handleScanResult,
 		handleFillComplete,
 		handleAlarm,
 	};

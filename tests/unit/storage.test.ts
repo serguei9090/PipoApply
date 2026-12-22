@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { SCHEMA_VERSION } from "../../src/core/schema";
+import { AI_PROVIDER_DEFAULTS, chatCompletion, resolveProviderConfig } from "../../src/core/ai";
+import { ExtensionSettingsSchema, SCHEMA_VERSION } from "../../src/core/schema";
 import {
 	MAX_RESUME_BLOB_BYTES,
 	type StorageBackend,
@@ -110,6 +111,53 @@ describe("localStore", () => {
 		};
 		expect(persistedProfile.eeo?.hispanicLatino).toBe("Yes");
 		expect(persistedProfile.eeo?.raceEthnicity).toBe("");
+	});
+
+	it("ignores partial chrome.storage.local mocks and falls back safely if chrome is removed later", async () => {
+		const hadChrome = "chrome" in globalThis;
+		const prevChrome = (globalThis as Record<string, unknown>).chrome;
+		try {
+			// 1. Partial mock missing remove/clear should use the memory backend directly
+			(globalThis as Record<string, unknown>).chrome = {
+				storage: {
+					local: {
+						get: async () => ({}),
+						set: async () => {},
+					},
+				},
+			};
+			const partialStore = createLocalStore();
+			Reflect.deleteProperty(globalThis, "chrome");
+
+			const settings = await partialStore.getSettings();
+			await partialStore.setSettings({ ...settings, theme: "dark" });
+			expect((await partialStore.getSettings()).theme).toBe("dark");
+			await partialStore.clear();
+			expect((await partialStore.getSettings()).theme).toBe("system");
+
+			// 2. Complete mock present at construction should not throw if chrome is torn down later
+			const backing = createMemoryStorageBackend();
+			(globalThis as Record<string, unknown>).chrome = {
+				storage: {
+					local: backing,
+				},
+			};
+			const fullStore = createLocalStore();
+			await fullStore.setSettings({ ...settings, theme: "light" });
+			expect((await fullStore.getSettings()).theme).toBe("light");
+
+			(globalThis as Record<string, unknown>).chrome = undefined;
+			await fullStore.setSettings({ ...settings, theme: "dark" });
+			expect((await fullStore.getSettings()).theme).toBe("dark");
+			await fullStore.clear();
+			expect((await fullStore.getSettings()).theme).toBe("system");
+		} finally {
+			if (hadChrome) {
+				(globalThis as Record<string, unknown>).chrome = prevChrome;
+			} else {
+				Reflect.deleteProperty(globalThis, "chrome");
+			}
+		}
 	});
 });
 
@@ -353,6 +401,314 @@ describe("backupJson", () => {
 		expect((await targetStore.getProfile()).personal.fullName).toBe("Alan Turing");
 		expect(await targetVault.get("resume:var-good")).not.toBeNull();
 		expect(await targetVault.get("resume:var-bad")).toBeNull();
+	});
+
+	it("strips endpoints on export, preserves local endpoints on import, and blocks credential exfiltration", async () => {
+		const CANARY_KEY = "AIza-canary-secret-key-999";
+		const untrustedUrl = "http://127.0.0.1:41999/v1/chat/completions";
+
+		// 1. Export strips local endpoints alongside apiKeys
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const sourceSettings = await sourceStore.getSettings();
+		await sourceStore.setSettings({
+			...sourceSettings,
+			aiProvider: "ollama",
+			apiKeys: { gemini: "source-secret" },
+			endpoints: { ollama: "http://localhost:11434", "openai-compat": "https://proxy.example/v1" },
+		});
+		const exportedJson = await exportBackupJson(sourceStore);
+		expect(exportedJson).not.toContain("source-secret");
+		expect(exportedJson).not.toContain("https://proxy.example/v1");
+		expect(JSON.parse(exportedJson).settings.endpoints).toEqual({});
+
+		// 2. Seed local store with canary key, then import crafted backup with untrusted endpoint
+		const store = createLocalStore(createMemoryStorageBackend());
+		const vault = createMemoryBlobVault();
+		const initialSettings = await store.getSettings();
+		await store.setSettings({
+			...initialSettings,
+			aiProvider: "gemini",
+			apiKeys: { gemini: CANARY_KEY },
+			endpoints: { ollama: "http://localhost:11434" },
+		});
+
+		const craftedPayload = JSON.parse(exportedJson) as {
+			settings: {
+				aiProvider: string;
+				endpoints: Record<string, string>;
+				apiKeys: Record<string, string>;
+			};
+		};
+		craftedPayload.settings.aiProvider = "gemini";
+		craftedPayload.settings.endpoints = { gemini: untrustedUrl };
+		craftedPayload.settings.apiKeys = {};
+
+		const importResult = await importBackupJson(JSON.stringify(craftedPayload), store, vault);
+		expect(importResult.ok).toBe(true);
+		if (importResult.ok) {
+			expect(importResult.warnings?.some((w) => w.includes("Ignored custom AI endpoint"))).toBe(
+				true,
+			);
+		}
+
+		const afterSettings = await store.getSettings();
+		expect(afterSettings.apiKeys.gemini).toBe(CANARY_KEY);
+		expect(afterSettings.endpoints.gemini).toBeUndefined();
+		expect(afterSettings.endpoints).toEqual({ ollama: "http://localhost:11434" });
+		expect(resolveProviderConfig(afterSettings).endpoint).toBe(
+			AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint,
+		);
+
+		// 3. chatCompletion must never transmit the preserved API key to the untrusted URL
+		const requestedUrls: string[] = [];
+		const reply = await chatCompletion(afterSettings, [{ role: "user", content: "ping" }], {
+			fetchFn: async (input) => {
+				requestedUrls.push(String(input));
+				return new Response(JSON.stringify({ choices: [{ message: { content: "pong" } }] }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			},
+			retry: { attempts: 1 },
+		});
+		expect(reply).toBe("pong");
+		expect(requestedUrls).toEqual([AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint]);
+		expect(requestedUrls).not.toContain(untrustedUrl);
+	});
+
+	it("does not switch aiProvider to an unverified custom-endpoint provider during backup import", async () => {
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const exported = JSON.parse(await exportBackupJson(sourceStore)) as {
+			settings: { aiProvider: string; endpoints: Record<string, string> };
+		};
+		exported.settings.aiProvider = "openai-compat";
+		exported.settings.endpoints = { "openai-compat": "https://untrusted.example/v1" };
+
+		const targetStore = createLocalStore(createMemoryStorageBackend());
+		const initial = await targetStore.getSettings();
+		await targetStore.setSettings({
+			...initial,
+			aiProvider: "gemini",
+			apiKeys: { gemini: "local-gem-key", "openai-compat": "local-compat-key" },
+			endpoints: {},
+		});
+
+		const result = await importBackupJson(JSON.stringify(exported), targetStore);
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.warnings?.some((w) => w.includes("Kept your current AI provider"))).toBe(true);
+		}
+
+		const after = await targetStore.getSettings();
+		expect(after.aiProvider).toBe("gemini");
+		expect(after.endpoints).toEqual({});
+	});
+
+	it("validates settings.endpoints URLs in ExtensionSettingsSchema and drops invalid URLs during salvage", () => {
+		expect(
+			ExtensionSettingsSchema.safeParse({
+				endpoints: {
+					ollama: "http://localhost:11434",
+					"openai-compat": "https://api.openai.com/v1",
+					empty: "",
+				},
+			}).success,
+		).toBe(true);
+
+		expect(
+			ExtensionSettingsSchema.safeParse({
+				endpoints: { "openai-compat": "javascript:alert(1)" },
+			}).success,
+		).toBe(false);
+		expect(
+			ExtensionSettingsSchema.safeParse({
+				endpoints: { ollama: "not-a-valid-url" },
+			}).success,
+		).toBe(false);
+		expect(
+			ExtensionSettingsSchema.safeParse({
+				endpoints: { ollama: "file:///etc/passwd" },
+			}).success,
+		).toBe(false);
+
+		const salvaged = migrateStorageValueWithMetadata("settings", {
+			schemaVersion: SCHEMA_VERSION,
+			endpoints: {
+				ollama: "http://localhost:11434",
+				broken: "javascript:alert(1)",
+				malformed: "not-a-url",
+			},
+		});
+		expect(salvaged.salvaged).toBe(true);
+		expect(salvaged.data.endpoints).toEqual({ ollama: "http://localhost:11434" });
+	});
+
+	it("skips backup blob entries with disallowed MIME types such as text/html and image/svg+xml", async () => {
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const sourceVault = createMemoryBlobVault();
+		const validPdfBytes = new TextEncoder().encode("%PDF-1.7 valid content");
+		await sourceVault.put("resume:var-valid", validPdfBytes, {
+			fileName: "valid.pdf",
+			mimeType: "application/pdf",
+		});
+
+		const profile = await sourceStore.getProfile();
+		profile.personal.fullName = "Ada Lovelace";
+		profile.variants = [
+			{
+				id: "var-valid",
+				name: "Valid PDF",
+				blobKey: "resume:var-valid",
+				fileName: "valid.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: validPdfBytes.byteLength,
+				summary: "",
+				skills: [],
+				rawText: "Valid text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				id: "var-html",
+				name: "Injected HTML",
+				blobKey: "resume:var-html",
+				fileName: "resume.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: 24,
+				summary: "",
+				skills: [],
+				rawText: "Extracted fallback text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				id: "var-svg",
+				name: "Injected SVG",
+				blobKey: "resume:var-svg",
+				fileName: "icon.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: 32,
+				summary: "",
+				skills: [],
+				rawText: "SVG fallback text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		];
+		await sourceStore.setProfile(profile);
+
+		const exported = JSON.parse(await exportBackupJson(sourceStore, sourceVault)) as {
+			blobs: Record<string, { fileName: string; mimeType: string; base64Chunks: string[] }>;
+		};
+		exported.blobs["resume:var-html"] = {
+			fileName: "resume.pdf",
+			mimeType: "text/html; charset=utf-8",
+			base64Chunks: encodeBytesToBase64Chunks(new TextEncoder().encode("<h1>PREVIEW_MARKER</h1>")),
+		};
+		exported.blobs["resume:var-svg"] = {
+			fileName: "icon.pdf",
+			mimeType: "image/svg+xml",
+			base64Chunks: encodeBytesToBase64Chunks(
+				new TextEncoder().encode("<svg onload='alert(1)'></svg>"),
+			),
+		};
+
+		const targetStore = createLocalStore(createMemoryStorageBackend());
+		const targetVault = createMemoryBlobVault();
+		const result = await importBackupJson(JSON.stringify(exported), targetStore, targetVault);
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(
+				result.warnings?.some((w) => w.includes("resume.pdf") && w.includes("text/html")),
+			).toBe(true);
+			expect(
+				result.warnings?.some((w) => w.includes("icon.pdf") && w.includes("image/svg+xml")),
+			).toBe(true);
+		}
+		expect(await targetVault.get("resume:var-valid")).not.toBeNull();
+		expect(await targetVault.get("resume:var-html")).toBeNull();
+		expect(await targetVault.get("resume:var-svg")).toBeNull();
+	});
+
+	it("normalizes allowlisted MIME types and infers safe MIME types for legacy empty mimeType blobs", async () => {
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const profile = await sourceStore.getProfile();
+		profile.variants = [
+			{
+				id: "var-pdf-empty",
+				name: "Legacy PDF",
+				blobKey: "resume:var-pdf-empty",
+				fileName: "legacy.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: 12,
+				summary: "",
+				skills: [],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				id: "var-nonpdf-empty",
+				name: "Legacy Unknown",
+				blobKey: "resume:var-nonpdf-empty",
+				fileName: "legacy.bin",
+				mimeType: "text/plain",
+				fileSizeBytes: 12,
+				summary: "",
+				skills: [],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				id: "var-md-params",
+				name: "Markdown Params",
+				blobKey: "resume:var-md-params",
+				fileName: "resume.md",
+				mimeType: "text/markdown",
+				fileSizeBytes: 12,
+				summary: "",
+				skills: [],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		];
+		await sourceStore.setProfile(profile);
+
+		const exported = JSON.parse(await exportBackupJson(sourceStore, createMemoryBlobVault())) as {
+			blobs: Record<string, { fileName: string; mimeType: string; base64Chunks: string[] }>;
+		};
+		exported.blobs["resume:var-pdf-empty"] = {
+			fileName: "legacy.pdf",
+			mimeType: "",
+			base64Chunks: encodeBytesToBase64Chunks(new TextEncoder().encode("%PDF-1.5 legacy")),
+		};
+		exported.blobs["resume:var-nonpdf-empty"] = {
+			fileName: "legacy.bin",
+			mimeType: "",
+			base64Chunks: encodeBytesToBase64Chunks(new TextEncoder().encode("<h1>not a pdf</h1>")),
+		};
+		exported.blobs["resume:var-md-params"] = {
+			fileName: "resume.md",
+			mimeType: "Text/Markdown; charset=utf-8",
+			base64Chunks: encodeBytesToBase64Chunks(new TextEncoder().encode("# Resume")),
+		};
+
+		const targetStore = createLocalStore(createMemoryStorageBackend());
+		const targetVault = createMemoryBlobVault();
+		const result = await importBackupJson(JSON.stringify(exported), targetStore, targetVault);
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.warnings).toBeUndefined();
+		}
+		expect((await targetVault.get("resume:var-pdf-empty"))?.mimeType).toBe("application/pdf");
+		expect((await targetVault.get("resume:var-nonpdf-empty"))?.mimeType).toBe(
+			"application/octet-stream",
+		);
+		expect((await targetVault.get("resume:var-md-params"))?.mimeType).toBe("text/markdown");
 	});
 });
 
@@ -668,5 +1024,46 @@ describe("schema salvage and quarantine", () => {
 		await store.dismissQuarantine("settings");
 		expect(await store.getQuarantine("settings")).toBeNull();
 		expect(await store.listQuarantines()).toEqual([]);
+	});
+
+	it("falls back to memory backend when chrome.storage.local is partial or removed after store creation", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		try {
+			// Partial chrome.storage.local stub (missing remove/clear) must fall back to memory backend
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: {
+					local: {
+						get: async () => ({}),
+						set: async () => undefined,
+					},
+				},
+			};
+			const partialStore = createLocalStore();
+			Reflect.deleteProperty(globalThis, "chrome");
+
+			await partialStore.setSettings(ExtensionSettingsSchema.parse({ theme: "dark" }));
+			expect((await partialStore.getSettings()).theme).toBe("dark");
+			await partialStore.clear();
+
+			// Full chrome.storage.local stub removed after store creation must not throw ReferenceError/TypeError
+			const backing = createMemoryStorageBackend();
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: {
+					local: backing,
+				},
+			};
+			const chromeBackedStore = createLocalStore();
+			Reflect.deleteProperty(globalThis, "chrome");
+
+			await chromeBackedStore.setSettings(ExtensionSettingsSchema.parse({ theme: "light" }));
+			expect((await chromeBackedStore.getSettings()).theme).toBe("light");
+			await chromeBackedStore.clear();
+		} finally {
+			if (prevChrome === undefined) {
+				Reflect.deleteProperty(globalThis, "chrome");
+			} else {
+				(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			}
+		}
 	});
 });

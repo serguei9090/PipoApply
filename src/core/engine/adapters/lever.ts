@@ -1,5 +1,14 @@
-import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
-import { getDefaultCanonicalAliases } from "./adapterUtils";
+import { parseAtsUrl } from "../../ats";
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
+	getDefaultCanonicalAliases,
+	matchesAtsPlatform,
+	validateCanonicalKeyForField,
+} from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -31,27 +40,27 @@ const LEVER_NAME_MAP: Record<string, CanonicalFieldKey> = {
 	"eeo[veteran]": "veteranStatus",
 };
 
+const LEVER_DOM_SELECTOR =
+	'form.application-form[action*="lever"], .posting-headline, [data-qa="application-form"]';
+
 export const leverAdapter: AtsAdapter = {
 	platform: "lever",
 
-	matches(url: string, doc: Document): boolean {
-		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(
-			doc.querySelector(
-				'form.application-form[action*="lever"], .posting-headline, [data-qa="application-form"]',
-			),
-		);
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
+		return matchesAtsPlatform(this.platform, LEVER_DOM_SELECTOR, url, doc, scanContext);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const urlCompany = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 
 		const role =
-			doc.querySelector(".posting-headline h2, h1")?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(ctx.roots, ".posting-headline h2, h1")?.textContent?.trim() ||
+			fallback.role;
 		const company =
-			doc.querySelector(".main-header-logo img")?.getAttribute("alt")?.trim() ||
+			querySelectorInRoots(ctx.roots, ".main-header-logo img")?.getAttribute("alt")?.trim() ||
 			urlCompany ||
 			fallback.company;
 
@@ -59,8 +68,12 @@ export const leverAdapter: AtsAdapter = {
 			extractJobDescriptionBySelectors(doc, LEVER_JD_MULTI_SELECTORS, {
 				minLength: 30,
 				combineMultiple: true,
+				scanContext: ctx,
 			}) ||
-			extractJobDescriptionBySelectors(doc, LEVER_JD_SINGLE_SELECTORS, { minLength: 30 }) ||
+			extractJobDescriptionBySelectors(doc, LEVER_JD_SINGLE_SELECTORS, {
+				minLength: 30,
+				scanContext: ctx,
+			}) ||
 			fallback.jobDescription;
 
 		return {
@@ -72,7 +85,10 @@ export const leverAdapter: AtsAdapter = {
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		const mapped = LEVER_NAME_MAP[field.name.toLowerCase()];
+		const mapped = validateCanonicalKeyForField(
+			LEVER_NAME_MAP[field.name.toLowerCase()] ?? null,
+			field,
+		);
 		if (mapped) return mapped;
 
 		return resolveGenericCanonicalKey(field);

@@ -25,6 +25,7 @@ Repository reference documentation directory holding PipoApply's UI design syste
 Verify that relative Markdown links resolve and that repository checks remain green:
 
 ```bash
+bun run check:docs
 bun run lint
 bun test
 bun run build:extension

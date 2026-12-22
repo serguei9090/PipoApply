@@ -6,5 +6,9 @@ pre-commit:
     biome-check:
       run: bunx biome check --staged --no-errors-on-unmatched
     typecheck:
-      glob: "*.{ts,tsx}"
+      glob:
+        - "*.{ts,tsx,json}"
+        - "bun.lock"
       run: bun run lint
+    docs-check:
+      run: bun run check:docs

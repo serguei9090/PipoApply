@@ -3,7 +3,7 @@ import {
 	collectOpenShadowRoots,
 	queryDeepSelector,
 	queryDeepSelectorAll,
-	queryNamedRadios,
+	queryNamedRadiosForElement,
 } from "./domUtils";
 
 export const FIELD_HIGHLIGHT_STYLE_ID = "pipoapply-field-highlights";
@@ -197,7 +197,11 @@ export function clearFieldHighlightForElement(el: EventTarget | null): void {
 		(node as HTMLInputElement).name &&
 		node.ownerDocument
 	) {
-		for (const radio of queryNamedRadios(node.ownerDocument, (node as HTMLInputElement).name)) {
+		for (const radio of queryNamedRadiosForElement(
+			node,
+			(node as HTMLInputElement).name,
+			node.ownerDocument,
+		)) {
 			radio.removeAttribute(FIELD_HIGHLIGHT_ATTR);
 		}
 	}

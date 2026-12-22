@@ -30,8 +30,24 @@ export interface ProfileStrengthResult {
 	sections: ProfileStrengthSection[];
 }
 
+const US_COUNTRY_NAMES = new Set(["us", "usa", "united states", "united states of america"]);
+
 function hasText(value: string | undefined | null): boolean {
 	return typeof value === "string" && value.trim().length > 0;
+}
+
+export function isUsCountry(country: string | null | undefined): boolean {
+	if (!hasText(country)) return false;
+	const normalized = (country as string)
+		.trim()
+		.toLowerCase()
+		.replace(/\./g, "")
+		.replace(/\s+/g, " ");
+	return US_COUNTRY_NAMES.has(normalized);
+}
+
+export function isNonUsCountry(country: string | null | undefined): boolean {
+	return hasText(country) && !isUsCountry(country);
 }
 
 export function calculateProfileStrength(profile: CandidateProfile): ProfileStrengthResult {
@@ -49,6 +65,7 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 	if (!hasCountry) contactMissing.push("Country");
 	const contactComplete = contactMissing.length === 0;
 
+	const workAuthRequired = !hasCountry || isUsCountry(personal.country);
 	const workAuthMissing: string[] = [];
 	if (workAuthorization.authorizedInUS === null) workAuthMissing.push("US work authorization");
 	if (workAuthorization.requiresSponsorship === null) workAuthMissing.push("Visa sponsorship");
@@ -95,14 +112,14 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 			label: "Work Authorization",
 			weight: 25,
 			complete: workAuthComplete,
-			requiredForFill: true,
+			requiredForFill: workAuthRequired,
 			missingItems: workAuthMissing,
 			targetSection: defaultCoreTarget,
 			actionLabel: profile.onboardingCompleted ? "Confirm Auth" : "Complete Setup",
 		},
 		{
 			id: "resume",
-			label: "Resume PDF",
+			label: "Resume",
 			weight: 20,
 			complete: hasResume,
 			requiredForFill: false,
@@ -139,7 +156,7 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 	if (!contactComplete) {
 		missingCoreReasons.push(`Missing contact info: ${contactMissing.join(", ")}`);
 	}
-	if (!workAuthComplete) {
+	if (workAuthRequired && !workAuthComplete) {
 		missingCoreReasons.push(`Confirm work authorization: ${workAuthMissing.join(", ")}`);
 	}
 
@@ -147,7 +164,7 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 		score,
 		completedCount,
 		totalCount: sections.length,
-		canFillPage: contactComplete && workAuthComplete,
+		canFillPage: contactComplete && (!workAuthRequired || workAuthComplete),
 		missingCoreReasons,
 		sections,
 	};

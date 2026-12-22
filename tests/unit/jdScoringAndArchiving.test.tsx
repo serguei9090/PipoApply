@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { getMatchBadgeVariant } from "../../src/components/common";
 import {
 	MAX_JOB_DESCRIPTION_CHARS,
 	distillDom,
@@ -213,6 +214,18 @@ describe("Deterministic local keyword scorer", () => {
 		expect(getMatchScoreBand(70)).toBe("low");
 		expect(getMatchScoreBand(0)).toBe("low");
 		expect(getMatchScoreBand(null)).toBe("unavailable");
+	});
+
+	it("maps match score boundaries and non-finite/nullish values to canonical BadgeVariant values", () => {
+		expect(getMatchBadgeVariant(100)).toBe("success");
+		expect(getMatchBadgeVariant(80)).toBe("success");
+		expect(getMatchBadgeVariant(79)).toBe("warning");
+		expect(getMatchBadgeVariant(71)).toBe("warning");
+		expect(getMatchBadgeVariant(70)).toBe("danger");
+		expect(getMatchBadgeVariant(0)).toBe("danger");
+		expect(getMatchBadgeVariant(null)).toBe("neutral");
+		expect(getMatchBadgeVariant(undefined)).toBe("neutral");
+		expect(getMatchBadgeVariant(Number.NaN)).toBe("neutral");
 	});
 
 	it("extracts special-token skills and multi-word phrases deterministically", () => {
@@ -671,6 +684,7 @@ describe("SidePanelApp match scoring, Save JD, and Ask Pipo jobDescriptionSnippe
 	});
 
 	it("sends jobDescriptionSnippet in ASK_AI_DRAFT from SidePanelApp", async () => {
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ aiProvider: "ollama" });
 		await mountSidePanel();
 
 		const askPipoBtn = findButtonByText(container, "Ask Pipo");

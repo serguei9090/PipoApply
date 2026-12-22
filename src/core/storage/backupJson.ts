@@ -17,6 +17,36 @@ import {
 } from "./blobVault";
 import { type LocalStore, localStore, migrateStorageValue } from "./localStore";
 
+export const SAFE_DOCUMENT_MIME_TYPES = new Set<string>([
+	"application/pdf",
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	"text/markdown",
+	"text/plain",
+]);
+
+const PDF_MAGIC_HEADER = [0x25, 0x50, 0x44, 0x46, 0x2d] as const; // "%PDF-"
+
+export function normalizeSafeDocumentMimeType(mimeType: string): string | null {
+	const baseMime = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+	if (!baseMime || !SAFE_DOCUMENT_MIME_TYPES.has(baseMime)) {
+		return null;
+	}
+	return baseMime;
+}
+
+export function hasPdfMagicHeader(data: ArrayBuffer | Uint8Array): boolean {
+	const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+	if (bytes.byteLength < PDF_MAGIC_HEADER.length) {
+		return false;
+	}
+	for (let i = 0; i < PDF_MAGIC_HEADER.length; i++) {
+		if (bytes[i] !== PDF_MAGIC_HEADER[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
 export const BackupBlobEntrySchema = z.object({
 	fileName: z.string(),
 	mimeType: z.string(),
@@ -53,11 +83,23 @@ export interface BackupParseFailure {
 
 export type BackupParseResult = BackupParseSuccess | BackupParseFailure;
 
+const CUSTOM_ENDPOINT_PROVIDERS = new Set<ExtensionSettings["aiProvider"]>([
+	"openai-compat",
+	"ollama",
+]);
+
 function stripSecretsFromSettings(settings: ExtensionSettings): ExtensionSettings {
 	return {
 		...settings,
 		apiKeys: {},
+		endpoints: {},
 	};
+}
+
+function getConfiguredEndpointProviders(endpoints: Record<string, string>): string[] {
+	return Object.entries(endpoints)
+		.filter(([, value]) => value.trim().length > 0)
+		.map(([provider]) => provider);
 }
 
 function stripSecretsFromAggregatorConfig(config: AggregatorConfig): AggregatorConfig {
@@ -179,12 +221,21 @@ export function parseBackupJson(rawJson: string): BackupParseResult {
 		};
 	}
 
+	const ignoredEndpointProviders = getConfiguredEndpointProviders(result.data.settings.endpoints);
+	const parseWarnings: string[] = [];
+	if (ignoredEndpointProviders.length > 0) {
+		parseWarnings.push(
+			`Ignored custom AI endpoint ${ignoredEndpointProviders.length === 1 ? "override" : "overrides"} in backup (${ignoredEndpointProviders.join(", ")}) to protect your local configuration.`,
+		);
+	}
+
 	return {
 		ok: true,
 		data: {
 			...result.data,
 			settings: stripSecretsFromSettings(result.data.settings),
 		},
+		...(parseWarnings.length > 0 ? { warnings: parseWarnings } : {}),
 	};
 }
 
@@ -202,10 +253,25 @@ export async function importBackupJson(
 		store.getSettings(),
 		store.getAggregatorConfig(),
 	]);
+
+	const warnings: string[] = [...(parsed.warnings ?? [])];
+	let resolvedAiProvider = parsed.data.settings.aiProvider;
+	if (
+		CUSTOM_ENDPOINT_PROVIDERS.has(resolvedAiProvider) &&
+		existingSettings.aiProvider !== resolvedAiProvider
+	) {
+		warnings.push(
+			`Kept your current AI provider ("${existingSettings.aiProvider}") instead of switching to "${resolvedAiProvider}". Configure custom endpoints manually in AI Providers settings.`,
+		);
+		resolvedAiProvider = existingSettings.aiProvider;
+	}
+
 	const mergedSettings: ExtensionSettings = {
 		...parsed.data.settings,
-		// Never overwrite local API keys from a portable backup file
+		aiProvider: resolvedAiProvider,
+		// Never overwrite local API keys or endpoints from a portable backup file
 		apiKeys: existingSettings.apiKeys,
+		endpoints: existingSettings.endpoints,
 	};
 
 	const writes: Promise<void>[] = [
@@ -224,7 +290,6 @@ export async function importBackupJson(
 	}
 	await Promise.all(writes);
 
-	const warnings: string[] = [];
 	const restoredKeys = new Set<string>();
 	const failedKeys = new Set<string>();
 	const embeddedBlobs = parsed.data.blobs ?? {};
@@ -232,9 +297,23 @@ export async function importBackupJson(
 	for (const [key, entry] of Object.entries(embeddedBlobs)) {
 		try {
 			const bytes = decodeBase64ChunksToBytes(entry.base64Chunks);
+			const rawMime = entry.mimeType.trim();
+			let resolvedMime: string | null;
+			if (rawMime === "") {
+				resolvedMime = hasPdfMagicHeader(bytes) ? "application/pdf" : "application/octet-stream";
+			} else {
+				resolvedMime = normalizeSafeDocumentMimeType(rawMime);
+			}
+			if (!resolvedMime) {
+				failedKeys.add(key);
+				warnings.push(
+					`Skipped file "${entry.fileName || key}" (unsupported MIME type "${rawMime}").`,
+				);
+				continue;
+			}
 			await vault.put(key, bytes, {
 				fileName: entry.fileName,
-				mimeType: entry.mimeType,
+				mimeType: resolvedMime,
 			});
 			restoredKeys.add(key);
 		} catch (err) {

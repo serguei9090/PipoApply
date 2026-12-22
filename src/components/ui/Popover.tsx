@@ -1,0 +1,79 @@
+import { type ReactNode, type Ref, useEffect, useId, useRef } from "react";
+
+export type PopoverAlign = "start" | "end";
+
+export interface PopoverTriggerProps {
+	ref: Ref<HTMLButtonElement>;
+	"aria-expanded": boolean;
+	"aria-controls": string;
+	onClick: () => void;
+}
+
+export interface PopoverProps {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	trigger: (props: PopoverTriggerProps) => ReactNode;
+	children: ReactNode;
+	align?: PopoverAlign;
+	className?: string;
+	panelClassName?: string;
+}
+
+export function Popover({
+	open,
+	onOpenChange,
+	trigger,
+	children,
+	align = "end",
+	className = "",
+	panelClassName = "",
+}: PopoverProps) {
+	const panelId = useId();
+	const containerRef = useRef<HTMLDivElement>(null);
+	const triggerRef = useRef<HTMLButtonElement>(null);
+	const onOpenChangeRef = useRef(onOpenChange);
+	onOpenChangeRef.current = onOpenChange;
+
+	useEffect(() => {
+		if (!open) return;
+
+		const handleMouseDown = (event: MouseEvent) => {
+			if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+				onOpenChangeRef.current(false);
+			}
+		};
+
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "Escape" || event.defaultPrevented) return;
+			event.preventDefault();
+			onOpenChangeRef.current(false);
+			triggerRef.current?.focus();
+		};
+
+		document.addEventListener("mousedown", handleMouseDown);
+		document.addEventListener("keydown", handleKeyDown);
+		return () => {
+			document.removeEventListener("mousedown", handleMouseDown);
+			document.removeEventListener("keydown", handleKeyDown);
+		};
+	}, [open]);
+
+	return (
+		<div ref={containerRef} className={`relative inline-flex ${className}`.trim()}>
+			{trigger({
+				ref: triggerRef,
+				"aria-expanded": open,
+				"aria-controls": panelId,
+				onClick: () => onOpenChangeRef.current(!open),
+			})}
+			{open ? (
+				<div
+					id={panelId}
+					className={`absolute ${align === "start" ? "left-0" : "right-0"} top-full z-20 mt-1.5 rounded-[var(--radius-lg)] border border-border-strong bg-surface p-3 shadow-[var(--shadow-md)] ${panelClassName}`.trim()}
+				>
+					{children}
+				</div>
+			) : null}
+		</div>
+	);
+}

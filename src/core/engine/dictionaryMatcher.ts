@@ -5,6 +5,7 @@ import type {
 	FieldKind,
 	MatchTier,
 } from "../schema";
+import { validateCanonicalKeyForField } from "./adapters/adapterUtils";
 import { type AtsAdapter, CANONICAL_ALIASES } from "./adapters/types";
 import { normalizeLabel } from "./domDistiller";
 
@@ -246,6 +247,7 @@ export function matchDictionaryEntryWithIndex(
 	field: DetectedField,
 	index: DictionaryIndex,
 	adapter?: AtsAdapter,
+	element?: Element | null,
 ): DictionaryMatchResult | null {
 	if (index.size === 0 || field.kind === "file") return null;
 
@@ -264,7 +266,10 @@ export function matchDictionaryEntryWithIndex(
 
 	// Tier 2: Adapter canonical alias match
 	if (adapter) {
-		const canonicalKey = adapter.resolveCanonicalKey(field);
+		const canonicalKey = validateCanonicalKeyForField(
+			adapter.resolveCanonicalKey(field, element),
+			field,
+		);
 		if (canonicalKey) {
 			const rawAliases =
 				adapter.getCanonicalAliases?.(canonicalKey) ?? CANONICAL_ALIASES[canonicalKey] ?? [];
@@ -359,7 +364,8 @@ export function matchDictionaryEntry(
 	field: DetectedField,
 	entries: readonly DictionaryEntry[],
 	adapter?: AtsAdapter,
+	element?: Element | null,
 ): DictionaryMatchResult | null {
 	if (entries.length === 0 || field.kind === "file") return null;
-	return matchDictionaryEntryWithIndex(field, createDictionaryIndex(entries), adapter);
+	return matchDictionaryEntryWithIndex(field, createDictionaryIndex(entries), adapter, element);
 }

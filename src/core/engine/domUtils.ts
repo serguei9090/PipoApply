@@ -10,6 +10,19 @@ export const YESNO_GROUP_SELECTOR = '.ashby-application-form-input-yesno, [class
 export const SHADOW_SELECTOR_DELIMITER = " >>> ";
 export const MAX_SHADOW_DOM_DEPTH = 8;
 
+export interface DeepDomScanContext {
+	readonly roots: readonly ParentNode[];
+}
+
+export function createDeepDomScanContext(
+	root: ParentNode,
+	maxDepth = MAX_SHADOW_DOM_DEPTH,
+): DeepDomScanContext {
+	return {
+		roots: [root, ...collectOpenShadowRoots(root, maxDepth)],
+	};
+}
+
 export function getWindow(node: Node): Window & typeof globalThis {
 	return ((node as Document).defaultView ??
 		node.ownerDocument?.defaultView ??
@@ -187,6 +200,69 @@ function resolvePiercingSelectorFirst<T extends Element = Element>(
 }
 
 /**
+ * Queries the first element matching `selector` across a pre-collected list of roots
+ * (for example `[root, ...collectOpenShadowRoots(root)]`) without re-walking
+ * the DOM for open ShadowRoots.
+ */
+export function querySelectorInRoots<T extends Element = Element>(
+	roots: readonly ParentNode[],
+	selector: string,
+): T | null {
+	const trimmed = selector.trim();
+	if (!trimmed) return null;
+
+	const visitedRoots = new Set<ParentNode>();
+	for (const currentRoot of roots) {
+		if (visitedRoots.has(currentRoot)) continue;
+		visitedRoots.add(currentRoot);
+
+		try {
+			const match = currentRoot.querySelector<T>(trimmed);
+			if (match) return match;
+		} catch {
+			// Skip roots where selector matching fails
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Queries all elements matching `selector` across a pre-collected list of roots
+ * (for example `[root, ...collectOpenShadowRoots(root)]`) without re-walking
+ * the DOM for open ShadowRoots.
+ */
+export function querySelectorAllInRoots<T extends Element = Element>(
+	roots: readonly ParentNode[],
+	selector: string,
+): T[] {
+	const trimmed = selector.trim();
+	if (!trimmed) return [];
+
+	const results: T[] = [];
+	const seen = new Set<Element>();
+	const visitedRoots = new Set<ParentNode>();
+
+	for (const currentRoot of roots) {
+		if (visitedRoots.has(currentRoot)) continue;
+		visitedRoots.add(currentRoot);
+
+		try {
+			for (const match of Array.from(currentRoot.querySelectorAll<T>(trimmed))) {
+				if (!seen.has(match)) {
+					seen.add(match);
+					results.push(match);
+				}
+			}
+		} catch {
+			// Skip roots where selector matching fails
+		}
+	}
+
+	return results;
+}
+
+/**
  * Queries all elements matching `selector` across light DOM and open Shadow DOM trees
  * (bounded by `maxDepth`), or resolves a `>>>`-delimited shadow-piercing selector.
  */
@@ -277,16 +353,35 @@ export function queryDeepSelector<T extends Element = Element>(
 	return null;
 }
 
-function buildLocalUniqueSelector(el: Element, root: Document | ShadowRoot): string {
+export interface SelectorUniquenessIndex {
+	readonly idCounts: ReadonlyMap<string, number>;
+	readonly tagNameCounts: ReadonlyMap<string, number>;
+	readonly testIdCounts: ReadonlyMap<string, number>;
+	readonly qaCounts: ReadonlyMap<string, number>;
+}
+
+function buildLocalUniqueSelector(
+	el: Element,
+	root: Document | ShadowRoot,
+	docIndex?: SelectorUniquenessIndex,
+): string {
+	const activeIndex = docIndex && !isShadowRootNode(root) ? docIndex : undefined;
+
 	const id = el.getAttribute("id");
 	if (id) {
 		const candidate = `#${escapeCssIdent(id)}`;
-		try {
-			if (root.querySelectorAll(candidate).length === 1) {
+		if (activeIndex) {
+			if (activeIndex.idCounts.get(id) === 1) {
 				return candidate;
 			}
-		} catch {
-			// Fall through
+		} else {
+			try {
+				if (root.querySelectorAll(candidate).length === 1) {
+					return candidate;
+				}
+			} catch {
+				// Fall through
+			}
 		}
 	}
 
@@ -294,12 +389,18 @@ function buildLocalUniqueSelector(el: Element, root: Document | ShadowRoot): str
 	const tag = el.tagName.toLowerCase();
 	if (name) {
 		const candidate = `${tag}[name="${name.replace(/"/g, '\\"')}"]`;
-		try {
-			if (root.querySelectorAll(candidate).length === 1) {
+		if (activeIndex) {
+			if (activeIndex.tagNameCounts.get(`${tag}\0${name}`) === 1) {
 				return candidate;
 			}
-		} catch {
-			// Fall through
+		} else {
+			try {
+				if (root.querySelectorAll(candidate).length === 1) {
+					return candidate;
+				}
+			} catch {
+				// Fall through
+			}
 		}
 	}
 
@@ -307,12 +408,22 @@ function buildLocalUniqueSelector(el: Element, root: Document | ShadowRoot): str
 	if (testId) {
 		const attr = el.hasAttribute("data-testid") ? "data-testid" : "data-qa";
 		const candidate = `[${attr}="${testId.replace(/"/g, '\\"')}"]`;
-		try {
-			if (root.querySelectorAll(candidate).length === 1) {
+		if (activeIndex) {
+			const count =
+				attr === "data-testid"
+					? activeIndex.testIdCounts.get(testId)
+					: activeIndex.qaCounts.get(testId);
+			if (count === 1) {
 				return candidate;
 			}
-		} catch {
-			// Fall through
+		} else {
+			try {
+				if (root.querySelectorAll(candidate).length === 1) {
+					return candidate;
+				}
+			} catch {
+				// Fall through
+			}
 		}
 	}
 
@@ -361,6 +472,7 @@ export function buildDeepSelector(
 	el: Element,
 	doc: Document,
 	maxDepth = MAX_SHADOW_DOM_DEPTH,
+	docIndex?: SelectorUniquenessIndex,
 ): string {
 	const segments: string[] = [];
 	let current: Element | null = el;
@@ -373,7 +485,7 @@ export function buildDeepSelector(
 			current = rootNode.host ?? null;
 			depth += 1;
 		} else {
-			segments.unshift(buildLocalUniqueSelector(current, doc));
+			segments.unshift(buildLocalUniqueSelector(current, doc, docIndex));
 			break;
 		}
 	}
@@ -424,6 +536,58 @@ export function findLabelForInRoot(el: Element, id: string, doc: Document): Elem
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Returns the owning tree root (`ShadowRoot` or `Document`) for `el`,
+ * falling back to `fallbackDoc` or `el.ownerDocument`.
+ */
+export function getTreeRoot(el: Element, fallbackDoc?: Document | null): ParentNode {
+	if (typeof el.getRootNode === "function") {
+		const root = el.getRootNode();
+		if (root && (root.nodeType === 9 || isShadowRootNode(root))) {
+			return root as Document | ShadowRoot;
+		}
+	}
+	return fallbackDoc ?? el.ownerDocument ?? el;
+}
+
+/**
+ * Queries named radio inputs strictly within a single tree root (`Document` or `ShadowRoot`),
+ * without crossing into nested shadow roots.
+ */
+export function queryNamedRadiosInRoot(root: ParentNode, name: string): HTMLInputElement[] {
+	if (!name) return [];
+	const escaped = escapeCssIdent(name);
+	try {
+		const direct = Array.from(
+			root.querySelectorAll<HTMLInputElement>(`input[type="radio"][name="${escaped}"]`),
+		);
+		if (direct.length > 0) {
+			return direct;
+		}
+	} catch {
+		// Fall back to unfiltered query below
+	}
+	try {
+		return Array.from(root.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter(
+			(radio) => radio.name === name,
+		);
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Queries named radio inputs within `el`'s owning tree root (`ShadowRoot` or `Document`).
+ */
+export function queryNamedRadiosForElement(
+	el: Element,
+	name: string,
+	fallbackDoc?: Document | null,
+): HTMLInputElement[] {
+	if (!name) return [];
+	return queryNamedRadiosInRoot(getTreeRoot(el, fallbackDoc), name);
 }
 
 export function queryNamedRadios(doc: Document, name: string): HTMLInputElement[] {
@@ -596,4 +760,147 @@ export function isElementVisible(el: Element, options: ElementVisibilityOptions 
 	}
 
 	return true;
+}
+
+export interface ClearScopedAttachmentChipOptions {
+	targetSectionRe: RegExp;
+	otherSectionRe?: RegExp;
+	skipIfMatchesFileName?: string;
+}
+
+export interface HasScopedAttachmentChipOptions {
+	targetSectionRe: RegExp;
+	otherSectionRe?: RegExp;
+	fileName: string;
+}
+
+const ATTACHMENT_FILENAME_RE = /\.(pdf|docx?|txt|rtf)$/i;
+const EXCLUDED_ATTACHMENT_BUTTON_RE = /attach|upload|google drive|dropbox|enter manually|choose/i;
+const REMOVE_ATTACHMENT_INDICATOR_RE = /remove|delete|clear|close/i;
+
+function isExplicitAttachmentRemoveButton(btn: Element): boolean {
+	const ariaLabel = (btn.getAttribute("aria-label") ?? "").trim().toLowerCase();
+	const title = (btn.getAttribute("title") ?? "").trim().toLowerCase();
+	const text = (btn.textContent ?? "").trim().toLowerCase();
+	const visibleAndAccessible = `${ariaLabel} ${title} ${text}`.trim();
+
+	if (EXCLUDED_ATTACHMENT_BUTTON_RE.test(visibleAndAccessible)) {
+		return false;
+	}
+
+	if (text === "×" || text === "x" || text === "✕" || text === "✖") {
+		return true;
+	}
+
+	const testId = (btn.getAttribute("data-testid") ?? "").trim().toLowerCase();
+	const className = (btn.getAttribute("class") ?? "").trim().toLowerCase();
+
+	return (
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(ariaLabel) ||
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(title) ||
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(text) ||
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(testId) ||
+		REMOVE_ATTACHMENT_INDICATOR_RE.test(className)
+	);
+}
+
+/**
+ * Checks whether an attached filename chip matching `fileName` exists inside the
+ * target section (and outside `otherSectionRe`), traversing open Shadow DOM roots.
+ */
+export function hasScopedAttachmentChip(
+	root: ParentNode,
+	options: HasScopedAttachmentChipOptions,
+): boolean {
+	const { targetSectionRe, otherSectionRe, fileName } = options;
+	const targetName = fileName.trim().toLowerCase();
+	if (!targetName) {
+		return false;
+	}
+
+	const candidates = queryDeepSelectorAll<HTMLElement>(root, "span, p, div, a, li");
+
+	for (const node of candidates) {
+		if (node.children.length > 2) continue;
+		const dataFileName = node.getAttribute("data-filename")?.trim() ?? "";
+		const ownText = (node.textContent ?? "").trim();
+		const chipText =
+			dataFileName && ATTACHMENT_FILENAME_RE.test(dataFileName) ? dataFileName : ownText;
+		if (!chipText || chipText.length > 140) continue;
+		if (!ATTACHMENT_FILENAME_RE.test(chipText)) continue;
+		if (!chipText.toLowerCase().includes(targetName)) continue;
+
+		let ancestor: Element | null = getParentOrHost(node);
+		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
+			const tag = ancestor.tagName?.toLowerCase();
+			if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
+				break;
+			}
+			const ctxText = (ancestor.textContent ?? "").toLowerCase();
+			if (otherSectionRe?.test(ctxText)) {
+				break;
+			}
+			if (targetSectionRe.test(ctxText)) {
+				return true;
+			}
+			ancestor = getParentOrHost(ancestor);
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Locates an attached filename chip in the target section (traversing open Shadow DOM
+ * roots) and clicks its explicit remove/delete/clear/close button.
+ *
+ * Returns `true` if a remove button was clicked, or `false` otherwise (including when
+ * `skipIfMatchesFileName` matches the already-attached filename in the target section).
+ */
+export function clearScopedAttachmentChip(
+	root: ParentNode,
+	options: ClearScopedAttachmentChipOptions,
+): boolean {
+	const { targetSectionRe, otherSectionRe, skipIfMatchesFileName } = options;
+	const targetName = skipIfMatchesFileName?.trim().toLowerCase() ?? "";
+	const candidates = queryDeepSelectorAll<HTMLElement>(root, "span, p, div, a, li");
+
+	for (const node of candidates) {
+		if (node.children.length > 2) continue;
+		const ownText = (node.textContent ?? "").trim();
+		if (!ownText || ownText.length > 140) continue;
+		if (!ATTACHMENT_FILENAME_RE.test(ownText)) continue;
+
+		let ancestor: Element | null = getParentOrHost(node);
+		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
+			const tag = ancestor.tagName?.toLowerCase();
+			if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
+				break;
+			}
+			const ctxText = (ancestor.textContent ?? "").toLowerCase();
+			if (otherSectionRe?.test(ctxText)) {
+				break;
+			}
+			if (targetSectionRe.test(ctxText)) {
+				if (targetName && ownText.toLowerCase().includes(targetName)) {
+					return false;
+				}
+				const ancestorShadow = getOpenShadowRoot(ancestor);
+				const buttons = [
+					...queryDeepSelectorAll<HTMLElement>(ancestor, 'button, [role="button"]'),
+					...(ancestorShadow
+						? queryDeepSelectorAll<HTMLElement>(ancestorShadow, 'button, [role="button"]')
+						: []),
+				];
+				const removeBtn = buttons.find(isExplicitAttachmentRemoveButton);
+				if (removeBtn) {
+					removeBtn.click();
+					return true;
+				}
+			}
+			ancestor = getParentOrHost(ancestor);
+		}
+	}
+
+	return false;
 }

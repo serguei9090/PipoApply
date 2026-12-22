@@ -20,7 +20,7 @@ import {
 } from "../../src/core/permissions/originRegistry";
 import { CandidateProfileSchema, ExtensionSettingsSchema } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
-import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
+import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { extractJobKey } from "../../src/features/history/utils/historyDedup";
 import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
@@ -220,7 +220,7 @@ describe("dynamicScripts", () => {
 	});
 });
 
-describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
+describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 	let happyWindow: Window;
 	let container: HTMLDivElement;
 	let root: Root | null = null;
@@ -320,8 +320,24 @@ describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
 		);
 		expect(revokeButtons.length).toBe(1);
 
+		// Clicking Revoke opens ConfirmDialog naming the exact origin without revoking yet
 		await act(async () => {
 			revokeButtons[0]?.click();
+		});
+		await flushMicrotasks();
+
+		const dialog = container.querySelector("dialog");
+		expect(dialog).not.toBeNull();
+		expect(dialog?.textContent ?? "").toContain("https://careers.acme.com/*");
+		expect(sentMessages.length).toBe(0);
+
+		const confirmBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Revoke Access",
+		);
+		expect(confirmBtn).toBeDefined();
+
+		await act(async () => {
+			confirmBtn?.click();
 		});
 		await flushMicrotasks();
 
@@ -332,7 +348,179 @@ describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
 		expect(container.textContent ?? "").toContain("No custom sites granted yet");
 	});
 
-	it("ProfileQuickCopyCard copies name, email, phone, and links on click", async () => {
+	it("AllowedSitesView keeps origin intact on Cancel and surfaces danger toast when remove returns false or throws", async () => {
+		const currentOrigins = ["https://careers.acme.com/*"];
+		let removeCalls = 0;
+		let removeMode: "false" | "throw" = "false";
+
+		(globalThis as Record<string, unknown>).chrome = {
+			permissions: {
+				getAll: async () => ({ origins: [...currentOrigins] }),
+				remove: async () => {
+					removeCalls += 1;
+					if (removeMode === "throw") {
+						throw new Error("Permission API unavailable");
+					}
+					return false;
+				},
+			},
+			runtime: {
+				sendMessage: async () => ({ ok: true }),
+			},
+		};
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<AllowedSitesView />);
+		});
+		await flushMicrotasks();
+
+		const getRevokeBtn = () =>
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Revoke",
+			);
+
+		// Cancel in ConfirmDialog does not call chrome.permissions.remove
+		await act(async () => {
+			getRevokeBtn()?.click();
+		});
+		expect(container.querySelector("dialog")).not.toBeNull();
+		const cancelBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Cancel",
+		);
+		await act(async () => {
+			cancelBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(removeCalls).toBe(0);
+		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
+
+		// Confirm when chrome.permissions.remove returns false -> danger toast, row intact
+		await act(async () => {
+			getRevokeBtn()?.click();
+		});
+		const confirmBtn1 = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Revoke Access",
+		);
+		await act(async () => {
+			confirmBtn1?.click();
+		});
+		await flushMicrotasks();
+
+		expect(removeCalls).toBe(1);
+		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
+		const alert1 = container.querySelector('[role="alert"]');
+		expect(alert1?.textContent ?? "").toContain("Could not revoke access");
+
+		// Confirm when chrome.permissions.remove throws -> danger toast, row intact
+		removeMode = "throw";
+		await act(async () => {
+			getRevokeBtn()?.click();
+		});
+		const confirmBtn2 = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Revoke Access",
+		);
+		await act(async () => {
+			confirmBtn2?.click();
+		});
+		await flushMicrotasks();
+
+		expect(removeCalls).toBe(2);
+		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
+		const alert2 = container.querySelector('[role="alert"]');
+		expect(alert2?.textContent ?? "").toContain("Permission API unavailable");
+	});
+
+	it("AllowedSitesView shows loading skeleton before permissions resolve, inline Retry error on failure, and EmptyState only on confirmed empty result", async () => {
+		let resolveFirst!: (value: { origins: string[] }) => void;
+		let rejectSecond!: (reason?: unknown) => void;
+		let callCount = 0;
+
+		(globalThis as Record<string, unknown>).chrome = {
+			permissions: {
+				getAll: () => {
+					callCount += 1;
+					if (callCount === 1) {
+						return new Promise<{ origins: string[] }>((resolve) => {
+							resolveFirst = resolve;
+						});
+					}
+					if (callCount === 2) {
+						return new Promise<{ origins: string[] }>((_resolve, reject) => {
+							rejectSecond = reject;
+						});
+					}
+					return Promise.resolve({ origins: [...BUILTIN_ATS_MATCH_PATTERNS] });
+				},
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<AllowedSitesView />);
+		});
+
+		// While initial getAll() is pending: show skeleton, never flash EmptyState
+		expect(
+			container.querySelector('[role="status"][aria-label="Loading granted custom sites"]'),
+		).not.toBeNull();
+		expect(container.textContent ?? "").not.toContain("No custom sites granted yet");
+
+		// Resolve with granted custom site
+		await act(async () => {
+			resolveFirst({ origins: ["https://careers.acme.com/*"] });
+		});
+		await flushMicrotasks();
+
+		expect(
+			container.querySelector('[role="status"][aria-label="Loading granted custom sites"]'),
+		).toBeNull();
+		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
+		expect(container.textContent ?? "").not.toContain("No custom sites granted yet");
+
+		// Remount for rejection + Retry recovery flow
+		await act(async () => {
+			root?.unmount();
+		});
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<AllowedSitesView />);
+		});
+
+		expect(
+			container.querySelector('[role="status"][aria-label="Loading granted custom sites"]'),
+		).not.toBeNull();
+
+		await act(async () => {
+			rejectSecond(new Error("Chrome permissions service unavailable"));
+		});
+		await flushMicrotasks();
+
+		// On error: show inline alert with Retry button, never flash EmptyState
+		const errorAlert = container.querySelector('[role="alert"]');
+		expect(errorAlert).not.toBeNull();
+		expect(errorAlert?.textContent ?? "").toContain("Chrome permissions service unavailable");
+		expect(container.textContent ?? "").not.toContain("No custom sites granted yet");
+
+		const retryBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Retry",
+		);
+		expect(retryBtn).toBeDefined();
+
+		// Clicking Retry succeeds with zero custom origins -> shows EmptyState
+		await act(async () => {
+			retryBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+		expect(container.textContent ?? "").toContain("No custom sites granted yet");
+	});
+
+	it("QuickCopyProfileTab copies name, email, phone, and links on click with execCommand fallback", async () => {
+		const copiedLabels: string[] = [];
 		const copiedValues: string[] = [];
 		const profile = CandidateProfileSchema.parse({
 			personal: {
@@ -361,54 +549,85 @@ describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
 			],
 		});
 
-		await act(async () => {
-			root = createRootFn(container);
-			root.render(
-				<ProfileQuickCopyCard
-					profile={profile}
-					defaultExpanded={true}
-					onCopyText={(val) => {
-						copiedValues.push(val);
-					}}
-				/>,
-			);
+		const originalExecCommand = document.execCommand;
+		const originalClipboard = navigator.clipboard;
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: undefined,
 		});
-		await flushMicrotasks();
-
-		const copyEmailBtn = container.querySelector(
-			'button[aria-label="Copy Email"]',
-		) as HTMLButtonElement;
-		const copyPhoneBtn = container.querySelector(
-			'button[aria-label="Copy Phone"]',
-		) as HTMLButtonElement;
-		const copyLinkedinBtn = container.querySelector(
-			'button[aria-label="Copy LinkedIn"]',
-		) as HTMLButtonElement;
-		const copyFullNameBtn = container.querySelector(
-			'button[aria-label="Copy Full Name"]',
-		) as HTMLButtonElement;
-
-		expect(copyEmailBtn).not.toBeNull();
-		expect(copyPhoneBtn).not.toBeNull();
-		expect(copyLinkedinBtn).not.toBeNull();
-		expect(copyFullNameBtn).not.toBeNull();
-
-		await act(async () => {
-			copyFullNameBtn.click();
-			copyEmailBtn.click();
-			copyPhoneBtn.click();
-			copyLinkedinBtn.click();
+		Object.defineProperty(document, "execCommand", {
+			configurable: true,
+			value: (cmd: string) => {
+				if (cmd === "copy") {
+					const textarea = document.querySelector("textarea");
+					if (textarea) copiedValues.push(textarea.value);
+					return true;
+				}
+				return false;
+			},
 		});
 
-		expect(copiedValues).toEqual([
-			"Ada Lovelace",
-			"ada@example.com",
-			"+1-555-0100",
-			"https://linkedin.com/in/adalovelace",
-		]);
+		try {
+			await act(async () => {
+				root = createRootFn(container);
+				root.render(
+					<QuickCopyProfileTab
+						profile={profile}
+						activeVariant={null}
+						onOpenDashboard={() => {}}
+						onCopied={(label) => {
+							copiedLabels.push(label);
+						}}
+					/>,
+				);
+			});
+			await flushMicrotasks();
+
+			const copyEmailBtn = container.querySelector(
+				'button[aria-label="Copy Email"]',
+			) as HTMLButtonElement;
+			const copyPhoneBtn = container.querySelector(
+				'button[aria-label="Copy Phone"]',
+			) as HTMLButtonElement;
+			const copyLinkedinBtn = container.querySelector(
+				'button[aria-label="Copy LinkedIn"]',
+			) as HTMLButtonElement;
+			const copyFullNameBtn = container.querySelector(
+				'button[aria-label="Copy Full Name"]',
+			) as HTMLButtonElement;
+
+			expect(copyEmailBtn).not.toBeNull();
+			expect(copyPhoneBtn).not.toBeNull();
+			expect(copyLinkedinBtn).not.toBeNull();
+			expect(copyFullNameBtn).not.toBeNull();
+
+			await act(async () => {
+				copyFullNameBtn.click();
+				copyEmailBtn.click();
+				copyPhoneBtn.click();
+				copyLinkedinBtn.click();
+			});
+
+			expect(copiedValues).toEqual([
+				"Ada Lovelace",
+				"ada@example.com",
+				"+1-555-0100",
+				"https://linkedin.com/in/adalovelace",
+			]);
+			expect(copiedLabels).toEqual(["Full Name", "Email", "Phone", "LinkedIn"]);
+		} finally {
+			Object.defineProperty(navigator, "clipboard", {
+				configurable: true,
+				value: originalClipboard,
+			});
+			Object.defineProperty(document, "execCommand", {
+				configurable: true,
+				value: originalExecCommand,
+			});
+		}
 	});
 
-	it("SidePanelApp enables Fill Page without permission prompt on new built-in ATS portals and expands Quick-Copy on unpermitted sites", async () => {
+	it("SidePanelApp enables Fill Page without permission prompt on new built-in ATS portals and shows Profile tab prompt on unpermitted sites", async () => {
 		const profile = CandidateProfileSchema.parse({
 			personal: {
 				firstName: "Ada",
@@ -497,6 +716,16 @@ describe("AllowedSitesView & ProfileQuickCopyCard UI", () => {
 
 		expect(permissionContainsCalls).toBe(1);
 		expect(container.textContent ?? "").toContain("Allow This Site & Scan");
+		// Compact manual-copy banner switches to the canonical Profile tab on click
+		const openProfileBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Open Profile",
+		);
+		expect(openProfileBtn).toBeDefined();
+		await act(async () => {
+			openProfileBtn?.click();
+		});
+		const profileTab = container.querySelector<HTMLButtonElement>("#sidepanel-tab-profile");
+		expect(profileTab?.getAttribute("aria-selected")).toBe("true");
 		expect(container.textContent ?? "").toContain("ada@example.com");
 		expect(container.querySelector('button[aria-label="Copy Email"]')).not.toBeNull();
 	});

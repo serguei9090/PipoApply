@@ -3,7 +3,13 @@ import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import { Button, Modal, Switch, Toast, type ToastVariant } from "../../../components/ui";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
-import { blobVault, localStore } from "../../../core/storage";
+import {
+	blobVault,
+	hasPdfMagicHeader,
+	localStore,
+	normalizeSafeDocumentMimeType,
+} from "../../../core/storage";
+import { triggerBlobDownload } from "../../../core/ui";
 import {
 	type ProfileDiffResult,
 	type ProfileDiffSelection,
@@ -11,7 +17,12 @@ import {
 	applySelectedProfileDiff,
 	computeProfileDiff,
 } from "../utils/profileDiff";
-import { importResumeFile } from "../utils/resumeImport";
+import {
+	type ResumeImportOptions,
+	type ResumeImportResult,
+	applyProfilePatch,
+	importResumeFile,
+} from "../utils/resumeImport";
 import { ProfileDiffView } from "./ProfileDiffModal";
 import { ResumeUploadDropzone } from "./ResumeUploadDropzone";
 import { VariantCard } from "./VariantCard";
@@ -41,12 +52,17 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const [enhanceWithAi, setEnhanceWithAi] = useState(false);
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const [pendingDelete, setPendingDelete] = useState<ResumeVariant | null>(null);
+	const [pendingRemoveCoverLetter, setPendingRemoveCoverLetter] = useState<ResumeVariant | null>(
+		null,
+	);
 	const [pendingReplace, setPendingReplace] = useState<{
 		variant: ResumeVariant;
 		file: File;
 	} | null>(null);
+	const [replacingId, setReplacingId] = useState<string | null>(null);
 	const [preview, setPreview] = useState<PreviewState | null>(null);
 	const previewUrlRef = useRef<string | null>(null);
+	const previewSeqRef = useRef(0);
 	const mountedRef = useRef(true);
 	const [pendingDiff, setPendingDiff] = useState<{
 		variantName: string;
@@ -61,6 +77,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		mountedRef.current = true;
 		return () => {
 			mountedRef.current = false;
+			previewSeqRef.current += 1;
 			if (previewUrlRef.current) {
 				URL.revokeObjectURL(previewUrlRef.current);
 				previewUrlRef.current = null;
@@ -69,6 +86,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	}, []);
 
 	const closePreview = () => {
+		previewSeqRef.current += 1;
 		if (previewUrlRef.current) {
 			URL.revokeObjectURL(previewUrlRef.current);
 			previewUrlRef.current = null;
@@ -76,48 +94,35 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		setPreview(null);
 	};
 
-	const applyIncomingProfilePatch = (
-		baseProfile: CandidateProfile,
-		profilePatch: ProfilePatch,
-	): CandidateProfile => {
-		const nextProfile: CandidateProfile = { ...baseProfile };
-		if (profilePatch.personal) {
-			nextProfile.personal = {
-				...nextProfile.personal,
-				...Object.fromEntries(Object.entries(profilePatch.personal).filter(([, v]) => Boolean(v))),
-			};
-		}
-		if (
-			profilePatch.experience &&
-			profilePatch.experience.length > 0 &&
-			nextProfile.experience.length === 0
-		) {
-			nextProfile.experience = profilePatch.experience;
-		}
-		if (
-			profilePatch.education &&
-			profilePatch.education.length > 0 &&
-			nextProfile.education.length === 0
-		) {
-			nextProfile.education = profilePatch.education;
-		}
-		return nextProfile;
-	};
-
-	const handleFileSelected = async (file: File) => {
+	const runResumeImport = async ({
+		file,
+		importOptions,
+		buildProfileWithVariant,
+		action,
+		successMessage,
+		fallbackErrorMessage,
+	}: {
+		file: File;
+		importOptions?: Omit<ResumeImportOptions, "settings" | "enhanceWithAi">;
+		buildProfileWithVariant: (parsed: ResumeImportResult) => {
+			nextProfile: CandidateProfile;
+			variantName: string;
+		};
+		action: "added" | "updated";
+		successMessage: (variantName: string) => string;
+		fallbackErrorMessage: string;
+	}) => {
 		setLoading(true);
 		setToast(null);
 		try {
 			const parsed = await importResumeFile(file, {
 				settings,
 				enhanceWithAi,
+				...importOptions,
 			});
 
-			let nextProfile: CandidateProfile = {
-				...profile,
-				variants: [parsed.variant, ...profile.variants],
-				activeVariantId: profile.activeVariantId ?? parsed.variant.id,
-			};
+			const built = buildProfileWithVariant(parsed);
+			let nextProfile = built.nextProfile;
 
 			if (mergeIntoProfile) {
 				const diff = computeProfileDiff(profile, parsed.profilePatch);
@@ -128,8 +133,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 						setToast({ message: parsed.aiWarning, variant: "warning" });
 					}
 					setPendingDiff({
-						variantName: parsed.variant.name,
-						action: "added",
+						variantName: built.variantName,
+						action,
 						profilePatch: parsed.profilePatch,
 						diff,
 						step: "prompt",
@@ -137,7 +142,9 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					return;
 				}
 
-				nextProfile = applyIncomingProfilePatch(nextProfile, parsed.profilePatch);
+				nextProfile = applyProfilePatch(nextProfile, parsed.profilePatch, {
+					overwriteEmptyOnly: true,
+				});
 			}
 
 			await localStore.setProfile(nextProfile);
@@ -146,18 +153,35 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				setToast({ message: parsed.aiWarning, variant: "warning" });
 			} else {
 				setToast({
-					message: `Added "${parsed.variant.name}" to Resume Vault.`,
+					message: successMessage(built.variantName),
 					variant: "success",
 				});
 			}
 		} catch (err) {
 			setToast({
-				message: err instanceof Error ? err.message : "Failed to parse resume file.",
+				message: err instanceof Error ? err.message : fallbackErrorMessage,
 				variant: "danger",
 			});
 		} finally {
 			setLoading(false);
 		}
+	};
+
+	const handleFileSelected = async (file: File) => {
+		await runResumeImport({
+			file,
+			buildProfileWithVariant: (parsed) => ({
+				nextProfile: {
+					...profile,
+					variants: [parsed.variant, ...profile.variants],
+					activeVariantId: profile.activeVariantId ?? parsed.variant.id,
+				},
+				variantName: parsed.variant.name,
+			}),
+			action: "added",
+			successMessage: (variantName) => `Added "${variantName}" to Resume Vault.`,
+			fallbackErrorMessage: "Failed to parse resume file.",
+		});
 	};
 
 	const handleRenameVariant = async (variantId: string, nextName: string) => {
@@ -175,9 +199,16 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				v.id === variantId ? { ...v, name: trimmed, updatedAt: new Date().toISOString() } : v,
 			),
 		};
-		await localStore.setProfile(nextProfile);
-		onProfileChange(nextProfile);
-		setToast({ message: `Renamed resume to "${trimmed}".`, variant: "success" });
+		try {
+			await localStore.setProfile(nextProfile);
+			onProfileChange(nextProfile);
+			setToast({ message: `Renamed resume to "${trimmed}".`, variant: "success" });
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to rename resume.",
+				variant: "danger",
+			});
+		}
 	};
 
 	const handleDownloadVariant = async (variant: ResumeVariant) => {
@@ -194,20 +225,12 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				});
 				return;
 			}
+			const safeMimeType =
+				normalizeSafeDocumentMimeType(record.mimeType) ?? "application/octet-stream";
 			const blob = new Blob([record.data], {
-				type: record.mimeType || variant.mimeType || "application/octet-stream",
+				type: safeMimeType,
 			});
-			const url = URL.createObjectURL(blob);
-			try {
-				const anchor = document.createElement("a");
-				anchor.href = url;
-				anchor.download = record.fileName || variant.fileName || `${variant.name}.pdf`;
-				document.body.appendChild(anchor);
-				anchor.click();
-				anchor.remove();
-			} finally {
-				URL.revokeObjectURL(url);
-			}
+			triggerBlobDownload(blob, record.fileName || variant.fileName || `${variant.name}.pdf`);
 		} catch (err) {
 			setToast({
 				message: err instanceof Error ? err.message : "Failed to download resume file.",
@@ -217,6 +240,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	};
 
 	const handlePreviewVariant = async (variant: ResumeVariant) => {
+		const seq = ++previewSeqRef.current;
 		if (previewUrlRef.current) {
 			URL.revokeObjectURL(previewUrlRef.current);
 			previewUrlRef.current = null;
@@ -225,10 +249,21 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		if (isPdfVariant(variant) && variant.blobKey) {
 			try {
 				const record = await blobVault.get(variant.blobKey);
-				if (!mountedRef.current) return;
+				if (!mountedRef.current || seq !== previewSeqRef.current) return;
 				if (record) {
+					const isAllowedPdfMime =
+						record.mimeType.trim() === "" ||
+						normalizeSafeDocumentMimeType(record.mimeType) === "application/pdf";
+					if (!isAllowedPdfMime || !hasPdfMagicHeader(record.data)) {
+						setToast({
+							message: "Saved file is not a valid PDF document. Showing extracted text instead.",
+							variant: "warning",
+						});
+						setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
+						return;
+					}
 					const blob = new Blob([record.data], {
-						type: record.mimeType || "application/pdf",
+						type: "application/pdf",
 					});
 					const url = URL.createObjectURL(blob);
 					previewUrlRef.current = url;
@@ -242,7 +277,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
 				return;
 			} catch (err) {
-				if (!mountedRef.current) return;
+				if (!mountedRef.current || seq !== previewSeqRef.current) return;
 				setToast({
 					message: err instanceof Error ? err.message : "Failed to load saved resume file.",
 					variant: "danger",
@@ -259,93 +294,76 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		if (!pendingReplace) return;
 		const { variant: target, file } = pendingReplace;
 		setPendingReplace(null);
-		setLoading(true);
-		setToast(null);
+		setReplacingId(target.id);
 		try {
-			const parsed = await importResumeFile(file, {
-				settings,
-				enhanceWithAi,
-				existingVariantId: target.id,
-				existingBlobKey: target.blobKey ?? undefined,
-				existingCreatedAt: target.createdAt,
-			});
-
-			const replacedVariant: ResumeVariant = {
-				...parsed.variant,
-				id: target.id,
-				name: target.name,
-				createdAt: target.createdAt,
-				coverLetterBlobKey: target.coverLetterBlobKey,
-				coverLetterFileName: target.coverLetterFileName,
-				coverLetterMimeType: target.coverLetterMimeType,
-				coverLetterSizeBytes: target.coverLetterSizeBytes,
-			};
-
-			let nextProfile: CandidateProfile = {
-				...profile,
-				variants: profile.variants.map((v) => (v.id === target.id ? replacedVariant : v)),
-			};
-
-			if (mergeIntoProfile) {
-				const diff = computeProfileDiff(profile, parsed.profilePatch);
-				if (diff.isPopulatedProfile && diff.hasChanges) {
-					await localStore.setProfile(nextProfile);
-					onProfileChange(nextProfile);
-					if (parsed.aiWarning) {
-						setToast({ message: parsed.aiWarning, variant: "warning" });
-					}
-					setPendingDiff({
+			await runResumeImport({
+				file,
+				importOptions: {
+					existingVariantId: target.id,
+					existingBlobKey: target.blobKey ?? undefined,
+					existingCreatedAt: target.createdAt,
+				},
+				buildProfileWithVariant: (parsed) => {
+					const replacedVariant: ResumeVariant = {
+						...parsed.variant,
+						id: target.id,
+						name: target.name,
+						createdAt: target.createdAt,
+						coverLetterBlobKey: target.coverLetterBlobKey,
+						coverLetterFileName: target.coverLetterFileName,
+						coverLetterMimeType: target.coverLetterMimeType,
+						coverLetterSizeBytes: target.coverLetterSizeBytes,
+					};
+					return {
+						nextProfile: {
+							...profile,
+							variants: profile.variants.map((v) => (v.id === target.id ? replacedVariant : v)),
+						},
 						variantName: replacedVariant.name,
-						action: "updated",
-						profilePatch: parsed.profilePatch,
-						diff,
-						step: "prompt",
-					});
-					return;
-				}
-
-				nextProfile = applyIncomingProfilePatch(nextProfile, parsed.profilePatch);
-			}
-
-			await localStore.setProfile(nextProfile);
-			onProfileChange(nextProfile);
-			if (parsed.aiWarning) {
-				setToast({ message: parsed.aiWarning, variant: "warning" });
-			} else {
-				setToast({
-					message: `Replaced file for "${replacedVariant.name}".`,
-					variant: "success",
-				});
-			}
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Failed to replace resume file.",
-				variant: "danger",
+					};
+				},
+				action: "updated",
+				successMessage: (variantName) => `Replaced file for "${variantName}".`,
+				fallbackErrorMessage: "Failed to replace resume file.",
 			});
 		} finally {
-			setLoading(false);
+			setReplacingId(null);
 		}
 	};
 
 	const handleSetActive = async (id: string) => {
 		const nextProfile: CandidateProfile = { ...profile, activeVariantId: id };
-		await localStore.setProfile(nextProfile);
-		onProfileChange(nextProfile);
-		setToast({ message: "Updated active default resume.", variant: "success" });
+		try {
+			await localStore.setProfile(nextProfile);
+			onProfileChange(nextProfile);
+			setToast({ message: "Updated active default resume.", variant: "success" });
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to update active default resume.",
+				variant: "danger",
+			});
+		}
 	};
 
 	const handleApplyProfileDiff = async (selection: ProfileDiffSelection) => {
 		if (!pendingDiff) return;
 		const updated = applySelectedProfileDiff(profile, pendingDiff.profilePatch, selection);
-		await localStore.setProfile(updated);
-		onProfileChange(updated);
-		const name = pendingDiff.variantName;
-		const verb = pendingDiff.action === "updated" ? "Updated" : "Added";
-		setPendingDiff(null);
-		setToast({
-			message: `${verb} "${name}" and applied selected profile updates.`,
-			variant: "success",
-		});
+		try {
+			await localStore.setProfile(updated);
+			onProfileChange(updated);
+			const name = pendingDiff.variantName;
+			const verb = pendingDiff.action === "updated" ? "Updated" : "Added";
+			setPendingDiff(null);
+			setToast({
+				message: `${verb} "${name}" and applied selected profile updates.`,
+				variant: "success",
+			});
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to apply profile updates.",
+				variant: "danger",
+			});
+		}
 	};
 
 	const handleKeepCurrentProfile = () => {
@@ -393,62 +411,92 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		}
 	};
 
-	const handleRemoveCoverLetter = async (variantId: string) => {
-		const target = profile.variants.find((v) => v.id === variantId);
-		if (target?.coverLetterBlobKey) {
-			await blobVault.delete(target.coverLetterBlobKey);
+	const handleConfirmRemoveCoverLetter = async () => {
+		if (!pendingRemoveCoverLetter) return;
+		const target = pendingRemoveCoverLetter;
+		try {
+			if (target.coverLetterBlobKey) {
+				await blobVault.delete(target.coverLetterBlobKey);
+			}
+			const nextProfile: CandidateProfile = {
+				...profile,
+				variants: profile.variants.map((v) =>
+					v.id === target.id
+						? {
+								...v,
+								coverLetterBlobKey: null,
+								coverLetterFileName: "",
+								coverLetterSizeBytes: 0,
+								updatedAt: new Date().toISOString(),
+							}
+						: v,
+				),
+			};
+			await localStore.setProfile(nextProfile);
+			onProfileChange(nextProfile);
+			setToast({ message: "Removed paired cover letter.", variant: "success" });
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to remove paired cover letter.",
+				variant: "danger",
+			});
+		} finally {
+			setPendingRemoveCoverLetter(null);
 		}
-		const nextProfile: CandidateProfile = {
-			...profile,
-			variants: profile.variants.map((v) =>
-				v.id === variantId
-					? {
-							...v,
-							coverLetterBlobKey: null,
-							coverLetterFileName: "",
-							coverLetterSizeBytes: 0,
-							updatedAt: new Date().toISOString(),
-						}
-					: v,
-			),
-		};
-		await localStore.setProfile(nextProfile);
-		onProfileChange(nextProfile);
-		setToast({ message: "Removed paired cover letter.", variant: "success" });
 	};
 
 	const handleConfirmDelete = async () => {
 		if (!pendingDelete) return;
-		if (pendingDelete.blobKey) {
-			await blobVault.delete(pendingDelete.blobKey);
+		const target = pendingDelete;
+		try {
+			if (target.blobKey) {
+				await blobVault.delete(target.blobKey);
+			}
+			if (target.coverLetterBlobKey) {
+				await blobVault.delete(target.coverLetterBlobKey);
+			}
+			const remaining = profile.variants.filter((v) => v.id !== target.id);
+			const nextActive =
+				profile.activeVariantId === target.id
+					? (remaining[0]?.id ?? null)
+					: profile.activeVariantId;
+			const nextProfile: CandidateProfile = {
+				...profile,
+				variants: remaining,
+				activeVariantId: nextActive,
+			};
+			await localStore.setProfile(nextProfile);
+			if (preview?.variant.id === target.id) {
+				closePreview();
+			} else {
+				previewSeqRef.current += 1;
+			}
+			onProfileChange(nextProfile);
+			setToast({ message: "Resume variant deleted.", variant: "success" });
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to delete resume variant.",
+				variant: "danger",
+			});
+		} finally {
+			setPendingDelete(null);
 		}
-		if (pendingDelete.coverLetterBlobKey) {
-			await blobVault.delete(pendingDelete.coverLetterBlobKey);
-		}
-		const remaining = profile.variants.filter((v) => v.id !== pendingDelete.id);
-		const nextActive =
-			profile.activeVariantId === pendingDelete.id
-				? (remaining[0]?.id ?? null)
-				: profile.activeVariantId;
-		const nextProfile: CandidateProfile = {
-			...profile,
-			variants: remaining,
-			activeVariantId: nextActive,
-		};
-		await localStore.setProfile(nextProfile);
-		onProfileChange(nextProfile);
-		setPendingDelete(null);
-		setToast({ message: "Resume variant deleted.", variant: "success" });
 	};
 
 	if (pendingDiff?.step === "review") {
 		return (
-			<ProfileDiffView
-				variantName={pendingDiff.variantName}
-				diff={pendingDiff.diff}
-				onApply={(selection) => void handleApplyProfileDiff(selection)}
-				onKeepCurrent={handleKeepCurrentProfile}
-			/>
+			<div className="space-y-4">
+				{toast ? (
+					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+				) : null}
+				<ProfileDiffView
+					variantName={pendingDiff.variantName}
+					diff={pendingDiff.diff}
+					mode={pendingDiff.action === "updated" ? "replace" : "add"}
+					onApply={(selection) => void handleApplyProfileDiff(selection)}
+					onKeepCurrent={handleKeepCurrentProfile}
+				/>
+			</div>
 		);
 	}
 
@@ -493,14 +541,15 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							key={variant.id}
 							variant={variant}
 							isActive={profile.activeVariantId === variant.id}
-							onSetActive={handleSetActive}
+							isReplacing={replacingId === variant.id}
+							onSetActive={(id) => void handleSetActive(id)}
 							onDelete={setPendingDelete}
 							onPreview={(v) => void handlePreviewVariant(v)}
 							onDownload={(v) => void handleDownloadVariant(v)}
 							onRename={(id, nextName) => void handleRenameVariant(id, nextName)}
 							onReplaceFile={(v, file) => setPendingReplace({ variant: v, file })}
 							onAttachCoverLetter={(id, file) => void handleAttachCoverLetter(id, file)}
-							onRemoveCoverLetter={(id) => void handleRemoveCoverLetter(id)}
+							onRemoveCoverLetter={() => setPendingRemoveCoverLetter(variant)}
 						/>
 					))}
 				</div>
@@ -516,8 +565,17 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 						: "attached file"
 				}? This cannot be undone.`}
 				confirmLabel="Delete"
-				onConfirm={handleConfirmDelete}
+				onConfirm={() => void handleConfirmDelete()}
 				onCancel={() => setPendingDelete(null)}
+			/>
+
+			<ConfirmDialog
+				open={pendingRemoveCoverLetter !== null}
+				title="Remove Cover Letter"
+				message={`Remove "${pendingRemoveCoverLetter?.coverLetterFileName ?? ""}" from "${pendingRemoveCoverLetter?.name ?? ""}"? This cannot be undone.`}
+				confirmLabel="Remove"
+				onConfirm={() => void handleConfirmRemoveCoverLetter()}
+				onCancel={() => setPendingRemoveCoverLetter(null)}
 			/>
 
 			<ConfirmDialog

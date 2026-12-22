@@ -13,11 +13,17 @@ export {
 	type LiveStatusPoliteness,
 	type LiveStatusProps,
 } from "./LiveStatus";
-export { Modal, type ModalProps } from "./Modal";
+export { Modal, type ModalProps, type ModalVariant } from "./Modal";
 export {
 	NullableBooleanField,
 	type NullableBooleanFieldProps,
 } from "./NullableBooleanField";
+export {
+	Popover,
+	type PopoverAlign,
+	type PopoverProps,
+	type PopoverTriggerProps,
+} from "./Popover";
 export {
 	ProgressBar,
 	type ProgressBarProps,
@@ -25,6 +31,7 @@ export {
 	type ProgressBarVariant,
 } from "./ProgressBar";
 export { Select, type SelectOption, type SelectProps } from "./Select";
+export { SideDrawer, type SideDrawerProps } from "./SideDrawer";
 export { Switch, type SwitchProps } from "./Switch";
 export {
 	Tab,
@@ -37,5 +44,5 @@ export {
 	type TabsProps,
 } from "./Tabs";
 export { Textarea, type TextareaProps } from "./Textarea";
-export { Toast, type ToastProps, type ToastVariant } from "./Toast";
+export { Toast, type ToastAction, type ToastProps, type ToastVariant } from "./Toast";
 export { ToggleChip, type ToggleChipProps, type ToggleChipVariant } from "./ToggleChip";

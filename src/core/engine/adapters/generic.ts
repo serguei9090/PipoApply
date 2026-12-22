@@ -1,4 +1,13 @@
-import { getDefaultCanonicalAliases } from "./adapterUtils";
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
+	getDefaultCanonicalAliases,
+	hasExplicitNonUsCountryMention,
+	validateCanonicalKeyForField,
+} from "./adapterUtils";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
@@ -18,14 +27,20 @@ const GENERIC_JD_SELECTORS = [
 
 const GENERIC_FALLBACK_SELECTORS = ["article", "main", '[role="main"]'] as const;
 
-export function extractGenericJobDescription(doc: Document): string {
+export function extractGenericJobDescription(
+	doc: Document,
+	scanContext?: DeepDomScanContext,
+): string {
+	const ctx = scanContext ?? createDeepDomScanContext(doc);
 	const explicit = extractJobDescriptionBySelectors(doc, GENERIC_JD_SELECTORS, {
 		minLength: 30,
+		scanContext: ctx,
 	});
 	if (explicit) return explicit;
 
 	return extractJobDescriptionBySelectors(doc, GENERIC_FALLBACK_SELECTORS, {
 		minLength: 120,
+		scanContext: ctx,
 	});
 }
 
@@ -48,9 +63,6 @@ const CONTACT_MODIFIER_EXCLUSION_RE =
 	/\b(country[\s_-]*code|device[\s_-]*type|extension|phone[\s_-]*ext|referrer|emergency|reference)\b/i;
 
 const SCHOOL_MODIFIER_EXCLUSION_RE = /\bhigh[\s_-]*school\b/i;
-
-const NON_US_COUNTRY_RE =
-	/\b(united\s+kingdom|u\.?\s*k\.?|great\s+britain|britain|england|scotland|wales|canada|canadian|australia|australian|new\s+zealand|european\s+union|eu|eea|germany|german|france|french|ireland|irish|netherlands|dutch|spain|spanish|italy|italian|portugal|sweden|swedish|norway|denmark|finland|switzerland|swiss|austria|belgium|poland|czechia|czech\s+republic|romania|ukraine|israel|india|singapore|japan|japanese|south\s+korea|korea|china|hong\s+kong|taiwan|philippines|mexico|brazil|argentina|colombia|chile|united\s+arab\s+emirates|uae|saudi\s+arabia|south\s+africa|nigeria)\b/i;
 
 const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE = /\bwithout\b[^.?!]*\b(sponsorship|visa)\b/i;
 
@@ -119,16 +131,17 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		pattern:
 			/\b(authorized[\s_-]*to[\s_-]*work|work[\s_-]*authorization|legally[\s_-]*authorized|eligible[\s_-]*to[\s_-]*work)\b/i,
 		kinds: BOOLEAN_CHOICE_KINDS,
-		exclude: NON_US_COUNTRY_RE,
-		guard: (combinedText) => COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText),
+		guard: (combinedText) =>
+			!hasExplicitNonUsCountryMention(combinedText) &&
+			COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText),
 	},
 	{
 		key: "authorizedInUS",
 		pattern:
 			/\b(authorized[\s_-]*to[\s_-]*work|work[\s_-]*authorization|legally[\s_-]*authorized|eligible[\s_-]*to[\s_-]*work)\b/i,
 		kinds: BOOLEAN_CHOICE_KINDS,
-		exclude: NON_US_COUNTRY_RE,
 		guard: (combinedText) =>
+			!hasExplicitNonUsCountryMention(combinedText) &&
 			!COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(combinedText) &&
 			!PURE_REQUIRE_SPONSORSHIP_RE.test(combinedText),
 	},
@@ -275,7 +288,7 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 			return null;
 		}
 		if (/\b(resume|cv|curriculum)\b/i.test(combined)) {
-			return "resumeFile";
+			return validateCanonicalKeyForField("resumeFile", field);
 		}
 		return null;
 	}
@@ -302,21 +315,34 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		}
 		for (const candidate of candidates) {
 			if (rule.pattern.test(candidate)) {
-				return rule.key;
+				const validated = validateCanonicalKeyForField(rule.key, field);
+				if (validated) return validated;
+				break;
 			}
 		}
 	}
 
-	if (field.kind === "email" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) return "email";
-	if (field.kind === "tel" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) return "phone";
+	if (field.kind === "email" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) {
+		return validateCanonicalKeyForField("email", field);
+	}
+	if (field.kind === "tel" && !CONTACT_MODIFIER_EXCLUSION_RE.test(combinedText)) {
+		return validateCanonicalKeyForField("phone", field);
+	}
 
 	return null;
 }
 
-export function extractGenericMetadata(url: string, doc: Document): PageMetadata {
-	const h1Text = doc.querySelector("h1")?.textContent?.trim() ?? "";
+export function extractGenericMetadata(
+	url: string,
+	doc: Document,
+	scanContext?: DeepDomScanContext,
+): PageMetadata {
+	const ctx = scanContext ?? createDeepDomScanContext(doc);
+	const h1Text = querySelectorInRoots(ctx.roots, "h1")?.textContent?.trim() ?? "";
 	const ogSite =
-		doc.querySelector('meta[property="og:site_name"]')?.getAttribute("content")?.trim() ?? "";
+		querySelectorInRoots(ctx.roots, 'meta[property="og:site_name"]')
+			?.getAttribute("content")
+			?.trim() ?? "";
 	let hostCompany = "";
 	try {
 		const parsed = new URL(url);
@@ -329,7 +355,7 @@ export function extractGenericMetadata(url: string, doc: Document): PageMetadata
 	const role = h1Text || title.split(/[-|–—]/)[0]?.trim() || "";
 	const company = ogSite || hostCompany;
 
-	const jobDescription = extractGenericJobDescription(doc);
+	const jobDescription = extractGenericJobDescription(doc, ctx);
 
 	return {
 		company,

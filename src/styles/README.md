@@ -8,13 +8,14 @@ Single-source styling layer for the PipoApply Chrome Manifest V3 extension. Hold
 
 - `tokens.css` — Canonical stylesheet imported by UI entrypoints:
   - `@import "tailwindcss";` — Loads Tailwind CSS v4 utilities for the Side Panel and Dashboard.
-  - `:root, :host` — Default Light theme custom properties:
-    - Cool Slate neutrals (`--bg-canvas`, `--bg-surface`, `--bg-subtle`, `--border-default`, `--border-strong`, `--text-primary`, `--text-secondary`, `--text-muted`).
+  - `:root, :host` — Default Light theme custom properties and `color-scheme: light`:
+    - Cool Slate neutrals (`--bg-canvas`, `--bg-surface`, `--bg-subtle`, `--bg-overlay`, `--border-default`, `--border-strong`, `--border-overlay`, `--text-primary`, `--text-secondary`, `--text-muted`).
     - Deep Teal brand primary (`--color-primary`, `--color-primary-hover`, `--color-primary-soft`, `--color-primary-text`).
     - Semantic states: Emerald success (`--color-success*`), Amber warning (`--color-warning*`), Rose danger (`--color-danger*`), and Indigo AI-only accent (`--color-ai*`).
     - Focus, elevation, typography, radii, and layering (`--color-focus-ring`, `--shadow-sm`, `--shadow-md`, `--shadow-overlay`, `--font-sans`, `--font-mono`, `--radius-sm`, `--radius-md`, `--radius-lg`, `--radius-full`, `--z-overlay`).
-  - `[data-theme="dark"], :host([data-theme="dark"])` — Dark theme overrides for all neutral, brand, semantic, focus, and shadow tokens.
-  - `@theme` — Tailwind v4 bridge mapping CSS custom properties to utility tokens (`--color-canvas`, `--color-surface`, `--color-subtle`, `--color-border`, `--color-border-strong`, `--color-ink`, `--color-ink-secondary`, `--color-ink-muted`, `--color-brand`, `--color-brand-hover`, `--color-brand-soft`, `--color-ok`, `--color-warn`, `--color-err`, `--color-ai-accent`, `--font-sans`, `--font-mono`).
+  - `[data-theme="dark"], :host([data-theme="dark"])` — Dark theme overrides (`color-scheme: dark`) for all neutral, brand, semantic, focus, and shadow tokens.
+  - `@media (prefers-color-scheme: dark)` (`:root:not([data-theme])`) — Pre-paint dark fallback applying `color-scheme: dark` and dark tokens before `data-theme` is initialized.
+  - `@theme` — Tailwind v4 bridge mapping CSS custom properties to utility tokens (`--color-canvas`, `--color-surface`, `--color-subtle`, `--color-overlay`, `--color-border`, `--color-border-strong`, `--color-border-overlay`, `--color-ink`, `--color-ink-secondary`, `--color-ink-muted`, `--color-brand`, `--color-brand-hover`, `--color-brand-soft`, `--color-ok`, `--color-warn`, `--color-err`, `--color-ai-accent`, `--font-sans`, `--font-mono`).
   - Global browser polish — `::selection` highlight, `input`/`textarea`/`select` `caret-color`, and `@media (prefers-reduced-motion: reduce)` motion reduction rules.
 
 Consumers:

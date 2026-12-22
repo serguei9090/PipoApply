@@ -1,5 +1,14 @@
-import { detectAtsPlatformFromUrl, parseAtsUrl } from "../../ats";
-import { getDefaultCanonicalAliases } from "./adapterUtils";
+import { parseAtsUrl } from "../../ats";
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	querySelectorInRoots,
+} from "../domUtils";
+import {
+	getDefaultCanonicalAliases,
+	matchesAtsPlatform,
+	validateCanonicalKeyForField,
+} from "./adapterUtils";
 import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
@@ -31,37 +40,39 @@ const GREENHOUSE_ID_MAP: Record<string, CanonicalFieldKey> = {
 	job_application_disability_status: "disabilityStatus",
 };
 
+const GREENHOUSE_DOM_SELECTOR =
+	'#application_form, #grnhse_app, form[action*="greenhouse.io"], [data-source="greenhouse"]';
+
 export const greenhouseAdapter: AtsAdapter = {
 	platform: "greenhouse",
 
-	matches(url: string, doc: Document): boolean {
-		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(
-			doc.querySelector(
-				'#application_form, #grnhse_app, form[action*="greenhouse.io"], [data-source="greenhouse"]',
-			),
-		);
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
+		return matchesAtsPlatform(this.platform, GREENHOUSE_DOM_SELECTOR, url, doc, scanContext);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const urlCompany = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 
 		const role =
-			doc.querySelector("h1.app-title, .job-post-header h1, h1")?.textContent?.trim() ||
-			fallback.role;
+			querySelectorInRoots(
+				ctx.roots,
+				"h1.app-title, .job-post-header h1, h1",
+			)?.textContent?.trim() || fallback.role;
 		const companyText =
-			doc
-				.querySelector(".company-name, .job-post-header .company")
+			querySelectorInRoots(ctx.roots, ".company-name, .job-post-header .company")
 				?.textContent?.replace(/^at\s+/i, "")
 				.trim() ||
 			urlCompany ||
 			fallback.company;
 
 		const jobDescription =
-			extractJobDescriptionBySelectors(doc, GREENHOUSE_JD_SELECTORS, { minLength: 30 }) ||
-			fallback.jobDescription;
+			extractJobDescriptionBySelectors(doc, GREENHOUSE_JD_SELECTORS, {
+				minLength: 30,
+				scanContext: ctx,
+			}) || fallback.jobDescription;
 
 		return {
 			company: companyText,
@@ -72,15 +83,18 @@ export const greenhouseAdapter: AtsAdapter = {
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
-		const idKey = GREENHOUSE_ID_MAP[field.id.toLowerCase()];
-		if (idKey && (idKey !== "resumeFile" || field.kind === "file")) return idKey;
+		const idKey = validateCanonicalKeyForField(
+			GREENHOUSE_ID_MAP[field.id.toLowerCase()] ?? null,
+			field,
+		);
+		if (idKey) return idKey;
 
 		const nameClean = field.name
 			.replace(/^job_application\[/, "")
 			.replace(/\]$/, "")
 			.toLowerCase();
-		const nameKey = GREENHOUSE_ID_MAP[nameClean];
-		if (nameKey && (nameKey !== "resumeFile" || field.kind === "file")) return nameKey;
+		const nameKey = validateCanonicalKeyForField(GREENHOUSE_ID_MAP[nameClean] ?? null, field);
+		if (nameKey) return nameKey;
 
 		return resolveGenericCanonicalKey(field);
 	},

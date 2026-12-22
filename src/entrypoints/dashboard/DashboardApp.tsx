@@ -5,13 +5,15 @@ import {
 	Globe,
 	History,
 	Layers,
+	RotateCcw,
 	Search,
 	Settings,
 	Sparkles,
+	TriangleAlert,
 	User,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { applyDocumentTheme } from "../../components/common";
+import { applyDocumentTheme, subscribeToSystemTheme } from "../../components/common";
 import { Button, Modal } from "../../components/ui";
 import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
@@ -57,8 +59,13 @@ interface NavItem {
 	icon: ReactNode;
 }
 
-const NAV_ITEMS: NavItem[] = [
-	{ id: "onboarding", label: "Setup Wizard", icon: <Compass className="h-4 w-4" /> },
+const ONBOARDING_NAV_ITEM: NavItem = {
+	id: "onboarding",
+	label: "Setup Wizard",
+	icon: <Compass className="h-4 w-4" />,
+};
+
+const CORE_NAV_ITEMS: NavItem[] = [
 	{ id: "profile", label: "Profile", icon: <User className="h-4 w-4" /> },
 	{ id: "vault", label: "Resume Vault", icon: <FileText className="h-4 w-4" /> },
 	{ id: "dictionary", label: "Dictionary", icon: <BookOpen className="h-4 w-4" /> },
@@ -70,10 +77,421 @@ const NAV_ITEMS: NavItem[] = [
 	{ id: "settings", label: "Backup & Settings", icon: <Settings className="h-4 w-4" /> },
 ];
 
+const NAV_ITEMS: NavItem[] = [ONBOARDING_NAV_ITEM, ...CORE_NAV_ITEMS];
+
+function hasEmptyHash(): boolean {
+	if (typeof window === "undefined") return true;
+	return window.location.hash.replace(/^#/, "").trim() === "";
+}
+
 function getInitialSectionFromHash(): NavSection {
 	if (typeof window === "undefined") return "profile";
 	const hash = window.location.hash.replace(/^#/, "").trim() as NavSection;
 	return NAV_ITEMS.some((item) => item.id === hash) ? hash : "profile";
+}
+
+function syncLocationHash(section: NavSection, mode: "push" | "replace" = "push"): void {
+	if (typeof window === "undefined") return;
+	const nextHash = `#${section}`;
+	if (window.location.hash === nextHash) return;
+	if (mode === "replace") {
+		window.history.replaceState(
+			null,
+			"",
+			`${window.location.pathname}${window.location.search}${nextHash}`,
+		);
+		return;
+	}
+	window.location.hash = nextHash;
+}
+
+function DashboardSectionSkeleton({ section }: { section: NavSection }) {
+	const headerBlock = (withActions = false) => (
+		<div className="flex flex-wrap items-start justify-between gap-3 animate-pulse">
+			<div className="space-y-2">
+				<div className="h-7 w-52 rounded-[var(--radius-md)] bg-subtle" />
+				<div className="h-4 w-80 max-w-full rounded-[var(--radius-sm)] bg-subtle" />
+			</div>
+			{withActions ? (
+				<div className="flex items-center gap-2">
+					<div className="h-8 w-24 rounded-[var(--radius-md)] bg-subtle" />
+					<div className="h-8 w-24 rounded-[var(--radius-md)] bg-subtle" />
+				</div>
+			) : null}
+		</div>
+	);
+
+	const renderBody = () => {
+		switch (section) {
+			case "history":
+				return (
+					<>
+						{headerBlock(true)}
+						<div className="flex flex-wrap items-center justify-between gap-3 animate-pulse">
+							<div className="h-9 w-72 max-w-full rounded-[var(--radius-md)] bg-subtle" />
+							<div className="flex items-center gap-2">
+								<div className="h-7 w-16 rounded-[var(--radius-full)] bg-subtle" />
+								<div className="h-7 w-20 rounded-[var(--radius-full)] bg-subtle" />
+								<div className="h-7 w-20 rounded-[var(--radius-full)] bg-subtle" />
+							</div>
+						</div>
+						<div
+							data-skeleton-layout="table"
+							className="overflow-hidden rounded-[var(--radius-lg)] border border-border bg-surface shadow-[var(--shadow-sm)]"
+						>
+							<div className="grid grid-cols-5 gap-3 border-b border-border bg-subtle/40 px-4 py-3 animate-pulse">
+								<div className="h-3.5 w-20 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-24 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-16 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-16 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="ml-auto h-3.5 w-14 rounded-[var(--radius-sm)] bg-subtle" />
+							</div>
+							<div className="divide-y divide-border">
+								{["h-row-1", "h-row-2", "h-row-3", "h-row-4", "h-row-5"].map((id, idx) => (
+									<div
+										key={id}
+										className="grid grid-cols-5 items-center gap-3 px-4 py-3.5 animate-pulse"
+									>
+										<div
+											className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${idx % 2 === 0 ? "w-24" : "w-20"}`}
+										/>
+										<div
+											className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${idx % 2 === 0 ? "w-36" : "w-28"}`}
+										/>
+										<div className="h-5 w-16 rounded-[var(--radius-full)] bg-subtle" />
+										<div className="h-5 w-20 rounded-[var(--radius-full)] bg-subtle" />
+										<div className="ml-auto h-4 w-16 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+								))}
+							</div>
+						</div>
+					</>
+				);
+
+			case "dictionary":
+				return (
+					<>
+						{headerBlock(true)}
+						<div className="h-9 w-80 max-w-full rounded-[var(--radius-md)] bg-subtle animate-pulse" />
+						<div
+							data-skeleton-layout="list"
+							className="rounded-[var(--radius-lg)] border border-border bg-surface p-4 shadow-[var(--shadow-sm)] divide-y divide-border"
+						>
+							{["d-row-1", "d-row-2", "d-row-3", "d-row-4"].map((id, idx) => (
+								<div
+									key={id}
+									className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0 animate-pulse"
+								>
+									<div className="min-w-0 flex-1 space-y-2">
+										<div
+											className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${idx % 2 === 0 ? "w-2/3" : "w-1/2"}`}
+										/>
+										<div className="h-3.5 w-4/5 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="flex gap-1.5">
+											<div className="h-5 w-14 rounded-[var(--radius-full)] bg-subtle" />
+											<div className="h-5 w-16 rounded-[var(--radius-full)] bg-subtle" />
+										</div>
+									</div>
+									<div className="flex items-center gap-2">
+										<div className="h-7 w-14 rounded-[var(--radius-md)] bg-subtle" />
+										<div className="h-7 w-14 rounded-[var(--radius-md)] bg-subtle" />
+									</div>
+								</div>
+							))}
+						</div>
+					</>
+				);
+
+			case "queue":
+				return (
+					<>
+						{headerBlock(true)}
+						<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-4 shadow-[var(--shadow-sm)] space-y-3 animate-pulse">
+							<div className="h-4 w-36 rounded-[var(--radius-sm)] bg-subtle" />
+							<div className="h-20 w-full rounded-[var(--radius-md)] bg-subtle" />
+							<div className="h-8 w-28 rounded-[var(--radius-md)] bg-subtle" />
+						</div>
+						<div
+							data-skeleton-layout="list"
+							className="rounded-[var(--radius-lg)] border border-border bg-surface p-4 shadow-[var(--shadow-sm)] divide-y divide-border"
+						>
+							{["q-row-1", "q-row-2", "q-row-3"].map((id, idx) => (
+								<div
+									key={id}
+									className="flex min-h-[60px] flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0 animate-pulse"
+								>
+									<div className="min-w-0 flex-1 space-y-2">
+										<div
+											className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${idx === 0 ? "w-56" : idx === 1 ? "w-64" : "w-48"} max-w-[85%]`}
+										/>
+										<div className="h-3 w-2/5 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+									<div className="flex items-center gap-2">
+										<div className="h-5 w-16 rounded-[var(--radius-full)] bg-subtle" />
+										<div className="h-7 w-16 rounded-[var(--radius-md)] bg-subtle" />
+									</div>
+								</div>
+							))}
+						</div>
+					</>
+				);
+
+			case "permissions":
+				return (
+					<>
+						{headerBlock(false)}
+						<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] space-y-3 animate-pulse">
+							<div className="flex items-center justify-between">
+								<div className="h-4 w-36 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-5 w-24 rounded-[var(--radius-full)] bg-subtle" />
+							</div>
+							<div className="flex flex-wrap gap-2">
+								{["p-1", "p-2", "p-3", "p-4", "p-5"].map((id) => (
+									<div key={id} className="h-6 w-28 rounded-[var(--radius-full)] bg-subtle" />
+								))}
+							</div>
+						</div>
+						<div
+							data-skeleton-layout="list"
+							className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] divide-y divide-border"
+						>
+							{["site-1", "site-2", "site-3"].map((id, idx) => (
+								<div
+									key={id}
+									className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0 animate-pulse"
+								>
+									<div
+										className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${idx === 0 ? "w-56" : idx === 1 ? "w-44" : "w-64"} max-w-[70%]`}
+									/>
+									<div className="h-7 w-20 rounded-[var(--radius-md)] bg-subtle" />
+								</div>
+							))}
+						</div>
+					</>
+				);
+
+			case "vault":
+				return (
+					<>
+						{headerBlock(true)}
+						<div className="rounded-[var(--radius-lg)] border border-dashed border-border bg-surface p-6 animate-pulse">
+							<div className="mx-auto flex max-w-sm flex-col items-center space-y-2.5">
+								<div className="h-10 w-10 rounded-[var(--radius-full)] bg-subtle" />
+								<div className="h-4 w-48 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3 w-64 rounded-[var(--radius-sm)] bg-subtle" />
+							</div>
+						</div>
+						<div data-skeleton-layout="card-grid" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+							{["v-card-1", "v-card-2"].map((id) => (
+								<div
+									key={id}
+									className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] space-y-3 animate-pulse"
+								>
+									<div className="flex items-center justify-between gap-2">
+										<div className="h-5 w-40 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-5 w-16 rounded-[var(--radius-full)] bg-subtle" />
+									</div>
+									<div className="h-3.5 w-3/4 rounded-[var(--radius-sm)] bg-subtle" />
+									<div className="flex flex-wrap gap-1.5">
+										<div className="h-5 w-16 rounded-[var(--radius-full)] bg-subtle" />
+										<div className="h-5 w-20 rounded-[var(--radius-full)] bg-subtle" />
+										<div className="h-5 w-14 rounded-[var(--radius-full)] bg-subtle" />
+									</div>
+									<div className="flex items-center gap-2 pt-1">
+										<div className="h-7 w-20 rounded-[var(--radius-md)] bg-subtle" />
+										<div className="h-7 w-20 rounded-[var(--radius-md)] bg-subtle" />
+									</div>
+								</div>
+							))}
+						</div>
+					</>
+				);
+
+			case "ai":
+				return (
+					<>
+						{headerBlock(false)}
+						<div
+							data-skeleton-layout="card-grid"
+							className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+						>
+							{["ai-1", "ai-2", "ai-3", "ai-4", "ai-5"].map((id) => (
+								<div
+									key={id}
+									className="rounded-[var(--radius-lg)] border border-border bg-surface p-4 shadow-[var(--shadow-sm)] space-y-2.5 animate-pulse"
+								>
+									<div className="flex items-center justify-between gap-2">
+										<div className="h-4 w-28 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-5 w-14 rounded-[var(--radius-full)] bg-subtle" />
+									</div>
+									<div className="h-3 w-full rounded-[var(--radius-sm)] bg-subtle" />
+									<div className="h-3 w-2/3 rounded-[var(--radius-sm)] bg-subtle" />
+								</div>
+							))}
+						</div>
+						<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] space-y-3 animate-pulse">
+							<div className="h-5 w-44 rounded-[var(--radius-sm)] bg-subtle" />
+							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+								<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+								<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+							</div>
+						</div>
+					</>
+				);
+
+			case "discovery":
+				return (
+					<>
+						{headerBlock(true)}
+						<div data-skeleton-layout="split-list" className="flex flex-col gap-4 lg:flex-row">
+							<div className="w-full space-y-2 lg:w-[42%]">
+								{["job-1", "job-2", "job-3", "job-4"].map((id, idx) => (
+									<div
+										key={id}
+										className="min-h-[104px] space-y-2.5 rounded-[var(--radius-lg)] border border-border bg-surface p-3.5 shadow-[var(--shadow-sm)] animate-pulse"
+									>
+										<div className="flex items-center justify-between gap-2">
+											<div
+												className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${idx === 0 ? "w-3/5" : idx === 1 ? "w-2/3" : idx === 2 ? "w-1/2" : "w-3/4"}`}
+											/>
+											<div className="h-5 w-12 rounded-[var(--radius-full)] bg-subtle" />
+										</div>
+										<div className="h-3.5 w-2/5 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="flex gap-1.5">
+											<div className="h-5 w-16 rounded-[var(--radius-full)] bg-subtle" />
+											<div className="h-5 w-20 rounded-[var(--radius-full)] bg-subtle" />
+										</div>
+									</div>
+								))}
+							</div>
+							<div className="hidden w-full lg:block lg:w-[58%]">
+								<div className="min-h-[420px] space-y-5 rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] animate-pulse">
+									<div className="space-y-2">
+										<div className="h-6 w-2/3 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-4 w-1/3 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+									<div className="flex items-center gap-2">
+										<div className="h-8 w-24 rounded-[var(--radius-md)] bg-subtle" />
+										<div className="h-8 w-28 rounded-[var(--radius-md)] bg-subtle" />
+									</div>
+									<div className="space-y-2">
+										<div className="h-3.5 w-full rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-3.5 w-11/12 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-3.5 w-4/5 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+								</div>
+							</div>
+						</div>
+					</>
+				);
+
+			case "settings":
+				return (
+					<>
+						{headerBlock(false)}
+						<div data-skeleton-layout="form" className="space-y-4">
+							<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] space-y-3 animate-pulse">
+								<div className="h-5 w-44 rounded-[var(--radius-sm)] bg-subtle" />
+								{["s-1", "s-2", "s-3"].map((id) => (
+									<div
+										key={id}
+										className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-border p-3"
+									>
+										<div className="space-y-1.5">
+											<div className="h-4 w-36 rounded-[var(--radius-sm)] bg-subtle" />
+											<div className="h-3 w-56 rounded-[var(--radius-sm)] bg-subtle" />
+										</div>
+										<div className="h-6 w-11 rounded-[var(--radius-full)] bg-subtle" />
+									</div>
+								))}
+							</div>
+							<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] space-y-3 animate-pulse">
+								<div className="h-5 w-40 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-4 w-3/4 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="flex gap-2">
+									<div className="h-9 w-32 rounded-[var(--radius-md)] bg-subtle" />
+									<div className="h-9 w-32 rounded-[var(--radius-md)] bg-subtle" />
+								</div>
+							</div>
+						</div>
+					</>
+				);
+
+			case "onboarding":
+				return (
+					<>
+						{headerBlock(false)}
+						<div className="flex items-center gap-3 animate-pulse">
+							{["step-1", "step-2", "step-3", "step-4"].map((id) => (
+								<div key={id} className="h-9 flex-1 rounded-[var(--radius-md)] bg-subtle" />
+							))}
+						</div>
+						<div
+							data-skeleton-layout="form"
+							className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] space-y-4 animate-pulse"
+						>
+							<div className="space-y-2">
+								<div className="h-5 w-48 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-72 max-w-full rounded-[var(--radius-sm)] bg-subtle" />
+							</div>
+							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+								<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+								<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+							</div>
+							<div className="flex justify-end gap-2 pt-2">
+								<div className="h-8 w-20 rounded-[var(--radius-md)] bg-subtle" />
+								<div className="h-8 w-28 rounded-[var(--radius-md)] bg-subtle" />
+							</div>
+						</div>
+					</>
+				);
+
+			default:
+				return (
+					<>
+						{headerBlock(true)}
+						<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-4 shadow-[var(--shadow-sm)] space-y-2.5 animate-pulse">
+							<div className="flex items-center justify-between">
+								<div className="h-4 w-36 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-4 w-12 rounded-[var(--radius-sm)] bg-subtle" />
+							</div>
+							<div className="h-2.5 w-full rounded-[var(--radius-full)] bg-subtle" />
+						</div>
+						<div data-skeleton-layout="form" className="space-y-4">
+							<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)]">
+								<div className="space-y-3 animate-pulse">
+									<div className="h-5 w-40 rounded-[var(--radius-sm)] bg-subtle" />
+									<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+										<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+										<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+									</div>
+									<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+								</div>
+							</div>
+							<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)]">
+								<div className="space-y-3 animate-pulse">
+									<div className="h-5 w-48 rounded-[var(--radius-sm)] bg-subtle" />
+									<div className="h-16 rounded-[var(--radius-md)] bg-subtle" />
+								</div>
+							</div>
+						</div>
+					</>
+				);
+		}
+	};
+
+	return (
+		// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
+		<div
+			role="status"
+			aria-label="Loading local workspace"
+			data-skeleton-section={section}
+			className="space-y-6"
+		>
+			<span className="sr-only">Loading local workspace...</span>
+			{renderBody()}
+		</div>
+	);
 }
 
 export function DashboardApp() {
@@ -83,12 +501,31 @@ export function DashboardApp() {
 	const [history, setHistory] = useState<HistoryStore | null>(null);
 	const [settings, setSettings] = useState<ExtensionSettings | null>(null);
 	const [quarantines, setQuarantines] = useState<QuarantineSnapshot[]>([]);
+	const [loadError, setLoadError] = useState<string | null>(null);
 	const [isProfileDirty, setIsProfileDirty] = useState(false);
 	const [pendingSection, setPendingSection] = useState<NavSection | null>(null);
 	const [savingBeforeNav, setSavingBeforeNav] = useState(false);
 
 	const profileFormRef = useRef<ProfileFormHandle>(null);
 	const settingsReloadSeqRef = useRef(0);
+	const activeSectionRef = useRef<NavSection>(activeSection);
+	const isProfileDirtyRef = useRef<boolean>(isProfileDirty);
+	const savingBeforeNavRef = useRef<boolean>(savingBeforeNav);
+	const initialHashWasEmptyRef = useRef<boolean>(hasEmptyHash());
+	const hasAppliedInitialOnboardingRouteRef = useRef<boolean>(false);
+
+	activeSectionRef.current = activeSection;
+	isProfileDirtyRef.current = isProfileDirty;
+	savingBeforeNavRef.current = savingBeforeNav;
+
+	const navigateToSection = useCallback(
+		(nextSection: NavSection, hashMode: "push" | "replace" = "push") => {
+			activeSectionRef.current = nextSection;
+			setActiveSection(nextSection);
+			syncLocationHash(nextSection, hashMode);
+		},
+		[],
+	);
 
 	const loadQuarantines = useCallback(async () => {
 		const list = await localStore.listQuarantines();
@@ -96,23 +533,43 @@ export function DashboardApp() {
 	}, []);
 
 	const loadAll = useCallback(async () => {
+		setLoadError(null);
 		const settingsSeq = ++settingsReloadSeqRef.current;
-		const [p, d, h, s] = await Promise.all([
-			localStore.getProfile(),
-			localStore.getDictionary(),
-			localStore.getHistory(),
-			localStore.getSettings(),
-		]);
-		const q = await localStore.listQuarantines();
-		setProfile(p);
-		setDictionary(d);
-		setHistory(h);
-		if (settingsSeq === settingsReloadSeqRef.current) {
-			setSettings(s);
-			applyDocumentTheme(s.theme);
+		try {
+			const [p, d, h, s] = await Promise.all([
+				localStore.getProfile(),
+				localStore.getDictionary(),
+				localStore.getHistory(),
+				localStore.getSettings(),
+			]);
+			const q = await localStore.listQuarantines();
+			setProfile(p);
+			setDictionary(d);
+			setHistory(h);
+			if (settingsSeq === settingsReloadSeqRef.current) {
+				setSettings(s);
+				applyDocumentTheme(s.theme);
+			}
+			setQuarantines(q);
+			if (!hasAppliedInitialOnboardingRouteRef.current) {
+				hasAppliedInitialOnboardingRouteRef.current = true;
+				if (
+					initialHashWasEmptyRef.current &&
+					!p.onboardingCompleted &&
+					hasEmptyHash() &&
+					activeSectionRef.current === "profile"
+				) {
+					navigateToSection("onboarding", "replace");
+				}
+			}
+		} catch (err) {
+			const message =
+				err instanceof Error && err.message.trim().length > 0
+					? (err.message.split("\n")[0] ?? "Unable to read local extension storage.")
+					: "Unable to read local extension storage.";
+			setLoadError(message);
 		}
-		setQuarantines(q);
-	}, []);
+	}, [navigateToSection]);
 
 	useEffect(() => {
 		void loadAll();
@@ -147,10 +604,26 @@ export function DashboardApp() {
 		};
 	}, [loadAll, loadQuarantines]);
 
+	const themeMode = settings?.theme;
+	useEffect(() => {
+		if (!themeMode) return;
+		return subscribeToSystemTheme(themeMode);
+	}, [themeMode]);
+
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const onHashChange = () => {
-			setActiveSection(getInitialSectionFromHash());
+			const target = getInitialSectionFromHash();
+			if (target === activeSectionRef.current) return;
+			if (activeSectionRef.current === "profile" && isProfileDirtyRef.current) {
+				syncLocationHash("profile", "replace");
+				if (!savingBeforeNavRef.current) {
+					setPendingSection(target);
+				}
+				return;
+			}
+			activeSectionRef.current = target;
+			setActiveSection(target);
 		};
 		window.addEventListener("hashchange", onHashChange);
 		return () => window.removeEventListener("hashchange", onHashChange);
@@ -162,7 +635,7 @@ export function DashboardApp() {
 			setPendingSection(nextSection);
 			return;
 		}
-		setActiveSection(nextSection);
+		navigateToSection(nextSection, "push");
 	};
 
 	const handleStayOnProfile = () => {
@@ -174,58 +647,74 @@ export function DashboardApp() {
 		if (savingBeforeNav || !pendingSection) return;
 		const target = pendingSection;
 		setPendingSection(null);
+		isProfileDirtyRef.current = false;
 		setIsProfileDirty(false);
-		setActiveSection(target);
+		navigateToSection(target, "push");
 	};
 
 	const handleSaveAndSwitch = async () => {
 		if (savingBeforeNav || !pendingSection) return;
 		const target = pendingSection;
+		savingBeforeNavRef.current = true;
 		setSavingBeforeNav(true);
 		try {
 			const saved = (await profileFormRef.current?.save()) ?? false;
 			if (saved) {
 				setPendingSection(null);
+				isProfileDirtyRef.current = false;
 				setIsProfileDirty(false);
-				setActiveSection(target);
+				navigateToSection(target, "push");
 			} else {
 				setPendingSection(null);
 			}
 		} finally {
+			savingBeforeNavRef.current = false;
 			setSavingBeforeNav(false);
 		}
 	};
 
 	const renderContent = () => {
-		if (!profile || !dictionary || !history || !settings) {
+		if (loadError) {
 			return (
-				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
-				<div role="status" aria-label="Loading local workspace" className="space-y-6">
-					<span className="sr-only">Loading local workspace...</span>
-					<div className="space-y-2 animate-pulse">
-						<div className="h-7 w-56 rounded-[var(--radius-md)] bg-subtle" />
-						<div className="h-4 w-80 max-w-full rounded-[var(--radius-sm)] bg-subtle" />
-					</div>
-					<div className="space-y-4">
-						<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)]">
-							<div className="space-y-3 animate-pulse">
-								<div className="h-5 w-40 rounded-[var(--radius-sm)] bg-subtle" />
-								<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-									<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
-									<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
-								</div>
-								<div className="h-10 rounded-[var(--radius-md)] bg-subtle" />
+				<div
+					role="alert"
+					className="rounded-[var(--radius-lg)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] p-6 shadow-[var(--shadow-sm)]"
+				>
+					<div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+						<div className="flex items-start gap-3">
+							<TriangleAlert
+								className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-danger)]"
+								aria-hidden="true"
+							/>
+							<div className="space-y-1">
+								<h2 className="text-base font-semibold text-ink">
+									Couldn&apos;t load local workspace
+								</h2>
+								<p className="text-sm text-ink-secondary">
+									Your local extension data could not be read from browser storage. Retry to reload
+									your workspace.
+								</p>
+								<p className="text-xs text-ink-muted">{loadError}</p>
 							</div>
 						</div>
-						<div className="rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)]">
-							<div className="space-y-3 animate-pulse">
-								<div className="h-5 w-48 rounded-[var(--radius-sm)] bg-subtle" />
-								<div className="h-16 rounded-[var(--radius-md)] bg-subtle" />
-							</div>
-						</div>
+						<Button
+							variant="primary"
+							size="sm"
+							leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+							onClick={() => {
+								void loadAll();
+							}}
+							className="shrink-0 self-start"
+						>
+							Retry
+						</Button>
 					</div>
 				</div>
 			);
+		}
+
+		if (!profile || !dictionary || !history || !settings) {
+			return <DashboardSectionSkeleton section={activeSection} />;
 		}
 
 		const profileStrength = calculateProfileStrength(profile);
@@ -239,10 +728,7 @@ export function DashboardApp() {
 						onProfileChange={setProfile}
 						onComplete={(updated, target = "profile") => {
 							setProfile(updated);
-							setActiveSection(target);
-							if (typeof window !== "undefined") {
-								window.location.hash = `#${target}`;
-							}
+							navigateToSection(target, "push");
 						}}
 					/>
 				);
@@ -253,7 +739,13 @@ export function DashboardApp() {
 							<ProfileStrengthCard
 								profile={profile}
 								strengthOverride={profileStrength}
-								onNavigate={(section) => handleSelectSection(section)}
+								onNavigate={(section, sectionId) => {
+									if (section === "profile" && sectionId) {
+										profileFormRef.current?.focusSection(sectionId);
+										return;
+									}
+									handleSelectSection(section);
+								}}
 							/>
 						) : null}
 						<ProfileForm
@@ -296,44 +788,85 @@ export function DashboardApp() {
 		}
 	};
 
+	const isOnboardingCompleted = profile?.onboardingCompleted === true;
+	const mainNavItems = isOnboardingCompleted ? CORE_NAV_ITEMS : NAV_ITEMS;
+
 	return (
 		<div className="flex min-h-screen flex-col bg-canvas text-ink md:flex-row">
-			<aside className="flex w-full shrink-0 flex-col border-b border-border bg-surface p-3 md:w-[220px] md:border-r md:border-b-0">
+			<aside className="flex w-full shrink-0 flex-col border-b border-border bg-surface p-3 md:sticky md:top-0 md:h-screen md:w-[220px] md:border-r md:border-b-0">
 				<div className="mb-2 px-2 pt-1 md:mb-4">
 					<div className="text-base font-bold tracking-tight text-brand">PipoApply</div>
 				</div>
 
-				<nav
-					aria-label="Dashboard sections"
-					className="flex flex-1 gap-1 overflow-x-auto pb-1 md:flex-col md:gap-0 md:space-y-1 md:overflow-x-visible md:pb-0"
-				>
-					{NAV_ITEMS.map((item) => {
-						const active = activeSection === item.id;
-						return (
-							<button
-								key={item.id}
-								type="button"
-								aria-current={active ? "page" : undefined}
-								onClick={() => handleSelectSection(item.id)}
-								className={`flex shrink-0 items-center justify-between whitespace-nowrap rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] md:w-full ${
-									active
-										? "bg-brand-soft text-brand"
-										: "text-ink-secondary hover:bg-subtle hover:text-ink"
-								}`}
-							>
-								<span className="flex items-center gap-2.5 truncate">
-									{item.icon}
-									<span className="truncate">{item.label}</span>
-								</span>
-							</button>
-						);
-					})}
-				</nav>
+				<div className="relative flex min-w-0 flex-1 flex-col md:min-h-0">
+					<div
+						aria-hidden="true"
+						className="pointer-events-none absolute inset-y-0 left-0 z-10 w-2 bg-gradient-to-r from-surface/70 to-transparent md:hidden"
+					/>
+					<nav
+						aria-label="Dashboard sections"
+						className="flex flex-1 gap-1 overflow-x-auto pb-1 pr-6 md:min-h-0 md:flex-col md:gap-0 md:overflow-x-visible md:overflow-y-auto md:pb-0 md:pr-0"
+					>
+						<div className="flex shrink-0 gap-1 md:flex-col md:gap-0 md:space-y-1 md:pb-3">
+							{mainNavItems.map((item) => {
+								const active = activeSection === item.id;
+								return (
+									<button
+										key={item.id}
+										type="button"
+										aria-current={active ? "page" : undefined}
+										onClick={() => handleSelectSection(item.id)}
+										className={`flex shrink-0 items-center justify-between whitespace-nowrap rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] md:w-full ${
+											active
+												? "bg-brand-soft text-brand"
+												: "text-ink-secondary hover:bg-subtle hover:text-ink"
+										}`}
+									>
+										<span className="flex items-center gap-2.5 truncate">
+											{item.icon}
+											<span className="truncate">{item.label}</span>
+										</span>
+									</button>
+								);
+							})}
+						</div>
+
+						{isOnboardingCompleted ? (
+							<div className="ml-1 flex shrink-0 items-center border-l border-border pl-1.5 md:ml-0 md:mt-auto md:border-l-0 md:border-t md:border-border md:pl-0 md:pt-3">
+								<button
+									type="button"
+									aria-current={activeSection === ONBOARDING_NAV_ITEM.id ? "page" : undefined}
+									onClick={() => handleSelectSection(ONBOARDING_NAV_ITEM.id)}
+									className={`flex shrink-0 items-center justify-between whitespace-nowrap rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] md:w-full ${
+										activeSection === ONBOARDING_NAV_ITEM.id
+											? "bg-brand-soft text-brand"
+											: "text-ink-secondary hover:bg-subtle hover:text-ink"
+									}`}
+								>
+									<span className="flex items-center gap-2.5 truncate">
+										{ONBOARDING_NAV_ITEM.icon}
+										<span className="truncate">{ONBOARDING_NAV_ITEM.label}</span>
+									</span>
+								</button>
+							</div>
+						) : null}
+					</nav>
+					<div
+						aria-hidden="true"
+						className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-surface to-transparent md:hidden"
+					/>
+				</div>
 			</aside>
 
 			<main className="flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-6">
 				<div
-					className={`mx-auto ${activeSection === "history" ? "max-w-[1200px]" : "max-w-[1040px]"}`}
+					className={`mx-auto ${
+						activeSection === "discovery"
+							? "max-w-[1280px]"
+							: activeSection === "history"
+								? "max-w-[1200px]"
+								: "max-w-[1040px]"
+					}`}
 				>
 					{activeSection !== "settings" ? (
 						<QuarantineBanner

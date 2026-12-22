@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Window } from "happy-dom";
-import { act, useState } from "react";
+import { act, useRef, useState } from "react";
 import type { Root } from "react-dom/client";
 import { ConfirmDialog } from "../../src/components/common/ConfirmDialog";
 import { DataTable, type DataTableColumn } from "../../src/components/common/DataTable";
@@ -10,8 +10,10 @@ import { Button } from "../../src/components/ui/Button";
 import { Input } from "../../src/components/ui/Input";
 import { LiveStatus } from "../../src/components/ui/LiveStatus";
 import { Modal } from "../../src/components/ui/Modal";
+import { Popover } from "../../src/components/ui/Popover";
 import { ProgressBar } from "../../src/components/ui/ProgressBar";
 import { Select } from "../../src/components/ui/Select";
+import { SideDrawer } from "../../src/components/ui/SideDrawer";
 import { Switch } from "../../src/components/ui/Switch";
 import { Tab, TabList, TabPanel, Tabs } from "../../src/components/ui/Tabs";
 import { Textarea } from "../../src/components/ui/Textarea";
@@ -26,7 +28,6 @@ import {
 import { localStore } from "../../src/core/storage";
 import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
 import { FieldAssistantCard } from "../../src/entrypoints/sidepanel/FieldAssistantCard";
-import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { AiProvidersView } from "../../src/features/ai/components/AiProvidersView";
@@ -36,6 +37,7 @@ import { OnboardingWizard } from "../../src/features/onboarding/components/Onboa
 import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
 import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
 import { EducationList } from "../../src/features/profile/components/EducationList";
+import { ProfileForm } from "../../src/features/profile/components/ProfileForm";
 import { ProfileDiffView } from "../../src/features/vault/components/ProfileDiffModal";
 
 async function flushMicrotasks() {
@@ -493,6 +495,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		const dictionary = DictionaryStoreSchema.parse({});
 		const history = HistoryStoreSchema.parse({});
 		const profile = CandidateProfileSchema.parse({
+			onboardingCompleted: true,
 			personal: {
 				firstName: "Ada",
 				lastName: "Lovelace",
@@ -674,6 +677,15 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(progressBar?.getAttribute("aria-valuemin")).toBe("0");
 		expect(progressBar?.getAttribute("aria-valuemax")).toBe("100");
 		expect(progressBar?.getAttribute("aria-valuenow")).toBe("50");
+
+		const expandStrengthBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Expand profile strength"]',
+		);
+		if (expandStrengthBtn) {
+			await act(async () => {
+				expandStrengthBtn.click();
+			});
+		}
 
 		const profileStrengthBar = container.querySelector(
 			'[role="progressbar"][aria-label="Profile strength"]',
@@ -976,7 +988,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(backBtn?.className).toContain("focus-visible:outline-2");
 	});
 
-	it("ProfileQuickCopyCard announces copies via LiveStatus, uses --color-success token, and adds accordion focus ring", async () => {
+	it("QuickCopyProfileTab announces copies via LiveStatus, uses --color-success token, and supports execCommand fallback", async () => {
 		const profile = CandidateProfileSchema.parse({
 			personal: {
 				firstName: "Ada",
@@ -986,36 +998,65 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			},
 		});
 
-		root = createRootFn(container);
-		await act(async () => {
-			root?.render(
-				<ProfileQuickCopyCard profile={profile} defaultExpanded onCopyText={async () => {}} />,
+		const execCommandCalls: string[] = [];
+		const originalExecCommand = document.execCommand;
+		const originalClipboard = navigator.clipboard;
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: {
+				writeText: async () => {
+					throw new Error("Clipboard permission denied");
+				},
+			},
+		});
+		Object.defineProperty(document, "execCommand", {
+			configurable: true,
+			value: (cmd: string) => {
+				execCommandCalls.push(cmd);
+				return true;
+			},
+		});
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<QuickCopyProfileTab profile={profile} activeVariant={null} onOpenDashboard={() => {}} />,
+				);
+			});
+
+			// LiveStatus container must be mounted BEFORE any copy happens
+			const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
+			expect(statusRegion).not.toBeNull();
+			expect(statusRegion?.textContent).toBe("");
+
+			const copyBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Full Name"]',
 			);
-		});
+			expect(copyBtn).not.toBeNull();
+			expect(copyBtn?.className).toContain("focus-visible:outline-2");
+			copyBtn?.focus();
 
-		// LiveStatus container must be mounted BEFORE any copy happens
-		const statusRegion = container.querySelector('[role="status"][aria-live="polite"]');
-		expect(statusRegion).not.toBeNull();
-		expect(statusRegion?.textContent).toBe("");
+			await act(async () => {
+				copyBtn?.click();
+			});
+			await flushMicrotasks();
 
-		const accordionBtn = container.querySelector<HTMLButtonElement>("button[aria-expanded]");
-		expect(accordionBtn?.className).toContain("focus-visible:outline-2");
-
-		const copyBtn = container.querySelector<HTMLButtonElement>(
-			'button[aria-label="Copy Full Name"]',
-		);
-		expect(copyBtn).not.toBeNull();
-		copyBtn?.focus();
-
-		await act(async () => {
-			copyBtn?.click();
-		});
-		await flushMicrotasks();
-
-		expect(statusRegion?.textContent).toBe("Copied Full Name.");
-		expect(document.activeElement).toBe(copyBtn);
-		expect(copyBtn?.innerHTML).toContain("text-ok");
-		expect(copyBtn?.innerHTML).not.toContain("text-success");
+			expect(execCommandCalls).toEqual(["copy"]);
+			expect(statusRegion?.textContent).toBe("Copied Full Name.");
+			expect(document.activeElement).toBe(copyBtn);
+			expect(copyBtn?.innerHTML).toContain("text-ok");
+			expect(copyBtn?.innerHTML).not.toContain("text-success");
+		} finally {
+			Object.defineProperty(navigator, "clipboard", {
+				configurable: true,
+				value: originalClipboard,
+			});
+			Object.defineProperty(document, "execCommand", {
+				configurable: true,
+				value: originalExecCommand,
+			});
+		}
 	});
 
 	it("OnboardingWizard sets aria-current='step', disables unreachable steps, adds focus rings, and links required Input errors", async () => {
@@ -1128,6 +1169,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 
 		try {
 			await act(async () => {
+				overlay.setAiConfigured(true);
 				overlay.updateFillStatus(1, 3, [focusedField]);
 				overlay.setFocusedTextField(focusedField);
 			});
@@ -1177,5 +1219,459 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 				overlay.unmount();
 			});
 		}
+	});
+
+	it("DataTable supports headerVisuallyHidden and never sets tabIndex or aria-selected on table rows", async () => {
+		interface Row {
+			id: string;
+			company: string;
+		}
+		const columns: DataTableColumn<Row>[] = [
+			{ key: "company", header: "Company", render: (r) => r.company },
+			{
+				key: "actions",
+				header: "Actions",
+				headerVisuallyHidden: true,
+				render: () => <button type="button">Edit</button>,
+			},
+		];
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<DataTable
+					rows={[
+						{ id: "1", company: "Stripe" },
+						{ id: "2", company: "Datadog" },
+					]}
+					columns={columns}
+					getRowKey={(r) => r.id}
+					selectedRowKey="1"
+				/>,
+			);
+		});
+
+		const headers = Array.from(container.querySelectorAll("thead th"));
+		expect(headers.length).toBe(2);
+		expect(headers[1]?.getAttribute("scope")).toBe("col");
+		const srOnly = headers[1]?.querySelector("span.sr-only");
+		expect(srOnly?.textContent).toBe("Actions");
+
+		const bodyRows = Array.from(container.querySelectorAll("tbody tr"));
+		expect(bodyRows.length).toBe(2);
+		for (const tr of bodyRows) {
+			expect(tr.getAttribute("tabindex")).toBeNull();
+			expect(tr.getAttribute("aria-selected")).toBeNull();
+		}
+		expect(bodyRows[0]?.className).toContain("bg-brand-soft");
+	});
+
+	it("SideDrawer renders semantic aside named via aria-labelledby, manages focus and Escape, guards modal dialogs, and uses fallbackFocusRef when trigger is removed", async () => {
+		function DrawerHarness() {
+			const [open, setOpen] = useState(false);
+			const [showTrigger, setShowTrigger] = useState(true);
+			const [modalOpen, setModalOpen] = useState(false);
+			const fallbackRef = useRef<HTMLButtonElement>(null);
+
+			return (
+				<div>
+					<button ref={fallbackRef} type="button" id="fallback-btn">
+						Fallback target
+					</button>
+					{showTrigger ? (
+						<button type="button" id="drawer-trigger" onClick={() => setOpen(true)}>
+							Open drawer
+						</button>
+					) : null}
+					<SideDrawer
+						open={open}
+						title="Role Details"
+						subtitle="Stripe"
+						closeLabel="Close detail drawer"
+						fallbackFocusRef={fallbackRef}
+						onClose={() => setOpen(false)}
+					>
+						<button type="button" id="open-nested-modal" onClick={() => setModalOpen(true)}>
+							Open Modal
+						</button>
+						<button
+							type="button"
+							id="remove-trigger-and-close"
+							onClick={() => {
+								setShowTrigger(false);
+								setOpen(false);
+							}}
+						>
+							Delete Trigger
+						</button>
+					</SideDrawer>
+					<Modal open={modalOpen} title="Nested Confirm" onClose={() => setModalOpen(false)}>
+						<p>Confirm?</p>
+					</Modal>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DrawerHarness />);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>("#drawer-trigger");
+		const fallback = container.querySelector<HTMLButtonElement>("#fallback-btn");
+		expect(trigger).not.toBeNull();
+		expect(fallback).not.toBeNull();
+
+		// Open drawer -> moves focus into <aside>
+		trigger?.focus();
+		await act(async () => {
+			trigger?.click();
+		});
+
+		const aside = container.querySelector<HTMLElement>("aside");
+		expect(aside).not.toBeNull();
+		const titleId = aside?.getAttribute("aria-labelledby");
+		expect(titleId).toBeTruthy();
+		const heading = aside?.querySelector<HTMLHeadingElement>(`h2#${CSS.escape(titleId ?? "")}`);
+		expect(heading?.textContent).toBe("Role Details");
+		expect(aside?.contains(document.activeElement)).toBe(true);
+
+		// Open nested modal -> Escape must NOT close SideDrawer
+		const openModalBtn = aside?.querySelector<HTMLButtonElement>("#open-nested-modal");
+		await act(async () => {
+			openModalBtn?.click();
+		});
+		expect(container.querySelector("dialog[open]")).not.toBeNull();
+
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(container.querySelector("aside")).not.toBeNull();
+
+		// Close nested modal via cancel event
+		const dialog = container.querySelector<HTMLDialogElement>("dialog");
+		await act(async () => {
+			dialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
+		});
+		expect(container.querySelector("dialog")).toBeNull();
+
+		// Escape with no modal open closes SideDrawer and restores focus to trigger
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(container.querySelector("aside")).toBeNull();
+		expect(document.activeElement).toBe(trigger);
+
+		// Reopen, remove trigger and close -> restores focus to fallbackFocusRef
+		trigger?.focus();
+		await act(async () => {
+			trigger?.click();
+		});
+		const deleteTriggerBtn = container.querySelector<HTMLButtonElement>(
+			"#remove-trigger-and-close",
+		);
+		await act(async () => {
+			deleteTriggerBtn?.click();
+		});
+		expect(container.querySelector("aside")).toBeNull();
+		expect(document.activeElement).toBe(fallback);
+	});
+
+	it("HistoryView avoids nesting interactive controls inside focusable ancestors", async () => {
+		const history = HistoryStoreSchema.parse({
+			entries: [
+				{
+					id: "h-1",
+					canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/101",
+					company: "Stripe",
+					role: "Staff Engineer",
+					atsPlatform: "greenhouse",
+					status: "saved",
+					notes: "",
+					jobDescription: "Role summary.",
+					createdAt: "2026-02-01T00:00:00.000Z",
+					updatedAt: "2026-02-02T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<HistoryView history={history} onHistoryChange={() => {}} />);
+		});
+
+		const interactiveEls = Array.from(
+			container.querySelectorAll<HTMLElement>("tbody button, tbody select, tbody a"),
+		);
+		expect(interactiveEls.length).toBeGreaterThanOrEqual(4);
+		for (const el of interactiveEls) {
+			const focusableAncestor = el.parentElement?.closest(
+				'button, a[href], select, input, textarea, [tabindex]:not([tabindex="-1"])',
+			);
+			expect(focusableAncestor).toBeNull();
+		}
+	});
+
+	it("ProfileForm renders ChipRemoveButton with 24x24px targets, focus-visible rings, and aria-hidden icons for countries and skills", async () => {
+		const profile = CandidateProfileSchema.parse({
+			workAuthorization: {
+				authorizedCountries: ["United States", "Canada"],
+			},
+			skills: ["TypeScript", "React"],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ProfileForm profile={profile} onSaved={() => {}} />);
+		});
+
+		const countryRemoveBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Remove authorized country United States"]',
+		);
+		const skillRemoveBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Remove skill TypeScript"]',
+		);
+
+		for (const btn of [countryRemoveBtn, skillRemoveBtn]) {
+			expect(btn).not.toBeNull();
+			expect(btn?.getAttribute("type")).toBe("button");
+			expect(btn?.className).toContain("min-h-6");
+			expect(btn?.className).toContain("min-w-6");
+			expect(btn?.className).toContain("focus-visible:outline-2");
+			expect(btn?.className).toContain("focus-visible:outline-[var(--color-focus-ring)]");
+			const icon = btn?.querySelector("svg");
+			expect(icon).not.toBeNull();
+			expect(icon?.getAttribute("aria-hidden")).toBe("true");
+		}
+
+		await act(async () => {
+			countryRemoveBtn?.click();
+			skillRemoveBtn?.click();
+		});
+
+		expect(
+			container.querySelector('button[aria-label="Remove authorized country United States"]'),
+		).toBeNull();
+		expect(
+			container.querySelector('button[aria-label="Remove authorized country Canada"]'),
+		).not.toBeNull();
+		expect(container.querySelector('button[aria-label="Remove skill TypeScript"]')).toBeNull();
+		expect(container.querySelector('button[aria-label="Remove skill React"]')).not.toBeNull();
+	});
+
+	it("Modal drawer variant supports hideHeader with ariaLabel, Tab trapping, fallbackFocusRef, and shouldRestoreFocus", async () => {
+		let showModalCalls = 0;
+		const origShowModal = happyWindow.HTMLDialogElement.prototype.showModal;
+		happyWindow.HTMLDialogElement.prototype.showModal = function () {
+			showModalCalls += 1;
+			return origShowModal.call(this);
+		};
+
+		function DrawerHarness() {
+			const [open, setOpen] = useState(false);
+			const [showTrigger, setShowTrigger] = useState(true);
+			const [yieldFocus, setYieldFocus] = useState(false);
+			const fallbackRef = useRef<HTMLButtonElement | null>(null);
+			const customFocusRef = useRef<HTMLButtonElement | null>(null);
+
+			return (
+				<div>
+					{showTrigger ? (
+						<button type="button" id="drawer-trigger" onClick={() => setOpen(true)}>
+							Open Drawer
+						</button>
+					) : null}
+					<button ref={fallbackRef} type="button" id="drawer-fallback">
+						Fallback Target
+					</button>
+					<button ref={customFocusRef} type="button" id="drawer-custom">
+						Custom Target
+					</button>
+					<Modal
+						open={open}
+						variant="drawer"
+						hideHeader
+						ariaLabel="Mobile job details"
+						fallbackFocusRef={fallbackRef}
+						shouldRestoreFocus={() => !yieldFocus}
+						onClose={() => setOpen(false)}
+					>
+						<button type="button" id="drawer-first">
+							First Action
+						</button>
+						<button
+							type="button"
+							id="drawer-remove-trigger"
+							onClick={() => {
+								setShowTrigger(false);
+								setOpen(false);
+							}}
+						>
+							Remove Trigger & Close
+						</button>
+						<button
+							type="button"
+							id="drawer-yield-close"
+							onClick={() => {
+								setYieldFocus(true);
+								setOpen(false);
+								customFocusRef.current?.focus();
+							}}
+						>
+							Yield Focus & Close
+						</button>
+					</Modal>
+				</div>
+			);
+		}
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<DrawerHarness />);
+			});
+
+			const trigger = container.querySelector<HTMLButtonElement>("#drawer-trigger");
+			const fallback = container.querySelector<HTMLButtonElement>("#drawer-fallback");
+			trigger?.focus();
+			await act(async () => {
+				trigger?.click();
+			});
+
+			const dialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialog).not.toBeNull();
+			expect(showModalCalls).toBe(1);
+			expect(dialog?.getAttribute("aria-modal")).toBe("true");
+			expect(dialog?.getAttribute("aria-label")).toBe("Mobile job details");
+			expect(dialog?.getAttribute("aria-labelledby")).toBeNull();
+			expect(dialog?.querySelector("h2")).toBeNull();
+			expect(dialog?.className).toContain("fixed");
+			expect(dialog?.className).toContain("right-0");
+
+			// Tab / Shift+Tab wraps inside drawer
+			const firstBtn = dialog?.querySelector<HTMLButtonElement>("#drawer-first");
+			const lastBtn = dialog?.querySelector<HTMLButtonElement>("#drawer-yield-close");
+			lastBtn?.focus();
+			await act(async () => {
+				dialog?.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+				);
+			});
+			expect(document.activeElement).toBe(firstBtn ?? null);
+
+			await act(async () => {
+				dialog?.dispatchEvent(
+					new KeyboardEvent("keydown", {
+						key: "Tab",
+						shiftKey: true,
+						bubbles: true,
+						cancelable: true,
+					}),
+				);
+			});
+			expect(document.activeElement).toBe(lastBtn ?? null);
+
+			// Escape key closes drawer and restores focus to trigger
+			await act(async () => {
+				dialog?.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+				);
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(document.activeElement).toBe(trigger ?? null);
+
+			// Reopen, unmount trigger, and close -> restores focus to fallbackFocusRef
+			await act(async () => {
+				trigger?.click();
+			});
+			const removeBtn = container.querySelector<HTMLButtonElement>("#drawer-remove-trigger");
+			await act(async () => {
+				removeBtn?.click();
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(document.activeElement).toBe(fallback ?? null);
+		} finally {
+			happyWindow.HTMLDialogElement.prototype.showModal = origShowModal;
+		}
+	});
+
+	it("Popover wires aria-expanded and aria-controls without aria-haspopup, supports alignment, and dismisses on outside click or Escape with focus restoration", async () => {
+		function PopoverHarness() {
+			const [open, setOpen] = useState(false);
+			return (
+				<div>
+					<button type="button" id="outside-btn">
+						Outside
+					</button>
+					<Popover
+						open={open}
+						onOpenChange={setOpen}
+						align="start"
+						trigger={(triggerProps) => (
+							<button {...triggerProps} type="button" id="popover-trigger">
+								Options
+							</button>
+						)}
+					>
+						<p>Cache explanation text</p>
+						<button type="button" id="popover-action" onClick={() => setOpen(false)}>
+							Force Refresh
+						</button>
+					</Popover>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<PopoverHarness />);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>("#popover-trigger");
+		const outside = container.querySelector<HTMLButtonElement>("#outside-btn");
+		expect(trigger).not.toBeNull();
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(trigger?.getAttribute("aria-haspopup")).toBeNull();
+		const panelId = trigger?.getAttribute("aria-controls") ?? "";
+		expect(panelId.length).toBeGreaterThan(0);
+		expect(document.getElementById(panelId)).toBeNull();
+
+		// Open popover
+		await act(async () => {
+			trigger?.click();
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+		const panel = document.getElementById(panelId);
+		expect(panel).not.toBeNull();
+		expect(panel?.className).toContain("left-0");
+		expect(panel?.textContent).toContain("Cache explanation text");
+
+		// Escape closes popover and restores focus to trigger
+		const innerAction = panel?.querySelector<HTMLButtonElement>("#popover-action");
+		innerAction?.focus();
+		expect(document.activeElement).toBe(innerAction ?? null);
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.getElementById(panelId)).toBeNull();
+		expect(document.activeElement).toBe(trigger ?? null);
+
+		// Reopen and dismiss via outside click
+		await act(async () => {
+			trigger?.click();
+		});
+		expect(document.getElementById(panelId)).not.toBeNull();
+		await act(async () => {
+			outside?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.getElementById(panelId)).toBeNull();
 	});
 });

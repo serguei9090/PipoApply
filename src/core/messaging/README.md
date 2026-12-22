@@ -13,11 +13,11 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
 - **Frame Scanning & Filling**
   - `protocol.ts:ScanFrameMessageSchema` / `ScanFrameMessage` (`SCAN_FRAME`)
   - `protocol.ts:ScanResultMessageSchema` / `ScanResultMessage` (`SCAN_RESULT`) — includes optional `editedFieldId`, `canUndo`, and `undoableFieldCount`
-  - `protocol.ts:FillFrameMessageSchema` / `FillFrameMessage` (`FILL_FRAME`)
+  - `protocol.ts:FillFrameMessageSchema` / `FillFrameMessage` (`FILL_FRAME`) — includes optional `enabledCategories` per-run category overrides
   - `protocol.ts:FillProgressMessageSchema` / `FillProgressMessage` (`FILL_PROGRESS`)
   - `protocol.ts:FillCompletionStatusSchema` / `FillCompletionStatus`
   - `protocol.ts:TruncatedFieldSchema` / `TruncatedField`
-  - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
+  - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes gate flags (`hasCaptcha`, `hasLoginWall`, `blockedByGate`, defaulting to `false`) and optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
   - `protocol.ts:CancelFillMessageSchema` / `CancelFillMessage` (`CANCEL_FILL`)
   - `protocol.ts:UndoLastFillMessageSchema` / `UndoLastFillMessage` (`UNDO_LAST_FILL`)
   - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`)
@@ -26,16 +26,21 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:ReadFieldValueMessageSchema` / `ReadFieldValueMessage` (`READ_FIELD_VALUE`)
   - `protocol.ts:ConfirmFieldReviewMessageSchema` / `ConfirmFieldReviewMessage` (`CONFIRM_FIELD_REVIEW`)
   - `protocol.ts:AggregatorRefreshMessageSchema` / `AggregatorRefreshMessage` (`AGGREGATOR_REFRESH`)
+  - `protocol.ts:AggregatorRescoreMessageSchema` / `AggregatorRescoreMessage` (`AGGREGATOR_RESCORE`)
   - `protocol.ts:ShowStatusNoticeMessageSchema` / `ShowStatusNoticeMessage` (`SHOW_STATUS_NOTICE`)
   - `protocol.ts:SyncTabGateStateMessageSchema` / `SyncTabGateStateMessage` (`SYNC_TAB_GATE_STATE`)
+  - `protocol.ts:GetTabCategoryOverridesMessageSchema` / `GetTabCategoryOverridesMessage` (`GET_TAB_CATEGORY_OVERRIDES`)
+  - `protocol.ts:SetTabCategoryOverridesMessageSchema` / `SetTabCategoryOverridesMessage` (`SET_TAB_CATEGORY_OVERRIDES`)
+  - `protocol.ts:SyncTabCategoryOverridesMessageSchema` / `SyncTabCategoryOverridesMessage` (`SYNC_TAB_CATEGORY_OVERRIDES`)
+  - `protocol.ts:RouteChangedMessageSchema` / `RouteChangedMessage` (`ROUTE_CHANGED`)
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)
   - `protocol.ts:ResumeFileResponseSchema` / `ResumeFileResponse` (`RESUME_FILE_RESPONSE`)
   - `protocol.ts:SaveDictionaryEntryMessageSchema` / `SaveDictionaryEntryMessage` (`SAVE_DICTIONARY_ENTRY`)
   - `protocol.ts:DictionaryBatchItemSchema` / `DictionaryBatchItem`, `protocol.ts:SaveDictionaryBatchMessageSchema` / `SaveDictionaryBatchMessage` (`SAVE_DICTIONARY_BATCH`)
   - `protocol.ts:DictionaryBatchUndoItemSchema` / `DictionaryBatchUndoItem`, `protocol.ts:UndoDictionaryBatchMessageSchema` / `UndoDictionaryBatchMessage` (`UNDO_DICTIONARY_BATCH`)
-  - `protocol.ts:LogApplicationMessageSchema` / `LogApplicationMessage` (`LOG_APPLICATION`)
-  - `protocol.ts:UpdateApplicationStatusMessageSchema` / `UpdateApplicationStatusMessage` (`UPDATE_APPLICATION_STATUS`)
+  - `protocol.ts:LogApplicationMessageSchema` / `LogApplicationMessage` (`LOG_APPLICATION`) — includes optional `tabId`, `jobDescription`, and `matchScore`
+  - `protocol.ts:UpdateApplicationStatusMessageSchema` / `UpdateApplicationStatusMessage` (`UPDATE_APPLICATION_STATUS`) — includes optional `tabId`
   - `protocol.ts:RegisterCustomOriginScriptMessageSchema` / `RegisterCustomOriginScriptMessage` (`REGISTER_CUSTOM_ORIGIN_SCRIPT`)
   - `protocol.ts:UnregisterCustomOriginScriptMessageSchema` / `UnregisterCustomOriginScriptMessage` (`UNREGISTER_CUSTOM_ORIGIN_SCRIPT`)
 - **AI Operations**
@@ -56,9 +61,10 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:QueueRetryItemMessageSchema` / `QueueRetryItemMessage` (`QUEUE_RETRY_ITEM`)
   - `protocol.ts:QueueSkipItemMessageSchema` / `QueueSkipItemMessage` (`QUEUE_SKIP_ITEM`)
   - `protocol.ts:QueueMarkSubmittedMessageSchema` / `QueueMarkSubmittedMessage` (`QUEUE_MARK_SUBMITTED`)
+  - `protocol.ts:QueueOpenItemTabMessageSchema` / `QueueOpenItemTabMessage` (`QUEUE_OPEN_ITEM_TAB`)
   - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
-  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 37 message schemas discriminated on `type`.
+  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 38 message schemas discriminated on `type`.
 - **Scan, Gate & Review Helpers (`scanHelpers.ts`)**
   - `scanHelpers.ts:GENERIC_SCAN_TITLES` — Canonical 9-entry set of generic ATS/page titles ignored during metadata merging.
   - `scanHelpers.ts:isGenericScanTitle` — Normalizes (`trim().toLowerCase()`) and checks whether a company or role string is generic.
@@ -67,7 +73,9 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `scanHelpers.ts:resolveEffectiveGateSeverity` — Resolves `"blocking" | "advisory" | "none"` from gate severity and CAPTCHA/login-wall flags.
   - `scanHelpers.ts:isBlockingGate` — Convenience predicate (`resolveEffectiveGateSeverity(gate) === "blocking"`).
   - `scanHelpers.ts:mergeGateStates` — Merges two partial `GateState` values (OR-ing blocking flags, taking the higher `gateSeverity`, and deduplicating `gateReasons`).
+  - `scanHelpers.ts:stripUrlHash` — Strips the `#hash` fragment from a URL for hash-only navigation detection across background and content scripts.
   - `scanHelpers.ts:getFillCompleteReviewLabels` — Extracts review-needed field labels from `FillCompleteMessage` via `getAttentionSummary` when `summary.fields` is non-empty, with `outcomes` fallback otherwise.
+  - `scanHelpers.ts:getFillCompleteManualFailureLabels` — Extracts optional manual-failure field labels from `FillCompleteMessage` via `getAttentionSummary(message.summary.fields).manualFailureFields` (or `outcomes` where `status === "needs_manual"` fallback), excluding fields already present in `message.missingFields` by `fieldId` or `selector`.
 
 ## Invariants
 

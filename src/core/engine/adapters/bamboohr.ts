@@ -1,8 +1,14 @@
-import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
+import { formatAtsJobKey, parseAtsUrl } from "../../ats";
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	querySelectorInRoots,
+} from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
 	formatTenantName,
 	getDefaultCanonicalAliases,
+	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
 	slugifyCompany,
 } from "./adapterUtils";
@@ -47,26 +53,28 @@ const BAMBOOHR_DOM_SELECTOR = [
 export const bamboohrAdapter: AtsAdapter = {
 	platform: "bamboohr",
 
-	matches(url: string, doc: Document): boolean {
-		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(doc.querySelector(BAMBOOHR_DOM_SELECTOR));
+	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
+		return matchesAtsPlatform(this.platform, BAMBOOHR_DOM_SELECTOR, url, doc, scanContext);
 	},
 
-	extractMetadata(url: string, doc: Document): PageMetadata {
-		const fallback = extractGenericMetadata(url, doc);
+	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
+		const ctx = scanContext ?? createDeepDomScanContext(doc);
+		const fallback = extractGenericMetadata(url, doc, ctx);
 		const parsed = parseAtsUrl(url);
 		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
 		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
 
 		const role =
-			doc
-				.querySelector("h2.fab-Header__title, .BambooHR-ATS-JobTitle, h1, h2")
-				?.textContent?.trim() || fallback.role;
+			querySelectorInRoots(
+				ctx.roots,
+				"h2.fab-Header__title, .BambooHR-ATS-JobTitle, h1, h2",
+			)?.textContent?.trim() || fallback.role;
 
 		const company =
-			doc
-				.querySelector(".fab-Header__companyName, .BambooHR-ATS-CompanyName")
-				?.textContent?.trim() ||
+			querySelectorInRoots(
+				ctx.roots,
+				".fab-Header__companyName, .BambooHR-ATS-CompanyName",
+			)?.textContent?.trim() ||
 			(tenant ? formatTenantName(tenant) : "") ||
 			fallback.company;
 

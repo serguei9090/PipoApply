@@ -60,6 +60,51 @@
 	min-width: 0;
 }
 
+.pipo-draft-error {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	width: min(340px, calc(100vw - 32px));
+	padding: 12px;
+	background: linear-gradient(var(--color-danger-soft), var(--color-danger-soft)), var(--bg-surface);
+	color: var(--text-primary);
+	border: 1px solid var(--color-danger-border);
+	border-radius: var(--radius-md);
+	box-shadow: var(--shadow-overlay);
+	font-size: 12px;
+	line-height: 1.5;
+}
+
+.pipo-draft-error-icon {
+	width: 16px;
+	height: 16px;
+	margin-top: 1px;
+	color: var(--color-danger);
+	flex-shrink: 0;
+}
+
+.pipo-draft-error-body {
+	flex: 1;
+	min-width: 0;
+}
+
+.pipo-draft-error-msg {
+	margin: 0;
+	color: var(--text-primary);
+	font-size: 12px;
+	font-weight: 400;
+	line-height: 1.5;
+	word-break: break-word;
+}
+
+.pipo-draft-error-actions {
+	margin-top: 10px;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
 .pipo-pill-status {
 	display: inline-flex;
 	align-items: center;
@@ -151,6 +196,10 @@
 	background: var(--color-warning);
 }
 
+.pipo-dot--danger {
+	background: var(--color-danger);
+}
+
 .pipo-dot--success {
 	background: var(--color-success);
 }
@@ -186,11 +235,117 @@
 	box-shadow: var(--shadow-overlay);
 }
 
+.pipo-gate-notice {
+	flex: 1 0 100%;
+	width: 100%;
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	margin: 0;
+	padding: 6px 8px;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--border-default);
+	font-size: 11px;
+	font-weight: 500;
+	line-height: 1.35;
+}
+
+.pipo-gate-notice--danger {
+	background: var(--color-danger-soft);
+	border-color: var(--color-danger-border);
+	color: var(--color-danger);
+}
+
+.pipo-gate-notice--warning {
+	background: var(--color-warning-soft);
+	border-color: var(--color-warning-border);
+	color: var(--color-warning);
+}
+
+.pipo-gate-notice-icon {
+	width: 14px;
+	height: 14px;
+	margin-top: 1px;
+	flex-shrink: 0;
+}
+
+.pipo-attention-card {
+	flex: 1 0 100%;
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 8px 10px;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--border-default);
+	background: var(--bg-subtle);
+}
+
+.pipo-attention-header {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 0;
+}
+
+.pipo-attention-meta {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+	flex: 1;
+}
+
+.pipo-attention-eyebrow {
+	font-size: 10px;
+	font-weight: 500;
+	line-height: 1.2;
+	color: var(--text-secondary);
+}
+
+.pipo-attention-label {
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1.3;
+	color: var(--text-primary);
+	word-break: break-word;
+}
+
+.pipo-attention-reason {
+	display: inline-flex;
+	align-items: center;
+	flex-shrink: 0;
+	max-width: 165px;
+	padding: 2px 7px;
+	border-radius: var(--radius-full);
+	background: var(--color-warning-soft);
+	border: 1px solid var(--color-warning-border);
+	color: var(--color-warning);
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 1.3;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.pipo-attention-actions {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.pipo-attention-btn {
+	flex: 1;
+	min-width: 0;
+}
+
 .pipo-select {
 	max-width: 170px;
 	padding: 5px 8px;
 	border-radius: var(--radius-sm);
-	border: 1px solid var(--border-default);
+	border: 1px solid var(--border-strong);
 	background: var(--bg-subtle);
 	color: var(--text-primary);
 	font-family: var(--font-sans);
@@ -213,7 +368,7 @@
 	gap: 4px;
 	padding: 5px 10px;
 	border-radius: var(--radius-sm);
-	border: 1px solid var(--border-default);
+	border: 1px solid var(--border-strong);
 	background: var(--bg-subtle);
 	color: var(--text-primary);
 	font-family: var(--font-sans);
@@ -223,7 +378,7 @@
 	transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.pipo-btn:hover {
+.pipo-btn:hover:not(:disabled) {
 	background: var(--border-default);
 }
 
@@ -233,7 +388,7 @@
 	border-color: var(--color-primary);
 }
 
-.pipo-btn--primary:hover {
+.pipo-btn--primary:hover:not(:disabled) {
 	background: var(--color-primary-hover);
 	border-color: var(--color-primary-hover);
 }
@@ -244,7 +399,7 @@
 	border-color: var(--color-danger-border);
 }
 
-.pipo-btn--danger:hover {
+.pipo-btn--danger:hover:not(:disabled) {
 	background: var(--color-danger);
 	color: var(--color-danger-text);
 	border-color: var(--color-danger);

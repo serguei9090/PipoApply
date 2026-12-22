@@ -17,10 +17,12 @@ export {
 	type FieldReviewMetadata,
 	REVIEW_CONFIDENCE_THRESHOLD,
 	applyFieldMetadata,
+	formatAttentionReason,
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isFieldNeedingAttention,
 	isFieldNeedingReview,
+	isManualFailureField,
 	isMissingRequiredField,
 	isUncertainMatch,
 } from "./attention";
@@ -45,8 +47,14 @@ export {
 	workdayAdapter,
 } from "./adapters/workday";
 export {
+	hasNonApplicantModifier,
+	validateCanonicalKeyForField,
+} from "./adapters/adapterUtils";
+export {
 	type AtsAdapter,
 	CANONICAL_ALIASES,
+	CANONICAL_FIELD_CONTRACTS,
+	type CanonicalFieldContract,
 	type CanonicalFieldKey,
 	type DateSegment,
 	type FieldIdentity,
@@ -93,6 +101,15 @@ export {
 	tokenize,
 } from "./dictionaryMatcher";
 export {
+	type DictionaryUpsertAction,
+	type DictionaryUpsertInput,
+	type UpsertDictionaryBatchResult,
+	type UpsertDictionaryEntryOptions,
+	type UpsertDictionaryEntryResult,
+	upsertDictionaryBatch,
+	upsertDictionaryEntry,
+} from "./dictionaryUpsert";
+export {
 	FORM_CONTROL_SELECTOR,
 	buildUniqueSelector,
 	detectAdapter,
@@ -107,11 +124,19 @@ export {
 	readRadioGroupValue,
 } from "./domDistiller";
 export {
+	type ClearScopedAttachmentChipOptions,
+	type DeepDomScanContext,
+	type HasScopedAttachmentChipOptions,
 	MAX_SHADOW_DOM_DEPTH,
 	SHADOW_SELECTOR_DELIMITER,
 	buildDeepSelector,
+	clearScopedAttachmentChip,
+	createDeepDomScanContext,
+	findElementByIdInRoot,
+	hasScopedAttachmentChip,
 	queryDeepSelector,
 	queryDeepSelectorAll,
+	querySelectorInRoots,
 } from "./domUtils";
 export {
 	type ApplyFieldHighlightsOptions,
@@ -135,8 +160,11 @@ export {
 	buildCoverLetterFileName,
 	buildCoverLetterPdfPayload,
 	encodeCoverLetterPdfBytes,
+	findUnsupportedPdfCharacters,
+	measureHelveticaTextWidthPt,
 } from "./coverLetterPdf";
 export {
+	type CheckboxFillResult,
 	attachPdfFromBase64,
 	computeCompletionStatus,
 	type FieldFillOutcome,
@@ -144,10 +172,13 @@ export {
 	type FillFormOptions,
 	type FillFormResult,
 	type FillProgressEvent,
+	fillCheckboxControl,
 	fillForm,
 	formatDateForField,
+	getCanonicalFieldCategory,
 	type ParsedProfileDate,
 	parseBooleanString,
+	parseExplicitBoolean,
 	parseProfileDate,
 	type ResumeFilePayload,
 	replaceOrAttachFile,
@@ -159,6 +190,7 @@ export {
 	setNativeValue,
 	shouldAutoLogApplication,
 	type TruncatedFieldInfo,
+	type ValueMatchOptions,
 	valuesMatchAfterFill,
 } from "./humanFiller";
 export {

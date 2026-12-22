@@ -6,6 +6,7 @@ import {
 	AggregatorConfigSchema,
 	ApplicationDefaultsSchema,
 	ApplicationHistoryEntrySchema,
+	AutofillCategoriesSchema,
 	type CandidateProfile,
 	CandidateProfileSchema,
 	DictionaryEntrySchema,
@@ -13,6 +14,7 @@ import {
 	DictionaryStoreSchema,
 	EducationEntrySchema,
 	EeoInfoSchema,
+	EndpointUrlSchema,
 	ExperienceEntrySchema,
 	type ExtensionSettings,
 	ExtensionSettingsSchema,
@@ -241,6 +243,31 @@ function salvageStringRecord(
 	return result;
 }
 
+function salvageValidatedStringRecord(
+	rawValue: unknown,
+	path: string,
+	valueSchema: z.ZodType<string>,
+	issues: MigrationIssue[],
+): Record<string, string> {
+	if (rawValue === undefined) {
+		return {};
+	}
+	if (!isPlainRecord(rawValue)) {
+		pushIssue(issues, path, "Expected object map of string values");
+		return {};
+	}
+	const result: Record<string, string> = {};
+	for (const [entryKey, entryVal] of Object.entries(rawValue)) {
+		const parsed = valueSchema.safeParse(entryVal);
+		if (parsed.success) {
+			result[entryKey] = parsed.data;
+		} else {
+			appendZodIssues(issues, `${path}.${entryKey}`, parsed.error);
+		}
+	}
+	return result;
+}
+
 function salvageObjectSection<T extends z.ZodRawShape>(
 	objectSchema: z.ZodObject<T>,
 	rawValue: unknown,
@@ -386,7 +413,12 @@ function salvageSettings(
 		issues,
 	);
 	const models = salvageStringRecord(record.models, "models", issues);
-	const endpoints = salvageStringRecord(record.endpoints, "endpoints", issues);
+	const endpoints = salvageValidatedStringRecord(
+		record.endpoints,
+		"endpoints",
+		EndpointUrlSchema,
+		issues,
+	);
 	const apiKeys = salvageStringRecord(record.apiKeys, "apiKeys", issues);
 	const autoLogOnFill = salvageLeafField(
 		ExtensionSettingsSchema.shape.autoLogOnFill,
@@ -406,6 +438,12 @@ function salvageSettings(
 		"autoSaveAnswers",
 		issues,
 	);
+	const autofillCategories = salvageObjectSection(
+		AutofillCategoriesSchema,
+		record.autofillCategories,
+		"autofillCategories",
+		issues,
+	);
 
 	return ExtensionSettingsSchema.parse({
 		schemaVersion: SCHEMA_VERSION,
@@ -417,6 +455,7 @@ function salvageSettings(
 		autoLogOnFill,
 		showOverlay,
 		autoSaveAnswers,
+		autofillCategories,
 	});
 }
 
@@ -638,16 +677,30 @@ export function createMemoryStorageBackend(
 	};
 }
 
+function hasChromeLocalStorage(): boolean {
+	return (
+		typeof chrome !== "undefined" &&
+		typeof chrome.storage?.local?.get === "function" &&
+		typeof chrome.storage?.local?.set === "function" &&
+		typeof chrome.storage?.local?.remove === "function" &&
+		typeof chrome.storage?.local?.clear === "function"
+	);
+}
+
 function getDefaultBackend(): StorageBackend {
-	if (typeof chrome !== "undefined" && chrome.storage?.local) {
+	const fallback = createMemoryStorageBackend();
+	if (hasChromeLocalStorage()) {
 		return {
-			get: (keys) => chrome.storage.local.get(keys),
-			set: (items) => chrome.storage.local.set(items),
-			remove: (keys) => chrome.storage.local.remove(keys),
-			clear: () => chrome.storage.local.clear(),
+			get: (keys) =>
+				hasChromeLocalStorage() ? chrome.storage.local.get(keys) : fallback.get(keys),
+			set: (items) =>
+				hasChromeLocalStorage() ? chrome.storage.local.set(items) : fallback.set(items),
+			remove: (keys) =>
+				hasChromeLocalStorage() ? chrome.storage.local.remove(keys) : fallback.remove(keys),
+			clear: () => (hasChromeLocalStorage() ? chrome.storage.local.clear() : fallback.clear()),
 		};
 	}
-	return createMemoryStorageBackend();
+	return fallback;
 }
 
 export interface LocalStore {

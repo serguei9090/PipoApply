@@ -4,6 +4,7 @@ import { Badge } from "../ui/Badge";
 
 export interface PrivacyBadgeProps {
 	aiProvider?: AiProviderId;
+	compact?: boolean;
 }
 
 const PROVIDER_LABELS: Record<Exclude<AiProviderId, "none">, string> = {
@@ -14,18 +15,44 @@ const PROVIDER_LABELS: Record<Exclude<AiProviderId, "none">, string> = {
 	anthropic: "Anthropic",
 };
 
-export function PrivacyBadge({ aiProvider = "none" }: PrivacyBadgeProps) {
+const COMPACT_PROVIDER_LABELS: Record<Exclude<AiProviderId, "none">, string> = {
+	gemini: "AI: Gemini",
+	openrouter: "AI: OpenRouter",
+	"openai-compat": "AI: OpenAI",
+	ollama: "AI: Ollama",
+	anthropic: "AI: Anthropic",
+};
+
+export function PrivacyBadge({ aiProvider = "none", compact = false }: PrivacyBadgeProps) {
 	if (aiProvider === "none") {
+		const fullLabel = "100% Local";
 		return (
-			<Badge variant="success" icon={<ShieldCheck className="h-3 w-3" />}>
-				100% Local
+			<Badge
+				variant="success"
+				icon={<ShieldCheck className="h-3 w-3" />}
+				title={fullLabel}
+				aria-label={compact ? fullLabel : undefined}
+				className={compact ? "px-1.5 py-0.5 text-[11px]" : ""}
+			>
+				{compact ? "Local" : fullLabel}
 			</Badge>
 		);
 	}
 
+	const fullLabel = `AI Active: ${PROVIDER_LABELS[aiProvider]}`;
 	return (
-		<Badge variant="ai" icon={<Sparkles className="h-3 w-3" />}>
-			AI Active: {PROVIDER_LABELS[aiProvider]}
+		<Badge
+			variant="ai"
+			icon={<Sparkles className="h-3 w-3" />}
+			title={fullLabel}
+			aria-label={compact ? fullLabel : undefined}
+			className={compact ? "px-1.5 py-0.5 text-[11px] min-w-0 max-w-full" : ""}
+		>
+			{compact ? (
+				<span className="truncate">{COMPACT_PROVIDER_LABELS[aiProvider]}</span>
+			) : (
+				fullLabel
+			)}
 		</Badge>
 	);
 }

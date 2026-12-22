@@ -4,18 +4,32 @@ import { resolve } from "node:path";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { PrivacyBadge } from "../../src/components/common";
-import { Button, NullableBooleanField, Switch } from "../../src/components/ui";
+import {
+	PrivacyBadge,
+	THEME_CACHE_KEY,
+	applyDocumentTheme,
+	subscribeToSystemTheme,
+} from "../../src/components/common";
+import {
+	Button,
+	ChipRemoveButton,
+	Modal,
+	NullableBooleanField,
+	Switch,
+	ToggleChip,
+} from "../../src/components/ui";
 import {
 	CandidateProfileSchema,
 	DetectedFieldSchema,
+	DictionaryStoreSchema,
 	ExtensionSettingsSchema,
+	HistoryStoreSchema,
 } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
 import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
 import { FieldAssistantCard } from "../../src/entrypoints/sidepanel/FieldAssistantCard";
-import { ProfileQuickCopyCard } from "../../src/entrypoints/sidepanel/ProfileQuickCopyCard";
 import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
+import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
 import { SettingsView } from "../../src/features/settings/components/SettingsView";
 import { ResumeUploadDropzone } from "../../src/features/vault/components/ResumeUploadDropzone";
@@ -28,19 +42,47 @@ function parseHexToRgb(hex: string): [number, number, number] {
 	return [r, g, b];
 }
 
-function relativeLuminance(hex: string): number {
-	const [r, g, b] = parseHexToRgb(hex).map((c) =>
-		c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4,
-	) as [number, number, number];
-	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+function parseRgba(rgba: string): [number, number, number, number] {
+	const match = rgba
+		.trim()
+		.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i);
+	if (!match) {
+		throw new Error(`Unsupported rgba() color: ${rgba}`);
+	}
+	const r = Number.parseFloat(match[1] ?? "0") / 255;
+	const g = Number.parseFloat(match[2] ?? "0") / 255;
+	const b = Number.parseFloat(match[3] ?? "0") / 255;
+	const a = match[4] !== undefined ? Number.parseFloat(match[4]) : 1;
+	return [r, g, b, a];
 }
 
-function contrastRatio(hexA: string, hexB: string): number {
-	const lumA = relativeLuminance(hexA);
-	const lumB = relativeLuminance(hexB);
+function relativeLuminanceRgb([r, g, b]: [number, number, number]): number {
+	const [lr, lg, lb] = [r, g, b].map((c) =>
+		c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4,
+	) as [number, number, number];
+	return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+}
+
+function contrastRatioRgb(rgbA: [number, number, number], rgbB: [number, number, number]): number {
+	const lumA = relativeLuminanceRgb(rgbA);
+	const lumB = relativeLuminanceRgb(rgbB);
 	const lighter = Math.max(lumA, lumB);
 	const darker = Math.min(lumA, lumB);
 	return (lighter + 0.05) / (darker + 0.05);
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+	return contrastRatioRgb(parseHexToRgb(hexA), parseHexToRgb(hexB));
+}
+
+function compositeRgbaOverHex(fgRgba: string, bgHex: string): [number, number, number] {
+	const [fr, fg, fb, alpha] = parseRgba(fgRgba);
+	const [br, bg, bb] = parseHexToRgb(bgHex);
+	return [
+		fr * alpha + br * (1 - alpha),
+		fg * alpha + bg * (1 - alpha),
+		fb * alpha + bb * (1 - alpha),
+	];
 }
 
 function extractCssVars(cssBlock: string): Record<string, string> {
@@ -70,8 +112,13 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 		tokensCss.match(
 			/\[data-theme="dark"\],\s*:host\(\[data-theme="dark"\]\)\s*\{([\s\S]*?)\n\}/,
 		)?.[1] ?? "";
+	const mediaDarkBlock =
+		tokensCss.match(
+			/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{([\s\S]*?)\n\t\}\n\}/,
+		)?.[1] ?? "";
 	const lightVars = extractCssVars(lightBlock);
 	const darkVars = extractCssVars(darkBlock);
+	const mediaDarkVars = extractCssVars(mediaDarkBlock);
 
 	it("meets WCAG AA (>= 4.5:1) for all dark-mode text and semantic button pairs", () => {
 		expect(
@@ -115,6 +162,15 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 			expect(
 				contrastRatio(requireToken(darkVars, "--text-primary"), requireToken(darkVars, bg)),
 			).toBeGreaterThanOrEqual(4.5);
+			expect(
+				contrastRatioRgb(
+					parseHexToRgb(requireToken(darkVars, "--color-danger")),
+					compositeRgbaOverHex(
+						requireToken(darkVars, "--color-danger-soft"),
+						requireToken(darkVars, bg),
+					),
+				),
+			).toBeGreaterThanOrEqual(4.5);
 		}
 	});
 
@@ -143,18 +199,101 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 				requireToken(lightVars, "--color-success"),
 			),
 		).toBeGreaterThanOrEqual(4.5);
-		expect(
-			contrastRatio(
-				requireToken(lightVars, "--text-secondary"),
-				requireToken(lightVars, "--bg-surface"),
-			),
-		).toBeGreaterThanOrEqual(4.5);
+		for (const bg of ["--bg-canvas", "--bg-surface", "--bg-subtle"]) {
+			expect(
+				contrastRatio(requireToken(lightVars, "--text-muted"), requireToken(lightVars, bg)),
+			).toBeGreaterThanOrEqual(4.5);
+			expect(
+				contrastRatio(requireToken(lightVars, "--text-secondary"), requireToken(lightVars, bg)),
+			).toBeGreaterThanOrEqual(4.5);
+			expect(
+				contrastRatio(requireToken(lightVars, "--text-primary"), requireToken(lightVars, bg)),
+			).toBeGreaterThanOrEqual(4.5);
+		}
 	});
 
-	it("has no hardcoded hex colors remaining in overlay.css", () => {
+	it("meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) for --border-strong and Switch thumb pairs across themes", () => {
+		for (const vars of [lightVars, darkVars]) {
+			const borderStrong = requireToken(vars, "--border-strong");
+			const textMuted = requireToken(vars, "--text-muted");
+			expect(borderStrong).not.toBe(textMuted);
+
+			for (const bg of ["--bg-canvas", "--bg-surface", "--bg-subtle"]) {
+				expect(contrastRatio(borderStrong, requireToken(vars, bg))).toBeGreaterThanOrEqual(3.0);
+				expect(
+					contrastRatio(requireToken(vars, "--color-focus-ring"), requireToken(vars, bg)),
+				).toBeGreaterThanOrEqual(3.0);
+			}
+
+			// Unchecked Switch thumb (--text-muted) vs track (--bg-subtle)
+			expect(contrastRatio(textMuted, requireToken(vars, "--bg-subtle"))).toBeGreaterThanOrEqual(
+				3.0,
+			);
+			// Checked Switch thumb (--bg-surface) vs track (--color-primary)
+			expect(
+				contrastRatio(requireToken(vars, "--bg-surface"), requireToken(vars, "--color-primary")),
+			).toBeGreaterThanOrEqual(3.0);
+		}
+	});
+
+	it("has no hardcoded hex colors remaining in overlay.css and uses --border-strong for interactive controls", () => {
 		const overlayCss = readFileSync(resolve(process.cwd(), "src/entrypoints/overlay.css"), "utf8");
 		expect(overlayCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
 		expect(overlayCss).toContain("color: var(--color-danger-text);");
+		expect(overlayCss).toMatch(
+			/\.pipo-select\s*\{[^}]*border:\s*1px solid var\(--border-strong\);/,
+		);
+		expect(overlayCss).toMatch(/\.pipo-btn\s*\{[^}]*border:\s*1px solid var\(--border-strong\);/);
+	});
+
+	it("declares color-scheme for light/dark themes and keeps @media (prefers-color-scheme: dark) in parity with [data-theme=dark]", () => {
+		expect(lightBlock).toContain("color-scheme: light;");
+		expect(darkBlock).toContain("color-scheme: dark;");
+		expect(mediaDarkBlock).toContain("color-scheme: dark;");
+		expect(Object.keys(mediaDarkVars).length).toBeGreaterThan(0);
+		expect(mediaDarkVars).toEqual(darkVars);
+	});
+
+	it("defines dedicated --bg-overlay and --border-overlay tokens across light, dark, and prefers-color-scheme dark blocks", () => {
+		const mediaDarkBlock =
+			tokensCss.match(
+				/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{([\s\S]*?)\n\t\}\n\}/,
+			)?.[1] ?? "";
+		const mediaDarkVars = extractCssVars(mediaDarkBlock);
+
+		expect(requireToken(lightVars, "--bg-overlay")).toBe("#ffffff");
+		expect(requireToken(lightVars, "--border-overlay")).toBe("#cbd5e1");
+
+		for (const vars of [darkVars, mediaDarkVars]) {
+			const bgOverlay = requireToken(vars, "--bg-overlay");
+			const borderOverlay = requireToken(vars, "--border-overlay");
+			expect(bgOverlay).not.toBe(requireToken(vars, "--bg-canvas"));
+			expect(bgOverlay).not.toBe(requireToken(vars, "--bg-surface"));
+			expect(contrastRatio(borderOverlay, bgOverlay)).toBeGreaterThanOrEqual(2.0);
+			expect(contrastRatio(requireToken(vars, "--text-muted"), bgOverlay)).toBeGreaterThanOrEqual(
+				4.5,
+			);
+			expect(
+				contrastRatio(requireToken(vars, "--text-secondary"), bgOverlay),
+			).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(requireToken(vars, "--text-primary"), bgOverlay)).toBeGreaterThanOrEqual(
+				4.5,
+			);
+		}
+	});
+
+	it("loads CSP-compliant external /theme-init.js in head of dashboard.html and sidepanel.html with no inline scripts", () => {
+		for (const htmlFile of ["dashboard.html", "sidepanel.html"]) {
+			const html = readFileSync(resolve(process.cwd(), htmlFile), "utf8");
+			const head = html.match(/<head>([\s\S]*?)<\/head>/)?.[1] ?? "";
+			expect(head).toContain('<script src="/theme-init.js"></script>');
+			// Ensure no inline <script> tags without a src attribute exist.
+			const scriptTags = html.match(/<script\b[^>]*>/gi) ?? [];
+			expect(scriptTags.length).toBeGreaterThan(0);
+			for (const tag of scriptTags) {
+				expect(tag).toMatch(/\bsrc="/);
+			}
+		}
 	});
 });
 
@@ -168,6 +307,7 @@ describe("UI component dark-mode & AI parity", () => {
 		"window",
 		"document",
 		"navigator",
+		"localStorage",
 		"HTMLElement",
 		"HTMLButtonElement",
 		"HTMLInputElement",
@@ -187,6 +327,7 @@ describe("UI component dark-mode & AI parity", () => {
 			window: win,
 			document: win.document,
 			navigator: win.navigator,
+			localStorage: win.localStorage,
 			HTMLElement: win.HTMLElement,
 			HTMLButtonElement: win.HTMLButtonElement,
 			HTMLInputElement: win.HTMLInputElement,
@@ -282,11 +423,36 @@ describe("UI component dark-mode & AI parity", () => {
 		for (const sw of settingsSwitches) {
 			const card = sw.closest("div.justify-between");
 			expect(card).not.toBeNull();
-			expect(card?.textContent).toContain("Yes");
+			expect(card?.textContent).toContain("On");
 		}
 	});
 
-	it("PrivacyBadge displays 100% Local or AI Active provider label", async () => {
+	it("Switch renders bg-ink-muted on unchecked thumb and bg-surface on checked thumb", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<div id="unchecked-switch">
+						<Switch checked={false} onChange={() => {}} label="Off switch" />
+					</div>
+					<div id="checked-switch">
+						<Switch checked={true} onChange={() => {}} label="On switch" />
+					</div>
+				</div>,
+			);
+		});
+
+		const uncheckedThumb = container.querySelector(
+			'#unchecked-switch button[role="switch"] > span',
+		);
+		const checkedThumb = container.querySelector('#checked-switch button[role="switch"] > span');
+		expect(uncheckedThumb?.className).toContain("bg-ink-muted");
+		expect(uncheckedThumb?.className).not.toContain("bg-surface");
+		expect(checkedThumb?.className).toContain("bg-surface");
+		expect(checkedThumb?.className).not.toContain("bg-ink-muted");
+	});
+
+	it("PrivacyBadge displays 100% Local or AI Active provider label and supports compact mode", async () => {
 		root = createRootFn(container);
 		await act(async () => {
 			root?.render(
@@ -297,12 +463,28 @@ describe("UI component dark-mode & AI parity", () => {
 					<div id="ai-badge">
 						<PrivacyBadge aiProvider="gemini" />
 					</div>
+					<div id="compact-local">
+						<PrivacyBadge aiProvider="none" compact />
+					</div>
+					<div id="compact-openai">
+						<PrivacyBadge aiProvider="openai-compat" compact />
+					</div>
 				</div>,
 			);
 		});
 
 		expect(container.querySelector("#local-badge")?.textContent).toContain("100% Local");
 		expect(container.querySelector("#ai-badge")?.textContent).toContain("AI Active: Gemini");
+
+		const compactLocal = container.querySelector("#compact-local span");
+		expect(compactLocal?.textContent).toBe("Local");
+		expect(compactLocal?.getAttribute("title")).toBe("100% Local");
+		expect(compactLocal?.getAttribute("aria-label")).toBe("100% Local");
+
+		const compactOpenAi = container.querySelector("#compact-openai span");
+		expect(compactOpenAi?.textContent).toBe("AI: OpenAI");
+		expect(compactOpenAi?.getAttribute("title")).toBe("AI Active: OpenAI-Compat");
+		expect(compactOpenAi?.getAttribute("aria-label")).toBe("AI Active: OpenAI-Compat");
 	});
 
 	it("FieldAssistantCard renders Ask Pipo and Redraft with Indigo AI button variant", async () => {
@@ -336,6 +518,27 @@ describe("UI component dark-mode & AI parity", () => {
 					fields={[openField, filledField]}
 					dictionaryEntries={[]}
 					company="Acme"
+					aiConfigured={false}
+					onFocusField={() => {}}
+					onAskPipo={async () => ({ ok: true, text: "Draft" })}
+					onSaveField={async () => ({ ok: true })}
+					onOpenAiSettings={() => {}}
+				/>,
+			);
+		});
+
+		const hiddenAskBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+			b.textContent?.includes("Ask Pipo"),
+		);
+		expect(hiddenAskBtn).toBeUndefined();
+
+		await act(async () => {
+			root?.render(
+				<FieldAssistantCard
+					fields={[openField, filledField]}
+					dictionaryEntries={[]}
+					company="Acme"
+					aiConfigured={true}
 					onFocusField={() => {}}
 					onAskPipo={async () => ({ ok: true, text: "Draft" })}
 					onSaveField={async () => ({ ok: true })}
@@ -449,7 +652,7 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(step2Circle?.className).not.toContain("text-white");
 	});
 
-	it("ProfileQuickCopyCard renders copied checkmark with text-ok utility class", async () => {
+	it("QuickCopyProfileTab renders copied checkmark with text-ok utility class", async () => {
 		const profile = CandidateProfileSchema.parse({
 			personal: {
 				firstName: "Jane",
@@ -457,28 +660,38 @@ describe("UI component dark-mode & AI parity", () => {
 				email: "jane.doe@example.com",
 			},
 		});
-
-		root = createRootFn(container);
-		await act(async () => {
-			root?.render(
-				<ProfileQuickCopyCard
-					profile={profile}
-					defaultExpanded={true}
-					onCopyText={async () => {}}
-				/>,
-			);
+		const originalClipboard = navigator.clipboard;
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: {
+				writeText: async () => {},
+			},
 		});
 
-		const copyEmailBtn = container.querySelector('button[aria-label="Copy Email"]');
-		expect(copyEmailBtn).not.toBeNull();
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<QuickCopyProfileTab profile={profile} activeVariant={null} onOpenDashboard={() => {}} />,
+				);
+			});
 
-		await act(async () => {
-			copyEmailBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-		});
+			const copyEmailBtn = container.querySelector('button[aria-label="Copy Email"]');
+			expect(copyEmailBtn).not.toBeNull();
 
-		const checkIcon = copyEmailBtn?.querySelector("svg");
-		expect(checkIcon?.getAttribute("class")).toContain("text-ok");
-		expect(checkIcon?.getAttribute("class")).not.toContain("text-success");
+			await act(async () => {
+				copyEmailBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			});
+
+			const checkIcon = copyEmailBtn?.querySelector("svg");
+			expect(checkIcon?.getAttribute("class")).toContain("text-ok");
+			expect(checkIcon?.getAttribute("class")).not.toContain("text-success");
+		} finally {
+			Object.defineProperty(navigator, "clipboard", {
+				configurable: true,
+				value: originalClipboard,
+			});
+		}
 	});
 
 	it("DashboardApp renders responsive sidebar and role=status loading skeleton", async () => {
@@ -512,6 +725,8 @@ describe("UI component dark-mode & AI parity", () => {
 			expect(shell?.className).toContain("md:flex-row");
 			expect(aside?.className).toContain("md:w-[220px]");
 			expect(nav?.className).toContain("overflow-x-auto");
+			expect(nav?.className).toContain("md:min-h-0");
+			expect(nav?.className).toContain("md:overflow-y-auto");
 			expect(main?.className).toContain("px-4");
 			expect(main?.className).toContain("md:px-6");
 			expect(activeNav).not.toBeNull();
@@ -536,5 +751,256 @@ describe("UI component dark-mode & AI parity", () => {
 		const skeleton = container.querySelector('[role="status"]');
 		expect(skeleton).not.toBeNull();
 		expect(skeleton?.querySelectorAll(".animate-pulse").length).toBeGreaterThan(0);
+	});
+
+	it("ToggleChip solid pressed uses --color-primary-text, outline unpressed uses border-border-strong, and ChipRemoveButton uses visible hover tokens", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<ToggleChip pressed={true} variant="solid">
+						All Jobs
+					</ToggleChip>
+					<ToggleChip pressed={false} variant="outline">
+						Remote Only
+					</ToggleChip>
+					<ChipRemoveButton aria-label="Clear filter" tone="neutral" />
+					<ChipRemoveButton aria-label="Remove Stripe" tone="danger" />
+				</div>,
+			);
+		});
+
+		const solidChip = container.querySelector('button[aria-pressed="true"]');
+		expect(solidChip?.className).toContain("bg-brand");
+		expect(solidChip?.className).toContain("text-[var(--color-primary-text)]");
+		expect(solidChip?.className).not.toContain("text-white");
+
+		const outlineChip = container.querySelector('button[aria-pressed="false"]');
+		const outlineClasses = outlineChip?.className.split(/\s+/) ?? [];
+		expect(outlineClasses).toContain("border-border-strong");
+		expect(outlineClasses).not.toContain("border-border");
+
+		const neutralBtn = container.querySelector('button[aria-label="Clear filter"]');
+		expect(neutralBtn?.className).toContain("hover:bg-border-strong/50");
+		expect(neutralBtn?.className).not.toContain("hover:bg-subtle");
+
+		const dangerBtn = container.querySelector('button[aria-label="Remove Stripe"]');
+		expect(dangerBtn?.className).toContain("hover:bg-[var(--color-danger-soft)]");
+		expect(dangerBtn?.className).toContain("hover:text-[var(--color-danger)]");
+		expect(dangerBtn?.className).not.toContain("hover:text-danger");
+		expect(dangerBtn?.className).not.toContain("hover:bg-subtle");
+	});
+
+	it("applyDocumentTheme mirrors mode to localStorage and subscribeToSystemTheme updates live on matchMedia change", () => {
+		let prefersDark = false;
+		const listeners = new Set<() => void>();
+		const mockMatchMedia = () =>
+			({
+				get matches() {
+					return prefersDark;
+				},
+				media: "(prefers-color-scheme: dark)",
+				addEventListener: (_event: string, cb: () => void) => {
+					listeners.add(cb);
+				},
+				removeEventListener: (_event: string, cb: () => void) => {
+					listeners.delete(cb);
+				},
+			}) as unknown as MediaQueryList;
+		(win as unknown as { matchMedia: typeof window.matchMedia }).matchMedia = mockMatchMedia;
+
+		applyDocumentTheme("dark");
+		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+		expect(win.localStorage.getItem(THEME_CACHE_KEY)).toBe("dark");
+
+		applyDocumentTheme("system");
+		expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+		expect(win.localStorage.getItem(THEME_CACHE_KEY)).toBe("system");
+
+		const unsubscribe = subscribeToSystemTheme("system");
+		expect(listeners.size).toBe(1);
+
+		prefersDark = true;
+		for (const cb of listeners) cb();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+		prefersDark = false;
+		for (const cb of listeners) cb();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+
+		unsubscribe();
+		expect(listeners.size).toBe(0);
+
+		const noopUnsub = subscribeToSystemTheme("dark");
+		expect(listeners.size).toBe(0);
+		noopUnsub();
+	});
+
+	it("public/theme-init.js synchronously applies data-theme from localStorage cache or matchMedia fallback", () => {
+		const themeInitCode = readFileSync(resolve(process.cwd(), "public/theme-init.js"), "utf8");
+		let prefersDark = true;
+		(win as unknown as { matchMedia: typeof window.matchMedia }).matchMedia = () =>
+			({
+				get matches() {
+					return prefersDark;
+				},
+				media: "(prefers-color-scheme: dark)",
+			}) as unknown as MediaQueryList;
+
+		const runThemeInit = () => {
+			document.documentElement.removeAttribute("data-theme");
+			const fn = new Function("window", "document", themeInitCode);
+			fn(win, document);
+		};
+
+		// No cached value -> falls back to matchMedia (dark)
+		win.localStorage.clear();
+		runThemeInit();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+		// Explicit light cache overrides dark OS preference
+		win.localStorage.setItem(THEME_CACHE_KEY, "light");
+		runThemeInit();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+
+		// Explicit dark cache overrides light OS preference
+		prefersDark = false;
+		win.localStorage.setItem(THEME_CACHE_KEY, "dark");
+		runThemeInit();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+		// System cache follows OS preference
+		win.localStorage.setItem(THEME_CACHE_KEY, "system");
+		runThemeInit();
+		expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+	});
+
+	it("DashboardApp and SidePanelApp update data-theme live when OS prefers-color-scheme changes under system theme", async () => {
+		let prefersDark = false;
+		const listeners = new Set<() => void>();
+		(win as unknown as { matchMedia: typeof window.matchMedia }).matchMedia = () =>
+			({
+				get matches() {
+					return prefersDark;
+				},
+				media: "(prefers-color-scheme: dark)",
+				addEventListener: (_event: string, cb: () => void) => {
+					listeners.add(cb);
+				},
+				removeEventListener: (_event: string, cb: () => void) => {
+					listeners.delete(cb);
+				},
+			}) as unknown as MediaQueryList;
+
+		const originalGetProfile = localStore.getProfile;
+		const originalGetDictionary = localStore.getDictionary;
+		const originalGetHistory = localStore.getHistory;
+		const originalGetSettings = localStore.getSettings;
+		const originalListQuarantines = localStore.listQuarantines;
+
+		localStore.getProfile = async () => CandidateProfileSchema.parse({});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ theme: "system" });
+		localStore.listQuarantines = async () => [];
+
+		try {
+			// Verify DashboardApp live theme sync and cleanup
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<DashboardApp />);
+			});
+			await act(async () => {
+				await Promise.resolve();
+			});
+
+			expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+			expect(listeners.size).toBe(1);
+
+			prefersDark = true;
+			for (const cb of listeners) cb();
+			expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+			expect(listeners.size).toBe(0);
+
+			// Verify SidePanelApp live theme sync and cleanup
+			prefersDark = false;
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<SidePanelApp />);
+			});
+			await act(async () => {
+				await Promise.resolve();
+			});
+
+			expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+			expect(listeners.size).toBe(1);
+
+			prefersDark = true;
+			for (const cb of listeners) cb();
+			expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+			expect(listeners.size).toBe(0);
+		} finally {
+			localStore.getProfile = originalGetProfile;
+			localStore.getDictionary = originalGetDictionary;
+			localStore.getHistory = originalGetHistory;
+			localStore.getSettings = originalGetSettings;
+			localStore.listQuarantines = originalListQuarantines;
+		}
+	});
+
+	it("Modal applies elevated overlay tokens, deeper backdrop scrim, viewport height cap, pinned header/footer, and scrollable body", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<Modal
+					open
+					title="Add Job"
+					onClose={() => {}}
+					footer={
+						<>
+							<Button variant="secondary" size="sm">
+								Cancel
+							</Button>
+							<Button variant="primary" size="sm">
+								Save Job
+							</Button>
+						</>
+					}
+				>
+					<div data-testid="modal-content">Tall form content</div>
+				</Modal>,
+			);
+		});
+
+		const dialog = container.querySelector("dialog");
+		expect(dialog).not.toBeNull();
+		expect(dialog?.className).toContain("bg-[var(--bg-overlay)]");
+		expect(dialog?.className).toContain("border-[var(--border-overlay)]");
+		expect(dialog?.className).toContain("backdrop:bg-black/65");
+		expect(dialog?.className).toContain("max-h-[calc(100dvh-2rem)]");
+
+		const innerFlex = dialog?.firstElementChild;
+		expect(innerFlex?.className).toContain("min-h-0");
+		expect(innerFlex?.className).toContain("flex-col");
+
+		const header = innerFlex?.children[0];
+		const body = innerFlex?.children[1];
+		const footer = innerFlex?.children[2];
+
+		expect(header?.className).toContain("shrink-0");
+		expect(body?.className).toContain("min-h-0");
+		expect(body?.className).toContain("flex-1");
+		expect(body?.className).toContain("overflow-y-auto");
+		expect(footer?.className).toContain("shrink-0");
 	});
 });
