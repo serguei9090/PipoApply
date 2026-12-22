@@ -27,7 +27,7 @@ type RuntimeMessageListener = (
 	sendResponse?: (response?: unknown) => void,
 ) => unknown;
 
-type TabActivatedListener = (activeInfo: chrome.tabs.TabActiveInfo) => void;
+type TabActivatedListener = (activeInfo: chrome.tabs.OnActivatedInfo) => void;
 type TabUpdatedListener = (
 	tabId: number,
 	changeInfo: { status?: string; url?: string },

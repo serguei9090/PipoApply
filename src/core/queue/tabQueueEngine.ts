@@ -115,7 +115,7 @@ function getDefaultChromeApi(): QueueChromeApi {
 			update: (groupId, props) => chrome.tabGroups.update(groupId, props),
 		},
 		alarms: {
-			create: (name, info) => chrome.alarms.create(name, info),
+			create: (name, info) => chrome.alarms.create(name, info as chrome.alarms.AlarmCreateInfo),
 			clear: (name) => (name ? chrome.alarms.clear(name) : chrome.alarms.clear()),
 		},
 		action: {
