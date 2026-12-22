@@ -898,21 +898,41 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			expect(updatedConfig.activeSearchId).toBe("s1");
 			expect(container.textContent).toContain("Preset: Staff Data Analyst - US");
 
-			// 5. Split Refresh Jobs button shows cache guidance popover and 0-fetched refresh shows info toast
+			// 5. Split Refresh Jobs button shows cache guidance popover without aria-haspopup="true" and 0-fetched refresh shows info toast
 			const refreshOptionsBtn = container.querySelector<HTMLButtonElement>(
 				'button[aria-label="Refresh options"]',
 			);
 			expect(refreshOptionsBtn).not.toBeNull();
 			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("false");
+			expect(refreshOptionsBtn?.getAttribute("aria-haspopup")).toBeNull();
 			await act(async () => {
 				refreshOptionsBtn?.click();
 			});
 			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("true");
-			const popover = document.getElementById(
-				refreshOptionsBtn?.getAttribute("aria-controls") ?? "",
-			);
+			const popoverId = refreshOptionsBtn?.getAttribute("aria-controls") ?? "";
+			const popover = document.getElementById(popoverId);
 			expect(popover?.textContent).toContain("6-hour cache");
 			expect(popover?.textContent).toContain("12-hour cooldown");
+
+			// Escape closes the Popover and restores focus to Refresh options trigger
+			const forceRefreshBtn = Array.from(
+				popover?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Force Refresh");
+			forceRefreshBtn?.focus();
+			await act(async () => {
+				document.dispatchEvent(
+					new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+				);
+			});
+			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("false");
+			expect(document.getElementById(popoverId)).toBeNull();
+			expect(document.activeElement).toBe(refreshOptionsBtn ?? null);
+
+			// Reopen popover, then clicking outside (Refresh Jobs) closes it
+			await act(async () => {
+				refreshOptionsBtn?.click();
+			});
+			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("true");
 
 			// Trigger Refresh Jobs (returns fetchedSources: 0, skippedSources: 2) -> info toast
 			const refreshJobsBtn = Array.from(
@@ -2171,6 +2191,25 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			});
 			expect(container.querySelector("dialog")).toBeNull();
 			expect(document.activeElement).toBe(secondRowBtn ?? null);
+
+			// Re-open and dismiss the job from inside the mobile drawer -> closes drawer and moves focus cleanly to remaining job row button
+			await act(async () => {
+				secondRowBtn?.click();
+			});
+			expect(showModalCalls).toBe(4);
+			const reopenedForDismiss = container.querySelector<HTMLDialogElement>("dialog");
+			const dismissInDrawer = reopenedForDismiss?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss Senior Frontend Engineer"]',
+			);
+			expect(dismissInDrawer).not.toBeNull();
+			await act(async () => {
+				dismissInDrawer?.click();
+			});
+			await flushMicrotasks();
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(document.activeElement).not.toBe(document.body);
+			expect(document.activeElement?.tagName).toBe("BUTTON");
+			expect(document.activeElement?.textContent).toBe("Staff Frontend Architect");
 		} finally {
 			dialogProto.showModal = originalShowModal;
 			dialogProto.close = originalClose;

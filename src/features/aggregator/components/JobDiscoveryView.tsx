@@ -33,6 +33,8 @@ import {
 	Card,
 	ChipRemoveButton,
 	Input,
+	Modal,
+	Popover,
 	Select,
 	Switch,
 	Toast,
@@ -116,15 +118,6 @@ function deriveQueueUrlSet(queue: QueueState): Set<string> {
 	return new Set(queue.items.map((item) => normalizeCanonicalUrl(item.url)));
 }
 
-const FOCUSABLE_SELECTOR =
-	'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-function getFocusableElements(root: HTMLElement): HTMLElement[] {
-	return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-		(el) => !el.hasAttribute("inert") && el.getAttribute("aria-hidden") !== "true",
-	);
-}
-
 interface ToastState {
 	message: string;
 	variant: ToastVariant;
@@ -185,14 +178,11 @@ export function JobDiscoveryView() {
 	const sourcesPanelId = `${idPrefix}-sources-panel`;
 	const newSearchPanelId = `${idPrefix}-new-search-panel`;
 	const filterInputId = `${idPrefix}-filter-input`;
-	const refreshMenuId = `${idPrefix}-refresh-menu`;
 
 	const searchNameInputRef = useRef<HTMLInputElement | null>(null);
-	const refreshMenuContainerRef = useRef<HTMLDivElement | null>(null);
-	const refreshMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
 
 	const jobRowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-	const mobileDialogRef = useRef<HTMLDialogElement | null>(null);
+	const mobileFallbackFocusRef = useRef<HTMLElement | null>(null);
 	const emptyStateHeadingRef = useRef<HTMLHeadingElement | null>(null);
 	const pendingFocusTargetRef = useRef<{ type: "job"; jobKey: string } | { type: "empty" } | null>(
 		null,
@@ -398,30 +388,6 @@ export function JobDiscoveryView() {
 		}
 	}, [sourceFilter, sourceOptions]);
 
-	useEffect(() => {
-		if (!showRefreshMenu) return;
-		const handleMouseDown = (event: MouseEvent) => {
-			if (
-				refreshMenuContainerRef.current &&
-				!refreshMenuContainerRef.current.contains(event.target as Node)
-			) {
-				setShowRefreshMenu(false);
-			}
-		};
-		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				setShowRefreshMenu(false);
-				refreshMenuTriggerRef.current?.focus();
-			}
-		};
-		document.addEventListener("mousedown", handleMouseDown);
-		document.addEventListener("keydown", handleKeyDown);
-		return () => {
-			document.removeEventListener("mousedown", handleMouseDown);
-			document.removeEventListener("keydown", handleKeyDown);
-		};
-	}, [showRefreshMenu]);
-
 	const dismissedSet = useMemo(() => new Set(config.dismissedJobKeys), [config.dismissedJobKeys]);
 
 	const hiddenCount = useMemo(
@@ -609,48 +575,9 @@ export function JobDiscoveryView() {
 	);
 
 	const isMobileDialogOpen = mobileInspectorOpen && selectedJob !== null;
-
-	useEffect(() => {
-		if (!isMobileDialogOpen) return;
-		const dialog = mobileDialogRef.current;
-		if (!dialog) return;
-
-		const previousActive =
-			document.activeElement instanceof HTMLElement ? document.activeElement : null;
-
-		if (typeof dialog.showModal === "function") {
-			if (!dialog.open) {
-				dialog.showModal();
-			}
-		} else {
-			dialog.setAttribute("open", "");
-		}
-
-		if (!dialog.contains(document.activeElement)) {
-			dialog.focus();
-		}
-
-		const handleCancel = (event: Event) => {
-			event.preventDefault();
-			setMobileInspectorOpen(false);
-		};
-
-		dialog.addEventListener("cancel", handleCancel);
-
-		return () => {
-			dialog.removeEventListener("cancel", handleCancel);
-			if (dialog.open) {
-				if (typeof dialog.close === "function") {
-					dialog.close();
-				} else {
-					dialog.removeAttribute("open");
-				}
-			}
-			if (!pendingFocusTargetRef.current && previousActive?.isConnected) {
-				previousActive.focus();
-			}
-		};
-	}, [isMobileDialogOpen]);
+	mobileFallbackFocusRef.current =
+		(selectedJob ? (jobRowButtonRefs.current.get(selectedJob.jobKey) ?? null) : null) ??
+		emptyStateHeadingRef.current;
 
 	const handleSelectRow = (job: DiscoveredJob) => {
 		setSelectedJobKey(job.jobKey);
@@ -668,35 +595,6 @@ export function JobDiscoveryView() {
 		if (!targetJob) return;
 		setSelectedJobKey(targetJob.jobKey);
 		jobRowButtonRefs.current.get(targetJob.jobKey)?.focus();
-	};
-
-	const handleMobileDialogKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
-		if (event.key === "Escape") {
-			event.preventDefault();
-			setMobileInspectorOpen(false);
-			return;
-		}
-		if (event.key !== "Tab") return;
-		const dialog = mobileDialogRef.current;
-		if (!dialog) return;
-		const focusable = getFocusableElements(dialog);
-		if (focusable.length === 0) {
-			event.preventDefault();
-			dialog.focus();
-			return;
-		}
-		const first = focusable[0];
-		const last = focusable[focusable.length - 1];
-		const active = document.activeElement;
-		if (event.shiftKey) {
-			if (active === first || active === dialog || !dialog.contains(active)) {
-				event.preventDefault();
-				last?.focus();
-			}
-		} else if (active === last || !dialog.contains(active)) {
-			event.preventDefault();
-			first?.focus();
-		}
 	};
 
 	const handleToggleCheckbox = (jobKey: string) => {
@@ -1171,7 +1069,7 @@ export function JobDiscoveryView() {
 						>
 							{showSourcesPanel ? "Hide Sources" : `Sources (${config.watchlist.length} watchlist)`}
 						</Button>
-						<div ref={refreshMenuContainerRef} className="relative inline-flex">
+						<div className="inline-flex">
 							<Button
 								variant="primary"
 								size="sm"
@@ -1187,45 +1085,43 @@ export function JobDiscoveryView() {
 							>
 								{refreshing ? "Refreshing..." : "Refresh Jobs"}
 							</Button>
-							<button
-								ref={refreshMenuTriggerRef}
-								type="button"
-								disabled={refreshing}
-								aria-label="Refresh options"
-								aria-expanded={showRefreshMenu}
-								aria-controls={refreshMenuId}
-								aria-haspopup="true"
-								onClick={() => setShowRefreshMenu((v) => !v)}
-								className="inline-flex h-8 items-center justify-center rounded-r-[var(--radius-sm)] border-l border-white/20 bg-brand px-2 text-[var(--color-primary-text)] shadow-[var(--shadow-sm)] transition-colors hover:bg-brand-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+							<Popover
+								open={showRefreshMenu}
+								onOpenChange={setShowRefreshMenu}
+								align="end"
+								panelClassName="w-72"
+								trigger={(triggerProps) => (
+									<button
+										{...triggerProps}
+										type="button"
+										disabled={refreshing}
+										aria-label="Refresh options"
+										className="inline-flex h-8 items-center justify-center rounded-r-[var(--radius-sm)] border-l border-white/20 bg-brand px-2 text-[var(--color-primary-text)] shadow-[var(--shadow-sm)] transition-colors hover:bg-brand-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+									>
+										<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+									</button>
+								)}
 							>
-								<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-							</button>
-							{showRefreshMenu ? (
-								<div
-									id={refreshMenuId}
-									className="absolute right-0 top-full z-20 mt-1.5 w-72 rounded-[var(--radius-lg)] border border-border-strong bg-surface p-3 shadow-[var(--shadow-md)]"
-								>
-									<div className="flex items-start gap-2 text-xs text-ink-secondary">
-										<Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
-										<p className="leading-relaxed">
-											Refresh Jobs uses a 6-hour cache for free boards. Force Refresh refreshes free
-											boards immediately, while paid APIs still observe their 12-hour cooldown.
-										</p>
-									</div>
-									<div className="mt-2.5 border-t border-border pt-2.5">
-										<Button
-											variant="secondary"
-											size="sm"
-											fullWidth
-											disabled={refreshing}
-											leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-											onClick={() => void handleRefresh(true)}
-										>
-											Force Refresh
-										</Button>
-									</div>
+								<div className="flex items-start gap-2 text-xs text-ink-secondary">
+									<Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
+									<p className="leading-relaxed">
+										Refresh Jobs uses a 6-hour cache for free boards. Force Refresh refreshes free
+										boards immediately, while paid APIs still observe their 12-hour cooldown.
+									</p>
 								</div>
-							) : null}
+								<div className="mt-2.5 border-t border-border pt-2.5">
+									<Button
+										variant="secondary"
+										size="sm"
+										fullWidth
+										disabled={refreshing}
+										leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+										onClick={() => void handleRefresh(true)}
+									>
+										Force Refresh
+									</Button>
+								</div>
+							</Popover>
 						</div>
 					</div>
 				}
@@ -1704,7 +1600,7 @@ export function JobDiscoveryView() {
 								return (
 									<div
 										key={job.jobKey}
-										className={`rounded-[var(--radius-lg)] border p-3.5 shadow-[var(--shadow-sm)] transition-colors ${
+										className={`relative rounded-[var(--radius-lg)] border p-3.5 shadow-[var(--shadow-sm)] transition-colors ${
 											isSelected
 												? "border-brand border-l-4 border-l-brand bg-brand-soft/60"
 												: "border-border bg-surface hover:bg-subtle/60"
@@ -1716,7 +1612,7 @@ export function JobDiscoveryView() {
 												aria-label={`Select ${job.title}`}
 												checked={isChecked}
 												onChange={() => handleToggleCheckbox(job.jobKey)}
-												className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-[var(--color-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+												className="relative z-10 mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-[var(--color-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 											/>
 											<div className="min-w-0 flex-1">
 												<div className="flex items-start justify-between gap-2">
@@ -1733,7 +1629,7 @@ export function JobDiscoveryView() {
 															aria-current={isSelected ? "true" : undefined}
 															onClick={() => handleSelectRow(job)}
 															onKeyDown={(event) => handleRowKeyDown(event, index)}
-															className="block max-w-full truncate rounded text-left text-sm font-semibold text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+															className="block max-w-full truncate rounded text-left text-sm font-semibold text-ink cursor-pointer after:absolute after:inset-0 after:content-[''] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 														>
 															{job.title}
 														</button>
@@ -1782,6 +1678,7 @@ export function JobDiscoveryView() {
 															<Button
 																variant="secondary"
 																size="xs"
+																className="relative z-10"
 																leftIcon={<RotateCcw className="h-3 w-3" aria-hidden="true" />}
 																onClick={() => void handleRestoreJobs([job.jobKey], job.title)}
 															>
@@ -1889,22 +1786,19 @@ export function JobDiscoveryView() {
 				</div>
 			)}
 
-			{isMobileDialogOpen && selectedJob ? (
-				<dialog
-					ref={mobileDialogRef}
-					aria-modal="true"
-					aria-label={`Job details for ${selectedJob.title}`}
-					tabIndex={-1}
-					onKeyDown={handleMobileDialogKeyDown}
-					onMouseDown={(event) => {
-						if (event.target === event.currentTarget) {
-							event.preventDefault();
-							setMobileInspectorOpen(false);
-						}
-					}}
-					className="fixed inset-y-0 right-0 left-auto z-40 m-0 h-full max-h-none w-full max-w-lg border-0 bg-canvas p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] lg:hidden"
-				>
-					<div className="h-full space-y-3 overflow-y-auto bg-canvas p-4">
+			<Modal
+				open={isMobileDialogOpen}
+				variant="drawer"
+				hideHeader
+				ariaLabel={selectedJob ? `Job details for ${selectedJob.title}` : "Job details"}
+				onClose={() => setMobileInspectorOpen(false)}
+				fallbackFocusRef={mobileFallbackFocusRef}
+				shouldRestoreFocus={() => !pendingFocusTargetRef.current}
+				className="lg:hidden"
+				contentClassName="h-full space-y-3 overflow-y-auto bg-canvas p-4"
+			>
+				{selectedJob ? (
+					<>
 						{toast ? (
 							<Toast
 								message={toast.message}
@@ -1927,9 +1821,9 @@ export function JobDiscoveryView() {
 							onRestore={(job) => void handleRestoreJobs([job.jobKey], job.title)}
 							onCloseMobile={() => setMobileInspectorOpen(false)}
 						/>
-					</div>
-				</dialog>
-			) : null}
+					</>
+				) : null}
+			</Modal>
 
 			<ConfirmDialog
 				open={pendingDeleteSearch !== null}
