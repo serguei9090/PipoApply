@@ -59,7 +59,7 @@ bun run test:e2e:live
 Running `bun install` automatically installs cross-platform [Lefthook](./lefthook.yml) git pre-commit hooks via the `prepare` script (`lefthook install`). On every `git commit`, Lefthook runs three checks in parallel:
 
 - **Biome (`biome-check`)**: `bunx biome check --staged --no-errors-on-unmatched` (strict lint & format check on staged files).
-- **TypeScript (`typecheck`)**: `bun run lint` (`tsc --noEmit`), triggered when any `*.{ts,tsx}` files are staged.
+- **TypeScript (`typecheck`)**: `bun run lint` (`tsc --noEmit`), triggered when any `*.{ts,tsx,json}` or `bun.lock` files are staged.
 - **EGM Docs (`docs-check`)**: `bun run check:docs` (`node scripts/check-egm-docs.js`), validating EGM v0.2.0 documentation contracts across the repository.
 
 To manually reinstall hooks at any time, run `bunx lefthook install`. To run the checks locally across the entire repository, run `bunx biome check .`, `bun run lint`, and `bun run check:docs`.

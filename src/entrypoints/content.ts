@@ -60,7 +60,7 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import { type GateState, mergeGateStates } from "../core/messaging/scanHelpers";
+import { type GateState, mergeGateStates, stripUrlHash } from "../core/messaging/scanHelpers";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
 	type AutofillCategories,
@@ -83,6 +83,8 @@ const SCAN_PUSH_DEBOUNCE_MS = 450;
 const DEFAULT_SETTINGS = ExtensionSettingsSchema.parse({});
 const DEFAULT_SHOW_OVERLAY = DEFAULT_SETTINGS.showOverlay;
 const DEFAULT_AUTO_SAVE_ANSWERS = DEFAULT_SETTINGS.autoSaveAnswers;
+const ZERO_CATEGORIES_ACTIVE_NOTICE =
+	"Autofill paused: enable at least one category in the Side Panel or Settings.";
 
 export { shouldAutoLogApplication };
 
@@ -250,12 +252,23 @@ export function initContentScript(): void {
 	let currentActiveVariantId: string | null = null;
 	let currentFrameId = 0;
 	let lastKnownCompany = "";
+	let lastKnownRouteBaseUrl = stripUrlHash(boundWindow.location?.href ?? "");
 	let scanPushTimer: number | null = null;
 	let syncedTopFrameGate: GateState = {
 		hasCaptcha: false,
 		hasLoginWall: false,
 		gateSeverity: "none",
 		gateReasons: [],
+	};
+	let syncedCategoryOverrides: Partial<AutofillCategories> | null = null;
+
+	const resolveOverlayEnabledCategories = async (): Promise<AutofillCategories> => {
+		const settings = await localStore.getSettings();
+		return {
+			...DEFAULT_AUTOFILL_CATEGORIES,
+			...settings.autofillCategories,
+			...(syncedCategoryOverrides ?? {}),
+		};
 	};
 	const pendingEditedFieldIds = new Set<string>();
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
@@ -714,20 +727,32 @@ export function initContentScript(): void {
 			}
 		},
 		onFillPage: async () => {
+			const enabledCategories = await resolveOverlayEnabledCategories();
+			if (!Object.values(enabledCategories).some(Boolean)) {
+				overlay.setStatusNotice(ZERO_CATEGORIES_ACTIVE_NOTICE, 4500);
+				return;
+			}
 			await handleFillFrame({
 				type: "FILL_FRAME",
 				frameId: currentFrameId,
 				variantId: currentActiveVariantId,
 				overwriteExisting: false,
+				enabledCategories,
 			});
 		},
 		onFillAnyway: async () => {
+			const enabledCategories = await resolveOverlayEnabledCategories();
+			if (!Object.values(enabledCategories).some(Boolean)) {
+				overlay.setStatusNotice(ZERO_CATEGORIES_ACTIVE_NOTICE, 4500);
+				return;
+			}
 			await handleFillFrame({
 				type: "FILL_FRAME",
 				frameId: currentFrameId,
 				variantId: currentActiveVariantId,
 				overwriteExisting: false,
 				ignoreGate: true,
+				enabledCategories,
 			});
 		},
 		onCancelFill: () => {
@@ -924,6 +949,48 @@ export function initContentScript(): void {
 		}
 	};
 
+	const resetRouteStateAndScheduleScan = (): void => {
+		fieldMetadataByKey.clear();
+		lastFillSnapshots = [];
+		overlay.setCanUndo(false);
+		pendingEditedFieldIds.clear();
+		lastScannedFields = [];
+		overlay.setFocusedTextField(null);
+		clearFieldHighlights(document);
+		syncedTopFrameGate = {
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		};
+		schedulePushScan();
+	};
+
+	const handleRouteTransition = (nextRawUrl: string): boolean => {
+		const nextBaseUrl = stripUrlHash(nextRawUrl);
+		if (!nextBaseUrl || nextBaseUrl === lastKnownRouteBaseUrl) {
+			return false;
+		}
+		if (isFilling || stepContinuation.isActive()) {
+			lastKnownRouteBaseUrl = nextBaseUrl;
+			if (!isFilling) {
+				schedulePushScan();
+			}
+			return false;
+		}
+		lastKnownRouteBaseUrl = nextBaseUrl;
+		resetRouteStateAndScheduleScan();
+		return true;
+	};
+
+	const handlePopState = () => {
+		if (!isActiveContext()) {
+			teardown();
+			return;
+		}
+		handleRouteTransition(boundWindow.location?.href ?? "");
+	};
+
 	const teardown = () => {
 		if (disposed) return;
 		disposed = true;
@@ -931,6 +998,7 @@ export function initContentScript(): void {
 			boundWindow.clearTimeout(scanPushTimer);
 			scanPushTimer = null;
 		}
+		boundWindow.removeEventListener("popstate", handlePopState);
 		mutationWatcher?.disconnect();
 		mutationWatcher = null;
 		stopConfirmationWatcher?.();
@@ -1108,6 +1176,7 @@ export function initContentScript(): void {
 		},
 	);
 
+	boundWindow.addEventListener("popstate", handlePopState);
 	boundWindow.addEventListener("pagehide", teardown, { once: true });
 
 	async function handleFillFrame(
@@ -1225,6 +1294,42 @@ export function initContentScript(): void {
 				return blockedMsg;
 			}
 
+			const enabledCategories: AutofillCategories = {
+				...DEFAULT_AUTOFILL_CATEGORIES,
+				...settings.autofillCategories,
+				...(message.enabledCategories ?? syncedCategoryOverrides ?? {}),
+			};
+			if (!Object.values(enabledCategories).some(Boolean)) {
+				completedPostScan = preScan;
+				syncOverlayFromSummary(preScan);
+				overlay.setStatusNotice(ZERO_CATEGORIES_ACTIVE_NOTICE, 4500);
+				stepContinuation.pause();
+				const blockedCategoriesMsg: FillCompleteMessage = {
+					type: "FILL_COMPLETE",
+					tabId: message.tabId,
+					fillRunId,
+					frameId,
+					filledCount: 0,
+					totalCount: preScan.fieldCount,
+					missingFields: [],
+					outcomes: [],
+					summary: preScan,
+					truncatedFields: [],
+					completionStatus: "empty",
+					cancelled: false,
+					hasCaptcha: preScan.hasCaptcha,
+					hasLoginWall: preScan.hasLoginWall,
+					blockedByGate: false,
+					canUndo: false,
+					undoableFieldCount: 0,
+					error: ZERO_CATEGORIES_ACTIVE_NOTICE,
+				};
+				void chrome.runtime.sendMessage(blockedCategoriesMsg).catch(() => {
+					// Ignore when side panel is closed.
+				});
+				return blockedCategoriesMsg;
+			}
+
 			const fieldKeyById = new Map<string, string>();
 			for (const field of preScan.fields) {
 				fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
@@ -1232,12 +1337,6 @@ export function initContentScript(): void {
 			if (showOverlayEnabled && preScan.fields.length > 0) {
 				overlay.setFilling(true, preScan.fields.length);
 			}
-
-			const enabledCategories: AutofillCategories = {
-				...DEFAULT_AUTOFILL_CATEGORIES,
-				...settings.autofillCategories,
-				...message.enabledCategories,
-			};
 
 			let resumeFile: ResumeFilePayload | null = null;
 			let coverLetterFile: ResumeFilePayload | null = null;
@@ -1594,6 +1693,7 @@ export function initContentScript(): void {
 					currentFrameId = message.frameId;
 				}
 				const summary = buildEnrichedScan(currentFrameId);
+				syncOverlayFromSummary(summary);
 				const response: ScanResultMessage = {
 					type: "SCAN_RESULT",
 					...(typeof message.tabId === "number" ? { tabId: message.tabId } : {}),
@@ -1856,6 +1956,19 @@ export function initContentScript(): void {
 				};
 				syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
 				sendResponse({ ok: true });
+				return false;
+			}
+			case "SYNC_TAB_CATEGORY_OVERRIDES": {
+				syncedCategoryOverrides =
+					message.overrides && Object.keys(message.overrides).length > 0
+						? { ...message.overrides }
+						: null;
+				sendResponse({ ok: true });
+				return false;
+			}
+			case "ROUTE_CHANGED": {
+				const reset = handleRouteTransition(message.url);
+				sendResponse({ ok: true, reset });
 				return false;
 			}
 			default:

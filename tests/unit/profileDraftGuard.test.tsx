@@ -648,20 +648,27 @@ describe("profile draft guards (sync, navigation, beforeunload, and save errors)
 		});
 		await flushMicrotasks();
 
+		const navElements = container.querySelectorAll('nav[aria-label="Dashboard sections"]');
+		expect(navElements.length).toBe(1);
 		const returningNavButtons = Array.from(
 			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Dashboard sections"] button'),
 		);
 		expect(returningNavButtons[0]?.textContent?.trim()).toBe("Profile");
 		expect(returningNavButtons[0]?.getAttribute("aria-current")).toBe("page");
-		expect(returningNavButtons.some((b) => b.textContent?.trim() === "Setup Wizard")).toBe(false);
+		expect(returningNavButtons[returningNavButtons.length - 1]?.textContent?.trim()).toBe(
+			"Setup Wizard",
+		);
 
-		// Setup Wizard is rendered in the sidebar footer outside <nav>
-		const asideButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("aside button"));
-		const footerWizardBtn = asideButtons.find((b) => b.textContent?.trim() === "Setup Wizard");
+		// Setup Wizard remains inside the single <nav> landmark with text-ink-secondary contrast
+		const footerWizardBtn = returningNavButtons.find(
+			(b) => b.textContent?.trim() === "Setup Wizard",
+		);
 		expect(footerWizardBtn).toBeDefined();
-		expect(footerWizardBtn?.closest("nav")).toBeNull();
+		expect(footerWizardBtn?.closest('nav[aria-label="Dashboard sections"]')).not.toBeNull();
+		expect(footerWizardBtn?.className).toContain("text-ink-secondary");
+		expect(footerWizardBtn?.className).not.toContain("text-ink-muted");
 
-		// Clicking footer Setup Wizard switches to #onboarding
+		// Clicking Setup Wizard switches to #onboarding
 		await act(async () => {
 			footerWizardBtn?.click();
 		});

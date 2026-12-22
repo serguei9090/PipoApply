@@ -4,7 +4,7 @@
 Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, optionally enhancing extraction via the configured AI provider, reviewing and selectively applying Master Profile diffs, attaching paired cover letters, and managing stored resume variants.
 
 ## Interface
-- `ResumeVaultView.tsx:ResumeVaultView` — main vault view orchestrating file upload, local/AI parsing, diff prompt/review flow, active variant switching, preview modal (PDF iframe or text fallback), file download, inline rename, confirmed in-place file replacement (with per-card busy state), paired cover letter attachment and confirmed removal (`cover-${variantId}` in `blobVault`), and confirmed deletion.
+- `ResumeVaultView.tsx:ResumeVaultView` — main vault view orchestrating file upload and confirmed in-place file replacement (with per-card busy state) through a unified `runResumeImport` flow covering local/AI parsing, Master Profile diff prompt/review, and `applyProfilePatch(..., { overwriteEmptyOnly: true })`, alongside active variant switching, preview modal (PDF iframe or text fallback), file download, inline rename, paired cover letter attachment and confirmed removal (`cover-${variantId}` in `blobVault`), and confirmed deletion.
 - `ResumeVaultView.tsx:ResumeVaultViewProps` — props contract (`profile`, optional `settings`, `onProfileChange`).
 - `ResumeUploadDropzone.tsx:ResumeUploadDropzone` — drag-and-drop and file-picker dropzone for `.pdf`, `.docx`, and `.md` resumes with optional AI enhancement checkbox; ignores concurrent drops while `loading` is true.
 - `ResumeUploadDropzone.tsx:ResumeUploadDropzoneProps` — props contract (`loading?`, `aiConfigured?`, `enhanceWithAi?`, `onEnhanceWithAiChange?`, `onFileSelected`).
@@ -15,10 +15,11 @@ Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, opti
 
 ## Invariants
 - Only `.pdf`, `.docx`, `.md`, and `.markdown` files are accepted; unsupported, corrupt, or encrypted types show an error toast without mutating storage.
-- If `mergeIntoProfile` is enabled and the Master Profile is already populated with detected differences, the variant is saved first and the user is prompted (`Modal` -> `ProfileDiffView`) before any Master Profile fields are overwritten.
+- Both new uploads and confirmed in-place file replacements run through `runResumeImport`: if `mergeIntoProfile` is enabled and the Master Profile is already populated with detected differences, the variant is saved first and the user is prompted (`Modal` -> `ProfileDiffView`) before any Master Profile fields are overwritten; otherwise, when no populated profile diff prompt runs, `runResumeImport` calls `applyProfilePatch(..., { overwriteEmptyOnly: true })`.
 - In `ProfileDiffView`, newly added personal fields (and experience/education when current count is 0) are pre-selected by default; existing non-empty values are not pre-selected.
 - AI enhancement (`PARSE_RESUME_AI`) is strictly optional and falls back to the deterministic local parse on any runtime error.
 - Paired cover letters are stored in `blobVault` under `cover-${variantId}` and their `coverLetterBlobKey` is deleted from `blobVault` when the cover letter is removed.
+- PDF preview in `ResumeVaultView` verifies that the stored blob has an allowed PDF MIME type (or legacy empty MIME type) and starts with the `%PDF-` magic header before creating a `Blob` with explicit type `application/pdf`; non-PDF or disallowed blobs fall back to extracted plain text with a warning toast, and downloads with non-allowlisted MIME types default to `application/octet-stream`.
 - Deleting the currently active variant promotes the next remaining variant (or `null` if none remain) as `activeVariantId`, and removes both its IndexedDB resume blob (`blobKey`) and paired cover letter blob (`coverLetterBlobKey`) when present.
 
 ## Side Effects
