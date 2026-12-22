@@ -10,10 +10,10 @@
 	--bg-surface: #ffffff;
 	--bg-subtle: #f1f5f9;
 	--border-default: #e2e8f0;
-	--border-strong: #cbd5e1;
+	--border-strong: #788597;
 	--text-primary: #0f172a;
 	--text-secondary: #475569;
-	--text-muted: #64748b;
+	--text-muted: #59687c;
 
 	/* Brand Primary — Deep Teal */
 	--color-primary: #0f766e;
@@ -72,7 +72,7 @@
 	--bg-surface: #111827;
 	--bg-subtle: #1e293b;
 	--border-default: #1e293b;
-	--border-strong: #334155;
+	--border-strong: #64748b;
 	--text-primary: #f1f5f9;
 	--text-secondary: #cbd5e1;
 	--text-muted: #94a3b8;
@@ -93,7 +93,7 @@
 	--color-warning-soft: rgba(245, 158, 11, 0.14);
 	--color-warning-border: rgba(245, 158, 11, 0.35);
 
-	--color-danger: #f43f5e;
+	--color-danger: #fb7185;
 	--color-danger-soft: rgba(244, 63, 94, 0.14);
 	--color-danger-border: rgba(244, 63, 94, 0.35);
 	--color-danger-text: #020617;
@@ -119,7 +119,7 @@
 		--bg-surface: #111827;
 		--bg-subtle: #1e293b;
 		--border-default: #1e293b;
-		--border-strong: #334155;
+		--border-strong: #64748b;
 		--text-primary: #f1f5f9;
 		--text-secondary: #cbd5e1;
 		--text-muted: #94a3b8;
@@ -140,7 +140,7 @@
 		--color-warning-soft: rgba(245, 158, 11, 0.14);
 		--color-warning-border: rgba(245, 158, 11, 0.35);
 
-		--color-danger: #f43f5e;
+		--color-danger: #fb7185;
 		--color-danger-soft: rgba(244, 63, 94, 0.14);
 		--color-danger-border: rgba(244, 63, 94, 0.35);
 		--color-danger-text: #020617;
