@@ -8,6 +8,7 @@ import {
 	distillDom,
 	fillCombobox,
 	fillForm,
+	hasScopedAttachmentChip,
 	readRadioGroupValue,
 	selectRadioOption,
 	shouldAutoLogApplication,
@@ -1887,5 +1888,255 @@ describe("unified checkbox resolution and explicit-boolean post-fill audit", () 
 		expect(result.missingFields).toHaveLength(0);
 		expect(result.completionStatus).toBe("complete");
 		await win.close();
+	});
+});
+
+describe("unmounted file chips and cover letter overwrite cleanup", () => {
+	const makePdfPayload = (fileName: string) => ({
+		fileName,
+		mimeType: "application/pdf",
+		base64Chunks: [Buffer.from("%PDF-1.4\n%%EOF\n").toString("base64")],
+	});
+
+	test("hasScopedAttachmentChip scopes by section regex and traverses open Shadow DOM", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/301" });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<div id="resume_section">
+							<label>Resume/CV</label>
+							<div class="chip"><span>Alex_Resume.pdf</span></div>
+						</div>
+						<div id="shadow_host"></div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const host = doc.getElementById("shadow_host") as HTMLElement;
+			const shadow = host.attachShadow({ mode: "open" });
+			shadow.innerHTML = `
+				<div class="cover-section">
+					<label>Cover Letter</label>
+					<div class="chip"><span>Alex_Cover_Letter.pdf</span></div>
+				</div>
+			`;
+
+			expect(
+				hasScopedAttachmentChip(doc, {
+					targetSectionRe: /\bresume\b|\bcv\b/i,
+					otherSectionRe: /\bcover\s*letter\b/i,
+					fileName: "  alex_resume.pdf ",
+				}),
+			).toBe(true);
+			expect(
+				hasScopedAttachmentChip(doc, {
+					targetSectionRe: /\bcover\s*letter\b/i,
+					otherSectionRe: /\bresume\b|\bcv\b/i,
+					fileName: "Alex_Resume.pdf",
+				}),
+			).toBe(false);
+			expect(
+				hasScopedAttachmentChip(doc, {
+					targetSectionRe: /\bcover\s*letter\b/i,
+					otherSectionRe: /\bresume\b|\bcv\b/i,
+					fileName: "Alex_Cover_Letter.pdf",
+				}),
+			).toBe(true);
+			expect(
+				hasScopedAttachmentChip(doc, {
+					targetSectionRe: /\bcover\s*letter\b/i,
+					otherSectionRe: /\bresume\b|\bcv\b/i,
+					fileName: "Missing_File.pdf",
+				}),
+			).toBe(false);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("preserves filledCount and completionStatus when ATS unmounts resume input into a matching chip", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/302";
+		const win = new Window({ url });
+		try {
+			win.document.write(`
+				<html><body>
+					<form id="application_form">
+						<div id="resume_wrapper" class="field">
+							<label for="resume_file">Resume/CV *</label>
+							<input id="resume_file" name="resume" type="file" required />
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const wrapper = doc.getElementById("resume_wrapper") as HTMLElement;
+			const resumeInput = doc.getElementById("resume_file") as HTMLInputElement;
+
+			// Simulate Greenhouse unmounting <input type="file"> and rendering an attached filename chip
+			resumeInput.addEventListener("change", () => {
+				const attachedName = resumeInput.files?.[0]?.name ?? "";
+				resumeInput.remove();
+				const chip = doc.createElement("div");
+				chip.className = "attached-file";
+				chip.innerHTML = `<span class="filename">${attachedName}</span><button type="button" aria-label="Remove resume">×</button>`;
+				wrapper.appendChild(chip);
+			});
+
+			const result = await fillForm(doc, url, {
+				profile: makeProfile(),
+				resumeFile: makePdfPayload("Alex_Resume_2026.pdf"),
+				delayRangeMs: [0, 0],
+			});
+
+			expect(result.filledCount).toBe(1);
+			expect(result.completionStatus).toBe("complete");
+			expect(result.missingFields).toHaveLength(0);
+			expect(result.outcomes).toHaveLength(1);
+			expect(result.outcomes[0]?.status).toBe("filled");
+			expect(result.outcomes[0]?.valueApplied).toBe("Alex_Resume_2026.pdf");
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("downgrades unmounted file input to skipped when no matching filename chip is rendered", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/303";
+		const win = new Window({ url });
+		try {
+			win.document.write(`
+				<html><body>
+					<form id="application_form">
+						<div id="resume_wrapper" class="field">
+							<label for="resume_file">Resume/CV *</label>
+							<input id="resume_file" name="resume" type="file" required />
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const wrapper = doc.getElementById("resume_wrapper") as HTMLElement;
+			const resumeInput = doc.getElementById("resume_file") as HTMLInputElement;
+
+			// Simulate an upload rejection that unmounts the input without rendering a matching chip
+			resumeInput.addEventListener("change", () => {
+				resumeInput.remove();
+				const err = doc.createElement("div");
+				err.textContent = "Upload failed. Please try again.";
+				wrapper.appendChild(err);
+			});
+
+			const result = await fillForm(doc, url, {
+				profile: makeProfile(),
+				resumeFile: makePdfPayload("Alex_Resume_2026.pdf"),
+				delayRangeMs: [0, 0],
+			});
+
+			expect(result.filledCount).toBe(0);
+			expect(result.completionStatus).toBe("empty");
+			expect(result.outcomes).toHaveLength(1);
+			expect(result.outcomes[0]?.status).toBe("skipped");
+			expect(result.outcomes[0]?.valueApplied).toBeUndefined();
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("overwriteExisting clears both stale resume and cover letter chips, remounts inputs, and preserves verified fills", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/304";
+		const win = new Window({ url });
+		try {
+			win.document.write(`
+				<html><body>
+					<form id="application_form">
+						<div id="resume_section">
+							<label>Resume/CV *</label>
+							<div id="resume_slot">
+								<span>ResumeA.pdf</span>
+								<button id="remove_resume" type="button" aria-label="Remove resume">×</button>
+							</div>
+						</div>
+						<div id="cover_section">
+							<label>Cover Letter</label>
+							<div id="cover_slot">
+								<span>CoverLetterA.pdf</span>
+								<button id="remove_cover" type="button" aria-label="Remove cover letter">×</button>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			let resumeRemoveClicks = 0;
+			let coverRemoveClicks = 0;
+
+			const wireRemountableInput = (
+				slotId: string,
+				inputId: string,
+				inputName: string,
+				ariaLabel: string,
+				removeAriaLabel: string,
+			) => {
+				const slot = doc.getElementById(slotId) as HTMLElement;
+				slot.innerHTML = `<input id="${inputId}" name="${inputName}" type="file" aria-label="${ariaLabel}" />`;
+				const input = doc.getElementById(inputId) as HTMLInputElement;
+				input.addEventListener("change", () => {
+					const fileName = input.files?.[0]?.name ?? "";
+					slot.innerHTML = `<span>${fileName}</span><button type="button" aria-label="${removeAriaLabel}">×</button>`;
+				});
+			};
+
+			doc.getElementById("remove_resume")?.addEventListener("click", () => {
+				resumeRemoveClicks += 1;
+				wireRemountableInput("resume_slot", "resume_input", "resume", "Resume/CV", "Remove resume");
+			});
+			doc.getElementById("remove_cover")?.addEventListener("click", () => {
+				coverRemoveClicks += 1;
+				wireRemountableInput(
+					"cover_slot",
+					"cover_input",
+					"cover_letter",
+					"Cover Letter",
+					"Remove cover letter",
+				);
+			});
+
+			const result = await fillForm(doc, url, {
+				profile: makeProfile(),
+				resumeFile: makePdfPayload("ResumeB.pdf"),
+				coverLetterFile: makePdfPayload("CoverLetterB.pdf"),
+				overwriteExisting: true,
+				delayRangeMs: [0, 0],
+			});
+
+			expect(resumeRemoveClicks).toBe(1);
+			expect(coverRemoveClicks).toBe(1);
+			expect(result.filledCount).toBe(2);
+			expect(result.completionStatus).toBe("complete");
+			expect(result.outcomes.map((o) => ({ status: o.status, value: o.valueApplied }))).toEqual([
+				{ status: "filled", value: "ResumeB.pdf" },
+				{ status: "filled", value: "CoverLetterB.pdf" },
+			]);
+			expect(doc.getElementById("resume_slot")?.textContent).toContain("ResumeB.pdf");
+			expect(doc.getElementById("cover_slot")?.textContent).toContain("CoverLetterB.pdf");
+
+			// Re-running with the same cover letter filename must not click its remove button again
+			let secondCoverClicks = 0;
+			doc
+				.querySelector('#cover_slot button[aria-label="Remove cover letter"]')
+				?.addEventListener("click", () => {
+					secondCoverClicks += 1;
+				});
+			await fillForm(doc, url, {
+				profile: makeProfile(),
+				resumeFile: makePdfPayload("ResumeB.pdf"),
+				coverLetterFile: makePdfPayload("CoverLetterB.pdf"),
+				overwriteExisting: true,
+				delayRangeMs: [0, 0],
+			});
+			expect(secondCoverClicks).toBe(0);
+		} finally {
+			await win.close();
+		}
 	});
 });

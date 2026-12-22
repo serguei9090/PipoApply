@@ -29,6 +29,9 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:AggregatorRescoreMessageSchema` / `AggregatorRescoreMessage` (`AGGREGATOR_RESCORE`)
   - `protocol.ts:ShowStatusNoticeMessageSchema` / `ShowStatusNoticeMessage` (`SHOW_STATUS_NOTICE`)
   - `protocol.ts:SyncTabGateStateMessageSchema` / `SyncTabGateStateMessage` (`SYNC_TAB_GATE_STATE`)
+  - `protocol.ts:GetTabCategoryOverridesMessageSchema` / `GetTabCategoryOverridesMessage` (`GET_TAB_CATEGORY_OVERRIDES`)
+  - `protocol.ts:SetTabCategoryOverridesMessageSchema` / `SetTabCategoryOverridesMessage` (`SET_TAB_CATEGORY_OVERRIDES`)
+  - `protocol.ts:SyncTabCategoryOverridesMessageSchema` / `SyncTabCategoryOverridesMessage` (`SYNC_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:RouteChangedMessageSchema` / `RouteChangedMessage` (`ROUTE_CHANGED`)
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)

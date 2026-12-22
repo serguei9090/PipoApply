@@ -834,7 +834,9 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 			},
 			tabs: {
 				sendMessage: async (tabId: number, msg: unknown, options?: { frameId?: number }) => {
-					sentRouteMessages.push({ tabId, msg, frameId: options?.frameId });
+					if ((msg as { type?: string } | null)?.type === "ROUTE_CHANGED") {
+						sentRouteMessages.push({ tabId, msg, frameId: options?.frameId });
+					}
 					if (options?.frameId === 42) {
 						throw new Error("Receiving end does not exist.");
 					}

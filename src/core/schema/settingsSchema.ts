@@ -25,12 +25,23 @@ export type AutofillCategoryKey = keyof AutofillCategories;
 
 export const DEFAULT_AUTOFILL_CATEGORIES: AutofillCategories = AutofillCategoriesSchema.parse({});
 
+export const EndpointUrlSchema = z.string().refine((value) => {
+	const trimmed = value.trim();
+	if (!trimmed) return true;
+	try {
+		const parsed = new URL(trimmed);
+		return parsed.protocol === "http:" || parsed.protocol === "https:";
+	} catch {
+		return false;
+	}
+}, "Endpoint must be empty or a valid http:// or https:// URL");
+
 export const ExtensionSettingsSchema = z.object({
 	schemaVersion: z.literal(SCHEMA_VERSION).default(SCHEMA_VERSION),
 	theme: ThemeModeSchema.default("system"),
 	aiProvider: AiProviderIdSchema.default("none"),
 	models: z.record(z.string(), z.string()).default({}),
-	endpoints: z.record(z.string(), z.string()).default({}),
+	endpoints: z.record(z.string(), EndpointUrlSchema).default({}),
 	apiKeys: z.record(z.string(), z.string()).default({}),
 	autoLogOnFill: z.boolean().default(true),
 	showOverlay: z.boolean().default(true),
