@@ -15,7 +15,12 @@ import {
 	isMissingRequiredField,
 	shouldAutoLogApplication,
 } from "../../src/core/engine";
-import type { FillCompleteMessage, ScanResultMessage } from "../../src/core/messaging/protocol";
+import {
+	type FillCompleteMessage,
+	FillCompleteMessageSchema,
+	type ScanResultMessage,
+} from "../../src/core/messaging/protocol";
+import { getFillCompleteReviewLabels } from "../../src/core/messaging/scanHelpers";
 import {
 	CandidateProfileSchema,
 	DetectedFieldSchema,
@@ -996,5 +1001,321 @@ describe("post-fill audit & cross-surface attention parity", () => {
 		const latestScan = scanResults[scanResults.length - 1];
 		expect(getAttentionSummary(latestScan?.summary.fields ?? []).attentionCount).toBe(1);
 		expect(getAttentionSummary(latestScan?.summary.fields ?? []).truncatedCount).toBe(0);
+	});
+
+	test("applyFieldMetadata and isFieldNeedingReview preserve uncertain review metadata for actively unchecked checkboxes while clearing unfilled non-checkbox fields", () => {
+		const uncheckedCheckbox = DetectedFieldSchema.parse({
+			fieldId: "cb-uncertain",
+			selector: "#opt_in",
+			label: "Opt in to marketing emails",
+			kind: "checkbox",
+			required: false,
+			filled: false,
+		});
+		const untouchedCheckbox = DetectedFieldSchema.parse({
+			fieldId: "cb-untouched",
+			selector: "#untouched",
+			label: "Untouched checkbox",
+			kind: "checkbox",
+			required: false,
+			filled: false,
+		});
+		const requiredUncheckedCheckbox = DetectedFieldSchema.parse({
+			fieldId: "cb-req-uncertain",
+			selector: "#req_consent",
+			label: "Required consent",
+			kind: "checkbox",
+			required: true,
+			filled: false,
+		});
+		const manualCheckbox = DetectedFieldSchema.parse({
+			fieldId: "cb-manual",
+			selector: "#manual_cb",
+			label: "Manual checkbox",
+			kind: "checkbox",
+			required: true,
+			filled: false,
+		});
+		const unfilledText = DetectedFieldSchema.parse({
+			fieldId: "txt-empty",
+			selector: "#empty_text",
+			label: "Empty text",
+			kind: "text",
+			required: false,
+			filled: false,
+		});
+
+		const metadataByKey = new Map<string, FieldReviewMetadata>([
+			[
+				"#opt_in",
+				{
+					fillSource: "dictionary",
+					matchTier: "keyword",
+					matchConfidence: 0.72,
+					needsReview: true,
+					reviewStatus: "pending",
+					valueApplied: "No",
+					needsManual: false,
+					attentionReason: "uncertain",
+				},
+			],
+			[
+				"#untouched",
+				{
+					fillSource: "none",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: true,
+					reviewStatus: "pending",
+					needsManual: false,
+				},
+			],
+			[
+				"#req_consent",
+				{
+					fillSource: "dictionary",
+					matchTier: "keyword",
+					matchConfidence: 0.68,
+					needsReview: true,
+					reviewStatus: "pending",
+					valueApplied: "No",
+					needsManual: false,
+					attentionReason: "uncertain",
+				},
+			],
+			[
+				"#manual_cb",
+				{
+					fillSource: "dictionary",
+					matchTier: "keyword",
+					matchConfidence: 0.65,
+					needsReview: true,
+					reviewStatus: "pending",
+					needsManual: true,
+					attentionReason: "needs_manual",
+				},
+			],
+			[
+				"#empty_text",
+				{
+					fillSource: "dictionary",
+					matchTier: "keyword",
+					matchConfidence: 0.7,
+					needsReview: true,
+					reviewStatus: "pending",
+					valueApplied: "Cleared",
+					needsManual: false,
+					attentionReason: "uncertain",
+				},
+			],
+		]);
+
+		const enriched = applyFieldMetadata(
+			[
+				uncheckedCheckbox,
+				untouchedCheckbox,
+				requiredUncheckedCheckbox,
+				manualCheckbox,
+				unfilledText,
+			],
+			metadataByKey,
+		);
+
+		const [optIn, untouched, reqConsent, manualCb, emptyText] = enriched;
+		expect(optIn).toBeDefined();
+		expect(untouched).toBeDefined();
+		expect(reqConsent).toBeDefined();
+		expect(manualCb).toBeDefined();
+		expect(emptyText).toBeDefined();
+		if (!optIn || !untouched || !reqConsent || !manualCb || !emptyText) return;
+
+		expect(optIn.fillSource).toBe("dictionary");
+		expect(optIn.matchTier).toBe("keyword");
+		expect(optIn.matchConfidence).toBe(0.72);
+		expect(optIn.needsReview).toBe(true);
+		expect(optIn.reviewStatus).toBe("pending");
+		expect(optIn.attentionReason).toBe("uncertain");
+		expect(isFieldNeedingReview(optIn)).toBe(true);
+
+		expect(untouched.fillSource).toBe("none");
+		expect(untouched.needsReview).toBe(false);
+		expect(untouched.reviewStatus).toBe("none");
+		expect(isFieldNeedingReview(untouched)).toBe(false);
+
+		expect(reqConsent.needsReview).toBe(true);
+		expect(isFieldNeedingReview(reqConsent)).toBe(true);
+
+		expect(manualCb.needsManual).toBe(true);
+		expect(manualCb.needsReview).toBe(false);
+		expect(manualCb.fillSource).toBe("none");
+		expect(isFieldNeedingReview(manualCb)).toBe(false);
+
+		expect(emptyText.fillSource).toBe("none");
+		expect(emptyText.matchTier).toBeNull();
+		expect(emptyText.matchConfidence).toBeNull();
+		expect(emptyText.needsReview).toBe(false);
+		expect(emptyText.reviewStatus).toBe("none");
+		expect(emptyText.attentionReason).toBeUndefined();
+		expect(isFieldNeedingReview(emptyText)).toBe(false);
+
+		// Required unchecked checkbox with needsReview stays exclusively in uncertainFields,
+		// and needsManual takes precedence into manualFailureFields.
+		const summary = getAttentionSummary(enriched);
+		expect(summary.uncertainFields.map((f) => f.fieldId)).toEqual([
+			"cb-uncertain",
+			"cb-req-uncertain",
+		]);
+		expect(summary.missingRequiredFields).toHaveLength(0);
+		expect(summary.manualFailureFields.map((f) => f.fieldId)).toEqual(["cb-manual"]);
+		expect(summary.attentionCount).toBe(3);
+
+		const reviewLabels = getFillCompleteReviewLabels(
+			FillCompleteMessageSchema.parse({
+				type: "FILL_COMPLETE",
+				tabId: 1,
+				frameId: 0,
+				filledCount: 2,
+				totalCount: enriched.length,
+				missingFields: [],
+				summary: {
+					frameId: 0,
+					url: "https://boards.greenhouse.io/acme/jobs/99",
+					atsPlatform: "greenhouse",
+					company: "Acme",
+					role: "Engineer",
+					jobKey: "acme-99",
+					jobDescription: "",
+					fieldCount: enriched.length,
+					requiredCount: 2,
+					fields: enriched,
+				},
+			}),
+		);
+		expect(reviewLabels).toEqual(["Opt in to marketing emails", "Required consent"]);
+	});
+
+	test("uncertain unchecked native and ARIA checkboxes retain review metadata through FILL_FRAME, clear on CONFIRM_FIELD_REVIEW, and reset on UNDO_LAST_FILL", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="native_updates">Receive promotional marketing updates</label>
+				<input id="native_updates" name="native_updates" type="checkbox" checked />
+				<div
+					id="aria_updates"
+					role="checkbox"
+					aria-checked="true"
+					aria-label="Subscribe to newsletter alerts"
+					tabindex="0"
+				></div>
+			</form>
+		`);
+		const now = new Date().toISOString();
+		const nativeEntry = DictionaryEntrySchema.parse({
+			id: "cb-native-entry",
+			questionLabel: "Promotional marketing updates",
+			normalizedLabel: "promotional marketing updates",
+			keywords: ["promotional", "marketing", "updates"],
+			answerValue: "No",
+			fieldType: "checkbox",
+			createdAt: now,
+			updatedAt: now,
+		});
+		const ariaEntry = DictionaryEntrySchema.parse({
+			id: "cb-aria-entry",
+			questionLabel: "Newsletter alerts",
+			normalizedLabel: "newsletter alerts",
+			keywords: ["newsletter", "alerts"],
+			answerValue: "No",
+			fieldType: "checkbox",
+			createdAt: now,
+			updatedAt: now,
+		});
+		const restoreStore = patchLocalStore({
+			dictionary: [nativeEntry, ariaEntry],
+			autoLogOnFill: false,
+		});
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const ariaEl = env.doc.getElementById("aria_updates") as HTMLElement;
+		ariaEl.addEventListener("click", () => {
+			const next = ariaEl.getAttribute("aria-checked") === "true" ? "false" : "true";
+			ariaEl.setAttribute("aria-checked", next);
+		});
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 15,
+			frameId: 0,
+			overwriteExisting: true,
+		});
+
+		const nativeEl = env.doc.getElementById("native_updates") as HTMLInputElement;
+		expect(nativeEl.checked).toBe(false);
+		expect(ariaEl.getAttribute("aria-checked")).toBe("false");
+
+		const fields = fillRes.summary?.fields ?? [];
+		const nativeField = fields.find((f) => f.id === "native_updates");
+		const ariaField = fields.find((f) => f.id === "aria_updates");
+
+		expect(nativeField?.filled).toBe(false);
+		expect(nativeField?.fillSource).toBe("dictionary");
+		expect(nativeField?.matchTier).toBe("keyword");
+		expect(nativeField?.needsReview).toBe(true);
+		expect(nativeField?.reviewStatus).toBe("pending");
+		expect(nativeField?.attentionReason).toBe("uncertain");
+
+		expect(ariaField?.filled).toBe(false);
+		expect(ariaField?.fillSource).toBe("dictionary");
+		expect(ariaField?.matchTier).toBe("keyword");
+		expect(ariaField?.needsReview).toBe(true);
+		expect(ariaField?.reviewStatus).toBe("pending");
+		expect(ariaField?.attentionReason).toBe("uncertain");
+
+		const attentionBefore = getAttentionSummary(fields);
+		expect(attentionBefore.uncertainFields.map((f) => f.id)).toEqual([
+			"native_updates",
+			"aria_updates",
+		]);
+		expect(attentionBefore.attentionCount).toBe(2);
+		expect(getFillCompleteReviewLabels(fillRes)).toEqual([
+			"Receive promotional marketing updates",
+			"Subscribe to newsletter alerts",
+		]);
+
+		// Confirming the native checkbox removes it from uncertainFields while keeping the ARIA checkbox pending
+		const confirmRes = await dispatchMessage<{
+			ok: boolean;
+			summary: ScanResultMessage["summary"];
+		}>({
+			type: "CONFIRM_FIELD_REVIEW",
+			tabId: 15,
+			frameId: 0,
+			fieldId: nativeField?.fieldId ?? "native_updates",
+			selector: "#native_updates",
+		});
+		expect(confirmRes.ok).toBe(true);
+		const afterConfirm = getAttentionSummary(confirmRes.summary.fields);
+		expect(afterConfirm.uncertainFields.map((f) => f.id)).toEqual(["aria_updates"]);
+		expect(afterConfirm.attentionCount).toBe(1);
+
+		// Undo restores both checkboxes and clears remaining review metadata
+		const undoRes = await dispatchMessage<{
+			ok: boolean;
+			summary?: ScanResultMessage["summary"];
+		}>({
+			type: "UNDO_LAST_FILL",
+		});
+		expect(undoRes.ok).toBe(true);
+		expect(nativeEl.checked).toBe(true);
+		expect(ariaEl.getAttribute("aria-checked")).toBe("true");
+		const afterUndo = getAttentionSummary(undoRes.summary?.fields ?? []);
+		expect(afterUndo.uncertainFields).toHaveLength(0);
+		expect(afterUndo.attentionCount).toBe(0);
 	});
 });
