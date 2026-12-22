@@ -78,6 +78,17 @@ export function mergeGateStates(
 	};
 }
 
+export function stripUrlHash(rawUrl: string): string {
+	try {
+		const parsed = new URL(rawUrl);
+		parsed.hash = "";
+		return parsed.toString();
+	} catch {
+		const hashIdx = rawUrl.indexOf("#");
+		return hashIdx === -1 ? rawUrl : rawUrl.slice(0, hashIdx);
+	}
+}
+
 export function getFillCompleteReviewLabels(message: FillCompleteMessage): string[] {
 	if (message.summary && message.summary.fields.length > 0) {
 		return getAttentionSummary(message.summary.fields).uncertainFields.map(
