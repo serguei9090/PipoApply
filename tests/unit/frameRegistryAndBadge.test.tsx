@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import type { FillCompleteMessage, PipoMessage } from "../../src/core/messaging/protocol";
+import { FIELD_HIGHLIGHT_ATTR } from "../../src/core/engine";
+import type {
+	FillCompleteMessage,
+	PipoMessage,
+	ScanResultMessage,
+} from "../../src/core/messaging/protocol";
 import {
 	CandidateProfileSchema,
 	type DetectedField,
@@ -22,6 +27,7 @@ import {
 	TAB_ATTENTION_BADGE_COLOR,
 	createBadgeCoordinator,
 } from "../../src/entrypoints/badgeCoordinator";
+import { OVERLAY_HOST_ID } from "../../src/entrypoints/contentOverlay";
 
 function makeField(overrides: Partial<DetectedField> = {}): DetectedField {
 	return DetectedFieldSchema.parse({
@@ -303,6 +309,108 @@ describe("badgeCoordinator arbitration", () => {
 		});
 		expect(badgeTextCalls).toContainEqual({ tabId: 70, text: "Q3" });
 		expect(badgeTextCalls).toContainEqual({ tabId: 71, text: "2" });
+	});
+
+	it("eagerly hydrates global Q{N} badge and tooltip from localStore.getQueueState on startup via hydrateQueueBadge", async () => {
+		const session = createMockSessionStorage();
+		const origGetQueueState = localStore.getQueueState;
+		try {
+			localStore.getQueueState = async () =>
+				QueueStateSchema.parse({
+					status: "paused",
+					items: [
+						{
+							id: "q-startup-1",
+							url: "https://boards.greenhouse.io/a/jobs/101",
+							status: "needs_user_check",
+							updatedAt: "2026-01-01T00:00:00.000Z",
+						},
+						{
+							id: "q-startup-2",
+							url: "https://boards.greenhouse.io/a/jobs/102",
+							status: "needs_user_check",
+							updatedAt: "2026-01-01T00:00:00.000Z",
+						},
+						{
+							id: "q-startup-3",
+							url: "https://boards.greenhouse.io/a/jobs/103",
+							status: "submitted",
+							updatedAt: "2026-01-01T00:00:00.000Z",
+						},
+					],
+				});
+
+			const badgeTextCalls: Array<{ tabId?: number; text: string }> = [];
+			const badgeColorCalls: Array<{ tabId?: number; color: string }> = [];
+			const titleCalls: Array<{ tabId?: number; title: string }> = [];
+
+			const coordinator = createBadgeCoordinator(
+				() => ({
+					setBadgeText: async (details) => {
+						badgeTextCalls.push(details);
+					},
+					setBadgeBackgroundColor: async (details) => {
+						badgeColorCalls.push(details);
+					},
+					setTitle: async (details) => {
+						titleCalls.push(details);
+					},
+				}),
+				{ getSessionStorage: () => session.api },
+			);
+
+			await coordinator.hydrateQueueBadge();
+
+			expect(badgeTextCalls).toEqual([{ text: "Q2" }]);
+			expect(badgeColorCalls).toEqual([{ color: QUEUE_REVIEW_BADGE_COLOR }]);
+			expect(titleCalls).toEqual([{ title: "PipoApply — 2 queued tabs need review" }]);
+			expect(session.store[BADGE_COORDINATOR_STATE_KEY]).toEqual({
+				queueNeedsCheckCount: 2,
+				tabAttentionCounts: {},
+			});
+			expect(coordinator.getState()).toEqual({
+				queueNeedsCheckCount: 2,
+				tabAttentionCounts: {},
+			});
+		} finally {
+			localStore.getQueueState = origGetQueueState;
+		}
+	});
+
+	it("hydrates from existing session storage on hydrateQueueBadge and clears badge when queue count is 0", async () => {
+		const session = createMockSessionStorage();
+		session.store[BADGE_COORDINATOR_STATE_KEY] = {
+			queueNeedsCheckCount: 0,
+			tabAttentionCounts: { "9": 0 },
+		};
+
+		const badgeTextCalls: Array<{ tabId?: number; text: string }> = [];
+		const titleCalls: Array<{ tabId?: number; title: string }> = [];
+		const coordinator = createBadgeCoordinator(
+			() => ({
+				setBadgeText: async (details) => {
+					badgeTextCalls.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async (details) => {
+					titleCalls.push(details);
+				},
+			}),
+			{
+				getSessionStorage: () => session.api,
+				getQueueNeedsCheckCount: async () => 99,
+			},
+		);
+
+		await coordinator.hydrateQueueBadge();
+
+		expect(badgeTextCalls).toContainEqual({ text: "" });
+		expect(badgeTextCalls).toContainEqual({ tabId: 9, text: "" });
+		expect(titleCalls).toContainEqual({ title: DEFAULT_ACTION_TITLE });
+		expect(coordinator.getState()).toEqual({
+			queueNeedsCheckCount: 0,
+			tabAttentionCounts: { 9: 0 },
+		});
 	});
 });
 
@@ -711,6 +819,80 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 		];
 		expect(elected40?.frameId).toBe(0);
 	});
+
+	it("dispatches ROUTE_CHANGED to frame 0 and registered child frames on non-hash SPA URL changes while skipping hash-only and restricted URLs", async () => {
+		const session = createMockSessionStorage();
+		const sentRouteMessages: Array<{ tabId: number; msg: unknown; frameId?: number }> = [];
+		const iframeSummary = makeSummary({ frameId: 42 });
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {
+				sendMessage: async (tabId: number, msg: unknown, options?: { frameId?: number }) => {
+					sentRouteMessages.push({ tabId, msg, frameId: options?.frameId });
+					if (options?.frameId === 42) {
+						throw new Error("Receiving end does not exist.");
+					}
+					return { ok: true };
+				},
+			},
+			runtime: {},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const { handleBackgroundMessage, handleTabUpdatedEvent } = await import(
+			"../../src/entrypoints/background"
+		);
+
+		await new Promise<void>((resolve) => {
+			handleBackgroundMessage(
+				{ type: "SCAN_RESULT", summary: iframeSummary },
+				{
+					tab: { id: 60, url: "https://jobs.ashbyhq.com/acme/step-1" } as chrome.tabs.Tab,
+					frameId: 42,
+				},
+				() => resolve(),
+			);
+		});
+
+		// Hash-only change MUST NOT send ROUTE_CHANGED
+		await handleTabUpdatedEvent(60, { url: "https://jobs.ashbyhq.com/acme/step-1#summary" });
+		expect(sentRouteMessages).toHaveLength(0);
+
+		// Non-hash SPA URL change sends ROUTE_CHANGED to frame 0 and registered frame 42 without throwing
+		await handleTabUpdatedEvent(60, { url: "https://jobs.ashbyhq.com/acme/step-2#top" });
+		expect(sentRouteMessages).toEqual([
+			{
+				tabId: 60,
+				frameId: 0,
+				msg: {
+					type: "ROUTE_CHANGED",
+					tabId: 60,
+					url: "https://jobs.ashbyhq.com/acme/step-2",
+				},
+			},
+			{
+				tabId: 60,
+				frameId: 42,
+				msg: {
+					type: "ROUTE_CHANGED",
+					tabId: 60,
+					url: "https://jobs.ashbyhq.com/acme/step-2",
+				},
+			},
+		]);
+
+		// Restricted chrome:// URL fails silently without calling chrome.tabs.sendMessage
+		sentRouteMessages.length = 0;
+		await handleTabUpdatedEvent(60, { url: "chrome://extensions/" });
+		expect(sentRouteMessages).toHaveLength(0);
+	});
 });
 
 describe("SidePanelApp embedded ATS iframe discovery and frame-aware FILL_COMPLETE / CONFIRM_FIELD_REVIEW", () => {
@@ -1097,6 +1279,424 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 		// Background set the toolbar badge for tab 88 even though overlay is disabled and Side Panel is closed
 		expect(badgeCalls.at(-1)).toEqual({ tabId: 88, text: "1" });
 
+		await win.close();
+	});
+
+	it("updates the top-level in-page overlay immediately when SCAN_FRAME is dispatched on frameId 0", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/123" });
+		win.document.write(`
+			<html><body>
+				<form id="app-form">
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+
+		const capturedShadows = new WeakMap<Element, ShadowRoot>();
+		const origAttachShadow = win.HTMLElement.prototype.attachShadow;
+		win.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+			const shadow = origAttachShadow.call(this, init);
+			capturedShadows.set(this as unknown as Element, shadow as unknown as ShadowRoot);
+			return shadow;
+		};
+
+		const messageListeners: Array<
+			(
+				message: unknown,
+				sender: unknown,
+				sendResponse: (res?: unknown) => void,
+			) => boolean | undefined
+		> = [];
+
+		Object.assign(globalThis, {
+			IS_REACT_ACT_ENVIRONMENT: true,
+			window: win,
+			document: win.document,
+			Element: win.Element,
+			HTMLElement: win.HTMLElement,
+			HTMLInputElement: win.HTMLInputElement,
+			HTMLTextAreaElement: win.HTMLTextAreaElement,
+			HTMLSelectElement: win.HTMLSelectElement,
+			Node: win.Node,
+			Event: win.Event,
+			MouseEvent: win.MouseEvent,
+			FocusEvent: win.FocusEvent,
+			MutationObserver: win.MutationObserver,
+			CSS: win.CSS ?? { escape: (v: string) => v },
+			CSSStyleSheet: win.CSSStyleSheet,
+			matchMedia: () => ({
+				matches: false,
+				media: "",
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			}),
+			chrome: {
+				storage: {
+					local: {
+						get: async () => ({}),
+						set: async () => {},
+					},
+					onChanged: { addListener: () => {} },
+				},
+				runtime: {
+					id: "test-ext",
+					onMessage: {
+						addListener: (fn: (typeof messageListeners)[number]) => {
+							messageListeners.push(fn);
+						},
+					},
+					sendMessage: async () => ({ ok: true, frameId: 0 }),
+				},
+			},
+		});
+
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					email: "ada@example.com",
+					country: "United States",
+				},
+				workAuthorization: { authorizedInUS: true, requiresSponsorship: false },
+			});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getSettings = async () =>
+			ExtensionSettingsSchema.parse({ showOverlay: true, autoLogOnFill: false });
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		await act(async () => {
+			initContentScript();
+			await new Promise((resolve) => setTimeout(resolve, 35));
+		});
+
+		const host = win.document.getElementById(OVERLAY_HOST_ID);
+		expect(host).not.toBeNull();
+		const shadow = host ? capturedShadows.get(host as unknown as Element) : null;
+		expect(shadow).not.toBeNull();
+		expect(shadow?.textContent).toContain("1 fields ready (1 needs attention)");
+
+		// Dynamically append a second required input and trigger a manual top-frame SCAN_FRAME
+		const form = win.document.getElementById("app-form");
+		const phoneLabel = win.document.createElement("label");
+		phoneLabel.setAttribute("for", "phone");
+		phoneLabel.textContent = "Phone *";
+		const phoneInput = win.document.createElement("input");
+		phoneInput.id = "phone";
+		phoneInput.name = "phone";
+		phoneInput.type = "tel";
+		phoneInput.required = true;
+		form?.appendChild(phoneLabel);
+		form?.appendChild(phoneInput);
+
+		let scanResponse: ScanResultMessage | undefined;
+		await act(async () => {
+			for (const listener of messageListeners) {
+				listener({ type: "SCAN_FRAME", tabId: 12, frameId: 0 }, {}, (res) => {
+					scanResponse = res as ScanResultMessage;
+				});
+			}
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		});
+
+		expect(scanResponse?.type).toBe("SCAN_RESULT");
+		expect(scanResponse?.summary.fieldCount).toBe(2);
+		expect(shadow?.textContent).toContain("2 fields ready (2 need attention)");
+
+		win.dispatchEvent(new win.Event("pagehide"));
+		await win.close();
+	});
+
+	it("resets route metadata, undo snapshots, highlights, and syncedTopFrameGate on non-hash ROUTE_CHANGED, debounces bursts, preserves sessionAnswerTracker, and guards active stepContinuation", async () => {
+		const win = new Window({ url: "https://jobs.ashbyhq.com/acme/step-1" });
+		win.document.write(`
+			<html><body>
+				<form id="wizard-form">
+					<label for="step_field">Favorite System *</label>
+					<input id="step_field" name="step_field" type="text" required />
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+
+		const capturedShadows = new WeakMap<Element, ShadowRoot>();
+		const origAttachShadow = win.HTMLElement.prototype.attachShadow;
+		win.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+			const shadow = origAttachShadow.call(this, init);
+			capturedShadows.set(this as unknown as Element, shadow as unknown as ShadowRoot);
+			return shadow;
+		};
+
+		const session = createMockSessionStorage();
+		const badgeCalls: Array<{ tabId?: number; text: string }> = [];
+		const sentMessages: PipoMessage[] = [];
+		const messageListeners: Array<
+			(
+				message: unknown,
+				sender: unknown,
+				sendResponse: (res?: unknown) => void,
+			) => boolean | undefined
+		> = [];
+
+		Object.assign(globalThis, {
+			IS_REACT_ACT_ENVIRONMENT: true,
+			window: win,
+			document: win.document,
+			Element: win.Element,
+			HTMLElement: win.HTMLElement,
+			HTMLInputElement: win.HTMLInputElement,
+			HTMLTextAreaElement: win.HTMLTextAreaElement,
+			HTMLSelectElement: win.HTMLSelectElement,
+			HTMLFormElement: win.HTMLFormElement,
+			Node: win.Node,
+			Event: win.Event,
+			MouseEvent: win.MouseEvent,
+			FocusEvent: win.FocusEvent,
+			MutationObserver: win.MutationObserver,
+			CSS: win.CSS ?? { escape: (v: string) => v },
+			CSSStyleSheet: win.CSSStyleSheet,
+			matchMedia: () => ({
+				matches: false,
+				media: "",
+				addEventListener: () => {},
+				removeEventListener: () => {},
+			}),
+			chrome: {
+				storage: {
+					session: session.api,
+					local: {
+						get: async () => ({}),
+						set: async () => {},
+					},
+					onChanged: { addListener: () => {} },
+				},
+				action: {
+					setBadgeText: async (details: { tabId?: number; text: string }) => {
+						badgeCalls.push(details);
+					},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				runtime: {
+					id: "test-ext",
+					onMessage: {
+						addListener: (fn: (typeof messageListeners)[number]) => {
+							messageListeners.push(fn);
+						},
+					},
+					sendMessage: async (msg: PipoMessage) => {
+						sentMessages.push(msg);
+						if (msg.type === "SAVE_DICTIONARY_BATCH") {
+							return { ok: true, savedCount: msg.items.length, undoItems: [] };
+						}
+						const { handleBackgroundMessage } = await import("../../src/entrypoints/background");
+						return new Promise((resolve) => {
+							handleBackgroundMessage(
+								msg,
+								{
+									tab: {
+										id: 91,
+										url: win.location.href,
+									} as chrome.tabs.Tab,
+									frameId: 0,
+								},
+								resolve,
+							);
+						});
+					},
+				},
+				sidePanel: { setPanelBehavior: async () => {} },
+				tabs: {},
+				alarms: {},
+			},
+		});
+
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					email: "ada@example.com",
+					country: "United States",
+				},
+				workAuthorization: { authorizedInUS: true, requiresSponsorship: false },
+			});
+		localStore.getDictionary = async () =>
+			DictionaryStoreSchema.parse({
+				entries: [
+					{
+						id: "d-sys",
+						normalizedLabel: "favorite system",
+						keywords: ["favorite", "system"],
+						answerValue: "Distributed Ledger",
+						fieldType: "text",
+						createdAt: "2026-01-01T00:00:00Z",
+						usageCount: 1,
+					},
+				],
+			});
+		localStore.getSettings = async () =>
+			ExtensionSettingsSchema.parse({
+				showOverlay: true,
+				autoLogOnFill: false,
+				autoSaveAnswers: true,
+			});
+
+		async function dispatchToContent<T = unknown>(msg: unknown): Promise<T> {
+			let result!: T;
+			await act(async () => {
+				result = await new Promise<T>((resolve) => {
+					for (const listener of messageListeners) {
+						listener(msg, {}, (res) => resolve(res as T));
+					}
+				});
+			});
+			return result;
+		}
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		await act(async () => {
+			initContentScript();
+			await new Promise((resolve) => setTimeout(resolve, 35));
+		});
+
+		// 1. User-initiated FILL_FRAME populates #step_field, creates undo snapshots, highlights, and activates stepContinuation
+		const fillRes = await dispatchToContent<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 91,
+			frameId: 0,
+			variantId: null,
+			overwriteExisting: false,
+		});
+		expect(fillRes.filledCount).toBe(1);
+		expect(fillRes.canUndo).toBe(true);
+
+		// Mark #step_field with AI review metadata & highlight + sync a top-frame CAPTCHA gate
+		await dispatchToContent({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#step_field",
+			value: "AI drafted answer",
+			fillSource: "ai",
+			needsReview: true,
+		});
+		await dispatchToContent({
+			type: "SYNC_TAB_GATE_STATE",
+			tabId: 91,
+			hasCaptcha: true,
+			hasLoginWall: false,
+			gateSeverity: "blocking",
+			gateReasons: ["CAPTCHA detected"],
+		});
+
+		// Verify active stepContinuation guards against discarding state on ROUTE_CHANGED
+		const guardedRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+			type: "ROUTE_CHANGED",
+			tabId: 91,
+			url: "https://jobs.ashbyhq.com/acme/step-1b",
+		});
+		expect(guardedRes).toEqual({ ok: true, reset: false });
+		const guardedScan = await dispatchToContent<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 91,
+			frameId: 0,
+		});
+		expect(guardedScan.canUndo).toBe(true);
+		expect(guardedScan.summary.fields[0]?.needsReview).toBe(true);
+
+		// Pause stepContinuation via CANCEL_FILL so subsequent non-hash route change resets state
+		await dispatchToContent({ type: "CANCEL_FILL", tabId: 91, frameId: 0 });
+
+		// Record a trusted user edit so sessionAnswerTracker holds an eligible custom answer
+		const stepInput = win.document.getElementById("step_field") as unknown as HTMLInputElement;
+		stepInput.value = "Custom distributed database answer";
+		const trustedInput = new win.Event("input", { bubbles: true });
+		Object.defineProperty(trustedInput, "isTrusted", { value: true });
+		stepInput.dispatchEvent(trustedInput as unknown as Event);
+
+		// Hash-only ROUTE_CHANGED MUST NOT reset metadata or undo snapshots
+		const hashRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+			type: "ROUTE_CHANGED",
+			tabId: 91,
+			url: "https://jobs.ashbyhq.com/acme/step-1b#section-2",
+		});
+		expect(hashRes).toEqual({ ok: true, reset: false });
+
+		// Re-apply AI review flag & highlight before non-hash route transition to verify they get cleared
+		await dispatchToContent({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#step_field",
+			value: "Stale route value",
+			fillSource: "ai",
+			needsReview: true,
+		});
+		expect(stepInput.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+
+		// Transition to Step 2 reusing the exact same selector (#step_field) plus a second required field
+		win.document.body.innerHTML = `
+			<form id="wizard-form">
+				<label for="step_field">Project Summary *</label>
+				<input id="step_field" name="step_field" type="text" value="Prefilled step 2" required />
+				<label for="step_2_extra">Portfolio Link *</label>
+				<input id="step_2_extra" name="step_2_extra" type="url" required />
+			</form>
+		`;
+
+		sentMessages.length = 0;
+		badgeCalls.length = 0;
+
+		// Rapid burst of non-hash ROUTE_CHANGED messages should debounce into a single SCAN_RESULT push
+		const resetRes1 = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+			type: "ROUTE_CHANGED",
+			tabId: 91,
+			url: "https://jobs.ashbyhq.com/acme/step-2",
+		});
+		const resetRes2 = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+			type: "ROUTE_CHANGED",
+			tabId: 91,
+			url: "https://jobs.ashbyhq.com/acme/step-3",
+		});
+		expect(resetRes1).toEqual({ ok: true, reset: true });
+		expect(resetRes2).toEqual({ ok: true, reset: true });
+
+		// Wait past mutationWatcher (250ms) + SCAN_PUSH_DEBOUNCE_MS (450ms) for debounced scan
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 850));
+		});
+
+		const pushedScans = sentMessages.filter(
+			(m): m is ScanResultMessage => m.type === "SCAN_RESULT",
+		);
+		expect(pushedScans).toHaveLength(1);
+		const step3Scan = pushedScans[0];
+		expect(step3Scan?.canUndo).toBe(false);
+		expect(step3Scan?.undoableFieldCount).toBe(0);
+		// Reused selector #step_field MUST NOT carry stale needsReview or fillSource from Step 1
+		const reusedField = step3Scan?.summary.fields.find((f) => f.selector === "#step_field");
+		expect(reusedField?.needsReview).toBe(false);
+		expect(reusedField?.fillSource).toBe("none");
+		expect(reusedField?.needsManual).toBeFalsy();
+		// Toolbar badge updated for Step 3 (1 unfilled required field: #step_2_extra)
+		expect(badgeCalls.at(-1)).toEqual({ tabId: 91, text: "1" });
+		// Highlights cleared and syncedTopFrameGate cleared in overlay
+		expect(win.document.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}]`).length).toBe(0);
+		const host = win.document.getElementById(OVERLAY_HOST_ID);
+		const shadow = host ? capturedShadows.get(host as unknown as Element) : null;
+		expect(shadow?.textContent).not.toContain("CAPTCHA");
+		expect(shadow?.textContent).toContain("1/2 filled");
+
+		// Submitting the form still flushes the sessionAnswerTracker edit from before the route reset
+		const extraInput = win.document.getElementById("step_2_extra") as unknown as HTMLInputElement;
+		extraInput.value = "https://ada.dev";
+		const form = win.document.getElementById("wizard-form") as unknown as HTMLFormElement;
+		form.dispatchEvent(
+			new win.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event,
+		);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(sentMessages.some((m) => m.type === "SAVE_DICTIONARY_BATCH")).toBe(true);
+
+		win.dispatchEvent(new win.Event("pagehide"));
 		await win.close();
 	});
 });

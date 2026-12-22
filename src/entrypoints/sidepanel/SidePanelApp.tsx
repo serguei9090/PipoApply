@@ -53,6 +53,7 @@ import {
 } from "../../core/engine";
 import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
 import {
+	getFillCompleteManualFailureLabels,
 	getFillCompleteReviewLabels,
 	isGenericScanTitle,
 	mergeGateStates,
@@ -188,6 +189,8 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	}
 
 	const missingCount = message.missingFields.length;
+	const manualFailureLabels = getFillCompleteManualFailureLabels(message);
+	const manualFailureCount = manualFailureLabels.length;
 	const reviewLabels = getFillCompleteReviewLabels(message);
 	const reviewCount = reviewLabels.length;
 	const truncatedFields = message.truncatedFields ?? [];
@@ -201,6 +204,7 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 	if (
 		isBlockedByGate ||
 		missingCount > 0 ||
+		manualFailureCount > 0 ||
 		reviewCount > 0 ||
 		truncatedCount > 0 ||
 		warnings.length > 0 ||
@@ -222,6 +226,14 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 					? `${missingCount} required missing (${missingPreview})`
 					: `${missingCount} required missing`,
 			);
+		}
+		if (manualFailureCount > 0) {
+			const manualPreview = formatFieldLabelPreview(manualFailureLabels);
+			const manualPrefix =
+				manualFailureCount === 1
+					? "1 needs manual entry"
+					: `${manualFailureCount} need manual entry`;
+			issues.push(manualPreview ? `${manualPrefix} (${manualPreview})` : manualPrefix);
 		}
 		if (reviewCount > 0) {
 			const reviewPreview = formatFieldLabelPreview(reviewLabels);

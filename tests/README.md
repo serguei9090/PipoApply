@@ -16,6 +16,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `aggregator.test.ts` — Job aggregator board fetchers (Greenhouse, Lever, Ashby, Remotive), TTL/cooldown gating, resume scoring, country filter matching, and backup key stripping.
 - `ai.test.ts` — AI provider client, retry/error handling, prompt EEO sanitization, and JSON response parsing.
 - `aiProvidersConcurrency.test.tsx` — `AiProvidersView` stale connection-test guards, auto-ping timer cancellation, debounced writes, and `DashboardApp` storage reload ordering.
+- `aiProvidersModelCombobox.test.tsx` — `AiProvidersView` non-destructive connection pings preserving unlisted model IDs, amber warning banner with `Switch to recommended`, searchable custom-capable `Combobox` over 150 models with keyboard navigation, and `100% Local mode` status card.
 - `ariaFocusOverlayShortcuts.test.tsx` — `SidePanelApp` tablist/tabpanel ARIA and keyboard navigation, focus-visible rings, `OnboardingWizard` step semantics, quiet overlay live regions, and window-scoped `toggle-sidepanel` shortcuts.
 - `atsUrlParser.test.ts` — Shared DOM-free ATS URL parser (`src/core/ats`) detection across all ten built-in ATS platforms, canonical job keys, and parity with adapters and `tabQueueEngine`.
 - `attentionParity.test.tsx` — Parity between Side Panel attention checklist items and in-page field highlights, plus confidence propagation and uncertain-fill flagging.
@@ -58,7 +59,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `resumeVaultLifecycle.test.tsx` — Resume Vault preview, download, object URL revocation, inline rename, and in-place file replacement.
 - `safetyGuardsAndProtocolUndo.test.tsx` — Shared `fillReadiness` gate-label helper and floating overlay gate/setup controls.
 - `scanHelpers.test.ts` — Canonical generic scan title filtering (`GENERIC_SCAN_TITLES`, `isGenericScanTitle`) and gate severity helpers (`resolveEffectiveGateSeverity`, `isBlockingGate`).
-- `settingsValidationAndErrors.test.tsx` — `AggregatorKeysPanel` inline validation, country `Select`, key visibility toggles, and error toasts; `AiProvidersView` manual empty-key validation/focus and persistence error toasts; `SettingsView` Danger Zone copy and storage/vault error toasts.
+- `settingsValidationAndErrors.test.tsx` — `AggregatorKeysPanel` debounced auto-save, blur/unmount flushes, inline status badges, toggle isolation, `chrome.storage.onChanged` sync, country `Select`, key visibility toggles, matching setup links, and error toasts; `AiProvidersView` manual empty-key validation/focus and persistence error toasts; `SettingsView` Danger Zone copy, clear-all `AggregatorKeysPanel` reset, `Switch` `On`/`Off` labels, and storage/vault error toasts.
 - `shadowDomDeepScan.test.ts` — Deep-DOM scan context and root-scoped radio indexing tests.
 - `sidepanelHierarchy.test.tsx` — Side Panel Autofill hierarchy and Profile tab quick-copy consolidation tests.
 - `sidepanelTabScoping.test.tsx` — `SidePanelApp` tab-scoped messaging, `FieldAssistantCard` remount on tab switch, SPA state preservation, and in-flight scan guards.

@@ -29,6 +29,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:AggregatorRescoreMessageSchema` / `AggregatorRescoreMessage` (`AGGREGATOR_RESCORE`)
   - `protocol.ts:ShowStatusNoticeMessageSchema` / `ShowStatusNoticeMessage` (`SHOW_STATUS_NOTICE`)
   - `protocol.ts:SyncTabGateStateMessageSchema` / `SyncTabGateStateMessage` (`SYNC_TAB_GATE_STATE`)
+  - `protocol.ts:RouteChangedMessageSchema` / `RouteChangedMessage` (`ROUTE_CHANGED`)
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)
   - `protocol.ts:ResumeFileResponseSchema` / `ResumeFileResponse` (`RESUME_FILE_RESPONSE`)
@@ -60,7 +61,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:QueueOpenItemTabMessageSchema` / `QueueOpenItemTabMessage` (`QUEUE_OPEN_ITEM_TAB`)
   - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
-  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 41 message schemas discriminated on `type`.
+  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 42 message schemas discriminated on `type`.
 - **Scan, Gate & Review Helpers (`scanHelpers.ts`)**
   - `scanHelpers.ts:GENERIC_SCAN_TITLES` — Canonical 9-entry set of generic ATS/page titles ignored during metadata merging.
   - `scanHelpers.ts:isGenericScanTitle` — Normalizes (`trim().toLowerCase()`) and checks whether a company or role string is generic.
@@ -69,7 +70,9 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `scanHelpers.ts:resolveEffectiveGateSeverity` — Resolves `"blocking" | "advisory" | "none"` from gate severity and CAPTCHA/login-wall flags.
   - `scanHelpers.ts:isBlockingGate` — Convenience predicate (`resolveEffectiveGateSeverity(gate) === "blocking"`).
   - `scanHelpers.ts:mergeGateStates` — Merges two partial `GateState` values (OR-ing blocking flags, taking the higher `gateSeverity`, and deduplicating `gateReasons`).
+  - `scanHelpers.ts:stripUrlHash` — Strips the `#hash` fragment from a URL for hash-only navigation detection across background and content scripts.
   - `scanHelpers.ts:getFillCompleteReviewLabels` — Extracts review-needed field labels from `FillCompleteMessage` via `getAttentionSummary` when `summary.fields` is non-empty, with `outcomes` fallback otherwise.
+  - `scanHelpers.ts:getFillCompleteManualFailureLabels` — Extracts optional manual-failure field labels from `FillCompleteMessage` via `getAttentionSummary(message.summary.fields).manualFailureFields` (or `outcomes` where `status === "needs_manual"` fallback), excluding fields already present in `message.missingFields` by `fieldId` or `selector`.
 
 ## Invariants
 

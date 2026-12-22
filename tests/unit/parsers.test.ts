@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
+import { createInflateRaw } from "node:zlib";
 import { type ApplicationHistoryEntry, ResumeVariantSchema } from "../../src/core/schema";
-import { createMemoryBlobVault } from "../../src/core/storage";
+import { MAX_RESUME_BLOB_BYTES, createMemoryBlobVault } from "../../src/core/storage";
 import {
 	buildRoleFingerprint,
 	extractJobKey,
@@ -21,6 +22,7 @@ import {
 import { parseMarkdownResume } from "../../src/features/vault/utils/markdownParser";
 import { parseResumeText } from "../../src/features/vault/utils/pdfParser";
 import { importResumeFile } from "../../src/features/vault/utils/resumeImport";
+import { readZipEntries } from "../../src/features/vault/utils/zipReader";
 
 describe("parseResumeText (PDF text heuristics)", () => {
 	it("extracts personal contact info, summary, experience, education, and skills", () => {
@@ -409,6 +411,8 @@ interface ZipBuildEntry {
 	content: string | Uint8Array<ArrayBuffer>;
 	deflate?: boolean;
 	encrypted?: boolean;
+	uncompressedSizeOverride?: number;
+	rawCompressedBytes?: Uint8Array<ArrayBuffer>;
 }
 
 function buildTestZip(entries: ZipBuildEntry[]): Uint8Array<ArrayBuffer> {
@@ -423,9 +427,12 @@ function buildTestZip(entries: ZipBuildEntry[]): Uint8Array<ArrayBuffer> {
 			typeof entry.content === "string"
 				? new Uint8Array(encoder.encode(entry.content))
 				: entry.content;
-		const compressedBytes = entry.deflate ? new Uint8Array(Bun.deflateSync(rawBytes)) : rawBytes;
+		const compressedBytes =
+			entry.rawCompressedBytes ??
+			(entry.deflate ? new Uint8Array(Bun.deflateSync(rawBytes)) : rawBytes);
 		const method = entry.deflate ? 8 : 0;
 		const flags = entry.encrypted ? 0x01 : 0x00;
+		const declaredUncompressedSize = entry.uncompressedSizeOverride ?? rawBytes.length;
 
 		const localHeader = new Uint8Array(30 + nameBytes.length);
 		const lv = new DataView(localHeader.buffer);
@@ -434,7 +441,7 @@ function buildTestZip(entries: ZipBuildEntry[]): Uint8Array<ArrayBuffer> {
 		lv.setUint16(6, flags, true);
 		lv.setUint16(8, method, true);
 		lv.setUint32(18, compressedBytes.length, true);
-		lv.setUint32(22, rawBytes.length, true);
+		lv.setUint32(22, declaredUncompressedSize, true);
 		lv.setUint16(26, nameBytes.length, true);
 		localHeader.set(nameBytes, 30);
 
@@ -448,7 +455,7 @@ function buildTestZip(entries: ZipBuildEntry[]): Uint8Array<ArrayBuffer> {
 		cv.setUint16(8, flags, true);
 		cv.setUint16(10, method, true);
 		cv.setUint32(20, compressedBytes.length, true);
-		cv.setUint32(24, rawBytes.length, true);
+		cv.setUint32(24, declaredUncompressedSize, true);
 		cv.setUint16(28, nameBytes.length, true);
 		cv.setUint32(42, offset, true);
 		centralHeader.set(nameBytes, 46);
@@ -541,6 +548,211 @@ describe("DOCX parsing & vault blob persistence", () => {
 			{ name: "word/document.xml", content: "<w:document/>", encrypted: true },
 		]);
 		await expect(extractTextFromDocx(encryptedZip)).rejects.toThrow(/password-protected/i);
+	});
+
+	it("aborts streaming deflate decompression when a spoofed entry exceeds MAX_RESUME_BLOB_BYTES", async () => {
+		const zipBombBytes = buildTestZip([
+			{
+				name: "word/document.xml",
+				content: new Uint8Array(32 * 1024 * 1024),
+				deflate: true,
+				uncompressedSizeOverride: 10,
+			},
+		]);
+
+		const originalDecompressionStream = globalThis.DecompressionStream;
+		let totalInflatedBytes = 0;
+
+		class CountingDecompressionStream {
+			readable: ReadableStream<Uint8Array<ArrayBuffer>>;
+			writable: WritableStream<BufferSource>;
+
+			constructor(format: CompressionFormat) {
+				if (typeof originalDecompressionStream === "function") {
+					const inner = new originalDecompressionStream(format);
+					this.writable = inner.writable;
+					const baseReadable = inner.readable;
+					const origGetReader = baseReadable.getReader.bind(baseReadable);
+					this.readable = {
+						...baseReadable,
+						getReader() {
+							const reader = origGetReader();
+							const origRead = reader.read.bind(reader);
+							return {
+								get closed() {
+									return reader.closed;
+								},
+								cancel: (reason?: unknown) => reader.cancel(reason),
+								releaseLock: () => reader.releaseLock(),
+								async read() {
+									const res = await origRead();
+									if (!res.done && res.value) {
+										totalInflatedBytes += res.value.byteLength;
+									}
+									return res;
+								},
+							};
+						},
+					} as ReadableStream<Uint8Array<ArrayBuffer>>;
+					return;
+				}
+
+				const inflate = createInflateRaw({ chunkSize: 16 * 1024 });
+				let aborted = false;
+				let pullPending = false;
+				let streamEnded = false;
+				const bufferedChunks: Uint8Array<ArrayBuffer>[] = [];
+
+				let readableController: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>> | null =
+					null;
+
+				const flushOneChunk = () => {
+					if (!readableController || aborted || !pullPending) {
+						return;
+					}
+					const next = bufferedChunks.shift();
+					if (next) {
+						pullPending = false;
+						totalInflatedBytes += next.byteLength;
+						readableController.enqueue(next);
+						if (bufferedChunks.length === 0) {
+							inflate.resume();
+						}
+						return;
+					}
+					if (streamEnded) {
+						pullPending = false;
+						readableController.close();
+					}
+				};
+
+				inflate.on("data", (chunk: Buffer) => {
+					if (aborted) {
+						return;
+					}
+					const copy = new Uint8Array(chunk.byteLength);
+					copy.set(chunk);
+					bufferedChunks.push(copy);
+					inflate.pause();
+					flushOneChunk();
+				});
+
+				inflate.on("end", () => {
+					streamEnded = true;
+					flushOneChunk();
+				});
+
+				inflate.on("error", (err) => {
+					if (!aborted && readableController) {
+						readableController.error(err);
+					}
+				});
+
+				this.readable = new ReadableStream<Uint8Array<ArrayBuffer>>({
+					start(controller) {
+						readableController = controller;
+					},
+					pull() {
+						pullPending = true;
+						flushOneChunk();
+					},
+					cancel() {
+						aborted = true;
+						bufferedChunks.length = 0;
+						inflate.destroy();
+					},
+				});
+
+				this.writable = new WritableStream<BufferSource>({
+					write(chunk) {
+						if (aborted) {
+							return;
+						}
+						const view =
+							chunk instanceof ArrayBuffer
+								? new Uint8Array(chunk)
+								: new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+						inflate.write(view);
+					},
+					close() {
+						if (!aborted) {
+							inflate.end();
+						}
+					},
+					abort() {
+						aborted = true;
+						bufferedChunks.length = 0;
+						inflate.destroy();
+					},
+				});
+			}
+		}
+
+		globalThis.DecompressionStream =
+			CountingDecompressionStream as unknown as typeof DecompressionStream;
+
+		try {
+			await expect(extractTextFromDocx(zipBombBytes)).rejects.toThrow(
+				/exceeds the maximum allowed limit/i,
+			);
+			expect(totalInflatedBytes).toBeGreaterThan(MAX_RESUME_BLOB_BYTES);
+			expect(totalInflatedBytes).toBeLessThanOrEqual(MAX_RESUME_BLOB_BYTES + 1024 * 1024);
+		} finally {
+			if (originalDecompressionStream === undefined) {
+				Reflect.deleteProperty(globalThis, "DecompressionStream");
+			} else {
+				globalThis.DecompressionStream = originalDecompressionStream;
+			}
+		}
+	});
+
+	it("enforces MAX_RESUME_BLOB_BYTES in the non-browser zlib fallback and allows exact 15 MB entries", async () => {
+		const zipBombBytes = buildTestZip([
+			{
+				name: "word/document.xml",
+				content: new Uint8Array(32 * 1024 * 1024),
+				deflate: true,
+				uncompressedSizeOverride: 10,
+			},
+		]);
+
+		const exactLimitZip = buildTestZip([
+			{
+				name: "exact.bin",
+				content: new Uint8Array(MAX_RESUME_BLOB_BYTES),
+				deflate: true,
+			},
+		]);
+
+		const corruptDeflateZip = buildTestZip([
+			{
+				name: "word/document.xml",
+				content: "placeholder",
+				deflate: true,
+				rawCompressedBytes: new Uint8Array([0xff, 0xff, 0xff, 0xff]),
+			},
+		]);
+
+		const originalDecompressionStream = globalThis.DecompressionStream;
+		Reflect.deleteProperty(globalThis, "DecompressionStream");
+
+		try {
+			await expect(extractTextFromDocx(zipBombBytes)).rejects.toThrow(
+				/exceeds the maximum allowed limit/i,
+			);
+
+			const exactEntries = readZipEntries(exactLimitZip);
+			const exactBytes = await exactEntries[0]?.readBytes();
+			expect(exactBytes?.byteLength).toBe(MAX_RESUME_BLOB_BYTES);
+
+			await expect(extractTextFromDocx(corruptDeflateZip)).rejects.toThrow(
+				/Corrupted ZIP entry.*failed to decompress data/i,
+			);
+		} finally {
+			if (originalDecompressionStream !== undefined) {
+				globalThis.DecompressionStream = originalDecompressionStream;
+			}
+		}
 	});
 
 	it("persists both .docx and .md blobs in blobVault via importResumeFile and formats VariantCard badges", async () => {

@@ -117,22 +117,6 @@ export function slugifyCompany(value: string): string {
 		.replace(/^-|-$/g, "");
 }
 
-export interface BuildPlatformJobKeyOptions {
-	requireTenant?: boolean;
-}
-
-export function buildPlatformJobKey(
-	platform: string,
-	tenantOrCompany: string,
-	jobId: string,
-	options?: BuildPlatformJobKeyOptions,
-): string {
-	if (!jobId) return "";
-	const tenant = tenantOrCompany.trim();
-	if (options?.requireTenant && !tenant) return "";
-	return `${platform}:${tenant ? `${tenant}/` : ""}${jobId}`;
-}
-
 export const BASE_ATS_FIELD_MAP: Readonly<Record<string, CanonicalFieldKey>> = {
 	firstname: "firstName",
 	first_name: "firstName",
