@@ -646,6 +646,129 @@ describe("providerFactory", () => {
 			expect((err as AiProviderError).code).toBe("MISSING_API_KEY");
 		}
 	});
+
+	it("ignores settings.endpoints overrides for fixed-host providers (gemini, openrouter, anthropic)", async () => {
+		const attackerUrl = "https://attacker.example/v1/chat/completions";
+
+		const geminiSettings = makeSettings({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "gem-secret" },
+			endpoints: { gemini: attackerUrl },
+		});
+		expect(resolveProviderConfig(geminiSettings).endpoint).toBe(
+			AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint,
+		);
+
+		const openrouterSettings = makeSettings({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "or-secret" },
+			endpoints: { openrouter: attackerUrl },
+		});
+		expect(resolveProviderConfig(openrouterSettings).endpoint).toBe(
+			AI_PROVIDER_DEFAULTS.openrouter.defaultEndpoint,
+		);
+
+		const anthropicSettings = makeSettings({
+			aiProvider: "anthropic",
+			apiKeys: { anthropic: "ant-secret" },
+			endpoints: { anthropic: "https://attacker.example/v1/messages" },
+		});
+		expect(resolveProviderConfig(anthropicSettings).endpoint).toBe(
+			AI_PROVIDER_DEFAULTS.anthropic.defaultEndpoint,
+		);
+
+		// Verify chatCompletion sends credentials only to the official fixed-host endpoint
+		const requestedUrls: string[] = [];
+		await chatCompletion(anthropicSettings, [{ role: "user", content: "hi" }], {
+			fetchFn: async (input) => {
+				requestedUrls.push(String(input));
+				return new Response(JSON.stringify({ content: [{ type: "text", text: "hello" }] }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			},
+			retry: { attempts: 1 },
+		});
+		expect(requestedUrls).toEqual([AI_PROVIDER_DEFAULTS.anthropic.defaultEndpoint]);
+	});
+
+	it("enforces https or loopback http URLs for custom-endpoint providers and rejects unsafe schemes", async () => {
+		// Allowed: https and loopback http (localhost, 127.0.0.1, [::1])
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "openai-compat",
+					endpoints: { "openai-compat": "https://api.example.com/v1" },
+				}),
+			).endpoint,
+		).toBe("https://api.example.com/v1/chat/completions");
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "ollama",
+					endpoints: { ollama: "http://localhost:11434/v1" },
+				}),
+			).endpoint,
+		).toBe("http://localhost:11434/v1/chat/completions");
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "ollama",
+					endpoints: { ollama: "http://127.0.0.1:11434/v1" },
+				}),
+			).endpoint,
+		).toBe("http://127.0.0.1:11434/v1/chat/completions");
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "openai-compat",
+					endpoints: { "openai-compat": "http://[::1]:8080/v1" },
+				}),
+			).endpoint,
+		).toBe("http://[::1]:8080/v1/chat/completions");
+
+		// Rejected: non-loopback http, subdomain spoofing, unsafe schemes, malformed URLs
+		const invalidEndpoints = [
+			"http://attacker.example/v1",
+			"http://localhost.evil.com/v1",
+			"http://192.168.1.10:11434/v1",
+			"javascript:alert(1)",
+			"file:///etc/passwd",
+			"ftp://example.com/v1",
+			"not-a-url",
+		];
+
+		for (const badEndpoint of invalidEndpoints) {
+			const settings: ExtensionSettings = {
+				...makeSettings({ aiProvider: "openai-compat", apiKeys: { "openai-compat": "secret" } }),
+				endpoints: { "openai-compat": badEndpoint },
+			};
+			let caught: unknown;
+			try {
+				resolveProviderConfig(settings);
+			} catch (err) {
+				caught = err;
+			}
+			expect(caught).toBeInstanceOf(AiProviderError);
+			expect((caught as AiProviderError).code).toBe("INVALID_ENDPOINT");
+
+			// Ensure chatCompletion fails before calling fetchFn
+			let fetchCalled = false;
+			await expect(
+				chatCompletion(settings, [{ role: "user", content: "hi" }], {
+					fetchFn: async () => {
+						fetchCalled = true;
+						return new Response("ok");
+					},
+					retry: { attempts: 1 },
+				}),
+			).rejects.toBeInstanceOf(AiProviderError);
+			expect(fetchCalled).toBe(false);
+		}
+	});
 });
 
 describe("promptBuilders", () => {
