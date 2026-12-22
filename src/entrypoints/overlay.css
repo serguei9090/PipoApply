@@ -345,7 +345,7 @@
 	max-width: 170px;
 	padding: 5px 8px;
 	border-radius: var(--radius-sm);
-	border: 1px solid var(--border-default);
+	border: 1px solid var(--border-strong);
 	background: var(--bg-subtle);
 	color: var(--text-primary);
 	font-family: var(--font-sans);
@@ -368,7 +368,7 @@
 	gap: 4px;
 	padding: 5px 10px;
 	border-radius: var(--radius-sm);
-	border: 1px solid var(--border-default);
+	border: 1px solid var(--border-strong);
 	background: var(--bg-subtle);
 	color: var(--text-primary);
 	font-family: var(--font-sans);

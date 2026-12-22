@@ -33,6 +33,7 @@ import {
 	findElementByIdInRoot,
 	findLabelForInRoot,
 	getWindow,
+	hasScopedAttachmentChip,
 	isElementVisible,
 	queryDeepSelector,
 	queryNamedRadios,
@@ -1406,16 +1407,32 @@ export async function fillForm(
 		clearFieldHighlights(doc);
 	}
 
-	// If Greenhouse/ATS unmounted the resume <input type="file"> while showing an attached filename + "×",
-	// only clear the existing chip when overwriting existing values, using the shared Shadow-DOM-aware helper.
+	// If Greenhouse/ATS unmounted the resume or cover letter <input type="file"> while showing an attached filename + "×",
+	// only clear existing chips when overwriting existing values, using the shared Shadow-DOM-aware helper.
 	let removedExistingAttachment = false;
-	if (effectiveCategories.documents && overwriteExisting && resumeFile?.fileName) {
-		const cleared = clearScopedAttachmentChip(doc, {
-			targetSectionRe: /\bresume\b|\bcv\b/i,
-			otherSectionRe: /\bcover\s*letter\b/i,
-			skipIfMatchesFileName: resumeFile.fileName,
-		});
-		if (cleared) {
+	if (effectiveCategories.documents && overwriteExisting) {
+		let clearedAny = false;
+		if (resumeFile?.fileName) {
+			const clearedResume = clearScopedAttachmentChip(doc, {
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				otherSectionRe: /\bcover\s*letter\b/i,
+				skipIfMatchesFileName: resumeFile.fileName,
+			});
+			if (clearedResume) {
+				clearedAny = true;
+			}
+		}
+		if (coverLetterFile?.fileName) {
+			const clearedCoverLetter = clearScopedAttachmentChip(doc, {
+				targetSectionRe: /\bcover\s*letter\b/i,
+				otherSectionRe: /\bresume\b|\bcv\b/i,
+				skipIfMatchesFileName: coverLetterFile.fileName,
+			});
+			if (clearedCoverLetter) {
+				clearedAny = true;
+			}
+		}
+		if (clearedAny) {
 			await sleep(250, signal);
 			removedExistingAttachment = true;
 		}
@@ -1462,6 +1479,13 @@ export async function fillForm(
 			preFillChips: string[];
 			requestedSkills: string[];
 			appliedSkills: string[];
+		}
+	>();
+	const fileUploadAuditByFieldId = new Map<
+		string,
+		{
+			container: Element | null;
+			section: "resume" | "coverLetter";
 		}
 	>();
 	const undoSnapshots: FieldUndoSnapshot[] = [];
@@ -1645,13 +1669,24 @@ export async function fillForm(
 				}
 				const canonicalKey = adapter.resolveCanonicalKey(field);
 				const isCoverLetter = field.normalizedLabel.includes("cover letter");
+				const targetSection: "resume" | "coverLetter" | null =
+					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
 				const targetPayload =
-					canonicalKey === "resumeFile" ? resumeFile : isCoverLetter ? coverLetterFile : null;
+					targetSection === "resume"
+						? resumeFile
+						: targetSection === "coverLetter"
+							? coverLetterFile
+							: null;
 
-				if (targetPayload) {
+				if (targetPayload && targetSection) {
 					const snapshot = captureFieldSnapshot(doc, field, el);
+					const attachmentContainer = findAttachmentContainer(el);
 					const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal);
 					if (fileRes === "attached") {
+						fileUploadAuditByFieldId.set(field.fieldId, {
+							container: attachmentContainer,
+							section: targetSection,
+						});
 						filledCount += 1;
 						undoSnapshots.push(snapshot);
 						filledSelectors.push(field.selector);
@@ -2138,6 +2173,30 @@ export async function fillForm(
 		const postField = findMatchingPostField(origField, postScan.fields);
 		if (!postField) {
 			if (outcome.status === "filled") {
+				if (origField.kind === "file" && outcome.valueApplied) {
+					const fileAudit = fileUploadAuditByFieldId.get(origField.fieldId);
+					const targetName = outcome.valueApplied.trim().toLowerCase();
+					let hasMatchingChip = false;
+					if (fileAudit?.container?.isConnected && targetName) {
+						const chipNames = getExplicitAttachmentChipNames(fileAudit.container);
+						hasMatchingChip = chipNames.some(
+							(text) =>
+								text === targetName ||
+								(text.includes(targetName) && text.length <= targetName.length + 12),
+						);
+					}
+					if (!hasMatchingChip && targetName) {
+						const isCover = fileAudit?.section === "coverLetter";
+						hasMatchingChip = hasScopedAttachmentChip(doc, {
+							targetSectionRe: isCover ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i,
+							otherSectionRe: isCover ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i,
+							fileName: outcome.valueApplied,
+						});
+					}
+					if (hasMatchingChip) {
+						continue;
+					}
+				}
 				markUnmountedAsSkipped(outcome);
 			}
 			continue;

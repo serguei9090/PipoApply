@@ -46,8 +46,8 @@ export function Switch({
 			}`}
 		>
 			<span
-				className={`inline-block h-4 w-4 transform rounded-[var(--radius-full)] bg-surface shadow-[var(--shadow-sm)] transition-transform ${
-					checked ? "translate-x-5" : "translate-x-1"
+				className={`inline-block h-4 w-4 transform rounded-[var(--radius-full)] shadow-[var(--shadow-sm)] transition-transform ${
+					checked ? "translate-x-5 bg-surface" : "translate-x-1 bg-ink-muted"
 				}`}
 			/>
 		</button>

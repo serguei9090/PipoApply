@@ -6,7 +6,10 @@ import { fillForm, getCanonicalFieldCategory } from "../../src/core/engine";
 import {
 	type FillCompleteMessage,
 	FillFrameMessageSchema,
+	GetTabCategoryOverridesMessageSchema,
 	type PipoMessage,
+	SetTabCategoryOverridesMessageSchema,
+	SyncTabCategoryOverridesMessageSchema,
 } from "../../src/core/messaging/protocol";
 import {
 	CandidateProfileSchema,
@@ -24,7 +27,7 @@ import {
 	localStore,
 	migrateStorageValueWithMetadata,
 } from "../../src/core/storage";
-import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
+import { SidePanelApp, buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { SettingsView } from "../../src/features/settings/components/SettingsView";
 
 async function flushMicrotasks() {
@@ -176,7 +179,7 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 			expect(result.issues.some((i) => i.path === "autofillCategories.documents")).toBe(true);
 		});
 
-		it("validates optional enabledCategories in FillFrameMessageSchema", () => {
+		it("validates optional enabledCategories in FillFrameMessageSchema and tab override sync schemas", () => {
 			const parsed = FillFrameMessageSchema.parse({
 				type: "FILL_FRAME",
 				tabId: 7,
@@ -185,6 +188,42 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 			expect(parsed.enabledCategories).toEqual({
 				workAuthEeo: false,
 				documents: false,
+			});
+
+			expect(
+				GetTabCategoryOverridesMessageSchema.parse({
+					type: "GET_TAB_CATEGORY_OVERRIDES",
+					tabId: 7,
+					url: "https://boards.greenhouse.io/acme/jobs/123",
+				}),
+			).toEqual({
+				type: "GET_TAB_CATEGORY_OVERRIDES",
+				tabId: 7,
+				url: "https://boards.greenhouse.io/acme/jobs/123",
+			});
+
+			expect(
+				SetTabCategoryOverridesMessageSchema.parse({
+					type: "SET_TAB_CATEGORY_OVERRIDES",
+					tabId: 7,
+					overrides: { workAuthEeo: false },
+				}),
+			).toEqual({
+				type: "SET_TAB_CATEGORY_OVERRIDES",
+				tabId: 7,
+				overrides: { workAuthEeo: false },
+			});
+
+			expect(
+				SyncTabCategoryOverridesMessageSchema.parse({
+					type: "SYNC_TAB_CATEGORY_OVERRIDES",
+					tabId: 7,
+					overrides: null,
+				}),
+			).toEqual({
+				type: "SYNC_TAB_CATEGORY_OVERRIDES",
+				tabId: 7,
+				overrides: null,
 			});
 		});
 
@@ -378,7 +417,7 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 				"button[aria-expanded]",
 			) as HTMLButtonElement;
 			expect(toggleHeader.getAttribute("aria-expanded")).toBe("false");
-			expect(toggleHeader.textContent).toContain("5 of 5 categories active");
+			expect(toggleHeader.textContent).toContain("5 of 5 active");
 			expect(drawerSection?.querySelectorAll('[role="switch"]')).toHaveLength(0);
 
 			// Expand drawer
@@ -388,6 +427,9 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 			await flushMicrotasks();
 
 			expect(toggleHeader.getAttribute("aria-expanded")).toBe("true");
+			expect(drawerSection?.textContent).toContain(
+				"Tab overrides apply to Fill Page, Alt+Shift+F, and overlay.",
+			);
 			expect(drawerSection?.textContent).toContain("Includes Workday repeaters");
 			const expSwitch = drawerSection?.querySelector(
 				'button[role="switch"][aria-label="Work Experience & Education"]',
@@ -405,7 +447,7 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 			});
 			await flushMicrotasks();
 
-			expect(toggleHeader.textContent).toContain("3 of 5 categories active");
+			expect(toggleHeader.textContent).toContain("3 of 5 active · Custom");
 			expect(setSettingsCallCount).toBe(0);
 
 			// Click Fill Page -> verifies FILL_FRAME carries per-run enabledCategories
@@ -441,7 +483,7 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 				resetBtn.click();
 			});
 			await flushMicrotasks();
-			expect(toggleHeader.textContent).toContain("5 of 5 categories active");
+			expect(toggleHeader.textContent).toContain("5 of 5 active");
 			expect(setSettingsCallCount).toBe(0);
 
 			// Toggle off again, then navigate to a new job URL -> overrides reset automatically
@@ -449,7 +491,7 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 				docSwitch.click();
 			});
 			await flushMicrotasks();
-			expect(toggleHeader.textContent).toContain("4 of 5 categories active");
+			expect(toggleHeader.textContent).toContain("4 of 5 active · Custom");
 
 			activeTab = { id: 42, url: "https://acme.wd1.myworkdayjobs.com/en-US/jobs/2" };
 			await act(async () => {
@@ -461,7 +503,175 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 			});
 			await flushMicrotasks();
 
-			expect(toggleHeader.textContent).toContain("5 of 5 categories active");
+			expect(toggleHeader.textContent).toContain("5 of 5 active");
+		});
+
+		it("hydrates per-tab overrides on load, toggles via clickable labels, disables Fill Page at 0 active with inline recovery, and guards buildFillCompleteToast", async () => {
+			const activeTab = { id: 55, url: "https://boards.greenhouse.io/acme/jobs/777" };
+			const setOverrideCalls: Array<{ tabId: number; overrides: Record<string, boolean> | null }> =
+				[];
+			let fillFrameCalls = 0;
+
+			const profile = CandidateProfileSchema.parse({
+				onboardingCompleted: true,
+				personal: {
+					firstName: "Alex",
+					lastName: "Chen",
+					email: "alex@example.com",
+					phone: "555-0100",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+			});
+
+			localStore.getProfile = async () => profile;
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.getHistory = async () => HistoryStoreSchema.parse({});
+			localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+			const scanSummary = FrameScanSummarySchema.parse({
+				frameId: 0,
+				url: activeTab.url,
+				atsPlatform: "greenhouse",
+				company: "Acme Corp",
+				role: "Senior Frontend Engineer",
+				fieldCount: 5,
+				requiredCount: 2,
+				fields: [],
+			});
+
+			(globalThis as Record<string, unknown>).chrome = {
+				tabs: {
+					query: async () => [activeTab],
+					onActivated: { addListener: () => {}, removeListener: () => {} },
+					onUpdated: { addListener: () => {}, removeListener: () => {} },
+				},
+				windows: {
+					getCurrent: async () => ({ id: 1 }),
+				},
+				storage: {
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+				permissions: {
+					contains: async () => true,
+				},
+				runtime: {
+					getURL: (path: string) => `chrome-extension://test-id/${path}`,
+					onMessage: { addListener: () => {}, removeListener: () => {} },
+					connect: () => ({
+						postMessage: () => {},
+						disconnect: () => {},
+						onMessage: { addListener: () => {} },
+					}),
+					sendMessage: async (msg: PipoMessage) => {
+						if (msg.type === "GET_TAB_CATEGORY_OVERRIDES") {
+							return {
+								ok: true,
+								overrides: { workAuthEeo: false, documents: false },
+							};
+						}
+						if (msg.type === "SET_TAB_CATEGORY_OVERRIDES") {
+							setOverrideCalls.push({
+								tabId: msg.tabId,
+								overrides: msg.overrides as Record<string, boolean> | null,
+							});
+							return { ok: true, overrides: msg.overrides };
+						}
+						if (msg.type === "SCAN_FRAME") {
+							return { type: "SCAN_RESULT", tabId: activeTab.id, summary: scanSummary };
+						}
+						if (msg.type === "FILL_FRAME") {
+							fillFrameCalls += 1;
+							return undefined;
+						}
+						return undefined;
+					},
+				},
+			};
+
+			await act(async () => {
+				root = createRootFn(container);
+				root.render(<SidePanelApp />);
+			});
+			await flushMicrotasks();
+
+			const drawerSection = container.querySelector('section[aria-label="Autofill Categories"]');
+			const toggleHeader = drawerSection?.querySelector(
+				"button[aria-expanded]",
+			) as HTMLButtonElement;
+			// Hydrated while collapsed -> shows Custom badge immediately
+			expect(toggleHeader.getAttribute("aria-expanded")).toBe("false");
+			expect(toggleHeader.textContent).toContain("3 of 5 active · Custom");
+
+			// Expand drawer and toggle remaining 3 categories off by clicking their <label> elements
+			await act(async () => {
+				toggleHeader.click();
+			});
+			await flushMicrotasks();
+
+			const labels = Array.from(drawerSection?.querySelectorAll("label") ?? []);
+			expect(labels).toHaveLength(5);
+			for (const labelText of [
+				"Contact & Personal",
+				"Work Experience & Education",
+				"Custom Q&A Dictionary",
+			]) {
+				const labelEl = labels.find((l) => l.textContent?.includes(labelText));
+				expect(labelEl).toBeDefined();
+				const switchId = labelEl?.getAttribute("for");
+				expect(switchId).toBeTruthy();
+				const switchBtn = document.getElementById(switchId as string) as HTMLButtonElement;
+				expect(switchBtn.getAttribute("aria-checked")).toBe("true");
+				await act(async () => {
+					labelEl?.click();
+				});
+				await flushMicrotasks();
+				expect(switchBtn.getAttribute("aria-checked")).toBe("false");
+			}
+
+			expect(toggleHeader.textContent).toContain("0 of 5 active");
+			expect(setOverrideCalls.length).toBeGreaterThanOrEqual(3);
+
+			// Fill Page button must be disabled and show inline recovery cue
+			const fillPageBtn = findButtonByText(container, "Fill Page");
+			expect(fillPageBtn.disabled).toBe(true);
+			expect(container.textContent).toContain(
+				"At least one category is required to fill this page.",
+			);
+			expect(fillFrameCalls).toBe(0);
+
+			// Clicking inline Reset to defaults restores all 5 categories and re-enables Fill Page
+			const statusBox = container.querySelector("output");
+			const inlineResetBtn = findButtonByText(statusBox as HTMLElement, "Reset to defaults");
+			await act(async () => {
+				inlineResetBtn.click();
+			});
+			await flushMicrotasks();
+
+			expect(toggleHeader.textContent).toContain("5 of 5 active");
+			expect(fillPageBtn.disabled).toBe(false);
+			expect(setOverrideCalls.at(-1)?.overrides).toBeNull();
+
+			// buildFillCompleteToast must not blame Profile or Dictionary when 0 categories are active
+			const zeroCategoryToast = buildFillCompleteToast(
+				{
+					type: "FILL_COMPLETE",
+					frameId: 0,
+					filledCount: 0,
+					totalCount: 5,
+					missingFields: [],
+					cancelled: false,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					blockedByGate: false,
+				},
+				{ activeCategoryCount: 0 },
+			);
+			expect(zeroCategoryToast.message).toContain("all autofill categories are turned off");
+			expect(zeroCategoryToast.message).not.toContain("Profile or Dictionary");
 		});
 	});
 
@@ -757,6 +967,365 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 			expect(fillResponse.missingFields).toHaveLength(0);
 			expect((document.getElementById("first_name") as HTMLInputElement).value).toBe("Jane");
 			expect((document.getElementById("resume") as HTMLInputElement).files?.length ?? 0).toBe(0);
+		});
+
+		it("syncs per-tab overrides via SYNC_TAB_CATEGORY_OVERRIDES and honors/blocks zero-category runs", async () => {
+			document.body.innerHTML = `
+				<form>
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" required />
+					<label for="gender">Gender</label>
+					<select id="gender" name="gender" required>
+						<option value="">Select...</option>
+						<option value="Female">Female</option>
+						<option value="Male">Male</option>
+					</select>
+				</form>
+			`;
+
+			let contentOnMessage:
+				| ((
+						msg: PipoMessage,
+						sender: chrome.runtime.MessageSender,
+						sendResponse: (res?: unknown) => void,
+				  ) => boolean | undefined)
+				| null = null;
+			const sentMessages: PipoMessage[] = [];
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					id: "test-ext",
+					onMessage: {
+						addListener: (fn: typeof contentOnMessage) => {
+							contentOnMessage = fn;
+						},
+						removeListener: () => {},
+					},
+					sendMessage: async (msg: PipoMessage) => {
+						sentMessages.push(msg);
+						return undefined;
+					},
+				},
+				storage: {
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+			};
+
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					onboardingCompleted: true,
+					personal: {
+						firstName: "Jane",
+						lastName: "Doe",
+						email: "jane@example.com",
+						phone: "555-1234",
+						country: "United States",
+					},
+					eeo: {
+						gender: "Female",
+					},
+					workAuthorization: {
+						authorizedInUS: true,
+						requiresSponsorship: false,
+					},
+				});
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoLogOnFill: false,
+				});
+
+			(window as unknown as Record<string, unknown>).__PIPOAPPLY_CONTENT_INITIALIZED__ = undefined;
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			initContentScript();
+			expect(contentOnMessage).not.toBeNull();
+
+			// Push synced override turning off workAuthEeo
+			const syncRes = await new Promise<{ ok?: boolean }>((resolve) => {
+				contentOnMessage?.(
+					{
+						type: "SYNC_TAB_CATEGORY_OVERRIDES",
+						tabId: 88,
+						overrides: { workAuthEeo: false },
+					},
+					{},
+					(res) => resolve(res as { ok?: boolean }),
+				);
+			});
+			expect(syncRes.ok).toBe(true);
+
+			// FILL_FRAME without explicit enabledCategories must still honor syncedCategoryOverrides
+			const fillResponse = await new Promise<FillCompleteMessage>((resolve) => {
+				contentOnMessage?.(
+					{
+						type: "FILL_FRAME",
+						tabId: 88,
+						frameId: 0,
+						variantId: null,
+						overwriteExisting: false,
+					},
+					{},
+					(res) => resolve(res as FillCompleteMessage),
+				);
+			});
+
+			expect(fillResponse.filledCount).toBe(1);
+			expect((document.getElementById("first_name") as HTMLInputElement).value).toBe("Jane");
+			expect((document.getElementById("gender") as HTMLSelectElement).value).toBe("");
+
+			// Push synced overrides turning off ALL five categories -> blocked before fillForm runs
+			await new Promise<void>((resolve) => {
+				contentOnMessage?.(
+					{
+						type: "SYNC_TAB_CATEGORY_OVERRIDES",
+						tabId: 88,
+						overrides: {
+							contactPersonal: false,
+							experienceEducation: false,
+							documents: false,
+							workAuthEeo: false,
+							customQa: false,
+						},
+					},
+					{},
+					() => resolve(),
+				);
+			});
+
+			const blockedResponse = await new Promise<FillCompleteMessage>((resolve) => {
+				contentOnMessage?.(
+					{
+						type: "FILL_FRAME",
+						tabId: 88,
+						frameId: 0,
+						variantId: null,
+						overwriteExisting: false,
+					},
+					{},
+					(res) => resolve(res as FillCompleteMessage),
+				);
+			});
+
+			expect(blockedResponse.filledCount).toBe(0);
+			expect(blockedResponse.error).toContain("enable at least one category");
+		});
+	});
+
+	describe("background.ts per-tab category override sync, lifecycle, and Alt+Shift+F command", () => {
+		it("persists overrides in session storage, preserves on hash navigation, clears on non-hash navigation/tab removal, and enforces Alt+Shift+F", async () => {
+			const sessionData: Record<string, unknown> = {};
+			const sentTabMessages: Array<{ tabId: number; message: unknown; frameId?: number }> = [];
+
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					onboardingCompleted: true,
+					personal: {
+						firstName: "Jane",
+						lastName: "Doe",
+						email: "jane@example.com",
+						phone: "555-1234",
+						country: "United States",
+					},
+					workAuthorization: {
+						authorizedInUS: true,
+						requiresSponsorship: false,
+					},
+				});
+			localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					getURL: (path: string) => `chrome-extension://test-ext/${path}`,
+					sendMessage: async () => undefined,
+					onMessage: { addListener: () => {} },
+					onInstalled: { addListener: () => {} },
+					onStartup: { addListener: () => {} },
+					onConnect: { addListener: () => {} },
+				},
+				tabs: {
+					query: async () => [{ id: 101, url: "https://boards.greenhouse.io/acme/jobs/123" }],
+					get: async () => ({ id: 101, url: "https://boards.greenhouse.io/acme/jobs/123" }),
+					sendMessage: async (tabId: number, message: unknown, options?: { frameId?: number }) => {
+						sentTabMessages.push({ tabId, message, frameId: options?.frameId });
+						return { ok: true };
+					},
+					onUpdated: { addListener: () => {} },
+					onRemoved: { addListener: () => {} },
+				},
+				storage: {
+					session: {
+						get: async (key: string) => ({ [key]: sessionData[key] }),
+						set: async (items: Record<string, unknown>) => {
+							Object.assign(sessionData, items);
+						},
+					},
+					onChanged: { addListener: () => {} },
+				},
+				action: {
+					setBadgeText: async () => {},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				scripting: {
+					executeScript: async () => [],
+				},
+			};
+
+			const bg = await import("../../src/entrypoints/background");
+			// Seed elected frame for tab 101
+			sessionData[bg.ELECTED_FRAMES_KEY] = {
+				"101": {
+					frameId: 0,
+					url: "https://boards.greenhouse.io/acme/jobs/123",
+					company: "Acme",
+					role: "Engineer",
+					jobKey: "123",
+					atsPlatform: "greenhouse",
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+					updatedAt: Date.now(),
+				},
+			};
+
+			// 1. Set overrides from Side Panel -> stored in session & pushed to content frame
+			const setRes = await new Promise<{ ok?: boolean; overrides?: Record<string, boolean> }>(
+				(resolve) => {
+					bg.handleBackgroundMessage(
+						{
+							type: "SET_TAB_CATEGORY_OVERRIDES",
+							tabId: 101,
+							url: "https://boards.greenhouse.io/acme/jobs/123",
+							overrides: { workAuthEeo: false, documents: false },
+						},
+						{ url: "chrome-extension://test-ext/sidepanel.html" },
+						(res) => resolve(res as { ok?: boolean; overrides?: Record<string, boolean> }),
+					);
+				},
+			);
+			expect(setRes.ok).toBe(true);
+			expect(setRes.overrides).toEqual({ workAuthEeo: false, documents: false });
+			expect(
+				sentTabMessages.some(
+					(m) =>
+						m.tabId === 101 &&
+						(m.message as { type?: string }).type === "SYNC_TAB_CATEGORY_OVERRIDES" &&
+						(m.message as { overrides?: Record<string, boolean> }).overrides?.workAuthEeo === false,
+				),
+			).toBe(true);
+
+			// 2. Hash-only URL update preserves overrides
+			await bg.handleTabUpdatedEvent(101, {
+				url: "https://boards.greenhouse.io/acme/jobs/123#step2",
+			});
+			const getAfterHash = await new Promise<{
+				ok?: boolean;
+				overrides?: Record<string, boolean> | null;
+			}>((resolve) => {
+				bg.handleBackgroundMessage(
+					{
+						type: "GET_TAB_CATEGORY_OVERRIDES",
+						tabId: 101,
+						url: "https://boards.greenhouse.io/acme/jobs/123#step2",
+					},
+					{ url: "chrome-extension://test-ext/sidepanel.html" },
+					(res) => resolve(res as { ok?: boolean; overrides?: Record<string, boolean> | null }),
+				);
+			});
+			expect(getAfterHash.overrides).toEqual({ workAuthEeo: false, documents: false });
+
+			// 3. Alt+Shift+F command (handleFillPageCommand) includes synced enabledCategories in FILL_FRAME
+			sentTabMessages.length = 0;
+			const cmdRes = await bg.handleFillPageCommand({
+				id: 101,
+				url: "https://boards.greenhouse.io/acme/jobs/123#step2",
+			} as chrome.tabs.Tab);
+			expect(cmdRes.ok).toBe(true);
+			const fillCall = sentTabMessages.find(
+				(m) => (m.message as { type?: string }).type === "FILL_FRAME",
+			);
+			expect(fillCall).toBeDefined();
+			expect(
+				(fillCall?.message as { enabledCategories?: Record<string, boolean> }).enabledCategories,
+			).toEqual({
+				contactPersonal: true,
+				experienceEducation: true,
+				documents: false,
+				workAuthEeo: false,
+				customQa: true,
+			});
+
+			// 4. Disabling all 5 categories blocks Alt+Shift+F before FILL_FRAME is sent
+			await new Promise<void>((resolve) => {
+				bg.handleBackgroundMessage(
+					{
+						type: "SET_TAB_CATEGORY_OVERRIDES",
+						tabId: 101,
+						url: "https://boards.greenhouse.io/acme/jobs/123",
+						overrides: {
+							contactPersonal: false,
+							experienceEducation: false,
+							documents: false,
+							workAuthEeo: false,
+							customQa: false,
+						},
+					},
+					{ url: "chrome-extension://test-ext/sidepanel.html" },
+					() => resolve(),
+				);
+			});
+			sentTabMessages.length = 0;
+			const blockedCmd = await bg.handleFillPageCommand({
+				id: 101,
+				url: "https://boards.greenhouse.io/acme/jobs/123",
+			} as chrome.tabs.Tab);
+			expect(blockedCmd.ok).toBe(false);
+			expect(blockedCmd.blocked).toBe(true);
+			expect(blockedCmd.notice).toBe(bg.ZERO_CATEGORIES_ACTIVE_NOTICE);
+			expect(
+				sentTabMessages.some((m) => (m.message as { type?: string }).type === "FILL_FRAME"),
+			).toBe(false);
+
+			// 5. Non-hash navigation clears overrides
+			await bg.handleTabUpdatedEvent(101, {
+				url: "https://boards.greenhouse.io/acme/jobs/999",
+			});
+			const getAfterNav = await new Promise<{
+				ok?: boolean;
+				overrides?: Record<string, boolean> | null;
+			}>((resolve) => {
+				bg.handleBackgroundMessage(
+					{
+						type: "GET_TAB_CATEGORY_OVERRIDES",
+						tabId: 101,
+						url: "https://boards.greenhouse.io/acme/jobs/999",
+					},
+					{ url: "chrome-extension://test-ext/sidepanel.html" },
+					(res) => resolve(res as { ok?: boolean; overrides?: Record<string, boolean> | null }),
+				);
+			});
+			expect(getAfterNav.overrides).toBeNull();
+
+			// 6. Tab removal clears overrides
+			await new Promise<void>((resolve) => {
+				bg.handleBackgroundMessage(
+					{
+						type: "SET_TAB_CATEGORY_OVERRIDES",
+						tabId: 101,
+						url: "https://boards.greenhouse.io/acme/jobs/999",
+						overrides: { customQa: false },
+					},
+					{ url: "chrome-extension://test-ext/sidepanel.html" },
+					() => resolve(),
+				);
+			});
+			await bg.handleTabRemovedEvent(101);
+			const storedMap = sessionData[bg.TAB_CATEGORY_OVERRIDES_KEY] as
+				| Record<string, unknown>
+				| undefined;
+			expect(storedMap?.["101"]).toBeUndefined();
 		});
 	});
 });

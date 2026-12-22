@@ -14,6 +14,7 @@ import {
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	useCallback,
+	useDeferredValue,
 	useEffect,
 	useId,
 	useMemo,
@@ -63,13 +64,16 @@ import { STORAGE_KEYS, localStore } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
 import {
 	JOB_SOURCE_LABELS,
+	buildDiscoveredJobIndex,
 	computeResumeVariantHash,
-	filterDiscoveredJobs,
+	filterIndexedDiscoveredJobs,
 	getAvailableSourceOptions,
 	rescoreCachedJobs,
 } from "../utils/jobPipeline";
 import { CountrySelect } from "./CountrySelect";
 import { JobInspectorPane } from "./JobInspectorPane";
+
+export const JOB_DISCOVERY_PAGE_SIZE = 40;
 
 const MATCH_SCORE_OPTIONS = [
 	{ value: "0", label: "Any Score" },
@@ -140,11 +144,16 @@ export function JobDiscoveryView() {
 
 	// Live filter state
 	const [searchText, setSearchText] = useState("");
+	const deferredSearchText = useDeferredValue(searchText);
 	const [countryFilter, setCountryFilter] = useState("");
 	const [sourceFilter, setSourceFilter] = useState("all");
 	const [remoteOnly, setRemoteOnly] = useState(false);
 	const [hideApplied, setHideApplied] = useState(true);
 	const [minScore, setMinScore] = useState(0);
+	const [pagination, setPagination] = useState({
+		filterKey: "",
+		visibleCount: JOB_DISCOVERY_PAGE_SIZE,
+	});
 
 	// Watchlist form state
 	const [showSourcesPanel, setShowSourcesPanel] = useState(false);
@@ -388,10 +397,12 @@ export function JobDiscoveryView() {
 
 	const visiblePoolCount = showHidden ? cache.jobs.length : cache.jobs.length - hiddenCount;
 
+	const jobIndex = useMemo(() => buildDiscoveredJobIndex(cache.jobs), [cache.jobs]);
+
 	const filteredJobs = useMemo(
 		() =>
-			filterDiscoveredJobs(cache.jobs, activeProfile, {
-				searchText,
+			filterIndexedDiscoveredJobs(jobIndex, activeProfile, {
+				searchText: deferredSearchText,
 				countryFilter,
 				sourceFilter,
 				remoteOnly,
@@ -402,9 +413,9 @@ export function JobDiscoveryView() {
 				showHidden,
 			}),
 		[
-			cache.jobs,
+			jobIndex,
 			activeProfile,
-			searchText,
+			deferredSearchText,
 			countryFilter,
 			sourceFilter,
 			remoteOnly,
@@ -415,6 +426,19 @@ export function JobDiscoveryView() {
 			showHidden,
 		],
 	);
+
+	const activeProfileSignature = activeProfile
+		? `${activeProfile.id}:${activeProfile.keywords.join(",")}:${activeProfile.excludedTerms.join(",")}:${activeProfile.location}:${activeProfile.remoteOnly}:${activeProfile.minMatchScore}`
+		: "";
+	const filterResetKey = `${deferredSearchText}\u0000${countryFilter}\u0000${sourceFilter}\u0000${remoteOnly}\u0000${minScore}\u0000${hideApplied}\u0000${showHidden}\u0000${activeProfileSignature}`;
+	const visibleLimit =
+		pagination.filterKey === filterResetKey ? pagination.visibleCount : JOB_DISCOVERY_PAGE_SIZE;
+
+	const visibleJobs = useMemo(
+		() => filteredJobs.slice(0, visibleLimit),
+		[filteredJobs, visibleLimit],
+	);
+	const remainingCount = filteredJobs.length - visibleJobs.length;
 
 	const presetRulePills = useMemo(() => {
 		if (!activeProfile) return [];
@@ -522,6 +546,10 @@ export function JobDiscoveryView() {
 		return filteredJobs.find((j) => j.jobKey === selectedJobKey) ?? filteredJobs[0] ?? null;
 	}, [filteredJobs, selectedJobKey]);
 
+	const selectedJobCanonicalUrl = selectedJob
+		? (jobIndex.canonicalUrlByJobKey.get(selectedJob.jobKey) ?? "")
+		: "";
+
 	const selectedVisibleJobs = useMemo(
 		() => filteredJobs.filter((j) => selectedJobKeys.has(j.jobKey)),
 		[filteredJobs, selectedJobKeys],
@@ -540,10 +568,10 @@ export function JobDiscoveryView() {
 	const selectedQueueableJobs = useMemo(
 		() =>
 			selectedActiveJobs.filter((j) => {
-				const canonical = normalizeCanonicalUrl(j.url);
+				const canonical = jobIndex.canonicalUrlByJobKey.get(j.jobKey) ?? "";
 				return !appliedUrls.has(canonical) && !queuedUrls.has(canonical);
 			}),
-		[selectedActiveJobs, appliedUrls, queuedUrls],
+		[selectedActiveJobs, jobIndex, appliedUrls, queuedUrls],
 	);
 
 	const isMobileDialogOpen = mobileInspectorOpen && selectedJob !== null;
@@ -563,7 +591,7 @@ export function JobDiscoveryView() {
 		event.preventDefault();
 		const delta = event.key === "ArrowDown" ? 1 : -1;
 		const nextIndex = index + delta;
-		const targetJob = filteredJobs[nextIndex];
+		const targetJob = visibleJobs[nextIndex];
 		if (!targetJob) return;
 		setSelectedJobKey(targetJob.jobKey);
 		jobRowButtonRefs.current.get(targetJob.jobKey)?.focus();
@@ -756,7 +784,8 @@ export function JobDiscoveryView() {
 	};
 
 	const handleSendToQueue = async (job: DiscoveredJob) => {
-		const canonical = normalizeCanonicalUrl(job.url);
+		const canonical =
+			jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url);
 		if (appliedUrls.has(canonical) || queuedUrls.has(canonical)) return;
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
 			setToast({
@@ -771,7 +800,7 @@ export function JobDiscoveryView() {
 				urls: [job.url],
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
-				setQueuedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+				setQueuedUrls((prev) => new Set([...prev, canonical]));
 				setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
 				return;
 			}
@@ -789,7 +818,8 @@ export function JobDiscoveryView() {
 
 	const handleBatchSendToQueue = async () => {
 		if (selectedQueueableJobs.length === 0) return;
-		const urls = selectedQueueableJobs.map((j) => j.url);
+		const jobsToQueue = selectedQueueableJobs;
+		const urls = jobsToQueue.map((j) => j.url);
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
 			setToast({
 				message: `Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
@@ -805,8 +835,10 @@ export function JobDiscoveryView() {
 			if (response?.ok) {
 				setQueuedUrls((prev) => {
 					const next = new Set(prev);
-					for (const url of urls) {
-						next.add(normalizeCanonicalUrl(url));
+					for (const job of jobsToQueue) {
+						next.add(
+							jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url),
+						);
 					}
 					return next;
 				});
@@ -855,7 +887,9 @@ export function JobDiscoveryView() {
 				jobDescription: job.description || job.snippet,
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
-				setSavedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+				const canonical =
+					jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url);
+				setSavedUrls((prev) => new Set([...prev, canonical]));
 				setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
 				return;
 			}
@@ -945,12 +979,11 @@ export function JobDiscoveryView() {
 		const dismissKeySet = new Set(dismissKeys);
 
 		if (activeJobsToDismiss.length === 1 && activeJobsToDismiss[0]) {
-			const currentIndex = filteredJobs.findIndex(
-				(j) => j.jobKey === activeJobsToDismiss[0]?.jobKey,
-			);
+			const focusPool = showHidden ? visibleJobs : filteredJobs;
+			const currentIndex = focusPool.findIndex((j) => j.jobKey === activeJobsToDismiss[0]?.jobKey);
 			const nextJob =
 				currentIndex >= 0
-					? (filteredJobs[currentIndex + 1] ?? filteredJobs[currentIndex - 1] ?? null)
+					? (focusPool[currentIndex + 1] ?? focusPool[currentIndex - 1] ?? null)
 					: null;
 			pendingFocusTargetRef.current = nextJob
 				? { type: "job", jobKey: nextJob.jobKey }
@@ -1531,7 +1564,9 @@ export function JobDiscoveryView() {
 								aria-atomic="true"
 								className="text-xs text-ink-muted"
 							>
-								Showing {filteredJobs.length} of {visiblePoolCount} cached jobs
+								{visibleJobs.length < filteredJobs.length
+									? `Showing ${visibleJobs.length} of ${filteredJobs.length} matching (${visiblePoolCount} cached jobs)`
+									: `Showing ${filteredJobs.length} of ${visiblePoolCount} cached jobs`}
 							</p>
 							<div className="flex items-center gap-2">
 								{config.dismissedJobKeys.length > 0 ? (
@@ -1551,8 +1586,8 @@ export function JobDiscoveryView() {
 						</div>
 
 						<div className={`space-y-2 ${selectedVisibleJobs.length > 0 ? "pb-16" : ""}`}>
-							{filteredJobs.map((job, index) => {
-								const canonical = normalizeCanonicalUrl(job.url);
+							{visibleJobs.map((job, index) => {
+								const canonical = jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? "";
 								const isQueued = queuedUrls.has(canonical);
 								const isApplied = appliedUrls.has(canonical);
 								const isSaved = savedUrls.has(canonical);
@@ -1660,6 +1695,23 @@ export function JobDiscoveryView() {
 									</div>
 								);
 							})}
+							{remainingCount > 0 ? (
+								<div className="flex justify-center pt-1">
+									<Button
+										variant="secondary"
+										size="sm"
+										onClick={() =>
+											setPagination({
+												filterKey: filterResetKey,
+												visibleCount: visibleLimit + JOB_DISCOVERY_PAGE_SIZE,
+											})
+										}
+									>
+										Show more ({Math.min(JOB_DISCOVERY_PAGE_SIZE, remainingCount)} of{" "}
+										{remainingCount} remaining)
+									</Button>
+								</div>
+							) : null}
 						</div>
 
 						{selectedVisibleJobs.length > 0 ? (
@@ -1720,9 +1772,9 @@ export function JobDiscoveryView() {
 							<JobInspectorPane
 								job={selectedJob}
 								activeResumeName={activeVariant?.name ?? null}
-								isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-								isApplied={appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-								isSaved={savedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+								isQueued={queuedUrls.has(selectedJobCanonicalUrl)}
+								isApplied={appliedUrls.has(selectedJobCanonicalUrl)}
+								isSaved={savedUrls.has(selectedJobCanonicalUrl)}
 								isDismissed={dismissedSet.has(selectedJob.jobKey)}
 								onSendToQueue={(job) => void handleSendToQueue(job)}
 								onSave={(job) => void handleSaveJob(job)}
@@ -1759,9 +1811,9 @@ export function JobDiscoveryView() {
 						<JobInspectorPane
 							job={selectedJob}
 							activeResumeName={activeVariant?.name ?? null}
-							isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-							isApplied={appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-							isSaved={savedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+							isQueued={queuedUrls.has(selectedJobCanonicalUrl)}
+							isApplied={appliedUrls.has(selectedJobCanonicalUrl)}
+							isSaved={savedUrls.has(selectedJobCanonicalUrl)}
 							isDismissed={dismissedSet.has(selectedJob.jobKey)}
 							onSendToQueue={(job) => void handleSendToQueue(job)}
 							onSave={(job) => void handleSaveJob(job)}
