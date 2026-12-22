@@ -1296,12 +1296,18 @@ export function computeCompletionStatus(params: {
 	missingCount: number;
 	truncatedCount: number;
 	needsReviewCount?: number;
+	manualFailureCount?: number;
 	hasCaptcha: boolean;
 	ignoreGate?: boolean;
 }): FillCompletionStatus {
 	if (params.hasCaptcha && !params.ignoreGate) return "blocked_captcha";
 	if (params.filledCount === 0) return "empty";
-	if (params.missingCount > 0 || params.truncatedCount > 0 || (params.needsReviewCount ?? 0) > 0) {
+	if (
+		params.missingCount > 0 ||
+		params.truncatedCount > 0 ||
+		(params.needsReviewCount ?? 0) > 0 ||
+		(params.manualFailureCount ?? 0) > 0
+	) {
 		return "partial";
 	}
 	return "complete";
@@ -1316,6 +1322,9 @@ export function shouldAutoLogApplication(
 		(outcome) =>
 			outcome.status === "filled" && (Boolean(outcome.needsReview) || Boolean(outcome.truncated)),
 	);
+	const hasManualFailure = (result.outcomes ?? []).some(
+		(outcome) => outcome.status === "needs_manual",
+	);
 	const hasTruncatedFields = (result.truncatedFields ?? []).length > 0;
 	return (
 		autoLogOnFill &&
@@ -1324,6 +1333,7 @@ export function shouldAutoLogApplication(
 		!result.hasCaptcha &&
 		result.missingFields.length === 0 &&
 		!hasPendingReview &&
+		!hasManualFailure &&
 		!hasTruncatedFields
 	);
 }
@@ -1484,6 +1494,7 @@ export async function fillForm(
 			hasCaptcha: boolean;
 			filledSelectors: string[];
 			reviewSelectors: string[];
+			manualFailureSelectors?: string[];
 			postScan?: FrameScanSummary;
 		},
 	): FillFormResult => {
@@ -1492,15 +1503,31 @@ export async function fillForm(
 		const finalHasCaptcha = overrides ? overrides.hasCaptcha : summary.hasCaptcha;
 		const finalFilledSelectors = overrides ? overrides.filledSelectors : filledSelectors;
 		const finalReviewSelectors = overrides ? overrides.reviewSelectors : reviewSelectors;
+		const finalManualFailureSelectors =
+			overrides?.manualFailureSelectors ??
+			outcomes
+				.filter((outcome) => outcome.status === "needs_manual")
+				.map((outcome) => outcome.selector ?? fieldById.get(outcome.fieldId)?.selector)
+				.filter((selector): selector is string => Boolean(selector));
+		const finalMissingSelectors = Array.from(
+			new Set([
+				...finalMissingFields.map((f) => f.selector).filter(Boolean),
+				...finalManualFailureSelectors,
+			]),
+		);
 		const truncatedFields = collectTruncatedFields(outcomes);
 		const needsReviewCount = outcomes.filter(
 			(outcome) => outcome.status === "filled" && Boolean(outcome.needsReview),
+		).length;
+		const manualFailureCount = outcomes.filter(
+			(outcome) => outcome.status === "needs_manual",
 		).length;
 		const completionStatus = computeCompletionStatus({
 			filledCount: finalFilledCount,
 			missingCount: finalMissingFields.length,
 			truncatedCount: truncatedFields.length,
 			needsReviewCount,
+			manualFailureCount,
 			hasCaptcha: finalHasCaptcha,
 			ignoreGate,
 		});
@@ -1509,12 +1536,12 @@ export async function fillForm(
 			applyHighlights &&
 			(finalFilledSelectors.length > 0 ||
 				finalReviewSelectors.length > 0 ||
-				finalMissingFields.length > 0)
+				finalMissingSelectors.length > 0)
 		) {
 			applyFieldHighlights(doc, {
 				filledSelectors: finalFilledSelectors,
 				reviewSelectors: finalReviewSelectors,
-				missingSelectors: finalMissingFields.map((f) => f.selector),
+				missingSelectors: finalMissingSelectors,
 			});
 		}
 		if (scrollToFirstMissing && !cancelled && finalMissingFields.length > 0) {
@@ -2058,6 +2085,20 @@ export async function fillForm(
 	// and recompute filledCount, missingFields, and hasCaptcha from the live DOM.
 	const postScan = distillDom(doc, url, frameId);
 	const downgradedRequiredFieldIds = new Set<string>();
+	const auditedManualFailureSelectors: string[] = [];
+	const recordAuditedManualFailure = (
+		outcome: FieldFillOutcome,
+		origField: DetectedField,
+		postField: DetectedField,
+	) => {
+		if (postField.required || origField.required) {
+			downgradedRequiredFieldIds.add(postField.fieldId);
+		}
+		const selector = postField.selector || outcome.selector || origField.selector;
+		if (selector) {
+			auditedManualFailureSelectors.push(selector);
+		}
+	};
 	const downgradeOutcome = (
 		outcome: FieldFillOutcome,
 		reason: AttentionReason = "value_mismatch",
@@ -2106,9 +2147,7 @@ export async function fillForm(
 			if (!outcome.attentionReason) {
 				outcome.attentionReason = "needs_manual";
 			}
-			if (postField.required || origField.required) {
-				downgradedRequiredFieldIds.add(postField.fieldId);
-			}
+			recordAuditedManualFailure(outcome, origField, postField);
 			continue;
 		}
 
@@ -2123,9 +2162,7 @@ export async function fillForm(
 		if (isIntentionallyUncheckedCheckbox) {
 			if (postField.filled) {
 				downgradeOutcome(outcome);
-				if (postField.required || origField.required) {
-					downgradedRequiredFieldIds.add(postField.fieldId);
-				}
+				recordAuditedManualFailure(outcome, origField, postField);
 			}
 			continue;
 		}
@@ -2150,9 +2187,7 @@ export async function fillForm(
 			);
 			if (!postField.filled || !allAppliedPresent) {
 				downgradeOutcome(outcome);
-				if (postField.required || origField.required) {
-					downgradedRequiredFieldIds.add(postField.fieldId);
-				}
+				recordAuditedManualFailure(outcome, origField, postField);
 			}
 			continue;
 		}
@@ -2171,9 +2206,7 @@ export async function fillForm(
 
 		if (!postField.filled || valueMismatch) {
 			downgradeOutcome(outcome);
-			if (postField.required || origField.required) {
-				downgradedRequiredFieldIds.add(postField.fieldId);
-			}
+			recordAuditedManualFailure(outcome, origField, postField);
 		}
 	}
 
@@ -2209,6 +2242,7 @@ export async function fillForm(
 		hasCaptcha: postScan.hasCaptcha,
 		filledSelectors: auditedFilledSelectors,
 		reviewSelectors: auditedReviewSelectors,
+		manualFailureSelectors: auditedManualFailureSelectors,
 		postScan,
 	});
 }
