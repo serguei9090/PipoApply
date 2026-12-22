@@ -239,6 +239,7 @@ async function syncTabCategoryOverridesToFrames(
 	tabId: number,
 	overrides: Partial<AutofillCategories> | null,
 	specificFrameId?: number,
+	extraFrameIds?: number[],
 ): Promise<void> {
 	if (typeof chrome === "undefined" || typeof chrome.tabs?.sendMessage !== "function") {
 		return;
@@ -253,6 +254,7 @@ async function syncTabCategoryOverridesToFrames(
 			? [specificFrameId]
 			: Array.from(
 					new Set<number>([
+						...(extraFrameIds ?? []),
 						...(await getRegisteredFrameIds(tabId)),
 						await getElectedFrameId(tabId),
 						0,
@@ -299,13 +301,15 @@ async function setTabCategoryOverrides(
 
 async function clearTabCategoryOverrides(
 	tabId: number,
-	options?: { syncFrames?: boolean },
+	options?: { syncFrames?: boolean; frameIds?: number[] },
 ): Promise<void> {
+	let hadOverrides = false;
 	if (typeof chrome !== "undefined" && chrome.storage?.session) {
 		try {
 			const map = await getTabCategoryOverridesMap();
 			const tabKey = String(tabId);
 			if (tabKey in map) {
+				hadOverrides = true;
 				delete map[tabKey];
 				await chrome.storage.session.set({ [TAB_CATEGORY_OVERRIDES_KEY]: map });
 			}
@@ -313,8 +317,8 @@ async function clearTabCategoryOverrides(
 			// Ignore session storage write failures on cleanup.
 		}
 	}
-	if (options?.syncFrames !== false) {
-		await syncTabCategoryOverridesToFrames(tabId, null);
+	if (options?.syncFrames !== false && hadOverrides) {
+		await syncTabCategoryOverridesToFrames(tabId, null, undefined, options?.frameIds);
 	}
 }
 
@@ -664,7 +668,7 @@ export async function handleTabUpdatedEvent(
 			const frameIdsToNotify = await getRegisteredFrameIds(tabId);
 			await clearTabFrameState(tabId);
 			await updateTabAttentionBadge(tabId, 0);
-			await clearTabCategoryOverrides(tabId, { syncFrames: true });
+			await clearTabCategoryOverrides(tabId, { syncFrames: true, frameIds: frameIdsToNotify });
 			await notifyTabRouteChanged(tabId, nextBaseUrl, frameIdsToNotify);
 		}
 	}

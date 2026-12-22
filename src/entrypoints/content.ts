@@ -963,6 +963,7 @@ export function initContentScript(): void {
 			gateSeverity: "none",
 			gateReasons: [],
 		};
+		syncedCategoryOverrides = null;
 		schedulePushScan();
 	};
 
