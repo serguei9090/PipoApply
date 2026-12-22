@@ -27,6 +27,7 @@ export interface BadgeCoordinatorState {
 }
 
 export interface BadgeCoordinator {
+	hydrateQueueBadge(): Promise<void>;
 	setTabAttentionCount(tabId: number, count: number): Promise<void>;
 	setQueueNeedsCheckCount(count: number): Promise<void>;
 	clearTab(tabId: number): Promise<void>;
@@ -190,6 +191,42 @@ export function createBadgeCoordinator(
 		}
 	}
 
+	async function renderGlobalQueueBadge(action: BadgeActionApi): Promise<void> {
+		const text = formatQueueBadgeText(queueNeedsCheckCount);
+		const title = formatQueueTooltip(queueNeedsCheckCount);
+		try {
+			await action.setBadgeText({ text });
+			if (queueNeedsCheckCount > 0 && action.setBadgeBackgroundColor) {
+				await action.setBadgeBackgroundColor({ color: QUEUE_REVIEW_BADGE_COLOR });
+			}
+			if (action.setTitle) {
+				await action.setTitle({ title });
+			}
+		} catch {
+			// Ignore action API failures in restricted environments.
+		}
+
+		// Sync any tracked tabs that currently have no per-tab attention count,
+		// while preserving active per-tab attention badges.
+		for (const [tabId, tabCount] of tabAttentionCounts.entries()) {
+			if (tabCount === 0) {
+				await applyQueueBadgeToTab(action, tabId);
+			}
+		}
+	}
+
+	async function hydrateQueueBadge(): Promise<void> {
+		return enqueue(async () => {
+			await ensureHydrated();
+			await persistState();
+
+			const action = getActionApi();
+			if (!action?.setBadgeText) return;
+
+			await renderGlobalQueueBadge(action);
+		});
+	}
+
 	async function setTabAttentionCount(tabId: number, rawCount: number): Promise<void> {
 		return enqueue(async () => {
 			await ensureHydrated();
@@ -228,27 +265,7 @@ export function createBadgeCoordinator(
 			const action = getActionApi();
 			if (!action?.setBadgeText) return;
 
-			const text = formatQueueBadgeText(queueNeedsCheckCount);
-			const title = formatQueueTooltip(queueNeedsCheckCount);
-			try {
-				await action.setBadgeText({ text });
-				if (queueNeedsCheckCount > 0 && action.setBadgeBackgroundColor) {
-					await action.setBadgeBackgroundColor({ color: QUEUE_REVIEW_BADGE_COLOR });
-				}
-				if (action.setTitle) {
-					await action.setTitle({ title });
-				}
-			} catch {
-				// Ignore action API failures in restricted environments.
-			}
-
-			// Sync any tracked tabs that currently have no per-tab attention count,
-			// while preserving active per-tab attention badges.
-			for (const [tabId, tabCount] of tabAttentionCounts.entries()) {
-				if (tabCount === 0) {
-					await applyQueueBadgeToTab(action, tabId);
-				}
-			}
+			await renderGlobalQueueBadge(action);
 		});
 	}
 
@@ -273,6 +290,7 @@ export function createBadgeCoordinator(
 	}
 
 	return {
+		hydrateQueueBadge,
 		setTabAttentionCount,
 		setQueueNeedsCheckCount,
 		clearTab,

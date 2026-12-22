@@ -140,13 +140,13 @@ export function Modal({
 	const isDrawer = variant === "drawer";
 	const dialogClasses = isDrawer
 		? `fixed inset-y-0 right-0 left-auto z-40 m-0 h-full max-h-none w-full ${size === "lg" ? "max-w-2xl" : "max-w-lg"} border-0 bg-canvas p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]`
-		: `m-auto w-[calc(100%-2rem)] ${size === "lg" ? "max-w-3xl" : "max-w-md"} rounded-[var(--radius-lg)] border border-border bg-surface p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]`;
+		: `m-auto flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] flex-col overflow-hidden ${size === "lg" ? "max-w-3xl" : "max-w-md"} rounded-[var(--radius-lg)] border border-[var(--border-overlay)] bg-[var(--bg-overlay)] p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]`;
 
 	const bodyClasses =
 		contentClassName ??
 		(isDrawer
-			? "flex-1 overflow-y-auto bg-canvas p-4 text-sm text-ink-secondary"
-			: "p-4 text-sm text-ink-secondary");
+			? "min-h-0 flex-1 overflow-y-auto bg-canvas p-4 text-sm text-ink-secondary"
+			: "min-h-0 flex-1 overflow-y-auto p-4 text-sm text-ink-secondary");
 
 	return (
 		<dialog
@@ -164,9 +164,9 @@ export function Modal({
 			}}
 			className={`${dialogClasses} ${className}`.trim()}
 		>
-			<div className={isDrawer ? "flex h-full flex-col" : "flex flex-col"}>
+			<div className={isDrawer ? "flex h-full min-h-0 flex-col" : "flex min-h-0 flex-1 flex-col"}>
 				{!hideHeader ? (
-					<div className="flex items-center justify-between border-b border-border px-4 py-3">
+					<div className="flex shrink-0 items-center justify-between border-b border-[var(--border-overlay)] px-4 py-3">
 						<h2 id={titleId} className="text-sm font-semibold text-ink">
 							{title}
 						</h2>
@@ -183,7 +183,7 @@ export function Modal({
 				<div className={bodyClasses}>{children}</div>
 				{footer ? (
 					<div
-						className={`flex items-center justify-end gap-2 border-t border-border bg-subtle/40 px-4 py-3 ${isDrawer ? "" : "rounded-b-[var(--radius-lg)]"}`.trim()}
+						className={`flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-overlay)] bg-subtle/40 px-4 py-3 ${isDrawer ? "" : "rounded-b-[var(--radius-lg)]"}`.trim()}
 					>
 						{footer}
 					</div>

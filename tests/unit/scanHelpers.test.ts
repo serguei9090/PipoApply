@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { FillCompleteMessageSchema } from "../../src/core/messaging/protocol";
 import {
 	GENERIC_SCAN_TITLES,
+	getFillCompleteManualFailureLabels,
 	getFillCompleteReviewLabels,
 	isBlockingGate,
 	isGenericScanTitle,
@@ -276,6 +277,160 @@ describe("scanHelpers", () => {
 				totalCount: 0,
 			});
 			expect(getFillCompleteReviewLabels(empty)).toEqual([]);
+		});
+	});
+
+	describe("getFillCompleteManualFailureLabels", () => {
+		it("extracts optional manual-failure labels from summary.fields and excludes missingFields by fieldId or selector", () => {
+			const missingById = DetectedFieldSchema.parse({
+				fieldId: "req-1",
+				selector: "#req-by-id",
+				label: "Required By ID",
+				kind: "select",
+				required: true,
+				filled: false,
+				needsManual: true,
+			});
+			const missingBySelector = DetectedFieldSchema.parse({
+				fieldId: "req-2-orig",
+				selector: "#req-by-selector",
+				label: "Required By Selector",
+				kind: "text",
+				required: true,
+				filled: false,
+				needsManual: true,
+			});
+
+			const message = FillCompleteMessageSchema.parse({
+				type: "FILL_COMPLETE",
+				filledCount: 1,
+				totalCount: 5,
+				missingFields: [missingById, missingBySelector],
+				summary: FrameScanSummarySchema.parse({
+					url: "https://example.com/apply",
+					fields: [
+						missingById,
+						DetectedFieldSchema.parse({
+							fieldId: "req-2-post",
+							selector: "#req-by-selector",
+							label: "Required By Selector",
+							kind: "text",
+							required: true,
+							filled: false,
+							needsManual: true,
+						}),
+						DetectedFieldSchema.parse({
+							fieldId: "opt-1",
+							selector: "#opt-1",
+							label: "Referral Source",
+							kind: "select",
+							required: false,
+							filled: false,
+							needsManual: true,
+							attentionReason: "needs_manual",
+						}),
+						DetectedFieldSchema.parse({
+							fieldId: "opt-2",
+							selector: "#opt-2",
+							label: "",
+							name: "portfolio_note",
+							kind: "text",
+							required: false,
+							filled: false,
+							needsManual: true,
+							attentionReason: "value_mismatch",
+						}),
+						DetectedFieldSchema.parse({
+							fieldId: "opt-review",
+							selector: "#opt-review",
+							label: "Uncertain Field",
+							kind: "text",
+							required: false,
+							filled: true,
+							needsReview: true,
+						}),
+					],
+				}),
+				outcomes: [
+					{
+						fieldId: "ignored-outcome",
+						label: "Should Not Be Used When Summary Has Fields",
+						status: "needs_manual",
+						source: "none",
+					},
+				],
+			});
+
+			expect(getFillCompleteManualFailureLabels(message)).toEqual([
+				"Referral Source",
+				"portfolio_note",
+			]);
+		});
+
+		it("falls back to outcomes when summary is empty or absent and deduplicates against missingFields", () => {
+			const missingReq = DetectedFieldSchema.parse({
+				fieldId: "req-1",
+				selector: "#req-1",
+				label: "Required Dropdown",
+				kind: "select",
+				required: true,
+				filled: false,
+			});
+
+			const message = FillCompleteMessageSchema.parse({
+				type: "FILL_COMPLETE",
+				filledCount: 1,
+				totalCount: 3,
+				missingFields: [missingReq],
+				outcomes: [
+					{
+						fieldId: "req-1",
+						selector: "#req-1",
+						label: "Required Dropdown",
+						status: "needs_manual",
+						source: "none",
+						attentionReason: "needs_manual",
+					},
+					{
+						fieldId: "req-1-alt",
+						selector: "#req-1",
+						label: "Required Dropdown Duplicate By Selector",
+						status: "needs_manual",
+						source: "none",
+					},
+					{
+						fieldId: "opt-1",
+						selector: "#opt-1",
+						label: "Optional Select",
+						status: "needs_manual",
+						source: "none",
+						attentionReason: "needs_manual",
+					},
+					{
+						fieldId: "opt-2",
+						selector: "#opt-2",
+						label: "",
+						status: "needs_manual",
+						source: "none",
+						attentionReason: "value_mismatch",
+					},
+					{
+						fieldId: "filled-1",
+						label: "First Name",
+						status: "filled",
+						source: "profile",
+					},
+				],
+			});
+
+			expect(getFillCompleteManualFailureLabels(message)).toEqual(["Optional Select", "opt-2"]);
+
+			const empty = FillCompleteMessageSchema.parse({
+				type: "FILL_COMPLETE",
+				filledCount: 1,
+				totalCount: 1,
+			});
+			expect(getFillCompleteManualFailureLabels(empty)).toEqual([]);
 		});
 	});
 });

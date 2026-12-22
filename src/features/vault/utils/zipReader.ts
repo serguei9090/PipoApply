@@ -42,19 +42,131 @@ interface BunInflateGlobal {
 	};
 }
 
-async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
+interface NodeZlibModule {
+	inflateRawSync?: (data: Uint8Array, options?: { maxOutputLength?: number }) => Uint8Array;
+}
+
+const SIZE_LIMIT_ERROR_PATTERN = /exceeds the maximum allowed limit/i;
+
+function isSizeLimitError(err: unknown): boolean {
+	return err instanceof Error && SIZE_LIMIT_ERROR_PATTERN.test(err.message);
+}
+
+function throwSizeLimitError(byteLength: number, maxBytes: number): never {
+	assertWithinSizeLimit(byteLength);
+	const mb = (byteLength / (1024 * 1024)).toFixed(2);
+	const limitMb = (maxBytes / (1024 * 1024)).toFixed(2);
+	throw new Error(
+		`Resume file size (${mb} MB) exceeds the maximum allowed limit of ${limitMb} MB.`,
+	);
+}
+
+async function inflateRawBytes(
+	compressed: Uint8Array,
+	maxBytes: number = MAX_RESUME_BLOB_BYTES,
+): Promise<Uint8Array> {
 	if (typeof DecompressionStream === "function") {
 		const stream = new DecompressionStream("deflate-raw");
 		const writer = stream.writable.getWriter();
-		const writePromise = writer.write(compressed as BufferSource).then(() => writer.close());
-		const readPromise = new Response(stream.readable).arrayBuffer();
-		const [, buffer] = await Promise.all([writePromise, readPromise]);
-		return new Uint8Array(buffer);
+		const reader = stream.readable.getReader();
+
+		let abortedForSizeLimit = false;
+		const writePromise = (async () => {
+			try {
+				await writer.write(compressed as BufferSource);
+				await writer.close();
+			} catch (err) {
+				if (!abortedForSizeLimit) {
+					throw err;
+				}
+			}
+		})();
+		// Ensure early stream aborts never surface as unhandled promise rejections.
+		writePromise.catch(() => {});
+
+		const chunks: Uint8Array[] = [];
+		let totalBytes = 0;
+
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) {
+					break;
+				}
+				if (!value || value.byteLength === 0) {
+					continue;
+				}
+				totalBytes += value.byteLength;
+				if (totalBytes > maxBytes) {
+					abortedForSizeLimit = true;
+					await Promise.allSettled([reader.cancel(), writer.abort(), writePromise]);
+					throwSizeLimitError(totalBytes, maxBytes);
+				}
+				chunks.push(value);
+			}
+
+			await writePromise;
+		} catch (err) {
+			if (!abortedForSizeLimit) {
+				await Promise.allSettled([reader.cancel(), writer.abort(), writePromise]);
+			}
+			throw err;
+		} finally {
+			try {
+				reader.releaseLock();
+			} catch {
+				// Ignore lock-release errors after abort.
+			}
+			try {
+				writer.releaseLock();
+			} catch {
+				// Ignore lock-release errors after abort.
+			}
+		}
+
+		const output = new Uint8Array(totalBytes);
+		let offset = 0;
+		for (const chunk of chunks) {
+			output.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return output;
 	}
 
 	const bunGlobal = globalThis as unknown as BunInflateGlobal;
-	if (typeof bunGlobal.Bun?.inflateSync === "function") {
-		return new Uint8Array(bunGlobal.Bun.inflateSync(compressed));
+	if (typeof bunGlobal.Bun?.inflateSync === "function" || typeof process !== "undefined") {
+		let zlib: NodeZlibModule | null = null;
+		try {
+			const zlibSpecifier = "node:zlib";
+			zlib = (await import(/* @vite-ignore */ zlibSpecifier)) as NodeZlibModule;
+		} catch {
+			zlib = null;
+		}
+
+		if (typeof zlib?.inflateRawSync === "function") {
+			try {
+				const inflated = zlib.inflateRawSync(compressed, { maxOutputLength: maxBytes });
+				return new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
+			} catch (err) {
+				if (
+					typeof err === "object" &&
+					err !== null &&
+					"code" in err &&
+					(err as { code?: unknown }).code === "ERR_BUFFER_TOO_LARGE"
+				) {
+					throwSizeLimitError(maxBytes + 1, maxBytes);
+				}
+				throw err;
+			}
+		}
+
+		if (typeof bunGlobal.Bun?.inflateSync === "function") {
+			const inflated = new Uint8Array(bunGlobal.Bun.inflateSync(compressed));
+			if (inflated.byteLength > maxBytes) {
+				throwSizeLimitError(inflated.byteLength, maxBytes);
+			}
+			return inflated;
+		}
 	}
 
 	throw new Error("This browser environment does not support deflate decompression.");
@@ -148,8 +260,11 @@ export function readZipEntries(data: ArrayBuffer | Uint8Array): ZipEntry[] {
 				result = compressedSlice.slice(0);
 			} else if (compressionMethod === 8) {
 				try {
-					result = await inflateRawBytes(compressedSlice);
-				} catch {
+					result = await inflateRawBytes(compressedSlice, MAX_RESUME_BLOB_BYTES);
+				} catch (err) {
+					if (isSizeLimitError(err)) {
+						throw err;
+					}
 					throw new Error(`Corrupted ZIP entry "${name}": failed to decompress data.`);
 				}
 			} else {

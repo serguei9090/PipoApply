@@ -13,6 +13,7 @@ import {
 import {
 	Button,
 	ChipRemoveButton,
+	Modal,
 	NullableBooleanField,
 	Switch,
 	ToggleChip,
@@ -178,6 +179,34 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 		);
 	});
 
+	it("defines dedicated --bg-overlay and --border-overlay tokens across light, dark, and prefers-color-scheme dark blocks", () => {
+		const mediaDarkBlock =
+			tokensCss.match(
+				/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{([\s\S]*?)\n\t\}\n\}/,
+			)?.[1] ?? "";
+		const mediaDarkVars = extractCssVars(mediaDarkBlock);
+
+		expect(requireToken(lightVars, "--bg-overlay")).toBe("#ffffff");
+		expect(requireToken(lightVars, "--border-overlay")).toBe("#cbd5e1");
+
+		for (const vars of [darkVars, mediaDarkVars]) {
+			const bgOverlay = requireToken(vars, "--bg-overlay");
+			const borderOverlay = requireToken(vars, "--border-overlay");
+			expect(bgOverlay).not.toBe(requireToken(vars, "--bg-canvas"));
+			expect(bgOverlay).not.toBe(requireToken(vars, "--bg-surface"));
+			expect(contrastRatio(borderOverlay, bgOverlay)).toBeGreaterThanOrEqual(2.0);
+			expect(contrastRatio(requireToken(vars, "--text-muted"), bgOverlay)).toBeGreaterThanOrEqual(
+				4.5,
+			);
+			expect(
+				contrastRatio(requireToken(vars, "--text-secondary"), bgOverlay),
+			).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(requireToken(vars, "--text-primary"), bgOverlay)).toBeGreaterThanOrEqual(
+				4.5,
+			);
+		}
+	});
+
 	it("loads CSP-compliant external /theme-init.js in head of dashboard.html and sidepanel.html with no inline scripts", () => {
 		for (const htmlFile of ["dashboard.html", "sidepanel.html"]) {
 			const html = readFileSync(resolve(process.cwd(), htmlFile), "utf8");
@@ -319,7 +348,7 @@ describe("UI component dark-mode & AI parity", () => {
 		for (const sw of settingsSwitches) {
 			const card = sw.closest("div.justify-between");
 			expect(card).not.toBeNull();
-			expect(card?.textContent).toContain("Yes");
+			expect(card?.textContent).toContain("On");
 		}
 	});
 
@@ -596,6 +625,8 @@ describe("UI component dark-mode & AI parity", () => {
 			expect(shell?.className).toContain("md:flex-row");
 			expect(aside?.className).toContain("md:w-[220px]");
 			expect(nav?.className).toContain("overflow-x-auto");
+			expect(nav?.className).toContain("md:min-h-0");
+			expect(nav?.className).toContain("md:overflow-y-auto");
 			expect(main?.className).toContain("px-4");
 			expect(main?.className).toContain("md:px-6");
 			expect(activeNav).not.toBeNull();
@@ -817,5 +848,51 @@ describe("UI component dark-mode & AI parity", () => {
 			localStore.getSettings = originalGetSettings;
 			localStore.listQuarantines = originalListQuarantines;
 		}
+	});
+
+	it("Modal applies elevated overlay tokens, deeper backdrop scrim, viewport height cap, pinned header/footer, and scrollable body", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<Modal
+					open
+					title="Add Job"
+					onClose={() => {}}
+					footer={
+						<>
+							<Button variant="secondary" size="sm">
+								Cancel
+							</Button>
+							<Button variant="primary" size="sm">
+								Save Job
+							</Button>
+						</>
+					}
+				>
+					<div data-testid="modal-content">Tall form content</div>
+				</Modal>,
+			);
+		});
+
+		const dialog = container.querySelector("dialog");
+		expect(dialog).not.toBeNull();
+		expect(dialog?.className).toContain("bg-[var(--bg-overlay)]");
+		expect(dialog?.className).toContain("border-[var(--border-overlay)]");
+		expect(dialog?.className).toContain("backdrop:bg-black/65");
+		expect(dialog?.className).toContain("max-h-[calc(100dvh-2rem)]");
+
+		const innerFlex = dialog?.firstElementChild;
+		expect(innerFlex?.className).toContain("min-h-0");
+		expect(innerFlex?.className).toContain("flex-col");
+
+		const header = innerFlex?.children[0];
+		const body = innerFlex?.children[1];
+		const footer = innerFlex?.children[2];
+
+		expect(header?.className).toContain("shrink-0");
+		expect(body?.className).toContain("min-h-0");
+		expect(body?.className).toContain("flex-1");
+		expect(body?.className).toContain("overflow-y-auto");
+		expect(footer?.className).toContain("shrink-0");
 	});
 });

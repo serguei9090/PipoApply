@@ -1587,6 +1587,106 @@ describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visib
 		expect(nativeField?.filled).toBe(true);
 	});
 
+	test("resolves true question labels for native radios across .field, ARIA radiogroup, label[for], fieldset, and ShadowRoot layouts", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="field">
+						<span class="question-title">Are you authorized to work in the US? *</span>
+						<label><input type="radio" name="work_auth" value="Yes" /> Yes</label>
+						<label><input type="radio" name="work_auth" value="No" /> No</label>
+					</div>
+
+					<div class="field">
+						<div role="radiogroup" aria-label="Will you require visa sponsorship?">
+							<label><input type="radio" name="aria_label_sponsorship" value="Yes" /> Yes</label>
+							<label><input type="radio" name="aria_label_sponsorship" value="No" /> No</label>
+						</div>
+					</div>
+
+					<div class="field">
+						<p id="relocate-heading">Are you willing to relocate?</p>
+						<div role="radiogroup" aria-labelledby="relocate-heading">
+							<label><input type="radio" name="aria_labelledby_relocate" value="Yes" /> Yes</label>
+							<label><input type="radio" name="aria_labelledby_relocate" value="No" /> No</label>
+						</div>
+					</div>
+
+					<div class="field">
+						<input id="for-opt-yes" type="radio" name="for_label_gender" value="Yes" />
+						<label for="for-opt-yes"><span class="option-label">Yes</span></label>
+						<input id="for-opt-no" type="radio" name="for_label_gender" value="No" />
+						<label for="for-opt-no"><span class="option-label">No</span></label>
+						<div class="question-title">Self-identify gender?</div>
+					</div>
+
+					<fieldset>
+						<legend>Have you worked here before?</legend>
+						<label><input type="radio" name="prev_emp" value="Yes" /> Yes</label>
+						<label><input type="radio" name="prev_emp" value="No" /> No</label>
+					</fieldset>
+
+					<div class="field">
+						<label><input type="radio" name="fallback_group_name" value="Yes" /> Yes</label>
+						<label><input type="radio" name="fallback_group_name" value="No" /> No</label>
+					</div>
+
+					<div id="shadow-radio-host"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const shadowHost = doc.getElementById("shadow-radio-host") as HTMLElement;
+		const shadow = shadowHost.attachShadow({ mode: "open" });
+		shadow.innerHTML = `
+			<div class="field">
+				<input id="shadow-opt-yes" type="radio" name="shadow_work_auth" value="Yes" />
+				<label for="shadow-opt-yes">Yes</label>
+				<input id="shadow-opt-no" type="radio" name="shadow_work_auth" value="No" />
+				<label for="shadow-opt-no">No</label>
+				<span class="question-title">Authorized to work remotely?</span>
+			</div>
+		`;
+
+		const summary = distillDom(doc, "https://example.com/apply");
+		const byName = new Map(
+			summary.fields.filter((f) => f.kind === "radio").map((f) => [f.name, f]),
+		);
+
+		const workAuth = byName.get("work_auth");
+		expect(workAuth?.label).toBe("Are you authorized to work in the US? *");
+		expect(workAuth?.normalizedLabel).toBe("are you authorized to work in the us");
+		expect(workAuth?.required).toBe(true);
+		expect(workAuth?.options).toEqual(["Yes", "No"]);
+
+		const ariaLabelSponsorship = byName.get("aria_label_sponsorship");
+		expect(ariaLabelSponsorship?.label).toBe("Will you require visa sponsorship?");
+		expect(ariaLabelSponsorship?.options).toEqual(["Yes", "No"]);
+
+		const ariaLabelledByRelocate = byName.get("aria_labelledby_relocate");
+		expect(ariaLabelledByRelocate?.label).toBe("Are you willing to relocate?");
+		expect(ariaLabelledByRelocate?.options).toEqual(["Yes", "No"]);
+
+		const forLabelGender = byName.get("for_label_gender");
+		expect(forLabelGender?.label).toBe("Self-identify gender?");
+		expect(forLabelGender?.isEeo).toBe(true);
+		expect(forLabelGender?.options).toEqual(["Yes", "No"]);
+
+		const prevEmp = byName.get("prev_emp");
+		expect(prevEmp?.label).toBe("Have you worked here before?");
+		expect(prevEmp?.options).toEqual(["Yes", "No"]);
+
+		const fallbackGroup = byName.get("fallback_group_name");
+		expect(fallbackGroup?.label).toBe("fallback_group_name");
+		expect(fallbackGroup?.options).toEqual(["Yes", "No"]);
+
+		const shadowGroup = byName.get("shadow_work_auth");
+		expect(shadowGroup?.label).toBe("Authorized to work remotely?");
+		expect(shadowGroup?.options).toEqual(["Yes", "No"]);
+	});
+
 	test("enforces ancestor visibility for file inputs while preserving Greenhouse self-hidden file inputs", () => {
 		const ghUrl = "https://boards.greenhouse.io/acmegames/jobs/1234567";
 		const { document: ghDoc } = loadFixture("greenhouse.html", ghUrl);
