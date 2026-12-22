@@ -39,6 +39,7 @@ import {
 	type SaveDictionaryEntryMessage,
 	type ScanFrameMessage,
 	type ScanResultMessage,
+	type SyncTabCategoryOverridesMessage,
 	type SyncTabGateStateMessage,
 	type TestAiConnectionMessage,
 	type UndoDictionaryBatchMessage,
@@ -65,12 +66,14 @@ import {
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
 } from "../core/queue";
-import type {
-	ApplicationHistoryEntry,
-	DictionaryEntry,
-	ExtensionSettings,
-	FrameScanSummary,
-	GateSeverity,
+import {
+	type ApplicationHistoryEntry,
+	type AutofillCategories,
+	DEFAULT_AUTOFILL_CATEGORIES,
+	type DictionaryEntry,
+	type ExtensionSettings,
+	type FrameScanSummary,
+	type GateSeverity,
 } from "../core/schema";
 import { STORAGE_KEYS, blobVault, localStore } from "../core/storage";
 import { rescoreCachedJobs, runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
@@ -86,7 +89,16 @@ import { createBadgeCoordinator } from "./badgeCoordinator";
 export const ELECTED_FRAMES_KEY = "pipoapply_elected_frames";
 export const FRAME_REGISTRY_KEY = "pipoapply_frame_registry";
 export const LAST_KNOWN_TAB_URLS_KEY = "pipoapply_last_known_tab_urls";
+export const TAB_CATEGORY_OVERRIDES_KEY = "pipoapply_tab_category_overrides";
+export const ZERO_CATEGORIES_ACTIVE_NOTICE =
+	"Autofill paused: enable at least one category in the Side Panel or Settings.";
 export { LAST_AUTO_SAVE_UNDO_KEY };
+
+export interface TabCategoryOverrideRecord {
+	canonicalUrl: string;
+	overrides: Partial<AutofillCategories>;
+	updatedAt: number;
+}
 
 export interface LastAutoSaveUndoRecord {
 	undoItems: DictionaryBatchUndoItem[];
@@ -171,6 +183,158 @@ async function syncTabGateStateToChildFrame(
 	} catch {
 		// Ignore if child iframe is unavailable or uninjected.
 	}
+}
+
+const AUTOFILL_CATEGORY_KEYS: ReadonlyArray<keyof AutofillCategories> = [
+	"contactPersonal",
+	"experienceEducation",
+	"documents",
+	"workAuthEeo",
+	"customQa",
+];
+
+function sanitizeCategoryOverrides(
+	raw: Partial<AutofillCategories> | null | undefined,
+): Partial<AutofillCategories> | null {
+	if (!raw || typeof raw !== "object") return null;
+	const cleaned: Partial<AutofillCategories> = {};
+	for (const key of AUTOFILL_CATEGORY_KEYS) {
+		if (typeof raw[key] === "boolean") {
+			cleaned[key] = raw[key];
+		}
+	}
+	return Object.keys(cleaned).length > 0 ? cleaned : null;
+}
+
+async function getTabCategoryOverridesMap(): Promise<Record<string, TabCategoryOverrideRecord>> {
+	if (typeof chrome === "undefined" || !chrome.storage?.session) return {};
+	try {
+		const data = await chrome.storage.session.get(TAB_CATEGORY_OVERRIDES_KEY);
+		const raw = data[TAB_CATEGORY_OVERRIDES_KEY];
+		if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+			return raw as Record<string, TabCategoryOverrideRecord>;
+		}
+	} catch {
+		// Fall back cleanly when chrome.storage.session is unavailable or throws.
+	}
+	return {};
+}
+
+async function getTabCategoryOverrides(
+	tabId: number,
+	currentUrl?: string,
+): Promise<Partial<AutofillCategories> | null> {
+	const map = await getTabCategoryOverridesMap();
+	const record = map[String(tabId)];
+	if (!record || typeof record !== "object") return null;
+	if (currentUrl && record.canonicalUrl) {
+		if (normalizeCanonicalUrl(currentUrl) !== record.canonicalUrl) {
+			return null;
+		}
+	}
+	return sanitizeCategoryOverrides(record.overrides);
+}
+
+async function syncTabCategoryOverridesToFrames(
+	tabId: number,
+	overrides: Partial<AutofillCategories> | null,
+	specificFrameId?: number,
+): Promise<void> {
+	if (typeof chrome === "undefined" || typeof chrome.tabs?.sendMessage !== "function") {
+		return;
+	}
+	const syncMsg: SyncTabCategoryOverridesMessage = {
+		type: "SYNC_TAB_CATEGORY_OVERRIDES",
+		tabId,
+		overrides,
+	};
+	const targetFrameIds =
+		typeof specificFrameId === "number"
+			? [specificFrameId]
+			: Array.from(
+					new Set<number>([
+						...(await getRegisteredFrameIds(tabId)),
+						await getElectedFrameId(tabId),
+						0,
+					]),
+				);
+	await Promise.allSettled(
+		targetFrameIds.map(async (frameId) => {
+			try {
+				await chrome.tabs.sendMessage(tabId, syncMsg, { frameId });
+			} catch {
+				// Ignore if frame is unavailable or uninjected.
+			}
+		}),
+	);
+}
+
+async function setTabCategoryOverrides(
+	tabId: number,
+	url: string,
+	overrides: Partial<AutofillCategories> | null,
+): Promise<Partial<AutofillCategories> | null> {
+	const cleaned = sanitizeCategoryOverrides(overrides);
+	if (typeof chrome !== "undefined" && chrome.storage?.session) {
+		try {
+			const map = await getTabCategoryOverridesMap();
+			const tabKey = String(tabId);
+			if (cleaned) {
+				map[tabKey] = {
+					canonicalUrl: url ? normalizeCanonicalUrl(url) : "",
+					overrides: cleaned,
+					updatedAt: Date.now(),
+				};
+			} else {
+				delete map[tabKey];
+			}
+			await chrome.storage.session.set({ [TAB_CATEGORY_OVERRIDES_KEY]: map });
+		} catch {
+			// Fall back cleanly when chrome.storage.session write fails.
+		}
+	}
+	await syncTabCategoryOverridesToFrames(tabId, cleaned);
+	return cleaned;
+}
+
+async function clearTabCategoryOverrides(
+	tabId: number,
+	options?: { syncFrames?: boolean },
+): Promise<void> {
+	if (typeof chrome !== "undefined" && chrome.storage?.session) {
+		try {
+			const map = await getTabCategoryOverridesMap();
+			const tabKey = String(tabId);
+			if (tabKey in map) {
+				delete map[tabKey];
+				await chrome.storage.session.set({ [TAB_CATEGORY_OVERRIDES_KEY]: map });
+			}
+		} catch {
+			// Ignore session storage write failures on cleanup.
+		}
+	}
+	if (options?.syncFrames !== false) {
+		await syncTabCategoryOverridesToFrames(tabId, null);
+	}
+}
+
+async function resolveEffectiveCategoriesForTab(
+	tabId: number,
+	currentUrl?: string,
+): Promise<AutofillCategories> {
+	const [settings, overrides] = await Promise.all([
+		localStore.getSettings(),
+		getTabCategoryOverrides(tabId, currentUrl),
+	]);
+	return {
+		...DEFAULT_AUTOFILL_CATEGORIES,
+		...settings.autofillCategories,
+		...(overrides ?? {}),
+	};
+}
+
+function hasAnyActiveCategory(categories: AutofillCategories): boolean {
+	return AUTOFILL_CATEGORY_KEYS.some((key) => categories[key]);
 }
 
 export async function hydrateStartupBadge(): Promise<void> {
@@ -469,11 +633,21 @@ export async function handleTabUpdatedEvent(
 ): Promise<void> {
 	if (changeInfo.status === "loading") {
 		const nextUrl = changeInfo.url ?? tab?.url;
+		const prevBaseUrl = await getLastKnownTabUrl(tabId);
 		if (typeof nextUrl === "string" && nextUrl) {
 			await setLastKnownTabUrl(tabId, nextUrl);
 		}
 		await clearTabFrameState(tabId);
 		await updateTabAttentionBadge(tabId, 0);
+		const nextBaseUrl = typeof nextUrl === "string" && nextUrl ? stripUrlHash(nextUrl) : undefined;
+		const isSameCanonicalUrl = Boolean(
+			prevBaseUrl &&
+				nextBaseUrl &&
+				normalizeCanonicalUrl(prevBaseUrl) === normalizeCanonicalUrl(nextBaseUrl),
+		);
+		if (!isSameCanonicalUrl) {
+			await clearTabCategoryOverrides(tabId, { syncFrames: true });
+		}
 	} else if (typeof changeInfo.url === "string") {
 		const nextBaseUrl = stripUrlHash(changeInfo.url);
 		let prevBaseUrl = await getLastKnownTabUrl(tabId);
@@ -490,6 +664,7 @@ export async function handleTabUpdatedEvent(
 			const frameIdsToNotify = await getRegisteredFrameIds(tabId);
 			await clearTabFrameState(tabId);
 			await updateTabAttentionBadge(tabId, 0);
+			await clearTabCategoryOverrides(tabId, { syncFrames: true });
 			await notifyTabRouteChanged(tabId, nextBaseUrl, frameIdsToNotify);
 		}
 	}
@@ -504,6 +679,7 @@ export async function handleTabUpdatedEvent(
 
 export async function handleTabRemovedEvent(tabId: number): Promise<void> {
 	await removeLastKnownTabUrl(tabId);
+	await clearTabCategoryOverrides(tabId, { syncFrames: false });
 	await badgeCoordinator.clearTab(tabId);
 	await queueOrchestrator.handleTabRemoved(tabId);
 	await clearTabFrameState(tabId);
@@ -1559,11 +1735,20 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		return blockedBeforeFill;
 	}
 
+	const effectiveUrl =
+		tab?.url ?? electedMap[String(tabId)]?.url ?? (await getLastKnownTabUrl(tabId));
+	const effectiveCategories = await resolveEffectiveCategoriesForTab(tabId, effectiveUrl);
+	if (!hasAnyActiveCategory(effectiveCategories)) {
+		await notifyFillCommandError(ZERO_CATEGORIES_ACTIVE_NOTICE, targetTab);
+		return { ok: false, blocked: true, notice: ZERO_CATEGORIES_ACTIVE_NOTICE };
+	}
+
 	const fillMessage: FillFrameMessage = {
 		type: "FILL_FRAME",
 		tabId,
 		variantId: profile.activeVariantId ?? null,
 		overwriteExisting: false,
+		enabledCategories: effectiveCategories,
 	};
 
 	const surfaceResponseError = async (response: unknown): Promise<string | null> => {
@@ -1841,6 +2026,45 @@ export function handleBackgroundMessage(
 					sendResponse(await handleAggregatorRescore(Boolean(message.force)));
 					break;
 				}
+				case "GET_TAB_CATEGORY_OVERRIDES": {
+					const targetTabId = isFromContentScript
+						? (sender.tab?.id ?? message.tabId)
+						: message.tabId;
+					const currentUrl =
+						message.url ?? sender.tab?.url ?? (await getLastKnownTabUrl(targetTabId));
+					const overrides = await getTabCategoryOverrides(targetTabId, currentUrl);
+					sendResponse({ ok: true, overrides });
+					break;
+				}
+				case "SET_TAB_CATEGORY_OVERRIDES": {
+					if (isFromContentScript) {
+						sendResponse({
+							ok: false,
+							error: "SET_TAB_CATEGORY_OVERRIDES from content script is not supported.",
+						});
+						break;
+					}
+					let resolvedUrl = message.url ?? (await getLastKnownTabUrl(message.tabId)) ?? "";
+					if (
+						!resolvedUrl &&
+						typeof chrome !== "undefined" &&
+						typeof chrome.tabs?.get === "function"
+					) {
+						try {
+							const tabInfo = await chrome.tabs.get(message.tabId);
+							resolvedUrl = tabInfo?.url ?? "";
+						} catch {
+							// Ignore if tab lookup fails.
+						}
+					}
+					const overrides = await setTabCategoryOverrides(
+						message.tabId,
+						resolvedUrl,
+						message.overrides,
+					);
+					sendResponse({ ok: true, overrides });
+					break;
+				}
 				case "SCAN_RESULT": {
 					const targetTabId = sender.tab?.id ?? message.tabId;
 					const resolvedFrameId =
@@ -1930,6 +2154,13 @@ export function handleBackgroundMessage(
 							},
 							targetTabId,
 						);
+						const activeOverrides = await getTabCategoryOverrides(
+							targetTabId,
+							sender.tab?.url ?? message.summary.url,
+						);
+						if (activeOverrides) {
+							await syncTabCategoryOverridesToFrames(targetTabId, activeOverrides, resolvedFrameId);
+						}
 					}
 					sendResponse({
 						ok: true,
