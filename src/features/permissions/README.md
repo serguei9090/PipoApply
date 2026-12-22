@@ -8,6 +8,7 @@ Domain feature module for viewing built-in ATS host permissions and non-revocabl
 
 ## Invariants
 - Built-in ATS portals and manifest-required AI origins (`REQUIRED_AI_ORIGINS`) are read-only and cannot be revoked from this view.
+- Revoking a custom granted origin requires confirmation through `ConfirmDialog` (naming the exact origin) before calling `chrome.permissions.remove`.
 - After revoking a custom origin, its dynamic content script is unregistered via `UNREGISTER_CUSTOM_ORIGIN_SCRIPT` (falling back to `unregisterCustomOriginScript`).
 - Gracefully handles environments where `chrome.permissions` is undefined.
 

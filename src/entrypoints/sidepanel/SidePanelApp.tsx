@@ -176,7 +176,10 @@ export function isEmptyProfile(profile: CandidateProfile | null): boolean {
 	);
 }
 
-export function buildFillCompleteToast(message: FillCompleteMessage): {
+export function buildFillCompleteToast(
+	message: FillCompleteMessage,
+	options?: { activeCategoryCount?: number },
+): {
 	message: string;
 	variant: ToastVariant;
 	shouldReloadStores: boolean;
@@ -255,7 +258,9 @@ export function buildFillCompleteToast(message: FillCompleteMessage): {
 		const summaryText = isZeroFill
 			? issues.length > 0
 				? `No fields filled — ${issues.join("; ")}.`
-				: `No fields matched (0 of ${message.totalCount}). Update your Profile or Dictionary in the Dashboard and try again.`
+				: options?.activeCategoryCount === 0
+					? "No fields filled because all autofill categories are turned off. Enable at least one category and try again."
+					: `No fields matched (0 of ${message.totalCount}). Update your Profile or Dictionary in the Dashboard and try again.`
 			: `Filled ${message.filledCount} of ${message.totalCount} fields — ${issues.join("; ")}.`;
 
 		return {
@@ -323,6 +328,8 @@ export function SidePanelApp() {
 	const activeCanonicalUrlRef = useRef<string>("");
 	const scanRequestIdRef = useRef(0);
 	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
+	const categoryOverridesRef = useRef<Partial<AutofillCategories> | null>(null);
+	const activeCategoryCountRef = useRef<number>(SIDE_PANEL_CATEGORY_ITEMS.length);
 	const { showToast } = useToast();
 	const [activeTab, setActiveTab] = useState<"autofill" | "profile">("autofill");
 
@@ -418,7 +425,9 @@ export function SidePanelApp() {
 					),
 				);
 			}
-			const nextToast = buildFillCompleteToast(message);
+			const nextToast = buildFillCompleteToast(message, {
+				activeCategoryCount: activeCategoryCountRef.current,
+			});
 			showToast({ message: nextToast.message, variant: nextToast.variant });
 			if (nextToast.shouldReloadStores) {
 				void loadStores();
@@ -454,6 +463,7 @@ export function SidePanelApp() {
 				setFilling(false);
 				setCanUndo(false);
 				setUndoableFieldCount(0);
+				categoryOverridesRef.current = null;
 				setCategoryOverrides(null);
 				updateScan(null);
 				setMissingFields([]);
@@ -467,6 +477,27 @@ export function SidePanelApp() {
 				updateScan(null);
 				setMissingFields([]);
 				return;
+			}
+
+			if (tabContextChanged && typeof chrome.runtime?.sendMessage === "function") {
+				try {
+					const overrideRes = (await chrome.runtime.sendMessage({
+						type: "GET_TAB_CATEGORY_OVERRIDES",
+						tabId: activeId,
+						url: activeUrl,
+					})) as { ok?: boolean; overrides?: Partial<AutofillCategories> | null } | undefined;
+					if (isStale()) return;
+					if (overrideRes && typeof overrideRes === "object" && "overrides" in overrideRes) {
+						const hydrated =
+							overrideRes.overrides && Object.keys(overrideRes.overrides).length > 0
+								? overrideRes.overrides
+								: null;
+						categoryOverridesRef.current = hydrated;
+						setCategoryOverrides(hydrated);
+					}
+				} catch {
+					// Fall back cleanly to saved defaults if session overrides cannot be hydrated.
+				}
 			}
 
 			const originPattern = getOriginPattern(activeUrl);
@@ -765,6 +796,8 @@ export function SidePanelApp() {
 		() => SIDE_PANEL_CATEGORY_ITEMS.filter((item) => effectiveCategories[item.key]).length,
 		[effectiveCategories],
 	);
+	activeCategoryCountRef.current = activeCategoryCount;
+	const hasNoActiveCategories = activeCategoryCount === 0;
 	const hasCategoryOverrides = useMemo(
 		() =>
 			SIDE_PANEL_CATEGORY_ITEMS.some(
@@ -773,20 +806,61 @@ export function SidePanelApp() {
 		[effectiveCategories, savedCategories],
 	);
 
-	const handleToggleCategory = (key: AutofillCategoryKey) => {
-		setCategoryOverrides((prev) => {
-			const currentValue = prev?.[key] ?? savedCategories[key];
-			const nextValue = !currentValue;
-			const next: Partial<AutofillCategories> = { ...(prev ?? {}), [key]: nextValue };
-			if (nextValue === savedCategories[key]) {
-				delete next[key];
+	const syncCategoryOverridesToBackground = useCallback(
+		(nextOverrides: Partial<AutofillCategories> | null) => {
+			const currentTabId = activeTabIdRef.current;
+			if (
+				typeof currentTabId !== "number" ||
+				typeof chrome === "undefined" ||
+				typeof chrome.runtime?.sendMessage !== "function"
+			) {
+				return;
 			}
-			return Object.keys(next).length > 0 ? next : null;
-		});
+			void chrome.runtime
+				.sendMessage({
+					type: "SET_TAB_CATEGORY_OVERRIDES",
+					tabId: currentTabId,
+					url: tabUrl || undefined,
+					overrides: nextOverrides,
+				})
+				.catch(() => {
+					// Ignore if background worker or session storage is unavailable.
+				});
+		},
+		[tabUrl],
+	);
+
+	const handleToggleCategory = (key: AutofillCategoryKey) => {
+		const prev = categoryOverridesRef.current;
+		const currentValue = prev?.[key] ?? savedCategories[key];
+		const nextValue = !currentValue;
+		const next: Partial<AutofillCategories> = { ...(prev ?? {}), [key]: nextValue };
+		if (nextValue === savedCategories[key]) {
+			delete next[key];
+		}
+		const resolved = Object.keys(next).length > 0 ? next : null;
+		categoryOverridesRef.current = resolved;
+		setCategoryOverrides(resolved);
+		syncCategoryOverridesToBackground(resolved);
 	};
 
 	const handleResetCategories = () => {
+		categoryOverridesRef.current = null;
 		setCategoryOverrides(null);
+		syncCategoryOverridesToBackground(null);
+	};
+
+	const handleEnableAllCategoriesForTab = () => {
+		const next: Partial<AutofillCategories> = {};
+		for (const item of SIDE_PANEL_CATEGORY_ITEMS) {
+			if (!savedCategories[item.key]) {
+				next[item.key] = true;
+			}
+		}
+		const resolved = Object.keys(next).length > 0 ? next : null;
+		categoryOverridesRef.current = resolved;
+		setCategoryOverrides(resolved);
+		syncCategoryOverridesToBackground(resolved);
 	};
 
 	const handleToggleTheme = async () => {
@@ -880,6 +954,13 @@ export function SidePanelApp() {
 			showToast({
 				message: readiness.profileBlockedReason ?? PROFILE_INCOMPLETE_NOTICE,
 				variant: "info",
+			});
+			return;
+		}
+		if (activeCategoryCount === 0) {
+			showToast({
+				message: "Enable at least one autofill category before filling.",
+				variant: "warning",
 			});
 			return;
 		}
@@ -1934,8 +2015,20 @@ export function SidePanelApp() {
 									<span className="text-xs font-semibold text-ink shrink-0">
 										Autofill Categories
 									</span>
-									<span className="inline-flex items-center rounded-[var(--radius-full)] border border-border bg-subtle/60 px-2 py-0.5 text-[11px] font-medium text-ink-secondary truncate">
-										{activeCategoryCount} of {SIDE_PANEL_CATEGORY_ITEMS.length} categories active
+									<span
+										className={`inline-flex items-center rounded-[var(--radius-full)] border px-2 py-0.5 text-[11px] font-medium truncate ${
+											hasNoActiveCategories
+												? "border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
+												: hasCategoryOverrides
+													? "border-brand/30 bg-brand-soft text-brand"
+													: "border-border bg-subtle/60 text-ink-secondary"
+										}`}
+									>
+										{hasNoActiveCategories
+											? `0 of ${SIDE_PANEL_CATEGORY_ITEMS.length} active`
+											: hasCategoryOverrides
+												? `${activeCategoryCount} of ${SIDE_PANEL_CATEGORY_ITEMS.length} active · Custom`
+												: `${activeCategoryCount} of ${SIDE_PANEL_CATEGORY_ITEMS.length} active`}
 									</span>
 								</div>
 								{categoriesExpanded ? (
@@ -1946,8 +2039,15 @@ export function SidePanelApp() {
 							</button>
 							{categoriesExpanded ? (
 								<div className="border-t border-border divide-y divide-border/70">
+									<div className="bg-subtle/50 px-3 py-1.5">
+										<p className="text-[11px] text-ink-secondary">
+											Tab overrides apply to Fill Page, Alt+Shift+F, and overlay.
+										</p>
+									</div>
 									{SIDE_PANEL_CATEGORY_ITEMS.map((item) => {
 										const enabled = effectiveCategories[item.key];
+										const switchId = `sidepanel-category-${item.key}`;
+										const descriptionId = item.subtext ? `${switchId}-description` : undefined;
 										return (
 											<div
 												key={item.key}
@@ -1957,7 +2057,10 @@ export function SidePanelApp() {
 														: "bg-subtle/60 hover:bg-subtle/80"
 												}`}
 											>
-												<div className="min-w-0 pr-1">
+												<label
+													htmlFor={switchId}
+													className="min-w-0 flex-1 pr-1 cursor-pointer select-none"
+												>
 													<span
 														className={`block text-xs font-medium truncate ${
 															enabled ? "text-ink" : "text-ink-muted"
@@ -1966,16 +2069,21 @@ export function SidePanelApp() {
 														{item.label}
 													</span>
 													{item.subtext ? (
-														<span className="block text-[11px] text-ink-muted truncate">
+														<span
+															id={descriptionId}
+															className="block text-[11px] text-ink-muted truncate"
+														>
 															{item.subtext}
 														</span>
 													) : null}
-												</div>
+												</label>
 												<button
+													id={switchId}
 													type="button"
 													role="switch"
 													aria-checked={enabled}
 													aria-label={item.label}
+													aria-describedby={descriptionId}
 													onClick={() => handleToggleCategory(item.key)}
 													className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-[var(--radius-full)] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
 														enabled ? "bg-brand" : "bg-border-strong"
@@ -1995,7 +2103,7 @@ export function SidePanelApp() {
 											type="button"
 											onClick={handleResetCategories}
 											disabled={!hasCategoryOverrides}
-											className="text-[11px] font-medium text-ink-secondary hover:text-ink disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+											className="text-[11px] font-medium text-brand hover:text-brand-hover disabled:text-ink-secondary disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
 										>
 											Reset to defaults
 										</button>
@@ -2052,7 +2160,8 @@ export function SidePanelApp() {
 											!tabId ||
 											emptyProfile ||
 											!canFillProfile ||
-											isBlockedByGate
+											isBlockedByGate ||
+											hasNoActiveCategories
 										}
 										leftIcon={
 											isBlockedByGate ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />
@@ -2061,6 +2170,22 @@ export function SidePanelApp() {
 									>
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
+									{hasNoActiveCategories ? (
+										<output className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-2.5 py-2 text-[11px] text-[var(--color-warning)]">
+											<span>At least one category is required to fill this page.</span>
+											<button
+												type="button"
+												onClick={
+													hasCategoryOverrides
+														? handleResetCategories
+														: handleEnableAllCategoriesForTab
+												}
+												className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+											>
+												{hasCategoryOverrides ? "Reset to defaults" : "Enable all"}
+											</button>
+										</output>
+									) : null}
 									<p className="text-center text-[11px] text-ink-muted">
 										Shortcut:{" "}
 										<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">

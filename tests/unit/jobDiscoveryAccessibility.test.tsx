@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
@@ -15,7 +15,11 @@ import {
 } from "../../src/core/schema";
 import { STORAGE_KEYS, localStore } from "../../src/core/storage";
 import { CountrySelect } from "../../src/features/aggregator/components/CountrySelect";
-import { JobDiscoveryView } from "../../src/features/aggregator/components/JobDiscoveryView";
+import {
+	JOB_DISCOVERY_PAGE_SIZE,
+	JobDiscoveryView,
+} from "../../src/features/aggregator/components/JobDiscoveryView";
+import * as historyDedup from "../../src/features/history/utils/historyDedup";
 
 async function flushMicrotasks() {
 	await act(async () => {
@@ -906,21 +910,41 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			expect(updatedConfig.activeSearchId).toBe("s1");
 			expect(container.textContent).toContain("Preset: Staff Data Analyst - US");
 
-			// 5. Split Refresh Jobs button shows cache guidance popover and 0-fetched refresh shows info toast
+			// 5. Split Refresh Jobs button shows cache guidance popover without aria-haspopup="true" and 0-fetched refresh shows info toast
 			const refreshOptionsBtn = container.querySelector<HTMLButtonElement>(
 				'button[aria-label="Refresh options"]',
 			);
 			expect(refreshOptionsBtn).not.toBeNull();
 			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("false");
+			expect(refreshOptionsBtn?.getAttribute("aria-haspopup")).toBeNull();
 			await act(async () => {
 				refreshOptionsBtn?.click();
 			});
 			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("true");
-			const popover = document.getElementById(
-				refreshOptionsBtn?.getAttribute("aria-controls") ?? "",
-			);
+			const popoverId = refreshOptionsBtn?.getAttribute("aria-controls") ?? "";
+			const popover = document.getElementById(popoverId);
 			expect(popover?.textContent).toContain("6-hour cache");
 			expect(popover?.textContent).toContain("12-hour cooldown");
+
+			// Escape closes the Popover and restores focus to Refresh options trigger
+			const forceRefreshBtn = Array.from(
+				popover?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Force Refresh");
+			forceRefreshBtn?.focus();
+			await act(async () => {
+				document.dispatchEvent(
+					new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+				);
+			});
+			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("false");
+			expect(document.getElementById(popoverId)).toBeNull();
+			expect(document.activeElement).toBe(refreshOptionsBtn ?? null);
+
+			// Reopen popover, then clicking outside (Refresh Jobs) closes it
+			await act(async () => {
+				refreshOptionsBtn?.click();
+			});
+			expect(refreshOptionsBtn?.getAttribute("aria-expanded")).toBe("true");
 
 			// Trigger Refresh Jobs (returns fetchedSources: 0, skippedSources: 2) -> info toast
 			const refreshJobsBtn = Array.from(
@@ -2199,9 +2223,187 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			});
 			expect(container.querySelector("dialog")).toBeNull();
 			expect(document.activeElement).toBe(secondRowBtn ?? null);
+
+			// Re-open and dismiss the job from inside the mobile drawer -> closes drawer and moves focus cleanly to remaining job row button
+			await act(async () => {
+				secondRowBtn?.click();
+			});
+			expect(showModalCalls).toBe(4);
+			const reopenedForDismiss = container.querySelector<HTMLDialogElement>("dialog");
+			const dismissInDrawer = reopenedForDismiss?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss Senior Frontend Engineer"]',
+			);
+			expect(dismissInDrawer).not.toBeNull();
+			await act(async () => {
+				dismissInDrawer?.click();
+			});
+			await flushMicrotasks();
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(document.activeElement).not.toBe(document.body);
+			expect(document.activeElement?.tagName).toBe("BUTTON");
+			expect(document.activeElement?.textContent).toBe("Staff Frontend Architect");
 		} finally {
 			dialogProto.showModal = originalShowModal;
 			dialogProto.close = originalClose;
+		}
+	});
+
+	it("paginates cached jobs, resets visible count on filter or profile changes, preserves page-boundary dismissal focus, and avoids URL reparsing after initial index build", async () => {
+		const totalJobs = JOB_DISCOVERY_PAGE_SIZE * 2 + 15; // 95 jobs
+		const jobs = Array.from({ length: totalJobs }, (_, index) =>
+			makeJob({
+				jobKey: `page-job-${index + 1}`,
+				title: `Engineer Role ${index + 1}`,
+				company: index % 2 === 0 ? "Acme Corp" : "Orbit Labs",
+				location: "Remote - US",
+				remote: index < totalJobs - 5,
+				url: `https://boards.greenhouse.io/acme/jobs/${index + 1}?utm_source=board&team=core`,
+				matchScore: 95 - Math.floor(index / 2),
+			}),
+		);
+
+		const config = AggregatorConfigSchema.parse({
+			...DEFAULT_AGGREGATOR_CONFIG,
+			savedSearches: [
+				{
+					id: "s-acme",
+					name: "Acme Roles",
+					keywords: ["acme"],
+					location: "",
+					remoteOnly: false,
+					excludedTerms: [],
+					minMatchScore: 0,
+				},
+			],
+			activeSearchId: null,
+		});
+		const cache = AggregatorCacheSchema.parse({
+			jobs,
+			sourceMeta: {},
+			updatedAt: "2026-12-17T00:00:00Z",
+		});
+
+		await localStore.setAggregatorConfig(config);
+		await localStore.setAggregatorCache(cache);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		// Initial render mounts only one page of job cards (40) instead of all 95
+		expect(container.querySelectorAll("h3 button").length).toBe(JOB_DISCOVERY_PAGE_SIZE);
+		const initialStatus = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
+			el.textContent?.includes(`Showing ${JOB_DISCOVERY_PAGE_SIZE} of ${totalJobs} matching`),
+		);
+		expect(initialStatus).toBeDefined();
+		expect(initialStatus?.textContent).toContain(
+			`Showing ${JOB_DISCOVERY_PAGE_SIZE} of ${totalJobs} matching (${totalJobs} cached jobs)`,
+		);
+
+		const findShowMoreButton = () =>
+			Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((btn) =>
+				btn.textContent?.includes("Show more"),
+			);
+		expect(findShowMoreButton()).toBeDefined();
+
+		// Dismissing the 40th card (page boundary) focuses the 41st card heading which slides into view
+		const boundaryRowBtn =
+			container.querySelectorAll<HTMLButtonElement>("h3 button")[JOB_DISCOVERY_PAGE_SIZE - 1];
+		expect(boundaryRowBtn?.textContent).toBe(`Engineer Role ${JOB_DISCOVERY_PAGE_SIZE}`);
+		await act(async () => {
+			boundaryRowBtn?.click();
+		});
+		const dismissBoundaryBtn = container.querySelector<HTMLButtonElement>(
+			`button[aria-label="Dismiss Engineer Role ${JOB_DISCOVERY_PAGE_SIZE}"]`,
+		);
+		expect(dismissBoundaryBtn).not.toBeNull();
+		await act(async () => {
+			dismissBoundaryBtn?.click();
+		});
+		await flushMicrotasks();
+		expect(document.activeElement?.textContent).toBe(
+			`Engineer Role ${JOB_DISCOVERY_PAGE_SIZE + 1}`,
+		);
+		expect(container.querySelectorAll("h3 button").length).toBe(JOB_DISCOVERY_PAGE_SIZE);
+
+		// Spy on normalizeCanonicalUrl after initial cache index build
+		const normalizeSpy = spyOn(historyDedup, "normalizeCanonicalUrl");
+		try {
+			// Clicking Show more reveals the next page (80) and then all remaining (94)
+			await act(async () => {
+				findShowMoreButton()?.click();
+			});
+			expect(container.querySelectorAll("h3 button").length).toBe(JOB_DISCOVERY_PAGE_SIZE * 2);
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+
+			await act(async () => {
+				findShowMoreButton()?.click();
+			});
+			expect(container.querySelectorAll("h3 button").length).toBe(totalJobs - 1);
+			expect(findShowMoreButton()).toBeUndefined();
+			const allVisibleStatus = Array.from(container.querySelectorAll('[role="status"]')).find(
+				(el) =>
+					el.textContent?.includes(`Showing ${totalJobs - 1} of ${totalJobs - 1} cached jobs`),
+			);
+			expect(allVisibleStatus).toBeDefined();
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+
+			// Typing into search input resets pagination back to page 1 and performs 0 URL parses
+			const filterInput = container.querySelector<HTMLInputElement>(
+				'input[placeholder="Filter titles, companies, skills..."]',
+			);
+			expect(filterInput).not.toBeNull();
+			await act(async () => {
+				setNativeInputValue(filterInput as HTMLInputElement, "Engineer");
+			});
+			expect(container.querySelectorAll("h3 button").length).toBe(JOB_DISCOVERY_PAGE_SIZE);
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+
+			// Expand again, then toggle Remote switch -> resets back to page 1 with 0 URL parses
+			await act(async () => {
+				findShowMoreButton()?.click();
+			});
+			expect(container.querySelectorAll("h3 button").length).toBe(JOB_DISCOVERY_PAGE_SIZE * 2);
+
+			const remoteSwitch = Array.from(
+				container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+			).find((btn) => btn.parentElement?.textContent?.trim() === "Remote");
+			expect(remoteSwitch).toBeDefined();
+			await act(async () => {
+				remoteSwitch?.click();
+			});
+			expect(container.querySelectorAll("h3 button").length).toBe(JOB_DISCOVERY_PAGE_SIZE);
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+
+			// Expand again, then switch saved search profile -> resets back to page 1 with 0 URL parses
+			await act(async () => {
+				findShowMoreButton()?.click();
+			});
+			expect(container.querySelectorAll("h3 button").length).toBe(JOB_DISCOVERY_PAGE_SIZE * 2);
+
+			const savedSearchPill = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+			).find((btn) => btn.textContent?.trim() === "Acme Roles");
+			expect(savedSearchPill).toBeDefined();
+			await act(async () => {
+				savedSearchPill?.click();
+			});
+			await flushMicrotasks();
+			expect(container.querySelectorAll("h3 button").length).toBe(JOB_DISCOVERY_PAGE_SIZE);
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+
+			// Selecting rows and toggling checkboxes also perform 0 URL parses
+			const firstCheckbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
+			const secondRowButton = container.querySelectorAll<HTMLButtonElement>("h3 button")[1];
+			await act(async () => {
+				firstCheckbox?.click();
+				secondRowButton?.click();
+			});
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+		} finally {
+			normalizeSpy.mockRestore();
 		}
 	});
 });

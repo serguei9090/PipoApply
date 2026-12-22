@@ -768,6 +768,12 @@ export interface ClearScopedAttachmentChipOptions {
 	skipIfMatchesFileName?: string;
 }
 
+export interface HasScopedAttachmentChipOptions {
+	targetSectionRe: RegExp;
+	otherSectionRe?: RegExp;
+	fileName: string;
+}
+
 const ATTACHMENT_FILENAME_RE = /\.(pdf|docx?|txt|rtf)$/i;
 const EXCLUDED_ATTACHMENT_BUTTON_RE = /attach|upload|google drive|dropbox|enter manually|choose/i;
 const REMOVE_ATTACHMENT_INDICATOR_RE = /remove|delete|clear|close/i;
@@ -796,6 +802,52 @@ function isExplicitAttachmentRemoveButton(btn: Element): boolean {
 		REMOVE_ATTACHMENT_INDICATOR_RE.test(testId) ||
 		REMOVE_ATTACHMENT_INDICATOR_RE.test(className)
 	);
+}
+
+/**
+ * Checks whether an attached filename chip matching `fileName` exists inside the
+ * target section (and outside `otherSectionRe`), traversing open Shadow DOM roots.
+ */
+export function hasScopedAttachmentChip(
+	root: ParentNode,
+	options: HasScopedAttachmentChipOptions,
+): boolean {
+	const { targetSectionRe, otherSectionRe, fileName } = options;
+	const targetName = fileName.trim().toLowerCase();
+	if (!targetName) {
+		return false;
+	}
+
+	const candidates = queryDeepSelectorAll<HTMLElement>(root, "span, p, div, a, li");
+
+	for (const node of candidates) {
+		if (node.children.length > 2) continue;
+		const dataFileName = node.getAttribute("data-filename")?.trim() ?? "";
+		const ownText = (node.textContent ?? "").trim();
+		const chipText =
+			dataFileName && ATTACHMENT_FILENAME_RE.test(dataFileName) ? dataFileName : ownText;
+		if (!chipText || chipText.length > 140) continue;
+		if (!ATTACHMENT_FILENAME_RE.test(chipText)) continue;
+		if (!chipText.toLowerCase().includes(targetName)) continue;
+
+		let ancestor: Element | null = getParentOrHost(node);
+		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
+			const tag = ancestor.tagName?.toLowerCase();
+			if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
+				break;
+			}
+			const ctxText = (ancestor.textContent ?? "").toLowerCase();
+			if (otherSectionRe?.test(ctxText)) {
+				break;
+			}
+			if (targetSectionRe.test(ctxText)) {
+				return true;
+			}
+			ancestor = getParentOrHost(ancestor);
+		}
+	}
+
+	return false;
 }
 
 /**
