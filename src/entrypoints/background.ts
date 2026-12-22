@@ -389,35 +389,75 @@ async function getElectedFramesMap(): Promise<Record<string, ElectedFrameRecord>
 	return {};
 }
 
+type ElectedFrameRecordBase = Pick<
+	ElectedFrameRecord,
+	"frameId" | "url" | "company" | "role" | "jobKey" | "atsPlatform"
+> &
+	Partial<ElectedFrameRecord>;
+
+interface PersistElectedFrameGateStateParams {
+	tabId: number;
+	electedMap: Record<string, ElectedFrameRecord>;
+	record: ElectedFrameRecordBase;
+	topFrameGate: GateState;
+	frameGate?: GateState;
+	syncChildFrame?: boolean;
+}
+
+async function persistElectedFrameGateState({
+	tabId,
+	electedMap,
+	record,
+	topFrameGate,
+	frameGate,
+	syncChildFrame = false,
+}: PersistElectedFrameGateStateParams): Promise<void> {
+	const effectiveFrameGate = frameGate ?? record.frameGate ?? EMPTY_GATE_STATE;
+	const mergedGate =
+		record.frameId === 0 ? topFrameGate : mergeGateStates(effectiveFrameGate, topFrameGate);
+	electedMap[String(tabId)] = {
+		...record,
+		hasCaptcha: mergedGate.hasCaptcha,
+		hasLoginWall: mergedGate.hasLoginWall,
+		gateSeverity: mergedGate.gateSeverity,
+		gateReasons: mergedGate.gateReasons,
+		topFrameGate,
+		...(frameGate !== undefined ? { frameGate } : {}),
+		updatedAt: Date.now(),
+	};
+	if (chrome.storage?.session) {
+		await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: electedMap });
+	}
+	if (syncChildFrame && record.frameId !== 0) {
+		await syncTabGateStateToChildFrame(tabId, record.frameId, topFrameGate);
+	}
+}
+
 async function setElectedFrame(
 	tabId: number,
 	summary: FrameScanSummary,
 	gateContext?: { topFrameGate?: GateState; frameGate?: GateState },
 ): Promise<void> {
 	if (!chrome.storage?.session) return;
-	const map = await getElectedFramesMap();
+	const electedMap = await getElectedFramesMap();
 	const summaryGate = extractGateState(summary);
 	const topFrameGate =
 		gateContext?.topFrameGate ?? (summary.frameId === 0 ? summaryGate : EMPTY_GATE_STATE);
 	const frameGate = gateContext?.frameGate ?? summaryGate;
-	const mergedGate =
-		summary.frameId === 0 ? topFrameGate : mergeGateStates(frameGate, topFrameGate);
-	map[String(tabId)] = {
-		frameId: summary.frameId,
-		url: summary.url,
-		company: summary.company,
-		role: summary.role,
-		jobKey: summary.jobKey,
-		atsPlatform: summary.atsPlatform,
-		hasCaptcha: mergedGate.hasCaptcha,
-		hasLoginWall: mergedGate.hasLoginWall,
-		gateSeverity: mergedGate.gateSeverity,
-		gateReasons: mergedGate.gateReasons,
+	await persistElectedFrameGateState({
+		tabId,
+		electedMap,
+		record: {
+			frameId: summary.frameId,
+			url: summary.url,
+			company: summary.company,
+			role: summary.role,
+			jobKey: summary.jobKey,
+			atsPlatform: summary.atsPlatform,
+		},
 		topFrameGate,
 		frameGate,
-		updatedAt: Date.now(),
-	};
-	await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: map });
+	});
 }
 
 async function getFrameRegistryMap(): Promise<
@@ -2084,45 +2124,25 @@ export function handleBackgroundMessage(
 
 						if (isTopFrameWithChildElected) {
 							const nextTopFrameGate = extractGateState(message.summary);
-							const existingFrameGate = elected.frameGate ?? EMPTY_GATE_STATE;
-							const mergedGate = mergeGateStates(existingFrameGate, nextTopFrameGate);
-							electedMap[String(targetTabId)] = {
-								...elected,
-								hasCaptcha: mergedGate.hasCaptcha,
-								hasLoginWall: mergedGate.hasLoginWall,
-								gateSeverity: mergedGate.gateSeverity,
-								gateReasons: mergedGate.gateReasons,
+							await persistElectedFrameGateState({
+								tabId: targetTabId,
+								electedMap,
+								record: elected,
 								topFrameGate: nextTopFrameGate,
-								updatedAt: Date.now(),
-							};
-							if (chrome.storage?.session) {
-								await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: electedMap });
-							}
-							await syncTabGateStateToChildFrame(targetTabId, elected.frameId, nextTopFrameGate);
+								syncChildFrame: true,
+							});
 						} else if (isElectedFrame) {
 							const nextFrameGate = extractGateState(message.summary);
 							const nextTopFrameGate =
 								resolvedFrameId === 0 ? nextFrameGate : (elected.topFrameGate ?? EMPTY_GATE_STATE);
-							const mergedGate =
-								resolvedFrameId === 0
-									? nextTopFrameGate
-									: mergeGateStates(nextFrameGate, nextTopFrameGate);
-							electedMap[String(targetTabId)] = {
-								...elected,
-								hasCaptcha: mergedGate.hasCaptcha,
-								hasLoginWall: mergedGate.hasLoginWall,
-								gateSeverity: mergedGate.gateSeverity,
-								gateReasons: mergedGate.gateReasons,
+							await persistElectedFrameGateState({
+								tabId: targetTabId,
+								electedMap,
+								record: elected,
 								topFrameGate: nextTopFrameGate,
 								frameGate: nextFrameGate,
-								updatedAt: Date.now(),
-							};
-							if (chrome.storage?.session) {
-								await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: electedMap });
-							}
-							if (elected.frameId !== 0) {
-								await syncTabGateStateToChildFrame(targetTabId, elected.frameId, nextTopFrameGate);
-							}
+								syncChildFrame: true,
+							});
 							await updateTabAttentionBadge(
 								targetTabId,
 								getAttentionSummary(message.summary.fields).attentionCount,

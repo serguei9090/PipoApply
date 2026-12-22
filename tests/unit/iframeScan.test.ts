@@ -683,4 +683,197 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 			(globalThis as { chrome?: unknown }).chrome = prevChrome;
 		}
 	});
+
+	test("background updates top-frame elected gate state without syncing child frames and preserves undefined frameGate fallback", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		const sentTabMessages: Array<{
+			tabId: number;
+			msg: Record<string, unknown>;
+			opts?: { frameId?: number };
+		}> = [];
+		const badgeUpdates: Array<{ tabId?: number; text: string }> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async (details: { tabId?: number; text: string }) => {
+					badgeUpdates.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {
+				sendMessage: async (
+					tabId: number,
+					msg: Record<string, unknown>,
+					opts?: { frameId?: number },
+				) => {
+					sentTabMessages.push({ tabId, msg, opts });
+					return { ok: true };
+				},
+			},
+			runtime: {
+				sendMessage: async () => ({ ok: true }),
+			},
+		};
+
+		try {
+			const { handleBackgroundMessage, ELECTED_FRAMES_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+
+			// Case A: Top frame (frameId 0) is elected; SCAN_RESULT updates merged/top/frame gate without SYNC_TAB_GATE_STATE
+			session.store[ELECTED_FRAMES_KEY] = {
+				"91": {
+					frameId: 0,
+					url: "https://careers.acme.com/apply",
+					company: "Acme",
+					role: "Engineer",
+					jobKey: "custom:1",
+					atsPlatform: "custom",
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+					topFrameGate: {
+						hasCaptcha: false,
+						hasLoginWall: false,
+						gateSeverity: "none",
+						gateReasons: [],
+					},
+					frameGate: {
+						hasCaptcha: false,
+						hasLoginWall: false,
+						gateSeverity: "none",
+						gateReasons: [],
+					},
+					updatedAt: Date.now(),
+				},
+				// Case B: Child frame (frameId 55) is elected with frameGate undefined
+				"92": {
+					frameId: 55,
+					url: "https://boards.greenhouse.io/embed/job_app",
+					company: "Acme",
+					role: "Engineer",
+					jobKey: "greenhouse:2",
+					atsPlatform: "greenhouse",
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+					updatedAt: Date.now(),
+				},
+			};
+
+			await new Promise<void>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "SCAN_RESULT",
+						summary: makeSummary({
+							frameId: 0,
+							hasCaptcha: true,
+							hasLoginWall: false,
+							gateSeverity: "blocking",
+							gateReasons: ["recaptcha"],
+						}),
+					},
+					{
+						tab: { id: 91, url: "https://careers.acme.com/apply" } as chrome.tabs.Tab,
+						frameId: 0,
+					},
+					() => resolve(),
+				);
+			});
+
+			const electedTop = (
+				session.store[ELECTED_FRAMES_KEY] as Record<
+					string,
+					{
+						hasCaptcha: boolean;
+						hasLoginWall: boolean;
+						gateSeverity: string;
+						gateReasons: string[];
+						topFrameGate?: { hasCaptcha: boolean; gateReasons: string[] };
+						frameGate?: { hasCaptcha: boolean; gateReasons: string[] };
+					}
+				>
+			)["91"];
+			expect(electedTop?.hasCaptcha).toBe(true);
+			expect(electedTop?.hasLoginWall).toBe(false);
+			expect(electedTop?.gateSeverity).toBe("blocking");
+			expect(electedTop?.gateReasons).toEqual(["recaptcha"]);
+			expect(electedTop?.topFrameGate).toMatchObject({
+				hasCaptcha: true,
+				gateReasons: ["recaptcha"],
+			});
+			expect(electedTop?.frameGate).toMatchObject({
+				hasCaptcha: true,
+				gateReasons: ["recaptcha"],
+			});
+			expect(sentTabMessages).toHaveLength(0);
+			expect(badgeUpdates.some((b) => b.tabId === 91)).toBe(true);
+
+			// Case B: Frame 0 pushes SCAN_RESULT while child frame 55 has undefined frameGate
+			await new Promise<void>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "SCAN_RESULT",
+						summary: makeSummary({
+							frameId: 0,
+							fieldCount: 0,
+							requiredCount: 0,
+							hasCaptcha: false,
+							hasLoginWall: true,
+							gateSeverity: "blocking",
+							gateReasons: ["login_wall"],
+							fields: [],
+						}),
+					},
+					{
+						tab: { id: 92, url: "https://careers.acme.com/apply" } as chrome.tabs.Tab,
+						frameId: 0,
+					},
+					() => resolve(),
+				);
+			});
+
+			const electedChild = (
+				session.store[ELECTED_FRAMES_KEY] as Record<
+					string,
+					{
+						hasCaptcha: boolean;
+						hasLoginWall: boolean;
+						gateSeverity: string;
+						gateReasons: string[];
+						topFrameGate?: { hasLoginWall: boolean; gateReasons: string[] };
+						frameGate?: unknown;
+					}
+				>
+			)["92"];
+			expect(electedChild?.hasCaptcha).toBe(false);
+			expect(electedChild?.hasLoginWall).toBe(true);
+			expect(electedChild?.gateSeverity).toBe("blocking");
+			expect(electedChild?.gateReasons).toEqual(["login_wall"]);
+			expect(electedChild?.topFrameGate).toMatchObject({
+				hasLoginWall: true,
+				gateReasons: ["login_wall"],
+			});
+			expect(electedChild?.frameGate).toBeUndefined();
+			expect("frameGate" in (electedChild ?? {})).toBe(false);
+			expect(sentTabMessages.at(-1)).toMatchObject({
+				tabId: 92,
+				opts: { frameId: 55 },
+				msg: {
+					type: "SYNC_TAB_GATE_STATE",
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["login_wall"],
+				},
+			});
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
 });
