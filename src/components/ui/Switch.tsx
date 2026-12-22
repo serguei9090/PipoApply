@@ -6,6 +6,8 @@ export interface SwitchProps {
 	label?: string;
 	description?: string;
 	variant?: "inline" | "card";
+	onLabel?: string;
+	offLabel?: string;
 	disabled?: boolean;
 	id?: string;
 	"aria-describedby"?: string;
@@ -17,6 +19,8 @@ export function Switch({
 	label,
 	description,
 	variant = "inline",
+	onLabel = "On",
+	offLabel = "Off",
 	disabled = false,
 	id,
 	"aria-describedby": ariaDescribedBy,
@@ -42,8 +46,8 @@ export function Switch({
 			}`}
 		>
 			<span
-				className={`inline-block h-4 w-4 transform rounded-[var(--radius-full)] bg-surface shadow-[var(--shadow-sm)] transition-transform ${
-					checked ? "translate-x-5" : "translate-x-1"
+				className={`inline-block h-4 w-4 transform rounded-[var(--radius-full)] shadow-[var(--shadow-sm)] transition-transform ${
+					checked ? "translate-x-5 bg-surface" : "translate-x-1 bg-ink-muted"
 				}`}
 			/>
 		</button>
@@ -80,7 +84,7 @@ export function Switch({
 						aria-hidden="true"
 						className={`text-xs font-medium ${checked ? "text-brand" : "text-ink-muted"}`}
 					>
-						{checked ? "Yes" : "No"}
+						{checked ? onLabel : offLabel}
 					</span>
 					{track}
 				</div>

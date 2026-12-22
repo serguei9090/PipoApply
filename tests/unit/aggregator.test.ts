@@ -21,16 +21,22 @@ import {
 import { handleAggregatorRescore } from "../../src/entrypoints/background";
 import { JobDiscoveryView } from "../../src/features/aggregator/components/JobDiscoveryView";
 import {
+	fetchAdzunaJobs,
+	fetchArbeitnowJobs,
 	fetchAshbyBoard,
 	fetchGreenhouseBoard,
+	fetchJSearchJobs,
 	fetchLeverBoard,
 	fetchRemotiveJobs,
+	fetchTheMuseJobs,
 } from "../../src/features/aggregator/utils/boardFetchers";
 import {
 	PAID_API_COOLDOWN_MS,
 	ZERO_KEY_CACHE_TTL_MS,
+	buildDiscoveredJobIndex,
 	computeResumeVariantHash,
 	filterDiscoveredJobs,
+	filterIndexedDiscoveredJobs,
 	getAvailableSourceOptions,
 	matchesCountryFilter,
 	mergeAndPruneJobs,
@@ -40,6 +46,7 @@ import {
 	shouldFetchSource,
 	toDiscoveredJob,
 } from "../../src/features/aggregator/utils/jobPipeline";
+import * as historyDedup from "../../src/features/history/utils/historyDedup";
 import { normalizeCanonicalUrl } from "../../src/features/history/utils/historyDedup";
 
 function mockJsonResponse(payload: unknown): Response {
@@ -119,6 +126,155 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 		);
 		expect(remotiveJobs).toHaveLength(1);
 		expect(remotiveJobs[0]?.remote).toBe(true);
+	});
+
+	test("public board fetchers classify canonical ATS edge cases consistently", async () => {
+		const remotiveJobs = await fetchRemotiveJobs("engineer", async () =>
+			mockJsonResponse({
+				jobs: [
+					{
+						title: "Workday Site Role",
+						company_name: "Acme",
+						candidate_required_location: "Remote",
+						url: "https://acme.wd1.myworkdaysite.com/recruiting/acme/External/job/123",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						title: "Custom Domain Greenhouse Role",
+						company_name: "Acme",
+						candidate_required_location: "Remote",
+						url: "https://careers.acme.com/openings?gh_jid=998877",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						title: "Non-ATS Rippling App Link",
+						company_name: "Rippling",
+						candidate_required_location: "Remote",
+						url: "https://app.rippling.com/jobs/123",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						title: "Spoofed Greenhouse Domain",
+						company_name: "Spoof",
+						candidate_required_location: "Remote",
+						url: "https://evilgreenhouse.io/jobs/456",
+						description: "TypeScript",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+		expect(remotiveJobs.map((j) => j.atsPlatform)).toEqual([
+			"workday",
+			"greenhouse",
+			"custom",
+			"custom",
+		]);
+
+		const arbeitnowJobs = await fetchArbeitnowJobs(async () =>
+			mockJsonResponse({
+				data: [
+					{
+						title: "Workday Site Engineer",
+						company_name: "Acme",
+						location: "Remote",
+						remote: true,
+						url: "https://acme.wd5.myworkdaysite.com/recruiting/acme/External/details/Role_JR-42",
+						description: "Go and Kubernetes",
+						created_at: 1734393600,
+					},
+					{
+						title: "Non-ATS Rippling Role",
+						company_name: "Rippling",
+						location: "Remote",
+						remote: true,
+						url: "https://app.rippling.com/careers/role",
+						description: "TypeScript",
+						created_at: 1734393600,
+					},
+				],
+			}),
+		);
+		expect(arbeitnowJobs.map((j) => j.atsPlatform)).toEqual(["workday", "custom"]);
+
+		const museJobs = await fetchTheMuseJobs(async () =>
+			mockJsonResponse({
+				results: [
+					{
+						name: "Custom Greenhouse Role",
+						company: { name: "Acme" },
+						locations: [{ name: "Remote" }],
+						refs: { landing_page: "https://careers.acme.com/jobs?gh_jid=123456" },
+						contents: "<p>React</p>",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+					{
+						name: "Spoofed Greenhouse Role",
+						company: { name: "Spoof" },
+						locations: [{ name: "Remote" }],
+						refs: { landing_page: "https://evilgreenhouse.io/openings/789" },
+						contents: "<p>React</p>",
+						publication_date: "2026-12-17T00:00:00Z",
+					},
+				],
+			}),
+		);
+		expect(museJobs.map((j) => j.atsPlatform)).toEqual(["greenhouse", "custom"]);
+
+		const adzunaJobs = await fetchAdzunaJobs(
+			{ appId: "id", appKey: "key", query: "engineer" },
+			async () =>
+				mockJsonResponse({
+					results: [
+						{
+							title: "Workday Role",
+							company: { display_name: "Acme" },
+							location: { display_name: "Remote" },
+							redirect_url: "https://acme.wd1.myworkdaysite.com/recruiting/acme/Careers/job/99",
+							description: "Python",
+							created: "2026-12-17T00:00:00Z",
+						},
+						{
+							title: "Spoofed Role",
+							company: { display_name: "Spoof" },
+							location: { display_name: "Remote" },
+							redirect_url: "https://evilgreenhouse.io/jobs/99",
+							description: "Python",
+							created: "2026-12-17T00:00:00Z",
+						},
+					],
+				}),
+		);
+		expect(adzunaJobs.map((j) => j.atsPlatform)).toEqual(["workday", "custom"]);
+
+		const jsearchJobs = await fetchJSearchJobs(
+			{ apiKey: "key", query: "engineer", remoteOnly: true },
+			async () =>
+				mockJsonResponse({
+					data: [
+						{
+							job_title: "Custom Greenhouse Role",
+							employer_name: "Acme",
+							job_is_remote: true,
+							job_apply_link: "https://careers.acme.com/roles?gh_jid=555123",
+							job_description: "TypeScript",
+							job_posted_at_datetime_utc: "2026-12-17T00:00:00Z",
+						},
+						{
+							job_title: "Rippling App Role",
+							employer_name: "Rippling",
+							job_is_remote: true,
+							job_apply_link: "https://app.rippling.com/careers/555",
+							job_description: "TypeScript",
+							job_posted_at_datetime_utc: "2026-12-17T00:00:00Z",
+						},
+					],
+				}),
+		);
+		expect(jsearchJobs.map((j) => j.atsPlatform)).toEqual(["greenhouse", "custom"]);
 	});
 
 	test("enforces 6h zero-key TTL (force-bypassable) and strict 12h paid cooldown", () => {
@@ -694,6 +850,120 @@ describe("Phase 4 Job Aggregator — fetchers, pipeline, and backup hygiene", ()
 			appliedUrls: appliedOnlyUrls,
 		});
 		expect(withHideDisabled.map((j) => j.jobKey)).toEqual(["saved-1", "applied-2", "fresh-3"]);
+	});
+
+	test("buildDiscoveredJobIndex and filterIndexedDiscoveredJobs preserve exact parity, perform zero normalizeCanonicalUrl calls per filter pass, and stay well under 5ms at 500 jobs", () => {
+		const longDescription =
+			"Build local-first TypeScript, React, SQL, and Python workflows for distributed teams. ".repeat(
+				90,
+			);
+		const jobs = Array.from({ length: 500 }, (_, i) =>
+			DiscoveredJobSchema.parse({
+				jobKey: `job-${i}`,
+				title: i % 10 === 0 ? `Staff Data Intern ${i}` : `Senior Software Engineer ${i}`,
+				company: `Company ${i % 20}`,
+				location: i % 3 === 0 ? "Remote - US" : i % 3 === 1 ? "London, UK" : "Berlin, Germany",
+				remote: i % 2 === 0,
+				url: `https://boards.greenhouse.io/company${i % 20}/jobs/${10000 + i}?utm_source=feed&gh_src=abc&team=eng`,
+				source:
+					i % 4 === 0 ? "greenhouse" : i % 4 === 1 ? "lever" : i % 4 === 2 ? "ashby" : "remotive",
+				atsPlatform:
+					i % 4 === 0 ? "greenhouse" : i % 4 === 1 ? "lever" : i % 4 === 2 ? "ashby" : "custom",
+				snippet: longDescription.slice(0, 280),
+				description: longDescription,
+				matchScore: 40 + (i % 60),
+				matchedKeywords: ["typescript", "react"],
+				missingKeywords: ["rust"],
+			}),
+		);
+
+		const appliedUrls = new Set([
+			normalizeCanonicalUrl(jobs[0]?.url ?? ""),
+			normalizeCanonicalUrl(jobs[1]?.url ?? ""),
+		]);
+		const dismissedJobKeys = new Set(["job-2", "job-3"]);
+		const profile = {
+			id: "p1",
+			name: "Remote TS",
+			keywords: ["typescript"],
+			location: "United States",
+			remoteOnly: true,
+			excludedTerms: ["intern"],
+			minMatchScore: 60,
+		};
+
+		const normalizeSpy = spyOn(historyDedup, "normalizeCanonicalUrl");
+		try {
+			const index = buildDiscoveredJobIndex(jobs);
+			expect(normalizeSpy).toHaveBeenCalledTimes(jobs.length);
+			expect(index.canonicalUrlByJobKey.size).toBe(jobs.length);
+
+			normalizeSpy.mockClear();
+
+			// Indexed filtering with hideApplied=true and full profile performs 0 URL parses
+			const indexedFiltered = filterIndexedDiscoveredJobs(index, profile, {
+				searchText: "Company 4",
+				countryFilter: "United States",
+				sourceFilter: "greenhouse",
+				remoteOnly: true,
+				minScore: 65,
+				hideApplied: true,
+				appliedUrls,
+				dismissedJobKeys,
+				showHidden: false,
+			});
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+
+			// Exact parity with filterDiscoveredJobs
+			const directFiltered = filterDiscoveredJobs(jobs, profile, {
+				searchText: "Company 4",
+				countryFilter: "United States",
+				sourceFilter: "greenhouse",
+				remoteOnly: true,
+				minScore: 65,
+				hideApplied: true,
+				appliedUrls,
+				dismissedJobKeys,
+				showHidden: false,
+			});
+			expect(indexedFiltered.map((j) => j.jobKey)).toEqual(directFiltered.map((j) => j.jobKey));
+
+			// Direct filterDiscoveredJobs skips normalizeCanonicalUrl when hideApplied is false
+			normalizeSpy.mockClear();
+			const directNoHide = filterDiscoveredJobs(jobs, null, {
+				searchText: "software",
+				hideApplied: false,
+				appliedUrls,
+			});
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+			const indexedNoHide = filterIndexedDiscoveredJobs(index, null, {
+				searchText: "software",
+				hideApplied: false,
+				appliedUrls,
+			});
+			expect(indexedNoHide.map((j) => j.jobKey)).toEqual(directNoHide.map((j) => j.jobKey));
+
+			// Latency budget check at 500 jobs: filter + visible page URL map lookups stay well below 5ms
+			normalizeSpy.mockClear();
+			const iterations = 10;
+			const start = performance.now();
+			for (let i = 0; i < iterations; i += 1) {
+				const matches = filterIndexedDiscoveredJobs(index, null, {
+					searchText: "typescript",
+					hideApplied: true,
+					appliedUrls,
+				});
+				for (const job of matches.slice(0, 40)) {
+					const canonical = index.canonicalUrlByJobKey.get(job.jobKey) ?? "";
+					appliedUrls.has(canonical);
+				}
+			}
+			const avgMs = (performance.now() - start) / iterations;
+			expect(normalizeSpy).toHaveBeenCalledTimes(0);
+			expect(avgMs).toBeLessThan(5);
+		} finally {
+			normalizeSpy.mockRestore();
+		}
 	});
 });
 

@@ -1,10 +1,11 @@
-import type { ExtensionSettings } from "@/core/schema";
+import type { AiProviderId, ExtensionSettings } from "@/core/schema";
 import type { z } from "zod";
 import { parseJsonWithSchema } from "./jsonParser";
 
 export type AiErrorCode =
 	| "PROVIDER_NOT_CONFIGURED"
 	| "MISSING_API_KEY"
+	| "INVALID_ENDPOINT"
 	| "OLLAMA_CORS_ERROR"
 	| "TIMEOUT_ERROR"
 	| "HTTP_ERROR"
@@ -65,29 +66,101 @@ export interface ResolvedProviderConfig {
 	protocol: "openai" | "anthropic";
 }
 
+export type ConfiguredAiProviderId = Exclude<AiProviderId, "none">;
+
+export interface AiProviderDefaults {
+	readonly defaultModel: string;
+	readonly defaultEndpoint: string;
+	readonly defaultBaseUrl?: string;
+	readonly requiresApiKey: boolean;
+}
+
+export const AI_PROVIDER_DEFAULTS: Readonly<Record<ConfiguredAiProviderId, AiProviderDefaults>> = {
+	gemini: {
+		defaultModel: "gemini-2.5-flash",
+		defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+		requiresApiKey: true,
+	},
+	openrouter: {
+		defaultModel: "google/gemini-2.5-flash",
+		defaultEndpoint: "https://openrouter.ai/api/v1/chat/completions",
+		requiresApiKey: true,
+	},
+	"openai-compat": {
+		defaultModel: "gpt-4o-mini",
+		defaultEndpoint: "https://api.openai.com/v1/chat/completions",
+		defaultBaseUrl: "https://api.openai.com/v1",
+		requiresApiKey: false,
+	},
+	ollama: {
+		defaultModel: "llama3.2",
+		defaultEndpoint: "http://localhost:11434/v1/chat/completions",
+		defaultBaseUrl: "http://localhost:11434",
+		requiresApiKey: false,
+	},
+	anthropic: {
+		defaultModel: "claude-3-5-haiku-latest",
+		defaultEndpoint: "https://api.anthropic.com/v1/messages",
+		requiresApiKey: true,
+	},
+};
+
 const DEFAULT_ENDPOINTS: Record<string, string> = {
-	gemini: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-	openrouter: "https://openrouter.ai/api/v1/chat/completions",
-	"openai-compat": "https://api.openai.com/v1/chat/completions",
-	openai: "https://api.openai.com/v1/chat/completions",
+	gemini: AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint,
+	openrouter: AI_PROVIDER_DEFAULTS.openrouter.defaultEndpoint,
+	"openai-compat": AI_PROVIDER_DEFAULTS["openai-compat"].defaultEndpoint,
+	openai: AI_PROVIDER_DEFAULTS["openai-compat"].defaultEndpoint,
 	lmstudio: "http://localhost:1234/v1/chat/completions",
 	custom: "http://localhost:8080/v1/chat/completions",
-	ollama: "http://localhost:11434/v1/chat/completions",
-	anthropic: "https://api.anthropic.com/v1/messages",
+	ollama: AI_PROVIDER_DEFAULTS.ollama.defaultEndpoint,
+	anthropic: AI_PROVIDER_DEFAULTS.anthropic.defaultEndpoint,
 };
 
 const DEFAULT_MODELS: Record<string, string> = {
-	gemini: "gemini-2.5-flash",
-	openrouter: "google/gemini-2.5-flash",
-	"openai-compat": "gpt-4o-mini",
-	openai: "gpt-4o-mini",
+	gemini: AI_PROVIDER_DEFAULTS.gemini.defaultModel,
+	openrouter: AI_PROVIDER_DEFAULTS.openrouter.defaultModel,
+	"openai-compat": AI_PROVIDER_DEFAULTS["openai-compat"].defaultModel,
+	openai: AI_PROVIDER_DEFAULTS["openai-compat"].defaultModel,
 	lmstudio: "local-model",
 	custom: "local-model",
-	ollama: "llama3.2",
-	anthropic: "claude-3-5-haiku-latest",
+	ollama: AI_PROVIDER_DEFAULTS.ollama.defaultModel,
+	anthropic: AI_PROVIDER_DEFAULTS.anthropic.defaultModel,
 };
 
-const PROVIDERS_REQUIRING_KEY = new Set(["gemini", "openrouter", "anthropic"]);
+const PROVIDERS_REQUIRING_KEY = new Set<string>(
+	(Object.entries(AI_PROVIDER_DEFAULTS) as Array<[ConfiguredAiProviderId, AiProviderDefaults]>)
+		.filter(([, defaults]) => defaults.requiresApiKey)
+		.map(([provider]) => provider),
+);
+
+const FIXED_HOST_PROVIDERS = new Set<string>(["gemini", "openrouter", "anthropic"]);
+
+const LOOPBACK_HOSTS = new Set<string>(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function validateCustomEndpoint(rawEndpoint: string, provider: string): string {
+	let parsed: URL;
+	try {
+		parsed = new URL(rawEndpoint);
+	} catch {
+		throw new AiProviderError(
+			"INVALID_ENDPOINT",
+			`Invalid Base URL for provider "${provider}". Enter a valid https:// URL or local http://localhost URL.`,
+		);
+	}
+
+	if (parsed.protocol === "https:") {
+		return rawEndpoint;
+	}
+
+	if (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+		return rawEndpoint;
+	}
+
+	throw new AiProviderError(
+		"INVALID_ENDPOINT",
+		`Unsafe Base URL for provider "${provider}". Only https:// URLs or loopback http:// URLs (localhost, 127.0.0.1, [::1]) are allowed.`,
+	);
+}
 
 function defaultSleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -113,14 +186,21 @@ export function resolveProviderConfig(settings: ExtensionSettings): ResolvedProv
 		);
 	}
 
-	const customEndpoint = settings.endpoints?.[provider]?.trim();
 	const defaultEndpoint = DEFAULT_ENDPOINTS[provider] ?? DEFAULT_ENDPOINTS["openai-compat"] ?? "";
 	const protocol: "openai" | "anthropic" = provider === "anthropic" ? "anthropic" : "openai";
 
+	let resolvedRawEndpoint: string;
+	if (FIXED_HOST_PROVIDERS.has(provider)) {
+		resolvedRawEndpoint = defaultEndpoint;
+	} else {
+		const customEndpoint = settings.endpoints?.[provider]?.trim();
+		resolvedRawEndpoint = customEndpoint
+			? validateCustomEndpoint(customEndpoint, provider)
+			: defaultEndpoint;
+	}
+
 	const endpoint =
-		protocol === "anthropic"
-			? customEndpoint || defaultEndpoint
-			: normalizeOpenAiEndpoint(customEndpoint || defaultEndpoint);
+		protocol === "anthropic" ? resolvedRawEndpoint : normalizeOpenAiEndpoint(resolvedRawEndpoint);
 
 	const apiKey = settings.apiKeys?.[provider]?.trim() ?? "";
 	if (PROVIDERS_REQUIRING_KEY.has(provider) && !apiKey) {

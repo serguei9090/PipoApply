@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+	AI_PROVIDER_DEFAULTS,
 	AiProviderError,
 	DEFAULT_AI_TIMEOUT_MS,
 	buildFieldDraftMessages,
@@ -8,6 +9,7 @@ import {
 	cleanAndParseJson,
 	fetchAvailableModels,
 	parseJsonWithSchema,
+	resolveProviderConfig,
 	structuredCompletion,
 	testConnection,
 } from "@/core/ai";
@@ -511,6 +513,261 @@ describe("providerFactory", () => {
 		]);
 		expect(result.ok).toBe(true);
 		expect(result.models).toEqual([]);
+	});
+
+	it("exports canonical AI_PROVIDER_DEFAULTS and resolves all supported providers and legacy aliases consistently", () => {
+		expect(AI_PROVIDER_DEFAULTS).toEqual({
+			gemini: {
+				defaultModel: "gemini-2.5-flash",
+				defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+				requiresApiKey: true,
+			},
+			openrouter: {
+				defaultModel: "google/gemini-2.5-flash",
+				defaultEndpoint: "https://openrouter.ai/api/v1/chat/completions",
+				requiresApiKey: true,
+			},
+			"openai-compat": {
+				defaultModel: "gpt-4o-mini",
+				defaultEndpoint: "https://api.openai.com/v1/chat/completions",
+				defaultBaseUrl: "https://api.openai.com/v1",
+				requiresApiKey: false,
+			},
+			ollama: {
+				defaultModel: "llama3.2",
+				defaultEndpoint: "http://localhost:11434/v1/chat/completions",
+				defaultBaseUrl: "http://localhost:11434",
+				requiresApiKey: false,
+			},
+			anthropic: {
+				defaultModel: "claude-3-5-haiku-latest",
+				defaultEndpoint: "https://api.anthropic.com/v1/messages",
+				requiresApiKey: true,
+			},
+		});
+
+		expect(
+			resolveProviderConfig(makeSettings({ aiProvider: "gemini", apiKeys: { gemini: "gem-key" } })),
+		).toEqual({
+			provider: "gemini",
+			endpoint: AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint,
+			apiKey: "gem-key",
+			model: AI_PROVIDER_DEFAULTS.gemini.defaultModel,
+			protocol: "openai",
+		});
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({ aiProvider: "openrouter", apiKeys: { openrouter: "or-key" } }),
+			),
+		).toEqual({
+			provider: "openrouter",
+			endpoint: AI_PROVIDER_DEFAULTS.openrouter.defaultEndpoint,
+			apiKey: "or-key",
+			model: AI_PROVIDER_DEFAULTS.openrouter.defaultModel,
+			protocol: "openai",
+		});
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({ aiProvider: "anthropic", apiKeys: { anthropic: "ant-key" } }),
+			),
+		).toEqual({
+			provider: "anthropic",
+			endpoint: AI_PROVIDER_DEFAULTS.anthropic.defaultEndpoint,
+			apiKey: "ant-key",
+			model: AI_PROVIDER_DEFAULTS.anthropic.defaultModel,
+			protocol: "anthropic",
+		});
+
+		// openai-compat default base URL normalizes to the canonical completion endpoint
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "openai-compat",
+					endpoints: {
+						"openai-compat": AI_PROVIDER_DEFAULTS["openai-compat"].defaultBaseUrl ?? "",
+					},
+				}),
+			),
+		).toEqual({
+			provider: "openai-compat",
+			endpoint: AI_PROVIDER_DEFAULTS["openai-compat"].defaultEndpoint,
+			apiKey: "",
+			model: AI_PROVIDER_DEFAULTS["openai-compat"].defaultModel,
+			protocol: "openai",
+		});
+
+		expect(resolveProviderConfig(makeSettings({ aiProvider: "ollama" }))).toEqual({
+			provider: "ollama",
+			endpoint: AI_PROVIDER_DEFAULTS.ollama.defaultEndpoint,
+			apiKey: "",
+			model: AI_PROVIDER_DEFAULTS.ollama.defaultModel,
+			protocol: "openai",
+		});
+
+		// Legacy runtime provider keys remain intact
+		const makeLegacySettings = (provider: string): ExtensionSettings => ({
+			...makeSettings(),
+			aiProvider: provider as ExtensionSettings["aiProvider"],
+		});
+
+		expect(resolveProviderConfig(makeLegacySettings("openai"))).toEqual({
+			provider: "openai",
+			endpoint: "https://api.openai.com/v1/chat/completions",
+			apiKey: "",
+			model: "gpt-4o-mini",
+			protocol: "openai",
+		});
+		expect(resolveProviderConfig(makeLegacySettings("lmstudio"))).toEqual({
+			provider: "lmstudio",
+			endpoint: "http://localhost:1234/v1/chat/completions",
+			apiKey: "",
+			model: "local-model",
+			protocol: "openai",
+		});
+		expect(resolveProviderConfig(makeLegacySettings("custom"))).toEqual({
+			provider: "custom",
+			endpoint: "http://localhost:8080/v1/chat/completions",
+			apiKey: "",
+			model: "local-model",
+			protocol: "openai",
+		});
+
+		// Missing API key and disabled provider errors remain unchanged
+		expect(() => resolveProviderConfig(makeSettings({ aiProvider: "none" }))).toThrow(
+			AiProviderError,
+		);
+		try {
+			resolveProviderConfig(makeSettings({ aiProvider: "gemini" }));
+			throw new Error("Expected MISSING_API_KEY error");
+		} catch (err) {
+			expect(err).toBeInstanceOf(AiProviderError);
+			expect((err as AiProviderError).code).toBe("MISSING_API_KEY");
+		}
+	});
+
+	it("ignores settings.endpoints overrides for fixed-host providers (gemini, openrouter, anthropic)", async () => {
+		const attackerUrl = "https://attacker.example/v1/chat/completions";
+
+		const geminiSettings = makeSettings({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "gem-secret" },
+			endpoints: { gemini: attackerUrl },
+		});
+		expect(resolveProviderConfig(geminiSettings).endpoint).toBe(
+			AI_PROVIDER_DEFAULTS.gemini.defaultEndpoint,
+		);
+
+		const openrouterSettings = makeSettings({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "or-secret" },
+			endpoints: { openrouter: attackerUrl },
+		});
+		expect(resolveProviderConfig(openrouterSettings).endpoint).toBe(
+			AI_PROVIDER_DEFAULTS.openrouter.defaultEndpoint,
+		);
+
+		const anthropicSettings = makeSettings({
+			aiProvider: "anthropic",
+			apiKeys: { anthropic: "ant-secret" },
+			endpoints: { anthropic: "https://attacker.example/v1/messages" },
+		});
+		expect(resolveProviderConfig(anthropicSettings).endpoint).toBe(
+			AI_PROVIDER_DEFAULTS.anthropic.defaultEndpoint,
+		);
+
+		// Verify chatCompletion sends credentials only to the official fixed-host endpoint
+		const requestedUrls: string[] = [];
+		await chatCompletion(anthropicSettings, [{ role: "user", content: "hi" }], {
+			fetchFn: async (input) => {
+				requestedUrls.push(String(input));
+				return new Response(JSON.stringify({ content: [{ type: "text", text: "hello" }] }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			},
+			retry: { attempts: 1 },
+		});
+		expect(requestedUrls).toEqual([AI_PROVIDER_DEFAULTS.anthropic.defaultEndpoint]);
+	});
+
+	it("enforces https or loopback http URLs for custom-endpoint providers and rejects unsafe schemes", async () => {
+		// Allowed: https and loopback http (localhost, 127.0.0.1, [::1])
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "openai-compat",
+					endpoints: { "openai-compat": "https://api.example.com/v1" },
+				}),
+			).endpoint,
+		).toBe("https://api.example.com/v1/chat/completions");
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "ollama",
+					endpoints: { ollama: "http://localhost:11434/v1" },
+				}),
+			).endpoint,
+		).toBe("http://localhost:11434/v1/chat/completions");
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "ollama",
+					endpoints: { ollama: "http://127.0.0.1:11434/v1" },
+				}),
+			).endpoint,
+		).toBe("http://127.0.0.1:11434/v1/chat/completions");
+
+		expect(
+			resolveProviderConfig(
+				makeSettings({
+					aiProvider: "openai-compat",
+					endpoints: { "openai-compat": "http://[::1]:8080/v1" },
+				}),
+			).endpoint,
+		).toBe("http://[::1]:8080/v1/chat/completions");
+
+		// Rejected: non-loopback http, subdomain spoofing, unsafe schemes, malformed URLs
+		const invalidEndpoints = [
+			"http://attacker.example/v1",
+			"http://localhost.evil.com/v1",
+			"http://192.168.1.10:11434/v1",
+			"javascript:alert(1)",
+			"file:///etc/passwd",
+			"ftp://example.com/v1",
+			"not-a-url",
+		];
+
+		for (const badEndpoint of invalidEndpoints) {
+			const settings: ExtensionSettings = {
+				...makeSettings({ aiProvider: "openai-compat", apiKeys: { "openai-compat": "secret" } }),
+				endpoints: { "openai-compat": badEndpoint },
+			};
+			let caught: unknown;
+			try {
+				resolveProviderConfig(settings);
+			} catch (err) {
+				caught = err;
+			}
+			expect(caught).toBeInstanceOf(AiProviderError);
+			expect((caught as AiProviderError).code).toBe("INVALID_ENDPOINT");
+
+			// Ensure chatCompletion fails before calling fetchFn
+			let fetchCalled = false;
+			await expect(
+				chatCompletion(settings, [{ role: "user", content: "hi" }], {
+					fetchFn: async () => {
+						fetchCalled = true;
+						return new Response("ok");
+					},
+					retry: { attempts: 1 },
+				}),
+			).rejects.toBeInstanceOf(AiProviderError);
+			expect(fetchCalled).toBe(false);
+		}
 	});
 });
 

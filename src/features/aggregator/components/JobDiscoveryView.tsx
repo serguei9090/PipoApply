@@ -11,7 +11,16 @@ import {
 	Send,
 	Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+	type KeyboardEvent as ReactKeyboardEvent,
+	useCallback,
+	useDeferredValue,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import {
 	ConfirmDialog,
 	EmptyState,
@@ -24,6 +33,8 @@ import {
 	Card,
 	ChipRemoveButton,
 	Input,
+	Modal,
+	Popover,
 	Select,
 	Switch,
 	Toast,
@@ -40,8 +51,12 @@ import {
 	DEFAULT_AGGREGATOR_CACHE,
 	DEFAULT_AGGREGATOR_CONFIG,
 	type DiscoveredJob,
+	type HistoryStore,
+	HistoryStoreSchema,
 	type JobSourceId,
 	type PublicJobSourceId,
+	type QueueState,
+	QueueStateSchema,
 	type SavedSearchProfile,
 	type WatchlistPlatform,
 } from "../../../core/schema";
@@ -49,13 +64,16 @@ import { STORAGE_KEYS, localStore } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
 import {
 	JOB_SOURCE_LABELS,
+	buildDiscoveredJobIndex,
 	computeResumeVariantHash,
-	filterDiscoveredJobs,
+	filterIndexedDiscoveredJobs,
 	getAvailableSourceOptions,
 	rescoreCachedJobs,
 } from "../utils/jobPipeline";
 import { CountrySelect } from "./CountrySelect";
 import { JobInspectorPane } from "./JobInspectorPane";
+
+export const JOB_DISCOVERY_PAGE_SIZE = 40;
 
 const MATCH_SCORE_OPTIONS = [
 	{ value: "0", label: "Any Score" },
@@ -79,6 +97,27 @@ function isDesktopViewport(): boolean {
 	return window.matchMedia("(min-width: 1024px)").matches;
 }
 
+function deriveHistoryUrlSets(history: HistoryStore): {
+	savedUrls: Set<string>;
+	appliedUrls: Set<string>;
+} {
+	const nextSavedUrls = new Set<string>();
+	const nextAppliedUrls = new Set<string>();
+	for (const entry of history.entries) {
+		const canonical = normalizeCanonicalUrl(entry.canonicalUrl);
+		if (entry.status === "saved") {
+			nextSavedUrls.add(canonical);
+		} else {
+			nextAppliedUrls.add(canonical);
+		}
+	}
+	return { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls };
+}
+
+function deriveQueueUrlSet(queue: QueueState): Set<string> {
+	return new Set(queue.items.map((item) => normalizeCanonicalUrl(item.url)));
+}
+
 interface ToastState {
 	message: string;
 	variant: ToastVariant;
@@ -87,6 +126,7 @@ interface ToastState {
 }
 
 export function JobDiscoveryView() {
+	const [initialLoading, setInitialLoading] = useState(true);
 	const [config, setConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
 	const [cache, setCache] = useState<AggregatorCache>(DEFAULT_AGGREGATOR_CACHE);
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
@@ -104,11 +144,16 @@ export function JobDiscoveryView() {
 
 	// Live filter state
 	const [searchText, setSearchText] = useState("");
+	const deferredSearchText = useDeferredValue(searchText);
 	const [countryFilter, setCountryFilter] = useState("");
 	const [sourceFilter, setSourceFilter] = useState("all");
 	const [remoteOnly, setRemoteOnly] = useState(false);
 	const [hideApplied, setHideApplied] = useState(true);
 	const [minScore, setMinScore] = useState(0);
+	const [pagination, setPagination] = useState({
+		filterKey: "",
+		visibleCount: JOB_DISCOVERY_PAGE_SIZE,
+	});
 
 	// Watchlist form state
 	const [showSourcesPanel, setShowSourcesPanel] = useState(false);
@@ -133,13 +178,11 @@ export function JobDiscoveryView() {
 	const sourcesPanelId = `${idPrefix}-sources-panel`;
 	const newSearchPanelId = `${idPrefix}-new-search-panel`;
 	const filterInputId = `${idPrefix}-filter-input`;
-	const refreshMenuId = `${idPrefix}-refresh-menu`;
 
 	const searchNameInputRef = useRef<HTMLInputElement | null>(null);
-	const refreshMenuContainerRef = useRef<HTMLDivElement | null>(null);
-	const refreshMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
 
-	const jobHeadingRefs = useRef<Map<string, HTMLHeadingElement>>(new Map());
+	const jobRowButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const mobileFallbackFocusRef = useRef<HTMLElement | null>(null);
 	const emptyStateHeadingRef = useRef<HTMLHeadingElement | null>(null);
 	const pendingFocusTargetRef = useRef<{ type: "job"; jobKey: string } | { type: "empty" } | null>(
 		null,
@@ -191,32 +234,28 @@ export function JobDiscoveryView() {
 	);
 
 	const loadData = useCallback(async () => {
-		const [cfg, cached, history, queue, loadedProfile] = await Promise.all([
-			localStore.getAggregatorConfig(),
-			localStore.getAggregatorCache(),
-			localStore.getHistory(),
-			localStore.getQueueState(),
-			localStore.getProfile(),
-		]);
-		configRef.current = cfg;
-		cacheRef.current = cached;
-		setConfig(cfg);
-		setCache(cached);
-		setProfile(loadedProfile);
-		const nextSavedUrls = new Set<string>();
-		const nextAppliedUrls = new Set<string>();
-		for (const entry of history.entries) {
-			const canonical = normalizeCanonicalUrl(entry.canonicalUrl);
-			if (entry.status === "saved") {
-				nextSavedUrls.add(canonical);
-			} else {
-				nextAppliedUrls.add(canonical);
-			}
+		try {
+			const [cfg, cached, history, queue, loadedProfile] = await Promise.all([
+				localStore.getAggregatorConfig(),
+				localStore.getAggregatorCache(),
+				localStore.getHistory(),
+				localStore.getQueueState(),
+				localStore.getProfile(),
+			]);
+			configRef.current = cfg;
+			cacheRef.current = cached;
+			setConfig(cfg);
+			setCache(cached);
+			setProfile(loadedProfile);
+			const { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls } =
+				deriveHistoryUrlSets(history);
+			setSavedUrls(nextSavedUrls);
+			setAppliedUrls(nextAppliedUrls);
+			setQueuedUrls(deriveQueueUrlSet(queue));
+			await syncRescoreIfNeeded(cached, loadedProfile);
+		} finally {
+			setInitialLoading(false);
 		}
-		setSavedUrls(nextSavedUrls);
-		setAppliedUrls(nextAppliedUrls);
-		setQueuedUrls(new Set(queue.items.map((i) => normalizeCanonicalUrl(i.url))));
-		await syncRescoreIfNeeded(cached, loadedProfile);
 	}, [syncRescoreIfNeeded]);
 
 	useEffect(() => {
@@ -274,6 +313,43 @@ export function JobDiscoveryView() {
 					});
 				}
 			}
+			const historyChange = changes[STORAGE_KEYS.history];
+			if (historyChange) {
+				const applyHistory = (history: HistoryStore) => {
+					if (!active) return;
+					const { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls } =
+						deriveHistoryUrlSets(history);
+					setSavedUrls(nextSavedUrls);
+					setAppliedUrls(nextAppliedUrls);
+				};
+				if (historyChange.newValue !== undefined) {
+					const parsed = HistoryStoreSchema.safeParse(historyChange.newValue);
+					if (parsed.success) {
+						applyHistory(parsed.data);
+					} else {
+						void localStore.getHistory().then(applyHistory);
+					}
+				} else {
+					void localStore.getHistory().then(applyHistory);
+				}
+			}
+			const queueChange = changes[STORAGE_KEYS.queueState];
+			if (queueChange) {
+				const applyQueue = (queue: QueueState) => {
+					if (!active) return;
+					setQueuedUrls(deriveQueueUrlSet(queue));
+				};
+				if (queueChange.newValue !== undefined) {
+					const parsed = QueueStateSchema.safeParse(queueChange.newValue);
+					if (parsed.success) {
+						applyQueue(parsed.data);
+					} else {
+						void localStore.getQueueState().then(applyQueue);
+					}
+				} else {
+					void localStore.getQueueState().then(applyQueue);
+				}
+			}
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => {
@@ -281,17 +357,6 @@ export function JobDiscoveryView() {
 			chrome.storage.onChanged.removeListener(listener);
 		};
 	}, [loadData, syncRescoreIfNeeded]);
-
-	useEffect(() => {
-		if (!mobileInspectorOpen) return;
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				setMobileInspectorOpen(false);
-			}
-		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [mobileInspectorOpen]);
 
 	const saveConfig = useCallback(async (next: AggregatorConfig) => {
 		configRef.current = next;
@@ -323,30 +388,6 @@ export function JobDiscoveryView() {
 		}
 	}, [sourceFilter, sourceOptions]);
 
-	useEffect(() => {
-		if (!showRefreshMenu) return;
-		const handleMouseDown = (event: MouseEvent) => {
-			if (
-				refreshMenuContainerRef.current &&
-				!refreshMenuContainerRef.current.contains(event.target as Node)
-			) {
-				setShowRefreshMenu(false);
-			}
-		};
-		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				setShowRefreshMenu(false);
-				refreshMenuTriggerRef.current?.focus();
-			}
-		};
-		document.addEventListener("mousedown", handleMouseDown);
-		document.addEventListener("keydown", handleKeyDown);
-		return () => {
-			document.removeEventListener("mousedown", handleMouseDown);
-			document.removeEventListener("keydown", handleKeyDown);
-		};
-	}, [showRefreshMenu]);
-
 	const dismissedSet = useMemo(() => new Set(config.dismissedJobKeys), [config.dismissedJobKeys]);
 
 	const hiddenCount = useMemo(
@@ -356,35 +397,48 @@ export function JobDiscoveryView() {
 
 	const visiblePoolCount = showHidden ? cache.jobs.length : cache.jobs.length - hiddenCount;
 
+	const jobIndex = useMemo(() => buildDiscoveredJobIndex(cache.jobs), [cache.jobs]);
+
 	const filteredJobs = useMemo(
 		() =>
-			filterDiscoveredJobs(cache.jobs, activeProfile, {
-				searchText,
+			filterIndexedDiscoveredJobs(jobIndex, activeProfile, {
+				searchText: deferredSearchText,
 				countryFilter,
 				sourceFilter,
 				remoteOnly,
 				minScore,
 				hideApplied,
 				appliedUrls,
-				queuedUrls,
 				dismissedJobKeys: dismissedSet,
 				showHidden,
 			}),
 		[
-			cache.jobs,
+			jobIndex,
 			activeProfile,
-			searchText,
+			deferredSearchText,
 			countryFilter,
 			sourceFilter,
 			remoteOnly,
 			minScore,
 			hideApplied,
 			appliedUrls,
-			queuedUrls,
 			dismissedSet,
 			showHidden,
 		],
 	);
+
+	const activeProfileSignature = activeProfile
+		? `${activeProfile.id}:${activeProfile.keywords.join(",")}:${activeProfile.excludedTerms.join(",")}:${activeProfile.location}:${activeProfile.remoteOnly}:${activeProfile.minMatchScore}`
+		: "";
+	const filterResetKey = `${deferredSearchText}\u0000${countryFilter}\u0000${sourceFilter}\u0000${remoteOnly}\u0000${minScore}\u0000${hideApplied}\u0000${showHidden}\u0000${activeProfileSignature}`;
+	const visibleLimit =
+		pagination.filterKey === filterResetKey ? pagination.visibleCount : JOB_DISCOVERY_PAGE_SIZE;
+
+	const visibleJobs = useMemo(
+		() => filteredJobs.slice(0, visibleLimit),
+		[filteredJobs, visibleLimit],
+	);
+	const remainingCount = filteredJobs.length - visibleJobs.length;
 
 	const presetRulePills = useMemo(() => {
 		if (!activeProfile) return [];
@@ -492,16 +546,55 @@ export function JobDiscoveryView() {
 		return filteredJobs.find((j) => j.jobKey === selectedJobKey) ?? filteredJobs[0] ?? null;
 	}, [filteredJobs, selectedJobKey]);
 
+	const selectedJobCanonicalUrl = selectedJob
+		? (jobIndex.canonicalUrlByJobKey.get(selectedJob.jobKey) ?? "")
+		: "";
+
 	const selectedVisibleJobs = useMemo(
 		() => filteredJobs.filter((j) => selectedJobKeys.has(j.jobKey)),
 		[filteredJobs, selectedJobKeys],
 	);
+
+	const selectedHiddenJobs = useMemo(
+		() => selectedVisibleJobs.filter((j) => dismissedSet.has(j.jobKey)),
+		[selectedVisibleJobs, dismissedSet],
+	);
+
+	const selectedActiveJobs = useMemo(
+		() => selectedVisibleJobs.filter((j) => !dismissedSet.has(j.jobKey)),
+		[selectedVisibleJobs, dismissedSet],
+	);
+
+	const selectedQueueableJobs = useMemo(
+		() =>
+			selectedActiveJobs.filter((j) => {
+				const canonical = jobIndex.canonicalUrlByJobKey.get(j.jobKey) ?? "";
+				return !appliedUrls.has(canonical) && !queuedUrls.has(canonical);
+			}),
+		[selectedActiveJobs, jobIndex, appliedUrls, queuedUrls],
+	);
+
+	const isMobileDialogOpen = mobileInspectorOpen && selectedJob !== null;
+	mobileFallbackFocusRef.current =
+		(selectedJob ? (jobRowButtonRefs.current.get(selectedJob.jobKey) ?? null) : null) ??
+		emptyStateHeadingRef.current;
 
 	const handleSelectRow = (job: DiscoveredJob) => {
 		setSelectedJobKey(job.jobKey);
 		if (!isDesktopViewport()) {
 			setMobileInspectorOpen(true);
 		}
+	};
+
+	const handleRowKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+		if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+		event.preventDefault();
+		const delta = event.key === "ArrowDown" ? 1 : -1;
+		const nextIndex = index + delta;
+		const targetJob = visibleJobs[nextIndex];
+		if (!targetJob) return;
+		setSelectedJobKey(targetJob.jobKey);
+		jobRowButtonRefs.current.get(targetJob.jobKey)?.focus();
 	};
 
 	const handleToggleCheckbox = (jobKey: string) => {
@@ -691,6 +784,9 @@ export function JobDiscoveryView() {
 	};
 
 	const handleSendToQueue = async (job: DiscoveredJob) => {
+		const canonical =
+			jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url);
+		if (appliedUrls.has(canonical) || queuedUrls.has(canonical)) return;
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
 			setToast({
 				message: `Failed to send "${job.title}" to Tab Queue.`,
@@ -704,7 +800,7 @@ export function JobDiscoveryView() {
 				urls: [job.url],
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
-				setQueuedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+				setQueuedUrls((prev) => new Set([...prev, canonical]));
 				setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
 				return;
 			}
@@ -721,8 +817,9 @@ export function JobDiscoveryView() {
 	};
 
 	const handleBatchSendToQueue = async () => {
-		if (selectedVisibleJobs.length === 0) return;
-		const urls = selectedVisibleJobs.map((j) => j.url);
+		if (selectedQueueableJobs.length === 0) return;
+		const jobsToQueue = selectedQueueableJobs;
+		const urls = jobsToQueue.map((j) => j.url);
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
 			setToast({
 				message: `Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
@@ -738,8 +835,10 @@ export function JobDiscoveryView() {
 			if (response?.ok) {
 				setQueuedUrls((prev) => {
 					const next = new Set(prev);
-					for (const url of urls) {
-						next.add(normalizeCanonicalUrl(url));
+					for (const job of jobsToQueue) {
+						next.add(
+							jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url),
+						);
 					}
 					return next;
 				});
@@ -788,7 +887,9 @@ export function JobDiscoveryView() {
 				jobDescription: job.description || job.snippet,
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
-				setSavedUrls((prev) => new Set([...prev, normalizeCanonicalUrl(job.url)]));
+				const canonical =
+					jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url);
+				setSavedUrls((prev) => new Set([...prev, canonical]));
 				setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
 				return;
 			}
@@ -814,6 +915,12 @@ export function JobDiscoveryView() {
 				pendingFocusTargetRef.current = { type: "job", jobKey: firstKey };
 			}
 			await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
+			setSelectedJobKeys((prev) => {
+				if (prev.size === 0) return prev;
+				const next = new Set(prev);
+				for (const key of jobKeys) next.delete(key);
+				return next;
+			});
 			if (jobKeys.length === 1 && firstKey) {
 				setSelectedJobKey(firstKey);
 			}
@@ -864,15 +971,19 @@ export function JobDiscoveryView() {
 	}, [saveConfig]);
 
 	const handleDismissJobs = async (jobsToDismiss: DiscoveredJob[]) => {
-		if (jobsToDismiss.length === 0) return;
-		const dismissKeys = jobsToDismiss.map((j) => j.jobKey);
+		const latest = configRef.current;
+		const existingDismissed = new Set(latest.dismissedJobKeys);
+		const activeJobsToDismiss = jobsToDismiss.filter((j) => !existingDismissed.has(j.jobKey));
+		if (activeJobsToDismiss.length === 0) return;
+		const dismissKeys = activeJobsToDismiss.map((j) => j.jobKey);
 		const dismissKeySet = new Set(dismissKeys);
 
-		if (jobsToDismiss.length === 1 && jobsToDismiss[0]) {
-			const currentIndex = filteredJobs.findIndex((j) => j.jobKey === jobsToDismiss[0]?.jobKey);
+		if (activeJobsToDismiss.length === 1 && activeJobsToDismiss[0]) {
+			const focusPool = showHidden ? visibleJobs : filteredJobs;
+			const currentIndex = focusPool.findIndex((j) => j.jobKey === activeJobsToDismiss[0]?.jobKey);
 			const nextJob =
 				currentIndex >= 0
-					? (filteredJobs[currentIndex + 1] ?? filteredJobs[currentIndex - 1] ?? null)
+					? (focusPool[currentIndex + 1] ?? focusPool[currentIndex - 1] ?? null)
 					: null;
 			pendingFocusTargetRef.current = nextJob
 				? { type: "job", jobKey: nextJob.jobKey }
@@ -884,7 +995,6 @@ export function JobDiscoveryView() {
 				: { type: "empty" };
 		}
 
-		const latest = configRef.current;
 		const nextDismissed = Array.from(new Set([...latest.dismissedJobKeys, ...dismissKeys]));
 		await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
 
@@ -895,11 +1005,11 @@ export function JobDiscoveryView() {
 		});
 		setMobileInspectorOpen(false);
 
-		const singleJob = jobsToDismiss.length === 1 ? jobsToDismiss[0] : null;
+		const singleJob = activeJobsToDismiss.length === 1 ? activeJobsToDismiss[0] : null;
 		setToast({
 			message: singleJob
 				? `Dismissed "${singleJob.title}".`
-				: `Dismissed ${jobsToDismiss.length} jobs.`,
+				: `Dismissed ${activeJobsToDismiss.length} jobs.`,
 			variant: "info",
 			durationMs: 6000,
 			action: {
@@ -921,7 +1031,7 @@ export function JobDiscoveryView() {
 		if (!target) return;
 		pendingFocusTargetRef.current = null;
 		if (target.type === "job") {
-			jobHeadingRefs.current.get(target.jobKey)?.focus();
+			jobRowButtonRefs.current.get(target.jobKey)?.focus();
 		} else {
 			emptyStateHeadingRef.current?.focus();
 		}
@@ -959,7 +1069,7 @@ export function JobDiscoveryView() {
 						>
 							{showSourcesPanel ? "Hide Sources" : `Sources (${config.watchlist.length} watchlist)`}
 						</Button>
-						<div ref={refreshMenuContainerRef} className="relative inline-flex">
+						<div className="inline-flex">
 							<Button
 								variant="primary"
 								size="sm"
@@ -975,51 +1085,49 @@ export function JobDiscoveryView() {
 							>
 								{refreshing ? "Refreshing..." : "Refresh Jobs"}
 							</Button>
-							<button
-								ref={refreshMenuTriggerRef}
-								type="button"
-								disabled={refreshing}
-								aria-label="Refresh options"
-								aria-expanded={showRefreshMenu}
-								aria-controls={refreshMenuId}
-								aria-haspopup="true"
-								onClick={() => setShowRefreshMenu((v) => !v)}
-								className="inline-flex h-8 items-center justify-center rounded-r-[var(--radius-sm)] border-l border-white/20 bg-brand px-2 text-[var(--color-primary-text)] shadow-[var(--shadow-sm)] transition-colors hover:bg-brand-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+							<Popover
+								open={showRefreshMenu}
+								onOpenChange={setShowRefreshMenu}
+								align="end"
+								panelClassName="w-72"
+								trigger={(triggerProps) => (
+									<button
+										{...triggerProps}
+										type="button"
+										disabled={refreshing}
+										aria-label="Refresh options"
+										className="inline-flex h-8 items-center justify-center rounded-r-[var(--radius-sm)] border-l border-white/20 bg-brand px-2 text-[var(--color-primary-text)] shadow-[var(--shadow-sm)] transition-colors hover:bg-brand-hover cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+									>
+										<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+									</button>
+								)}
 							>
-								<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-							</button>
-							{showRefreshMenu ? (
-								<div
-									id={refreshMenuId}
-									className="absolute right-0 top-full z-20 mt-1.5 w-72 rounded-[var(--radius-lg)] border border-border-strong bg-surface p-3 shadow-[var(--shadow-md)]"
-								>
-									<div className="flex items-start gap-2 text-xs text-ink-secondary">
-										<Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
-										<p className="leading-relaxed">
-											Refresh Jobs uses a 6-hour cache for free boards. Force Refresh refreshes free
-											boards immediately, while paid APIs still observe their 12-hour cooldown.
-										</p>
-									</div>
-									<div className="mt-2.5 border-t border-border pt-2.5">
-										<Button
-											variant="secondary"
-											size="sm"
-											fullWidth
-											disabled={refreshing}
-											leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-											onClick={() => void handleRefresh(true)}
-										>
-											Force Refresh
-										</Button>
-									</div>
+								<div className="flex items-start gap-2 text-xs text-ink-secondary">
+									<Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
+									<p className="leading-relaxed">
+										Refresh Jobs uses a 6-hour cache for free boards. Force Refresh refreshes free
+										boards immediately, while paid APIs still observe their 12-hour cooldown.
+									</p>
 								</div>
-							) : null}
+								<div className="mt-2.5 border-t border-border pt-2.5">
+									<Button
+										variant="secondary"
+										size="sm"
+										fullWidth
+										disabled={refreshing}
+										leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+										onClick={() => void handleRefresh(true)}
+									>
+										Force Refresh
+									</Button>
+								</div>
+							</Popover>
 						</div>
 					</div>
 				}
 			/>
 
-			{toast ? (
+			{toast && !isMobileDialogOpen ? (
 				<Toast
 					message={toast.message}
 					variant={toast.variant}
@@ -1351,7 +1459,67 @@ export function JobDiscoveryView() {
 				</div>
 			</Card>
 
-			{filteredJobs.length === 0 ? (
+			{initialLoading ? (
+				// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
+				<div
+					role="status"
+					aria-label="Loading cached jobs"
+					className="flex flex-col items-start gap-4 lg:flex-row"
+				>
+					<span className="sr-only">Loading cached jobs...</span>
+					<div className="flex w-full flex-col gap-2.5 lg:w-[42%]">
+						<p aria-hidden="true" className="px-0.5 text-xs text-ink-muted">
+							Loading cached jobs...
+						</p>
+						<div className="space-y-2">
+							{["job-1", "job-2", "job-3", "job-4"].map((id, idx) => (
+								<div
+									key={id}
+									className="min-h-[104px] space-y-2.5 rounded-[var(--radius-lg)] border border-border bg-surface p-3.5 shadow-[var(--shadow-sm)] animate-pulse"
+								>
+									<div className="flex items-center justify-between gap-2">
+										<div
+											className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${
+												idx === 0 ? "w-3/5" : idx === 1 ? "w-2/3" : idx === 2 ? "w-1/2" : "w-3/4"
+											}`}
+										/>
+										<div className="h-5 w-16 shrink-0 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+									<div
+										className={`h-3.5 rounded-[var(--radius-sm)] bg-subtle ${
+											idx % 2 === 0 ? "w-2/3" : "w-1/2"
+										}`}
+									/>
+									<div className="flex items-center gap-1.5 pt-0.5">
+										<div className="h-5 w-16 rounded-[var(--radius-sm)] bg-subtle" />
+										<div className="h-5 w-20 rounded-[var(--radius-sm)] bg-subtle" />
+									</div>
+								</div>
+							))}
+						</div>
+					</div>
+					<div className="hidden w-full lg:block lg:w-[58%]">
+						<div className="min-h-[420px] space-y-5 rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] animate-pulse">
+							<div className="space-y-2">
+								<div className="h-6 w-2/3 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-4 w-1/3 rounded-[var(--radius-sm)] bg-subtle" />
+							</div>
+							<div className="flex items-center gap-2">
+								<div className="h-8 w-28 rounded-[var(--radius-md)] bg-subtle" />
+								<div className="h-8 w-24 rounded-[var(--radius-md)] bg-subtle" />
+								<div className="h-8 w-24 rounded-[var(--radius-md)] bg-subtle" />
+							</div>
+							<div className="space-y-2.5 border-t border-border pt-4">
+								<div className="h-3.5 w-full rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-11/12 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-4/5 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-5/6 rounded-[var(--radius-sm)] bg-subtle" />
+								<div className="h-3.5 w-2/3 rounded-[var(--radius-sm)] bg-subtle" />
+							</div>
+						</div>
+					</div>
+				</div>
+			) : filteredJobs.length === 0 ? (
 				<EmptyState
 					headingRef={emptyStateHeadingRef}
 					icon={<Compass className="h-6 w-6" aria-hidden="true" />}
@@ -1396,7 +1564,9 @@ export function JobDiscoveryView() {
 								aria-atomic="true"
 								className="text-xs text-ink-muted"
 							>
-								Showing {filteredJobs.length} of {visiblePoolCount} cached jobs
+								{visibleJobs.length < filteredJobs.length
+									? `Showing ${visibleJobs.length} of ${filteredJobs.length} matching (${visiblePoolCount} cached jobs)`
+									: `Showing ${filteredJobs.length} of ${visiblePoolCount} cached jobs`}
 							</p>
 							<div className="flex items-center gap-2">
 								{config.dismissedJobKeys.length > 0 ? (
@@ -1416,10 +1586,11 @@ export function JobDiscoveryView() {
 						</div>
 
 						<div className={`space-y-2 ${selectedVisibleJobs.length > 0 ? "pb-16" : ""}`}>
-							{filteredJobs.map((job) => {
-								const canonical = normalizeCanonicalUrl(job.url);
+							{visibleJobs.map((job, index) => {
+								const canonical = jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? "";
 								const isQueued = queuedUrls.has(canonical);
-								const isSaved = savedUrls.has(canonical) || appliedUrls.has(canonical);
+								const isApplied = appliedUrls.has(canonical);
+								const isSaved = savedUrls.has(canonical);
 								const isDismissed = dismissedSet.has(job.jobKey);
 								const isSelected = selectedJob?.jobKey === job.jobKey;
 								const isChecked = selectedJobKeys.has(job.jobKey);
@@ -1429,7 +1600,7 @@ export function JobDiscoveryView() {
 								return (
 									<div
 										key={job.jobKey}
-										className={`rounded-[var(--radius-lg)] border p-3.5 shadow-[var(--shadow-sm)] transition-colors ${
+										className={`relative rounded-[var(--radius-lg)] border p-3.5 shadow-[var(--shadow-sm)] transition-colors ${
 											isSelected
 												? "border-brand border-l-4 border-l-brand bg-brand-soft/60"
 												: "border-border bg-surface hover:bg-subtle/60"
@@ -1441,42 +1612,40 @@ export function JobDiscoveryView() {
 												aria-label={`Select ${job.title}`}
 												checked={isChecked}
 												onChange={() => handleToggleCheckbox(job.jobKey)}
-												className="mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-[var(--color-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+												className="relative z-10 mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-[var(--color-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 											/>
 											<div className="min-w-0 flex-1">
-												<button
-													type="button"
-													aria-current={isSelected ? "true" : undefined}
-													onClick={() => handleSelectRow(job)}
-													className="block w-full text-left cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-												>
-													<div className="flex items-start justify-between gap-2">
-														<h3
+												<div className="flex items-start justify-between gap-2">
+													<h3 className="min-w-0 flex-1">
+														<button
 															ref={(el) => {
 																if (el) {
-																	jobHeadingRefs.current.set(job.jobKey, el);
+																	jobRowButtonRefs.current.set(job.jobKey, el);
 																} else {
-																	jobHeadingRefs.current.delete(job.jobKey);
+																	jobRowButtonRefs.current.delete(job.jobKey);
 																}
 															}}
-															tabIndex={-1}
-															className="truncate rounded text-sm font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+															type="button"
+															aria-current={isSelected ? "true" : undefined}
+															onClick={() => handleSelectRow(job)}
+															onKeyDown={(event) => handleRowKeyDown(event, index)}
+															className="block max-w-full truncate rounded text-left text-sm font-semibold text-ink cursor-pointer after:absolute after:inset-0 after:content-[''] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 														>
 															{job.title}
-														</h3>
-														<Badge
-															variant={getMatchBadgeVariant(job.matchScore)}
-															className="shrink-0"
-														>
-															{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
-														</Badge>
-													</div>
+														</button>
+													</h3>
+													<Badge
+														variant={getMatchBadgeVariant(job.matchScore)}
+														className="shrink-0"
+													>
+														{job.matchScore !== null ? `${job.matchScore}% Match` : "Unscored"}
+													</Badge>
+												</div>
 
-													<p className="mt-0.5 truncate text-xs text-ink-secondary">
-														{job.company}
-														{job.location ? ` · ${job.location}` : ""}
-													</p>
-												</button>
+												<p className="mt-0.5 truncate text-xs text-ink-secondary">
+													{job.company}
+													{job.location ? ` · ${job.location}` : ""}
+												</p>
 
 												<div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
 													<div className="flex flex-wrap items-center gap-1.5">
@@ -1486,7 +1655,21 @@ export function JobDiscoveryView() {
 																: "Unscored"}
 														</span>
 														{isQueued ? <Badge variant="primary">Queued</Badge> : null}
-														{isSaved ? <Badge variant="success">Saved</Badge> : null}
+														{isApplied ? (
+															<Badge
+																variant="success"
+																icon={
+																	<span
+																		className="block h-1.5 w-1.5 rounded-full bg-[var(--color-success)]"
+																		aria-hidden="true"
+																	/>
+																}
+															>
+																Applied
+															</Badge>
+														) : isSaved ? (
+															<Badge variant="success">Saved</Badge>
+														) : null}
 														{isDismissed ? <Badge variant="warning">Hidden</Badge> : null}
 													</div>
 
@@ -1495,6 +1678,7 @@ export function JobDiscoveryView() {
 															<Button
 																variant="secondary"
 																size="xs"
+																className="relative z-10"
 																leftIcon={<RotateCcw className="h-3 w-3" aria-hidden="true" />}
 																onClick={() => void handleRestoreJobs([job.jobKey], job.title)}
 															>
@@ -1511,6 +1695,23 @@ export function JobDiscoveryView() {
 									</div>
 								);
 							})}
+							{remainingCount > 0 ? (
+								<div className="flex justify-center pt-1">
+									<Button
+										variant="secondary"
+										size="sm"
+										onClick={() =>
+											setPagination({
+												filterKey: filterResetKey,
+												visibleCount: visibleLimit + JOB_DISCOVERY_PAGE_SIZE,
+											})
+										}
+									>
+										Show more ({Math.min(JOB_DISCOVERY_PAGE_SIZE, remainingCount)} of{" "}
+										{remainingCount} remaining)
+									</Button>
+								</div>
+							) : null}
 						</div>
 
 						{selectedVisibleJobs.length > 0 ? (
@@ -1522,21 +1723,42 @@ export function JobDiscoveryView() {
 									{selectedVisibleJobs.length} selected
 								</span>
 								<div className="flex items-center gap-1.5">
-									<Button
-										variant="primary"
-										size="sm"
-										leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
-										onClick={() => void handleBatchSendToQueue()}
-									>
-										Send {selectedVisibleJobs.length} to Queue
-									</Button>
-									<Button
-										variant="secondary"
-										size="sm"
-										onClick={() => void handleDismissJobs(selectedVisibleJobs)}
-									>
-										Dismiss
-									</Button>
+									{selectedQueueableJobs.length > 0 ? (
+										<Button
+											variant="primary"
+											size="sm"
+											leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
+											onClick={() => void handleBatchSendToQueue()}
+										>
+											Send {selectedQueueableJobs.length} to Queue
+										</Button>
+									) : null}
+									{selectedHiddenJobs.length > 0 ? (
+										<Button
+											variant={selectedQueueableJobs.length === 0 ? "primary" : "secondary"}
+											size="sm"
+											leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+											onClick={() =>
+												void handleRestoreJobs(
+													selectedHiddenJobs.map((j) => j.jobKey),
+													selectedHiddenJobs.length === 1
+														? selectedHiddenJobs[0]?.title
+														: undefined,
+												)
+											}
+										>
+											Restore {selectedHiddenJobs.length}
+										</Button>
+									) : null}
+									{selectedActiveJobs.length > 0 ? (
+										<Button
+											variant="secondary"
+											size="sm"
+											onClick={() => void handleDismissJobs(selectedActiveJobs)}
+										>
+											Dismiss
+										</Button>
+									) : null}
 									<Button variant="ghost" size="sm" onClick={() => setSelectedJobKeys(new Set())}>
 										Clear
 									</Button>
@@ -1546,15 +1768,13 @@ export function JobDiscoveryView() {
 					</div>
 
 					{selectedJob ? (
-						<div className="hidden w-full lg:sticky lg:top-6 lg:block lg:w-[58%]">
+						<div className="hidden w-full lg:sticky lg:top-6 lg:block lg:max-h-[calc(100vh-2rem)] lg:w-[58%] lg:overflow-y-auto">
 							<JobInspectorPane
 								job={selectedJob}
 								activeResumeName={activeVariant?.name ?? null}
-								isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-								isSaved={
-									savedUrls.has(normalizeCanonicalUrl(selectedJob.url)) ||
-									appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))
-								}
+								isQueued={queuedUrls.has(selectedJobCanonicalUrl)}
+								isApplied={appliedUrls.has(selectedJobCanonicalUrl)}
+								isSaved={savedUrls.has(selectedJobCanonicalUrl)}
 								isDismissed={dismissedSet.has(selectedJob.jobKey)}
 								onSendToQueue={(job) => void handleSendToQueue(job)}
 								onSave={(job) => void handleSaveJob(job)}
@@ -1566,26 +1786,34 @@ export function JobDiscoveryView() {
 				</div>
 			)}
 
-			{mobileInspectorOpen && selectedJob ? (
-				<dialog
-					open
-					aria-modal="true"
-					aria-label={`Job details for ${selectedJob.title}`}
-					className="fixed inset-0 z-40 m-0 flex h-full w-full max-w-none justify-end border-0 bg-black/40 p-0 lg:hidden"
-					onCancel={(e) => {
-						e.preventDefault();
-						setMobileInspectorOpen(false);
-					}}
-				>
-					<div className="h-full w-full max-w-lg overflow-y-auto bg-canvas p-4 shadow-[var(--shadow-overlay)]">
+			<Modal
+				open={isMobileDialogOpen}
+				variant="drawer"
+				hideHeader
+				ariaLabel={selectedJob ? `Job details for ${selectedJob.title}` : "Job details"}
+				onClose={() => setMobileInspectorOpen(false)}
+				fallbackFocusRef={mobileFallbackFocusRef}
+				shouldRestoreFocus={() => !pendingFocusTargetRef.current}
+				className="lg:hidden"
+				contentClassName="h-full space-y-3 overflow-y-auto bg-canvas p-4"
+			>
+				{selectedJob ? (
+					<>
+						{toast ? (
+							<Toast
+								message={toast.message}
+								variant={toast.variant}
+								action={toast.action}
+								durationMs={toast.durationMs}
+								onDismiss={dismissToast}
+							/>
+						) : null}
 						<JobInspectorPane
 							job={selectedJob}
 							activeResumeName={activeVariant?.name ?? null}
-							isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-							isSaved={
-								savedUrls.has(normalizeCanonicalUrl(selectedJob.url)) ||
-								appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))
-							}
+							isQueued={queuedUrls.has(selectedJobCanonicalUrl)}
+							isApplied={appliedUrls.has(selectedJobCanonicalUrl)}
+							isSaved={savedUrls.has(selectedJobCanonicalUrl)}
 							isDismissed={dismissedSet.has(selectedJob.jobKey)}
 							onSendToQueue={(job) => void handleSendToQueue(job)}
 							onSave={(job) => void handleSaveJob(job)}
@@ -1593,9 +1821,9 @@ export function JobDiscoveryView() {
 							onRestore={(job) => void handleRestoreJobs([job.jobKey], job.title)}
 							onCloseMobile={() => setMobileInspectorOpen(false)}
 						/>
-					</div>
-				</dialog>
-			) : null}
+					</>
+				) : null}
+			</Modal>
 
 			<ConfirmDialog
 				open={pendingDeleteSearch !== null}

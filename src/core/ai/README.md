@@ -21,9 +21,10 @@ Barrel re-exports in `index.ts` expose all symbols from `jsonParser.ts`, `prompt
   - `promptBuilders.ts:buildCoverLetterMessages(params: CoverLetterParams): ChatMessage[]` — Builds system/user messages for generating a tailored three-paragraph first-person cover letter from the sanitized candidate profile, active resume variant, company, role, and job description while strictly excluding `profile.eeo` and placeholder tokens.
 - **Provider Factory & Execution (`providerFactory.ts`)**
   - `providerFactory.ts:DEFAULT_AI_TIMEOUT_MS` (`30_000` ms) — Default per-request HTTP timeout constant for AI provider calls.
-  - `providerFactory.ts:AiErrorCode` / `providerFactory.ts:AiProviderError` — Structured error class with `code` (`PROVIDER_NOT_CONFIGURED`, `MISSING_API_KEY`, `OLLAMA_CORS_ERROR`, `TIMEOUT_ERROR`, `HTTP_ERROR`, `NETWORK_ERROR`, `EMPTY_RESPONSE`, `INVALID_JSON`) and optional HTTP `status`.
+  - `providerFactory.ts:ConfiguredAiProviderId`, `providerFactory.ts:AiProviderDefaults`, `providerFactory.ts:AI_PROVIDER_DEFAULTS` — Canonical typed default models, default completion endpoints, editable base URLs, and API key requirement flags for all configurable AI providers (`gemini`, `openrouter`, `openai-compat`, `ollama`, `anthropic`).
+  - `providerFactory.ts:AiErrorCode` / `providerFactory.ts:AiProviderError` — Structured error class with `code` (`PROVIDER_NOT_CONFIGURED`, `MISSING_API_KEY`, `INVALID_ENDPOINT`, `OLLAMA_CORS_ERROR`, `TIMEOUT_ERROR`, `HTTP_ERROR`, `NETWORK_ERROR`, `EMPTY_RESPONSE`, `INVALID_JSON`) and optional HTTP `status`.
   - `providerFactory.ts:ChatMessage`, `providerFactory.ts:RetryOptions`, `providerFactory.ts:FetchLike`, `providerFactory.ts:ChatCompletionOptions`, `providerFactory.ts:TestConnectionResult`, `providerFactory.ts:ResolvedProviderConfig`, `providerFactory.ts:FetchModelsResult` — Request/response and config contracts.
-  - `providerFactory.ts:resolveProviderConfig(settings: ExtensionSettings): ResolvedProviderConfig` — Resolves endpoint, API key, model, and protocol (`"openai" | "anthropic"`), normalizing OpenAI-compatible `/v1` URLs.
+  - `providerFactory.ts:resolveProviderConfig(settings: ExtensionSettings): ResolvedProviderConfig` — Resolves endpoint, API key, model, and protocol (`"openai" | "anthropic"`), enforcing hardcoded default endpoints for fixed-host providers (`gemini`, `openrouter`, `anthropic`), validating custom endpoints (`https:` or loopback `http:`), and normalizing OpenAI-compatible `/v1` URLs.
   - `providerFactory.ts:withRetry<T>(fn, options): Promise<T>` — Exponential backoff retry helper (defaults: 3 attempts, 500ms base delay).
   - `providerFactory.ts:chatCompletion(settings, messages, options): Promise<string>` — Executes a chat completion with retry.
   - `providerFactory.ts:structuredCompletion<T>(settings, messages, zodSchema, options): Promise<z.infer<T>>` — Executes `chatCompletion` with `jsonMode: true` and validates via `parseJsonWithSchema`.
@@ -33,8 +34,9 @@ Barrel re-exports in `index.ts` expose all symbols from `jsonParser.ts`, `prompt
 ## Invariants
 
 - **EEO Exclusion:** `promptBuilders.ts:buildFieldDraftMessages` explicitly constructs a sanitized profile snapshot that **never** includes `profile.eeo`; `promptBuilders.ts:buildResumeParseMessages` instructs the model never to infer or emit EEO/demographic fields.
-- **Retry Discipline:** `providerFactory.ts:withRetry` only retries `AiProviderError` instances with `code === "NETWORK_ERROR"`, HTTP `429`, or `5xx` status codes. Non-retryable errors (`4xx`, `MISSING_API_KEY`, `OLLAMA_CORS_ERROR`, `TIMEOUT_ERROR`, `INVALID_JSON`) fail immediately.
+- **Retry Discipline:** `providerFactory.ts:withRetry` only retries `AiProviderError` instances with `code === "NETWORK_ERROR"`, HTTP `429`, or `5xx` status codes. Non-retryable errors (`4xx`, `MISSING_API_KEY`, `INVALID_ENDPOINT`, `OLLAMA_CORS_ERROR`, `TIMEOUT_ERROR`, `INVALID_JSON`) fail immediately.
 - **API Key Enforcement:** `resolveProviderConfig` throws `MISSING_API_KEY` for `gemini`, `openrouter`, and `anthropic` when the key is blank; local/custom providers (`ollama`, `lmstudio`, `openai-compat`, `custom`) allow empty keys.
+- **Endpoint Allowlists:** `resolveProviderConfig` always uses hardcoded `DEFAULT_ENDPOINTS` for fixed-host providers (`gemini`, `openrouter`, `anthropic`) and ignores any `settings.endpoints` override; custom endpoints for `openai-compat`, `ollama`, and legacy local providers must parse via `new URL()` as `https:` or loopback `http:` (`localhost`, `127.0.0.1`, `[::1]`) or throw `INVALID_ENDPOINT`.
 - **Ollama Guardrails:** `jsonMode` omits `response_format` for `ollama`, and HTTP `403` from Ollama is mapped to `OLLAMA_CORS_ERROR` with actionable `OLLAMA_ORIGINS` guidance.
 
 ## Side Effects

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
+import { AI_PROVIDER_DEFAULTS } from "../../src/core/ai";
 import {
 	CandidateProfileSchema,
 	DictionaryStoreSchema,
@@ -46,15 +47,6 @@ function setInputValue(happyWindow: Window, input: HTMLInputElement, value: stri
 	)?.set;
 	setter?.call(input, value);
 	input.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-function setSelectValue(happyWindow: Window, select: HTMLSelectElement, value: string): void {
-	const setter = Object.getOwnPropertyDescriptor(
-		happyWindow.HTMLSelectElement.prototype,
-		"value",
-	)?.set;
-	setter?.call(select, value);
-	select.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 describe("AiProvidersView async guards, timer cancellation, debounced writes, and DashboardApp reload ordering", () => {
@@ -399,7 +391,7 @@ describe("AiProvidersView async guards, timer cancellation, debounced writes, an
 		expect(persistedSnapshots[3]?.apiKeys.anthropic).toBe("sk-ant-unmount");
 	});
 
-	it("persists Select model changes immediately and syncs external settings updates when idle", async () => {
+	it("persists Combobox model changes immediately and syncs external settings updates when idle", async () => {
 		const persistedSnapshots: ExtensionSettings[] = [];
 		localStore.setSettings = async (next: ExtensionSettings) => {
 			persistedSnapshots.push(next);
@@ -434,7 +426,7 @@ describe("AiProvidersView async guards, timer cancellation, debounced writes, an
 			root?.render(<Harness />);
 		});
 
-		// Trigger test to populate fetchedModels so <Select> renders
+		// Trigger test to populate fetchedModels so <Combobox> renders
 		const testBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
 			b.textContent?.includes("Test & Refresh Models"),
 		);
@@ -443,12 +435,21 @@ describe("AiProvidersView async guards, timer cancellation, debounced writes, an
 		});
 		await flushMicrotasks();
 
-		const selectEl = container.querySelector<HTMLSelectElement>("select");
-		expect(selectEl).not.toBeNull();
+		const comboboxTrigger = container.querySelector<HTMLButtonElement>(
+			'button[aria-haspopup="listbox"]',
+		);
+		expect(comboboxTrigger).not.toBeNull();
 
-		// Changing <Select> saves immediately without debounce
+		// Selecting an option in <Combobox> saves immediately without debounce
 		await act(async () => {
-			if (selectEl) setSelectValue(happyWindow, selectEl, "mistral");
+			comboboxTrigger?.click();
+		});
+		const mistralOption = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+		).find((opt) => opt.textContent?.trim() === "mistral");
+		expect(mistralOption).toBeDefined();
+		await act(async () => {
+			mistralOption?.click();
 		});
 		await flushMicrotasks();
 		expect(persistedSnapshots.length).toBe(1);
@@ -464,7 +465,7 @@ describe("AiProvidersView async guards, timer cancellation, debounced writes, an
 			);
 		});
 		const baseUrlInput = container.querySelector<HTMLInputElement>(
-			'input[placeholder="http://localhost:1234/v1"]',
+			`input[placeholder="${AI_PROVIDER_DEFAULTS["openai-compat"].defaultBaseUrl}"]`,
 		);
 		expect(baseUrlInput?.value).toBe("http://localhost:8080/v1");
 	});
@@ -645,5 +646,100 @@ describe("AiProvidersView async guards, timer cancellation, debounced writes, an
 		expect(persistedSnapshots[persistedSnapshots.length - 1]?.endpoints.ollama).toBe(
 			"http://127.0.0.1:22434",
 		);
+	});
+
+	it("persists canonical default models and base URLs from providerFactory when selecting providers", async () => {
+		const persistedSnapshots: ExtensionSettings[] = [];
+		localStore.setSettings = async (next: ExtensionSettings) => {
+			persistedSnapshots.push(next);
+			return originalSetSettings(next);
+		};
+
+		const initial = ExtensionSettingsSchema.parse({ aiProvider: "none" });
+
+		function Harness() {
+			const [settings, setSettings] = useState<ExtensionSettings>(initial);
+			return (
+				<AiProvidersView
+					settings={settings}
+					onSettingsChange={setSettings}
+					onTestConnection={async () => ({ ok: true, message: "OK" })}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+
+		const selectProviderCard = async (label: string) => {
+			const btn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+			).find((b) => b.textContent?.includes(label));
+			expect(btn).toBeDefined();
+			await act(async () => {
+				btn?.click();
+			});
+			await flushMicrotasks();
+		};
+
+		// Gemini persists canonical gemini-2.5-flash and renders matching placeholder
+		await selectProviderCard("Google Gemini");
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.models.gemini).toBe(
+			AI_PROVIDER_DEFAULTS.gemini.defaultModel,
+		);
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.models.gemini).toBe(
+			"gemini-2.5-flash",
+		);
+		expect(
+			container.querySelector<HTMLInputElement>(
+				`input[placeholder="${AI_PROVIDER_DEFAULTS.gemini.defaultModel}"]`,
+			),
+		).not.toBeNull();
+
+		// OpenRouter persists canonical google/gemini-2.5-flash and renders matching placeholder
+		await selectProviderCard("OpenRouter");
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.models.openrouter).toBe(
+			AI_PROVIDER_DEFAULTS.openrouter.defaultModel,
+		);
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.models.openrouter).toBe(
+			"google/gemini-2.5-flash",
+		);
+		expect(
+			container.querySelector<HTMLInputElement>(
+				`input[placeholder="${AI_PROVIDER_DEFAULTS.openrouter.defaultModel}"]`,
+			),
+		).not.toBeNull();
+
+		// OpenAI-Compatible persists canonical model and aligned base URL
+		await selectProviderCard("OpenAI-Compatible / LM Studio");
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.models["openai-compat"]).toBe(
+			AI_PROVIDER_DEFAULTS["openai-compat"].defaultModel,
+		);
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.endpoints["openai-compat"]).toBe(
+			AI_PROVIDER_DEFAULTS["openai-compat"].defaultBaseUrl,
+		);
+		expect(
+			container.querySelector<HTMLInputElement>(
+				`input[placeholder="${AI_PROVIDER_DEFAULTS["openai-compat"].defaultBaseUrl}"]`,
+			),
+		).not.toBeNull();
+
+		// Local Ollama persists canonical model and base URL
+		await selectProviderCard("Local Ollama");
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.models.ollama).toBe(
+			AI_PROVIDER_DEFAULTS.ollama.defaultModel,
+		);
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.endpoints.ollama).toBe(
+			AI_PROVIDER_DEFAULTS.ollama.defaultBaseUrl,
+		);
+
+		// Anthropic persists canonical model and does not write an editable endpoint
+		await selectProviderCard("Anthropic");
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.models.anthropic).toBe(
+			AI_PROVIDER_DEFAULTS.anthropic.defaultModel,
+		);
+		expect(persistedSnapshots[persistedSnapshots.length - 1]?.endpoints.anthropic).toBeUndefined();
 	});
 });

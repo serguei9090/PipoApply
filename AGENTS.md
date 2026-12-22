@@ -24,7 +24,7 @@ bunx lefthook install
 Commits are guarded by cross-platform [Lefthook](./lefthook.yml) `pre-commit` hooks running in parallel:
 
 - **`biome-check`** — Runs `bunx biome check --staged --no-errors-on-unmatched` in strict mode (formatting, linting, and import organization on staged files).
-- **`typecheck`** — Runs `bun run lint` (`tsc --noEmit`) whenever any `*.{ts,tsx}` files are staged.
+- **`typecheck`** — Runs `bun run lint` (`tsc --noEmit`) whenever any `*.{ts,tsx,json}` or `bun.lock` files are staged.
 - **`docs-check`** — Runs `bun run check:docs` (`node scripts/check-egm-docs.js`) to validate EGM v0.2.0 documentation contracts on every commit.
 
 To run the same checks manually across the whole repository before committing:
@@ -53,9 +53,9 @@ bun run test:e2e
 - `bunx biome check .` (or `bun run check`) — Runs strict Biome linting and formatting checks across the repository.
 - `bun run lint` — Runs strict TypeScript typechecking (`tsc --noEmit`).
 - `bun run test` — Runs the Bun unit test suite (`bun test tests/unit src`), excluding Playwright E2E specs in `tests/e2e/`.
-- `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.js` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.
-- `bun run check:docs` — Runs `node scripts/check-egm-docs.js` to verify EGM v0.2.0 headings and relative Markdown links across top-level contracts (`README.md`, `tests/README.md`, `.github/workflows/README.md`, `docs/README.md`), mandatory `README.md` presence and direct child-directory indexing across every directory in `src/` and `scripts/`, sibling non-barrel file coverage (`.ts`, `.tsx`, `.cjs`, `.js`, `.css`, `.json`), exported symbol coverage (`.ts`/`.tsx`), and stale sibling file references.
-- `bun run test:e2e` — Builds the MV3 extension and runs the CI-safe Tier 1 Playwright suite (`tests/e2e/tier1-fixtures.spec.ts`) against local HTML fixtures with no external network calls (set `CI=true` for `--headless=new` headless execution; `bun run test:e2e:live` targets live external ATS sites and is intentionally excluded from CI).
+- `bun run build:extension` — Compiles the Chrome MV3 extension via `node scripts/compile-extension.js` and verifies `dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/theme-init.js`, `dist/sidepanel.html`, `dist/dashboard.html`, and `dist/manifest.json`.
+- `bun run check:docs` — Runs `node scripts/check-egm-docs.js` to verify EGM v0.2.0 headings and relative Markdown links across top-level contracts (`README.md`, `tests/README.md`, `.github/workflows/README.md`, `docs/README.md`), `tests/README.md` coverage of `tests/unit/`, `tests/e2e/`, and `tests/fixtures/` plus stale test and fixture reference detection, mandatory `README.md` presence and direct child-directory indexing across every directory in `src/` and `scripts/`, sibling non-barrel file coverage (`.ts`, `.tsx`, `.cjs`, `.js`, `.css`, `.json`), exported symbol coverage (`.ts`/`.tsx`), and stale sibling file references.
+- `bun run test:e2e` — Builds the MV3 extension and runs the CI-safe Tier 1 Playwright suite (`tests/e2e/tier1-fixtures.spec.ts`) against local HTML fixtures with no external network calls (set `CI=true` — matching `.github/workflows/ci.yml` `CI=true bun run test:e2e` — for `--headless=new` headless execution, 1 Playwright retry, and `trace: "on-first-retry"` artifact capture; `bun run test:e2e:live` targets live external ATS sites and is intentionally excluded from CI).
 
 ## Branch Protection (`main`)
 

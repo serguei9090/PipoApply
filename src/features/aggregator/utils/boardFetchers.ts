@@ -1,3 +1,4 @@
+import { detectAtsPlatformFromUrl } from "../../../core/ats";
 import type { JobSourceId, WatchlistPlatform } from "../../../core/schema";
 
 export interface RawDiscoveredJob {
@@ -29,25 +30,6 @@ export function stripHtmlToText(html: string): string {
 		.replace(/&#39;/gi, "'")
 		.replace(/\s+/g, " ")
 		.trim();
-}
-
-export function detectAtsPlatformFromUrl(rawUrl: string): string {
-	try {
-		const host = new URL(rawUrl).hostname.toLowerCase();
-		if (host.includes("greenhouse.io")) return "greenhouse";
-		if (host.includes("lever.co")) return "lever";
-		if (host.includes("ashbyhq.com")) return "ashby";
-		if (host.includes("myworkdayjobs.com")) return "workday";
-		if (host.includes("icims.com")) return "icims";
-		if (host.includes("smartrecruiters.com")) return "smartrecruiters";
-		if (host.includes("bamboohr.com")) return "bamboohr";
-		if (host.includes("taleo.net")) return "taleo";
-		if (host.includes("rippling.com")) return "rippling";
-		if (host.includes("workable.com")) return "workable";
-	} catch {
-		// Fall through to custom
-	}
-	return "custom";
 }
 
 function isRemoteText(text: string): boolean {

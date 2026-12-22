@@ -16,12 +16,15 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `aggregator.test.ts` — Job aggregator board fetchers (Greenhouse, Lever, Ashby, Remotive), TTL/cooldown gating, resume scoring, country filter matching, and backup key stripping.
 - `ai.test.ts` — AI provider client, retry/error handling, prompt EEO sanitization, and JSON response parsing.
 - `aiProvidersConcurrency.test.tsx` — `AiProvidersView` stale connection-test guards, auto-ping timer cancellation, debounced writes, and `DashboardApp` storage reload ordering.
+- `aiProvidersModelCombobox.test.tsx` — `AiProvidersView` non-destructive connection pings preserving unlisted model IDs, amber warning banner with `Switch to recommended`, searchable custom-capable `Combobox` over 150 models with keyboard navigation, and `100% Local mode` status card.
 - `ariaFocusOverlayShortcuts.test.tsx` — `SidePanelApp` tablist/tabpanel ARIA and keyboard navigation, focus-visible rings, `OnboardingWizard` step semantics, quiet overlay live regions, and window-scoped `toggle-sidepanel` shortcuts.
 - `atsUrlParser.test.ts` — Shared DOM-free ATS URL parser (`src/core/ats`) detection across all ten built-in ATS platforms, canonical job keys, and parity with adapters and `tabQueueEngine`.
 - `attentionParity.test.tsx` — Parity between Side Panel attention checklist items and in-page field highlights, plus confidence propagation and uncertain-fill flagging.
 - `autoSaveAnswers.test.tsx` — Custom answer auto-save guardrails, multi-step SPA session retention, submit button detection, and PII/ephemeral-field filtering.
+- `autofillCategories.test.tsx` — Per-category autofill schema/salvage migration, `SettingsView` category switches and reset, `SidePanelApp` collapsible quick-toggle drawer and per-tab override resets, `fillForm` category gating (Workday repeaters, file inputs, EEO, dictionary), and `content.ts` `GET_RESUME_FILE` suppression when `documents` is disabled.
 - `autofillReadback.test.ts` — Post-fill per-control DOM readback verification, `maxLength` truncation tracking, and gated status reporting.
 - `check-egm-docs.test.ts` — EGM v0.2.0 documentation validator checks (required headings, relative Markdown links, top-level contract files, directory presence, parent-to-child indexing, non-barrel `.ts`/`.tsx`/`.cjs`/`.js`/`.css`/`.json` coverage, exported symbol coverage, stale sibling reference detection, `tests/` file coverage and stale reference detection, and CLI exit/flag handling).
+- `comboboxStateAndAudit.test.ts` — Combobox pre-mounted hidden portal visibility, disabled option filtering, exact-match state-transition commit verification, unified multi-select chip readback across React-Select/Ant Design/Workday, partial Workday skills review metadata, pre-existing pill auditing, and combobox `attentionReason` parity.
 - `contentOverlay.test.ts` — `ContentOverlayController` dismiss/enabled state handling and `initContentScript` `showOverlay` setting synchronization with `SCAN_RESULT`.
 - `coverLetter.test.tsx` — Cover letter prompt builder (`buildCoverLetterMessages`) EEO exclusion/tone switching and client-side PDF 1.4 encoder (`coverLetterPdf`).
 - `customControlsAndShadowDom.test.ts` — Nested open Shadow DOM end-to-end distillation/fill/undo, generic `button[aria-haspopup='listbox']` comboboxes, and ARIA `role='radiogroup'` controls.
@@ -34,13 +37,14 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `experienceBullets.test.tsx` — Resume/profile experience bullet editing, raw line preservation, and blur normalization.
 - `frameRegistryAndBadge.test.tsx` — `badgeCoordinator` per-tab/queue arbitration with session-storage persistence, push-based frame registry lifecycle, and dead-frame recovery.
 - `gateDetection.test.tsx` — Split gate detection (`hasCaptcha`, `hasLoginWall`, `gateReasons`) across reCAPTCHA, hCaptcha, Cloudflare Turnstile, and password login walls.
+- `hydrationSkeletons.test.tsx` — Explicit `initialLoading` hydration skeletons, scanning placeholders, disabled queue header actions during load, empty-state transitions, and non-blocking `chrome.storage.onChanged` updates across `SidePanelApp`, `JobDiscoveryView`, and `TabQueueView`.
 - `iframeScan.test.ts` — `ScanFrameMessageSchema` `frameId` preservation, non-elected frame filtering, and `electBestFrame` top-frame blocking/advisory gate propagation.
 - `jdScoringAndArchiving.test.tsx` — Job description extraction across Greenhouse, Lever, Ashby, and Workday adapters and `MAX_JOB_DESCRIPTION_CHARS` truncation.
 - `jobDiscoveryAccessibility.test.tsx` — `Combobox`, `ToggleChip`, `ChipRemoveButton`, `CountrySelect`, and `JobDiscoveryView` ARIA semantics, keyboard navigation, and error toasts.
 - `jobLifecycleAndDrawer.test.tsx` — Application lifecycle stages (`saved`, `offer`, etc.), one-click bookmarking, duplicate warnings, resume badges, and history detail drawer editing.
 - `markSubmitted.test.tsx` — Manual and detected application submission marking flows (`LOG_APPLICATION` and `UPDATE_APPLICATION_STATUS`) with error handling.
 - `mutationWatcher.test.ts` — Incremental Shadow DOM observation, `isPaused`/`flushPending` gating, and single-walk `computeFormStepSignature` regressions.
-- `onboarding.test.tsx` — Safe cold-start defaults, schema v1-to-v2 migration, and first-run install/onboarding flows.
+- `onboarding.test.tsx` — Safe cold-start defaults, schema v1-to-v2 migration, and first-run install/onboarding flows (including empty-profile initialization, populated-profile preservation on install, and silent update migration).
 - `overlayAndUndo.test.ts` — Field highlight states, end-of-fill scrolling, and transient fill undo snapshots (including non-undoable file inputs).
 - `parsers.test.ts` — PDF text heuristic (`parseResumeText`) and Markdown (`parseMarkdownResume`) resume parsers.
 - `permissionsAndAllowedSites.test.tsx` — `originRegistry` built-in ATS/AI host permissions, custom-domain filtering, and dynamic content-script registration.
@@ -55,6 +59,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `resumeVaultLifecycle.test.tsx` — Resume Vault preview, download, object URL revocation, inline rename, and in-place file replacement.
 - `safetyGuardsAndProtocolUndo.test.tsx` — Shared `fillReadiness` gate-label helper and floating overlay gate/setup controls.
 - `scanHelpers.test.ts` — Canonical generic scan title filtering (`GENERIC_SCAN_TITLES`, `isGenericScanTitle`) and gate severity helpers (`resolveEffectiveGateSeverity`, `isBlockingGate`).
+- `settingsValidationAndErrors.test.tsx` — `AggregatorKeysPanel` debounced auto-save, blur/unmount flushes, inline status badges, toggle isolation, `chrome.storage.onChanged` sync, country `Select`, key visibility toggles, matching setup links, and error toasts; `AiProvidersView` manual empty-key validation/focus and persistence error toasts; `SettingsView` Danger Zone copy, clear-all `AggregatorKeysPanel` reset, `Switch` `On`/`Off` labels, and storage/vault error toasts.
 - `shadowDomDeepScan.test.ts` — Deep-DOM scan context and root-scoped radio indexing tests.
 - `sidepanelHierarchy.test.tsx` — Side Panel Autofill hierarchy and Profile tab quick-copy consolidation tests.
 - `sidepanelTabScoping.test.tsx` — `SidePanelApp` tab-scoped messaging, `FieldAssistantCard` remount on tab switch, SPA state preservation, and in-flight scan guards.
@@ -66,7 +71,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 
 ### `tests/e2e/`
 
-- `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`launchExtensionContext` loading `dist/`), `.env.e2e` loader (`loadE2eEnv`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile`), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/`test-results/e2e-summary.json` reporter (`captureE2eEvidence`).
+- `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`launchExtensionContext` loading `dist/` and waiting with a bounded timeout for `onInstalled` readiness on fresh profiles), `.env.e2e` loader (`loadE2eEnv`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile` which closes unsolicited install onboarding tabs and verifies `chrome.storage.local` persistence), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/`test-results/e2e-summary.json` reporter (`captureE2eEvidence`).
 - `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback audits served over `127.0.0.1` across `greenhouse.html`, `lever.html`, `ashby.html`, `workday.html`, and an inline synthetic `/workday-login.html` login-wall route with Never-Submit verification.
 - `tier2-live.spec.ts` — Manual/nightly Playwright E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) launching Chromium with an optional persistent profile directory, executing `SCAN_FRAME`/`FILL_FRAME` under Never-Submit guardrails, and reporting measured fill metrics or CAPTCHA/login-wall gate states.
 
@@ -87,6 +92,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 ### Playwright E2E Suite (`tests/e2e/`)
 
 - **Built Extension Requirement:** Both `bun run test:e2e` and `bun run test:e2e:live` run `bun run build:extension` before Playwright starts so `launchExtensionContext` can load the compiled MV3 extension from `dist/`. Tier 1 sets `PIPO_E2E_LOCALHOST=1` to allow `http://127.0.0.1/*` fixture injection.
+- **Install Readiness & CI Retry:** `launchExtensionContext` waits (bounded by a safe timeout so persistent profiles in Tier 2 remain compatible) for `onInstalled` initialization before callers seed `chrome.storage.local`, and `seedMockProfile` closes unsolicited onboarding tabs while verifying profile persistence. `playwright.config.ts` sets `retries: process.env.CI ? 1 : 0` and `use.trace: "on-first-retry"` so local runs fail fast while CI retries transient browser startup flakes once and captures traces into `test-results/artifacts/`.
 - **Never-Submit Guardrail:** Both Tier 1 and Tier 2 E2E specs attach `attachNeverSubmitGuard` and assert zero form submission attempts (`getSubmitAttempts`) so external or local applications are never submitted.
 - **Tier 2 Live Opt-In:** `tier2-live.spec.ts` skips automatically when no `E2E_LIVE_*_URL` targets are configured in `.env.e2e` or the environment.
 

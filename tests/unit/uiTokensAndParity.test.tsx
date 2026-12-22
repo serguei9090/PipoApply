@@ -13,6 +13,7 @@ import {
 import {
 	Button,
 	ChipRemoveButton,
+	Modal,
 	NullableBooleanField,
 	Switch,
 	ToggleChip,
@@ -41,19 +42,47 @@ function parseHexToRgb(hex: string): [number, number, number] {
 	return [r, g, b];
 }
 
-function relativeLuminance(hex: string): number {
-	const [r, g, b] = parseHexToRgb(hex).map((c) =>
-		c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4,
-	) as [number, number, number];
-	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+function parseRgba(rgba: string): [number, number, number, number] {
+	const match = rgba
+		.trim()
+		.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/i);
+	if (!match) {
+		throw new Error(`Unsupported rgba() color: ${rgba}`);
+	}
+	const r = Number.parseFloat(match[1] ?? "0") / 255;
+	const g = Number.parseFloat(match[2] ?? "0") / 255;
+	const b = Number.parseFloat(match[3] ?? "0") / 255;
+	const a = match[4] !== undefined ? Number.parseFloat(match[4]) : 1;
+	return [r, g, b, a];
 }
 
-function contrastRatio(hexA: string, hexB: string): number {
-	const lumA = relativeLuminance(hexA);
-	const lumB = relativeLuminance(hexB);
+function relativeLuminanceRgb([r, g, b]: [number, number, number]): number {
+	const [lr, lg, lb] = [r, g, b].map((c) =>
+		c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4,
+	) as [number, number, number];
+	return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+}
+
+function contrastRatioRgb(rgbA: [number, number, number], rgbB: [number, number, number]): number {
+	const lumA = relativeLuminanceRgb(rgbA);
+	const lumB = relativeLuminanceRgb(rgbB);
 	const lighter = Math.max(lumA, lumB);
 	const darker = Math.min(lumA, lumB);
 	return (lighter + 0.05) / (darker + 0.05);
+}
+
+function contrastRatio(hexA: string, hexB: string): number {
+	return contrastRatioRgb(parseHexToRgb(hexA), parseHexToRgb(hexB));
+}
+
+function compositeRgbaOverHex(fgRgba: string, bgHex: string): [number, number, number] {
+	const [fr, fg, fb, alpha] = parseRgba(fgRgba);
+	const [br, bg, bb] = parseHexToRgb(bgHex);
+	return [
+		fr * alpha + br * (1 - alpha),
+		fg * alpha + bg * (1 - alpha),
+		fb * alpha + bb * (1 - alpha),
+	];
 }
 
 function extractCssVars(cssBlock: string): Record<string, string> {
@@ -83,8 +112,13 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 		tokensCss.match(
 			/\[data-theme="dark"\],\s*:host\(\[data-theme="dark"\]\)\s*\{([\s\S]*?)\n\}/,
 		)?.[1] ?? "";
+	const mediaDarkBlock =
+		tokensCss.match(
+			/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{([\s\S]*?)\n\t\}\n\}/,
+		)?.[1] ?? "";
 	const lightVars = extractCssVars(lightBlock);
 	const darkVars = extractCssVars(darkBlock);
+	const mediaDarkVars = extractCssVars(mediaDarkBlock);
 
 	it("meets WCAG AA (>= 4.5:1) for all dark-mode text and semantic button pairs", () => {
 		expect(
@@ -128,6 +162,15 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 			expect(
 				contrastRatio(requireToken(darkVars, "--text-primary"), requireToken(darkVars, bg)),
 			).toBeGreaterThanOrEqual(4.5);
+			expect(
+				contrastRatioRgb(
+					parseHexToRgb(requireToken(darkVars, "--color-danger")),
+					compositeRgbaOverHex(
+						requireToken(darkVars, "--color-danger-soft"),
+						requireToken(darkVars, bg),
+					),
+				),
+			).toBeGreaterThanOrEqual(4.5);
 		}
 	});
 
@@ -156,26 +199,87 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 				requireToken(lightVars, "--color-success"),
 			),
 		).toBeGreaterThanOrEqual(4.5);
-		expect(
-			contrastRatio(
-				requireToken(lightVars, "--text-secondary"),
-				requireToken(lightVars, "--bg-surface"),
-			),
-		).toBeGreaterThanOrEqual(4.5);
+		for (const bg of ["--bg-canvas", "--bg-surface", "--bg-subtle"]) {
+			expect(
+				contrastRatio(requireToken(lightVars, "--text-muted"), requireToken(lightVars, bg)),
+			).toBeGreaterThanOrEqual(4.5);
+			expect(
+				contrastRatio(requireToken(lightVars, "--text-secondary"), requireToken(lightVars, bg)),
+			).toBeGreaterThanOrEqual(4.5);
+			expect(
+				contrastRatio(requireToken(lightVars, "--text-primary"), requireToken(lightVars, bg)),
+			).toBeGreaterThanOrEqual(4.5);
+		}
 	});
 
-	it("has no hardcoded hex colors remaining in overlay.css", () => {
+	it("meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) for --border-strong and Switch thumb pairs across themes", () => {
+		for (const vars of [lightVars, darkVars]) {
+			const borderStrong = requireToken(vars, "--border-strong");
+			const textMuted = requireToken(vars, "--text-muted");
+			expect(borderStrong).not.toBe(textMuted);
+
+			for (const bg of ["--bg-canvas", "--bg-surface", "--bg-subtle"]) {
+				expect(contrastRatio(borderStrong, requireToken(vars, bg))).toBeGreaterThanOrEqual(3.0);
+				expect(
+					contrastRatio(requireToken(vars, "--color-focus-ring"), requireToken(vars, bg)),
+				).toBeGreaterThanOrEqual(3.0);
+			}
+
+			// Unchecked Switch thumb (--text-muted) vs track (--bg-subtle)
+			expect(contrastRatio(textMuted, requireToken(vars, "--bg-subtle"))).toBeGreaterThanOrEqual(
+				3.0,
+			);
+			// Checked Switch thumb (--bg-surface) vs track (--color-primary)
+			expect(
+				contrastRatio(requireToken(vars, "--bg-surface"), requireToken(vars, "--color-primary")),
+			).toBeGreaterThanOrEqual(3.0);
+		}
+	});
+
+	it("has no hardcoded hex colors remaining in overlay.css and uses --border-strong for interactive controls", () => {
 		const overlayCss = readFileSync(resolve(process.cwd(), "src/entrypoints/overlay.css"), "utf8");
 		expect(overlayCss).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
 		expect(overlayCss).toContain("color: var(--color-danger-text);");
+		expect(overlayCss).toMatch(
+			/\.pipo-select\s*\{[^}]*border:\s*1px solid var\(--border-strong\);/,
+		);
+		expect(overlayCss).toMatch(/\.pipo-btn\s*\{[^}]*border:\s*1px solid var\(--border-strong\);/);
 	});
 
-	it("declares color-scheme for light/dark themes and prefers-color-scheme dark fallback for uninitialized :root", () => {
+	it("declares color-scheme for light/dark themes and keeps @media (prefers-color-scheme: dark) in parity with [data-theme=dark]", () => {
 		expect(lightBlock).toContain("color-scheme: light;");
 		expect(darkBlock).toContain("color-scheme: dark;");
-		expect(tokensCss).toMatch(
-			/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{[\s\S]*?color-scheme:\s*dark;[\s\S]*?--bg-canvas:\s*#0b1120;/,
-		);
+		expect(mediaDarkBlock).toContain("color-scheme: dark;");
+		expect(Object.keys(mediaDarkVars).length).toBeGreaterThan(0);
+		expect(mediaDarkVars).toEqual(darkVars);
+	});
+
+	it("defines dedicated --bg-overlay and --border-overlay tokens across light, dark, and prefers-color-scheme dark blocks", () => {
+		const mediaDarkBlock =
+			tokensCss.match(
+				/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme\]\)\s*\{([\s\S]*?)\n\t\}\n\}/,
+			)?.[1] ?? "";
+		const mediaDarkVars = extractCssVars(mediaDarkBlock);
+
+		expect(requireToken(lightVars, "--bg-overlay")).toBe("#ffffff");
+		expect(requireToken(lightVars, "--border-overlay")).toBe("#cbd5e1");
+
+		for (const vars of [darkVars, mediaDarkVars]) {
+			const bgOverlay = requireToken(vars, "--bg-overlay");
+			const borderOverlay = requireToken(vars, "--border-overlay");
+			expect(bgOverlay).not.toBe(requireToken(vars, "--bg-canvas"));
+			expect(bgOverlay).not.toBe(requireToken(vars, "--bg-surface"));
+			expect(contrastRatio(borderOverlay, bgOverlay)).toBeGreaterThanOrEqual(2.0);
+			expect(contrastRatio(requireToken(vars, "--text-muted"), bgOverlay)).toBeGreaterThanOrEqual(
+				4.5,
+			);
+			expect(
+				contrastRatio(requireToken(vars, "--text-secondary"), bgOverlay),
+			).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(requireToken(vars, "--text-primary"), bgOverlay)).toBeGreaterThanOrEqual(
+				4.5,
+			);
+		}
 	});
 
 	it("loads CSP-compliant external /theme-init.js in head of dashboard.html and sidepanel.html with no inline scripts", () => {
@@ -319,8 +423,33 @@ describe("UI component dark-mode & AI parity", () => {
 		for (const sw of settingsSwitches) {
 			const card = sw.closest("div.justify-between");
 			expect(card).not.toBeNull();
-			expect(card?.textContent).toContain("Yes");
+			expect(card?.textContent).toContain("On");
 		}
+	});
+
+	it("Switch renders bg-ink-muted on unchecked thumb and bg-surface on checked thumb", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<div id="unchecked-switch">
+						<Switch checked={false} onChange={() => {}} label="Off switch" />
+					</div>
+					<div id="checked-switch">
+						<Switch checked={true} onChange={() => {}} label="On switch" />
+					</div>
+				</div>,
+			);
+		});
+
+		const uncheckedThumb = container.querySelector(
+			'#unchecked-switch button[role="switch"] > span',
+		);
+		const checkedThumb = container.querySelector('#checked-switch button[role="switch"] > span');
+		expect(uncheckedThumb?.className).toContain("bg-ink-muted");
+		expect(uncheckedThumb?.className).not.toContain("bg-surface");
+		expect(checkedThumb?.className).toContain("bg-surface");
+		expect(checkedThumb?.className).not.toContain("bg-ink-muted");
 	});
 
 	it("PrivacyBadge displays 100% Local or AI Active provider label and supports compact mode", async () => {
@@ -389,6 +518,27 @@ describe("UI component dark-mode & AI parity", () => {
 					fields={[openField, filledField]}
 					dictionaryEntries={[]}
 					company="Acme"
+					aiConfigured={false}
+					onFocusField={() => {}}
+					onAskPipo={async () => ({ ok: true, text: "Draft" })}
+					onSaveField={async () => ({ ok: true })}
+					onOpenAiSettings={() => {}}
+				/>,
+			);
+		});
+
+		const hiddenAskBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+			b.textContent?.includes("Ask Pipo"),
+		);
+		expect(hiddenAskBtn).toBeUndefined();
+
+		await act(async () => {
+			root?.render(
+				<FieldAssistantCard
+					fields={[openField, filledField]}
+					dictionaryEntries={[]}
+					company="Acme"
+					aiConfigured={true}
 					onFocusField={() => {}}
 					onAskPipo={async () => ({ ok: true, text: "Draft" })}
 					onSaveField={async () => ({ ok: true })}
@@ -575,6 +725,8 @@ describe("UI component dark-mode & AI parity", () => {
 			expect(shell?.className).toContain("md:flex-row");
 			expect(aside?.className).toContain("md:w-[220px]");
 			expect(nav?.className).toContain("overflow-x-auto");
+			expect(nav?.className).toContain("md:min-h-0");
+			expect(nav?.className).toContain("md:overflow-y-auto");
 			expect(main?.className).toContain("px-4");
 			expect(main?.className).toContain("md:px-6");
 			expect(activeNav).not.toBeNull();
@@ -601,13 +753,16 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(skeleton?.querySelectorAll(".animate-pulse").length).toBeGreaterThan(0);
 	});
 
-	it("ToggleChip solid pressed uses --color-primary-text and ChipRemoveButton uses visible hover tokens", async () => {
+	it("ToggleChip solid pressed uses --color-primary-text, outline unpressed uses border-border-strong, and ChipRemoveButton uses visible hover tokens", async () => {
 		root = createRootFn(container);
 		await act(async () => {
 			root?.render(
 				<div>
 					<ToggleChip pressed={true} variant="solid">
 						All Jobs
+					</ToggleChip>
+					<ToggleChip pressed={false} variant="outline">
+						Remote Only
 					</ToggleChip>
 					<ChipRemoveButton aria-label="Clear filter" tone="neutral" />
 					<ChipRemoveButton aria-label="Remove Stripe" tone="danger" />
@@ -619,6 +774,11 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(solidChip?.className).toContain("bg-brand");
 		expect(solidChip?.className).toContain("text-[var(--color-primary-text)]");
 		expect(solidChip?.className).not.toContain("text-white");
+
+		const outlineChip = container.querySelector('button[aria-pressed="false"]');
+		const outlineClasses = outlineChip?.className.split(/\s+/) ?? [];
+		expect(outlineClasses).toContain("border-border-strong");
+		expect(outlineClasses).not.toContain("border-border");
 
 		const neutralBtn = container.querySelector('button[aria-label="Clear filter"]');
 		expect(neutralBtn?.className).toContain("hover:bg-border-strong/50");
@@ -796,5 +956,51 @@ describe("UI component dark-mode & AI parity", () => {
 			localStore.getSettings = originalGetSettings;
 			localStore.listQuarantines = originalListQuarantines;
 		}
+	});
+
+	it("Modal applies elevated overlay tokens, deeper backdrop scrim, viewport height cap, pinned header/footer, and scrollable body", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<Modal
+					open
+					title="Add Job"
+					onClose={() => {}}
+					footer={
+						<>
+							<Button variant="secondary" size="sm">
+								Cancel
+							</Button>
+							<Button variant="primary" size="sm">
+								Save Job
+							</Button>
+						</>
+					}
+				>
+					<div data-testid="modal-content">Tall form content</div>
+				</Modal>,
+			);
+		});
+
+		const dialog = container.querySelector("dialog");
+		expect(dialog).not.toBeNull();
+		expect(dialog?.className).toContain("bg-[var(--bg-overlay)]");
+		expect(dialog?.className).toContain("border-[var(--border-overlay)]");
+		expect(dialog?.className).toContain("backdrop:bg-black/65");
+		expect(dialog?.className).toContain("max-h-[calc(100dvh-2rem)]");
+
+		const innerFlex = dialog?.firstElementChild;
+		expect(innerFlex?.className).toContain("min-h-0");
+		expect(innerFlex?.className).toContain("flex-col");
+
+		const header = innerFlex?.children[0];
+		const body = innerFlex?.children[1];
+		const footer = innerFlex?.children[2];
+
+		expect(header?.className).toContain("shrink-0");
+		expect(body?.className).toContain("min-h-0");
+		expect(body?.className).toContain("flex-1");
+		expect(body?.className).toContain("overflow-y-auto");
+		expect(footer?.className).toContain("shrink-0");
 	});
 });

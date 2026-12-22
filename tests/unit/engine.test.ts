@@ -1587,6 +1587,106 @@ describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visib
 		expect(nativeField?.filled).toBe(true);
 	});
 
+	test("resolves true question labels for native radios across .field, ARIA radiogroup, label[for], fieldset, and ShadowRoot layouts", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="field">
+						<span class="question-title">Are you authorized to work in the US? *</span>
+						<label><input type="radio" name="work_auth" value="Yes" /> Yes</label>
+						<label><input type="radio" name="work_auth" value="No" /> No</label>
+					</div>
+
+					<div class="field">
+						<div role="radiogroup" aria-label="Will you require visa sponsorship?">
+							<label><input type="radio" name="aria_label_sponsorship" value="Yes" /> Yes</label>
+							<label><input type="radio" name="aria_label_sponsorship" value="No" /> No</label>
+						</div>
+					</div>
+
+					<div class="field">
+						<p id="relocate-heading">Are you willing to relocate?</p>
+						<div role="radiogroup" aria-labelledby="relocate-heading">
+							<label><input type="radio" name="aria_labelledby_relocate" value="Yes" /> Yes</label>
+							<label><input type="radio" name="aria_labelledby_relocate" value="No" /> No</label>
+						</div>
+					</div>
+
+					<div class="field">
+						<input id="for-opt-yes" type="radio" name="for_label_gender" value="Yes" />
+						<label for="for-opt-yes"><span class="option-label">Yes</span></label>
+						<input id="for-opt-no" type="radio" name="for_label_gender" value="No" />
+						<label for="for-opt-no"><span class="option-label">No</span></label>
+						<div class="question-title">Self-identify gender?</div>
+					</div>
+
+					<fieldset>
+						<legend>Have you worked here before?</legend>
+						<label><input type="radio" name="prev_emp" value="Yes" /> Yes</label>
+						<label><input type="radio" name="prev_emp" value="No" /> No</label>
+					</fieldset>
+
+					<div class="field">
+						<label><input type="radio" name="fallback_group_name" value="Yes" /> Yes</label>
+						<label><input type="radio" name="fallback_group_name" value="No" /> No</label>
+					</div>
+
+					<div id="shadow-radio-host"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const shadowHost = doc.getElementById("shadow-radio-host") as HTMLElement;
+		const shadow = shadowHost.attachShadow({ mode: "open" });
+		shadow.innerHTML = `
+			<div class="field">
+				<input id="shadow-opt-yes" type="radio" name="shadow_work_auth" value="Yes" />
+				<label for="shadow-opt-yes">Yes</label>
+				<input id="shadow-opt-no" type="radio" name="shadow_work_auth" value="No" />
+				<label for="shadow-opt-no">No</label>
+				<span class="question-title">Authorized to work remotely?</span>
+			</div>
+		`;
+
+		const summary = distillDom(doc, "https://example.com/apply");
+		const byName = new Map(
+			summary.fields.filter((f) => f.kind === "radio").map((f) => [f.name, f]),
+		);
+
+		const workAuth = byName.get("work_auth");
+		expect(workAuth?.label).toBe("Are you authorized to work in the US? *");
+		expect(workAuth?.normalizedLabel).toBe("are you authorized to work in the us");
+		expect(workAuth?.required).toBe(true);
+		expect(workAuth?.options).toEqual(["Yes", "No"]);
+
+		const ariaLabelSponsorship = byName.get("aria_label_sponsorship");
+		expect(ariaLabelSponsorship?.label).toBe("Will you require visa sponsorship?");
+		expect(ariaLabelSponsorship?.options).toEqual(["Yes", "No"]);
+
+		const ariaLabelledByRelocate = byName.get("aria_labelledby_relocate");
+		expect(ariaLabelledByRelocate?.label).toBe("Are you willing to relocate?");
+		expect(ariaLabelledByRelocate?.options).toEqual(["Yes", "No"]);
+
+		const forLabelGender = byName.get("for_label_gender");
+		expect(forLabelGender?.label).toBe("Self-identify gender?");
+		expect(forLabelGender?.isEeo).toBe(true);
+		expect(forLabelGender?.options).toEqual(["Yes", "No"]);
+
+		const prevEmp = byName.get("prev_emp");
+		expect(prevEmp?.label).toBe("Have you worked here before?");
+		expect(prevEmp?.options).toEqual(["Yes", "No"]);
+
+		const fallbackGroup = byName.get("fallback_group_name");
+		expect(fallbackGroup?.label).toBe("fallback_group_name");
+		expect(fallbackGroup?.options).toEqual(["Yes", "No"]);
+
+		const shadowGroup = byName.get("shadow_work_auth");
+		expect(shadowGroup?.label).toBe("Authorized to work remotely?");
+		expect(shadowGroup?.options).toEqual(["Yes", "No"]);
+	});
+
 	test("enforces ancestor visibility for file inputs while preserving Greenhouse self-hidden file inputs", () => {
 		const ghUrl = "https://boards.greenhouse.io/acmegames/jobs/1234567";
 		const { document: ghDoc } = loadFixture("greenhouse.html", ghUrl);
@@ -3047,5 +3147,193 @@ describe("canonical field classification contract in distillDom, dictionaryMatch
 		const exactMatch = matchDictionaryEntry(whyOrgField, exactEntries, unvalidatedAdapter);
 		expect(exactMatch?.tier).toBe("exact");
 		expect(exactMatch?.entry.id).toBe("d-essay-exact");
+	});
+
+	test("skips country-unspecified work authorization autofill for non-US candidates across generic, workday, and rippling while preserving explicit US questions", async () => {
+		const nonUsProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "lukas@example.de",
+				country: "Germany",
+			},
+			workAuthorization: {
+				authorizedInUS: false,
+				requiresSponsorship: true,
+			},
+		});
+
+		const usProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+
+		// Direct resolveProfileValue checks
+		expect(
+			resolveProfileValue("authorizedInUS", nonUsProfile, null, {
+				name: "work_authorization",
+				id: "work_authorization",
+				label: "Are you legally authorized to work?",
+				normalizedLabel: "are you legally authorized to work",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBeNull();
+		expect(
+			resolveProfileValue("authorizedWithoutSponsorship", nonUsProfile, null, {
+				name: "work_auth_no_spons",
+				id: "work_auth_no_spons",
+				label: "Are you legally authorized to work without sponsorship?",
+				normalizedLabel: "are you legally authorized to work without sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBeNull();
+		expect(
+			resolveProfileValue("authorizedInUS", nonUsProfile, null, {
+				name: "work_authorization",
+				id: "work_authorization",
+				label: "Are you legally authorized to work in the United States?",
+				normalizedLabel: "are you legally authorized to work in the united states",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("No");
+		expect(
+			resolveProfileValue("authorizedWithoutSponsorship", nonUsProfile, null, {
+				name: "work_auth_no_spons",
+				id: "work_auth_no_spons",
+				label: "Are you legally authorized to work in the United States without sponsorship?",
+				normalizedLabel:
+					"are you legally authorized to work in the united states without sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("No");
+
+		// End-to-end fillForm across generic, workday, and rippling
+		const cases = [
+			{
+				name: "generic",
+				url: "https://careers.example.de/apply",
+				html: `
+					<form>
+						<label for="generic_auth">Are you legally authorized to work?</label>
+						<select id="generic_auth" name="work_auth">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="generic_auth_no_spons">Are you legally authorized to work without sponsorship?</label>
+						<select id="generic_auth_no_spons" name="work_auth_no_spons">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="us_auth">Are you legally authorized to work in the United States?</label>
+						<select id="us_auth" name="us_work_auth">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</form>
+				`,
+				unspecifiedIds: ["generic_auth", "generic_auth_no_spons"],
+				explicitUsId: "us_auth",
+			},
+			{
+				name: "workday",
+				url: "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Berlin/Engineer_R1",
+				html: `
+					<div data-automation-id="workdayApplication">
+						<label for="wd_auth">Work Authorization</label>
+						<select id="wd_auth" data-automation-id="workAuthorization">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="wd_us_auth">Authorized to work in the United States</label>
+						<select id="wd_us_auth" data-automation-id="authorizedToWork">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</div>
+				`,
+				unspecifiedIds: ["wd_auth"],
+				explicitUsId: "wd_us_auth",
+			},
+			{
+				name: "rippling",
+				url: "https://ats.rippling.com/acme/jobs/12345",
+				html: `
+					<form data-testid="rippling-ats-form">
+						<label for="rip_auth">Work Authorization</label>
+						<select id="rip_auth" name="work_authorization">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="rip_us_auth">Authorized to work in the U.S.?</label>
+						<select id="rip_us_auth" name="work_authorization">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</form>
+				`,
+				unspecifiedIds: ["rip_auth"],
+				explicitUsId: "rip_us_auth",
+			},
+		];
+
+		for (const testCase of cases) {
+			const nonUsWin = new Window({ url: testCase.url });
+			nonUsWin.document.write(`<html><body>${testCase.html}</body></html>`);
+			const nonUsDoc = nonUsWin.document as unknown as Document;
+			await fillForm(nonUsDoc, testCase.url, {
+				profile: nonUsProfile,
+				dictionary: [],
+				delayRangeMs: [0, 0],
+			});
+
+			for (const id of testCase.unspecifiedIds) {
+				const select = nonUsDoc.getElementById(id) as HTMLSelectElement | null;
+				expect(select?.value).toBe("");
+			}
+			const explicitUsSelect = nonUsDoc.getElementById(
+				testCase.explicitUsId,
+			) as HTMLSelectElement | null;
+			expect(explicitUsSelect?.value).toBe("No");
+			await nonUsWin.close();
+
+			// US candidate still autofills country-unspecified work authorization
+			const usWin = new Window({ url: testCase.url });
+			usWin.document.write(`<html><body>${testCase.html}</body></html>`);
+			const usDoc = usWin.document as unknown as Document;
+			await fillForm(usDoc, testCase.url, {
+				profile: usProfile,
+				dictionary: [],
+				delayRangeMs: [0, 0],
+			});
+
+			for (const id of testCase.unspecifiedIds) {
+				const select = usDoc.getElementById(id) as HTMLSelectElement | null;
+				expect(select?.value).toBe("Yes");
+			}
+			await usWin.close();
+		}
 	});
 });

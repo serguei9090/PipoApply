@@ -17,10 +17,12 @@ export {
 	type FieldReviewMetadata,
 	REVIEW_CONFIDENCE_THRESHOLD,
 	applyFieldMetadata,
+	formatAttentionReason,
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isFieldNeedingAttention,
 	isFieldNeedingReview,
+	isManualFailureField,
 	isMissingRequiredField,
 	isUncertainMatch,
 } from "./attention";
@@ -122,12 +124,16 @@ export {
 	readRadioGroupValue,
 } from "./domDistiller";
 export {
+	type ClearScopedAttachmentChipOptions,
 	type DeepDomScanContext,
+	type HasScopedAttachmentChipOptions,
 	MAX_SHADOW_DOM_DEPTH,
 	SHADOW_SELECTOR_DELIMITER,
 	buildDeepSelector,
+	clearScopedAttachmentChip,
 	createDeepDomScanContext,
 	findElementByIdInRoot,
+	hasScopedAttachmentChip,
 	queryDeepSelector,
 	queryDeepSelectorAll,
 	querySelectorInRoots,
@@ -154,8 +160,11 @@ export {
 	buildCoverLetterFileName,
 	buildCoverLetterPdfPayload,
 	encodeCoverLetterPdfBytes,
+	findUnsupportedPdfCharacters,
+	measureHelveticaTextWidthPt,
 } from "./coverLetterPdf";
 export {
+	type CheckboxFillResult,
 	attachPdfFromBase64,
 	computeCompletionStatus,
 	type FieldFillOutcome,
@@ -163,10 +172,13 @@ export {
 	type FillFormOptions,
 	type FillFormResult,
 	type FillProgressEvent,
+	fillCheckboxControl,
 	fillForm,
 	formatDateForField,
+	getCanonicalFieldCategory,
 	type ParsedProfileDate,
 	parseBooleanString,
+	parseExplicitBoolean,
 	parseProfileDate,
 	type ResumeFilePayload,
 	replaceOrAttachFile,
@@ -178,6 +190,7 @@ export {
 	setNativeValue,
 	shouldAutoLogApplication,
 	type TruncatedFieldInfo,
+	type ValueMatchOptions,
 	valuesMatchAfterFill,
 } from "./humanFiller";
 export {

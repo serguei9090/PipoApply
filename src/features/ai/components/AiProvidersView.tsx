@@ -1,7 +1,27 @@
-import { CircleCheck, CircleX, ExternalLink, Eye, EyeOff, Lock, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	CircleCheck,
+	CircleX,
+	ExternalLink,
+	Eye,
+	EyeOff,
+	Lock,
+	RefreshCw,
+	ShieldCheck,
+	TriangleAlert,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "../../../components/common";
-import { Button, Card, Input, Select, Toast } from "../../../components/ui";
+import {
+	Badge,
+	Button,
+	Card,
+	Combobox,
+	type ComboboxOption,
+	Input,
+	Toast,
+	type ToastVariant,
+} from "../../../components/ui";
+import { AI_PROVIDER_DEFAULTS, type ConfiguredAiProviderId } from "../../../core/ai";
 import type { AiProviderId, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { OllamaCorsHelper } from "./OllamaCorsHelper";
@@ -24,27 +44,28 @@ export interface AiProvidersViewProps {
 	) => Promise<AiTestConnectionResult>;
 }
 
-interface ProviderMeta {
-	id: Exclude<AiProviderId, "none">;
+interface ProviderUiMeta {
+	id: ConfiguredAiProviderId;
 	name: string;
 	description: string;
 	keyUrl: string;
 	keyLabel: string;
-	defaultModel: string;
-	defaultEndpoint?: string;
-	requiresApiKey: boolean;
 	supportsEndpoint: boolean;
 }
 
-const PROVIDERS: ProviderMeta[] = [
+interface ProviderMeta extends ProviderUiMeta {
+	defaultModel: string;
+	defaultEndpoint?: string;
+	requiresApiKey: boolean;
+}
+
+const PROVIDER_UI_METADATA: ProviderUiMeta[] = [
 	{
 		id: "gemini",
 		name: "Google Gemini",
 		description: "Google AI Studio API for Gemini and Gemma models.",
 		keyUrl: "https://aistudio.google.com/apikey",
 		keyLabel: "Get Gemini API Key",
-		defaultModel: "gemini-2.0-flash",
-		requiresApiKey: true,
 		supportsEndpoint: false,
 	},
 	{
@@ -53,8 +74,6 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "Single API key for Gemini, Claude, Llama, and community models.",
 		keyUrl: "https://openrouter.ai/keys",
 		keyLabel: "Get OpenRouter Key",
-		defaultModel: "google/gemini-2.0-flash-001",
-		requiresApiKey: true,
 		supportsEndpoint: false,
 	},
 	{
@@ -63,9 +82,6 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "OpenAI API, LM Studio, vLLM, or any OpenAI-compatible endpoint.",
 		keyUrl: "https://platform.openai.com/api-keys",
 		keyLabel: "OpenAI API Keys",
-		defaultModel: "gpt-4o-mini",
-		defaultEndpoint: "http://localhost:1234/v1",
-		requiresApiKey: false,
 		supportsEndpoint: true,
 	},
 	{
@@ -74,9 +90,6 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "Run open-weight models locally on your machine.",
 		keyUrl: "https://ollama.com/download",
 		keyLabel: "Install Ollama",
-		defaultModel: "llama3.2",
-		defaultEndpoint: "http://localhost:11434",
-		requiresApiKey: false,
 		supportsEndpoint: true,
 	},
 	{
@@ -85,17 +98,44 @@ const PROVIDERS: ProviderMeta[] = [
 		description: "Direct Claude API access for concise, high-quality application drafts.",
 		keyUrl: "https://console.anthropic.com/settings/keys",
 		keyLabel: "Get Anthropic Key",
-		defaultModel: "claude-3-5-haiku-latest",
-		requiresApiKey: true,
 		supportsEndpoint: false,
 	},
 ];
+
+const PROVIDERS: ProviderMeta[] = PROVIDER_UI_METADATA.map((ui) => {
+	const defaults = AI_PROVIDER_DEFAULTS[ui.id];
+	return {
+		...ui,
+		defaultModel: defaults.defaultModel,
+		defaultEndpoint: ui.supportsEndpoint ? defaults.defaultBaseUrl : undefined,
+		requiresApiKey: defaults.requiresApiKey,
+	};
+});
 
 function isOllamaCorsFailure(provider: AiProviderId, result: AiTestConnectionResult | null) {
 	if (provider !== "ollama" || !result || result.ok) return false;
 	if (result.code === "OLLAMA_CORS_ERROR" || result.status === 403) return true;
 	const text = `${result.error ?? ""} ${result.message ?? ""}`.toLowerCase();
 	return text.includes("ollama_cors_error") || text.includes("403") || text.includes("cors");
+}
+
+function resolvePreferredModel(
+	models: readonly string[],
+	defaultModel?: string,
+): string | undefined {
+	if (models.length === 0) return undefined;
+	return (
+		models.find((m) => m === defaultModel) ??
+		models.find((m) => /flash|haiku|mini|llama/i.test(m)) ??
+		models[0]
+	);
+}
+
+function filterModelOption(option: ComboboxOption, query: string): boolean {
+	const value = option.value.toLowerCase();
+	if (value.includes(query)) return true;
+	const tokens = query.split(/[\s-]+/).filter(Boolean);
+	return tokens.length > 1 && tokens.every((token) => value.includes(token));
 }
 
 async function sendRuntimeTestConnection(
@@ -143,8 +183,10 @@ export function AiProvidersView({
 	const [testing, setTesting] = useState(false);
 	const [testResult, setTestResult] = useState<AiTestConnectionResult | null>(null);
 	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
-	const [toast, setToast] = useState<string | null>(null);
+	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const [apiKeyError, setApiKeyError] = useState<string | null>(null);
 
+	const apiKeyInputRef = useRef<HTMLInputElement>(null);
 	const autoPingTimerRef = useRef<number | null>(null);
 	const saveTimerRef = useRef<number | null>(null);
 	const pendingSaveSettingsRef = useRef<ExtensionSettings | null>(null);
@@ -179,10 +221,18 @@ export function AiProvidersView({
 	const persistSettings = useCallback(
 		async (next: ExtensionSettings, notice?: string) => {
 			const seq = ++persistSeqRef.current;
-			await localStore.setSettings(next);
-			if (seq !== persistSeqRef.current) return;
-			onSettingsChange(next);
-			if (notice) setToast(notice);
+			try {
+				await localStore.setSettings(next);
+				if (seq !== persistSeqRef.current) return;
+				onSettingsChange(next);
+				if (notice) setToast({ message: notice, variant: "success" });
+			} catch (err) {
+				if (seq !== persistSeqRef.current) return;
+				setToast({
+					message: err instanceof Error ? err.message : "Failed to save AI provider settings.",
+					variant: "danger",
+				});
+			}
 		},
 		[onSettingsChange],
 	);
@@ -199,12 +249,17 @@ export function AiProvidersView({
 	}, [clearSaveTimer, persistSettings]);
 
 	const runPingAndFetchModels = useCallback(
-		async (provider: AiProviderId, effectiveSettings: ExtensionSettings) => {
+		async (
+			provider: AiProviderId,
+			effectiveSettings: ExtensionSettings,
+			options?: { manual?: boolean },
+		) => {
 			clearAutoPingTimer();
 			const seq = ++testSeqRef.current;
 			if (provider === "none") {
 				setTesting(false);
 				setTestResult(null);
+				setApiKeyError(null);
 				return;
 			}
 			const meta = PROVIDERS.find((p) => p.id === provider);
@@ -212,9 +267,14 @@ export function AiProvidersView({
 			if (meta?.requiresApiKey && !key) {
 				setTesting(false);
 				setTestResult(null);
+				if (options?.manual) {
+					setApiKeyError(`Enter your ${meta.name} API key before testing the connection.`);
+					apiKeyInputRef.current?.focus();
+				}
 				return;
 			}
 
+			setApiKeyError(null);
 			setTesting(true);
 			setTestResult(null);
 			try {
@@ -228,12 +288,9 @@ export function AiProvidersView({
 					setAvailableModels((prev) => ({ ...prev, [provider]: res.models as string[] }));
 					const currentLatest = latestSettingsRef.current;
 					if (currentLatest.aiProvider !== provider) return;
-					const currentModel = currentLatest.models[provider] ?? "";
-					if (!currentModel || !res.models.includes(currentModel)) {
-						const preferred =
-							res.models.find((m) => m === meta?.defaultModel) ??
-							res.models.find((m) => /flash|haiku|mini|llama/i.test(m)) ??
-							res.models[0];
+					const currentModel = (currentLatest.models[provider] ?? "").trim();
+					if (!currentModel) {
+						const preferred = resolvePreferredModel(res.models, meta?.defaultModel);
 						if (preferred) {
 							const nextWithModel: ExtensionSettings = {
 								...currentLatest,
@@ -299,6 +356,7 @@ export function AiProvidersView({
 		pendingSaveSettingsRef.current = null;
 		setTesting(false);
 		setTestResult(null);
+		setApiKeyError(null);
 		setShowKey(false);
 
 		const current = latestSettingsRef.current;
@@ -373,6 +431,10 @@ export function AiProvidersView({
 			}, 300);
 		}
 
+		if (field === "apiKeys") {
+			setApiKeyError(null);
+		}
+
 		if (field === "apiKeys" || field === "endpoints") {
 			setTestResult(null);
 			scheduleAutoPing(provider, nextSettings);
@@ -383,13 +445,26 @@ export function AiProvidersView({
 		await flushPendingSave();
 		const current = latestSettingsRef.current;
 		if (current.aiProvider === "none") return;
-		void runPingAndFetchModels(current.aiProvider, current);
+		void runPingAndFetchModels(current.aiProvider, current, { manual: true });
 	};
 
 	const fetchedModels = activeProvider !== "none" ? (availableModels[activeProvider] ?? []) : [];
+	const modelOptions = useMemo(
+		() => fetchedModels.map((m) => ({ value: m, label: m })),
+		[fetchedModels],
+	);
 	const currentModelValue = activeMeta
 		? (draftSettings.models[activeMeta.id] ?? activeMeta.defaultModel)
 		: "";
+	const trimmedCurrentModel = currentModelValue.trim();
+	const recommendedModel = useMemo(
+		() => resolvePreferredModel(fetchedModels, activeMeta?.defaultModel),
+		[fetchedModels, activeMeta?.defaultModel],
+	);
+	const showUnlistedModelWarning =
+		fetchedModels.length > 0 &&
+		trimmedCurrentModel.length > 0 &&
+		!fetchedModels.includes(trimmedCurrentModel);
 	const showCorsHelper = isOllamaCorsFailure(activeProvider, testResult);
 
 	return (
@@ -399,7 +474,9 @@ export function AiProvidersView({
 				subtitle="Connect your own AI provider key or local model to draft open-ended application answers."
 			/>
 
-			{toast ? <Toast message={toast} variant="success" onDismiss={() => setToast(null)} /> : null}
+			{toast ? (
+				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+			) : null}
 
 			<Card>
 				<div className="flex items-start gap-3 text-xs text-ink-secondary">
@@ -472,6 +549,9 @@ export function AiProvidersView({
 						);
 					})}
 				</div>
+				<p className="pt-0.5 text-xs text-ink-muted">
+					Disable AI anytime for 100% Local mode (deterministic autofill stays active).
+				</p>
 			</div>
 
 			{activeMeta ? (
@@ -482,14 +562,16 @@ export function AiProvidersView({
 				>
 					<div className="space-y-4">
 						{activeMeta.requiresApiKey || activeMeta.id === "openai-compat" ? (
-							<div className="flex items-end gap-2">
+							<div className="flex items-start gap-2">
 								<div className="flex-1">
 									<Input
+										ref={apiKeyInputRef}
 										label={activeMeta.requiresApiKey ? "API Key" : "API Key (Optional)"}
 										type={showKey ? "text" : "password"}
 										className="font-mono"
 										placeholder="Paste your API key — auto-saves & fetches models"
 										value={draftSettings.apiKeys[activeMeta.id] ?? ""}
+										error={apiKeyError ?? undefined}
 										onChange={(e) => handleFieldChange("apiKeys", e.target.value)}
 										onBlur={() => void flushPendingSave()}
 									/>
@@ -498,6 +580,7 @@ export function AiProvidersView({
 									type="button"
 									variant="secondary"
 									size="md"
+									className="mt-5 shrink-0"
 									aria-label={showKey ? "Hide API key" : "Show API key"}
 									onClick={() => setShowKey((prev) => !prev)}
 								>
@@ -517,30 +600,71 @@ export function AiProvidersView({
 							/>
 						) : null}
 
-						{fetchedModels.length > 0 ? (
-							<Select
-								label={`Model (${fetchedModels.length} available)`}
-								value={currentModelValue}
-								options={
-									fetchedModels.includes(currentModelValue)
-										? fetchedModels.map((m) => ({ value: m, label: m }))
-										: [
-												{ value: currentModelValue, label: currentModelValue },
-												...fetchedModels.map((m) => ({ value: m, label: m })),
-											]
-								}
-								onChange={(e) => handleFieldChange("models", e.target.value, { immediate: true })}
-							/>
-						) : (
-							<Input
-								label="Model"
-								className="font-mono"
-								placeholder={activeMeta.defaultModel}
-								value={currentModelValue}
-								onChange={(e) => handleFieldChange("models", e.target.value)}
-								onBlur={() => void flushPendingSave()}
-							/>
-						)}
+						<div className="space-y-2.5">
+							{fetchedModels.length > 0 ? (
+								<Combobox
+									label={`Model (${fetchedModels.length} available)`}
+									value={currentModelValue}
+									options={modelOptions}
+									onChange={(nextModel) =>
+										handleFieldChange("models", nextModel, { immediate: true })
+									}
+									filterOption={filterModelOption}
+									allowCustomValue
+									customValueLabel={(q) => `Use custom model "${q}"`}
+									matchCountLabel={(matched, total) => `${matched} of ${total} models`}
+									monospace
+									fullWidthPopover
+									clearable={false}
+									placeholder={activeMeta.defaultModel}
+									searchPlaceholder="Search models or enter a custom ID..."
+									searchLabel="Search models"
+								/>
+							) : (
+								<Input
+									label="Model"
+									className="font-mono"
+									placeholder={activeMeta.defaultModel}
+									value={currentModelValue}
+									onChange={(e) => handleFieldChange("models", e.target.value)}
+									onBlur={() => void flushPendingSave()}
+								/>
+							)}
+
+							{showUnlistedModelWarning ? (
+								<div
+									// biome-ignore lint/a11y/useSemanticElements: non-destructive status warning banner for unlisted saved model
+									role="status"
+									className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] p-3 text-xs"
+								>
+									<TriangleAlert
+										className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-warning)]"
+										aria-hidden="true"
+									/>
+									<div className="min-w-0 flex-1 space-y-2">
+										<p className="text-ink-secondary leading-relaxed">
+											Saved model{" "}
+											<span className="font-mono font-semibold text-ink">
+												&ldquo;{trimmedCurrentModel}&rdquo;
+											</span>{" "}
+											was not found in the fetched catalog. Your choice was kept.
+										</p>
+										{recommendedModel ? (
+											<Button
+												type="button"
+												variant="secondary"
+												size="sm"
+												onClick={() =>
+													handleFieldChange("models", recommendedModel, { immediate: true })
+												}
+											>
+												Switch to recommended ({recommendedModel})
+											</Button>
+										) : null}
+									</div>
+								</div>
+							) : null}
+						</div>
 
 						<div className="flex flex-wrap items-center gap-3">
 							<Button
@@ -573,7 +697,34 @@ export function AiProvidersView({
 						{showCorsHelper ? <OllamaCorsHelper /> : null}
 					</div>
 				</Card>
-			) : null}
+			) : (
+				<Card
+					className="border-[var(--color-success-border)] bg-[var(--color-success-soft)]"
+					header={
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex items-center gap-2">
+								<ShieldCheck
+									className="h-4 w-4 shrink-0 text-[var(--color-success)]"
+									aria-hidden="true"
+								/>
+								<h2 className="text-sm font-semibold text-ink">100% Local mode</h2>
+							</div>
+							<Badge variant="success">Active</Badge>
+						</div>
+					}
+				>
+					<div className="space-y-2 text-xs text-ink-secondary">
+						<p>
+							PipoApply works without an API key or local AI server. Deterministic autofill, Resume
+							Vault, Dictionary, and History all run locally in your browser.
+						</p>
+						<p className="text-ink-muted">
+							<span className="font-medium text-[var(--color-ai)]">Ask Pipo</span> answer drafting
+							stays off until you select a provider above.
+						</p>
+					</div>
+				</Card>
+			)}
 		</div>
 	);
 }

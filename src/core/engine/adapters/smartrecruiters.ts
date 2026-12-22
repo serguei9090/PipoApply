@@ -1,13 +1,13 @@
-import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
+import { formatAtsJobKey, parseAtsUrl } from "../../ats";
 import {
 	type DeepDomScanContext,
 	createDeepDomScanContext,
-	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
 	getDefaultCanonicalAliases,
+	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
 	slugifyCompany,
 } from "./adapterUtils";
@@ -55,12 +55,7 @@ export const smartrecruitersAdapter: AtsAdapter = {
 	platform: "smartrecruiters",
 
 	matches(url: string, doc: Document, scanContext?: DeepDomScanContext): boolean {
-		if (detectAtsPlatformFromUrl(url) === this.platform) return true;
-		return Boolean(
-			scanContext
-				? querySelectorInRoots(scanContext.roots, SMARTRECRUITERS_DOM_SELECTOR)
-				: queryDeepSelector(doc, SMARTRECRUITERS_DOM_SELECTOR),
-		);
+		return matchesAtsPlatform(this.platform, SMARTRECRUITERS_DOM_SELECTOR, url, doc, scanContext);
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {

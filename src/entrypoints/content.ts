@@ -6,19 +6,23 @@ import {
 	applyFieldMetadata,
 	clearFieldHighlightForElement,
 	clearFieldHighlights,
+	clearScopedAttachmentChip,
 	computeFormStepSignature,
 	createMutationWatcher,
 	createSessionAnswerTracker,
 	createStepContinuationController,
 	deriveFallbackCompanyName,
+	detectAdapter,
 	detectCaptchaOrLoginWall,
 	distillDom,
+	fillCheckboxControl,
 	fillCombobox,
 	fillForm,
 	findElementByIdInRoot,
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isComboboxElement,
+	isMissingRequiredField,
 	isSubmitButtonElement,
 	queryDeepSelector,
 	queryDeepSelectorAll,
@@ -29,7 +33,6 @@ import {
 	scoreResumeAgainstJd,
 	selectBestOption,
 	selectRadioOption,
-	setCheckboxOption,
 	setFieldHighlight,
 	setNativeValue,
 	shouldAutoLogApplication,
@@ -57,9 +60,11 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import { type GateState, mergeGateStates } from "../core/messaging/scanHelpers";
+import { type GateState, mergeGateStates, stripUrlHash } from "../core/messaging/scanHelpers";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
+	type AutofillCategories,
+	DEFAULT_AUTOFILL_CATEGORIES,
 	type DetectedField,
 	ExtensionSettingsSchema,
 	type FieldKind,
@@ -78,6 +83,8 @@ const SCAN_PUSH_DEBOUNCE_MS = 450;
 const DEFAULT_SETTINGS = ExtensionSettingsSchema.parse({});
 const DEFAULT_SHOW_OVERLAY = DEFAULT_SETTINGS.showOverlay;
 const DEFAULT_AUTO_SAVE_ANSWERS = DEFAULT_SETTINGS.autoSaveAnswers;
+const ZERO_CATEGORIES_ACTIVE_NOTICE =
+	"Autofill paused: enable at least one category in the Side Panel or Settings.";
 
 export { shouldAutoLogApplication };
 
@@ -188,38 +195,8 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 			return Boolean(selectRadioOption(document, group.getAttribute("name") ?? "", value, group));
 		}
 	}
-	if (role === "checkbox") {
-		const target = value.trim().toLowerCase();
-		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
-			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
-			const isChecked = el.getAttribute("aria-checked") === "true";
-			if (isChecked !== shouldCheck) {
-				el.click();
-			}
-			return (el.getAttribute("aria-checked") === "true") === shouldCheck;
-		}
-		return false;
-	}
-	if (el instanceof HTMLInputElement && el.type === "checkbox") {
-		const target = value.trim().toLowerCase();
-		if (/^(?:true|yes|1|checked|agree|false|no|0)$/i.test(target)) {
-			const shouldCheck = /^(?:true|yes|1|checked|agree)$/i.test(target);
-			const yesnoGroup = el.closest('.ashby-application-form-input-yesno, [class*="yesno"]');
-			if (yesnoGroup) {
-				const btn =
-					yesnoGroup.querySelector<HTMLElement>(
-						`button[data-option="${shouldCheck ? "yes" : "no"}"]`,
-					) ??
-					Array.from(yesnoGroup.querySelectorAll<HTMLElement>("button")).find(
-						(b) => (b.textContent ?? "").trim().toLowerCase() === (shouldCheck ? "yes" : "no"),
-					);
-				if (btn) {
-					btn.click();
-					return btn.getAttribute("aria-pressed") === "true" || el.checked === shouldCheck;
-				}
-			}
-		}
-		return setCheckboxOption(el, value, { doc: document, matchLabelOrValue: true });
+	if (role === "checkbox" || (el instanceof HTMLInputElement && el.type === "checkbox")) {
+		return fillCheckboxControl(el, value, { doc: document, matchLabelOrValue: true }).verified;
 	}
 	if (el instanceof HTMLInputElement && el.type === "radio") {
 		return selectRadioOption(document, el.name, value, el) !== null;
@@ -275,12 +252,23 @@ export function initContentScript(): void {
 	let currentActiveVariantId: string | null = null;
 	let currentFrameId = 0;
 	let lastKnownCompany = "";
+	let lastKnownRouteBaseUrl = stripUrlHash(boundWindow.location?.href ?? "");
 	let scanPushTimer: number | null = null;
 	let syncedTopFrameGate: GateState = {
 		hasCaptcha: false,
 		hasLoginWall: false,
 		gateSeverity: "none",
 		gateReasons: [],
+	};
+	let syncedCategoryOverrides: Partial<AutofillCategories> | null = null;
+
+	const resolveOverlayEnabledCategories = async (): Promise<AutofillCategories> => {
+		const settings = await localStore.getSettings();
+		return {
+			...DEFAULT_AUTOFILL_CATEGORIES,
+			...settings.autofillCategories,
+			...(syncedCategoryOverrides ?? {}),
+		};
 	};
 	const pendingEditedFieldIds = new Set<string>();
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
@@ -358,6 +346,8 @@ export function initContentScript(): void {
 				hasCaptcha: effectiveSummary.hasCaptcha,
 				hasLoginWall: effectiveSummary.hasLoginWall,
 				gateSeverity: effectiveSummary.gateSeverity,
+				truncatedCount: attention.truncatedCount,
+				manualFailureFields: attention.manualFailureFields,
 			},
 		);
 	};
@@ -417,6 +407,8 @@ export function initContentScript(): void {
 		});
 	};
 
+	const getActiveAdapter = () => detectAdapter(window.location.href, document);
+
 	const trackUserFieldEdit = (
 		field: DetectedField,
 		targetEl?: EventTarget | null,
@@ -426,14 +418,16 @@ export function initContentScript(): void {
 		pendingEditedFieldIds.add(field.fieldId);
 		const element = targetEl instanceof Element ? targetEl : null;
 		const liveValue = readLiveValueForField(field, element);
+		const activeAdapter = getActiveAdapter();
 		sessionAnswerTracker.recordEdit(field, liveValue, {
 			company: lastKnownCompany,
 			element,
+			adapter: activeAdapter,
 		});
 		if (deferRefresh) {
 			const fieldKey = getFieldMetadataKey(field);
 			window.setTimeout(() => {
-				sessionAnswerTracker.refreshFieldValue(document, fieldKey);
+				sessionAnswerTracker.refreshFieldValue(document, fieldKey, activeAdapter);
 			}, 0);
 		}
 	};
@@ -441,7 +435,11 @@ export function initContentScript(): void {
 	const flushAutoSaveAnswers = (): void => {
 		if (!autoSaveAnswersEnabled) return;
 		if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
-		const items = sessionAnswerTracker.drainEligibleItems(document, lastKnownCompany);
+		const items = sessionAnswerTracker.drainEligibleItems(
+			document,
+			lastKnownCompany,
+			getActiveAdapter(),
+		);
 		if (items.length === 0) return;
 
 		const batchMsg: SaveDictionaryBatchMessage = {
@@ -528,6 +526,23 @@ export function initContentScript(): void {
 	const isTextLikeField = (field: DetectedField): boolean =>
 		field.kind === "text" || field.kind === "textarea" || field.kind === "number";
 
+	const isAiProviderConfigured = (
+		settings:
+			| {
+					aiProvider?: string;
+					apiKeys?: Record<string, string | undefined>;
+			  }
+			| null
+			| undefined,
+	): boolean => {
+		if (!settings || !settings.aiProvider || settings.aiProvider === "none") return false;
+		const provider = settings.aiProvider;
+		if (provider === "ollama" || provider === "openai-compat") {
+			return true;
+		}
+		return Boolean(settings.apiKeys?.[provider]?.trim());
+	};
+
 	const syncProfileVariantsToOverlay = async () => {
 		try {
 			const profile = await localStore.getProfile();
@@ -609,10 +624,89 @@ export function initContentScript(): void {
 		};
 	};
 
+	const confirmFieldReview = (params: {
+		fieldId: string;
+		selector?: string;
+		frameId?: number;
+		tabId?: number;
+	}): FrameScanSummary => {
+		if (typeof params.frameId === "number") {
+			currentFrameId = params.frameId;
+		}
+		if (lastScannedFields.length === 0) {
+			buildEnrichedScan(currentFrameId);
+		}
+		const targetField = lastScannedFields.find(
+			(f) => f.fieldId === params.fieldId || (params.selector && f.selector === params.selector),
+		);
+		const key =
+			params.selector || (targetField ? getFieldMetadataKey(targetField) : params.fieldId);
+		const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(params.fieldId);
+		const wasManualFailure = Boolean(existing?.needsManual || targetField?.needsManual);
+		const confirmedSource = existing?.fillSource ?? targetField?.fillSource ?? "dictionary";
+		fieldMetadataByKey.set(key, {
+			fillSource: confirmedSource,
+			matchTier: existing?.matchTier ?? targetField?.matchTier ?? null,
+			matchConfidence: existing?.matchConfidence ?? targetField?.matchConfidence ?? null,
+			needsReview: false,
+			reviewStatus: "confirmed",
+			valueApplied: existing?.valueApplied ?? targetField?.currentValue,
+			needsManual: false,
+			attentionReason: undefined,
+		});
+		if (params.fieldId && params.fieldId !== key) {
+			fieldMetadataByKey.delete(params.fieldId);
+		}
+		const selectorToClear = params.selector || targetField?.selector;
+		let targetEl: Element | null = null;
+		if (selectorToClear) {
+			try {
+				targetEl = queryDeepSelector(document, selectorToClear);
+			} catch {
+				targetEl = null;
+			}
+		}
+		if (targetEl) {
+			clearFieldHighlightForElement(targetEl);
+		}
+		if (targetField && confirmedSource === "ai" && !wasManualFailure) {
+			const liveValue = readLiveValueForField(targetField, targetEl);
+			sessionAnswerTracker.recordEdit(targetField, liveValue, {
+				company: lastKnownCompany,
+				element: targetEl,
+				adapter: getActiveAdapter(),
+			});
+		}
+		const summary = buildEnrichedScan(currentFrameId);
+		syncOverlayFromSummary(summary);
+		const scanMsg: ScanResultMessage = {
+			type: "SCAN_RESULT",
+			...(typeof params.tabId === "number" ? { tabId: params.tabId } : {}),
+			summary,
+			canUndo: lastFillSnapshots.length > 0,
+			undoableFieldCount: lastFillSnapshots.length,
+		};
+		try {
+			void chrome.runtime.sendMessage(scanMsg).catch(() => {
+				// Ignore if background / side panel is not listening.
+			});
+		} catch {
+			// Ignore if extension context was invalidated.
+		}
+		return summary;
+	};
+
 	const overlay = new ContentOverlayController({
 		onJumpToField: (field) => {
 			focusElementBySelector(field.selector);
 			overlay.setFocusedTextField(isTextLikeField(field) ? field : null);
+		},
+		onConfirmField: (field) => {
+			confirmFieldReview({
+				fieldId: field.fieldId,
+				selector: field.selector,
+				frameId: currentFrameId,
+			});
 		},
 		onSelectVariant: async (variantId) => {
 			const nextId = variantId || null;
@@ -633,20 +727,32 @@ export function initContentScript(): void {
 			}
 		},
 		onFillPage: async () => {
+			const enabledCategories = await resolveOverlayEnabledCategories();
+			if (!Object.values(enabledCategories).some(Boolean)) {
+				overlay.setStatusNotice(ZERO_CATEGORIES_ACTIVE_NOTICE, 4500);
+				return;
+			}
 			await handleFillFrame({
 				type: "FILL_FRAME",
 				frameId: currentFrameId,
 				variantId: currentActiveVariantId,
 				overwriteExisting: false,
+				enabledCategories,
 			});
 		},
 		onFillAnyway: async () => {
+			const enabledCategories = await resolveOverlayEnabledCategories();
+			if (!Object.values(enabledCategories).some(Boolean)) {
+				overlay.setStatusNotice(ZERO_CATEGORIES_ACTIVE_NOTICE, 4500);
+				return;
+			}
 			await handleFillFrame({
 				type: "FILL_FRAME",
 				frameId: currentFrameId,
 				variantId: currentActiveVariantId,
 				overwriteExisting: false,
 				ignoreGate: true,
+				enabledCategories,
 			});
 		},
 		onCancelFill: () => {
@@ -665,6 +771,20 @@ export function initContentScript(): void {
 			const openMsg: OpenDashboardMessage = {
 				type: "OPEN_DASHBOARD",
 				section: "onboarding",
+			};
+			try {
+				void chrome.runtime.sendMessage(openMsg).catch(() => {
+					// Ignore if background is unavailable.
+				});
+			} catch {
+				// Ignore if extension context was invalidated.
+			}
+		},
+		onOpenAiSettings: () => {
+			if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
+			const openMsg: OpenDashboardMessage = {
+				type: "OPEN_DASHBOARD",
+				section: "ai",
 			};
 			try {
 				void chrome.runtime.sendMessage(openMsg).catch(() => {
@@ -695,10 +815,14 @@ export function initContentScript(): void {
 				jobTitle: summary.role ?? "",
 				company: summary.company ?? "",
 				jobDescriptionSnippet: summary.jobDescription ?? "",
-			})) as { ok?: boolean; text?: string; error?: string } | undefined;
+			})) as { ok?: boolean; text?: string; error?: string; code?: string } | undefined;
 
 			if (!res?.ok || !res.text) {
-				return { ok: false, error: res?.error ?? "AI drafting failed." };
+				return {
+					ok: false,
+					error: res?.error ?? "AI drafting failed.",
+					...(res?.code ? { code: res.code } : {}),
+				};
 			}
 			const ok = await fillSingleField(field.selector, res.text);
 			if (ok) {
@@ -825,6 +949,48 @@ export function initContentScript(): void {
 		}
 	};
 
+	const resetRouteStateAndScheduleScan = (): void => {
+		fieldMetadataByKey.clear();
+		lastFillSnapshots = [];
+		overlay.setCanUndo(false);
+		pendingEditedFieldIds.clear();
+		lastScannedFields = [];
+		overlay.setFocusedTextField(null);
+		clearFieldHighlights(document);
+		syncedTopFrameGate = {
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		};
+		schedulePushScan();
+	};
+
+	const handleRouteTransition = (nextRawUrl: string): boolean => {
+		const nextBaseUrl = stripUrlHash(nextRawUrl);
+		if (!nextBaseUrl || nextBaseUrl === lastKnownRouteBaseUrl) {
+			return false;
+		}
+		if (isFilling || stepContinuation.isActive()) {
+			lastKnownRouteBaseUrl = nextBaseUrl;
+			if (!isFilling) {
+				schedulePushScan();
+			}
+			return false;
+		}
+		lastKnownRouteBaseUrl = nextBaseUrl;
+		resetRouteStateAndScheduleScan();
+		return true;
+	};
+
+	const handlePopState = () => {
+		if (!isActiveContext()) {
+			teardown();
+			return;
+		}
+		handleRouteTransition(boundWindow.location?.href ?? "");
+	};
+
 	const teardown = () => {
 		if (disposed) return;
 		disposed = true;
@@ -832,6 +998,7 @@ export function initContentScript(): void {
 			boundWindow.clearTimeout(scanPushTimer);
 			scanPushTimer = null;
 		}
+		boundWindow.removeEventListener("popstate", handlePopState);
 		mutationWatcher?.disconnect();
 		mutationWatcher = null;
 		stopConfirmationWatcher?.();
@@ -1009,6 +1176,7 @@ export function initContentScript(): void {
 		},
 	);
 
+	boundWindow.addEventListener("popstate", handlePopState);
 	boundWindow.addEventListener("pagehide", teardown, { once: true });
 
 	async function handleFillFrame(
@@ -1042,6 +1210,7 @@ export function initContentScript(): void {
 
 			showOverlayEnabled = settings.showOverlay;
 			autoSaveAnswersEnabled = settings.autoSaveAnswers;
+			overlay.setAiConfigured(isAiProviderConfigured(settings));
 			overlay.setEnabled(showOverlayEnabled);
 			const readiness = evaluateFillReadiness({ profile });
 			overlay.setCanFillProfile(readiness.canFillProfile);
@@ -1096,7 +1265,7 @@ export function initContentScript(): void {
 			}
 
 			if (!message.ignoreGate && (preScan.hasCaptcha || preScan.hasLoginWall)) {
-				const attention = getAttentionSummary(preScan.fields);
+				const requiredMissing = preScan.fields.filter(isMissingRequiredField);
 				completedPostScan = preScan;
 				syncOverlayFromSummary(preScan);
 				stepContinuation.pause();
@@ -1107,7 +1276,7 @@ export function initContentScript(): void {
 					frameId,
 					filledCount: 0,
 					totalCount: preScan.fieldCount,
-					missingFields: attention.missingRequiredFields,
+					missingFields: requiredMissing,
 					outcomes: [],
 					summary: preScan,
 					truncatedFields: [],
@@ -1125,6 +1294,42 @@ export function initContentScript(): void {
 				return blockedMsg;
 			}
 
+			const enabledCategories: AutofillCategories = {
+				...DEFAULT_AUTOFILL_CATEGORIES,
+				...settings.autofillCategories,
+				...(message.enabledCategories ?? syncedCategoryOverrides ?? {}),
+			};
+			if (!Object.values(enabledCategories).some(Boolean)) {
+				completedPostScan = preScan;
+				syncOverlayFromSummary(preScan);
+				overlay.setStatusNotice(ZERO_CATEGORIES_ACTIVE_NOTICE, 4500);
+				stepContinuation.pause();
+				const blockedCategoriesMsg: FillCompleteMessage = {
+					type: "FILL_COMPLETE",
+					tabId: message.tabId,
+					fillRunId,
+					frameId,
+					filledCount: 0,
+					totalCount: preScan.fieldCount,
+					missingFields: [],
+					outcomes: [],
+					summary: preScan,
+					truncatedFields: [],
+					completionStatus: "empty",
+					cancelled: false,
+					hasCaptcha: preScan.hasCaptcha,
+					hasLoginWall: preScan.hasLoginWall,
+					blockedByGate: false,
+					canUndo: false,
+					undoableFieldCount: 0,
+					error: ZERO_CATEGORIES_ACTIVE_NOTICE,
+				};
+				void chrome.runtime.sendMessage(blockedCategoriesMsg).catch(() => {
+					// Ignore when side panel is closed.
+				});
+				return blockedCategoriesMsg;
+			}
+
 			const fieldKeyById = new Map<string, string>();
 			for (const field of preScan.fields) {
 				fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
@@ -1138,9 +1343,11 @@ export function initContentScript(): void {
 			const warnings: string[] = [];
 			const targetVariant =
 				profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
-			const shouldLoadResume = preScan.hasFileInput || Boolean(targetVariant?.blobKey);
+			const shouldLoadResume =
+				enabledCategories.documents && (preScan.hasFileInput || Boolean(targetVariant?.blobKey));
 			const shouldLoadCoverLetter =
-				preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey);
+				enabledCategories.documents &&
+				(preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey));
 			if (shouldLoadResume || shouldLoadCoverLetter) {
 				try {
 					const [fileRes, coverRes] = (await Promise.all([
@@ -1215,6 +1422,7 @@ export function initContentScript(): void {
 				coverLetterFile,
 				overwriteExisting: message.overwriteExisting,
 				ignoreGate: Boolean(message.ignoreGate),
+				enabledCategories,
 				signal: controller.signal,
 				frameId,
 				applyHighlights: true,
@@ -1280,7 +1488,7 @@ export function initContentScript(): void {
 
 			const postScan = enrichScanSummary(rawPostScan);
 			completedPostScan = postScan;
-			const attention = getAttentionSummary(postScan.fields);
+			const requiredMissingFields = postScan.fields.filter(isMissingRequiredField);
 			syncOverlayFromSummary(postScan);
 
 			if (shouldAutoLogApplication(result, settings.autoLogOnFill)) {
@@ -1333,6 +1541,19 @@ export function initContentScript(): void {
 				postSignature,
 			});
 
+			const skippedByCategoryKeys = new Set<string>();
+			for (const outcome of result.outcomes) {
+				if (outcome.status === "skipped" && outcome.source === "none") {
+					skippedByCategoryKeys.add(outcome.fieldId);
+					if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
+				}
+			}
+			const missingFieldsForComplete = requiredMissingFields.filter(
+				(field) =>
+					!skippedByCategoryKeys.has(field.fieldId) &&
+					(!field.selector || !skippedByCategoryKeys.has(field.selector)),
+			);
+
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
@@ -1340,7 +1561,7 @@ export function initContentScript(): void {
 				frameId,
 				filledCount: result.filledCount,
 				totalCount: result.totalCount,
-				missingFields: attention.missingRequiredFields,
+				missingFields: missingFieldsForComplete,
 				outcomes: result.outcomes,
 				matchedDictionaryEntryIds: result.matchedDictionaryEntryIds,
 				summary: postScan,
@@ -1362,7 +1583,7 @@ export function initContentScript(): void {
 
 			return completeMsg;
 		} catch (err) {
-			return {
+			const errorMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
 				fillRunId,
@@ -1381,6 +1602,16 @@ export function initContentScript(): void {
 				undoableFieldCount: 0,
 				error: err instanceof Error ? err.message : "Failed to fill form.",
 			};
+			if (typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function") {
+				try {
+					void chrome.runtime.sendMessage(errorMsg).catch(() => {
+						// Ignore when side panel or background is unavailable.
+					});
+				} catch {
+					// Ignore if extension context was invalidated.
+				}
+			}
+			return errorMsg;
 		} finally {
 			isFilling = false;
 			overlay.setFilling(false);
@@ -1399,7 +1630,12 @@ export function initContentScript(): void {
 			if (areaName !== "local") return;
 			if (changes.settings) {
 				const nextSettings = changes.settings.newValue as
-					| { showOverlay?: boolean; autoSaveAnswers?: boolean }
+					| {
+							showOverlay?: boolean;
+							autoSaveAnswers?: boolean;
+							aiProvider?: string;
+							apiKeys?: Record<string, string | undefined>;
+					  }
 					| undefined;
 				const nextShowOverlay =
 					typeof nextSettings?.showOverlay === "boolean"
@@ -1411,6 +1647,7 @@ export function initContentScript(): void {
 						: DEFAULT_AUTO_SAVE_ANSWERS;
 				hasSettingsUpdateFromStorage = true;
 				showOverlayEnabled = nextShowOverlay;
+				overlay.setAiConfigured(isAiProviderConfigured(nextSettings));
 				overlay.setEnabled(showOverlayEnabled);
 				if (showOverlayEnabled && !overlayDismissed) {
 					syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
@@ -1433,6 +1670,7 @@ export function initContentScript(): void {
 			if (!hasSettingsUpdateFromStorage) {
 				showOverlayEnabled = settings.showOverlay;
 				autoSaveAnswersEnabled = settings.autoSaveAnswers;
+				overlay.setAiConfigured(isAiProviderConfigured(settings));
 				overlay.setEnabled(showOverlayEnabled);
 			}
 			pushScanToSidePanel(currentFrameId);
@@ -1455,6 +1693,7 @@ export function initContentScript(): void {
 					currentFrameId = message.frameId;
 				}
 				const summary = buildEnrichedScan(currentFrameId);
+				syncOverlayFromSummary(summary);
 				const response: ScanResultMessage = {
 					type: "SCAN_RESULT",
 					...(typeof message.tabId === "number" ? { tabId: message.tabId } : {}),
@@ -1595,64 +1834,17 @@ export function initContentScript(): void {
 						return isFile ? (candidate as HTMLInputElement) : null;
 					};
 
-					const clearScopedAttachmentChip = (): boolean => {
-						const targetSectionRe = isCoverTarget ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i;
-						const otherSectionRe = isCoverTarget ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i;
-						const candidates = Array.from(
-							document.querySelectorAll<HTMLElement>("span, p, div, a, li"),
-						);
-						for (const node of candidates) {
-							if (node.children.length > 2) continue;
-							const ownText = (node.textContent ?? "").trim();
-							if (!ownText || ownText.length > 140) continue;
-							if (!/\.(pdf|docx?|txt|rtf)$/i.test(ownText)) continue;
-
-							let ancestor: HTMLElement | null = node.parentElement;
-							for (let depth = 0; depth < 4 && ancestor; depth += 1) {
-								const tag = ancestor.tagName?.toLowerCase();
-								if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
-									break;
-								}
-								const ctxText = (ancestor.textContent ?? "").toLowerCase();
-								const matchesTarget = targetSectionRe.test(ctxText);
-								const matchesOther = otherSectionRe.test(ctxText);
-								if (matchesOther) {
-									break;
-								}
-								if (matchesTarget) {
-									const buttons = Array.from(
-										ancestor.querySelectorAll<HTMLElement>('button, [role="button"]'),
-									);
-									const removeBtn = buttons.find((btn) => {
-										const label = `${btn.getAttribute("aria-label") ?? ""} ${btn.textContent ?? ""}`
-											.trim()
-											.toLowerCase();
-										if (/attach|upload|google drive|dropbox|enter manually|choose/.test(label)) {
-											return false;
-										}
-										return (
-											label === "" ||
-											label === "×" ||
-											label === "x" ||
-											/remove|delete|clear|close/.test(label)
-										);
-									});
-									if (removeBtn) {
-										removeBtn.click();
-										return true;
-									}
-								}
-								ancestor = ancestor.parentElement;
-							}
-						}
-						return false;
-					};
-
 					let targetField = resolveTargetField();
 					let selector = attachMsg.selector || targetField?.selector;
 					let el = queryFileInput(selector) ?? queryFileInput(targetField?.selector);
 
-					if (!el && clearScopedAttachmentChip()) {
+					if (
+						!el &&
+						clearScopedAttachmentChip(document, {
+							targetSectionRe: isCoverTarget ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i,
+							otherSectionRe: isCoverTarget ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i,
+						})
+					) {
 						await new Promise((resolve) => setTimeout(resolve, 250));
 						buildEnrichedScan(currentFrameId);
 						targetField = resolveTargetField();
@@ -1741,70 +1933,12 @@ export function initContentScript(): void {
 			}
 			case "CONFIRM_FIELD_REVIEW": {
 				const confirmMsg = message as ConfirmFieldReviewMessage;
-				if (typeof confirmMsg.frameId === "number") {
-					currentFrameId = confirmMsg.frameId;
-				}
-				if (lastScannedFields.length === 0) {
-					buildEnrichedScan(currentFrameId);
-				}
-				const targetField = lastScannedFields.find(
-					(f) =>
-						f.fieldId === confirmMsg.fieldId ||
-						(confirmMsg.selector && f.selector === confirmMsg.selector),
-				);
-				const key =
-					confirmMsg.selector ||
-					(targetField ? getFieldMetadataKey(targetField) : confirmMsg.fieldId);
-				const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(confirmMsg.fieldId);
-				const confirmedSource = existing?.fillSource ?? targetField?.fillSource ?? "dictionary";
-				fieldMetadataByKey.set(key, {
-					fillSource: confirmedSource,
-					matchTier: existing?.matchTier ?? targetField?.matchTier ?? null,
-					matchConfidence: existing?.matchConfidence ?? targetField?.matchConfidence ?? null,
-					needsReview: false,
-					reviewStatus: "confirmed",
-					valueApplied: existing?.valueApplied ?? targetField?.currentValue,
-					needsManual: false,
-					attentionReason: undefined,
+				const summary = confirmFieldReview({
+					fieldId: confirmMsg.fieldId,
+					selector: confirmMsg.selector,
+					frameId: confirmMsg.frameId,
+					tabId: confirmMsg.tabId,
 				});
-				if (confirmMsg.fieldId && confirmMsg.fieldId !== key) {
-					fieldMetadataByKey.delete(confirmMsg.fieldId);
-				}
-				const selectorToClear = confirmMsg.selector || targetField?.selector;
-				let targetEl: Element | null = null;
-				if (selectorToClear) {
-					try {
-						targetEl = queryDeepSelector(document, selectorToClear);
-					} catch {
-						targetEl = null;
-					}
-				}
-				if (targetEl) {
-					clearFieldHighlightForElement(targetEl);
-				}
-				if (targetField && confirmedSource === "ai") {
-					const liveValue = readLiveValueForField(targetField, targetEl);
-					sessionAnswerTracker.recordEdit(targetField, liveValue, {
-						company: lastKnownCompany,
-						element: targetEl,
-					});
-				}
-				const summary = buildEnrichedScan(currentFrameId);
-				syncOverlayFromSummary(summary);
-				const scanMsg: ScanResultMessage = {
-					type: "SCAN_RESULT",
-					...(typeof confirmMsg.tabId === "number" ? { tabId: confirmMsg.tabId } : {}),
-					summary,
-					canUndo: lastFillSnapshots.length > 0,
-					undoableFieldCount: lastFillSnapshots.length,
-				};
-				try {
-					void chrome.runtime.sendMessage(scanMsg).catch(() => {
-						// Ignore if background / side panel is not listening.
-					});
-				} catch {
-					// Ignore if extension context was invalidated.
-				}
 				sendResponse({ ok: true, summary });
 				return false;
 			}
@@ -1822,6 +1956,19 @@ export function initContentScript(): void {
 				};
 				syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
 				sendResponse({ ok: true });
+				return false;
+			}
+			case "SYNC_TAB_CATEGORY_OVERRIDES": {
+				syncedCategoryOverrides =
+					message.overrides && Object.keys(message.overrides).length > 0
+						? { ...message.overrides }
+						: null;
+				sendResponse({ ok: true });
+				return false;
+			}
+			case "ROUTE_CHANGED": {
+				const reset = handleRouteTransition(message.url);
+				sendResponse({ ok: true, reset });
 				return false;
 			}
 			default:

@@ -320,8 +320,24 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 		);
 		expect(revokeButtons.length).toBe(1);
 
+		// Clicking Revoke opens ConfirmDialog naming the exact origin without revoking yet
 		await act(async () => {
 			revokeButtons[0]?.click();
+		});
+		await flushMicrotasks();
+
+		const dialog = container.querySelector("dialog");
+		expect(dialog).not.toBeNull();
+		expect(dialog?.textContent ?? "").toContain("https://careers.acme.com/*");
+		expect(sentMessages.length).toBe(0);
+
+		const confirmBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Revoke Access",
+		);
+		expect(confirmBtn).toBeDefined();
+
+		await act(async () => {
+			confirmBtn?.click();
 		});
 		await flushMicrotasks();
 
@@ -329,6 +345,177 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 			type: "UNREGISTER_CUSTOM_ORIGIN_SCRIPT",
 			origin: "https://careers.acme.com/*",
 		});
+		expect(container.textContent ?? "").toContain("No custom sites granted yet");
+	});
+
+	it("AllowedSitesView keeps origin intact on Cancel and surfaces danger toast when remove returns false or throws", async () => {
+		const currentOrigins = ["https://careers.acme.com/*"];
+		let removeCalls = 0;
+		let removeMode: "false" | "throw" = "false";
+
+		(globalThis as Record<string, unknown>).chrome = {
+			permissions: {
+				getAll: async () => ({ origins: [...currentOrigins] }),
+				remove: async () => {
+					removeCalls += 1;
+					if (removeMode === "throw") {
+						throw new Error("Permission API unavailable");
+					}
+					return false;
+				},
+			},
+			runtime: {
+				sendMessage: async () => ({ ok: true }),
+			},
+		};
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<AllowedSitesView />);
+		});
+		await flushMicrotasks();
+
+		const getRevokeBtn = () =>
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Revoke",
+			);
+
+		// Cancel in ConfirmDialog does not call chrome.permissions.remove
+		await act(async () => {
+			getRevokeBtn()?.click();
+		});
+		expect(container.querySelector("dialog")).not.toBeNull();
+		const cancelBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Cancel",
+		);
+		await act(async () => {
+			cancelBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(removeCalls).toBe(0);
+		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
+
+		// Confirm when chrome.permissions.remove returns false -> danger toast, row intact
+		await act(async () => {
+			getRevokeBtn()?.click();
+		});
+		const confirmBtn1 = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Revoke Access",
+		);
+		await act(async () => {
+			confirmBtn1?.click();
+		});
+		await flushMicrotasks();
+
+		expect(removeCalls).toBe(1);
+		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
+		const alert1 = container.querySelector('[role="alert"]');
+		expect(alert1?.textContent ?? "").toContain("Could not revoke access");
+
+		// Confirm when chrome.permissions.remove throws -> danger toast, row intact
+		removeMode = "throw";
+		await act(async () => {
+			getRevokeBtn()?.click();
+		});
+		const confirmBtn2 = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Revoke Access",
+		);
+		await act(async () => {
+			confirmBtn2?.click();
+		});
+		await flushMicrotasks();
+
+		expect(removeCalls).toBe(2);
+		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
+		const alert2 = container.querySelector('[role="alert"]');
+		expect(alert2?.textContent ?? "").toContain("Permission API unavailable");
+	});
+
+	it("AllowedSitesView shows loading skeleton before permissions resolve, inline Retry error on failure, and EmptyState only on confirmed empty result", async () => {
+		let resolveFirst!: (value: { origins: string[] }) => void;
+		let rejectSecond!: (reason?: unknown) => void;
+		let callCount = 0;
+
+		(globalThis as Record<string, unknown>).chrome = {
+			permissions: {
+				getAll: () => {
+					callCount += 1;
+					if (callCount === 1) {
+						return new Promise<{ origins: string[] }>((resolve) => {
+							resolveFirst = resolve;
+						});
+					}
+					if (callCount === 2) {
+						return new Promise<{ origins: string[] }>((_resolve, reject) => {
+							rejectSecond = reject;
+						});
+					}
+					return Promise.resolve({ origins: [...BUILTIN_ATS_MATCH_PATTERNS] });
+				},
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<AllowedSitesView />);
+		});
+
+		// While initial getAll() is pending: show skeleton, never flash EmptyState
+		expect(
+			container.querySelector('[role="status"][aria-label="Loading granted custom sites"]'),
+		).not.toBeNull();
+		expect(container.textContent ?? "").not.toContain("No custom sites granted yet");
+
+		// Resolve with granted custom site
+		await act(async () => {
+			resolveFirst({ origins: ["https://careers.acme.com/*"] });
+		});
+		await flushMicrotasks();
+
+		expect(
+			container.querySelector('[role="status"][aria-label="Loading granted custom sites"]'),
+		).toBeNull();
+		expect(container.textContent ?? "").toContain("https://careers.acme.com/*");
+		expect(container.textContent ?? "").not.toContain("No custom sites granted yet");
+
+		// Remount for rejection + Retry recovery flow
+		await act(async () => {
+			root?.unmount();
+		});
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<AllowedSitesView />);
+		});
+
+		expect(
+			container.querySelector('[role="status"][aria-label="Loading granted custom sites"]'),
+		).not.toBeNull();
+
+		await act(async () => {
+			rejectSecond(new Error("Chrome permissions service unavailable"));
+		});
+		await flushMicrotasks();
+
+		// On error: show inline alert with Retry button, never flash EmptyState
+		const errorAlert = container.querySelector('[role="alert"]');
+		expect(errorAlert).not.toBeNull();
+		expect(errorAlert?.textContent ?? "").toContain("Chrome permissions service unavailable");
+		expect(container.textContent ?? "").not.toContain("No custom sites granted yet");
+
+		const retryBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Retry",
+		);
+		expect(retryBtn).toBeDefined();
+
+		// Clicking Retry succeeds with zero custom origins -> shows EmptyState
+		await act(async () => {
+			retryBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[role="alert"]')).toBeNull();
 		expect(container.textContent ?? "").toContain("No custom sites granted yet");
 	});
 
