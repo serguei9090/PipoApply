@@ -9,6 +9,7 @@ Displays built-in ATS host permissions, manifest-required AI API origins, and al
 ## Invariants
 - Built-in ATS hosts and required AI origins declared in [`src/core/permissions/originRegistry.json`](../../../core/permissions/originRegistry.json) are excluded from the revocable custom origins list (via `filterCustomGrantedOrigins`).
 - The `REQUIRED_AI_ORIGINS` card renders under the `"AI Service Connections"` heading with a `"Built-in"` badge and is read-only (cannot be revoked individually).
+- While `chrome.permissions.getAll()` is pending, the custom domains section renders a `role="status"` loading skeleton instead of `EmptyState`; if `getAll()` rejects, an inline `role="alert"` error banner with a `Retry` button is shown, and `"No custom sites granted yet"` (`EmptyState`) renders only on a confirmed zero-origin result.
 - When `chrome.permissions` is unavailable (e.g., standalone preview or test environment), `origins` safely defaults to an empty array and revoke actions are no-ops.
 - Revoking a custom granted origin is gated behind `ConfirmDialog` naming the exact origin before calling `chrome.permissions.remove`.
 - After a successful `chrome.permissions.remove`, the view unregisters the dynamic content script for the revoked origin and reloads the granted origins list from `chrome.permissions.getAll()`. If permission removal returns `false` or throws, the row remains intact and a danger toast (`variant="danger"`) is displayed; script unregistration failures also surface a danger toast.

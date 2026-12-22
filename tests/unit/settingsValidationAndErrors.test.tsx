@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
-import { ToastProvider } from "../../src/components/ui";
+import { Switch, ToastProvider } from "../../src/components/ui";
 import {
 	type AggregatorConfig,
 	DEFAULT_AGGREGATOR_CONFIG,
 	type ExtensionSettings,
 	ExtensionSettingsSchema,
 } from "../../src/core/schema";
-import { blobVault, localStore } from "../../src/core/storage";
+import { STORAGE_KEYS, blobVault, localStore } from "../../src/core/storage";
 import { AiProvidersView } from "../../src/features/ai/components/AiProvidersView";
 import { AggregatorKeysPanel } from "../../src/features/settings/components/AggregatorKeysPanel";
 import { SettingsView } from "../../src/features/settings/components/SettingsView";
@@ -131,7 +131,7 @@ describe("Validation, error handling, and confirmation hardening", () => {
 	});
 
 	describe("AggregatorKeysPanel", () => {
-		it("blocks saving blank required keys with inline errors and danger toast, supports country Select and password visibility toggles", async () => {
+		it("auto-saves trimmed credentials on blur and debounce with inline status badges, matching links, country Select, and password toggles", async () => {
 			let savedConfigs: AggregatorConfig[] = [];
 			localStore.getAggregatorConfig = async () => structuredClone(DEFAULT_AGGREGATOR_CONFIG);
 			localStore.setAggregatorConfig = async (next: AggregatorConfig) => {
@@ -148,12 +148,21 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			});
 			await flushMicrotasks();
 
-			// Verify external setup doc links exist
-			const links = Array.from(container.querySelectorAll<HTMLAnchorElement>("a"));
-			expect(links.some((a) => a.textContent?.includes("Get Adzuna Keys"))).toBe(true);
-			expect(links.some((a) => a.textContent?.includes("Get RapidAPI Key"))).toBe(true);
+			// Manual Save Discovery API Keys button must be removed
+			const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
+			expect(buttons.some((b) => b.textContent?.includes("Save Discovery API Keys"))).toBe(false);
 
-			// Enable Adzuna and JSearch toggles (non-blocking)
+			// Verify external setup doc links exist and share the same primary accent style
+			const links = Array.from(container.querySelectorAll<HTMLAnchorElement>("a"));
+			const adzunaLink = links.find((a) => a.textContent?.includes("Get Adzuna Keys"));
+			const rapidApiLink = links.find((a) => a.textContent?.includes("Get RapidAPI Key"));
+			expect(adzunaLink).toBeDefined();
+			expect(rapidApiLink).toBeDefined();
+			expect(adzunaLink?.className).toContain("text-[var(--color-primary)]");
+			expect(adzunaLink?.className).toContain("hover:underline");
+			expect(rapidApiLink?.className).toBe(adzunaLink?.className);
+
+			// Enable Adzuna and JSearch toggles
 			const switches = Array.from(
 				container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
 			);
@@ -166,6 +175,10 @@ describe("Validation, error handling, and confirmation hardening", () => {
 				switches[1]?.click();
 			});
 			await flushMicrotasks();
+
+			// Inline missing-field hints should appear when enabled with blank credentials
+			expect(container.textContent ?? "").toContain("App ID & Key required");
+			expect(container.textContent ?? "").toContain("RapidAPI Key required");
 
 			// Reset savedConfigs recorded by toggle persistence
 			savedConfigs = [];
@@ -189,9 +202,7 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			expect(showAdzunaBtn).not.toBeNull();
 			expect(showJSearchBtn).not.toBeNull();
 
-			const passwordInputsBefore = container.querySelectorAll('input[type="password"]');
-			expect(passwordInputsBefore.length).toBe(2);
-
+			expect(container.querySelectorAll('input[type="password"]').length).toBe(2);
 			await act(async () => {
 				showAdzunaBtn?.click();
 				showJSearchBtn?.click();
@@ -204,42 +215,199 @@ describe("Validation, error handling, and confirmation hardening", () => {
 				container.querySelector<HTMLButtonElement>('button[aria-label="Hide RapidAPI Key"]'),
 			).not.toBeNull();
 
-			// Clicking Save with blank keys must block persistence and show inline errors + danger toast
-			await act(async () => {
-				findButtonByText(container, "Save Discovery API Keys").click();
-			});
-			await flushMicrotasks();
-
-			expect(savedConfigs.length).toBe(0);
-			const alerts = Array.from(document.body.querySelectorAll('[role="alert"]')).map(
-				(el) => el.textContent ?? "",
-			);
-			expect(alerts.some((t) => t.includes("Fix the highlighted Job Discovery fields"))).toBe(true);
-			expect(alerts.some((t) => t.includes("Adzuna App ID is required"))).toBe(true);
-			expect(alerts.some((t) => t.includes("Adzuna App Key is required"))).toBe(true);
-			expect(alerts.some((t) => t.includes("RapidAPI Key is required"))).toBe(true);
-			expect(document.body.textContent ?? "").not.toContain("Job Discovery API keys saved locally");
-
-			// Fill valid credentials and choose gb country, then save
+			// Type credentials with whitespace; blur flushes Adzuna immediately, debounce saves JSearch
 			const inputs = Array.from(container.querySelectorAll<HTMLInputElement>("input"));
 			expect(inputs.length).toBe(3);
 			await act(async () => {
 				if (inputs[0]) setInputValue(happyWindow, inputs[0], "  app-123  ");
 				if (inputs[1]) setInputValue(happyWindow, inputs[1], "  key-456  ");
-				if (inputs[2]) setInputValue(happyWindow, inputs[2], "  rapid-789  ");
 				if (countrySelect) setSelectValue(happyWindow, countrySelect, "gb");
 			});
+			await flushMicrotasks();
+
+			expect(savedConfigs.length).toBeGreaterThanOrEqual(1);
+			const latestAdzuna = savedConfigs[savedConfigs.length - 1];
+			expect(latestAdzuna?.apiKeys.adzunaAppId).toBe("app-123");
+			expect(latestAdzuna?.apiKeys.adzunaAppKey).toBe("key-456");
+			expect(latestAdzuna?.apiKeys.adzunaCountry).toBe("gb");
+
+			// Typing JSearch shows Saving… then persists after 300ms debounce
 			await act(async () => {
-				findButtonByText(container, "Save Discovery API Keys").click();
+				if (inputs[2]) setInputValue(happyWindow, inputs[2], "  rapid-789  ");
+			});
+			expect(container.textContent ?? "").toContain("Saving…");
+
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			await flushMicrotasks();
+
+			const latestAll = savedConfigs[savedConfigs.length - 1];
+			expect(latestAll?.apiKeys.jsearchApiKey).toBe("rapid-789");
+			expect(container.textContent ?? "").toContain("Saved locally");
+			expect(container.textContent ?? "").not.toContain("App ID & Key required");
+			expect(container.textContent ?? "").not.toContain("RapidAPI Key required");
+		});
+
+		it("flushes pending credential edits on blur and on unmount without losing drafts", async () => {
+			const savedConfigs: AggregatorConfig[] = [];
+			localStore.getAggregatorConfig = async () => ({
+				...structuredClone(DEFAULT_AGGREGATOR_CONFIG),
+				apiKeys: {
+					...DEFAULT_AGGREGATOR_CONFIG.apiKeys,
+					adzunaEnabled: true,
+					jsearchEnabled: true,
+				},
+			});
+			localStore.setAggregatorConfig = async (next: AggregatorConfig) => {
+				savedConfigs.push(structuredClone(next));
+			};
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<AggregatorKeysPanel />);
+			});
+			await flushMicrotasks();
+
+			const inputs = Array.from(container.querySelectorAll<HTMLInputElement>("input"));
+			expect(inputs.length).toBe(3);
+
+			// Blur flushes Adzuna immediately before 300ms debounce
+			await act(async () => {
+				if (inputs[0]) {
+					setInputValue(happyWindow, inputs[0], "  blur-id  ");
+					inputs[0].dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+				}
+			});
+			await flushMicrotasks();
+			expect(savedConfigs.length).toBe(1);
+			expect(savedConfigs[0]?.apiKeys.adzunaAppId).toBe("blur-id");
+
+			// Unmount flushes pending JSearch edit before 300ms debounce
+			await act(async () => {
+				if (inputs[2]) setInputValue(happyWindow, inputs[2], "  unmount-key  ");
+			});
+			expect(savedConfigs.length).toBe(1);
+
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+			await flushMicrotasks();
+
+			expect(savedConfigs.length).toBe(2);
+			expect(savedConfigs[1]?.apiKeys.jsearchApiKey).toBe("unmount-key");
+		});
+
+		it("isolates provider toggle writes so toggling JSearch does not persist pending Adzuna edits", async () => {
+			const savedConfigs: AggregatorConfig[] = [];
+			localStore.getAggregatorConfig = async () => ({
+				...structuredClone(DEFAULT_AGGREGATOR_CONFIG),
+				apiKeys: {
+					...DEFAULT_AGGREGATOR_CONFIG.apiKeys,
+					adzunaEnabled: true,
+				},
+			});
+			localStore.setAggregatorConfig = async (next: AggregatorConfig) => {
+				savedConfigs.push(structuredClone(next));
+			};
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<AggregatorKeysPanel />);
+			});
+			await flushMicrotasks();
+
+			const inputs = Array.from(container.querySelectorAll<HTMLInputElement>("input"));
+			const switches = Array.from(
+				container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+			);
+
+			// Type into Adzuna App ID (still debouncing, not persisted yet)
+			await act(async () => {
+				if (inputs[0]) setInputValue(happyWindow, inputs[0], "unpersisted-adzuna-draft");
+			});
+			expect(savedConfigs.length).toBe(0);
+
+			// Immediately toggle JSearch ON — must NOT persist the pending Adzuna draft
+			await act(async () => {
+				switches[1]?.click();
 			});
 			await flushMicrotasks();
 
 			expect(savedConfigs.length).toBe(1);
-			expect(savedConfigs[0]?.apiKeys.adzunaAppId).toBe("app-123");
-			expect(savedConfigs[0]?.apiKeys.adzunaAppKey).toBe("key-456");
-			expect(savedConfigs[0]?.apiKeys.adzunaCountry).toBe("gb");
-			expect(savedConfigs[0]?.apiKeys.jsearchApiKey).toBe("rapid-789");
-			expect(document.body.textContent ?? "").toContain("Job Discovery API keys saved locally");
+			expect(savedConfigs[0]?.apiKeys.jsearchEnabled).toBe(true);
+			expect(savedConfigs[0]?.apiKeys.adzunaAppId).toBe("");
+		});
+
+		it("syncs external chrome.storage.onChanged updates and clears pending debounced writes", async () => {
+			type StorageListener = (
+				changes: Record<string, chrome.storage.StorageChange>,
+				areaName: string,
+			) => void;
+			const listeners = new Set<StorageListener>();
+			(globalThis as Record<string, unknown>).chrome = {
+				storage: {
+					onChanged: {
+						addListener: (fn: StorageListener) => listeners.add(fn),
+						removeListener: (fn: StorageListener) => listeners.delete(fn),
+					},
+				},
+			};
+
+			let currentStored: AggregatorConfig = {
+				...structuredClone(DEFAULT_AGGREGATOR_CONFIG),
+				apiKeys: {
+					...DEFAULT_AGGREGATOR_CONFIG.apiKeys,
+					adzunaEnabled: true,
+					adzunaAppId: "saved-id",
+					adzunaAppKey: "saved-key",
+				},
+			};
+			const writes: AggregatorConfig[] = [];
+			localStore.getAggregatorConfig = async () => structuredClone(currentStored);
+			localStore.setAggregatorConfig = async (next: AggregatorConfig) => {
+				currentStored = structuredClone(next);
+				writes.push(structuredClone(next));
+			};
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<AggregatorKeysPanel />);
+			});
+			await flushMicrotasks();
+
+			const inputs = Array.from(container.querySelectorAll<HTMLInputElement>("input"));
+			expect(inputs[0]?.value).toBe("saved-id");
+
+			// Start typing a new draft (pending 300ms debounce)
+			await act(async () => {
+				if (inputs[0]) setInputValue(happyWindow, inputs[0], "pending-before-clear");
+			});
+
+			// Simulate external storage clear via chrome.storage.onChanged (newValue: undefined)
+			currentStored = structuredClone(DEFAULT_AGGREGATOR_CONFIG);
+			await act(async () => {
+				for (const listener of listeners) {
+					listener(
+						{ [STORAGE_KEYS.aggregatorConfig]: { oldValue: {}, newValue: undefined } },
+						"local",
+					);
+				}
+			});
+			await flushMicrotasks();
+
+			// Wait past the 300ms debounce window to confirm pending write was cancelled
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			await flushMicrotasks();
+
+			expect(writes.length).toBe(0);
+			const switches = Array.from(
+				container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+			);
+			expect(switches[0]?.getAttribute("aria-checked")).toBe("false");
 		});
 
 		it("surfaces a danger toast with role=alert when localStore.setAggregatorConfig rejects", async () => {
@@ -258,14 +426,19 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			});
 			await flushMicrotasks();
 
+			const switches = Array.from(
+				container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+			);
 			await act(async () => {
-				findButtonByText(container, "Save Discovery API Keys").click();
+				switches[0]?.click();
 			});
 			await flushMicrotasks();
 
 			const alert = document.body.querySelector('[role="alert"]');
 			expect(alert).not.toBeNull();
 			expect(alert?.textContent ?? "").toContain("QuotaExceededError: storage full");
+			// Toggle should revert back to unchecked on failure
+			expect(switches[0]?.getAttribute("aria-checked")).toBe("false");
 		});
 	});
 
@@ -453,6 +626,138 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			expect(document.body.querySelector('[role="alert"]')?.textContent ?? "").toContain(
 				"BlobVault clear error",
 			);
+		});
+
+		it("resets AggregatorKeysPanel on Clear All Data without resurrecting old keys on subsequent toggle", async () => {
+			let storedConfig: AggregatorConfig = {
+				...structuredClone(DEFAULT_AGGREGATOR_CONFIG),
+				apiKeys: {
+					...DEFAULT_AGGREGATOR_CONFIG.apiKeys,
+					adzunaEnabled: true,
+					adzunaAppId: "stale-id",
+					adzunaAppKey: "stale-key",
+				},
+			};
+			const writes: AggregatorConfig[] = [];
+			localStore.listQuarantines = async () => [];
+			localStore.getAggregatorConfig = async () => structuredClone(storedConfig);
+			localStore.setAggregatorConfig = async (next: AggregatorConfig) => {
+				storedConfig = structuredClone(next);
+				writes.push(structuredClone(next));
+			};
+			localStore.clear = async () => {
+				storedConfig = structuredClone(DEFAULT_AGGREGATOR_CONFIG);
+			};
+			blobVault.clear = async () => {};
+
+			const settings = ExtensionSettingsSchema.parse({});
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<SettingsView
+						settings={settings}
+						onSettingsChange={() => {}}
+						onDataReloaded={async () => {}}
+					/>,
+				);
+			});
+			await flushMicrotasks();
+
+			// Verify initial loaded Adzuna App ID is visible
+			const initialInputs = Array.from(container.querySelectorAll<HTMLInputElement>("input"));
+			expect(initialInputs.some((i) => i.value === "stale-id")).toBe(true);
+
+			// Click Clear All Data and confirm (no chrome.storage.onChanged available)
+			await act(async () => {
+				findButtonByText(container, "Clear All Data").click();
+			});
+			await act(async () => {
+				findButtonByText(container, "Yes, Clear Everything").click();
+			});
+			await flushMicrotasks();
+
+			// Adzuna inputs should be cleared/hidden immediately
+			const afterClearInputs = Array.from(container.querySelectorAll<HTMLInputElement>("input"));
+			expect(afterClearInputs.some((i) => i.value === "stale-id")).toBe(false);
+
+			// Re-enabling Adzuna afterward must NOT restore old cleared keys
+			const adzunaLabel = Array.from(container.querySelectorAll("label")).find(
+				(l) => l.textContent?.trim() === "Enable Adzuna API",
+			);
+			expect(adzunaLabel).toBeDefined();
+			const adzunaSwitch = container.querySelector<HTMLButtonElement>(
+				`button[id="${adzunaLabel?.getAttribute("for")}"]`,
+			);
+			expect(adzunaSwitch).not.toBeNull();
+
+			await act(async () => {
+				adzunaSwitch?.click();
+			});
+			await flushMicrotasks();
+
+			expect(writes.length).toBe(1);
+			expect(writes[0]?.apiKeys.adzunaEnabled).toBe(true);
+			expect(writes[0]?.apiKeys.adzunaAppId).toBe("");
+			expect(writes[0]?.apiKeys.adzunaAppKey).toBe("");
+		});
+
+		it("renders On and Off labels on all SettingsView card switches and supports custom Switch label overrides", async () => {
+			localStore.listQuarantines = async () => [];
+			localStore.getAggregatorConfig = async () => structuredClone(DEFAULT_AGGREGATOR_CONFIG);
+			const settings = ExtensionSettingsSchema.parse({
+				autoLogOnFill: true,
+				showOverlay: false,
+				autoSaveAnswers: true,
+			});
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<SettingsView
+						settings={settings}
+						onSettingsChange={() => {}}
+						onDataReloaded={async () => {}}
+					/>,
+				);
+			});
+			await flushMicrotasks();
+
+			const cardSwitchStatusSpans = Array.from(
+				container.querySelectorAll<HTMLSpanElement>('span[aria-hidden="true"]'),
+			)
+				.map((s) => s.textContent?.trim())
+				.filter((t) => t === "On" || t === "Off" || t === "Yes" || t === "No");
+
+			expect(cardSwitchStatusSpans).toContain("On");
+			expect(cardSwitchStatusSpans).toContain("Off");
+			expect(cardSwitchStatusSpans).not.toContain("Yes");
+			expect(cardSwitchStatusSpans).not.toContain("No");
+
+			// Verify optional onLabel / offLabel overrides on Switch
+			await act(async () => {
+				root?.render(
+					<div>
+						<Switch
+							variant="card"
+							label="Custom question"
+							checked={true}
+							onChange={() => {}}
+							onLabel="Yes"
+							offLabel="No"
+						/>
+						<Switch
+							variant="card"
+							label="Custom off question"
+							checked={false}
+							onChange={() => {}}
+							onLabel="Yes"
+							offLabel="No"
+						/>
+					</div>,
+				);
+			});
+			expect(container.textContent ?? "").toContain("Yes");
+			expect(container.textContent ?? "").toContain("No");
 		});
 	});
 });

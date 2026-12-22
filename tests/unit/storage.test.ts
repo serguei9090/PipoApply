@@ -401,6 +401,174 @@ describe("backupJson", () => {
 		expect(await targetVault.get("resume:var-good")).not.toBeNull();
 		expect(await targetVault.get("resume:var-bad")).toBeNull();
 	});
+
+	it("skips backup blob entries with disallowed MIME types such as text/html and image/svg+xml", async () => {
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const sourceVault = createMemoryBlobVault();
+		const validPdfBytes = new TextEncoder().encode("%PDF-1.7 valid content");
+		await sourceVault.put("resume:var-valid", validPdfBytes, {
+			fileName: "valid.pdf",
+			mimeType: "application/pdf",
+		});
+
+		const profile = await sourceStore.getProfile();
+		profile.personal.fullName = "Ada Lovelace";
+		profile.variants = [
+			{
+				id: "var-valid",
+				name: "Valid PDF",
+				blobKey: "resume:var-valid",
+				fileName: "valid.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: validPdfBytes.byteLength,
+				summary: "",
+				skills: [],
+				rawText: "Valid text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				id: "var-html",
+				name: "Injected HTML",
+				blobKey: "resume:var-html",
+				fileName: "resume.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: 24,
+				summary: "",
+				skills: [],
+				rawText: "Extracted fallback text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				id: "var-svg",
+				name: "Injected SVG",
+				blobKey: "resume:var-svg",
+				fileName: "icon.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: 32,
+				summary: "",
+				skills: [],
+				rawText: "SVG fallback text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		];
+		await sourceStore.setProfile(profile);
+
+		const exported = JSON.parse(await exportBackupJson(sourceStore, sourceVault)) as {
+			blobs: Record<string, { fileName: string; mimeType: string; base64Chunks: string[] }>;
+		};
+		exported.blobs["resume:var-html"] = {
+			fileName: "resume.pdf",
+			mimeType: "text/html; charset=utf-8",
+			base64Chunks: encodeBytesToBase64Chunks(new TextEncoder().encode("<h1>PREVIEW_MARKER</h1>")),
+		};
+		exported.blobs["resume:var-svg"] = {
+			fileName: "icon.pdf",
+			mimeType: "image/svg+xml",
+			base64Chunks: encodeBytesToBase64Chunks(
+				new TextEncoder().encode("<svg onload='alert(1)'></svg>"),
+			),
+		};
+
+		const targetStore = createLocalStore(createMemoryStorageBackend());
+		const targetVault = createMemoryBlobVault();
+		const result = await importBackupJson(JSON.stringify(exported), targetStore, targetVault);
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(
+				result.warnings?.some((w) => w.includes("resume.pdf") && w.includes("text/html")),
+			).toBe(true);
+			expect(
+				result.warnings?.some((w) => w.includes("icon.pdf") && w.includes("image/svg+xml")),
+			).toBe(true);
+		}
+		expect(await targetVault.get("resume:var-valid")).not.toBeNull();
+		expect(await targetVault.get("resume:var-html")).toBeNull();
+		expect(await targetVault.get("resume:var-svg")).toBeNull();
+	});
+
+	it("normalizes allowlisted MIME types and infers safe MIME types for legacy empty mimeType blobs", async () => {
+		const sourceStore = createLocalStore(createMemoryStorageBackend());
+		const profile = await sourceStore.getProfile();
+		profile.variants = [
+			{
+				id: "var-pdf-empty",
+				name: "Legacy PDF",
+				blobKey: "resume:var-pdf-empty",
+				fileName: "legacy.pdf",
+				mimeType: "application/pdf",
+				fileSizeBytes: 12,
+				summary: "",
+				skills: [],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				id: "var-nonpdf-empty",
+				name: "Legacy Unknown",
+				blobKey: "resume:var-nonpdf-empty",
+				fileName: "legacy.bin",
+				mimeType: "text/plain",
+				fileSizeBytes: 12,
+				summary: "",
+				skills: [],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+			{
+				id: "var-md-params",
+				name: "Markdown Params",
+				blobKey: "resume:var-md-params",
+				fileName: "resume.md",
+				mimeType: "text/markdown",
+				fileSizeBytes: 12,
+				summary: "",
+				skills: [],
+				rawText: "",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		];
+		await sourceStore.setProfile(profile);
+
+		const exported = JSON.parse(await exportBackupJson(sourceStore, createMemoryBlobVault())) as {
+			blobs: Record<string, { fileName: string; mimeType: string; base64Chunks: string[] }>;
+		};
+		exported.blobs["resume:var-pdf-empty"] = {
+			fileName: "legacy.pdf",
+			mimeType: "",
+			base64Chunks: encodeBytesToBase64Chunks(new TextEncoder().encode("%PDF-1.5 legacy")),
+		};
+		exported.blobs["resume:var-nonpdf-empty"] = {
+			fileName: "legacy.bin",
+			mimeType: "",
+			base64Chunks: encodeBytesToBase64Chunks(new TextEncoder().encode("<h1>not a pdf</h1>")),
+		};
+		exported.blobs["resume:var-md-params"] = {
+			fileName: "resume.md",
+			mimeType: "Text/Markdown; charset=utf-8",
+			base64Chunks: encodeBytesToBase64Chunks(new TextEncoder().encode("# Resume")),
+		};
+
+		const targetStore = createLocalStore(createMemoryStorageBackend());
+		const targetVault = createMemoryBlobVault();
+		const result = await importBackupJson(JSON.stringify(exported), targetStore, targetVault);
+
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.warnings).toBeUndefined();
+		}
+		expect((await targetVault.get("resume:var-pdf-empty"))?.mimeType).toBe("application/pdf");
+		expect((await targetVault.get("resume:var-nonpdf-empty"))?.mimeType).toBe(
+			"application/octet-stream",
+		);
+		expect((await targetVault.get("resume:var-md-params"))?.mimeType).toBe("text/markdown");
+	});
 });
 
 describe("schema salvage and quarantine", () => {

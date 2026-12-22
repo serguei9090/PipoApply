@@ -34,6 +34,7 @@ import {
 	PipoMessageSchema,
 	type ReadFieldValueMessage,
 	type ResumeFileResponse,
+	type RouteChangedMessage,
 	type SaveDictionaryBatchMessage,
 	type SaveDictionaryEntryMessage,
 	type ScanFrameMessage,
@@ -49,6 +50,7 @@ import {
 	isGenericScanTitle,
 	mergeGateStates,
 	resolveEffectiveGateSeverity,
+	stripUrlHash,
 } from "../core/messaging/scanHelpers";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
@@ -171,6 +173,10 @@ async function syncTabGateStateToChildFrame(
 	}
 }
 
+export async function hydrateStartupBadge(): Promise<void> {
+	await badgeCoordinator.hydrateQueueBadge();
+}
+
 function configureSidePanelBehavior(): void {
 	if (typeof chrome === "undefined") return;
 	void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
@@ -184,12 +190,14 @@ if (typeof chrome !== "undefined") {
 		void handleExtensionInstalled(details);
 		void syncCustomOriginContentScripts();
 		void syncAggregatorAlarm();
+		void hydrateStartupBadge();
 	});
 
 	chrome.runtime?.onStartup?.addListener(() => {
 		configureSidePanelBehavior();
 		void syncCustomOriginContentScripts();
 		void syncAggregatorAlarm();
+		void hydrateStartupBadge();
 	});
 
 	chrome.permissions?.onAdded?.addListener((permissions) => {
@@ -333,15 +341,37 @@ async function clearTabFrameState(tabId: number): Promise<void> {
 	}
 }
 
-export function stripUrlHash(rawUrl: string): string {
-	try {
-		const parsed = new URL(rawUrl);
-		parsed.hash = "";
-		return parsed.toString();
-	} catch {
-		const hashIdx = rawUrl.indexOf("#");
-		return hashIdx === -1 ? rawUrl : rawUrl.slice(0, hashIdx);
+export { stripUrlHash };
+
+const RESTRICTED_ROUTE_URL_RE = /^(chrome|chrome-extension|edge|about|devtools):/i;
+
+async function notifyTabRouteChanged(
+	tabId: number,
+	url: string,
+	registeredFrameIds: number[],
+): Promise<void> {
+	if (
+		typeof chrome === "undefined" ||
+		typeof chrome.tabs?.sendMessage !== "function" ||
+		RESTRICTED_ROUTE_URL_RE.test(url)
+	) {
+		return;
 	}
+	const frameIds = Array.from(new Set<number>([0, ...registeredFrameIds]));
+	const msg: RouteChangedMessage = {
+		type: "ROUTE_CHANGED",
+		tabId,
+		url,
+	};
+	await Promise.all(
+		frameIds.map(async (frameId) => {
+			try {
+				await chrome.tabs.sendMessage(tabId, msg, { frameId });
+			} catch {
+				// Ignore missing, uninjected, or restricted frames.
+			}
+		}),
+	);
 }
 
 async function getElectedFrameId(tabId: number): Promise<number> {
@@ -457,8 +487,10 @@ export async function handleTabUpdatedEvent(
 		await setLastKnownTabUrl(tabId, nextBaseUrl);
 		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 		if (!isHashOnlyChange) {
+			const frameIdsToNotify = await getRegisteredFrameIds(tabId);
 			await clearTabFrameState(tabId);
 			await updateTabAttentionBadge(tabId, 0);
+			await notifyTabRouteChanged(tabId, nextBaseUrl, frameIdsToNotify);
 		}
 	}
 

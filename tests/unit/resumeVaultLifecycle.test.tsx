@@ -1949,4 +1949,218 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		expect(container.textContent).toContain("Custom Keep Label");
 		expect(container.textContent).not.toContain("Keep Current Profile (Keep Updated File Only)");
 	});
+
+	it("blocks text/html and non-PDF blobs from iframe preview, enforces application/pdf on valid PDFs, and coerces unsafe download MIME types", async () => {
+		const htmlBytes = new TextEncoder().encode("<h1>PREVIEW_MARKER</h1>");
+		const polyglotBytes = new TextEncoder().encode("%PDF-1.7\n<h1>POLYGLOT</h1>");
+		const fakePdfBytes = new TextEncoder().encode("Not a real PDF header");
+		const legacyValidPdfBytes = new TextEncoder().encode("%PDF-1.4 legacy valid");
+
+		const records: Record<string, ResumeBlobRecord> = {
+			"resume:var-html": {
+				key: "resume:var-html",
+				fileName: "resume.pdf",
+				mimeType: "text/html",
+				sizeBytes: htmlBytes.byteLength,
+				data: htmlBytes.buffer,
+				updatedAt: "2026-01-02T00:00:00.000Z",
+			},
+			"resume:var-polyglot": {
+				key: "resume:var-polyglot",
+				fileName: "polyglot.pdf",
+				mimeType: "text/html;charset=utf-8",
+				sizeBytes: polyglotBytes.byteLength,
+				data: polyglotBytes.buffer,
+				updatedAt: "2026-01-02T00:00:00.000Z",
+			},
+			"resume:var-corrupt": {
+				key: "resume:var-corrupt",
+				fileName: "corrupt.pdf",
+				mimeType: "application/pdf",
+				sizeBytes: fakePdfBytes.byteLength,
+				data: fakePdfBytes.buffer,
+				updatedAt: "2026-01-02T00:00:00.000Z",
+			},
+			"resume:var-legacy-pdf": {
+				key: "resume:var-legacy-pdf",
+				fileName: "legacy.pdf",
+				mimeType: "",
+				sizeBytes: legacyValidPdfBytes.byteLength,
+				data: legacyValidPdfBytes.buffer,
+				updatedAt: "2026-01-02T00:00:00.000Z",
+			},
+		};
+		blobVault.get = async (key) => records[key] ?? null;
+
+		const createdBlobs: Blob[] = [];
+		URL.createObjectURL = (obj: Blob | MediaSource) => {
+			if (obj instanceof Blob) {
+				createdBlobs.push(obj);
+			}
+			return `blob:checked-${createdBlobs.length}`;
+		};
+		URL.revokeObjectURL = () => {};
+
+		const origAnchorClick = window.HTMLAnchorElement.prototype.click;
+		window.HTMLAnchorElement.prototype.click = () => {};
+
+		const origSetTimeout = globalThis.setTimeout;
+		globalThis.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+			if (typeof fn === "function" && typeof delay === "number" && delay >= 1000) {
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}
+			return origSetTimeout(fn, delay, ...args);
+		}) as typeof setTimeout;
+
+		try {
+			const profile = CandidateProfileSchema.parse({
+				activeVariantId: "var-html",
+				variants: [
+					{
+						id: "var-html",
+						name: "HTML Spoofed PDF",
+						fileName: "resume.pdf",
+						mimeType: "application/pdf",
+						fileSizeBytes: htmlBytes.byteLength,
+						blobKey: "resume:var-html",
+						summary: "",
+						skills: [],
+						rawText: "Safe extracted text for HTML spoof",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					},
+					{
+						id: "var-polyglot",
+						name: "Polyglot PDF",
+						fileName: "polyglot.pdf",
+						mimeType: "application/pdf",
+						fileSizeBytes: polyglotBytes.byteLength,
+						blobKey: "resume:var-polyglot",
+						summary: "",
+						skills: [],
+						rawText: "Safe extracted text for polyglot",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					},
+					{
+						id: "var-corrupt",
+						name: "Corrupt PDF",
+						fileName: "corrupt.pdf",
+						mimeType: "application/pdf",
+						fileSizeBytes: fakePdfBytes.byteLength,
+						blobKey: "resume:var-corrupt",
+						summary: "",
+						skills: [],
+						rawText: "Safe extracted text for corrupt PDF",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					},
+					{
+						id: "var-legacy-pdf",
+						name: "Legacy Empty MIME PDF",
+						fileName: "legacy.pdf",
+						mimeType: "application/pdf",
+						fileSizeBytes: legacyValidPdfBytes.byteLength,
+						blobKey: "resume:var-legacy-pdf",
+						summary: "",
+						skills: [],
+						rawText: "Legacy fallback text",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					},
+				],
+			});
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<ToastProvider>
+						<ResumeVaultView profile={profile} onProfileChange={() => {}} />
+					</ToastProvider>,
+				);
+			});
+
+			const clickClose = async () => {
+				const closeBtn = Array.from(container.querySelectorAll("button")).find(
+					(b) => b.textContent?.trim() === "Close",
+				);
+				await act(async () => {
+					closeBtn?.click();
+				});
+			};
+
+			// 1. text/html blob must NOT create an object URL or render an <iframe>
+			const htmlPreviewBtn = container.querySelector(
+				'button[aria-label="Preview HTML Spoofed PDF"]',
+			) as HTMLButtonElement | null;
+			await act(async () => {
+				htmlPreviewBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(createdBlobs).toHaveLength(0);
+			expect(container.querySelector("iframe")).toBeNull();
+			expect(container.querySelector("pre")?.textContent).toContain(
+				"Safe extracted text for HTML spoof",
+			);
+			expect(document.body.textContent).toContain("Saved file is not a valid PDF document");
+			await clickClose();
+
+			// 2. text/html with %PDF- prefix (polyglot) must still be blocked by MIME check
+			const polyglotPreviewBtn = container.querySelector(
+				'button[aria-label="Preview Polyglot PDF"]',
+			) as HTMLButtonElement | null;
+			await act(async () => {
+				polyglotPreviewBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(createdBlobs).toHaveLength(0);
+			expect(container.querySelector("iframe")).toBeNull();
+			expect(container.querySelector("pre")?.textContent).toContain(
+				"Safe extracted text for polyglot",
+			);
+			await clickClose();
+
+			// 3. application/pdf without %PDF- magic header must fall back to extracted text
+			const corruptPreviewBtn = container.querySelector(
+				'button[aria-label="Preview Corrupt PDF"]',
+			) as HTMLButtonElement | null;
+			await act(async () => {
+				corruptPreviewBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(createdBlobs).toHaveLength(0);
+			expect(container.querySelector("iframe")).toBeNull();
+			expect(container.querySelector("pre")?.textContent).toContain(
+				"Safe extracted text for corrupt PDF",
+			);
+			await clickClose();
+
+			// 4. Legacy empty MIME with valid %PDF- bytes previews in iframe with explicit application/pdf Blob type
+			const legacyPreviewBtn = container.querySelector(
+				'button[aria-label="Preview Legacy Empty MIME PDF"]',
+			) as HTMLButtonElement | null;
+			await act(async () => {
+				legacyPreviewBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(createdBlobs).toHaveLength(1);
+			expect(createdBlobs[0]?.type).toBe("application/pdf");
+			expect(container.querySelector("iframe")?.getAttribute("src")).toBe("blob:checked-1");
+			await clickClose();
+
+			// 5. Downloading a blob with disallowed MIME (text/html) coerces Blob type to application/octet-stream
+			const htmlDownloadBtn = container.querySelector(
+				'button[aria-label="Download HTML Spoofed PDF"]',
+			) as HTMLButtonElement | null;
+			await act(async () => {
+				htmlDownloadBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(createdBlobs).toHaveLength(2);
+			expect(createdBlobs[1]?.type).toBe("application/octet-stream");
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+			window.HTMLAnchorElement.prototype.click = origAnchorClick;
+		}
+	});
 });

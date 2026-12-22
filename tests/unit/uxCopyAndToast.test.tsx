@@ -572,35 +572,51 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 	});
 
 	it("routes sibling SettingsView and AggregatorKeysPanel notifications into the single shared ToastViewport without inline toast slots", async () => {
-		const settings = ExtensionSettingsSchema.parse({});
-		root = createRootFn(container);
-		await act(async () => {
-			root?.render(
-				<ToastProvider placement="bottom-right">
-					<SettingsView
-						settings={settings}
-						onSettingsChange={() => {}}
-						onDataReloaded={async () => {}}
-						quarantines={[]}
-					/>
-				</ToastProvider>,
+		const prevChrome = (globalThis as Record<string, unknown>).chrome;
+		(globalThis as Record<string, unknown>).chrome = {
+			permissions: {
+				request: async () => false,
+			},
+		};
+		try {
+			const settings = ExtensionSettingsSchema.parse({});
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<ToastProvider placement="bottom-right">
+						<SettingsView
+							settings={settings}
+							onSettingsChange={() => {}}
+							onDataReloaded={async () => {}}
+							quarantines={[]}
+						/>
+					</ToastProvider>,
+				);
+			});
+			await flushMicrotasks();
+
+			// Trigger Adzuna host permission warning toast in AggregatorKeysPanel (child panel of SettingsView)
+			const adzunaLabel = Array.from(container.querySelectorAll("label")).find(
+				(l) => l.textContent?.trim() === "Enable Adzuna API",
 			);
-		});
+			const adzunaSwitch = container.querySelector<HTMLButtonElement>(
+				`button[id="${adzunaLabel?.getAttribute("for")}"]`,
+			);
+			expect(adzunaSwitch).not.toBeNull();
+			await act(async () => {
+				adzunaSwitch?.click();
+			});
+			await flushMicrotasks();
 
-		// Trigger Save Discovery API Keys in AggregatorKeysPanel (child panel of SettingsView)
-		const saveKeysBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-			(b) => b.textContent?.trim() === "Save Discovery API Keys",
-		);
-		expect(saveKeysBtn).toBeDefined();
-		await act(async () => {
-			saveKeysBtn?.click();
-		});
-		await flushMicrotasks();
-
-		// Toast renders in the single document.body viewport, not inside container
-		const viewports = document.body.querySelectorAll("[data-toast-viewport]");
-		expect(viewports).toHaveLength(1);
-		expect(container.querySelector('[role="status"]')).toBeNull();
-		expect(viewports[0]?.textContent).toContain("Job Discovery API keys saved locally");
+			// Toast renders in the single document.body viewport, not inside container
+			const viewports = document.body.querySelectorAll("[data-toast-viewport]");
+			expect(viewports).toHaveLength(1);
+			expect(container.querySelector('[role="status"]')).toBeNull();
+			expect(viewports[0]?.textContent).toContain(
+				"Host permission for api.adzuna.com was declined.",
+			);
+		} finally {
+			(globalThis as Record<string, unknown>).chrome = prevChrome;
+		}
 	});
 });

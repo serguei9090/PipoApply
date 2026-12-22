@@ -46,8 +46,12 @@ import {
 	DEFAULT_AGGREGATOR_CACHE,
 	DEFAULT_AGGREGATOR_CONFIG,
 	type DiscoveredJob,
+	type HistoryStore,
+	HistoryStoreSchema,
 	type JobSourceId,
 	type PublicJobSourceId,
+	type QueueState,
+	QueueStateSchema,
 	type SavedSearchProfile,
 	type WatchlistPlatform,
 } from "../../../core/schema";
@@ -83,6 +87,27 @@ function isDesktopViewport(): boolean {
 		return true;
 	}
 	return window.matchMedia("(min-width: 1024px)").matches;
+}
+
+function deriveHistoryUrlSets(history: HistoryStore): {
+	savedUrls: Set<string>;
+	appliedUrls: Set<string>;
+} {
+	const nextSavedUrls = new Set<string>();
+	const nextAppliedUrls = new Set<string>();
+	for (const entry of history.entries) {
+		const canonical = normalizeCanonicalUrl(entry.canonicalUrl);
+		if (entry.status === "saved") {
+			nextSavedUrls.add(canonical);
+		} else {
+			nextAppliedUrls.add(canonical);
+		}
+	}
+	return { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls };
+}
+
+function deriveQueueUrlSet(queue: QueueState): Set<string> {
+	return new Set(queue.items.map((item) => normalizeCanonicalUrl(item.url)));
 }
 
 const FOCUSABLE_SELECTOR =
@@ -211,19 +236,11 @@ export function JobDiscoveryView() {
 			setConfig(cfg);
 			setCache(cached);
 			setProfile(loadedProfile);
-			const nextSavedUrls = new Set<string>();
-			const nextAppliedUrls = new Set<string>();
-			for (const entry of history.entries) {
-				const canonical = normalizeCanonicalUrl(entry.canonicalUrl);
-				if (entry.status === "saved") {
-					nextSavedUrls.add(canonical);
-				} else {
-					nextAppliedUrls.add(canonical);
-				}
-			}
+			const { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls } =
+				deriveHistoryUrlSets(history);
 			setSavedUrls(nextSavedUrls);
 			setAppliedUrls(nextAppliedUrls);
-			setQueuedUrls(new Set(queue.items.map((i) => normalizeCanonicalUrl(i.url))));
+			setQueuedUrls(deriveQueueUrlSet(queue));
 			await syncRescoreIfNeeded(cached, loadedProfile);
 		} finally {
 			setInitialLoading(false);
@@ -283,6 +300,43 @@ export function JobDiscoveryView() {
 					void localStore.getAggregatorConfig().then((cfg) => {
 						if (active) setConfig(cfg);
 					});
+				}
+			}
+			const historyChange = changes[STORAGE_KEYS.history];
+			if (historyChange) {
+				const applyHistory = (history: HistoryStore) => {
+					if (!active) return;
+					const { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls } =
+						deriveHistoryUrlSets(history);
+					setSavedUrls(nextSavedUrls);
+					setAppliedUrls(nextAppliedUrls);
+				};
+				if (historyChange.newValue !== undefined) {
+					const parsed = HistoryStoreSchema.safeParse(historyChange.newValue);
+					if (parsed.success) {
+						applyHistory(parsed.data);
+					} else {
+						void localStore.getHistory().then(applyHistory);
+					}
+				} else {
+					void localStore.getHistory().then(applyHistory);
+				}
+			}
+			const queueChange = changes[STORAGE_KEYS.queueState];
+			if (queueChange) {
+				const applyQueue = (queue: QueueState) => {
+					if (!active) return;
+					setQueuedUrls(deriveQueueUrlSet(queue));
+				};
+				if (queueChange.newValue !== undefined) {
+					const parsed = QueueStateSchema.safeParse(queueChange.newValue);
+					if (parsed.success) {
+						applyQueue(parsed.data);
+					} else {
+						void localStore.getQueueState().then(applyQueue);
+					}
+				} else {
+					void localStore.getQueueState().then(applyQueue);
 				}
 			}
 		};
@@ -493,6 +547,25 @@ export function JobDiscoveryView() {
 	const selectedVisibleJobs = useMemo(
 		() => filteredJobs.filter((j) => selectedJobKeys.has(j.jobKey)),
 		[filteredJobs, selectedJobKeys],
+	);
+
+	const selectedHiddenJobs = useMemo(
+		() => selectedVisibleJobs.filter((j) => dismissedSet.has(j.jobKey)),
+		[selectedVisibleJobs, dismissedSet],
+	);
+
+	const selectedActiveJobs = useMemo(
+		() => selectedVisibleJobs.filter((j) => !dismissedSet.has(j.jobKey)),
+		[selectedVisibleJobs, dismissedSet],
+	);
+
+	const selectedQueueableJobs = useMemo(
+		() =>
+			selectedActiveJobs.filter((j) => {
+				const canonical = normalizeCanonicalUrl(j.url);
+				return !appliedUrls.has(canonical) && !queuedUrls.has(canonical);
+			}),
+		[selectedActiveJobs, appliedUrls, queuedUrls],
 	);
 
 	const isMobileDialogOpen = mobileInspectorOpen && selectedJob !== null;
@@ -773,6 +846,8 @@ export function JobDiscoveryView() {
 	};
 
 	const handleSendToQueue = async (job: DiscoveredJob) => {
+		const canonical = normalizeCanonicalUrl(job.url);
+		if (appliedUrls.has(canonical) || queuedUrls.has(canonical)) return;
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
 			showToast({
 				message: `Failed to send "${job.title}" to Tab Queue.`,
@@ -803,8 +878,8 @@ export function JobDiscoveryView() {
 	};
 
 	const handleBatchSendToQueue = async () => {
-		if (selectedVisibleJobs.length === 0) return;
-		const urls = selectedVisibleJobs.map((j) => j.url);
+		if (selectedQueueableJobs.length === 0) return;
+		const urls = selectedQueueableJobs.map((j) => j.url);
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
 			showToast({
 				message: `Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
@@ -896,6 +971,12 @@ export function JobDiscoveryView() {
 				pendingFocusTargetRef.current = { type: "job", jobKey: firstKey };
 			}
 			await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
+			setSelectedJobKeys((prev) => {
+				if (prev.size === 0) return prev;
+				const next = new Set(prev);
+				for (const key of jobKeys) next.delete(key);
+				return next;
+			});
 			if (jobKeys.length === 1 && firstKey) {
 				setSelectedJobKey(firstKey);
 			}
@@ -946,12 +1027,17 @@ export function JobDiscoveryView() {
 	}, [saveConfig, showToast]);
 
 	const handleDismissJobs = async (jobsToDismiss: DiscoveredJob[]) => {
-		if (jobsToDismiss.length === 0) return;
-		const dismissKeys = jobsToDismiss.map((j) => j.jobKey);
+		const latest = configRef.current;
+		const existingDismissed = new Set(latest.dismissedJobKeys);
+		const activeJobsToDismiss = jobsToDismiss.filter((j) => !existingDismissed.has(j.jobKey));
+		if (activeJobsToDismiss.length === 0) return;
+		const dismissKeys = activeJobsToDismiss.map((j) => j.jobKey);
 		const dismissKeySet = new Set(dismissKeys);
 
-		if (jobsToDismiss.length === 1 && jobsToDismiss[0]) {
-			const currentIndex = filteredJobs.findIndex((j) => j.jobKey === jobsToDismiss[0]?.jobKey);
+		if (activeJobsToDismiss.length === 1 && activeJobsToDismiss[0]) {
+			const currentIndex = filteredJobs.findIndex(
+				(j) => j.jobKey === activeJobsToDismiss[0]?.jobKey,
+			);
 			const nextJob =
 				currentIndex >= 0
 					? (filteredJobs[currentIndex + 1] ?? filteredJobs[currentIndex - 1] ?? null)
@@ -966,7 +1052,6 @@ export function JobDiscoveryView() {
 				: { type: "empty" };
 		}
 
-		const latest = configRef.current;
 		const nextDismissed = Array.from(new Set([...latest.dismissedJobKeys, ...dismissKeys]));
 		await saveConfig({ ...latest, dismissedJobKeys: nextDismissed });
 
@@ -977,12 +1062,12 @@ export function JobDiscoveryView() {
 		});
 		setMobileInspectorOpen(false);
 
-		const singleJob = jobsToDismiss.length === 1 ? jobsToDismiss[0] : null;
+		const singleJob = activeJobsToDismiss.length === 1 ? activeJobsToDismiss[0] : null;
 		let undoToastId = "";
 		undoToastId = showToast({
 			message: singleJob
 				? `Dismissed "${singleJob.title}".`
-				: `Dismissed ${jobsToDismiss.length} jobs.`,
+				: `Dismissed ${activeJobsToDismiss.length} jobs.`,
 			variant: "info",
 			durationMs: 6000,
 			action: {
@@ -1554,7 +1639,8 @@ export function JobDiscoveryView() {
 							{filteredJobs.map((job, index) => {
 								const canonical = normalizeCanonicalUrl(job.url);
 								const isQueued = queuedUrls.has(canonical);
-								const isSaved = savedUrls.has(canonical) || appliedUrls.has(canonical);
+								const isApplied = appliedUrls.has(canonical);
+								const isSaved = savedUrls.has(canonical);
 								const isDismissed = dismissedSet.has(job.jobKey);
 								const isSelected = selectedJob?.jobKey === job.jobKey;
 								const isChecked = selectedJobKeys.has(job.jobKey);
@@ -1619,7 +1705,21 @@ export function JobDiscoveryView() {
 																: "Unscored"}
 														</span>
 														{isQueued ? <Badge variant="primary">Queued</Badge> : null}
-														{isSaved ? <Badge variant="success">Saved</Badge> : null}
+														{isApplied ? (
+															<Badge
+																variant="success"
+																icon={
+																	<span
+																		className="block h-1.5 w-1.5 rounded-full bg-[var(--color-success)]"
+																		aria-hidden="true"
+																	/>
+																}
+															>
+																Applied
+															</Badge>
+														) : isSaved ? (
+															<Badge variant="success">Saved</Badge>
+														) : null}
 														{isDismissed ? <Badge variant="warning">Hidden</Badge> : null}
 													</div>
 
@@ -1655,21 +1755,42 @@ export function JobDiscoveryView() {
 									{selectedVisibleJobs.length} selected
 								</span>
 								<div className="flex items-center gap-1.5">
-									<Button
-										variant="primary"
-										size="sm"
-										leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
-										onClick={() => void handleBatchSendToQueue()}
-									>
-										Send {selectedVisibleJobs.length} to Queue
-									</Button>
-									<Button
-										variant="secondary"
-										size="sm"
-										onClick={() => void handleDismissJobs(selectedVisibleJobs)}
-									>
-										Dismiss
-									</Button>
+									{selectedQueueableJobs.length > 0 ? (
+										<Button
+											variant="primary"
+											size="sm"
+											leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
+											onClick={() => void handleBatchSendToQueue()}
+										>
+											Send {selectedQueueableJobs.length} to Queue
+										</Button>
+									) : null}
+									{selectedHiddenJobs.length > 0 ? (
+										<Button
+											variant={selectedQueueableJobs.length === 0 ? "primary" : "secondary"}
+											size="sm"
+											leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+											onClick={() =>
+												void handleRestoreJobs(
+													selectedHiddenJobs.map((j) => j.jobKey),
+													selectedHiddenJobs.length === 1
+														? selectedHiddenJobs[0]?.title
+														: undefined,
+												)
+											}
+										>
+											Restore {selectedHiddenJobs.length}
+										</Button>
+									) : null}
+									{selectedActiveJobs.length > 0 ? (
+										<Button
+											variant="secondary"
+											size="sm"
+											onClick={() => void handleDismissJobs(selectedActiveJobs)}
+										>
+											Dismiss
+										</Button>
+									) : null}
 									<Button variant="ghost" size="sm" onClick={() => setSelectedJobKeys(new Set())}>
 										Clear
 									</Button>
@@ -1684,10 +1805,8 @@ export function JobDiscoveryView() {
 								job={selectedJob}
 								activeResumeName={activeVariant?.name ?? null}
 								isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-								isSaved={
-									savedUrls.has(normalizeCanonicalUrl(selectedJob.url)) ||
-									appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))
-								}
+								isApplied={appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+								isSaved={savedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
 								isDismissed={dismissedSet.has(selectedJob.jobKey)}
 								onSendToQueue={(job) => void handleSendToQueue(job)}
 								onSave={(job) => void handleSaveJob(job)}
@@ -1719,10 +1838,8 @@ export function JobDiscoveryView() {
 							job={selectedJob}
 							activeResumeName={activeVariant?.name ?? null}
 							isQueued={queuedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
-							isSaved={
-								savedUrls.has(normalizeCanonicalUrl(selectedJob.url)) ||
-								appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))
-							}
+							isApplied={appliedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
+							isSaved={savedUrls.has(normalizeCanonicalUrl(selectedJob.url))}
 							isDismissed={dismissedSet.has(selectedJob.jobKey)}
 							onSendToQueue={(job) => void handleSendToQueue(job)}
 							onSave={(job) => void handleSaveJob(job)}

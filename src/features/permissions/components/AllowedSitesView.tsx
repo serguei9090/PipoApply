@@ -1,5 +1,5 @@
-import { Globe, Lock, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Globe, Lock, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import { Badge, Button, Card, useToast } from "../../../components/ui";
 import { unregisterCustomOriginScript } from "../../../core/permissions/dynamicScripts";
@@ -11,28 +11,50 @@ import {
 
 export function AllowedSitesView() {
 	const [origins, setOrigins] = useState<string[]>([]);
+	const [loading, setLoading] = useState(true);
+	const [loadError, setLoadError] = useState<string | null>(null);
 	const { showToast } = useToast();
 	const [pendingRevokeOrigin, setPendingRevokeOrigin] = useState<string | null>(null);
+	const loadSeqRef = useRef(0);
 
-	const loadOrigins = useCallback(async () => {
+	const loadOrigins = useCallback(async (options?: { silent?: boolean }) => {
+		const seq = ++loadSeqRef.current;
+		if (!options?.silent) {
+			setLoading(true);
+			setLoadError(null);
+		}
 		if (typeof chrome === "undefined" || !chrome.permissions?.getAll) {
+			if (seq !== loadSeqRef.current) return;
 			setOrigins([]);
+			setLoadError(null);
+			setLoading(false);
 			return;
 		}
 		try {
 			const perms = await chrome.permissions.getAll();
+			if (seq !== loadSeqRef.current) return;
 			const granted = filterCustomGrantedOrigins(perms.origins ?? []);
 			setOrigins(granted);
+			setLoadError(null);
 		} catch (err) {
-			showToast({
-				message: err instanceof Error ? err.message : "Failed to load granted site permissions.",
-				variant: "danger",
-			});
+			if (seq !== loadSeqRef.current) return;
+			const message =
+				err instanceof Error && err.message.trim().length > 0
+					? err.message
+					: "Failed to load granted site permissions.";
+			setLoadError(message);
+		} finally {
+			if (seq === loadSeqRef.current) {
+				setLoading(false);
+			}
 		}
-	}, [showToast]);
+	}, []);
 
 	useEffect(() => {
 		void loadOrigins();
+		return () => {
+			loadSeqRef.current += 1;
+		};
 	}, [loadOrigins]);
 
 	const handleRevoke = async (origin: string) => {
@@ -84,7 +106,7 @@ export function AllowedSitesView() {
 			});
 		}
 
-		await loadOrigins();
+		await loadOrigins({ silent: true });
 	};
 
 	return (
@@ -139,7 +161,62 @@ export function AllowedSitesView() {
 				</div>
 			</Card>
 
-			{origins.length === 0 ? (
+			{loading ? (
+				<Card header={<h2 className="text-sm font-semibold text-ink">Granted Custom Domains</h2>}>
+					{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies */}
+					<div
+						role="status"
+						aria-label="Loading granted custom sites"
+						className="divide-y divide-border"
+					>
+						<span className="sr-only">Loading granted custom sites...</span>
+						{["site-1", "site-2", "site-3"].map((id, idx) => (
+							<div
+								key={id}
+								className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0 animate-pulse"
+							>
+								<div
+									className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${
+										idx === 0 ? "w-56" : idx === 1 ? "w-44" : "w-64"
+									} max-w-[70%]`}
+								/>
+								<div className="h-7 w-20 rounded-[var(--radius-md)] bg-subtle" />
+							</div>
+						))}
+					</div>
+				</Card>
+			) : loadError ? (
+				<div
+					role="alert"
+					className="rounded-[var(--radius-lg)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] p-5 shadow-[var(--shadow-sm)]"
+				>
+					<div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+						<div className="flex items-start gap-3">
+							<TriangleAlert
+								className="mt-0.5 h-5 w-5 shrink-0 text-[var(--color-danger)]"
+								aria-hidden="true"
+							/>
+							<div className="space-y-1">
+								<h2 className="text-sm font-semibold text-ink">
+									Couldn&apos;t load granted custom sites
+								</h2>
+								<p className="text-xs text-ink-secondary">{loadError}</p>
+							</div>
+						</div>
+						<Button
+							variant="primary"
+							size="sm"
+							leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+							onClick={() => {
+								void loadOrigins();
+							}}
+							className="shrink-0 self-start"
+						>
+							Retry
+						</Button>
+					</div>
+				</div>
+			) : origins.length === 0 ? (
 				<EmptyState
 					icon={<Globe className="h-5 w-5" />}
 					title="No custom sites granted yet"

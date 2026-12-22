@@ -52,12 +52,19 @@ export function isManualFailureField(field: DetectedField): boolean {
 }
 
 /**
- * Returns true for auto-filled fields that still require user confirmation.
- * Mutually exclusive with `isManualFailureField` and `isMissingRequiredField` via `!field.needsManual`.
+ * Returns true for auto-filled fields (including actively unchecked checkboxes) that still require user confirmation.
+ * Mutually exclusive with `isManualFailureField` and `isMissingRequiredField` via `!field.needsManual`
+ * and `getAttentionSummary` bucket precedence.
  */
 export function isFieldNeedingReview(field: DetectedField): boolean {
+	const hasTrackedValue =
+		field.filled ||
+		(field.kind === "checkbox" && Boolean(field.fillSource) && field.fillSource !== "none");
 	return Boolean(
-		field.filled && !field.needsManual && field.needsReview && field.reviewStatus !== "confirmed",
+		hasTrackedValue &&
+			!field.needsManual &&
+			field.needsReview &&
+			field.reviewStatus !== "confirmed",
 	);
 }
 
@@ -191,7 +198,10 @@ export function applyFieldMetadata(
 			};
 		}
 
-		if (!field.filled) {
+		const isTrackedUncheckedCheckbox =
+			field.kind === "checkbox" && Boolean(meta.fillSource) && meta.fillSource !== "none";
+
+		if (!field.filled && !isTrackedUncheckedCheckbox) {
 			return {
 				...baseField,
 				fillSource: "none",

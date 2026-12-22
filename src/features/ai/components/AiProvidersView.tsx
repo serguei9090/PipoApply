@@ -1,7 +1,25 @@
-import { CircleCheck, CircleX, ExternalLink, Eye, EyeOff, Lock, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	CircleCheck,
+	CircleX,
+	ExternalLink,
+	Eye,
+	EyeOff,
+	Lock,
+	RefreshCw,
+	ShieldCheck,
+	TriangleAlert,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeader } from "../../../components/common";
-import { Button, Card, Input, Select, useToast } from "../../../components/ui";
+import {
+	Badge,
+	Button,
+	Card,
+	Combobox,
+	type ComboboxOption,
+	Input,
+	useToast,
+} from "../../../components/ui";
 import { AI_PROVIDER_DEFAULTS, type ConfiguredAiProviderId } from "../../../core/ai";
 import type { AiProviderId, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
@@ -98,6 +116,25 @@ function isOllamaCorsFailure(provider: AiProviderId, result: AiTestConnectionRes
 	if (result.code === "OLLAMA_CORS_ERROR" || result.status === 403) return true;
 	const text = `${result.error ?? ""} ${result.message ?? ""}`.toLowerCase();
 	return text.includes("ollama_cors_error") || text.includes("403") || text.includes("cors");
+}
+
+function resolvePreferredModel(
+	models: readonly string[],
+	defaultModel?: string,
+): string | undefined {
+	if (models.length === 0) return undefined;
+	return (
+		models.find((m) => m === defaultModel) ??
+		models.find((m) => /flash|haiku|mini|llama/i.test(m)) ??
+		models[0]
+	);
+}
+
+function filterModelOption(option: ComboboxOption, query: string): boolean {
+	const value = option.value.toLowerCase();
+	if (value.includes(query)) return true;
+	const tokens = query.split(/[\s-]+/).filter(Boolean);
+	return tokens.length > 1 && tokens.every((token) => value.includes(token));
 }
 
 async function sendRuntimeTestConnection(
@@ -250,12 +287,9 @@ export function AiProvidersView({
 					setAvailableModels((prev) => ({ ...prev, [provider]: res.models as string[] }));
 					const currentLatest = latestSettingsRef.current;
 					if (currentLatest.aiProvider !== provider) return;
-					const currentModel = currentLatest.models[provider] ?? "";
-					if (!currentModel || !res.models.includes(currentModel)) {
-						const preferred =
-							res.models.find((m) => m === meta?.defaultModel) ??
-							res.models.find((m) => /flash|haiku|mini|llama/i.test(m)) ??
-							res.models[0];
+					const currentModel = (currentLatest.models[provider] ?? "").trim();
+					if (!currentModel) {
+						const preferred = resolvePreferredModel(res.models, meta?.defaultModel);
 						if (preferred) {
 							const nextWithModel: ExtensionSettings = {
 								...currentLatest,
@@ -414,9 +448,22 @@ export function AiProvidersView({
 	};
 
 	const fetchedModels = activeProvider !== "none" ? (availableModels[activeProvider] ?? []) : [];
+	const modelOptions = useMemo(
+		() => fetchedModels.map((m) => ({ value: m, label: m })),
+		[fetchedModels],
+	);
 	const currentModelValue = activeMeta
 		? (draftSettings.models[activeMeta.id] ?? activeMeta.defaultModel)
 		: "";
+	const trimmedCurrentModel = currentModelValue.trim();
+	const recommendedModel = useMemo(
+		() => resolvePreferredModel(fetchedModels, activeMeta?.defaultModel),
+		[fetchedModels, activeMeta?.defaultModel],
+	);
+	const showUnlistedModelWarning =
+		fetchedModels.length > 0 &&
+		trimmedCurrentModel.length > 0 &&
+		!fetchedModels.includes(trimmedCurrentModel);
 	const showCorsHelper = isOllamaCorsFailure(activeProvider, testResult);
 
 	return (
@@ -497,6 +544,9 @@ export function AiProvidersView({
 						);
 					})}
 				</div>
+				<p className="pt-0.5 text-xs text-ink-muted">
+					Disable AI anytime for 100% Local mode (deterministic autofill stays active).
+				</p>
 			</div>
 
 			{activeMeta ? (
@@ -545,30 +595,71 @@ export function AiProvidersView({
 							/>
 						) : null}
 
-						{fetchedModels.length > 0 ? (
-							<Select
-								label={`Model (${fetchedModels.length} available)`}
-								value={currentModelValue}
-								options={
-									fetchedModels.includes(currentModelValue)
-										? fetchedModels.map((m) => ({ value: m, label: m }))
-										: [
-												{ value: currentModelValue, label: currentModelValue },
-												...fetchedModels.map((m) => ({ value: m, label: m })),
-											]
-								}
-								onChange={(e) => handleFieldChange("models", e.target.value, { immediate: true })}
-							/>
-						) : (
-							<Input
-								label="Model"
-								className="font-mono"
-								placeholder={activeMeta.defaultModel}
-								value={currentModelValue}
-								onChange={(e) => handleFieldChange("models", e.target.value)}
-								onBlur={() => void flushPendingSave()}
-							/>
-						)}
+						<div className="space-y-2.5">
+							{fetchedModels.length > 0 ? (
+								<Combobox
+									label={`Model (${fetchedModels.length} available)`}
+									value={currentModelValue}
+									options={modelOptions}
+									onChange={(nextModel) =>
+										handleFieldChange("models", nextModel, { immediate: true })
+									}
+									filterOption={filterModelOption}
+									allowCustomValue
+									customValueLabel={(q) => `Use custom model "${q}"`}
+									matchCountLabel={(matched, total) => `${matched} of ${total} models`}
+									monospace
+									fullWidthPopover
+									clearable={false}
+									placeholder={activeMeta.defaultModel}
+									searchPlaceholder="Search models or enter a custom ID..."
+									searchLabel="Search models"
+								/>
+							) : (
+								<Input
+									label="Model"
+									className="font-mono"
+									placeholder={activeMeta.defaultModel}
+									value={currentModelValue}
+									onChange={(e) => handleFieldChange("models", e.target.value)}
+									onBlur={() => void flushPendingSave()}
+								/>
+							)}
+
+							{showUnlistedModelWarning ? (
+								<div
+									// biome-ignore lint/a11y/useSemanticElements: non-destructive status warning banner for unlisted saved model
+									role="status"
+									className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] p-3 text-xs"
+								>
+									<TriangleAlert
+										className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-warning)]"
+										aria-hidden="true"
+									/>
+									<div className="min-w-0 flex-1 space-y-2">
+										<p className="text-ink-secondary leading-relaxed">
+											Saved model{" "}
+											<span className="font-mono font-semibold text-ink">
+												&ldquo;{trimmedCurrentModel}&rdquo;
+											</span>{" "}
+											was not found in the fetched catalog. Your choice was kept.
+										</p>
+										{recommendedModel ? (
+											<Button
+												type="button"
+												variant="secondary"
+												size="sm"
+												onClick={() =>
+													handleFieldChange("models", recommendedModel, { immediate: true })
+												}
+											>
+												Switch to recommended ({recommendedModel})
+											</Button>
+										) : null}
+									</div>
+								</div>
+							) : null}
+						</div>
 
 						<div className="flex flex-wrap items-center gap-3">
 							<Button
@@ -601,7 +692,34 @@ export function AiProvidersView({
 						{showCorsHelper ? <OllamaCorsHelper /> : null}
 					</div>
 				</Card>
-			) : null}
+			) : (
+				<Card
+					className="border-[var(--color-success-border)] bg-[var(--color-success-soft)]"
+					header={
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex items-center gap-2">
+								<ShieldCheck
+									className="h-4 w-4 shrink-0 text-[var(--color-success)]"
+									aria-hidden="true"
+								/>
+								<h2 className="text-sm font-semibold text-ink">100% Local mode</h2>
+							</div>
+							<Badge variant="success">Active</Badge>
+						</div>
+					}
+				>
+					<div className="space-y-2 text-xs text-ink-secondary">
+						<p>
+							PipoApply works without an API key or local AI server. Deterministic autofill, Resume
+							Vault, Dictionary, and History all run locally in your browser.
+						</p>
+						<p className="text-ink-muted">
+							<span className="font-medium text-[var(--color-ai)]">Ask Pipo</span> answer drafting
+							stays off until you select a provider above.
+						</p>
+					</div>
+				</Card>
+			)}
 		</div>
 	);
 }

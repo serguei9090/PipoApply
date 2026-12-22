@@ -1,4 +1,4 @@
-import { ChevronDown, Search } from "lucide-react";
+import { ChevronDown, Plus, Search } from "lucide-react";
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	type ReactNode,
@@ -31,6 +31,11 @@ export interface ComboboxProps {
 	clearLabel?: string;
 	leadingIcon?: ReactNode;
 	filterOption?: (option: ComboboxOption, query: string) => boolean;
+	allowCustomValue?: boolean;
+	customValueLabel?: (query: string) => string;
+	monospace?: boolean;
+	fullWidthPopover?: boolean;
+	matchCountLabel?: (matched: number, total: number) => string;
 	className?: string;
 	id?: string;
 }
@@ -40,6 +45,10 @@ function defaultFilterOption(option: ComboboxOption, query: string): boolean {
 		return true;
 	}
 	return option.keywords?.some((kw) => kw.toLowerCase().includes(query)) ?? false;
+}
+
+function defaultCustomValueLabel(query: string): string {
+	return `Use "${query}"`;
 }
 
 export function Combobox({
@@ -56,6 +65,11 @@ export function Combobox({
 	clearLabel = "Clear selection",
 	leadingIcon,
 	filterOption = defaultFilterOption,
+	allowCustomValue = false,
+	customValueLabel = defaultCustomValueLabel,
+	monospace = false,
+	fullWidthPopover = false,
+	matchCountLabel,
 	className = "",
 	id,
 }: ComboboxProps) {
@@ -77,11 +91,24 @@ export function Combobox({
 	const optionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 	const wasOpenRef = useRef(false);
 
+	const trimmedQuery = query.trim();
+
 	const filtered = useMemo(() => {
-		const q = query.trim().toLowerCase();
+		const q = trimmedQuery.toLowerCase();
 		if (!q) return options;
 		return options.filter((opt) => filterOption(opt, q));
-	}, [options, query, filterOption]);
+	}, [options, trimmedQuery, filterOption]);
+
+	const hasExactOptionMatch = useMemo(
+		() => trimmedQuery.length > 0 && options.some((opt) => opt.value === trimmedQuery),
+		[options, trimmedQuery],
+	);
+
+	const showCustomOption = Boolean(
+		allowCustomValue && trimmedQuery.length > 0 && !hasExactOptionMatch,
+	);
+	const customOptionIndex = filtered.length;
+	const totalSelectable = filtered.length + (showCustomOption ? 1 : 0);
 
 	const closeAndRestoreFocus = useCallback(() => {
 		setOpen(false);
@@ -117,9 +144,13 @@ export function Combobox({
 
 	const handleQueryChange = (nextQuery: string) => {
 		setQuery(nextQuery);
-		const trimmed = nextQuery.trim().toLowerCase();
-		const nextFiltered = trimmed ? options.filter((opt) => filterOption(opt, trimmed)) : options;
-		setActiveIndex(nextFiltered.length > 0 ? 0 : -1);
+		const nextTrimmed = nextQuery.trim();
+		const lower = nextTrimmed.toLowerCase();
+		const nextFiltered = lower ? options.filter((opt) => filterOption(opt, lower)) : options;
+		const nextHasExact = nextTrimmed.length > 0 && options.some((opt) => opt.value === nextTrimmed);
+		const nextShowCustom = Boolean(allowCustomValue && nextTrimmed.length > 0 && !nextHasExact);
+		const nextTotal = nextFiltered.length + (nextShowCustom ? 1 : 0);
+		setActiveIndex(nextTotal > 0 ? 0 : -1);
 	};
 
 	useEffect(() => {
@@ -160,11 +191,11 @@ export function Combobox({
 			closeAndRestoreFocus();
 			return;
 		}
-		if (filtered.length === 0) return;
+		if (totalSelectable === 0) return;
 
 		if (e.key === "ArrowDown") {
 			e.preventDefault();
-			setActiveIndex((prev) => (prev < 0 ? 0 : Math.min(prev + 1, filtered.length - 1)));
+			setActiveIndex((prev) => (prev < 0 ? 0 : Math.min(prev + 1, totalSelectable - 1)));
 		} else if (e.key === "ArrowUp") {
 			e.preventDefault();
 			setActiveIndex((prev) => (prev <= 0 ? 0 : prev - 1));
@@ -173,12 +204,18 @@ export function Combobox({
 			setActiveIndex(0);
 		} else if (e.key === "End") {
 			e.preventDefault();
-			setActiveIndex(filtered.length - 1);
+			setActiveIndex(totalSelectable - 1);
 		} else if (e.key === "Enter") {
 			e.preventDefault();
+			if (showCustomOption && activeIndex === customOptionIndex) {
+				handleSelect(trimmedQuery);
+				return;
+			}
 			const activeOpt = activeIndex >= 0 ? filtered[activeIndex] : undefined;
 			if (activeOpt) {
 				handleSelect(activeOpt.value);
+			} else if (showCustomOption) {
+				handleSelect(trimmedQuery);
 			}
 		}
 	};
@@ -192,10 +229,13 @@ export function Combobox({
 
 	const selectedLabel = options.find((opt) => opt.value === value)?.label ?? (value || placeholder);
 	const activeOptionId =
-		open && activeIndex >= 0 && activeIndex < filtered.length
+		open && activeIndex >= 0 && activeIndex < totalSelectable
 			? `${baseId}-option-${activeIndex}`
 			: undefined;
 	const resolvedSearchLabel = searchLabel ?? (label ? `Search ${label}` : searchPlaceholder);
+	const resolvedMatchCount = matchCountLabel
+		? matchCountLabel(filtered.length, options.length)
+		: null;
 
 	return (
 		<div ref={containerRef} className={`relative ${className}`}>
@@ -228,11 +268,17 @@ export function Combobox({
 								{leadingIcon}
 							</span>
 						) : null}
-						<span id={valueId} className={value ? "text-ink" : "text-ink-secondary"}>
+						<span
+							id={valueId}
+							className={`truncate ${value ? "text-ink" : "text-ink-secondary"} ${monospace ? "font-mono" : ""}`}
+						>
 							{selectedLabel}
 						</span>
 					</span>
-					<ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+					<ChevronDown
+						className={`h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform ${open ? "rotate-180" : ""}`}
+						aria-hidden="true"
+					/>
 				</button>
 				{clearable && value ? (
 					<ChipRemoveButton aria-label={clearLabel} onClick={handleClear} className="mr-1" />
@@ -240,30 +286,39 @@ export function Combobox({
 			</div>
 
 			{open ? (
-				<div className="absolute left-0 z-40 mt-1 w-64 rounded-[var(--radius-md)] border border-border bg-surface p-1.5 shadow-lg">
-					<div className="relative mb-1.5">
-						<label htmlFor={searchInputId} className="sr-only">
-							{resolvedSearchLabel}
-						</label>
-						<Search
-							className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-ink-muted"
-							aria-hidden="true"
-						/>
-						<input
-							ref={inputRef}
-							id={searchInputId}
-							type="text"
-							role="combobox"
-							aria-autocomplete="list"
-							aria-expanded={open}
-							aria-controls={listboxId}
-							aria-activedescendant={activeOptionId}
-							value={query}
-							onChange={(e) => handleQueryChange(e.target.value)}
-							onKeyDown={handleInputKeyDown}
-							placeholder={searchPlaceholder}
-							className="w-full rounded-[var(--radius-sm)] border border-border bg-canvas py-1.5 pl-7 pr-2 text-xs text-ink focus:border-brand focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)]"
-						/>
+				<div
+					className={`absolute left-0 z-40 mt-1 rounded-[var(--radius-md)] border border-border bg-surface p-1.5 shadow-lg ${fullWidthPopover ? "w-full" : "w-64"}`}
+				>
+					<div className="mb-1.5 flex items-center gap-2">
+						<div className="relative flex-1 min-w-0">
+							<label htmlFor={searchInputId} className="sr-only">
+								{resolvedSearchLabel}
+							</label>
+							<Search
+								className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-ink-muted"
+								aria-hidden="true"
+							/>
+							<input
+								ref={inputRef}
+								id={searchInputId}
+								type="text"
+								role="combobox"
+								aria-autocomplete="list"
+								aria-expanded={open}
+								aria-controls={listboxId}
+								aria-activedescendant={activeOptionId}
+								value={query}
+								onChange={(e) => handleQueryChange(e.target.value)}
+								onKeyDown={handleInputKeyDown}
+								placeholder={searchPlaceholder}
+								className={`w-full rounded-[var(--radius-sm)] border border-border bg-canvas py-1.5 pl-7 pr-2 text-xs text-ink focus:border-brand focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] ${monospace ? "font-mono" : ""}`}
+							/>
+						</div>
+						{resolvedMatchCount ? (
+							<span className="shrink-0 pr-1 text-[11px] font-medium text-ink-muted">
+								{resolvedMatchCount}
+							</span>
+						) : null}
 					</div>
 					<div
 						id={listboxId}
@@ -296,6 +351,8 @@ export function Combobox({
 									onMouseEnter={() => setActiveIndex(index)}
 									onClick={() => handleSelect(opt.value)}
 									className={`flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs cursor-pointer ${
+										monospace ? "font-mono" : ""
+									} ${
 										isSelected
 											? isActive
 												? "bg-brand/20 font-semibold text-brand"
@@ -305,12 +362,41 @@ export function Combobox({
 												: "text-ink hover:bg-subtle"
 									}`}
 								>
-									<span>{opt.label}</span>
+									<span className="truncate">{opt.label}</span>
 								</button>
 							);
 						})}
+						{showCustomOption ? (
+							<div className={filtered.length > 0 ? "mt-1 border-t border-border pt-1" : undefined}>
+								<button
+									ref={(el) => {
+										if (el) {
+											optionRefs.current.set(customOptionIndex, el);
+										} else {
+											optionRefs.current.delete(customOptionIndex);
+										}
+									}}
+									id={`${baseId}-option-${customOptionIndex}`}
+									type="button"
+									// biome-ignore lint/a11y/useSemanticElements: WAI-ARIA 1.2 combobox options require role="option"
+									role="option"
+									tabIndex={-1}
+									aria-selected={value === trimmedQuery}
+									onMouseEnter={() => setActiveIndex(customOptionIndex)}
+									onClick={() => handleSelect(trimmedQuery)}
+									className={`flex w-full items-center gap-1.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs font-medium cursor-pointer ${
+										activeIndex === customOptionIndex
+											? "bg-[var(--color-ai-soft)] text-[var(--color-ai)]"
+											: "text-[var(--color-ai)] hover:bg-[var(--color-ai-soft)]"
+									}`}
+								>
+									<Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+									<span className="truncate">{customValueLabel(trimmedQuery)}</span>
+								</button>
+							</div>
+						) : null}
 					</div>
-					{filtered.length === 0 ? (
+					{filtered.length === 0 && !showCustomOption ? (
 						// biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for empty combobox matches
 						<p role="status" aria-live="polite" className="px-2 py-2 text-xs text-ink-muted">
 							{emptyMessage}

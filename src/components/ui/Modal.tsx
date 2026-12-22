@@ -71,10 +71,10 @@ export function Modal({ open, title, onClose, size = "md", footer, children }: M
 					onCloseRef.current();
 				}
 			}}
-			className={`m-auto w-[calc(100%-2rem)] ${size === "lg" ? "max-w-3xl" : "max-w-md"} rounded-[var(--radius-lg)] border border-border bg-surface p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]`}
+			className={`m-auto flex max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] flex-col overflow-hidden ${size === "lg" ? "max-w-3xl" : "max-w-md"} rounded-[var(--radius-lg)] border border-[var(--border-overlay)] bg-[var(--bg-overlay)] p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-black/65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]`}
 		>
-			<div className="flex flex-col">
-				<div className="flex items-center justify-between border-b border-border px-4 py-3">
+			<div className="flex min-h-0 flex-1 flex-col">
+				<div className="flex shrink-0 items-center justify-between border-b border-[var(--border-overlay)] px-4 py-3">
 					<h2 id={titleId} className="text-sm font-semibold text-ink">
 						{title}
 					</h2>
@@ -87,9 +87,11 @@ export function Modal({ open, title, onClose, size = "md", footer, children }: M
 						<X className="h-4 w-4" aria-hidden="true" />
 					</button>
 				</div>
-				<div className="p-4 text-sm text-ink-secondary">{children}</div>
+				<div className="min-h-0 flex-1 overflow-y-auto p-4 text-sm text-ink-secondary">
+					{children}
+				</div>
 				{footer ? (
-					<div className="flex items-center justify-end gap-2 border-t border-border bg-subtle/40 px-4 py-3 rounded-b-[var(--radius-lg)]">
+					<div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-overlay)] bg-subtle/40 px-4 py-3 rounded-b-[var(--radius-lg)]">
 						{footer}
 					</div>
 				) : null}

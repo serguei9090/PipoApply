@@ -6,18 +6,18 @@ Dashboard UI for Phase 4 Job Discovery: manages ATS company watchlists, named sa
 
 ## Interface
 
-- `JobDiscoveryView.tsx:JobDiscoveryView` — Responsive split-pane Dashboard view for browsing, filtering, batch queuing, locally re-scoring, saving, dismissing (with an immediate Undo toast), and restoring dismissed jobs; renders saved-search and filter chips with shared `ToggleChip` and `ChipRemoveButton` components.
-- `JobInspectorPane.tsx:JobInspectorPane`, `JobInspectorPaneProps` — Sticky right-hand (and mobile slide-over) Job Inspector pane showing match breakdown, matched/missing skill chips, full sanitized job description, and job actions.
+- `JobDiscoveryView.tsx:JobDiscoveryView` — Responsive split-pane Dashboard view for browsing, filtering, batch queuing, locally re-scoring, saving, dismissing (with an immediate Undo toast), and restoring dismissed jobs; renders saved-search and filter chips with shared `ToggleChip` and `ChipRemoveButton` components, an `initialLoading` split-pane `role="status"` (`aria-label="Loading cached jobs"`) hydration skeleton, `ArrowUp` and `ArrowDown` keyboard row navigation, a sticky viewport-constrained desktop inspector (`lg:sticky lg:top-6 lg:max-h-[calc(100vh-2rem)]`), and a native modal `<dialog>` mobile drawer with `showModal()`, focus trapping, `Escape` or backdrop dismissal, focus restoration, and in-dialog `Toast` rendering.
+- `JobInspectorPane.tsx:JobInspectorPane`, `JobInspectorPaneProps` — Sticky viewport-constrained desktop right-hand (and native modal `<dialog>` mobile drawer) Job Inspector pane showing match breakdown, matched/missing skill chips, full sanitized job description, and job actions.
 - `CountrySelect.tsx:CountryOption`, `COUNTRY_OPTIONS`, `CountrySelectProps`, `CountrySelect` — Searchable country/region dropdown wrapping the shared `Combobox` component with alias search and clear button.
 
 ## Invariants
 
-- Reads and writes `aggregatorConfig` and `aggregatorCache` via `localStore`, and reads `localStore.getHistory()` and `localStore.getQueueState()` to detect and filter already-applied or queued job URLs.
+- Reads and writes `aggregatorConfig` and `aggregatorCache` via `localStore`, reads `localStore.getHistory()` to detect and filter already-applied job URLs, and reads `localStore.getQueueState()` only to badge queued jobs (and exclude already-queued URLs from batch-queue selection) because `JobFilterOptions` and `filterDiscoveredJobs` no longer accept `queuedUrls`.
 - Delegates background fetching, rescoring, queue insertion, and history saving through Chrome runtime messages (`AGGREGATOR_REFRESH`, `AGGREGATOR_RESCORE`, `QUEUE_ADD_URLS`, `LOG_APPLICATION`).
 
 ## Side Effects
 
-- Reads `localStore` (`getAggregatorConfig`, `getAggregatorCache`, `getHistory`, `getQueueState`, `localStore.getProfile()`), mutates `localStore` (`aggregatorConfig`, `aggregatorCache`), subscribes to `chrome.storage.onChanged` for live `"local"` updates to `STORAGE_KEYS.profile`, `aggregatorCache`, and `aggregatorConfig`, and sends runtime messages (`AGGREGATOR_REFRESH`, `AGGREGATOR_RESCORE`, `QUEUE_ADD_URLS`, `LOG_APPLICATION`) to the background service worker.
+- Reads `localStore` (`getAggregatorConfig`, `getAggregatorCache`, `getHistory`, `getQueueState`, `localStore.getProfile()`), mutates `localStore` (`aggregatorConfig`, `aggregatorCache`), subscribes to `chrome.storage.onChanged` for live `"local"` updates to `STORAGE_KEYS.profile`, `STORAGE_KEYS.history`, `STORAGE_KEYS.queueState`, `aggregatorCache`, and `aggregatorConfig`, and sends runtime messages (`AGGREGATOR_REFRESH`, `AGGREGATOR_RESCORE`, `QUEUE_ADD_URLS`, `LOG_APPLICATION`) to the background service worker.
 
 ## Verification
 

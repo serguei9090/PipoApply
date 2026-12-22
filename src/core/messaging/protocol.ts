@@ -345,6 +345,12 @@ export const SyncTabGateStateMessageSchema = z.object({
 	gateReasons: z.array(z.string()).default([]),
 });
 
+export const RouteChangedMessageSchema = z.object({
+	type: z.literal("ROUTE_CHANGED"),
+	tabId: z.number().int().optional(),
+	url: z.string(),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -387,6 +393,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	AggregatorRescoreMessageSchema,
 	ShowStatusNoticeMessageSchema,
 	SyncTabGateStateMessageSchema,
+	RouteChangedMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -432,4 +439,5 @@ export type AggregatorRefreshMessage = z.infer<typeof AggregatorRefreshMessageSc
 export type AggregatorRescoreMessage = z.infer<typeof AggregatorRescoreMessageSchema>;
 export type ShowStatusNoticeMessage = z.infer<typeof ShowStatusNoticeMessageSchema>;
 export type SyncTabGateStateMessage = z.infer<typeof SyncTabGateStateMessageSchema>;
+export type RouteChangedMessage = z.infer<typeof RouteChangedMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

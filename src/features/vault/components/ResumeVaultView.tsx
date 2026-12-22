@@ -3,7 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import { Button, Modal, Switch, useToast } from "../../../components/ui";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
-import { blobVault, localStore } from "../../../core/storage";
+import {
+	blobVault,
+	hasPdfMagicHeader,
+	localStore,
+	normalizeSafeDocumentMimeType,
+} from "../../../core/storage";
 import { triggerBlobDownload } from "../../../core/ui";
 import {
 	type ProfileDiffResult,
@@ -233,8 +238,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				});
 				return;
 			}
+			const safeMimeType =
+				normalizeSafeDocumentMimeType(record.mimeType) ?? "application/octet-stream";
 			const blob = new Blob([record.data], {
-				type: record.mimeType || variant.mimeType || "application/octet-stream",
+				type: safeMimeType,
 			});
 			triggerBlobDownload(blob, record.fileName || variant.fileName || `${variant.name}.pdf`);
 		} catch (err) {
@@ -257,8 +264,19 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				const record = await blobVault.get(variant.blobKey);
 				if (!mountedRef.current || seq !== previewSeqRef.current) return;
 				if (record) {
+					const isAllowedPdfMime =
+						record.mimeType.trim() === "" ||
+						normalizeSafeDocumentMimeType(record.mimeType) === "application/pdf";
+					if (!isAllowedPdfMime || !hasPdfMagicHeader(record.data)) {
+						lastToastIdRef.current = showToast({
+							message: "Saved file is not a valid PDF document. Showing extracted text instead.",
+							variant: "warning",
+						});
+						setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
+						return;
+					}
 					const blob = new Blob([record.data], {
-						type: record.mimeType || "application/pdf",
+						type: "application/pdf",
 					});
 					const url = URL.createObjectURL(blob);
 					previewUrlRef.current = url;
