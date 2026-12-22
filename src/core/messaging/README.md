@@ -29,6 +29,9 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:AggregatorRescoreMessageSchema` / `AggregatorRescoreMessage` (`AGGREGATOR_RESCORE`)
   - `protocol.ts:ShowStatusNoticeMessageSchema` / `ShowStatusNoticeMessage` (`SHOW_STATUS_NOTICE`)
   - `protocol.ts:SyncTabGateStateMessageSchema` / `SyncTabGateStateMessage` (`SYNC_TAB_GATE_STATE`)
+  - `protocol.ts:GetTabCategoryOverridesMessageSchema` / `GetTabCategoryOverridesMessage` (`GET_TAB_CATEGORY_OVERRIDES`)
+  - `protocol.ts:SetTabCategoryOverridesMessageSchema` / `SetTabCategoryOverridesMessage` (`SET_TAB_CATEGORY_OVERRIDES`)
+  - `protocol.ts:SyncTabCategoryOverridesMessageSchema` / `SyncTabCategoryOverridesMessage` (`SYNC_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:RouteChangedMessageSchema` / `RouteChangedMessage` (`ROUTE_CHANGED`)
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)
@@ -61,7 +64,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:QueueOpenItemTabMessageSchema` / `QueueOpenItemTabMessage` (`QUEUE_OPEN_ITEM_TAB`)
   - `protocol.ts:QueueGetStateMessageSchema` (`QUEUE_GET_STATE`)
 - **Discriminated Union**
-  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 42 message schemas discriminated on `type`.
+  - `protocol.ts:PipoMessageSchema` / `PipoMessage` — Union of all 45 message schemas discriminated on `type`.
 - **Scan, Gate & Review Helpers (`scanHelpers.ts`)**
   - `scanHelpers.ts:GENERIC_SCAN_TITLES` — Canonical 9-entry set of generic ATS/page titles ignored during metadata merging.
   - `scanHelpers.ts:isGenericScanTitle` — Normalizes (`trim().toLowerCase()`) and checks whether a company or role string is generic.

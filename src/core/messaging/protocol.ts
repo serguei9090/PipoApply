@@ -345,6 +345,25 @@ export const SyncTabGateStateMessageSchema = z.object({
 	gateReasons: z.array(z.string()).default([]),
 });
 
+export const GetTabCategoryOverridesMessageSchema = z.object({
+	type: z.literal("GET_TAB_CATEGORY_OVERRIDES"),
+	tabId: z.number().int(),
+	url: z.string().optional(),
+});
+
+export const SetTabCategoryOverridesMessageSchema = z.object({
+	type: z.literal("SET_TAB_CATEGORY_OVERRIDES"),
+	tabId: z.number().int(),
+	url: z.string().optional(),
+	overrides: AutofillCategoriesSchema.partial().nullable(),
+});
+
+export const SyncTabCategoryOverridesMessageSchema = z.object({
+	type: z.literal("SYNC_TAB_CATEGORY_OVERRIDES"),
+	tabId: z.number().int().optional(),
+	overrides: AutofillCategoriesSchema.partial().nullable(),
+});
+
 export const RouteChangedMessageSchema = z.object({
 	type: z.literal("ROUTE_CHANGED"),
 	tabId: z.number().int().optional(),
@@ -393,6 +412,9 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	AggregatorRescoreMessageSchema,
 	ShowStatusNoticeMessageSchema,
 	SyncTabGateStateMessageSchema,
+	GetTabCategoryOverridesMessageSchema,
+	SetTabCategoryOverridesMessageSchema,
+	SyncTabCategoryOverridesMessageSchema,
 	RouteChangedMessageSchema,
 ]);
 
@@ -439,5 +461,8 @@ export type AggregatorRefreshMessage = z.infer<typeof AggregatorRefreshMessageSc
 export type AggregatorRescoreMessage = z.infer<typeof AggregatorRescoreMessageSchema>;
 export type ShowStatusNoticeMessage = z.infer<typeof ShowStatusNoticeMessageSchema>;
 export type SyncTabGateStateMessage = z.infer<typeof SyncTabGateStateMessageSchema>;
+export type GetTabCategoryOverridesMessage = z.infer<typeof GetTabCategoryOverridesMessageSchema>;
+export type SetTabCategoryOverridesMessage = z.infer<typeof SetTabCategoryOverridesMessageSchema>;
+export type SyncTabCategoryOverridesMessage = z.infer<typeof SyncTabCategoryOverridesMessageSchema>;
 export type RouteChangedMessage = z.infer<typeof RouteChangedMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;
