@@ -59,7 +59,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `resumeVaultLifecycle.test.tsx` — Resume Vault preview, download, object URL revocation, inline rename, and in-place file replacement.
 - `safetyGuardsAndProtocolUndo.test.tsx` — Shared `fillReadiness` gate-label helper and floating overlay gate/setup controls.
 - `scanHelpers.test.ts` — Canonical generic scan title filtering (`GENERIC_SCAN_TITLES`, `isGenericScanTitle`) and gate severity helpers (`resolveEffectiveGateSeverity`, `isBlockingGate`).
-- `settingsValidationAndErrors.test.tsx` — `AggregatorKeysPanel` inline validation, country `Select`, key visibility toggles, and error toasts; `AiProvidersView` manual empty-key validation/focus and persistence error toasts; `SettingsView` Danger Zone copy and storage/vault error toasts.
+- `settingsValidationAndErrors.test.tsx` — `AggregatorKeysPanel` debounced auto-save, blur/unmount flushes, inline status badges, toggle isolation, `chrome.storage.onChanged` sync, country `Select`, key visibility toggles, matching setup links, and error toasts; `AiProvidersView` manual empty-key validation/focus and persistence error toasts; `SettingsView` Danger Zone copy, clear-all `AggregatorKeysPanel` reset, `Switch` `On`/`Off` labels, and storage/vault error toasts.
 - `shadowDomDeepScan.test.ts` — Deep-DOM scan context and root-scoped radio indexing tests.
 - `sidepanelHierarchy.test.tsx` — Side Panel Autofill hierarchy and Profile tab quick-copy consolidation tests.
 - `sidepanelTabScoping.test.tsx` — `SidePanelApp` tab-scoped messaging, `FieldAssistantCard` remount on tab switch, SPA state preservation, and in-flight scan guards.

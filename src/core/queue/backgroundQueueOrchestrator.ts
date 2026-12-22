@@ -4,7 +4,11 @@ import {
 	type FillFrameMessage,
 	type ScanResultMessage,
 } from "../messaging/protocol";
-import { getFillCompleteReviewLabels, isBlockingGate } from "../messaging/scanHelpers";
+import {
+	getFillCompleteManualFailureLabels,
+	getFillCompleteReviewLabels,
+	isBlockingGate,
+} from "../messaging/scanHelpers";
 import type { QueueItem, QueueState } from "../schema";
 import {
 	DEFAULT_TAB_TIMEOUT_MS,
@@ -248,6 +252,19 @@ function collectNeedsUserCheckReason(message: FillCompleteMessage): string | nul
 
 	if (message.missingFields.length > 0) {
 		reasons.push(formatMissingFieldsReason(message));
+	}
+
+	const manualFailureLabels = getFillCompleteManualFailureLabels(message);
+	if (manualFailureLabels.length > 0) {
+		reasons.push(
+			formatLabelListReason(
+				"Needs manual entry",
+				"1 field needs manual entry",
+				`${manualFailureLabels.length} fields need manual entry`,
+				manualFailureLabels,
+				manualFailureLabels.length,
+			),
+		);
 	}
 
 	const reviewLabels = getFillCompleteReviewLabels(message);

@@ -60,7 +60,7 @@ import {
 	type UndoDictionaryBatchMessage,
 	type UpdateApplicationStatusMessage,
 } from "../core/messaging/protocol";
-import { type GateState, mergeGateStates } from "../core/messaging/scanHelpers";
+import { type GateState, mergeGateStates, stripUrlHash } from "../core/messaging/scanHelpers";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
 	type AutofillCategories,
@@ -252,6 +252,7 @@ export function initContentScript(): void {
 	let currentActiveVariantId: string | null = null;
 	let currentFrameId = 0;
 	let lastKnownCompany = "";
+	let lastKnownRouteBaseUrl = stripUrlHash(boundWindow.location?.href ?? "");
 	let scanPushTimer: number | null = null;
 	let syncedTopFrameGate: GateState = {
 		hasCaptcha: false,
@@ -948,6 +949,48 @@ export function initContentScript(): void {
 		}
 	};
 
+	const resetRouteStateAndScheduleScan = (): void => {
+		fieldMetadataByKey.clear();
+		lastFillSnapshots = [];
+		overlay.setCanUndo(false);
+		pendingEditedFieldIds.clear();
+		lastScannedFields = [];
+		overlay.setFocusedTextField(null);
+		clearFieldHighlights(document);
+		syncedTopFrameGate = {
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		};
+		schedulePushScan();
+	};
+
+	const handleRouteTransition = (nextRawUrl: string): boolean => {
+		const nextBaseUrl = stripUrlHash(nextRawUrl);
+		if (!nextBaseUrl || nextBaseUrl === lastKnownRouteBaseUrl) {
+			return false;
+		}
+		if (isFilling || stepContinuation.isActive()) {
+			lastKnownRouteBaseUrl = nextBaseUrl;
+			if (!isFilling) {
+				schedulePushScan();
+			}
+			return false;
+		}
+		lastKnownRouteBaseUrl = nextBaseUrl;
+		resetRouteStateAndScheduleScan();
+		return true;
+	};
+
+	const handlePopState = () => {
+		if (!isActiveContext()) {
+			teardown();
+			return;
+		}
+		handleRouteTransition(boundWindow.location?.href ?? "");
+	};
+
 	const teardown = () => {
 		if (disposed) return;
 		disposed = true;
@@ -955,6 +998,7 @@ export function initContentScript(): void {
 			boundWindow.clearTimeout(scanPushTimer);
 			scanPushTimer = null;
 		}
+		boundWindow.removeEventListener("popstate", handlePopState);
 		mutationWatcher?.disconnect();
 		mutationWatcher = null;
 		stopConfirmationWatcher?.();
@@ -1132,6 +1176,7 @@ export function initContentScript(): void {
 		},
 	);
 
+	boundWindow.addEventListener("popstate", handlePopState);
 	boundWindow.addEventListener("pagehide", teardown, { once: true });
 
 	async function handleFillFrame(
@@ -1648,6 +1693,7 @@ export function initContentScript(): void {
 					currentFrameId = message.frameId;
 				}
 				const summary = buildEnrichedScan(currentFrameId);
+				syncOverlayFromSummary(summary);
 				const response: ScanResultMessage = {
 					type: "SCAN_RESULT",
 					...(typeof message.tabId === "number" ? { tabId: message.tabId } : {}),
@@ -1918,6 +1964,11 @@ export function initContentScript(): void {
 						? { ...message.overrides }
 						: null;
 				sendResponse({ ok: true });
+				return false;
+			}
+			case "ROUTE_CHANGED": {
+				const reset = handleRouteTransition(message.url);
+				sendResponse({ ok: true, reset });
 				return false;
 			}
 			default:

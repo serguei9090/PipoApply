@@ -364,6 +364,12 @@ export const SyncTabCategoryOverridesMessageSchema = z.object({
 	overrides: AutofillCategoriesSchema.partial().nullable(),
 });
 
+export const RouteChangedMessageSchema = z.object({
+	type: z.literal("ROUTE_CHANGED"),
+	tabId: z.number().int().optional(),
+	url: z.string(),
+});
+
 export const PipoMessageSchema = z.discriminatedUnion("type", [
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
@@ -409,6 +415,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	GetTabCategoryOverridesMessageSchema,
 	SetTabCategoryOverridesMessageSchema,
 	SyncTabCategoryOverridesMessageSchema,
+	RouteChangedMessageSchema,
 ]);
 
 export type ScanFrameMessage = z.infer<typeof ScanFrameMessageSchema>;
@@ -457,4 +464,5 @@ export type SyncTabGateStateMessage = z.infer<typeof SyncTabGateStateMessageSche
 export type GetTabCategoryOverridesMessage = z.infer<typeof GetTabCategoryOverridesMessageSchema>;
 export type SetTabCategoryOverridesMessage = z.infer<typeof SetTabCategoryOverridesMessageSchema>;
 export type SyncTabCategoryOverridesMessage = z.infer<typeof SyncTabCategoryOverridesMessageSchema>;
+export type RouteChangedMessage = z.infer<typeof RouteChangedMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;
