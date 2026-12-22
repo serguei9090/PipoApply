@@ -1,10 +1,10 @@
 # Settings Feature (`src/features/settings`)
 
 ## Overview
-Domain feature module for managing extension appearance, autofill behavior flags, quarantined storage recovery, portable JSON backup/restore, optional Job Discovery API keys, platform support and human-in-the-loop disclosures, and full local data reset.
+Domain feature module for managing extension appearance, autofill behavior flags, per-category Autofill Categories controls, quarantined storage recovery, portable JSON backup/restore, optional Job Discovery API keys, platform support and human-in-the-loop disclosures, and full local data reset.
 
 ## Interface
-- `components/SettingsView.tsx:SettingsView` — primary settings and backup screen, including `QuarantineRecoverySection`, `JsonBackupPanel`, `AggregatorKeysPanel`, and the Supported Platforms & Disclaimer card (dynamically renders all 10 `BUILTIN_ATS_PORTALS` from `src/core/permissions/originRegistry.json`, plus opt-in autofill for custom career sites and human-in-the-loop review responsibility without auto-submission or CAPTCHA bypass).
+- `components/SettingsView.tsx:SettingsView` — primary settings and backup screen, including `QuarantineRecoverySection`, the Autofill Categories card (five `autofillCategories` switches: `contactPersonal`, `experienceEducation`, `documents`, `workAuthEeo`, `customQa`, backed by `DEFAULT_AUTOFILL_CATEGORIES`, plus a `Reset defaults` button disabled when `allCategoriesEnabled` is true), `JsonBackupPanel`, `AggregatorKeysPanel`, and the Supported Platforms & Disclaimer card (dynamically renders all 10 `BUILTIN_ATS_PORTALS` from `src/core/permissions/originRegistry.json`, plus opt-in autofill for custom career sites and human-in-the-loop review responsibility without auto-submission or CAPTCHA bypass).
 - `components/SettingsView.tsx:SettingsViewProps` — props interface for `SettingsView`.
 - `components/JsonBackupPanel.tsx:JsonBackupPanel` — JSON backup export and validated import panel.
 - `components/JsonBackupPanel.tsx:JsonBackupPanelProps` — props interface for `JsonBackupPanel`.
