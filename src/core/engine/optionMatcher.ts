@@ -19,9 +19,14 @@ export interface OptionCandidate<T> {
 	value?: string;
 }
 
+export interface ScoreOptionMatchOptions {
+	isLocationContext?: boolean;
+}
+
 export interface SelectBestOptionMatchOptions {
 	minConfidence?: number;
 	preferFirstMatch?: boolean;
+	isLocationContext?: boolean;
 }
 
 export interface OptionMatchResult<T> {
@@ -89,6 +94,10 @@ const US_STATE_NAMES: Record<string, string> = {
 	uk: "united kingdom",
 };
 
+const AMBIGUOUS_NON_LOCATION_CODES = new Set(["ok"]);
+const STANDALONE_UPPERCASE_CODE_RE = /^[\s(]*([A-Z]{2,3})[\s.)]*$/;
+const COMMA_SEGMENT_UPPERCASE_CODE_RE = /^([A-Z]{2,3})(?:\s+\d{5}(?:-\d{4})?|\s*\([^)]*\))?$/;
+
 const DECLINE_PHRASE_PATTERNS: readonly RegExp[] = [
 	/\bdecline\b/,
 	/\bprefer\s+not\b/,
@@ -98,6 +107,12 @@ const DECLINE_PHRASE_PATTERNS: readonly RegExp[] = [
 	/\brather\s+not\b/,
 	/\bchoose\s+not\b/,
 ];
+
+const LEADING_AFFIRMATIVE_CLAUSE_PATTERN = /^(?:yes|true|affirmative)\b/;
+const YES_OR_NO_PROMPT_PATTERN = /^\s*yes\s*(?:\/|\bor\b)\s*no\b/i;
+
+// Neutral identity/domain terms that use a "non-" prefix without expressing negative stance.
+const NON_PREFIX_NEGATION_PATTERN = /\bnon\s+(?!(?:binary|conforming|profit)\b)(?=[a-z])/g;
 
 const NEGATION_TOKEN_PATTERNS: readonly RegExp[] = [
 	/\bno\b/,
@@ -128,7 +143,8 @@ const AFFIRMATIVE_TOKEN_PATTERNS: readonly RegExp[] = [
 /**
  * Normalizes option text for polarity and matching, expanding common negative
  * contractions (including apostrophe-stripped forms like `don t` produced by
- * `normalizeLabel`) before delegating to `normalizeLabel`.
+ * `normalizeLabel`) and non-allowlisted `non-` / `non ` negation prefixes
+ * before delegating to `normalizeLabel`.
  */
 function normalizeOptionText(raw: string): string {
 	const expandedContractions = raw
@@ -138,13 +154,44 @@ function normalizeOptionText(raw: string): string {
 		.replace(/\bdidn\s*['’`]?\s*t\b/g, "did not")
 		.replace(/\bcan\s*['’`]?\s*t\b/g, "can not")
 		.replace(/\bcannot\b/g, "can not");
-	return normalizeLabel(expandedContractions);
+	return normalizeLabel(expandedContractions).replace(NON_PREFIX_NEGATION_PATTERN, "not ");
 }
 
-function expandLocationTokens(norm: string): Set<string> {
+function extractGatedLocationCodes(raw: string): Set<string> {
+	const codes = new Set<string>();
+	const trimmed = raw.trim();
+	if (!trimmed) return codes;
+
+	const standaloneMatch = trimmed.match(STANDALONE_UPPERCASE_CODE_RE);
+	if (standaloneMatch?.[1]) {
+		const code = standaloneMatch[1].toLowerCase();
+		if (US_STATE_NAMES[code] && !AMBIGUOUS_NON_LOCATION_CODES.has(code)) {
+			codes.add(code);
+		}
+		return codes;
+	}
+
+	if (trimmed.includes(",")) {
+		const segments = trimmed.split(",");
+		for (const segment of segments) {
+			const segMatch = segment.trim().match(COMMA_SEGMENT_UPPERCASE_CODE_RE);
+			if (segMatch?.[1]) {
+				const code = segMatch[1].toLowerCase();
+				if (US_STATE_NAMES[code] && !AMBIGUOUS_NON_LOCATION_CODES.has(code)) {
+					codes.add(code);
+				}
+			}
+		}
+	}
+
+	return codes;
+}
+
+function expandLocationTokens(raw: string, norm: string, isLocationContext = false): Set<string> {
 	const tokens = new Set(norm.split(/\s+/).filter(Boolean));
-	for (const token of Array.from(tokens)) {
-		const expanded = US_STATE_NAMES[token];
+	const expandableCodes = isLocationContext ? tokens : extractGatedLocationCodes(raw);
+	for (const code of Array.from(expandableCodes)) {
+		const expanded = US_STATE_NAMES[code];
 		if (expanded) {
 			for (const part of expanded.split(" ")) {
 				tokens.add(part);
@@ -160,6 +207,9 @@ export function classifyOptionPolarity(text: string): OptionPolarity {
 
 	if (DECLINE_PHRASE_PATTERNS.some((pattern) => pattern.test(norm))) {
 		return "decline";
+	}
+	if (LEADING_AFFIRMATIVE_CLAUSE_PATTERN.test(norm) && !YES_OR_NO_PROMPT_PATTERN.test(text)) {
+		return "affirmative";
 	}
 	if (NEGATION_TOKEN_PATTERNS.some((pattern) => pattern.test(norm))) {
 		return "negative";
@@ -199,7 +249,11 @@ export function matchesWholeWord(a: string, b: string): boolean {
 	return containsWholeWord(a, b) || containsWholeWord(b, a);
 }
 
-export function scoreOptionMatchDetailed(target: string, candidate: string): OptionMatchScore {
+export function scoreOptionMatchDetailed(
+	target: string,
+	candidate: string,
+	options?: ScoreOptionMatchOptions,
+): OptionMatchScore {
 	const targetPolarity = classifyOptionPolarity(target);
 	const candidatePolarity = classifyOptionPolarity(candidate);
 	const polarityConflict = hasPolarityConflict(targetPolarity, candidatePolarity);
@@ -217,8 +271,9 @@ export function scoreOptionMatchDetailed(target: string, candidate: string): Opt
 		};
 	}
 
-	const targetTokens = expandLocationTokens(normTarget);
-	const candTokens = expandLocationTokens(normCand);
+	const isLocationContext = options?.isLocationContext === true;
+	const targetTokens = expandLocationTokens(target, normTarget, isLocationContext);
+	const candTokens = expandLocationTokens(candidate, normCand, isLocationContext);
 	let overlap = 0;
 	for (const token of targetTokens) {
 		if (candTokens.has(token)) overlap += 1;
@@ -285,8 +340,12 @@ export function scoreOptionMatchDetailed(target: string, candidate: string): Opt
 	};
 }
 
-export function scoreOptionMatch(target: string, candidate: string): number {
-	return scoreOptionMatchDetailed(target, candidate).score;
+export function scoreOptionMatch(
+	target: string,
+	candidate: string,
+	options?: ScoreOptionMatchOptions,
+): number {
+	return scoreOptionMatchDetailed(target, candidate, options).score;
 }
 
 const SCORE_EPSILON = 1e-9;
@@ -314,6 +373,7 @@ export function selectBestOptionMatch<T>(
 
 	const minConfidence = options?.minConfidence ?? DEFAULT_OPTION_MATCH_THRESHOLD;
 	const preferFirstMatch = options?.preferFirstMatch === true;
+	const isLocationContext = options?.isLocationContext === true;
 	const targetPolarity = classifyOptionPolarity(targetValue);
 
 	interface EvaluatedCandidate {
@@ -342,7 +402,7 @@ export function selectBestOptionMatch<T>(
 		let bestTokenLengthDiff = Number.POSITIVE_INFINITY;
 
 		if (rawLabel) {
-			const labelDetail = scoreOptionMatchDetailed(targetValue, rawLabel);
+			const labelDetail = scoreOptionMatchDetailed(targetValue, rawLabel, { isLocationContext });
 			bestScore = labelDetail.score;
 			bestJaccard = labelDetail.jaccard;
 			bestTokenLengthDiff = labelDetail.tokenLengthDiff;
