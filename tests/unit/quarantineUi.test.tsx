@@ -126,7 +126,7 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 		return { backend, memStore };
 	}
 
-	it("renders non-blocking recovery banner in DashboardApp and allows dismissing the quarantine notice", async () => {
+	it("renders non-blocking recovery banner in DashboardApp, gates removal behind ConfirmDialog, restores focus on cancel, and deletes only on confirm", async () => {
 		const { memStore } = bindLocalStoreToMemory({
 			profile: {
 				schemaVersion: SCHEMA_VERSION,
@@ -148,6 +148,7 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 		expect(banner?.textContent).toContain("Data recovered from a saved data issue");
 		expect(banner?.textContent).toContain("Profile");
 		expect(banner?.textContent).toContain("preserved your valid data");
+		expect(banner?.textContent).toContain("delete the saved copy permanently");
 		expect(banner?.textContent).not.toContain("personal.email");
 
 		const showDetailsBtn = findButtonByText(container, "Show technical details");
@@ -159,9 +160,41 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 		const exportBtn = findButtonByText(container, "Download Backup Copy");
 		expect(exportBtn).not.toBeNull();
 
-		const dismissBtn = findButtonByText(container, "Dismiss");
+		const removeBtn = findButtonByText(container, "Remove Backup");
+		removeBtn.focus();
 		await act(async () => {
-			dismissBtn.click();
+			removeBtn.click();
+		});
+		await flushMicrotasks();
+
+		// Clicking Remove Backup opens ConfirmDialog without deleting yet
+		const dialog = container.querySelector("dialog");
+		expect(dialog).not.toBeNull();
+		expect(dialog?.textContent).toContain("Remove Profile Backup?");
+		expect(dialog?.textContent).toContain("permanently deletes");
+		expect(dialog?.textContent).toContain("have not downloaded a copy");
+		expect((await memStore.listQuarantines()).length).toBe(1);
+
+		// Canceling keeps snapshot intact and restores focus to trigger button
+		await act(async () => {
+			findButtonByText(dialog as HTMLElement, "Cancel").click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("dialog")).toBeNull();
+		expect((await memStore.listQuarantines()).length).toBe(1);
+		expect(document.activeElement).toBe(removeBtn);
+
+		// Re-open and confirm removal
+		await act(async () => {
+			removeBtn.click();
+		});
+		await flushMicrotasks();
+
+		const confirmDialog = container.querySelector("dialog");
+		expect(confirmDialog).not.toBeNull();
+		await act(async () => {
+			findButtonByText(confirmDialog as HTMLElement, "Remove Backup").click();
 		});
 		await flushMicrotasks();
 
@@ -169,7 +202,7 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 		expect(await memStore.listQuarantines()).toEqual([]);
 	});
 
-	it("renders recovery section in SettingsView, strips apiKeys on settings export, and removes notice on dismiss", async () => {
+	it("renders recovery section in SettingsView, strips apiKeys on settings export, notes session download in confirmation, and removes on confirm", async () => {
 		const settingsSnapshot: QuarantineSnapshot = {
 			key: "settings",
 			quarantinedAt: "2026-05-01T12:00:00.000Z",
@@ -239,9 +272,20 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			expect((parsedExport.rawPayload as { theme?: string }).theme).toBe("neon-invalid");
 			expect((parsedExport.rawPayload as { apiKeys?: Record<string, string> }).apiKeys).toEqual({});
 
-			const dismissBtn = findButtonByText(container, "Dismiss");
+			const removeBtn = findButtonByText(container, "Remove Backup");
 			await act(async () => {
-				dismissBtn.click();
+				removeBtn.click();
+			});
+			await flushMicrotasks();
+
+			const dialog = container.querySelector("dialog");
+			expect(dialog).not.toBeNull();
+			expect(dialog?.textContent).toContain("Remove Settings Backup?");
+			expect(dialog?.textContent).toContain("downloaded a copy of this backup in this session");
+			expect(await memStore.getQuarantine("settings")).not.toBeNull();
+
+			await act(async () => {
+				findButtonByText(dialog as HTMLElement, "Remove Backup").click();
 			});
 			await flushMicrotasks();
 
@@ -267,7 +311,7 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 		expect(container.innerHTML).toBe("");
 	});
 
-	it("surfaces export and dismiss failure messages in QuarantineBanner and re-enables actions", async () => {
+	it("surfaces export and remove failure messages in QuarantineBanner and re-enables actions", async () => {
 		const profileSnapshot: QuarantineSnapshot = {
 			key: "profile",
 			quarantinedAt: "2026-05-01T12:00:00.000Z",
@@ -309,14 +353,20 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 		localStore.dismissQuarantine = async () => {
 			throw "non-error dismiss failure";
 		};
-		const dismissBtn = findButtonByText(container, "Dismiss");
+		const removeBtn = findButtonByText(container, "Remove Backup");
 		await act(async () => {
-			dismissBtn.click();
+			removeBtn.click();
+		});
+		await flushMicrotasks();
+		const dialog = container.querySelector("dialog");
+		expect(dialog).not.toBeNull();
+		await act(async () => {
+			findButtonByText(dialog as HTMLElement, "Remove Backup").click();
 		});
 		await flushMicrotasks();
 
-		expect(container.textContent).toContain("Failed to dismiss recovery notice.");
-		expect(dismissBtn.disabled).toBe(false);
+		expect(container.textContent).toContain("Failed to remove backup copy.");
+		expect(removeBtn.disabled).toBe(false);
 	});
 
 	it("emits status messages for QuarantineRecoverySection actions, skips toast when export returns null, and surfaces failure fallbacks", async () => {
@@ -356,11 +406,11 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			const exportButtons = Array.from(container.querySelectorAll("button")).filter(
 				(btn) => btn.textContent?.trim() === "Download Backup Copy",
 			);
-			const dismissButtons = Array.from(container.querySelectorAll("button")).filter(
-				(btn) => btn.textContent?.trim() === "Dismiss",
+			const removeButtons = Array.from(container.querySelectorAll("button")).filter(
+				(btn) => btn.textContent?.trim() === "Remove Backup",
 			);
 			expect(exportButtons.length).toBe(2);
-			expect(dismissButtons.length).toBe(2);
+			expect(removeButtons.length).toBe(2);
 
 			// When exportQuarantineJson returns null, downloadQuarantineBackup returns false -> no status toast
 			localStore.exportQuarantineJson = async () => null;
@@ -389,28 +439,36 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 				"Downloaded Settings backup copy (API keys stripped).",
 			]);
 
-			// Successful dismiss -> status message emitted
+			// Successful removal -> status message emitted after confirming dialog
 			localStore.dismissQuarantine = async () => {};
 			await act(async () => {
-				dismissButtons[0]?.click();
+				removeButtons[0]?.click();
+			});
+			await flushMicrotasks();
+			await act(async () => {
+				findButtonByText(container.querySelector("dialog") as HTMLElement, "Remove Backup").click();
 			});
 			await flushMicrotasks();
 			expect(statusMessages).toEqual([
 				"Downloaded Profile backup copy.",
 				"Downloaded Settings backup copy (API keys stripped).",
-				"Dismissed Profile backup copy.",
+				"Removed Profile backup copy.",
 			]);
 
-			// Dismiss failure with non-Error -> section fallback string preserved & button re-enabled
+			// Removal failure with non-Error -> section fallback string preserved & button re-enabled
 			localStore.dismissQuarantine = async () => {
 				throw "non-error dismiss failure";
 			};
 			await act(async () => {
-				dismissButtons[1]?.click();
+				removeButtons[1]?.click();
 			});
 			await flushMicrotasks();
-			expect(container.textContent).toContain("Failed to dismiss backup copy.");
-			expect(dismissButtons[1]?.disabled).toBe(false);
+			await act(async () => {
+				findButtonByText(container.querySelector("dialog") as HTMLElement, "Remove Backup").click();
+			});
+			await flushMicrotasks();
+			expect(container.textContent).toContain("Failed to remove backup copy.");
+			expect(removeButtons[1]?.disabled).toBe(false);
 
 			// Export failure with Error -> error message surfaced & button re-enabled
 			localStore.exportQuarantineJson = async () => {
@@ -422,6 +480,88 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			await flushMicrotasks();
 			expect(container.textContent).toContain("Disk quota exceeded");
 			expect(exportButtons[1]?.disabled).toBe(false);
+		} finally {
+			URL.createObjectURL = originalCreateObjectURL;
+			URL.revokeObjectURL = originalRevokeObjectURL;
+		}
+	});
+
+	it("shows Downloading... and Removing... busy states on active QuarantineSnapshotRow buttons", async () => {
+		const profileSnapshot: QuarantineSnapshot = {
+			key: "profile",
+			quarantinedAt: "2026-05-01T12:00:00.000Z",
+			schemaVersion: SCHEMA_VERSION,
+			rawPayload: { personal: { email: 12345 } },
+			issues: [{ path: "personal.email", message: "Expected string" }],
+		};
+
+		let resolveExport: ((value: string | null) => void) | null = null;
+		let resolveRemove: (() => void) | null = null;
+		const originalCreateObjectURL = URL.createObjectURL;
+		const originalRevokeObjectURL = URL.revokeObjectURL;
+		URL.createObjectURL = (() => "blob:quarantine-busy-test") as typeof URL.createObjectURL;
+		URL.revokeObjectURL = () => {};
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<QuarantineRecoverySection
+						quarantines={[profileSnapshot]}
+						onQuarantinesChanged={async () => {}}
+					/>,
+				);
+			});
+
+			// Pending download shows Downloading... with spinner and disables both buttons
+			localStore.exportQuarantineJson = () =>
+				new Promise<string | null>((resolve) => {
+					resolveExport = resolve;
+				});
+
+			await act(async () => {
+				findButtonByText(container, "Download Backup Copy").click();
+			});
+
+			const downloadingBtn = findButtonByText(container, "Downloading...");
+			const idleRemoveBtn = findButtonByText(container, "Remove Backup");
+			expect(downloadingBtn.disabled).toBe(true);
+			expect(downloadingBtn.querySelector(".animate-spin")).not.toBeNull();
+			expect(idleRemoveBtn.disabled).toBe(true);
+
+			await act(async () => {
+				resolveExport?.(JSON.stringify(profileSnapshot));
+			});
+			await flushMicrotasks();
+
+			expect(findButtonByText(container, "Download Backup Copy").disabled).toBe(false);
+
+			// Pending removal shows Removing... with spinner and disables both buttons
+			localStore.dismissQuarantine = () =>
+				new Promise<void>((resolve) => {
+					resolveRemove = resolve;
+				});
+
+			await act(async () => {
+				findButtonByText(container, "Remove Backup").click();
+			});
+			await flushMicrotasks();
+			await act(async () => {
+				findButtonByText(container.querySelector("dialog") as HTMLElement, "Remove Backup").click();
+			});
+
+			const removingBtn = findButtonByText(container, "Removing...");
+			const disabledDownloadBtn = findButtonByText(container, "Download Backup Copy");
+			expect(removingBtn.disabled).toBe(true);
+			expect(removingBtn.querySelector(".animate-spin")).not.toBeNull();
+			expect(disabledDownloadBtn.disabled).toBe(true);
+
+			await act(async () => {
+				resolveRemove?.();
+			});
+			await flushMicrotasks();
+
+			expect(findButtonByText(container, "Remove Backup").disabled).toBe(false);
 		} finally {
 			URL.createObjectURL = originalCreateObjectURL;
 			URL.revokeObjectURL = originalRevokeObjectURL;
