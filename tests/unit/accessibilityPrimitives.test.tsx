@@ -1674,4 +1674,219 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
 		expect(document.getElementById(panelId)).toBeNull();
 	});
+
+	it("SideDrawer uses focus({ preventScroll: true }) on open, focusKey switch, and close, and renders sticky desktop + fixed mobile slide-over backdrop classes", async () => {
+		const focusCalls: Array<{ target: string; options: FocusOptions | undefined }> = [];
+		const originalFocus = happyWindow.HTMLElement.prototype.focus;
+		happyWindow.HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+			focusCalls.push({
+				target: this.id || this.tagName.toLowerCase(),
+				options,
+			});
+			return (originalFocus as (options?: FocusOptions) => void).call(this, options);
+		};
+
+		try {
+			function ResponsiveDrawerHarness() {
+				const [open, setOpen] = useState(false);
+				const [focusKey, setFocusKey] = useState<string>("row-1");
+				const [showTrigger, setShowTrigger] = useState(true);
+				const fallbackRef = useRef<HTMLButtonElement>(null);
+
+				return (
+					<div>
+						<button ref={fallbackRef} type="button" id="fallback-target">
+							Fallback
+						</button>
+						{showTrigger ? (
+							<button type="button" id="row-1-trigger" onClick={() => setOpen(true)}>
+								Row 1
+							</button>
+						) : null}
+						<button type="button" id="row-2-trigger" onClick={() => setFocusKey("row-2")}>
+							Row 2
+						</button>
+						<button
+							type="button"
+							id="delete-trigger-btn"
+							onClick={() => {
+								setShowTrigger(false);
+								setOpen(false);
+							}}
+						>
+							Remove trigger & close
+						</button>
+						<SideDrawer
+							open={open}
+							title="Application Details"
+							subtitle="Stripe"
+							focusKey={focusKey}
+							fallbackFocusRef={fallbackRef}
+							onClose={() => setOpen(false)}
+						>
+							<p>Drawer body</p>
+						</SideDrawer>
+					</div>
+				);
+			}
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<ResponsiveDrawerHarness />);
+			});
+
+			const trigger = container.querySelector<HTMLButtonElement>("#row-1-trigger");
+			const row2Trigger = container.querySelector<HTMLButtonElement>("#row-2-trigger");
+			trigger?.focus();
+			focusCalls.length = 0;
+
+			// Open drawer
+			await act(async () => {
+				trigger?.click();
+			});
+
+			const aside = container.querySelector<HTMLElement>("aside[aria-labelledby]");
+			const backdrop = container.querySelector<HTMLElement>('[data-testid="side-drawer-backdrop"]');
+			expect(aside).not.toBeNull();
+			expect(backdrop).not.toBeNull();
+
+			// Mobile fixed overlay + backdrop & desktop sticky + internal scroll classes
+			expect(backdrop?.className).toContain("fixed");
+			expect(backdrop?.className).toContain("inset-0");
+			expect(backdrop?.className).toContain("lg:hidden");
+			expect(aside?.className).toContain("fixed");
+			expect(aside?.className).toContain("right-0");
+			expect(aside?.className).toContain("lg:sticky");
+			expect(aside?.className).toContain("lg:top-6");
+			expect(aside?.className).toContain("lg:max-h-[calc(100dvh-3rem)]");
+			const body = aside?.lastElementChild as HTMLElement | null;
+			expect(body?.className).toContain("overflow-y-auto");
+			expect(
+				focusCalls.some((c) => c.target === "aside" && c.options?.preventScroll === true),
+			).toBe(true);
+
+			// Switch focusKey while focus is outside drawer -> focuses aside with preventScroll
+			row2Trigger?.focus();
+			focusCalls.length = 0;
+			await act(async () => {
+				row2Trigger?.click();
+			});
+			expect(
+				focusCalls.some((c) => c.target === "aside" && c.options?.preventScroll === true),
+			).toBe(true);
+
+			// Clicking mobile backdrop calls onClose and restores focus with preventScroll
+			focusCalls.length = 0;
+			await act(async () => {
+				backdrop?.click();
+			});
+			expect(container.querySelector("aside")).toBeNull();
+			expect(
+				focusCalls.some((c) => c.target === "row-2-trigger" && c.options?.preventScroll === true),
+			).toBe(true);
+
+			// Reopen, remove trigger and close -> restores fallbackFocusRef with preventScroll
+			trigger?.focus();
+			await act(async () => {
+				trigger?.click();
+			});
+			focusCalls.length = 0;
+			await act(async () => {
+				container.querySelector<HTMLButtonElement>("#delete-trigger-btn")?.click();
+			});
+			expect(container.querySelector("aside")).toBeNull();
+			expect(
+				focusCalls.some((c) => c.target === "fallback-target" && c.options?.preventScroll === true),
+			).toBe(true);
+		} finally {
+			happyWindow.HTMLElement.prototype.focus = originalFocus;
+		}
+	});
+
+	it("DataTable skips re-sorting when columns array changes with the same active sortValue accessor and skips re-rendering under React.memo when props are stable", async () => {
+		interface Item {
+			id: string;
+			name: string;
+			score: number;
+		}
+		const items: Item[] = [
+			{ id: "1", name: "Beta", score: 80 },
+			{ id: "2", name: "Alpha", score: 95 },
+		];
+		const getRowKey = (row: Item) => row.id;
+		let sortCalls = 0;
+		const sortByScore = (row: Item) => {
+			sortCalls += 1;
+			return row.score;
+		};
+		let cellRenders = 0;
+
+		function MemoHarness() {
+			const [tick, setTick] = useState(0);
+			const [colEpoch, setColEpoch] = useState(0);
+
+			const columns: DataTableColumn<Item>[] = [
+				{
+					key: "name",
+					header: "Name",
+					render: (row) => {
+						cellRenders += 1;
+						return <span>{row.name}</span>;
+					},
+				},
+				{
+					key: "score",
+					header: "Score",
+					sortable: true,
+					sortValue: sortByScore,
+					render: (row) => <span>{row.score}</span>,
+				},
+			];
+			const stableColumns = useRef(columns);
+			if (colEpoch > 0) {
+				stableColumns.current = columns;
+			}
+
+			return (
+				<div>
+					<button type="button" id="rerender-parent" onClick={() => setTick((t) => t + 1)}>
+						Tick {tick}
+					</button>
+					<button type="button" id="recreate-cols" onClick={() => setColEpoch((e) => e + 1)}>
+						Cols {colEpoch}
+					</button>
+					<DataTable
+						rows={items}
+						columns={stableColumns.current}
+						getRowKey={getRowKey}
+						defaultSortKey="score"
+						defaultSortDir="desc"
+					/>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<MemoHarness />);
+		});
+		expect(sortCalls).toBeGreaterThan(0);
+		expect(cellRenders).toBe(2);
+
+		// Re-rendering parent with stable props -> React.memo skips DataTable render & sort
+		sortCalls = 0;
+		cellRenders = 0;
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>("#rerender-parent")?.click();
+		});
+		expect(cellRenders).toBe(0);
+		expect(sortCalls).toBe(0);
+
+		// Recreating columns array with the same active sortValue accessor -> zero re-sorts
+		sortCalls = 0;
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>("#recreate-cols")?.click();
+		});
+		expect(sortCalls).toBe(0);
+	});
 });
