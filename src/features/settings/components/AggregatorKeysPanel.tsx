@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, ExternalLink, Eye, EyeOff } from "lucide-react";
+import { CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	Badge,
@@ -103,7 +103,7 @@ function ProviderStatusBadge({
 	}
 	if (saveState === "error") {
 		return (
-			<Badge variant="danger" icon={<AlertCircle className="h-3 w-3" aria-hidden="true" />}>
+			<Badge variant="danger" icon={<CircleAlert className="h-3 w-3" aria-hidden="true" />}>
 				Save failed
 			</Badge>
 		);
@@ -111,7 +111,7 @@ function ProviderStatusBadge({
 	if (missingHint) {
 		return (
 			<output className="inline-flex" aria-live="polite">
-				<Badge variant="warning" icon={<AlertCircle className="h-3 w-3" aria-hidden="true" />}>
+				<Badge variant="warning" icon={<CircleAlert className="h-3 w-3" aria-hidden="true" />}>
 					{missingHint}
 				</Badge>
 			</output>
@@ -119,7 +119,7 @@ function ProviderStatusBadge({
 	}
 	return (
 		<output className="inline-flex" aria-live="polite">
-			<Badge variant="success" icon={<CheckCircle2 className="h-3 w-3" aria-hidden="true" />}>
+			<Badge variant="success" icon={<CircleCheck className="h-3 w-3" aria-hidden="true" />}>
 				Saved locally
 			</Badge>
 		</output>
