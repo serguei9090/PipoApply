@@ -1,7 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { ScanFrameMessageSchema } from "../../src/core/messaging/protocol";
+import {
+	ScanFrameMessageSchema,
+	ScanResultMessageSchema,
+	SyncTabGateStateMessageSchema,
+} from "../../src/core/messaging/protocol";
 import type { FrameScanSummary } from "../../src/core/schema";
-import { mergePushedScanResult } from "../../src/entrypoints/sidepanel/SidePanelApp";
+import {
+	applySyncedTabGateState,
+	mergePushedScanResult,
+} from "../../src/entrypoints/sidepanel/SidePanelApp";
 
 async function loadElectBestFrame() {
 	const prevChrome = (globalThis as { chrome?: unknown }).chrome;
@@ -217,8 +224,64 @@ describe("iframe scan frameId preservation", () => {
 		expect(elected?.gateReasons).toEqual(["recaptcha_invisible"]);
 	});
 
-	test("mergePushedScanResult preserves top-frame gate flags on child iframe updates and clears on frame 0 updates", () => {
-		const electedWithTopGate = makeSummary({
+	test("ScanResultMessageSchema and SyncTabGateStateMessageSchema accept optional topFrameGate and frameId", () => {
+		const topFrameGate = {
+			hasCaptcha: true,
+			hasLoginWall: false,
+			gateSeverity: "blocking" as const,
+			gateReasons: ["recaptcha"],
+		};
+		const parsedScan = ScanResultMessageSchema.parse({
+			type: "SCAN_RESULT",
+			tabId: 7,
+			summary: makeSummary({ frameId: 42 }),
+			topFrameGate,
+		});
+		expect(parsedScan.topFrameGate).toEqual(topFrameGate);
+
+		const parsedSync = SyncTabGateStateMessageSchema.parse({
+			type: "SYNC_TAB_GATE_STATE",
+			tabId: 7,
+			frameId: 42,
+			hasCaptcha: true,
+			hasLoginWall: false,
+			gateSeverity: "blocking",
+			gateReasons: ["recaptcha"],
+			topFrameGate,
+		});
+		expect(parsedSync.frameId).toBe(42);
+		expect(parsedSync.topFrameGate).toEqual(topFrameGate);
+
+		// Backward-compatible minimal payload for child iframe content script
+		const legacySync = SyncTabGateStateMessageSchema.parse({
+			type: "SYNC_TAB_GATE_STATE",
+			tabId: 7,
+		});
+		expect(legacySync).toEqual({
+			type: "SYNC_TAB_GATE_STATE",
+			tabId: 7,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		});
+	});
+
+	test("mergePushedScanResult preserves active top-frame gate, clears child-iframe gate when topFrameGate is clear, and clears on frame 0 updates", () => {
+		const activeTopFrameGate = {
+			hasCaptcha: true,
+			hasLoginWall: false,
+			gateSeverity: "blocking" as const,
+			gateReasons: ["recaptcha"],
+		};
+		const clearTopFrameGate = {
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none" as const,
+			gateReasons: [],
+		};
+
+		const electedWithGate = makeSummary({
 			frameId: 42,
 			hasCaptcha: true,
 			hasLoginWall: false,
@@ -226,7 +289,7 @@ describe("iframe scan frameId preservation", () => {
 			gateReasons: ["recaptcha"],
 		});
 
-		const iframeMutation = makeSummary({
+		const cleanChildScan = makeSummary({
 			frameId: 42,
 			hasCaptcha: false,
 			hasLoginWall: false,
@@ -234,17 +297,34 @@ describe("iframe scan frameId preservation", () => {
 			gateReasons: [],
 		});
 
-		const mergedIframe = mergePushedScanResult({
-			currentScan: electedWithTopGate,
+		// 1. Active top-frame gate stays blocking across child-iframe updates
+		const preservedWithTopGate = mergePushedScanResult({
+			currentScan: electedWithGate,
 			activeTabId: 10,
-			incoming: iframeMutation,
+			incoming: cleanChildScan,
 			senderTabId: 10,
 			senderFrameId: 42,
+			topFrameGate: activeTopFrameGate,
 		});
-		expect(mergedIframe?.hasCaptcha).toBe(true);
-		expect(mergedIframe?.gateSeverity).toBe("blocking");
-		expect(mergedIframe?.gateReasons).toEqual(["recaptcha"]);
+		expect(preservedWithTopGate?.hasCaptcha).toBe(true);
+		expect(preservedWithTopGate?.gateSeverity).toBe("blocking");
+		expect(preservedWithTopGate?.gateReasons).toEqual(["recaptcha"]);
 
+		// 2. Child-iframe CAPTCHA clears immediately when topFrameGate is clear
+		const clearedChildGate = mergePushedScanResult({
+			currentScan: electedWithGate,
+			activeTabId: 10,
+			incoming: cleanChildScan,
+			senderTabId: 10,
+			senderFrameId: 42,
+			topFrameGate: clearTopFrameGate,
+		});
+		expect(clearedChildGate?.hasCaptcha).toBe(false);
+		expect(clearedChildGate?.hasLoginWall).toBe(false);
+		expect(clearedChildGate?.gateSeverity).toBe("none");
+		expect(clearedChildGate?.gateReasons).toEqual([]);
+
+		// 3. Top-frame gate clears on frame 0 updates
 		const topFrameWithGate = makeSummary({
 			frameId: 0,
 			hasCaptcha: true,
@@ -267,6 +347,88 @@ describe("iframe scan frameId preservation", () => {
 		expect(mergedTop?.hasCaptcha).toBe(false);
 		expect(mergedTop?.gateSeverity).toBe("none");
 		expect(mergedTop?.gateReasons).toEqual([]);
+	});
+
+	test("applySyncedTabGateState clears and activates Side Panel gates for the active tab and ignores inactive tabs", () => {
+		const blockedChildScan = makeSummary({
+			frameId: 42,
+			hasCaptcha: true,
+			hasLoginWall: false,
+			gateSeverity: "blocking",
+			gateReasons: ["recaptcha"],
+		});
+
+		// 1. Clearing top-frame gate via SYNC_TAB_GATE_STATE unblocks Side Panel immediately
+		const cleared = applySyncedTabGateState({
+			currentScan: blockedChildScan,
+			activeTabId: 10,
+			message: {
+				type: "SYNC_TAB_GATE_STATE",
+				tabId: 10,
+				frameId: 42,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				gateSeverity: "none",
+				gateReasons: [],
+				topFrameGate: {
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+				},
+			},
+		});
+		expect(cleared?.topFrameGate).toEqual({
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		});
+		expect(cleared?.nextScan?.hasCaptcha).toBe(false);
+		expect(cleared?.nextScan?.hasLoginWall).toBe(false);
+		expect(cleared?.nextScan?.gateSeverity).toBe("none");
+		expect(cleared?.nextScan?.gateReasons).toEqual([]);
+
+		// 2. New top-frame gate via SYNC_TAB_GATE_STATE transitions Side Panel into Autofill Paused
+		const activated = applySyncedTabGateState({
+			currentScan: cleared?.nextScan ?? null,
+			activeTabId: 10,
+			message: {
+				type: "SYNC_TAB_GATE_STATE",
+				tabId: 10,
+				frameId: 42,
+				hasCaptcha: false,
+				hasLoginWall: true,
+				gateSeverity: "blocking",
+				gateReasons: ["login_wall"],
+				topFrameGate: {
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["login_wall"],
+				},
+			},
+		});
+		expect(activated?.topFrameGate.hasLoginWall).toBe(true);
+		expect(activated?.nextScan?.hasLoginWall).toBe(true);
+		expect(activated?.nextScan?.gateSeverity).toBe("blocking");
+		expect(activated?.nextScan?.gateReasons).toEqual(["login_wall"]);
+
+		// 3. Inactive tab SYNC_TAB_GATE_STATE is ignored
+		const ignoredOtherTab = applySyncedTabGateState({
+			currentScan: activated?.nextScan ?? null,
+			activeTabId: 10,
+			message: {
+				type: "SYNC_TAB_GATE_STATE",
+				tabId: 99,
+				frameId: 42,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				gateSeverity: "none",
+				gateReasons: [],
+			},
+		});
+		expect(ignoredOtherTab).toBeNull();
 	});
 });
 
@@ -383,6 +545,12 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 			expect(result.summary.hasCaptcha).toBe(true);
 			expect(result.summary.gateSeverity).toBe("blocking");
 			expect(result.summary.gateReasons).toEqual(["recaptcha"]);
+			expect(result.topFrameGate).toEqual({
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["recaptcha"],
+			});
 
 			const electedMap = session.store[ELECTED_FRAMES_KEY] as Record<
 				string,
@@ -601,6 +769,21 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 					gateReasons: ["login_wall"],
 				},
 			});
+			expect(runtimeMessages.at(-1)).toMatchObject({
+				type: "SYNC_TAB_GATE_STATE",
+				tabId: 81,
+				frameId: 42,
+				hasCaptcha: false,
+				hasLoginWall: true,
+				gateSeverity: "blocking",
+				gateReasons: ["login_wall"],
+				topFrameGate: {
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["login_wall"],
+				},
+			});
 
 			// 2. Child iframe pushes a clean SCAN_RESULT mutation -> top-frame login wall stays preserved
 			await new Promise<void>((resolve) => {
@@ -672,6 +855,21 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 				opts: { frameId: 42 },
 				msg: {
 					type: "SYNC_TAB_GATE_STATE",
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+				},
+			});
+			expect(runtimeMessages.at(-1)).toMatchObject({
+				type: "SYNC_TAB_GATE_STATE",
+				tabId: 81,
+				frameId: 42,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				gateSeverity: "none",
+				gateReasons: [],
+				topFrameGate: {
 					hasCaptcha: false,
 					hasLoginWall: false,
 					gateSeverity: "none",
@@ -872,6 +1070,97 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 					gateReasons: ["login_wall"],
 				},
 			});
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
+
+	test("background swallows runtime.sendMessage errors when Side Panel is closed during gate broadcast", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {
+				sendMessage: async () => ({ ok: true }),
+			},
+			runtime: {
+				sendMessage: async () => {
+					throw new Error("Could not establish connection. Receiving end does not exist.");
+				},
+			},
+		};
+
+		try {
+			const { handleBackgroundMessage, ELECTED_FRAMES_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+
+			session.store[ELECTED_FRAMES_KEY] = {
+				"95": {
+					frameId: 42,
+					url: "https://boards.greenhouse.io/embed/job_app",
+					company: "Acme",
+					role: "Engineer",
+					jobKey: "greenhouse:95",
+					atsPlatform: "greenhouse",
+					hasCaptcha: true,
+					hasLoginWall: false,
+					gateSeverity: "blocking",
+					gateReasons: ["recaptcha"],
+					topFrameGate: {
+						hasCaptcha: true,
+						hasLoginWall: false,
+						gateSeverity: "blocking",
+						gateReasons: ["recaptcha"],
+					},
+					frameGate: {
+						hasCaptcha: false,
+						hasLoginWall: false,
+						gateSeverity: "none",
+						gateReasons: [],
+					},
+					updatedAt: Date.now(),
+				},
+			};
+
+			const ack = await new Promise<Record<string, unknown>>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "SCAN_RESULT",
+						summary: makeSummary({
+							frameId: 0,
+							fieldCount: 0,
+							requiredCount: 0,
+							hasCaptcha: false,
+							hasLoginWall: false,
+							gateSeverity: "none",
+							gateReasons: [],
+							fields: [],
+						}),
+					},
+					{
+						tab: { id: 95, url: "https://careers.acme.com/apply" } as chrome.tabs.Tab,
+						frameId: 0,
+					},
+					(response) => resolve((response ?? {}) as Record<string, unknown>),
+				);
+			});
+
+			expect(ack.ok).toBe(true);
+			const updated = (
+				session.store[ELECTED_FRAMES_KEY] as Record<
+					string,
+					{ hasCaptcha: boolean; gateSeverity: string }
+				>
+			)["95"];
+			expect(updated?.hasCaptcha).toBe(false);
+			expect(updated?.gateSeverity).toBe("none");
 		} finally {
 			(globalThis as { chrome?: unknown }).chrome = prevChrome;
 		}

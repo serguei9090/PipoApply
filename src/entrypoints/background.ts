@@ -185,6 +185,42 @@ async function syncTabGateStateToChildFrame(
 	}
 }
 
+function broadcastTabGateStateToSidePanel(
+	tabId: number,
+	frameId: number,
+	mergedGate: GateState,
+	topFrameGate: GateState,
+): void {
+	if (typeof chrome === "undefined" || typeof chrome.runtime?.sendMessage !== "function") {
+		return;
+	}
+	const syncMsg: SyncTabGateStateMessage = {
+		type: "SYNC_TAB_GATE_STATE",
+		tabId,
+		frameId,
+		hasCaptcha: mergedGate.hasCaptcha,
+		hasLoginWall: mergedGate.hasLoginWall,
+		gateSeverity: mergedGate.gateSeverity,
+		gateReasons: [...mergedGate.gateReasons],
+		topFrameGate: {
+			hasCaptcha: topFrameGate.hasCaptcha,
+			hasLoginWall: topFrameGate.hasLoginWall,
+			gateSeverity: topFrameGate.gateSeverity,
+			gateReasons: [...topFrameGate.gateReasons],
+		},
+	};
+	try {
+		const pending = chrome.runtime.sendMessage(syncMsg);
+		if (pending && typeof (pending as Promise<unknown>).catch === "function") {
+			void (pending as Promise<unknown>).catch(() => {
+				// Ignore when side panel is closed.
+			});
+		}
+	} catch {
+		// Ignore when side panel is closed or runtime messaging is unavailable.
+	}
+}
+
 const AUTOFILL_CATEGORY_KEYS: ReadonlyArray<keyof AutofillCategories> = [
 	"contactPersonal",
 	"experienceEducation",
@@ -402,6 +438,7 @@ interface PersistElectedFrameGateStateParams {
 	topFrameGate: GateState;
 	frameGate?: GateState;
 	syncChildFrame?: boolean;
+	broadcastToSidePanel?: boolean;
 }
 
 async function persistElectedFrameGateState({
@@ -411,6 +448,7 @@ async function persistElectedFrameGateState({
 	topFrameGate,
 	frameGate,
 	syncChildFrame = false,
+	broadcastToSidePanel = false,
 }: PersistElectedFrameGateStateParams): Promise<void> {
 	const effectiveFrameGate = frameGate ?? record.frameGate ?? EMPTY_GATE_STATE;
 	const mergedGate =
@@ -430,6 +468,9 @@ async function persistElectedFrameGateState({
 	}
 	if (syncChildFrame && record.frameId !== 0) {
 		await syncTabGateStateToChildFrame(tabId, record.frameId, topFrameGate);
+	}
+	if (broadcastToSidePanel) {
+		broadcastTabGateStateToSidePanel(tabId, record.frameId, mergedGate, topFrameGate);
 	}
 }
 
@@ -905,6 +946,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 			type: "SCAN_RESULT",
 			tabId,
 			summary: elected,
+			topFrameGate,
 			...(typeof electedResult?.canUndo === "boolean" ? { canUndo: electedResult.canUndo } : {}),
 			...(typeof electedResult?.undoableFieldCount === "number"
 				? { undoableFieldCount: electedResult.undoableFieldCount }
@@ -2130,6 +2172,7 @@ export function handleBackgroundMessage(
 								record: elected,
 								topFrameGate: nextTopFrameGate,
 								syncChildFrame: true,
+								broadcastToSidePanel: true,
 							});
 						} else if (isElectedFrame) {
 							const nextFrameGate = extractGateState(message.summary);
@@ -2142,6 +2185,7 @@ export function handleBackgroundMessage(
 								topFrameGate: nextTopFrameGate,
 								frameGate: nextFrameGate,
 								syncChildFrame: true,
+								broadcastToSidePanel: true,
 							});
 							await updateTabAttentionBadge(
 								targetTabId,
