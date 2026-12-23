@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card } from "../../components/ui";
+import { isActionableAiError } from "../../core/ai";
 import {
 	STANDARD_PROFILE_LABEL_RE,
 	formatAttentionReason,
@@ -64,7 +65,9 @@ interface FieldAssistantCardProps {
 	lastEditedTick?: number;
 	onFocusField: (field: DetectedField) => void;
 	onConfirmField?: (field: DetectedField) => void;
-	onAskPipo: (field: DetectedField) => Promise<{ ok: boolean; text?: string; error?: string }>;
+	onAskPipo: (
+		field: DetectedField,
+	) => Promise<{ ok: boolean; text?: string; error?: string; code?: string }>;
 	onSaveField: (field: DetectedField) => Promise<{ ok: boolean; error?: string }>;
 	onOpenAiSettings: () => void;
 }
@@ -89,7 +92,9 @@ export function FieldAssistantCard({
 	const [draftedTextById, setDraftedTextById] = useState<Record<string, string>>({});
 	const [sessionTouchedIds, setSessionTouchedIds] = useState<Set<string>>(new Set());
 	const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
-	const [aiConfigErrorId, setAiConfigErrorId] = useState<string | null>(null);
+	const [fieldErrorById, setFieldErrorById] = useState<
+		Record<string, { message: string; actionable: boolean }>
+	>({});
 	const [showSecondary, setShowSecondary] = useState(false);
 
 	const savedLabelSet = useMemo(() => {
@@ -101,9 +106,12 @@ export function FieldAssistantCard({
 	}, [dictionaryEntries]);
 
 	useEffect(() => {
-		if (aiConfigured) {
-			setAiConfigErrorId(null);
-		}
+		if (!aiConfigured) return;
+		setFieldErrorById((prev) => {
+			const entries = Object.entries(prev).filter(([, err]) => !err.actionable);
+			if (entries.length === Object.keys(prev).length) return prev;
+			return Object.fromEntries(entries);
+		});
 	}, [aiConfigured]);
 
 	// Surface ONLY real human edits (event.isTrusted === true) in the Side Panel for Update / + Save.
@@ -180,7 +188,12 @@ export function FieldAssistantCard({
 
 	const handleAskClick = async (field: DetectedField) => {
 		setDraftingId(field.fieldId);
-		setAiConfigErrorId(null);
+		setFieldErrorById((prev) => {
+			if (!prev[field.fieldId]) return prev;
+			const next = { ...prev };
+			delete next[field.fieldId];
+			return next;
+		});
 		try {
 			const res = await onAskPipo(field);
 			if (res.ok) {
@@ -194,16 +207,32 @@ export function FieldAssistantCard({
 					setDraftedTextById((prev) => ({ ...prev, [field.fieldId]: res.text as string }));
 				}
 			} else {
-				const err = res.error ?? "";
-				if (
-					/api[\s_-]?key|not configured|configure|provider|unauthorized|401|missing key/i.test(err)
-				) {
-					setAiConfigErrorId(field.fieldId);
-				}
+				const message = res.error ?? "AI drafting failed.";
+				const actionable = isActionableAiError(message, res.code);
+				setFieldErrorById((prev) => ({
+					...prev,
+					[field.fieldId]: { message, actionable },
+				}));
 			}
+		} catch (err) {
+			const message = err instanceof Error ? err.message : "AI drafting failed.";
+			const actionable = isActionableAiError(message);
+			setFieldErrorById((prev) => ({
+				...prev,
+				[field.fieldId]: { message, actionable },
+			}));
 		} finally {
 			setDraftingId(null);
 		}
+	};
+
+	const handleDismissFieldError = (fieldId: string) => {
+		setFieldErrorById((prev) => {
+			if (!prev[fieldId]) return prev;
+			const next = { ...prev };
+			delete next[fieldId];
+			return next;
+		});
 	};
 
 	const handleSaveClick = async (field: DetectedField, existsInDictionary: boolean) => {
@@ -238,7 +267,7 @@ export function FieldAssistantCard({
 		const isDrafting = draftingId === field.fieldId;
 		const isSaving = savingId === field.fieldId;
 		const savedState = savedStateById[field.fieldId];
-		const needsAiConfig = aiConfigErrorId === field.fieldId;
+		const fieldError = fieldErrorById[field.fieldId];
 		const isSessionFilled =
 			isPrimary &&
 			field.filled &&
@@ -326,6 +355,37 @@ export function FieldAssistantCard({
 					</p>
 				) : null}
 
+				{fieldError ? (
+					<div
+						role="alert"
+						className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-2.5 py-2 text-[11px] text-[var(--color-danger)]"
+					>
+						<div className="min-w-0 flex-1 space-y-1.5">
+							<p className="leading-relaxed">{fieldError.message}</p>
+							{fieldError.actionable ? (
+								<div>
+									<Button
+										variant="secondary"
+										size="xs"
+										onClick={onOpenAiSettings}
+										className="!h-6 !px-2 !text-[11px]"
+									>
+										Configure AI
+									</Button>
+								</div>
+							) : null}
+						</div>
+						<button
+							type="button"
+							aria-label="Dismiss error"
+							onClick={() => handleDismissFieldError(field.fieldId)}
+							className="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded p-1 text-[var(--color-danger)] hover:bg-[var(--color-danger)]/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus-ring)]"
+						>
+							<X className="h-3.5 w-3.5" aria-hidden="true" />
+						</button>
+					</div>
+				) : null}
+
 				<div className="flex flex-wrap items-center gap-1.5">
 					{needsReview ? (
 						<>
@@ -351,33 +411,22 @@ export function FieldAssistantCard({
 					) : (
 						<>
 							{showAskPipo ? (
-								needsAiConfig ? (
-									<Button
-										variant="secondary"
-										size="sm"
-										onClick={onOpenAiSettings}
-										className="!h-7 !px-2.5 !text-[11px] !text-[var(--color-danger)] !border-[var(--color-danger-border)]"
-									>
-										Configure AI
-									</Button>
-								) : (
-									<Button
-										variant="ai"
-										size="sm"
-										disabled={isDrafting}
-										leftIcon={
-											isDrafting ? (
-												<LoaderCircle className="h-3 w-3 animate-spin" />
-											) : (
-												<Sparkles className="h-3 w-3" />
-											)
-										}
-										onClick={() => void handleAskClick(field)}
-										className="!h-7 !px-2.5 !text-[11px]"
-									>
-										{isDrafting ? "Thinking..." : "Ask Pipo"}
-									</Button>
-								)
+								<Button
+									variant="ai"
+									size="sm"
+									disabled={isDrafting}
+									leftIcon={
+										isDrafting ? (
+											<LoaderCircle className="h-3 w-3 animate-spin" />
+										) : (
+											<Sparkles className="h-3 w-3" />
+										)
+									}
+									onClick={() => void handleAskClick(field)}
+									className="!h-7 !px-2.5 !text-[11px]"
+								>
+									{isDrafting ? "Thinking..." : "Ask Pipo"}
+								</Button>
 							) : null}
 
 							{showRedraft ? (

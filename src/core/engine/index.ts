@@ -156,10 +156,14 @@ export {
 	undoFillRun,
 } from "./fillUndo";
 export {
+	type CoverLetterPdfEncodeReport,
 	type CoverLetterPdfOptions,
+	type CoverLetterPdfPayloadReport,
 	buildCoverLetterFileName,
 	buildCoverLetterPdfPayload,
+	buildCoverLetterPdfPayloadWithReport,
 	encodeCoverLetterPdfBytes,
+	encodeCoverLetterPdfWithReport,
 	findUnsupportedPdfCharacters,
 	measureHelveticaTextWidthPt,
 } from "./coverLetterPdf";

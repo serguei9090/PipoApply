@@ -4,7 +4,9 @@ import {
 	type ResumeFilePayload,
 	buildCoverLetterFileName,
 	buildCoverLetterPdfPayload,
+	buildCoverLetterPdfPayloadWithReport,
 	encodeCoverLetterPdfBytes,
+	encodeCoverLetterPdfWithReport,
 	findUnsupportedPdfCharacters,
 	isAutoSaveEligibleField,
 	measureHelveticaTextWidthPt,
@@ -1731,6 +1733,373 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 			await act(async () => {
 				root.unmount();
 			});
+		}
+	});
+
+	it("reports exact replacedCharCount via encodeCoverLetterPdfWithReport and buildCoverLetterPdfPayloadWithReport", () => {
+		const winAnsiReport = encodeCoverLetterPdfWithReport(
+			"Dear Jose\u0301, excited about the €150k™ Œuvre role!",
+		);
+		expect(winAnsiReport.replacedCharCount).toBe(0);
+		expect(winAnsiReport.bytes.byteLength).toBeGreaterThan(0);
+
+		const unsupportedText = "Excited to build 🚀 and 🚀 in 東京!";
+		const encodeReport = encodeCoverLetterPdfWithReport(unsupportedText);
+		// 🚀 (2 occurrences) + 東 (1) + 京 (1) = 4 total replaced glyphs
+		expect(encodeReport.replacedCharCount).toBe(4);
+
+		const payloadReport = buildCoverLetterPdfPayloadWithReport(unsupportedText, {
+			candidateName: "Alex Chen",
+			company: "Acme Corp",
+		});
+		expect(payloadReport.replacedCharCount).toBe(4);
+		expect(payloadReport.payload.fileName).toBe("Alex_Chen_Acme_Corp_Cover_Letter.pdf");
+		expect(payloadReport.payload.mimeType).toBe("application/pdf");
+		expect(payloadReport.payload.base64Chunks.length).toBeGreaterThan(0);
+	});
+
+	it("unmasks 401/403/CORS API errors in CoverLetterCard with inline Configure AI while keeping retry enabled", async () => {
+		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		let openedSettingsCount = 0;
+		let attempt = 0;
+		const errors = [
+			{
+				ok: false,
+				code: "HTTP_ERROR",
+				error: "401 Unauthorized: Your OpenAI API key was rejected or revoked.",
+			},
+			{
+				ok: false,
+				code: "OLLAMA_CORS_ERROR",
+				error: "Ollama CORS error: allow extension origin in local server settings.",
+			},
+			{
+				ok: false,
+				error: "403 Forbidden: Access denied for selected model.",
+			},
+		];
+
+		try {
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						company: "Acme Corp",
+						role: "Senior Frontend Engineer",
+						aiConfigured: true,
+						hasActiveTab: true,
+						defaultExpanded: true,
+						onGenerate: async () => {
+							const res = errors[attempt] ?? { ok: true, text: "Recovered cover letter." };
+							attempt += 1;
+							return res;
+						},
+						onAttachPdf: async () => ({ ok: true }),
+						onFillTextBox: async () => ({ ok: true }),
+						onOpenAiSettings: () => {
+							openedSettingsCount += 1;
+						},
+					}),
+				);
+			});
+
+			for (const expected of errors) {
+				const genBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+					b.textContent?.includes("Generate Cover Letter"),
+				);
+				expect(genBtn).toBeDefined();
+				expect(genBtn?.disabled).toBe(false);
+
+				await act(async () => {
+					genBtn?.click();
+				});
+
+				// Real API error is shown inside role="alert" and NOT masked behind the generic setup banner
+				const alertEl = container.querySelector('[role="alert"]');
+				expect(alertEl).not.toBeNull();
+				expect(alertEl?.textContent).toContain(expected.error);
+				expect(container.textContent).not.toContain(
+					"Configure an AI provider key to generate tailored cover letters.",
+				);
+
+				const configBtn = Array.from(alertEl?.querySelectorAll("button") ?? []).find(
+					(b) => b.textContent?.trim() === "Configure AI",
+				);
+				expect(configBtn).toBeDefined();
+				await act(async () => {
+					configBtn?.click();
+				});
+			}
+
+			expect(openedSettingsCount).toBe(3);
+
+			// Dismissing the error clears the alert
+			await act(async () => {
+				container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss error"]')?.click();
+			});
+			expect(container.querySelector('[role="alert"]')).toBeNull();
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+		}
+	});
+
+	it("suppresses pre-flight PDF character warning on text-only pages while keeping it on file-upload and fieldless pages", async () => {
+		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const textField = makeField({
+			fieldId: "cl-text-only",
+			kind: "textarea",
+			selector: "#cl_text",
+			label: "Cover Letter",
+		});
+		const fileField = makeField({
+			fieldId: "cl-file-1",
+			kind: "file",
+			selector: "#cl_file",
+			label: "Cover Letter",
+		});
+
+		const baseProps = {
+			company: "Acme Corp",
+			role: "Staff Engineer",
+			candidateName: "Alex Chen",
+			aiConfigured: true,
+			hasActiveTab: true,
+			defaultExpanded: true,
+			onGenerate: async () => ({
+				ok: true,
+				text: "Excited to build 🚀 in 東京!",
+			}),
+			onAttachPdf: async () => ({ ok: true }),
+			onFillTextBox: async () => ({ ok: true }),
+			onOpenAiSettings: () => {},
+		};
+
+		try {
+			// 1. Text-only page -> warning must be suppressed
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						...baseProps,
+						coverLetterFileField: null,
+						coverLetterTextField: textField,
+					}),
+				);
+			});
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+			});
+			expect(container.querySelector('[data-testid="cover-letter-pdf-warning"]')).toBeNull();
+
+			// 2. File + text page -> warning is shown
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						...baseProps,
+						coverLetterFileField: fileField,
+						coverLetterTextField: textField,
+					}),
+				);
+			});
+			expect(container.querySelector('[data-testid="cover-letter-pdf-warning"]')).not.toBeNull();
+
+			// 3. Neither field -> warning is shown because Download PDF is a primary action
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						...baseProps,
+						coverLetterFileField: null,
+						coverLetterTextField: null,
+					}),
+				);
+			});
+			expect(container.querySelector('[data-testid="cover-letter-pdf-warning"]')).not.toBeNull();
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+		}
+	});
+
+	it("forwards replacedCharCount on PDF download and attach and shows warning toasts in SidePanelApp", async () => {
+		const happyWin = setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const profile = makeProfile();
+		const settings = ExtensionSettingsSchema.parse({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "AIza-test-key" },
+		});
+		const fileField = makeField({
+			fieldId: "cl-file-toast",
+			kind: "file",
+			selector: "#cl_file",
+			label: "Cover Letter",
+			normalizedLabel: "cover letter",
+		});
+
+		const storageData: Record<string, unknown> = {};
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				id: "test-ext-id",
+				getURL: (path: string) => `chrome-extension://test-ext-id/${path}`,
+				connect: () => ({
+					onMessage: { addListener: () => {} },
+					onDisconnect: { addListener: () => {} },
+					disconnect: () => {},
+				}),
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (msg: { type?: string; fileName?: string }) => {
+					if (msg.type === "SCAN_FRAME") {
+						return {
+							type: "SCAN_RESULT",
+							summary: {
+								frameId: 0,
+								url: "https://boards.greenhouse.io/acme/jobs/456",
+								atsPlatform: "greenhouse",
+								company: "Acme Corp",
+								role: "Senior Frontend Engineer",
+								jobKey: "greenhouse:456",
+								jobDescription: "Build React UIs.",
+								fieldCount: 1,
+								requiredCount: 0,
+								fields: [fileField],
+								hasFileInput: true,
+								hasCaptcha: false,
+								hasLoginWall: false,
+								gateSeverity: "none",
+								canUndo: false,
+								undoableFieldCount: 0,
+							},
+						};
+					}
+					if (msg.type === "ASK_AI_COVER_LETTER") {
+						return { ok: true, text: "Excited to build 🚀 in 東京!" };
+					}
+					if (msg.type === "ATTACH_GENERATED_FILE") {
+						return {
+							ok: true,
+							status: "attached",
+							fileName: msg.fileName ?? "Alex_Chen_Acme_Corp_Cover_Letter.pdf",
+						};
+					}
+					return { ok: true };
+				},
+			},
+			tabs: {
+				query: async () => [
+					{ id: 77, url: "https://boards.greenhouse.io/acme/jobs/456", active: true },
+				],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+				create: async () => ({}),
+			},
+			permissions: { contains: async () => true, request: async () => true },
+			storage: {
+				local: {
+					get: async (keys: string | string[]) => {
+						if (typeof keys === "string") return { [keys]: storageData[keys] };
+						const out: Record<string, unknown> = {};
+						for (const k of keys) out[k] = storageData[k];
+						return out;
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(storageData, items);
+					},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const origGetProfile = localStore.getProfile;
+		const origGetDictionary = localStore.getDictionary;
+		const origGetHistory = localStore.getHistory;
+		const origGetSettings = localStore.getSettings;
+		const origCreateObjectURL = URL.createObjectURL;
+		const origRevokeObjectURL = URL.revokeObjectURL;
+		const origAnchorClick = happyWin.HTMLAnchorElement.prototype.click;
+
+		localStore.getProfile = async () => profile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => settings;
+		URL.createObjectURL = (() => "blob:replaced-pdf") as typeof URL.createObjectURL;
+		URL.revokeObjectURL = () => {};
+		happyWin.HTMLAnchorElement.prototype.click = () => {};
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { SidePanelApp } = await import("@/entrypoints/sidepanel/SidePanelApp");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		try {
+			await act(async () => {
+				root.render(React.createElement(SidePanelApp));
+				await new Promise((resolve) => setTimeout(resolve, 60));
+			});
+
+			// Generate draft containing 3 unsupported glyphs (🚀, 東, 京)
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+
+			// Attach as PDF -> warning toast reports exact count
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Attach as PDF"))
+					?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+			expect(container.textContent).toContain(
+				"Attached Alex_Chen_Acme_Corp_Cover_Letter.pdf (3 unsupported characters replaced with '?').",
+			);
+
+			// Download PDF -> warning toast reports exact count
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.trim() === "Download PDF")
+					?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+			expect(container.textContent).toContain(
+				"Downloaded Alex_Chen_Acme_Corp_Cover_Letter.pdf (3 unsupported characters replaced with '?').",
+			);
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+			URL.createObjectURL = origCreateObjectURL;
+			URL.revokeObjectURL = origRevokeObjectURL;
+			happyWin.HTMLAnchorElement.prototype.click = origAnchorClick;
+			localStore.getProfile = origGetProfile;
+			localStore.getDictionary = origGetDictionary;
+			localStore.getHistory = origGetHistory;
+			localStore.getSettings = origGetSettings;
 		}
 	});
 });

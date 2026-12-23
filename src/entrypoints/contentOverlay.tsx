@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { useEffect, useRef, useState } from "react";
 import { type Root, createRoot } from "react-dom/client";
+import { isActionableAiError } from "../core/ai";
 import { formatAttentionReason, isFieldNeedingReview } from "../core/engine";
 import { getGateReadiness } from "../core/profile/fillReadiness";
 import type { DetectedField, GateSeverity, ThemeMode } from "../core/schema";
@@ -161,27 +162,6 @@ function formatLiveAnnouncement(state: OverlayState, attentionCount: number): st
 		return gate.liveAnnouncement;
 	}
 	return "";
-}
-
-const ACTIONABLE_AI_ERROR_CODES = new Set([
-	"PROVIDER_NOT_CONFIGURED",
-	"MISSING_API_KEY",
-	"OLLAMA_CORS_ERROR",
-	"HTTP_ERROR",
-	"NETWORK_ERROR",
-	"TIMEOUT_ERROR",
-	"EMPTY_RESPONSE",
-	"INVALID_JSON",
-]);
-
-const ACTIONABLE_AI_ERROR_RE =
-	/api[\s_-]?key|not configured|configure|provider|unauthorized|forbidden|401|403|429|quota|rate[\s_-]?limit|billing|credits|missing key|endpoint|model|ollama|cors/i;
-
-function isActionableAiError(message: string, code?: string): boolean {
-	if (code && ACTIONABLE_AI_ERROR_CODES.has(code)) {
-		return true;
-	}
-	return ACTIONABLE_AI_ERROR_RE.test(message);
 }
 
 function DraftErrorIcon() {
