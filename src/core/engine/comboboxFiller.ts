@@ -344,16 +344,16 @@ function collectExpandedTargets(element: HTMLElement): HTMLElement[] {
 	return targets;
 }
 
-function withInputMutationTracker(inputEl: HTMLInputElement | null, fn: () => void): boolean {
+function observeInputValueMutations(
+	inputEl: HTMLInputElement | null,
+	onMutate: () => void,
+): () => void {
 	if (!inputEl) {
-		fn();
-		return false;
+		return () => {};
 	}
-	let mutated = false;
-	const beforeValue = inputEl.value;
-	const beforeAttr = inputEl.getAttribute("value");
+
 	const onEvent = () => {
-		mutated = true;
+		onMutate();
 	};
 	inputEl.addEventListener("input", onEvent);
 	inputEl.addEventListener("change", onEvent);
@@ -362,6 +362,7 @@ function withInputMutationTracker(inputEl: HTMLInputElement | null, fn: () => vo
 	const proto = Object.getPrototypeOf(inputEl);
 	const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : undefined;
 	const baseDesc = ownDesc ?? protoDesc;
+	const beforeValue = inputEl.value;
 	let wrapped = false;
 
 	if (baseDesc && baseDesc.configurable !== false && typeof baseDesc.set === "function") {
@@ -373,8 +374,8 @@ function withInputMutationTracker(inputEl: HTMLInputElement | null, fn: () => vo
 					return baseDesc.get ? baseDesc.get.call(this) : beforeValue;
 				},
 				set(next: string) {
-					mutated = true;
 					baseDesc.set?.call(this, next);
+					onMutate();
 				},
 			});
 			wrapped = true;
@@ -383,18 +384,39 @@ function withInputMutationTracker(inputEl: HTMLInputElement | null, fn: () => vo
 		}
 	}
 
-	try {
-		fn();
-	} finally {
+	let cleanedUp = false;
+	return () => {
+		if (cleanedUp) return;
+		cleanedUp = true;
 		if (wrapped) {
 			if (ownDesc) {
 				Object.defineProperty(inputEl, "value", ownDesc);
 			} else {
 				Reflect.deleteProperty(inputEl, "value");
 			}
+			wrapped = false;
 		}
 		inputEl.removeEventListener("input", onEvent);
 		inputEl.removeEventListener("change", onEvent);
+	};
+}
+
+function withInputMutationTracker(inputEl: HTMLInputElement | null, fn: () => void): boolean {
+	if (!inputEl) {
+		fn();
+		return false;
+	}
+	let mutated = false;
+	const beforeValue = inputEl.value;
+	const beforeAttr = inputEl.getAttribute("value");
+	const stopObservingInput = observeInputValueMutations(inputEl, () => {
+		mutated = true;
+	});
+
+	try {
+		fn();
+	} finally {
+		stopObservingInput();
 	}
 
 	if (inputEl.value !== beforeValue || inputEl.getAttribute("value") !== beforeAttr) {
@@ -567,8 +589,7 @@ function waitForCommitSettlement(params: {
 		let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 		let rafId: number | null = null;
 
-		let wrappedValueProp = false;
-		let ownValueDesc: PropertyDescriptor | undefined;
+		let stopObservingInput = () => {};
 
 		const finish = (result: CommitSettlementResult) => {
 			if (settled) return;
@@ -583,18 +604,7 @@ function waitForCommitSettlement(params: {
 				win.cancelAnimationFrame(rafId);
 				rafId = null;
 			}
-			if (inputEl) {
-				if (wrappedValueProp) {
-					if (ownValueDesc) {
-						Object.defineProperty(inputEl, "value", ownValueDesc);
-					} else {
-						Reflect.deleteProperty(inputEl, "value");
-					}
-					wrappedValueProp = false;
-				}
-				inputEl.removeEventListener("input", onInputEvent);
-				inputEl.removeEventListener("change", onInputEvent);
-			}
+			stopObservingInput();
 			signal?.removeEventListener("abort", onAbort);
 			resolve(result);
 		};
@@ -615,39 +625,10 @@ function waitForCommitSettlement(params: {
 			});
 		signal?.addEventListener("abort", onAbort, { once: true });
 
-		const onInputEvent = () => {
+		stopObservingInput = observeInputValueMutations(inputEl, () => {
 			inputMutated = true;
 			check();
-		};
-		if (inputEl) {
-			inputEl.addEventListener("input", onInputEvent);
-			inputEl.addEventListener("change", onInputEvent);
-
-			ownValueDesc = Object.getOwnPropertyDescriptor(inputEl, "value");
-			const proto = Object.getPrototypeOf(inputEl);
-			const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : undefined;
-			const baseDesc = ownValueDesc ?? protoDesc;
-			const beforeValue = inputEl.value;
-			if (baseDesc && baseDesc.configurable !== false && typeof baseDesc.set === "function") {
-				try {
-					Object.defineProperty(inputEl, "value", {
-						configurable: true,
-						enumerable: baseDesc.enumerable ?? true,
-						get() {
-							return baseDesc.get ? baseDesc.get.call(this) : beforeValue;
-						},
-						set(next: string) {
-							inputMutated = true;
-							baseDesc.set?.call(this, next);
-							check();
-						},
-					});
-					wrappedValueProp = true;
-				} catch {
-					wrappedValueProp = false;
-				}
-			}
-		}
+		});
 
 		const observer = new ObserverCtor(() => {
 			check();
