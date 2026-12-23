@@ -3,7 +3,9 @@ import { AI_PROVIDER_DEFAULTS, chatCompletion, resolveProviderConfig } from "../
 import { ExtensionSettingsSchema, SCHEMA_VERSION } from "../../src/core/schema";
 import {
 	MAX_RESUME_BLOB_BYTES,
+	type ResumeBlobRecord,
 	type StorageBackend,
+	createIndexedDbBlobVault,
 	createLocalStore,
 	createMemoryBlobVault,
 	createMemoryStorageBackend,
@@ -200,6 +202,134 @@ describe("blobVault & base64 chunking", () => {
 	it("enforces the 15 MB hard size guard", () => {
 		const oversized = new Uint8Array(MAX_RESUME_BLOB_BYTES + 1);
 		expect(() => encodeBytesToBase64Chunks(oversized)).toThrow(/exceeds the maximum allowed limit/);
+	});
+
+	it("runs IndexedDB vault operations and always closes the database on success and error", async () => {
+		const records = new Map<string, ResumeBlobRecord>();
+		const storeNames = new Set<string>();
+		let openCount = 0;
+		let closeCount = 0;
+		let nextOperationError: Error | null = null;
+
+		const makeRequest = <T>(executor: () => T): IDBRequest<T> => {
+			const req = {
+				result: undefined as T,
+				error: null as DOMException | Error | null,
+				onsuccess: null as ((event: Event) => void) | null,
+				onerror: null as ((event: Event) => void) | null,
+			};
+			queueMicrotask(() => {
+				if (nextOperationError) {
+					const err = nextOperationError;
+					nextOperationError = null;
+					req.error = err;
+					req.onerror?.(new Event("error"));
+					return;
+				}
+				try {
+					req.result = executor();
+					req.onsuccess?.(new Event("success"));
+				} catch (err) {
+					req.error = err as Error;
+					req.onerror?.(new Event("error"));
+				}
+			});
+			return req as unknown as IDBRequest<T>;
+		};
+
+		const mockFactory = {
+			open: () => {
+				openCount += 1;
+				const db = {
+					objectStoreNames: {
+						contains: (name: string) => storeNames.has(name),
+					},
+					createObjectStore: (name: string) => {
+						storeNames.add(name);
+						return {} as IDBObjectStore;
+					},
+					transaction: () => ({
+						objectStore: () => ({
+							put: (record: ResumeBlobRecord) =>
+								makeRequest(() => {
+									records.set(record.key, record);
+									return record.key;
+								}),
+							get: (key: string) => makeRequest(() => records.get(key)),
+							delete: (key: string) =>
+								makeRequest(() => {
+									records.delete(key);
+									return undefined;
+								}),
+							clear: () =>
+								makeRequest(() => {
+									records.clear();
+									return undefined;
+								}),
+						}),
+					}),
+					close: () => {
+						closeCount += 1;
+					},
+				} as unknown as IDBDatabase;
+
+				const openRequest = {
+					result: db,
+					error: null as DOMException | null,
+					onupgradeneeded: null as ((event: IDBVersionChangeEvent) => void) | null,
+					onsuccess: null as ((event: Event) => void) | null,
+					onerror: null as ((event: Event) => void) | null,
+				};
+				queueMicrotask(() => {
+					if (openCount === 1) {
+						openRequest.onupgradeneeded?.(new Event("upgradeneeded") as IDBVersionChangeEvent);
+					}
+					openRequest.onsuccess?.(new Event("success"));
+				});
+				return openRequest as unknown as IDBOpenDBRequest;
+			},
+		} as unknown as IDBFactory;
+
+		const vault = createIndexedDbBlobVault(mockFactory);
+		const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]);
+		const coverBytes = new TextEncoder().encode("Cover letter");
+
+		const putRecord = await vault.put("resume-idb", pdfBytes, { fileName: "Ada_Resume.pdf" });
+		expect(putRecord.mimeType).toBe("application/pdf");
+		expect(putRecord.sizeBytes).toBe(pdfBytes.byteLength);
+
+		await vault.put("cover-idb", coverBytes, {
+			fileName: "Ada_Cover.txt",
+			mimeType: "text/plain",
+		});
+
+		const fetched = await vault.get("resume-idb");
+		expect(fetched?.fileName).toBe("Ada_Resume.pdf");
+		expect(fetched?.mimeType).toBe("application/pdf");
+		expect(new Uint8Array(fetched?.data ?? new ArrayBuffer(0))).toEqual(pdfBytes);
+
+		const payload = await vault.getFilePayload("resume-idb");
+		expect(payload).not.toBeNull();
+		expect(payload?.fileName).toBe("Ada_Resume.pdf");
+		expect(payload?.mimeType).toBe("application/pdf");
+		expect(decodeBase64ChunksToBytes(payload?.base64Chunks ?? [])).toEqual(pdfBytes);
+
+		expect(await vault.get("missing-key")).toBeNull();
+		expect(await vault.getFilePayload("missing-key")).toBeNull();
+
+		await vault.delete("resume-idb");
+		expect(await vault.get("resume-idb")).toBeNull();
+		expect(await vault.get("cover-idb")).not.toBeNull();
+
+		await vault.clear();
+		expect(await vault.get("cover-idb")).toBeNull();
+		expect(closeCount).toBe(openCount);
+
+		const closesBeforeError = closeCount;
+		nextOperationError = new Error("Simulated IndexedDB failure");
+		await expect(vault.get("resume-idb")).rejects.toThrow("Simulated IndexedDB failure");
+		expect(closeCount).toBe(closesBeforeError + 1);
+		expect(closeCount).toBe(openCount);
 	});
 });
 

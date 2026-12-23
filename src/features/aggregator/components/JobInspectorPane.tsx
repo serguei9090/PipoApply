@@ -1,7 +1,7 @@
 import {
 	ArrowLeft,
 	Bookmark,
-	CheckCircle2,
+	CircleCheck,
 	ExternalLink,
 	EyeOff,
 	RotateCcw,
@@ -133,7 +133,7 @@ export function JobInspectorPane({
 									disabled={isApplied || isQueued}
 									leftIcon={
 										isApplied ? (
-											<CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+											<CircleCheck className="h-3.5 w-3.5" aria-hidden="true" />
 										) : (
 											<Send className="h-3.5 w-3.5" aria-hidden="true" />
 										)

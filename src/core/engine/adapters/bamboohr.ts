@@ -1,18 +1,12 @@
-import { formatAtsJobKey, parseAtsUrl } from "../../ats";
-import {
-	type DeepDomScanContext,
-	createDeepDomScanContext,
-	querySelectorInRoots,
-} from "../domUtils";
+import type { DeepDomScanContext } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
-	formatTenantName,
+	type ExtractPlatformMetadataOptions,
+	extractPlatformMetadata,
 	getDefaultCanonicalAliases,
 	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
-	slugifyCompany,
 } from "./adapterUtils";
-import { extractGenericMetadata } from "./generic";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const BAMBOOHR_FIELD_MAP: Record<string, CanonicalFieldKey> = {
@@ -50,6 +44,11 @@ const BAMBOOHR_DOM_SELECTOR = [
 	'[data-bi-id^="bamboo"]',
 ].join(", ");
 
+const BAMBOOHR_METADATA_OPTIONS: ExtractPlatformMetadataOptions = {
+	roleSelector: "h2.fab-Header__title, .BambooHR-ATS-JobTitle, h1, h2",
+	companySelector: ".fab-Header__companyName, .BambooHR-ATS-CompanyName",
+};
+
 export const bamboohrAdapter: AtsAdapter = {
 	platform: "bamboohr",
 
@@ -58,34 +57,7 @@ export const bamboohrAdapter: AtsAdapter = {
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
-		const ctx = scanContext ?? createDeepDomScanContext(doc);
-		const fallback = extractGenericMetadata(url, doc, ctx);
-		const parsed = parseAtsUrl(url);
-		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
-		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
-
-		const role =
-			querySelectorInRoots(
-				ctx.roots,
-				"h2.fab-Header__title, .BambooHR-ATS-JobTitle, h1, h2",
-			)?.textContent?.trim() || fallback.role;
-
-		const company =
-			querySelectorInRoots(
-				ctx.roots,
-				".fab-Header__companyName, .BambooHR-ATS-CompanyName",
-			)?.textContent?.trim() ||
-			(tenant ? formatTenantName(tenant) : "") ||
-			fallback.company;
-
-		return {
-			company,
-			role,
-			jobKey:
-				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
-				formatAtsJobKey("bamboohr", tenant || slugifyCompany(company), jobId),
-			jobDescription: fallback.jobDescription,
-		};
+		return extractPlatformMetadata(this.platform, BAMBOOHR_METADATA_OPTIONS, url, doc, scanContext);
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {

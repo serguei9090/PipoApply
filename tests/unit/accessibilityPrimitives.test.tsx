@@ -18,6 +18,7 @@ import { Switch } from "../../src/components/ui/Switch";
 import { Tab, TabList, TabPanel, Tabs } from "../../src/components/ui/Tabs";
 import { Textarea } from "../../src/components/ui/Textarea";
 import { Toast } from "../../src/components/ui/Toast";
+import { useNativeDialog } from "../../src/components/ui/useNativeDialog";
 import {
 	CandidateProfileSchema,
 	DetectedFieldSchema,
@@ -242,6 +243,116 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		} finally {
 			externalButton.remove();
 			happyWindow.HTMLDialogElement.prototype.close = origClose;
+		}
+	});
+
+	it("useNativeDialog falls back to open attribute when showModal/close are absent, honors shouldRestoreFocus, and uses fallbackFocusRef when opener disconnects", async () => {
+		const dialogProto = happyWindow.HTMLDialogElement.prototype as unknown as {
+			showModal?: (() => void) | undefined;
+			close?: (() => void) | undefined;
+		};
+		const origShowModal = dialogProto.showModal;
+		const origClose = dialogProto.close;
+		dialogProto.showModal = undefined;
+		dialogProto.close = undefined;
+
+		let restoreFocus = true;
+		let closeCount = 0;
+
+		function Harness() {
+			const [open, setOpen] = useState(false);
+			const [showOpener, setShowOpener] = useState(true);
+			const dialogRef = useRef<HTMLDialogElement>(null);
+			const fallbackRef = useRef<HTMLButtonElement>(null);
+
+			useNativeDialog({
+				dialogRef,
+				open,
+				onClose: () => {
+					closeCount += 1;
+					setOpen(false);
+				},
+				fallbackFocusRef: fallbackRef,
+				shouldRestoreFocus: () => restoreFocus,
+			});
+
+			return (
+				<div>
+					{showOpener ? (
+						<button type="button" id="hook-opener" onClick={() => setOpen(true)}>
+							Open Hook Dialog
+						</button>
+					) : null}
+					<button type="button" id="hook-fallback" ref={fallbackRef}>
+						Fallback Target
+					</button>
+					<button type="button" id="remove-opener" onClick={() => setShowOpener(false)}>
+						Remove Opener
+					</button>
+					{open ? (
+						<dialog ref={dialogRef} tabIndex={-1}>
+							<button type="button" id="hook-close" onClick={() => setOpen(false)}>
+								Close
+							</button>
+						</dialog>
+					) : null}
+				</div>
+			);
+		}
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<Harness />);
+			});
+
+			const opener = container.querySelector<HTMLButtonElement>("#hook-opener");
+			const fallback = container.querySelector<HTMLButtonElement>("#hook-fallback");
+			opener?.focus();
+
+			// Open via attribute fallback and intercept cancel event
+			await act(async () => {
+				opener?.click();
+			});
+			const dialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialog?.hasAttribute("open")).toBe(true);
+			expect(document.activeElement).toBe(dialog);
+
+			await act(async () => {
+				const cancelEvent = new Event("cancel", { cancelable: true });
+				dialog?.dispatchEvent(cancelEvent);
+				expect(cancelEvent.defaultPrevented).toBe(true);
+			});
+			expect(closeCount).toBe(1);
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(document.activeElement).toBe(opener);
+
+			// Skip focus restoration when shouldRestoreFocus returns false
+			restoreFocus = false;
+			await act(async () => {
+				opener?.click();
+			});
+			await act(async () => {
+				container.querySelector<HTMLButtonElement>("#hook-close")?.click();
+			});
+			expect(document.activeElement).not.toBe(opener);
+
+			// Restore to fallbackFocusRef when previousActive is disconnected
+			restoreFocus = true;
+			opener?.focus();
+			await act(async () => {
+				opener?.click();
+			});
+			await act(async () => {
+				container.querySelector<HTMLButtonElement>("#remove-opener")?.click();
+			});
+			await act(async () => {
+				container.querySelector<HTMLButtonElement>("#hook-close")?.click();
+			});
+			expect(document.activeElement).toBe(fallback);
+		} finally {
+			dialogProto.showModal = origShowModal;
+			dialogProto.close = origClose;
 		}
 	});
 
@@ -988,7 +1099,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(backBtn?.className).toContain("focus-visible:outline-2");
 	});
 
-	it("QuickCopyProfileTab announces copies via LiveStatus, uses --color-success token, and supports execCommand fallback", async () => {
+	it("QuickCopyProfileTab announces copies via LiveStatus, uses --color-success token, and handles clipboard failures", async () => {
 		const profile = CandidateProfileSchema.parse({
 			personal: {
 				firstName: "Ada",
@@ -998,22 +1109,19 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			},
 		});
 
-		const execCommandCalls: string[] = [];
-		const originalExecCommand = document.execCommand;
+		const copiedTexts: string[] = [];
+		let shouldReject = false;
+		let copyErrorCount = 0;
 		const originalClipboard = navigator.clipboard;
 		Object.defineProperty(navigator, "clipboard", {
 			configurable: true,
 			value: {
-				writeText: async () => {
-					throw new Error("Clipboard permission denied");
+				writeText: async (text: string) => {
+					if (shouldReject) {
+						throw new Error("Clipboard permission denied");
+					}
+					copiedTexts.push(text);
 				},
-			},
-		});
-		Object.defineProperty(document, "execCommand", {
-			configurable: true,
-			value: (cmd: string) => {
-				execCommandCalls.push(cmd);
-				return true;
 			},
 		});
 
@@ -1021,7 +1129,14 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			root = createRootFn(container);
 			await act(async () => {
 				root?.render(
-					<QuickCopyProfileTab profile={profile} activeVariant={null} onOpenDashboard={() => {}} />,
+					<QuickCopyProfileTab
+						profile={profile}
+						activeVariant={null}
+						onOpenDashboard={() => {}}
+						onCopyError={() => {
+							copyErrorCount += 1;
+						}}
+					/>,
 				);
 			});
 
@@ -1039,22 +1154,33 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 
 			await act(async () => {
 				copyBtn?.click();
+				await flushMicrotasks();
 			});
-			await flushMicrotasks();
 
-			expect(execCommandCalls).toEqual(["copy"]);
+			expect(copiedTexts).toEqual(["Ada Lovelace"]);
 			expect(statusRegion?.textContent).toBe("Copied Full Name.");
 			expect(document.activeElement).toBe(copyBtn);
 			expect(copyBtn?.innerHTML).toContain("text-ok");
 			expect(copyBtn?.innerHTML).not.toContain("text-success");
+			expect(copyErrorCount).toBe(0);
+
+			shouldReject = true;
+			const copyEmailBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Email"]',
+			);
+			expect(copyEmailBtn).not.toBeNull();
+
+			await act(async () => {
+				copyEmailBtn?.click();
+				await flushMicrotasks();
+			});
+
+			expect(statusRegion?.textContent).toBe("Could not copy Email.");
+			expect(copyErrorCount).toBe(1);
 		} finally {
 			Object.defineProperty(navigator, "clipboard", {
 				configurable: true,
 				value: originalClipboard,
-			});
-			Object.defineProperty(document, "execCommand", {
-				configurable: true,
-				value: originalExecCommand,
 			});
 		}
 	});

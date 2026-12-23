@@ -1,18 +1,12 @@
-import { formatAtsJobKey, parseAtsUrl } from "../../ats";
-import {
-	type DeepDomScanContext,
-	createDeepDomScanContext,
-	querySelectorInRoots,
-} from "../domUtils";
+import type { DeepDomScanContext } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
-	formatTenantName,
+	type ExtractPlatformMetadataOptions,
+	extractPlatformMetadata,
 	getDefaultCanonicalAliases,
 	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
-	slugifyCompany,
 } from "./adapterUtils";
-import { extractGenericMetadata } from "./generic";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const ICIMS_FIELD_MAP: Record<string, CanonicalFieldKey> = {
@@ -52,6 +46,12 @@ const ICIMS_DOM_SELECTOR = [
 
 const ICIMS_TENANT_PREFIX = /^(?:careers|jobs|apply|talent)[-_]?/i;
 
+const ICIMS_METADATA_OPTIONS: ExtractPlatformMetadataOptions = {
+	roleSelector: "h1.iCIMS_Header, .iCIMS_JobHeaderTag h1, h1",
+	companySelector: ".iCIMS_CompanyName, .iCIMS_Anchor_Company",
+	tenantStripPrefix: ICIMS_TENANT_PREFIX,
+};
+
 function normalizeIcimsCandidates(raw: string): string[] {
 	const token = raw
 		.trim()
@@ -70,34 +70,7 @@ export const icimsAdapter: AtsAdapter = {
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
-		const ctx = scanContext ?? createDeepDomScanContext(doc);
-		const fallback = extractGenericMetadata(url, doc, ctx);
-		const parsed = parseAtsUrl(url);
-		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
-		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
-
-		const role =
-			querySelectorInRoots(
-				ctx.roots,
-				"h1.iCIMS_Header, .iCIMS_JobHeaderTag h1, h1",
-			)?.textContent?.trim() || fallback.role;
-
-		const company =
-			querySelectorInRoots(
-				ctx.roots,
-				".iCIMS_CompanyName, .iCIMS_Anchor_Company",
-			)?.textContent?.trim() ||
-			(tenant ? formatTenantName(tenant, { stripPrefix: ICIMS_TENANT_PREFIX }) : "") ||
-			fallback.company;
-
-		return {
-			company,
-			role,
-			jobKey:
-				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
-				formatAtsJobKey("icims", tenant || slugifyCompany(company), jobId),
-			jobDescription: fallback.jobDescription,
-		};
+		return extractPlatformMetadata(this.platform, ICIMS_METADATA_OPTIONS, url, doc, scanContext);
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
