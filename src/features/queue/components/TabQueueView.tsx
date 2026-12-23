@@ -11,9 +11,18 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader, StatusPill } from "../../../components/common";
-import { Badge, type BadgeVariant, Button, Card, Textarea, Toast } from "../../../components/ui";
+import {
+	Badge,
+	type BadgeVariant,
+	Button,
+	Card,
+	Textarea,
+	Toast,
+	type ToastAction,
+	type ToastVariant,
+} from "../../../components/ui";
 import {
 	type QueueItem,
 	type QueueItemStatus,
@@ -21,6 +30,14 @@ import {
 	QueueStateSchema,
 } from "../../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../../core/storage";
+
+const QUEUE_STATUS_CONFIG: Record<QueueState["status"], { label: string; variant: BadgeVariant }> =
+	{
+		idle: { label: "Ready", variant: "neutral" },
+		running: { label: "Running", variant: "primary" },
+		paused: { label: "Paused", variant: "neutral" },
+		completed: { label: "Finished", variant: "success" },
+	};
 
 const QUEUE_BADGE_CONFIG: Partial<
 	Record<QueueItemStatus, { label: string; variant: BadgeVariant }>
@@ -31,6 +48,30 @@ const QUEUE_BADGE_CONFIG: Partial<
 	skipped: { label: "Skipped", variant: "neutral" },
 	failed: { label: "Error", variant: "danger" },
 };
+
+const DEFAULT_ROW_REASON_FALLBACK =
+	"Could not start autofill on this tab. Open the tab to review or retry.";
+
+const UNSAFE_ERROR_PATTERN =
+	/needs_user_check|Error:|TypeError:|ReferenceError:|SyntaxError:|RangeError:|DOMException|chrome-extension:\/\/|chrome:\/\/|Could not establish connection|Receiving end does not exist|Extension context invalidated|The message port closed|No tab with id|Cannot access|background worker|service worker|\bQUEUE_[A-Z_]+\b|\bFILL_FRAME\b|\bat\s+\S+\s+\(/i;
+
+type QueuePendingAction = "add" | "start" | "pause" | "resume" | "clear" | "restore" | null;
+type RowPendingAction = "retry" | "skip" | "mark_done" | "open" | "remove";
+
+interface RemovedQueueItemSnapshot {
+	url: string;
+	company?: string;
+	role?: string;
+	atsPlatform?: QueueItem["atsPlatform"];
+	label: string;
+}
+
+interface QueueToastState {
+	message: string;
+	variant: ToastVariant;
+	action?: ToastAction;
+	durationMs?: number;
+}
 
 function QueueStatusBadge({ status }: { status: QueueItemStatus }) {
 	if (status === "filled") return <StatusPill status="filled" />;
@@ -97,7 +138,7 @@ function formatAddUrlsSummary(
 		if (skippedParts.length > 0) {
 			return `No new jobs added. Skipped ${skippedParts.join(" and ")}.`;
 		}
-		return "All pasted URLs are already in the queue.";
+		return "All pasted job links are already in the queue.";
 	}
 	if (skippedParts.length > 0) {
 		return `Added ${addedCount} ${addedCount === 1 ? "job" : "jobs"}. Skipped ${skippedParts.join(" and ")}.`;
@@ -109,22 +150,28 @@ function sanitizeQueueError(rawError: unknown, fallback: string): string {
 	if (typeof rawError !== "string") return fallback;
 	const firstLine = rawError.split(/\r?\n/)[0]?.trim() ?? "";
 	if (!firstLine || firstLine.length > 160) return fallback;
-	if (/needs_user_check|Error:|TypeError:|ReferenceError:|chrome-extension:\/\//i.test(firstLine)) {
+	if (UNSAFE_ERROR_PATTERN.test(firstLine)) {
 		return fallback;
 	}
 	return firstLine;
 }
 
 function formatUrlLabel(item: QueueItem): string {
-	if (item.company && item.role) return `${item.company} — ${item.role}`;
-	if (item.role) return item.role;
-	if (item.company) return item.company;
+	const company = item.company?.trim();
+	const role = item.role?.trim();
+	if (company && role) return `${company} — ${role}`;
+	if (role) return role;
+	if (company) return company;
 	try {
 		const parsed = new URL(item.url);
 		return `${parsed.hostname}${parsed.pathname === "/" ? "" : parsed.pathname}`;
 	} catch {
 		return item.url;
 	}
+}
+
+function hasMetadataTitle(item: QueueItem): boolean {
+	return Boolean(item.company?.trim() || item.role?.trim());
 }
 
 async function sendQueueMessage(
@@ -165,22 +212,27 @@ export function TabQueueView() {
 	const [state, setState] = useState<QueueState>(() => QueueStateSchema.parse({}));
 	const [urlInput, setUrlInput] = useState("");
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
-	const [toast, setToast] = useState<{ message: string; variant: "success" | "warning" } | null>(
-		null,
-	);
+	const [pendingQueueAction, setPendingQueueAction] = useState<QueuePendingAction>(null);
+	const [busyItems, setBusyItems] = useState<Record<string, RowPendingAction>>({});
+	const [toast, setToast] = useState<QueueToastState | null>(null);
 	const [errorBanner, setErrorBanner] = useState<{
 		message: string;
 		retry: () => Promise<void>;
 	} | null>(null);
 
+	const isMountedRef = useRef(true);
+	const queueBusyRef = useRef(false);
+	const busyItemsRef = useRef<Set<string>>(new Set());
+
 	useEffect(() => {
+		isMountedRef.current = true;
 		let active = true;
 		const loadState = async () => {
 			try {
 				const fromBg = await sendQueueMessage(
 					"QUEUE_GET_STATE",
 					undefined,
-					"Could not load the tab queue from the background worker.",
+					"Could not load the tab queue from PipoApply.",
 				);
 				if (fromBg.ok && fromBg.state) {
 					if (active) setState(fromBg.state);
@@ -196,6 +248,7 @@ export function TabQueueView() {
 		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
 			return () => {
 				active = false;
+				isMountedRef.current = false;
 			};
 		}
 		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
@@ -214,9 +267,50 @@ export function TabQueueView() {
 		chrome.storage.onChanged.addListener(listener);
 		return () => {
 			active = false;
+			isMountedRef.current = false;
 			chrome.storage.onChanged.removeListener(listener);
 		};
 	}, []);
+
+	const runQueueAction = async (
+		action: Exclude<QueuePendingAction, null>,
+		work: () => Promise<void>,
+	) => {
+		if (queueBusyRef.current) return;
+		queueBusyRef.current = true;
+		setPendingQueueAction(action);
+		try {
+			await work();
+		} finally {
+			queueBusyRef.current = false;
+			if (isMountedRef.current) {
+				setPendingQueueAction(null);
+			}
+		}
+	};
+
+	const runItemAction = async (
+		itemId: string,
+		action: RowPendingAction,
+		work: () => Promise<void>,
+	) => {
+		if (busyItemsRef.current.has(itemId)) return;
+		busyItemsRef.current.add(itemId);
+		setBusyItems((prev) => ({ ...prev, [itemId]: action }));
+		try {
+			await work();
+		} finally {
+			busyItemsRef.current.delete(itemId);
+			if (isMountedRef.current) {
+				setBusyItems((prev) => {
+					if (!(itemId in prev)) return prev;
+					const next = { ...prev };
+					Reflect.deleteProperty(next, itemId);
+					return next;
+				});
+			}
+		}
+	};
 
 	const handleAddUrls = async () => {
 		const { urls, invalidCount, duplicateCount } = parseUrls(urlInput);
@@ -224,163 +318,224 @@ export function TabQueueView() {
 			setToast({
 				message:
 					invalidCount > 0
-						? `No valid http(s) URLs found. Skipped ${invalidCount} invalid ${invalidCount === 1 ? "line" : "lines"}.`
-						: "Paste at least one valid http(s) URL.",
+						? `No valid job links found. Skipped ${invalidCount} invalid ${invalidCount === 1 ? "line" : "lines"}.`
+						: "Paste at least one valid job link.",
 				variant: "warning",
 			});
 			return;
 		}
 
-		const result = await sendQueueMessage(
-			"QUEUE_ADD_URLS",
-			{ urls },
-			"Could not reach the background worker to add URLs to the queue.",
-		);
-		if (result.ok && result.state) {
-			const addedCount = Math.max(0, result.state.items.length - state.items.length);
-			const alreadyQueuedDuplicates = Math.max(0, urls.length - addedCount);
-			const totalDuplicates = duplicateCount + alreadyQueuedDuplicates;
-			setErrorBanner(null);
-			setState(result.state);
-			if (addedCount === 0) {
+		await runQueueAction("add", async () => {
+			const result = await sendQueueMessage(
+				"QUEUE_ADD_URLS",
+				{ urls },
+				"Could not reach PipoApply to add job links to the queue.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				const addedCount = Math.max(0, result.state.items.length - state.items.length);
+				const alreadyQueuedDuplicates = Math.max(0, urls.length - addedCount);
+				const totalDuplicates = duplicateCount + alreadyQueuedDuplicates;
+				setErrorBanner(null);
+				setState(result.state);
+				if (addedCount === 0) {
+					setToast({
+						message: formatAddUrlsSummary(0, invalidCount, totalDuplicates),
+						variant: "warning",
+					});
+					return;
+				}
+				setUrlInput("");
 				setToast({
-					message: formatAddUrlsSummary(0, invalidCount, totalDuplicates),
-					variant: "warning",
+					message: formatAddUrlsSummary(addedCount, invalidCount, totalDuplicates),
+					variant: "success",
 				});
 				return;
 			}
-			setUrlInput("");
-			setToast({
-				message: formatAddUrlsSummary(addedCount, invalidCount, totalDuplicates),
-				variant: "success",
-			});
-			return;
-		}
 
-		setErrorBanner({
-			message: result.error ?? "Could not reach the background worker to add URLs to the queue.",
-			retry: handleAddUrls,
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to add job links to the queue.",
+				retry: handleAddUrls,
+			});
 		});
 	};
 
 	const handleStart = async () => {
-		const result = await sendQueueMessage(
-			"QUEUE_START",
-			undefined,
-			"Could not reach the background worker to start the queue.",
-		);
-		if (result.ok && result.state) {
-			setErrorBanner(null);
-			setState(result.state);
-			return;
-		}
-		setErrorBanner({
-			message: result.error ?? "Could not reach the background worker to start the queue.",
-			retry: handleStart,
+		await runQueueAction("start", async () => {
+			const result = await sendQueueMessage(
+				"QUEUE_START",
+				undefined,
+				"Could not reach PipoApply to start the queue.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				setToast({ message: "Queue started.", variant: "success" });
+				return;
+			}
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to start the queue.",
+				retry: handleStart,
+			});
 		});
 	};
 
 	const handlePause = async () => {
-		const result = await sendQueueMessage(
-			"QUEUE_PAUSE",
-			undefined,
-			"Could not reach the background worker to pause the queue.",
-		);
-		if (result.ok && result.state) {
-			setErrorBanner(null);
-			setState(result.state);
-			return;
-		}
-		setErrorBanner({
-			message: result.error ?? "Could not reach the background worker to pause the queue.",
-			retry: handlePause,
+		await runQueueAction("pause", async () => {
+			const result = await sendQueueMessage(
+				"QUEUE_PAUSE",
+				undefined,
+				"Could not reach PipoApply to pause the queue.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				setToast({ message: "Queue paused.", variant: "success" });
+				return;
+			}
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to pause the queue.",
+				retry: handlePause,
+			});
 		});
 	};
 
 	const handleResume = async () => {
-		const result = await sendQueueMessage(
-			"QUEUE_RESUME",
-			undefined,
-			"Could not reach the background worker to resume the queue.",
-		);
-		if (result.ok && result.state) {
-			setErrorBanner(null);
-			setState(result.state);
-			return;
-		}
-		setErrorBanner({
-			message: result.error ?? "Could not reach the background worker to resume the queue.",
-			retry: handleResume,
+		await runQueueAction("resume", async () => {
+			const result = await sendQueueMessage(
+				"QUEUE_RESUME",
+				undefined,
+				"Could not reach PipoApply to resume the queue.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				setToast({ message: "Queue resumed.", variant: "success" });
+				return;
+			}
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to resume the queue.",
+				retry: handleResume,
+			});
 		});
 	};
 
 	const handleClear = async () => {
-		const result = await sendQueueMessage(
-			"QUEUE_CLEAR",
-			undefined,
-			"Could not reach the background worker to clear the queue.",
-		);
-		if (result.ok && result.state) {
-			setErrorBanner(null);
-			setState(result.state);
-			setToast({ message: "Queue cleared.", variant: "success" });
-			return;
-		}
-		setErrorBanner({
-			message: result.error ?? "Could not reach the background worker to clear the queue.",
-			retry: handleClear,
+		await runQueueAction("clear", async () => {
+			const result = await sendQueueMessage(
+				"QUEUE_CLEAR",
+				undefined,
+				"Could not reach PipoApply to clear the queue.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				setToast({ message: "Queue cleared.", variant: "success" });
+				return;
+			}
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to clear the queue.",
+				retry: handleClear,
+			});
 		});
 	};
 
-	const handleRetryItem = async (id: string) => {
-		const result = await sendQueueMessage(
-			"QUEUE_RETRY_ITEM",
-			{ itemId: id },
-			"Could not reach the background worker to retry this queue item.",
-		);
-		if (result.ok && result.state) {
-			setErrorBanner(null);
-			setState(result.state);
-			return;
-		}
-		setErrorBanner({
-			message: result.error ?? "Could not reach the background worker to retry this queue item.",
-			retry: () => handleRetryItem(id),
+	const handleUndoRemove = async (snapshot: RemovedQueueItemSnapshot) => {
+		await runQueueAction("restore", async () => {
+			const restorePayload: Record<string, unknown> = { url: snapshot.url };
+			if (snapshot.company) restorePayload.company = snapshot.company;
+			if (snapshot.role) restorePayload.role = snapshot.role;
+			if (snapshot.atsPlatform) restorePayload.atsPlatform = snapshot.atsPlatform;
+
+			const result = await sendQueueMessage(
+				"QUEUE_ADD_URLS",
+				{ urls: [restorePayload] },
+				"Could not reach PipoApply to restore this job to the queue.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				setToast({
+					message: `Restored ${snapshot.label} to queue.`,
+					variant: "success",
+				});
+				return;
+			}
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to restore this job to the queue.",
+				retry: () => handleUndoRemove(snapshot),
+			});
 		});
 	};
 
-	const handleSkipItem = async (id: string) => {
-		const result = await sendQueueMessage(
-			"QUEUE_SKIP_ITEM",
-			{ itemId: id },
-			"Could not reach the background worker to skip this queue item.",
-		);
-		if (result.ok && result.state) {
-			setErrorBanner(null);
-			setState(result.state);
-			return;
-		}
-		setErrorBanner({
-			message: result.error ?? "Could not reach the background worker to skip this queue item.",
-			retry: () => handleSkipItem(id),
+	const handleRetryItem = async (item: QueueItem) => {
+		const label = formatUrlLabel(item);
+		await runItemAction(item.id, "retry", async () => {
+			const result = await sendQueueMessage(
+				"QUEUE_RETRY_ITEM",
+				{ itemId: item.id },
+				"Could not reach PipoApply to retry this job.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				setToast({ message: `Retrying ${label}.`, variant: "success" });
+				return;
+			}
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to retry this job.",
+				retry: () => handleRetryItem(item),
+			});
 		});
 	};
 
-	const handleMarkSubmitted = async (id: string) => {
-		const result = await sendQueueMessage(
-			"QUEUE_MARK_SUBMITTED",
-			{ itemId: id },
-			"Could not reach the background worker to mark this queue item done.",
-		);
-		if (result.ok && result.state) {
-			setErrorBanner(null);
-			setState(result.state);
-			return;
-		}
-		setErrorBanner({
-			message:
-				result.error ?? "Could not reach the background worker to mark this queue item done.",
-			retry: () => handleMarkSubmitted(id),
+	const handleSkipItem = async (item: QueueItem) => {
+		const label = formatUrlLabel(item);
+		await runItemAction(item.id, "skip", async () => {
+			const result = await sendQueueMessage(
+				"QUEUE_SKIP_ITEM",
+				{ itemId: item.id },
+				"Could not reach PipoApply to skip this job.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				setToast({ message: `Skipped ${label}.`, variant: "success" });
+				return;
+			}
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to skip this job.",
+				retry: () => handleSkipItem(item),
+			});
+		});
+	};
+
+	const handleMarkSubmitted = async (item: QueueItem) => {
+		const label = formatUrlLabel(item);
+		await runItemAction(item.id, "mark_done", async () => {
+			const result = await sendQueueMessage(
+				"QUEUE_MARK_SUBMITTED",
+				{ itemId: item.id },
+				"Could not reach PipoApply to mark this job done.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				setToast({ message: `Marked ${label} as done.`, variant: "success" });
+				return;
+			}
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to mark this job done.",
+				retry: () => handleMarkSubmitted(item),
+			});
 		});
 	};
 
@@ -389,55 +544,92 @@ export function TabQueueView() {
 		await handleClear();
 	};
 
-	const handleRemoveItem = async (id: string) => {
-		const result = await sendQueueMessage(
-			"QUEUE_REMOVE_ITEM",
-			{ itemId: id },
-			"Could not reach the background worker to remove this queue item.",
-		);
-		if (result.ok && result.state) {
-			setErrorBanner(null);
-			setState(result.state);
-			return;
-		}
-		setErrorBanner({
-			message: result.error ?? "Could not reach the background worker to remove this queue item.",
-			retry: () => handleRemoveItem(id),
+	const handleRemoveItem = async (item: QueueItem) => {
+		const label = formatUrlLabel(item);
+		const snapshot: RemovedQueueItemSnapshot = {
+			url: item.url,
+			company: item.company?.trim() || undefined,
+			role: item.role?.trim() || undefined,
+			atsPlatform: item.atsPlatform,
+			label,
+		};
+		await runItemAction(item.id, "remove", async () => {
+			const result = await sendQueueMessage(
+				"QUEUE_REMOVE_ITEM",
+				{ itemId: item.id },
+				"Could not reach PipoApply to remove this job.",
+			);
+			if (!isMountedRef.current) return;
+			if (result.ok && result.state) {
+				setErrorBanner(null);
+				setState(result.state);
+				setToast({
+					message: `Removed ${label} from queue.`,
+					variant: "success",
+					durationMs: 6000,
+					action: {
+						label: "Undo",
+						onClick: () => {
+							void handleUndoRemove(snapshot);
+						},
+					},
+				});
+				return;
+			}
+			setErrorBanner({
+				message: result.error ?? "Could not reach PipoApply to remove this job.",
+				retry: () => handleRemoveItem(item),
+			});
 		});
 	};
 
 	const handleOpenTab = async (item: QueueItem) => {
+		const label = formatUrlLabel(item);
 		if (typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function") {
-			const result = await sendQueueMessage(
-				"QUEUE_OPEN_ITEM_TAB",
-				{ itemId: item.id },
-				"Could not reach the background worker to open this job tab.",
-			);
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach the background worker to open this job tab.",
-				retry: () => handleOpenTab(item),
+			await runItemAction(item.id, "open", async () => {
+				const result = await sendQueueMessage(
+					"QUEUE_OPEN_ITEM_TAB",
+					{ itemId: item.id },
+					"Could not reach PipoApply to open this job tab.",
+				);
+				if (!isMountedRef.current) return;
+				if (result.ok && result.state) {
+					setErrorBanner(null);
+					setState(result.state);
+					setToast({ message: `Opened ${label}.`, variant: "success" });
+					return;
+				}
+				setErrorBanner({
+					message: result.error ?? "Could not reach PipoApply to open this job tab.",
+					retry: () => handleOpenTab(item),
+				});
 			});
 			return;
 		}
 		window.open(item.url, "_blank", "noopener,noreferrer");
+		setToast({ message: `Opened ${label}.`, variant: "success" });
 	};
 
 	const pendingCount = state.items.filter((item) => item.status === "pending").length;
 	const hasItems = state.items.length > 0;
+	const isQueueBusy = pendingQueueAction !== null;
+	const statusBadgeConfig = QUEUE_STATUS_CONFIG[state.status];
 
 	return (
 		<div className="space-y-5">
 			<PageHeader
 				title="Tab Queue"
-				subtitle="Paste job application URLs to open and fill sequentially, pausing for your review."
+				subtitle="Paste job application links to open and fill one by one, pausing for your review."
 				actions={
-					<Badge variant={state.status === "running" ? "primary" : "neutral"}>
-						{state.status.toUpperCase()}
+					<Badge
+						variant={statusBadgeConfig.variant}
+						icon={
+							state.status === "running" ? (
+								<span className="h-2 w-2 rounded-full bg-current" aria-hidden="true" />
+							) : undefined
+						}
+					>
+						{statusBadgeConfig.label}
 					</Badge>
 				}
 			/>
@@ -474,13 +666,19 @@ export function TabQueueView() {
 			) : null}
 
 			{toast ? (
-				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+				<Toast
+					message={toast.message}
+					variant={toast.variant}
+					action={toast.action}
+					durationMs={toast.durationMs}
+					onDismiss={() => setToast(null)}
+				/>
 			) : null}
 
-			<Card header={<h2 className="text-sm font-semibold text-ink">Add Job URLs</h2>}>
+			<Card header={<h2 className="text-sm font-semibold text-ink">Add Job Links</h2>}>
 				<div className="space-y-3">
 					<Textarea
-						label="Job URLs (one per line)"
+						label="Job links (one per line)"
 						className="font-mono"
 						rows={4}
 						placeholder={
@@ -491,16 +689,17 @@ export function TabQueueView() {
 					/>
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<span className="text-xs text-ink-muted">
-							Invalid lines and duplicate URLs are skipped automatically.
+							Invalid lines and duplicate links are skipped automatically.
 						</span>
 						<Button
 							type="button"
 							variant="primary"
 							size="sm"
+							disabled={initialLoading || isQueueBusy}
 							leftIcon={<Plus className="h-3.5 w-3.5" />}
 							onClick={() => void handleAddUrls()}
 						>
-							Add to Queue
+							{pendingQueueAction === "add" ? "Adding..." : "Add to Queue"}
 						</Button>
 					</div>
 				</div>
@@ -520,44 +719,44 @@ export function TabQueueView() {
 									type="button"
 									variant="secondary"
 									size="sm"
-									disabled={initialLoading}
+									disabled={initialLoading || isQueueBusy}
 									leftIcon={<Pause className="h-3.5 w-3.5" />}
 									onClick={() => void handlePause()}
 								>
-									Pause
+									{pendingQueueAction === "pause" ? "Pausing..." : "Pause"}
 								</Button>
 							) : state.status === "paused" ? (
 								<Button
 									type="button"
 									variant="primary"
 									size="sm"
-									disabled={initialLoading}
+									disabled={initialLoading || isQueueBusy}
 									leftIcon={<RotateCw className="h-3.5 w-3.5" />}
 									onClick={() => void handleResume()}
 								>
-									Resume
+									{pendingQueueAction === "resume" ? "Resuming..." : "Resume"}
 								</Button>
 							) : (
 								<Button
 									type="button"
 									variant="primary"
 									size="sm"
-									disabled={initialLoading || pendingCount === 0}
+									disabled={initialLoading || isQueueBusy || pendingCount === 0}
 									leftIcon={<Play className="h-3.5 w-3.5" />}
 									onClick={() => void handleStart()}
 								>
-									Start
+									{pendingQueueAction === "start" ? "Starting..." : "Start"}
 								</Button>
 							)}
 							<Button
 								type="button"
 								variant="ghost"
 								size="sm"
-								disabled={initialLoading || !hasItems}
+								disabled={initialLoading || isQueueBusy || !hasItems}
 								leftIcon={<Trash2 className="h-3.5 w-3.5" />}
 								onClick={() => setConfirmClearOpen(true)}
 							>
-								Clear
+								{pendingQueueAction === "clear" ? "Clearing..." : "Clear"}
 							</Button>
 						</div>
 					</div>
@@ -594,7 +793,7 @@ export function TabQueueView() {
 					<EmptyState
 						icon={<ListChecks className="h-5 w-5" />}
 						title="No jobs queued yet"
-						description="Paste one or more ATS job URLs above to start a guided tab queue."
+						description="Paste one or more job application links above to start filling them one by one."
 					/>
 				) : (
 					<ul className="divide-y divide-border" aria-live="polite">
@@ -608,6 +807,13 @@ export function TabQueueView() {
 								item.status === "needs_user_check" ||
 								item.status === "failed" ||
 								item.status === "filled";
+							const label = formatUrlLabel(item);
+							const showSecondaryUrl = hasMetadataTitle(item);
+							const displayReason = item.reason
+								? sanitizeQueueError(item.reason, DEFAULT_ROW_REASON_FALLBACK)
+								: "";
+							const itemAction = busyItems[item.id];
+							const isItemBusy = Boolean(itemAction);
 							return (
 								<li
 									key={item.id}
@@ -615,13 +821,13 @@ export function TabQueueView() {
 								>
 									<div className="min-w-0 flex-1 space-y-0.5">
 										<div className="flex flex-wrap items-center gap-2">
-											<span className="truncate text-sm font-medium text-ink">
-												{formatUrlLabel(item)}
-											</span>
+											<span className="truncate text-sm font-medium text-ink">{label}</span>
 											<QueueStatusBadge status={item.status} />
 										</div>
-										<p className="truncate font-mono text-[11px] text-ink-muted">{item.url}</p>
-										{item.reason ? (
+										{showSecondaryUrl ? (
+											<p className="truncate font-mono text-[11px] text-ink-muted">{item.url}</p>
+										) : null}
+										{displayReason ? (
 											<p
 												className={
 													item.status === "failed"
@@ -629,20 +835,24 @@ export function TabQueueView() {
 														: "text-xs text-[var(--color-warning)]"
 												}
 											>
-												{item.reason}
+												{displayReason}
 											</p>
 										) : null}
 									</div>
-									<div className="flex shrink-0 flex-wrap items-center gap-1.5">
+									<div
+										aria-busy={isItemBusy || undefined}
+										className="flex shrink-0 flex-wrap items-center gap-1.5"
+									>
 										{showRetry ? (
 											<Button
 												type="button"
 												variant="secondary"
 												size="sm"
+												disabled={isItemBusy}
 												leftIcon={<RotateCw className="h-3.5 w-3.5" />}
-												onClick={() => void handleRetryItem(item.id)}
+												onClick={() => void handleRetryItem(item)}
 											>
-												Retry
+												{itemAction === "retry" ? "Retrying..." : "Retry"}
 											</Button>
 										) : null}
 										{showSkip ? (
@@ -650,10 +860,11 @@ export function TabQueueView() {
 												type="button"
 												variant="secondary"
 												size="sm"
+												disabled={isItemBusy}
 												leftIcon={<SkipForward className="h-3.5 w-3.5" />}
-												onClick={() => void handleSkipItem(item.id)}
+												onClick={() => void handleSkipItem(item)}
 											>
-												Skip
+												{itemAction === "skip" ? "Skipping..." : "Skip"}
 											</Button>
 										) : null}
 										{showMarkDone ? (
@@ -661,27 +872,30 @@ export function TabQueueView() {
 												type="button"
 												variant="secondary"
 												size="sm"
+												disabled={isItemBusy}
 												leftIcon={<Check className="h-3.5 w-3.5" />}
-												onClick={() => void handleMarkSubmitted(item.id)}
+												onClick={() => void handleMarkSubmitted(item)}
 											>
-												Mark Done
+												{itemAction === "mark_done" ? "Marking..." : "Mark Done"}
 											</Button>
 										) : null}
 										<Button
 											type="button"
 											variant="secondary"
 											size="sm"
+											disabled={isItemBusy}
 											leftIcon={<ExternalLink className="h-3.5 w-3.5" />}
 											onClick={() => void handleOpenTab(item)}
 										>
-											Open Tab
+											{itemAction === "open" ? "Opening..." : "Open Tab"}
 										</Button>
 										<Button
 											type="button"
 											variant="ghost"
 											size="sm"
-											aria-label={`Remove ${formatUrlLabel(item)} from queue`}
-											onClick={() => void handleRemoveItem(item.id)}
+											disabled={isItemBusy}
+											aria-label={`Remove ${label} from queue`}
+											onClick={() => void handleRemoveItem(item)}
 										>
 											<X className="h-3.5 w-3.5" />
 										</Button>

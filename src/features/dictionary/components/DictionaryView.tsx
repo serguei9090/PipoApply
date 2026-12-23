@@ -1,4 +1,4 @@
-import { AlertTriangle, BookOpen, Plus, Search } from "lucide-react";
+import { BookOpen, Plus, Search, TriangleAlert } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import {
@@ -238,7 +238,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 							className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-[var(--color-warning)]"
 						>
 							<div className="flex min-w-0 flex-1 items-start gap-2">
-								<AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+								<TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
 								<span className="min-w-0 break-words leading-relaxed">
 									An entry for &ldquo;{normalizedNewLabel}&rdquo; ({getFieldKindLabel(newType)})
 									already exists. Current answer:{" "}

@@ -18,6 +18,7 @@ Provides the Master Candidate Profile editor covering personal information, work
 ## Invariants
 - Editing `firstName` or `lastName` in `ProfileForm` automatically recomputes `personal.fullName`.
 - Editing `Compensation Expectations` keeps `applicationDefaults.salaryExpectation` and `workAuthorization.salaryExpectation` synchronized.
+- `ProfileForm` derives US work-authorization field requirements from `isNonUsCountry(draft.personal.country)`: `authorizedInUS` and `requiresSponsorship` are required for US or empty `country` values and optional for non-US countries, where the card displays a header note, a skip info banner, and updated helper text.
 - Toggling `current` on an `ExperienceEntry` sets `endDate` to `"Present"` when enabled (and clears `"Present"` when disabled) and disables the End Date input while active.
 - Blurring the highlights textarea in `ExperienceList` runs `normalizeBullets` and updates the entry when trimming/dropping empty lines changes the bullet list.
 - `ProfileForm` renders the "Import from Resume" banner only when `profile.variants.length === 0`, and routes LinkedIn `.pdf`/`.zip` imports through `ProfileDiffView` before overwriting profile fields (showing an info toast when no new fields are detected).

@@ -1,4 +1,4 @@
-import { Bookmark, CheckCircle2, ExternalLink, RotateCcw, Send, X } from "lucide-react";
+import { Bookmark, CircleCheck, ExternalLink, RotateCcw, Send, X } from "lucide-react";
 import { getMatchBadgeVariant } from "../../../components/common";
 import { Badge, Button, Card } from "../../../components/ui";
 import type { DiscoveredJob } from "../../../core/schema";
@@ -94,7 +94,7 @@ export function JobInspectorPane({
 								disabled={isApplied || isQueued}
 								leftIcon={
 									isApplied ? (
-										<CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+										<CircleCheck className="h-3.5 w-3.5" aria-hidden="true" />
 									) : (
 										<Send className="h-3.5 w-3.5" aria-hidden="true" />
 									)

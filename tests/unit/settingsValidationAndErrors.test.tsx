@@ -432,6 +432,126 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			// Toggle should revert back to unchecked on failure
 			expect(switches[0]?.getAttribute("aria-checked")).toBe("false");
 		});
+
+		it("shows warning toasts and keeps toggles off when host permissions are declined", async () => {
+			const requestedOrigins: string[][] = [];
+			(globalThis as Record<string, unknown>).chrome = {
+				permissions: {
+					request: async (details: { origins?: string[] }) => {
+						requestedOrigins.push(details.origins ?? []);
+						return false;
+					},
+				},
+			};
+			const writes: AggregatorConfig[] = [];
+			localStore.getAggregatorConfig = async () => structuredClone(DEFAULT_AGGREGATOR_CONFIG);
+			localStore.setAggregatorConfig = async (next: AggregatorConfig) => {
+				writes.push(structuredClone(next));
+			};
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<AggregatorKeysPanel />);
+			});
+			await flushMicrotasks();
+
+			const switches = Array.from(
+				container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+			);
+			expect(switches.length).toBe(2);
+
+			await act(async () => {
+				switches[0]?.click();
+			});
+			await flushMicrotasks();
+			expect(container.textContent ?? "").toContain(
+				"Host permission for api.adzuna.com was declined.",
+			);
+			expect(switches[0]?.getAttribute("aria-checked")).toBe("false");
+
+			await act(async () => {
+				switches[1]?.click();
+			});
+			await flushMicrotasks();
+			expect(container.textContent ?? "").toContain(
+				"Host permission for jsearch.p.rapidapi.com was declined.",
+			);
+			expect(switches[1]?.getAttribute("aria-checked")).toBe("false");
+			expect(requestedOrigins).toEqual([
+				["https://api.adzuna.com/*"],
+				["https://jsearch.p.rapidapi.com/*"],
+			]);
+			expect(writes.length).toBe(0);
+		});
+
+		it("preserves invalid country in local draft on blur while falling back to us on persistence and unmount flush", async () => {
+			const savedConfigs: AggregatorConfig[] = [];
+			localStore.getAggregatorConfig = async () => ({
+				...structuredClone(DEFAULT_AGGREGATOR_CONFIG),
+				apiKeys: {
+					...DEFAULT_AGGREGATOR_CONFIG.apiKeys,
+					adzunaEnabled: true,
+					adzunaAppId: "  id-1  ",
+					adzunaAppKey: "  key-1  ",
+					adzunaCountry: "zz",
+				},
+			});
+			localStore.setAggregatorConfig = async (next: AggregatorConfig) => {
+				savedConfigs.push(structuredClone(next));
+			};
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<AggregatorKeysPanel />);
+			});
+			await flushMicrotasks();
+
+			const inputs = Array.from(container.querySelectorAll<HTMLInputElement>("input"));
+			const countrySelect = container.querySelector<HTMLSelectElement>("select");
+			expect(inputs.length).toBe(2);
+			expect(countrySelect?.value).toBe("zz");
+			expect(countrySelect?.options[0]?.textContent).toBe("zz (invalid)");
+			expect(countrySelect?.options[0]?.disabled).toBe(true);
+			expect(container.textContent ?? "").toContain("Valid country required");
+
+			// Blur without pending edit normalizes trimmed credentials in draft but keeps invalid country visible
+			await act(async () => {
+				inputs[0]?.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+			});
+			await flushMicrotasks();
+			expect(inputs[0]?.value).toBe("id-1");
+			expect(inputs[1]?.value).toBe("key-1");
+			expect(countrySelect?.value).toBe("zz");
+			expect(savedConfigs.length).toBe(0);
+
+			// Blur with pending edit keeps invalid country in local state while persisting fallback "us"
+			await act(async () => {
+				if (inputs[0]) {
+					setInputValue(happyWindow, inputs[0], "  id-2  ");
+					inputs[0].dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+				}
+			});
+			await flushMicrotasks();
+			expect(inputs[0]?.value).toBe("id-2");
+			expect(countrySelect?.value).toBe("zz");
+			expect(savedConfigs.length).toBe(1);
+			expect(savedConfigs[0]?.apiKeys.adzunaAppId).toBe("id-2");
+			expect(savedConfigs[0]?.apiKeys.adzunaAppKey).toBe("key-1");
+			expect(savedConfigs[0]?.apiKeys.adzunaCountry).toBe("us");
+
+			// Unmount flush with pending edit also falls back invalid country to "us"
+			await act(async () => {
+				if (inputs[0]) setInputValue(happyWindow, inputs[0], "  id-3  ");
+			});
+			await act(async () => {
+				root?.unmount();
+			});
+			root = null;
+			await flushMicrotasks();
+			expect(savedConfigs.length).toBe(2);
+			expect(savedConfigs[1]?.apiKeys.adzunaAppId).toBe("id-3");
+			expect(savedConfigs[1]?.apiKeys.adzunaCountry).toBe("us");
+		});
 	});
 
 	describe("AiProvidersView", () => {

@@ -3,6 +3,7 @@ import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import {
+	AggregatorConfigSchema,
 	type CandidateProfile,
 	CandidateProfileSchema,
 	DictionaryStoreSchema,
@@ -42,7 +43,71 @@ function selectFileOnInput(input: HTMLInputElement, file: File) {
 	input.dispatchEvent(new window.Event("change", { bubbles: true }));
 }
 
-function buildValidBackupJson(firstName: string, email: string): string {
+function buildValidBackupJson(
+	firstName: string,
+	email: string,
+	options?: {
+		includeAggregatorConfig?: boolean;
+		variantCount?: number;
+		blobCount?: number;
+		dictionaryCount?: number;
+		historyCount?: number;
+	},
+): string {
+	const variantCount = options?.variantCount ?? 2;
+	const blobCount = options?.blobCount ?? 1;
+	const dictionaryCount = options?.dictionaryCount ?? 3;
+	const historyCount = options?.historyCount ?? 4;
+
+	const variants = Array.from({ length: variantCount }, (_, idx) => ({
+		id: `v-${idx + 1}`,
+		name: `Resume ${idx + 1}`,
+		fileName: `resume-${idx + 1}.pdf`,
+		blobKey: idx < blobCount ? `blob-${idx + 1}` : null,
+		coverLetterBlobKey: null,
+		coverLetterFileName: "",
+		extractedText: "",
+		createdAt: "2026-12-10T00:00:00.000Z",
+		updatedAt: "2026-12-10T00:00:00.000Z",
+	}));
+
+	const blobs: Record<
+		string,
+		{ fileName: string; mimeType: string; base64Chunks: string[]; updatedAt: string }
+	> = {};
+	for (let i = 0; i < blobCount; i += 1) {
+		blobs[`blob-${i + 1}`] = {
+			fileName: `resume-${i + 1}.pdf`,
+			mimeType: "application/pdf",
+			base64Chunks: ["JVBERi0xLjQK"],
+			updatedAt: "2026-12-10T00:00:00.000Z",
+		};
+	}
+
+	const dictionaryEntries = Array.from({ length: dictionaryCount }, (_, idx) => ({
+		id: `dict-${idx + 1}`,
+		normalizedLabel: `question ${idx + 1}`,
+		keywords: [`question${idx + 1}`],
+		answerValue: `Answer ${idx + 1}`,
+		fieldType: "text" as const,
+		usageCount: 1,
+		createdAt: "2026-12-10T00:00:00.000Z",
+		updatedAt: "2026-12-10T00:00:00.000Z",
+	}));
+
+	const historyEntries = Array.from({ length: historyCount }, (_, idx) => ({
+		id: `hist-${idx + 1}`,
+		canonicalUrl: `https://example.com/jobs/${idx + 1}`,
+		rawUrl: `https://example.com/jobs/${idx + 1}`,
+		company: `Company ${idx + 1}`,
+		role: `Engineer ${idx + 1}`,
+		atsPlatform: "greenhouse" as const,
+		status: "submitted" as const,
+		createdAt: "2026-12-10T00:00:00.000Z",
+		updatedAt: "2026-12-10T00:00:00.000Z",
+		notes: "",
+	}));
+
 	return JSON.stringify({
 		schemaVersion: SCHEMA_VERSION,
 		exportedAt: "2026-12-10T00:00:00.000Z",
@@ -53,14 +118,18 @@ function buildValidBackupJson(firstName: string, email: string): string {
 				fullName: `${firstName} Restored`,
 				email,
 			},
+			variants,
 		}),
-		dictionary: DictionaryStoreSchema.parse({}),
-		history: HistoryStoreSchema.parse({}),
+		dictionary: DictionaryStoreSchema.parse({ entries: dictionaryEntries }),
+		history: HistoryStoreSchema.parse({ entries: historyEntries }),
 		settings: ExtensionSettingsSchema.parse({
 			theme: "dark",
 			apiKeys: { gemini: "should-be-stripped" },
 		}),
-		blobs: {},
+		...(options?.includeAggregatorConfig !== false
+			? { aggregatorConfig: AggregatorConfigSchema.parse({}) }
+			: {}),
+		blobs,
 	});
 }
 
@@ -93,6 +162,8 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 		setHistory: localStore.setHistory,
 		getSettings: localStore.getSettings,
 		setSettings: localStore.setSettings,
+		getAggregatorConfig: localStore.getAggregatorConfig,
+		setAggregatorConfig: localStore.setAggregatorConfig,
 	};
 
 	const originalBlobVault = {
@@ -139,6 +210,8 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 		localStore.setHistory = originalLocalStore.setHistory;
 		localStore.getSettings = originalLocalStore.getSettings;
 		localStore.setSettings = originalLocalStore.setSettings;
+		localStore.getAggregatorConfig = originalLocalStore.getAggregatorConfig;
+		localStore.setAggregatorConfig = originalLocalStore.setAggregatorConfig;
 
 		blobVault.put = originalBlobVault.put;
 		blobVault.get = originalBlobVault.get;
@@ -204,6 +277,7 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 
 			const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
 			expect(fileInput).not.toBeNull();
+			expect(container.textContent).toContain("Job Discovery settings");
 
 			const validFile = new File(
 				[buildValidBackupJson("Ada", "ada@example.com")],
@@ -216,17 +290,30 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			});
 			await flushMicrotasks();
 
-			// Dialog should open with file name, categories, and API key note; no writes yet
+			// Dialog should open with file name, preview metadata, item counts, Job Discovery scope, and API key note; no writes yet
 			const dialog = container.querySelector("dialog");
 			expect(dialog).not.toBeNull();
 			expect(dialog?.textContent).toContain("Replace Local Data?");
 			expect(dialog?.textContent).toContain("pipoapply-backup-2026-12-10.json");
+			expect(dialog?.textContent).toContain("Exported:");
+			expect(dialog?.textContent).toContain("2026");
+			expect(dialog?.textContent).toContain("Profile:");
+			expect(dialog?.textContent).toContain("Ada Restored (ada@example.com)");
+			expect(dialog?.textContent).toContain("Contents:");
+			expect(dialog?.textContent).toContain("2 Resume variants");
+			expect(dialog?.textContent).toContain("1 Attached file");
+			expect(dialog?.textContent).toContain("3 Q&A Dictionary entries");
+			expect(dialog?.textContent).toContain("4 Applications");
+			expect(dialog?.textContent).toContain("Job Discovery settings included");
 			expect(dialog?.textContent).toContain("Master Profile");
 			expect(dialog?.textContent).toContain("Resume Vault files");
 			expect(dialog?.textContent).toContain("Q&A Dictionary");
 			expect(dialog?.textContent).toContain("Application History");
+			expect(dialog?.textContent).toContain("Job Discovery settings");
 			expect(dialog?.textContent).toContain("non-secret Settings");
-			expect(dialog?.textContent).toContain("API keys will not be changed");
+			expect(dialog?.textContent).toContain(
+				"Local AI and Job Discovery API keys will not be changed",
+			);
 			expect(profileWrites).toBe(0);
 			expect(dictionaryWrites).toBe(0);
 			expect(historyWrites).toBe(0);
@@ -293,6 +380,115 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			expect(container.querySelector("dialog")).toBeNull();
 			expect(writes).toBe(0);
 			expect(container.textContent).toContain("This file could not be read as a PipoApply backup.");
+		});
+
+		it("displays Exporting..., Validating..., and Importing... busy states with spinners while disabling both backup buttons", async () => {
+			let resolveExportProfile: ((profile: CandidateProfile) => void) | null = null;
+			let resolveFileText: ((text: string) => void) | null = null;
+			let resolveImportProfile: (() => void) | null = null;
+
+			const originalCreateObjectURL = URL.createObjectURL;
+			const originalRevokeObjectURL = URL.revokeObjectURL;
+			URL.createObjectURL = (() => "blob:backup-busy-test") as typeof URL.createObjectURL;
+			URL.revokeObjectURL = () => {};
+
+			try {
+				root = createRootFn(container);
+				await act(async () => {
+					root?.render(<JsonBackupPanel onImported={async () => {}} />);
+				});
+
+				// 1. Export busy state
+				localStore.getProfile = () =>
+					new Promise<CandidateProfile>((resolve) => {
+						resolveExportProfile = resolve;
+					});
+
+				await act(async () => {
+					findButtonByText(container, "Export JSON").click();
+				});
+
+				const exportingBtn = findButtonByText(container, "Exporting...");
+				const idleImportBtn = findButtonByText(container, "Import JSON");
+				expect(exportingBtn.disabled).toBe(true);
+				expect(exportingBtn.querySelector(".animate-spin")).not.toBeNull();
+				expect(idleImportBtn.disabled).toBe(true);
+
+				await act(async () => {
+					resolveExportProfile?.(CandidateProfileSchema.parse({}));
+				});
+				await flushMicrotasks();
+
+				expect(findButtonByText(container, "Export JSON").disabled).toBe(false);
+				expect(findButtonByText(container, "Import JSON").disabled).toBe(false);
+
+				// 2. Validating busy state
+				const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+				const backupText = buildValidBackupJson("Grace", "grace@example.com", {
+					includeAggregatorConfig: false,
+					variantCount: 1,
+					blobCount: 0,
+					dictionaryCount: 1,
+					historyCount: 1,
+				});
+				const slowFile = {
+					name: "slow-backup.json",
+					text: () =>
+						new Promise<string>((resolve) => {
+							resolveFileText = resolve;
+						}),
+				} as unknown as File;
+
+				await act(async () => {
+					if (fileInput) selectFileOnInput(fileInput, slowFile);
+				});
+
+				const validatingBtn = findButtonByText(container, "Validating...");
+				const disabledExportBtn = findButtonByText(container, "Export JSON");
+				expect(validatingBtn.disabled).toBe(true);
+				expect(validatingBtn.querySelector(".animate-spin")).not.toBeNull();
+				expect(disabledExportBtn.disabled).toBe(true);
+
+				await act(async () => {
+					resolveFileText?.(backupText);
+				});
+				await flushMicrotasks();
+
+				const dialog = container.querySelector("dialog");
+				expect(dialog).not.toBeNull();
+				expect(dialog?.textContent).toContain("Job Discovery settings not included");
+				expect(dialog?.textContent).toContain("1 Resume variant");
+				expect(dialog?.textContent).toContain("0 Attached files");
+				expect(dialog?.textContent).toContain("1 Q&A Dictionary entry");
+				expect(dialog?.textContent).toContain("1 Application");
+
+				// 3. Importing busy state
+				localStore.setProfile = () =>
+					new Promise<void>((resolve) => {
+						resolveImportProfile = resolve;
+					});
+
+				await act(async () => {
+					findButtonByText(dialog as HTMLElement, "Replace Local Data").click();
+				});
+
+				const importingBtn = findButtonByText(container, "Importing...");
+				const exportBtnDuringImport = findButtonByText(container, "Export JSON");
+				expect(importingBtn.disabled).toBe(true);
+				expect(importingBtn.querySelector(".animate-spin")).not.toBeNull();
+				expect(exportBtnDuringImport.disabled).toBe(true);
+
+				await act(async () => {
+					resolveImportProfile?.();
+				});
+				await flushMicrotasks();
+
+				expect(findButtonByText(container, "Export JSON").disabled).toBe(false);
+				expect(findButtonByText(container, "Import JSON").disabled).toBe(false);
+			} finally {
+				URL.createObjectURL = originalCreateObjectURL;
+				URL.revokeObjectURL = originalRevokeObjectURL;
+			}
 		});
 	});
 
@@ -588,6 +784,74 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 
 			expect(sentMessages.some((m) => m.type === "QUEUE_CLEAR")).toBe(true);
 			expect(container.textContent).toContain("Queue cleared.");
+		});
+
+		it("removes a single item immediately without ConfirmDialog and restores it via the Undo toast", async () => {
+			let currentState = makeQueueState(2);
+			const sentMessages: Array<Record<string, unknown>> = [];
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					sendMessage: async (msg: Record<string, unknown>) => {
+						sentMessages.push(msg);
+						if (msg.type === "QUEUE_GET_STATE") {
+							return { ok: true, state: currentState };
+						}
+						if (msg.type === "QUEUE_REMOVE_ITEM") {
+							currentState = {
+								...currentState,
+								items: currentState.items.filter((item) => item.id !== msg.itemId),
+							};
+							return { ok: true, state: currentState };
+						}
+						if (msg.type === "QUEUE_ADD_URLS") {
+							const restored = makeQueueState(1).items[0];
+							if (restored) {
+								currentState = {
+									...currentState,
+									items: [...currentState.items, restored],
+								};
+							}
+							return { ok: true, state: currentState };
+						}
+						return { ok: false };
+					},
+				},
+				storage: {
+					onChanged: {
+						addListener: () => {},
+						removeListener: () => {},
+					},
+				},
+			};
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<TabQueueView />);
+			});
+			await flushMicrotasks();
+
+			const removeBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Remove Acme 1 — Engineer 1 from queue"]',
+			);
+			expect(removeBtn).not.toBeNull();
+
+			await act(async () => {
+				removeBtn?.click();
+			});
+			await flushMicrotasks();
+
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(container.textContent).toContain("Removed Acme 1 — Engineer 1 from queue.");
+
+			await act(async () => {
+				findButtonByText(container, "Undo").click();
+			});
+			await flushMicrotasks();
+
+			expect(sentMessages.some((m) => m.type === "QUEUE_ADD_URLS")).toBe(true);
+			expect(container.textContent).toContain("Restored Acme 1 — Engineer 1 to queue.");
+			expect(container.textContent).toContain("Queue (2 items)");
 		});
 	});
 });

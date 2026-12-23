@@ -1,5 +1,13 @@
-import { ChevronDown, ChevronRight, Download, TriangleAlert, X } from "lucide-react";
+import {
+	ChevronDown,
+	ChevronRight,
+	Download,
+	LoaderCircle,
+	Trash2,
+	TriangleAlert,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
+import { ConfirmDialog } from "../../../components/common";
 import { Badge, Button, Card } from "../../../components/ui";
 import { type QuarantineSnapshot, type StorageKey, localStore } from "../../../core/storage";
 import { triggerBlobDownload } from "../../../core/ui";
@@ -79,68 +87,146 @@ function TechnicalDetailsDisclosure({
 	);
 }
 
+type RowBusyAction = "download" | "remove";
+
 interface UseQuarantineRecoveryActionsOptions {
+	quarantines: QuarantineSnapshot[];
 	onQuarantinesChanged: () => Promise<void>;
 	onStatusMessage?: (message: string) => void;
-	dismissErrorFallback: string;
+	removeErrorFallback: string;
 }
 
 function useQuarantineRecoveryActions({
+	quarantines,
 	onQuarantinesChanged,
 	onStatusMessage,
-	dismissErrorFallback,
+	removeErrorFallback,
 }: UseQuarantineRecoveryActionsOptions) {
-	const [busyKey, setBusyKey] = useState<StorageKey | null>(null);
+	const [busyAction, setBusyAction] = useState<{
+		key: StorageKey;
+		action: RowBusyAction;
+	} | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
+	const [downloadedKeys, setDownloadedKeys] = useState<Record<string, boolean>>({});
+	const [pendingRemovalKey, setPendingRemovalKey] = useState<StorageKey | null>(null);
+
+	const pendingRemovalSnapshot =
+		pendingRemovalKey !== null
+			? (quarantines.find((snapshot) => snapshot.key === pendingRemovalKey) ?? null)
+			: null;
 
 	const toggleDetails = (key: StorageKey) => {
 		setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
 	};
 
 	const handleExport = async (key: StorageKey) => {
-		setBusyKey(key);
+		if (busyAction !== null) return;
+		setBusyAction({ key, action: "download" });
 		setError(null);
 		try {
 			const exported = await downloadQuarantineBackup(key);
 			if (exported) {
+				setDownloadedKeys((prev) => ({ ...prev, [key]: true }));
 				const note = key === "settings" ? " (API keys stripped)" : "";
 				onStatusMessage?.(`Downloaded ${STORAGE_KEY_LABELS[key]} backup copy${note}.`);
 			}
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to download backup copy.");
 		} finally {
-			setBusyKey(null);
+			setBusyAction(null);
 		}
 	};
 
-	const handleDismiss = async (key: StorageKey) => {
-		setBusyKey(key);
+	const requestRemoval = (key: StorageKey) => {
+		if (busyAction !== null) return;
+		setError(null);
+		setPendingRemovalKey(key);
+	};
+
+	const cancelRemoval = () => {
+		setPendingRemovalKey(null);
+	};
+
+	const confirmRemoval = async () => {
+		if (!pendingRemovalSnapshot || busyAction !== null) return;
+		const key = pendingRemovalSnapshot.key;
+		setPendingRemovalKey(null);
+		setBusyAction({ key, action: "remove" });
 		setError(null);
 		try {
 			await localStore.dismissQuarantine(key);
 			await onQuarantinesChanged();
-			onStatusMessage?.(`Dismissed ${STORAGE_KEY_LABELS[key]} backup copy.`);
+			onStatusMessage?.(`Removed ${STORAGE_KEY_LABELS[key]} backup copy.`);
 		} catch (err) {
-			setError(err instanceof Error ? err.message : dismissErrorFallback);
+			setError(err instanceof Error ? err.message : removeErrorFallback);
 		} finally {
-			setBusyKey(null);
+			setBusyAction(null);
 		}
 	};
 
 	return {
-		busyKey,
+		busyAction,
 		error,
 		expandedKeys,
+		downloadedKeys,
+		pendingRemovalSnapshot,
 		toggleDetails,
 		handleExport,
-		handleDismiss,
+		requestRemoval,
+		cancelRemoval,
+		confirmRemoval,
 	};
+}
+
+function QuarantineRemoveConfirmDialog({
+	snapshot,
+	downloadedInSession,
+	onConfirm,
+	onCancel,
+}: {
+	snapshot: QuarantineSnapshot | null;
+	downloadedInSession: boolean;
+	onConfirm: () => void;
+	onCancel: () => void;
+}) {
+	const label = snapshot ? STORAGE_KEY_LABELS[snapshot.key] : "";
+
+	return (
+		<ConfirmDialog
+			open={snapshot !== null}
+			title={snapshot ? `Remove ${label} Backup?` : "Remove Backup?"}
+			message={
+				snapshot ? (
+					<div className="space-y-2.5">
+						<p className="text-sm text-ink-secondary">
+							Removing this backup copy permanently deletes the saved{" "}
+							<strong className="font-semibold text-ink">{label}</strong> recovery snapshot from
+							local storage. This action cannot be undone.
+						</p>
+						{downloadedInSession ? (
+							<p className="rounded-[var(--radius-sm)] border border-border bg-subtle/60 px-3 py-2 text-xs text-ink-secondary">
+								You downloaded a copy of this backup in this session.
+							</p>
+						) : (
+							<p className="rounded-[var(--radius-sm)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-ink">
+								You have not downloaded a copy of this backup in this session. Download a backup
+								copy first if you may need to inspect the original data.
+							</p>
+						)}
+					</div>
+				) : null
+			}
+			confirmLabel="Remove Backup"
+			onConfirm={onConfirm}
+			onCancel={onCancel}
+		/>
+	);
 }
 
 interface QuarantineSnapshotRowProps {
 	snapshot: QuarantineSnapshot;
-	isBusy: boolean;
+	rowBusyAction: RowBusyAction | null;
 	isExpanded: boolean;
 	containerClassName: string;
 	contentClassName: string;
@@ -148,12 +234,12 @@ interface QuarantineSnapshotRowProps {
 	bodyText?: string;
 	onToggleDetails: () => void;
 	onExport: () => void;
-	onDismiss: () => void;
+	onRequestRemove: () => void;
 }
 
 function QuarantineSnapshotRow({
 	snapshot,
-	isBusy,
+	rowBusyAction,
 	isExpanded,
 	containerClassName,
 	contentClassName,
@@ -161,9 +247,12 @@ function QuarantineSnapshotRow({
 	bodyText,
 	onToggleDetails,
 	onExport,
-	onDismiss,
+	onRequestRemove,
 }: QuarantineSnapshotRowProps) {
 	const label = STORAGE_KEY_LABELS[snapshot.key];
+	const isBusy = rowBusyAction !== null;
+	const isDownloading = rowBusyAction === "download";
+	const isRemoving = rowBusyAction === "remove";
 
 	return (
 		<div
@@ -186,19 +275,31 @@ function QuarantineSnapshotRow({
 					variant="secondary"
 					size="sm"
 					disabled={isBusy}
-					leftIcon={<Download className="h-3.5 w-3.5" />}
+					leftIcon={
+						isDownloading ? (
+							<LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+						) : (
+							<Download className="h-3.5 w-3.5" aria-hidden="true" />
+						)
+					}
 					onClick={onExport}
 				>
-					Download Backup Copy
+					{isDownloading ? "Downloading..." : "Download Backup Copy"}
 				</Button>
 				<Button
 					variant="ghost"
 					size="sm"
 					disabled={isBusy}
-					leftIcon={<X className="h-3.5 w-3.5" />}
-					onClick={onDismiss}
+					leftIcon={
+						isRemoving ? (
+							<LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+						) : (
+							<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+						)
+					}
+					onClick={onRequestRemove}
 				>
-					Dismiss
+					{isRemoving ? "Removing..." : "Remove Backup"}
 				</Button>
 			</div>
 		</div>
@@ -216,11 +317,22 @@ export function QuarantineBanner({
 	onQuarantinesChanged,
 	onOpenSettings,
 }: QuarantineBannerProps) {
-	const { busyKey, error, expandedKeys, toggleDetails, handleExport, handleDismiss } =
-		useQuarantineRecoveryActions({
-			onQuarantinesChanged,
-			dismissErrorFallback: "Failed to dismiss recovery notice.",
-		});
+	const {
+		busyAction,
+		error,
+		expandedKeys,
+		downloadedKeys,
+		pendingRemovalSnapshot,
+		toggleDetails,
+		handleExport,
+		requestRemoval,
+		cancelRemoval,
+		confirmRemoval,
+	} = useQuarantineRecoveryActions({
+		quarantines,
+		onQuarantinesChanged,
+		removeErrorFallback: "Failed to remove backup copy.",
+	});
 
 	if (quarantines.length === 0) {
 		return null;
@@ -241,7 +353,8 @@ export function QuarantineBanner({
 						</h2>
 						<p className="text-xs text-ink-secondary">
 							PipoApply preserved your valid data and saved a backup copy before recovering. You can
-							continue working normally, download the backup copy, or dismiss this notice.
+							continue working normally, download the backup copy, or remove it to delete the saved
+							copy permanently.
 						</p>
 					</div>
 				</div>
@@ -261,7 +374,7 @@ export function QuarantineBanner({
 					<QuarantineSnapshotRow
 						key={snapshot.key}
 						snapshot={snapshot}
-						isBusy={busyKey === snapshot.key}
+						rowBusyAction={busyAction?.key === snapshot.key ? busyAction.action : null}
 						isExpanded={Boolean(expandedKeys[snapshot.key])}
 						containerClassName="border-[var(--color-warning-border)] bg-surface/90 px-3 py-2"
 						contentClassName="space-y-0.5"
@@ -272,10 +385,19 @@ export function QuarantineBanner({
 						}
 						onToggleDetails={() => toggleDetails(snapshot.key)}
 						onExport={() => void handleExport(snapshot.key)}
-						onDismiss={() => void handleDismiss(snapshot.key)}
+						onRequestRemove={() => requestRemoval(snapshot.key)}
 					/>
 				))}
 			</div>
+
+			<QuarantineRemoveConfirmDialog
+				snapshot={pendingRemovalSnapshot}
+				downloadedInSession={
+					pendingRemovalSnapshot ? Boolean(downloadedKeys[pendingRemovalSnapshot.key]) : false
+				}
+				onConfirm={() => void confirmRemoval()}
+				onCancel={cancelRemoval}
+			/>
 		</section>
 	);
 }
@@ -291,12 +413,23 @@ export function QuarantineRecoverySection({
 	onQuarantinesChanged,
 	onStatusMessage,
 }: QuarantineRecoverySectionProps) {
-	const { busyKey, error, expandedKeys, toggleDetails, handleExport, handleDismiss } =
-		useQuarantineRecoveryActions({
-			onQuarantinesChanged,
-			onStatusMessage,
-			dismissErrorFallback: "Failed to dismiss backup copy.",
-		});
+	const {
+		busyAction,
+		error,
+		expandedKeys,
+		downloadedKeys,
+		pendingRemovalSnapshot,
+		toggleDetails,
+		handleExport,
+		requestRemoval,
+		cancelRemoval,
+		confirmRemoval,
+	} = useQuarantineRecoveryActions({
+		quarantines,
+		onQuarantinesChanged,
+		onStatusMessage,
+		removeErrorFallback: "Failed to remove backup copy.",
+	});
 
 	if (quarantines.length === 0) {
 		return null;
@@ -325,7 +458,7 @@ export function QuarantineRecoverySection({
 						<QuarantineSnapshotRow
 							key={snapshot.key}
 							snapshot={snapshot}
-							isBusy={busyKey === snapshot.key}
+							rowBusyAction={busyAction?.key === snapshot.key ? busyAction.action : null}
 							isExpanded={Boolean(expandedKeys[snapshot.key])}
 							containerClassName="border-border bg-subtle/40 p-3"
 							contentClassName="space-y-1"
@@ -337,11 +470,20 @@ export function QuarantineRecoverySection({
 							bodyText={`Your valid ${label} data was preserved, and a backup copy of the original data was saved here before recovery.`}
 							onToggleDetails={() => toggleDetails(snapshot.key)}
 							onExport={() => void handleExport(snapshot.key)}
-							onDismiss={() => void handleDismiss(snapshot.key)}
+							onRequestRemove={() => requestRemoval(snapshot.key)}
 						/>
 					);
 				})}
 			</div>
+
+			<QuarantineRemoveConfirmDialog
+				snapshot={pendingRemovalSnapshot}
+				downloadedInSession={
+					pendingRemovalSnapshot ? Boolean(downloadedKeys[pendingRemovalSnapshot.key]) : false
+				}
+				onConfirm={() => void confirmRemoval()}
+				onCancel={cancelRemoval}
+			/>
 		</Card>
 	);
 }
