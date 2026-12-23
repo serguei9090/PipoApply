@@ -655,7 +655,28 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 				},
 				runtime: {
 					getURL: (path: string) => `chrome-extension://id/${path}`,
-					sendMessage: async () => undefined,
+					sendMessage: async (msg: { type?: string }) => {
+						if (msg?.type === "SCAN_FRAME") {
+							return {
+								type: "SCAN_RESULT",
+								tabId: 42,
+								summary: {
+									frameId: 0,
+									url: "https://boards.greenhouse.io/acme/jobs/12345",
+									atsPlatform: "greenhouse",
+									company: "Acme",
+									role: "Software Engineer",
+									jobKey: "greenhouse:acme/12345",
+									fieldCount: 4,
+									requiredCount: 2,
+									hasFileInput: true,
+									hasCaptcha: false,
+									fields: [],
+								},
+							};
+						}
+						return undefined;
+					},
 					onMessage: { addListener: () => {}, removeListener: () => {} },
 				},
 				storage: {
