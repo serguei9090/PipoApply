@@ -1,0 +1,402 @@
+import { normalizeLabel } from "./normalizeLabel";
+
+export const DEFAULT_OPTION_MATCH_THRESHOLD = 0.6;
+
+export type OptionPolarity = "affirmative" | "negative" | "decline" | "neutral";
+
+export interface OptionMatchScore {
+	score: number;
+	jaccard: number;
+	tokenLengthDiff: number;
+	targetPolarity: OptionPolarity;
+	candidatePolarity: OptionPolarity;
+	polarityConflict: boolean;
+}
+
+export interface OptionCandidate<T> {
+	item: T;
+	label: string;
+	value?: string;
+}
+
+export interface SelectBestOptionMatchOptions {
+	minConfidence?: number;
+	preferFirstMatch?: boolean;
+}
+
+export interface OptionMatchResult<T> {
+	item: T;
+	matchedText: string;
+	score: number;
+	jaccard: number;
+	tokenLengthDiff: number;
+}
+
+const US_STATE_NAMES: Record<string, string> = {
+	al: "alabama",
+	ak: "alaska",
+	az: "arizona",
+	ar: "arkansas",
+	ca: "california",
+	co: "colorado",
+	ct: "connecticut",
+	de: "delaware",
+	fl: "florida",
+	ga: "georgia",
+	hi: "hawaii",
+	id: "idaho",
+	il: "illinois",
+	in: "indiana",
+	ia: "iowa",
+	ks: "kansas",
+	ky: "kentucky",
+	la: "louisiana",
+	me: "maine",
+	md: "maryland",
+	ma: "massachusetts",
+	mi: "michigan",
+	mn: "minnesota",
+	ms: "mississippi",
+	mo: "missouri",
+	mt: "montana",
+	ne: "nebraska",
+	nv: "nevada",
+	nh: "new hampshire",
+	nj: "new jersey",
+	nm: "new mexico",
+	ny: "new york",
+	nc: "north carolina",
+	nd: "north dakota",
+	oh: "ohio",
+	ok: "oklahoma",
+	or: "oregon",
+	pa: "pennsylvania",
+	ri: "rhode island",
+	sc: "south carolina",
+	sd: "south dakota",
+	tn: "tennessee",
+	tx: "texas",
+	ut: "utah",
+	vt: "vermont",
+	va: "virginia",
+	wa: "washington",
+	wv: "west virginia",
+	wi: "wisconsin",
+	wy: "wyoming",
+	dc: "district of columbia",
+	us: "united states",
+	usa: "united states",
+	uk: "united kingdom",
+};
+
+const DECLINE_PHRASE_PATTERNS: readonly RegExp[] = [
+	/\bdecline\b/,
+	/\bprefer\s+not\b/,
+	/\bwish\s+not\b/,
+	/\bdo\s+not\s+wish\b/,
+	/\bdo\s+not\s+want\b/,
+	/\brather\s+not\b/,
+	/\bchoose\s+not\b/,
+];
+
+const NEGATION_TOKEN_PATTERNS: readonly RegExp[] = [
+	/\bno\b/,
+	/\bnot\b/,
+	/\bnever\b/,
+	/\bnone\b/,
+	/\bwithout\b/,
+	/\bneither\b/,
+	/\bnor\b/,
+	/\bdo\s+not\b/,
+	/\bdoes\s+not\b/,
+	/\bdid\s+not\b/,
+	/\bfalse\b/,
+];
+
+const AFFIRMATIVE_TOKEN_PATTERNS: readonly RegExp[] = [
+	/\byes\b/,
+	/\btrue\b/,
+	/\bagree\b/,
+	/\bagreed\b/,
+	/\baccept\b/,
+	/\baccepted\b/,
+	/\bconfirm\b/,
+	/\bconfirmed\b/,
+	/\baffirmative\b/,
+];
+
+/**
+ * Normalizes option text for polarity and matching, expanding common negative
+ * contractions (including apostrophe-stripped forms like `don t` produced by
+ * `normalizeLabel`) before delegating to `normalizeLabel`.
+ */
+function normalizeOptionText(raw: string): string {
+	const expandedContractions = raw
+		.toLowerCase()
+		.replace(/\bdon\s*['’`]?\s*t\b/g, "do not")
+		.replace(/\bdoesn\s*['’`]?\s*t\b/g, "does not")
+		.replace(/\bdidn\s*['’`]?\s*t\b/g, "did not")
+		.replace(/\bcan\s*['’`]?\s*t\b/g, "can not")
+		.replace(/\bcannot\b/g, "can not");
+	return normalizeLabel(expandedContractions);
+}
+
+function expandLocationTokens(norm: string): Set<string> {
+	const tokens = new Set(norm.split(/\s+/).filter(Boolean));
+	for (const token of Array.from(tokens)) {
+		const expanded = US_STATE_NAMES[token];
+		if (expanded) {
+			for (const part of expanded.split(" ")) {
+				tokens.add(part);
+			}
+		}
+	}
+	return tokens;
+}
+
+export function classifyOptionPolarity(text: string): OptionPolarity {
+	const norm = normalizeOptionText(text);
+	if (!norm) return "neutral";
+
+	if (DECLINE_PHRASE_PATTERNS.some((pattern) => pattern.test(norm))) {
+		return "decline";
+	}
+	if (NEGATION_TOKEN_PATTERNS.some((pattern) => pattern.test(norm))) {
+		return "negative";
+	}
+	if (AFFIRMATIVE_TOKEN_PATTERNS.some((pattern) => pattern.test(norm))) {
+		return "affirmative";
+	}
+	return "neutral";
+}
+
+export function hasPolarityConflict(
+	targetPolarity: OptionPolarity,
+	candidatePolarity: OptionPolarity,
+): boolean {
+	if (targetPolarity === candidatePolarity) return false;
+	if (targetPolarity === "decline" || candidatePolarity === "decline") return true;
+	if (targetPolarity === "negative" || candidatePolarity === "negative") return true;
+	return false;
+}
+
+export function hasTextPolarityConflict(target: string, candidate: string): boolean {
+	if (!target.trim() || !candidate.trim()) return false;
+	return hasPolarityConflict(classifyOptionPolarity(target), classifyOptionPolarity(candidate));
+}
+
+export function startsWithWholeWord(text: string, prefix: string): boolean {
+	return text.length > 0 && prefix.length > 0 && (text === prefix || text.startsWith(`${prefix} `));
+}
+
+export function containsWholeWord(text: string, phrase: string): boolean {
+	return text.length > 0 && phrase.length > 0 && ` ${text} `.includes(` ${phrase} `);
+}
+
+export function matchesWholeWord(a: string, b: string): boolean {
+	if (!a || !b) return false;
+	if (hasTextPolarityConflict(a, b)) return false;
+	return containsWholeWord(a, b) || containsWholeWord(b, a);
+}
+
+export function scoreOptionMatchDetailed(target: string, candidate: string): OptionMatchScore {
+	const targetPolarity = classifyOptionPolarity(target);
+	const candidatePolarity = classifyOptionPolarity(candidate);
+	const polarityConflict = hasPolarityConflict(targetPolarity, candidatePolarity);
+
+	const normTarget = normalizeOptionText(target);
+	const normCand = normalizeOptionText(candidate);
+	if (!normTarget || !normCand || polarityConflict) {
+		return {
+			score: 0,
+			jaccard: 0,
+			tokenLengthDiff: Number.POSITIVE_INFINITY,
+			targetPolarity,
+			candidatePolarity,
+			polarityConflict,
+		};
+	}
+
+	const targetTokens = expandLocationTokens(normTarget);
+	const candTokens = expandLocationTokens(normCand);
+	let overlap = 0;
+	for (const token of targetTokens) {
+		if (candTokens.has(token)) overlap += 1;
+	}
+	const union = new Set([...targetTokens, ...candTokens]).size;
+	const jaccard = union > 0 ? overlap / union : 0;
+	const tokenLengthDiff = Math.abs(candTokens.size - targetTokens.size);
+
+	if (normTarget === normCand) {
+		return {
+			score: 1.0,
+			jaccard: 1,
+			tokenLengthDiff: 0,
+			targetPolarity,
+			candidatePolarity,
+			polarityConflict: false,
+		};
+	}
+
+	if (startsWithWholeWord(normCand, normTarget) || startsWithWholeWord(normTarget, normCand)) {
+		return {
+			score: 0.9,
+			jaccard,
+			tokenLengthDiff,
+			targetPolarity,
+			candidatePolarity,
+			polarityConflict: false,
+		};
+	}
+
+	if (containsWholeWord(normCand, normTarget) || containsWholeWord(normTarget, normCand)) {
+		return {
+			score: 0.8,
+			jaccard,
+			tokenLengthDiff,
+			targetPolarity,
+			candidatePolarity,
+			polarityConflict: false,
+		};
+	}
+
+	if (overlap === 0) {
+		return {
+			score: 0,
+			jaccard: 0,
+			tokenLengthDiff,
+			targetPolarity,
+			candidatePolarity,
+			polarityConflict: false,
+		};
+	}
+
+	// If all target tokens (or expanded state tokens) appear inside a longer location string
+	// like "miami florida united states", boost confidence cleanly.
+	const targetCoverage = overlap / targetTokens.size;
+	const score = Math.max(jaccard, targetCoverage * 0.85);
+	return {
+		score,
+		jaccard,
+		tokenLengthDiff,
+		targetPolarity,
+		candidatePolarity,
+		polarityConflict: false,
+	};
+}
+
+export function scoreOptionMatch(target: string, candidate: string): number {
+	return scoreOptionMatchDetailed(target, candidate).score;
+}
+
+const SCORE_EPSILON = 1e-9;
+
+function compareMatchRank(
+	a: { score: number; jaccard: number; tokenLengthDiff: number },
+	b: { score: number; jaccard: number; tokenLengthDiff: number },
+): number {
+	if (Math.abs(a.score - b.score) > SCORE_EPSILON) {
+		return a.score - b.score;
+	}
+	if (Math.abs(a.jaccard - b.jaccard) > SCORE_EPSILON) {
+		return a.jaccard - b.jaccard;
+	}
+	return b.tokenLengthDiff - a.tokenLengthDiff;
+}
+
+export function selectBestOptionMatch<T>(
+	targetValue: string,
+	candidates: readonly OptionCandidate<T>[],
+	options?: SelectBestOptionMatchOptions,
+): OptionMatchResult<T> | null {
+	const normTarget = normalizeOptionText(targetValue);
+	if (!normTarget || candidates.length === 0) return null;
+
+	const minConfidence = options?.minConfidence ?? DEFAULT_OPTION_MATCH_THRESHOLD;
+	const preferFirstMatch = options?.preferFirstMatch === true;
+	const targetPolarity = classifyOptionPolarity(targetValue);
+
+	interface EvaluatedCandidate {
+		item: T;
+		matchedText: string;
+		identityKey: string;
+		score: number;
+		jaccard: number;
+		tokenLengthDiff: number;
+	}
+
+	const evaluated: EvaluatedCandidate[] = [];
+
+	for (const candidate of candidates) {
+		const rawLabel = candidate.label.trim();
+		const rawValue = candidate.value?.trim() ?? "";
+		if (!rawLabel && !rawValue) continue;
+
+		// Never allow an opaque `value` attribute to bypass a polarity-conflicting visible label.
+		if (rawLabel && hasPolarityConflict(targetPolarity, classifyOptionPolarity(rawLabel))) {
+			continue;
+		}
+
+		let bestScore = 0;
+		let bestJaccard = 0;
+		let bestTokenLengthDiff = Number.POSITIVE_INFINITY;
+
+		if (rawLabel) {
+			const labelDetail = scoreOptionMatchDetailed(targetValue, rawLabel);
+			bestScore = labelDetail.score;
+			bestJaccard = labelDetail.jaccard;
+			bestTokenLengthDiff = labelDetail.tokenLengthDiff;
+		}
+
+		if (rawValue && !hasPolarityConflict(targetPolarity, classifyOptionPolarity(rawValue))) {
+			const normVal = normalizeOptionText(rawValue);
+			if (normVal && normVal === normTarget) {
+				bestScore = 1.0;
+				bestJaccard = 1;
+				bestTokenLengthDiff = 0;
+			}
+		}
+
+		if (bestScore >= minConfidence) {
+			const matchedText = rawLabel || rawValue;
+			evaluated.push({
+				item: candidate.item,
+				matchedText,
+				identityKey: normalizeOptionText(matchedText) || normalizeOptionText(rawValue),
+				score: bestScore,
+				jaccard: bestJaccard,
+				tokenLengthDiff: bestTokenLengthDiff,
+			});
+		}
+	}
+
+	if (evaluated.length === 0) return null;
+
+	let best = evaluated[0];
+	if (!best) return null;
+	let hasAmbiguousTie = false;
+
+	for (let i = 1; i < evaluated.length; i += 1) {
+		const current = evaluated[i];
+		if (!current) continue;
+		const cmp = compareMatchRank(current, best);
+		if (cmp > 0) {
+			best = current;
+			hasAmbiguousTie = false;
+		} else if (cmp === 0 && current.identityKey !== best.identityKey) {
+			hasAmbiguousTie = true;
+		}
+	}
+
+	if (hasAmbiguousTie && !preferFirstMatch) {
+		return null;
+	}
+
+	return {
+		item: best.item,
+		matchedText: best.matchedText,
+		score: best.score,
+		jaccard: best.jaccard,
+		tokenLengthDiff: best.tokenLengthDiff,
+	};
+}
