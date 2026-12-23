@@ -433,7 +433,6 @@ export type ScanResultMessage = z.infer<typeof ScanResultMessageSchema>;
 export type FillFrameMessage = z.infer<typeof FillFrameMessageSchema>;
 export type FillProgressMessage = z.infer<typeof FillProgressMessageSchema>;
 export type FillCompletionStatus = z.infer<typeof FillCompletionStatusSchema>;
-export type TruncatedField = z.infer<typeof TruncatedFieldSchema>;
 export type FillCompleteMessage = z.infer<typeof FillCompleteMessageSchema>;
 export type CancelFillMessage = z.infer<typeof CancelFillMessageSchema>;
 export type FocusFieldMessage = z.infer<typeof FocusFieldMessageSchema>;
@@ -447,29 +446,15 @@ export type UndoDictionaryBatchMessage = z.infer<typeof UndoDictionaryBatchMessa
 export type LogApplicationMessage = z.infer<typeof LogApplicationMessageSchema>;
 export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationStatusMessageSchema>;
 export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;
-export type CoverLetterToneMessage = z.infer<typeof CoverLetterToneSchema>;
 export type AskAiCoverLetterMessage = z.infer<typeof AskAiCoverLetterMessageSchema>;
 export type AttachGeneratedFileMessage = z.infer<typeof AttachGeneratedFileMessageSchema>;
 export type TestAiConnectionMessage = z.infer<typeof TestAiConnectionMessageSchema>;
 export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
-export type QueueRetryItemMessage = z.infer<typeof QueueRetryItemMessageSchema>;
-export type QueueSkipItemMessage = z.infer<typeof QueueSkipItemMessageSchema>;
-export type QueueMarkSubmittedMessage = z.infer<typeof QueueMarkSubmittedMessageSchema>;
-export type QueueOpenItemTabMessage = z.infer<typeof QueueOpenItemTabMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
 export type ReadFieldValueMessage = z.infer<typeof ReadFieldValueMessageSchema>;
 export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessageSchema>;
 export type UndoLastFillMessage = z.infer<typeof UndoLastFillMessageSchema>;
 export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
-export type RegisterCustomOriginScriptMessage = z.infer<
-	typeof RegisterCustomOriginScriptMessageSchema
->;
-export type UnregisterCustomOriginScriptMessage = z.infer<
-	typeof UnregisterCustomOriginScriptMessageSchema
->;
-export type AggregatorRefreshMessage = z.infer<typeof AggregatorRefreshMessageSchema>;
-export type AggregatorRescoreMessage = z.infer<typeof AggregatorRescoreMessageSchema>;
-export type ShowStatusNoticeMessage = z.infer<typeof ShowStatusNoticeMessageSchema>;
 export type SyncTabGateStateMessage = z.infer<typeof SyncTabGateStateMessageSchema>;
 export type GetTabCategoryOverridesMessage = z.infer<typeof GetTabCategoryOverridesMessageSchema>;
 export type SetTabCategoryOverridesMessage = z.infer<typeof SetTabCategoryOverridesMessageSchema>;
