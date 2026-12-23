@@ -154,21 +154,6 @@ function isBooleanCompatibleCheckboxEntry(
 	);
 }
 
-export function isFieldTypeCompatible(
-	entryType: DictionaryFieldType,
-	fieldKind: FieldKind,
-	answerValue?: string,
-): boolean {
-	if (fieldKind === "file") return false;
-	if (TYPE_COMPATIBILITY[entryType]?.includes(fieldKind)) {
-		return true;
-	}
-	if (fieldKind === "checkbox" && isBooleanCompatibleCheckboxEntry(entryType, answerValue)) {
-		return true;
-	}
-	return false;
-}
-
 function addIndexedEntryToKind(
 	byKind: Map<FieldKind, DictionaryKindBucket>,
 	kind: FieldKind,
