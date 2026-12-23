@@ -316,24 +316,26 @@ export interface DiscoveredJobIndex {
 	canonicalUrlByJobKey: ReadonlyMap<string, string>;
 }
 
-export function buildDiscoveredJobIndex(jobs: readonly DiscoveredJob[]): DiscoveredJobIndex {
-	const entries: IndexedDiscoveredJob[] = [];
-	const canonicalUrlByJobKey = new Map<string, string>();
-	for (const job of jobs) {
-		const canonicalUrl = normalizeCanonicalUrl(job.url);
-		const bodyText = job.description ?? job.snippet;
-		const haystack = `${job.title} ${job.company} ${job.location} ${bodyText}`.toLowerCase();
-		entries.push({ job, canonicalUrl, haystack });
-		canonicalUrlByJobKey.set(job.jobKey, canonicalUrl);
-	}
-	return { entries, canonicalUrlByJobKey };
+interface NormalizedJobFilterOptions {
+	queryLower: string;
+	effectiveRemoteOnly: boolean;
+	effectiveMinScore: number;
+	profileLocation: string;
+	profileKeywords: string[];
+	excludedTerms: string[];
+	appliedUrls: ReadonlySet<string> | undefined;
+	checkApplied: boolean;
+	dismissedJobKeys: ReadonlySet<string> | undefined;
+	checkDismissed: boolean;
+	sourceFilter: string | null;
+	countryFilter: string;
+	needsHaystack: boolean;
 }
 
-export function filterIndexedDiscoveredJobs(
-	index: DiscoveredJobIndex,
+function normalizeJobFilterOptions(
 	profile: SavedSearchProfile | null,
-	options: JobFilterOptions = {},
-): DiscoveredJob[] {
+	options: JobFilterOptions,
+): NormalizedJobFilterOptions {
 	const queryLower = options.searchText?.trim().toLowerCase() ?? "";
 	const effectiveRemoteOnly = Boolean(options.remoteOnly || profile?.remoteOnly);
 	const effectiveMinScore = Math.max(options.minScore ?? 0, profile?.minMatchScore ?? 0);
@@ -347,41 +349,108 @@ export function filterIndexedDiscoveredJobs(
 	const sourceFilter =
 		options.sourceFilter && options.sourceFilter !== "all" ? options.sourceFilter : null;
 	const countryFilter = options.countryFilter ?? "";
+	const needsHaystack =
+		excludedTerms.length > 0 || profileKeywords.length > 0 || queryLower.length > 0;
 
+	return {
+		queryLower,
+		effectiveRemoteOnly,
+		effectiveMinScore,
+		profileLocation,
+		profileKeywords,
+		excludedTerms,
+		appliedUrls,
+		checkApplied,
+		dismissedJobKeys: options.dismissedJobKeys,
+		checkDismissed,
+		sourceFilter,
+		countryFilter,
+		needsHaystack,
+	};
+}
+
+function buildJobHaystack(job: DiscoveredJob): string {
+	const bodyText = job.description ?? job.snippet;
+	return `${job.title} ${job.company} ${job.location} ${bodyText}`.toLowerCase();
+}
+
+function matchesDiscoveredJobFilters(
+	job: DiscoveredJob,
+	filters: NormalizedJobFilterOptions,
+	canonicalUrl?: string,
+	haystack?: string,
+): boolean {
+	if (filters.checkDismissed && filters.dismissedJobKeys?.has(job.jobKey)) {
+		return false;
+	}
+	if (filters.sourceFilter && job.source !== filters.sourceFilter) {
+		return false;
+	}
+	if (filters.effectiveRemoteOnly && !job.remote) {
+		return false;
+	}
+	if (
+		filters.effectiveMinScore > 0 &&
+		(job.matchScore === null || job.matchScore < filters.effectiveMinScore)
+	) {
+		return false;
+	}
+	if (filters.checkApplied && filters.appliedUrls) {
+		const resolvedCanonicalUrl = canonicalUrl ?? normalizeCanonicalUrl(job.url);
+		if (filters.appliedUrls.has(resolvedCanonicalUrl)) {
+			return false;
+		}
+	}
+	if (filters.countryFilter && !matchesCountryFilter(job.location, filters.countryFilter)) {
+		return false;
+	}
+	if (filters.profileLocation && !matchesCountryFilter(job.location, filters.profileLocation)) {
+		return false;
+	}
+	if (filters.needsHaystack) {
+		const resolvedHaystack = haystack ?? buildJobHaystack(job);
+		if (
+			filters.excludedTerms.length > 0 &&
+			filters.excludedTerms.some((term) => resolvedHaystack.includes(term))
+		) {
+			return false;
+		}
+		if (
+			filters.profileKeywords.length > 0 &&
+			!filters.profileKeywords.some((kw) => resolvedHaystack.includes(kw))
+		) {
+			return false;
+		}
+		if (filters.queryLower && !resolvedHaystack.includes(filters.queryLower)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+export function buildDiscoveredJobIndex(jobs: readonly DiscoveredJob[]): DiscoveredJobIndex {
+	const entries: IndexedDiscoveredJob[] = [];
+	const canonicalUrlByJobKey = new Map<string, string>();
+	for (const job of jobs) {
+		const canonicalUrl = normalizeCanonicalUrl(job.url);
+		const haystack = buildJobHaystack(job);
+		entries.push({ job, canonicalUrl, haystack });
+		canonicalUrlByJobKey.set(job.jobKey, canonicalUrl);
+	}
+	return { entries, canonicalUrlByJobKey };
+}
+
+export function filterIndexedDiscoveredJobs(
+	index: DiscoveredJobIndex,
+	profile: SavedSearchProfile | null,
+	options: JobFilterOptions = {},
+): DiscoveredJob[] {
+	const filters = normalizeJobFilterOptions(profile, options);
 	const results: DiscoveredJob[] = [];
 	for (const entry of index.entries) {
-		const { job } = entry;
-		if (checkDismissed && options.dismissedJobKeys?.has(job.jobKey)) {
-			continue;
+		if (matchesDiscoveredJobFilters(entry.job, filters, entry.canonicalUrl, entry.haystack)) {
+			results.push(entry.job);
 		}
-		if (checkApplied && appliedUrls?.has(entry.canonicalUrl)) {
-			continue;
-		}
-		if (sourceFilter && job.source !== sourceFilter) {
-			continue;
-		}
-		if (effectiveRemoteOnly && !job.remote) {
-			continue;
-		}
-		if (effectiveMinScore > 0 && (job.matchScore === null || job.matchScore < effectiveMinScore)) {
-			continue;
-		}
-		if (excludedTerms.length > 0 && excludedTerms.some((term) => entry.haystack.includes(term))) {
-			continue;
-		}
-		if (profileKeywords.length > 0 && !profileKeywords.some((kw) => entry.haystack.includes(kw))) {
-			continue;
-		}
-		if (countryFilter && !matchesCountryFilter(job.location, countryFilter)) {
-			continue;
-		}
-		if (profileLocation && !matchesCountryFilter(job.location, profileLocation)) {
-			continue;
-		}
-		if (queryLower && !entry.haystack.includes(queryLower)) {
-			continue;
-		}
-		results.push(job);
 	}
 	return results;
 }
@@ -391,63 +460,8 @@ export function filterDiscoveredJobs(
 	profile: SavedSearchProfile | null,
 	options: JobFilterOptions = {},
 ): DiscoveredJob[] {
-	const queryLower = options.searchText?.trim().toLowerCase() ?? "";
-	const effectiveRemoteOnly = Boolean(options.remoteOnly || profile?.remoteOnly);
-	const effectiveMinScore = Math.max(options.minScore ?? 0, profile?.minMatchScore ?? 0);
-	const profileLocation = profile?.location.trim().toLowerCase() ?? "";
-	const profileKeywords = (profile?.keywords ?? []).map((k) => k.toLowerCase()).filter(Boolean);
-	const excludedTerms = (profile?.excludedTerms ?? []).map((k) => k.toLowerCase()).filter(Boolean);
-
-	const appliedUrls = options.appliedUrls ?? options.historyUrls;
-	const checkApplied = Boolean(options.hideApplied && appliedUrls && appliedUrls.size > 0);
-	const needsHaystack =
-		excludedTerms.length > 0 || profileKeywords.length > 0 || queryLower.length > 0;
-
-	return jobs.filter((job) => {
-		if (
-			options.dismissedJobKeys &&
-			!options.showHidden &&
-			options.dismissedJobKeys.has(job.jobKey)
-		) {
-			return false;
-		}
-		if (checkApplied && appliedUrls?.has(normalizeCanonicalUrl(job.url))) {
-			return false;
-		}
-		if (
-			options.sourceFilter &&
-			options.sourceFilter !== "all" &&
-			job.source !== options.sourceFilter
-		) {
-			return false;
-		}
-		if (effectiveRemoteOnly && !job.remote) {
-			return false;
-		}
-		if (effectiveMinScore > 0 && (job.matchScore === null || job.matchScore < effectiveMinScore)) {
-			return false;
-		}
-		if (needsHaystack) {
-			const bodyText = job.description ?? job.snippet;
-			const haystack = `${job.title} ${job.company} ${job.location} ${bodyText}`.toLowerCase();
-			if (excludedTerms.some((term) => haystack.includes(term))) {
-				return false;
-			}
-			if (profileKeywords.length > 0 && !profileKeywords.some((kw) => haystack.includes(kw))) {
-				return false;
-			}
-			if (queryLower && !haystack.includes(queryLower)) {
-				return false;
-			}
-		}
-		if (options.countryFilter && !matchesCountryFilter(job.location, options.countryFilter)) {
-			return false;
-		}
-		if (profileLocation && !matchesCountryFilter(job.location, profileLocation)) {
-			return false;
-		}
-		return true;
-	});
+	const filters = normalizeJobFilterOptions(profile, options);
+	return jobs.filter((job) => matchesDiscoveredJobFilters(job, filters));
 }
 
 export interface RescoreCachedJobsOptions {
