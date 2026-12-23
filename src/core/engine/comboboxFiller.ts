@@ -5,6 +5,17 @@ import {
 	isElementVisible,
 	queryDeepSelectorAll,
 } from "./domUtils";
+import {
+	DEFAULT_OPTION_MATCH_THRESHOLD,
+	containsWholeWord,
+	hasTextPolarityConflict,
+	matchesWholeWord,
+	scoreOptionMatch,
+	selectBestOptionMatch,
+	startsWithWholeWord,
+} from "./optionMatcher";
+
+export { containsWholeWord, matchesWholeWord, startsWithWholeWord };
 
 export interface ComboboxFillOptions {
 	timeoutMs?: number;
@@ -19,116 +30,8 @@ export interface ComboboxFillResult {
 	confidence: number;
 }
 
-const US_STATE_NAMES: Record<string, string> = {
-	al: "alabama",
-	ak: "alaska",
-	az: "arizona",
-	ar: "arkansas",
-	ca: "california",
-	co: "colorado",
-	ct: "connecticut",
-	de: "delaware",
-	fl: "florida",
-	ga: "georgia",
-	hi: "hawaii",
-	id: "idaho",
-	il: "illinois",
-	in: "indiana",
-	ia: "iowa",
-	ks: "kansas",
-	ky: "kentucky",
-	la: "louisiana",
-	me: "maine",
-	md: "maryland",
-	ma: "massachusetts",
-	mi: "michigan",
-	mn: "minnesota",
-	ms: "mississippi",
-	mo: "missouri",
-	mt: "montana",
-	ne: "nebraska",
-	nv: "nevada",
-	nh: "new hampshire",
-	nj: "new jersey",
-	nm: "new mexico",
-	ny: "new york",
-	nc: "north carolina",
-	nd: "north dakota",
-	oh: "ohio",
-	ok: "oklahoma",
-	or: "oregon",
-	pa: "pennsylvania",
-	ri: "rhode island",
-	sc: "south carolina",
-	sd: "south dakota",
-	tn: "tennessee",
-	tx: "texas",
-	ut: "utah",
-	vt: "vermont",
-	va: "virginia",
-	wa: "washington",
-	wv: "west virginia",
-	wi: "wisconsin",
-	wy: "wyoming",
-	dc: "district of columbia",
-	us: "united states",
-	usa: "united states",
-	uk: "united kingdom",
-};
-
-function expandLocationTokens(norm: string): Set<string> {
-	const tokens = new Set(norm.split(/\s+/).filter(Boolean));
-	for (const token of Array.from(tokens)) {
-		const expanded = US_STATE_NAMES[token];
-		if (expanded) {
-			for (const part of expanded.split(" ")) {
-				tokens.add(part);
-			}
-		}
-	}
-	return tokens;
-}
-
 const OPTION_SELECTOR = '[role="option"], .select__option, .ant-select-item-option';
 const MAX_COMMIT_SETTLE_MS = 150;
-
-export function startsWithWholeWord(text: string, prefix: string): boolean {
-	return text.length > 0 && prefix.length > 0 && (text === prefix || text.startsWith(`${prefix} `));
-}
-
-export function containsWholeWord(text: string, phrase: string): boolean {
-	return text.length > 0 && phrase.length > 0 && ` ${text} `.includes(` ${phrase} `);
-}
-
-export function matchesWholeWord(a: string, b: string): boolean {
-	return containsWholeWord(a, b) || containsWholeWord(b, a);
-}
-
-function scoreOptionMatch(target: string, candidate: string): number {
-	const normTarget = normalizeLabel(target);
-	const normCand = normalizeLabel(candidate);
-	if (!normTarget || !normCand) return 0;
-	if (normTarget === normCand) return 1.0;
-	if (startsWithWholeWord(normCand, normTarget) || startsWithWholeWord(normTarget, normCand)) {
-		return 0.9;
-	}
-	if (containsWholeWord(normCand, normTarget) || containsWholeWord(normTarget, normCand)) {
-		return 0.8;
-	}
-
-	const targetTokens = expandLocationTokens(normTarget);
-	const candTokens = expandLocationTokens(normCand);
-	let overlap = 0;
-	for (const t of targetTokens) {
-		if (candTokens.has(t)) overlap += 1;
-	}
-	if (overlap === 0) return 0;
-	// If all target tokens (or expanded state tokens) appear inside a longer location string
-	// like "miami florida united states", boost confidence cleanly.
-	const targetCoverage = overlap / targetTokens.size;
-	const union = new Set([...targetTokens, ...candTokens]).size;
-	return Math.max(overlap / union, targetCoverage * 0.85);
-}
 
 function isOptionDisabled(opt: HTMLElement): boolean {
 	if (opt.getAttribute("aria-disabled")?.toLowerCase() === "true") return true;
@@ -417,6 +320,7 @@ function isSelectionCommitted(params: {
 	inputEl: HTMLInputElement | null;
 	bestOpt: HTMLElement;
 	bestText: string;
+	targetValue: string;
 	persistedValue: string;
 	preClickChips: readonly string[];
 	expandedClosed: boolean;
@@ -428,6 +332,7 @@ function isSelectionCommitted(params: {
 		inputEl,
 		bestOpt,
 		bestText,
+		targetValue,
 		persistedValue,
 		preClickChips,
 		expandedClosed,
@@ -438,8 +343,12 @@ function isSelectionCommitted(params: {
 
 	const normBest = normalizeLabel(bestText);
 	const matchesBest = (value: string): boolean => {
+		if (hasTextPolarityConflict(targetValue, value)) return false;
+		if (hasTextPolarityConflict(bestText, value)) return false;
 		const normVal = normalizeLabel(value);
-		return normVal === normBest || scoreOptionMatch(bestText, value) >= 0.6;
+		return (
+			normVal === normBest || scoreOptionMatch(bestText, value) >= DEFAULT_OPTION_MATCH_THRESHOLD
+		);
 	};
 
 	// 1. Rendered chip delta or updated single-value display
@@ -491,6 +400,7 @@ function waitForCommitSettlement(params: {
 	inputEl: HTMLInputElement | null;
 	bestOpt: HTMLElement;
 	bestText: string;
+	targetValue: string;
 	preClickChips: readonly string[];
 	hasExpandedClosed: () => boolean;
 	inputMutatedDuringSelect: boolean;
@@ -503,6 +413,7 @@ function waitForCommitSettlement(params: {
 		inputEl,
 		bestOpt,
 		bestText,
+		targetValue,
 		preClickChips,
 		hasExpandedClosed,
 		preClickInputValue,
@@ -522,6 +433,7 @@ function waitForCommitSettlement(params: {
 			inputEl,
 			bestOpt,
 			bestText,
+			targetValue,
 			persistedValue,
 			preClickChips,
 			expandedClosed: hasExpandedClosed(),
@@ -773,25 +685,38 @@ export async function fillCombobox(
 		return { status: "needs_manual", matchedText: null, confidence: 0 };
 	}
 
-	let bestOpt: HTMLElement | null = null;
-	let bestText = "";
-	let bestScore = 0;
+	const optionCandidates = eligibleOptions.map((opt) => ({
+		item: opt,
+		label: opt.textContent?.trim() ?? "",
+	}));
 
-	for (const opt of eligibleOptions) {
-		const text = opt.textContent?.trim() ?? "";
-		const score = scoreOptionMatch(targetValue, text);
-		if (score > bestScore) {
-			bestScore = score;
-			bestOpt = opt;
-			bestText = text;
-		}
-	}
+	const selectedMatch = selectBestOptionMatch(targetValue, optionCandidates, {
+		minConfidence,
+		preferFirstMatch,
+	});
+
+	let bestOpt: HTMLElement | null = selectedMatch?.item ?? null;
+	let bestText = selectedMatch?.matchedText ?? "";
+	let bestScore = selectedMatch?.score ?? 0;
 
 	if (!bestOpt || bestScore < minConfidence) {
+		let highestAvailableScore = 0;
+		for (const candidate of optionCandidates) {
+			const score = scoreOptionMatch(targetValue, candidate.label);
+			if (score > highestAvailableScore) {
+				highestAvailableScore = score;
+			}
+		}
 		const firstOpt = eligibleOptions[0];
 		const firstText = firstOpt?.textContent?.trim() ?? "";
 		const firstScore = firstOpt ? scoreOptionMatch(targetValue, firstText) : 0;
-		if (preferFirstMatch && firstOpt && bestScore > 0 && firstScore > 0) {
+		if (
+			preferFirstMatch &&
+			firstOpt &&
+			!hasTextPolarityConflict(targetValue, firstText) &&
+			highestAvailableScore > 0 &&
+			firstScore > 0
+		) {
 			bestOpt = firstOpt;
 			bestText = firstText || targetValue;
 			bestScore = Math.max(firstScore, minConfidence);
@@ -799,8 +724,8 @@ export async function fillCombobox(
 			cleanupFailedCombobox();
 			return {
 				status: "needs_manual",
-				matchedText: bestText || null,
-				confidence: Number(bestScore.toFixed(3)),
+				matchedText: null,
+				confidence: Number(highestAvailableScore.toFixed(3)),
 			};
 		}
 	}
@@ -828,6 +753,7 @@ export async function fillCombobox(
 		inputEl,
 		bestOpt,
 		bestText,
+		targetValue,
 		preClickChips,
 		hasExpandedClosed,
 		inputMutatedDuringSelect,
@@ -856,6 +782,7 @@ export async function fillCombobox(
 			inputEl,
 			bestOpt,
 			bestText,
+			targetValue,
 			preClickChips,
 			hasExpandedClosed,
 			inputMutatedDuringSelect,
@@ -882,6 +809,7 @@ export async function fillCombobox(
 			inputEl,
 			bestOpt,
 			bestText,
+			targetValue,
 			persistedValue,
 			preClickChips,
 			expandedClosed: hasExpandedClosed(),
