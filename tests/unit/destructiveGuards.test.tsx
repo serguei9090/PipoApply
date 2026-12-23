@@ -589,5 +589,73 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			expect(sentMessages.some((m) => m.type === "QUEUE_CLEAR")).toBe(true);
 			expect(container.textContent).toContain("Queue cleared.");
 		});
+
+		it("removes a single item immediately without ConfirmDialog and restores it via the Undo toast", async () => {
+			let currentState = makeQueueState(2);
+			const sentMessages: Array<Record<string, unknown>> = [];
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					sendMessage: async (msg: Record<string, unknown>) => {
+						sentMessages.push(msg);
+						if (msg.type === "QUEUE_GET_STATE") {
+							return { ok: true, state: currentState };
+						}
+						if (msg.type === "QUEUE_REMOVE_ITEM") {
+							currentState = {
+								...currentState,
+								items: currentState.items.filter((item) => item.id !== msg.itemId),
+							};
+							return { ok: true, state: currentState };
+						}
+						if (msg.type === "QUEUE_ADD_URLS") {
+							const restored = makeQueueState(1).items[0];
+							if (restored) {
+								currentState = {
+									...currentState,
+									items: [...currentState.items, restored],
+								};
+							}
+							return { ok: true, state: currentState };
+						}
+						return { ok: false };
+					},
+				},
+				storage: {
+					onChanged: {
+						addListener: () => {},
+						removeListener: () => {},
+					},
+				},
+			};
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<TabQueueView />);
+			});
+			await flushMicrotasks();
+
+			const removeBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Remove Acme 1 — Engineer 1 from queue"]',
+			);
+			expect(removeBtn).not.toBeNull();
+
+			await act(async () => {
+				removeBtn?.click();
+			});
+			await flushMicrotasks();
+
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(container.textContent).toContain("Removed Acme 1 — Engineer 1 from queue.");
+
+			await act(async () => {
+				findButtonByText(container, "Undo").click();
+			});
+			await flushMicrotasks();
+
+			expect(sentMessages.some((m) => m.type === "QUEUE_ADD_URLS")).toBe(true);
+			expect(container.textContent).toContain("Restored Acme 1 — Engineer 1 to queue.");
+			expect(container.textContent).toContain("Queue (2 items)");
+		});
 	});
 });
