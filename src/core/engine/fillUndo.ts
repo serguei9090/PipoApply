@@ -19,7 +19,6 @@ export interface FieldUndoSnapshot {
 	previousSelectedIndex?: number;
 	previousChecked?: boolean;
 	previousYesNoOption?: "yes" | "no" | null;
-	previousAriaChecked?: string | null;
 	previousCheckedRadioId?: string | null;
 	previousCheckedRadioValue?: string | null;
 	previousAriaRadioIndex?: number | null;
@@ -106,7 +105,6 @@ export function captureFieldSnapshot(
 			return {
 				...base,
 				undoable: true,
-				previousAriaChecked: el.getAttribute("aria-checked"),
 				previousChecked: el.getAttribute("aria-checked") === "true",
 			};
 		}
