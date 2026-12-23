@@ -15,6 +15,8 @@ export function Input({
 	monospace = false,
 	id,
 	className = "",
+	required,
+	value,
 	"aria-describedby": ariaDescribedBy,
 	...props
 }: InputProps) {
@@ -25,16 +27,28 @@ export function Input({
 	const describedBy =
 		[ariaDescribedBy, error ? errorId : hint ? hintId : undefined].filter(Boolean).join(" ") ||
 		undefined;
+	const showRequiredBadge = Boolean(
+		required && typeof value === "string" && value.trim().length === 0,
+	);
 
 	return (
 		<div className="flex flex-col gap-1">
 			{label ? (
-				<label htmlFor={inputId} className="text-xs font-medium text-ink-secondary">
-					{label}
-				</label>
+				<div className="flex items-center gap-1.5">
+					<label htmlFor={inputId} className="text-xs font-medium text-ink-secondary">
+						{label}
+					</label>
+					{showRequiredBadge ? (
+						<span className="inline-flex items-center rounded-[var(--radius-full)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-2 py-0.5 text-[11px] font-semibold leading-none text-[var(--color-warning)]">
+							Required
+						</span>
+					) : null}
+				</div>
 			) : null}
 			<input
 				id={inputId}
+				required={required}
+				value={value}
 				aria-invalid={error ? true : undefined}
 				aria-describedby={describedBy}
 				className={`h-9 w-full rounded-[var(--radius-md)] border bg-surface px-3 text-sm text-ink placeholder:text-ink-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] disabled:bg-subtle disabled:opacity-60 ${
