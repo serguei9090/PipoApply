@@ -1,18 +1,12 @@
-import { formatAtsJobKey, parseAtsUrl } from "../../ats";
-import {
-	type DeepDomScanContext,
-	createDeepDomScanContext,
-	querySelectorInRoots,
-} from "../domUtils";
+import type { DeepDomScanContext } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
-	formatTenantName,
+	type ExtractPlatformMetadataOptions,
+	extractPlatformMetadata,
 	getDefaultCanonicalAliases,
 	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
-	slugifyCompany,
 } from "./adapterUtils";
-import { extractGenericMetadata } from "./generic";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const TALEO_FIELD_MAP: Record<string, CanonicalFieldKey> = {
@@ -72,6 +66,12 @@ function normalizeTaleoCandidates(raw: string): string[] {
 	return token && token !== direct ? [direct, token] : [direct];
 }
 
+const TALEO_METADATA_OPTIONS: ExtractPlatformMetadataOptions = {
+	roleSelector: '[id*="reqTitleLinkAction"], .titlepage, h1.requisition-title, h1',
+	companySelector: ".company-name, [id*='companyName']",
+	jobIdSelector: '[id*="reqContestNumberValue"], [id*="requisitionNumber"], .requisition-number',
+};
+
 export const taleoAdapter: AtsAdapter = {
 	platform: "taleo",
 
@@ -80,38 +80,7 @@ export const taleoAdapter: AtsAdapter = {
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
-		const ctx = scanContext ?? createDeepDomScanContext(doc);
-		const fallback = extractGenericMetadata(url, doc, ctx);
-		const parsed = parseAtsUrl(url);
-		const tenant = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
-		const urlJobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
-
-		const domJobId =
-			querySelectorInRoots(
-				ctx.roots,
-				'[id*="reqContestNumberValue"], [id*="requisitionNumber"], .requisition-number',
-			)?.textContent?.trim() ?? "";
-		const jobId = urlJobId || domJobId;
-
-		const role =
-			querySelectorInRoots(
-				ctx.roots,
-				'[id*="reqTitleLinkAction"], .titlepage, h1.requisition-title, h1',
-			)?.textContent?.trim() || fallback.role;
-
-		const company =
-			querySelectorInRoots(ctx.roots, ".company-name, [id*='companyName']")?.textContent?.trim() ||
-			(tenant ? formatTenantName(tenant) : "") ||
-			fallback.company;
-
-		return {
-			company,
-			role,
-			jobKey:
-				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
-				formatAtsJobKey("taleo", tenant || slugifyCompany(company), jobId),
-			jobDescription: fallback.jobDescription,
-		};
+		return extractPlatformMetadata(this.platform, TALEO_METADATA_OPTIONS, url, doc, scanContext);
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {

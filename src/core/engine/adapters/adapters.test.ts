@@ -4,6 +4,7 @@ import { detectAdapter, distillDom } from "../domDistiller";
 import { createDeepDomScanContext } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
+	extractPlatformMetadata,
 	fieldExplicitlyMentionsUS,
 	formatTenantName,
 	getDefaultCanonicalAliases,
@@ -1024,6 +1025,119 @@ describe("adapterUtils", () => {
 				emptyDoc,
 			),
 		).toBe(false);
+	});
+
+	test("extractPlatformMetadata handles iCIMS tenant prefix stripping and DOM company override", () => {
+		const url = "https://jobs_globex-corp.icims.com/jobs/9876/staff-engineer/job";
+		const doc = createDoc(
+			url,
+			`
+			<div class="iCIMS_MainWrapper">
+				<h1 class="iCIMS_Header">Staff Engineer</h1>
+			</div>
+			`,
+		);
+
+		const meta = icimsAdapter.extractMetadata(url, doc);
+		expect(meta.company).toBe("Globex Corp");
+		expect(meta.role).toBe("Staff Engineer");
+		expect(meta.jobKey).toBe("icims:jobs_globex-corp/9876");
+
+		const domCompanyDoc = createDoc(
+			url,
+			`
+			<div class="iCIMS_MainWrapper">
+				<span class="iCIMS_CompanyName">Globex International</span>
+				<h1 class="iCIMS_Header">Staff Engineer</h1>
+			</div>
+			`,
+		);
+		const domMeta = icimsAdapter.extractMetadata(url, domCompanyDoc);
+		expect(domMeta.company).toBe("Globex International");
+		expect(domMeta.jobKey).toBe("icims:jobs_globex-corp/9876");
+	});
+
+	test("extractPlatformMetadata handles Taleo DOM requisition ID fallback when URL omits job ID", () => {
+		const urlWithoutJobId = "https://globex.taleo.net/careersection/ex/jobapply.ftl";
+		const doc = createDoc(
+			urlWithoutJobId,
+			`
+			<form id="et-ef-content-ftf">
+				<h1 class="requisition-title">Distributed Systems Engineer</h1>
+				<span id="requisitionDescriptionInterface.reqContestNumberValue.row1">REQ-7890</span>
+			</form>
+			`,
+		);
+
+		const meta = taleoAdapter.extractMetadata(urlWithoutJobId, doc);
+		expect(meta.company).toBe("Globex");
+		expect(meta.role).toBe("Distributed Systems Engineer");
+		expect(meta.jobKey).toBe("taleo:globex/REQ-7890");
+
+		// URL job ID takes precedence over DOM requisition ID
+		const urlWithJobId = "https://globex.taleo.net/careersection/ex/jobapply.ftl?job=24009999";
+		const metaWithUrlId = taleoAdapter.extractMetadata(urlWithJobId, doc);
+		expect(metaWithUrlId.jobKey).toBe("taleo:globex/24009999");
+	});
+
+	test("extractPlatformMetadata handles SmartRecruiters logo alt attribute, raw URL company fallback, and slugified jobKey", () => {
+		const url = "https://jobs.smartrecruiters.com/AcmeCorp/743999981234567-staff-engineer";
+
+		// Logo alt attribute takes precedence over text content and URL company
+		const altDoc = createDoc(
+			url,
+			`
+			<oc-application-form>
+				<div class="header-logo"><img alt="Acme Global" /></div>
+				<span class="company-name">Fallback Text Name</span>
+				<h1 class="job-title">Staff Engineer</h1>
+			</oc-application-form>
+			`,
+		);
+		const altMeta = smartrecruitersAdapter.extractMetadata(url, altDoc);
+		expect(altMeta.company).toBe("Acme Global");
+		expect(altMeta.role).toBe("Staff Engineer");
+		expect(altMeta.jobKey).toBe("smartrecruiters:acmecorp/743999981234567");
+
+		// Raw URL tenant fallback is used verbatim (not title-cased via formatTenantName) when DOM company elements are absent
+		const rawUrl = "https://jobs.smartrecruiters.com/acme-corp/743999981234567-staff-engineer";
+		const rawUrlOnlyDoc = createDoc(
+			rawUrl,
+			`
+			<oc-application-form>
+				<h1 class="job-title">Staff Engineer</h1>
+			</oc-application-form>
+			`,
+		);
+		const rawMeta = smartrecruitersAdapter.extractMetadata(rawUrl, rawUrlOnlyDoc);
+		expect(rawMeta.company).toBe("acme-corp");
+		expect(rawMeta.jobKey).toBe("smartrecruiters:acme-corp/743999981234567");
+
+		// Non-SmartRecruiters URL uses slugified DOM company in fallback jobKey when jobId is extracted
+		const customUrl = "https://careers.example.com/apply";
+		const customMeta = extractPlatformMetadata(
+			"smartrecruiters",
+			{
+				roleSelector: "h1.job-title",
+				companyAltSelector: ".header-logo img",
+				companySelector: ".company-name",
+				jobIdSelector: ".req-id",
+				useRawTenantFallback: true,
+				slugifyJobKeyTenant: true,
+			},
+			customUrl,
+			createDoc(
+				customUrl,
+				`
+				<div class="header-logo"><img alt="Acme Global, Inc." /></div>
+				<h1 class="job-title">Platform Lead</h1>
+				<span class="req-id">SR-42</span>
+				`,
+			),
+		);
+		expect(customMeta.company).toBe("Acme Global, Inc.");
+		expect(customMeta.role).toBe("Platform Lead");
+		expect(customMeta.jobKey).toBe("smartrecruiters:acme-global-inc/SR-42");
 	});
 });
 
