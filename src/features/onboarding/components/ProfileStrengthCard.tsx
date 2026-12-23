@@ -5,6 +5,7 @@ import {
 	Circle,
 	CircleAlert,
 	CircleCheck,
+	CircleMinus,
 	ShieldAlert,
 	Sparkles,
 	X,
@@ -79,6 +80,13 @@ export function ProfileStrengthCard({
 					? "Confirm US work authorization before autofilling."
 					: "Confirm required core details before autofilling.";
 
+	const hasNonApplicableSections = strength.sections.some((section) => !section.applicable);
+	const trimmedCountry = profile.personal.country.trim();
+	const orderedSections = [
+		...strength.sections.filter((section) => section.applicable),
+		...strength.sections.filter((section) => !section.applicable),
+	];
+
 	const handleDismiss = () => {
 		setDismissed(true);
 		onDismiss?.();
@@ -137,9 +145,11 @@ export function ProfileStrengthCard({
 						</div>
 						<p className="mt-0.5 text-xs text-ink-muted">
 							{strength.score === 100
-								? "Your profile is complete and ready for fast, accurate autofills."
+								? hasNonApplicableSections
+									? `Your profile is complete and ready for fast, accurate autofills (${strength.completedCount} of ${strength.totalCount} applicable sections).`
+									: "Your profile is complete and ready for fast, accurate autofills."
 								: strength.canFillPage
-									? `${strength.completedCount} of ${strength.totalCount} sections complete.`
+									? `${strength.completedCount} of ${strength.totalCount} ${hasNonApplicableSections ? "applicable sections" : "sections"} complete.`
 									: pausedSubtitle}
 						</p>
 					</div>
@@ -191,57 +201,88 @@ export function ProfileStrengthCard({
 				) : null}
 
 				<ul className={compact ? "space-y-1.5" : "grid grid-cols-1 gap-2 sm:grid-cols-2"}>
-					{strength.sections.map((section) => (
-						<li
-							key={section.id}
-							className={`flex items-center justify-between gap-2 rounded-[var(--radius-md)] border px-2.5 py-2 text-xs ${
-								section.complete
-									? "border-border bg-subtle/20 text-ink-secondary"
-									: section.requiredForFill
-										? "border-[var(--color-warning-border)] bg-[var(--color-warning-soft)]/30 text-ink"
-										: "border-border bg-surface text-ink"
-							}`}
-						>
-							<div className="flex min-w-0 items-start gap-2">
-								{section.complete ? (
-									<CircleCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
-								) : section.requiredForFill ? (
-									<CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-warning)]" />
-								) : (
-									<Circle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
-								)}
-								<div className="min-w-0">
-									<div className="flex items-center gap-1.5">
-										<span className={section.complete ? "line-through opacity-75" : "font-medium"}>
-											{section.label}
-										</span>
-										{!section.complete && section.requiredForFill ? (
-											<span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-warning)]">
-												Core
+					{orderedSections.map((section) => {
+						const isNotApplicable = !section.applicable;
+						const displayLabel =
+							isNotApplicable && section.id === "workAuthorization"
+								? "US Work Authorization"
+								: section.label;
+						const notRequiredText = trimmedCountry
+							? `Not required for ${trimmedCountry}`
+							: "Not required";
+
+						return (
+							<li
+								key={section.id}
+								className={`flex items-center justify-between gap-2 rounded-[var(--radius-md)] border px-2.5 py-2 text-xs ${
+									isNotApplicable && !compact ? "sm:col-span-2 " : ""
+								}${
+									isNotApplicable
+										? "border-border/70 bg-subtle/20 text-ink-muted"
+										: section.complete
+											? "border-border bg-subtle/20 text-ink-secondary"
+											: section.requiredForFill
+												? "border-[var(--color-warning-border)] bg-[var(--color-warning-soft)]/30 text-ink"
+												: "border-border bg-surface text-ink"
+								}`}
+							>
+								<div className="flex min-w-0 items-start gap-2">
+									{isNotApplicable ? (
+										<CircleMinus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
+									) : section.complete ? (
+										<CircleCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
+									) : section.requiredForFill ? (
+										<CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-warning)]" />
+									) : (
+										<Circle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
+									)}
+									<div className="min-w-0">
+										<div className="flex items-center gap-1.5">
+											<span
+												className={
+													isNotApplicable
+														? "text-ink-muted"
+														: section.complete
+															? "line-through opacity-75"
+															: "font-medium"
+												}
+											>
+												{displayLabel}
 											</span>
+											{isNotApplicable ? (
+												<span className="text-[10px] font-medium uppercase tracking-wide text-ink-muted">
+													Optional
+												</span>
+											) : !section.complete && section.requiredForFill ? (
+												<span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--color-warning)]">
+													Core
+												</span>
+											) : null}
+										</div>
+										{isNotApplicable ? (
+											<p className="truncate text-[11px] text-ink-muted">{notRequiredText}</p>
+										) : !section.complete && section.missingItems.length > 0 ? (
+											<p className="truncate text-[11px] text-ink-muted">
+												{section.missingItems.join(", ")}
+											</p>
 										) : null}
 									</div>
-									{!section.complete && section.missingItems.length > 0 ? (
-										<p className="truncate text-[11px] text-ink-muted">
-											{section.missingItems.join(", ")}
-										</p>
-									) : null}
 								</div>
-							</div>
 
-							{!section.complete ? (
-								<Button
-									variant="ghost"
-									size="xs"
-									rightIcon={<ArrowRight className="h-3 w-3" />}
-									onClick={() => onNavigate(section.targetSection, section.id)}
-									className="shrink-0 text-brand hover:bg-brand-soft hover:text-brand"
-								>
-									{section.actionLabel}
-								</Button>
-							) : null}
-						</li>
-					))}
+								{section.applicable && !section.complete ? (
+									<Button
+										variant="ghost"
+										size="xs"
+										rightIcon={<ArrowRight className="h-3 w-3" />}
+										onClick={() => onNavigate(section.targetSection, section.id)}
+										className="shrink-0 text-brand hover:bg-brand-soft hover:text-brand"
+									>
+										{section.actionLabel}
+									</Button>
+								) : null}
+							</li>
+						);
+					})}
 				</ul>
 
 				{compact && !strength.canFillPage ? (

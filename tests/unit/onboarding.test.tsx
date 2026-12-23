@@ -387,10 +387,114 @@ describe("calculateProfileStrength", () => {
 		});
 		const nonUsStrength = calculateProfileStrength(nonUsReady);
 		expect(nonUsStrength.canFillPage).toBe(true);
+		expect(nonUsStrength.score).toBe(35);
+		expect(nonUsStrength.completedCount).toBe(1);
+		expect(nonUsStrength.totalCount).toBe(4);
 		expect(nonUsStrength.missingCoreReasons).toEqual([]);
 		const nonUsWorkAuthSection = nonUsStrength.sections.find((s) => s.id === "workAuthorization");
+		expect(nonUsWorkAuthSection?.applicable).toBe(false);
+		expect(nonUsWorkAuthSection?.weight).toBe(0);
 		expect(nonUsWorkAuthSection?.requiredForFill).toBe(false);
 		expect(nonUsWorkAuthSection?.complete).toBe(false);
+		expect(nonUsWorkAuthSection?.missingItems).toEqual([]);
+		expect(Object.fromEntries(nonUsStrength.sections.map((s) => [s.id, s.weight]))).toEqual({
+			contact: 35,
+			workAuthorization: 0,
+			resume: 25,
+			experienceEducation: 20,
+			linksDefaults: 20,
+		});
+
+		const nonUsFull = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "lukas.weber@example.de",
+				country: "Germany",
+				linkedinUrl: "https://linkedin.com/in/lukasweber",
+			},
+			workAuthorization: {
+				authorizedInUS: null,
+				requiresSponsorship: null,
+			},
+			experience: [
+				{
+					id: "exp-de-1",
+					company: "Berlin Tech",
+					title: "Senior Engineer",
+					startDate: "2023-01",
+				},
+			],
+			variants: [
+				{
+					id: "v-de-1",
+					name: "DE Resume",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+			activeVariantId: "v-de-1",
+		});
+		const nonUsFullStrength = calculateProfileStrength(nonUsFull);
+		expect(nonUsFullStrength.score).toBe(100);
+		expect(nonUsFullStrength.completedCount).toBe(4);
+		expect(nonUsFullStrength.totalCount).toBe(4);
+		expect(nonUsFullStrength.canFillPage).toBe(true);
+
+		const nonUsPartialWorkAuth = CandidateProfileSchema.parse({
+			...nonUsFull,
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: null,
+			},
+		});
+		const nonUsPartialStrength = calculateProfileStrength(nonUsPartialWorkAuth);
+		expect(nonUsPartialStrength.canFillPage).toBe(true);
+		expect(nonUsPartialStrength.score).toBe(75);
+		expect(nonUsPartialStrength.completedCount).toBe(4);
+		expect(nonUsPartialStrength.totalCount).toBe(5);
+		expect(Object.fromEntries(nonUsPartialStrength.sections.map((s) => [s.id, s.weight]))).toEqual({
+			contact: 25,
+			workAuthorization: 25,
+			resume: 20,
+			experienceEducation: 15,
+			linksDefaults: 15,
+		});
+		const nonUsPartialWorkAuthSection = nonUsPartialStrength.sections.find(
+			(s) => s.id === "workAuthorization",
+		);
+		expect(nonUsPartialWorkAuthSection?.applicable).toBe(true);
+		expect(nonUsPartialWorkAuthSection?.requiredForFill).toBe(false);
+		expect(nonUsPartialWorkAuthSection?.complete).toBe(false);
+		expect(nonUsPartialWorkAuthSection?.missingItems).toEqual(["Visa sponsorship"]);
+
+		const emptyCountryProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Alex",
+				lastName: "Rivera",
+				email: "alex@example.com",
+				country: "",
+			},
+			workAuthorization: {
+				authorizedInUS: null,
+				requiresSponsorship: null,
+			},
+		});
+		const emptyCountryStrength = calculateProfileStrength(emptyCountryProfile);
+		expect(emptyCountryStrength.totalCount).toBe(5);
+		expect(Object.fromEntries(emptyCountryStrength.sections.map((s) => [s.id, s.weight]))).toEqual({
+			contact: 25,
+			workAuthorization: 25,
+			resume: 20,
+			experienceEducation: 15,
+			linksDefaults: 15,
+		});
+		expect(
+			emptyCountryStrength.sections.find((s) => s.id === "workAuthorization")?.applicable,
+		).toBe(true);
+		expect(
+			emptyCountryStrength.sections.find((s) => s.id === "workAuthorization")?.requiredForFill,
+		).toBe(true);
 
 		const nonUsMissingContact = CandidateProfileSchema.parse({
 			personal: {
@@ -422,9 +526,13 @@ describe("calculateProfileStrength", () => {
 		});
 		const usPartialStrength = calculateProfileStrength(usPartialWorkAuth);
 		expect(usPartialStrength.canFillPage).toBe(false);
+		expect(usPartialStrength.totalCount).toBe(5);
 		expect(usPartialStrength.missingCoreReasons).toEqual([
 			"Confirm work authorization: Visa sponsorship",
 		]);
+		expect(usPartialStrength.sections.find((s) => s.id === "workAuthorization")?.applicable).toBe(
+			true,
+		);
 		expect(
 			usPartialStrength.sections.find((s) => s.id === "workAuthorization")?.requiredForFill,
 		).toBe(true);
@@ -950,6 +1058,11 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		await flushMicrotasks();
 
 		expect(container.textContent).toContain("You're ready to start applying");
+		expect(container.textContent).toContain("1 of 4 applicable sections complete.");
+		expect(container.textContent).toContain("US Work Authorization");
+		expect(container.textContent).toContain("Not required for Germany");
+		expect(container.textContent).not.toContain("Complete Setup");
+		expect(container.textContent).not.toContain("Confirm Auth");
 		expect(savedProfile.personal.country).toBe("Germany");
 		expect(savedProfile.workAuthorization.authorizedInUS).toBeNull();
 		expect(savedProfile.workAuthorization.requiresSponsorship).toBeNull();
@@ -1002,6 +1115,7 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		});
 
 		const workAuthCard = container.querySelector("#profile-section-work-authorization");
+		expect(workAuthCard?.textContent).toContain("Requires US visa sponsorship");
 		expect(workAuthCard?.textContent).toContain(
 			"Leave as Not set to skip US work-authorization questions during autofill.",
 		);
@@ -1011,9 +1125,107 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 			setInputValue(findInputByLabel(container, "Country"), "United States");
 		});
 
+		expect(workAuthCard?.textContent).toContain("Requires visa sponsorship");
+		expect(workAuthCard?.textContent).not.toContain("Requires US visa sponsorship");
 		expect(workAuthCard?.textContent).toContain(
 			"Required for US profiles before autofilling job applications.",
 		);
 		expect(workAuthCard?.textContent).toContain("Required");
+	});
+
+	it("hides ProfileStrengthCard on Dashboard Profile and Side Panel when a non-US profile reaches 100% across 4 applicable sections", async () => {
+		const completeNonUsProfile = CandidateProfileSchema.parse({
+			onboardingCompleted: true,
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "lukas.weber@example.de",
+				country: "Germany",
+				linkedinUrl: "https://linkedin.com/in/lukasweber",
+			},
+			workAuthorization: {
+				authorizedInUS: null,
+				requiresSponsorship: null,
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Berlin Tech",
+					title: "Staff Engineer",
+					startDate: "2022-01",
+				},
+			],
+			variants: [
+				{
+					id: "v1",
+					name: "Lukas Resume",
+					fileName: "lukas-weber.pdf",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+			activeVariantId: "v1",
+		});
+
+		happyWindow.location.hash = "#profile";
+		localStore.getProfile = async () => completeNonUsProfile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<DashboardApp />);
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).not.toContain("Profile Strength");
+		expect(container.textContent).toContain("Requires US visa sponsorship");
+
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).not.toContain("Profile Strength");
+	});
+
+	it("renders ProfileStrengthCard with muted optional US Work Authorization row and no Confirm Auth button for incomplete non-US profiles", async () => {
+		const incompleteNonUsProfile = CandidateProfileSchema.parse({
+			onboardingCompleted: true,
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "lukas.weber@example.de",
+				country: "Germany",
+			},
+			workAuthorization: {
+				authorizedInUS: null,
+				requiresSponsorship: null,
+			},
+			variants: [
+				{
+					id: "v1",
+					name: "Lukas Resume",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+			activeVariantId: "v1",
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ProfileStrengthCard profile={incompleteNonUsProfile} onNavigate={() => {}} />);
+		});
+
+		expect(container.textContent).toContain("60%");
+		expect(container.textContent).toContain("2 of 4 applicable sections complete.");
+		expect(container.textContent).toContain("US Work Authorization");
+		expect(container.textContent).toContain("Optional");
+		expect(container.textContent).toContain("Not required for Germany");
+		expect(container.textContent).not.toContain("Confirm Auth");
+		expect(container.textContent).toContain("Add History");
+		expect(container.textContent).toContain("Add Links");
 	});
 });

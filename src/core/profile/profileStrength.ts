@@ -14,6 +14,7 @@ export interface ProfileStrengthSection {
 	id: ProfileStrengthSectionId;
 	label: string;
 	weight: number;
+	applicable: boolean;
 	complete: boolean;
 	requiredForFill: boolean;
 	missingItems: string[];
@@ -66,10 +67,15 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 	const contactComplete = contactMissing.length === 0;
 
 	const workAuthRequired = !hasCountry || isUsCountry(personal.country);
+	const hasExplicitUsWorkAuth =
+		workAuthorization.authorizedInUS !== null || workAuthorization.requiresSponsorship !== null;
+	const workAuthApplicable = !isNonUsCountry(personal.country) || hasExplicitUsWorkAuth;
 	const workAuthMissing: string[] = [];
-	if (workAuthorization.authorizedInUS === null) workAuthMissing.push("US work authorization");
-	if (workAuthorization.requiresSponsorship === null) workAuthMissing.push("Visa sponsorship");
-	const workAuthComplete = workAuthMissing.length === 0;
+	if (workAuthApplicable) {
+		if (workAuthorization.authorizedInUS === null) workAuthMissing.push("US work authorization");
+		if (workAuthorization.requiresSponsorship === null) workAuthMissing.push("Visa sponsorship");
+	}
+	const workAuthComplete = workAuthApplicable && workAuthMissing.length === 0;
 
 	const hasResume = variants.length > 0;
 	const resumeMissing = hasResume ? [] : [`Upload a ${SUPPORTED_RESUME_FORMATS_TEXT} resume`];
@@ -100,7 +106,8 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 		{
 			id: "contact",
 			label: "Contact Info",
-			weight: 25,
+			weight: workAuthApplicable ? 25 : 35,
+			applicable: true,
 			complete: contactComplete,
 			requiredForFill: true,
 			missingItems: contactMissing,
@@ -110,7 +117,8 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 		{
 			id: "workAuthorization",
 			label: "Work Authorization",
-			weight: 25,
+			weight: workAuthApplicable ? 25 : 0,
+			applicable: workAuthApplicable,
 			complete: workAuthComplete,
 			requiredForFill: workAuthRequired,
 			missingItems: workAuthMissing,
@@ -120,7 +128,8 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 		{
 			id: "resume",
 			label: "Resume",
-			weight: 20,
+			weight: workAuthApplicable ? 20 : 25,
+			applicable: true,
 			complete: hasResume,
 			requiredForFill: false,
 			missingItems: resumeMissing,
@@ -130,7 +139,8 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 		{
 			id: "experienceEducation",
 			label: "Experience & Education",
-			weight: 15,
+			weight: workAuthApplicable ? 15 : 20,
+			applicable: true,
 			complete: hasExperienceOrEducation,
 			requiredForFill: false,
 			missingItems: expEduMissing,
@@ -140,7 +150,8 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 		{
 			id: "linksDefaults",
 			label: "Links & Defaults",
-			weight: 15,
+			weight: workAuthApplicable ? 15 : 20,
+			applicable: true,
 			complete: hasLinksOrDefaults,
 			requiredForFill: false,
 			missingItems: linksDefaultsMissing,
@@ -149,8 +160,12 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 		},
 	];
 
-	const score = sections.reduce((sum, section) => sum + (section.complete ? section.weight : 0), 0);
-	const completedCount = sections.filter((section) => section.complete).length;
+	const applicableSections = sections.filter((section) => section.applicable);
+	const score = applicableSections.reduce(
+		(sum, section) => sum + (section.complete ? section.weight : 0),
+		0,
+	);
+	const completedCount = applicableSections.filter((section) => section.complete).length;
 
 	const missingCoreReasons: string[] = [];
 	if (!contactComplete) {
@@ -163,7 +178,7 @@ export function calculateProfileStrength(profile: CandidateProfile): ProfileStre
 	return {
 		score,
 		completedCount,
-		totalCount: sections.length,
+		totalCount: applicableSections.length,
 		canFillPage: contactComplete && (!workAuthRequired || workAuthComplete),
 		missingCoreReasons,
 		sections,
