@@ -519,7 +519,7 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 		expect(container.textContent ?? "").toContain("No custom sites granted yet");
 	});
 
-	it("QuickCopyProfileTab copies name, email, phone, and links on click with execCommand fallback", async () => {
+	it("QuickCopyProfileTab copies name, email, phone, and links on click via navigator.clipboard.writeText", async () => {
 		const copiedLabels: string[] = [];
 		const copiedValues: string[] = [];
 		const profile = CandidateProfileSchema.parse({
@@ -549,21 +549,13 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 			],
 		});
 
-		const originalExecCommand = document.execCommand;
 		const originalClipboard = navigator.clipboard;
 		Object.defineProperty(navigator, "clipboard", {
 			configurable: true,
-			value: undefined,
-		});
-		Object.defineProperty(document, "execCommand", {
-			configurable: true,
-			value: (cmd: string) => {
-				if (cmd === "copy") {
-					const textarea = document.querySelector("textarea");
-					if (textarea) copiedValues.push(textarea.value);
-					return true;
-				}
-				return false;
+			value: {
+				writeText: async (text: string) => {
+					copiedValues.push(text);
+				},
 			},
 		});
 
@@ -606,6 +598,7 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 				copyEmailBtn.click();
 				copyPhoneBtn.click();
 				copyLinkedinBtn.click();
+				await flushMicrotasks();
 			});
 
 			expect(copiedValues).toEqual([
@@ -619,10 +612,6 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 			Object.defineProperty(navigator, "clipboard", {
 				configurable: true,
 				value: originalClipboard,
-			});
-			Object.defineProperty(document, "execCommand", {
-				configurable: true,
-				value: originalExecCommand,
 			});
 		}
 	});

@@ -988,7 +988,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(backBtn?.className).toContain("focus-visible:outline-2");
 	});
 
-	it("QuickCopyProfileTab announces copies via LiveStatus, uses --color-success token, and supports execCommand fallback", async () => {
+	it("QuickCopyProfileTab announces copies via LiveStatus, uses --color-success token, and handles clipboard failures", async () => {
 		const profile = CandidateProfileSchema.parse({
 			personal: {
 				firstName: "Ada",
@@ -998,22 +998,19 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			},
 		});
 
-		const execCommandCalls: string[] = [];
-		const originalExecCommand = document.execCommand;
+		const copiedTexts: string[] = [];
+		let shouldReject = false;
+		let copyErrorCount = 0;
 		const originalClipboard = navigator.clipboard;
 		Object.defineProperty(navigator, "clipboard", {
 			configurable: true,
 			value: {
-				writeText: async () => {
-					throw new Error("Clipboard permission denied");
+				writeText: async (text: string) => {
+					if (shouldReject) {
+						throw new Error("Clipboard permission denied");
+					}
+					copiedTexts.push(text);
 				},
-			},
-		});
-		Object.defineProperty(document, "execCommand", {
-			configurable: true,
-			value: (cmd: string) => {
-				execCommandCalls.push(cmd);
-				return true;
 			},
 		});
 
@@ -1021,7 +1018,14 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			root = createRootFn(container);
 			await act(async () => {
 				root?.render(
-					<QuickCopyProfileTab profile={profile} activeVariant={null} onOpenDashboard={() => {}} />,
+					<QuickCopyProfileTab
+						profile={profile}
+						activeVariant={null}
+						onOpenDashboard={() => {}}
+						onCopyError={() => {
+							copyErrorCount += 1;
+						}}
+					/>,
 				);
 			});
 
@@ -1039,22 +1043,33 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 
 			await act(async () => {
 				copyBtn?.click();
+				await flushMicrotasks();
 			});
-			await flushMicrotasks();
 
-			expect(execCommandCalls).toEqual(["copy"]);
+			expect(copiedTexts).toEqual(["Ada Lovelace"]);
 			expect(statusRegion?.textContent).toBe("Copied Full Name.");
 			expect(document.activeElement).toBe(copyBtn);
 			expect(copyBtn?.innerHTML).toContain("text-ok");
 			expect(copyBtn?.innerHTML).not.toContain("text-success");
+			expect(copyErrorCount).toBe(0);
+
+			shouldReject = true;
+			const copyEmailBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Email"]',
+			);
+			expect(copyEmailBtn).not.toBeNull();
+
+			await act(async () => {
+				copyEmailBtn?.click();
+				await flushMicrotasks();
+			});
+
+			expect(statusRegion?.textContent).toBe("Could not copy Email.");
+			expect(copyErrorCount).toBe(1);
 		} finally {
 			Object.defineProperty(navigator, "clipboard", {
 				configurable: true,
 				value: originalClipboard,
-			});
-			Object.defineProperty(document, "execCommand", {
-				configurable: true,
-				value: originalExecCommand,
 			});
 		}
 	});
