@@ -824,3 +824,171 @@ describe("Ask Pipo AI gating and inline error popover", () => {
 		}
 	});
 });
+
+describe("Guided value-preview attention review in floating overlay", () => {
+	test("expanding via .pipo-pill-status jumps to active flagged field, displays value preview and queue progress, and auto-scrolls on Confirm", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const jumpedIds: string[] = [];
+		const confirmedIds: string[] = [];
+
+		const overlay = new ContentOverlayController({
+			onJumpToField: (field) => {
+				jumpedIds.push(field.fieldId);
+			},
+			onConfirmField: async (field) => {
+				confirmedIds.push(field.fieldId);
+			},
+		});
+
+		const truncatedField = DetectedFieldSchema.parse({
+			fieldId: "f-work-auth",
+			label: "Are you legally authorized to work in the United States?",
+			kind: "select",
+			required: true,
+			filled: true,
+			currentValue: "Yes — Authorized without sponsorship",
+			fillSource: "dictionary",
+			matchTier: "keyword",
+			needsReview: true,
+			reviewStatus: "pending",
+			attentionReason: "truncated",
+			selector: "#work-auth",
+		});
+		const keywordField = DetectedFieldSchema.parse({
+			fieldId: "f-sponsorship",
+			label: "Will you require sponsorship?",
+			kind: "select",
+			required: true,
+			filled: true,
+			currentValue: "No",
+			fillSource: "dictionary",
+			matchTier: "keyword",
+			needsReview: true,
+			reviewStatus: "pending",
+			selector: "#sponsorship",
+		});
+		const manualField = DetectedFieldSchema.parse({
+			fieldId: "f-portfolio",
+			label: "Portfolio Link",
+			kind: "url",
+			required: false,
+			filled: false,
+			needsManual: true,
+			attentionReason: "needs_manual",
+			selector: "#portfolio",
+		});
+
+		await act(async () => {
+			overlay.updateFillStatus(9, 12, [], [truncatedField, keywordField], {
+				truncatedCount: 1,
+				manualFailureFields: [manualField],
+			});
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		// Clicking .pipo-pill-status expands the overlay and scrolls to the first flagged field
+		const statusBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		expect(statusBtn).not.toBeNull();
+		await act(async () => {
+			if (statusBtn) dispatchTrustedClick(statusBtn);
+		});
+
+		expect(jumpedIds).toEqual(["f-work-auth"]);
+
+		const card = shadow.querySelector('[data-testid="pipo-attention-card"]');
+		expect(card).not.toBeNull();
+		expect(card?.querySelector(".pipo-attention-eyebrow")?.textContent).toBe(
+			"Flagged field 1 of 3",
+		);
+		const reasonEl = card?.querySelector(".pipo-attention-reason");
+		expect(reasonEl?.textContent).toBe("Truncated to max length");
+		expect(reasonEl?.getAttribute("title")).toBe("Truncated to max length");
+
+		const previewEl = card?.querySelector('[data-testid="pipo-attention-preview"]');
+		expect(previewEl?.textContent).toBe("Filled: Yes — Authorized without sponsorship");
+		expect(previewEl?.getAttribute("title")).toBe("Filled: Yes — Authorized without sponsorship");
+
+		const findBtn = (label: string) =>
+			Array.from(card?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(b) => b.textContent?.trim() === label,
+			);
+		expect(findBtn("Confirm")).toBeDefined();
+		expect(findBtn("Review Next")).toBeDefined();
+
+		// Confirming item 1 of 3 auto-scrolls to item 2 (f-sponsorship)
+		await act(async () => {
+			const confirmBtn = findBtn("Confirm");
+			if (confirmBtn) dispatchTrustedClick(confirmBtn);
+			await flushMicrotasks();
+		});
+		expect(confirmedIds).toEqual(["f-work-auth"]);
+		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship"]);
+
+		// Update overlay state to reflect 2 remaining flagged fields
+		await act(async () => {
+			overlay.updateFillStatus(9, 12, [], [keywordField], {
+				truncatedCount: 0,
+				manualFailureFields: [manualField],
+			});
+		});
+
+		expect(card?.querySelector(".pipo-attention-eyebrow")?.textContent).toBe(
+			"Flagged field 1 of 2",
+		);
+		expect(card?.querySelector(".pipo-attention-reason")?.textContent).toBe("Keyword match");
+		expect(card?.querySelector('[data-testid="pipo-attention-preview"]')?.textContent).toBe(
+			"Filled: No",
+		);
+
+		// Confirming item 1 of 2 auto-scrolls to the remaining manual field (f-portfolio)
+		await act(async () => {
+			const confirmBtn = findBtn("Confirm");
+			if (confirmBtn) dispatchTrustedClick(confirmBtn);
+			await flushMicrotasks();
+		});
+		expect(confirmedIds).toEqual(["f-work-auth", "f-sponsorship"]);
+		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship", "f-portfolio"]);
+
+		// Update overlay state to a single remaining manual-entry field
+		await act(async () => {
+			overlay.updateFillStatus(9, 12, [], [], {
+				truncatedCount: 0,
+				manualFailureFields: [manualField],
+			});
+		});
+
+		expect(card?.querySelector(".pipo-attention-eyebrow")?.textContent).toBe("1 flagged field");
+		expect(card?.querySelector(".pipo-attention-reason")?.textContent).toBe("Needs manual entry");
+		expect(card?.querySelector('[data-testid="pipo-attention-preview"]')).toBeNull();
+		const guidanceEl = card?.querySelector('[data-testid="pipo-attention-guidance"]');
+		expect(guidanceEl?.textContent).toBe("Enter manually on page");
+		expect(guidanceEl?.textContent).not.toContain("Needs manual entry");
+		expect(findBtn("Confirm")).toBeUndefined();
+		expect(findBtn("Review Next")).toBeUndefined();
+		const jumpBtn = findBtn("Jump to field");
+		expect(jumpBtn).toBeDefined();
+
+		await act(async () => {
+			if (jumpBtn) dispatchTrustedClick(jumpBtn);
+		});
+		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship", "f-portfolio", "f-portfolio"]);
+
+		// Collapsing via .pipo-pill-status does not trigger an extra jump
+		await act(async () => {
+			if (statusBtn) dispatchTrustedClick(statusBtn);
+		});
+		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship", "f-portfolio", "f-portfolio"]);
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+});

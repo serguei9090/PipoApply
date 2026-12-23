@@ -584,11 +584,12 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 		expect(onSaveToastUndo).not.toHaveBeenCalled();
 		expect(overlay.getState().saveToast).not.toBeNull();
 
-		// Trusted click on pill toggle expands the overlay so Fill Page, Undo Last Fill, and variant <select> render
+		// Trusted click on pill toggle expands the overlay and jumps to the active flagged field
 		await act(async () => {
 			if (pillToggle) dispatchTrustedMouseEvent(pillToggle);
 		});
 		expect(pillToggle?.getAttribute("aria-expanded")).toBe("true");
+		expect(onJumpToField).toHaveBeenCalledTimes(1);
 
 		// Untrusted clicks/changes on expanded controls must be rejected
 		const variantSelect = shadow?.querySelector<HTMLSelectElement>("select.pipo-select");
@@ -601,7 +602,7 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 			findButton("Undo Last Fill")?.dispatchEvent(
 				new MouseEvent("click", { bubbles: true, cancelable: true }),
 			);
-			findButton("Review Next")?.dispatchEvent(
+			findButton("Jump to field")?.dispatchEvent(
 				new MouseEvent("click", { bubbles: true, cancelable: true }),
 			);
 			if (variantSelect) {
@@ -612,7 +613,7 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 
 		expect(onFillPage).not.toHaveBeenCalled();
 		expect(onUndoLastFill).not.toHaveBeenCalled();
-		expect(onJumpToField).not.toHaveBeenCalled();
+		expect(onJumpToField).toHaveBeenCalledTimes(1);
 		expect(onSelectVariant).not.toHaveBeenCalled();
 
 		// Untrusted click on Cancel while filling must also be rejected
