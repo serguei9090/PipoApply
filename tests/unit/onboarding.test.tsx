@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
+import { NullableBooleanField } from "../../src/components/ui/NullableBooleanField";
 import { fillForm, resolveProfileValue } from "../../src/core/engine/humanFiller";
 import { handleExtensionInstalled } from "../../src/core/onboarding/installHandler";
 import {
@@ -516,10 +517,10 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 			);
 		});
 
-		// Step 1 -> skip to Step 2
+		// Step 1 -> enter details manually (no resume imported yet)
 		expect(container.textContent).toContain("Step 1: Import your resume");
 		await act(async () => {
-			findButtonByText(container, "Continue to Review").click();
+			findButtonByText(container, "Enter details manually").click();
 		});
 
 		// Step 2: attempting to continue without core fields shows validation alert
@@ -926,7 +927,7 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		});
 
 		await act(async () => {
-			findButtonByText(container, "Continue to Review").click();
+			findButtonByText(container, "Enter details manually").click();
 		});
 
 		await act(async () => {
@@ -1015,5 +1016,386 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 			"Required for US profiles before autofilling job applications.",
 		);
 		expect(workAuthCard?.textContent).toContain("Required");
+	});
+
+	it("renders NullableBooleanField inline error styling, ARIA attributes, and role='alert' while staying backward-compatible", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<div id="with-error">
+						<NullableBooleanField
+							id="us-auth"
+							label="Authorized to work in the United States"
+							description="Used for legal work-authorization questions on job forms."
+							required
+							error="Please select Yes or No to confirm US work authorization."
+							value={null}
+							onChange={() => {}}
+						/>
+					</div>
+					<div id="without-error">
+						<NullableBooleanField
+							id="relocate"
+							label="Willing to relocate (optional)"
+							value={null}
+							onChange={() => {}}
+						/>
+					</div>
+				</div>,
+			);
+		});
+
+		const errorCard = container.querySelector("#with-error > div");
+		const errorFieldset = container.querySelector("#with-error fieldset");
+		const errorAlert = container.querySelector('#with-error p[role="alert"]');
+		expect(errorCard?.className).toContain("border-[var(--color-danger-border)]");
+		expect(errorCard?.className).toContain("bg-[var(--color-danger-soft)]");
+		expect(errorFieldset?.getAttribute("aria-invalid")).toBe("true");
+		expect(errorFieldset?.getAttribute("aria-describedby")).toBe("us-auth-error");
+		expect(errorAlert?.id).toBe("us-auth-error");
+		expect(errorAlert?.textContent).toBe(
+			"Please select Yes or No to confirm US work authorization.",
+		);
+
+		const neutralFieldset = container.querySelector("#without-error fieldset");
+		expect(neutralFieldset?.getAttribute("aria-invalid")).toBeNull();
+		expect(neutralFieldset?.getAttribute("aria-describedby")).toBeNull();
+		expect(container.querySelector('#without-error [role="alert"]')).toBeNull();
+	});
+
+	it("validates Step 2 email format and US work authorization inline, scrolls respecting reduced motion, and focuses the first invalid control", async () => {
+		const profile = CandidateProfileSchema.parse({});
+		const scrolled: Array<{ tag: string; behavior: ScrollBehavior | undefined }> = [];
+		const origScrollIntoView = happyWindow.HTMLElement.prototype.scrollIntoView;
+		const origMatchMedia = happyWindow.matchMedia;
+		let reducedMotion = false;
+
+		happyWindow.HTMLElement.prototype.scrollIntoView = function (
+			options?: boolean | ScrollIntoViewOptions,
+		) {
+			scrolled.push({
+				tag: this.tagName,
+				behavior: typeof options === "object" ? options.behavior : undefined,
+			});
+		};
+		happyWindow.matchMedia = ((query: string) => ({
+			matches: query === "(prefers-reduced-motion: reduce)" ? reducedMotion : false,
+			media: query,
+			onchange: null,
+			addListener: () => {},
+			removeListener: () => {},
+			addEventListener: () => {},
+			removeEventListener: () => {},
+			dispatchEvent: () => false,
+		})) as unknown as typeof happyWindow.matchMedia;
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<OnboardingWizard profile={profile} onProfileChange={() => {}} onComplete={() => {}} />,
+				);
+			});
+
+			await act(async () => {
+				findButtonByText(container, "Enter details manually").click();
+			});
+
+			// Step 2 uses a <form noValidate>
+			const form = container.querySelector("form");
+			expect(form).not.toBeNull();
+			expect(form?.hasAttribute("novalidate")).toBe(true);
+
+			// Fill First Name, Last Name, Country, and an invalid email; leave US work auth unset
+			await act(async () => {
+				setInputValue(findInputByLabel(container, "First Name *"), "Jane");
+				setInputValue(findInputByLabel(container, "Last Name *"), "Doe");
+				setInputValue(findInputByLabel(container, "Email *"), "jane.doe@");
+				setInputValue(findInputByLabel(container, "Country *"), "United States");
+			});
+
+			scrolled.length = 0;
+			await act(async () => {
+				form?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+			});
+
+			const emailInput = findInputByLabel(container, "Email *");
+			expect(emailInput.getAttribute("aria-invalid")).toBe("true");
+			expect(document.activeElement).toBe(emailInput);
+			expect(scrolled[0]?.behavior).toBe("smooth");
+			expect(container.textContent).toContain("Enter a valid email address.");
+			expect(container.textContent).toContain(
+				"Please select Yes or No to confirm US work authorization.",
+			);
+			expect(container.textContent).toContain(
+				"Please select Yes or No to confirm visa sponsorship.",
+			);
+
+			// Fix email -> next failure focuses first invalid US work authorization group with reduced motion
+			reducedMotion = true;
+			scrolled.length = 0;
+			await act(async () => {
+				setInputValue(emailInput, "jane.doe@example.com");
+			});
+			await act(async () => {
+				findButtonByText(container, "Save & Continue").click();
+			});
+
+			expect(scrolled[0]?.behavior).toBe("auto");
+			const fieldsets = Array.from(container.querySelectorAll("fieldset"));
+			expect(fieldsets[0]?.getAttribute("aria-invalid")).toBe("true");
+			expect(fieldsets[1]?.getAttribute("aria-invalid")).toBe("true");
+			expect(fieldsets[0]?.contains(document.activeElement)).toBe(true);
+		} finally {
+			happyWindow.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+			happyWindow.matchMedia = origMatchMedia;
+		}
+	});
+
+	it("clears Step 2 validation errors on Back navigation, stepper navigation, and resume upload", async () => {
+		let savedProfile = CandidateProfileSchema.parse({});
+		localStore.setProfile = async (next: CandidateProfile) => {
+			savedProfile = structuredClone(next);
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard
+					profile={savedProfile}
+					onProfileChange={(next) => {
+						savedProfile = next;
+					}}
+					onComplete={() => {}}
+				/>,
+			);
+		});
+
+		// Navigate to Step 2 and trigger validation errors
+		await act(async () => {
+			findButtonByText(container, "Enter details manually").click();
+		});
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		expect(container.querySelectorAll('[role="alert"]').length).toBeGreaterThan(0);
+
+		// Navigate back via Back button -> return to Step 2 -> zero stale errors
+		await act(async () => {
+			findButtonByText(container, "Back").click();
+		});
+		await act(async () => {
+			findButtonByText(container, "Enter details manually").click();
+		});
+		expect(container.querySelectorAll('[role="alert"]').length).toBe(0);
+
+		// Trigger errors again, navigate via Step 1 stepper -> upload markdown resume -> return to Step 2
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		expect(container.querySelectorAll('[role="alert"]').length).toBeGreaterThan(0);
+
+		const stepButtons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Onboarding steps"] button'),
+		);
+		await act(async () => {
+			stepButtons[0]?.click();
+		});
+
+		const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+		expect(fileInput).not.toBeNull();
+		const mdFile = new happyWindow.File(
+			["# Jane Doe\njane.doe@example.com\n\n## Experience\n- Engineer at Acme\n"],
+			"jane-doe.md",
+			{ type: "text/markdown" },
+		) as unknown as File;
+		Object.defineProperty(fileInput, "files", {
+			value: [mdFile],
+			configurable: true,
+		});
+		await act(async () => {
+			fileInput?.dispatchEvent(new window.Event("change", { bubbles: true }));
+		});
+		await flushMicrotasks();
+
+		// After resume upload, Step 1 switches to primary "Continue to Review"
+		expect(findButtonByText(container, "Continue to Review")).toBeDefined();
+		expect(container.textContent).not.toContain("Enter details manually");
+		expect(container.textContent).not.toContain("Skip for now");
+
+		await act(async () => {
+			findButtonByText(container, "Continue to Review").click();
+		});
+		expect(container.querySelectorAll('[role="alert"]').length).toBe(0);
+	});
+
+	it("shows one state-aware Step 1 CTA and unlocks Step 3 in the stepper whenever strength.canFillPage is true while persisting Step 2 edits", async () => {
+		let savedProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			variants: [
+				{
+					id: "v1",
+					name: "Main Resume",
+					fileName: "jane-doe.pdf",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+			activeVariantId: "v1",
+		});
+		const persistedSnapshots: CandidateProfile[] = [];
+		localStore.setProfile = async (next: CandidateProfile) => {
+			savedProfile = structuredClone(next);
+			persistedSnapshots.push(savedProfile);
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard
+					profile={savedProfile}
+					onProfileChange={(next) => {
+						savedProfile = next;
+					}}
+					onComplete={() => {}}
+				/>,
+			);
+		});
+
+		// With an existing resume variant, Step 1 shows only the primary "Continue to Review" CTA
+		expect(findButtonByText(container, "Continue to Review").className).toContain("bg-brand");
+		expect(container.textContent).not.toContain("Enter details manually");
+		expect(container.textContent).not.toContain("Skip for now");
+
+		// Step 3 is unlocked directly from Step 1 when canFillPage is true
+		const step1Nav = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Onboarding steps"] button'),
+		);
+		expect(step1Nav[2]?.disabled).toBe(false);
+
+		// Go to Step 2, edit City, and jump straight to Step 3 via the stepper
+		await act(async () => {
+			findButtonByText(container, "Continue to Review").click();
+		});
+		await act(async () => {
+			setInputValue(findInputByLabel(container, "City"), "Seattle");
+		});
+		const step2Nav = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Onboarding steps"] button'),
+		);
+		expect(step2Nav[2]?.disabled).toBe(false);
+		await act(async () => {
+			step2Nav[2]?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("You're ready to start applying");
+		expect(persistedSnapshots.at(-1)?.personal.city).toBe("Seattle");
+	});
+
+	it("deep-links Step 3 ProfileStrengthCard 'Add History' and 'Add Links' actions into ProfileForm sections via DashboardApp", async () => {
+		const scrolledTargets: Array<{ id: string; behavior: ScrollBehavior | undefined }> = [];
+		const origScrollIntoView = happyWindow.HTMLElement.prototype.scrollIntoView;
+		const origMatchMedia = happyWindow.matchMedia;
+
+		happyWindow.HTMLElement.prototype.scrollIntoView = function (
+			options?: boolean | ScrollIntoViewOptions,
+		) {
+			scrolledTargets.push({
+				id: this.id,
+				behavior: typeof options === "object" ? options.behavior : undefined,
+			});
+		};
+		happyWindow.matchMedia = ((query: string) => ({
+			matches: false,
+			media: query,
+			onchange: null,
+			addListener: () => {},
+			removeListener: () => {},
+			addEventListener: () => {},
+			removeEventListener: () => {},
+			dispatchEvent: () => false,
+		})) as unknown as typeof happyWindow.matchMedia;
+
+		try {
+			const cases = [
+				{ buttonText: "Add History", expectedAnchor: "profile-section-experience-education" },
+				{ buttonText: "Add Links", expectedAnchor: "profile-section-links-defaults" },
+			] as const;
+
+			for (const testCase of cases) {
+				if (root) {
+					await act(async () => {
+						root?.unmount();
+					});
+					root = null;
+				}
+				scrolledTargets.length = 0;
+				happyWindow.location.hash = "#onboarding";
+				let storedProfile = CandidateProfileSchema.parse({
+					onboardingCompleted: false,
+					personal: {
+						firstName: "Jane",
+						lastName: "Doe",
+						email: "jane@example.com",
+						country: "United States",
+					},
+					workAuthorization: {
+						authorizedInUS: true,
+						requiresSponsorship: false,
+					},
+				});
+				localStore.getProfile = async () => storedProfile;
+				localStore.setProfile = async (next: CandidateProfile) => {
+					storedProfile = structuredClone(next);
+				};
+				localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+				localStore.getHistory = async () => HistoryStoreSchema.parse({});
+				localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+				root = createRootFn(container);
+				await act(async () => {
+					root?.render(<DashboardApp />);
+				});
+				await flushMicrotasks();
+
+				// Jump directly to Step 3 via stepper (canFillPage is true)
+				const navButtons = Array.from(
+					container.querySelectorAll<HTMLButtonElement>(
+						'nav[aria-label="Onboarding steps"] button',
+					),
+				);
+				await act(async () => {
+					navButtons[2]?.click();
+				});
+				await flushMicrotasks();
+
+				// Click optional section CTA on Step 3
+				await act(async () => {
+					findButtonByText(container, testCase.buttonText).click();
+				});
+				await flushMicrotasks();
+
+				expect(storedProfile.onboardingCompleted).toBe(true);
+				expect(happyWindow.location.hash).toBe("#profile");
+				expect(scrolledTargets).toEqual([{ id: testCase.expectedAnchor, behavior: "smooth" }]);
+				const targetSection = container.querySelector<HTMLElement>(`#${testCase.expectedAnchor}`);
+				expect(targetSection).not.toBeNull();
+				expect(targetSection?.contains(document.activeElement)).toBe(true);
+			}
+		} finally {
+			happyWindow.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+			happyWindow.matchMedia = origMatchMedia;
+		}
 	});
 });
