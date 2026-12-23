@@ -46,6 +46,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `mutationWatcher.test.ts` — Incremental Shadow DOM observation, `isPaused`/`flushPending` gating, and single-walk `computeFormStepSignature` regressions.
 - `onboarding.test.tsx` — Safe cold-start defaults, schema v1-to-v2 migration, and first-run install/onboarding flows (including empty-profile initialization, populated-profile preservation on install, and silent update migration).
 - `overlayAndUndo.test.ts` — Field highlight states, end-of-fill scrolling, and transient fill undo snapshots (including non-undoable file inputs).
+- `pageEligibility.test.tsx` — Pure `pageEligibility` state-machine helpers (`classifyTabUrl`, `getHttpsOriginPattern`, `formatDisplayUrl`, `resolvePageEligibility`, `getFillDisabledHelper`) and `SidePanelApp` / `PageStatusCard` coverage across `unsupported_url`, `https_required`, `needs_permission` (pending/denied/error/retry-grant), `no_fields` (`Rescan` recovery), and `ready` states.
 - `parsers.test.ts` — PDF text heuristic (`parseResumeText`) and Markdown (`parseMarkdownResume`) resume parsers.
 - `permissionsAndAllowedSites.test.tsx` — `originRegistry` built-in ATS/AI host permissions, custom-domain filtering, and dynamic content-script registration.
 - `plainLanguageAndLinkedinModal.test.tsx` — Plain-language display label helpers (`displayLabels`), supported resume format text, and `backupJson` error formatting.
