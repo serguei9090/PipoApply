@@ -196,6 +196,7 @@ describe("combobox exact-match commit verification without rollback", () => {
 		expect(res.status).toBe("filled");
 		expect(res.matchedText).toBe("United States");
 		expect(input.value).toBe("United States");
+		expect(Object.getOwnPropertyDescriptor(input, "value")).toBeUndefined();
 		await win.close();
 	});
 
@@ -678,6 +679,7 @@ describe("combobox async commit settlement", () => {
 		expect(enterCount).toBe(0);
 		expect(escapeCount).toBe(0);
 		expect(input.value).toBe("United States");
+		expect(Object.getOwnPropertyDescriptor(input, "value")).toBeUndefined();
 		await win.close();
 	});
 
@@ -752,6 +754,90 @@ describe("combobox async commit settlement", () => {
 		expect(res.matchedText).toBeNull();
 		expect(enterCount).toBe(0);
 		expect(input.value).toBe("Initial");
+		expect(Object.getOwnPropertyDescriptor(input, "value")).toBeUndefined();
+		await win.close();
+	});
+
+	test("restores pre-existing own value descriptor after fillCombobox completes", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="own-desc-combo" role="combobox" aria-controls="own-desc-lb" />
+					<div id="own-desc-lb" role="listbox">
+						<div role="option" id="opt-own-us">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("own-desc-combo") as HTMLInputElement;
+		const opt = doc.getElementById("opt-own-us") as HTMLElement;
+
+		let backingValue = "";
+		const customGet = () => backingValue;
+		const customSet = (next: string) => {
+			backingValue = next;
+		};
+		Object.defineProperty(input, "value", {
+			configurable: true,
+			enumerable: true,
+			get: customGet,
+			set: customSet,
+		});
+
+		opt.addEventListener("click", () => {
+			input.value = "United States";
+		});
+
+		const res = await fillCombobox(input, "United States", { timeoutMs: 150 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("United States");
+		expect(input.value).toBe("United States");
+
+		const restoredDesc = Object.getOwnPropertyDescriptor(input, "value");
+		expect(restoredDesc?.get).toBe(customGet);
+		expect(restoredDesc?.set).toBe(customSet);
+		await win.close();
+	});
+
+	test("handles non-configurable value descriptor without throwing", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="non-config-combo" role="combobox" aria-controls="non-config-lb" />
+					<div id="non-config-lb" role="listbox">
+						<div role="option" id="opt-non-config-us">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("non-config-combo") as HTMLInputElement;
+		const opt = doc.getElementById("opt-non-config-us") as HTMLElement;
+
+		let backingValue = "";
+		const customGet = () => backingValue;
+		Object.defineProperty(input, "value", {
+			configurable: false,
+			enumerable: true,
+			get: customGet,
+		});
+
+		opt.addEventListener("click", () => {
+			backingValue = "United States";
+			input.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+		});
+
+		const res = await fillCombobox(input, "United States", { timeoutMs: 150 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("United States");
+		expect(input.value).toBe("United States");
+
+		const descAfter = Object.getOwnPropertyDescriptor(input, "value");
+		expect(descAfter?.configurable).toBe(false);
+		expect(descAfter?.get).toBe(customGet);
 		await win.close();
 	});
 });

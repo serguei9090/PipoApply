@@ -1,0 +1,525 @@
+import { describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import {
+	classifyOptionPolarity,
+	fillCombobox,
+	fillForm,
+	hasPolarityConflict,
+	hasTextPolarityConflict,
+	matchesWholeWord,
+	normalizeLabel,
+	scoreOptionMatch,
+	selectBestOption,
+	selectBestOptionMatch,
+	selectRadioOption,
+	valuesMatchAfterFill,
+} from "../../src/core/engine";
+import { CandidateProfileSchema } from "../../src/core/schema";
+
+const GREENHOUSE_URL = "https://boards.greenhouse.io/acmegames/jobs/7777";
+
+describe("optionMatcher polarity classification and conflict detection", () => {
+	test("classifies affirmative, negative, decline, and neutral stances accurately", () => {
+		// Decline / opt-out phrases
+		expect(classifyOptionPolarity("Decline to self-identify")).toBe("decline");
+		expect(classifyOptionPolarity("I prefer not to answer")).toBe("decline");
+		expect(classifyOptionPolarity("I wish not to disclose")).toBe("decline");
+		expect(classifyOptionPolarity("I do not wish to answer")).toBe("decline");
+		expect(classifyOptionPolarity("I don't wish to answer")).toBe("decline");
+		expect(classifyOptionPolarity(normalizeLabel("I don't wish to answer"))).toBe("decline");
+		expect(classifyOptionPolarity("I do not want to answer")).toBe("decline");
+		expect(classifyOptionPolarity("I would rather not say")).toBe("decline");
+
+		// Negation tokens
+		expect(classifyOptionPolarity("No")).toBe("negative");
+		expect(classifyOptionPolarity("I am not a protected veteran")).toBe("negative");
+		expect(classifyOptionPolarity("Not a protected veteran")).toBe("negative");
+		expect(classifyOptionPolarity("No, I do not have a disability")).toBe("negative");
+		expect(classifyOptionPolarity("I never served")).toBe("negative");
+		expect(classifyOptionPolarity("None of the above")).toBe("negative");
+		expect(classifyOptionPolarity("Without sponsorship")).toBe("negative");
+		expect(classifyOptionPolarity("Neither option applies")).toBe("negative");
+		expect(classifyOptionPolarity("Nor this one")).toBe("negative");
+		expect(classifyOptionPolarity("I don't have a disability")).toBe("negative");
+		expect(classifyOptionPolarity("I dont have a disability")).toBe("negative");
+		expect(classifyOptionPolarity("Does not require sponsorship")).toBe("negative");
+		expect(classifyOptionPolarity("Did not attend")).toBe("negative");
+
+		// Affirmative tokens
+		expect(classifyOptionPolarity("Yes")).toBe("affirmative");
+		expect(classifyOptionPolarity("Yes, I have a disability")).toBe("affirmative");
+		expect(classifyOptionPolarity("Yes, I am authorized to work in the US")).toBe("affirmative");
+
+		// Neutral options (including Non-binary and location strings)
+		expect(classifyOptionPolarity("Protected Veteran")).toBe("neutral");
+		expect(classifyOptionPolarity("I am a protected veteran")).toBe("neutral");
+		expect(classifyOptionPolarity("Have a disability")).toBe("neutral");
+		expect(classifyOptionPolarity("Non-binary")).toBe("neutral");
+		expect(classifyOptionPolarity("Miami, FL")).toBe("neutral");
+		expect(classifyOptionPolarity("North Carolina")).toBe("neutral");
+	});
+
+	test("enforces decline isolation and negative polarity conflict rules", () => {
+		expect(hasPolarityConflict("negative", "negative")).toBe(false);
+		expect(hasPolarityConflict("negative", "affirmative")).toBe(true);
+		expect(hasPolarityConflict("negative", "neutral")).toBe(true);
+		expect(hasPolarityConflict("negative", "decline")).toBe(true);
+
+		expect(hasPolarityConflict("decline", "decline")).toBe(false);
+		expect(hasPolarityConflict("decline", "negative")).toBe(true);
+		expect(hasPolarityConflict("decline", "affirmative")).toBe(true);
+		expect(hasPolarityConflict("decline", "neutral")).toBe(true);
+
+		expect(hasPolarityConflict("affirmative", "affirmative")).toBe(false);
+		expect(hasPolarityConflict("affirmative", "neutral")).toBe(false);
+		expect(hasPolarityConflict("affirmative", "negative")).toBe(true);
+		expect(hasPolarityConflict("affirmative", "decline")).toBe(true);
+
+		expect(hasPolarityConflict("neutral", "neutral")).toBe(false);
+		expect(hasPolarityConflict("neutral", "affirmative")).toBe(false);
+		expect(hasPolarityConflict("neutral", "negative")).toBe(true);
+		expect(hasPolarityConflict("neutral", "decline")).toBe(true);
+
+		expect(hasTextPolarityConflict("I am not a protected veteran", "Protected Veteran")).toBe(true);
+		expect(
+			hasTextPolarityConflict("I don't wish to answer", "No, I do not have a disability"),
+		).toBe(true);
+		expect(hasTextPolarityConflict("Yes, I have a disability", "Have a disability")).toBe(false);
+	});
+
+	test("scoreOptionMatch returns 0 and matchesWholeWord returns false on polarity conflicts", () => {
+		expect(scoreOptionMatch("I am not a protected veteran", "Protected Veteran")).toBe(0);
+		expect(scoreOptionMatch("I am not a protected veteran", "I am a protected veteran")).toBe(0);
+		expect(scoreOptionMatch("I am not a protected veteran", "I don't wish to answer")).toBe(0);
+		expect(scoreOptionMatch("I am not a protected veteran", "Not a protected veteran")).toBe(0.8);
+
+		expect(scoreOptionMatch("No, I do not have a disability", "Have a disability")).toBe(0);
+		expect(scoreOptionMatch("No, I do not have a disability", "Yes, I have a disability")).toBe(0);
+		expect(scoreOptionMatch("No, I do not have a disability", "I do not want to answer")).toBe(0);
+		expect(
+			scoreOptionMatch("No, I do not have a disability", "Do not have a disability"),
+		).toBeGreaterThanOrEqual(0.8);
+
+		expect(scoreOptionMatch("Yes, I have a disability", "No, I do not have a disability")).toBe(0);
+		expect(scoreOptionMatch("Yes, I have a disability", "Do not have a disability")).toBe(0);
+		expect(scoreOptionMatch("Yes, I have a disability", "Have a disability")).toBe(0.8);
+
+		expect(
+			matchesWholeWord(
+				normalizeLabel("I am not a protected veteran"),
+				normalizeLabel("Protected Veteran"),
+			),
+		).toBe(false);
+		expect(
+			matchesWholeWord(
+				normalizeLabel("No, I do not have a disability"),
+				normalizeLabel("Have a disability"),
+			),
+		).toBe(false);
+		expect(
+			matchesWholeWord(
+				normalizeLabel("I am not a protected veteran"),
+				normalizeLabel("Not a protected veteran"),
+			),
+		).toBe(true);
+
+		// Preserves location token expansion
+		expect(scoreOptionMatch("Miami, FL", "Miami, Florida, United States")).toBeGreaterThan(0.5);
+		expect(scoreOptionMatch("Miami, FL", "Miami, Florida")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("US", "United States")).toBeGreaterThanOrEqual(0.6);
+	});
+
+	test("selectBestOptionMatch breaks ties by Jaccard similarity and token length, and rejects ambiguous ties", () => {
+		// Longer option appears first in DOM order, shorter closer match appears second
+		const tieBroken = selectBestOptionMatch("Not a protected veteran", [
+			{
+				item: "long",
+				label: "I am not a protected veteran under any federal classification",
+			},
+			{
+				item: "close",
+				label: "I am not a protected veteran",
+			},
+		]);
+		expect(tieBroken?.item).toBe("close");
+
+		// Genuine ambiguous tie (identical score, Jaccard, and token length on distinct options) is rejected
+		const ambiguous = selectBestOptionMatch("Protected Veteran", [
+			{ item: "a", label: "Disabled Protected Veteran" },
+			{ item: "b", label: "Active Protected Veteran" },
+		]);
+		expect(ambiguous).toBeNull();
+
+		// Duplicate identical options do not cause an ambiguous tie rejection
+		const duplicate = selectBestOptionMatch("United States", [
+			{ item: "popular", label: "United States" },
+			{ item: "alpha", label: "United States" },
+		]);
+		expect(duplicate?.item).toBe("popular");
+	});
+});
+
+describe("selectBestOption polarity safety and placeholder/disabled filtering", () => {
+	test("never selects positive veteran or disability options for negated targets", () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<select id="vet-positive-only">
+					<option value="">Select...</option>
+					<option value="1">Protected Veteran</option>
+					<option value="2">I am a protected veteran</option>
+					<option value="3">I don't wish to answer</option>
+				</select>
+				<select id="vet-with-neg">
+					<option value="">Select...</option>
+					<option value="1">Protected Veteran</option>
+					<option value="2">Status: I am not a protected veteran under any federal classification</option>
+					<option value="3">Status: not a protected veteran</option>
+				</select>
+				<select id="disability-select">
+					<option value="">Select...</option>
+					<option value="yes">Yes, I have a disability</option>
+					<option value="pos">Have a disability</option>
+					<option value="decline">I do not want to answer</option>
+				</select>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const vetPosOnly = doc.getElementById("vet-positive-only") as HTMLSelectElement;
+		expect(selectBestOption(vetPosOnly, "I am not a protected veteran")).toBeNull();
+		expect(vetPosOnly.value).toBe("");
+
+		const vetWithNeg = doc.getElementById("vet-with-neg") as HTMLSelectElement;
+		expect(selectBestOption(vetWithNeg, "Not a protected veteran")).toBe(
+			"Status: not a protected veteran",
+		);
+		expect(vetWithNeg.value).toBe("3");
+
+		const disabilitySel = doc.getElementById("disability-select") as HTMLSelectElement;
+		expect(selectBestOption(disabilitySel, "No, I do not have a disability")).toBeNull();
+		expect(disabilitySel.value).toBe("");
+	});
+
+	test("never selects negated disability option for affirmative target", () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<select id="disability-neg-only">
+					<option value="">Select...</option>
+					<option value="no">No, I do not have a disability</option>
+					<option value="decline">I do not want to answer</option>
+				</select>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const select = doc.getElementById("disability-neg-only") as HTMLSelectElement;
+
+		expect(selectBestOption(select, "Yes, I have a disability")).toBeNull();
+		expect(select.value).toBe("");
+	});
+
+	test("skips disabled options and empty-value placeholder options even when labels contain Yes or No", () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<select id="screening">
+					<option value="">Select Yes or No</option>
+					<option value="yes_disabled" disabled>Yes</option>
+					<option value="yes_real">Yes</option>
+					<option value="no_real">No</option>
+				</select>
+				<select id="placeholder-only">
+					<option value="">Select Yes or No</option>
+					<option value="   ">No</option>
+					<option value="no_disabled" disabled>No</option>
+				</select>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const screening = doc.getElementById("screening") as HTMLSelectElement;
+		expect(selectBestOption(screening, "Yes")).toBe("Yes");
+		expect(screening.value).toBe("yes_real");
+
+		expect(selectBestOption(screening, "No")).toBe("No");
+		expect(screening.value).toBe("no_real");
+
+		const placeholderOnly = doc.getElementById("placeholder-only") as HTMLSelectElement;
+		expect(selectBestOption(placeholderOnly, "No")).toBeNull();
+		expect(placeholderOnly.value).toBe("");
+	});
+});
+
+describe("selectRadioOption polarity safety and disabled filtering (native and ARIA)", () => {
+	test("native radios reject opposite polarity and skip disabled inputs", () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<form>
+					<input type="radio" id="v1" name="vet" value="pos" />
+					<label for="v1">Protected Veteran</label>
+					<input type="radio" id="v2" name="vet" value="neg_disabled" disabled />
+					<label for="v2">Not a protected veteran</label>
+					<input type="radio" id="v3" name="vet" value="decline" />
+					<label for="v3">I don't wish to answer</label>
+
+					<input type="radio" id="d1" name="dis" value="yes" />
+					<label for="d1">Have a disability</label>
+					<input type="radio" id="d2" name="dis" value="no" />
+					<label for="d2">No, I do not have a disability</label>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		// Disabled negative option is skipped; positive and decline options conflict -> null
+		expect(selectRadioOption(doc, "vet", "I am not a protected veteran")).toBeNull();
+		expect((doc.getElementById("v1") as HTMLInputElement).checked).toBe(false);
+		expect((doc.getElementById("v2") as HTMLInputElement).checked).toBe(false);
+		expect((doc.getElementById("v3") as HTMLInputElement).checked).toBe(false);
+
+		// Disability negative matches negative, never positive
+		expect(selectRadioOption(doc, "dis", "No, I do not have a disability")).toBe(
+			"No, I do not have a disability",
+		);
+		expect((doc.getElementById("d2") as HTMLInputElement).checked).toBe(true);
+		expect((doc.getElementById("d1") as HTMLInputElement).checked).toBe(false);
+	});
+
+	test("ARIA radiogroup rejects opposite polarity and skips aria-disabled options", () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div id="aria-vet" role="radiogroup" aria-label="Veteran Status">
+					<div id="av1" role="radio" aria-checked="false">I am a protected veteran</div>
+					<div id="av2" role="radio" aria-checked="false" aria-disabled="true">Not a protected veteran</div>
+					<div id="av3" role="radio" aria-checked="false">I don't wish to answer</div>
+				</div>
+				<div id="aria-dis" role="radiogroup" aria-label="Disability Status">
+					<div id="ad1" role="radio" aria-checked="false">Yes, I have a disability</div>
+					<div id="ad2" role="radio" aria-checked="false">Do not have a disability</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const ariaVet = doc.getElementById("aria-vet") as HTMLElement;
+		const ariaDis = doc.getElementById("aria-dis") as HTMLElement;
+
+		for (const radio of Array.from(doc.querySelectorAll<HTMLElement>('[role="radio"]'))) {
+			radio.addEventListener("click", () => {
+				const group = radio.closest('[role="radiogroup"]');
+				if (!group) return;
+				for (const sibling of Array.from(group.querySelectorAll<HTMLElement>('[role="radio"]'))) {
+					sibling.setAttribute("aria-checked", sibling === radio ? "true" : "false");
+				}
+			});
+		}
+
+		expect(selectRadioOption(doc, "", "I am not a protected veteran", ariaVet)).toBeNull();
+		expect(doc.getElementById("av1")?.getAttribute("aria-checked")).toBe("false");
+		expect(doc.getElementById("av2")?.getAttribute("aria-checked")).toBe("false");
+
+		expect(selectRadioOption(doc, "", "No, I do not have a disability", ariaDis)).toBe(
+			"Do not have a disability",
+		);
+		expect(doc.getElementById("ad2")?.getAttribute("aria-checked")).toBe("true");
+
+		expect(selectRadioOption(doc, "", "Yes, I have a disability", ariaDis)).toBe(
+			"Yes, I have a disability",
+		);
+		expect(doc.getElementById("ad1")?.getAttribute("aria-checked")).toBe("true");
+	});
+});
+
+describe("fillCombobox polarity safety, location preservation, and commit verification", () => {
+	test("rejects opposite-polarity veteran and disability options and returns needs_manual", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="vet-combo" role="combobox" aria-controls="vet-lb" />
+					<div id="vet-lb" role="listbox">
+						<div role="option" id="vet-pos">Protected Veteran</div>
+						<div role="option" id="vet-pos-2">I am a protected veteran</div>
+						<div role="option" id="vet-decline">I don't wish to answer</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("vet-combo") as HTMLInputElement;
+
+		const res = await fillCombobox(input, "I am not a protected veteran", {
+			timeoutMs: 80,
+			preferFirstMatch: true,
+		});
+		expect(res.status).toBe("needs_manual");
+		expect(res.matchedText).toBeNull();
+		expect(input.value).toBe("");
+		await win.close();
+	});
+
+	test("preserves location token expansion and preferFirstMatch for non-negated location comboboxes", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="loc-combo" role="combobox" aria-controls="loc-lb" />
+					<div id="loc-lb" role="listbox">
+						<div role="option" id="loc-opt">Miami, Florida, United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("loc-combo") as HTMLInputElement;
+		const opt = doc.getElementById("loc-opt") as HTMLElement;
+		opt.addEventListener("click", () => {
+			input.value = "Miami, Florida, United States";
+		});
+
+		const res = await fillCombobox(input, "Miami, FL", {
+			timeoutMs: 120,
+			preferFirstMatch: true,
+		});
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("Miami, Florida, United States");
+		await win.close();
+	});
+
+	test("commit verification rejects widget committing a polarity-conflicting value", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container" id="wrap" aria-expanded="true">
+					<input id="vet-flip" role="combobox" aria-controls="vet-flip-lb" />
+					<div id="vet-flip-lb" role="listbox">
+						<div role="option" id="vet-neg-opt">Not a protected veteran</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const wrap = doc.getElementById("wrap") as HTMLElement;
+		const input = doc.getElementById("vet-flip") as HTMLInputElement;
+		const opt = doc.getElementById("vet-neg-opt") as HTMLElement;
+
+		// Simulate buggy ATS widget that commits the opposite value on click
+		opt.addEventListener("click", () => {
+			input.value = "Protected Veteran";
+			wrap.setAttribute("aria-expanded", "false");
+		});
+
+		const res = await fillCombobox(input, "I am not a protected veteran", { timeoutMs: 80 });
+		expect(res.status).toBe("needs_manual");
+		expect(res.matchedText).toBeNull();
+		await win.close();
+	});
+});
+
+describe("end-to-end fillForm polarity guardrails and post-fill audit", () => {
+	test("valuesMatchAfterFill rejects polarity conflicts against intendedValue", () => {
+		expect(
+			valuesMatchAfterFill("Protected Veteran", "Protected Veteran", "select", {
+				acceptedValues: ["Protected Veteran"],
+				intendedValue: "I am not a protected veteran",
+			}),
+		).toBe(false);
+
+		expect(
+			valuesMatchAfterFill("Not a protected veteran", "Not a protected veteran", "select", {
+				acceptedValues: ["Not a protected veteran"],
+				intendedValue: "I am not a protected veteran",
+			}),
+		).toBe(true);
+	});
+
+	test("fillForm never reports complete when EEO controls cannot match target polarity", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="vet_status">Veteran Status *</label>
+					<select id="vet_status" name="veteran_status" required>
+						<option value="">Select...</option>
+						<option value="1">Protected Veteran</option>
+						<option value="2">I am a protected veteran</option>
+					</select>
+
+					<label for="disability_status">Disability Status *</label>
+					<select id="disability_status" name="disability_status" required>
+						<option value="">Select...</option>
+						<option value="1">Have a disability</option>
+						<option value="2">Yes, I have a disability</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const profile = CandidateProfileSchema.parse({
+			eeo: {
+				veteranStatus: "I am not a protected veteran",
+				disabilityStatus: "No, I do not have a disability",
+			},
+		});
+
+		const result = await fillForm(doc, GREENHOUSE_URL, {
+			profile,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(0);
+		expect(result.completionStatus).not.toBe("complete");
+		expect(result.outcomes.every((o) => o.status === "needs_manual")).toBe(true);
+		expect(result.missingFields).toHaveLength(2);
+		expect((doc.getElementById("vet_status") as HTMLSelectElement).value).toBe("");
+		expect((doc.getElementById("disability_status") as HTMLSelectElement).value).toBe("");
+		await win.close();
+	});
+
+	test("post-fill audit downgrades select flipped to opposite polarity by framework validation", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="vet_status">Veteran Status *</label>
+					<select id="vet_status" name="veteran_status" required>
+						<option value="">Select...</option>
+						<option value="pos">Protected Veteran</option>
+						<option value="neg">Not a protected veteran</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const select = doc.getElementById("vet_status") as HTMLSelectElement;
+
+		// Simulate an async framework handler flipping the select to the opposite option after fill
+		select.addEventListener("change", () => {
+			if (select.value === "neg") {
+				queueMicrotask(() => {
+					select.value = "pos";
+				});
+			}
+		});
+
+		const profile = CandidateProfileSchema.parse({
+			eeo: {
+				veteranStatus: "I am not a protected veteran",
+			},
+		});
+
+		const result = await fillForm(doc, GREENHOUSE_URL, {
+			profile,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(0);
+		expect(result.completionStatus).not.toBe("complete");
+		expect(result.outcomes[0]?.status).toBe("needs_manual");
+		expect(result.outcomes[0]?.attentionReason).toBe("value_mismatch");
+		expect(result.missingFields.map((f) => f.id)).toContain("vet_status");
+		await win.close();
+	});
+});

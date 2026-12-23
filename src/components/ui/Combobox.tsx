@@ -1,6 +1,8 @@
 import { ChevronDown, Plus, Search } from "lucide-react";
 import {
+	type FocusEvent as ReactFocusEvent,
 	type KeyboardEvent as ReactKeyboardEvent,
+	type MouseEvent as ReactMouseEvent,
 	type ReactNode,
 	useCallback,
 	useEffect,
@@ -22,11 +24,13 @@ export interface ComboboxProps {
 	onChange: (value: string) => void;
 	options: readonly ComboboxOption[];
 	label?: string;
+	labelAccessory?: ReactNode;
 	ariaLabel?: string;
 	placeholder?: string;
 	searchPlaceholder?: string;
 	searchLabel?: string;
 	emptyMessage?: string;
+	footerHint?: string;
 	clearable?: boolean;
 	clearLabel?: string;
 	leadingIcon?: ReactNode;
@@ -56,11 +60,13 @@ export function Combobox({
 	onChange,
 	options,
 	label,
+	labelAccessory,
 	ariaLabel,
 	placeholder = "Select...",
 	searchPlaceholder = "Search...",
 	searchLabel,
 	emptyMessage = "No matching options",
+	footerHint,
 	clearable = true,
 	clearLabel = "Clear selection",
 	leadingIcon,
@@ -90,6 +96,7 @@ export function Combobox({
 	const inputRef = useRef<HTMLInputElement | null>(null);
 	const optionRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 	const wasOpenRef = useRef(false);
+	const shouldSelectQueryOnOpenRef = useRef(false);
 
 	const trimmedQuery = query.trim();
 
@@ -110,37 +117,66 @@ export function Combobox({
 	const customOptionIndex = filtered.length;
 	const totalSelectable = filtered.length + (showCustomOption ? 1 : 0);
 
-	const closeAndRestoreFocus = useCallback(() => {
+	const closePopover = useCallback(() => {
 		setOpen(false);
 		setQuery("");
-		triggerRef.current?.focus();
+		shouldSelectQueryOnOpenRef.current = false;
 	}, []);
+
+	const closeAndRestoreFocus = useCallback(() => {
+		closePopover();
+		triggerRef.current?.focus();
+	}, [closePopover]);
+
+	const openPopover = useCallback(() => {
+		const trimmedValue = value.trim();
+		const isUnlistedCustom =
+			allowCustomValue &&
+			trimmedValue.length > 0 &&
+			!options.some((opt) => opt.value === trimmedValue);
+
+		if (isUnlistedCustom) {
+			const lower = trimmedValue.toLowerCase();
+			const nextFiltered = options.filter((opt) => filterOption(opt, lower));
+			const nextTotal = nextFiltered.length + 1;
+			setQuery(trimmedValue);
+			shouldSelectQueryOnOpenRef.current = true;
+			setActiveIndex(nextTotal > 0 ? 0 : -1);
+		} else {
+			const selectedIdx = options.findIndex((opt) => opt.value === value);
+			setQuery("");
+			shouldSelectQueryOnOpenRef.current = false;
+			setActiveIndex(selectedIdx >= 0 ? selectedIdx : options.length > 0 ? 0 : -1);
+		}
+		setOpen(true);
+	}, [allowCustomValue, filterOption, options, value]);
 
 	const handleSelect = useCallback(
 		(nextValue: string) => {
 			onChange(nextValue);
-			setOpen(false);
-			setQuery("");
+			closePopover();
 			triggerRef.current?.focus();
 		},
-		[onChange],
+		[closePopover, onChange],
 	);
 
 	const handleClear = useCallback(() => {
 		onChange("");
-		setQuery("");
-		setOpen(false);
+		closePopover();
 		triggerRef.current?.focus();
-	}, [onChange]);
+	}, [closePopover, onChange]);
 
 	useEffect(() => {
 		if (open && !wasOpenRef.current) {
-			const selectedIdx = options.findIndex((opt) => opt.value === value);
-			setActiveIndex(selectedIdx >= 0 ? selectedIdx : options.length > 0 ? 0 : -1);
-			inputRef.current?.focus();
+			const inputEl = inputRef.current;
+			inputEl?.focus();
+			if (shouldSelectQueryOnOpenRef.current) {
+				shouldSelectQueryOnOpenRef.current = false;
+				inputEl?.select();
+			}
 		}
 		wasOpenRef.current = open;
-	}, [open, options, value]);
+	}, [open]);
 
 	const handleQueryChange = (nextQuery: string) => {
 		setQuery(nextQuery);
@@ -165,8 +201,7 @@ export function Combobox({
 		if (!open) return;
 		const handleOutside = (e: MouseEvent) => {
 			if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-				setOpen(false);
-				setQuery("");
+				closePopover();
 			}
 		};
 		const handleDocumentKey = (e: KeyboardEvent) => {
@@ -182,13 +217,33 @@ export function Combobox({
 			document.removeEventListener("mousedown", handleOutside);
 			document.removeEventListener("keydown", handleDocumentKey);
 		};
-	}, [open, closeAndRestoreFocus]);
+	}, [open, closeAndRestoreFocus, closePopover]);
+
+	const handleContainerBlur = (e: ReactFocusEvent<HTMLDivElement>) => {
+		if (!open) return;
+		const nextFocused = e.relatedTarget as Node | null;
+		if (nextFocused && containerRef.current?.contains(nextFocused)) {
+			return;
+		}
+		closePopover();
+	};
+
+	const handlePopoverMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
+		if (e.target !== inputRef.current) {
+			e.preventDefault();
+		}
+	};
 
 	const handleInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
 		if (e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();
 			closeAndRestoreFocus();
+			return;
+		}
+		if (e.key === "Tab") {
+			// Do not call preventDefault() so native browser focus order stays intact.
+			closePopover();
 			return;
 		}
 		if (totalSelectable === 0) return;
@@ -223,7 +278,11 @@ export function Combobox({
 	const handleTriggerKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
 		if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
 			e.preventDefault();
-			setOpen(true);
+			openPopover();
+			return;
+		}
+		if (open && e.key === "Tab" && e.shiftKey) {
+			closePopover();
 		}
 	};
 
@@ -238,15 +297,24 @@ export function Combobox({
 		: null;
 
 	return (
-		<div ref={containerRef} className={`relative ${className}`}>
-			{label ? (
-				<label
-					id={labelId}
-					htmlFor={triggerId}
-					className="mb-1 block text-xs font-medium text-ink-secondary"
-				>
-					{label}
-				</label>
+		<div ref={containerRef} onBlur={handleContainerBlur} className={`relative ${className}`}>
+			{label || labelAccessory ? (
+				<div className="mb-1 flex items-center justify-between gap-2">
+					{label ? (
+						<label
+							id={labelId}
+							htmlFor={triggerId}
+							className="block text-xs font-medium text-ink-secondary"
+						>
+							{label}
+						</label>
+					) : (
+						<span />
+					)}
+					{labelAccessory ? (
+						<div className="shrink-0 text-xs text-ink-muted">{labelAccessory}</div>
+					) : null}
+				</div>
 			) : null}
 			<div className="flex w-full min-w-[165px] items-center rounded-[var(--radius-md)] border border-border bg-surface text-xs text-ink hover:border-brand/60">
 				<button
@@ -258,7 +326,7 @@ export function Combobox({
 					aria-controls={listboxId}
 					aria-labelledby={label ? `${labelId} ${valueId}` : undefined}
 					aria-label={label ? undefined : (ariaLabel ?? placeholder)}
-					onClick={() => setOpen((prev) => !prev)}
+					onClick={() => (open ? closePopover() : openPopover())}
 					onKeyDown={handleTriggerKeyDown}
 					className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 				>
@@ -287,6 +355,7 @@ export function Combobox({
 
 			{open ? (
 				<div
+					onMouseDown={handlePopoverMouseDown}
 					className={`absolute left-0 z-40 mt-1 rounded-[var(--radius-md)] border border-border bg-surface p-1.5 shadow-lg ${fullWidthPopover ? "w-full" : "w-64"}`}
 				>
 					<div className="mb-1.5 flex items-center gap-2">
@@ -401,6 +470,11 @@ export function Combobox({
 						<p role="status" aria-live="polite" className="px-2 py-2 text-xs text-ink-muted">
 							{emptyMessage}
 						</p>
+					) : null}
+					{footerHint ? (
+						<div className="-mx-1.5 -mb-1.5 mt-1.5 rounded-b-[var(--radius-md)] border-t border-border bg-subtle/60 px-2.5 py-1.5 text-[11px] text-ink-muted">
+							{footerHint}
+						</div>
 					) : null}
 				</div>
 			) : null}

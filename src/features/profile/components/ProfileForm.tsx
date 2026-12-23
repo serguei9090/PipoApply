@@ -926,7 +926,11 @@ export function ProfileForm({
 							onChange={(next) => updateWorkAuth({ authorizedInUS: next })}
 						/>
 						<NullableBooleanField
-							label="Requires visa sponsorship"
+							label={
+								isNonUsCountry(draft.personal.country)
+									? "Requires US visa sponsorship"
+									: "Requires visa sponsorship"
+							}
 							description={
 								isNonUsCountry(draft.personal.country)
 									? "Leave as Not set to skip US sponsorship questions during autofill."

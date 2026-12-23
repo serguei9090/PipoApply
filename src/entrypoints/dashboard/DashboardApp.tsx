@@ -858,7 +858,7 @@ export function DashboardApp() {
 				</div>
 			</aside>
 
-			<main className="flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-6">
+			<main className="min-w-0 flex-1 px-4 py-4 md:px-6 md:py-6">
 				<div
 					className={`mx-auto ${
 						activeSection === "discovery"

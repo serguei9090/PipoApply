@@ -150,21 +150,51 @@ function runTransaction<T>(
 	});
 }
 
+async function withVaultTransaction<T>(
+	factory: IDBFactory,
+	mode: IDBTransactionMode,
+	operation: (store: IDBObjectStore) => IDBRequest<T>,
+): Promise<T> {
+	const db = await openVaultDb(factory);
+	try {
+		return await runTransaction(db, mode, operation);
+	} finally {
+		db.close();
+	}
+}
+
+async function buildResumeBlobRecord(
+	key: string,
+	data: Blob | ArrayBuffer | Uint8Array,
+	meta: { fileName: string; mimeType?: string },
+): Promise<ResumeBlobRecord> {
+	const buffer = await toArrayBuffer(data);
+	assertWithinSizeLimit(buffer.byteLength);
+	return {
+		key,
+		fileName: meta.fileName,
+		mimeType: meta.mimeType ?? "application/pdf",
+		sizeBytes: buffer.byteLength,
+		data: buffer,
+		updatedAt: new Date().toISOString(),
+	};
+}
+
+function toResumeFilePayload(record: ResumeBlobRecord | null): ResumeFilePayload | null {
+	if (!record) return null;
+	return {
+		fileName: record.fileName,
+		mimeType: record.mimeType,
+		base64Chunks: encodeBytesToBase64Chunks(record.data),
+	};
+}
+
 export function createMemoryBlobVault(): BlobVault {
 	const store = new Map<string, ResumeBlobRecord>();
 
 	return {
 		async put(key, data, meta) {
-			const buffer = await toArrayBuffer(data);
-			assertWithinSizeLimit(buffer.byteLength);
-			const record: ResumeBlobRecord = {
-				key,
-				fileName: meta.fileName,
-				mimeType: meta.mimeType ?? "application/pdf",
-				sizeBytes: buffer.byteLength,
-				data: buffer,
-				updatedAt: new Date().toISOString(),
-			};
+			const record = await buildResumeBlobRecord(key, data, meta);
 			store.set(key, record);
 			return record;
 		},
@@ -180,13 +210,7 @@ export function createMemoryBlobVault(): BlobVault {
 			store.clear();
 		},
 		async getFilePayload(key) {
-			const rec = store.get(key);
-			if (!rec) return null;
-			return {
-				fileName: rec.fileName,
-				mimeType: rec.mimeType,
-				base64Chunks: encodeBytesToBase64Chunks(rec.data),
-			};
+			return toResumeFilePayload(store.get(key) ?? null);
 		},
 	};
 }
@@ -199,59 +223,26 @@ export function createIndexedDbBlobVault(idbFactory?: IDBFactory): BlobVault {
 
 	return {
 		async put(key, data, meta) {
-			const buffer = await toArrayBuffer(data);
-			assertWithinSizeLimit(buffer.byteLength);
-			const record: ResumeBlobRecord = {
-				key,
-				fileName: meta.fileName,
-				mimeType: meta.mimeType ?? "application/pdf",
-				sizeBytes: buffer.byteLength,
-				data: buffer,
-				updatedAt: new Date().toISOString(),
-			};
-			const db = await openVaultDb(factory);
-			try {
-				await runTransaction(db, "readwrite", (store) => store.put(record));
-				return record;
-			} finally {
-				db.close();
-			}
+			const record = await buildResumeBlobRecord(key, data, meta);
+			await withVaultTransaction(factory, "readwrite", (store) => store.put(record));
+			return record;
 		},
 		async get(key) {
-			const db = await openVaultDb(factory);
-			try {
-				const result = await runTransaction<ResumeBlobRecord | undefined>(db, "readonly", (store) =>
-					store.get(key),
-				);
-				return result ?? null;
-			} finally {
-				db.close();
-			}
+			const result = await withVaultTransaction<ResumeBlobRecord | undefined>(
+				factory,
+				"readonly",
+				(store) => store.get(key),
+			);
+			return result ?? null;
 		},
 		async delete(key) {
-			const db = await openVaultDb(factory);
-			try {
-				await runTransaction(db, "readwrite", (store) => store.delete(key));
-			} finally {
-				db.close();
-			}
+			await withVaultTransaction(factory, "readwrite", (store) => store.delete(key));
 		},
 		async clear() {
-			const db = await openVaultDb(factory);
-			try {
-				await runTransaction(db, "readwrite", (store) => store.clear());
-			} finally {
-				db.close();
-			}
+			await withVaultTransaction(factory, "readwrite", (store) => store.clear());
 		},
 		async getFilePayload(key) {
-			const rec = await this.get(key);
-			if (!rec) return null;
-			return {
-				fileName: rec.fileName,
-				mimeType: rec.mimeType,
-				base64Chunks: encodeBytesToBase64Chunks(rec.data),
-			};
+			return toResumeFilePayload(await this.get(key));
 		},
 	};
 }

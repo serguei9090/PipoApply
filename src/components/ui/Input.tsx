@@ -3,6 +3,7 @@ import { type InputHTMLAttributes, type Ref, useId } from "react";
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 	ref?: Ref<HTMLInputElement>;
 	label?: string;
+	labelAccessory?: import("react").ReactNode;
 	hint?: string;
 	error?: string;
 	monospace?: boolean;
@@ -10,6 +11,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 
 export function Input({
 	label,
+	labelAccessory,
 	hint,
 	error,
 	monospace = false,
@@ -33,15 +35,24 @@ export function Input({
 
 	return (
 		<div className="flex flex-col gap-1">
-			{label ? (
-				<div className="flex items-center gap-1.5">
-					<label htmlFor={inputId} className="text-xs font-medium text-ink-secondary">
-						{label}
-					</label>
-					{showRequiredBadge ? (
-						<span className="inline-flex items-center rounded-[var(--radius-full)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-2 py-0.5 text-[11px] font-semibold leading-none text-[var(--color-warning)]">
-							Required
-						</span>
+			{label || labelAccessory ? (
+				<div className="flex items-center justify-between gap-2">
+					{label ? (
+						<div className="flex items-center gap-1.5">
+							<label htmlFor={inputId} className="text-xs font-medium text-ink-secondary">
+								{label}
+							</label>
+							{showRequiredBadge ? (
+								<span className="inline-flex items-center rounded-[var(--radius-full)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-2 py-0.5 text-[11px] font-semibold leading-none text-[var(--color-warning)]">
+									Required
+								</span>
+							) : null}
+						</div>
+					) : (
+						<span />
+					)}
+					{labelAccessory ? (
+						<div className="shrink-0 text-xs text-ink-muted">{labelAccessory}</div>
 					) : null}
 				</div>
 			) : null}

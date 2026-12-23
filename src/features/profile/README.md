@@ -15,6 +15,7 @@ Domain feature module for editing and persisting the user's Master Candidate Pro
 ## Invariants
 - `personal.fullName` stays derived from `firstName` and `lastName`.
 - Salary expectations stay mirrored between `applicationDefaults` and `workAuthorization`.
+- US work-authorization fields (`authorizedInUS` and `requiresSponsorship`) in `ProfileForm` are conditionally required via `isNonUsCountry(draft.personal.country)`: required for US or empty `country` values and optional (with a header note, skip info banner, and updated helper text) for non-US countries.
 - Dirty local edits in `ProfileForm` are never overwritten by external `profile` prop updates; instead, a conflict banner surfaces `Reload latest` and `Keep editing` actions.
 - Unsaved edits trigger `onDirtyChange(true)` for parent navigation guards and activate a browser `beforeunload` guard until saved or reset.
 - Save errors (`formatSaveError` handling `ZodError`, storage quota, and generic failures) keep local edits intact, map `ZodError` issues to inline field errors when paths match form inputs, show a persistent danger toast, and return `false` from `ProfileFormHandle.save()`. Non-empty malformed emails or URLs fail inline validation on blur and block save while focusing the first invalid input; saving with missing required core fields still persists locally and displays a warning toast explaining that autofill is paused.

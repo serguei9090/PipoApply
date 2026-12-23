@@ -1,12 +1,18 @@
-import { detectAtsPlatformFromUrl } from "../../ats";
+import { detectAtsPlatformFromUrl, formatAtsJobKey, parseAtsUrl } from "../../ats";
 import type { AtsPlatform } from "../../schema";
-import { type DeepDomScanContext, queryDeepSelector, querySelectorInRoots } from "../domUtils";
-import { resolveGenericCanonicalKey } from "./generic";
+import {
+	type DeepDomScanContext,
+	createDeepDomScanContext,
+	queryDeepSelector,
+	querySelectorInRoots,
+} from "../domUtils";
+import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
 import {
 	CANONICAL_ALIASES,
 	CANONICAL_FIELD_CONTRACTS,
 	type CanonicalFieldKey,
 	type FieldIdentity,
+	type PageMetadata,
 } from "./types";
 
 const NON_APPLICANT_MODIFIER_RE = /\b(reference|references|emergency|emergencycontact|referrer)\b/i;
@@ -190,4 +196,66 @@ export function matchesAtsPlatform(
 			? querySelectorInRoots(scanContext.roots, selector)
 			: queryDeepSelector(doc, selector),
 	);
+}
+
+export interface ExtractPlatformMetadataOptions {
+	roleSelector: string;
+	companySelector: string;
+	companyAltSelector?: string;
+	jobIdSelector?: string;
+	tenantStripPrefix?: RegExp;
+	useRawTenantFallback?: boolean;
+	slugifyJobKeyTenant?: boolean;
+}
+
+export function extractPlatformMetadata(
+	platform: AtsPlatform,
+	options: ExtractPlatformMetadataOptions,
+	url: string,
+	doc: Document,
+	scanContext?: DeepDomScanContext,
+): PageMetadata {
+	const ctx = scanContext ?? createDeepDomScanContext(doc);
+	const fallback = extractGenericMetadata(url, doc, ctx);
+	const parsed = parseAtsUrl(url);
+	const isPlatformUrl = parsed.atsPlatform === platform;
+	const tenant = isPlatformUrl ? parsed.tenantOrOrg : "";
+	const urlJobId = isPlatformUrl ? parsed.jobId : "";
+	const domJobId =
+		!urlJobId && options.jobIdSelector
+			? (querySelectorInRoots(ctx.roots, options.jobIdSelector)?.textContent?.trim() ?? "")
+			: "";
+	const jobId = urlJobId || domJobId;
+
+	const role =
+		querySelectorInRoots(ctx.roots, options.roleSelector)?.textContent?.trim() || fallback.role;
+
+	const companyFromAlt = options.companyAltSelector
+		? (querySelectorInRoots(ctx.roots, options.companyAltSelector)?.getAttribute("alt")?.trim() ??
+			"")
+		: "";
+	const companyFromTenant = tenant
+		? options.useRawTenantFallback
+			? tenant
+			: formatTenantName(
+					tenant,
+					options.tenantStripPrefix ? { stripPrefix: options.tenantStripPrefix } : undefined,
+				)
+		: "";
+	const company =
+		companyFromAlt ||
+		querySelectorInRoots(ctx.roots, options.companySelector)?.textContent?.trim() ||
+		companyFromTenant ||
+		fallback.company;
+
+	const jobKeyTenant = options.slugifyJobKeyTenant
+		? slugifyCompany(tenant || company)
+		: tenant || slugifyCompany(company);
+
+	return {
+		company,
+		role,
+		jobKey: (isPlatformUrl ? parsed.jobKey : "") || formatAtsJobKey(platform, jobKeyTenant, jobId),
+		jobDescription: fallback.jobDescription,
+	};
 }

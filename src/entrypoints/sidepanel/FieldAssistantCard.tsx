@@ -4,6 +4,8 @@ import {
 	ChevronDown,
 	ChevronRight,
 	CircleAlert,
+	CircleCheck,
+	Info,
 	LoaderCircle,
 	RefreshCw,
 	RotateCcw,
@@ -15,6 +17,8 @@ import { Badge, Button, Card } from "../../components/ui";
 import {
 	STANDARD_PROFILE_LABEL_RE,
 	formatAttentionReason,
+	formatManualGuidance,
+	formatReviewValuePreview,
 	getAttentionSummary,
 	isFieldNeedingReview,
 	isMissingRequiredField,
@@ -48,10 +52,6 @@ function isOptionalEeoField(field: DetectedField): boolean {
 	if (field.required) return false;
 	const label = (field.label || field.name || "").trim();
 	return OPTIONAL_EEO_LABEL_RE.test(label);
-}
-
-function formatManualGuidance(field: DetectedField): string {
-	return `${formatAttentionReason(field)} — enter manually on page`;
 }
 
 interface FieldAssistantCardProps {
@@ -312,9 +312,11 @@ export function FieldAssistantCard({
 				</div>
 
 				{needsReview ? (
-					<p className="text-[11px] text-ink-secondary">
-						Filled: <span className="font-medium text-ink">{field.currentValue || "—"}</span> (
-						{formatAttentionReason(field)})
+					<p
+						className="text-[11px] text-ink-secondary line-clamp-2"
+						title={formatReviewValuePreview(field)}
+					>
+						{formatReviewValuePreview(field)} ({formatAttentionReason(field)})
 					</p>
 				) : needsManual ? (
 					<p className="text-[11px] text-[var(--color-warning)]">{formatManualGuidance(field)}</p>
@@ -454,16 +456,34 @@ export function FieldAssistantCard({
 			padding="sm"
 			header={
 				<div className="flex items-center justify-between gap-2 text-xs font-semibold">
-					<div className="flex items-center gap-1.5 text-[var(--color-warning)]">
-						<CircleAlert className="h-3.5 w-3.5 shrink-0" />
-						<span>
-							{attentionCount > 0
-								? `Needs Attention (${attentionCount})`
-								: primaryFields.length > 0
-									? `Unmatched Fields (${primaryFields.length})`
-									: "All Required Fields Filled"}
-						</span>
-					</div>
+					{attentionCount > 0 ? (
+						<div
+							className="flex items-center gap-1.5 text-[var(--color-warning)]"
+							data-testid="field-assistant-header"
+							data-state="attention"
+						>
+							<CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span>Needs Attention ({attentionCount})</span>
+						</div>
+					) : primaryFields.length > 0 ? (
+						<div
+							className="flex items-center gap-1.5 text-ink-secondary"
+							data-testid="field-assistant-header"
+							data-state="unmatched"
+						>
+							<Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span>Unmatched Fields ({primaryFields.length})</span>
+						</div>
+					) : (
+						<div
+							className="flex items-center gap-1.5 text-[var(--color-success)]"
+							data-testid="field-assistant-header"
+							data-state="complete"
+						>
+							<CircleCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span>All Required Fields Filled</span>
+						</div>
+					)}
 				</div>
 			}
 		>

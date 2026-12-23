@@ -18,6 +18,8 @@ export {
 	REVIEW_CONFIDENCE_THRESHOLD,
 	applyFieldMetadata,
 	formatAttentionReason,
+	formatManualGuidance,
+	formatReviewValuePreview,
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isFieldNeedingAttention,
@@ -94,7 +96,6 @@ export {
 	type DictionaryIndex,
 	type DictionaryMatchResult,
 	createDictionaryIndex,
-	isFieldTypeCompatible,
 	type MatchTier,
 	matchDictionaryEntry,
 	matchDictionaryEntryWithIndex,
@@ -199,6 +200,23 @@ export {
 	type MutationWatcherHandle,
 } from "./mutationWatcher";
 export { normalizeLabel } from "./normalizeLabel";
+export {
+	DEFAULT_OPTION_MATCH_THRESHOLD,
+	type OptionCandidate,
+	type OptionMatchResult,
+	type OptionMatchScore,
+	type OptionPolarity,
+	type SelectBestOptionMatchOptions,
+	classifyOptionPolarity,
+	containsWholeWord,
+	hasPolarityConflict,
+	hasTextPolarityConflict,
+	matchesWholeWord,
+	scoreOptionMatch,
+	scoreOptionMatchDetailed,
+	selectBestOptionMatch,
+	startsWithWholeWord,
+} from "./optionMatcher";
 export {
 	createStepContinuationController,
 	type StepContinuationCheckInput,

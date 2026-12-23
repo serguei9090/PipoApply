@@ -42,7 +42,7 @@ export function SideDrawer({
 		previousActiveRef.current = active && !drawer.contains(active) ? active : null;
 
 		if (!drawer.contains(document.activeElement)) {
-			drawer.focus();
+			drawer.focus({ preventScroll: true });
 		}
 
 		const handleKeyDown = (event: KeyboardEvent) => {
@@ -61,9 +61,9 @@ export function SideDrawer({
 			const previousActive = previousActiveRef.current;
 			previousActiveRef.current = null;
 			if (previousActive?.isConnected) {
-				previousActive.focus();
+				previousActive.focus({ preventScroll: true });
 			} else if (fallbackFocusRefLatest.current?.current?.isConnected) {
-				fallbackFocusRefLatest.current.current.focus();
+				fallbackFocusRefLatest.current.current.focus({ preventScroll: true });
 			}
 		};
 	}, [open]);
@@ -86,38 +86,47 @@ export function SideDrawer({
 			previousActiveRef.current = active;
 		}
 		if (!drawer.contains(document.activeElement)) {
-			drawer.focus();
+			drawer.focus({ preventScroll: true });
 		}
 	}, [open, focusKey]);
 
 	if (!open) return null;
 
 	return (
-		<aside
-			ref={drawerRef}
-			aria-labelledby={titleId}
-			tabIndex={-1}
-			className={`w-full shrink-0 rounded-[var(--radius-lg)] border border-border bg-surface shadow-[var(--shadow-sm)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] lg:w-[380px] ${className}`}
-		>
-			<div className="flex items-start justify-between gap-2 border-b border-border p-4">
-				<div className="min-w-0">
-					<h2 id={titleId} className="text-sm font-semibold text-ink truncate">
-						{title}
-					</h2>
-					{subtitle ? (
-						<p className="mt-0.5 text-xs text-ink-secondary truncate">{subtitle}</p>
-					) : null}
+		<>
+			{/* biome-ignore lint/a11y/useKeyWithClickEvents: decorative mobile backdrop; keyboard users dismiss via Escape or the drawer close button */}
+			<div
+				aria-hidden="true"
+				data-testid="side-drawer-backdrop"
+				onClick={onClose}
+				className="fixed inset-0 z-30 bg-black/40 lg:hidden"
+			/>
+			<aside
+				ref={drawerRef}
+				aria-labelledby={titleId}
+				tabIndex={-1}
+				className={`fixed top-0 right-0 bottom-0 z-40 flex w-full max-w-md flex-col overflow-hidden border-l border-border bg-surface shadow-[var(--shadow-overlay)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] lg:sticky lg:top-6 lg:right-auto lg:bottom-auto lg:z-auto lg:h-auto lg:max-h-[calc(100dvh-3rem)] lg:w-[380px] lg:max-w-none lg:shrink-0 lg:rounded-[var(--radius-lg)] lg:border lg:shadow-[var(--shadow-sm)] ${className}`.trim()}
+			>
+				<div className="flex shrink-0 items-start justify-between gap-2 border-b border-border p-4">
+					<div className="min-w-0">
+						<h2 id={titleId} className="text-sm font-semibold text-ink truncate">
+							{title}
+						</h2>
+						{subtitle ? (
+							<p className="mt-0.5 text-xs text-ink-secondary truncate">{subtitle}</p>
+						) : null}
+					</div>
+					<button
+						type="button"
+						aria-label={closeLabel}
+						onClick={onClose}
+						className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+					>
+						<X className="h-4 w-4" aria-hidden="true" />
+					</button>
 				</div>
-				<button
-					type="button"
-					aria-label={closeLabel}
-					onClick={onClose}
-					className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-				>
-					<X className="h-4 w-4" aria-hidden="true" />
-				</button>
-			</div>
-			<div className="p-4">{children}</div>
-		</aside>
+				<div className="min-h-0 flex-1 overflow-y-auto p-4">{children}</div>
+			</aside>
+		</>
 	);
 }

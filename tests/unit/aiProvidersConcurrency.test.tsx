@@ -624,7 +624,9 @@ describe("AiProvidersView async guards, timer cancellation, debounced writes, an
 
 		expect(persistedSnapshots.length).toBe(1);
 		expect(persistedSnapshots[0]?.endpoints.ollama).toBe("http://127.0.0.1:11434");
-		expect(testedEndpoints).toEqual(["http://127.0.0.1:11434"]);
+		// Mount-time auto-fetch runs for ollama (no API key required) with the initial URL,
+		// followed by the manual test with the flushed edited Base URL.
+		expect(testedEndpoints).toEqual(["http://localhost:11434", "http://127.0.0.1:11434"]);
 
 		// While test is still in flight, edit Base URL again (without triggering auto-ping yet)
 		await act(async () => {

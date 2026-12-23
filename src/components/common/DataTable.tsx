@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, memo, useMemo, useState } from "react";
 
 export interface DataTableColumn<T> {
 	key: string;
@@ -21,7 +21,7 @@ export interface DataTableProps<T> {
 	selectedRowKey?: string | null;
 }
 
-export function DataTable<T>({
+function DataTableInner<T>({
 	rows,
 	columns,
 	getRowKey,
@@ -33,21 +33,20 @@ export function DataTable<T>({
 	const [sortKey, setSortKey] = useState<string | null>(defaultSortKey ?? null);
 	const [sortDir, setSortDir] = useState<"asc" | "desc">(defaultSortDir);
 
+	const activeSortValue = sortKey ? columns.find((c) => c.key === sortKey)?.sortValue : undefined;
+
 	const sortedRows = useMemo(() => {
-		if (!sortKey) return rows;
-		const col = columns.find((c) => c.key === sortKey);
-		if (!col?.sortValue) return rows;
-		const getVal = col.sortValue;
+		if (!activeSortValue) return rows;
 		return [...rows].sort((a, b) => {
-			const av = getVal(a);
-			const bv = getVal(b);
+			const av = activeSortValue(a);
+			const bv = activeSortValue(b);
 			const cmp =
 				typeof av === "number" && typeof bv === "number"
 					? av - bv
 					: String(av).localeCompare(String(bv));
 			return sortDir === "asc" ? cmp : -cmp;
 		});
-	}, [rows, columns, sortKey, sortDir]);
+	}, [rows, activeSortValue, sortDir]);
 
 	const handleSort = (key: string) => {
 		if (sortKey === key) {
@@ -134,3 +133,5 @@ export function DataTable<T>({
 		</div>
 	);
 }
+
+export const DataTable = memo(DataTableInner) as typeof DataTableInner;

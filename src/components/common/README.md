@@ -19,7 +19,7 @@ Barrel re-exports in `index.ts`:
 - `theme.ts:nextThemeMode` — Cycles theme modes in deterministic order: `"system" -> "light" -> "dark" -> "system"`.
 
 ## Invariants
-- `DataTable.tsx:DataTable` never mutates the input `rows` array; sorting operates on a shallow copy (`[...rows].sort(...)`), using numeric subtraction when both values are numbers and `String.prototype.localeCompare` otherwise.
+- `DataTable.tsx:DataTable` is wrapped in `React.memo`, never mutates the input `rows` array, and memoizes `sortedRows` on `[rows, activeSortValue, sortDir]` (operating on a shallow copy `[...rows].sort(...)`, using numeric subtraction when both values are numbers and `String.prototype.localeCompare` otherwise).
 - `DataTable.tsx:DataTable` renders `empty` directly when `rows.length === 0 && empty` is truthy.
 - `DataTable.tsx:DataTable` sets `scope="col"` on all `<th>` column headers (wrapping `header` in `<span className="sr-only">` when `headerVisuallyHidden` is `true`), sets `aria-sort` (`"ascending"`, `"descending"`, or `"none"`) on sortable headers (`sortable && sortValue`), and never sets `tabIndex` or `aria-selected` on `<tr>` elements inside the semantic `<table>`.
 - `StatusPill.tsx:StatusPill` exhaustively maps every `PillStatus` union member via `Record<PillStatus, { label: string; variant: BadgeVariant }>`.
