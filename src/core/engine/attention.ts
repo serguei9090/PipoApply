@@ -104,7 +104,7 @@ export function formatAttentionReason(
 	if (field.attentionReason === "value_mismatch") return "Value did not stick";
 	if (field.attentionReason === "needs_manual" || field.needsManual) return "Needs manual entry";
 	if (field.fillSource === "ai") return "AI draft";
-	if (field.matchTier === "keyword") return "keyword match";
+	if (field.matchTier === "keyword") return "Keyword match";
 	if (
 		typeof field.matchConfidence === "number" &&
 		field.matchConfidence < REVIEW_CONFIDENCE_THRESHOLD
@@ -117,6 +117,46 @@ export function formatAttentionReason(
 		return `${Math.round(field.matchConfidence * 100)}% match`;
 	}
 	return "Needs review";
+}
+
+/**
+ * Formats concise manual-entry guidance shared across the Side Panel and in-page overlay.
+ * Avoids repeating "Needs manual entry" when that is already the default reason.
+ */
+export function formatManualGuidance(
+	field: Pick<
+		DetectedField,
+		| "attentionReason"
+		| "fillSource"
+		| "matchTier"
+		| "matchConfidence"
+		| "needsManual"
+		| "required"
+		| "filled"
+	>,
+): string {
+	const reason = formatAttentionReason(field);
+	if (reason === "Needs manual entry") {
+		return "Enter manually on page";
+	}
+	return `${reason} — enter manually on page`;
+}
+
+/**
+ * Formats an inline preview of the currently filled value for reviewable fields
+ * shared across the Side Panel and in-page overlay.
+ */
+export function formatReviewValuePreview(
+	field: Pick<DetectedField, "currentValue"> & Partial<Pick<DetectedField, "kind" | "filled">>,
+): string {
+	const normalized = field.currentValue?.replace(/\s+/g, " ").trim();
+	if (normalized) {
+		return `Filled: ${normalized}`;
+	}
+	if (field.kind === "checkbox" && field.filled === false) {
+		return "Filled: Unchecked";
+	}
+	return "Filled: —";
 }
 
 /**

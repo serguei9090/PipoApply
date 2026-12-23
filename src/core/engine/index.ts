@@ -18,6 +18,8 @@ export {
 	REVIEW_CONFIDENCE_THRESHOLD,
 	applyFieldMetadata,
 	formatAttentionReason,
+	formatManualGuidance,
+	formatReviewValuePreview,
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isFieldNeedingAttention,
