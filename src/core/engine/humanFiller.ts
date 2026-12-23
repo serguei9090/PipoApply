@@ -12,7 +12,11 @@ import {
 	type FrameScanSummary,
 	type MatchTier,
 } from "../schema";
-import { fieldExplicitlyMentionsUS, validateCanonicalKeyForField } from "./adapters/adapterUtils";
+import {
+	fieldExplicitlyMentionsUS,
+	isCoverLetterFileField,
+	validateCanonicalKeyForField,
+} from "./adapters/adapterUtils";
 import type { CanonicalFieldKey, DateSegment, FieldIdentity } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
 import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
@@ -92,6 +96,7 @@ export interface FillFormOptions {
 	resumeFile?: ResumeFilePayload | null;
 	coverLetterFile?: ResumeFilePayload | null;
 	overwriteExisting?: boolean;
+	replaceDocuments?: boolean;
 	ignoreGate?: boolean;
 	enabledCategories?: Partial<AutofillCategories>;
 	delayRangeMs?: [number, number];
@@ -1386,6 +1391,7 @@ export async function fillForm(
 		resumeFile = null,
 		coverLetterFile = null,
 		overwriteExisting = false,
+		replaceDocuments = false,
 		ignoreGate = false,
 		enabledCategories,
 		delayRangeMs = [60, 140],
@@ -1408,9 +1414,9 @@ export async function fillForm(
 	}
 
 	// If Greenhouse/ATS unmounted the resume or cover letter <input type="file"> while showing an attached filename + "×",
-	// only clear existing chips when overwriting existing values, using the shared Shadow-DOM-aware helper.
+	// only clear existing chips when overwriting existing values or explicitly replacing documents, using the shared Shadow-DOM-aware helper.
 	let removedExistingAttachment = false;
-	if (effectiveCategories.documents && overwriteExisting) {
+	if (effectiveCategories.documents && (overwriteExisting || replaceDocuments)) {
 		let clearedAny = false;
 		if (resumeFile?.fileName) {
 			const clearedResume = clearScopedAttachmentChip(doc, {
@@ -1668,7 +1674,7 @@ export async function fillForm(
 					continue;
 				}
 				const canonicalKey = adapter.resolveCanonicalKey(field);
-				const isCoverLetter = field.normalizedLabel.includes("cover letter");
+				const isCoverLetter = isCoverLetterFileField(field);
 				const targetSection: "resume" | "coverLetter" | null =
 					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
 				const targetPayload =

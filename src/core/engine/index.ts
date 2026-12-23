@@ -48,6 +48,7 @@ export {
 } from "./adapters/workday";
 export {
 	hasNonApplicantModifier,
+	isCoverLetterFileField,
 	validateCanonicalKeyForField,
 } from "./adapters/adapterUtils";
 export {
@@ -133,6 +134,7 @@ export {
 	clearScopedAttachmentChip,
 	createDeepDomScanContext,
 	findElementByIdInRoot,
+	hasDocumentAttachmentChip,
 	hasScopedAttachmentChip,
 	queryDeepSelector,
 	queryDeepSelectorAll,

@@ -22,6 +22,7 @@ import {
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isComboboxElement,
+	isCoverLetterFileField,
 	isMissingRequiredField,
 	isSubmitButtonElement,
 	queryDeepSelector,
@@ -277,6 +278,7 @@ export function initContentScript(): void {
 		prepareContinuationRequest: (request) => ({
 			...request,
 			variantId: null,
+			replaceDocuments: false,
 		}),
 	});
 
@@ -737,6 +739,7 @@ export function initContentScript(): void {
 				frameId: currentFrameId,
 				variantId: currentActiveVariantId,
 				overwriteExisting: false,
+				replaceDocuments: false,
 				enabledCategories,
 			});
 		},
@@ -751,6 +754,7 @@ export function initContentScript(): void {
 				frameId: currentFrameId,
 				variantId: currentActiveVariantId,
 				overwriteExisting: false,
+				replaceDocuments: false,
 				ignoreGate: true,
 				enabledCategories,
 			});
@@ -1343,8 +1347,9 @@ export function initContentScript(): void {
 			const warnings: string[] = [];
 			const targetVariant =
 				profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+			const hasDocumentTarget = preScan.hasFileInput || preScan.hasAttachmentChip;
 			const shouldLoadResume =
-				enabledCategories.documents && (preScan.hasFileInput || Boolean(targetVariant?.blobKey));
+				enabledCategories.documents && (hasDocumentTarget || Boolean(targetVariant?.blobKey));
 			const shouldLoadCoverLetter =
 				enabledCategories.documents &&
 				(preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey));
@@ -1374,7 +1379,7 @@ export function initContentScript(): void {
 								mimeType: fileRes.mimeType,
 								base64Chunks: fileRes.base64Chunks,
 							};
-						} else if (preScan.hasFileInput) {
+						} else if (hasDocumentTarget) {
 							if (fileRes?.error) {
 								warnings.push(fileRes.error);
 							} else if (fileRes?.found && fileRes.base64Chunks.length === 0) {
@@ -1396,7 +1401,7 @@ export function initContentScript(): void {
 								mimeType: coverRes.mimeType,
 								base64Chunks: coverRes.base64Chunks,
 							};
-						} else if (preScan.hasFileInput) {
+						} else if (hasDocumentTarget) {
 							if (coverRes?.error) {
 								warnings.push(`Cover letter: ${coverRes.error}`);
 							} else if (targetVariant?.coverLetterBlobKey) {
@@ -1405,7 +1410,7 @@ export function initContentScript(): void {
 						}
 					}
 				} catch (err) {
-					if (preScan.hasFileInput) {
+					if (hasDocumentTarget) {
 						warnings.push(
 							err instanceof Error
 								? `Failed to load resume file: ${err.message}`
@@ -1421,6 +1426,7 @@ export function initContentScript(): void {
 				resumeFile,
 				coverLetterFile,
 				overwriteExisting: message.overwriteExisting,
+				replaceDocuments: Boolean(message.replaceDocuments),
 				ignoreGate: Boolean(message.ignoreGate),
 				enabledCategories,
 				signal: controller.signal,
@@ -1802,15 +1808,8 @@ export function initContentScript(): void {
 						if (!field) {
 							const fileFields = lastScannedFields.filter((f) => f.kind === "file");
 							field = isCoverTarget
-								? fileFields.find((f) =>
-										/\bcover\s*letter\b/i.test(`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`),
-									)
-								: fileFields.find(
-										(f) =>
-											!/\bcover\s*letter\b/i.test(
-												`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`,
-											),
-									);
+								? fileFields.find((f) => isCoverLetterFileField(f))
+								: fileFields.find((f) => !isCoverLetterFileField(f));
 						}
 						return field;
 					};

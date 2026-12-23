@@ -477,4 +477,133 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		expect(disabledSaveButtons).toHaveLength(1);
 		expect(disabledSaveButtons[0]?.disabled).toBe(true);
 	});
+
+	it("SidePanelApp keeps Swap on Page visible when hasAttachmentChip is true and dispatches replaceDocuments: true with overwriteExisting: false", async () => {
+		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
+
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					email: "ada@example.com",
+					phone: "555-0100",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+				activeVariantId: "v-staff",
+				variants: [
+					{
+						id: "v-staff",
+						name: "Staff Engineer",
+						fileName: "Ada_Staff_Resume.pdf",
+						blobKey: "blob-staff",
+						coverLetterFileName: "Ada_Cover_Letter.pdf",
+						coverLetterBlobKey: "blob-cl",
+						createdAt: "2026-01-01T00:00:00Z",
+						updatedAt: "2026-01-01T00:00:00Z",
+					},
+				],
+			});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ theme: "dark" });
+
+		const activeUrl = "https://boards.greenhouse.io/acme/jobs/555";
+		const sentMessages: Array<Record<string, unknown>> = [];
+
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 22, url: activeUrl }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (msg: Record<string, unknown>) => {
+					sentMessages.push(msg);
+					if (msg.type === "SCAN_FRAME") {
+						return {
+							type: "SCAN_RESULT",
+							summary: {
+								frameId: 0,
+								url: activeUrl,
+								atsPlatform: "greenhouse",
+								company: "Acme Labs",
+								role: "Staff Engineer",
+								jobKey: "greenhouse:acme/555",
+								jobDescription: "",
+								fieldCount: 4,
+								requiredCount: 1,
+								hasFileInput: false,
+								hasAttachmentChip: true,
+								hasCaptcha: false,
+								hasLoginWall: false,
+								gateSeverity: "none",
+								gateReasons: [],
+								fields: [],
+							},
+						};
+					}
+					if (msg.type === "FILL_FRAME") {
+						return {
+							type: "FILL_COMPLETE",
+							tabId: 22,
+							frameId: 0,
+							filledCount: 1,
+							totalCount: 1,
+							missingFields: [],
+							cancelled: false,
+							hasCaptcha: false,
+							hasLoginWall: false,
+							blockedByGate: false,
+						};
+					}
+					return null;
+				},
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const swapBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Swap on Page",
+		);
+		expect(swapBtn).toBeDefined();
+
+		await act(async () => {
+			swapBtn?.click();
+		});
+		await flushMicrotasks();
+
+		const swapFillMsg = sentMessages.find((m) => m.type === "FILL_FRAME");
+		expect(swapFillMsg).toBeDefined();
+		expect(swapFillMsg?.overwriteExisting).toBe(false);
+		expect(swapFillMsg?.replaceDocuments).toBe(true);
+
+		const fillPageBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Fill Page",
+		);
+		expect(fillPageBtn).toBeDefined();
+
+		await act(async () => {
+			fillPageBtn?.click();
+		});
+		await flushMicrotasks();
+
+		const fillMsgs = sentMessages.filter((m) => m.type === "FILL_FRAME");
+		expect(fillMsgs).toHaveLength(2);
+		expect(fillMsgs[1]?.overwriteExisting).toBe(false);
+		expect(fillMsgs[1]?.replaceDocuments).toBe(false);
+	});
 });

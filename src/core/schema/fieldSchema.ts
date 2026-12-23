@@ -87,6 +87,7 @@ export const FrameScanSummarySchema = z.object({
 	fieldCount: z.number().int().nonnegative().default(0),
 	requiredCount: z.number().int().nonnegative().default(0),
 	hasFileInput: z.boolean().default(false),
+	hasAttachmentChip: z.boolean().default(false),
 	hasCaptcha: z.boolean().default(false),
 	hasLoginWall: z.boolean().default(false),
 	gateSeverity: GateSeveritySchema.default("none"),
