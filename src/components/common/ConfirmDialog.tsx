@@ -46,7 +46,11 @@ export function ConfirmDialog({
 				</>
 			}
 		>
-			<p className="text-sm text-ink-secondary">{message}</p>
+			{typeof message === "string" ? (
+				<p className="text-sm text-ink-secondary">{message}</p>
+			) : (
+				<div className="text-sm text-ink-secondary">{message}</div>
+			)}
 		</Modal>
 	);
 }

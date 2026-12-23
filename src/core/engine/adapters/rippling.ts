@@ -1,18 +1,12 @@
-import { formatAtsJobKey, parseAtsUrl } from "../../ats";
-import {
-	type DeepDomScanContext,
-	createDeepDomScanContext,
-	querySelectorInRoots,
-} from "../domUtils";
+import type { DeepDomScanContext } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
-	formatTenantName,
+	type ExtractPlatformMetadataOptions,
+	extractPlatformMetadata,
 	getDefaultCanonicalAliases,
 	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
-	slugifyCompany,
 } from "./adapterUtils";
-import { extractGenericMetadata } from "./generic";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const RIPPLING_FIELD_MAP: Record<string, CanonicalFieldKey> = {
@@ -50,6 +44,11 @@ const RIPPLING_DOM_SELECTOR = [
 	'meta[content*="Rippling"]',
 ].join(", ");
 
+const RIPPLING_METADATA_OPTIONS: ExtractPlatformMetadataOptions = {
+	roleSelector: '[data-testid="job-title"], h1',
+	companySelector: '[data-testid="company-name"]',
+};
+
 export const ripplingAdapter: AtsAdapter = {
 	platform: "rippling",
 
@@ -58,29 +57,7 @@ export const ripplingAdapter: AtsAdapter = {
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
-		const ctx = scanContext ?? createDeepDomScanContext(doc);
-		const fallback = extractGenericMetadata(url, doc, ctx);
-		const parsed = parseAtsUrl(url);
-		const companySlug = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
-		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
-
-		const role =
-			querySelectorInRoots(ctx.roots, '[data-testid="job-title"], h1')?.textContent?.trim() ||
-			fallback.role;
-
-		const company =
-			querySelectorInRoots(ctx.roots, '[data-testid="company-name"]')?.textContent?.trim() ||
-			(companySlug ? formatTenantName(companySlug) : "") ||
-			fallback.company;
-
-		return {
-			company,
-			role,
-			jobKey:
-				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
-				formatAtsJobKey("rippling", companySlug || slugifyCompany(company), jobId),
-			jobDescription: fallback.jobDescription,
-		};
+		return extractPlatformMetadata(this.platform, RIPPLING_METADATA_OPTIONS, url, doc, scanContext);
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {

@@ -8,8 +8,8 @@ Pure domain calculations for candidate profile readiness and completeness. Evalu
 
 - `profileStrength.ts:ProfileStrengthSectionId` — Union of the 5 evaluated section IDs (`"contact"`, `"resume"`, `"workAuthorization"`, `"experienceEducation"`, `"linksDefaults"`).
 - `profileStrength.ts:ProfileStrengthTargetSection` — Dashboard navigation target union (`"onboarding"`, `"profile"`, `"vault"`).
-- `profileStrength.ts:ProfileStrengthSection` — Per-section breakdown (`id`, `label`, `weight`, `complete`, `requiredForFill`, `missingItems`, `targetSection`, `actionLabel`).
-- `profileStrength.ts:ProfileStrengthResult` — Aggregated score (`0`–`100`), `completedCount`, `totalCount`, `canFillPage`, `missingCoreReasons`, and `sections`.
+- `profileStrength.ts:ProfileStrengthSection` — Per-section breakdown (`id`, `label`, `weight`, `applicable`, `complete`, `requiredForFill`, `missingItems`, `targetSection`, `actionLabel`).
+- `profileStrength.ts:ProfileStrengthResult` — Aggregated score (`0`–`100`), `completedCount`, `totalCount` (counted across applicable sections only), `canFillPage`, `missingCoreReasons`, and `sections`.
 - `profileStrength.ts:isUsCountry(country)` — Normalizes and recognizes common US country strings (`"United States"`, `"United States of America"`, `"US"`, `"USA"`, `"U.S."`, `"U.S.A."`).
 - `profileStrength.ts:isNonUsCountry(country)` — Returns `true` when `country` is non-empty and not recognized by `isUsCountry`.
 - `profileStrength.ts:calculateProfileStrength(profile)` — Deterministic scorer returning a `ProfileStrengthResult` for the given `CandidateProfile`.
@@ -20,7 +20,7 @@ Pure domain calculations for candidate profile readiness and completeness. Evalu
 
 ## Invariants
 
-- Section weights sum to `100` (`contact: 25`, `workAuthorization: 25`, `resume: 20`, `experienceEducation: 15`, `linksDefaults: 15`).
+- Section weights sum to `100`: US profiles, empty-country profiles, and non-US profiles with at least one explicitly set US work authorization field use the 5-section scale (`contact: 25`, `workAuthorization: 25`, `resume: 20`, `experienceEducation: 15`, `linksDefaults: 15`); non-US profiles with both `authorizedInUS` and `requiresSponsorship` set to `null` mark `workAuthorization` as `applicable: false` (`weight: 0`, `missingItems: []`) and redistribute weights across the 4 applicable sections (`contact: 35`, `resume: 25`, `experienceEducation: 20`, `linksDefaults: 20`), with `completedCount` and `totalCount` counting applicable sections only.
 - `canFillPage` requires `contact` to be complete for all profiles and additionally requires `workAuthorization` (`authorizedInUS` and `requiresSponsorship`) only when `personal.country` is empty or a US country (`isUsCountry`); for non-US countries, `workAuthorization.requiredForFill` is `false` so international applicants are not blocked on US-specific questions. PipoApply never guesses `country`, `authorizedInUS`, or `requiresSponsorship`.
 - `getGateReadiness` and `evaluateFillReadiness` serve as the single source of truth for gate labels and profile readiness across Side Panel, Floating Overlay, content script, and background command handlers.
 - Completely pure and synchronous with zero storage, DOM, or Chrome API dependencies.

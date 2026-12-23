@@ -591,9 +591,11 @@ export function createBackgroundQueueOrchestrator(
 					const nextState = await engine.markTabNeedsUserCheck(tabId, responseError);
 					await syncTimeoutAlarmForState(nextState);
 				}
-			} catch (err) {
-				const reason = err instanceof Error ? err.message : "Failed to start autofill on tab";
-				const nextState = await engine.markTabNeedsUserCheck(tabId, reason);
+			} catch {
+				const nextState = await engine.markTabNeedsUserCheck(
+					tabId,
+					"Could not start autofill on this tab. Open the tab to review or retry.",
+				);
 				await syncTimeoutAlarmForState(nextState);
 			}
 		} finally {

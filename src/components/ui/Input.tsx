@@ -3,6 +3,7 @@ import { type InputHTMLAttributes, type Ref, useId } from "react";
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 	ref?: Ref<HTMLInputElement>;
 	label?: string;
+	labelAccessory?: import("react").ReactNode;
 	hint?: string;
 	error?: string;
 	monospace?: boolean;
@@ -10,6 +11,7 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 
 export function Input({
 	label,
+	labelAccessory,
 	hint,
 	error,
 	monospace = false,
@@ -28,10 +30,19 @@ export function Input({
 
 	return (
 		<div className="flex flex-col gap-1">
-			{label ? (
-				<label htmlFor={inputId} className="text-xs font-medium text-ink-secondary">
-					{label}
-				</label>
+			{label || labelAccessory ? (
+				<div className="flex items-center justify-between gap-2">
+					{label ? (
+						<label htmlFor={inputId} className="text-xs font-medium text-ink-secondary">
+							{label}
+						</label>
+					) : (
+						<span />
+					)}
+					{labelAccessory ? (
+						<div className="shrink-0 text-xs text-ink-muted">{labelAccessory}</div>
+					) : null}
+				</div>
 			) : null}
 			<input
 				id={inputId}
