@@ -8,6 +8,9 @@ import {
 	applyFieldMetadata,
 	distillDom,
 	fillForm,
+	formatAttentionReason,
+	formatManualGuidance,
+	formatReviewValuePreview,
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isUncertainMatch,
@@ -322,7 +325,7 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 		// Uncertain fill must be sorted FIRST
 		expect(items[0]?.textContent).toContain("Work Authorization");
 		expect(items[0]?.textContent).toContain("Needs review");
-		expect(items[0]?.textContent).toContain("Filled: Yes (keyword match)");
+		expect(items[0]?.textContent).toContain("Filled: Yes (Keyword match)");
 		expect(items[0]?.textContent).toContain("Confirm");
 		expect(items[0]?.textContent).toContain("Edit");
 
@@ -544,7 +547,8 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 
 		const phoneItem = items.find((li) => li.textContent?.includes("Phone"));
 		expect(phoneItem?.textContent).toContain("Manual entry");
-		expect(phoneItem?.textContent).toContain("Needs manual entry — enter manually on page");
+		expect(phoneItem?.textContent).toContain("Enter manually on page");
+		expect(phoneItem?.textContent).not.toContain("Needs manual entry — enter manually on page");
 		expect(phoneItem?.textContent).toContain("Jump to field");
 		expect(phoneItem?.textContent).not.toContain("+ Save");
 		expect(phoneItem?.textContent).not.toContain("Update");
@@ -552,7 +556,8 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 		// Fallback explanation when attentionReason is omitted, and no green Filled or Save/Update button even when in dictionary
 		const portfolioItem = items.find((li) => li.textContent?.includes("Portfolio note"));
 		expect(portfolioItem?.textContent).toContain("Manual entry");
-		expect(portfolioItem?.textContent).toContain("Needs manual entry — enter manually on page");
+		expect(portfolioItem?.textContent).toContain("Enter manually on page");
+		expect(portfolioItem?.textContent).not.toContain("Needs manual entry — enter manually on page");
 		expect(portfolioItem?.textContent).toContain("Jump to field");
 		expect(portfolioItem?.textContent).not.toContain("Filled");
 		expect(portfolioItem?.textContent).not.toContain("+ Save");
@@ -570,6 +575,126 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 			phoneJumpBtn?.click();
 		});
 		expect(focusedIds).toContain("f-opt-standard-manual");
+
+		await act(async () => {
+			root.unmount();
+		});
+	});
+
+	test("shared audit copy helpers format Sentence case reasons, concise manual guidance, and value previews", () => {
+		expect(
+			formatAttentionReason({
+				attentionReason: "uncertain",
+				fillSource: "dictionary",
+				matchTier: "keyword",
+				matchConfidence: 0.72,
+				needsManual: false,
+				required: false,
+				filled: true,
+			}),
+		).toBe("Keyword match");
+
+		expect(
+			formatManualGuidance({
+				attentionReason: "needs_manual",
+				fillSource: "none",
+				matchTier: null,
+				matchConfidence: null,
+				needsManual: true,
+				required: false,
+				filled: false,
+			}),
+		).toBe("Enter manually on page");
+
+		expect(
+			formatManualGuidance({
+				attentionReason: "value_mismatch",
+				fillSource: "none",
+				matchTier: null,
+				matchConfidence: null,
+				needsManual: true,
+				required: true,
+				filled: true,
+			}),
+		).toBe("Value did not stick — enter manually on page");
+
+		expect(
+			formatReviewValuePreview({ currentValue: "Yes — Authorized\n  without sponsorship" }),
+		).toBe("Filled: Yes — Authorized without sponsorship");
+		expect(formatReviewValuePreview({ currentValue: "" })).toBe("Filled: —");
+		expect(formatReviewValuePreview({ currentValue: "", kind: "checkbox", filled: false })).toBe(
+			"Filled: Unchecked",
+		);
+	});
+
+	test("renders green success header with check icon for All Required Fields Filled and neutral header for unmatched optional fields", async () => {
+		const { win, cleanup } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { createRoot } = await import("react-dom/client");
+		const container = win.document.createElement("div");
+		win.document.body.appendChild(container);
+		const root = createRoot(container as unknown as HTMLElement);
+
+		const filledCustomField = DetectedFieldSchema.parse({
+			fieldId: "f-custom-filled",
+			label: "Referral source",
+			kind: "text",
+			required: false,
+			filled: true,
+			currentValue: "LinkedIn",
+			selector: "#referral",
+		});
+
+		await act(async () => {
+			root.render(
+				<FieldAssistantCard
+					fields={[filledCustomField]}
+					company="Acme"
+					onFocusField={() => {}}
+					onConfirmField={() => {}}
+					onAskPipo={async () => ({ ok: true })}
+					onSaveField={async () => ({ ok: true })}
+					onOpenAiSettings={() => {}}
+				/>,
+			);
+		});
+
+		const completeHeader = container.querySelector('[data-testid="field-assistant-header"]');
+		expect(completeHeader?.getAttribute("data-state")).toBe("complete");
+		expect(completeHeader?.textContent).toContain("All Required Fields Filled");
+		expect(completeHeader?.className).toContain("text-[var(--color-success)]");
+		expect(completeHeader?.className).not.toContain("text-[var(--color-warning)]");
+		expect(completeHeader?.querySelector("svg")).not.toBeNull();
+
+		// Optional unmatched field with 0 attention items uses neutral header styling
+		const optionalUnfilledField = DetectedFieldSchema.parse({
+			fieldId: "f-custom-optional",
+			label: "Referral source",
+			kind: "text",
+			required: false,
+			filled: false,
+			selector: "#referral",
+		});
+
+		await act(async () => {
+			root.render(
+				<FieldAssistantCard
+					fields={[optionalUnfilledField]}
+					company="Acme"
+					onFocusField={() => {}}
+					onConfirmField={() => {}}
+					onAskPipo={async () => ({ ok: true })}
+					onSaveField={async () => ({ ok: true })}
+					onOpenAiSettings={() => {}}
+				/>,
+			);
+		});
+
+		const unmatchedHeader = container.querySelector('[data-testid="field-assistant-header"]');
+		expect(unmatchedHeader?.getAttribute("data-state")).toBe("unmatched");
+		expect(unmatchedHeader?.textContent).toContain("Unmatched Fields (1)");
+		expect(unmatchedHeader?.className).toContain("text-ink-secondary");
+		expect(unmatchedHeader?.className).not.toContain("text-[var(--color-warning)]");
 
 		await act(async () => {
 			root.unmount();

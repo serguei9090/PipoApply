@@ -19,7 +19,7 @@ import {
 } from "./adapters/adapterUtils";
 import type { CanonicalFieldKey, DateSegment, FieldIdentity } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
-import { fillCombobox, matchesWholeWord } from "./comboboxFiller";
+import { fillCombobox } from "./comboboxFiller";
 import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictionaryMatcher";
 import {
 	detectAdapter,
@@ -51,6 +51,7 @@ import {
 	resolveHighlightTarget,
 } from "./fieldHighlights";
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
+import { hasTextPolarityConflict, selectBestOptionMatch } from "./optionMatcher";
 
 export interface ResumeFilePayload {
 	fileName: string;
@@ -153,29 +154,49 @@ function randomDelayMs(range: [number, number]): number {
 
 export { setNativeValue };
 
+function isSelectOptionDisabled(opt: HTMLOptionElement): boolean {
+	if (opt.disabled || opt.hasAttribute("disabled")) return true;
+	if (opt.getAttribute("aria-disabled")?.toLowerCase() === "true") return true;
+	const parent = opt.parentElement;
+	if (
+		parent &&
+		parent.tagName.toLowerCase() === "optgroup" &&
+		((parent as HTMLOptGroupElement).disabled || parent.hasAttribute("disabled"))
+	) {
+		return true;
+	}
+	return false;
+}
+
+function isRadioControlDisabled(el: Element): boolean {
+	if (el.getAttribute("aria-disabled")?.toLowerCase() === "true") return true;
+	if (el.hasAttribute("disabled")) return true;
+	if ((el as unknown as { disabled?: boolean }).disabled === true) return true;
+	return false;
+}
+
 export function selectBestOption(select: HTMLSelectElement, targetValue: string): string | null {
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
 
-	const options = Array.from(select.options);
-	// Exact value or text match
-	let match = options.find(
-		(opt) =>
-			normalizeLabel(opt.textContent ?? "") === normTarget ||
-			normalizeLabel(opt.value) === normTarget,
+	const eligibleOptions = Array.from(select.options).filter(
+		(opt) => !isSelectOptionDisabled(opt) && opt.value.trim() !== "",
 	);
-	// Word-boundary fallback
-	if (!match) {
-		match = options.find((opt) => {
-			const text = normalizeLabel(opt.textContent ?? "");
-			return matchesWholeWord(text, normTarget);
-		});
-	}
+	if (eligibleOptions.length === 0) return null;
+
+	const match = selectBestOptionMatch(
+		targetValue,
+		eligibleOptions.map((opt) => ({
+			item: opt,
+			label: opt.textContent?.trim() ?? "",
+			value: opt.value.trim(),
+		})),
+	);
 
 	if (!match) return null;
-	setNativeValue(select, match.value);
-	if (select.value !== match.value) return null;
-	return match.textContent?.trim() || match.value;
+	setNativeValue(select, match.item.value);
+	if (select.value !== match.item.value) return null;
+	return match.item.textContent?.trim() || match.item.value;
 }
 
 function getInputLabelText(doc: Document | null, input: HTMLInputElement): string {
@@ -196,7 +217,11 @@ export function selectRadioOption(
 		el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
 		!el.querySelector('input[type="radio"]')
 	) {
-		const ariaRadios = Array.from(el.querySelectorAll<HTMLElement>('[role="radio"]'));
+		const ariaRadios = Array.from(el.querySelectorAll<HTMLElement>('[role="radio"]')).filter(
+			(radio) => !isRadioControlDisabled(radio),
+		);
+		if (ariaRadios.length === 0) return null;
+
 		const candidates = ariaRadios.map((radio) => {
 			const labelText =
 				radio.textContent?.trim() ||
@@ -205,27 +230,22 @@ export function selectRadioOption(
 				"";
 			const dataValue = radio.getAttribute("data-value")?.trim() ?? "";
 			return {
-				radio,
-				labelText,
-				dataValue,
-				normOpt: normalizeLabel(labelText),
-				normVal: normalizeLabel(dataValue),
+				item: { radio, labelText, dataValue },
+				label: labelText,
+				value: dataValue,
 			};
 		});
 
-		const match =
-			candidates.find((c) => c.normOpt === normTarget || (c.normVal && c.normVal === normTarget)) ??
-			candidates.find((c) => matchesWholeWord(c.normOpt, normTarget));
-
+		const match = selectBestOptionMatch(targetValue, candidates);
 		if (!match) return null;
 
-		if (match.radio.getAttribute("aria-checked") !== "true") {
-			match.radio.click();
+		if (match.item.radio.getAttribute("aria-checked") !== "true") {
+			match.item.radio.click();
 		}
-		if (match.radio.getAttribute("aria-checked") !== "true") {
+		if (match.item.radio.getAttribute("aria-checked") !== "true") {
 			return null;
 		}
-		return match.labelText || match.dataValue;
+		return match.item.labelText || match.item.dataValue;
 	}
 
 	const fallbackRadio =
@@ -237,33 +257,31 @@ export function selectRadioOption(
 			? queryNamedRadiosForElement(el, groupName, doc)
 			: queryNamedRadios(doc, groupName)
 		: [];
-	const radios = namedRadios.length > 0 ? namedRadios : fallbackRadio ? [fallbackRadio] : [];
+	const radios = (
+		namedRadios.length > 0 ? namedRadios : fallbackRadio ? [fallbackRadio] : []
+	).filter((radio) => !isRadioControlDisabled(radio));
 	if (radios.length === 0) return null;
 
 	const candidates = radios.map((radio) => {
 		const labelText = getInputLabelText(doc, radio);
 		return {
-			radio,
-			labelText,
-			normOpt: normalizeLabel(labelText),
-			normVal: normalizeLabel(radio.value),
+			item: { radio, labelText },
+			label: labelText,
+			value: radio.value,
 		};
 	});
 
-	const match =
-		candidates.find((c) => c.normOpt === normTarget || c.normVal === normTarget) ??
-		candidates.find((c) => matchesWholeWord(c.normOpt, normTarget));
-
+	const match = selectBestOptionMatch(targetValue, candidates);
 	if (!match) return null;
 
-	match.radio.click();
-	if (!match.radio.checked) {
-		setCheckboxValue(match.radio, true);
+	match.item.radio.click();
+	if (!match.item.radio.checked) {
+		setCheckboxValue(match.item.radio, true);
 	}
-	if (!match.radio.checked) {
+	if (!match.item.radio.checked) {
 		return null;
 	}
-	return match.labelText?.trim() || match.radio.value;
+	return match.item.labelText?.trim() || match.item.radio.value;
 }
 
 function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
@@ -1077,6 +1095,7 @@ async function expandWorkdayRepeaters(
 export interface ValueMatchOptions {
 	acceptedValues?: readonly string[];
 	multiselectValues?: readonly string[];
+	intendedValue?: string;
 }
 
 function normalizeCollapsedLower(raw: string): string {
@@ -1159,6 +1178,14 @@ export function valuesMatchAfterFill(
 	const act = actual.trim();
 	if (!exp) return true;
 	if (!act) return false;
+
+	if (kind === "select" || kind === "radio" || kind === "combobox") {
+		if (hasTextPolarityConflict(exp, act)) return false;
+		if (options?.intendedValue && hasTextPolarityConflict(options.intendedValue, act)) {
+			return false;
+		}
+	}
+
 	if (act === exp) return true;
 	if (act.toLowerCase() === exp.toLowerCase()) return true;
 
@@ -1986,11 +2013,15 @@ export async function fillForm(
 							committedReadback &&
 							valuesMatchAfterFill(appliedValue, committedReadback, "combobox", {
 								acceptedValues: comboAccepted,
+								intendedValue: valueToApply,
 							})
 						) {
 							addAcceptedValue(comboAccepted, committedReadback);
 						}
-						auditMetaByFieldId.set(field.fieldId, { acceptedValues: comboAccepted });
+						auditMetaByFieldId.set(field.fieldId, {
+							acceptedValues: comboAccepted,
+							intendedValue: valueToApply,
+						});
 						if (preFillChips.length > 0) {
 							multiselectAuditByFieldId.set(field.fieldId, {
 								preFillChips,
@@ -2012,7 +2043,10 @@ export async function fillForm(
 					addAcceptedValue(selectAccepted, applied);
 					addAcceptedValue(selectAccepted, selectedOpt?.value);
 					addAcceptedValue(selectAccepted, selectedOpt?.textContent);
-					auditMetaByFieldId.set(field.fieldId, { acceptedValues: selectAccepted });
+					auditMetaByFieldId.set(field.fieldId, {
+						acceptedValues: selectAccepted,
+						intendedValue: valueToApply,
+					});
 					recordFilledOutcome(applied);
 				} else {
 					recordNeedsManualOutcome(field);
@@ -2021,7 +2055,10 @@ export async function fillForm(
 				const applied = selectRadioOption(doc, field.name, valueToApply, el);
 				if (applied) {
 					const radioAccepted = collectRadioAcceptedValues(doc, field.name, el, applied);
-					auditMetaByFieldId.set(field.fieldId, { acceptedValues: radioAccepted });
+					auditMetaByFieldId.set(field.fieldId, {
+						acceptedValues: radioAccepted,
+						intendedValue: valueToApply,
+					});
 					recordFilledOutcome(applied);
 				} else {
 					recordNeedsManualOutcome(field);

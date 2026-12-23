@@ -1,7 +1,12 @@
 /// <reference types="vite/client" />
 import { useEffect, useRef, useState } from "react";
 import { type Root, createRoot } from "react-dom/client";
-import { formatAttentionReason, isFieldNeedingReview } from "../core/engine";
+import {
+	formatAttentionReason,
+	formatManualGuidance,
+	formatReviewValuePreview,
+	isFieldNeedingReview,
+} from "../core/engine";
 import { getGateReadiness } from "../core/profile/fillReadiness";
 import type { DetectedField, GateSeverity, ThemeMode } from "../core/schema";
 import tokensCss from "../styles/tokens.css";
@@ -332,9 +337,27 @@ function OverlayView({
 	const hasAttention = attentionList.length > 0;
 	const activeAttentionIndex = hasAttention ? attentionIndex % attentionList.length : 0;
 	const activeAttentionField = hasAttention ? (attentionList[activeAttentionIndex] ?? null) : null;
-	const canConfirmActiveField = Boolean(
-		activeAttentionField && isFieldNeedingReview(activeAttentionField) && callbacks.onConfirmField,
+	const isReviewableActiveField = Boolean(
+		activeAttentionField && isFieldNeedingReview(activeAttentionField),
 	);
+	const canConfirmActiveField = Boolean(isReviewableActiveField && callbacks.onConfirmField);
+	const activeAttentionReason = activeAttentionField
+		? formatAttentionReason(activeAttentionField)
+		: "";
+	const activeAttentionPreview =
+		activeAttentionField && isReviewableActiveField
+			? formatReviewValuePreview(activeAttentionField)
+			: null;
+	const activeAttentionManualGuidance =
+		activeAttentionField && !isReviewableActiveField && activeAttentionField.needsManual
+			? formatManualGuidance(activeAttentionField)
+			: null;
+	const attentionPositionLabel =
+		attentionList.length === 1
+			? "1 flagged field"
+			: `Flagged field ${activeAttentionIndex + 1} of ${attentionList.length}`;
+	const secondaryAttentionActionLabel =
+		attentionList.length === 1 ? "Jump to field" : "Review Next";
 
 	const handleReviewNext = () => {
 		const targets = hasAttention ? attentionList : state.missingFields;
@@ -345,6 +368,13 @@ function OverlayView({
 			callbacks.onJumpToField(target);
 			setAttentionIndex(nextIndex);
 		}
+	};
+
+	const handleToggleExpanded = () => {
+		if (!expanded && activeAttentionField && !state.filling && !isGated) {
+			callbacks.onJumpToField(activeAttentionField);
+		}
+		setExpanded((prev) => !prev);
 	};
 
 	const handlePillReview = () => {
@@ -363,9 +393,19 @@ function OverlayView({
 
 	const handleConfirmActiveField = async () => {
 		if (!activeAttentionField || !canConfirmActiveField || confirming) return;
+		const confirmedFieldId = activeAttentionField.fieldId;
+		const remainingTargets = attentionList.filter((f) => f.fieldId !== confirmedFieldId);
 		setConfirming(true);
 		try {
 			await callbacks.onConfirmField?.(activeAttentionField);
+			if (remainingTargets.length > 0) {
+				const nextIndex = activeAttentionIndex % remainingTargets.length;
+				const nextField = remainingTargets[nextIndex];
+				setAttentionIndex(nextIndex);
+				if (nextField) {
+					callbacks.onJumpToField(nextField);
+				}
+			}
 		} finally {
 			setConfirming(false);
 		}
@@ -608,17 +648,32 @@ function OverlayView({
 								<div className="pipo-attention-card" data-testid="pipo-attention-card">
 									<div className="pipo-attention-header">
 										<div className="pipo-attention-meta">
-											<span className="pipo-attention-eyebrow">Active flagged field</span>
+											<span className="pipo-attention-eyebrow">{attentionPositionLabel}</span>
 											<span className="pipo-attention-label">
 												{activeAttentionField.label ||
 													activeAttentionField.name ||
 													activeAttentionField.fieldId}
 											</span>
 										</div>
-										<span className="pipo-attention-reason">
-											{formatAttentionReason(activeAttentionField)}
+									</div>
+									<div className="pipo-attention-reason-row">
+										<span className="pipo-attention-reason" title={activeAttentionReason}>
+											{activeAttentionReason}
 										</span>
 									</div>
+									{activeAttentionPreview ? (
+										<p
+											className="pipo-attention-preview"
+											data-testid="pipo-attention-preview"
+											title={activeAttentionPreview}
+										>
+											{activeAttentionPreview}
+										</p>
+									) : activeAttentionManualGuidance ? (
+										<p className="pipo-attention-guidance" data-testid="pipo-attention-guidance">
+											{activeAttentionManualGuidance}
+										</p>
+									) : null}
 									<div className="pipo-attention-actions">
 										{canConfirmActiveField ? (
 											<button
@@ -641,7 +696,7 @@ function OverlayView({
 												handleReviewNext();
 											}}
 										>
-											Review Next
+											{secondaryAttentionActionLabel}
 										</button>
 									</div>
 								</div>
@@ -780,7 +835,7 @@ function OverlayView({
 							className="pipo-pill-status"
 							onClick={(e) => {
 								if (!isTrustedInteraction(e)) return;
-								setExpanded((prev) => !prev);
+								handleToggleExpanded();
 							}}
 							aria-expanded={expanded}
 							aria-controls={OVERLAY_ACTIONS_ID}
