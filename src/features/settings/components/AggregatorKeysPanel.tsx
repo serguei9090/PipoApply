@@ -51,8 +51,56 @@ const VALID_ADZUNA_COUNTRIES = new Set(ADZUNA_COUNTRY_OPTIONS.map((opt) => opt.v
 type ProviderKey = "adzuna" | "jsearch";
 type ProviderSaveState = "idle" | "saving" | "error";
 
+const PROVIDER_TOGGLE_CONFIG: Record<
+	ProviderKey,
+	{
+		origin: string;
+		hostLabel: string;
+		enabledKey: "adzunaEnabled" | "jsearchEnabled";
+		errorMessage: string;
+	}
+> = {
+	adzuna: {
+		origin: ADZUNA_ORIGIN,
+		hostLabel: "api.adzuna.com",
+		enabledKey: "adzunaEnabled",
+		errorMessage: "Failed to update Adzuna API toggle in storage.",
+	},
+	jsearch: {
+		origin: JSEARCH_ORIGIN,
+		hostLabel: "jsearch.p.rapidapi.com",
+		enabledKey: "jsearchEnabled",
+		errorMessage: "Failed to update JSearch API toggle in storage.",
+	},
+};
+
 export interface AggregatorKeysPanelProps {
 	reloadTrigger?: number;
+}
+
+function normalizeAdzunaCredentials(
+	apiKeys: AggregatorConfig["apiKeys"],
+	invalidCountryFallback: string,
+): Pick<AggregatorConfig["apiKeys"], "adzunaAppId" | "adzunaAppKey" | "adzunaCountry"> {
+	const normalizedCountry = apiKeys.adzunaCountry.trim().toLowerCase();
+	return {
+		adzunaAppId: apiKeys.adzunaAppId.trim(),
+		adzunaAppKey: apiKeys.adzunaAppKey.trim(),
+		adzunaCountry: VALID_ADZUNA_COUNTRIES.has(normalizedCountry)
+			? normalizedCountry
+			: invalidCountryFallback,
+	};
+}
+
+function consumeSelfWritePayload(map: Map<string, number>, serialized: string): boolean {
+	const count = map.get(serialized) ?? 0;
+	if (count <= 0) return false;
+	if (count === 1) {
+		map.delete(serialized);
+	} else {
+		map.set(serialized, count - 1);
+	}
+	return true;
 }
 
 async function requestHostPermission(origin: string): Promise<boolean> {
@@ -123,6 +171,54 @@ function ProviderStatusBadge({
 				Saved locally
 			</Badge>
 		</output>
+	);
+}
+
+function SecretKeyInput({
+	label,
+	placeholder,
+	value,
+	visible,
+	onToggleVisible,
+	onChange,
+	onBlur,
+	className,
+}: {
+	label: string;
+	placeholder: string;
+	value: string;
+	visible: boolean;
+	onToggleVisible: () => void;
+	onChange: (value: string) => void;
+	onBlur: () => void;
+	className?: string;
+}) {
+	return (
+		<div
+			className={className ? `flex items-start gap-1.5 ${className}` : "flex items-start gap-1.5"}
+		>
+			<div className="min-w-0 flex-1">
+				<Input
+					label={label}
+					type={visible ? "text" : "password"}
+					monospace
+					placeholder={placeholder}
+					value={value}
+					onChange={(e) => onChange(e.target.value)}
+					onBlur={onBlur}
+				/>
+			</div>
+			<Button
+				type="button"
+				variant="secondary"
+				size="md"
+				className="mt-5 shrink-0"
+				aria-label={visible ? `Hide ${label}` : `Show ${label}`}
+				onClick={onToggleVisible}
+			>
+				{visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+			</Button>
+		</div>
 	);
 }
 
@@ -226,12 +322,7 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 						});
 					}
 				} catch (err) {
-					const count = selfWritePayloadsRef.current.get(serialized) ?? 0;
-					if (count <= 1) {
-						selfWritePayloadsRef.current.delete(serialized);
-					} else {
-						selfWritePayloadsRef.current.set(serialized, count - 1);
-					}
+					consumeSelfWritePayload(selfWritePayloadsRef.current, serialized);
 					if (mountedRef.current) {
 						if (options?.revertToggleOnFailure) {
 							const reverted: AggregatorConfig = {
@@ -286,24 +377,17 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 
 			if (options?.normalizeDraft) {
 				if (provider === "adzuna") {
-					const trimmedId = draftKeys.adzunaAppId.trim();
-					const trimmedKey = draftKeys.adzunaAppKey.trim();
-					const rawCountry = draftKeys.adzunaCountry.trim().toLowerCase();
-					const normalizedCountry = VALID_ADZUNA_COUNTRIES.has(rawCountry)
-						? rawCountry
-						: draftKeys.adzunaCountry;
+					const normalized = normalizeAdzunaCredentials(draftKeys, draftKeys.adzunaCountry);
 					if (
-						trimmedId !== draftKeys.adzunaAppId ||
-						trimmedKey !== draftKeys.adzunaAppKey ||
-						normalizedCountry !== draftKeys.adzunaCountry
+						normalized.adzunaAppId !== draftKeys.adzunaAppId ||
+						normalized.adzunaAppKey !== draftKeys.adzunaAppKey ||
+						normalized.adzunaCountry !== draftKeys.adzunaCountry
 					) {
 						const normalizedDraft: AggregatorConfig = {
 							...latestConfigRef.current,
 							apiKeys: {
 								...draftKeys,
-								adzunaAppId: trimmedId,
-								adzunaAppKey: trimmedKey,
-								adzunaCountry: normalizedCountry,
+								...normalized,
 							},
 						};
 						latestConfigRef.current = normalizedDraft;
@@ -332,20 +416,13 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 			}
 
 			if (provider === "adzuna") {
-				const adzunaAppId = draftKeys.adzunaAppId.trim();
-				const adzunaAppKey = draftKeys.adzunaAppKey.trim();
-				const normalizedCountry = draftKeys.adzunaCountry.trim().toLowerCase();
-				const adzunaCountry = VALID_ADZUNA_COUNTRIES.has(normalizedCountry)
-					? normalizedCountry
-					: "us";
+				const normalizedAdzuna = normalizeAdzunaCredentials(draftKeys, "us");
 				void enqueuePersist(
 					(base) => ({
 						...base,
 						apiKeys: {
 							...base.apiKeys,
-							adzunaAppId,
-							adzunaAppKey,
-							adzunaCountry,
+							...normalizedAdzuna,
 						},
 					}),
 					["adzuna"],
@@ -407,13 +484,7 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 				const parsed = AggregatorConfigSchema.safeParse(configChange.newValue);
 				if (parsed.success) {
 					const serialized = JSON.stringify(parsed.data);
-					const selfCount = selfWritePayloadsRef.current.get(serialized) ?? 0;
-					if (selfCount > 0) {
-						if (selfCount <= 1) {
-							selfWritePayloadsRef.current.delete(serialized);
-						} else {
-							selfWritePayloadsRef.current.set(serialized, selfCount - 1);
-						}
+					if (consumeSelfWritePayload(selfWritePayloadsRef.current, serialized)) {
 						return;
 					}
 					cancelPendingSaves();
@@ -459,12 +530,7 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 				if (flushAdzuna) providers.push("adzuna");
 				if (flushJSearch) providers.push("jsearch");
 
-				const adzunaAppId = draftKeys.adzunaAppId.trim();
-				const adzunaAppKey = draftKeys.adzunaAppKey.trim();
-				const normalizedCountry = draftKeys.adzunaCountry.trim().toLowerCase();
-				const adzunaCountry = VALID_ADZUNA_COUNTRIES.has(normalizedCountry)
-					? normalizedCountry
-					: "us";
+				const normalizedAdzuna = normalizeAdzunaCredentials(draftKeys, "us");
 				const jsearchApiKey = draftKeys.jsearchApiKey.trim();
 
 				void enqueuePersistRef.current(
@@ -472,13 +538,7 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 						...base,
 						apiKeys: {
 							...base.apiKeys,
-							...(flushAdzuna
-								? {
-										adzunaAppId,
-										adzunaAppKey,
-										adzunaCountry,
-									}
-								: {}),
+							...(flushAdzuna ? normalizedAdzuna : {}),
 							...(flushJSearch
 								? {
 										jsearchApiKey,
@@ -492,74 +552,40 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 		};
 	}, []);
 
-	const handleToggleAdzuna = async (enabled: boolean) => {
+	const handleToggleProvider = async (provider: ProviderKey, enabled: boolean) => {
+		const { origin, hostLabel, enabledKey, errorMessage } = PROVIDER_TOGGLE_CONFIG[provider];
 		if (enabled) {
-			const granted = await requestHostPermission(ADZUNA_ORIGIN);
+			const granted = await requestHostPermission(origin);
 			if (!granted) {
 				setToast({
-					message: "Host permission for api.adzuna.com was declined.",
+					message: `Host permission for ${hostLabel} was declined.`,
 					variant: "warning",
 				});
 				return;
 			}
 		} else {
-			clearProviderTimer("adzuna");
-			adzunaPendingRef.current = false;
+			clearProviderTimer(provider);
+			const pendingRef = provider === "adzuna" ? adzunaPendingRef : jsearchPendingRef;
+			pendingRef.current = false;
 		}
 
 		const nextDraft: AggregatorConfig = {
 			...latestConfigRef.current,
-			apiKeys: { ...latestConfigRef.current.apiKeys, adzunaEnabled: enabled },
+			apiKeys: { ...latestConfigRef.current.apiKeys, [enabledKey]: enabled },
 		};
 		latestConfigRef.current = nextDraft;
 		setConfig(nextDraft);
-		setSaveState((prev) => ({ ...prev, adzuna: enabled ? "saving" : "idle" }));
+		setSaveState((prev) => ({ ...prev, [provider]: enabled ? "saving" : "idle" }));
 
 		await enqueuePersist(
 			(base) => ({
 				...base,
-				apiKeys: { ...base.apiKeys, adzunaEnabled: enabled },
+				apiKeys: { ...base.apiKeys, [enabledKey]: enabled },
 			}),
-			["adzuna"],
+			[provider],
 			{
 				revertToggleOnFailure: true,
-				errorMessage: "Failed to update Adzuna API toggle in storage.",
-			},
-		);
-	};
-
-	const handleToggleJSearch = async (enabled: boolean) => {
-		if (enabled) {
-			const granted = await requestHostPermission(JSEARCH_ORIGIN);
-			if (!granted) {
-				setToast({
-					message: "Host permission for jsearch.p.rapidapi.com was declined.",
-					variant: "warning",
-				});
-				return;
-			}
-		} else {
-			clearProviderTimer("jsearch");
-			jsearchPendingRef.current = false;
-		}
-
-		const nextDraft: AggregatorConfig = {
-			...latestConfigRef.current,
-			apiKeys: { ...latestConfigRef.current.apiKeys, jsearchEnabled: enabled },
-		};
-		latestConfigRef.current = nextDraft;
-		setConfig(nextDraft);
-		setSaveState((prev) => ({ ...prev, jsearch: enabled ? "saving" : "idle" }));
-
-		await enqueuePersist(
-			(base) => ({
-				...base,
-				apiKeys: { ...base.apiKeys, jsearchEnabled: enabled },
-			}),
-			["jsearch"],
-			{
-				revertToggleOnFailure: true,
-				errorMessage: "Failed to update JSearch API toggle in storage.",
+				errorMessage,
 			},
 		);
 	};
@@ -635,7 +661,7 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 							<Switch
 								label="Enable Adzuna API"
 								checked={config.apiKeys.adzunaEnabled}
-								onChange={(checked) => void handleToggleAdzuna(checked)}
+								onChange={(checked) => void handleToggleProvider("adzuna", checked)}
 							/>
 							<ProviderStatusBadge
 								enabled={config.apiKeys.adzunaEnabled}
@@ -663,29 +689,15 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 								onChange={(e) => handleAdzunaFieldChange("adzunaAppId", e.target.value)}
 								onBlur={() => flushProvider("adzuna", { normalizeDraft: true })}
 							/>
-							<div className="flex items-start gap-1.5">
-								<div className="min-w-0 flex-1">
-									<Input
-										label="Adzuna App Key"
-										type={showAdzunaKey ? "text" : "password"}
-										monospace
-										placeholder="Enter App Key"
-										value={config.apiKeys.adzunaAppKey}
-										onChange={(e) => handleAdzunaFieldChange("adzunaAppKey", e.target.value)}
-										onBlur={() => flushProvider("adzuna", { normalizeDraft: true })}
-									/>
-								</div>
-								<Button
-									type="button"
-									variant="secondary"
-									size="md"
-									className="mt-5 shrink-0"
-									aria-label={showAdzunaKey ? "Hide Adzuna App Key" : "Show Adzuna App Key"}
-									onClick={() => setShowAdzunaKey((prev) => !prev)}
-								>
-									{showAdzunaKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-								</Button>
-							</div>
+							<SecretKeyInput
+								label="Adzuna App Key"
+								placeholder="Enter App Key"
+								value={config.apiKeys.adzunaAppKey}
+								visible={showAdzunaKey}
+								onToggleVisible={() => setShowAdzunaKey((prev) => !prev)}
+								onChange={(value) => handleAdzunaFieldChange("adzunaAppKey", value)}
+								onBlur={() => flushProvider("adzuna", { normalizeDraft: true })}
+							/>
 							<Select
 								label="Country Code"
 								value={
@@ -707,7 +719,7 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 							<Switch
 								label="Enable JSearch (RapidAPI)"
 								checked={config.apiKeys.jsearchEnabled}
-								onChange={(checked) => void handleToggleJSearch(checked)}
+								onChange={(checked) => void handleToggleProvider("jsearch", checked)}
 							/>
 							<ProviderStatusBadge
 								enabled={config.apiKeys.jsearchEnabled}
@@ -726,29 +738,16 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 						</a>
 					</div>
 					{config.apiKeys.jsearchEnabled ? (
-						<div className="flex items-start gap-1.5 pt-2">
-							<div className="min-w-0 flex-1">
-								<Input
-									label="RapidAPI Key"
-									type={showJSearchKey ? "text" : "password"}
-									monospace
-									placeholder="Enter RapidAPI Key"
-									value={config.apiKeys.jsearchApiKey}
-									onChange={(e) => handleJSearchFieldChange(e.target.value)}
-									onBlur={() => flushProvider("jsearch", { normalizeDraft: true })}
-								/>
-							</div>
-							<Button
-								type="button"
-								variant="secondary"
-								size="md"
-								className="mt-5 shrink-0"
-								aria-label={showJSearchKey ? "Hide RapidAPI Key" : "Show RapidAPI Key"}
-								onClick={() => setShowJSearchKey((prev) => !prev)}
-							>
-								{showJSearchKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-							</Button>
-						</div>
+						<SecretKeyInput
+							label="RapidAPI Key"
+							placeholder="Enter RapidAPI Key"
+							value={config.apiKeys.jsearchApiKey}
+							visible={showJSearchKey}
+							onToggleVisible={() => setShowJSearchKey((prev) => !prev)}
+							onChange={handleJSearchFieldChange}
+							onBlur={() => flushProvider("jsearch", { normalizeDraft: true })}
+							className="pt-2"
+						/>
 					) : null}
 				</div>
 			</div>
