@@ -5,7 +5,14 @@ import type { Root } from "react-dom/client";
 import { Combobox } from "../../src/components/ui";
 import { type ExtensionSettings, ExtensionSettingsSchema } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
+import { CountrySelect } from "../../src/features/aggregator/components/CountrySelect";
 import { AiProvidersView } from "../../src/features/ai/components/AiProvidersView";
+import {
+	MODEL_CATALOG_CACHE_STORAGE_KEY,
+	MODEL_CATALOG_CACHE_TTL_MS,
+	clearModelCatalogCache,
+	setCachedModelCatalog,
+} from "../../src/features/ai/modelCatalogCache";
 
 async function flushMicrotasks() {
 	await act(async () => {
@@ -23,8 +30,19 @@ function setInputValue(happyWindow: Window, input: HTMLInputElement, value: stri
 	input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function dispatchKey(target: Element, key: string): void {
-	target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+function dispatchKey(
+	target: Element,
+	key: string,
+	extra?: Partial<KeyboardEventInit>,
+): KeyboardEvent {
+	const event = new KeyboardEvent("keydown", {
+		key,
+		bubbles: true,
+		cancelable: true,
+		...extra,
+	});
+	target.dispatchEvent(event);
+	return event;
 }
 
 function buildOpenRouterCatalog(): string[] {
@@ -99,6 +117,7 @@ describe("AiProvidersView model preservation, custom Combobox, and 100% Local mo
 			root = null;
 		}
 		container.remove();
+		clearModelCatalogCache();
 		localStore.setSettings = originalSetSettings;
 		await localStore.clear();
 		await happyWindow.close();
@@ -460,5 +479,366 @@ describe("AiProvidersView model preservation, custom Combobox, and 100% Local mo
 
 		expect(container.textContent ?? "").toContain("100% Local mode");
 		expect(container.textContent ?? "").toContain("PipoApply works without an API key");
+	});
+
+	it("hydrates cached catalogs immediately across unmount/remount and quietly refreshes stale entries while preserving custom models", async () => {
+		const catalog = buildOpenRouterCatalog();
+		let fetchCount = 0;
+
+		const initial = ExtensionSettingsSchema.parse({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "sk-or-secret-never-cache" },
+			models: { openrouter: "anthropic/claude-sonnet-4:beta" },
+		});
+
+		function Harness({ showAi }: { showAi: boolean }) {
+			const [settings, setSettings] = useState<ExtensionSettings>(initial);
+			if (!showAi) {
+				return <div>Profile Section</div>;
+			}
+			return (
+				<AiProvidersView
+					settings={settings}
+					onSettingsChange={setSettings}
+					onTestConnection={async () => {
+						fetchCount += 1;
+						return {
+							ok: true,
+							message: "Connected",
+							models: catalog,
+						};
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness showAi />);
+		});
+		await flushMicrotasks();
+
+		// Mount auto-fetch populated the Combobox and cached it without storing the API key
+		expect(fetchCount).toBe(1);
+		expect(container.querySelector('button[aria-haspopup="listbox"]')).not.toBeNull();
+		expect(container.textContent ?? "").toContain("Model (150 available)");
+		const rawCache = happyWindow.sessionStorage.getItem(MODEL_CATALOG_CACHE_STORAGE_KEY) ?? "";
+		expect(rawCache).toContain("google/gemini-2.5-flash");
+		expect(rawCache).not.toContain("sk-or-secret-never-cache");
+
+		// Navigate away (unmount AiProvidersView) and back (remount)
+		await act(async () => {
+			root?.render(<Harness showAi={false} />);
+		});
+		expect(container.textContent ?? "").toContain("Profile Section");
+
+		await act(async () => {
+			root?.render(<Harness showAi />);
+		});
+
+		// Hydrated synchronously from fresh session cache with no extra network call
+		expect(container.querySelector('button[aria-haspopup="listbox"]')).not.toBeNull();
+		expect(container.textContent ?? "").toContain("Model (150 available)");
+		expect(fetchCount).toBe(1);
+
+		// Simulate a stale cache entry and verify immediate hydration + quiet background sync
+		let resolveStaleSync: ((val: { ok: boolean; models: string[] }) => void) | null = null;
+		setCachedModelCatalog(
+			"openrouter",
+			"",
+			catalog,
+			Date.now() - MODEL_CATALOG_CACHE_TTL_MS - 1000,
+		);
+
+		await act(async () => {
+			root?.render(
+				<AiProvidersView
+					key="stale-remount"
+					settings={initial}
+					onSettingsChange={() => {}}
+					onTestConnection={() =>
+						new Promise((resolve) => {
+							fetchCount += 1;
+							resolveStaleSync = resolve;
+						})
+					}
+				/>,
+			);
+		});
+
+		// Combobox is immediately visible with Cached · Syncing... status and amber banner preserved
+		expect(container.querySelector('button[aria-haspopup="listbox"]')).not.toBeNull();
+		expect(container.textContent ?? "").toContain("Cached · Syncing...");
+		expect(container.querySelector('[role="status"]')?.textContent ?? "").toContain(
+			"anthropic/claude-sonnet-4:beta",
+		);
+		expect(fetchCount).toBe(2);
+
+		await act(async () => {
+			resolveStaleSync?.({ ok: true, models: catalog });
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent ?? "").not.toContain("Cached · Syncing...");
+		expect(container.querySelector('[role="status"]')?.textContent ?? "").toContain(
+			"anthropic/claude-sonnet-4:beta",
+		);
+	});
+
+	it("auto-fetches on mount for local providers without an API key and shows empty-state helper text when unconfigured", async () => {
+		const unconfigured = ExtensionSettingsSchema.parse({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "" },
+		});
+
+		let openRouterFetches = 0;
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<AiProvidersView
+					settings={unconfigured}
+					onSettingsChange={() => {}}
+					onTestConnection={async () => {
+						openRouterFetches += 1;
+						return { ok: true, models: ["google/gemini-2.5-flash"] };
+					}}
+				/>,
+			);
+		});
+		await flushMicrotasks();
+
+		// No auto-fetch when API key is missing; fallback input shows helper text and Refresh models link
+		expect(openRouterFetches).toBe(0);
+		expect(container.querySelector('button[aria-haspopup="listbox"]')).toBeNull();
+		expect(container.textContent ?? "").toContain(
+			"Click Test & Refresh Models to load the searchable model catalog.",
+		);
+		expect(container.textContent ?? "").toContain("Refresh models");
+
+		// Local Ollama requires no API key, so mounting with an empty cache auto-fetches and upgrades to Combobox
+		let ollamaFetches = 0;
+		const ollamaSettings = ExtensionSettingsSchema.parse({
+			aiProvider: "ollama",
+			endpoints: { ollama: "http://localhost:11434" },
+			models: { ollama: "llama3.2" },
+		});
+
+		await act(async () => {
+			root?.render(
+				<AiProvidersView
+					key="ollama-mount"
+					settings={ollamaSettings}
+					onSettingsChange={() => {}}
+					onTestConnection={async () => {
+						ollamaFetches += 1;
+						return { ok: true, models: ["llama3.2", "qwen2.5:14b"] };
+					}}
+				/>,
+			);
+		});
+		await flushMicrotasks();
+
+		expect(ollamaFetches).toBe(1);
+		expect(container.querySelector('button[aria-haspopup="listbox"]')).not.toBeNull();
+		expect(container.textContent ?? "").toContain("Model (2 available)");
+	});
+
+	it("invalidates cached provider catalogs when API key or Base URL changes", async () => {
+		const initial = ExtensionSettingsSchema.parse({
+			aiProvider: "ollama",
+			endpoints: { ollama: "http://localhost:11434" },
+			models: { ollama: "llama3.2" },
+		});
+		setCachedModelCatalog("ollama", "http://localhost:11434", ["llama3.2", "mistral"]);
+
+		function Harness() {
+			const [settings, setSettings] = useState<ExtensionSettings>(initial);
+			return (
+				<AiProvidersView
+					settings={settings}
+					onSettingsChange={setSettings}
+					onTestConnection={async () => ({
+						ok: true,
+						models: ["llama3.2", "mistral"],
+					})}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+
+		// Hydrated from cache
+		expect(container.querySelector('button[aria-haspopup="listbox"]')).not.toBeNull();
+
+		// Changing Base URL invalidates the cached catalog
+		const baseUrlInput = container.querySelector<HTMLInputElement>(
+			'input[placeholder="http://localhost:11434"]',
+		);
+		expect(baseUrlInput).not.toBeNull();
+		await act(async () => {
+			if (baseUrlInput) setInputValue(happyWindow, baseUrlInput, "http://127.0.0.1:11434");
+		});
+
+		expect(container.querySelector('button[aria-haspopup="listbox"]')).toBeNull();
+		const rawCache = happyWindow.sessionStorage.getItem(MODEL_CATALOG_CACHE_STORAGE_KEY);
+		expect(rawCache).toBeNull();
+	});
+
+	it("pre-fills and selects unlisted custom model IDs on open for in-place editing, while keeping listed models empty", async () => {
+		const catalog = [
+			{ value: "google/gemini-2.5-flash", label: "google/gemini-2.5-flash" },
+			{ value: "anthropic/claude-sonnet-4", label: "anthropic/claude-sonnet-4" },
+		];
+		let committed = "";
+
+		function Harness({ initialVal }: { initialVal: string }) {
+			const [val, setVal] = useState(initialVal);
+			return (
+				<Combobox
+					label="Model (2 available)"
+					value={val}
+					onChange={(next) => {
+						committed = next;
+						setVal(next);
+					}}
+					options={catalog}
+					allowCustomValue
+					customValueLabel={(q) => `Use custom model "${q}"`}
+					footerHint="Enter to apply · Esc or Tab to close"
+					clearable={false}
+				/>
+			);
+		}
+
+		// 1. Unlisted custom model ID pre-fills and selects text on open
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness initialVal="anthropic/claude-sonnet-4:beta" />);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+		await act(async () => {
+			trigger?.click();
+		});
+
+		const input = container.querySelector<HTMLInputElement>('input[role="combobox"]');
+		expect(input).not.toBeNull();
+		expect(input?.value).toBe("anthropic/claude-sonnet-4:beta");
+		expect(input?.selectionStart).toBe(0);
+		expect(input?.selectionEnd).toBe("anthropic/claude-sonnet-4:beta".length);
+		expect(container.textContent ?? "").toContain("Enter to apply · Esc or Tab to close");
+
+		// Edit suffix in place and press Enter
+		await act(async () => {
+			if (input) setInputValue(happyWindow, input, "anthropic/claude-sonnet-4:rc2");
+		});
+		await act(async () => {
+			if (input) dispatchKey(input, "Enter");
+		});
+		expect(committed).toBe("anthropic/claude-sonnet-4:rc2");
+
+		// 2. Listed catalog model opens with an empty search input
+		await act(async () => {
+			root?.render(<Harness key="listed" initialVal="google/gemini-2.5-flash" />);
+		});
+		const trigger2 = container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+		await act(async () => {
+			trigger2?.click();
+		});
+		const input2 = container.querySelector<HTMLInputElement>('input[role="combobox"]');
+		expect(input2?.value).toBe("");
+	});
+
+	it("closes Combobox on Tab, Shift+Tab (without preventDefault), and container blur in both AiProvidersView and CountrySelect", async () => {
+		const catalog = buildOpenRouterCatalog();
+		const initial = ExtensionSettingsSchema.parse({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "sk-or-test" },
+			models: { openrouter: "google/gemini-2.5-flash" },
+		});
+		setCachedModelCatalog("openrouter", "", catalog);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<AiProvidersView
+						settings={initial}
+						onSettingsChange={() => {}}
+						onTestConnection={async () => ({ ok: true, models: catalog })}
+					/>
+					<CountrySelect value="" onChange={() => {}} label="Country" />
+					<button type="button" id="outside-focus-target">
+						Outside Control
+					</button>
+				</div>,
+			);
+		});
+
+		const triggers = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="listbox"]'),
+		);
+		expect(triggers.length).toBe(2);
+		const [aiTrigger, countryTrigger] = triggers;
+		const outsideBtn = container.querySelector<HTMLButtonElement>("#outside-focus-target");
+		expect(outsideBtn).not.toBeNull();
+
+		// 1. AiProvidersView Combobox: Tab closes without preventDefault()
+		await act(async () => {
+			aiTrigger?.click();
+		});
+		expect(aiTrigger?.getAttribute("aria-expanded")).toBe("true");
+		const aiSearch = container.querySelector<HTMLInputElement>('input[role="combobox"]');
+		expect(aiSearch).not.toBeNull();
+
+		let tabEvent: KeyboardEvent | null = null;
+		await act(async () => {
+			if (aiSearch) tabEvent = dispatchKey(aiSearch, "Tab");
+		});
+		expect((tabEvent as KeyboardEvent | null)?.defaultPrevented).toBe(false);
+		expect(aiTrigger?.getAttribute("aria-expanded")).toBe("false");
+
+		// 2. AiProvidersView Combobox: Shift+Tab closes without preventDefault()
+		await act(async () => {
+			aiTrigger?.click();
+		});
+		const aiSearch2 = container.querySelector<HTMLInputElement>('input[role="combobox"]');
+		let shiftTabEvent: KeyboardEvent | null = null;
+		await act(async () => {
+			if (aiSearch2) shiftTabEvent = dispatchKey(aiSearch2, "Tab", { shiftKey: true });
+		});
+		expect((shiftTabEvent as KeyboardEvent | null)?.defaultPrevented).toBe(false);
+		expect(aiTrigger?.getAttribute("aria-expanded")).toBe("false");
+
+		// 3. CountrySelect Combobox: Tab closes without preventDefault()
+		await act(async () => {
+			countryTrigger?.click();
+		});
+		expect(countryTrigger?.getAttribute("aria-expanded")).toBe("true");
+		const countrySearch = container.querySelector<HTMLInputElement>('input[role="combobox"]');
+		expect(countrySearch).not.toBeNull();
+
+		let countryTabEvent: KeyboardEvent | null = null;
+		await act(async () => {
+			if (countrySearch) countryTabEvent = dispatchKey(countrySearch, "Tab");
+		});
+		expect((countryTabEvent as KeyboardEvent | null)?.defaultPrevented).toBe(false);
+		expect(countryTrigger?.getAttribute("aria-expanded")).toBe("false");
+
+		// 4. CountrySelect Combobox: container blur (focus moving outside) closes popover
+		await act(async () => {
+			countryTrigger?.click();
+		});
+		expect(countryTrigger?.getAttribute("aria-expanded")).toBe("true");
+		const countrySearch2 = container.querySelector<HTMLInputElement>('input[role="combobox"]');
+		await act(async () => {
+			countrySearch2?.dispatchEvent(
+				new FocusEvent("focusout", { bubbles: true, relatedTarget: outsideBtn }),
+			);
+		});
+		expect(countryTrigger?.getAttribute("aria-expanded")).toBe("false");
 	});
 });
