@@ -458,8 +458,10 @@ describe("View-specific hydration loading skeletons", () => {
 		expect(container.textContent).not.toContain("No jobs queued yet");
 
 		const buttons = Array.from(container.querySelectorAll("button"));
+		const addBtn = buttons.find((b) => b.textContent?.trim() === "Add to Queue");
 		const startBtn = buttons.find((b) => b.textContent?.trim() === "Start");
 		const clearBtn = buttons.find((b) => b.textContent?.trim() === "Clear");
+		expect(addBtn?.disabled).toBe(true);
 		expect(startBtn?.disabled).toBe(true);
 		expect(clearBtn?.disabled).toBe(true);
 
@@ -468,10 +470,15 @@ describe("View-specific hydration loading skeletons", () => {
 		await flushMicrotasks();
 
 		expect(container.querySelector('[role="status"][aria-label="Loading queued jobs"]')).toBeNull();
-		expect(container.textContent).toContain("https://boards.greenhouse.io/acme/jobs/101");
+		expect(container.textContent).toContain("boards.greenhouse.io/acme/jobs/101");
+		expect(container.textContent).not.toContain("https://boards.greenhouse.io/acme/jobs/101");
 		expect(container.textContent).toContain("Queue (1 item)");
+		expect(container.textContent).toContain("Ready");
 
 		const hydratedButtons = Array.from(container.querySelectorAll("button"));
+		expect(hydratedButtons.find((b) => b.textContent?.trim() === "Add to Queue")?.disabled).toBe(
+			false,
+		);
 		expect(hydratedButtons.find((b) => b.textContent?.trim() === "Start")?.disabled).toBe(false);
 		expect(hydratedButtons.find((b) => b.textContent?.trim() === "Clear")?.disabled).toBe(false);
 
@@ -481,7 +488,7 @@ describe("View-specific hydration loading skeletons", () => {
 		});
 		await flushMicrotasks(2);
 		expect(container.querySelector('[role="status"][aria-label="Loading queued jobs"]')).toBeNull();
-		expect(container.textContent).toContain("https://boards.greenhouse.io/acme/jobs/101");
+		expect(container.textContent).toContain("boards.greenhouse.io/acme/jobs/101");
 	});
 
 	it("TabQueueView transitions cleanly from skeleton to empty state when queue is empty", async () => {

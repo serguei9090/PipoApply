@@ -519,7 +519,7 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 		expect(container.textContent ?? "").toContain("No custom sites granted yet");
 	});
 
-	it("QuickCopyProfileTab copies name, email, phone, and links on click with execCommand fallback", async () => {
+	it("QuickCopyProfileTab copies name, email, phone, and links on click via navigator.clipboard.writeText", async () => {
 		const copiedLabels: string[] = [];
 		const copiedValues: string[] = [];
 		const profile = CandidateProfileSchema.parse({
@@ -549,21 +549,13 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 			],
 		});
 
-		const originalExecCommand = document.execCommand;
 		const originalClipboard = navigator.clipboard;
 		Object.defineProperty(navigator, "clipboard", {
 			configurable: true,
-			value: undefined,
-		});
-		Object.defineProperty(document, "execCommand", {
-			configurable: true,
-			value: (cmd: string) => {
-				if (cmd === "copy") {
-					const textarea = document.querySelector("textarea");
-					if (textarea) copiedValues.push(textarea.value);
-					return true;
-				}
-				return false;
+			value: {
+				writeText: async (text: string) => {
+					copiedValues.push(text);
+				},
 			},
 		});
 
@@ -606,6 +598,7 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 				copyEmailBtn.click();
 				copyPhoneBtn.click();
 				copyLinkedinBtn.click();
+				await flushMicrotasks();
 			});
 
 			expect(copiedValues).toEqual([
@@ -619,10 +612,6 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 			Object.defineProperty(navigator, "clipboard", {
 				configurable: true,
 				value: originalClipboard,
-			});
-			Object.defineProperty(document, "execCommand", {
-				configurable: true,
-				value: originalExecCommand,
 			});
 		}
 	});
@@ -728,5 +717,130 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 		expect(profileTab?.getAttribute("aria-selected")).toBe("true");
 		expect(container.textContent ?? "").toContain("ada@example.com");
 		expect(container.querySelector('button[aria-label="Copy Email"]')).not.toBeNull();
+	});
+
+	it("SidePanelApp blocks Fill Page on chrome://, http://, zero-field tabs, and shows inline feedback on declined site permissions", async () => {
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+				phone: "+1-555-0100",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+		localStore.getProfile = async () => profile;
+		localStore.getDictionary = async () => ({ schemaVersion: 2, entries: [] });
+		localStore.getHistory = async () => ({ schemaVersion: 2, entries: [] });
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		let activeUrl = "http://careers.legacy.example/jobs/9";
+		let scanFrameCalls = 0;
+
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 15, url: activeUrl }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			permissions: {
+				contains: async () => false,
+				request: async () => false,
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (msg: { type?: string }) => {
+					if (msg?.type === "SCAN_FRAME") {
+						scanFrameCalls += 1;
+						return {
+							type: "SCAN_RESULT",
+							tabId: 15,
+							summary: {
+								frameId: 0,
+								url: activeUrl,
+								atsPlatform: "greenhouse",
+								company: "Acme",
+								role: "Engineer",
+								jobKey: "greenhouse:acme/9",
+								fieldCount: 0,
+								requiredCount: 0,
+								hasFileInput: false,
+								hasCaptcha: false,
+								fields: [],
+							},
+						};
+					}
+					return undefined;
+				},
+			},
+		};
+
+		// 1. HTTP URL skips SCAN_FRAME and renders HTTPS Required
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(scanFrameCalls).toBe(0);
+		expect(container.textContent ?? "").toContain("HTTPS Required");
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Fill Page",
+			)?.disabled,
+		).toBe(true);
+
+		// 2. Unpermitted HTTPS custom site with declined permission shows inline retry feedback
+		await act(async () => {
+			root?.unmount();
+		});
+		activeUrl = "https://careers.unpermitted.example/jobs/9";
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const allowBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Allow This Site & Scan",
+		);
+		expect(allowBtn?.disabled).toBe(false);
+		await act(async () => {
+			allowBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent ?? "").toContain("Permission was not granted.");
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Allow This Site & Scan",
+			)?.disabled,
+		).toBe(false);
+
+		// 3. Permitted built-in ATS with zero detected fields shows No Fields Found and disables Fill Page
+		await act(async () => {
+			root?.unmount();
+		});
+		activeUrl = "https://boards.greenhouse.io/acme/jobs/9";
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent ?? "").toContain("No Fields Found");
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Fill Page",
+			)?.disabled,
+		).toBe(true);
 	});
 });

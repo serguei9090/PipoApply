@@ -14,7 +14,9 @@ See also [../README.md](../README.md), [../../../core/messaging/README.md](../..
 - Only valid `http:` and `https:` URLs are accepted from the pasted textarea; invalid lines and duplicates (both within the paste and against existing queue items) are skipped automatically and reported with exact counts in the confirmation toast.
 - Contextual inline row actions are rendered by item status (`Retry`, `Skip`, and `Mark Done` for `needs_user_check` and `failed`; `Mark Done` for `filled`; `Retry` for `skipped`), alongside `Open Tab` and `Remove`.
 - Adding new URLs to a `"completed"` queue resets queue `status` to `"idle"`.
-- `Pause`, `Resume`, `Start`, and `Clear` are all disabled while `initialLoading` is true; after hydration, `Start` is disabled when no items have `status === "pending"` and `Clear` is disabled when the queue is empty.
+- `Pause`, `Resume`, `Start`, `Add to Queue`, and `Clear` are disabled while `initialLoading` or a queue-level action is in flight; after hydration, `Start` is disabled when no items have `status === "pending"` and `Clear` is disabled when the queue is empty. Row actions (`Retry`, `Skip`, `Mark Done`, `Open Tab`, `Remove`) lock only the active row while in flight.
+- Queue header statuses render as plain title-case labels (`Ready`, `Running`, `Paused`, `Finished`), rows without company or role metadata render a single clean host/path line without repeating the raw URL underneath, and error banners/row reasons sanitize raw browser IPC or runtime errors into plain PipoApply guidance.
+- Single-item removal shows a 6-second non-blocking `Undo` toast that restores the removed job (`url`, `company`, `role`, `atsPlatform`) via `QUEUE_ADD_URLS`, while bulk `Clear` retains `ConfirmDialog`.
 - Opening an item tab delegates to the background worker via `QUEUE_OPEN_ITEM_TAB` so existing tabs are focused and closed tabs are recreated with an atomically rebound `item.tabId`, falling back to `window.open` when outside the extension runtime.
 
 ## Side Effects

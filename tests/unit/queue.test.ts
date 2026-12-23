@@ -20,7 +20,7 @@ import {
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
 } from "../../src/core/queue";
-import { ExtensionSettingsSchema, type QueueState } from "../../src/core/schema";
+import { ExtensionSettingsSchema, type QueueState, QueueStateSchema } from "../../src/core/schema";
 import {
 	STORAGE_KEYS,
 	type StorageBackend,
@@ -946,7 +946,8 @@ describe("TabQueueView single-writer and storage.onChanged integration", () => {
 				await new Promise((r) => setTimeout(r, 10));
 			});
 			expect(sentMessages).toContain("QUEUE_START");
-			expect(container.textContent).toContain("RUNNING");
+			expect(container.textContent).toContain("Running");
+			expect(container.textContent).not.toContain("RUNNING");
 
 			// Tab 1 finishes loading while running -> scans and begins filling
 			const tab1 = (await orchestrator.getState()).items[0]?.tabId ?? -1;
@@ -964,7 +965,8 @@ describe("TabQueueView single-writer and storage.onChanged integration", () => {
 				await new Promise((r) => setTimeout(r, 10));
 			});
 			expect(sentMessages).toContain("QUEUE_PAUSE");
-			expect(container.textContent).toContain("PAUSED");
+			expect(container.textContent).toContain("Paused");
+			expect(container.textContent).not.toContain("PAUSED");
 
 			// In-flight Tab 1 finishes filling while paused -> UI updates live via chrome.storage.onChanged
 			await act(async () => {
@@ -984,7 +986,8 @@ describe("TabQueueView single-writer and storage.onChanged integration", () => {
 			expect(sentMessages).toContain("QUEUE_RESUME");
 			expect((await orchestrator.getState()).status).toBe("running");
 			expect(mockChrome.alarmsCreated.some((a) => a.name === QUEUE_ALARM_NAME)).toBe(true);
-			expect(container.textContent).toContain("RUNNING");
+			expect(container.textContent).toContain("Running");
+			expect(container.textContent).not.toContain("RUNNING");
 
 			// Click remove button on first item -> routes QUEUE_REMOVE_ITEM to background
 			const removeBtn = container.querySelector(
@@ -1586,7 +1589,9 @@ describe("queue recovery actions and guarded transitions", () => {
 			});
 			const alertBanner = container.querySelector('[role="alert"]');
 			expect(alertBanner).not.toBeNull();
-			expect(alertBanner?.textContent).toContain("Could not establish connection");
+			expect(alertBanner?.textContent).toContain("Could not reach PipoApply to resume the queue.");
+			expect(alertBanner?.textContent).not.toContain("Could not establish connection");
+			expect(alertBanner?.textContent).not.toContain("background worker");
 
 			// Click Retry inside error banner -> succeeds and clears banner
 			const bannerRetryBtn = Array.from(alertBanner?.querySelectorAll("button") ?? []).find(
@@ -1598,7 +1603,8 @@ describe("queue recovery actions and guarded transitions", () => {
 				await new Promise((r) => setTimeout(r, 10));
 			});
 			expect(container.querySelector('[role="alert"]')).toBeNull();
-			expect(container.textContent).toContain("RUNNING");
+			expect(container.textContent).toContain("Running");
+			expect(container.textContent).not.toContain("RUNNING");
 		} finally {
 			await act(async () => {
 				root.unmount();
@@ -2464,6 +2470,330 @@ describe("event-driven SPA readiness and explicit fill error handling", () => {
 				expect(state.items[0]?.status).toBe("needs_user_check");
 				expect(state.items[0]?.reason).toContain("Tab closed");
 			}
+		}
+	});
+});
+
+describe("TabQueueView plain copy, error sanitization, scoped busy states, and undo toast", () => {
+	it("stores plain-language reason when forwardFillFrame throws raw Error.message", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelayMs: 0,
+			scanTab: async () => makeScanResult({ fieldCount: 4 }),
+			forwardFillFrame: async () => {
+				throw new Error("Could not establish connection. Receiving end does not exist.");
+			},
+		});
+
+		await orchestrator.addUrls(["https://jobs.ashbyhq.com/linear/92a41c"]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+
+		await orchestrator.handleTabUpdated(tabId, { status: "complete" });
+		const state = await orchestrator.getState();
+		expect(state.items[0]?.status).toBe("needs_user_check");
+		expect(state.items[0]?.reason).toBe(
+			"Could not start autofill on this tab. Open the tab to review or retry.",
+		);
+		expect(state.items[0]?.reason).not.toContain("Could not establish connection");
+	});
+
+	it("renders plain status labels, deduplicated URLs, sanitized row reasons, scoped busy locks, action toasts, and undo restore", async () => {
+		const happyWindow = new Window();
+		const prevWindow = globalThis.window;
+		const prevDocument = globalThis.document;
+		const prevNavigator = globalThis.navigator;
+		const prevHTMLElement = globalThis.HTMLElement;
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+			.IS_REACT_ACT_ENVIRONMENT;
+
+		(globalThis as { window: unknown }).window = happyWindow;
+		(globalThis as { document: unknown }).document = happyWindow.document;
+		(globalThis as { navigator: unknown }).navigator = happyWindow.navigator;
+		(globalThis as { HTMLElement: unknown }).HTMLElement = happyWindow.HTMLElement;
+		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+		let currentState = QueueStateSchema.parse({
+			status: "running",
+			items: [
+				{
+					id: "item-1",
+					url: "https://boards.greenhouse.io/acme/jobs/4102938",
+					company: "Acme Corp",
+					role: "Senior Frontend Engineer",
+					atsPlatform: "greenhouse",
+					status: "filled",
+					reason: "",
+					addedAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "item-2",
+					url: "https://jobs.lever.co/northstar/48219",
+					company: "",
+					role: "",
+					atsPlatform: "lever",
+					status: "pending",
+					reason: "",
+					addedAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "item-3",
+					url: "https://jobs.ashbyhq.com/linear/92a41c",
+					company: "Linear",
+					role: "Product Engineer",
+					atsPlatform: "ashby",
+					status: "needs_user_check",
+					reason: "Receiving end does not exist.",
+					addedAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		const sentMessages: Array<Record<string, unknown>> = [];
+		let resolvePendingPause: (() => void) | null = null;
+		let resolvePendingRetry: (() => void) | null = null;
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				sendMessage: async (msg: Record<string, unknown>) => {
+					sentMessages.push(msg);
+					switch (msg.type) {
+						case "QUEUE_GET_STATE":
+							return { ok: true, state: currentState };
+						case "QUEUE_PAUSE":
+							await new Promise<void>((resolve) => {
+								resolvePendingPause = resolve;
+							});
+							currentState = { ...currentState, status: "paused" };
+							return { ok: true, state: currentState };
+						case "QUEUE_RETRY_ITEM":
+							await new Promise<void>((resolve) => {
+								resolvePendingRetry = resolve;
+							});
+							currentState = {
+								...currentState,
+								items: currentState.items.map((entry) =>
+									entry.id === msg.itemId ? { ...entry, status: "pending", reason: "" } : entry,
+								),
+							};
+							return { ok: true, state: currentState };
+						case "QUEUE_REMOVE_ITEM":
+							currentState = {
+								...currentState,
+								items: currentState.items.filter((entry) => entry.id !== msg.itemId),
+							};
+							return { ok: true, state: currentState };
+						case "QUEUE_ADD_URLS": {
+							const inputs = Array.isArray(msg.urls) ? msg.urls : [];
+							const restored = inputs.map((entry, idx) => {
+								if (typeof entry === "string") {
+									return {
+										id: `restored-${idx}`,
+										url: entry,
+										company: "",
+										role: "",
+										atsPlatform: "unknown" as const,
+										status: "pending" as const,
+										reason: "",
+										addedAt: "2026-01-01T00:00:00.000Z",
+										updatedAt: "2026-01-01T00:00:00.000Z",
+									};
+								}
+								const obj = entry as {
+									url: string;
+									company?: string;
+									role?: string;
+									atsPlatform?: QueueState["items"][number]["atsPlatform"];
+								};
+								return {
+									id: `restored-${idx}`,
+									url: obj.url,
+									company: obj.company ?? "",
+									role: obj.role ?? "",
+									atsPlatform: obj.atsPlatform ?? "unknown",
+									status: "pending" as const,
+									reason: "",
+									addedAt: "2026-01-01T00:00:00.000Z",
+									updatedAt: "2026-01-01T00:00:00.000Z",
+								};
+							});
+							currentState = QueueStateSchema.parse({
+								...currentState,
+								items: [...currentState.items, ...restored],
+							});
+							return { ok: true, state: currentState };
+						}
+						case "QUEUE_OPEN_ITEM_TAB":
+							return { ok: true, state: currentState };
+						default:
+							return { ok: true, state: currentState };
+					}
+				},
+			},
+			storage: {
+				onChanged: {
+					addListener: () => {},
+					removeListener: () => {},
+				},
+			},
+		};
+
+		const { createRoot } = await import("react-dom/client");
+
+		const container = happyWindow.document.createElement("div");
+		happyWindow.document.body.appendChild(container);
+		const root = createRoot(container as unknown as HTMLElement);
+
+		const findButton = (label: string): HTMLButtonElement => {
+			const match = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === label,
+			);
+			if (!match) throw new Error(`Button "${label}" not found`);
+			return match as unknown as HTMLButtonElement;
+		};
+
+		try {
+			await act(async () => {
+				root.render(createElement(TabQueueView));
+				await new Promise((r) => setTimeout(r, 10));
+			});
+
+			// Plain status badge and plain copy (no engineering jargon)
+			expect(container.textContent).toContain("Running");
+			expect(container.textContent).not.toContain("RUNNING");
+			expect(container.textContent).not.toContain("ATS");
+			expect(container.textContent).not.toContain("http(s)");
+			expect(container.textContent).not.toContain("background worker");
+
+			// Row 1 (with metadata) renders title + raw URL underneath
+			expect(container.textContent).toContain("Acme Corp — Senior Frontend Engineer");
+			expect(container.textContent).toContain("https://boards.greenhouse.io/acme/jobs/4102938");
+
+			// Row 2 (without metadata) renders clean host+path once without repeating raw https:// URL
+			expect(container.textContent).toContain("jobs.lever.co/northstar/48219");
+			expect(container.textContent).not.toContain("https://jobs.lever.co/northstar/48219");
+
+			// Row 3 sanitizes raw IPC item.reason into plain guidance
+			expect(container.textContent).toContain(
+				"Could not start autofill on this tab. Open the tab to review or retry.",
+			);
+			expect(container.textContent).not.toContain("Receiving end does not exist");
+
+			// Validation toast on empty Add to Queue uses plain copy (no http(s))
+			await act(async () => {
+				findButton("Add to Queue").click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(container.textContent).toContain("Paste at least one valid job link.");
+			expect(container.textContent).not.toContain("http(s)");
+
+			// Scoped row busy state: clicking Retry on Row 3 disables ONLY Row 3 while Rows 1 & 2 stay enabled
+			const rows = Array.from(container.querySelectorAll("ul > li"));
+			expect(rows).toHaveLength(3);
+			const row1Buttons = Array.from(rows[0]?.querySelectorAll("button") ?? []);
+			const row3RetryBtn = Array.from(rows[2]?.querySelectorAll("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Retry",
+			) as HTMLButtonElement | undefined;
+			expect(row3RetryBtn).not.toBeUndefined();
+
+			await act(async () => {
+				row3RetryBtn?.click();
+				await Promise.resolve();
+			});
+
+			const row3ActionGroup = rows[2]?.querySelector('[aria-busy="true"]');
+			expect(row3ActionGroup).not.toBeNull();
+			expect(rows[2]?.textContent).toContain("Retrying...");
+			for (const btn of Array.from(rows[2]?.querySelectorAll("button") ?? [])) {
+				expect((btn as unknown as HTMLButtonElement).disabled).toBe(true);
+			}
+			for (const btn of row1Buttons) {
+				expect((btn as unknown as HTMLButtonElement).disabled).toBe(false);
+			}
+
+			// Settle Row 3 retry -> emits confirmation toast
+			await act(async () => {
+				resolvePendingRetry?.();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(container.textContent).toContain("Retrying Linear — Product Engineer.");
+
+			// Scoped queue-level busy state: clicking Pause disables header controls and Add to Queue
+			await act(async () => {
+				findButton("Pause").click();
+				await Promise.resolve();
+			});
+			expect(findButton("Pausing...").disabled).toBe(true);
+			expect(findButton("Clear").disabled).toBe(true);
+			expect(findButton("Add to Queue").disabled).toBe(true);
+
+			await act(async () => {
+				resolvePendingPause?.();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(container.textContent).toContain("Paused");
+			expect(container.textContent).toContain("Queue paused.");
+			expect(findButton("Add to Queue").disabled).toBe(false);
+
+			// Single-item remove -> shows Undo toast and restores full item metadata via QUEUE_ADD_URLS
+			const removeAcmeBtn = container.querySelector(
+				'button[aria-label="Remove Acme Corp — Senior Frontend Engineer from queue"]',
+			) as HTMLButtonElement | null;
+			expect(removeAcmeBtn).not.toBeNull();
+			await act(async () => {
+				removeAcmeBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+			expect(container.textContent).toContain(
+				"Removed Acme Corp — Senior Frontend Engineer from queue.",
+			);
+			expect(container.textContent).toContain("Queue (2 items)");
+
+			const undoBtn = findButton("Undo");
+			await act(async () => {
+				undoBtn.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+
+			const addCalls = sentMessages.filter((m) => m.type === "QUEUE_ADD_URLS");
+			expect(addCalls).toHaveLength(1);
+			expect(addCalls[0]?.urls).toEqual([
+				{
+					url: "https://boards.greenhouse.io/acme/jobs/4102938",
+					company: "Acme Corp",
+					role: "Senior Frontend Engineer",
+					atsPlatform: "greenhouse",
+				},
+			]);
+			expect(container.textContent).toContain(
+				"Restored Acme Corp — Senior Frontend Engineer to queue.",
+			);
+			expect(container.textContent).toContain("Queue (3 items)");
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+			await happyWindow.close();
+			(globalThis as { window: unknown }).window = prevWindow;
+			(globalThis as { document: unknown }).document = prevDocument;
+			(globalThis as { navigator: unknown }).navigator = prevNavigator;
+			(globalThis as { HTMLElement: unknown }).HTMLElement = prevHTMLElement;
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
 		}
 	});
 });

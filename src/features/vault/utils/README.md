@@ -4,7 +4,7 @@
 Local resume parsing utilities for PDF (`pdfjs-dist`), DOCX (`word/document.xml`), and Markdown files, zero-dependency ZIP reading, plus pure Master Profile diffing and selective patch application.
 
 ## Interface
-- `zipReader.ts:ZipEntry`, `zipReader.ts:readZipEntries` — zero-dependency ZIP archive reader supporting Stored and Deflate entries, encrypted/OLE2 archive detection, and 15 MB size guards.
+- `zipReader.ts:ZipEntry`, `zipReader.ts:readZipEntries` — zero-dependency ZIP archive reader supporting Stored and Deflate entries, encrypted/OLE2 archive detection, and 15 MB size guards with streaming deflate zip-bomb protection.
 - `docxParser.ts:DOCX_MIME_TYPE`, `docxParser.ts:extractTextFromWordXml`, `docxParser.ts:extractTextFromDocx`, `docxParser.ts:parseDocxResume` — local `.docx` parser that extracts paragraph text from `word/document.xml` and delegates to `parseResumeText`.
 - `resumeParserCommon.ts:ResumeFileMeta`, `resumeParserCommon.ts:ParsedResumeResult`, `resumeParserCommon.ts:ExtractContactOptions`, `resumeParserCommon.ts:ResumeFormatDefaults`, `resumeParserCommon.ts:BuildParsedResumeInput` — shared metadata, contact extraction, format default, and parsed output types owned by `resumeParserCommon.ts`.
 - `resumeParserCommon.ts:DATE_RANGE_REGEX` — shared regular expression for matching employment and education date ranges.
@@ -29,6 +29,7 @@ Local resume parsing utilities for PDF (`pdfjs-dist`), DOCX (`word/document.xml`
 - `extractTextFromPdf` always destroys the `pdfjs-dist` document handle in a `finally` block.
 - `computeProfileDiff` ignores empty/blank incoming values so missing parsed fields never overwrite populated Master Profile fields.
 - `hasPopulatedProfile` ignores `personal.country` because it defaults to `"United States"` on empty profiles.
+- `inflateRawBytes` in `zipReader.ts` enforces the 15 MB (`MAX_RESUME_BLOB_BYTES`) decompressed-size limit against zip bombs by streaming `DecompressionStream("deflate-raw")` chunks and canceling the reader / aborting the writer as soon as `totalBytes` exceeds `maxBytes`; when `DecompressionStream` is unavailable, it falls back to `node:zlib` `inflateRawSync` with `maxOutputLength` (mapping `ERR_BUFFER_TOO_LARGE` to a size-limit error) or `Bun.inflateSync` with a post-inflate size check, and `readZipEntries` propagates `isSizeLimitError` errors directly instead of wrapping them as generic decompression failures.
 
 ## Side Effects
 - `extractTextFromPdf` dynamically imports `pdfjs-dist` and sets `pdfjsLib.GlobalWorkerOptions.workerSrc` when `chrome.runtime.getURL` is available.

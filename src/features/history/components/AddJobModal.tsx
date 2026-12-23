@@ -1,0 +1,215 @@
+import { useEffect, useState } from "react";
+import { Button, Input, Modal, Select, Textarea } from "../../../components/ui";
+import {
+	type ApplicationHistoryEntry,
+	type ApplicationStatus,
+	type AtsPlatform,
+	AtsPlatformSchema,
+} from "../../../core/schema";
+import { getAtsPlatformLabel } from "../../../core/ui";
+import {
+	buildRoleFingerprint,
+	extractJobKey,
+	isSafeHttpUrl,
+	normalizeCanonicalUrl,
+} from "../utils/historyDedup";
+
+const ATS_PLATFORM_OPTIONS: Array<{ value: AtsPlatform; label: string }> =
+	AtsPlatformSchema.options.map((platform) => ({
+		value: platform,
+		label: getAtsPlatformLabel(platform),
+	}));
+
+interface AddJobFormState {
+	company: string;
+	role: string;
+	url: string;
+	atsPlatform: AtsPlatform;
+	status: ApplicationStatus;
+	resumeVariantId: string;
+	notes: string;
+}
+
+const INITIAL_ADD_JOB_FORM: AddJobFormState = {
+	company: "",
+	role: "",
+	url: "",
+	atsPlatform: "custom",
+	status: "saved",
+	resumeVariantId: "",
+	notes: "",
+};
+
+export interface AddJobModalProps {
+	open: boolean;
+	statusOptions: Array<{ value: ApplicationStatus; label: string }>;
+	resumeOptions: Array<{ value: string; label: string }>;
+	onClose: () => void;
+	onCreateJob: (entry: ApplicationHistoryEntry) => Promise<boolean>;
+}
+
+export function AddJobModal({
+	open,
+	statusOptions,
+	resumeOptions,
+	onClose,
+	onCreateJob,
+}: AddJobModalProps) {
+	const [addForm, setAddForm] = useState<AddJobFormState>(INITIAL_ADD_JOB_FORM);
+	const [addErrors, setAddErrors] = useState<{ company?: string; role?: string; url?: string }>({});
+
+	useEffect(() => {
+		if (open) {
+			setAddForm(INITIAL_ADD_JOB_FORM);
+			setAddErrors({});
+		}
+	}, [open]);
+
+	const handleSubmit = async () => {
+		const company = addForm.company.trim();
+		const role = addForm.role.trim();
+		const rawUrl = addForm.url.trim();
+		const nextErrors: { company?: string; role?: string; url?: string } = {};
+		if (!company) {
+			nextErrors.company = "Company is required.";
+		}
+		if (!role) {
+			nextErrors.role = "Role is required.";
+		}
+		if (rawUrl && !isSafeHttpUrl(rawUrl)) {
+			nextErrors.url = "Enter a valid http:// or https:// URL.";
+		}
+		if (nextErrors.company || nextErrors.role || nextErrors.url) {
+			setAddErrors(nextErrors);
+			return;
+		}
+
+		const canonicalUrl = rawUrl ? normalizeCanonicalUrl(rawUrl) : "";
+		const extracted = rawUrl
+			? extractJobKey(rawUrl)
+			: { atsPlatform: "custom" as const, jobKey: "" };
+		const atsPlatform =
+			addForm.atsPlatform !== "custom" ? addForm.atsPlatform : extracted.atsPlatform;
+		const now = new Date().toISOString();
+
+		const newEntry: ApplicationHistoryEntry = {
+			id: crypto.randomUUID(),
+			canonicalUrl,
+			rawUrl,
+			jobKey: extracted.jobKey,
+			roleFingerprint: buildRoleFingerprint(company, role),
+			company,
+			role,
+			atsPlatform,
+			resumeVariantId: addForm.resumeVariantId || null,
+			status: addForm.status,
+			createdAt: now,
+			updatedAt: now,
+			notes: addForm.notes.trim(),
+			jobDescription: "",
+			matchScore: null,
+		};
+
+		const created = await onCreateJob(newEntry);
+		if (created) {
+			setAddForm(INITIAL_ADD_JOB_FORM);
+			setAddErrors({});
+			onClose();
+		}
+	};
+
+	return (
+		<Modal
+			open={open}
+			title="Add Job"
+			onClose={onClose}
+			footer={
+				<>
+					<Button variant="secondary" size="sm" onClick={onClose}>
+						Cancel
+					</Button>
+					<Button type="submit" form="add-job-form" variant="primary" size="sm">
+						Save Job
+					</Button>
+				</>
+			}
+		>
+			<form
+				id="add-job-form"
+				className="space-y-3"
+				onSubmit={(e) => {
+					e.preventDefault();
+					void handleSubmit();
+				}}
+			>
+				<Input
+					label="Company"
+					placeholder="e.g. Stripe"
+					value={addForm.company}
+					error={addErrors.company}
+					onChange={(e) => {
+						setAddForm((prev) => ({ ...prev, company: e.target.value }));
+						if (addErrors.company) {
+							setAddErrors((prev) => ({ ...prev, company: undefined }));
+						}
+					}}
+				/>
+				<Input
+					label="Role"
+					placeholder="e.g. Senior Frontend Engineer"
+					value={addForm.role}
+					error={addErrors.role}
+					onChange={(e) => {
+						setAddForm((prev) => ({ ...prev, role: e.target.value }));
+						if (addErrors.role) {
+							setAddErrors((prev) => ({ ...prev, role: undefined }));
+						}
+					}}
+				/>
+				<Input
+					label="Job URL"
+					placeholder="https://boards.greenhouse.io/..."
+					value={addForm.url}
+					error={addErrors.url}
+					onChange={(e) => {
+						setAddForm((prev) => ({ ...prev, url: e.target.value }));
+						if (addErrors.url) {
+							setAddErrors((prev) => ({ ...prev, url: undefined }));
+						}
+					}}
+				/>
+				<div className="grid grid-cols-2 gap-3">
+					<Select
+						label="Platform"
+						value={addForm.atsPlatform}
+						options={ATS_PLATFORM_OPTIONS}
+						onChange={(e) =>
+							setAddForm((prev) => ({ ...prev, atsPlatform: e.target.value as AtsPlatform }))
+						}
+					/>
+					<Select
+						label="Status"
+						value={addForm.status}
+						options={statusOptions}
+						onChange={(e) =>
+							setAddForm((prev) => ({ ...prev, status: e.target.value as ApplicationStatus }))
+						}
+					/>
+				</div>
+				<Select
+					label="Linked Resume"
+					value={addForm.resumeVariantId}
+					options={resumeOptions}
+					onChange={(e) => setAddForm((prev) => ({ ...prev, resumeVariantId: e.target.value }))}
+				/>
+				<Textarea
+					label="Notes"
+					rows={3}
+					placeholder="Referral contact, compensation band, or follow-up dates..."
+					value={addForm.notes}
+					onChange={(e) => setAddForm((prev) => ({ ...prev, notes: e.target.value }))}
+				/>
+			</form>
+		</Modal>
+	);
+}

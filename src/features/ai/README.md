@@ -10,9 +10,11 @@ Domain feature module for configuring optional BYOK and local LLM providers used
 - `components/index.ts:OllamaCorsHelper` — CORS setup guidance component for local Ollama HTTP 403 errors.
 - `components/index.ts:OllamaCorsHelperProps` — props interface for `OllamaCorsHelper`.
 - `components/index.ts:OLLAMA_CORS_ENV` — environment variable string (`"OLLAMA_ORIGINS=chrome-extension://*"`).
+- `modelCatalogCache.ts:MODEL_CATALOG_CACHE_STORAGE_KEY`, `modelCatalogCache.ts:MODEL_CATALOG_CACHE_TTL_MS`, `modelCatalogCache.ts:ModelCatalogCacheEntry`, `modelCatalogCache.ts:CachedModelCatalogResult`, `modelCatalogCache.ts:getCachedModelCatalog`, `modelCatalogCache.ts:setCachedModelCatalog`, `modelCatalogCache.ts:invalidateProviderModelCatalog`, `modelCatalogCache.ts:clearModelCatalogCache`, `modelCatalogCache.ts:normalizeCatalogEndpoint`, `modelCatalogCache.ts:buildModelCatalogCacheKey` — session-scoped (`window.sessionStorage`) cache storing fetched model ID lists and timestamps keyed by provider ID and normalized endpoint URL.
 
 ## Invariants
 - All provider credentials remain local to `chrome.storage.local` via `localStore.setSettings`.
+- `modelCatalogCache.ts` stores only model ID lists and fetch timestamps in `sessionStorage` (never API keys or user prompts) and invalidates a provider's entries whenever its API key or base URL changes.
 - Text inputs (API key, Base URL, and custom Model) debounce `localStore.setSettings` writes by 300 ms and flush pending edits on blur, provider switch, manual test, or unmount.
 - `TEST_AI_CONNECTION` requests are guarded by a monotonic request sequence so stale responses cannot overwrite newer results, reset loading state, or revert `aiProvider`.
 - Selecting `"none"` disables AI without erasing previously stored provider keys or endpoints.
