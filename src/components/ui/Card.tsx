@@ -4,6 +4,7 @@ export interface CardProps extends HTMLAttributes<HTMLDivElement> {
 	header?: ReactNode;
 	footer?: ReactNode;
 	padding?: "none" | "sm" | "md";
+	bodyClassName?: string;
 }
 
 const PADDING_CLASSES = {
@@ -17,6 +18,7 @@ export function Card({
 	footer,
 	padding = "md",
 	className = "",
+	bodyClassName = "",
 	children,
 	...props
 }: CardProps) {
@@ -26,7 +28,7 @@ export function Card({
 			{...props}
 		>
 			{header ? <div className="border-b border-border px-4 py-3">{header}</div> : null}
-			<div className={PADDING_CLASSES[padding]}>{children}</div>
+			<div className={`${PADDING_CLASSES[padding]} ${bodyClassName}`.trim()}>{children}</div>
 			{footer ? (
 				<div className="border-t border-border bg-subtle/40 px-4 py-2.5 rounded-b-[var(--radius-lg)]">
 					{footer}
