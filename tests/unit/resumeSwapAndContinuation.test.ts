@@ -691,4 +691,174 @@ describe("content script resume swap, text-only warning suppression, and step re
 		expect(mountedShadowInput?.files?.[0]?.name).toBe("Shadow_New_Resume.pdf");
 		expect(result.missingFields).toHaveLength(0);
 	});
+
+	test("FILL_FRAME with replaceDocuments: true and overwriteExisting: false swaps unmounted chips while preserving manual text fields", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<div class="field">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" value="ManualName" required />
+				</div>
+				<div class="resume-section" id="resume-section">
+					<h3>Resume *</h3>
+					<span class="attached-name" data-filename="Old_Resume.pdf">Old...</span>
+					<button type="button" id="remove-resume" aria-label="Remove resume">×</button>
+				</div>
+				<div class="cover-section" id="cover-section">
+					<h3>Cover Letter</h3>
+					<span class="attached-name" data-filename="Old_Cover.pdf">OldCL...</span>
+					<button type="button" id="remove-cover" aria-label="Remove cover letter">×</button>
+				</div>
+			</form>
+		`);
+
+		const resumeSection = env.doc.getElementById("resume-section") as HTMLDivElement;
+		const coverSection = env.doc.getElementById("cover-section") as HTMLDivElement;
+		let resumeRemoveClicked = false;
+		let coverRemoveClicked = false;
+
+		env.doc.getElementById("remove-resume")?.addEventListener("click", () => {
+			resumeRemoveClicked = true;
+			resumeSection.innerHTML = `
+				<label for="resume_input">Resume *</label>
+				<input id="resume_input" name="resume" type="file" required />
+			`;
+		});
+		env.doc.getElementById("remove-cover")?.addEventListener("click", () => {
+			coverRemoveClicked = true;
+			coverSection.innerHTML = `
+				<label for="cover_input">Attach</label>
+				<input id="cover_input" name="cover_letter" type="file" />
+			`;
+		});
+
+		const profile = makeBaseProfile({
+			activeVariantId: "v-swap",
+			variants: [
+				{
+					id: "v-swap",
+					name: "Staff Engineer",
+					fileName: "Swap_Resume.pdf",
+					blobKey: "blob-swap-resume",
+					coverLetterFileName: "Swap_Cover.pdf",
+					coverLetterBlobKey: "blob-swap-cover",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock((msg) => {
+			const m = msg as GetResumeFileMessage;
+			if (m.type === "GET_RESUME_FILE" && m.kind === "resume") {
+				return {
+					type: "RESUME_FILE_RESPONSE",
+					found: true,
+					fileName: "Swap_Resume.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [btoa("%PDF-1.4 swap resume")],
+				} satisfies ResumeFileResponse;
+			}
+			if (m.type === "GET_RESUME_FILE" && m.kind === "cover_letter") {
+				return {
+					type: "RESUME_FILE_RESPONSE",
+					found: true,
+					fileName: "Swap_Cover.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [btoa("%PDF-1.4 swap cover")],
+				} satisfies ResumeFileResponse;
+			}
+			return { ok: true };
+		});
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 109,
+			frameId: 0,
+			variantId: "v-swap",
+			overwriteExisting: false,
+			replaceDocuments: true,
+		});
+
+		expect(resumeRemoveClicked).toBe(true);
+		expect(coverRemoveClicked).toBe(true);
+		expect((env.doc.getElementById("first_name") as HTMLInputElement).value).toBe("ManualName");
+		expect((env.doc.getElementById("resume_input") as HTMLInputElement).files?.[0]?.name).toBe(
+			"Swap_Resume.pdf",
+		);
+		expect((env.doc.getElementById("cover_input") as HTMLInputElement).files?.[0]?.name).toBe(
+			"Swap_Cover.pdf",
+		);
+		expect(fillRes.filledCount).toBe(2);
+		expect(fillRes.warnings).toBeUndefined();
+	});
+
+	test("surfaces missing-resume warning when preScan.hasAttachmentChip is true without a mounted file input", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<div class="resume-section" id="resume-section">
+					<h3>Resume *</h3>
+					<span class="attached-name">Existing_Resume.pdf</span>
+					<button type="button" id="remove-resume" aria-label="Remove resume">×</button>
+				</div>
+			</form>
+		`);
+
+		const profile = makeBaseProfile({
+			activeVariantId: "v-missing-blob",
+			variants: [
+				{
+					id: "v-missing-blob",
+					name: "Staff Engineer",
+					fileName: "Missing_Resume.pdf",
+					blobKey: "blob-missing",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock((msg) => {
+			const m = msg as GetResumeFileMessage;
+			if (m.type === "GET_RESUME_FILE") {
+				return {
+					type: "RESUME_FILE_RESPONSE",
+					found: false,
+					fileName: "",
+					mimeType: "application/pdf",
+					base64Chunks: [],
+				} satisfies ResumeFileResponse;
+			}
+			return { ok: true };
+		});
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 110,
+			frameId: 0,
+			variantId: "v-missing-blob",
+			overwriteExisting: false,
+			replaceDocuments: true,
+		});
+
+		expect(fillRes.warnings).toContain("Resume PDF blob not found in local vault.");
+	});
 });

@@ -376,6 +376,7 @@ function makeScanResult(overrides: Partial<ScanResultMessage["summary"]> = {}): 
 			fieldCount: 5,
 			requiredCount: 3,
 			hasFileInput: true,
+			hasAttachmentChip: false,
 			hasCaptcha: false,
 			hasLoginWall: false,
 			gateSeverity: "none",
