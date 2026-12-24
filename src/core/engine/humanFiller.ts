@@ -51,7 +51,11 @@ import {
 	resolveHighlightTarget,
 } from "./fieldHighlights";
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
-import { hasTextPolarityConflict, selectBestOptionMatch } from "./optionMatcher";
+import {
+	type SelectBestOptionMatchOptions,
+	hasTextPolarityConflict,
+	selectBestOptionMatch,
+} from "./optionMatcher";
 
 export interface ResumeFilePayload {
 	fileName: string;
@@ -175,7 +179,11 @@ function isRadioControlDisabled(el: Element): boolean {
 	return false;
 }
 
-export function selectBestOption(select: HTMLSelectElement, targetValue: string): string | null {
+export function selectBestOption(
+	select: HTMLSelectElement,
+	targetValue: string,
+	options?: SelectBestOptionMatchOptions,
+): string | null {
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
 
@@ -191,6 +199,7 @@ export function selectBestOption(select: HTMLSelectElement, targetValue: string)
 			label: opt.textContent?.trim() ?? "",
 			value: opt.value.trim(),
 		})),
+		options,
 	);
 
 	if (!match) return null;
@@ -208,6 +217,7 @@ export function selectRadioOption(
 	groupName: string,
 	targetValue: string,
 	el?: Element | null,
+	options?: SelectBestOptionMatchOptions,
 ): string | null {
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
@@ -236,7 +246,7 @@ export function selectRadioOption(
 			};
 		});
 
-		const match = selectBestOptionMatch(targetValue, candidates);
+		const match = selectBestOptionMatch(targetValue, candidates, options);
 		if (!match) return null;
 
 		if (match.item.radio.getAttribute("aria-checked") !== "true") {
@@ -271,7 +281,7 @@ export function selectRadioOption(
 		};
 	});
 
-	const match = selectBestOptionMatch(targetValue, candidates);
+	const match = selectBestOptionMatch(targetValue, candidates, options);
 	if (!match) return null;
 
 	match.item.radio.click();
@@ -1908,6 +1918,14 @@ export async function fillForm(
 					...effectiveAttentionMeta,
 				});
 			};
+			const isLocationField =
+				resolvedCanonicalKey !== null
+					? resolvedCanonicalKey === "location" ||
+						resolvedCanonicalKey === "city" ||
+						resolvedCanonicalKey === "state" ||
+						resolvedCanonicalKey === "country" ||
+						resolvedCanonicalKey === "experienceLocation"
+					: /\b(?:location|state|province|country|city)\b/.test(field.normalizedLabel);
 			if (field.kind === "combobox") {
 				const isSkillsMultiselect =
 					isWorkdayMultiselectControl(el) &&
@@ -1994,6 +2012,7 @@ export async function fillForm(
 					const res = await fillCombobox(el as HTMLElement, valueToApply, {
 						timeoutMs: comboboxTimeoutMs,
 						preferFirstMatch: field.normalizedLabel.includes("location"),
+						isLocationContext: isLocationField,
 						signal,
 					});
 					if (res.status === "cancelled") {
@@ -2036,7 +2055,9 @@ export async function fillForm(
 				}
 			} else if (field.kind === "select") {
 				const selectEl = el as HTMLSelectElement;
-				const applied = selectBestOption(selectEl, valueToApply);
+				const applied = selectBestOption(selectEl, valueToApply, {
+					isLocationContext: isLocationField,
+				});
 				if (applied) {
 					const selectedOpt = selectEl.options[selectEl.selectedIndex];
 					const selectAccepted: string[] = [];
@@ -2052,7 +2073,9 @@ export async function fillForm(
 					recordNeedsManualOutcome(field);
 				}
 			} else if (field.kind === "radio") {
-				const applied = selectRadioOption(doc, field.name, valueToApply, el);
+				const applied = selectRadioOption(doc, field.name, valueToApply, el, {
+					isLocationContext: isLocationField,
+				});
 				if (applied) {
 					const radioAccepted = collectRadioAcceptedValues(doc, field.name, el, applied);
 					auditMetaByFieldId.set(field.fieldId, {

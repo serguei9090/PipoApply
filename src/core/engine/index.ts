@@ -212,6 +212,7 @@ export {
 	type OptionMatchResult,
 	type OptionMatchScore,
 	type OptionPolarity,
+	type ScoreOptionMatchOptions,
 	type SelectBestOptionMatchOptions,
 	classifyOptionPolarity,
 	containsWholeWord,
