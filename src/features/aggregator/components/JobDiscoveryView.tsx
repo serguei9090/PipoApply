@@ -91,11 +91,13 @@ function parseCsvTerms(raw: string): string[] {
 		.filter(Boolean);
 }
 
+const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
+
 function isDesktopViewport(): boolean {
 	if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
 		return true;
 	}
-	return window.matchMedia("(min-width: 1024px)").matches;
+	return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
 }
 
 function deriveHistoryUrlSets(history: HistoryStore): {
@@ -579,6 +581,30 @@ export function JobDiscoveryView() {
 	mobileFallbackFocusRef.current =
 		(selectedJob ? (jobRowButtonRefs.current.get(selectedJob.jobKey) ?? null) : null) ??
 		emptyStateHeadingRef.current;
+
+	useEffect(() => {
+		if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+			return;
+		}
+		const mql = window.matchMedia(DESKTOP_MEDIA_QUERY);
+		if (mql.matches) {
+			setMobileInspectorOpen(false);
+		}
+		const handleChange = (event: MediaQueryListEvent) => {
+			if (event.matches) {
+				setMobileInspectorOpen(false);
+			}
+		};
+		if (typeof mql.addEventListener === "function") {
+			mql.addEventListener("change", handleChange);
+			return () => mql.removeEventListener("change", handleChange);
+		}
+		if (typeof mql.addListener === "function") {
+			mql.addListener(handleChange);
+			return () => mql.removeListener(handleChange);
+		}
+		return undefined;
+	}, []);
 
 	const handleSelectRow = (job: DiscoveredJob) => {
 		setSelectedJobKey(job.jobKey);
@@ -1726,7 +1752,7 @@ export function JobDiscoveryView() {
 					</div>
 
 					{sharedInspectorProps ? (
-						<div className="hidden w-full lg:sticky lg:top-6 lg:block lg:max-h-[calc(100vh-2rem)] lg:w-[58%] lg:overflow-y-auto">
+						<div className="hidden w-full lg:sticky lg:top-6 lg:flex lg:max-h-[calc(100vh-2rem)] lg:w-[58%] lg:flex-col">
 							<JobInspectorPane {...sharedInspectorProps} />
 						</div>
 					) : null}
@@ -1742,7 +1768,7 @@ export function JobDiscoveryView() {
 				fallbackFocusRef={mobileFallbackFocusRef}
 				shouldRestoreFocus={() => !pendingFocusTargetRef.current}
 				className="lg:hidden"
-				contentClassName="h-full space-y-3 overflow-y-auto bg-canvas p-4"
+				contentClassName="flex h-full min-h-0 flex-col gap-3 overflow-hidden bg-canvas p-3 sm:p-4"
 			>
 				{sharedInspectorProps ? (
 					<>

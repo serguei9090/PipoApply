@@ -34,6 +34,7 @@ export const FillFrameMessageSchema = z.object({
 	frameId: z.number().int().optional(),
 	variantId: z.string().nullable().default(null),
 	overwriteExisting: z.boolean().default(false),
+	replaceDocuments: z.boolean().default(false),
 	ignoreGate: z.boolean().optional(),
 	enabledCategories: AutofillCategoriesSchema.partial().optional(),
 });

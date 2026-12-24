@@ -1003,8 +1003,12 @@ export function SidePanelApp() {
 		setProfile(next);
 	};
 
-	const handleFillPage = async (options?: { ignoreGate?: boolean }) => {
+	const handleFillPage = async (options?: {
+		ignoreGate?: boolean;
+		replaceDocuments?: boolean;
+	}) => {
 		const ignoreGate = Boolean(options?.ignoreGate);
+		const replaceDocuments = Boolean(options?.replaceDocuments);
 		if (isBlockedByGate && !ignoreGate) {
 			return;
 		}
@@ -1041,6 +1045,7 @@ export function SidePanelApp() {
 				frameId: scan?.frameId,
 				variantId: activeVariant?.id ?? null,
 				overwriteExisting: false,
+				replaceDocuments,
 				enabledCategories: effectiveCategories,
 				...(ignoreGate ? { ignoreGate: true } : {}),
 			})) as (PipoMessage | { ok?: boolean; error?: string }) | undefined;
@@ -1881,12 +1886,14 @@ export function SidePanelApp() {
 													<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
 													<span className="font-mono truncate">{activeVariant.fileName}</span>
 												</div>
-												{scan?.hasFileInput && !filling && canFillProfile ? (
+												{(scan?.hasFileInput || scan?.hasAttachmentChip) &&
+												!filling &&
+												canFillProfile ? (
 													<Button
 														variant="ghost"
 														size="sm"
 														disabled={isBlockedByGate}
-														onClick={() => void handleFillPage()}
+														onClick={() => void handleFillPage({ replaceDocuments: true })}
 														className="!px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
 													>
 														Swap on Page
