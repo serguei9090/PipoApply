@@ -446,7 +446,7 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		const themeBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Theme: dark"]');
 		expect(themeBtn?.getAttribute("title")).toBe("Theme: dark");
 
-		// Save Job stays disabled on non-HTTP(S) URLs
+		// Save Job and Rescan page are omitted on non-HTTP(S) URLs
 		await act(async () => {
 			root?.unmount();
 		});
@@ -471,14 +471,14 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		});
 		await flushMicrotasks();
 
-		const disabledSaveButtons = Array.from(container.querySelectorAll("button")).filter(
+		const unsupportedSaveButtons = Array.from(container.querySelectorAll("button")).filter(
 			(b) => b.textContent?.trim() === "Save Job",
 		);
-		expect(disabledSaveButtons).toHaveLength(1);
-		expect(disabledSaveButtons[0]?.disabled).toBe(true);
+		expect(unsupportedSaveButtons).toHaveLength(0);
+		expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
 	});
 
-	it("SidePanelApp keeps Swap on Page visible when hasAttachmentChip is true and dispatches replaceDocuments: true with overwriteExisting: false", async () => {
+	it("SidePanelApp keeps Swap on Page visible when hasAttachmentChip is true and swaps resume via ATTACH_GENERATED_FILE while Fill Page dispatches replaceDocuments: false", async () => {
 		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
 
 		localStore.getProfile = async () =>
@@ -551,6 +551,22 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 							},
 						};
 					}
+					if (msg.type === "GET_RESUME_FILE") {
+						return {
+							type: "RESUME_FILE_RESPONSE",
+							found: true,
+							fileName: "Ada_Staff_Resume.pdf",
+							mimeType: "application/pdf",
+							base64Chunks: ["JVBERi0xLjQK"],
+						};
+					}
+					if (msg.type === "ATTACH_GENERATED_FILE") {
+						return {
+							ok: true,
+							status: "attached",
+							fileName: "Ada_Staff_Resume.pdf",
+						};
+					}
 					if (msg.type === "FILL_FRAME") {
 						return {
 							type: "FILL_COMPLETE",
@@ -586,10 +602,21 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		});
 		await flushMicrotasks();
 
-		const swapFillMsg = sentMessages.find((m) => m.type === "FILL_FRAME");
-		expect(swapFillMsg).toBeDefined();
-		expect(swapFillMsg?.overwriteExisting).toBe(false);
-		expect(swapFillMsg?.replaceDocuments).toBe(true);
+		expect(sentMessages.filter((m) => m.type === "FILL_FRAME")).toHaveLength(0);
+		expect(sentMessages.find((m) => m.type === "GET_RESUME_FILE")).toEqual({
+			type: "GET_RESUME_FILE",
+			variantId: "v-staff",
+			kind: "resume",
+		});
+		expect(sentMessages.find((m) => m.type === "ATTACH_GENERATED_FILE")).toEqual({
+			type: "ATTACH_GENERATED_FILE",
+			tabId: 22,
+			frameId: 0,
+			targetKind: "resume",
+			fileName: "Ada_Staff_Resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: ["JVBERi0xLjQK"],
+		});
 
 		const fillPageBtn = Array.from(container.querySelectorAll("button")).find(
 			(b) => b.textContent?.trim() === "Fill Page",
@@ -602,8 +629,8 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		await flushMicrotasks();
 
 		const fillMsgs = sentMessages.filter((m) => m.type === "FILL_FRAME");
-		expect(fillMsgs).toHaveLength(2);
-		expect(fillMsgs[1]?.overwriteExisting).toBe(false);
-		expect(fillMsgs[1]?.replaceDocuments).toBe(false);
+		expect(fillMsgs).toHaveLength(1);
+		expect(fillMsgs[0]?.overwriteExisting).toBe(false);
+		expect(fillMsgs[0]?.replaceDocuments).toBe(false);
 	});
 });

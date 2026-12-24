@@ -46,7 +46,11 @@ import {
 	isMissingRequiredField,
 	scoreResumeAgainstJd,
 } from "../../core/engine";
-import type { FillCompleteMessage, PipoMessage } from "../../core/messaging/protocol";
+import type {
+	FillCompleteMessage,
+	PipoMessage,
+	ResumeFileResponse,
+} from "../../core/messaging/protocol";
 import {
 	getFillCompleteManualFailureLabels,
 	getFillCompleteReviewLabels,
@@ -318,6 +322,10 @@ export function SidePanelApp() {
 		null,
 	);
 	const [savingJob, setSavingJob] = useState(false);
+	const [swappingResume, setSwappingResume] = useState(false);
+	const [markingSubmitted, setMarkingSubmitted] = useState(false);
+	const swappingResumeRef = useRef(false);
+	const markingSubmittedRef = useRef(false);
 	const activeTabIdRef = useRef<number | null>(null);
 	const scanRef = useRef<FrameScanSummary | null>(null);
 	const activeCanonicalUrlRef = useRef<string>("");
@@ -1587,7 +1595,16 @@ export function SidePanelApp() {
 	};
 
 	const handleMarkSubmitted = async () => {
-		if (!tabUrl || !isSafeHttpUrl(tabUrl) || typeof chrome === "undefined") return;
+		if (
+			markingSubmittedRef.current ||
+			markingSubmitted ||
+			!tabUrl ||
+			!isSafeHttpUrl(tabUrl) ||
+			typeof chrome === "undefined"
+		) {
+			return;
+		}
+		const targetTabId = tabId;
 		const existingEntryId = duplicate.matchedEntry?.id;
 		const message: PipoMessage = existingEntryId
 			? {
@@ -1613,24 +1630,35 @@ export function SidePanelApp() {
 						: {}),
 				};
 
+		markingSubmittedRef.current = true;
+		setMarkingSubmitted(true);
 		try {
 			const response = (await chrome.runtime.sendMessage(message)) as
 				| { ok?: boolean; error?: string }
 				| undefined;
 			if (response?.ok) {
 				await loadStores();
-				setToast({ message: "Marked application as Submitted.", variant: "success" });
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({ message: "Marked application as Submitted.", variant: "success" });
+				}
 				return;
 			}
-			setToast({
-				message: response?.error ?? "Failed to mark application as Submitted.",
-				variant: "danger",
-			});
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({
+					message: response?.error ?? "Failed to mark application as Submitted.",
+					variant: "danger",
+				});
+			}
 		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Failed to mark application as Submitted.",
-				variant: "danger",
-			});
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({
+					message: err instanceof Error ? err.message : "Failed to mark application as Submitted.",
+					variant: "danger",
+				});
+			}
+		} finally {
+			markingSubmittedRef.current = false;
+			setMarkingSubmitted(false);
 		}
 	};
 
@@ -1649,6 +1677,96 @@ export function SidePanelApp() {
 	});
 	const isPageReady = pageEligibility === "ready";
 	const pageDisabledHelper = getFillDisabledHelper(pageEligibility);
+
+	const handleSwapResumeOnPage = async () => {
+		if (
+			swappingResumeRef.current ||
+			swappingResume ||
+			!isPageReady ||
+			!tabId ||
+			!canFillProfile ||
+			isBlockedByGate ||
+			typeof chrome === "undefined"
+		) {
+			return;
+		}
+		const targetTabId = tabId;
+		swappingResumeRef.current = true;
+		setSwappingResume(true);
+		try {
+			const resumeRes = (await chrome.runtime.sendMessage({
+				type: "GET_RESUME_FILE",
+				variantId: activeVariant?.id ?? null,
+				kind: "resume",
+			})) as ResumeFileResponse | undefined;
+
+			if (!resumeRes?.found || !resumeRes.base64Chunks?.length) {
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({
+						message: resumeRes?.error ?? "Active resume file not found in local vault.",
+						variant: "danger",
+					});
+				}
+				return;
+			}
+
+			if (activeTabIdRef.current !== targetTabId) {
+				return;
+			}
+
+			const fileName = resumeRes.fileName || activeVariant?.fileName || "resume.pdf";
+			const mimeType = resumeRes.mimeType || activeVariant?.mimeType || "application/pdf";
+			const attachRes = (await chrome.runtime.sendMessage({
+				type: "ATTACH_GENERATED_FILE",
+				tabId: targetTabId,
+				...(typeof scan?.frameId === "number" ? { frameId: scan.frameId } : {}),
+				targetKind: "resume",
+				fileName,
+				mimeType,
+				base64Chunks: resumeRes.base64Chunks,
+			})) as
+				| {
+						ok?: boolean;
+						status?: "attached" | "already_same" | "failed";
+						fileName?: string;
+						error?: string;
+				  }
+				| undefined;
+
+			if (activeTabIdRef.current !== targetTabId) {
+				return;
+			}
+
+			if (attachRes?.ok && attachRes.status === "attached") {
+				setToast({
+					message: `Attached ${attachRes.fileName ?? fileName} to the resume field.`,
+					variant: "success",
+				});
+				return;
+			}
+			if (attachRes?.ok && attachRes.status === "already_same") {
+				setToast({
+					message: `${attachRes.fileName ?? fileName} is already attached to the resume field.`,
+					variant: "info",
+				});
+				return;
+			}
+			setToast({
+				message: attachRes?.error ?? "No resume upload field detected on this page.",
+				variant: "danger",
+			});
+		} catch (err) {
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({
+					message: err instanceof Error ? err.message : "Failed to swap resume on page.",
+					variant: "danger",
+				});
+			}
+		} finally {
+			swappingResumeRef.current = false;
+			setSwappingResume(false);
+		}
+	};
 
 	return (
 		<div className="flex min-h-screen flex-col bg-canvas text-ink">
@@ -1906,11 +2024,17 @@ export function SidePanelApp() {
 													<Button
 														variant="ghost"
 														size="sm"
-														disabled={isBlockedByGate}
-														onClick={() => void handleFillPage({ replaceDocuments: true })}
+														disabled={
+															!isPageReady ||
+															!tabId ||
+															!canFillProfile ||
+															isBlockedByGate ||
+															swappingResume
+														}
+														onClick={() => void handleSwapResumeOnPage()}
 														className="!px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
 													>
-														Swap on Page
+														{swappingResume ? "Swapping..." : "Swap on Page"}
 													</Button>
 												) : null}
 											</div>
@@ -2316,11 +2440,13 @@ export function SidePanelApp() {
 					<Button
 						variant="secondary"
 						size="sm"
-						disabled={!tabUrl || !isSafeHttpUrl(tabUrl) || currentStatus === "submitted"}
+						disabled={
+							markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl) || currentStatus === "submitted"
+						}
 						leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
 						onClick={handleMarkSubmitted}
 					>
-						Mark Submitted
+						{markingSubmitted ? "Marking..." : "Mark Submitted"}
 					</Button>
 				</div>
 				<p className="text-[11px] text-ink-muted">
