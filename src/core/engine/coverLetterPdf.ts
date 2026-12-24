@@ -87,6 +87,16 @@ export interface CoverLetterPdfOptions {
 	fileName?: string;
 }
 
+export interface CoverLetterPdfEncodeReport {
+	bytes: Uint8Array;
+	replacedCharCount: number;
+}
+
+export interface CoverLetterPdfPayloadReport {
+	payload: ResumeFilePayload;
+	replacedCharCount: number;
+}
+
 function sanitizeFileNamePart(raw?: string): string {
 	if (!raw) return "";
 	return raw
@@ -182,18 +192,23 @@ export function findUnsupportedPdfCharacters(text: string): string[] {
 	return Array.from(unsupported);
 }
 
-function escapePdfLiteralString(line: string): Uint8Array {
+function escapePdfLiteralString(line: string): { bytes: Uint8Array; replacedCharCount: number } {
 	const out: number[] = [0x28]; // '('
+	let replacedCharCount = 0;
 	for (const ch of line) {
-		const cp = ch.codePointAt(0) ?? 0x3f;
-		const byte = toWinAnsiByte(cp);
+		const cp = ch.codePointAt(0);
+		const mapped = cp === undefined ? null : mapWinAnsiByte(cp);
+		const byte = mapped ?? 0x3f;
+		if (mapped === null) {
+			replacedCharCount += 1;
+		}
 		if (byte === 0x5c || byte === 0x28 || byte === 0x29) {
 			out.push(0x5c); // '\\'
 		}
 		out.push(byte);
 	}
 	out.push(0x29); // ')'
-	return new Uint8Array(out);
+	return { bytes: new Uint8Array(out), replacedCharCount };
 }
 
 function fitsWithinWidth(afmUnits: number, maxWidthPt: number): boolean {
@@ -342,13 +357,17 @@ function asciiBytes(str: string): Uint8Array {
 	return bytes;
 }
 
-function buildPageContentStream(pageLines: string[]): Uint8Array {
+function buildPageContentStream(pageLines: string[]): {
+	bytes: Uint8Array;
+	replacedCharCount: number;
+} {
 	const startY = PAGE_HEIGHT_PT - MARGIN_TOP_PT - FONT_SIZE_PT;
 	const parts: Uint8Array[] = [
 		asciiBytes(
 			`BT\n/F1 ${FONT_SIZE_PT} Tf\n${LINE_HEIGHT_PT} TL\n1 0 0 1 ${MARGIN_LEFT_PT} ${startY} Tm\n`,
 		),
 	];
+	let replacedCharCount = 0;
 
 	for (let i = 0; i < pageLines.length; i += 1) {
 		const line = pageLines[i] ?? "";
@@ -356,20 +375,24 @@ function buildPageContentStream(pageLines: string[]): Uint8Array {
 			parts.push(asciiBytes("T*\n"));
 		}
 		if (line.length > 0) {
-			parts.push(escapePdfLiteralString(line));
+			const escaped = escapePdfLiteralString(line);
+			replacedCharCount += escaped.replacedCharCount;
+			parts.push(escaped.bytes);
 			parts.push(asciiBytes(" Tj\n"));
 		}
 	}
 
 	parts.push(asciiBytes("ET\n"));
-	return concatUint8Arrays(parts);
+	return { bytes: concatUint8Arrays(parts), replacedCharCount };
 }
 
 /**
  * Encodes plain-text cover letter content into a valid, self-contained single-page
- * or multi-page PDF 1.4 binary document using built-in Helvetica (WinAnsiEncoding).
+ * or multi-page PDF 1.4 binary document using built-in Helvetica (WinAnsiEncoding),
+ * returning both the binary PDF bytes and the exact count of non-WinAnsi characters
+ * replaced with `?`.
  */
-export function encodeCoverLetterPdfBytes(text: string): Uint8Array {
+export function encodeCoverLetterPdfWithReport(text: string): CoverLetterPdfEncodeReport {
 	const lines = layoutLines(text);
 	const pages = paginateLines(lines);
 
@@ -386,6 +409,7 @@ export function encodeCoverLetterPdfBytes(text: string): Uint8Array {
 	const chunks: Uint8Array[] = [];
 	const offsets: number[] = new Array(totalObjects + 1).fill(0);
 	let byteLength = 0;
+	let replacedCharCount = 0;
 
 	const pushChunk = (chunk: Uint8Array) => {
 		chunks.push(chunk);
@@ -420,7 +444,9 @@ export function encodeCoverLetterPdfBytes(text: string): Uint8Array {
 	for (let i = 0; i < pages.length; i += 1) {
 		const pageObjId = 4 + i * 2;
 		const contentObjId = 5 + i * 2;
-		const streamBytes = buildPageContentStream(pages[i] ?? []);
+		const streamResult = buildPageContentStream(pages[i] ?? []);
+		replacedCharCount += streamResult.replacedCharCount;
+		const streamBytes = streamResult.bytes;
 
 		pushObject(
 			pageObjId,
@@ -453,7 +479,41 @@ export function encodeCoverLetterPdfBytes(text: string): Uint8Array {
 		),
 	);
 
-	return concatUint8Arrays(chunks);
+	return {
+		bytes: concatUint8Arrays(chunks),
+		replacedCharCount,
+	};
+}
+
+/**
+ * Encodes plain-text cover letter content into a valid, self-contained single-page
+ * or multi-page PDF 1.4 binary document using built-in Helvetica (WinAnsiEncoding).
+ */
+export function encodeCoverLetterPdfBytes(text: string): Uint8Array {
+	return encodeCoverLetterPdfWithReport(text).bytes;
+}
+
+/**
+ * Converts edited cover letter text into a `ResumeFilePayload` alongside the exact
+ * count of non-WinAnsi characters replaced with `?`.
+ */
+export function buildCoverLetterPdfPayloadWithReport(
+	text: string,
+	options: CoverLetterPdfOptions = {},
+): CoverLetterPdfPayloadReport {
+	const fileName =
+		options.fileName?.trim() || buildCoverLetterFileName(options.candidateName, options.company);
+	const { bytes: pdfBytes, replacedCharCount } = encodeCoverLetterPdfWithReport(text);
+	const base64Chunks = encodeBytesToBase64Chunks(pdfBytes);
+
+	return {
+		payload: {
+			fileName,
+			mimeType: "application/pdf",
+			base64Chunks,
+		},
+		replacedCharCount,
+	};
 }
 
 /**
@@ -464,14 +524,5 @@ export function buildCoverLetterPdfPayload(
 	text: string,
 	options: CoverLetterPdfOptions = {},
 ): ResumeFilePayload {
-	const fileName =
-		options.fileName?.trim() || buildCoverLetterFileName(options.candidateName, options.company);
-	const pdfBytes = encodeCoverLetterPdfBytes(text);
-	const base64Chunks = encodeBytesToBase64Chunks(pdfBytes);
-
-	return {
-		fileName,
-		mimeType: "application/pdf",
-		base64Chunks,
-	};
+	return buildCoverLetterPdfPayloadWithReport(text, options).payload;
 }

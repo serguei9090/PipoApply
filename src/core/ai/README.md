@@ -6,8 +6,12 @@ BYOK (Bring Your Own Key) AI client, prompt builders, and resilient LLM JSON par
 
 ## Interface
 
-Barrel re-exports in `index.ts` expose all symbols from `jsonParser.ts`, `promptBuilders.ts`, and `providerFactory.ts`:
+Barrel re-exports in `index.ts` expose all symbols from `errorClassifier.ts`, `jsonParser.ts`, `promptBuilders.ts`, and `providerFactory.ts`:
 
+- **Actionable Error Classification (`errorClassifier.ts`)**
+  - `errorClassifier.ts:ACTIONABLE_AI_ERROR_CODES` — Set of structured `AiErrorCode` strings (`PROVIDER_NOT_CONFIGURED`, `MISSING_API_KEY`, `INVALID_ENDPOINT`, `OLLAMA_CORS_ERROR`, `HTTP_ERROR`, `NETWORK_ERROR`, `TIMEOUT_ERROR`, `EMPTY_RESPONSE`, `INVALID_JSON`) that should surface `Configure AI` recovery actions.
+  - `errorClassifier.ts:ACTIONABLE_AI_ERROR_RE` — Fallback case-insensitive regex matching API key, auth (`401`/`403`), rate limit (`429`/quota/billing), endpoint, model, Ollama, and CORS errors.
+  - `errorClassifier.ts:isActionableAiError(message: string, code?: string): boolean` — Returns `true` when `code` is in `ACTIONABLE_AI_ERROR_CODES` or `message` matches `ACTIONABLE_AI_ERROR_RE`.
 - **JSON Extraction & Validation (`jsonParser.ts`)**
   - `jsonParser.ts:SchemaParseResult<T>` — Discriminated union `{ ok: true; data: T } | { ok: false; error: string; issues?: z.ZodIssue[] }`.
   - `jsonParser.ts:cleanAndParseJson(text: string): unknown` — Extracts JSON using a 5-step fallback order: direct `JSON.parse`, markdown `` ```json `` fence, first `{` to last `}`, last `{` to last `}`, and first `[` to last `]`.

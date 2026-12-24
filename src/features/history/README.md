@@ -6,6 +6,8 @@ Domain feature module for tracking job applications, updating application status
 ## Interface
 - `components/HistoryView.tsx:HistoryView` — application history table with filtering (including notes and resume variant names), sorting, full lifecycle status updates (`saved` through `offer`/`archived`), linked resume variant badges, manual Add Job modal, slide-over detail drawer, and deletion.
 - `components/HistoryView.tsx:HistoryViewProps` — props interface for `HistoryView`.
+- `components/AddJobModal.tsx:AddJobModal`, `components/AddJobModal.tsx:AddJobModalProps` — isolated manual `Add Job` `Modal` child component that owns form field and validation error state.
+- `components/HistoryDetailDrawer.tsx:HistoryDetailDrawer`, `components/HistoryDetailDrawer.tsx:HistoryDetailDrawerProps`, `components/HistoryDetailDrawer.tsx:HistoryDetailDrawerHandle` — isolated detail drawer child component wrapping `SideDrawer` that owns local notes draft, inline saved indicator, and archived job description expand/copy state, exposing `hasUnsavedNotes()` and `expandJd()` via imperative ref handle.
 - `components/DuplicateWarningBanner.tsx:DuplicateWarningBanner` — alert banner for exact or soft duplicate matches.
 - `components/DuplicateWarningBanner.tsx:DuplicateWarningBannerProps` — props interface for `DuplicateWarningBanner`.
 - `utils/historyDedup.ts:isSafeHttpUrl` — validates that a URL uses an `http:` or `https:` scheme.
@@ -20,7 +22,8 @@ Domain feature module for tracking job applications, updating application status
 - Status updates and deletions persist to `localStore` and gate deletion behind `ConfirmDialog`.
 
 ## Side Effects
-- `HistoryView` writes updated `HistoryStore` records to `localStore.setHistory` and copies archived job descriptions to the clipboard via `navigator.clipboard.writeText`.
+- `HistoryView` writes updated `HistoryStore` records to `localStore.setHistory`.
+- `HistoryDetailDrawer` copies archived job descriptions to the clipboard via `navigator.clipboard.writeText` when `Copy JD` is clicked.
 
 ## Verification
 ```bash

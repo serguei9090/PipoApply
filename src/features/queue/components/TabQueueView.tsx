@@ -73,6 +73,16 @@ interface QueueToastState {
 	durationMs?: number;
 }
 
+type QueueMutationOptions = {
+	type: string;
+	payload?: Record<string, unknown>;
+	fallbackError: string;
+	retry: () => Promise<void>;
+} & (
+	| { successToast: QueueToastState; onSuccess?: never }
+	| { onSuccess: (nextState: QueueState) => void; successToast?: never }
+);
+
 function QueueStatusBadge({ status }: { status: QueueItemStatus }) {
 	if (status === "filled") return <StatusPill status="filled" />;
 	if (status === "submitted") return <StatusPill status="submitted" />;
@@ -312,6 +322,25 @@ export function TabQueueView() {
 		}
 	};
 
+	const dispatchQueueMutation = async (options: QueueMutationOptions) => {
+		const result = await sendQueueMessage(options.type, options.payload, options.fallbackError);
+		if (!isMountedRef.current) return;
+		if (result.ok && result.state) {
+			setErrorBanner(null);
+			setState(result.state);
+			if (options.onSuccess) {
+				options.onSuccess(result.state);
+			} else {
+				setToast(options.successToast);
+			}
+			return;
+		}
+		setErrorBanner({
+			message: result.error ?? options.fallbackError,
+			retry: options.retry,
+		});
+	};
+
 	const handleAddUrls = async () => {
 		const { urls, invalidCount, duplicateCount } = parseUrls(urlInput);
 		if (urls.length === 0) {
@@ -325,218 +354,134 @@ export function TabQueueView() {
 			return;
 		}
 
-		await runQueueAction("add", async () => {
-			const result = await sendQueueMessage(
-				"QUEUE_ADD_URLS",
-				{ urls },
-				"Could not reach PipoApply to add job links to the queue.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				const addedCount = Math.max(0, result.state.items.length - state.items.length);
-				const alreadyQueuedDuplicates = Math.max(0, urls.length - addedCount);
-				const totalDuplicates = duplicateCount + alreadyQueuedDuplicates;
-				setErrorBanner(null);
-				setState(result.state);
-				if (addedCount === 0) {
-					setToast({
-						message: formatAddUrlsSummary(0, invalidCount, totalDuplicates),
-						variant: "warning",
-					});
-					return;
-				}
-				setUrlInput("");
-				setToast({
-					message: formatAddUrlsSummary(addedCount, invalidCount, totalDuplicates),
-					variant: "success",
-				});
-				return;
-			}
-
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to add job links to the queue.",
+		await runQueueAction("add", () =>
+			dispatchQueueMutation({
+				type: "QUEUE_ADD_URLS",
+				payload: { urls },
+				fallbackError: "Could not reach PipoApply to add job links to the queue.",
 				retry: handleAddUrls,
-			});
-		});
+				onSuccess: (nextState) => {
+					const addedCount = Math.max(0, nextState.items.length - state.items.length);
+					const alreadyQueuedDuplicates = Math.max(0, urls.length - addedCount);
+					const totalDuplicates = duplicateCount + alreadyQueuedDuplicates;
+					if (addedCount === 0) {
+						setToast({
+							message: formatAddUrlsSummary(0, invalidCount, totalDuplicates),
+							variant: "warning",
+						});
+						return;
+					}
+					setUrlInput("");
+					setToast({
+						message: formatAddUrlsSummary(addedCount, invalidCount, totalDuplicates),
+						variant: "success",
+					});
+				},
+			}),
+		);
 	};
 
 	const handleStart = async () => {
-		await runQueueAction("start", async () => {
-			const result = await sendQueueMessage(
-				"QUEUE_START",
-				undefined,
-				"Could not reach PipoApply to start the queue.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				setToast({ message: "Queue started.", variant: "success" });
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to start the queue.",
+		await runQueueAction("start", () =>
+			dispatchQueueMutation({
+				type: "QUEUE_START",
+				fallbackError: "Could not reach PipoApply to start the queue.",
 				retry: handleStart,
-			});
-		});
+				successToast: { message: "Queue started.", variant: "success" },
+			}),
+		);
 	};
 
 	const handlePause = async () => {
-		await runQueueAction("pause", async () => {
-			const result = await sendQueueMessage(
-				"QUEUE_PAUSE",
-				undefined,
-				"Could not reach PipoApply to pause the queue.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				setToast({ message: "Queue paused.", variant: "success" });
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to pause the queue.",
+		await runQueueAction("pause", () =>
+			dispatchQueueMutation({
+				type: "QUEUE_PAUSE",
+				fallbackError: "Could not reach PipoApply to pause the queue.",
 				retry: handlePause,
-			});
-		});
+				successToast: { message: "Queue paused.", variant: "success" },
+			}),
+		);
 	};
 
 	const handleResume = async () => {
-		await runQueueAction("resume", async () => {
-			const result = await sendQueueMessage(
-				"QUEUE_RESUME",
-				undefined,
-				"Could not reach PipoApply to resume the queue.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				setToast({ message: "Queue resumed.", variant: "success" });
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to resume the queue.",
+		await runQueueAction("resume", () =>
+			dispatchQueueMutation({
+				type: "QUEUE_RESUME",
+				fallbackError: "Could not reach PipoApply to resume the queue.",
 				retry: handleResume,
-			});
-		});
+				successToast: { message: "Queue resumed.", variant: "success" },
+			}),
+		);
 	};
 
 	const handleClear = async () => {
-		await runQueueAction("clear", async () => {
-			const result = await sendQueueMessage(
-				"QUEUE_CLEAR",
-				undefined,
-				"Could not reach PipoApply to clear the queue.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				setToast({ message: "Queue cleared.", variant: "success" });
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to clear the queue.",
+		await runQueueAction("clear", () =>
+			dispatchQueueMutation({
+				type: "QUEUE_CLEAR",
+				fallbackError: "Could not reach PipoApply to clear the queue.",
 				retry: handleClear,
-			});
-		});
+				successToast: { message: "Queue cleared.", variant: "success" },
+			}),
+		);
 	};
 
 	const handleUndoRemove = async (snapshot: RemovedQueueItemSnapshot) => {
-		await runQueueAction("restore", async () => {
+		await runQueueAction("restore", () => {
 			const restorePayload: Record<string, unknown> = { url: snapshot.url };
 			if (snapshot.company) restorePayload.company = snapshot.company;
 			if (snapshot.role) restorePayload.role = snapshot.role;
 			if (snapshot.atsPlatform) restorePayload.atsPlatform = snapshot.atsPlatform;
 
-			const result = await sendQueueMessage(
-				"QUEUE_ADD_URLS",
-				{ urls: [restorePayload] },
-				"Could not reach PipoApply to restore this job to the queue.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				setToast({
+			return dispatchQueueMutation({
+				type: "QUEUE_ADD_URLS",
+				payload: { urls: [restorePayload] },
+				fallbackError: "Could not reach PipoApply to restore this job to the queue.",
+				retry: () => handleUndoRemove(snapshot),
+				successToast: {
 					message: `Restored ${snapshot.label} to queue.`,
 					variant: "success",
-				});
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to restore this job to the queue.",
-				retry: () => handleUndoRemove(snapshot),
+				},
 			});
 		});
 	};
 
 	const handleRetryItem = async (item: QueueItem) => {
 		const label = formatUrlLabel(item);
-		await runItemAction(item.id, "retry", async () => {
-			const result = await sendQueueMessage(
-				"QUEUE_RETRY_ITEM",
-				{ itemId: item.id },
-				"Could not reach PipoApply to retry this job.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				setToast({ message: `Retrying ${label}.`, variant: "success" });
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to retry this job.",
+		await runItemAction(item.id, "retry", () =>
+			dispatchQueueMutation({
+				type: "QUEUE_RETRY_ITEM",
+				payload: { itemId: item.id },
+				fallbackError: "Could not reach PipoApply to retry this job.",
 				retry: () => handleRetryItem(item),
-			});
-		});
+				successToast: { message: `Retrying ${label}.`, variant: "success" },
+			}),
+		);
 	};
 
 	const handleSkipItem = async (item: QueueItem) => {
 		const label = formatUrlLabel(item);
-		await runItemAction(item.id, "skip", async () => {
-			const result = await sendQueueMessage(
-				"QUEUE_SKIP_ITEM",
-				{ itemId: item.id },
-				"Could not reach PipoApply to skip this job.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				setToast({ message: `Skipped ${label}.`, variant: "success" });
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to skip this job.",
+		await runItemAction(item.id, "skip", () =>
+			dispatchQueueMutation({
+				type: "QUEUE_SKIP_ITEM",
+				payload: { itemId: item.id },
+				fallbackError: "Could not reach PipoApply to skip this job.",
 				retry: () => handleSkipItem(item),
-			});
-		});
+				successToast: { message: `Skipped ${label}.`, variant: "success" },
+			}),
+		);
 	};
 
 	const handleMarkSubmitted = async (item: QueueItem) => {
 		const label = formatUrlLabel(item);
-		await runItemAction(item.id, "mark_done", async () => {
-			const result = await sendQueueMessage(
-				"QUEUE_MARK_SUBMITTED",
-				{ itemId: item.id },
-				"Could not reach PipoApply to mark this job done.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				setToast({ message: `Marked ${label} as done.`, variant: "success" });
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to mark this job done.",
+		await runItemAction(item.id, "mark_done", () =>
+			dispatchQueueMutation({
+				type: "QUEUE_MARK_SUBMITTED",
+				payload: { itemId: item.id },
+				fallbackError: "Could not reach PipoApply to mark this job done.",
 				retry: () => handleMarkSubmitted(item),
-			});
-		});
+				successToast: { message: `Marked ${label} as done.`, variant: "success" },
+			}),
+		);
 	};
 
 	const handleConfirmClear = async () => {
@@ -553,17 +498,13 @@ export function TabQueueView() {
 			atsPlatform: item.atsPlatform,
 			label,
 		};
-		await runItemAction(item.id, "remove", async () => {
-			const result = await sendQueueMessage(
-				"QUEUE_REMOVE_ITEM",
-				{ itemId: item.id },
-				"Could not reach PipoApply to remove this job.",
-			);
-			if (!isMountedRef.current) return;
-			if (result.ok && result.state) {
-				setErrorBanner(null);
-				setState(result.state);
-				setToast({
+		await runItemAction(item.id, "remove", () =>
+			dispatchQueueMutation({
+				type: "QUEUE_REMOVE_ITEM",
+				payload: { itemId: item.id },
+				fallbackError: "Could not reach PipoApply to remove this job.",
+				retry: () => handleRemoveItem(item),
+				successToast: {
 					message: `Removed ${label} from queue.`,
 					variant: "success",
 					durationMs: 6000,
@@ -573,37 +514,23 @@ export function TabQueueView() {
 							void handleUndoRemove(snapshot);
 						},
 					},
-				});
-				return;
-			}
-			setErrorBanner({
-				message: result.error ?? "Could not reach PipoApply to remove this job.",
-				retry: () => handleRemoveItem(item),
-			});
-		});
+				},
+			}),
+		);
 	};
 
 	const handleOpenTab = async (item: QueueItem) => {
 		const label = formatUrlLabel(item);
 		if (typeof chrome !== "undefined" && typeof chrome.runtime?.sendMessage === "function") {
-			await runItemAction(item.id, "open", async () => {
-				const result = await sendQueueMessage(
-					"QUEUE_OPEN_ITEM_TAB",
-					{ itemId: item.id },
-					"Could not reach PipoApply to open this job tab.",
-				);
-				if (!isMountedRef.current) return;
-				if (result.ok && result.state) {
-					setErrorBanner(null);
-					setState(result.state);
-					setToast({ message: `Opened ${label}.`, variant: "success" });
-					return;
-				}
-				setErrorBanner({
-					message: result.error ?? "Could not reach PipoApply to open this job tab.",
+			await runItemAction(item.id, "open", () =>
+				dispatchQueueMutation({
+					type: "QUEUE_OPEN_ITEM_TAB",
+					payload: { itemId: item.id },
+					fallbackError: "Could not reach PipoApply to open this job tab.",
 					retry: () => handleOpenTab(item),
-				});
-			});
+					successToast: { message: `Opened ${label}.`, variant: "success" },
+				}),
+			);
 			return;
 		}
 		window.open(item.url, "_blank", "noopener,noreferrer");

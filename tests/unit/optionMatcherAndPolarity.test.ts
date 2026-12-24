@@ -523,3 +523,272 @@ describe("end-to-end fillForm polarity guardrails and post-fill audit", () => {
 		await win.close();
 	});
 });
+
+describe("clause-aware polarity, non-prefix negation, and gated state expansion regressions", () => {
+	test("classifies leading-Yes options with negation qualifiers as affirmative while preserving decline and negative cases", () => {
+		expect(
+			classifyOptionPolarity(
+				"Yes, I am authorized to work in the United States without sponsorship",
+			),
+		).toBe("affirmative");
+		expect(classifyOptionPolarity("Yes, I do not require sponsorship")).toBe("affirmative");
+		expect(classifyOptionPolarity("Yes (no sponsorship needed)")).toBe("affirmative");
+		expect(classifyOptionPolarity("Yes, I prefer not to answer")).toBe("decline");
+		expect(classifyOptionPolarity("No, I do not have a disability")).toBe("negative");
+		expect(classifyOptionPolarity("Without sponsorship")).toBe("negative");
+	});
+
+	test("classifies non- prefix negations as negative while keeping neutral identity terms neutral", () => {
+		expect(classifyOptionPolarity("Non-Hispanic")).toBe("negative");
+		expect(classifyOptionPolarity("Non-Hispanic or Latino")).toBe("negative");
+		expect(classifyOptionPolarity("Non Hispanic or Latino")).toBe("negative");
+		expect(classifyOptionPolarity("Non-binary")).toBe("neutral");
+		expect(classifyOptionPolarity("Nonbinary")).toBe("neutral");
+		expect(classifyOptionPolarity("Gender non-conforming")).toBe("neutral");
+	});
+
+	test("matches Yes to work-authorization options with negation qualifiers across select, radio, combobox, and readback", async () => {
+		const options = [
+			"Yes, I am authorized to work in the United States without sponsorship",
+			"Yes, I do not require sponsorship",
+			"Yes (no sponsorship needed)",
+		] as const;
+
+		for (const optionLabel of options) {
+			const win = new Window({ url: GREENHOUSE_URL });
+			win.document.write(`
+				<html><body>
+					<form>
+						<select id="work-auth-select">
+							<option value="">Select...</option>
+							<option value="yes">${optionLabel}</option>
+							<option value="no">No, I require sponsorship</option>
+						</select>
+						<input type="radio" id="wa-yes" name="work_auth" value="yes" />
+						<label for="wa-yes">${optionLabel}</label>
+						<input type="radio" id="wa-no" name="work_auth" value="no" />
+						<label for="wa-no">No, I require sponsorship</label>
+						<div class="select__container">
+							<input id="wa-combo" role="combobox" aria-controls="wa-lb" />
+							<div id="wa-lb" role="listbox">
+								<div role="option" id="wa-opt-yes">${optionLabel}</div>
+								<div role="option" id="wa-opt-no">No, I require sponsorship</div>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+
+			const selectEl = doc.getElementById("work-auth-select") as HTMLSelectElement;
+			expect(selectBestOption(selectEl, "Yes")).toBe(optionLabel);
+			expect(selectEl.value).toBe("yes");
+
+			expect(selectRadioOption(doc, "work_auth", "Yes")).toBe(optionLabel);
+			expect((doc.getElementById("wa-yes") as HTMLInputElement).checked).toBe(true);
+
+			const comboInput = doc.getElementById("wa-combo") as HTMLInputElement;
+			const yesOpt = doc.getElementById("wa-opt-yes") as HTMLElement;
+			yesOpt.addEventListener("click", () => {
+				comboInput.value = optionLabel;
+			});
+			const comboRes = await fillCombobox(comboInput, "Yes", { timeoutMs: 80 });
+			expect(comboRes.status).toBe("filled");
+			expect(comboRes.matchedText).toBe(optionLabel);
+
+			expect(
+				valuesMatchAfterFill(optionLabel, optionLabel, "select", {
+					acceptedValues: [optionLabel, "yes"],
+					intendedValue: "Yes",
+				}),
+			).toBe(true);
+			expect(
+				valuesMatchAfterFill(optionLabel, optionLabel, "radio", {
+					acceptedValues: [optionLabel, "yes"],
+					intendedValue: "Yes",
+				}),
+			).toBe(true);
+			expect(
+				valuesMatchAfterFill(optionLabel, optionLabel, "combobox", {
+					acceptedValues: [optionLabel],
+					intendedValue: "Yes",
+				}),
+			).toBe(true);
+
+			await win.close();
+		}
+	});
+
+	test("matches Non-Hispanic and Non-Hispanic or Latino to Not Hispanic or Latino and never selects Hispanic or Latino", async () => {
+		for (const target of ["Non-Hispanic", "Non-Hispanic or Latino"]) {
+			expect(
+				selectBestOptionMatch(target, [
+					{ item: "pos", label: "Hispanic or Latino" },
+					{ item: "neg", label: "Not Hispanic or Latino" },
+					{ item: "decline", label: "Decline to self-identify" },
+				])?.item,
+			).toBe("neg");
+
+			expect(
+				selectBestOptionMatch(target, [
+					{ item: "pos", label: "Hispanic or Latino" },
+					{ item: "decline", label: "Decline to self-identify" },
+				]),
+			).toBeNull();
+
+			const win = new Window({ url: GREENHOUSE_URL });
+			win.document.write(`
+				<html><body>
+					<form>
+						<select id="eth-full">
+							<option value="">Select...</option>
+							<option value="pos">Hispanic or Latino</option>
+							<option value="neg">Not Hispanic or Latino</option>
+							<option value="decline">Decline to self-identify</option>
+						</select>
+						<select id="eth-pos-only">
+							<option value="">Select...</option>
+							<option value="pos">Hispanic or Latino</option>
+							<option value="decline">Decline to self-identify</option>
+						</select>
+						<input type="radio" id="er-pos" name="eth_radio" value="pos" />
+						<label for="er-pos">Hispanic or Latino</label>
+						<input type="radio" id="er-neg" name="eth_radio" value="neg" />
+						<label for="er-neg">Not Hispanic or Latino</label>
+						<div class="select__container">
+							<input id="eth-combo" role="combobox" aria-controls="eth-lb" />
+							<div id="eth-lb" role="listbox">
+								<div role="option" id="ec-pos">Hispanic or Latino</div>
+								<div role="option" id="ec-neg">Not Hispanic or Latino</div>
+								<div role="option" id="ec-decline">Decline to self-identify</div>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+
+			const ethFull = doc.getElementById("eth-full") as HTMLSelectElement;
+			expect(selectBestOption(ethFull, target)).toBe("Not Hispanic or Latino");
+			expect(ethFull.value).toBe("neg");
+
+			const ethPosOnly = doc.getElementById("eth-pos-only") as HTMLSelectElement;
+			expect(selectBestOption(ethPosOnly, target)).toBeNull();
+			expect(ethPosOnly.value).toBe("");
+
+			expect(selectRadioOption(doc, "eth_radio", target)).toBe("Not Hispanic or Latino");
+			expect((doc.getElementById("er-neg") as HTMLInputElement).checked).toBe(true);
+
+			const comboInput = doc.getElementById("eth-combo") as HTMLInputElement;
+			const negOpt = doc.getElementById("ec-neg") as HTMLElement;
+			negOpt.addEventListener("click", () => {
+				comboInput.value = "Not Hispanic or Latino";
+			});
+			const comboRes = await fillCombobox(comboInput, target, { timeoutMs: 80 });
+			expect(comboRes.status).toBe("filled");
+			expect(comboRes.matchedText).toBe("Not Hispanic or Latino");
+
+			expect(
+				valuesMatchAfterFill("Not Hispanic or Latino", "Not Hispanic or Latino", "select", {
+					acceptedValues: ["Not Hispanic or Latino", "neg"],
+					intendedValue: target,
+				}),
+			).toBe(true);
+			expect(
+				valuesMatchAfterFill("Hispanic or Latino", "Hispanic or Latino", "select", {
+					acceptedValues: ["Hispanic or Latino", "pos"],
+					intendedValue: target,
+				}),
+			).toBe(false);
+
+			await win.close();
+		}
+	});
+
+	test("blocks false US state abbreviation matches outside location context while preserving location matching", async () => {
+		expect(
+			selectBestOptionMatch("Oregon", [{ item: "1", label: "Hispanic or Latino" }]),
+		).toBeNull();
+		expect(
+			selectBestOptionMatch("Indiana", [{ item: "1", label: "Authorized to work in Canada" }]),
+		).toBeNull();
+		expect(
+			selectBestOptionMatch("Maine", [{ item: "1", label: "Contact me by email" }]),
+		).toBeNull();
+		expect(selectBestOptionMatch("Oklahoma", [{ item: "1", label: "OK to contact" }])).toBeNull();
+		expect(selectBestOptionMatch("Oklahoma", [{ item: "1", label: "OK" }])).toBeNull();
+
+		// Explicit location context enables state-code expansion (including OK -> Oklahoma)
+		expect(
+			selectBestOptionMatch("Oklahoma", [{ item: "ok", label: "OK" }], {
+				isLocationContext: true,
+			})?.item,
+		).toBe("ok");
+		expect(
+			selectBestOptionMatch("Oregon", [{ item: "or", label: "OR" }], {
+				isLocationContext: true,
+			})?.item,
+		).toBe("or");
+
+		// Location pairs and standalone country abbreviations still work without explicit flag
+		expect(scoreOptionMatch("Miami, FL", "Miami, Florida, United States")).toBeGreaterThan(0.5);
+		expect(scoreOptionMatch("Miami, FL", "Miami, Florida")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("US", "United States")).toBeGreaterThanOrEqual(0.6);
+
+		// End-to-end fillForm passes location context for State select and resolves work-auth + EEO
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="state_select">State *</label>
+					<select id="state_select" name="state" required>
+						<option value="">Select...</option>
+						<option value="TX">TX</option>
+						<option value="OK">OK</option>
+					</select>
+
+					<label for="work_auth">Are you legally authorized to work in the United States without sponsorship? *</label>
+					<select id="work_auth" name="work_auth" required>
+						<option value="">Select...</option>
+						<option value="yes">Yes, I am authorized to work in the United States without sponsorship</option>
+						<option value="no">No, I require sponsorship</option>
+					</select>
+
+					<label for="hispanic_latino">Are you Hispanic or Latino? *</label>
+					<select id="hispanic_latino" name="hispanic_latino" required>
+						<option value="">Select...</option>
+						<option value="yes">Hispanic or Latino</option>
+						<option value="no">Not Hispanic or Latino</option>
+						<option value="decline">Decline to self-identify</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				state: "Oklahoma",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			eeo: {
+				hispanicLatino: "Non-Hispanic or Latino",
+			},
+		});
+
+		const result = await fillForm(doc, GREENHOUSE_URL, {
+			profile,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(3);
+		expect(result.completionStatus).toBe("complete");
+		expect((doc.getElementById("state_select") as HTMLSelectElement).value).toBe("OK");
+		expect((doc.getElementById("work_auth") as HTMLSelectElement).value).toBe("yes");
+		expect((doc.getElementById("hispanic_latino") as HTMLSelectElement).value).toBe("no");
+		await win.close();
+	});
+});

@@ -31,6 +31,7 @@ function makeScan(overrides: Partial<FrameScanSummary> = {}): FrameScanSummary {
 		fieldCount: 6,
 		requiredCount: 3,
 		hasFileInput: true,
+		hasAttachmentChip: false,
 		hasCaptcha: false,
 		hasLoginWall: false,
 		gateSeverity: "none",

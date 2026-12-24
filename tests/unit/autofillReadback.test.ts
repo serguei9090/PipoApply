@@ -2139,4 +2139,207 @@ describe("unmounted file chips and cover letter overwrite cleanup", () => {
 			await win.close();
 		}
 	});
+
+	test("clearScopedAttachmentChip reads data-filename on truncated/icon chips and skips when data-filename matches skipIfMatchesFileName", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/305" });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<div id="resume_section">
+							<label>Resume/CV *</label>
+							<div id="resume_chip">
+								<span data-filename="Staff_Resume_2026.pdf">Staff...</span>
+								<button id="remove_resume" type="button" aria-label="Remove resume">×</button>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			let removeClicks = 0;
+			doc.getElementById("remove_resume")?.addEventListener("click", () => {
+				removeClicks += 1;
+			});
+
+			// hasScopedAttachmentChip matches via data-filename
+			expect(
+				hasScopedAttachmentChip(doc, {
+					targetSectionRe: /\bresume\b|\bcv\b/i,
+					otherSectionRe: /\bcover\s*letter\b/i,
+					fileName: "Staff_Resume_2026.pdf",
+				}),
+			).toBe(true);
+
+			// clearScopedAttachmentChip skips when data-filename matches skipIfMatchesFileName
+			const skipped = clearScopedAttachmentChip(doc, {
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				otherSectionRe: /\bcover\s*letter\b/i,
+				skipIfMatchesFileName: "Staff_Resume_2026.pdf",
+			});
+			expect(skipped).toBe(false);
+			expect(removeClicks).toBe(0);
+
+			// clearScopedAttachmentChip clicks remove when data-filename differs from target
+			const cleared = clearScopedAttachmentChip(doc, {
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				otherSectionRe: /\bcover\s*letter\b/i,
+				skipIfMatchesFileName: "Principal_Resume_2026.pdf",
+			});
+			expect(cleared).toBe(true);
+			expect(removeClicks).toBe(1);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("distillDom sets hasAttachmentChip only for scoped resume or cover-letter chips", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/306";
+		const win = new Window({ url });
+		try {
+			// Unrelated filename outside resume/cover-letter sections must NOT set hasAttachmentChip
+			win.document.write(`
+				<html><body>
+					<main>
+						<div class="job-description">
+							<p>Download our benefits handbook: <span>Benefits_Guide_2026.pdf</span></p>
+						</div>
+						<form>
+							<label for="first_name">First Name</label>
+							<input id="first_name" name="first_name" type="text" />
+						</form>
+					</main>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const unrelatedScan = distillDom(doc, url, 0);
+			expect(unrelatedScan.hasFileInput).toBe(false);
+			expect(unrelatedScan.hasAttachmentChip).toBe(false);
+
+			// Scoped cover-letter chip using data-filename without a mounted file input sets hasAttachmentChip: true
+			const form = doc.querySelector("form") as HTMLFormElement;
+			const coverSection = doc.createElement("div");
+			coverSection.innerHTML = `
+				<label>Cover Letter</label>
+				<div class="chip">
+					<span data-filename="Tailored_Cover_Letter.pdf">📎</span>
+					<button type="button" aria-label="Remove cover letter">×</button>
+				</div>
+			`;
+			form.appendChild(coverSection);
+
+			const chipScan = distillDom(doc, url, 0);
+			expect(chipScan.hasFileInput).toBe(false);
+			expect(chipScan.hasAttachmentChip).toBe(true);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("fillForm with replaceDocuments: true and overwriteExisting: false swaps unmounted chips while preserving manual text fields", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/307";
+		const win = new Window({ url });
+		try {
+			win.document.write(`
+				<html><body>
+					<form id="application_form">
+						<label for="first_name">First Name</label>
+						<input id="first_name" name="first_name" type="text" value="ManualFirst" />
+						<div id="resume_section">
+							<label>Resume/CV *</label>
+							<div id="resume_slot">
+								<span data-filename="OldResume.pdf">Old...</span>
+								<button id="remove_resume" type="button" aria-label="Remove resume">×</button>
+							</div>
+						</div>
+						<div id="cover_section">
+							<label>Cover Letter</label>
+							<div id="cover_slot">
+								<span data-filename="OldCover.pdf">OldCL...</span>
+								<button id="remove_cover" type="button" aria-label="Remove cover letter">×</button>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+
+			doc.getElementById("remove_resume")?.addEventListener("click", () => {
+				const slot = doc.getElementById("resume_slot") as HTMLElement;
+				slot.innerHTML = `<input id="resume_input" name="resume" type="file" aria-label="Resume/CV" />`;
+			});
+			doc.getElementById("remove_cover")?.addEventListener("click", () => {
+				const slot = doc.getElementById("cover_slot") as HTMLElement;
+				slot.innerHTML = `<input id="cover_input" name="cover_letter" type="file" aria-label="Cover Letter" />`;
+			});
+
+			const result = await fillForm(doc, url, {
+				profile: makeProfile(),
+				resumeFile: makePdfPayload("NewResume.pdf"),
+				coverLetterFile: makePdfPayload("NewCover.pdf"),
+				overwriteExisting: false,
+				replaceDocuments: true,
+				delayRangeMs: [0, 0],
+			});
+
+			expect((doc.getElementById("first_name") as HTMLInputElement).value).toBe("ManualFirst");
+			expect((doc.getElementById("resume_input") as HTMLInputElement).files?.[0]?.name).toBe(
+				"NewResume.pdf",
+			);
+			expect((doc.getElementById("cover_input") as HTMLInputElement).files?.[0]?.name).toBe(
+				"NewCover.pdf",
+			);
+			expect(result.filledCount).toBe(2);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("fillForm attaches coverLetterFile to generic-label file inputs matched via name, id, or aria-label", async () => {
+		const url = "https://careers.example.com/apply/308";
+		const win = new Window({ url });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<div>
+							<label for="cl_by_name">Attach</label>
+							<input id="cl_by_name" name="cover_letter" type="file" />
+						</div>
+						<div>
+							<label for="cover_letter">Attach</label>
+							<input id="cover_letter" name="doc_upload_2" type="file" />
+						</div>
+						<div>
+							<label for="cl_by_aria">Attach</label>
+							<input id="cl_by_aria" name="doc_upload_3" type="file" aria-label="Upload cover-letter" />
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+
+			const result = await fillForm(doc, url, {
+				profile: makeProfile(),
+				resumeFile: makePdfPayload("Resume.pdf"),
+				coverLetterFile: makePdfPayload("CoverLetter.pdf"),
+				overwriteExisting: false,
+				delayRangeMs: [0, 0],
+			});
+
+			expect((doc.getElementById("cl_by_name") as HTMLInputElement).files?.[0]?.name).toBe(
+				"CoverLetter.pdf",
+			);
+			expect((doc.getElementById("cover_letter") as HTMLInputElement).files?.[0]?.name).toBe(
+				"CoverLetter.pdf",
+			);
+			expect((doc.getElementById("cl_by_aria") as HTMLInputElement).files?.[0]?.name).toBe(
+				"CoverLetter.pdf",
+			);
+			expect(result.filledCount).toBe(3);
+			expect(result.outcomes.every((o) => o.status === "filled")).toBe(true);
+		} finally {
+			await win.close();
+		}
+	});
 });

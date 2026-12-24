@@ -2,6 +2,7 @@ import {
 	Check,
 	ChevronDown,
 	ChevronUp,
+	CircleAlert,
 	Copy,
 	Download,
 	FilePenLine,
@@ -16,19 +17,16 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card } from "../../components/ui";
-import type { CoverLetterTone } from "../../core/ai";
+import { type CoverLetterTone, isActionableAiError } from "../../core/ai";
 import {
 	type ResumeFilePayload,
 	buildCoverLetterFileName,
-	buildCoverLetterPdfPayload,
-	encodeCoverLetterPdfBytes,
+	buildCoverLetterPdfPayloadWithReport,
+	encodeCoverLetterPdfWithReport,
 	findUnsupportedPdfCharacters,
 } from "../../core/engine";
 import type { DetectedField } from "../../core/schema";
 import { triggerBlobDownload } from "../../core/ui";
-
-const AI_CONFIG_ERROR_RE =
-	/api[\s_-]?key|not configured|configure|provider|unauthorized|401|missing key/i;
 
 export function countCoverLetterWords(text: string): number {
 	const trimmed = text.trim();
@@ -54,6 +52,7 @@ export interface CoverLetterCardProps {
 	onAttachPdf: (
 		payload: ResumeFilePayload,
 		targetField?: DetectedField | null,
+		replacedCharCount?: number,
 	) => Promise<{ ok: boolean; error?: string }>;
 	onFillTextBox: (
 		text: string,
@@ -62,7 +61,7 @@ export interface CoverLetterCardProps {
 	onOpenAiSettings: () => void;
 	onCopySuccess?: () => void;
 	onCopyError?: () => void;
-	onDownloadSuccess?: (fileName: string) => void;
+	onDownloadSuccess?: (fileName: string, replacedCharCount?: number) => void;
 }
 
 export function CoverLetterCard({
@@ -134,7 +133,9 @@ export function CoverLetterCard({
 	);
 	const unsupportedPdfKey = unsupportedPdfChars.join("");
 	const showPdfCharWarning =
-		unsupportedPdfChars.length > 0 && dismissedPdfWarningKey !== unsupportedPdfKey;
+		(hasFileField || !hasTextField) &&
+		unsupportedPdfChars.length > 0 &&
+		dismissedPdfWarningKey !== unsupportedPdfKey;
 
 	useEffect(() => {
 		if (unsupportedPdfChars.length === 0 && dismissedPdfWarningKey !== null) {
@@ -166,18 +167,14 @@ export function CoverLetterCard({
 				setDraftTone(tone);
 			} else {
 				const err = res.error ?? "Could not generate cover letter.";
-				if (
-					res.code === "PROVIDER_NOT_CONFIGURED" ||
-					res.code === "MISSING_API_KEY" ||
-					AI_CONFIG_ERROR_RE.test(err)
-				) {
+				if (isActionableAiError(err, res.code)) {
 					setNeedsAiConfig(true);
 				}
 				setErrorMessage(err);
 			}
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Could not generate cover letter.";
-			if (AI_CONFIG_ERROR_RE.test(msg)) {
+			if (isActionableAiError(msg)) {
 				setNeedsAiConfig(true);
 			}
 			setErrorMessage(msg);
@@ -191,11 +188,11 @@ export function CoverLetterCard({
 		setAttaching(true);
 		setErrorMessage(null);
 		try {
-			const payload = buildCoverLetterPdfPayload(draft, {
+			const { payload, replacedCharCount } = buildCoverLetterPdfPayloadWithReport(draft, {
 				candidateName,
 				company,
 			});
-			const res = await onAttachPdf(payload, coverLetterFileField);
+			const res = await onAttachPdf(payload, coverLetterFileField, replacedCharCount);
 			if (!res.ok) {
 				setErrorMessage(res.error ?? "Could not attach PDF.");
 			}
@@ -245,14 +242,14 @@ export function CoverLetterCard({
 		setErrorMessage(null);
 		try {
 			const fileName = buildCoverLetterFileName(candidateName, company);
-			const pdfBytes = encodeCoverLetterPdfBytes(draft);
+			const { bytes: pdfBytes, replacedCharCount } = encodeCoverLetterPdfWithReport(draft);
 			const buffer = pdfBytes.buffer.slice(
 				pdfBytes.byteOffset,
 				pdfBytes.byteOffset + pdfBytes.byteLength,
 			) as ArrayBuffer;
 			const blob = new Blob([buffer], { type: "application/pdf" });
 			triggerBlobDownload(blob, fileName);
-			onDownloadSuccess?.(fileName);
+			onDownloadSuccess?.(fileName, replacedCharCount);
 		} catch (err) {
 			setErrorMessage(err instanceof Error ? err.message : "Could not download PDF.");
 		}
@@ -385,8 +382,8 @@ export function CoverLetterCard({
 						</div>
 					) : null}
 
-					{/* Inline Configure AI notice */}
-					{showConfigureAi ? (
+					{/* Inline Configure AI notice (only when unconfigured with no runtime error) */}
+					{!aiConfigured && !errorMessage ? (
 						<div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-ai-border)] bg-[var(--color-ai-soft)] px-2.5 py-2">
 							<p className="text-[11px] text-[var(--color-ai)]">
 								Configure an AI provider key to generate tailored cover letters.
@@ -402,17 +399,37 @@ export function CoverLetterCard({
 						</div>
 					) : null}
 
-					{/* Single dismissible inline error alert */}
-					{errorMessage && !showConfigureAi ? (
+					{/* Single dismissible inline error alert (always shows real runtime error + inline Configure AI when actionable) */}
+					{errorMessage ? (
 						<div
 							role="alert"
 							className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-2.5 py-2 text-[11px] text-[var(--color-danger)]"
 						>
-							<span className="min-w-0 flex-1 leading-relaxed">{errorMessage}</span>
+							<div className="flex min-w-0 flex-1 items-start gap-1.5">
+								<CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+								<div className="min-w-0 flex-1 space-y-1.5">
+									<p className="leading-relaxed">{errorMessage}</p>
+									{needsAiConfig || !aiConfigured ? (
+										<div>
+											<Button
+												variant="secondary"
+												size="xs"
+												onClick={onOpenAiSettings}
+												className="!h-6 !px-2 !text-[11px]"
+											>
+												Configure AI
+											</Button>
+										</div>
+									) : null}
+								</div>
+							</div>
 							<button
 								type="button"
 								aria-label="Dismiss error"
-								onClick={() => setErrorMessage(null)}
+								onClick={() => {
+									setErrorMessage(null);
+									setNeedsAiConfig(false);
+								}}
 								className="shrink-0 rounded p-0.5 text-[var(--color-danger)] hover:bg-[var(--color-danger)]/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus-ring)]"
 							>
 								<X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -428,7 +445,7 @@ export function CoverLetterCard({
 								variant="ai"
 								size="sm"
 								fullWidth
-								disabled={generating || showConfigureAi}
+								disabled={generating || !aiConfigured}
 								leftIcon={
 									generating ? (
 										<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
@@ -659,7 +676,7 @@ export function CoverLetterCard({
 								<Button
 									variant="secondary"
 									size="xs"
-									disabled={generating || showConfigureAi}
+									disabled={generating || !aiConfigured}
 									leftIcon={
 										generating ? (
 											<LoaderCircle className="h-3 w-3 animate-spin" />

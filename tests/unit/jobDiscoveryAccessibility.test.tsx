@@ -1969,14 +1969,18 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		});
 		await flushMicrotasks();
 
-		// 1. Desktop sticky inspector wrapper is height-bounded and internally scrollable
+		// 1. Desktop sticky inspector wrapper is height-bounded with an internally scrollable body region
 		const desktopInspectorWrapper = container.querySelector<HTMLDivElement>(
 			'div[class*="lg:w-[58%]"]',
 		);
 		expect(desktopInspectorWrapper).not.toBeNull();
 		expect(desktopInspectorWrapper?.className).toContain("lg:sticky");
 		expect(desktopInspectorWrapper?.className).toContain("lg:max-h-[calc(100vh-2rem)]");
-		expect(desktopInspectorWrapper?.className).toContain("lg:overflow-y-auto");
+		const desktopInspectorBody = desktopInspectorWrapper?.querySelector<HTMLDivElement>(
+			'div[role="region"][tabindex="0"]',
+		);
+		expect(desktopInspectorBody).not.toBeNull();
+		expect(desktopInspectorBody?.className).toContain("overflow-y-auto");
 
 		// 2. No <h3> is nested inside a <button>
 		expect(container.querySelectorAll("button h3").length).toBe(0);
@@ -2372,6 +2376,210 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			expect(normalizeSpy).toHaveBeenCalledTimes(0);
 		} finally {
 			normalizeSpy.mockRestore();
+		}
+	});
+
+	it("pins inspector header with labeled EyeOff Dismiss, separates mobile Back bar, makes body keyboard-scrollable with scroll reset, and closes mobile dialog on desktop resize", async () => {
+		const cache = AggregatorCacheSchema.parse({
+			jobs: [
+				makeJob({
+					jobKey: "j-pin-1",
+					title: "Staff Frontend Architect",
+					company: "Vercel",
+					description: "Vercel paragraph.\n\n".repeat(40),
+					matchScore: 94,
+				}),
+				makeJob({
+					jobKey: "j-pin-2",
+					title: "Senior Frontend Engineer",
+					company: "Linear",
+					description: "Linear paragraph.\n\n".repeat(40),
+					matchScore: 89,
+				}),
+				makeJob({
+					jobKey: "j-pin-3",
+					title: "Product Engineer",
+					company: "Raycast",
+					description: "Raycast paragraph.\n\n".repeat(40),
+					matchScore: 83,
+				}),
+			],
+			sourceMeta: {},
+			updatedAt: "2026-12-17T00:00:00Z",
+		});
+
+		await localStore.setAggregatorConfig(DEFAULT_AGGREGATOR_CONFIG);
+		await localStore.setAggregatorCache(cache);
+
+		// Controllable matchMedia mock starting at desktop width (>= 1024px)
+		let isDesktop = true;
+		const changeListeners = new Set<(event: MediaQueryListEvent) => void>();
+		happyWindow.matchMedia = ((query: string) => ({
+			get matches() {
+				return query.includes("1024px") ? isDesktop : false;
+			},
+			media: query,
+			onchange: null,
+			addListener: (cb: (event: MediaQueryListEvent) => void) => {
+				if (query.includes("1024px")) changeListeners.add(cb);
+			},
+			removeListener: (cb: (event: MediaQueryListEvent) => void) => {
+				changeListeners.delete(cb);
+			},
+			addEventListener: (type: string, cb: (event: MediaQueryListEvent) => void) => {
+				if (type === "change" && query.includes("1024px")) changeListeners.add(cb);
+			},
+			removeEventListener: (type: string, cb: (event: MediaQueryListEvent) => void) => {
+				if (type === "change") changeListeners.delete(cb);
+			},
+			dispatchEvent: () => false,
+		})) as unknown as typeof happyWindow.matchMedia;
+
+		let showModalCalls = 0;
+		let closeCalls = 0;
+		const dialogProto = happyWindow.HTMLDialogElement.prototype;
+		const originalShowModal = dialogProto.showModal;
+		const originalClose = dialogProto.close;
+		dialogProto.showModal = function (this: HTMLDialogElement) {
+			showModalCalls += 1;
+			this.setAttribute("open", "");
+		};
+		dialogProto.close = function (this: HTMLDialogElement) {
+			closeCalls += 1;
+			this.removeAttribute("open");
+		};
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<JobDiscoveryView />);
+			});
+			await flushMicrotasks();
+
+			const desktopWrapper = container.querySelector<HTMLDivElement>('div[class*="lg:w-[58%]"]');
+			expect(desktopWrapper).not.toBeNull();
+
+			// 1. Labeled Dismiss button with EyeOff icon preserves aria-label="Dismiss ${job.title}"
+			const dismissBtn = desktopWrapper?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss Staff Frontend Architect"]',
+			);
+			expect(dismissBtn).not.toBeNull();
+			expect(dismissBtn?.textContent?.trim()).toBe("Dismiss");
+			expect(dismissBtn?.querySelector("svg.lucide-eye-off")).not.toBeNull();
+			expect(dismissBtn?.querySelector("svg.lucide-x")).toBeNull();
+
+			// 2. Scrollable inspector body has tabIndex=0, role="region", descriptive aria-label, and focus-visible ring
+			const desktopBody = desktopWrapper?.querySelector<HTMLDivElement>(
+				'div[role="region"][tabindex="0"]',
+			);
+			expect(desktopBody).not.toBeNull();
+			expect(desktopBody?.getAttribute("aria-label")).toBe(
+				"Job details for Staff Frontend Architect",
+			);
+			expect(desktopBody?.className).toContain("overflow-y-auto");
+			expect(desktopBody?.className).toContain("focus-visible:outline-[var(--color-focus-ring)]");
+			// Header with actions is outside the scrollable body so it stays pinned
+			expect(desktopBody?.contains(dismissBtn ?? null)).toBe(false);
+			expect(desktopBody?.querySelector('section[aria-label="Match Breakdown"]')).not.toBeNull();
+			expect(desktopBody?.querySelector('section[aria-label="Job Description"]')).not.toBeNull();
+
+			// 3. Switching jobs via click and ArrowDown/ArrowUp resets desktop body scrollTop to 0
+			const rowButtons = Array.from(container.querySelectorAll<HTMLButtonElement>("h3 > button"));
+			expect(rowButtons.length).toBe(3);
+
+			if (desktopBody) desktopBody.scrollTop = 320;
+			expect(desktopBody?.scrollTop).toBe(320);
+			await act(async () => {
+				rowButtons[1]?.click();
+			});
+			expect(desktopBody?.scrollTop).toBe(0);
+			expect(desktopBody?.getAttribute("aria-label")).toBe(
+				"Job details for Senior Frontend Engineer",
+			);
+
+			if (desktopBody) desktopBody.scrollTop = 240;
+			rowButtons[1]?.focus();
+			await act(async () => {
+				dispatchKey(rowButtons[1] as HTMLButtonElement, "ArrowDown");
+			});
+			expect(desktopBody?.scrollTop).toBe(0);
+			expect(desktopBody?.getAttribute("aria-label")).toBe("Job details for Product Engineer");
+
+			if (desktopBody) desktopBody.scrollTop = 180;
+			await act(async () => {
+				dispatchKey(rowButtons[2] as HTMLButtonElement, "ArrowUp");
+			});
+			expect(desktopBody?.scrollTop).toBe(0);
+			expect(desktopBody?.getAttribute("aria-label")).toBe(
+				"Job details for Senior Frontend Engineer",
+			);
+
+			// 4. Switch to mobile viewport and open the mobile drawer
+			isDesktop = false;
+			await act(async () => {
+				rowButtons[0]?.click();
+			});
+			expect(showModalCalls).toBe(1);
+
+			const dialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialog).not.toBeNull();
+			expect(dialog?.hasAttribute("open")).toBe(true);
+
+			// 5. Mobile Back button is in a dedicated top bar separated from the action row containing Dismiss
+			const mobileBackBtn = Array.from(
+				dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Back");
+			const mobileDismissBtn = dialog?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss Staff Frontend Architect"]',
+			);
+			expect(mobileBackBtn).toBeDefined();
+			expect(mobileDismissBtn).not.toBeNull();
+			expect(mobileDismissBtn?.textContent?.trim()).toBe("Dismiss");
+			expect(mobileBackBtn?.parentElement).not.toBe(mobileDismissBtn?.parentElement);
+			const mobileHeading = dialog?.querySelector("h2");
+			expect(mobileHeading).not.toBeNull();
+			// Back button precedes the job title in DOM order (dedicated top bar above job header)
+			expect(
+				Boolean(
+					mobileBackBtn &&
+						mobileHeading &&
+						mobileBackBtn.compareDocumentPosition(mobileHeading) &
+							happyWindow.Node.DOCUMENT_POSITION_FOLLOWING,
+				),
+			).toBe(true);
+
+			// 6. Mobile scrollable body resets scrollTop when selectedJob.jobKey changes while open
+			const mobileBody = dialog?.querySelector<HTMLDivElement>('div[role="region"][tabindex="0"]');
+			expect(mobileBody).not.toBeNull();
+			if (mobileBody) mobileBody.scrollTop = 275;
+			expect(mobileBody?.scrollTop).toBe(275);
+			await act(async () => {
+				rowButtons[1]?.click();
+			});
+			expect(mobileBody?.scrollTop).toBe(0);
+			expect(mobileBody?.getAttribute("aria-label")).toBe(
+				"Job details for Senior Frontend Engineer",
+			);
+
+			// 7. Widening viewport to >= 1024px fires matchMedia change -> closes mobile dialog and releases top-layer lock
+			isDesktop = true;
+			await act(async () => {
+				for (const listener of changeListeners) {
+					listener({ matches: true, media: "(min-width: 1024px)" } as MediaQueryListEvent);
+				}
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(closeCalls).toBe(1);
+
+			// Desktop controls remain interactive after resize closes the modal
+			await act(async () => {
+				rowButtons[2]?.click();
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(desktopBody?.getAttribute("aria-label")).toBe("Job details for Product Engineer");
+		} finally {
+			dialogProto.showModal = originalShowModal;
+			dialogProto.close = originalClose;
 		}
 	});
 });
