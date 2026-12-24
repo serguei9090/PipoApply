@@ -865,5 +865,318 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			expect(container.textContent ?? "").toContain("Yes");
 			expect(container.textContent ?? "").toContain("No");
 		});
+
+		it("serializes rapid switch and autofill category toggles in order without losing earlier changes", async () => {
+			localStore.listQuarantines = async () => [];
+			localStore.getAggregatorConfig = async () => structuredClone(DEFAULT_AGGREGATOR_CONFIG);
+
+			const persisted: ExtensionSettings[] = [];
+			const resolvers: Array<() => void> = [];
+			let inFlight = 0;
+			let maxInFlight = 0;
+			localStore.setSettings = (next: ExtensionSettings) => {
+				inFlight += 1;
+				maxInFlight = Math.max(maxInFlight, inFlight);
+				persisted.push(structuredClone(next));
+				return new Promise<void>((resolve) => {
+					resolvers.push(() => {
+						inFlight -= 1;
+						resolve();
+					});
+				});
+			};
+
+			const initial = ExtensionSettingsSchema.parse({
+				autoLogOnFill: true,
+				showOverlay: true,
+				autoSaveAnswers: true,
+				autofillCategories: {
+					contactPersonal: true,
+					experienceEducation: true,
+					documents: true,
+					workAuthEeo: true,
+					customQa: true,
+				},
+			});
+
+			let latestRendered: ExtensionSettings = initial;
+			function Harness() {
+				const [settings, setSettings] = useState<ExtensionSettings>(initial);
+				latestRendered = settings;
+				return (
+					<SettingsView
+						settings={settings}
+						onSettingsChange={setSettings}
+						onDataReloaded={async () => {}}
+					/>
+				);
+			}
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<Harness />);
+			});
+			await flushMicrotasks();
+
+			const findSwitchByLabel = (labelText: string) => {
+				const label = Array.from(container.querySelectorAll("label")).find(
+					(l) => l.textContent?.trim() === labelText,
+				);
+				if (!label) throw new Error(`Switch label "${labelText}" not found`);
+				const control = container.querySelector<HTMLButtonElement>(
+					`button[id="${label.getAttribute("for")}"]`,
+				);
+				if (!control) throw new Error(`Switch button for "${labelText}" not found`);
+				return control;
+			};
+
+			// Rapidly toggle behavior switches and nested autofillCategories switches before write 1 resolves
+			await act(async () => {
+				findSwitchByLabel("Auto-log applications on fill").click();
+				findSwitchByLabel("Show floating assistant badge on application pages").click();
+				findSwitchByLabel("Contact & Personal").click();
+				findSwitchByLabel("Work Experience & Education").click();
+			});
+
+			// UI reflects all toggles immediately
+			expect(latestRendered.autoLogOnFill).toBe(false);
+			expect(latestRendered.showOverlay).toBe(false);
+			expect(latestRendered.autofillCategories.contactPersonal).toBe(false);
+			expect(latestRendered.autofillCategories.experienceEducation).toBe(false);
+			expect(latestRendered.autofillCategories.documents).toBe(true);
+
+			// Only one setSettings call is in flight at a time
+			await act(async () => {
+				await Promise.resolve();
+			});
+			expect(persisted.length).toBe(1);
+			expect(maxInFlight).toBe(1);
+
+			// Drain all 4 serialized writes one by one
+			for (let i = 0; i < 4; i += 1) {
+				expect(resolvers.length).toBe(i + 1);
+				await act(async () => {
+					resolvers[i]?.();
+					await Promise.resolve();
+					await Promise.resolve();
+				});
+			}
+			await flushMicrotasks();
+
+			expect(maxInFlight).toBe(1);
+			expect(persisted.length).toBe(4);
+			expect(persisted[0]).toMatchObject({
+				autoLogOnFill: false,
+				showOverlay: true,
+			});
+			expect(persisted[1]).toMatchObject({
+				autoLogOnFill: false,
+				showOverlay: false,
+			});
+			expect(persisted[2]?.autofillCategories).toMatchObject({
+				contactPersonal: false,
+				experienceEducation: true,
+			});
+			expect(persisted[3]).toMatchObject({
+				autoLogOnFill: false,
+				showOverlay: false,
+				autofillCategories: {
+					contactPersonal: false,
+					experienceEducation: false,
+					documents: true,
+					workAuthEeo: true,
+					customQa: true,
+				},
+			});
+		});
+
+		it("rolls back UI state to the last persisted snapshot on write failure without breaking subsequent writes", async () => {
+			localStore.listQuarantines = async () => [];
+			localStore.getAggregatorConfig = async () => structuredClone(DEFAULT_AGGREGATOR_CONFIG);
+
+			let shouldFail = true;
+			const persisted: ExtensionSettings[] = [];
+			localStore.setSettings = async (next: ExtensionSettings) => {
+				if (shouldFail) {
+					throw new Error("Disk quota exceeded");
+				}
+				persisted.push(structuredClone(next));
+			};
+
+			const initial = ExtensionSettingsSchema.parse({
+				autoLogOnFill: true,
+				showOverlay: true,
+			});
+
+			function Harness() {
+				const [settings, setSettings] = useState<ExtensionSettings>(initial);
+				return (
+					<SettingsView
+						settings={settings}
+						onSettingsChange={setSettings}
+						onDataReloaded={async () => {}}
+					/>
+				);
+			}
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<Harness />);
+			});
+			await flushMicrotasks();
+
+			const findSwitchByLabel = (labelText: string) => {
+				const label = Array.from(container.querySelectorAll("label")).find(
+					(l) => l.textContent?.trim() === labelText,
+				);
+				return container.querySelector<HTMLButtonElement>(
+					`button[id="${label?.getAttribute("for")}"]`,
+				);
+			};
+
+			const autoLogSwitch = findSwitchByLabel("Auto-log applications on fill");
+			expect(autoLogSwitch?.getAttribute("aria-checked")).toBe("true");
+
+			// Failed write rolls back switch to true and surfaces danger toast
+			await act(async () => {
+				autoLogSwitch?.click();
+			});
+			await flushMicrotasks();
+
+			expect(autoLogSwitch?.getAttribute("aria-checked")).toBe("true");
+			expect(container.querySelector('[role="alert"]')?.textContent ?? "").toContain(
+				"Disk quota exceeded",
+			);
+			expect(persisted.length).toBe(0);
+
+			// Subsequent write succeeds and queue remains healthy
+			shouldFail = false;
+			const overlaySwitch = findSwitchByLabel("Show floating assistant badge on application pages");
+			await act(async () => {
+				overlaySwitch?.click();
+			});
+			await flushMicrotasks();
+
+			expect(overlaySwitch?.getAttribute("aria-checked")).toBe("false");
+			expect(persisted.length).toBe(1);
+			expect(persisted[0]).toMatchObject({
+				autoLogOnFill: true,
+				showOverlay: false,
+			});
+		});
+
+		it("locks Clear All Local Data dialog and blocks duplicate clicks and dismissal while wipe is in flight", async () => {
+			localStore.listQuarantines = async () => [];
+			localStore.getAggregatorConfig = async () => structuredClone(DEFAULT_AGGREGATOR_CONFIG);
+
+			let localClearCalls = 0;
+			let resolveLocalClear!: () => void;
+			let resolveBlobClear!: () => void;
+			let resolveReload!: () => void;
+
+			localStore.clear = () => {
+				localClearCalls += 1;
+				return new Promise<void>((resolve) => {
+					resolveLocalClear = resolve;
+				});
+			};
+			blobVault.clear = () =>
+				new Promise<void>((resolve) => {
+					resolveBlobClear = resolve;
+				});
+
+			const settings = ExtensionSettingsSchema.parse({});
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<SettingsView
+						settings={settings}
+						onSettingsChange={() => {}}
+						onDataReloaded={() =>
+							new Promise<void>((resolve) => {
+								resolveReload = resolve;
+							})
+						}
+					/>,
+				);
+			});
+			await flushMicrotasks();
+
+			const clearTrigger = findButtonByText(container, "Clear All Data");
+			await act(async () => {
+				clearTrigger.click();
+			});
+			await flushMicrotasks();
+
+			const confirmBtn = findButtonByText(container, "Yes, Clear Everything");
+			await act(async () => {
+				confirmBtn.click();
+			});
+
+			// Dialog remains open in busy state while localStore.clear() is pending
+			const dialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialog).not.toBeNull();
+			expect(clearTrigger.disabled).toBe(true);
+
+			const busyConfirmBtn = findButtonByText(container, "Clearing...");
+			expect(busyConfirmBtn.disabled).toBe(true);
+			expect(busyConfirmBtn.getAttribute("aria-busy")).toBe("true");
+			expect(busyConfirmBtn.querySelector("svg")).not.toBeNull();
+
+			const cancelBtn = findButtonByText(container, "Cancel");
+			expect(cancelBtn.disabled).toBe(true);
+
+			const closeBtn = dialog?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Close dialog"]',
+			);
+			expect(closeBtn?.disabled).toBe(true);
+
+			// Attempt duplicate confirm, Cancel, Close, Escape, native cancel, and backdrop click
+			await act(async () => {
+				busyConfirmBtn.click();
+				cancelBtn.click();
+				closeBtn?.click();
+				dialog?.dispatchEvent(
+					new happyWindow.KeyboardEvent("keydown", {
+						key: "Escape",
+						bubbles: true,
+					}) as unknown as Event,
+				);
+				dialog?.dispatchEvent(
+					new happyWindow.Event("cancel", { cancelable: true }) as unknown as Event,
+				);
+				dialog?.dispatchEvent(
+					new happyWindow.MouseEvent("mousedown", { bubbles: true }) as unknown as Event,
+				);
+			});
+			await flushMicrotasks();
+
+			expect(localClearCalls).toBe(1);
+			expect(container.querySelector("dialog")).not.toBeNull();
+
+			// Resolve localStore.clear -> still open while blobVault.clear() is pending
+			await act(async () => {
+				resolveLocalClear();
+			});
+			await flushMicrotasks();
+			expect(container.querySelector("dialog")).not.toBeNull();
+
+			// Resolve blobVault.clear -> still open while onDataReloaded() is pending
+			await act(async () => {
+				resolveBlobClear();
+			});
+			await flushMicrotasks();
+			expect(container.querySelector("dialog")).not.toBeNull();
+
+			// Resolve onDataReloaded -> closes cleanly and re-enables trigger
+			await act(async () => {
+				resolveReload();
+			});
+			await flushMicrotasks();
+
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(clearTrigger.disabled).toBe(false);
+			expect(container.textContent ?? "").toContain("All local PipoApply data cleared.");
+		});
 	});
 });
