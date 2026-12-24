@@ -50,12 +50,15 @@ import type {
 	FillCompleteMessage,
 	PipoMessage,
 	ResumeFileResponse,
+	SyncTabGateStateMessage,
 } from "../../core/messaging/protocol";
 import {
+	type GateState,
 	getFillCompleteManualFailureLabels,
 	getFillCompleteReviewLabels,
 	isGenericScanTitle,
 	mergeGateStates,
+	resolveEffectiveGateSeverity,
 } from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
@@ -100,8 +103,9 @@ export function mergePushedScanResult(params: {
 	incoming: FrameScanSummary;
 	senderTabId?: number;
 	senderFrameId?: number;
+	topFrameGate?: GateState | null;
 }): FrameScanSummary | null {
-	const { currentScan, activeTabId, incoming, senderTabId, senderFrameId } = params;
+	const { currentScan, activeTabId, incoming, senderTabId, senderFrameId, topFrameGate } = params;
 
 	if (typeof senderTabId === "number" && activeTabId !== null && senderTabId !== activeTabId) {
 		return null;
@@ -129,8 +133,8 @@ export function mergePushedScanResult(params: {
 	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
 	const jobDescription = incoming.jobDescription || currentScan?.jobDescription || "";
 	const mergedGate =
-		currentScan && resolvedFrameId !== 0
-			? mergeGateStates(incoming, currentScan)
+		resolvedFrameId !== 0
+			? mergeGateStates(incoming, topFrameGate)
 			: {
 					hasCaptcha: incoming.hasCaptcha,
 					hasLoginWall: incoming.hasLoginWall,
@@ -153,6 +157,45 @@ export function mergePushedScanResult(params: {
 	};
 }
 
+export function applySyncedTabGateState(params: {
+	currentScan: FrameScanSummary | null;
+	activeTabId: number | null;
+	message: SyncTabGateStateMessage;
+}): { topFrameGate: GateState; nextScan: FrameScanSummary | null } | null {
+	const { currentScan, activeTabId, message } = params;
+	if (typeof message.tabId !== "number" || activeTabId === null || message.tabId !== activeTabId) {
+		return null;
+	}
+
+	const topFrameGate: GateState = message.topFrameGate
+		? {
+				hasCaptcha: Boolean(message.topFrameGate.hasCaptcha),
+				hasLoginWall: Boolean(message.topFrameGate.hasLoginWall),
+				gateSeverity: resolveEffectiveGateSeverity(message.topFrameGate),
+				gateReasons: [...(message.topFrameGate.gateReasons ?? [])],
+			}
+		: {
+				hasCaptcha: Boolean(message.hasCaptcha),
+				hasLoginWall: Boolean(message.hasLoginWall),
+				gateSeverity: resolveEffectiveGateSeverity(message),
+				gateReasons: [...(message.gateReasons ?? [])],
+			};
+
+	if (!currentScan) {
+		return { topFrameGate, nextScan: null };
+	}
+
+	return {
+		topFrameGate,
+		nextScan: {
+			...currentScan,
+			hasCaptcha: Boolean(message.hasCaptcha),
+			hasLoginWall: Boolean(message.hasLoginWall),
+			gateSeverity: resolveEffectiveGateSeverity(message),
+			gateReasons: [...(message.gateReasons ?? [])],
+		},
+	};
+}
 function isBuiltinHost(rawUrl: string): boolean {
 	return isBuiltinAtsUrl(rawUrl);
 }
@@ -328,6 +371,7 @@ export function SidePanelApp() {
 	const markingSubmittedRef = useRef(false);
 	const activeTabIdRef = useRef<number | null>(null);
 	const scanRef = useRef<FrameScanSummary | null>(null);
+	const topFrameGateRef = useRef<GateState | null>(null);
 	const activeCanonicalUrlRef = useRef<string>("");
 	const scanRequestIdRef = useRef(0);
 	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
@@ -405,6 +449,7 @@ export function SidePanelApp() {
 					incoming: message.summary,
 					senderTabId,
 					senderFrameId: resolvedFrameId,
+					topFrameGate: topFrameGateRef.current,
 				});
 				if (merged) {
 					updateScan(merged);
@@ -473,6 +518,7 @@ export function SidePanelApp() {
 				setPermissionError(null);
 				categoryOverridesRef.current = null;
 				setCategoryOverrides(null);
+				topFrameGateRef.current = null;
 				updateScan(null);
 				setMissingFields([]);
 			}
@@ -485,6 +531,7 @@ export function SidePanelApp() {
 				setPermissionError(null);
 				setCanUndo(false);
 				setUndoableFieldCount(0);
+				topFrameGateRef.current = null;
 				updateScan(null);
 				setMissingFields([]);
 				return;
@@ -534,6 +581,7 @@ export function SidePanelApp() {
 								embeddedResponse.summary.hasLoginWall);
 						if (hasEmbeddedAtsFrame) {
 							setNeedsPermission(false);
+							topFrameGateRef.current = embeddedResponse.topFrameGate ?? null;
 							setPermissionState("idle");
 							setPermissionError(null);
 							updateScan(embeddedResponse.summary);
@@ -549,6 +597,7 @@ export function SidePanelApp() {
 					setNeedsPermission(true);
 					setCanUndo(false);
 					setUndoableFieldCount(0);
+					topFrameGateRef.current = null;
 					updateScan(null);
 					setMissingFields([]);
 					return;
@@ -569,6 +618,16 @@ export function SidePanelApp() {
 				response.type === "SCAN_RESULT" &&
 				(typeof response.tabId !== "number" || response.tabId === activeId)
 			) {
+				topFrameGateRef.current =
+					response.topFrameGate ??
+					(response.summary.frameId === 0
+						? {
+								hasCaptcha: Boolean(response.summary.hasCaptcha),
+								hasLoginWall: Boolean(response.summary.hasLoginWall),
+								gateSeverity: resolveEffectiveGateSeverity(response.summary),
+								gateReasons: [...(response.summary.gateReasons ?? [])],
+							}
+						: null);
 				updateScan(response.summary);
 				setMissingFields(response.summary.fields.filter(isMissingRequiredField));
 				setCanUndo(Boolean(response.canUndo));
@@ -576,6 +635,7 @@ export function SidePanelApp() {
 			} else {
 				setCanUndo(false);
 				setUndoableFieldCount(0);
+				topFrameGateRef.current = null;
 				updateScan(null);
 				setMissingFields([]);
 			}
@@ -583,6 +643,7 @@ export function SidePanelApp() {
 			if (isStale()) return;
 			setCanUndo(false);
 			setUndoableFieldCount(0);
+			topFrameGateRef.current = null;
 			updateScan(null);
 			setMissingFields([]);
 		} finally {
@@ -602,7 +663,8 @@ export function SidePanelApp() {
 			if (
 				message.type === "SCAN_RESULT" ||
 				message.type === "FILL_PROGRESS" ||
-				message.type === "FILL_COMPLETE"
+				message.type === "FILL_COMPLETE" ||
+				message.type === "SYNC_TAB_GATE_STATE"
 			) {
 				const messageTabId = sender?.tab?.id ?? message.tabId;
 				if (
@@ -621,8 +683,17 @@ export function SidePanelApp() {
 					incoming: message.summary,
 					senderTabId: sender?.tab?.id ?? message.tabId,
 					senderFrameId: sender?.frameId,
+					topFrameGate: topFrameGateRef.current,
 				});
 				if (!merged) return;
+				if (merged.frameId === 0) {
+					topFrameGateRef.current = {
+						hasCaptcha: Boolean(merged.hasCaptcha),
+						hasLoginWall: Boolean(merged.hasLoginWall),
+						gateSeverity: resolveEffectiveGateSeverity(merged),
+						gateReasons: [...(merged.gateReasons ?? [])],
+					};
+				}
 				updateScan(merged);
 				setMissingFields(merged.fields.filter(isMissingRequiredField));
 				if (typeof message.canUndo === "boolean") {
@@ -637,6 +708,17 @@ export function SidePanelApp() {
 				if (message.editedFieldId) {
 					setLastEditedFieldId(message.editedFieldId);
 					setLastEditedTick((t) => t + 1);
+				}
+			} else if (message.type === "SYNC_TAB_GATE_STATE") {
+				const synced = applySyncedTabGateState({
+					currentScan: scanRef.current,
+					activeTabId: activeTabIdRef.current,
+					message,
+				});
+				if (!synced) return;
+				topFrameGateRef.current = synced.topFrameGate;
+				if (synced.nextScan) {
+					updateScan(synced.nextScan);
 				}
 			} else if (message.type === "FILL_PROGRESS") {
 				setFilling(true);
@@ -1146,6 +1228,7 @@ export function SidePanelApp() {
 						incoming: response.summary,
 						senderTabId: targetTabId,
 						senderFrameId: scanRef.current?.frameId ?? response.summary.frameId,
+						topFrameGate: topFrameGateRef.current,
 					});
 					if (merged) {
 						updateScan(merged);
@@ -1232,6 +1315,7 @@ export function SidePanelApp() {
 					incoming: res.summary,
 					senderTabId: targetTabId,
 					senderFrameId: targetFrameId,
+					topFrameGate: topFrameGateRef.current,
 				});
 				if (merged) {
 					updateScan(merged);

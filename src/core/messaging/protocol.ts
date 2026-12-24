@@ -19,10 +19,18 @@ export const ScanFrameMessageSchema = z.object({
 	frameId: z.number().int().optional(),
 });
 
+const GateStatePayloadSchema = z.object({
+	hasCaptcha: z.boolean(),
+	hasLoginWall: z.boolean(),
+	gateSeverity: GateSeveritySchema,
+	gateReasons: z.array(z.string()),
+});
+
 export const ScanResultMessageSchema = z.object({
 	type: z.literal("SCAN_RESULT"),
 	tabId: z.number().int().optional(),
 	summary: FrameScanSummarySchema,
+	topFrameGate: GateStatePayloadSchema.optional(),
 	editedFieldId: z.string().optional(),
 	canUndo: z.boolean().optional(),
 	undoableFieldCount: z.number().int().nonnegative().optional(),
@@ -341,10 +349,12 @@ export const ShowStatusNoticeMessageSchema = z.object({
 export const SyncTabGateStateMessageSchema = z.object({
 	type: z.literal("SYNC_TAB_GATE_STATE"),
 	tabId: z.number().int().optional(),
+	frameId: z.number().int().optional(),
 	hasCaptcha: z.boolean().default(false),
 	hasLoginWall: z.boolean().default(false),
 	gateSeverity: GateSeveritySchema.default("none"),
 	gateReasons: z.array(z.string()).default([]),
+	topFrameGate: GateStatePayloadSchema.optional(),
 });
 
 export const GetTabCategoryOverridesMessageSchema = z.object({
