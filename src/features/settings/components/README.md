@@ -14,8 +14,8 @@ Provides extension appearance/behavior controls (theme, auto-logging, floating a
 
 ## Invariants
 - Exported JSON backups exclude API keys (enforced by `exportBackupJson`), and Danger Zone / `ConfirmDialog` copy explicitly lists all wiped data areas and notes that JSON backups do not include API keys.
-- Changing `theme` immediately applies the theme to the document via `applyDocumentTheme` in addition to persisting settings.
-- Clearing all local data is gated behind `ConfirmDialog` and clears both `localStore` and `blobVault` before calling `onDataReloaded`.
+- Changing `theme` immediately applies the theme to the document via `applyDocumentTheme` in addition to persisting settings; all `SettingsView` settings mutations serialize through a ref-backed promise queue with optimistic updates and roll back to the last persisted snapshot on storage failure.
+- Clearing all local data is gated behind `ConfirmDialog` (locked with `busy` / `"Clearing..."` and an in-flight ref guard until `localStore.clear()`, `blobVault.clear()`, `onDataReloaded()`, and quarantine refresh finish) and disables the `Clear All Data` trigger while active.
 - Storage and vault mutations in `SettingsView` and `AggregatorKeysPanel` are wrapped in `try/catch` and surface failures as danger toasts (`variant="danger"`).
 - Import errors from `importBackupJson` surface as danger toasts without invoking `onImported`.
 - When `quarantines` is omitted, `SettingsView` loads and refreshes quarantined snapshots locally via `localStore.listQuarantines()`.
