@@ -51,6 +51,7 @@ export {
 export {
 	hasNonApplicantModifier,
 	isCoverLetterFileField,
+	resolveGenericDateSegment,
 	validateCanonicalKeyForField,
 } from "./adapters/adapterUtils";
 export {
@@ -216,9 +217,12 @@ export {
 	type SelectBestOptionMatchOptions,
 	classifyOptionPolarity,
 	containsWholeWord,
+	getMonthAliases,
+	hasNamedMonthOptionSet,
 	hasPolarityConflict,
 	hasTextPolarityConflict,
 	matchesWholeWord,
+	resolveMonthNumber,
 	scoreOptionMatch,
 	scoreOptionMatchDetailed,
 	selectBestOptionMatch,
