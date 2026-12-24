@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<title>Data and Analytics Analyst - MyGreenhouse</title>
+</head>
+<body>
+	<main>
+		<div class="job-post-header">
+			<h2>Data and Analytics Analyst</h2>
+			<h3>Example Analytics Corp</h3>
+		</div>
+
+		<form id="mygreenhouse_application_form" method="post" action="/submit">
+			<div class="field">
+				<label for="first_name">First Name *</label>
+				<input id="first_name" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="last_name">Last Name *</label>
+				<input id="last_name" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="preferred_first_name">Preferred First Name</label>
+				<input id="preferred_first_name" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="email">Email *</label>
+				<input id="email" type="email" value="candidate@example.com" disabled required />
+			</div>
+
+			<div class="field select-shell">
+				<label for="react-select-phone-country-input">Country *</label>
+				<div class="select__container">
+					<div class="select__control">
+						<input
+							id="react-select-phone-country-input"
+							class="select__input"
+							role="combobox"
+							aria-expanded="false"
+							aria-controls="react-select-phone-country-listbox"
+							type="text"
+						/>
+						<button type="button" aria-label="Toggle flyout">Toggle flyout</button>
+					</div>
+					<div id="react-select-phone-country-listbox" role="listbox">
+						<div class="select__option" role="option" data-value="US">United States</div>
+						<div class="select__option" role="option" data-value="CA">Canada</div>
+						<div class="select__option" role="option" data-value="GB">United Kingdom</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="field">
+				<label for="phone">Phone *</label>
+				<input id="phone" type="tel" required />
+			</div>
+
+			<div class="field select-shell">
+				<label for="react-select-location-input">Location *</label>
+				<div class="select__container">
+					<div class="select__control">
+						<input
+							id="react-select-location-input"
+							class="select__input"
+							role="combobox"
+							aria-expanded="false"
+							aria-controls="react-select-location-listbox"
+							type="text"
+						/>
+						<button type="button" aria-label="Toggle flyout">Toggle flyout</button>
+					</div>
+					<div id="react-select-location-listbox" role="listbox">
+						<div class="select__option" role="option" data-value="US-FL-MIA">Miami, FL, United States</div>
+						<div class="select__option" role="option" data-value="US-TX-AUS">Austin, TX, United States</div>
+						<div class="select__option" role="option" data-value="US-NY-NYC">New York, NY, United States</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="field">
+				<label for="resume">Resume/CV *</label>
+				<input id="resume" type="file" accept=".pdf,.doc,.docx" style="display:none" required />
+			</div>
+
+			<div class="field">
+				<label for="cover_letter">Cover Letter</label>
+				<button type="button" aria-label="Attach cover letter.">Attach</button>
+				<button type="button" aria-label="Attach cover letter using Dropbox.">Dropbox</button>
+				<button type="button" aria-label="Attach cover letter using Google Drive.">Google Drive</button>
+				<input id="cover_letter" type="file" accept=".pdf,.doc,.docx" style="display:none" />
+			</div>
+
+			<div class="field">
+				<label for="linkedin_url">LinkedIn Profile *</label>
+				<input id="linkedin_url" type="url" required />
+			</div>
+
+			<div class="field">
+				<label for="website_url">Website</label>
+				<input id="website_url" type="url" />
+			</div>
+
+			<div class="field">
+				<label for="salary_expectation">What are your salary expectations? *</label>
+				<input id="salary_expectation" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="current_location_text">Where are you currently located in the United States? CITY, STATE? *</label>
+				<input id="current_location_text" type="text" required />
+			</div>
+
+			<div class="field select-shell">
+				<label for="react-select-auth-input">Are you legally authorized to work in the United States? *</label>
+				<div class="select__container">
+					<div class="select__control">
+						<input
+							id="react-select-auth-input"
+							class="select__input"
+							role="combobox"
+							aria-expanded="false"
+							aria-controls="react-select-auth-listbox"
+							type="text"
+						/>
+						<button type="button" aria-label="Toggle flyout">Toggle flyout</button>
+					</div>
+					<div id="react-select-auth-listbox" role="listbox">
+						<div class="select__option" role="option" data-value="yes">Yes</div>
+						<div class="select__option" role="option" data-value="no">No</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="field select-shell">
+				<label for="react-select-sponsorship-input">Will you now or in the future require immigration sponsorship? *</label>
+				<div class="select__container">
+					<div class="select__control">
+						<input
+							id="react-select-sponsorship-input"
+							class="select__input"
+							role="combobox"
+							aria-expanded="false"
+							aria-controls="react-select-sponsorship-listbox"
+							type="text"
+						/>
+						<button type="button" aria-label="Toggle flyout">Toggle flyout</button>
+					</div>
+					<div id="react-select-sponsorship-listbox" role="listbox">
+						<div class="select__option" role="option" data-value="yes">Yes</div>
+						<div class="select__option" role="option" data-value="no">No</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="field select-shell">
+				<label for="react-select-accommodation-input">Are you requesting an accommodation as part of the application or interview process?</label>
+				<div class="select__container">
+					<div class="select__control">
+						<input
+							id="react-select-accommodation-input"
+							class="select__input"
+							role="combobox"
+							aria-expanded="false"
+							aria-controls="react-select-accommodation-listbox"
+							type="text"
+						/>
+						<button type="button" aria-label="Toggle flyout">Toggle flyout</button>
+					</div>
+					<div id="react-select-accommodation-listbox" role="listbox">
+						<div class="select__option" role="option" data-value="yes">Yes</div>
+						<div class="select__option" role="option" data-value="no">No</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="field">
+				<label for="accommodation_details">If you are requesting an accommodation, please provide additional information about your request.</label>
+				<input id="accommodation_details" type="text" />
+			</div>
+
+			<fieldset class="field">
+				<legend>Languages spoken</legend>
+				<label><input id="lang_spanish" type="checkbox" value="Spanish" /> Spanish</label>
+				<label><input id="lang_mandarin" type="checkbox" value="Mandarin" /> Mandarin</label>
+				<label><input id="lang_french" type="checkbox" value="French" /> French</label>
+				<label><input id="lang_other" type="checkbox" value="Other" /> Other</label>
+			</fieldset>
+
+			<div class="field">
+				<label><input id="consent_required" type="checkbox" required /> I agree to allow processing of my application data. *</label>
+				<label><input id="consent_future" type="checkbox" disabled /> I agree to retain my data for future opportunities.</label>
+			</div>
+
+			<div class="field select-shell">
+				<label for="react-select-gender-input">Gender</label>
+				<div class="select__container">
+					<div class="select__control">
+						<input
+							id="react-select-gender-input"
+							class="select__input"
+							role="combobox"
+							aria-expanded="false"
+							aria-controls="react-select-gender-listbox"
+							type="text"
+						/>
+						<button type="button" aria-label="Toggle flyout">Toggle flyout</button>
+					</div>
+					<div id="react-select-gender-listbox" role="listbox">
+						<div class="select__option" role="option" data-value="female">Female</div>
+						<div class="select__option" role="option" data-value="male">Male</div>
+						<div class="select__option" role="option" data-value="decline">Decline To Self Identify</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="field select-shell">
+				<label for="react-select-veteran-input">Veteran Status</label>
+				<div class="select__container">
+					<div class="select__control">
+						<input
+							id="react-select-veteran-input"
+							class="select__input"
+							role="combobox"
+							aria-expanded="false"
+							aria-controls="react-select-veteran-listbox"
+							type="text"
+						/>
+						<button type="button" aria-label="Toggle flyout">Toggle flyout</button>
+					</div>
+					<div id="react-select-veteran-listbox" role="listbox">
+						<div class="select__option" role="option" data-value="no">I am not a protected veteran</div>
+						<div class="select__option" role="option" data-value="yes">I identify as one or more of the classifications of protected veteran</div>
+						<div class="select__option" role="option" data-value="decline">I don't wish to answer</div>
+					</div>
+				</div>
+			</div>
+
+			<p>We use technology enabled tools to support our recruitment process.</p>
+			<button type="submit" id="submit_app">Submit application</button>
+		</form>
+	</main>
+</body>
+</html>
