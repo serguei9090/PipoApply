@@ -175,6 +175,7 @@ export function JobDiscoveryView() {
 	const [newSearchMinScore, setNewSearchMinScore] = useState(0);
 	const [searchFormError, setSearchFormError] = useState("");
 	const [pendingDeleteSearch, setPendingDeleteSearch] = useState<SavedSearchProfile | null>(null);
+	const [pendingRestoreAllDismissed, setPendingRestoreAllDismissed] = useState(false);
 	const [showRefreshMenu, setShowRefreshMenu] = useState(false);
 
 	const idPrefix = useId();
@@ -554,9 +555,32 @@ export function JobDiscoveryView() {
 		: "";
 
 	const selectedVisibleJobs = useMemo(
-		() => filteredJobs.filter((j) => selectedJobKeys.has(j.jobKey)),
-		[filteredJobs, selectedJobKeys],
+		() => visibleJobs.filter((j) => selectedJobKeys.has(j.jobKey)),
+		[visibleJobs, selectedJobKeys],
 	);
+
+	useEffect(() => {
+		setSelectedJobKeys((prev) => {
+			if (prev.size === 0) return prev;
+			const visibleKeySet = new Set(visibleJobs.map((job) => job.jobKey));
+			let changed = false;
+			const next = new Set<string>();
+			for (const key of prev) {
+				if (visibleKeySet.has(key)) {
+					next.add(key);
+				} else {
+					changed = true;
+				}
+			}
+			return changed ? next : prev;
+		});
+	}, [visibleJobs]);
+
+	useEffect(() => {
+		if (pendingRestoreAllDismissed && config.dismissedJobKeys.length === 0) {
+			setPendingRestoreAllDismissed(false);
+		}
+	}, [pendingRestoreAllDismissed, config.dismissedJobKeys.length]);
 
 	const selectedHiddenJobs = useMemo(
 		() => selectedVisibleJobs.filter((j) => dismissedSet.has(j.jobKey)),
@@ -969,10 +993,11 @@ export function JobDiscoveryView() {
 	const handleRestoreDismissed = useCallback(async () => {
 		const latestConfig = configRef.current;
 		const latestCache = cacheRef.current;
-		const totalCleared = latestConfig.dismissedJobKeys.length;
+		const previousDismissedJobKeys = [...latestConfig.dismissedJobKeys];
+		const totalCleared = previousDismissedJobKeys.length;
 		if (totalCleared === 0) return;
 
-		const dismissedKeySet = new Set(latestConfig.dismissedJobKeys);
+		const dismissedKeySet = new Set(previousDismissedJobKeys);
 		const restoredJobs = latestCache.jobs.filter((job) => dismissedKeySet.has(job.jobKey));
 		const restoredCount = restoredJobs.length;
 		const olderCount = totalCleared - restoredCount;
@@ -994,7 +1019,24 @@ export function JobDiscoveryView() {
 					? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. Any older dismissed jobs will return on the next refresh.`
 					: `Cleared ${totalCleared} dismissed job${totalCleared === 1 ? "" : "s"}. Older dismissed jobs will return on the next refresh.`;
 
-		setToast({ message, variant: "success" });
+		setToast({
+			message,
+			variant: "success",
+			durationMs: 6000,
+			action: {
+				label: "Undo",
+				onClick: () => {
+					void (async () => {
+						const currentConfig = configRef.current;
+						const mergedDismissedJobKeys = Array.from(
+							new Set([...previousDismissedJobKeys, ...currentConfig.dismissedJobKeys]),
+						);
+						await saveConfig({ ...currentConfig, dismissedJobKeys: mergedDismissedJobKeys });
+						setToast(null);
+					})();
+				},
+			},
+		});
 	}, [saveConfig]);
 
 	const handleDismissJobs = async (jobsToDismiss: DiscoveredJob[]) => {
@@ -1529,7 +1571,7 @@ export function JobDiscoveryView() {
 									variant="secondary"
 									size="sm"
 									leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
-									onClick={() => void handleRestoreDismissed()}
+									onClick={() => setPendingRestoreAllDismissed(true)}
 								>
 									Restore dismissed ({config.dismissedJobKeys.length})
 								</Button>
@@ -1558,7 +1600,7 @@ export function JobDiscoveryView() {
 										variant="ghost"
 										size="xs"
 										leftIcon={<RotateCcw className="h-3 w-3" aria-hidden="true" />}
-										onClick={() => void handleRestoreDismissed()}
+										onClick={() => setPendingRestoreAllDismissed(true)}
 									>
 										Restore dismissed ({config.dismissedJobKeys.length})
 									</Button>
@@ -1804,6 +1846,29 @@ export function JobDiscoveryView() {
 					const target = pendingDeleteSearch;
 					setPendingDeleteSearch(null);
 					void handleDeleteSearch(target.id);
+				}}
+			/>
+
+			<ConfirmDialog
+				open={pendingRestoreAllDismissed && config.dismissedJobKeys.length > 0}
+				title="Restore all dismissed jobs?"
+				message={(() => {
+					const olderCount = Math.max(0, config.dismissedJobKeys.length - hiddenCount);
+					if (hiddenCount > 0 && olderCount > 0) {
+						return `This restores ${hiddenCount} cached dismissed ${hiddenCount === 1 ? "job" : "jobs"} now and allows ${olderCount} older dismissed ${olderCount === 1 ? "job" : "jobs"} to return on the next refresh. You can undo right after restoring.`;
+					}
+					if (hiddenCount > 0) {
+						return `This restores ${hiddenCount} cached dismissed ${hiddenCount === 1 ? "job" : "jobs"} now. You can undo right after restoring.`;
+					}
+					return `This clears ${olderCount} older dismissed ${olderCount === 1 ? "job" : "jobs"} so ${olderCount === 1 ? "it" : "they"} can return on the next refresh. You can undo right after restoring.`;
+				})()}
+				confirmLabel="Restore all"
+				cancelLabel="Cancel"
+				danger
+				onCancel={() => setPendingRestoreAllDismissed(false)}
+				onConfirm={() => {
+					setPendingRestoreAllDismissed(false);
+					void handleRestoreDismissed();
 				}}
 			/>
 		</div>
