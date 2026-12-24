@@ -28,6 +28,7 @@ import {
 	STORAGE_KEYS,
 	localStore,
 } from "../../core/storage";
+import { JobDiscoverySkeleton } from "../../features/aggregator/components/JobDiscoverySkeleton";
 import { JobDiscoveryView } from "../../features/aggregator/components/JobDiscoveryView";
 import { AiProvidersView } from "../../features/ai/components";
 import { DictionaryView } from "../../features/dictionary/components/DictionaryView";
@@ -343,45 +344,7 @@ function DashboardSectionSkeleton({ section }: { section: NavSection }) {
 				return (
 					<>
 						{headerBlock(true)}
-						<div data-skeleton-layout="split-list" className="flex flex-col gap-4 lg:flex-row">
-							<div className="w-full space-y-2 lg:w-[42%]">
-								{["job-1", "job-2", "job-3", "job-4"].map((id, idx) => (
-									<div
-										key={id}
-										className="min-h-[104px] space-y-2.5 rounded-[var(--radius-lg)] border border-border bg-surface p-3.5 shadow-[var(--shadow-sm)] animate-pulse"
-									>
-										<div className="flex items-center justify-between gap-2">
-											<div
-												className={`h-4 rounded-[var(--radius-sm)] bg-subtle ${idx === 0 ? "w-3/5" : idx === 1 ? "w-2/3" : idx === 2 ? "w-1/2" : "w-3/4"}`}
-											/>
-											<div className="h-5 w-12 rounded-[var(--radius-full)] bg-subtle" />
-										</div>
-										<div className="h-3.5 w-2/5 rounded-[var(--radius-sm)] bg-subtle" />
-										<div className="flex gap-1.5">
-											<div className="h-5 w-16 rounded-[var(--radius-full)] bg-subtle" />
-											<div className="h-5 w-20 rounded-[var(--radius-full)] bg-subtle" />
-										</div>
-									</div>
-								))}
-							</div>
-							<div className="hidden w-full lg:block lg:w-[58%]">
-								<div className="min-h-[420px] space-y-5 rounded-[var(--radius-lg)] border border-border bg-surface p-5 shadow-[var(--shadow-sm)] animate-pulse">
-									<div className="space-y-2">
-										<div className="h-6 w-2/3 rounded-[var(--radius-sm)] bg-subtle" />
-										<div className="h-4 w-1/3 rounded-[var(--radius-sm)] bg-subtle" />
-									</div>
-									<div className="flex items-center gap-2">
-										<div className="h-8 w-24 rounded-[var(--radius-md)] bg-subtle" />
-										<div className="h-8 w-28 rounded-[var(--radius-md)] bg-subtle" />
-									</div>
-									<div className="space-y-2">
-										<div className="h-3.5 w-full rounded-[var(--radius-sm)] bg-subtle" />
-										<div className="h-3.5 w-11/12 rounded-[var(--radius-sm)] bg-subtle" />
-										<div className="h-3.5 w-4/5 rounded-[var(--radius-sm)] bg-subtle" />
-									</div>
-								</div>
-							</div>
-						</div>
+						<JobDiscoverySkeleton />
 					</>
 				);
 
