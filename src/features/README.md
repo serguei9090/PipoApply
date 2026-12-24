@@ -5,9 +5,9 @@ Colocated domain feature modules powering the PipoApply Dashboard and Side Panel
 
 ## Interface
 - `aggregator/README.md` (`aggregator/components/JobDiscoveryView.tsx:JobDiscoveryView`, `aggregator/components/JobInspectorPane.tsx:JobInspectorPane`, `aggregator/components/CountrySelect.tsx:CountrySelect`, `aggregator/utils/boardFetchers.ts`, `aggregator/utils/jobPipeline.ts`) — Local-first Job Discovery from ATS watchlists and public boards with local skill scoring and 1-click Tab Queue integration.
-- `ai/README.md` (`ai/components/index.ts:AiProvidersView`, `OllamaCorsHelper`, `OLLAMA_CORS_ENV`) — BYOK and local LLM provider configuration, model discovery, and Ollama CORS remediation.
+- `ai/README.md` (`ai/components/index.ts:AiProvidersView`, `OllamaCorsHelper`, `OLLAMA_CORS_ENV`, `ai/modelCatalogCache.ts`) — BYOK and local LLM provider configuration, session-cached model discovery, and Ollama CORS remediation.
 - `dictionary/README.md` (`dictionary/components/DictionaryView.tsx:DictionaryView`, `DictionaryRow.tsx:DictionaryRow`) — Q&A Dictionary CRUD and search for recurring ATS questions.
-- `history/README.md` (`history/components/HistoryView.tsx:HistoryView`, `DuplicateWarningBanner.tsx:DuplicateWarningBanner`, `history/utils/historyDedup.ts:findDuplicateApplication`) — Application history table and 3-tier URL/job-key/role duplicate detection.
+- `history/README.md` (`history/components/HistoryView.tsx:HistoryView`, `history/components/AddJobModal.tsx:AddJobModal`, `history/components/HistoryDetailDrawer.tsx:HistoryDetailDrawer`, `DuplicateWarningBanner.tsx:DuplicateWarningBanner`, `history/utils/historyDedup.ts:findDuplicateApplication`) — Application history table, manual job entry modal, slide-over detail drawer, and 3-tier URL/job-key/role duplicate detection.
 - `onboarding/README.md` (`onboarding/components/OnboardingWizard.tsx:OnboardingWizard`, `onboarding/components/ProfileStrengthCard.tsx:ProfileStrengthCard`) — 3-step first-run onboarding wizard and Profile Strength readiness card.
 - `permissions/README.md` (`permissions/components/AllowedSitesView.tsx:AllowedSitesView`) — Built-in ATS host display and custom Chrome host-permission revocation.
 - `profile/README.md` (`profile/components/ProfileForm.tsx:ProfileForm`, `ExperienceList.tsx:ExperienceList`, `EducationList.tsx:EducationList`, `EeoSection.tsx:EeoSection`, `profile/utils/linkedinImport.ts`) — Master Candidate Profile editor with LinkedIn PDF/ZIP import, dirty-state tracking, and local-only EEO fields.
@@ -24,7 +24,7 @@ Colocated domain feature modules powering the PipoApply Dashboard and Side Panel
 ## Side Effects
 - Reads and writes extension state via `localStore` and `blobVault`.
 - Communicates with the background service worker via `chrome.runtime.sendMessage` (`TEST_AI_CONNECTION`, `QUEUE_*`, `PARSE_RESUME_AI`, `AGGREGATOR_REFRESH`, `AGGREGATOR_RESCORE`, `LOG_APPLICATION`, `UNREGISTER_CUSTOM_ORIGIN_SCRIPT`).
-- Interacts with browser APIs (`chrome.permissions`, `chrome.tabs`, `navigator.clipboard`, `URL.createObjectURL`, and document theme attributes).
+- Interacts with browser APIs (`chrome.permissions`, `chrome.tabs`, `navigator.clipboard`, `window.sessionStorage`, `URL.createObjectURL`, and document theme attributes).
 
 ## Verification
 ```bash
