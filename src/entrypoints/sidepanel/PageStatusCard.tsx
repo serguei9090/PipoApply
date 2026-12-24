@@ -1,14 +1,14 @@
 import {
-	AlertCircle,
-	AlertTriangle,
 	Bookmark,
 	BookmarkCheck,
+	CircleAlert,
 	CircleCheck,
 	FileSearch,
 	Globe,
 	Info,
 	RefreshCw,
 	ShieldAlert,
+	TriangleAlert,
 	User,
 } from "lucide-react";
 import { Badge, Button, Card } from "../../components/ui";
@@ -179,7 +179,7 @@ export function PageStatusCard({
 			<Card padding="sm" data-page-eligibility="unsupported_url">
 				<div className="space-y-2.5">
 					<div className="flex items-center justify-between gap-2">
-						<Badge variant="neutral" icon={<AlertCircle className="h-3 w-3" />}>
+						<Badge variant="neutral" icon={<CircleAlert className="h-3 w-3" />}>
 							Unavailable
 						</Badge>
 					</div>
@@ -255,7 +255,7 @@ export function PageStatusCard({
 			<Card padding="sm" data-page-eligibility="needs_permission">
 				<div className="space-y-2.5">
 					<div className="flex items-center justify-between gap-2">
-						<Badge variant="warning" icon={<AlertTriangle className="h-3 w-3" />}>
+						<Badge variant="warning" icon={<TriangleAlert className="h-3 w-3" />}>
 							Permission Needed
 						</Badge>
 						<div className="flex shrink-0 items-center gap-1">{saveJobButton}</div>
@@ -280,7 +280,7 @@ export function PageStatusCard({
 							role="alert"
 							className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] border-l-4 border-l-[var(--color-danger)] bg-[var(--color-danger-soft)] p-2.5 text-xs text-[var(--color-danger)]"
 						>
-							<AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+							<CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
 							<span>
 								{permissionError ||
 									"Could not request site access. Try again or copy fields from Profile."}
