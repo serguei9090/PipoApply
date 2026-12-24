@@ -841,3 +841,301 @@ describe("combobox async commit settlement", () => {
 		await win.close();
 	});
 });
+
+describe("combobox framework sync, async loading, portal search, button keyboard triggers, data-value, and unfiltered retry", () => {
+	test("resets React _valueTracker and dispatches composed InputEvent when typing combobox query", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="react-combo" role="combobox" aria-controls="react-combo-lb" />
+					<div id="react-combo-lb" role="listbox">
+						<div role="option" id="opt-react-us">United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("react-combo") as HTMLInputElement;
+		const opt = doc.getElementById("opt-react-us") as HTMLElement;
+
+		let tracked = "";
+		const trackerSetCalls: string[] = [];
+		(
+			input as unknown as {
+				_valueTracker: { getValue: () => string; setValue: (v: string) => void };
+			}
+		)._valueTracker = {
+			getValue: () => tracked,
+			setValue: (v: string) => {
+				trackerSetCalls.push(v);
+				tracked = v;
+			},
+		};
+
+		let sawComposedInputEvent = false;
+		input.addEventListener("input", (evt) => {
+			if (evt.composed && evt.bubbles && tracked !== input.value) {
+				sawComposedInputEvent = true;
+			}
+		});
+		opt.addEventListener("click", () => {
+			input.value = "United States";
+			opt.setAttribute("aria-selected", "true");
+		});
+
+		const res = await fillCombobox(input, "United States", { timeoutMs: 200 });
+		expect(res.status).toBe("filled");
+		expect(trackerSetCalls.length).toBeGreaterThan(0);
+		expect(sawComposedInputEvent).toBe(true);
+		await win.close();
+	});
+
+	test("skips Loading... and disabled status rows and waits for async mutation settlement after query", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="async-loading-combo" role="combobox" aria-controls="async-loading-lb" />
+					<div id="async-loading-lb" role="listbox" style="display: none;"></div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("async-loading-combo") as HTMLInputElement;
+		const lb = doc.getElementById("async-loading-lb") as HTMLElement;
+
+		input.addEventListener("click", () => {
+			lb.style.display = "block";
+			lb.innerHTML = `<div role="option" aria-disabled="true">Loading...</div>`;
+		});
+		input.addEventListener("input", () => {
+			lb.innerHTML = `<div role="option">Loading...</div>`;
+			setTimeout(() => {
+				lb.innerHTML = `
+					<div role="option" id="opt-ma">Massachusetts</div>
+					<div role="option" id="opt-ca">California</div>
+				`;
+				const ma = doc.getElementById("opt-ma") as HTMLElement;
+				ma.addEventListener("click", () => {
+					input.value = "Massachusetts";
+					lb.style.display = "none";
+				});
+			}, 25);
+		});
+
+		const res = await fillCombobox(input, "Massachusetts", { timeoutMs: 300 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("Massachusetts");
+		expect(input.value).toBe("Massachusetts");
+		await win.close();
+	});
+
+	test("locates portal-mounted search input after opening and filters options through it", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<button id="portal-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false">
+					Select Country
+				</button>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const trigger = doc.getElementById("portal-trigger") as HTMLButtonElement;
+
+		trigger.addEventListener("click", () => {
+			trigger.setAttribute("aria-expanded", "true");
+			const portal = doc.createElement("div");
+			portal.id = "country-portal";
+			portal.innerHTML = `
+				<input id="portal-search" type="search" placeholder="Search..." />
+				<div id="portal-listbox" role="listbox"></div>
+			`;
+			doc.body.appendChild(portal);
+			trigger.setAttribute("aria-controls", "portal-listbox");
+
+			const searchInput = doc.getElementById("portal-search") as HTMLInputElement;
+			const listbox = doc.getElementById("portal-listbox") as HTMLElement;
+			searchInput.addEventListener("input", () => {
+				const q = searchInput.value.toLowerCase();
+				if (q.includes("united")) {
+					listbox.innerHTML = `<div role="option" id="portal-opt-us">United States</div>`;
+					doc.getElementById("portal-opt-us")?.addEventListener("click", () => {
+						trigger.textContent = "United States";
+						trigger.setAttribute("aria-expanded", "false");
+						portal.remove();
+					});
+				}
+			});
+		});
+
+		const res = await fillCombobox(trigger, "United States", { timeoutMs: 300 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("United States");
+		expect(trigger.textContent?.trim()).toBe("United States");
+		await win.close();
+	});
+
+	test("opens keyboard-only button[role='combobox'] controls via composed ArrowDown/Enter/Space", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<html><body>
+				<button id="kb-btn" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="kb-lb">
+					Select One
+				</button>
+				<div id="kb-lb" role="listbox" style="display: none;">
+					<div role="option" id="kb-opt-ma" data-value="MA">Massachusetts</div>
+					<div role="option" id="kb-opt-ca" data-value="CA">California</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const btn = doc.getElementById("kb-btn") as HTMLButtonElement;
+		const lb = doc.getElementById("kb-lb") as HTMLElement;
+		const maOpt = doc.getElementById("kb-opt-ma") as HTMLElement;
+
+		let openedWithComposedKey = false;
+		btn.addEventListener("keydown", (evt) => {
+			const kb = evt as KeyboardEvent;
+			if (kb.key === "ArrowDown" && kb.composed) {
+				openedWithComposedKey = true;
+				btn.setAttribute("aria-expanded", "true");
+				lb.style.display = "block";
+			}
+		});
+		maOpt.addEventListener("click", () => {
+			btn.textContent = "Massachusetts";
+			btn.setAttribute("aria-expanded", "false");
+			lb.style.display = "none";
+		});
+
+		const res = await fillCombobox(btn, "MA", { timeoutMs: 250, isLocationContext: true });
+		expect(openedWithComposedKey).toBe(true);
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("Massachusetts");
+		expect(btn.textContent?.trim()).toBe("Massachusetts");
+		await win.close();
+	});
+
+	test("matches options by data-value attribute even when visible label differs", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<button id="dv-btn" type="button" role="combobox" aria-haspopup="listbox" aria-controls="dv-lb">
+					Select
+				</button>
+				<div id="dv-lb" role="listbox" style="display: none;">
+					<div role="option" id="dv-us" data-value="US">America (+1)</div>
+					<div role="option" id="dv-gb" data-value="GB">Britain (+44)</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const btn = doc.getElementById("dv-btn") as HTMLButtonElement;
+		const lb = doc.getElementById("dv-lb") as HTMLElement;
+		const usOpt = doc.getElementById("dv-us") as HTMLElement;
+
+		btn.addEventListener("click", () => {
+			lb.style.display = "block";
+		});
+		usOpt.addEventListener("click", () => {
+			btn.textContent = "America (+1)";
+			lb.style.display = "none";
+		});
+
+		const res = await fillCombobox(btn, "US", { timeoutMs: 200 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("America (+1)");
+		expect(btn.textContent?.trim()).toBe("America (+1)");
+		await win.close();
+	});
+
+	test("clears typed query and retries against unfiltered options when typed filtering yields no match", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="retry-combo" role="combobox" aria-controls="retry-lb" />
+					<div id="retry-lb" role="listbox" style="display: none;"></div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("retry-combo") as HTMLInputElement;
+		const lb = doc.getElementById("retry-lb") as HTMLElement;
+
+		const renderOptions = (items: Array<{ label: string; value: string }>) => {
+			lb.innerHTML = items
+				.map((item) => `<div role="option" data-value="${item.value}">${item.label}</div>`)
+				.join("");
+			for (const opt of Array.from(lb.querySelectorAll<HTMLElement>('[role="option"]'))) {
+				opt.addEventListener("click", () => {
+					input.value = opt.textContent?.trim() ?? "";
+					lb.style.display = "none";
+				});
+			}
+		};
+
+		const allOptions = [
+			{ label: "California", value: "CA" },
+			{ label: "Massachusetts", value: "MA" },
+			{ label: "New York", value: "NY" },
+		];
+
+		input.addEventListener("click", () => {
+			lb.style.display = "block";
+			renderOptions(allOptions);
+		});
+		input.addEventListener("input", () => {
+			const q = input.value.trim().toLowerCase();
+			if (!q) {
+				renderOptions(allOptions);
+				return;
+			}
+			// Strict label-only prefix filter fails when typing "MA" for "Massachusetts" -> shows No results
+			const filtered = allOptions.filter(
+				(o) => o.label.toLowerCase().startsWith(q) && q.length > 2,
+			);
+			if (filtered.length === 0) {
+				lb.innerHTML = `<div role="option">No results</div>`;
+			} else {
+				renderOptions(filtered);
+			}
+		});
+
+		const res = await fillCombobox(input, "MA", { timeoutMs: 300, isLocationContext: true });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("Massachusetts");
+		expect(input.value).toBe("Massachusetts");
+		await win.close();
+	});
+
+	test("unfiltered retry respects AbortSignal and exits promptly with cancelled", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="abort-combo" role="combobox" aria-controls="abort-lb" />
+					<div id="abort-lb" role="listbox">
+						<div role="option">Loading...</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("abort-combo") as HTMLInputElement;
+		const controller = new AbortController();
+		setTimeout(() => controller.abort(), 20);
+
+		const start = Date.now();
+		const res = await fillCombobox(input, "Massachusetts", {
+			timeoutMs: 1000,
+			signal: controller.signal,
+		});
+		const elapsed = Date.now() - start;
+
+		expect(res.status).toBe("cancelled");
+		expect(elapsed).toBeLessThan(300);
+		await win.close();
+	});
+});

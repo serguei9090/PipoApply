@@ -605,9 +605,70 @@ export function queryNamedRadios(doc: Document, name: string): HTMLInputElement[
 	);
 }
 
+interface ReactValueTracker {
+	getValue?: () => string;
+	setValue?: (value: string) => void;
+}
+
+function invalidateReactValueTracker(
+	element: HTMLElement,
+	previousValue: string,
+	nextValue: string,
+): void {
+	const tracker = (element as unknown as { _valueTracker?: ReactValueTracker })._valueTracker;
+	if (!tracker || typeof tracker.setValue !== "function") {
+		return;
+	}
+	const marker = previousValue !== nextValue ? previousValue : nextValue === "" ? "\u200B" : "";
+	tracker.setValue(marker);
+}
+
+function dispatchComposedFocusEvent(
+	target: HTMLElement,
+	win: Window & typeof globalThis,
+	type: "focus" | "focusin" | "blur" | "focusout",
+	bubbles: boolean,
+): void {
+	const FocusEventCtor = win.FocusEvent;
+	if (typeof FocusEventCtor === "function") {
+		try {
+			target.dispatchEvent(new FocusEventCtor(type, { bubbles, composed: true }));
+			return;
+		} catch {
+			// Fall back to generic composed Event
+		}
+	}
+	target.dispatchEvent(new win.Event(type, { bubbles, composed: true }));
+}
+
+function dispatchComposedInputEvent(
+	target: HTMLElement,
+	win: Window & typeof globalThis,
+	data?: string | null,
+): void {
+	const InputEventCtor = win.InputEvent;
+	if (typeof InputEventCtor === "function") {
+		try {
+			target.dispatchEvent(
+				new InputEventCtor("input", {
+					bubbles: true,
+					composed: true,
+					data: data ?? null,
+					inputType: data === "" ? "deleteContentBackward" : "insertText",
+				}),
+			);
+			return;
+		} catch {
+			// Fall back to generic composed Event
+		}
+	}
+	target.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
+}
+
 /**
  * React/Vue/Angular-safe native value setter.
- * Non-focus-stealing: dispatches synthetic focus/input/change/blur without calling window.focus().
+ * Non-focus-stealing: dispatches synthetic composed focus/focusin/input/change/blur/focusout
+ * events and invalidates React's internal `_valueTracker` without calling window.focus().
  */
 export function setNativeValue(
 	element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
@@ -620,7 +681,9 @@ export function setNativeValue(
 	if (tag === "textarea") proto = win.HTMLTextAreaElement.prototype;
 	else if (tag === "select") proto = win.HTMLSelectElement.prototype;
 
-	element.dispatchEvent(new win.Event("focus", { bubbles: false }));
+	const previousValue = element.value;
+	dispatchComposedFocusEvent(element, win, "focus", false);
+	dispatchComposedFocusEvent(element, win, "focusin", true);
 
 	const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
 	if (descriptor?.set) {
@@ -629,23 +692,36 @@ export function setNativeValue(
 		element.value = value;
 	}
 
-	element.dispatchEvent(new win.Event("input", { bubbles: true }));
-	element.dispatchEvent(new win.Event("change", { bubbles: true }));
-	element.dispatchEvent(new win.Event("blur", { bubbles: false }));
+	invalidateReactValueTracker(element, previousValue, value);
+
+	dispatchComposedInputEvent(element, win, value);
+	element.dispatchEvent(new win.Event("change", { bubbles: true, composed: true }));
+	dispatchComposedFocusEvent(element, win, "blur", false);
+	dispatchComposedFocusEvent(element, win, "focusout", true);
 }
 
 export function setCheckboxValue(input: HTMLInputElement, checked: boolean): void {
 	const win = getWindow(input);
-	input.dispatchEvent(new win.Event("focus", { bubbles: false }));
+	dispatchComposedFocusEvent(input, win, "focus", false);
+	dispatchComposedFocusEvent(input, win, "focusin", true);
+
 	const descriptor = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "checked");
 	if (descriptor?.set) {
 		descriptor.set.call(input, checked);
 	} else {
 		input.checked = checked;
 	}
-	input.dispatchEvent(new win.Event("input", { bubbles: true }));
-	input.dispatchEvent(new win.Event("change", { bubbles: true }));
-	input.dispatchEvent(new win.Event("blur", { bubbles: false }));
+
+	invalidateReactValueTracker(input, String(!checked), String(checked));
+
+	// Dispatch a composed `click` Event (rather than MouseEvent) so React's delegated click ->
+	// onChange handler runs with `input.checked === checked` without triggering native checkbox
+	// activation behavior that would flip `checked` back or emit duplicate non-composed events.
+	input.dispatchEvent(new win.Event("click", { bubbles: true, cancelable: true, composed: true }));
+	dispatchComposedInputEvent(input, win, null);
+	input.dispatchEvent(new win.Event("change", { bubbles: true, composed: true }));
+	dispatchComposedFocusEvent(input, win, "blur", false);
+	dispatchComposedFocusEvent(input, win, "focusout", true);
 }
 
 function hasActiveStylesheets(node: Element): boolean {

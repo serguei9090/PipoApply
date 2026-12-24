@@ -84,6 +84,77 @@ async function wireStaticComboboxes(page: import("@playwright/test").Page): Prom
 	});
 }
 
+async function wireWorkdayButtonComboboxes(page: import("@playwright/test").Page): Promise<void> {
+	await page.evaluate(() => {
+		const configs: ReadonlyArray<{
+			id: string;
+			resetToPlaceholder?: boolean;
+			keyboardOnly?: boolean;
+			options: ReadonlyArray<{ value: string; label: string }>;
+		}> = [
+			{
+				id: "addressSection_countryRegion",
+				keyboardOnly: true,
+				options: [
+					{ value: "CA", label: "California" },
+					{ value: "MA", label: "Massachusetts" },
+					{ value: "NY", label: "New York" },
+				],
+			},
+			{
+				id: "countryDropdown",
+				resetToPlaceholder: true,
+				options: [
+					{ value: "CA", label: "Canada" },
+					{ value: "US", label: "United States of America" },
+					{ value: "GB", label: "United Kingdom" },
+				],
+			},
+		];
+
+		for (const cfg of configs) {
+			const btn = document.getElementById(cfg.id);
+			if (!btn) continue;
+			if (cfg.resetToPlaceholder) {
+				btn.textContent = "Select One";
+			}
+			btn.setAttribute("aria-expanded", "false");
+			const lbId = `${cfg.id}-listbox`;
+
+			const openMenu = () => {
+				if (document.getElementById(lbId)) return;
+				btn.setAttribute("aria-expanded", "true");
+				btn.setAttribute("aria-controls", lbId);
+				const lb = document.createElement("div");
+				lb.id = lbId;
+				lb.setAttribute("role", "listbox");
+				for (const item of cfg.options) {
+					const opt = document.createElement("div");
+					opt.setAttribute("role", "option");
+					opt.setAttribute("data-value", item.value);
+					opt.textContent = item.label;
+					opt.addEventListener("click", () => {
+						btn.textContent = item.label;
+						btn.setAttribute("aria-expanded", "false");
+						lb.remove();
+					});
+					lb.appendChild(opt);
+				}
+				document.body.appendChild(lb);
+			};
+
+			if (!cfg.keyboardOnly) {
+				btn.addEventListener("click", openMenu);
+			}
+			btn.addEventListener("keydown", (evt) => {
+				if (evt.composed && (evt.key === "ArrowDown" || evt.key === "Enter" || evt.key === " ")) {
+					openMenu();
+				}
+			});
+		}
+	});
+}
+
 test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixtures", () => {
 	test("Dashboard Job Discovery: searchable CountrySelect, saved search, Send to Queue & Save", async () => {
 		const env = loadE2eEnv();
@@ -318,6 +389,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				const page = await context.newPage();
 				const guard = await attachNeverSubmitGuard(page);
 				await page.goto(`${server.baseUrl}/workday.html`, { waitUntil: "domcontentloaded" });
+				await wireWorkdayButtonComboboxes(page);
 
 				const result = await scanAndFillTab(context, extensionId, page, { extPage });
 				expect(result.fieldsDetected).toBeGreaterThan(0);
@@ -334,9 +406,11 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#email")).toHaveValue(seeded.personal.email);
 				await expect(page.locator("#phone-number")).toHaveValue(seeded.personal.phone);
 				await expect(page.locator("#addressSection_city")).toHaveValue(seeded.personal.city);
+				await expect(page.locator("#addressSection_countryRegion")).toHaveText("Massachusetts");
 				await expect(page.locator("#addressSection_postalCode")).toHaveValue(
 					seeded.personal.postalCode,
 				);
+				await expect(page.locator("#countryDropdown")).toHaveText("United States of America");
 
 				await captureE2eEvidence(page, "tier1-workday-fixture", {
 					suite: "tier1-workday-fixture",
@@ -435,6 +509,100 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 
 				await captureE2eEvidence(page, "tier1-workday-login-wall", {
 					suite: "tier1-workday-login-wall",
+					fieldsDetected: result.fieldsDetected,
+					filledCount: result.filledCount,
+					missingRequired: result.missingRequired,
+					fillRate: result.fillRate,
+					gateStatus: result.gateStatus,
+					blockedSubmits: guard.blockedRequests.length,
+				});
+
+				expect(await getSubmitAttempts(page)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				await page.close();
+			}
+
+			// 8. Framework sync (React/Vue controlled inputs, Shadow DOM, composite & portal async comboboxes)
+			{
+				const page = await context.newPage();
+				const guard = await attachNeverSubmitGuard(page);
+				await page.goto(`${server.baseUrl}/framework-sync.html`, { waitUntil: "domcontentloaded" });
+
+				const result = await scanAndFillTab(context, extensionId, page, { extPage });
+				expect(result.fieldsDetected).toBeGreaterThan(0);
+				expect(result.filledCount).toBeGreaterThan(0);
+				expect(result.gateStatus).toBe("ready");
+
+				// Verify ARIA 1.1 composite combobox was deduplicated (inner input not emitted separately)
+				const compositeFields = result.scan.summary.fields.filter(
+					(f) => f.id === "composite-country" || f.id === "composite-country-input",
+				);
+				expect(compositeFields).toHaveLength(1);
+				expect(compositeFields[0]?.kind).toBe("combobox");
+
+				// React controlled inputs persist after blur validation and clear errors
+				await expect(page.locator("#react-first-name")).toHaveValue(seeded.personal.firstName);
+				await expect(page.locator("#react-last-name")).toHaveValue(seeded.personal.lastName);
+				await expect(page.locator("#react-work-auth")).toHaveValue("Yes");
+				await expect(page.locator("#react-authorized-cb")).toBeChecked();
+				await expect(page.locator('input[name="react_sponsorship"][value="No"]')).toBeChecked();
+				await expect(page.locator("#react-first-name-err")).toBeHidden();
+				await expect(page.locator("#react-last-name-err")).toBeHidden();
+				await expect(page.locator("#react-work-auth-err")).toBeHidden();
+
+				// Vue controlled inputs persist after blur validation
+				await expect(page.locator("#vue-email")).toHaveValue(seeded.personal.email);
+				await expect(page.locator("#vue-linkedin")).toHaveValue(seeded.personal.linkedinUrl);
+				await expect(page.locator("#vue-email-err")).toBeHidden();
+
+				// Open Shadow DOM inputs filled and composed events crossed shadow boundary
+				await expect(page.locator("#shadow-contact-host >> #shadow-phone")).toHaveValue(
+					seeded.personal.phone,
+				);
+				await expect(page.locator("#shadow-contact-host >> #shadow-city")).toHaveValue(
+					seeded.personal.city,
+				);
+
+				// Composite ARIA 1.1 combobox and portal async combobox committed matched options
+				await expect(page.locator("#composite-country-input")).toHaveValue(
+					"United States of America",
+				);
+				await expect(page.locator("#portal-state-btn")).toHaveText("Massachusetts");
+
+				const frameworkState = await page.evaluate(
+					() =>
+						(
+							window as unknown as {
+								__frameworkSync: {
+									reactState: Record<string, unknown>;
+									vueState: Record<string, unknown>;
+									shadowComposedEvents: string[];
+									compositeState: Record<string, unknown>;
+									portalState: Record<string, unknown>;
+								};
+							}
+						).__frameworkSync,
+				);
+				expect(frameworkState.reactState).toEqual({
+					firstName: seeded.personal.firstName,
+					lastName: seeded.personal.lastName,
+					workAuth: "Yes",
+					authorizedCheckbox: true,
+					requiresSponsorship: "No",
+				});
+				expect(frameworkState.vueState).toEqual({
+					email: seeded.personal.email,
+					linkedin: seeded.personal.linkedinUrl,
+				});
+				expect(frameworkState.shadowComposedEvents).toContain("input");
+				expect(frameworkState.shadowComposedEvents).toContain("change");
+				expect(frameworkState.shadowComposedEvents).toContain("focusin");
+				expect(frameworkState.shadowComposedEvents).toContain("focusout");
+				expect(frameworkState.compositeState).toEqual({ country: "United States of America" });
+				expect(frameworkState.portalState).toEqual({ state: "Massachusetts" });
+
+				await captureE2eEvidence(page, "tier1-framework-sync-fixture", {
+					suite: "tier1-framework-sync-fixture",
 					fieldsDetected: result.fieldsDetected,
 					filledCount: result.filledCount,
 					missingRequired: result.missingRequired,

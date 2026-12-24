@@ -235,6 +235,92 @@ describe("domUtils.setNativeValue", () => {
 
 		expect(windowFocusCalls).toBe(0);
 	});
+
+	test("invalidates React _valueTracker before dispatch and emits composed focus, focusin, InputEvent, change, blur, focusout", () => {
+		const { window, document } = createDoc(`
+			<html><body>
+				<input id="react-txt" type="text" value="Initial" />
+			</body></html>
+		`);
+		const input = document.getElementById("react-txt") as HTMLInputElement;
+		let trackedValue = "Initial";
+		const trackerCalls: string[] = [];
+		(
+			input as unknown as {
+				_valueTracker: { getValue: () => string; setValue: (v: string) => void };
+			}
+		)._valueTracker = {
+			getValue: () => trackedValue,
+			setValue: (v: string) => {
+				trackerCalls.push(v);
+				trackedValue = v;
+			},
+		};
+
+		const events: Array<{
+			type: string;
+			bubbles: boolean;
+			composed: boolean;
+			isInputEvent: boolean;
+			trackerDiffersAtInput: boolean;
+		}> = [];
+		for (const type of ["focus", "focusin", "input", "change", "blur", "focusout"]) {
+			input.addEventListener(type, (evt) => {
+				events.push({
+					type: evt.type,
+					bubbles: evt.bubbles,
+					composed: evt.composed,
+					isInputEvent: typeof window.InputEvent === "function" && evt instanceof window.InputEvent,
+					trackerDiffersAtInput: trackedValue !== input.value,
+				});
+			});
+		}
+
+		setNativeValue(input, "Ada Lovelace");
+
+		expect(input.value).toBe("Ada Lovelace");
+		expect(trackerCalls).toEqual(["Initial"]);
+		expect(events.map((e) => ({ type: e.type, bubbles: e.bubbles, composed: e.composed }))).toEqual(
+			[
+				{ type: "focus", bubbles: false, composed: true },
+				{ type: "focusin", bubbles: true, composed: true },
+				{ type: "input", bubbles: true, composed: true },
+				{ type: "change", bubbles: true, composed: true },
+				{ type: "blur", bubbles: false, composed: true },
+				{ type: "focusout", bubbles: true, composed: true },
+			],
+		);
+		const inputEvt = events.find((e) => e.type === "input");
+		expect(inputEvt?.trackerDiffersAtInput).toBe(true);
+		if (typeof window.InputEvent === "function") {
+			expect(inputEvt?.isInputEvent).toBe(true);
+		}
+	});
+
+	test("falls back to composed Event when InputEvent constructor is unavailable", () => {
+		const { window, document } = createDoc(`
+			<html><body>
+				<input id="fallback-txt" type="text" value="" />
+			</body></html>
+		`);
+		const input = document.getElementById("fallback-txt") as HTMLInputElement;
+		const origInputEvent = (window as unknown as Record<string, unknown>).InputEvent;
+		(window as unknown as Record<string, unknown>).InputEvent = undefined;
+
+		let sawComposedInput = false;
+		input.addEventListener("input", (evt) => {
+			sawComposedInput = evt.bubbles && evt.composed;
+		});
+
+		try {
+			setNativeValue(input, "Fallback Value");
+		} finally {
+			(window as unknown as Record<string, unknown>).InputEvent = origInputEvent;
+		}
+
+		expect(input.value).toBe("Fallback Value");
+		expect(sawComposedInput).toBe(true);
+	});
 });
 
 describe("domUtils.setCheckboxValue", () => {
@@ -270,6 +356,126 @@ describe("domUtils.setCheckboxValue", () => {
 			{ type: "change", bubbles: true, checkedDuringEvent: false },
 			{ type: "blur", bubbles: false, checkedDuringEvent: false },
 		]);
+	});
+
+	test("invalidates React _valueTracker and dispatches composed click alongside focusin, input, change, and focusout", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<input id="react-cb" type="checkbox" />
+				<input id="react-radio" type="radio" name="auth" value="yes" />
+			</body></html>
+		`);
+		const cb = document.getElementById("react-cb") as HTMLInputElement;
+		let tracked = "false";
+		const trackerCalls: string[] = [];
+		(
+			cb as unknown as {
+				_valueTracker: { getValue: () => string; setValue: (v: string) => void };
+			}
+		)._valueTracker = {
+			getValue: () => tracked,
+			setValue: (v: string) => {
+				trackerCalls.push(v);
+				tracked = v;
+			},
+		};
+
+		const events: Array<{
+			type: string;
+			bubbles: boolean;
+			composed: boolean;
+			checkedDuringEvent: boolean;
+			trackerDiffers: boolean;
+		}> = [];
+		for (const type of ["focus", "focusin", "click", "input", "change", "blur", "focusout"]) {
+			cb.addEventListener(type, (evt) => {
+				events.push({
+					type: evt.type,
+					bubbles: evt.bubbles,
+					composed: evt.composed,
+					checkedDuringEvent: cb.checked,
+					trackerDiffers: tracked !== String(cb.checked),
+				});
+			});
+		}
+
+		setCheckboxValue(cb, true);
+
+		expect(cb.checked).toBe(true);
+		expect(trackerCalls).toEqual(["false"]);
+		expect(events).toEqual([
+			{
+				type: "focus",
+				bubbles: false,
+				composed: true,
+				checkedDuringEvent: false,
+				trackerDiffers: false,
+			},
+			{
+				type: "focusin",
+				bubbles: true,
+				composed: true,
+				checkedDuringEvent: false,
+				trackerDiffers: false,
+			},
+			{
+				type: "click",
+				bubbles: true,
+				composed: true,
+				checkedDuringEvent: true,
+				trackerDiffers: true,
+			},
+			{
+				type: "input",
+				bubbles: true,
+				composed: true,
+				checkedDuringEvent: true,
+				trackerDiffers: true,
+			},
+			{
+				type: "change",
+				bubbles: true,
+				composed: true,
+				checkedDuringEvent: true,
+				trackerDiffers: true,
+			},
+			{
+				type: "blur",
+				bubbles: false,
+				composed: true,
+				checkedDuringEvent: true,
+				trackerDiffers: true,
+			},
+			{
+				type: "focusout",
+				bubbles: true,
+				composed: true,
+				checkedDuringEvent: true,
+				trackerDiffers: true,
+			},
+		]);
+
+		// Also verify radio fallback emits composed click and invalidates _valueTracker
+		const radio = document.getElementById("react-radio") as HTMLInputElement;
+		let radioTracked = "false";
+		let radioClickReceived = false;
+		(
+			radio as unknown as {
+				_valueTracker: { getValue: () => string; setValue: (v: string) => void };
+			}
+		)._valueTracker = {
+			getValue: () => radioTracked,
+			setValue: (v: string) => {
+				radioTracked = v;
+			},
+		};
+		radio.addEventListener("click", (evt) => {
+			radioClickReceived = evt.composed && radio.checked && radioTracked === "false";
+		});
+
+		setCheckboxValue(radio, true);
+		expect(radio.checked).toBe(true);
+		expect(radioClickReceived).toBe(true);
 	});
 });
 

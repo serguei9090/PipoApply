@@ -32,7 +32,13 @@ export interface ComboboxFillResult {
 }
 
 const OPTION_SELECTOR = '[role="option"], .select__option, .ant-select-item-option';
+const SEARCH_INPUT_SELECTOR =
+	'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="image"])';
 const MAX_COMMIT_SETTLE_MS = 150;
+const LOADING_OPTION_RE =
+	/^(?:loading|searching|fetching|please\s+wait|type\s+to\s+search)(?:\s*(?:\.{1,3}|\u2026))?$/i;
+const NO_RESULTS_OPTION_RE =
+	/^no\s+(?:options|results|matches)(?:\s+found)?(?:\s*(?:\.{1,3}|\u2026))?$/i;
 
 function isOptionDisabled(opt: HTMLElement): boolean {
 	if (opt.getAttribute("aria-disabled")?.toLowerCase() === "true") return true;
@@ -43,6 +49,40 @@ function isOptionDisabled(opt: HTMLElement): boolean {
 		opt.classList.contains("select__option--is-disabled")
 	) {
 		return true;
+	}
+	return false;
+}
+
+function isLoadingOption(opt: HTMLElement): boolean {
+	if (opt.getAttribute("aria-busy")?.toLowerCase() === "true") return true;
+	if (opt.getAttribute("data-loading")?.toLowerCase() === "true") return true;
+	const text = opt.textContent?.trim() ?? "";
+	return LOADING_OPTION_RE.test(text);
+}
+
+function isPlaceholderOrLoadingOption(opt: HTMLElement): boolean {
+	if (isOptionDisabled(opt)) return true;
+	if (isLoadingOption(opt)) return true;
+	const text = opt.textContent?.trim() ?? "";
+	if (!text) {
+		const dataVal = opt.getAttribute("data-value")?.trim() || opt.getAttribute("value")?.trim();
+		return !dataVal;
+	}
+	return NO_RESULTS_OPTION_RE.test(text);
+}
+
+function isComboboxBusy(el: HTMLElement): boolean {
+	if (el.getAttribute("aria-busy")?.toLowerCase() === "true") return true;
+	const doc = el.ownerDocument;
+	const controlledIds = [
+		...(el.getAttribute("aria-controls")?.split(/\s+/) ?? []),
+		...(el.getAttribute("aria-owns")?.split(/\s+/) ?? []),
+	].filter(Boolean);
+	for (const id of controlledIds) {
+		const target = findElementByIdInRoot(el, id, doc);
+		if (target?.getAttribute("aria-busy")?.toLowerCase() === "true") {
+			return true;
+		}
 	}
 	return false;
 }
@@ -154,15 +194,56 @@ function queryComboboxOptions(
 	return [];
 }
 
+function querySelectableComboboxOptions(
+	el: HTMLElement,
+	preExistingOptions?: ReadonlySet<HTMLElement>,
+): HTMLElement[] {
+	return queryComboboxOptions(el, preExistingOptions).filter(
+		(opt) => !isPlaceholderOrLoadingOption(opt),
+	);
+}
+
+function sameOptionList(a: readonly HTMLElement[], b: ReadonlySet<HTMLElement>): boolean {
+	if (a.length !== b.size) return false;
+	for (const item of a) {
+		if (!b.has(item)) return false;
+	}
+	return true;
+}
+
+interface WaitForOptionsConfig {
+	preExistingOptions?: ReadonlySet<HTMLElement>;
+	preQueryOptions?: ReadonlySet<HTMLElement>;
+	waitForMutationSettle?: boolean;
+}
+
 function waitForOptions(
 	el: HTMLElement,
 	timeoutMs: number,
 	signal?: AbortSignal,
-	preExistingOptions?: ReadonlySet<HTMLElement>,
+	config?: WaitForOptionsConfig,
 ): Promise<HTMLElement[]> {
-	const immediate = queryComboboxOptions(el, preExistingOptions);
-	if (immediate.length > 0) {
+	const preExistingOptions = config?.preExistingOptions;
+	const preQueryOptions = config?.preQueryOptions;
+	const waitForMutationSettle = config?.waitForMutationSettle ?? false;
+
+	const hasLoadingState = (): boolean =>
+		isComboboxBusy(el) ||
+		queryComboboxOptions(el, preExistingOptions).some((opt) => isLoadingOption(opt));
+
+	const immediate = querySelectableComboboxOptions(el, preExistingOptions);
+	const unchangedFromPreQuery =
+		waitForMutationSettle &&
+		preQueryOptions !== undefined &&
+		preQueryOptions.size > 0 &&
+		sameOptionList(immediate, preQueryOptions);
+
+	if (immediate.length > 0 && !hasLoadingState() && !unchangedFromPreQuery) {
 		return Promise.resolve(immediate);
+	}
+
+	if (timeoutMs <= 0 || signal?.aborted) {
+		return Promise.resolve(hasLoadingState() ? [] : immediate);
 	}
 
 	const win = getWindow(el);
@@ -176,11 +257,22 @@ function waitForOptions(
 		}
 
 		let settled = false;
+		let settleTimer: ReturnType<typeof setTimeout> | null = null;
+		let sawMutation = false;
+
+		const clearSettleTimer = () => {
+			if (settleTimer !== null) {
+				clearTimeout(settleTimer);
+				settleTimer = null;
+			}
+		};
+
 		const finish = (opts: HTMLElement[]) => {
 			if (settled) return;
 			settled = true;
 			observer.disconnect();
 			clearTimeout(timer);
+			clearSettleTimer();
 			signal?.removeEventListener("abort", onAbort);
 			resolve(opts);
 		};
@@ -189,7 +281,12 @@ function waitForOptions(
 		signal?.addEventListener("abort", onAbort, { once: true });
 
 		const observer = new ObserverCtor(() => {
-			const opts = queryComboboxOptions(el, preExistingOptions);
+			sawMutation = true;
+			clearSettleTimer();
+			if (hasLoadingState()) {
+				return;
+			}
+			const opts = querySelectableComboboxOptions(el, preExistingOptions);
 			if (opts.length > 0) {
 				finish(opts);
 			}
@@ -199,6 +296,7 @@ function waitForOptions(
 			childList: true,
 			subtree: true,
 			attributes: true,
+			characterData: true,
 		});
 		const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : null;
 		if (rootNode && rootNode.nodeType === 11 && "host" in rootNode) {
@@ -206,24 +304,179 @@ function waitForOptions(
 				childList: true,
 				subtree: true,
 				attributes: true,
+				characterData: true,
 			});
 		}
 
+		if (unchangedFromPreQuery) {
+			const settleWindowMs = Math.min(40, Math.max(10, Math.floor(timeoutMs / 3)));
+			settleTimer = setTimeout(() => {
+				settleTimer = null;
+				if (!sawMutation && !hasLoadingState()) {
+					finish(querySelectableComboboxOptions(el, preExistingOptions));
+				}
+			}, settleWindowMs);
+		}
+
 		const timer = setTimeout(() => {
-			finish(queryComboboxOptions(el, preExistingOptions));
+			finish(hasLoadingState() ? [] : querySelectableComboboxOptions(el, preExistingOptions));
 		}, timeoutMs);
 	});
 }
 
 function setInputValueSilently(input: HTMLInputElement, value: string): void {
 	const win = getWindow(input);
+	const previousValue = input.value;
 	const descriptor = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value");
 	if (descriptor?.set) {
 		descriptor.set.call(input, value);
 	} else {
 		input.value = value;
 	}
-	input.dispatchEvent(new win.Event("input", { bubbles: true }));
+	const tracker = (
+		input as unknown as {
+			_valueTracker?: { setValue?: (next: string) => void };
+		}
+	)._valueTracker;
+	if (tracker && typeof tracker.setValue === "function") {
+		tracker.setValue(previousValue !== value ? previousValue : value === "" ? "\u200B" : "");
+	}
+	const InputEventCtor = win.InputEvent;
+	if (typeof InputEventCtor === "function") {
+		try {
+			input.dispatchEvent(
+				new InputEventCtor("input", {
+					bubbles: true,
+					composed: true,
+					data: value,
+					inputType: value === "" ? "deleteContentBackward" : "insertText",
+				}),
+			);
+			return;
+		} catch {
+			// Fall back to generic composed Event
+		}
+	}
+	input.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
+}
+
+function findPortalSearchInput(
+	el: HTMLElement,
+	preExistingInputs?: ReadonlySet<HTMLInputElement>,
+): HTMLInputElement | null {
+	if (el.tagName.toLowerCase() === "input") {
+		return el as HTMLInputElement;
+	}
+	const inner = el.querySelector<HTMLInputElement>(SEARCH_INPUT_SELECTOR);
+	if (inner && isElementVisible(inner)) {
+		return inner;
+	}
+
+	const doc = el.ownerDocument;
+	const controlledIds = [
+		...(el.getAttribute("aria-controls")?.split(/\s+/) ?? []),
+		...(el.getAttribute("aria-owns")?.split(/\s+/) ?? []),
+	].filter(Boolean);
+	for (const id of controlledIds) {
+		const target = findElementByIdInRoot(el, id, doc);
+		if (!target) continue;
+		const inTarget = target.querySelector<HTMLInputElement>(SEARCH_INPUT_SELECTOR);
+		if (inTarget && isElementVisible(inTarget)) {
+			return inTarget;
+		}
+		const parent = target.parentElement;
+		if (parent && parent !== doc.body && parent !== doc.documentElement) {
+			const siblingInput = parent.querySelector<HTMLInputElement>(SEARCH_INPUT_SELECTOR);
+			if (siblingInput && siblingInput !== el && isElementVisible(siblingInput)) {
+				return siblingInput;
+			}
+		}
+	}
+
+	if (preExistingInputs) {
+		const newlyVisible = queryDeepSelectorAll<HTMLInputElement>(doc, SEARCH_INPUT_SELECTOR).find(
+			(inp) => isElementVisible(inp) && !preExistingInputs.has(inp),
+		);
+		if (newlyVisible) {
+			return newlyVisible;
+		}
+	}
+
+	return null;
+}
+
+function waitForPortalInputOrOptions(
+	el: HTMLElement,
+	timeoutMs: number,
+	signal: AbortSignal | undefined,
+	preExistingOptions: ReadonlySet<HTMLElement>,
+	preExistingInputs: ReadonlySet<HTMLInputElement>,
+): Promise<{ inputEl: HTMLInputElement | null; options: HTMLElement[] }> {
+	const immediateInput = findPortalSearchInput(el, preExistingInputs);
+	const immediateOptions = querySelectableComboboxOptions(el, preExistingOptions);
+	if (immediateInput || immediateOptions.length > 0 || timeoutMs <= 0 || signal?.aborted) {
+		return Promise.resolve({ inputEl: immediateInput, options: immediateOptions });
+	}
+
+	const win = getWindow(el);
+	const ObserverCtor = win.MutationObserver ?? MutationObserver;
+	const doc = el.ownerDocument;
+
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (result: { inputEl: HTMLInputElement | null; options: HTMLElement[] }) => {
+			if (settled) return;
+			settled = true;
+			observer.disconnect();
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
+			resolve(result);
+		};
+
+		const onAbort = () => finish({ inputEl: null, options: [] });
+		signal?.addEventListener("abort", onAbort, { once: true });
+
+		const check = () => {
+			const inputEl = findPortalSearchInput(el, preExistingInputs);
+			if (inputEl) {
+				finish({ inputEl, options: querySelectableComboboxOptions(el, preExistingOptions) });
+				return;
+			}
+			if (
+				!isComboboxBusy(el) &&
+				!queryComboboxOptions(el, preExistingOptions).some((opt) => isLoadingOption(opt))
+			) {
+				const opts = querySelectableComboboxOptions(el, preExistingOptions);
+				if (opts.length > 0) {
+					finish({ inputEl: null, options: opts });
+				}
+			}
+		};
+
+		const observer = new ObserverCtor(check);
+		observer.observe(doc.body ?? doc.documentElement, {
+			childList: true,
+			subtree: true,
+			attributes: true,
+			characterData: true,
+		});
+		const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : null;
+		if (rootNode && rootNode.nodeType === 11 && "host" in rootNode) {
+			observer.observe(rootNode, {
+				childList: true,
+				subtree: true,
+				attributes: true,
+				characterData: true,
+			});
+		}
+
+		const timer = setTimeout(() => {
+			finish({
+				inputEl: findPortalSearchInput(el, preExistingInputs),
+				options: querySelectableComboboxOptions(el, preExistingOptions),
+			});
+		}, timeoutMs);
+	});
 }
 
 function collectExpandedTargets(element: HTMLElement): HTMLElement[] {
@@ -332,9 +585,9 @@ function withInputMutationTracker(inputEl: HTMLInputElement | null, fn: () => vo
 function dispatchFocusOut(target: HTMLElement, win: Window & typeof globalThis): void {
 	const FocusEventCtor = win.FocusEvent ?? FocusEvent;
 	if (typeof FocusEventCtor === "function") {
-		target.dispatchEvent(new FocusEventCtor("focusout", { bubbles: true }));
+		target.dispatchEvent(new FocusEventCtor("focusout", { bubbles: true, composed: true }));
 	} else {
-		target.dispatchEvent(new win.Event("focusout", { bubbles: true }));
+		target.dispatchEvent(new win.Event("focusout", { bubbles: true, composed: true }));
 	}
 }
 
@@ -367,12 +620,16 @@ function isSelectionCommitted(params: {
 	if (!persistedValue) return false;
 
 	const normBest = normalizeLabel(bestText);
+	const bestDataValue =
+		bestOpt.getAttribute("data-value")?.trim() || bestOpt.getAttribute("value")?.trim() || "";
+	const normBestDataValue = bestDataValue ? normalizeLabel(bestDataValue) : "";
 	const matchesBest = (value: string): boolean => {
 		if (hasTextPolarityConflict(targetValue, value)) return false;
 		if (hasTextPolarityConflict(bestText, value)) return false;
 		const normVal = normalizeLabel(value);
 		return (
 			normVal === normBest ||
+			(normBestDataValue.length > 0 && normVal === normBestDataValue) ||
 			scoreOptionMatch(bestText, value, { isLocationContext }) >= DEFAULT_OPTION_MATCH_THRESHOLD
 		);
 	};
@@ -614,27 +871,106 @@ export async function fillCombobox(
 	}
 
 	const win = getWindow(element);
+	const deadline = Date.now() + timeoutMs;
+	const remainingBudget = (): number => Math.max(0, deadline - Date.now());
+
 	const preExistingOptions = new Set(
 		queryDeepSelectorAll<HTMLElement>(element.ownerDocument, OPTION_SELECTOR).filter((opt) =>
 			isElementVisible(opt),
 		),
 	);
-	const findInputEl = (): HTMLInputElement | null =>
-		element.tagName.toLowerCase() === "input"
-			? (element as HTMLInputElement)
-			: element.querySelector<HTMLInputElement>("input");
-	const preOpenInputEl = findInputEl();
+	const preExistingInputs = new Set(
+		queryDeepSelectorAll<HTMLInputElement>(element.ownerDocument, SEARCH_INPUT_SELECTOR).filter(
+			(inp) => isElementVisible(inp),
+		),
+	);
+	const preOpenInputEl = findPortalSearchInput(element);
 	const preOpenInputValue = preOpenInputEl ? preOpenInputEl.value : null;
+
+	const isMenuOpen = (): boolean =>
+		element.getAttribute("aria-expanded")?.toLowerCase() === "true" ||
+		queryComboboxOptions(element, preExistingOptions).length > 0 ||
+		findPortalSearchInput(element, preExistingInputs) !== preOpenInputEl;
 
 	// 1. Open/activate the combobox without stealing OS window focus
 	const control = element.closest<HTMLElement>(".select__control, .ant-select-selector") ?? element;
-	control.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-	control.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true }));
-	control.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
-	element.dispatchEvent(new win.Event("focus", { bubbles: false }));
+	control.dispatchEvent(
+		new win.MouseEvent("mousedown", { bubbles: true, cancelable: true, composed: true }),
+	);
+	control.dispatchEvent(
+		new win.MouseEvent("mouseup", { bubbles: true, cancelable: true, composed: true }),
+	);
+	control.dispatchEvent(
+		new win.MouseEvent("click", { bubbles: true, cancelable: true, composed: true }),
+	);
+	element.dispatchEvent(new win.Event("focus", { bubbles: false, composed: true }));
 
-	// 2. Type query if it's an input element
-	const inputEl = findInputEl();
+	// Support keyboard triggers for button[role="combobox"] / button[aria-haspopup="listbox"] controls
+	// when mouse click did not open the menu.
+	if (element.tagName.toLowerCase() === "button" && !isMenuOpen()) {
+		const openTriggers: ReadonlyArray<{ key: string; code: string }> = [
+			{ key: "ArrowDown", code: "ArrowDown" },
+			{ key: "Enter", code: "Enter" },
+			{ key: " ", code: "Space" },
+		];
+		for (const trigger of openTriggers) {
+			element.dispatchEvent(
+				new win.KeyboardEvent("keydown", {
+					key: trigger.key,
+					code: trigger.code,
+					bubbles: true,
+					cancelable: true,
+					composed: true,
+				}),
+			);
+			element.dispatchEvent(
+				new win.KeyboardEvent("keyup", {
+					key: trigger.key,
+					code: trigger.code,
+					bubbles: true,
+					cancelable: true,
+					composed: true,
+				}),
+			);
+			if (isMenuOpen()) {
+				break;
+			}
+		}
+	}
+
+	// 2. Locate inline or portal-mounted search input after opening
+	let inputEl = findPortalSearchInput(element, preExistingInputs);
+	let prefetchedOptions: HTMLElement[] | null = null;
+	if (!inputEl && element.tagName.toLowerCase() !== "input") {
+		const immediateOpts = querySelectableComboboxOptions(element, preExistingOptions);
+		if (immediateOpts.length === 0) {
+			const portalResult = await waitForPortalInputOrOptions(
+				element,
+				remainingBudget(),
+				signal,
+				preExistingOptions,
+				preExistingInputs,
+			);
+			if (signal?.aborted) {
+				element.dispatchEvent(
+					new win.KeyboardEvent("keydown", {
+						key: "Escape",
+						code: "Escape",
+						bubbles: true,
+						composed: true,
+					}),
+				);
+				element.dispatchEvent(new win.Event("blur", { bubbles: false, composed: true }));
+				dispatchFocusOut(element, win);
+				return { status: "cancelled", matchedText: null, confidence: 0 };
+			}
+			inputEl = portalResult.inputEl;
+			if (!inputEl) {
+				prefetchedOptions = portalResult.options;
+			}
+		}
+	}
+
 	const previousInputValue = inputEl
 		? preOpenInputEl === inputEl && preOpenInputValue !== null
 			? preOpenInputValue
@@ -647,48 +983,93 @@ export async function fillCombobox(
 		}
 		const closeTarget = inputEl ?? element;
 		closeTarget.dispatchEvent(
-			new win.KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }),
+			new win.KeyboardEvent("keydown", {
+				key: "Escape",
+				code: "Escape",
+				bubbles: true,
+				composed: true,
+			}),
 		);
-		closeTarget.dispatchEvent(new win.Event("blur", { bubbles: false }));
+		closeTarget.dispatchEvent(new win.Event("blur", { bubbles: false, composed: true }));
 		dispatchFocusOut(closeTarget, win);
 	};
 
+	const canRetryUnfiltered = inputEl !== null && targetValue.trim().length > 0;
+	let preQueryOptions: ReadonlySet<HTMLElement> | undefined;
 	if (inputEl) {
+		preQueryOptions = new Set(querySelectableComboboxOptions(element, preExistingOptions));
 		setInputValueSilently(inputEl, targetValue);
 	}
 
+	const evaluateOptions = (rawOptions: HTMLElement[]) => {
+		const eligible = rawOptions.filter(
+			(opt) => isElementVisible(opt) && !isPlaceholderOrLoadingOption(opt),
+		);
+		const candidates = eligible.map((opt) => ({
+			item: opt,
+			label: opt.textContent?.trim() ?? "",
+			value:
+				opt.getAttribute("data-value")?.trim() || opt.getAttribute("value")?.trim() || undefined,
+		}));
+		const match = selectBestOptionMatch(targetValue, candidates, {
+			minConfidence,
+			preferFirstMatch,
+			isLocationContext,
+		});
+		return { eligible, candidates, match };
+	};
+
 	// 3. Wait for [role="option"] / .select__option via MutationObserver
-	const optionEls = await waitForOptions(element, timeoutMs, signal, preExistingOptions);
+	const firstPassBudget = canRetryUnfiltered
+		? Math.min(remainingBudget(), Math.max(1, Math.floor(timeoutMs * 0.6)))
+		: remainingBudget();
+	let optionEls =
+		prefetchedOptions ??
+		(await waitForOptions(element, firstPassBudget, signal, {
+			preExistingOptions,
+			preQueryOptions,
+			waitForMutationSettle: inputEl !== null,
+		}));
 
 	if (signal?.aborted) {
 		cleanupFailedCombobox();
 		return { status: "cancelled", matchedText: null, confidence: 0 };
 	}
 
-	if (optionEls.length === 0) {
-		cleanupFailedCombobox();
-		return { status: "needs_manual", matchedText: null, confidence: 0 };
+	// 4. Filter out hidden, disabled, or placeholder/loading options and fuzzy-match
+	let evaluated = evaluateOptions(optionEls);
+
+	// If typed filtering yielded no confident match, clear the query and retry against unfiltered options
+	// within the remaining timeoutMs and AbortSignal budget.
+	if (
+		canRetryUnfiltered &&
+		inputEl &&
+		(!evaluated.match || evaluated.match.score < minConfidence) &&
+		!signal?.aborted &&
+		remainingBudget() > 0
+	) {
+		const preClearOptions = new Set(querySelectableComboboxOptions(element, preExistingOptions));
+		setInputValueSilently(inputEl, "");
+		optionEls = await waitForOptions(element, remainingBudget(), signal, {
+			preExistingOptions,
+			preQueryOptions: preClearOptions,
+			waitForMutationSettle: true,
+		});
+		if (signal?.aborted) {
+			cleanupFailedCombobox();
+			return { status: "cancelled", matchedText: null, confidence: 0 };
+		}
+		evaluated = evaluateOptions(optionEls);
 	}
 
-	// 4. Filter out hidden or disabled options before fuzzy-matching
-	const eligibleOptions = optionEls.filter(
-		(opt) => isElementVisible(opt) && !isOptionDisabled(opt),
-	);
+	const eligibleOptions = evaluated.eligible;
 	if (eligibleOptions.length === 0) {
 		cleanupFailedCombobox();
 		return { status: "needs_manual", matchedText: null, confidence: 0 };
 	}
 
-	const optionCandidates = eligibleOptions.map((opt) => ({
-		item: opt,
-		label: opt.textContent?.trim() ?? "",
-	}));
-
-	const selectedMatch = selectBestOptionMatch(targetValue, optionCandidates, {
-		minConfidence,
-		preferFirstMatch,
-		isLocationContext,
-	});
+	const optionCandidates = evaluated.candidates;
+	const selectedMatch = evaluated.match;
 
 	let bestOpt: HTMLElement | null = selectedMatch?.item ?? null;
 	let bestText = selectedMatch?.matchedText ?? "";
@@ -740,9 +1121,15 @@ export async function fillCombobox(
 		);
 
 	let inputMutatedDuringSelect = withInputMutationTracker(inputEl, () => {
-		bestOpt.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-		bestOpt.dispatchEvent(new win.MouseEvent("mouseup", { bubbles: true, cancelable: true }));
-		bestOpt.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
+		bestOpt.dispatchEvent(
+			new win.MouseEvent("mousedown", { bubbles: true, cancelable: true, composed: true }),
+		);
+		bestOpt.dispatchEvent(
+			new win.MouseEvent("mouseup", { bubbles: true, cancelable: true, composed: true }),
+		);
+		bestOpt.dispatchEvent(
+			new win.MouseEvent("click", { bubbles: true, cancelable: true, composed: true }),
+		);
 	});
 
 	const clickSettlement = await waitForCommitSettlement({
@@ -771,7 +1158,12 @@ export async function fillCombobox(
 		const enterTarget = inputEl ?? element;
 		const enterMutated = withInputMutationTracker(inputEl, () => {
 			enterTarget.dispatchEvent(
-				new win.KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }),
+				new win.KeyboardEvent("keydown", {
+					key: "Enter",
+					code: "Enter",
+					bubbles: true,
+					composed: true,
+				}),
 			);
 		});
 		inputMutatedDuringSelect = inputMutatedDuringSelect || enterMutated;
@@ -799,8 +1191,8 @@ export async function fillCombobox(
 	}
 
 	if (inputEl) {
-		inputEl.dispatchEvent(new win.Event("change", { bubbles: true }));
-		inputEl.dispatchEvent(new win.Event("blur", { bubbles: false }));
+		inputEl.dispatchEvent(new win.Event("change", { bubbles: true, composed: true }));
+		inputEl.dispatchEvent(new win.Event("blur", { bubbles: false, composed: true }));
 		dispatchFocusOut(inputEl, win);
 		persistedValue = readComboboxValue(element);
 		committed = isSelectionCommitted({
