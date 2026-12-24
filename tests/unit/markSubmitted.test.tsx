@@ -472,6 +472,59 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		expect(alertToast?.textContent).toContain("No matching application entry found.");
 	});
 
+	it("guards Mark Submitted with a pending state, prevents duplicate clicks, and resets after settlement", async () => {
+		let resolveRequest!: (value: unknown) => void;
+		let logCalls = 0;
+		customSendMessage = (message) => {
+			if (message.type === "LOG_APPLICATION") {
+				logCalls += 1;
+				return new Promise((resolve) => {
+					resolveRequest = resolve;
+				});
+			}
+			return dispatchToBackground(message);
+		};
+
+		await mountSidePanel();
+
+		const button = findButtonByText(container, "Mark Submitted");
+		expect(button.disabled).toBe(false);
+
+		// Rapid double click while request is in flight should only send one message
+		await act(async () => {
+			button.click();
+			button.click();
+		});
+
+		const markingBtn = findButtonByText(container, "Marking...");
+		expect(markingBtn.disabled).toBe(true);
+		expect(logCalls).toBe(1);
+
+		// Attempt another click while disabled/pending
+		await act(async () => {
+			markingBtn.click();
+		});
+		expect(logCalls).toBe(1);
+
+		// Rejecting/failing resets pending state and re-enables Mark Submitted
+		resolveRequest({ ok: false, error: "Temporary failure." });
+		await flushMicrotasks();
+
+		const retryBtn = findButtonByText(container, "Mark Submitted");
+		expect(retryBtn.disabled).toBe(false);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain("Temporary failure.");
+
+		// Succeeding on retry updates status and disables button as Submitted
+		customSendMessage = null;
+		await act(async () => {
+			retryBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Submitted");
+		expect(findButtonByText(container, "Mark Submitted").disabled).toBe(true);
+	});
+
 	it("disables Mark Submitted on unsupported URLs like chrome://extensions", async () => {
 		activeTabUrl = "chrome://extensions";
 		activeScanSummary = null;

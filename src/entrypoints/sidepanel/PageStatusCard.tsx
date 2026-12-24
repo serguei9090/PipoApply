@@ -103,44 +103,45 @@ export function PageStatusCard({
 	const displayUrl = formatDisplayUrl(tabUrl);
 	const isRequestingPermission = permissionState === "requesting";
 
-	const headerControls = (
-		<div className="flex shrink-0 items-center gap-1">
-			<Button
-				variant={isJobTracked ? "secondary" : "ghost"}
-				size="xs"
-				disabled={savingJob || !canSaveJob}
-				leftIcon={
-					isJobBookmarked ? (
-						<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
-					) : isJobTracked ? (
-						<CircleCheck className="h-3.5 w-3.5" />
-					) : (
-						<Bookmark className="h-3.5 w-3.5" />
-					)
-				}
-				onClick={onSaveJob}
-				title={
-					isJobBookmarked
-						? "Update this saved job in Application History"
-						: isJobTracked
-							? "Update application details in Application History"
-							: "Save this job to Application History"
-				}
-				className="whitespace-nowrap"
-			>
-				{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
-			</Button>
-			<Button
-				variant="ghost"
-				size="xs"
-				aria-label="Rescan page"
-				title="Rescan page"
-				disabled={scanning}
-				onClick={onRescan}
-			>
-				<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-			</Button>
-		</div>
+	const saveJobButton = (
+		<Button
+			variant={isJobTracked ? "secondary" : "ghost"}
+			size="xs"
+			disabled={savingJob || !canSaveJob}
+			leftIcon={
+				isJobBookmarked ? (
+					<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
+				) : isJobTracked ? (
+					<CircleCheck className="h-3.5 w-3.5" />
+				) : (
+					<Bookmark className="h-3.5 w-3.5" />
+				)
+			}
+			onClick={onSaveJob}
+			title={
+				isJobBookmarked
+					? "Update this saved job in Application History"
+					: isJobTracked
+						? "Update application details in Application History"
+						: "Save this job to Application History"
+			}
+			className="whitespace-nowrap"
+		>
+			{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
+		</Button>
+	);
+
+	const rescanButton = (
+		<Button
+			variant="ghost"
+			size="xs"
+			aria-label="Rescan page"
+			title="Rescan page"
+			disabled={scanning}
+			onClick={onRescan}
+		>
+			<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
+		</Button>
 	);
 
 	if (eligibility === "ready" && scan) {
@@ -151,10 +152,13 @@ export function PageStatusCard({
 						<div className="flex min-w-0 items-center gap-1.5">
 							<Badge variant="primary">{getAtsPlatformLabel(scan.atsPlatform)}</Badge>
 							<span className="text-xs text-ink-muted whitespace-nowrap">
-								{scan.fieldCount} fields
+								{scan.fieldCount} {scan.fieldCount === 1 ? "field" : "fields"}
 							</span>
 						</div>
-						{headerControls}
+						<div className="flex shrink-0 items-center gap-1">
+							{saveJobButton}
+							{rescanButton}
+						</div>
 					</div>
 
 					<div className="min-w-0">
@@ -176,9 +180,8 @@ export function PageStatusCard({
 				<div className="space-y-2.5">
 					<div className="flex items-center justify-between gap-2">
 						<Badge variant="neutral" icon={<AlertCircle className="h-3 w-3" />}>
-							Unsupported Page
+							Unavailable
 						</Badge>
-						{headerControls}
 					</div>
 
 					<div className="min-w-0 space-y-0.5">
@@ -215,9 +218,8 @@ export function PageStatusCard({
 				<div className="space-y-2.5">
 					<div className="flex items-center justify-between gap-2">
 						<Badge variant="warning" icon={<ShieldAlert className="h-3 w-3" />}>
-							HTTPS Required
+							Insecure HTTP
 						</Badge>
-						{headerControls}
 					</div>
 
 					<div className="min-w-0 space-y-0.5">
@@ -256,7 +258,7 @@ export function PageStatusCard({
 						<Badge variant="warning" icon={<AlertTriangle className="h-3 w-3" />}>
 							Permission Needed
 						</Badge>
-						{headerControls}
+						<div className="flex shrink-0 items-center gap-1">{saveJobButton}</div>
 					</div>
 
 					<div className="min-w-0 space-y-0.5">
@@ -325,9 +327,9 @@ export function PageStatusCard({
 			<div className="space-y-2.5">
 				<div className="flex items-center justify-between gap-2">
 					<Badge variant="neutral" icon={<FileSearch className="h-3 w-3" />}>
-						No Fields Found
+						0 Fields
 					</Badge>
-					{headerControls}
+					<div className="flex shrink-0 items-center gap-1">{saveJobButton}</div>
 				</div>
 
 				<div className="min-w-0 space-y-0.5">

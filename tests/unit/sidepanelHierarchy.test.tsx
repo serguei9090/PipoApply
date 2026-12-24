@@ -446,7 +446,7 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		const themeBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Theme: dark"]');
 		expect(themeBtn?.getAttribute("title")).toBe("Theme: dark");
 
-		// Save Job stays disabled on non-HTTP(S) URLs
+		// Save Job and Rescan page are omitted on non-HTTP(S) URLs
 		await act(async () => {
 			root?.unmount();
 		});
@@ -471,10 +471,10 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		});
 		await flushMicrotasks();
 
-		const disabledSaveButtons = Array.from(container.querySelectorAll("button")).filter(
+		const unsupportedSaveButtons = Array.from(container.querySelectorAll("button")).filter(
 			(b) => b.textContent?.trim() === "Save Job",
 		);
-		expect(disabledSaveButtons).toHaveLength(1);
-		expect(disabledSaveButtons[0]?.disabled).toBe(true);
+		expect(unsupportedSaveButtons).toHaveLength(0);
+		expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
 	});
 });

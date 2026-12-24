@@ -205,6 +205,19 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 			authorizedInUS: true,
 			requiresSponsorship: false,
 		},
+		activeVariantId: "var-primary",
+		variants: [
+			{
+				id: "var-primary",
+				name: "Primary Resume",
+				fileName: "ada-resume.pdf",
+				blobKey: "blob-primary",
+				mimeType: "application/pdf",
+				sizeBytes: 2048,
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		],
 	});
 
 	beforeEach(async () => {
@@ -318,12 +331,15 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 			await flushMicrotasks();
 
 			expect(scanCalls).toBe(0);
-			expect(container.querySelector('[data-page-eligibility="unsupported_url"]')).not.toBeNull();
-			expect(container.textContent).toContain("Unsupported Page");
+			const card = container.querySelector('[data-page-eligibility="unsupported_url"]');
+			expect(card).not.toBeNull();
+			expect(card?.textContent).toContain("Unavailable");
+			expect(card?.querySelector("h2")?.textContent?.trim()).toBe("Unsupported Page");
 			expect(container.textContent).not.toContain("Job Application Page");
 			expect(findButton("Fill Page")?.disabled).toBe(true);
 			expect(container.textContent).toContain("Autofill is unavailable on this browser page.");
-			expect(findButton("Save Job")?.disabled).toBe(true);
+			expect(findButton("Save Job")).toBeUndefined();
+			expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
 			expect(findButton("Mark Submitted")?.disabled).toBe(true);
 
 			const openProfileBtn = findButton("Open Profile");
@@ -370,11 +386,15 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 
 		expect(scanCalls).toBe(0);
 		expect(permissionChecks).toBe(0);
-		expect(container.querySelector('[data-page-eligibility="https_required"]')).not.toBeNull();
-		expect(container.textContent).toContain("HTTPS Required");
+		const card = container.querySelector('[data-page-eligibility="https_required"]');
+		expect(card).not.toBeNull();
+		expect(card?.textContent).toContain("Insecure HTTP");
+		expect(card?.querySelector("h2")?.textContent?.trim()).toBe("HTTPS Required");
 		expect(container.textContent).toContain("secure HTTPS connection");
 		expect(container.textContent).not.toContain("Job Application Page");
 		expect(container.textContent).not.toContain("No Fields Found");
+		expect(findButton("Save Job")).toBeUndefined();
+		expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
 		expect(findButton("Fill Page")?.disabled).toBe(true);
 		expect(container.textContent).toContain("Switch to an HTTPS page to enable Fill Page.");
 		expect(findButton("Open Profile")).toBeDefined();
@@ -432,9 +452,12 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		});
 		await flushMicrotasks();
 
-		expect(container.querySelector('[data-page-eligibility="needs_permission"]')).not.toBeNull();
-		expect(container.textContent).toContain("Permission Needed");
-		expect(container.textContent).toContain("Site Access Required");
+		const permCard = container.querySelector('[data-page-eligibility="needs_permission"]');
+		expect(permCard).not.toBeNull();
+		expect(permCard?.textContent).toContain("Permission Needed");
+		expect(permCard?.querySelector("h2")?.textContent?.trim()).toBe("Site Access Required");
+		expect(findButton("Save Job")).toBeDefined();
+		expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
 		expect(findButton("Fill Page")?.disabled).toBe(true);
 		expect(container.textContent).toContain("Allow this site to enable Fill Page.");
 
@@ -483,6 +506,8 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		expect(container.querySelector('[data-page-eligibility="ready"]')).not.toBeNull();
 		expect(container.textContent).toContain("Frontend Engineer");
 		expect(container.textContent).toContain("5 fields");
+		expect(findButton("Save Job")).toBeDefined();
+		expect(container.querySelector('button[aria-label="Rescan page"]')).not.toBeNull();
 		expect(findButton("Fill Page")?.disabled).toBe(false);
 	});
 
@@ -521,8 +546,12 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		await flushMicrotasks();
 
 		expect(scanCalls).toBe(1);
-		expect(container.querySelector('[data-page-eligibility="no_fields"]')).not.toBeNull();
-		expect(container.textContent).toContain("No Fields Found");
+		const noFieldsCard = container.querySelector('[data-page-eligibility="no_fields"]');
+		expect(noFieldsCard).not.toBeNull();
+		expect(noFieldsCard?.textContent).toContain("0 Fields");
+		expect(noFieldsCard?.querySelector("h2")?.textContent?.trim()).toBe("No Fields Found");
+		expect(findButton("Save Job")).toBeDefined();
+		expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
 		expect(findButton("Fill Page")?.disabled).toBe(true);
 		expect(container.textContent).toContain("No fillable fields detected on this page.");
 		expect(findButton("Open Profile")).toBeDefined();
@@ -540,7 +569,129 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		expect(container.querySelector('[data-page-eligibility="ready"]')).not.toBeNull();
 		expect(container.textContent).toContain("Greenhouse");
 		expect(container.textContent).toContain("7 fields");
+		expect(findButton("Save Job")).toBeDefined();
+		expect(container.querySelector('button[aria-label="Rescan page"]')).not.toBeNull();
 		expect(findButton("Fill Page")?.disabled).toBe(false);
 		expect(findButton("Open Profile")).toBeUndefined();
+	});
+
+	it("singularizes '1 field' in the ready status card and scopes Swap on Page to resume-only attachment", async () => {
+		const activeUrl = "https://boards.greenhouse.io/acme/jobs/123";
+		const sentMessages: Array<Record<string, unknown>> = [];
+		let attachDeferred = createDeferred<Record<string, unknown>>();
+		let resumeResponse: Record<string, unknown> = {
+			type: "RESUME_FILE_RESPONSE",
+			found: true,
+			fileName: "ada-resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: ["JVBERi0xLjQK"],
+		};
+
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 35, url: activeUrl }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: { onChanged: { addListener: () => {}, removeListener: () => {} } },
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (msg: Record<string, unknown>) => {
+					sentMessages.push(msg);
+					if (msg.type === "SCAN_FRAME") {
+						return {
+							type: "SCAN_RESULT",
+							tabId: 35,
+							summary: makeScan({ fieldCount: 1, hasFileInput: true }),
+						};
+					}
+					if (msg.type === "GET_RESUME_FILE") {
+						return resumeResponse;
+					}
+					if (msg.type === "ATTACH_GENERATED_FILE") {
+						return attachDeferred.promise;
+					}
+					return undefined;
+				},
+			},
+		};
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const readyCard = container.querySelector('[data-page-eligibility="ready"]');
+		expect(readyCard).not.toBeNull();
+		expect(readyCard?.textContent).toContain("1 field");
+		expect(readyCard?.textContent).not.toContain("1 fields");
+
+		// 1. Click Swap on Page -> pending "Swapping..." state, GET_RESUME_FILE + ATTACH_GENERATED_FILE (no FILL_FRAME)
+		const swapBtn = findButton("Swap on Page");
+		expect(swapBtn).toBeDefined();
+		expect(swapBtn?.disabled).toBe(false);
+
+		await act(async () => {
+			swapBtn?.click();
+		});
+		await flushMicrotasks(1);
+
+		const swappingBtn = findButton("Swapping...");
+		expect(swappingBtn?.disabled).toBe(true);
+		expect(sentMessages.some((m) => m.type === "FILL_FRAME")).toBe(false);
+		expect(sentMessages.find((m) => m.type === "GET_RESUME_FILE")).toEqual({
+			type: "GET_RESUME_FILE",
+			variantId: "var-primary",
+			kind: "resume",
+		});
+		expect(sentMessages.find((m) => m.type === "ATTACH_GENERATED_FILE")).toEqual({
+			type: "ATTACH_GENERATED_FILE",
+			tabId: 35,
+			frameId: 0,
+			targetKind: "resume",
+			fileName: "ada-resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: ["JVBERi0xLjQK"],
+		});
+
+		attachDeferred.resolve({ ok: true, status: "attached", fileName: "ada-resume.pdf" });
+		await flushMicrotasks();
+		expect(findButton("Swap on Page")?.disabled).toBe(false);
+		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			"Attached ada-resume.pdf to the resume field.",
+		);
+
+		// 2. already_same response shows info toast and resets pending state
+		attachDeferred = createDeferred<Record<string, unknown>>();
+		await act(async () => {
+			findButton("Swap on Page")?.click();
+		});
+		await flushMicrotasks(1);
+		attachDeferred.resolve({ ok: true, status: "already_same", fileName: "ada-resume.pdf" });
+		await flushMicrotasks();
+		expect(findButton("Swap on Page")?.disabled).toBe(false);
+		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			"ada-resume.pdf is already attached to the resume field.",
+		);
+
+		// 3. Missing resume blob shows danger toast and resets pending state
+		resumeResponse = {
+			type: "RESUME_FILE_RESPONSE",
+			found: false,
+			fileName: "ada-resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [],
+			error: "Resume PDF blob not found in local vault.",
+		};
+		await act(async () => {
+			findButton("Swap on Page")?.click();
+		});
+		await flushMicrotasks();
+		expect(findButton("Swap on Page")?.disabled).toBe(false);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Resume PDF blob not found in local vault.",
+		);
+		expect(sentMessages.some((m) => m.type === "FILL_FRAME")).toBe(false);
 	});
 });
