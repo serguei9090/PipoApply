@@ -433,6 +433,142 @@ describe("AllowedSitesView & QuickCopyProfileTab UI", () => {
 		expect(alert2?.textContent ?? "").toContain("Permission API unavailable");
 	});
 
+	it("AllowedSitesView locks ConfirmDialog and disables row Revoke buttons with Revoking... feedback until revocation and silent reload finish", async () => {
+		let currentOrigins = ["https://careers.acme.com/*", "https://jobs.beta.io/*"];
+		let removeCalls = 0;
+		let getAllCalls = 0;
+		let resolveRemove!: (removed: boolean) => void;
+		let resolveSilentReload!: (value: { origins: string[] }) => void;
+
+		(globalThis as Record<string, unknown>).chrome = {
+			permissions: {
+				getAll: () => {
+					getAllCalls += 1;
+					if (getAllCalls === 1) {
+						return Promise.resolve({ origins: [...currentOrigins] });
+					}
+					return new Promise<{ origins: string[] }>((resolve) => {
+						resolveSilentReload = resolve;
+					});
+				},
+				remove: ({ origins }: { origins: string[] }) => {
+					removeCalls += 1;
+					return new Promise<boolean>((resolve) => {
+						resolveRemove = (ok) => {
+							if (ok) {
+								currentOrigins = currentOrigins.filter((o) => !origins.includes(o));
+							}
+							resolve(ok);
+						};
+					});
+				},
+			},
+			runtime: {
+				sendMessage: async () => ({ ok: true }),
+			},
+		};
+
+		await act(async () => {
+			root = createRootFn(container);
+			root.render(<AllowedSitesView />);
+		});
+		await flushMicrotasks();
+
+		const acmeRowBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Revoke access for https://careers.acme.com/*"]',
+		);
+		const betaRowBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Revoke access for https://jobs.beta.io/*"]',
+		);
+		expect(acmeRowBtn).not.toBeNull();
+		expect(betaRowBtn).not.toBeNull();
+
+		await act(async () => {
+			acmeRowBtn?.click();
+		});
+		await flushMicrotasks();
+
+		const confirmBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.trim() === "Revoke Access",
+		);
+		expect(confirmBtn).toBeDefined();
+
+		await act(async () => {
+			confirmBtn?.click();
+		});
+
+		// While chrome.permissions.remove is pending: dialog locked, row shows disabled Revoking...
+		const dialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(dialog).not.toBeNull();
+		expect(acmeRowBtn?.disabled).toBe(true);
+		expect(acmeRowBtn?.textContent?.trim()).toBe("Revoking...");
+		expect(betaRowBtn?.disabled).toBe(true);
+		expect(betaRowBtn?.textContent?.trim()).toBe("Revoke");
+
+		const busyConfirmBtn = Array.from(
+			dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Revoking...");
+		expect(busyConfirmBtn?.disabled).toBe(true);
+		expect(busyConfirmBtn?.getAttribute("aria-busy")).toBe("true");
+		expect(busyConfirmBtn?.querySelector("svg")).not.toBeNull();
+
+		const cancelBtn = Array.from(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Cancel",
+		);
+		expect(cancelBtn?.disabled).toBe(true);
+
+		const closeBtn = dialog?.querySelector<HTMLButtonElement>('button[aria-label="Close dialog"]');
+		expect(closeBtn?.disabled).toBe(true);
+
+		// Attempt duplicate confirm, Cancel, Close, Escape, native cancel, and backdrop click
+		await act(async () => {
+			busyConfirmBtn?.click();
+			cancelBtn?.click();
+			closeBtn?.click();
+			dialog?.dispatchEvent(
+				new happyWindow.KeyboardEvent("keydown", {
+					key: "Escape",
+					bubbles: true,
+				}) as unknown as Event,
+			);
+			dialog?.dispatchEvent(
+				new happyWindow.Event("cancel", { cancelable: true }) as unknown as Event,
+			);
+			dialog?.dispatchEvent(
+				new happyWindow.MouseEvent("mousedown", { bubbles: true }) as unknown as Event,
+			);
+		});
+		await flushMicrotasks();
+
+		expect(removeCalls).toBe(1);
+		expect(container.querySelector("dialog")).not.toBeNull();
+
+		// Resolve remove -> dialog stays open while silent loadOrigins() is still pending
+		await act(async () => {
+			resolveRemove(true);
+		});
+		await flushMicrotasks();
+		expect(container.querySelector("dialog")).not.toBeNull();
+
+		// Resolve silent reload -> dialog closes, revoked row removed, sibling row re-enabled
+		await act(async () => {
+			resolveSilentReload({ origins: [...currentOrigins] });
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(
+			container.querySelector('button[aria-label="Revoke access for https://careers.acme.com/*"]'),
+		).toBeNull();
+		expect(container.textContent ?? "").toContain("Revoked access for https://careers.acme.com/*");
+		expect(container.textContent ?? "").toContain("https://jobs.beta.io/*");
+		const remainingBetaBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Revoke access for https://jobs.beta.io/*"]',
+		);
+		expect(remainingBetaBtn?.disabled).toBe(false);
+		expect(remainingBetaBtn?.textContent?.trim()).toBe("Revoke");
+	});
+
 	it("AllowedSitesView shows loading skeleton before permissions resolve, inline Retry error on failure, and EmptyState only on confirmed empty result", async () => {
 		let resolveFirst!: (value: { origins: string[] }) => void;
 		let rejectSecond!: (reason?: unknown) => void;

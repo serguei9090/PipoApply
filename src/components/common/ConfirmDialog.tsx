@@ -1,3 +1,4 @@
+import { LoaderCircle } from "lucide-react";
 import { type ReactNode, useRef } from "react";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
@@ -10,6 +11,8 @@ export interface ConfirmDialogProps {
 	cancelLabel?: string;
 	danger?: boolean;
 	confirmDisabled?: boolean;
+	busy?: boolean;
+	busyLabel?: string;
 	onConfirm: () => void;
 	onCancel: () => void;
 }
@@ -22,6 +25,8 @@ export function ConfirmDialog({
 	cancelLabel = "Cancel",
 	danger = true,
 	confirmDisabled = false,
+	busy = false,
+	busyLabel,
 	onConfirm,
 	onCancel,
 }: ConfirmDialogProps) {
@@ -33,18 +38,39 @@ export function ConfirmDialog({
 			title={title}
 			onClose={onCancel}
 			initialFocusRef={danger ? cancelButtonRef : undefined}
+			dismissDisabled={busy}
 			footer={
 				<>
-					<Button ref={cancelButtonRef} variant="secondary" size="sm" onClick={onCancel}>
+					<Button
+						ref={cancelButtonRef}
+						variant="secondary"
+						size="sm"
+						disabled={busy}
+						onClick={() => {
+							if (!busy) {
+								onCancel();
+							}
+						}}
+					>
 						{cancelLabel}
 					</Button>
 					<Button
 						variant={danger ? "danger" : "primary"}
 						size="sm"
-						disabled={confirmDisabled}
-						onClick={onConfirm}
+						disabled={confirmDisabled || busy}
+						aria-busy={busy || undefined}
+						leftIcon={
+							busy ? (
+								<LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+							) : undefined
+						}
+						onClick={() => {
+							if (!busy && !confirmDisabled) {
+								onConfirm();
+							}
+						}}
 					>
-						{confirmLabel}
+						{busy ? (busyLabel ?? confirmLabel) : confirmLabel}
 					</Button>
 				</>
 			}

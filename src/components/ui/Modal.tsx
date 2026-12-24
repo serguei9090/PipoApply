@@ -18,6 +18,7 @@ export interface ModalProps {
 	hideHeader?: boolean;
 	variant?: ModalVariant;
 	onClose: () => void;
+	dismissDisabled?: boolean;
 	size?: "md" | "lg";
 	initialFocusRef?: RefObject<HTMLElement | null>;
 	fallbackFocusRef?: RefObject<HTMLElement | null>;
@@ -82,6 +83,7 @@ export function Modal({
 	hideHeader = false,
 	variant = "dialog",
 	onClose,
+	dismissDisabled = false,
 	size = "md",
 	initialFocusRef,
 	fallbackFocusRef,
@@ -104,6 +106,7 @@ export function Modal({
 		open,
 		onClose,
 		initialFocusRef,
+		dismissDisabled,
 		fallbackFocusRef,
 		shouldRestoreFocus,
 	});
@@ -129,7 +132,9 @@ export function Modal({
 	const handleKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
 		if (event.key === "Escape") {
 			event.preventDefault();
-			onCloseRef.current();
+			if (!dismissDisabled) {
+				onCloseRef.current();
+			}
 			return;
 		}
 		if (event.key !== "Tab") return;
@@ -177,7 +182,9 @@ export function Modal({
 			onMouseDown={(event) => {
 				if (event.target === event.currentTarget) {
 					event.preventDefault();
-					onCloseRef.current();
+					if (!dismissDisabled) {
+						onCloseRef.current();
+					}
 				}
 			}}
 			className={`${dialogClasses} ${className}`.trim()}
@@ -190,9 +197,14 @@ export function Modal({
 						</h2>
 						<button
 							type="button"
-							onClick={onClose}
+							disabled={dismissDisabled}
+							onClick={() => {
+								if (!dismissDisabled) {
+									onClose();
+								}
+							}}
 							aria-label="Close dialog"
-							className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+							className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-ink-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 						>
 							<X className="h-4 w-4" aria-hidden="true" />
 						</button>

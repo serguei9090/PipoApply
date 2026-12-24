@@ -144,6 +144,14 @@ export interface ResolveMappedCanonicalKeyOptions {
 	normalizeCandidate?: (candidate: string) => string | readonly string[];
 }
 
+export function isCoverLetterFileField(
+	field: Pick<FieldIdentity, "kind" | "normalizedLabel" | "label" | "name" | "id" | "ariaLabel">,
+): boolean {
+	if (field.kind !== "file") return false;
+	const combined = `${field.normalizedLabel} ${field.label} ${field.name} ${field.id} ${field.ariaLabel}`;
+	return /\b(cover[\s_-]*letter)\b/i.test(combined);
+}
+
 export function resolveMappedCanonicalKey(
 	field: FieldIdentity,
 	fieldMap: Readonly<Record<string, CanonicalFieldKey>>,
@@ -152,11 +160,7 @@ export function resolveMappedCanonicalKey(
 	if (field.kind === "file") {
 		const genericFileKey = resolveGenericCanonicalKey(field);
 		if (genericFileKey) return genericFileKey;
-		if (
-			/\b(cover[\s_-]*letter)\b/i.test(
-				`${field.label} ${field.name} ${field.id} ${field.ariaLabel}`,
-			)
-		) {
+		if (isCoverLetterFileField(field)) {
 			return null;
 		}
 	}

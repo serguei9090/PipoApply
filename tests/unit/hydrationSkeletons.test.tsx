@@ -557,4 +557,38 @@ describe("View-specific hydration loading skeletons", () => {
 			root = null;
 		}
 	});
+
+	it("JobDiscoverySkeleton conditionally renders role=status, caption, and avoids nested status regions", async () => {
+		const { JobDiscoverySkeleton } = await import(
+			"../../src/features/aggregator/components/JobDiscoverySkeleton"
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoverySkeleton />);
+		});
+
+		const bareRoot = container.querySelector('[data-skeleton-layout="split-list"]');
+		expect(bareRoot).not.toBeNull();
+		expect(bareRoot?.getAttribute("role")).toBeNull();
+		expect(bareRoot?.getAttribute("aria-label")).toBeNull();
+		expect(container.querySelector('[role="status"]')).toBeNull();
+		expect(container.querySelector(".sr-only")).toBeNull();
+		expect(bareRoot?.querySelectorAll(".animate-pulse").length).toBe(5);
+
+		await act(async () => {
+			root?.render(
+				<JobDiscoverySkeleton statusLabel="Loading cached jobs" caption="Loading cached jobs..." />,
+			);
+		});
+
+		const statusRoot = container.querySelector(
+			'[data-skeleton-layout="split-list"][role="status"][aria-label="Loading cached jobs"]',
+		);
+		expect(statusRoot).not.toBeNull();
+		expect(statusRoot?.querySelector(".sr-only")?.textContent).toBe("Loading cached jobs...");
+		expect(statusRoot?.querySelector('p[aria-hidden="true"]')?.textContent).toBe(
+			"Loading cached jobs...",
+		);
+	});
 });

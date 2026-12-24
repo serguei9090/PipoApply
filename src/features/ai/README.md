@@ -22,7 +22,8 @@ Domain feature module for configuring optional BYOK and local LLM providers used
 - See [`components/README.md`](./components/README.md) for detailed component-level invariants and auto-ping debounce behavior.
 
 ## Side Effects
-- Persists `ExtensionSettings` to `localStore` via `localStore.setSettings` (300 ms debounced for text inputs, flushed on blur, provider switch, manual test, or unmount; immediate for provider switches and `<Select>` model changes).
+- Persists `ExtensionSettings` to `localStore` via `localStore.setSettings` (300 ms debounced for text inputs, flushed on blur, provider switch, manual test, or unmount; immediate for provider switches, `Combobox` model selections, and `Switch to recommended` updates).
+- Reads, writes, and invalidates cached model catalogs in `window.sessionStorage` under `pipoapply:ai-model-catalog:v1` via `modelCatalogCache.ts` (falling back to an in-memory map if `sessionStorage` is unavailable).
 - Dispatches `TEST_AI_CONNECTION` messages to the background service worker with monotonic request-sequence guards.
 - Writes `OLLAMA_CORS_ENV` to `navigator.clipboard` on user click.
 

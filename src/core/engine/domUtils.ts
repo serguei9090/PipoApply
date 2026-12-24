@@ -775,8 +775,19 @@ export interface HasScopedAttachmentChipOptions {
 }
 
 const ATTACHMENT_FILENAME_RE = /\.(pdf|docx?|txt|rtf)$/i;
+const DOCUMENT_ATTACHMENT_SECTION_RE = /\bresume\b|\bcv\b|\bcover[\s_-]*letter\b/i;
 const EXCLUDED_ATTACHMENT_BUTTON_RE = /attach|upload|google drive|dropbox|enter manually|choose/i;
 const REMOVE_ATTACHMENT_INDICATOR_RE = /remove|delete|clear|close/i;
+
+function readAttachmentChipFileName(node: Element): string | null {
+	const dataFileName = node.getAttribute("data-filename")?.trim() ?? "";
+	const ownText = (node.textContent ?? "").trim();
+	const chipText =
+		dataFileName && ATTACHMENT_FILENAME_RE.test(dataFileName) ? dataFileName : ownText;
+	if (!chipText || chipText.length > 140) return null;
+	if (!ATTACHMENT_FILENAME_RE.test(chipText)) return null;
+	return chipText;
+}
 
 function isExplicitAttachmentRemoveButton(btn: Element): boolean {
 	const ariaLabel = (btn.getAttribute("aria-label") ?? "").trim().toLowerCase();
@@ -805,6 +816,40 @@ function isExplicitAttachmentRemoveButton(btn: Element): boolean {
 }
 
 /**
+ * Checks whether any attached filename chip exists inside a resume/CV or cover-letter
+ * section (traversing open Shadow DOM roots), ignoring unrelated filenames elsewhere on the page.
+ */
+export function hasDocumentAttachmentChip(
+	root: ParentNode,
+	scanContext?: DeepDomScanContext,
+): boolean {
+	const candidates = scanContext
+		? querySelectorAllInRoots<HTMLElement>(scanContext.roots, "span, p, div, a, li")
+		: queryDeepSelectorAll<HTMLElement>(root, "span, p, div, a, li");
+
+	for (const node of candidates) {
+		if (node.children.length > 2) continue;
+		const chipText = readAttachmentChipFileName(node);
+		if (!chipText) continue;
+
+		let ancestor: Element | null = getParentOrHost(node);
+		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
+			const tag = ancestor.tagName?.toLowerCase();
+			if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
+				break;
+			}
+			const ctxText = (ancestor.textContent ?? "").toLowerCase();
+			if (DOCUMENT_ATTACHMENT_SECTION_RE.test(ctxText)) {
+				return true;
+			}
+			ancestor = getParentOrHost(ancestor);
+		}
+	}
+
+	return false;
+}
+
+/**
  * Checks whether an attached filename chip matching `fileName` exists inside the
  * target section (and outside `otherSectionRe`), traversing open Shadow DOM roots.
  */
@@ -822,12 +867,8 @@ export function hasScopedAttachmentChip(
 
 	for (const node of candidates) {
 		if (node.children.length > 2) continue;
-		const dataFileName = node.getAttribute("data-filename")?.trim() ?? "";
-		const ownText = (node.textContent ?? "").trim();
-		const chipText =
-			dataFileName && ATTACHMENT_FILENAME_RE.test(dataFileName) ? dataFileName : ownText;
-		if (!chipText || chipText.length > 140) continue;
-		if (!ATTACHMENT_FILENAME_RE.test(chipText)) continue;
+		const chipText = readAttachmentChipFileName(node);
+		if (!chipText) continue;
 		if (!chipText.toLowerCase().includes(targetName)) continue;
 
 		let ancestor: Element | null = getParentOrHost(node);
@@ -867,9 +908,8 @@ export function clearScopedAttachmentChip(
 
 	for (const node of candidates) {
 		if (node.children.length > 2) continue;
-		const ownText = (node.textContent ?? "").trim();
-		if (!ownText || ownText.length > 140) continue;
-		if (!ATTACHMENT_FILENAME_RE.test(ownText)) continue;
+		const chipText = readAttachmentChipFileName(node);
+		if (!chipText) continue;
 
 		let ancestor: Element | null = getParentOrHost(node);
 		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
@@ -882,7 +922,7 @@ export function clearScopedAttachmentChip(
 				break;
 			}
 			if (targetSectionRe.test(ctxText)) {
-				if (targetName && ownText.toLowerCase().includes(targetName)) {
+				if (targetName && chipText.toLowerCase().includes(targetName)) {
 					return false;
 				}
 				const ancestorShadow = getOpenShadowRoot(ancestor);

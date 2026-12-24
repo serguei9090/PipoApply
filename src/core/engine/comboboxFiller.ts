@@ -21,6 +21,7 @@ export interface ComboboxFillOptions {
 	timeoutMs?: number;
 	minConfidence?: number;
 	preferFirstMatch?: boolean;
+	isLocationContext?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -348,6 +349,7 @@ function isSelectionCommitted(params: {
 	expandedClosed: boolean;
 	inputMutatedDuringSelect: boolean;
 	preClickInputValue: string | null;
+	isLocationContext?: boolean;
 }): boolean {
 	const {
 		element,
@@ -360,6 +362,7 @@ function isSelectionCommitted(params: {
 		expandedClosed,
 		inputMutatedDuringSelect,
 		preClickInputValue,
+		isLocationContext = false,
 	} = params;
 	if (!persistedValue) return false;
 
@@ -369,7 +372,8 @@ function isSelectionCommitted(params: {
 		if (hasTextPolarityConflict(bestText, value)) return false;
 		const normVal = normalizeLabel(value);
 		return (
-			normVal === normBest || scoreOptionMatch(bestText, value) >= DEFAULT_OPTION_MATCH_THRESHOLD
+			normVal === normBest ||
+			scoreOptionMatch(bestText, value, { isLocationContext }) >= DEFAULT_OPTION_MATCH_THRESHOLD
 		);
 	};
 
@@ -428,6 +432,7 @@ function waitForCommitSettlement(params: {
 	inputMutatedDuringSelect: boolean;
 	preClickInputValue: string | null;
 	timeoutMs: number;
+	isLocationContext?: boolean;
 	signal?: AbortSignal;
 }): Promise<CommitSettlementResult> {
 	const {
@@ -440,6 +445,7 @@ function waitForCommitSettlement(params: {
 		hasExpandedClosed,
 		preClickInputValue,
 		timeoutMs,
+		isLocationContext = false,
 		signal,
 	} = params;
 	let inputMutated = params.inputMutatedDuringSelect;
@@ -461,6 +467,7 @@ function waitForCommitSettlement(params: {
 			expandedClosed: hasExpandedClosed(),
 			inputMutatedDuringSelect: inputMutated,
 			preClickInputValue,
+			isLocationContext,
 		});
 		return {
 			committed,
@@ -594,7 +601,13 @@ export async function fillCombobox(
 	targetValue: string,
 	options: ComboboxFillOptions = {},
 ): Promise<ComboboxFillResult> {
-	const { timeoutMs = 1500, minConfidence = 0.6, preferFirstMatch = false, signal } = options;
+	const {
+		timeoutMs = 1500,
+		minConfidence = 0.6,
+		preferFirstMatch = false,
+		isLocationContext = false,
+		signal,
+	} = options;
 
 	if (signal?.aborted) {
 		return { status: "cancelled", matchedText: null, confidence: 0 };
@@ -674,6 +687,7 @@ export async function fillCombobox(
 	const selectedMatch = selectBestOptionMatch(targetValue, optionCandidates, {
 		minConfidence,
 		preferFirstMatch,
+		isLocationContext,
 	});
 
 	let bestOpt: HTMLElement | null = selectedMatch?.item ?? null;
@@ -683,14 +697,16 @@ export async function fillCombobox(
 	if (!bestOpt || bestScore < minConfidence) {
 		let highestAvailableScore = 0;
 		for (const candidate of optionCandidates) {
-			const score = scoreOptionMatch(targetValue, candidate.label);
+			const score = scoreOptionMatch(targetValue, candidate.label, { isLocationContext });
 			if (score > highestAvailableScore) {
 				highestAvailableScore = score;
 			}
 		}
 		const firstOpt = eligibleOptions[0];
 		const firstText = firstOpt?.textContent?.trim() ?? "";
-		const firstScore = firstOpt ? scoreOptionMatch(targetValue, firstText) : 0;
+		const firstScore = firstOpt
+			? scoreOptionMatch(targetValue, firstText, { isLocationContext })
+			: 0;
 		if (
 			preferFirstMatch &&
 			firstOpt &&
@@ -740,6 +756,7 @@ export async function fillCombobox(
 		inputMutatedDuringSelect,
 		preClickInputValue,
 		timeoutMs,
+		isLocationContext,
 		signal,
 	});
 	if (signal?.aborted) {
@@ -769,6 +786,7 @@ export async function fillCombobox(
 			inputMutatedDuringSelect,
 			preClickInputValue,
 			timeoutMs,
+			isLocationContext,
 			signal,
 		});
 		if (signal?.aborted) {
@@ -796,6 +814,7 @@ export async function fillCombobox(
 			expandedClosed: hasExpandedClosed(),
 			inputMutatedDuringSelect,
 			preClickInputValue,
+			isLocationContext,
 		});
 	} else if (!committed) {
 		dispatchFocusOut(element, win);
