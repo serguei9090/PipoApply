@@ -1565,6 +1565,94 @@ describe("kind-aware canonical audit matching and unmount reconciliation", () =>
 		expect(doc.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}="review"]`)).toHaveLength(0);
 		await win.close();
 	});
+
+	test("clears truncation, match, and review metadata on both downgraded and unmounted outcomes", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9605";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="short_note">Short Summary Note</label>
+					<input id="short_note" name="short_note" type="text" maxlength="10" />
+
+					<div id="removable_block">
+						<label for="visa_summary">Visa Summary Note</label>
+						<input id="visa_summary" name="visa_summary" type="text" maxlength="8" />
+					</div>
+
+					<label for="trigger_field">First Name *</label>
+					<input id="trigger_field" name="first_name" type="text" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const shortNoteInput = doc.getElementById("short_note") as HTMLInputElement;
+		const removableBlock = doc.getElementById("removable_block") as HTMLElement;
+		const triggerInput = doc.getElementById("trigger_field") as HTMLInputElement;
+
+		// Filling the later field both reverts short_note (triggering downgrade) and unmounts visa_summary
+		triggerInput.addEventListener("blur", () => {
+			shortNoteInput.value = "";
+			removableBlock.remove();
+		});
+
+		const dict: DictionaryEntry[] = [
+			{
+				id: "d-short-note",
+				normalizedLabel: "short summary note",
+				keywords: ["short", "summary", "note"],
+				answerValue: "A value that is definitely longer than ten chars",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-visa-summary",
+				normalizedLabel: "visa summary note",
+				keywords: ["visa", "summary", "note"],
+				answerValue: "No sponsorship required now or later",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			delayRangeMs: [0, 0],
+		});
+
+		const downgradedOutcome = result.outcomes.find((o) => o.label.includes("Short Summary Note"));
+		expect(downgradedOutcome?.status).toBe("needs_manual");
+		expect(downgradedOutcome?.source).toBe("none");
+		expect(downgradedOutcome?.valueApplied).toBeUndefined();
+		expect(downgradedOutcome?.matchTier).toBeUndefined();
+		expect(downgradedOutcome?.matchConfidence).toBeUndefined();
+		expect(downgradedOutcome?.needsReview).toBeUndefined();
+		expect(downgradedOutcome?.dictionaryEntryId).toBeUndefined();
+		expect(downgradedOutcome?.truncated).toBeUndefined();
+		expect(downgradedOutcome?.originalLength).toBeUndefined();
+		expect(downgradedOutcome?.maxLength).toBeUndefined();
+		expect(downgradedOutcome?.attentionReason).toBe("value_mismatch");
+
+		const unmountedOutcome = result.outcomes.find((o) => o.label.includes("Visa Summary Note"));
+		expect(unmountedOutcome?.status).toBe("skipped");
+		expect(unmountedOutcome?.source).toBe("none");
+		expect(unmountedOutcome?.valueApplied).toBeUndefined();
+		expect(unmountedOutcome?.matchTier).toBeUndefined();
+		expect(unmountedOutcome?.matchConfidence).toBeUndefined();
+		expect(unmountedOutcome?.needsReview).toBeUndefined();
+		expect(unmountedOutcome?.dictionaryEntryId).toBeUndefined();
+		expect(unmountedOutcome?.truncated).toBeUndefined();
+		expect(unmountedOutcome?.originalLength).toBeUndefined();
+		expect(unmountedOutcome?.maxLength).toBeUndefined();
+		expect(unmountedOutcome?.attentionReason).toBeUndefined();
+
+		expect(result.truncatedFields).toHaveLength(0);
+		expect(result.matchedDictionaryEntryIds).toHaveLength(0);
+		await win.close();
+	});
 });
 
 describe("unified checkbox resolution and explicit-boolean post-fill audit", () => {
