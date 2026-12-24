@@ -1209,7 +1209,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		);
 	});
 
-	it("JobDiscoveryView restores a dismissed job via the 6000ms Undo toast at its prior index, preserves earlier dismissals, and focuses the restored heading", async () => {
+	it("JobDiscoveryView restores a dismissed job via the persistent Undo toast at its prior index, preserves earlier dismissals, and focuses the restored heading", async () => {
 		const scheduledDelays: number[] = [];
 		const originalSetTimeout = happyWindow.setTimeout.bind(happyWindow);
 		happyWindow.setTimeout = ((fn: () => void, delay?: number) => {
@@ -1257,8 +1257,8 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		});
 		await flushMicrotasks();
 
-		// Both dismissals scheduled 6000ms Undo toasts
-		expect(scheduledDelays.filter((d) => d === 6000).length).toBeGreaterThanOrEqual(2);
+		// Both dismissals render persistent Undo toasts without scheduling 6000ms auto-dismiss timers
+		expect(scheduledDelays.filter((d) => d === 6000)).toEqual([]);
 
 		const toastEl = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
 			el.textContent?.includes('Dismissed "Senior Data Analyst".'),

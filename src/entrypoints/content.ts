@@ -488,7 +488,6 @@ export function initContentScript(): void {
 								: `Saved ${count} custom answers to Dictionary`;
 
 						overlay.showSaveToast(label, {
-							durationMs: 8000,
 							onUndo:
 								undoItems.length > 0
 									? async () => {

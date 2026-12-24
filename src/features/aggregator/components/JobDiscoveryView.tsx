@@ -1038,7 +1038,6 @@ export function JobDiscoveryView() {
 				? `Dismissed "${singleJob.title}".`
 				: `Dismissed ${activeJobsToDismiss.length} jobs.`,
 			variant: "info",
-			durationMs: 6000,
 			action: {
 				label: "Undo",
 				onClick: () => {

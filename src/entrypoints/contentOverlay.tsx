@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { useEffect, useRef, useState } from "react";
 import { type Root, createRoot } from "react-dom/client";
+import { type PauseableTimer, createPauseableTimer } from "../components/ui/toastTimer";
 import { isActionableAiError } from "../core/ai";
 import {
 	formatAttentionReason,
@@ -230,12 +231,18 @@ function OverlayView({
 	onDismiss,
 	onUndoSaveToast,
 	onDismissSaveToast,
+	onPauseSaveToastTimer,
+	onResumeSaveToastTimer,
+	onSaveToastFocusOrigin,
 }: {
 	state: OverlayState;
 	callbacks: OverlayCallbacks;
 	onDismiss: () => void;
 	onUndoSaveToast: () => Promise<void> | void;
 	onDismissSaveToast: () => void;
+	onPauseSaveToastTimer: (reason: string) => void;
+	onResumeSaveToastTimer: (reason: string) => void;
+	onSaveToastFocusOrigin: (element: HTMLElement) => void;
 }) {
 	const [expanded, setExpanded] = useState(false);
 	const [attentionIndex, setAttentionIndex] = useState(0);
@@ -532,7 +539,37 @@ function OverlayView({
 				</>
 			) : null}
 			{state.saveToast ? (
-				<output className="pipo-save-toast" aria-live="polite" data-testid="pipo-save-toast">
+				<output
+					className="pipo-save-toast"
+					aria-live="polite"
+					data-testid="pipo-save-toast"
+					onMouseEnter={() => onPauseSaveToastTimer("hover")}
+					onMouseLeave={() => onResumeSaveToastTimer("hover")}
+					onPointerEnter={() => onPauseSaveToastTimer("hover")}
+					onPointerLeave={() => onResumeSaveToastTimer("hover")}
+					onFocus={(e) => {
+						if (
+							e.relatedTarget instanceof HTMLElement &&
+							!e.currentTarget.contains(e.relatedTarget) &&
+							e.relatedTarget !== document.body
+						) {
+							onSaveToastFocusOrigin(e.relatedTarget);
+						}
+						onPauseSaveToastTimer("focus");
+					}}
+					onBlur={(e) => {
+						if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+							onResumeSaveToastTimer("focus");
+						}
+					}}
+					onKeyDown={(e) => {
+						if (e.key === "Escape") {
+							e.preventDefault();
+							e.stopPropagation();
+							onDismissSaveToast();
+						}
+					}}
+				>
 					<span className="pipo-dot pipo-dot--success" />
 					<span className="pipo-save-toast-msg">{state.saveToast.message}</span>
 					{state.saveToast.canUndo ? (
@@ -907,7 +944,10 @@ export class ContentOverlayController {
 		| null = null;
 	private mediaListener: ((event: MediaQueryListEvent) => void) | null = null;
 	private noticeTimer: number | null = null;
-	private saveToastTimer: number | null = null;
+	private saveToastTimer: PauseableTimer | null = null;
+	private saveToastPauseReasons = new Set<string>();
+	private saveToastVisibilityListener: (() => void) | null = null;
+	private saveToastPreviousFocus: HTMLElement | null = null;
 	private saveToastUndoHandler: (() => Promise<void> | void) | null = null;
 
 	constructor(callbacks: OverlayCallbacks) {
@@ -1167,13 +1207,81 @@ export class ContentOverlayController {
 		}
 	}
 
+	private clearSaveToastTimer(): void {
+		if (this.saveToastTimer !== null) {
+			this.saveToastTimer.cancel();
+			this.saveToastTimer = null;
+		}
+		if (this.saveToastVisibilityListener && typeof document !== "undefined") {
+			document.removeEventListener("visibilitychange", this.saveToastVisibilityListener);
+			this.saveToastVisibilityListener = null;
+		}
+	}
+
+	private captureSaveToastFocusOrigin(): void {
+		const saveToastEl = this.shadow?.querySelector<HTMLElement>('[data-testid="pipo-save-toast"]');
+		const shadowActive = this.shadow?.activeElement;
+		if (
+			shadowActive instanceof HTMLElement &&
+			shadowActive !== document.body &&
+			!saveToastEl?.contains(shadowActive)
+		) {
+			this.saveToastPreviousFocus = shadowActive;
+			return;
+		}
+		if (typeof document !== "undefined") {
+			const docActive = document.activeElement;
+			if (
+				docActive instanceof HTMLElement &&
+				docActive !== document.body &&
+				docActive !== this.host
+			) {
+				this.saveToastPreviousFocus = docActive;
+			}
+		}
+	}
+
+	private restoreSaveToastFocus(): void {
+		const prev = this.saveToastPreviousFocus;
+		if (prev?.isConnected && prev !== document.body) {
+			prev.focus();
+			return;
+		}
+		const pillStatus = this.shadow?.querySelector<HTMLElement>(".pipo-pill-status");
+		if (pillStatus?.isConnected) {
+			pillStatus.focus();
+			return;
+		}
+		if (typeof document !== "undefined") {
+			const fallback = document.querySelector<HTMLElement>(
+				"main, [role='main'], form, button, input, textarea, select, a[href]",
+			);
+			if (fallback && fallback !== document.body && fallback !== this.host) {
+				if (fallback.tabIndex < 0 && !fallback.hasAttribute("tabindex")) {
+					fallback.setAttribute("tabindex", "-1");
+				}
+				fallback.focus();
+			}
+		}
+	}
+
+	private pauseSaveToastTimer(reason: string): void {
+		this.saveToastPauseReasons.add(reason);
+		this.saveToastTimer?.pause(reason);
+	}
+
+	private resumeSaveToastTimer(reason: string): void {
+		this.saveToastPauseReasons.delete(reason);
+		this.saveToastTimer?.resume(reason);
+	}
+
 	showSaveToast(
 		message: string,
 		options?: { onUndo?: () => Promise<void> | void; durationMs?: number },
 	): void {
-		if (this.saveToastTimer !== null) {
-			window.clearTimeout(this.saveToastTimer);
-			this.saveToastTimer = null;
+		this.clearSaveToastTimer();
+		if (!this.state.saveToast) {
+			this.captureSaveToastFocusOrigin();
 		}
 		this.saveToastUndoHandler = options?.onUndo ?? null;
 		this.state = {
@@ -1186,29 +1294,55 @@ export class ContentOverlayController {
 		this.mount();
 		this.render();
 
-		const durationMs = options?.durationMs ?? 8000;
+		const defaultDurationMs = options?.onUndo ? 0 : 3500;
+		const durationMs = options?.durationMs ?? defaultDurationMs;
 		if (durationMs > 0) {
-			this.saveToastTimer = window.setTimeout(() => {
-				this.saveToastTimer = null;
-				this.saveToastUndoHandler = null;
-				this.state = { ...this.state, saveToast: null };
-				if (this.host) {
-					this.render();
+			const timer = createPauseableTimer({
+				durationMs,
+				onTimeout: () => {
+					this.dismissSaveToast();
+				},
+			});
+			this.saveToastTimer = timer;
+			for (const reason of this.saveToastPauseReasons) {
+				timer.pause(reason);
+			}
+			if (typeof document !== "undefined") {
+				if (document.visibilityState === "hidden") {
+					timer.pause("visibility");
 				}
-			}, durationMs);
+				this.saveToastVisibilityListener = () => {
+					if (document.visibilityState === "hidden") {
+						timer.pause("visibility");
+					} else {
+						timer.resume("visibility");
+					}
+				};
+				document.addEventListener("visibilitychange", this.saveToastVisibilityListener);
+			}
+			timer.start();
 		}
 	}
 
 	dismissSaveToast(): void {
-		if (this.saveToastTimer !== null) {
-			window.clearTimeout(this.saveToastTimer);
-			this.saveToastTimer = null;
-		}
+		const saveToastEl =
+			this.shadow?.querySelector<HTMLElement>('[data-testid="pipo-save-toast"]') ?? null;
+		const shadowActive = this.shadow?.activeElement ?? null;
+		const hadFocusInside = Boolean(
+			saveToastEl && shadowActive && saveToastEl.contains(shadowActive),
+		);
+
+		this.clearSaveToastTimer();
+		this.saveToastPauseReasons.clear();
 		this.saveToastUndoHandler = null;
 		this.state = { ...this.state, saveToast: null };
 		if (this.root) {
 			this.render();
 		}
+		if (hadFocusInside) {
+			this.restoreSaveToastFocus();
+		}
+		this.saveToastPreviousFocus = null;
 	}
 
 	setFocusedTextField(field: DetectedField | null): void {
@@ -1285,10 +1419,9 @@ export class ContentOverlayController {
 			window.clearTimeout(this.noticeTimer);
 			this.noticeTimer = null;
 		}
-		if (this.saveToastTimer !== null) {
-			window.clearTimeout(this.saveToastTimer);
-			this.saveToastTimer = null;
-		}
+		this.clearSaveToastTimer();
+		this.saveToastPauseReasons.clear();
+		this.saveToastPreviousFocus = null;
 		this.saveToastUndoHandler = null;
 		if (this.storageListener && typeof chrome !== "undefined" && chrome.storage?.onChanged) {
 			chrome.storage.onChanged.removeListener(this.storageListener);
@@ -1317,6 +1450,11 @@ export class ContentOverlayController {
 					await handler();
 				}}
 				onDismissSaveToast={() => this.dismissSaveToast()}
+				onPauseSaveToastTimer={(reason) => this.pauseSaveToastTimer(reason)}
+				onResumeSaveToastTimer={(reason) => this.resumeSaveToastTimer(reason)}
+				onSaveToastFocusOrigin={(element) => {
+					this.saveToastPreviousFocus = element;
+				}}
 			/>,
 		);
 	}
