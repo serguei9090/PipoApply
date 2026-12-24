@@ -226,6 +226,16 @@ export function applyFieldMetadata(
 		const { needsManual: _prevNeedsManual, attentionReason: _prevReason, ...baseField } = field;
 
 		if (meta.needsManual) {
+			if (field.filled && meta.attentionReason !== "value_mismatch") {
+				return {
+					...baseField,
+					fillSource: "none",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: false,
+					reviewStatus: "none",
+				};
+			}
 			return {
 				...baseField,
 				fillSource: "none",

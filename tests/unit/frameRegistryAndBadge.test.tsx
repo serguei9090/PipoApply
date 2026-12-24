@@ -1592,7 +1592,8 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 			gateReasons: ["CAPTCHA detected"],
 		});
 
-		// Verify active stepContinuation guards against discarding state on ROUTE_CHANGED
+		// Verify active stepContinuation guards against full route reset (preserving canUndo)
+		// while clearing stale fieldMetadataByKey on a new base URL
 		const guardedRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 91,
@@ -1605,7 +1606,7 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 			frameId: 0,
 		});
 		expect(guardedScan.canUndo).toBe(true);
-		expect(guardedScan.summary.fields[0]?.needsReview).toBe(true);
+		expect(guardedScan.summary.fields[0]?.needsReview).toBe(false);
 
 		// Pause stepContinuation via CANCEL_FILL so subsequent non-hash route change resets state
 		await dispatchToContent({ type: "CANCEL_FILL", tabId: 91, frameId: 0 });
