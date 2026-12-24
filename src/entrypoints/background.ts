@@ -108,6 +108,7 @@ export interface LastAutoSaveUndoRecord {
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
 const openSidePanelPorts = new Map<chrome.runtime.Port, number | null>();
 const lastKnownTabUrls = new Map<number, string>();
+let lastKnownTabUrlsStorageRef: unknown = null;
 const badgeCoordinator = createBadgeCoordinator();
 const tabQueueEngine = createTabQueueEngine({
 	onBadgeCountChange: (count) => badgeCoordinator.setQueueNeedsCheckCount(count),
@@ -275,6 +276,7 @@ async function syncTabCategoryOverridesToFrames(
 	tabId: number,
 	overrides: Partial<AutofillCategories> | null,
 	specificFrameId?: number,
+	preloadedFrameIds?: number[],
 ): Promise<void> {
 	if (typeof chrome === "undefined" || typeof chrome.tabs?.sendMessage !== "function") {
 		return;
@@ -287,13 +289,15 @@ async function syncTabCategoryOverridesToFrames(
 	const targetFrameIds =
 		typeof specificFrameId === "number"
 			? [specificFrameId]
-			: Array.from(
-					new Set<number>([
-						...(await getRegisteredFrameIds(tabId)),
-						await getElectedFrameId(tabId),
-						0,
-					]),
-				);
+			: preloadedFrameIds
+				? Array.from(new Set<number>([...preloadedFrameIds, 0]))
+				: Array.from(
+						new Set<number>([
+							...(await getRegisteredFrameIds(tabId)),
+							await getElectedFrameId(tabId),
+							0,
+						]),
+					);
 	await Promise.allSettled(
 		targetFrameIds.map(async (frameId) => {
 			try {
@@ -337,11 +341,13 @@ async function clearTabCategoryOverrides(
 	tabId: number,
 	options?: { syncFrames?: boolean },
 ): Promise<void> {
+	let hadOverrides = false;
 	if (typeof chrome !== "undefined" && chrome.storage?.session) {
 		try {
 			const map = await getTabCategoryOverridesMap();
 			const tabKey = String(tabId);
 			if (tabKey in map) {
+				hadOverrides = true;
 				delete map[tabKey];
 				await chrome.storage.session.set({ [TAB_CATEGORY_OVERRIDES_KEY]: map });
 			}
@@ -349,7 +355,7 @@ async function clearTabCategoryOverrides(
 			// Ignore session storage write failures on cleanup.
 		}
 	}
-	if (options?.syncFrames !== false) {
+	if (hadOverrides && options?.syncFrames !== false) {
 		await syncTabCategoryOverridesToFrames(tabId, null);
 	}
 }
@@ -565,12 +571,58 @@ async function clearElectedFrame(tabId: number): Promise<void> {
 	}
 }
 
+function extractElectedFramesMap(raw: unknown): Record<string, ElectedFrameRecord> {
+	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+		return raw as Record<string, ElectedFrameRecord>;
+	}
+	return {};
+}
+
+function extractFrameRegistryMap(
+	raw: unknown,
+): Record<string, Record<string, RegisteredFrameRecord>> {
+	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+		return raw as Record<string, Record<string, RegisteredFrameRecord>>;
+	}
+	return {};
+}
+
+function extractLastKnownTabUrlsMap(raw: unknown): Record<string, string> {
+	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+		const result: Record<string, string> = {};
+		for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+			if (typeof value === "string") {
+				result[key] = value;
+			}
+		}
+		return result;
+	}
+	return {};
+}
+
+function extractTabCategoryOverridesMap(raw: unknown): Record<string, TabCategoryOverrideRecord> {
+	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+		return raw as Record<string, TabCategoryOverrideRecord>;
+	}
+	return {};
+}
+
+function extractRegisteredFrameIdsFromMap(
+	registryMap: Record<string, Record<string, RegisteredFrameRecord>>,
+	tabKey: string,
+): number[] {
+	const entries = registryMap[tabKey];
+	if (!entries) return [];
+	return Object.values(entries)
+		.map((entry) => entry.frameId)
+		.filter((id): id is number => typeof id === "number");
+}
+
 async function clearTabFrameState(tabId: number): Promise<void> {
 	if (!chrome.storage?.session) return;
-	const [electedMap, registryMap] = await Promise.all([
-		getElectedFramesMap(),
-		getFrameRegistryMap(),
-	]);
+	const data = await chrome.storage.session.get([ELECTED_FRAMES_KEY, FRAME_REGISTRY_KEY]);
+	const electedMap = extractElectedFramesMap(data[ELECTED_FRAMES_KEY]);
+	const registryMap = extractFrameRegistryMap(data[FRAME_REGISTRY_KEY]);
 	const tabKey = String(tabId);
 	const updates: Record<string, unknown> = {};
 	if (tabKey in electedMap) {
@@ -646,20 +698,19 @@ function computeFillCompleteAttentionCount(message: FillCompleteMessage): number
 	return message.missingFields.length + uncertainCount + optionalManualCount;
 }
 
+function syncLastKnownTabUrlsCacheRef(): void {
+	const currentRef = typeof chrome !== "undefined" ? (chrome.storage?.session ?? null) : null;
+	if (currentRef !== lastKnownTabUrlsStorageRef) {
+		lastKnownTabUrls.clear();
+		lastKnownTabUrlsStorageRef = currentRef;
+	}
+}
+
 async function getLastKnownTabUrlsMap(): Promise<Record<string, string>> {
 	if (!chrome.storage?.session) return {};
 	try {
 		const data = await chrome.storage.session.get(LAST_KNOWN_TAB_URLS_KEY);
-		const raw = data[LAST_KNOWN_TAB_URLS_KEY];
-		if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-			const result: Record<string, string> = {};
-			for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-				if (typeof value === "string") {
-					result[key] = value;
-				}
-			}
-			return result;
-		}
+		return extractLastKnownTabUrlsMap(data[LAST_KNOWN_TAB_URLS_KEY]);
 	} catch {
 		// Fall back to empty map if session storage read fails.
 	}
@@ -667,10 +718,12 @@ async function getLastKnownTabUrlsMap(): Promise<Record<string, string>> {
 }
 
 async function getLastKnownTabUrl(tabId: number): Promise<string | undefined> {
+	syncLastKnownTabUrlsCacheRef();
 	if (chrome.storage?.session) {
 		const map = await getLastKnownTabUrlsMap();
 		const persisted = map[String(tabId)];
 		if (typeof persisted === "string") {
+			lastKnownTabUrls.set(tabId, persisted);
 			return persisted;
 		}
 		return undefined;
@@ -680,9 +733,17 @@ async function getLastKnownTabUrl(tabId: number): Promise<string | undefined> {
 
 async function setLastKnownTabUrl(tabId: number, rawUrl: string): Promise<void> {
 	const baseUrl = stripUrlHash(rawUrl);
+	syncLastKnownTabUrlsCacheRef();
 	if (chrome.storage?.session) {
+		if (lastKnownTabUrls.get(tabId) === baseUrl) {
+			return;
+		}
 		try {
 			const map = await getLastKnownTabUrlsMap();
+			lastKnownTabUrls.set(tabId, baseUrl);
+			if (map[String(tabId)] === baseUrl) {
+				return;
+			}
 			map[String(tabId)] = baseUrl;
 			await chrome.storage.session.set({ [LAST_KNOWN_TAB_URLS_KEY]: map });
 			return;
@@ -694,6 +755,7 @@ async function setLastKnownTabUrl(tabId: number, rawUrl: string): Promise<void> 
 }
 
 async function removeLastKnownTabUrl(tabId: number): Promise<void> {
+	syncLastKnownTabUrlsCacheRef();
 	lastKnownTabUrls.delete(tabId);
 	if (!chrome.storage?.session) return;
 	try {
@@ -707,46 +769,173 @@ async function removeLastKnownTabUrl(tabId: number): Promise<void> {
 	}
 }
 
+interface TabLifecycleSessionSnapshot {
+	lastKnownMap: Record<string, string>;
+	electedMap: Record<string, ElectedFrameRecord>;
+	registryMap: Record<string, Record<string, RegisteredFrameRecord>>;
+	overridesMap: Record<string, TabCategoryOverrideRecord>;
+}
+
+async function readTabLifecycleSessionSnapshot(): Promise<TabLifecycleSessionSnapshot> {
+	if (typeof chrome === "undefined" || !chrome.storage?.session) {
+		return {
+			lastKnownMap: {},
+			electedMap: {},
+			registryMap: {},
+			overridesMap: {},
+		};
+	}
+	try {
+		const data = await chrome.storage.session.get([
+			LAST_KNOWN_TAB_URLS_KEY,
+			ELECTED_FRAMES_KEY,
+			FRAME_REGISTRY_KEY,
+			TAB_CATEGORY_OVERRIDES_KEY,
+		]);
+		return {
+			lastKnownMap: extractLastKnownTabUrlsMap(data[LAST_KNOWN_TAB_URLS_KEY]),
+			electedMap: extractElectedFramesMap(data[ELECTED_FRAMES_KEY]),
+			registryMap: extractFrameRegistryMap(data[FRAME_REGISTRY_KEY]),
+			overridesMap: extractTabCategoryOverridesMap(data[TAB_CATEGORY_OVERRIDES_KEY]),
+		};
+	} catch {
+		return {
+			lastKnownMap: {},
+			electedMap: {},
+			registryMap: {},
+			overridesMap: {},
+		};
+	}
+}
+
 export async function handleTabUpdatedEvent(
 	tabId: number,
 	changeInfo: { status?: string; url?: string },
 	tab?: chrome.tabs.Tab,
 ): Promise<void> {
+	syncLastKnownTabUrlsCacheRef();
+	const tabKey = String(tabId);
+	const hasSessionStorage = typeof chrome !== "undefined" && Boolean(chrome.storage?.session);
+
 	if (changeInfo.status === "loading") {
+		const snapshot = await readTabLifecycleSessionSnapshot();
 		const nextUrl = changeInfo.url ?? tab?.url;
-		const prevBaseUrl = await getLastKnownTabUrl(tabId);
-		if (typeof nextUrl === "string" && nextUrl) {
-			await setLastKnownTabUrl(tabId, nextUrl);
-		}
-		await clearTabFrameState(tabId);
-		await updateTabAttentionBadge(tabId, 0);
 		const nextBaseUrl = typeof nextUrl === "string" && nextUrl ? stripUrlHash(nextUrl) : undefined;
+		const prevBaseUrl = hasSessionStorage
+			? snapshot.lastKnownMap[tabKey]
+			: lastKnownTabUrls.get(tabId);
+		const sessionUpdates: Record<string, unknown> = {};
+
+		if (nextBaseUrl) {
+			lastKnownTabUrls.set(tabId, nextBaseUrl);
+			if (hasSessionStorage && prevBaseUrl !== nextBaseUrl) {
+				snapshot.lastKnownMap[tabKey] = nextBaseUrl;
+				sessionUpdates[LAST_KNOWN_TAB_URLS_KEY] = snapshot.lastKnownMap;
+			}
+		}
+
+		const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
+		const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
+
+		if (tabKey in snapshot.electedMap) {
+			delete snapshot.electedMap[tabKey];
+			sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
+		}
+		if (tabKey in snapshot.registryMap) {
+			delete snapshot.registryMap[tabKey];
+			sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
+		}
+
 		const isSameCanonicalUrl = Boolean(
 			prevBaseUrl &&
 				nextBaseUrl &&
 				normalizeCanonicalUrl(prevBaseUrl) === normalizeCanonicalUrl(nextBaseUrl),
 		);
-		if (!isSameCanonicalUrl) {
-			await clearTabCategoryOverrides(tabId, { syncFrames: true });
+		let shouldSyncClearedCategoryOverrides = false;
+		if (!isSameCanonicalUrl && tabKey in snapshot.overridesMap) {
+			delete snapshot.overridesMap[tabKey];
+			sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
+			shouldSyncClearedCategoryOverrides = true;
+		}
+
+		if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
+			try {
+				await chrome.storage.session.set(sessionUpdates);
+			} catch {
+				// Ignore session storage write failures during tab navigation cleanup.
+			}
+		}
+
+		await badgeCoordinator.clearTab(tabId);
+		if (shouldSyncClearedCategoryOverrides) {
+			await syncTabCategoryOverridesToFrames(tabId, null, undefined, [
+				...registeredFrameIds,
+				electedFrameId,
+			]);
 		}
 	} else if (typeof changeInfo.url === "string") {
+		const snapshot = await readTabLifecycleSessionSnapshot();
 		const nextBaseUrl = stripUrlHash(changeInfo.url);
-		let prevBaseUrl = await getLastKnownTabUrl(tabId);
+		let prevBaseUrl = hasSessionStorage
+			? snapshot.lastKnownMap[tabKey]
+			: lastKnownTabUrls.get(tabId);
 		if (prevBaseUrl === undefined) {
-			const electedMap = await getElectedFramesMap();
-			const elected = electedMap[String(tabId)];
+			const elected = snapshot.electedMap[tabKey];
 			if (elected && elected.frameId === 0 && elected.url) {
 				prevBaseUrl = stripUrlHash(elected.url);
 			}
 		}
-		await setLastKnownTabUrl(tabId, nextBaseUrl);
+
+		const sessionUpdates: Record<string, unknown> = {};
+		lastKnownTabUrls.set(tabId, nextBaseUrl);
+		if (hasSessionStorage && snapshot.lastKnownMap[tabKey] !== nextBaseUrl) {
+			snapshot.lastKnownMap[tabKey] = nextBaseUrl;
+			sessionUpdates[LAST_KNOWN_TAB_URLS_KEY] = snapshot.lastKnownMap;
+		}
+
 		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 		if (!isHashOnlyChange) {
-			const frameIdsToNotify = await getRegisteredFrameIds(tabId);
-			await clearTabFrameState(tabId);
+			const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
+			const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
+
+			if (tabKey in snapshot.electedMap) {
+				delete snapshot.electedMap[tabKey];
+				sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
+			}
+			if (tabKey in snapshot.registryMap) {
+				delete snapshot.registryMap[tabKey];
+				sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
+			}
+
+			let shouldSyncClearedCategoryOverrides = false;
+			if (tabKey in snapshot.overridesMap) {
+				delete snapshot.overridesMap[tabKey];
+				sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
+				shouldSyncClearedCategoryOverrides = true;
+			}
+
+			if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
+				try {
+					await chrome.storage.session.set(sessionUpdates);
+				} catch {
+					// Ignore session storage write failures during SPA route cleanup.
+				}
+			}
+
 			await updateTabAttentionBadge(tabId, 0);
-			await clearTabCategoryOverrides(tabId, { syncFrames: true });
-			await notifyTabRouteChanged(tabId, nextBaseUrl, frameIdsToNotify);
+			if (shouldSyncClearedCategoryOverrides) {
+				await syncTabCategoryOverridesToFrames(tabId, null, undefined, [
+					...registeredFrameIds,
+					electedFrameId,
+				]);
+			}
+			await notifyTabRouteChanged(tabId, nextBaseUrl, registeredFrameIds);
+		} else if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
+			try {
+				await chrome.storage.session.set(sessionUpdates);
+			} catch {
+				// Ignore session storage write failures on hash-only URL update.
+			}
 		}
 	}
 
