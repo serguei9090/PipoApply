@@ -50,6 +50,7 @@ export {
 } from "./adapters/workday";
 export {
 	hasNonApplicantModifier,
+	isCoverLetterFileField,
 	validateCanonicalKeyForField,
 } from "./adapters/adapterUtils";
 export {
@@ -134,6 +135,7 @@ export {
 	clearScopedAttachmentChip,
 	createDeepDomScanContext,
 	findElementByIdInRoot,
+	hasDocumentAttachmentChip,
 	hasScopedAttachmentChip,
 	queryDeepSelector,
 	queryDeepSelectorAll,
@@ -157,10 +159,14 @@ export {
 	undoFillRun,
 } from "./fillUndo";
 export {
+	type CoverLetterPdfEncodeReport,
 	type CoverLetterPdfOptions,
+	type CoverLetterPdfPayloadReport,
 	buildCoverLetterFileName,
 	buildCoverLetterPdfPayload,
+	buildCoverLetterPdfPayloadWithReport,
 	encodeCoverLetterPdfBytes,
+	encodeCoverLetterPdfWithReport,
 	findUnsupportedPdfCharacters,
 	measureHelveticaTextWidthPt,
 } from "./coverLetterPdf";
@@ -206,6 +212,7 @@ export {
 	type OptionMatchResult,
 	type OptionMatchScore,
 	type OptionPolarity,
+	type ScoreOptionMatchOptions,
 	type SelectBestOptionMatchOptions,
 	classifyOptionPolarity,
 	containsWholeWord,

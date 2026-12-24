@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
 import {
 	type FillCompleteMessage,
 	FillCompleteMessageSchema,
 } from "../../src/core/messaging/protocol";
-import { ExtensionSettingsSchema, HistoryStoreSchema } from "../../src/core/schema";
+import {
+	CandidateProfileSchema,
+	DetectedFieldSchema,
+	DictionaryStoreSchema,
+	ExtensionSettingsSchema,
+	HistoryStoreSchema,
+} from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
-import { buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
+import { FieldAssistantCard } from "../../src/entrypoints/sidepanel/FieldAssistantCard";
+import { SidePanelApp, buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import {
 	buildDiagnosticReportText,
 	buildDiagnosticReportUrl,
@@ -233,5 +241,370 @@ describe("diagnostic report URL and text builder", () => {
 		expect(text).toContain("**Page URL (query stripped):** N/A");
 		expect(text).toContain("**ATS Platform:** unknown");
 		expect(text).toContain("**Detected Fields:** 0");
+	});
+});
+
+describe("FieldAssistantCard and SidePanelApp AI error recovery", () => {
+	function setupHappyDom() {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/123" });
+		win.document.write("<!doctype html><html><body><div id='root'></div></body></html>");
+		const g = globalThis as Record<string, unknown>;
+		const prev = {
+			window: g.window,
+			document: g.document,
+			HTMLElement: g.HTMLElement,
+			HTMLButtonElement: g.HTMLButtonElement,
+			Event: g.Event,
+			Node: g.Node,
+			navigator: g.navigator,
+			IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT,
+		};
+		g.window = win;
+		g.document = win.document;
+		g.HTMLElement = win.HTMLElement;
+		g.HTMLButtonElement = win.HTMLButtonElement;
+		g.Event = win.Event;
+		g.Node = win.Node;
+		g.navigator = win.navigator;
+		g.IS_REACT_ACT_ENVIRONMENT = true;
+		return {
+			restore: () => {
+				Object.assign(g, prev);
+			},
+		};
+	}
+
+	test("FieldAssistantCard renders inline Configure AI recovery on failed Redraft and non-actionable inline alert on page fill failure", async () => {
+		const dom = setupHappyDom();
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const field1 = DetectedFieldSchema.parse({
+			fieldId: "q-why",
+			frameId: 0,
+			selector: "#why",
+			kind: "textarea",
+			label: "Why do you want to work at Acme Corp?",
+			normalizedLabel: "why do you want to work at acme corp",
+			name: "why",
+			id: "why",
+			placeholder: "",
+			required: false,
+			filled: false,
+			currentValue: "",
+			isEeo: false,
+			isOpenEnded: true,
+			maxLength: null,
+			options: [],
+		});
+		const field2 = DetectedFieldSchema.parse({
+			fieldId: "q-notes",
+			frameId: 0,
+			selector: "#notes",
+			kind: "textarea",
+			label: "Additional notes for the hiring team",
+			normalizedLabel: "additional notes for the hiring team",
+			name: "notes",
+			id: "notes",
+			placeholder: "",
+			required: false,
+			filled: false,
+			currentValue: "",
+			isEeo: false,
+			isOpenEnded: true,
+			maxLength: null,
+			options: [],
+		});
+
+		let field1Attempts = 0;
+		let openedAiSettings = 0;
+
+		try {
+			await act(async () => {
+				root.render(
+					React.createElement(FieldAssistantCard, {
+						fields: [field1, field2],
+						company: "Acme Corp",
+						aiConfigured: true,
+						onFocusField: () => {},
+						onSaveField: async () => ({ ok: true }),
+						onOpenAiSettings: () => {
+							openedAiSettings += 1;
+						},
+						onAskPipo: async (field) => {
+							if (field.fieldId === "q-why") {
+								field1Attempts += 1;
+								if (field1Attempts === 1) {
+									return { ok: true, text: "First draft for Acme Corp." };
+								}
+								return {
+									ok: false,
+									code: "OLLAMA_CORS_ERROR",
+									error: "Ollama CORS error: allow extension origin in local server settings.",
+								};
+							}
+							return {
+								ok: false,
+								error: "Could not fill drafted text into page field.",
+							};
+						},
+					}),
+				);
+			});
+
+			// 1. Draft field 1 successfully -> Redraft button appears
+			const askButtons = Array.from(container.querySelectorAll("button")).filter(
+				(b) => b.textContent?.trim() === "Ask Pipo",
+			);
+			expect(askButtons).toHaveLength(2);
+			await act(async () => {
+				askButtons[0]?.click();
+			});
+
+			// 2. Click Redraft -> fails with OLLAMA_CORS_ERROR -> shows inline alert with Configure AI AND keeps Redraft
+			const redraftBtn = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Redraft",
+			);
+			expect(redraftBtn).toBeDefined();
+			await act(async () => {
+				redraftBtn?.click();
+			});
+
+			const field1Item = container.querySelectorAll("li")[0];
+			const field1Alert = field1Item?.querySelector('[role="alert"]');
+			expect(field1Alert).not.toBeNull();
+			expect(field1Alert?.textContent).toContain("Ollama CORS error");
+			const configBtn = Array.from(field1Alert?.querySelectorAll("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Configure AI",
+			);
+			expect(configBtn).toBeDefined();
+			await act(async () => {
+				configBtn?.click();
+			});
+			expect(openedAiSettings).toBe(1);
+			// Redraft button remains visible for retry
+			expect(
+				Array.from(field1Item?.querySelectorAll("button") ?? []).some(
+					(b) => b.textContent?.trim() === "Redraft",
+				),
+			).toBe(true);
+
+			// 3. Click Ask Pipo on field 2 -> fails with local fill error -> inline alert WITHOUT Configure AI
+			const field2Item = container.querySelectorAll("li")[1];
+			const field2AskBtn = Array.from(field2Item?.querySelectorAll("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Ask Pipo",
+			);
+			await act(async () => {
+				field2AskBtn?.click();
+			});
+
+			const field2Alert = field2Item?.querySelector('[role="alert"]');
+			expect(field2Alert).not.toBeNull();
+			expect(field2Alert?.textContent).toContain("Could not fill drafted text into page field.");
+			expect(field2Alert?.textContent).not.toContain("Configure AI");
+
+			// 4. Dismiss field 2 error
+			await act(async () => {
+				field2Alert
+					?.querySelector<HTMLButtonElement>('button[aria-label="Dismiss error"]')
+					?.click();
+			});
+			expect(field2Item?.querySelector('[role="alert"]')).toBeNull();
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+			dom.restore();
+		}
+	});
+
+	test("SidePanelApp emits danger toast and inline alert when FILL_SINGLE_FIELD fails after ASK_AI_DRAFT succeeds, and propagates aiRes.code", async () => {
+		const dom = setupHappyDom();
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+
+		const profile = CandidateProfileSchema.parse({
+			personal: { firstName: "Alex", lastName: "Chen", email: "alex@example.com" },
+		});
+		const settings = ExtensionSettingsSchema.parse({
+			aiProvider: "ollama",
+		});
+		const customField1 = DetectedFieldSchema.parse({
+			fieldId: "q-cors",
+			frameId: 0,
+			selector: "#q_cors",
+			kind: "textarea",
+			label: "Why Acme?",
+			normalizedLabel: "why acme",
+			name: "q_cors",
+			id: "q_cors",
+			placeholder: "",
+			required: false,
+			filled: false,
+			currentValue: "",
+			isEeo: false,
+			isOpenEnded: true,
+			maxLength: null,
+			options: [],
+		});
+		const customField2 = DetectedFieldSchema.parse({
+			fieldId: "q-fill-fail",
+			frameId: 0,
+			selector: "#q_fill_fail",
+			kind: "textarea",
+			label: "Additional notes",
+			normalizedLabel: "additional notes",
+			name: "q_fill_fail",
+			id: "q_fill_fail",
+			placeholder: "",
+			required: false,
+			filled: false,
+			currentValue: "",
+			isEeo: false,
+			isOpenEnded: true,
+			maxLength: null,
+			options: [],
+		});
+
+		const storageData: Record<string, unknown> = {};
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				id: "test-ext-id",
+				getURL: (path: string) => `chrome-extension://test-ext-id/${path}`,
+				connect: () => ({
+					onMessage: { addListener: () => {} },
+					onDisconnect: { addListener: () => {} },
+					disconnect: () => {},
+				}),
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (msg: { type?: string; fieldId?: string }) => {
+					if (msg.type === "SCAN_FRAME") {
+						return {
+							type: "SCAN_RESULT",
+							summary: {
+								frameId: 0,
+								url: "https://boards.greenhouse.io/acme/jobs/123",
+								atsPlatform: "greenhouse",
+								company: "Acme Corp",
+								role: "Frontend Engineer",
+								jobKey: "greenhouse:123",
+								jobDescription: "React & TS",
+								fieldCount: 2,
+								requiredCount: 0,
+								fields: [customField1, customField2],
+								hasFileInput: false,
+								hasCaptcha: false,
+								hasLoginWall: false,
+								gateSeverity: "none",
+								canUndo: false,
+								undoableFieldCount: 0,
+							},
+						};
+					}
+					if (msg.type === "ASK_AI_DRAFT") {
+						if (msg.fieldId === "q-cors") {
+							return {
+								ok: false,
+								code: "OLLAMA_CORS_ERROR",
+								error: "Local server rejected request.",
+							};
+						}
+						return { ok: true, text: "Drafted notes for hiring team." };
+					}
+					if (msg.type === "FILL_SINGLE_FIELD") {
+						return { ok: false };
+					}
+					return { ok: true };
+				},
+			},
+			tabs: {
+				query: async () => [
+					{ id: 101, url: "https://boards.greenhouse.io/acme/jobs/123", active: true },
+				],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+				create: async () => ({}),
+			},
+			permissions: { contains: async () => true, request: async () => true },
+			storage: {
+				local: {
+					get: async (keys: string | string[]) => {
+						if (typeof keys === "string") return { [keys]: storageData[keys] };
+						const out: Record<string, unknown> = {};
+						for (const k of keys) out[k] = storageData[k];
+						return out;
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(storageData, items);
+					},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const origGetProfile = localStore.getProfile;
+		const origGetDictionary = localStore.getDictionary;
+		const origGetSettings = localStore.getSettings;
+		localStore.getProfile = async () => profile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => settings;
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		try {
+			await act(async () => {
+				root.render(React.createElement(SidePanelApp));
+				await new Promise((resolve) => setTimeout(resolve, 60));
+			});
+
+			// 1. Click Ask Pipo on q-cors -> aiRes.code = OLLAMA_CORS_ERROR is propagated even though message doesn't match regex
+			const askButtons = Array.from(container.querySelectorAll("button")).filter(
+				(b) => b.textContent?.trim() === "Ask Pipo",
+			);
+			expect(askButtons).toHaveLength(2);
+			await act(async () => {
+				askButtons[0]?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+			const firstLi = Array.from(container.querySelectorAll("li")).find((li) =>
+				li.textContent?.includes("Why Acme?"),
+			);
+			expect(firstLi?.textContent).toContain("Local server rejected request.");
+			expect(firstLi?.textContent).toContain("Configure AI");
+
+			// 2. Click Ask Pipo on q-fill-fail -> ASK_AI_DRAFT succeeds, FILL_SINGLE_FIELD fails -> both danger toast and inline alert show
+			await act(async () => {
+				askButtons[1]?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+			const secondLi = Array.from(container.querySelectorAll("li")).find((li) =>
+				li.textContent?.includes("Additional notes"),
+			);
+			expect(secondLi?.querySelector('[role="alert"]')?.textContent).toContain(
+				"Could not fill drafted text into page field.",
+			);
+			// Danger toast is also emitted by SidePanelApp
+			const alerts = Array.from(container.querySelectorAll('[role="alert"]'));
+			expect(
+				alerts.filter((el) =>
+					el.textContent?.includes("Could not fill drafted text into page field."),
+				).length,
+			).toBeGreaterThanOrEqual(2);
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+			localStore.getProfile = origGetProfile;
+			localStore.getDictionary = origGetDictionary;
+			localStore.getSettings = origGetSettings;
+			dom.restore();
+		}
 	});
 });

@@ -12,6 +12,8 @@ Barrel re-exports in `index.ts` expose all schemas and types from seven domain m
   - `aggregatorSchema.ts:WatchlistPlatformSchema` / `WatchlistPlatform`, `JobSourceIdSchema` / `JobSourceId`, `PublicJobSourceIdSchema` / `PublicJobSourceId`, `WatchlistCompanySchema` / `WatchlistCompany`, `SavedSearchProfileSchema` / `SavedSearchProfile`, `AggregatorApiKeysSchema` / `AggregatorApiKeys`, `DEFAULT_PUBLIC_JOB_SOURCES`, `MAX_JOB_DESCRIPTION_LENGTH`, `AggregatorConfigSchema` / `AggregatorConfig`, `DiscoveredJobSchema` / `DiscoveredJob`, `SourceFetchMetaSchema` / `SourceFetchMeta`, `AggregatorCacheSchema` / `AggregatorCache`, `DEFAULT_AGGREGATOR_CONFIG`, `DEFAULT_AGGREGATOR_CACHE`
 - **Candidate Profile (`profileSchema.ts`)**
   - `profileSchema.ts:SCHEMA_VERSION` (`2`)
+  - `profileSchema.ts:validateProfileEmail` / `validateProfileUrl` — Shared format validators accepting empty strings and validating non-empty emails and `http://`/`https://` URLs with plain user-facing error messages
+  - `profileSchema.ts:ProfileEmailSchema` / `ProfileUrlSchema` — Zod string schemas defaulting to `""` and validating non-empty values via `validateProfileEmail` / `validateProfileUrl`
   - `profileSchema.ts:PersonalInfoSchema` / `PersonalInfo`
   - `profileSchema.ts:WorkAuthorizationSchema` / `WorkAuthorization`
   - `profileSchema.ts:ExperienceEntrySchema` / `ExperienceEntry`

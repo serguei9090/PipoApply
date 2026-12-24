@@ -30,6 +30,7 @@ Provides the UI for selecting, configuring, and testing optional BYOK or local L
 
 ## Side Effects
 - Reads/writes `ExtensionSettings` via `localStore.setSettings`.
+- Reads, writes, and invalidates session-scoped model catalogs in `window.sessionStorage` under `pipoapply:ai-model-catalog:v1` through `../modelCatalogCache.ts`.
 - Sends `TEST_AI_CONNECTION` runtime messages via `chrome.runtime.sendMessage` (unless overridden by `onTestConnection`).
 - Copies `OLLAMA_CORS_ENV` to the system clipboard via `navigator.clipboard.writeText` in `OllamaCorsHelper`.
 

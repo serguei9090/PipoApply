@@ -2,12 +2,65 @@ import { z } from "zod";
 
 export const SCHEMA_VERSION = 2 as const;
 
+const PROFILE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const URL_SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
+
+export function validateProfileEmail(value: string): string | undefined {
+	const trimmed = value.trim();
+	if (!trimmed) return undefined;
+	if (!PROFILE_EMAIL_PATTERN.test(trimmed)) {
+		return "Enter a valid email address.";
+	}
+	return undefined;
+}
+
+export function validateProfileUrl(value: string): string | undefined {
+	const trimmed = value.trim();
+	if (!trimmed) return undefined;
+	if (!URL_SCHEME_PATTERN.test(trimmed)) {
+		return "Include https:// at the start of this URL.";
+	}
+	try {
+		const parsed = new URL(trimmed);
+		const validProtocol = parsed.protocol === "http:" || parsed.protocol === "https:";
+		const validHost =
+			parsed.hostname.length > 0 &&
+			(parsed.hostname.includes(".") || parsed.hostname === "localhost");
+		if (!validProtocol || !validHost) {
+			return "Enter a valid URL starting with http:// or https://.";
+		}
+		return undefined;
+	} catch {
+		return "Enter a valid URL starting with http:// or https://.";
+	}
+}
+
+export const ProfileEmailSchema = z
+	.string()
+	.default("")
+	.superRefine((value, ctx) => {
+		const error = validateProfileEmail(value);
+		if (error) {
+			ctx.addIssue({ code: z.ZodIssueCode.custom, message: error });
+		}
+	});
+
+export const ProfileUrlSchema = z
+	.string()
+	.default("")
+	.superRefine((value, ctx) => {
+		const error = validateProfileUrl(value);
+		if (error) {
+			ctx.addIssue({ code: z.ZodIssueCode.custom, message: error });
+		}
+	});
+
 export const PersonalInfoSchema = z.object({
 	firstName: z.string().default(""),
 	lastName: z.string().default(""),
 	preferredName: z.string().default(""),
 	fullName: z.string().default(""),
-	email: z.string().default(""),
+	email: ProfileEmailSchema,
 	phone: z.string().default(""),
 	phoneCountryCode: z.string().default(""),
 	pronouns: z.string().default(""),
@@ -17,10 +70,10 @@ export const PersonalInfoSchema = z.object({
 	state: z.string().default(""),
 	country: z.string().default(""),
 	postalCode: z.string().default(""),
-	linkedinUrl: z.string().default(""),
-	githubUrl: z.string().default(""),
-	portfolioUrl: z.string().default(""),
-	websiteUrl: z.string().default(""),
+	linkedinUrl: ProfileUrlSchema,
+	githubUrl: ProfileUrlSchema,
+	portfolioUrl: ProfileUrlSchema,
+	websiteUrl: ProfileUrlSchema,
 });
 
 export const WorkAuthorizationSchema = z.object({
