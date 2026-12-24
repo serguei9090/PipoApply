@@ -1237,7 +1237,7 @@ export function SidePanelApp() {
 
 	const handleAskPipoField = async (
 		field: DetectedField,
-	): Promise<{ ok: boolean; text?: string; error?: string }> => {
+	): Promise<{ ok: boolean; text?: string; error?: string; code?: string }> => {
 		if (!tabId || typeof chrome === "undefined") {
 			return { ok: false, error: "No active tab." };
 		}
@@ -1258,6 +1258,7 @@ export function SidePanelApp() {
 						truncated?: boolean;
 						maxLength?: number;
 						error?: string;
+						code?: string;
 				  }
 				| undefined;
 
@@ -1266,7 +1267,7 @@ export function SidePanelApp() {
 				if (activeTabIdRef.current === targetTabId) {
 					setToast({ message: err, variant: "danger" });
 				}
-				return { ok: false, error: err };
+				return { ok: false, error: err, code: aiRes?.code };
 			}
 
 			const fillRes = (await chrome.runtime.sendMessage({
@@ -1292,7 +1293,11 @@ export function SidePanelApp() {
 				}
 				return { ok: true, text: aiRes.text };
 			}
-			return { ok: false, error: "Could not fill drafted text into page field." };
+			const fillErr = "Could not fill drafted text into page field.";
+			if (activeTabIdRef.current === targetTabId) {
+				setToast({ message: fillErr, variant: "danger" });
+			}
+			return { ok: false, error: fillErr };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "AI drafting failed.";
 			if (activeTabIdRef.current === targetTabId) {
@@ -1363,6 +1368,7 @@ export function SidePanelApp() {
 	const handleAttachCoverLetterPdf = async (
 		payload: ResumeFilePayload,
 		targetField?: DetectedField | null,
+		replacedCharCount = 0,
 	): Promise<{ ok: boolean; error?: string }> => {
 		if (!tabId || typeof chrome === "undefined") {
 			return { ok: false, error: "No active tab." };
@@ -1390,10 +1396,18 @@ export function SidePanelApp() {
 
 			if (res?.ok && res.status === "attached") {
 				if (activeTabIdRef.current === targetTabId) {
-					setToast({
-						message: `Attached ${res.fileName ?? payload.fileName} to the cover letter field.`,
-						variant: "success",
-					});
+					const attachedName = res.fileName ?? payload.fileName;
+					setToast(
+						replacedCharCount > 0
+							? {
+									message: `Attached ${attachedName} (${replacedCharCount} unsupported ${replacedCharCount === 1 ? "character" : "characters"} replaced with '?').`,
+									variant: "warning",
+								}
+							: {
+									message: `Attached ${attachedName} to the cover letter field.`,
+									variant: "success",
+								},
+					);
 				}
 				return { ok: true };
 			}
@@ -2261,8 +2275,15 @@ export function SidePanelApp() {
 								onCopyError={() =>
 									setToast({ message: "Could not copy cover letter.", variant: "danger" })
 								}
-								onDownloadSuccess={(fileName) =>
-									setToast({ message: `Downloaded ${fileName}.`, variant: "success" })
+								onDownloadSuccess={(fileName, replacedCharCount = 0) =>
+									setToast(
+										replacedCharCount > 0
+											? {
+													message: `Downloaded ${fileName} (${replacedCharCount} unsupported ${replacedCharCount === 1 ? "character" : "characters"} replaced with '?').`,
+													variant: "warning",
+												}
+											: { message: `Downloaded ${fileName}.`, variant: "success" },
+									)
 								}
 							/>
 						) : null}
