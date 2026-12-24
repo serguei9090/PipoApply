@@ -58,6 +58,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `profileParity.test.tsx` — EEO, visa, street address, pronouns, phone country code, international work authorization, and skills parity across `ProfileForm`, autofill, and `QuickCopyProfileTab`.
 - `quarantineUi.test.tsx` — Corrupted-storage quarantine recovery banner in `DashboardApp` and recovery/sanitized export controls in `SettingsView`.
 - `queue.test.ts` — Sequential tab-queue state machine (`tabQueueEngine`), randomized cooldown alarms, badge updates, and background orchestration.
+- `resumeProfileDiffFlow.test.tsx` — shared `ProfileDiffPromptModal` copy/actions and `useResumeProfileDiffFlow` state transitions, added/updated flows, metadata/custom toasts, and sync/async error handling.
 - `resumeSwapAndContinuation.test.ts` — Unmounted resume swap loading, text-only step warning suppression, and active `variantId` resolution across auto-continued steps.
 - `resumeVaultLifecycle.test.tsx` — Resume Vault preview, download, object URL revocation, inline rename, and in-place file replacement.
 - `safetyGuardsAndProtocolUndo.test.tsx` — Shared `fillReadiness` gate-label helper and floating overlay gate/setup controls.
@@ -75,7 +76,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 ### `tests/e2e/`
 
 - `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`launchExtensionContext` loading `dist/` and waiting with a bounded timeout for `onInstalled` readiness on fresh profiles), `.env.e2e` loader (`loadE2eEnv`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile` which closes unsolicited install onboarding tabs and verifies `chrome.storage.local` persistence), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/`test-results/e2e-summary.json` reporter (`captureE2eEvidence`).
-- `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback audits served over `127.0.0.1` across `greenhouse.html`, `lever.html`, `ashby.html`, `workday.html`, and an inline synthetic `/workday-login.html` login-wall route with Never-Submit verification.
+- `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback audits served over `127.0.0.1` across `greenhouse.html`, `mygreenhouse.html`, `lever.html`, `ashby.html`, `workday.html`, and an inline synthetic `/workday-login.html` login-wall route with Never-Submit verification.
 - `tier2-live.spec.ts` — Manual/nightly Playwright E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) launching Chromium with an optional persistent profile directory, executing `SCAN_FRAME`/`FILL_FRAME` under Never-Submit guardrails, and reporting measured fill metrics or CAPTCHA/login-wall gate states.
 
 ### `tests/fixtures/`
@@ -83,6 +84,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `ashby.html` — Representative Ashby job application form markup.
 - `greenhouse.html` — Representative Greenhouse job application form markup.
 - `lever.html` — Representative Lever job application form markup.
+- `mygreenhouse.html` — Sanitized MyGreenhouse multi-pattern fixture captured from live job postings (disabled pre-filled email, preferred first name, React-Select ARIA comboboxes, cover-letter attach buttons, multi-checkboxes, consent checkboxes, and conditional follow-ups).
 - `workday.html` — Representative Workday job application form markup.
 
 ## Invariants

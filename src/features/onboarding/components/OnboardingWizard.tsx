@@ -15,7 +15,6 @@ import {
 	Button,
 	Card,
 	Input,
-	Modal,
 	NullableBooleanField,
 	Toast,
 	type ToastVariant,
@@ -31,14 +30,10 @@ import type { CandidateProfile, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { SUPPORTED_RESUME_FORMATS_TEXT } from "../../../core/ui";
 import { ProfileDiffView } from "../../vault/components/ProfileDiffModal";
+import { ProfileDiffPromptModal } from "../../vault/components/ProfileDiffPromptModal";
 import { ResumeUploadDropzone } from "../../vault/components/ResumeUploadDropzone";
-import {
-	type ProfileDiffResult,
-	type ProfileDiffSelection,
-	type ProfilePatch,
-	applySelectedProfileDiff,
-	computeProfileDiff,
-} from "../../vault/utils/profileDiff";
+import { useResumeProfileDiffFlow } from "../../vault/hooks/useResumeProfileDiffFlow";
+import { computeProfileDiff } from "../../vault/utils/profileDiff";
 import { importResumeFile, mergeResumeIntoProfile } from "../../vault/utils/resumeImport";
 import { ProfileStrengthCard } from "./ProfileStrengthCard";
 
@@ -164,14 +159,6 @@ export function OnboardingWizard({
 		educationCount: number;
 		skillsCount: number;
 	} | null>(null);
-	const [pendingDiff, setPendingDiff] = useState<{
-		variantName: string;
-		fileName: string;
-		skillsCount: number;
-		profilePatch: ProfilePatch;
-		diff: ProfileDiffResult;
-		step: "prompt" | "review";
-	} | null>(null);
 	const [validationError, setValidationError] = useState<string | null>(null);
 	const [fieldErrors, setFieldErrors] = useState<Step2FieldErrors>({});
 	const [toast, setToast] = useState<{
@@ -189,6 +176,32 @@ export function OnboardingWizard({
 	const [pendingStep2Focus, setPendingStep2Focus] = useState<Step2FieldErrors | "banner" | null>(
 		null,
 	);
+
+	const {
+		pendingDiff,
+		openPrompt: openProfileDiffPrompt,
+		startReview: startProfileDiffReview,
+		handleApplyProfileDiff,
+		handleKeepCurrentProfile,
+	} = useResumeProfileDiffFlow<{ fileName: string; skillsCount: number }>({
+		profile: draft,
+		onProfileChange,
+		onProfileApplied: (updated, pending) => {
+			setDraft(updated);
+			if (pending.meta) {
+				setImportedSummary({
+					fileName: pending.meta.fileName,
+					experienceCount: updated.experience.length,
+					educationCount: updated.education.length,
+					skillsCount: pending.meta.skillsCount,
+				});
+			}
+		},
+		onToast: setToast,
+		formatKeepCurrentToast: (pending) =>
+			`Added "${pending.variantName}" to Resume Vault (Master Profile unchanged).`,
+		applyErrorFallback: "Could not apply profile updates.",
+	});
 
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const strength = calculateProfileStrength(draft);
@@ -352,13 +365,14 @@ export function OnboardingWizard({
 						variant: "warning",
 					});
 				}
-				setPendingDiff({
+				openProfileDiffPrompt({
 					variantName: imported.variant.name,
-					fileName: imported.variant.fileName || file.name,
-					skillsCount: imported.variant.skills.length,
 					profilePatch: imported.profilePatch,
 					diff,
-					step: "prompt",
+					meta: {
+						fileName: imported.variant.fileName || file.name,
+						skillsCount: imported.variant.skills.length,
+					},
 				});
 				return;
 			}
@@ -397,44 +411,6 @@ export function OnboardingWizard({
 		} finally {
 			setUploading(false);
 		}
-	};
-
-	const handleApplyProfileDiff = async (selection: ProfileDiffSelection) => {
-		if (!pendingDiff) return;
-		clearValidationErrors();
-		try {
-			const updated = applySelectedProfileDiff(draft, pendingDiff.profilePatch, selection);
-			await localStore.setProfile(updated);
-			setDraft(updated);
-			onProfileChange(updated);
-			setImportedSummary({
-				fileName: pendingDiff.fileName,
-				experienceCount: updated.experience.length,
-				educationCount: updated.education.length,
-				skillsCount: pendingDiff.skillsCount,
-			});
-			const name = pendingDiff.variantName;
-			setPendingDiff(null);
-			setToast({
-				message: `Added "${name}" and applied selected profile updates.`,
-				variant: "success",
-			});
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Could not apply profile updates.",
-				variant: "danger",
-			});
-		}
-	};
-
-	const handleKeepCurrentProfile = () => {
-		if (!pendingDiff) return;
-		const name = pendingDiff.variantName;
-		setPendingDiff(null);
-		setToast({
-			message: `Added "${name}" to Resume Vault (Master Profile unchanged).`,
-			variant: "success",
-		});
 	};
 
 	const handleContinueFromStep2 = async () => {
@@ -528,7 +504,10 @@ export function OnboardingWizard({
 				variantName={pendingDiff.variantName}
 				diff={pendingDiff.diff}
 				backLabel="Back to Setup Wizard"
-				onApply={(selection) => void handleApplyProfileDiff(selection)}
+				onApply={(selection) => {
+					clearValidationErrors();
+					void handleApplyProfileDiff(selection);
+				}}
 				onKeepCurrent={handleKeepCurrentProfile}
 			/>
 		);
@@ -926,31 +905,13 @@ export function OnboardingWizard({
 				</div>
 			) : null}
 
-			<Modal
+			<ProfileDiffPromptModal
 				open={pendingDiff?.step === "prompt"}
-				title="Update Master Profile?"
-				onClose={handleKeepCurrentProfile}
-				footer={
-					<div className="flex flex-wrap items-center justify-end gap-2">
-						<Button variant="secondary" size="sm" onClick={handleKeepCurrentProfile}>
-							No, Keep Current Profile
-						</Button>
-						<Button
-							variant="primary"
-							size="sm"
-							onClick={() => setPendingDiff((prev) => (prev ? { ...prev, step: "review" } : null))}
-						>
-							Yes, Review Differences
-						</Button>
-					</div>
-				}
-			>
-				<p className="text-sm text-ink-secondary">
-					<span className="font-semibold text-ink">{pendingDiff?.variantName}</span> was added to
-					your Resume Vault. Differences from your current Master Profile were detected — would you
-					like to open the full-page diff view to review and select updates?
-				</p>
-			</Modal>
+				variantName={pendingDiff?.variantName}
+				action={pendingDiff?.action}
+				onKeepCurrent={handleKeepCurrentProfile}
+				onReviewDifferences={startProfileDiffReview}
+			/>
 		</div>
 	);
 }
