@@ -1,18 +1,12 @@
-import { formatAtsJobKey, parseAtsUrl } from "../../ats";
-import {
-	type DeepDomScanContext,
-	createDeepDomScanContext,
-	querySelectorInRoots,
-} from "../domUtils";
+import type { DeepDomScanContext } from "../domUtils";
 import {
 	BASE_ATS_FIELD_MAP,
-	formatTenantName,
+	type ExtractPlatformMetadataOptions,
+	extractPlatformMetadata,
 	getDefaultCanonicalAliases,
 	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
-	slugifyCompany,
 } from "./adapterUtils";
-import { extractGenericMetadata } from "./generic";
 import type { AtsAdapter, CanonicalFieldKey, FieldIdentity, PageMetadata } from "./types";
 
 const WORKABLE_FIELD_MAP: Record<string, CanonicalFieldKey> = {
@@ -41,6 +35,11 @@ const WORKABLE_DOM_SELECTOR = [
 	'form[action*="workable.com"]',
 ].join(", ");
 
+const WORKABLE_METADATA_OPTIONS: ExtractPlatformMetadataOptions = {
+	roleSelector: '[data-ui="job-title"], h1',
+	companySelector: '[data-ui="company-name"], [data-ui="overview-company"]',
+};
+
 export const workableAdapter: AtsAdapter = {
 	platform: "workable",
 
@@ -49,32 +48,7 @@ export const workableAdapter: AtsAdapter = {
 	},
 
 	extractMetadata(url: string, doc: Document, scanContext?: DeepDomScanContext): PageMetadata {
-		const ctx = scanContext ?? createDeepDomScanContext(doc);
-		const fallback = extractGenericMetadata(url, doc, ctx);
-		const parsed = parseAtsUrl(url);
-		const companySlug = parsed.atsPlatform === this.platform ? parsed.tenantOrOrg : "";
-		const jobId = parsed.atsPlatform === this.platform ? parsed.jobId : "";
-
-		const role =
-			querySelectorInRoots(ctx.roots, '[data-ui="job-title"], h1')?.textContent?.trim() ||
-			fallback.role;
-
-		const company =
-			querySelectorInRoots(
-				ctx.roots,
-				'[data-ui="company-name"], [data-ui="overview-company"]',
-			)?.textContent?.trim() ||
-			(companySlug ? formatTenantName(companySlug) : "") ||
-			fallback.company;
-
-		return {
-			company,
-			role,
-			jobKey:
-				(parsed.atsPlatform === this.platform ? parsed.jobKey : "") ||
-				formatAtsJobKey("workable", companySlug || slugifyCompany(company), jobId),
-			jobDescription: fallback.jobDescription,
-		};
+		return extractPlatformMetadata(this.platform, WORKABLE_METADATA_OPTIONS, url, doc, scanContext);
 	},
 
 	resolveCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {

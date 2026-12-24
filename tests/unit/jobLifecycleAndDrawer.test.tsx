@@ -1340,4 +1340,175 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 			"https://boards.greenhouse.io/figma/jobs/999",
 		);
 	});
+
+	it("disables Save Notes when unchanged, skips redundant storage writes, honors Discard Unsaved Notes on mobile backdrop click, and isolates Notes and Add Job keystrokes from DataTable", async () => {
+		const entries: ApplicationHistoryEntry[] = [
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-stripe",
+				canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/101",
+				company: "Stripe",
+				role: "Senior Frontend Engineer",
+				atsPlatform: "greenhouse",
+				status: "offer",
+				matchScore: 92,
+				notes: "Initial offer note.",
+				jobDescription: "Stripe JD.",
+				createdAt: "2026-02-01T00:00:00.000Z",
+				updatedAt: "2026-02-18T00:00:00.000Z",
+			}),
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-linear",
+				canonicalUrl: "https://jobs.ashbyhq.com/linear/123",
+				company: "Linear",
+				role: "Frontend Engineer",
+				atsPlatform: "ashby",
+				status: "submitted",
+				matchScore: 88,
+				notes: "",
+				jobDescription: "Linear JD.",
+				createdAt: "2026-02-02T00:00:00.000Z",
+				updatedAt: "2026-02-17T00:00:00.000Z",
+			}),
+		];
+		historyState = HistoryStoreSchema.parse({ entries });
+
+		let setHistoryCalls = 0;
+		const originalSetHistory = localStore.setHistory;
+		localStore.setHistory = async (next: HistoryStore) => {
+			setHistoryCalls += 1;
+			await originalSetHistory.call(localStore, next);
+		};
+
+		let tableSortCalls = 0;
+		const originalArraySort = Array.prototype.sort;
+		Array.prototype.sort = function <T>(this: T[], compareFn?: (a: T, b: T) => number) {
+			if (
+				this.length === 2 &&
+				this.every(
+					(item) =>
+						typeof item === "object" &&
+						item !== null &&
+						"canonicalUrl" in item &&
+						"roleFingerprint" in item,
+				)
+			) {
+				tableSortCalls += 1;
+			}
+			return originalArraySort.call(this, compareFn);
+		};
+
+		try {
+			function Harness() {
+				const [store, setStore] = useState<HistoryStore>(historyState);
+				return (
+					<HistoryView
+						history={store}
+						variants={sampleVariants}
+						onHistoryChange={(next) => {
+							historyState = next;
+							setStore(next);
+						}}
+					/>
+				);
+			}
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<Harness />);
+			});
+			await flushMicrotasks();
+
+			// Open Stripe detail drawer
+			const stripeBtn = Array.from(
+				container.querySelectorAll("tbody tr button[aria-expanded]"),
+			).find((btn) => btn.textContent?.includes("Stripe")) as HTMLButtonElement;
+			await act(async () => {
+				stripeBtn.click();
+			});
+
+			const drawer = container.querySelector("aside[aria-labelledby]") as HTMLElement;
+			expect(drawer).toBeTruthy();
+
+			// Save Notes is disabled when notes match persisted value and clicking does not write
+			const saveNotesBtn = findButtonByText(drawer, "Save Notes");
+			expect(saveNotesBtn.disabled).toBe(true);
+			await act(async () => {
+				saveNotesBtn.click();
+			});
+			expect(setHistoryCalls).toBe(0);
+
+			// Spy on table mutations / sorts while typing into Notes
+			const tbody = container.querySelector("tbody") as HTMLElement;
+			const firstRowBefore = tbody.querySelector("tr");
+			tableSortCalls = 0;
+
+			const notesTextarea = drawer.querySelector("textarea") as HTMLTextAreaElement;
+			await act(async () => {
+				setReactInputValue(notesTextarea, "Initial offer note. Negotiating equity.", happyWindow);
+			});
+			await act(async () => {
+				setReactInputValue(
+					notesTextarea,
+					"Initial offer note. Negotiating equity and sign-on.",
+					happyWindow,
+				);
+			});
+
+			// Zero DataTable sorts and zero row DOM replacements during Notes typing
+			expect(tableSortCalls).toBe(0);
+			expect(tbody.querySelector("tr")).toBe(firstRowBefore);
+			expect(saveNotesBtn.disabled).toBe(false);
+			expect(drawer.textContent).toContain("Unsaved changes");
+
+			// Clicking mobile backdrop while notes are unsaved opens Discard Unsaved Notes dialog
+			const backdrop = container.querySelector<HTMLElement>('[data-testid="side-drawer-backdrop"]');
+			expect(backdrop).not.toBeNull();
+			await act(async () => {
+				backdrop?.click();
+			});
+			const discardDialog = container.querySelector("dialog") as HTMLElement;
+			expect(discardDialog).not.toBeNull();
+			expect(discardDialog.textContent).toContain("Discard Unsaved Notes?");
+
+			// Keep Editing leaves drawer open with unsaved draft intact
+			await act(async () => {
+				findButtonByText(discardDialog, "Keep Editing").click();
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(notesTextarea.value).toBe("Initial offer note. Negotiating equity and sign-on.");
+
+			// Saving notes writes once, displays "Notes saved", and disables Save Notes again
+			await act(async () => {
+				saveNotesBtn.click();
+			});
+			await flushMicrotasks();
+			expect(setHistoryCalls).toBe(1);
+			expect(drawer.textContent).toContain("Notes saved");
+			expect(saveNotesBtn.disabled).toBe(true);
+
+			// Open Add Job modal and type across inputs -> zero DataTable sorts
+			await act(async () => {
+				findButtonByText(container, "Add Job").click();
+			});
+			const addDialog = container.querySelector("dialog") as HTMLElement;
+			const inputs = Array.from(addDialog.querySelectorAll("input"));
+			const addNotes = addDialog.querySelector("textarea") as HTMLTextAreaElement;
+
+			tableSortCalls = 0;
+			await act(async () => {
+				setReactInputValue(inputs[0] as HTMLInputElement, "Vercel", happyWindow);
+				setReactInputValue(inputs[1] as HTMLInputElement, "Staff Engineer", happyWindow);
+				setReactInputValue(
+					inputs[2] as HTMLInputElement,
+					"https://boards.greenhouse.io/vercel/jobs/777",
+					happyWindow,
+				);
+				setReactInputValue(addNotes, "Great team chat.", happyWindow);
+			});
+			expect(tableSortCalls).toBe(0);
+		} finally {
+			localStore.setHistory = originalSetHistory;
+			Array.prototype.sort = originalArraySort;
+		}
+	});
 });

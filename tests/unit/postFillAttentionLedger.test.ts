@@ -470,7 +470,7 @@ describe("unified attention model & schema compatibility", () => {
 				required: false,
 				filled: true,
 			}),
-		).toBe("keyword match");
+		).toBe("Keyword match");
 		expect(
 			formatAttentionReason({
 				attentionReason: undefined,

@@ -24,6 +24,11 @@ import {
 import { AI_PROVIDER_DEFAULTS, type ConfiguredAiProviderId } from "../../../core/ai";
 import type { AiProviderId, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
+import {
+	getCachedModelCatalog,
+	invalidateProviderModelCatalog,
+	setCachedModelCatalog,
+} from "../modelCatalogCache";
 import { OllamaCorsHelper } from "./OllamaCorsHelper";
 
 export interface AiTestConnectionResult {
@@ -131,6 +136,16 @@ function resolvePreferredModel(
 	);
 }
 
+function getEffectiveEndpoint(
+	provider: AiProviderId,
+	effectiveSettings: ExtensionSettings,
+): string {
+	if (provider === "none") return "";
+	const meta = PROVIDERS.find((p) => p.id === provider);
+	if (!meta?.supportsEndpoint) return "";
+	return effectiveSettings.endpoints[provider] ?? meta.defaultEndpoint ?? "";
+}
+
 function filterModelOption(option: ComboboxOption, query: string): boolean {
 	const value = option.value.toLowerCase();
 	if (value.includes(query)) return true;
@@ -181,8 +196,16 @@ export function AiProvidersView({
 	const [draftSettings, setDraftSettings] = useState<ExtensionSettings>(settings);
 	const [showKey, setShowKey] = useState(false);
 	const [testing, setTesting] = useState(false);
+	const [syncingCatalog, setSyncingCatalog] = useState(false);
 	const [testResult, setTestResult] = useState<AiTestConnectionResult | null>(null);
-	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
+	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>(() => {
+		if (settings.aiProvider === "none") return {};
+		const cached = getCachedModelCatalog(
+			settings.aiProvider,
+			getEffectiveEndpoint(settings.aiProvider, settings),
+		);
+		return cached ? { [settings.aiProvider]: cached.models } : {};
+	});
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const [apiKeyError, setApiKeyError] = useState<string | null>(null);
 
@@ -215,6 +238,19 @@ export function AiProvidersView({
 		if (saveTimerRef.current === null && pendingSaveSettingsRef.current === null) {
 			setDraftSettings(settings);
 			latestSettingsRef.current = settings;
+			if (settings.aiProvider !== "none") {
+				const cached = getCachedModelCatalog(
+					settings.aiProvider,
+					getEffectiveEndpoint(settings.aiProvider, settings),
+				);
+				if (cached) {
+					setAvailableModels((prev) =>
+						prev[settings.aiProvider]?.length
+							? prev
+							: { ...prev, [settings.aiProvider]: cached.models },
+					);
+				}
+			}
 		}
 	}, [settings]);
 
@@ -252,12 +288,14 @@ export function AiProvidersView({
 		async (
 			provider: AiProviderId,
 			effectiveSettings: ExtensionSettings,
-			options?: { manual?: boolean },
+			options?: { manual?: boolean; background?: boolean },
 		) => {
 			clearAutoPingTimer();
 			const seq = ++testSeqRef.current;
+			const isBackground = Boolean(options?.background);
 			if (provider === "none") {
 				setTesting(false);
+				setSyncingCatalog(false);
 				setTestResult(null);
 				setApiKeyError(null);
 				return;
@@ -266,7 +304,10 @@ export function AiProvidersView({
 			const key = (effectiveSettings.apiKeys[provider] ?? "").trim();
 			if (meta?.requiresApiKey && !key) {
 				setTesting(false);
-				setTestResult(null);
+				setSyncingCatalog(false);
+				if (!isBackground) {
+					setTestResult(null);
+				}
 				if (options?.manual) {
 					setApiKeyError(`Enter your ${meta.name} API key before testing the connection.`);
 					apiKeyInputRef.current?.focus();
@@ -275,22 +316,35 @@ export function AiProvidersView({
 			}
 
 			setApiKeyError(null);
-			setTesting(true);
-			setTestResult(null);
+			if (isBackground) {
+				setSyncingCatalog(true);
+			} else {
+				setSyncingCatalog(false);
+				setTesting(true);
+				setTestResult(null);
+			}
 			try {
 				const res = onTestConnection
 					? await onTestConnection(provider, effectiveSettings)
 					: await sendRuntimeTestConnection(provider, effectiveSettings);
 				if (seq !== testSeqRef.current) return;
-				setTestResult(res);
+				if (!isBackground) {
+					setTestResult(res);
+				}
 
 				if (res.ok && res.models && res.models.length > 0) {
-					setAvailableModels((prev) => ({ ...prev, [provider]: res.models as string[] }));
+					const models = res.models;
+					setCachedModelCatalog(
+						provider,
+						getEffectiveEndpoint(provider, effectiveSettings),
+						models,
+					);
+					setAvailableModels((prev) => ({ ...prev, [provider]: models }));
 					const currentLatest = latestSettingsRef.current;
 					if (currentLatest.aiProvider !== provider) return;
 					const currentModel = (currentLatest.models[provider] ?? "").trim();
 					if (!currentModel) {
-						const preferred = resolvePreferredModel(res.models, meta?.defaultModel);
+						const preferred = resolvePreferredModel(models, meta?.defaultModel);
 						if (preferred) {
 							const nextWithModel: ExtensionSettings = {
 								...currentLatest,
@@ -306,18 +360,27 @@ export function AiProvidersView({
 				}
 			} catch (err) {
 				if (seq !== testSeqRef.current) return;
-				setTestResult({
-					ok: false,
-					error: err instanceof Error ? err.message : "Connection test failed.",
-				});
+				if (!isBackground) {
+					setTestResult({
+						ok: false,
+						error: err instanceof Error ? err.message : "Connection test failed.",
+					});
+				}
 			} finally {
 				if (seq === testSeqRef.current) {
-					setTesting(false);
+					if (isBackground) {
+						setSyncingCatalog(false);
+					} else {
+						setTesting(false);
+					}
 				}
 			}
 		},
 		[clearAutoPingTimer, clearSaveTimer, onTestConnection, persistSettings],
 	);
+
+	const runPingAndFetchModelsRef = useRef(runPingAndFetchModels);
+	runPingAndFetchModelsRef.current = runPingAndFetchModels;
 
 	const scheduleAutoPing = useCallback(
 		(provider: AiProviderId, nextSettings: ExtensionSettings) => {
@@ -331,6 +394,19 @@ export function AiProvidersView({
 	);
 
 	useEffect(() => {
+		const current = latestSettingsRef.current;
+		const provider = current.aiProvider;
+		if (provider !== "none") {
+			const meta = PROVIDERS.find((p) => p.id === provider);
+			const hasKey = Boolean((current.apiKeys[provider] ?? "").trim());
+			if (meta && (!meta.requiresApiKey || hasKey)) {
+				const cached = getCachedModelCatalog(provider, getEffectiveEndpoint(provider, current));
+				if (!cached || cached.isStale) {
+					void runPingAndFetchModelsRef.current(provider, current, { background: true });
+				}
+			}
+		}
+
 		return () => {
 			testSeqRef.current += 1;
 			if (autoPingTimerRef.current !== null) {
@@ -355,6 +431,7 @@ export function AiProvidersView({
 		clearSaveTimer();
 		pendingSaveSettingsRef.current = null;
 		setTesting(false);
+		setSyncingCatalog(false);
 		setTestResult(null);
 		setApiKeyError(null);
 		setShowKey(false);
@@ -380,6 +457,16 @@ export function AiProvidersView({
 
 		latestSettingsRef.current = nextSettings;
 		setDraftSettings(nextSettings);
+
+		if (providerId !== "none") {
+			const cached = getCachedModelCatalog(
+				providerId,
+				getEffectiveEndpoint(providerId, nextSettings),
+			);
+			if (cached) {
+				setAvailableModels((prev) => ({ ...prev, [providerId]: cached.models }));
+			}
+		}
 
 		await persistSettings(
 			nextSettings,
@@ -436,6 +523,14 @@ export function AiProvidersView({
 		}
 
 		if (field === "apiKeys" || field === "endpoints") {
+			invalidateProviderModelCatalog(provider);
+			setAvailableModels((prev) => {
+				if (!(provider in prev)) return prev;
+				const next = { ...prev };
+				Reflect.deleteProperty(next, provider);
+				return next;
+			});
+			setSyncingCatalog(false);
 			setTestResult(null);
 			scheduleAutoPing(provider, nextSettings);
 		}
@@ -604,6 +699,7 @@ export function AiProvidersView({
 							{fetchedModels.length > 0 ? (
 								<Combobox
 									label={`Model (${fetchedModels.length} available)`}
+									labelAccessory={syncingCatalog ? <span>Cached · Syncing...</span> : undefined}
 									value={currentModelValue}
 									options={modelOptions}
 									onChange={(nextModel) =>
@@ -613,6 +709,7 @@ export function AiProvidersView({
 									allowCustomValue
 									customValueLabel={(q) => `Use custom model "${q}"`}
 									matchCountLabel={(matched, total) => `${matched} of ${total} models`}
+									footerHint="Enter to apply · Esc or Tab to close"
 									monospace
 									fullWidthPopover
 									clearable={false}
@@ -623,6 +720,25 @@ export function AiProvidersView({
 							) : (
 								<Input
 									label="Model"
+									labelAccessory={
+										syncingCatalog || testing ? (
+											<span>Loading models...</span>
+										) : (
+											<button
+												type="button"
+												onClick={() => void handleManualTest()}
+												className="inline-flex items-center gap-1 rounded font-medium text-[var(--color-ai)] hover:underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+											>
+												<RefreshCw className="h-3 w-3" aria-hidden="true" />
+												Refresh models
+											</button>
+										)
+									}
+									hint={
+										syncingCatalog || testing
+											? "Loading available models from your provider..."
+											: "Click Test & Refresh Models to load the searchable model catalog."
+									}
 									className="font-mono"
 									placeholder={activeMeta.defaultModel}
 									value={currentModelValue}

@@ -15,7 +15,10 @@ import {
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { applyDocumentTheme, subscribeToSystemTheme } from "../../components/common";
 import { Button, Modal } from "../../components/ui";
-import { calculateProfileStrength } from "../../core/profile/profileStrength";
+import {
+	type ProfileStrengthSectionId,
+	calculateProfileStrength,
+} from "../../core/profile/profileStrength";
 import type {
 	CandidateProfile,
 	DictionaryStore,
@@ -504,6 +507,8 @@ export function DashboardApp() {
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [isProfileDirty, setIsProfileDirty] = useState(false);
 	const [pendingSection, setPendingSection] = useState<NavSection | null>(null);
+	const [pendingProfileSectionId, setPendingProfileSectionId] =
+		useState<ProfileStrengthSectionId | null>(null);
 	const [savingBeforeNav, setSavingBeforeNav] = useState(false);
 
 	const profileFormRef = useRef<ProfileFormHandle>(null);
@@ -609,6 +614,14 @@ export function DashboardApp() {
 		if (!themeMode) return;
 		return subscribeToSystemTheme(themeMode);
 	}, [themeMode]);
+
+	useEffect(() => {
+		if (activeSection !== "profile" || !pendingProfileSectionId) return;
+		if (!profile || !dictionary || !history || !settings) return;
+		const targetSectionId = pendingProfileSectionId;
+		setPendingProfileSectionId(null);
+		profileFormRef.current?.focusSection(targetSectionId);
+	}, [activeSection, pendingProfileSectionId, profile, dictionary, history, settings]);
 
 	useEffect(() => {
 		if (typeof window === "undefined") return;
@@ -726,9 +739,15 @@ export function DashboardApp() {
 						profile={profile}
 						settings={settings}
 						onProfileChange={setProfile}
-						onComplete={(updated, target = "profile") => {
+						onComplete={(updated, target, sectionId) => {
+							const nextTarget = target ?? "profile";
 							setProfile(updated);
-							navigateToSection(target, "push");
+							if (nextTarget === "profile" && sectionId) {
+								setPendingProfileSectionId(sectionId);
+							} else {
+								setPendingProfileSectionId(null);
+							}
+							navigateToSection(nextTarget, "push");
 						}}
 					/>
 				);
@@ -858,7 +877,7 @@ export function DashboardApp() {
 				</div>
 			</aside>
 
-			<main className="flex-1 overflow-y-auto px-4 py-4 md:px-6 md:py-6">
+			<main className="min-w-0 flex-1 px-4 py-4 md:px-6 md:py-6">
 				<div
 					className={`mx-auto ${
 						activeSection === "discovery"

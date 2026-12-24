@@ -1,7 +1,5 @@
 import {
 	BookOpen,
-	Bookmark,
-	BookmarkCheck,
 	ChevronDown,
 	ChevronRight,
 	ChevronUp,
@@ -10,16 +8,13 @@ import {
 	FileText,
 	FileUp,
 	Flag,
-	Globe,
 	Moon,
 	Pause,
 	Play,
-	RefreshCw,
 	Square,
 	Sun,
 	SunMoon,
 	Undo2,
-	User,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -79,7 +74,7 @@ import {
 	type HistoryStore,
 } from "../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../core/storage";
-import { SUPPORTED_RESUME_FORMATS_TEXT, getAtsPlatformLabel } from "../../core/ui";
+import { SUPPORTED_RESUME_FORMATS_TEXT } from "../../core/ui";
 import { DuplicateWarningBanner } from "../../features/history/components/DuplicateWarningBanner";
 import {
 	findDuplicateApplication,
@@ -90,7 +85,15 @@ import { ProfileStrengthCard } from "../../features/onboarding/components/Profil
 import { CoverLetterCard } from "./CoverLetterCard";
 import { FieldAssistantCard } from "./FieldAssistantCard";
 import { GateAlertBanner } from "./GateAlertBanner";
+import { PageStatusCard } from "./PageStatusCard";
 import { QuickCopyProfileTab } from "./QuickCopyProfileTab";
+import {
+	type PermissionRequestState,
+	classifyTabUrl,
+	getFillDisabledHelper,
+	getHttpsOriginPattern,
+	resolvePageEligibility,
+} from "./pageEligibility";
 import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
 
 export function mergePushedScanResult(params: {
@@ -192,17 +195,6 @@ export function applySyncedTabGateState(params: {
 		},
 	};
 }
-
-function getOriginPattern(rawUrl: string): string | null {
-	try {
-		const parsed = new URL(rawUrl);
-		if (parsed.protocol !== "https:") return null;
-		return `https://${parsed.hostname}/*`;
-	} catch {
-		return null;
-	}
-}
-
 function isBuiltinHost(rawUrl: string): boolean {
 	return isBuiltinAtsUrl(rawUrl);
 }
@@ -350,6 +342,8 @@ export function SidePanelApp() {
 	const [tabUrl, setTabUrl] = useState<string>("");
 	const [customOriginPattern, setCustomOriginPattern] = useState<string | null>(null);
 	const [needsPermission, setNeedsPermission] = useState(false);
+	const [permissionState, setPermissionState] = useState<PermissionRequestState>("idle");
+	const [permissionError, setPermissionError] = useState<string | null>(null);
 	const [scan, setScan] = useState<FrameScanSummary | null>(null);
 	const [scanning, setScanning] = useState(false);
 	const [filling, setFilling] = useState(false);
@@ -515,6 +509,8 @@ export function SidePanelApp() {
 				setFilling(false);
 				setCanUndo(false);
 				setUndoableFieldCount(0);
+				setPermissionState("idle");
+				setPermissionError(null);
 				categoryOverridesRef.current = null;
 				setCategoryOverrides(null);
 				topFrameGateRef.current = null;
@@ -522,9 +518,12 @@ export function SidePanelApp() {
 				setMissingFields([]);
 			}
 
-			if (!activeId || !activeUrl || !isSafeHttpUrl(activeUrl)) {
+			const urlKind = activeId && activeUrl ? classifyTabUrl(activeUrl) : "unsupported";
+			if (urlKind !== "https") {
 				setCustomOriginPattern(null);
 				setNeedsPermission(false);
+				setPermissionState("idle");
+				setPermissionError(null);
 				setCanUndo(false);
 				setUndoableFieldCount(0);
 				topFrameGateRef.current = null;
@@ -554,7 +553,7 @@ export function SidePanelApp() {
 				}
 			}
 
-			const originPattern = getOriginPattern(activeUrl);
+			const originPattern = getHttpsOriginPattern(activeUrl);
 			setCustomOriginPattern(originPattern);
 
 			if (!isBuiltinHost(activeUrl) && originPattern && chrome.permissions?.contains) {
@@ -578,6 +577,8 @@ export function SidePanelApp() {
 						if (hasEmbeddedAtsFrame) {
 							setNeedsPermission(false);
 							topFrameGateRef.current = embeddedResponse.topFrameGate ?? null;
+							setPermissionState("idle");
+							setPermissionError(null);
 							updateScan(embeddedResponse.summary);
 							setMissingFields(embeddedResponse.summary.fields.filter(isMissingRequiredField));
 							setCanUndo(Boolean(embeddedResponse.canUndo));
@@ -599,6 +600,8 @@ export function SidePanelApp() {
 			}
 
 			setNeedsPermission(false);
+			setPermissionState("idle");
+			setPermissionError(null);
 			const response = (await chrome.runtime.sendMessage({
 				type: "SCAN_FRAME",
 				tabId: activeId,
@@ -1007,24 +1010,75 @@ export function SidePanelApp() {
 
 	// Synchronously calls chrome.permissions.request before any await to preserve user gesture.
 	const handleAllowSite = () => {
-		if (!customOriginPattern || typeof chrome === "undefined" || !chrome.permissions?.request) {
+		if (permissionState === "requesting" || !customOriginPattern) {
+			return;
+		}
+		if (typeof chrome === "undefined" || !chrome.permissions?.request) {
+			setPermissionState("error");
+			setPermissionError(
+				"Site permission prompt is unavailable in this browser context. Copy fields from Profile instead.",
+			);
 			return;
 		}
 		const originToGrant = customOriginPattern;
-		chrome.permissions.request({ origins: [originToGrant] }).then(async (granted) => {
-			if (granted) {
-				setNeedsPermission(false);
-				try {
-					await chrome.runtime.sendMessage({
-						type: "REGISTER_CUSTOM_ORIGIN_SCRIPT",
-						origin: originToGrant,
-					});
-				} catch {
-					// Background permissions.onAdded listener will also handle registration.
+		const targetTabId = activeTabIdRef.current;
+		const targetCanonicalUrl = activeCanonicalUrlRef.current;
+		setPermissionState("requesting");
+		setPermissionError(null);
+
+		let requestPromise: Promise<boolean>;
+		try {
+			requestPromise = chrome.permissions.request({ origins: [originToGrant] });
+		} catch (err) {
+			setPermissionState("error");
+			setPermissionError(
+				err instanceof Error && err.message.trim()
+					? err.message.trim()
+					: "Could not request site access. Try again or copy fields from Profile.",
+			);
+			return;
+		}
+
+		requestPromise
+			.then(async (granted) => {
+				if (
+					activeTabIdRef.current !== targetTabId ||
+					activeCanonicalUrlRef.current !== targetCanonicalUrl
+				) {
+					return;
 				}
-				void scanActiveTab();
-			}
-		});
+				if (granted) {
+					setPermissionState("idle");
+					setPermissionError(null);
+					setNeedsPermission(false);
+					try {
+						await chrome.runtime.sendMessage({
+							type: "REGISTER_CUSTOM_ORIGIN_SCRIPT",
+							origin: originToGrant,
+						});
+					} catch {
+						// Background permissions.onAdded listener will also handle registration.
+					}
+					void scanActiveTab();
+				} else {
+					setPermissionState("denied");
+					setPermissionError(null);
+				}
+			})
+			.catch((err: unknown) => {
+				if (
+					activeTabIdRef.current !== targetTabId ||
+					activeCanonicalUrlRef.current !== targetCanonicalUrl
+				) {
+					return;
+				}
+				setPermissionState("error");
+				setPermissionError(
+					err instanceof Error && err.message.trim()
+						? err.message.trim()
+						: "Could not request site access. Try again or copy fields from Profile.",
+				);
+			});
 	};
 
 	const handleVariantChange = async (variantId: string) => {
@@ -1053,9 +1107,11 @@ export function SidePanelApp() {
 			});
 			return;
 		}
-		if (!tabId || !isSafeHttpUrl(tabUrl) || typeof chrome === "undefined") {
+		if (!tabId || pageEligibility !== "ready" || typeof chrome === "undefined") {
 			setToast({
-				message: "Open a supported job application tab before filling.",
+				message:
+					getFillDisabledHelper(pageEligibility) ??
+					"Open a supported job application tab before filling.",
 				variant: "info",
 			});
 			return;
@@ -1652,8 +1708,15 @@ export function SidePanelApp() {
 	const ThemeIcon = settings?.theme === "dark" ? Moon : settings?.theme === "light" ? Sun : SunMoon;
 	const progressPct =
 		progress.total > 0 ? Math.min(100, Math.round((progress.completed / progress.total) * 100)) : 0;
-	const showManualCopyPrompt =
-		needsPermission || !isSafeHttpUrl(tabUrl) || (!scanning && (!scan || scan.fieldCount === 0));
+	const pageEligibility = resolvePageEligibility({
+		tabId,
+		tabUrl,
+		scanning,
+		needsPermission,
+		scan,
+	});
+	const isPageReady = pageEligibility === "ready";
+	const pageDisabledHelper = getFillDisabledHelper(pageEligibility);
 
 	return (
 		<div className="flex min-h-screen flex-col bg-canvas text-ink">
@@ -1728,121 +1791,24 @@ export function SidePanelApp() {
 					</TabPanel>
 
 					<TabPanel value="autofill" keepMounted className="space-y-3">
-						<Card padding="sm">
-							{scanning && !scan ? (
-								// biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies
-								<div role="status" aria-label="Scanning page" className="min-h-[72px] space-y-2">
-									<span className="sr-only">Scanning page...</span>
-									<div className="flex items-center justify-between gap-2">
-										<div className="flex min-w-0 items-center gap-2">
-											<div className="h-5 w-20 animate-pulse rounded-[var(--radius-full)] bg-subtle" />
-											<span aria-hidden="true" className="text-xs text-ink-muted whitespace-nowrap">
-												Scanning page...
-											</span>
-										</div>
-										<div className="flex shrink-0 items-center gap-1">
-											<Button
-												variant="ghost"
-												size="xs"
-												disabled
-												leftIcon={<Bookmark className="h-3.5 w-3.5" />}
-												className="whitespace-nowrap"
-											>
-												Save Job
-											</Button>
-											<Button
-												variant="ghost"
-												size="xs"
-												aria-label="Rescan page"
-												title="Rescan page"
-												disabled
-											>
-												<RefreshCw className="h-3.5 w-3.5 animate-spin" />
-											</Button>
-										</div>
-									</div>
-									<div className="space-y-1.5 animate-pulse">
-										<div className="h-4 w-4/5 rounded-[var(--radius-sm)] bg-subtle" />
-										<div className="h-3.5 w-3/5 rounded-[var(--radius-sm)] bg-subtle" />
-									</div>
-								</div>
-							) : (
-								<div className="space-y-2">
-									<div className="flex items-center justify-between gap-2">
-										<div className="flex min-w-0 items-center gap-1.5">
-											<Badge variant={scan ? "primary" : "neutral"}>
-												{getAtsPlatformLabel(scan?.atsPlatform ?? "custom")}
-											</Badge>
-											{scan ? (
-												<span className="text-xs text-ink-muted whitespace-nowrap">
-													{scan.fieldCount} fields
-												</span>
-											) : null}
-										</div>
-										<div className="flex shrink-0 items-center gap-1">
-											<Button
-												variant={isJobTracked ? "secondary" : "ghost"}
-												size="xs"
-												disabled={savingJob || !tabUrl || !isSafeHttpUrl(tabUrl)}
-												leftIcon={
-													isJobBookmarked ? (
-														<BookmarkCheck className="h-3.5 w-3.5 text-[var(--color-success)]" />
-													) : isJobTracked ? (
-														<CircleCheck className="h-3.5 w-3.5" />
-													) : (
-														<Bookmark className="h-3.5 w-3.5" />
-													)
-												}
-												onClick={() => void handleSaveJob()}
-												title={
-													isJobBookmarked
-														? "Update this saved job in Application History"
-														: isJobTracked
-															? "Update application details in Application History"
-															: "Save this job to Application History"
-												}
-												className="whitespace-nowrap"
-											>
-												{isJobBookmarked ? "Saved" : (matchedStatusLabel ?? "Save Job")}
-											</Button>
-											<Button
-												variant="ghost"
-												size="xs"
-												aria-label="Rescan page"
-												title="Rescan page"
-												disabled={scanning}
-												onClick={() => void scanActiveTab()}
-											>
-												<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-											</Button>
-										</div>
-									</div>
-
-									<div className="min-w-0">
-										<p className="text-sm font-semibold leading-snug text-ink break-words">
-											{scan?.role || "Job Application Page"}
-										</p>
-										<p className="text-xs text-ink-secondary truncate">
-											{scan?.company || tabUrl || "Open a job application page"}
-										</p>
-									</div>
-								</div>
-							)}
-
-							{needsPermission && customOriginPattern ? (
-								<div className="mt-3 border-t border-border pt-3">
-									<Button
-										variant="secondary"
-										size="sm"
-										fullWidth
-										leftIcon={<Globe className="h-3.5 w-3.5" />}
-										onClick={handleAllowSite}
-									>
-										Allow This Site & Scan
-									</Button>
-								</div>
-							) : null}
-						</Card>
+						<PageStatusCard
+							eligibility={pageEligibility}
+							tabUrl={tabUrl}
+							scan={scan}
+							scanning={scanning}
+							savingJob={savingJob}
+							canSaveJob={Boolean(tabUrl && isSafeHttpUrl(tabUrl))}
+							isJobBookmarked={isJobBookmarked}
+							isJobTracked={isJobTracked}
+							matchedStatusLabel={matchedStatusLabel}
+							permissionState={permissionState}
+							permissionError={permissionError}
+							canAllowSite={Boolean(customOriginPattern)}
+							onSaveJob={() => void handleSaveJob()}
+							onRescan={() => void scanActiveTab()}
+							onAllowSite={handleAllowSite}
+							onOpenProfile={() => setActiveTab("profile")}
+						/>
 
 						<GateAlertBanner
 							hasCaptcha={Boolean(scan?.hasCaptcha)}
@@ -1850,7 +1816,7 @@ export function SidePanelApp() {
 							gateSeverity={scan?.gateSeverity ?? (isBlockedByGate ? "blocking" : "none")}
 							scanning={scanning}
 							filling={filling}
-							canFillAnyway={!needsPermission && Boolean(tabId) && !emptyProfile && canFillProfile}
+							canFillAnyway={isPageReady && Boolean(tabId) && !emptyProfile && canFillProfile}
 							onRescan={() => void scanActiveTab()}
 							onFillAnyway={() => void handleFillPage({ ignoreGate: true })}
 						/>
@@ -2255,7 +2221,7 @@ export function SidePanelApp() {
 										size="md"
 										fullWidth
 										disabled={
-											needsPermission ||
+											!isPageReady ||
 											!tabId ||
 											emptyProfile ||
 											!canFillProfile ||
@@ -2285,6 +2251,29 @@ export function SidePanelApp() {
 											</button>
 										</output>
 									) : null}
+									{emptyProfile ? (
+										<p className="text-center text-[11px] text-ink-muted">
+											Upload a resume or add profile info to enable autofill.
+										</p>
+									) : profile && !canFillProfile ? (
+										<p className="text-center text-[11px] text-ink-muted">
+											Confirm contact details and work authorization in{" "}
+											<button
+												type="button"
+												onClick={() => handleOpenDashboard("onboarding")}
+												className="rounded-[var(--radius-sm)] font-medium text-brand underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+											>
+												Setup Wizard
+											</button>{" "}
+											to enable Fill Page.
+										</p>
+									) : !isPageReady && pageDisabledHelper ? (
+										<p className="text-center text-[11px] text-ink-muted">{pageDisabledHelper}</p>
+									) : isBlockedByGate && readiness.sidePanelPausedHelper ? (
+										<p className="text-center text-[11px] text-ink-muted">
+											{readiness.sidePanelPausedHelper}
+										</p>
+									) : null}
 									<p className="text-center text-[11px] text-ink-muted">
 										Shortcut:{" "}
 										<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
@@ -2309,31 +2298,6 @@ export function SidePanelApp() {
 													: "Restores fields from the last fill run"}
 											</p>
 										</div>
-									) : null}
-									{isBlockedByGate &&
-									!emptyProfile &&
-									canFillProfile &&
-									readiness.sidePanelPausedHelper ? (
-										<p className="text-center text-[11px] text-ink-muted">
-											{readiness.sidePanelPausedHelper}
-										</p>
-									) : null}
-									{emptyProfile ? (
-										<p className="text-center text-[11px] text-ink-muted">
-											Upload a resume or add profile info to enable autofill.
-										</p>
-									) : profile && !canFillProfile ? (
-										<p className="text-center text-[11px] text-ink-muted">
-											Confirm contact details and work authorization in{" "}
-											<button
-												type="button"
-												onClick={() => handleOpenDashboard("onboarding")}
-												className="rounded-[var(--radius-sm)] font-medium text-brand underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-											>
-												Setup Wizard
-											</button>{" "}
-											to enable Fill Page.
-										</p>
 									) : null}
 								</>
 							)}
@@ -2398,31 +2362,6 @@ export function SidePanelApp() {
 							onSaveField={handleSaveFieldToDictionary}
 							onOpenAiSettings={() => handleOpenDashboard("ai")}
 						/>
-
-						{showManualCopyPrompt ? (
-							<Card padding="sm">
-								<div className="flex items-center justify-between gap-2">
-									<div className="flex min-w-0 items-center gap-1.5">
-										<User className="h-3.5 w-3.5 shrink-0 text-brand" />
-										<p className="text-xs text-ink-secondary truncate">
-											{!isSafeHttpUrl(tabUrl)
-												? "Unsupported page — copy from Profile."
-												: needsPermission
-													? "Site not allowed yet — copy from Profile."
-													: "No form fields found — copy from Profile."}
-										</p>
-									</div>
-									<Button
-										variant="secondary"
-										size="xs"
-										onClick={() => setActiveTab("profile")}
-										className="shrink-0 whitespace-nowrap"
-									>
-										Open Profile
-									</Button>
-								</div>
-							</Card>
-						) : null}
 					</TabPanel>
 				</main>
 			</Tabs>

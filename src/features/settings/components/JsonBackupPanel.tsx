@@ -1,25 +1,83 @@
-import { Download, Upload } from "lucide-react";
+import { Download, FileText, LoaderCircle, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { ConfirmDialog } from "../../../components/common";
 import { Button, Card, Toast, type ToastVariant } from "../../../components/ui";
-import { exportBackupJson, importBackupJson, parseBackupJson } from "../../../core/storage";
+import {
+	type BackupPayload,
+	exportBackupJson,
+	importBackupJson,
+	parseBackupJson,
+} from "../../../core/storage";
 import { triggerBlobDownload } from "../../../core/ui";
 
 export interface JsonBackupPanelProps {
 	onImported: () => Promise<void>;
 }
 
+type BackupOperation = "export" | "validating" | "import" | null;
+
+function formatExportedAt(exportedAt: string): string {
+	const parsed = new Date(exportedAt);
+	if (Number.isNaN(parsed.getTime())) {
+		return exportedAt.trim() || "Unknown";
+	}
+	return parsed.toLocaleString(undefined, {
+		month: "short",
+		day: "numeric",
+		year: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+	});
+}
+
+function formatProfileOwner(payload: BackupPayload): string {
+	const { fullName, firstName, lastName, email } = payload.profile.personal;
+	const name =
+		fullName.trim() ||
+		[firstName, lastName]
+			.map((part) => part.trim())
+			.filter(Boolean)
+			.join(" ");
+	const trimmedEmail = email.trim();
+	if (name && trimmedEmail) {
+		return `${name} (${trimmedEmail})`;
+	}
+	return name || trimmedEmail || "Unnamed profile";
+}
+
+function formatBackupContentsSummary(payload: BackupPayload): string {
+	const variantCount = payload.profile.variants.length;
+	const attachedFileCount = Object.keys(payload.blobs ?? {}).length;
+	const dictionaryCount = payload.dictionary.entries.length;
+	const historyCount = payload.history.entries.length;
+	const jobDiscoveryText = payload.aggregatorConfig
+		? "Job Discovery settings included"
+		: "Job Discovery settings not included";
+
+	return [
+		`${variantCount} ${variantCount === 1 ? "Resume variant" : "Resume variants"}`,
+		`${attachedFileCount} ${attachedFileCount === 1 ? "Attached file" : "Attached files"}`,
+		`${dictionaryCount} ${dictionaryCount === 1 ? "Q&A Dictionary entry" : "Q&A Dictionary entries"}`,
+		`${historyCount} ${historyCount === 1 ? "Application" : "Applications"}`,
+		jobDiscoveryText,
+	].join(", ");
+}
+
 export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 	const fileInputRef = useRef<HTMLInputElement>(null);
-	const [busy, setBusy] = useState(false);
+	const [operation, setOperation] = useState<BackupOperation>(null);
 	const [pendingImport, setPendingImport] = useState<{
 		fileName: string;
 		rawJson: string;
+		payload: BackupPayload;
 	} | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 
+	const busy = operation !== null;
+
 	const handleExport = async () => {
-		setBusy(true);
+		if (busy) return;
+		setOperation("export");
 		try {
 			const json = await exportBackupJson();
 			const blob = new Blob([json], { type: "application/json" });
@@ -31,12 +89,13 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 				variant: "danger",
 			});
 		} finally {
-			setBusy(false);
+			setOperation(null);
 		}
 	};
 
 	const handleSelectImportFile = async (file: File) => {
-		setBusy(true);
+		if (busy) return;
+		setOperation("validating");
 		setToast(null);
 		try {
 			const text = await file.text();
@@ -45,14 +104,14 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 				setToast({ message: parsed.error, variant: "danger" });
 				return;
 			}
-			setPendingImport({ fileName: file.name, rawJson: text });
+			setPendingImport({ fileName: file.name, rawJson: text, payload: parsed.data });
 		} catch (err) {
 			setToast({
 				message: err instanceof Error ? err.message : "Import failed.",
 				variant: "danger",
 			});
 		} finally {
-			setBusy(false);
+			setOperation(null);
 		}
 	};
 
@@ -60,7 +119,7 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 		if (!pendingImport || busy) return;
 		const { rawJson } = pendingImport;
 		setPendingImport(null);
-		setBusy(true);
+		setOperation("import");
 		try {
 			const result = await importBackupJson(rawJson);
 			if (!result.ok) {
@@ -82,9 +141,17 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 				variant: "danger",
 			});
 		} finally {
-			setBusy(false);
+			setOperation(null);
 		}
 	};
+
+	const exportLabel = operation === "export" ? "Exporting..." : "Export JSON";
+	const importLabel =
+		operation === "validating"
+			? "Validating..."
+			: operation === "import"
+				? "Importing..."
+				: "Import JSON";
 
 	return (
 		<Card
@@ -92,8 +159,8 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 				<div>
 					<h2 className="text-sm font-semibold text-ink">Portable JSON Backup</h2>
 					<p className="text-xs text-ink-muted">
-						Export or restore your Profile, Resume files, Dictionary, History, and non-secret
-						Settings.
+						Export or restore your Profile, Resume files, Dictionary, History, Job Discovery
+						settings, and non-secret Settings.
 					</p>
 				</div>
 			}
@@ -107,10 +174,16 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 						variant="secondary"
 						size="sm"
 						disabled={busy}
-						leftIcon={<Download className="h-3.5 w-3.5" />}
+						leftIcon={
+							operation === "export" ? (
+								<LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+							) : (
+								<Download className="h-3.5 w-3.5" aria-hidden="true" />
+							)
+						}
 						onClick={handleExport}
 					>
-						Export JSON
+						{exportLabel}
 					</Button>
 					<input
 						ref={fileInputRef}
@@ -127,10 +200,16 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 						variant="secondary"
 						size="sm"
 						disabled={busy}
-						leftIcon={<Upload className="h-3.5 w-3.5" />}
+						leftIcon={
+							operation === "validating" || operation === "import" ? (
+								<LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+							) : (
+								<Upload className="h-3.5 w-3.5" aria-hidden="true" />
+							)
+						}
 						onClick={() => fileInputRef.current?.click()}
 					>
-						Import JSON
+						{importLabel}
 					</Button>
 				</div>
 			</div>
@@ -139,15 +218,39 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 				open={pendingImport !== null}
 				title="Replace Local Data?"
 				message={
-					<>
-						Importing{" "}
-						<code className="inline-block rounded bg-subtle border border-border px-1.5 py-0.5 font-mono text-xs text-ink">
-							{pendingImport?.fileName ?? ""}
-						</code>{" "}
-						will replace your current Master Profile, Resume Vault files, Q&amp;A Dictionary,
-						Application History, and non-secret Settings. Your local AI API keys will not be
-						changed. This action cannot be undone.
-					</>
+					pendingImport ? (
+						<div className="space-y-3">
+							<div>
+								<span className="inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-subtle px-2.5 py-1 font-mono text-xs text-ink">
+									<FileText className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+									<span className="truncate">{pendingImport.fileName}</span>
+								</span>
+							</div>
+							<dl className="space-y-2 rounded-[var(--radius-md)] border border-border bg-subtle/60 p-3 text-xs">
+								<div className="flex items-baseline gap-2">
+									<dt className="w-16 shrink-0 font-medium text-ink-muted">Exported:</dt>
+									<dd className="min-w-0 text-ink">
+										{formatExportedAt(pendingImport.payload.exportedAt)}
+									</dd>
+								</div>
+								<div className="flex items-baseline gap-2">
+									<dt className="w-16 shrink-0 font-medium text-ink-muted">Profile:</dt>
+									<dd className="min-w-0 text-ink">{formatProfileOwner(pendingImport.payload)}</dd>
+								</div>
+								<div className="flex items-baseline gap-2">
+									<dt className="w-16 shrink-0 font-medium text-ink-muted">Contents:</dt>
+									<dd className="min-w-0 text-ink">
+										{formatBackupContentsSummary(pendingImport.payload)}
+									</dd>
+								</div>
+							</dl>
+							<p className="text-xs leading-relaxed text-ink-secondary">
+								This replaces your current Master Profile, Resume Vault files, Q&amp;A Dictionary,
+								Application History, Job Discovery settings, and non-secret Settings. Local AI and
+								Job Discovery API keys will not be changed. This action cannot be undone.
+							</p>
+						</div>
+					) : null
 				}
 				confirmLabel="Replace Local Data"
 				onConfirm={() => void handleConfirmImport()}

@@ -71,7 +71,7 @@ import {
 	rescoreCachedJobs,
 } from "../utils/jobPipeline";
 import { CountrySelect } from "./CountrySelect";
-import { JobInspectorPane } from "./JobInspectorPane";
+import { JobInspectorPane, type JobInspectorPaneProps } from "./JobInspectorPane";
 
 export const JOB_DISCOVERY_PAGE_SIZE = 40;
 
@@ -1053,6 +1053,21 @@ export function JobDiscoveryView() {
 					? `${activeFilterCount} active ${activeFilterCount === 1 ? "filter is" : "filters are"} hiding all ${visiblePoolCount} cached ${visiblePoolCount === 1 ? "job" : "jobs"}. Clear filters to view all jobs.`
 					: `All ${visiblePoolCount} cached ${visiblePoolCount === 1 ? "job is" : "jobs are"} hidden by your current view settings. Clear filters to view all jobs.`;
 
+	const sharedInspectorProps: Omit<JobInspectorPaneProps, "onCloseMobile"> | null = selectedJob
+		? {
+				job: selectedJob,
+				activeResumeName: activeVariant?.name ?? null,
+				isQueued: queuedUrls.has(selectedJobCanonicalUrl),
+				isApplied: appliedUrls.has(selectedJobCanonicalUrl),
+				isSaved: savedUrls.has(selectedJobCanonicalUrl),
+				isDismissed: dismissedSet.has(selectedJob.jobKey),
+				onSendToQueue: (job) => void handleSendToQueue(job),
+				onSave: (job) => void handleSaveJob(job),
+				onDismiss: (job) => void handleDismissJob(job),
+				onRestore: (job) => void handleRestoreJobs([job.jobKey], job.title),
+			}
+		: null;
+
 	return (
 		<div className="space-y-4">
 			<PageHeader
@@ -1767,20 +1782,9 @@ export function JobDiscoveryView() {
 						) : null}
 					</div>
 
-					{selectedJob ? (
+					{sharedInspectorProps ? (
 						<div className="hidden w-full lg:sticky lg:top-6 lg:block lg:max-h-[calc(100vh-2rem)] lg:w-[58%] lg:overflow-y-auto">
-							<JobInspectorPane
-								job={selectedJob}
-								activeResumeName={activeVariant?.name ?? null}
-								isQueued={queuedUrls.has(selectedJobCanonicalUrl)}
-								isApplied={appliedUrls.has(selectedJobCanonicalUrl)}
-								isSaved={savedUrls.has(selectedJobCanonicalUrl)}
-								isDismissed={dismissedSet.has(selectedJob.jobKey)}
-								onSendToQueue={(job) => void handleSendToQueue(job)}
-								onSave={(job) => void handleSaveJob(job)}
-								onDismiss={(job) => void handleDismissJob(job)}
-								onRestore={(job) => void handleRestoreJobs([job.jobKey], job.title)}
-							/>
+							<JobInspectorPane {...sharedInspectorProps} />
 						</div>
 					) : null}
 				</div>
@@ -1797,7 +1801,7 @@ export function JobDiscoveryView() {
 				className="lg:hidden"
 				contentClassName="h-full space-y-3 overflow-y-auto bg-canvas p-4"
 			>
-				{selectedJob ? (
+				{sharedInspectorProps ? (
 					<>
 						{toast ? (
 							<Toast
@@ -1809,16 +1813,7 @@ export function JobDiscoveryView() {
 							/>
 						) : null}
 						<JobInspectorPane
-							job={selectedJob}
-							activeResumeName={activeVariant?.name ?? null}
-							isQueued={queuedUrls.has(selectedJobCanonicalUrl)}
-							isApplied={appliedUrls.has(selectedJobCanonicalUrl)}
-							isSaved={savedUrls.has(selectedJobCanonicalUrl)}
-							isDismissed={dismissedSet.has(selectedJob.jobKey)}
-							onSendToQueue={(job) => void handleSendToQueue(job)}
-							onSave={(job) => void handleSaveJob(job)}
-							onDismiss={(job) => void handleDismissJob(job)}
-							onRestore={(job) => void handleRestoreJobs([job.jobKey], job.title)}
+							{...sharedInspectorProps}
 							onCloseMobile={() => setMobileInspectorOpen(false)}
 						/>
 					</>

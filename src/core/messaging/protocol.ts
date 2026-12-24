@@ -228,6 +228,7 @@ export const QueueUrlInputSchema = z.union([
 		url: z.string(),
 		company: z.string().optional(),
 		role: z.string().optional(),
+		atsPlatform: AtsPlatformSchema.optional(),
 	}),
 ]);
 
