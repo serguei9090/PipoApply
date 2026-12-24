@@ -8,19 +8,20 @@ import {
 	Sparkles,
 	UserCheck,
 } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "../../../components/common";
 import {
 	Badge,
 	Button,
 	Card,
 	Input,
-	Modal,
 	NullableBooleanField,
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
 import {
+	type ProfileStrengthResult,
+	type ProfileStrengthSectionId,
 	type ProfileStrengthTargetSection,
 	calculateProfileStrength,
 	isNonUsCountry,
@@ -29,14 +30,10 @@ import type { CandidateProfile, ExtensionSettings } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { SUPPORTED_RESUME_FORMATS_TEXT } from "../../../core/ui";
 import { ProfileDiffView } from "../../vault/components/ProfileDiffModal";
+import { ProfileDiffPromptModal } from "../../vault/components/ProfileDiffPromptModal";
 import { ResumeUploadDropzone } from "../../vault/components/ResumeUploadDropzone";
-import {
-	type ProfileDiffResult,
-	type ProfileDiffSelection,
-	type ProfilePatch,
-	applySelectedProfileDiff,
-	computeProfileDiff,
-} from "../../vault/utils/profileDiff";
+import { useResumeProfileDiffFlow } from "../../vault/hooks/useResumeProfileDiffFlow";
+import { computeProfileDiff } from "../../vault/utils/profileDiff";
 import { importResumeFile, mergeResumeIntoProfile } from "../../vault/utils/resumeImport";
 import { ProfileStrengthCard } from "./ProfileStrengthCard";
 
@@ -44,10 +41,100 @@ export interface OnboardingWizardProps {
 	profile: CandidateProfile;
 	settings?: ExtensionSettings;
 	onProfileChange: (next: CandidateProfile) => void;
-	onComplete: (next: CandidateProfile, targetSection?: ProfileStrengthTargetSection) => void;
+	onComplete: (
+		next: CandidateProfile,
+		targetSection?: ProfileStrengthTargetSection,
+		sectionId?: ProfileStrengthSectionId,
+	) => void;
 }
 
 type WizardStep = 1 | 2 | 3;
+
+type Step2FieldKey =
+	| "firstName"
+	| "lastName"
+	| "email"
+	| "country"
+	| "authorizedInUS"
+	| "requiresSponsorship";
+
+type Step2FieldErrors = Partial<Record<Step2FieldKey, string>>;
+
+const STEP2_FIELD_ORDER: Step2FieldKey[] = [
+	"firstName",
+	"lastName",
+	"email",
+	"country",
+	"authorizedInUS",
+	"requiresSponsorship",
+];
+
+const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function getPreferredScrollBehavior(): ScrollBehavior {
+	const prefersReducedMotion =
+		typeof window !== "undefined" &&
+		typeof window.matchMedia === "function" &&
+		window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+	return prefersReducedMotion ? "auto" : "smooth";
+}
+
+function validateStep2(
+	draft: CandidateProfile,
+	strength: ProfileStrengthResult,
+): {
+	isValid: boolean;
+	fieldErrors: Step2FieldErrors;
+	validationError: string | null;
+} {
+	const nextFieldErrors: Step2FieldErrors = {};
+	const trimmedCountry = draft.personal.country.trim();
+	const trimmedEmail = draft.personal.email.trim();
+	const requiresUsWorkAuth = !isNonUsCountry(trimmedCountry);
+
+	if (!draft.personal.firstName.trim()) {
+		nextFieldErrors.firstName = "First name is required.";
+	}
+	if (!draft.personal.lastName.trim()) {
+		nextFieldErrors.lastName = "Last name is required.";
+	}
+	if (!trimmedEmail) {
+		nextFieldErrors.email = "Email is required.";
+	} else if (!EMAIL_FORMAT_REGEX.test(trimmedEmail)) {
+		nextFieldErrors.email = "Enter a valid email address.";
+	}
+	if (!trimmedCountry) {
+		nextFieldErrors.country = "Country is required.";
+	}
+	if (requiresUsWorkAuth) {
+		if (draft.workAuthorization.authorizedInUS === null) {
+			nextFieldErrors.authorizedInUS = "Please select Yes or No to confirm US work authorization.";
+		}
+		if (draft.workAuthorization.requiresSponsorship === null) {
+			nextFieldErrors.requiresSponsorship = "Please select Yes or No to confirm visa sponsorship.";
+		}
+	}
+
+	const hasFieldErrors = Object.keys(nextFieldErrors).length > 0;
+	if (!hasFieldErrors && strength.canFillPage) {
+		return { isValid: true, fieldErrors: {}, validationError: null };
+	}
+
+	const reasons = [...strength.missingCoreReasons];
+	if (nextFieldErrors.email === "Enter a valid email address.") {
+		reasons.push("Enter a valid email address.");
+	}
+	const validationError =
+		reasons.length > 0
+			? reasons.join(" • ")
+			: "Please fix the highlighted fields below to continue.";
+
+	return {
+		isValid: false,
+		fieldErrors: nextFieldErrors,
+		validationError,
+	};
+}
 
 const STEPS: Array<{ step: WizardStep; title: string; subtitle: string }> = [
 	{ step: 1, title: "1. Import Resume", subtitle: `Offline ${SUPPORTED_RESUME_FORMATS_TEXT}` },
@@ -72,39 +159,146 @@ export function OnboardingWizard({
 		educationCount: number;
 		skillsCount: number;
 	} | null>(null);
-	const [pendingDiff, setPendingDiff] = useState<{
-		variantName: string;
-		fileName: string;
-		skillsCount: number;
-		profilePatch: ProfilePatch;
-		diff: ProfileDiffResult;
-		step: "prompt" | "review";
-	} | null>(null);
 	const [validationError, setValidationError] = useState<string | null>(null);
-	const [fieldErrors, setFieldErrors] = useState<
-		Partial<Record<"firstName" | "lastName" | "email" | "country", string>>
-	>({});
+	const [fieldErrors, setFieldErrors] = useState<Step2FieldErrors>({});
 	const [toast, setToast] = useState<{
 		message: string;
 		variant: ToastVariant;
 	} | null>(null);
+
+	const validationBannerRef = useRef<HTMLDivElement>(null);
+	const firstNameInputRef = useRef<HTMLInputElement>(null);
+	const lastNameInputRef = useRef<HTMLInputElement>(null);
+	const emailInputRef = useRef<HTMLInputElement>(null);
+	const countryInputRef = useRef<HTMLInputElement>(null);
+	const authorizedInUSGroupRef = useRef<HTMLDivElement>(null);
+	const requiresSponsorshipGroupRef = useRef<HTMLDivElement>(null);
+	const [pendingStep2Focus, setPendingStep2Focus] = useState<Step2FieldErrors | "banner" | null>(
+		null,
+	);
+
+	const {
+		pendingDiff,
+		openPrompt: openProfileDiffPrompt,
+		startReview: startProfileDiffReview,
+		handleApplyProfileDiff,
+		handleKeepCurrentProfile,
+	} = useResumeProfileDiffFlow<{ fileName: string; skillsCount: number }>({
+		profile: draft,
+		onProfileChange,
+		onProfileApplied: (updated, pending) => {
+			setDraft(updated);
+			if (pending.meta) {
+				setImportedSummary({
+					fileName: pending.meta.fileName,
+					experienceCount: updated.experience.length,
+					educationCount: updated.education.length,
+					skillsCount: pending.meta.skillsCount,
+				});
+			}
+		},
+		onToast: setToast,
+		formatKeepCurrentToast: (pending) =>
+			`Added "${pending.variantName}" to Resume Vault (Master Profile unchanged).`,
+		applyErrorFallback: "Could not apply profile updates.",
+	});
 
 	const aiConfigured = Boolean(settings && settings.aiProvider !== "none");
 	const strength = calculateProfileStrength(draft);
 	const trimmedCountry = draft.personal.country.trim();
 	const isNonUs = isNonUsCountry(trimmedCountry);
 	const requiresUsWorkAuth = !isNonUs;
+	const hasImportedResume = Boolean(importedSummary || draft.variants.length > 0);
+
+	const clearValidationErrors = () => {
+		setValidationError(null);
+		setFieldErrors({});
+		setPendingStep2Focus(null);
+	};
+
+	const goToStep = (nextStep: WizardStep) => {
+		clearValidationErrors();
+		setStep(nextStep);
+	};
+
+	const focusFirstInvalidStep2Control = useCallback((errors: Step2FieldErrors): boolean => {
+		const behavior = getPreferredScrollBehavior();
+		const inputRefs: Partial<Record<Step2FieldKey, HTMLInputElement | null>> = {
+			firstName: firstNameInputRef.current,
+			lastName: lastNameInputRef.current,
+			email: emailInputRef.current,
+			country: countryInputRef.current,
+		};
+		const groupRefs: Partial<Record<Step2FieldKey, HTMLDivElement | null>> = {
+			authorizedInUS: authorizedInUSGroupRef.current,
+			requiresSponsorship: requiresSponsorshipGroupRef.current,
+		};
+
+		for (const key of STEP2_FIELD_ORDER) {
+			if (!errors[key]) continue;
+			const inputEl = inputRefs[key];
+			if (inputEl) {
+				if (typeof inputEl.scrollIntoView === "function") {
+					inputEl.scrollIntoView({ behavior, block: "center" });
+				}
+				inputEl.focus();
+				return true;
+			}
+			const groupEl = groupRefs[key];
+			if (groupEl) {
+				if (typeof groupEl.scrollIntoView === "function") {
+					groupEl.scrollIntoView({ behavior, block: "center" });
+				}
+				const firstButton = groupEl.querySelector<HTMLButtonElement>("button:not([disabled])");
+				if (firstButton) {
+					firstButton.focus();
+				} else {
+					groupEl.focus();
+				}
+				return true;
+			}
+		}
+
+		const bannerEl = validationBannerRef.current;
+		if (bannerEl) {
+			if (typeof bannerEl.scrollIntoView === "function") {
+				bannerEl.scrollIntoView({ behavior, block: "center" });
+			}
+			bannerEl.focus();
+			return true;
+		}
+		return false;
+	}, []);
+
+	useEffect(() => {
+		if (step !== 2 || !pendingStep2Focus) return;
+		setPendingStep2Focus(null);
+		if (pendingStep2Focus === "banner") {
+			const bannerEl = validationBannerRef.current;
+			if (bannerEl) {
+				if (typeof bannerEl.scrollIntoView === "function") {
+					bannerEl.scrollIntoView({ behavior: getPreferredScrollBehavior(), block: "center" });
+				}
+				bannerEl.focus();
+			}
+			return;
+		}
+		focusFirstInvalidStep2Control(pendingStep2Focus);
+	}, [step, pendingStep2Focus, focusFirstInvalidStep2Control]);
 
 	const updatePersonal = (patch: Partial<CandidateProfile["personal"]>) => {
 		setValidationError(null);
 		setFieldErrors((prev) => {
 			if (Object.keys(prev).length === 0) return prev;
+			const nextCountryNonUs =
+				patch.country !== undefined ? isNonUsCountry(patch.country.trim()) : false;
 			return {
 				...prev,
 				...(patch.firstName !== undefined ? { firstName: undefined } : {}),
 				...(patch.lastName !== undefined ? { lastName: undefined } : {}),
 				...(patch.email !== undefined ? { email: undefined } : {}),
 				...(patch.country !== undefined ? { country: undefined } : {}),
+				...(nextCountryNonUs ? { authorizedInUS: undefined, requiresSponsorship: undefined } : {}),
 			};
 		});
 		setDraft((prev) => {
@@ -118,6 +312,14 @@ export function OnboardingWizard({
 
 	const updateWorkAuth = (patch: Partial<CandidateProfile["workAuthorization"]>) => {
 		setValidationError(null);
+		setFieldErrors((prev) => {
+			if (Object.keys(prev).length === 0) return prev;
+			return {
+				...prev,
+				...(patch.authorizedInUS !== undefined ? { authorizedInUS: undefined } : {}),
+				...(patch.requiresSponsorship !== undefined ? { requiresSponsorship: undefined } : {}),
+			};
+		});
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: { ...prev.workAuthorization, ...patch },
@@ -134,6 +336,7 @@ export function OnboardingWizard({
 	const handleResumeUpload = async (file: File) => {
 		setUploading(true);
 		setToast(null);
+		clearValidationErrors();
 		try {
 			const imported = await importResumeFile(file, {
 				settings,
@@ -162,13 +365,14 @@ export function OnboardingWizard({
 						variant: "warning",
 					});
 				}
-				setPendingDiff({
+				openProfileDiffPrompt({
 					variantName: imported.variant.name,
-					fileName: imported.variant.fileName || file.name,
-					skillsCount: imported.variant.skills.length,
 					profilePatch: imported.profilePatch,
 					diff,
-					step: "prompt",
+					meta: {
+						fileName: imported.variant.fileName || file.name,
+						skillsCount: imported.variant.skills.length,
+					},
 				});
 				return;
 			}
@@ -209,71 +413,23 @@ export function OnboardingWizard({
 		}
 	};
 
-	const handleApplyProfileDiff = async (selection: ProfileDiffSelection) => {
-		if (!pendingDiff) return;
-		try {
-			const updated = applySelectedProfileDiff(draft, pendingDiff.profilePatch, selection);
-			await localStore.setProfile(updated);
-			setDraft(updated);
-			onProfileChange(updated);
-			setImportedSummary({
-				fileName: pendingDiff.fileName,
-				experienceCount: updated.experience.length,
-				educationCount: updated.education.length,
-				skillsCount: pendingDiff.skillsCount,
-			});
-			const name = pendingDiff.variantName;
-			setPendingDiff(null);
-			setToast({
-				message: `Added "${name}" and applied selected profile updates.`,
-				variant: "success",
-			});
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Could not apply profile updates.",
-				variant: "danger",
-			});
-		}
-	};
-
-	const handleKeepCurrentProfile = () => {
-		if (!pendingDiff) return;
-		const name = pendingDiff.variantName;
-		setPendingDiff(null);
-		setToast({
-			message: `Added "${name}" to Resume Vault (Master Profile unchanged).`,
-			variant: "success",
-		});
-	};
-
 	const handleContinueFromStep2 = async () => {
-		if (!strength.canFillPage) {
-			const nextFieldErrors: Partial<
-				Record<"firstName" | "lastName" | "email" | "country", string>
-			> = {};
-			if (!draft.personal.firstName.trim()) {
-				nextFieldErrors.firstName = "First name is required.";
+		const validation = validateStep2(draft, strength);
+		if (!validation.isValid) {
+			setFieldErrors(validation.fieldErrors);
+			setValidationError(validation.validationError);
+			const focused = focusFirstInvalidStep2Control(validation.fieldErrors);
+			if (!focused) {
+				setPendingStep2Focus("banner");
 			}
-			if (!draft.personal.lastName.trim()) {
-				nextFieldErrors.lastName = "Last name is required.";
-			}
-			if (!draft.personal.email.trim()) {
-				nextFieldErrors.email = "Email is required.";
-			}
-			if (!draft.personal.country.trim()) {
-				nextFieldErrors.country = "Country is required.";
-			}
-			setFieldErrors(nextFieldErrors);
-			setValidationError(strength.missingCoreReasons.join(" • "));
 			return;
 		}
 		setSaving(true);
-		setValidationError(null);
-		setFieldErrors({});
+		clearValidationErrors();
 		try {
 			await localStore.setProfile(draft);
 			onProfileChange(draft);
-			setStep(3);
+			goToStep(3);
 		} catch (err) {
 			setToast({
 				message: err instanceof Error ? err.message : "Could not save profile details.",
@@ -284,7 +440,44 @@ export function OnboardingWizard({
 		}
 	};
 
-	const handleFinish = async (targetSection: ProfileStrengthTargetSection = "profile") => {
+	const handleJumpToStep = async (targetStep: WizardStep) => {
+		if (targetStep === step || saving) return;
+		if (targetStep === 3) {
+			if (step === 2) {
+				await handleContinueFromStep2();
+				return;
+			}
+			const validation = validateStep2(draft, strength);
+			if (!validation.isValid) {
+				setFieldErrors(validation.fieldErrors);
+				setValidationError(validation.validationError);
+				setPendingStep2Focus(validation.fieldErrors);
+				setStep(2);
+				return;
+			}
+			setSaving(true);
+			clearValidationErrors();
+			try {
+				await localStore.setProfile(draft);
+				onProfileChange(draft);
+				goToStep(3);
+			} catch (err) {
+				setToast({
+					message: err instanceof Error ? err.message : "Could not save profile details.",
+					variant: "danger",
+				});
+			} finally {
+				setSaving(false);
+			}
+			return;
+		}
+		goToStep(targetStep);
+	};
+
+	const handleFinish = async (
+		targetSection: ProfileStrengthTargetSection = "profile",
+		sectionId?: ProfileStrengthSectionId,
+	) => {
 		setSaving(true);
 		try {
 			const completedProfile: CandidateProfile = {
@@ -294,7 +487,7 @@ export function OnboardingWizard({
 			await localStore.setProfile(completedProfile);
 			setDraft(completedProfile);
 			onProfileChange(completedProfile);
-			onComplete(completedProfile, targetSection);
+			onComplete(completedProfile, targetSection, sectionId);
 		} catch (err) {
 			setToast({
 				message: err instanceof Error ? err.message : "Could not complete onboarding.",
@@ -311,7 +504,10 @@ export function OnboardingWizard({
 				variantName={pendingDiff.variantName}
 				diff={pendingDiff.diff}
 				backLabel="Back to Setup Wizard"
-				onApply={(selection) => void handleApplyProfileDiff(selection)}
+				onApply={(selection) => {
+					clearValidationErrors();
+					void handleApplyProfileDiff(selection);
+				}}
 				onKeepCurrent={handleKeepCurrentProfile}
 			/>
 		);
@@ -337,16 +533,17 @@ export function OnboardingWizard({
 				{STEPS.map((item) => {
 					const isCurrent = step === item.step;
 					const isDone = step > item.step;
-					const isReachable = item.step <= step || (item.step === 2 && step === 1);
+					const isReachable =
+						item.step <= step || item.step === 2 || (item.step === 3 && strength.canFillPage);
 					return (
 						<button
 							key={item.step}
 							type="button"
 							aria-current={isCurrent ? "step" : undefined}
-							disabled={!isReachable}
+							disabled={!isReachable || saving}
 							onClick={() => {
 								if (isReachable) {
-									setStep(item.step);
+									void handleJumpToStep(item.step);
 								}
 							}}
 							className={`flex items-center gap-3 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60 ${
@@ -425,25 +622,40 @@ export function OnboardingWizard({
 							</div>
 						) : null}
 
-						<div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-							<Button variant="ghost" size="sm" onClick={() => setStep(2)}>
-								Skip for now — enter manually
-							</Button>
-							<Button
-								variant="primary"
-								size="sm"
-								rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
-								onClick={() => setStep(2)}
-							>
-								Continue to Review
-							</Button>
+						<div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
+							{hasImportedResume ? (
+								<Button
+									variant="primary"
+									size="sm"
+									rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
+									onClick={() => goToStep(2)}
+								>
+									Continue to Review
+								</Button>
+							) : (
+								<Button
+									variant="secondary"
+									size="sm"
+									rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
+									onClick={() => goToStep(2)}
+								>
+									Enter details manually
+								</Button>
+							)}
 						</div>
 					</div>
 				</Card>
 			) : null}
 
 			{step === 2 ? (
-				<div className="space-y-4">
+				<form
+					noValidate
+					onSubmit={(e) => {
+						e.preventDefault();
+						void handleContinueFromStep2();
+					}}
+					className="space-y-4"
+				>
 					<Card
 						header={
 							<div className="flex items-center gap-2">
@@ -462,8 +674,10 @@ export function OnboardingWizard({
 
 							{validationError ? (
 								<div
+									ref={validationBannerRef}
+									tabIndex={-1}
 									role="alert"
-									className="rounded-[var(--radius-md)] border border-[var(--color-danger)]/40 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--color-danger)]"
+									className="rounded-[var(--radius-md)] border border-[var(--color-danger)]/40 bg-[var(--color-danger-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--color-danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 								>
 									{validationError}
 								</div>
@@ -471,6 +685,7 @@ export function OnboardingWizard({
 
 							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 								<Input
+									ref={firstNameInputRef}
 									label="First Name *"
 									required
 									error={fieldErrors.firstName}
@@ -479,6 +694,7 @@ export function OnboardingWizard({
 									placeholder="Jane"
 								/>
 								<Input
+									ref={lastNameInputRef}
 									label="Last Name *"
 									required
 									error={fieldErrors.lastName}
@@ -487,6 +703,7 @@ export function OnboardingWizard({
 									placeholder="Doe"
 								/>
 								<Input
+									ref={emailInputRef}
 									label="Email *"
 									type="email"
 									required
@@ -515,6 +732,7 @@ export function OnboardingWizard({
 									placeholder="CA"
 								/>
 								<Input
+									ref={countryInputRef}
 									label="Country *"
 									required
 									error={fieldErrors.country}
@@ -556,28 +774,34 @@ export function OnboardingWizard({
 									</div>
 								) : null}
 								<div className="grid grid-cols-1 gap-3">
-									<NullableBooleanField
-										label="Authorized to work in the United States"
-										description={
-											isNonUs
-												? "Only used on US job applications. Left blank when Not set."
-												: "Used for legal work-authorization questions on job forms."
-										}
-										required={requiresUsWorkAuth}
-										value={draft.workAuthorization.authorizedInUS}
-										onChange={(next) => updateWorkAuth({ authorizedInUS: next })}
-									/>
-									<NullableBooleanField
-										label={
-											isNonUs
-												? "Will you now or in the future require US visa sponsorship?"
-												: "Will you now or in the future require visa sponsorship?"
-										}
-										description="Left blank on forms if not explicitly confirmed."
-										required={requiresUsWorkAuth}
-										value={draft.workAuthorization.requiresSponsorship}
-										onChange={(next) => updateWorkAuth({ requiresSponsorship: next })}
-									/>
+									<div ref={authorizedInUSGroupRef} tabIndex={-1}>
+										<NullableBooleanField
+											label="Authorized to work in the United States"
+											description={
+												isNonUs
+													? "Only used on US job applications. Left blank when Not set."
+													: "Used for legal work-authorization questions on job forms."
+											}
+											required={requiresUsWorkAuth}
+											error={fieldErrors.authorizedInUS}
+											value={draft.workAuthorization.authorizedInUS}
+											onChange={(next) => updateWorkAuth({ authorizedInUS: next })}
+										/>
+									</div>
+									<div ref={requiresSponsorshipGroupRef} tabIndex={-1}>
+										<NullableBooleanField
+											label={
+												isNonUs
+													? "Will you now or in the future require US visa sponsorship?"
+													: "Will you now or in the future require visa sponsorship?"
+											}
+											description="Left blank on forms if not explicitly confirmed."
+											required={requiresUsWorkAuth}
+											error={fieldErrors.requiresSponsorship}
+											value={draft.workAuthorization.requiresSponsorship}
+											onChange={(next) => updateWorkAuth({ requiresSponsorship: next })}
+										/>
+									</div>
 									<NullableBooleanField
 										label="Willing to relocate (optional)"
 										value={draft.workAuthorization.willingToRelocate}
@@ -611,23 +835,23 @@ export function OnboardingWizard({
 									variant="secondary"
 									size="sm"
 									leftIcon={<ArrowLeft className="h-3.5 w-3.5" />}
-									onClick={() => setStep(1)}
+									onClick={() => goToStep(1)}
 								>
 									Back
 								</Button>
 								<Button
+									type="submit"
 									variant="primary"
 									size="sm"
 									disabled={saving}
 									rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
-									onClick={() => void handleContinueFromStep2()}
 								>
 									{saving ? "Saving..." : "Save & Continue"}
 								</Button>
 							</div>
 						</div>
 					</Card>
-				</div>
+				</form>
 			) : null}
 
 			{step === 3 ? (
@@ -635,11 +859,11 @@ export function OnboardingWizard({
 					<ProfileStrengthCard
 						profile={draft}
 						strengthOverride={strength}
-						onNavigate={(section) => {
+						onNavigate={(section, sectionId) => {
 							if (section === "onboarding") {
-								setStep(2);
+								goToStep(2);
 							} else {
-								void handleFinish(section);
+								void handleFinish(section, sectionId);
 							}
 						}}
 					/>
@@ -663,7 +887,7 @@ export function OnboardingWizard({
 									variant="secondary"
 									size="sm"
 									leftIcon={<ArrowLeft className="h-3.5 w-3.5" />}
-									onClick={() => setStep(2)}
+									onClick={() => goToStep(2)}
 								>
 									Back
 								</Button>
@@ -681,31 +905,13 @@ export function OnboardingWizard({
 				</div>
 			) : null}
 
-			<Modal
+			<ProfileDiffPromptModal
 				open={pendingDiff?.step === "prompt"}
-				title="Update Master Profile?"
-				onClose={handleKeepCurrentProfile}
-				footer={
-					<div className="flex flex-wrap items-center justify-end gap-2">
-						<Button variant="secondary" size="sm" onClick={handleKeepCurrentProfile}>
-							No, Keep Current Profile
-						</Button>
-						<Button
-							variant="primary"
-							size="sm"
-							onClick={() => setPendingDiff((prev) => (prev ? { ...prev, step: "review" } : null))}
-						>
-							Yes, Review Differences
-						</Button>
-					</div>
-				}
-			>
-				<p className="text-sm text-ink-secondary">
-					<span className="font-semibold text-ink">{pendingDiff?.variantName}</span> was added to
-					your Resume Vault. Differences from your current Master Profile were detected — would you
-					like to open the full-page diff view to review and select updates?
-				</p>
-			</Modal>
+				variantName={pendingDiff?.variantName}
+				action={pendingDiff?.action}
+				onKeepCurrent={handleKeepCurrentProfile}
+				onReviewDifferences={startProfileDiffReview}
+			/>
 		</div>
 	);
 }

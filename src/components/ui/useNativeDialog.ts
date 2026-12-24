@@ -4,6 +4,7 @@ export interface UseNativeDialogOptions {
 	dialogRef: RefObject<HTMLDialogElement | null>;
 	open: boolean;
 	onClose: () => void;
+	dismissDisabled?: boolean;
 	fallbackFocusRef?: RefObject<HTMLElement | null>;
 	shouldRestoreFocus?: () => boolean;
 }
@@ -12,11 +13,14 @@ export function useNativeDialog({
 	dialogRef,
 	open,
 	onClose,
+	dismissDisabled = false,
 	fallbackFocusRef,
 	shouldRestoreFocus,
 }: UseNativeDialogOptions): void {
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
+	const dismissDisabledRef = useRef(dismissDisabled);
+	dismissDisabledRef.current = dismissDisabled;
 	const fallbackFocusRefLatest = useRef(fallbackFocusRef);
 	fallbackFocusRefLatest.current = fallbackFocusRef;
 	const shouldRestoreFocusRef = useRef(shouldRestoreFocus);
@@ -44,6 +48,7 @@ export function useNativeDialog({
 
 		const handleCancel = (event: Event) => {
 			event.preventDefault();
+			if (dismissDisabledRef.current) return;
 			onCloseRef.current();
 		};
 

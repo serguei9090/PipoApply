@@ -1,4 +1,4 @@
-import { Globe, Lock, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
+import { Globe, LoaderCircle, Lock, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import { Badge, Button, Card, Toast, type ToastVariant } from "../../../components/ui";
@@ -15,7 +15,10 @@ export function AllowedSitesView() {
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const [pendingRevokeOrigin, setPendingRevokeOrigin] = useState<string | null>(null);
+	const [revokingOrigin, setRevokingOrigin] = useState<string | null>(null);
 	const loadSeqRef = useRef(0);
+	const revokingRef = useRef(false);
+	const isMountedRef = useRef(true);
 
 	const loadOrigins = useCallback(async (options?: { silent?: boolean }) => {
 		const seq = ++loadSeqRef.current;
@@ -51,62 +54,85 @@ export function AllowedSitesView() {
 	}, []);
 
 	useEffect(() => {
+		isMountedRef.current = true;
 		void loadOrigins();
 		return () => {
+			isMountedRef.current = false;
 			loadSeqRef.current += 1;
 		};
 	}, [loadOrigins]);
 
 	const handleRevoke = async (origin: string) => {
-		setPendingRevokeOrigin(null);
-		if (typeof chrome === "undefined" || !chrome.permissions?.remove) return;
-		let removed = false;
-		try {
-			removed = await chrome.permissions.remove({ origins: [origin] });
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : `Failed to revoke access for ${origin}.`,
-				variant: "danger",
-			});
+		if (revokingRef.current) return;
+		if (typeof chrome === "undefined" || !chrome.permissions?.remove) {
+			setPendingRevokeOrigin(null);
 			return;
 		}
-
-		if (!removed) {
-			setToast({
-				message: `Could not revoke access for ${origin}.`,
-				variant: "danger",
-			});
-			return;
-		}
-
+		revokingRef.current = true;
+		setRevokingOrigin(origin);
 		try {
-			let unregisteredViaBackground = false;
-			if (typeof chrome.runtime?.sendMessage === "function") {
-				try {
-					await chrome.runtime.sendMessage({
-						type: "UNREGISTER_CUSTOM_ORIGIN_SCRIPT",
-						origin,
+			let removed = false;
+			try {
+				removed = await chrome.permissions.remove({ origins: [origin] });
+			} catch (err) {
+				if (isMountedRef.current) {
+					setToast({
+						message: err instanceof Error ? err.message : `Failed to revoke access for ${origin}.`,
+						variant: "danger",
 					});
-					unregisteredViaBackground = true;
-				} catch {
-					// Fall back to direct chrome.scripting unregistration below.
+				}
+				return;
+			}
+
+			if (!removed) {
+				if (isMountedRef.current) {
+					setToast({
+						message: `Could not revoke access for ${origin}.`,
+						variant: "danger",
+					});
+				}
+				return;
+			}
+
+			try {
+				let unregisteredViaBackground = false;
+				if (typeof chrome.runtime?.sendMessage === "function") {
+					try {
+						await chrome.runtime.sendMessage({
+							type: "UNREGISTER_CUSTOM_ORIGIN_SCRIPT",
+							origin,
+						});
+						unregisteredViaBackground = true;
+					} catch {
+						// Fall back to direct chrome.scripting unregistration below.
+					}
+				}
+				if (!unregisteredViaBackground) {
+					await unregisterCustomOriginScript(origin);
+				}
+				if (isMountedRef.current) {
+					setToast({ message: `Revoked access for ${origin}`, variant: "success" });
+				}
+			} catch (err) {
+				if (isMountedRef.current) {
+					setToast({
+						message:
+							err instanceof Error
+								? err.message
+								: `Revoked access for ${origin}, but failed to unregister its content script.`,
+						variant: "danger",
+					});
 				}
 			}
-			if (!unregisteredViaBackground) {
-				await unregisterCustomOriginScript(origin);
-			}
-			setToast({ message: `Revoked access for ${origin}`, variant: "success" });
-		} catch (err) {
-			setToast({
-				message:
-					err instanceof Error
-						? err.message
-						: `Revoked access for ${origin}, but failed to unregister its content script.`,
-				variant: "danger",
-			});
-		}
 
-		await loadOrigins({ silent: true });
+			await loadOrigins({ silent: true });
+		} finally {
+			revokingRef.current = false;
+			if (isMountedRef.current) {
+				setRevokingOrigin(null);
+				setPendingRevokeOrigin(null);
+			}
+		}
 	};
 
 	return (
@@ -229,23 +255,37 @@ export function AllowedSitesView() {
 			) : (
 				<Card header={<h2 className="text-sm font-semibold text-ink">Granted Custom Domains</h2>}>
 					<div className="divide-y divide-border">
-						{origins.map((origin) => (
-							<div
-								key={origin}
-								className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
-							>
-								<span className="font-mono text-xs text-ink truncate">{origin}</span>
-								<Button
-									variant="ghost"
-									size="sm"
-									aria-label={`Revoke access for ${origin}`}
-									leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-									onClick={() => setPendingRevokeOrigin(origin)}
+						{origins.map((origin) => {
+							const isRevokingThisOrigin = revokingOrigin === origin;
+							return (
+								<div
+									key={origin}
+									className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
 								>
-									Revoke
-								</Button>
-							</div>
-						))}
+									<span className="font-mono text-xs text-ink truncate">{origin}</span>
+									<Button
+										variant="ghost"
+										size="sm"
+										disabled={revokingOrigin !== null}
+										aria-label={`Revoke access for ${origin}`}
+										leftIcon={
+											isRevokingThisOrigin ? (
+												<LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+											) : (
+												<Trash2 className="h-3.5 w-3.5" />
+											)
+										}
+										onClick={() => {
+											if (!revokingRef.current) {
+												setPendingRevokeOrigin(origin);
+											}
+										}}
+									>
+										{isRevokingThisOrigin ? "Revoking..." : "Revoke"}
+									</Button>
+								</div>
+							);
+						})}
 					</div>
 				</Card>
 			)}
@@ -259,12 +299,18 @@ export function AllowedSitesView() {
 						: ""
 				}
 				confirmLabel="Revoke Access"
+				busy={revokingOrigin !== null}
+				busyLabel="Revoking..."
 				onConfirm={() => {
 					if (pendingRevokeOrigin) {
 						void handleRevoke(pendingRevokeOrigin);
 					}
 				}}
-				onCancel={() => setPendingRevokeOrigin(null)}
+				onCancel={() => {
+					if (!revokingRef.current) {
+						setPendingRevokeOrigin(null);
+					}
+				}}
 			/>
 		</div>
 	);

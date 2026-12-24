@@ -353,7 +353,41 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await page.close();
 			}
 
-			// 5. Workday login wall fixture
+			// 5. MyGreenhouse multi-pattern fixture
+			{
+				const page = await context.newPage();
+				const guard = await attachNeverSubmitGuard(page);
+				await page.goto(`${server.baseUrl}/mygreenhouse.html`, { waitUntil: "domcontentloaded" });
+				await wireStaticComboboxes(page);
+
+				const result = await scanAndFillTab(context, extensionId, page, { extPage });
+				expect(result.fieldsDetected).toBeGreaterThan(0);
+				expect(result.filledCount).toBeGreaterThan(0);
+				expect(result.fillRate).toBeGreaterThan(0);
+				expect(result.gateStatus).toBe("ready");
+
+				await expect(page.locator("#first_name")).toHaveValue(seeded.personal.firstName);
+				await expect(page.locator("#last_name")).toHaveValue(seeded.personal.lastName);
+				await expect(page.locator("#phone")).toHaveValue(seeded.personal.phone);
+				await expect(page.locator("#email")).toBeDisabled();
+				await expect(page.locator("#linkedin_url")).toHaveValue(seeded.personal.linkedinUrl);
+
+				await captureE2eEvidence(page, "tier1-mygreenhouse-fixture", {
+					suite: "tier1-mygreenhouse-fixture",
+					fieldsDetected: result.fieldsDetected,
+					filledCount: result.filledCount,
+					missingRequired: result.missingRequired,
+					fillRate: result.fillRate,
+					gateStatus: result.gateStatus,
+					blockedSubmits: guard.blockedRequests.length,
+				});
+
+				expect(await getSubmitAttempts(page)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				await page.close();
+			}
+
+			// 6. Workday login wall fixture
 			{
 				const page = await context.newPage();
 				const guard = await attachNeverSubmitGuard(page);
