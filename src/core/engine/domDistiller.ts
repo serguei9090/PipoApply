@@ -274,10 +274,8 @@ export function detectCaptchaOrLoginWall(
 
 	// Login wall detection
 	let hasLoginWall = false;
-	const hasFileInput = querySelectorAllInRoots(roots, 'input[type="file"]').some(
-		(el) =>
-			!el.hasAttribute("disabled") &&
-			isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false }),
+	const hasFileInput = querySelectorAllInRoots(roots, 'input[type="file"]').some((el) =>
+		isControlVisible(el, true),
 	);
 	const hasVisiblePasswordInput = querySelectorAllInRoots(roots, 'input[type="password"]').some(
 		(el) => !el.hasAttribute("disabled") && isGateElementVisible(el),
@@ -523,11 +521,17 @@ export function buildUniqueSelector(el: Element, doc: Document): string {
 }
 
 function isControlVisible(el: Element, isFileInput: boolean): boolean {
-	// File inputs are frequently visually hidden behind custom upload buttons on ATS forms,
-	// so skip self-level hidden/display:none checks, but still enforce disabled and ancestor visibility.
+	// File inputs are frequently visually hidden behind custom upload buttons or dropzone wrappers
+	// on ATS forms, so allow hidden dropzone wrappers when a visible upload container or trigger
+	// exists while still excluding disabled inputs, disabled fieldsets, and inactive form steps.
 	if (isFileInput) {
 		if (el.hasAttribute("disabled")) return false;
-		return isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false });
+		return isElementVisible(el, {
+			checkSelf: false,
+			checkAncestorVisibility: false,
+			checkDisabledFieldset: true,
+			allowHiddenFileWrapper: true,
+		});
 	}
 	// Ashby Yes/No button groups frequently hide their backing checkbox (e.g. display: none)
 	// behind visible Yes/No buttons. Keep the control eligible if the group and at least one
