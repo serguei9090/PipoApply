@@ -1487,4 +1487,102 @@ describe("canonical field classification contract regression suite", () => {
 			),
 		).toBe(false);
 	});
+
+	test("maps phone-prefixed country combobox, snake_case location text, and negative-clause combined work-auth prompts accurately", () => {
+		// MyGreenhouse Country * combobox whose ID contains phone-country maps to country
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "react-select-phone-country-input",
+					label: "Country *",
+					normalizedLabel: "country",
+					kind: "combobox",
+				}),
+			),
+		).toBe("country");
+
+		// Real dial-code fields still map to phoneCountryCode
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "phone_country_code",
+					label: "Country Code",
+					normalizedLabel: "country code",
+					kind: "combobox",
+				}),
+			),
+		).toBe("phoneCountryCode");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "dial_code",
+					label: "Dial Code",
+					normalizedLabel: "dial code",
+					kind: "select",
+				}),
+			),
+		).toBe("phoneCountryCode");
+
+		// Snake_case location ID and "where are you currently located" phrase map to location
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "current_location_text",
+					label: "Where are you currently located in the United States? CITY, STATE? *",
+					normalizedLabel: "where are you currently located in the united states city state",
+					kind: "text",
+				}),
+			),
+		).toBe("location");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "current_location_text",
+					label: "City and State",
+					normalizedLabel: "city and state",
+					kind: "text",
+				}),
+			),
+		).toBe("location");
+
+		// Combined US work-authorization with negative sponsorship clauses (without the word "without")
+		for (const prompt of [
+			"Are you authorized to work in the US and not require sponsorship?",
+			"Are you legally authorized to work in the United States and do not need visa sponsorship?",
+			"Are you authorized to work in the US with no sponsorship required?",
+			"Are you legally authorized to work in the US and will not require immigration sponsorship?",
+		]) {
+			expect(
+				genericAdapter.resolveCanonicalKey(
+					makeField({
+						label: prompt,
+						normalizedLabel: prompt.toLowerCase().replace(/[^a-z0-9\s]/g, ""),
+						kind: "select",
+					}),
+				),
+			).toBe("authorizedWithoutSponsorship");
+		}
+
+		// Non-US combined work-authorization prompts still return null
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Are you authorized to work in Canada and not require sponsorship?",
+					normalizedLabel: "are you authorized to work in canada and not require sponsorship",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+
+		// Pure sponsorship prompt still maps to requiresSponsorship
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Will you now or in the future require immigration sponsorship?",
+					normalizedLabel: "will you now or in the future require immigration sponsorship",
+					kind: "combobox",
+				}),
+			),
+		).toBe("requiresSponsorship");
+	});
 });
