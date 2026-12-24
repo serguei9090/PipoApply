@@ -3,6 +3,7 @@ import {
 	type KeyboardEvent as ReactKeyboardEvent,
 	type ReactNode,
 	type RefObject,
+	useEffect,
 	useId,
 	useRef,
 } from "react";
@@ -19,6 +20,7 @@ export interface ModalProps {
 	onClose: () => void;
 	dismissDisabled?: boolean;
 	size?: "md" | "lg";
+	initialFocusRef?: RefObject<HTMLElement | null>;
 	fallbackFocusRef?: RefObject<HTMLElement | null>;
 	shouldRestoreFocus?: () => boolean;
 	className?: string;
@@ -28,11 +30,49 @@ export interface ModalProps {
 }
 
 const FOCUSABLE_SELECTOR =
-	'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+	'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-function getFocusableElements(root: HTMLElement): HTMLElement[] {
-	return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-		(el) => !el.hasAttribute("inert") && el.getAttribute("aria-hidden") !== "true",
+function isElementFocusable(el: HTMLElement, root: HTMLElement): boolean {
+	const elComputed = typeof window !== "undefined" ? window.getComputedStyle?.(el) : undefined;
+	const elExplicitlyVisible =
+		elComputed?.visibility === "visible" && el.style.visibility === "visible";
+
+	let current: HTMLElement | null = el;
+	while (current) {
+		if (
+			current.hidden ||
+			current.hasAttribute("hidden") ||
+			current.hasAttribute("inert") ||
+			current.getAttribute("aria-hidden") === "true"
+		) {
+			return false;
+		}
+		const style =
+			current === el
+				? elComputed
+				: typeof window !== "undefined"
+					? window.getComputedStyle?.(current)
+					: undefined;
+		if (style) {
+			if (style.display === "none") {
+				return false;
+			}
+			if (
+				(style.visibility === "hidden" || style.visibility === "collapse") &&
+				(current === el || !elExplicitlyVisible)
+			) {
+				return false;
+			}
+		}
+		if (current === root) break;
+		current = current.parentElement;
+	}
+	return true;
+}
+
+export function getFocusableElements(root: HTMLElement): HTMLElement[] {
+	return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) =>
+		isElementFocusable(el, root),
 	);
 }
 
@@ -45,6 +85,7 @@ export function Modal({
 	onClose,
 	dismissDisabled = false,
 	size = "md",
+	initialFocusRef,
 	fallbackFocusRef,
 	shouldRestoreFocus,
 	className = "",
@@ -54,17 +95,37 @@ export function Modal({
 }: ModalProps) {
 	const titleId = useId();
 	const dialogRef = useRef<HTMLDialogElement>(null);
+	const bodyRef = useRef<HTMLDivElement>(null);
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
+	const initialFocusRefLatest = useRef(initialFocusRef);
+	initialFocusRefLatest.current = initialFocusRef;
 
 	useNativeDialog({
 		dialogRef,
 		open,
 		onClose,
+		initialFocusRef,
 		dismissDisabled,
 		fallbackFocusRef,
 		shouldRestoreFocus,
 	});
+
+	useEffect(() => {
+		if (!open) return;
+		const dialog = dialogRef.current;
+		if (!dialog) return;
+		const initialTarget = initialFocusRefLatest.current?.current;
+		if (initialTarget?.isConnected && dialog.contains(initialTarget)) {
+			return;
+		}
+		const body = bodyRef.current;
+		if (!body) return;
+		const firstBodyFocusable = getFocusableElements(body)[0];
+		if (firstBodyFocusable) {
+			firstBodyFocusable.focus();
+		}
+	}, [open]);
 
 	if (!open) return null;
 
@@ -149,7 +210,9 @@ export function Modal({
 						</button>
 					</div>
 				) : null}
-				<div className={bodyClasses}>{children}</div>
+				<div ref={bodyRef} className={bodyClasses}>
+					{children}
+				</div>
 				{footer ? (
 					<div
 						className={`flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-overlay)] bg-subtle/40 px-4 py-3 ${isDrawer ? "" : "rounded-b-[var(--radius-lg)]"}`.trim()}

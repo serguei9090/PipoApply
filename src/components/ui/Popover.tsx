@@ -37,6 +37,8 @@ export function Popover({
 	useEffect(() => {
 		if (!open) return;
 
+		const container = containerRef.current;
+
 		const handleMouseDown = (event: MouseEvent) => {
 			if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
 				onOpenChangeRef.current(false);
@@ -46,15 +48,26 @@ export function Popover({
 		const handleKeyDown = (event: KeyboardEvent) => {
 			if (event.key !== "Escape" || event.defaultPrevented) return;
 			event.preventDefault();
+			event.stopPropagation();
 			onOpenChangeRef.current(false);
 			triggerRef.current?.focus();
 		};
 
+		const handleFocusOut = (event: FocusEvent) => {
+			const nextTarget = event.relatedTarget as Node | null;
+			if (nextTarget && containerRef.current?.contains(nextTarget)) {
+				return;
+			}
+			onOpenChangeRef.current(false);
+		};
+
 		document.addEventListener("mousedown", handleMouseDown);
-		document.addEventListener("keydown", handleKeyDown);
+		document.addEventListener("keydown", handleKeyDown, true);
+		container?.addEventListener("focusout", handleFocusOut);
 		return () => {
 			document.removeEventListener("mousedown", handleMouseDown);
-			document.removeEventListener("keydown", handleKeyDown);
+			document.removeEventListener("keydown", handleKeyDown, true);
+			container?.removeEventListener("focusout", handleFocusOut);
 		};
 	}, [open]);
 

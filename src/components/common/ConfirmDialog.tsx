@@ -1,5 +1,5 @@
 import { LoaderCircle } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
 
@@ -30,15 +30,19 @@ export function ConfirmDialog({
 	onConfirm,
 	onCancel,
 }: ConfirmDialogProps) {
+	const cancelButtonRef = useRef<HTMLButtonElement>(null);
+
 	return (
 		<Modal
 			open={open}
 			title={title}
 			onClose={onCancel}
+			initialFocusRef={danger ? cancelButtonRef : undefined}
 			dismissDisabled={busy}
 			footer={
 				<>
 					<Button
+						ref={cancelButtonRef}
 						variant="secondary"
 						size="sm"
 						disabled={busy}

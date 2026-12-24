@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, Input, Modal, Select, Textarea } from "../../../components/ui";
 import {
 	type ApplicationHistoryEntry,
@@ -55,6 +55,7 @@ export function AddJobModal({
 	onClose,
 	onCreateJob,
 }: AddJobModalProps) {
+	const companyInputRef = useRef<HTMLInputElement>(null);
 	const [addForm, setAddForm] = useState<AddJobFormState>(INITIAL_ADD_JOB_FORM);
 	const [addErrors, setAddErrors] = useState<{ company?: string; role?: string; url?: string }>({});
 
@@ -123,6 +124,7 @@ export function AddJobModal({
 			open={open}
 			title="Add Job"
 			onClose={onClose}
+			initialFocusRef={companyInputRef}
 			footer={
 				<>
 					<Button variant="secondary" size="sm" onClick={onClose}>
@@ -143,6 +145,7 @@ export function AddJobModal({
 				}}
 			>
 				<Input
+					ref={companyInputRef}
 					label="Company"
 					placeholder="e.g. Stripe"
 					value={addForm.company}

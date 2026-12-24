@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import { type ReactNode, memo, useMemo, useState } from "react";
 
 export interface DataTableColumn<T> {
@@ -86,18 +86,27 @@ function DataTableInner<T>({
 										<button
 											type="button"
 											onClick={() => handleSort(col.key)}
-											className="inline-flex items-center gap-1 hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+											className={`group inline-flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] rounded ${
+												sortKey === col.key
+													? "text-brand font-semibold"
+													: "hover:text-ink focus-visible:text-ink"
+											}`}
 										>
 											<span className={col.headerVisuallyHidden ? "sr-only" : undefined}>
 												{col.header}
 											</span>
 											{sortKey === col.key ? (
 												sortDir === "asc" ? (
-													<ArrowUp className="h-3 w-3" aria-hidden="true" />
+													<ArrowUp className="h-3 w-3 shrink-0 text-brand" aria-hidden="true" />
 												) : (
-													<ArrowDown className="h-3 w-3" aria-hidden="true" />
+													<ArrowDown className="h-3 w-3 shrink-0 text-brand" aria-hidden="true" />
 												)
-											) : null}
+											) : (
+												<ArrowUpDown
+													className="h-3 w-3 shrink-0 text-ink-muted/70 transition-colors group-hover:text-ink group-focus-visible:text-ink"
+													aria-hidden="true"
+												/>
+											)}
 										</button>
 									) : col.headerVisuallyHidden ? (
 										<span className="sr-only">{col.header}</span>

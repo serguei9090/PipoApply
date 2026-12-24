@@ -13,7 +13,7 @@ export {
 	type LiveStatusPoliteness,
 	type LiveStatusProps,
 } from "./LiveStatus";
-export { Modal, type ModalProps, type ModalVariant } from "./Modal";
+export { getFocusableElements, Modal, type ModalProps, type ModalVariant } from "./Modal";
 export {
 	NullableBooleanField,
 	type NullableBooleanFieldProps,
