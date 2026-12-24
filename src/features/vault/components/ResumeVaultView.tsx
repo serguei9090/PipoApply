@@ -586,7 +586,14 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 						className="h-[65vh] w-full rounded-[var(--radius-md)] border border-border bg-subtle/20"
 					/>
 				) : preview?.textContent && preview.textContent.trim().length > 0 ? (
-					<pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap rounded-[var(--radius-md)] border border-border bg-subtle/40 p-3 font-mono text-xs text-ink">
+					<pre
+						// biome-ignore lint/a11y/noNoninteractiveTabindex: WCAG 2.2 SC 2.1.1 (G202) requires scrollable container to be keyboard-focusable
+						tabIndex={0}
+						// biome-ignore lint/a11y/useSemanticElements: explicit role="region" names the scrollable text preview container consistently across assistive technologies
+						role="region"
+						aria-label={`Extracted text preview for ${preview.variant.name}`}
+						className="max-h-[65vh] overflow-auto whitespace-pre-wrap rounded-[var(--radius-md)] border border-border bg-subtle/40 p-3 font-mono text-xs text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+					>
 						{preview.textContent}
 					</pre>
 				) : (
