@@ -13,7 +13,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
 - **Frame Scanning & Filling**
   - `protocol.ts:ScanFrameMessageSchema` / `ScanFrameMessage` (`SCAN_FRAME`)
   - `protocol.ts:ScanResultMessageSchema` / `ScanResultMessage` (`SCAN_RESULT`) — includes optional `topFrameGate`, `editedFieldId`, `canUndo`, and `undoableFieldCount`
-  - `protocol.ts:FillFrameMessageSchema` / `FillFrameMessage` (`FILL_FRAME`) — includes optional `enabledCategories` per-run category overrides
+  - `protocol.ts:FillFrameMessageSchema` / `FillFrameMessage` (`FILL_FRAME`) — includes `replaceDocuments` (default `false`) for explicit unmounted attachment chip replacement and optional `enabledCategories` per-run category overrides
   - `protocol.ts:FillProgressMessageSchema` / `FillProgressMessage` (`FILL_PROGRESS`)
   - `protocol.ts:FillCompletionStatusSchema` / `FillCompletionStatus`
   - `protocol.ts:TruncatedFieldSchema`

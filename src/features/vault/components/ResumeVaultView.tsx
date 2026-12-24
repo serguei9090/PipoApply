@@ -10,13 +10,8 @@ import {
 	normalizeSafeDocumentMimeType,
 } from "../../../core/storage";
 import { triggerBlobDownload } from "../../../core/ui";
-import {
-	type ProfileDiffResult,
-	type ProfileDiffSelection,
-	type ProfilePatch,
-	applySelectedProfileDiff,
-	computeProfileDiff,
-} from "../utils/profileDiff";
+import { useResumeProfileDiffFlow } from "../hooks/useResumeProfileDiffFlow";
+import { computeProfileDiff } from "../utils/profileDiff";
 import {
 	type ResumeImportOptions,
 	type ResumeImportResult,
@@ -24,6 +19,7 @@ import {
 	importResumeFile,
 } from "../utils/resumeImport";
 import { ProfileDiffView } from "./ProfileDiffModal";
+import { ProfileDiffPromptModal } from "./ProfileDiffPromptModal";
 import { ResumeUploadDropzone } from "./ResumeUploadDropzone";
 import { VariantCard } from "./VariantCard";
 
@@ -64,14 +60,19 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const previewUrlRef = useRef<string | null>(null);
 	const previewSeqRef = useRef(0);
 	const mountedRef = useRef(true);
-	const [pendingDiff, setPendingDiff] = useState<{
-		variantName: string;
-		action: "added" | "updated";
-		profilePatch: ProfilePatch;
-		diff: ProfileDiffResult;
-		step: "prompt" | "review";
-	} | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const {
+		pendingDiff,
+		openPrompt: openProfileDiffPrompt,
+		startReview: startProfileDiffReview,
+		handleApplyProfileDiff,
+		handleKeepCurrentProfile,
+	} = useResumeProfileDiffFlow({
+		profile,
+		onProfileChange,
+		onToast: setToast,
+		applyErrorFallback: "Failed to apply profile updates.",
+	});
 
 	useEffect(() => {
 		mountedRef.current = true;
@@ -132,12 +133,11 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					if (parsed.aiWarning) {
 						setToast({ message: parsed.aiWarning, variant: "warning" });
 					}
-					setPendingDiff({
+					openProfileDiffPrompt({
 						variantName: built.variantName,
 						action,
 						profilePatch: parsed.profilePatch,
 						diff,
-						step: "prompt",
 					});
 					return;
 				}
@@ -343,38 +343,6 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				variant: "danger",
 			});
 		}
-	};
-
-	const handleApplyProfileDiff = async (selection: ProfileDiffSelection) => {
-		if (!pendingDiff) return;
-		const updated = applySelectedProfileDiff(profile, pendingDiff.profilePatch, selection);
-		try {
-			await localStore.setProfile(updated);
-			onProfileChange(updated);
-			const name = pendingDiff.variantName;
-			const verb = pendingDiff.action === "updated" ? "Updated" : "Added";
-			setPendingDiff(null);
-			setToast({
-				message: `${verb} "${name}" and applied selected profile updates.`,
-				variant: "success",
-			});
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Failed to apply profile updates.",
-				variant: "danger",
-			});
-		}
-	};
-
-	const handleKeepCurrentProfile = () => {
-		if (!pendingDiff) return;
-		const name = pendingDiff.variantName;
-		const verb = pendingDiff.action === "updated" ? "Updated" : "Added";
-		setPendingDiff(null);
-		setToast({
-			message: `${verb} "${name}" in Resume Vault (Master Profile unchanged).`,
-			variant: "success",
-		});
 	};
 
 	const handleAttachCoverLetter = async (variantId: string, file: File) => {
@@ -628,32 +596,13 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				)}
 			</Modal>
 
-			<Modal
+			<ProfileDiffPromptModal
 				open={pendingDiff?.step === "prompt"}
-				title="Update Master Profile?"
-				onClose={handleKeepCurrentProfile}
-				footer={
-					<div className="flex flex-wrap items-center justify-end gap-2">
-						<Button variant="secondary" size="sm" onClick={handleKeepCurrentProfile}>
-							No, Keep Current Profile
-						</Button>
-						<Button
-							variant="primary"
-							size="sm"
-							onClick={() => setPendingDiff((prev) => (prev ? { ...prev, step: "review" } : null))}
-						>
-							Yes, Review Differences
-						</Button>
-					</div>
-				}
-			>
-				<p className="text-sm text-ink-secondary">
-					<span className="font-semibold text-ink">{pendingDiff?.variantName}</span> was{" "}
-					{pendingDiff?.action === "updated" ? "updated in" : "added to"} your Resume Vault.
-					Differences from your current Master Profile were detected — would you like to open the
-					full-page diff view to review and select updates?
-				</p>
-			</Modal>
+				variantName={pendingDiff?.variantName}
+				action={pendingDiff?.action}
+				onKeepCurrent={handleKeepCurrentProfile}
+				onReviewDifferences={startProfileDiffReview}
+			/>
 		</div>
 	);
 }

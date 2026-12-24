@@ -376,6 +376,7 @@ function makeScanResult(overrides: Partial<ScanResultMessage["summary"]> = {}): 
 			fieldCount: 5,
 			requiredCount: 3,
 			hasFileInput: true,
+			hasAttachmentChip: false,
 			hasCaptcha: false,
 			hasLoginWall: false,
 			gateSeverity: "none",
@@ -2787,6 +2788,182 @@ describe("TabQueueView plain copy, error sanitization, scoped busy states, and u
 			await act(async () => {
 				root.unmount();
 			});
+			await happyWindow.close();
+			(globalThis as { window: unknown }).window = prevWindow;
+			(globalThis as { document: unknown }).document = prevDocument;
+			(globalThis as { navigator: unknown }).navigator = prevNavigator;
+			(globalThis as { HTMLElement: unknown }).HTMLElement = prevHTMLElement;
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+		}
+	});
+
+	it("shows fallback error banner with working retry on item action failure and ignores late responses after unmount", async () => {
+		const happyWindow = new Window();
+		const prevWindow = globalThis.window;
+		const prevDocument = globalThis.document;
+		const prevNavigator = globalThis.navigator;
+		const prevHTMLElement = globalThis.HTMLElement;
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+			.IS_REACT_ACT_ENVIRONMENT;
+
+		(globalThis as { window: unknown }).window = happyWindow;
+		(globalThis as { document: unknown }).document = happyWindow.document;
+		(globalThis as { navigator: unknown }).navigator = happyWindow.navigator;
+		(globalThis as { HTMLElement: unknown }).HTMLElement = happyWindow.HTMLElement;
+		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+		let currentState = QueueStateSchema.parse({
+			status: "running",
+			items: [
+				{
+					id: "item-1",
+					url: "https://boards.greenhouse.io/acme/jobs/4102938",
+					company: "Acme Corp",
+					role: "Senior Frontend Engineer",
+					atsPlatform: "greenhouse",
+					status: "needs_user_check",
+					reason: "Please verify fields.",
+					addedAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		let skipAttempts = 0;
+		let resolveLateRemove: (() => void) | null = null;
+		const sentMessages: Array<Record<string, unknown>> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				sendMessage: async (msg: Record<string, unknown>) => {
+					sentMessages.push(msg);
+					switch (msg.type) {
+						case "QUEUE_GET_STATE":
+							return { ok: true, state: currentState };
+						case "QUEUE_SKIP_ITEM":
+							skipAttempts += 1;
+							if (skipAttempts === 1) {
+								return {
+									ok: false,
+									error: "Could not establish connection. Receiving end does not exist.",
+								};
+							}
+							currentState = {
+								...currentState,
+								items: currentState.items.map((entry) =>
+									entry.id === msg.itemId ? { ...entry, status: "skipped", reason: "" } : entry,
+								),
+							};
+							return { ok: true, state: currentState };
+						case "QUEUE_REMOVE_ITEM":
+							await new Promise<void>((resolve) => {
+								resolveLateRemove = resolve;
+							});
+							currentState = {
+								...currentState,
+								items: currentState.items.filter((entry) => entry.id !== msg.itemId),
+							};
+							return { ok: true, state: currentState };
+						default:
+							return { ok: true, state: currentState };
+					}
+				},
+			},
+			storage: {
+				onChanged: {
+					addListener: () => {},
+					removeListener: () => {},
+				},
+			},
+		};
+
+		const { createRoot } = await import("react-dom/client");
+
+		const container = happyWindow.document.createElement("div");
+		happyWindow.document.body.appendChild(container);
+		const root = createRoot(container as unknown as HTMLElement);
+		let unmounted = false;
+
+		const originalConsoleError = console.error;
+		const consoleErrors: unknown[][] = [];
+		console.error = (...args: unknown[]) => {
+			consoleErrors.push(args);
+		};
+
+		try {
+			await act(async () => {
+				root.render(createElement(TabQueueView));
+				await new Promise((r) => setTimeout(r, 10));
+			});
+
+			// Click Skip -> first attempt fails with unsafe IPC error, showing sanitized fallback banner
+			const skipBtn = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Skip",
+			) as HTMLButtonElement | undefined;
+			expect(skipBtn).not.toBeUndefined();
+
+			await act(async () => {
+				skipBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+
+			const alertBanner = container.querySelector('[role="alert"]');
+			expect(alertBanner).not.toBeNull();
+			expect(alertBanner?.textContent).toContain("Could not reach PipoApply to skip this job.");
+			expect(alertBanner?.textContent).not.toContain("Could not establish connection");
+			expect(alertBanner?.textContent).not.toContain("Receiving end does not exist");
+
+			// Click Retry in the error banner -> succeeds, clears banner, updates row, shows toast
+			const bannerRetryBtn = Array.from(alertBanner?.querySelectorAll("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Retry",
+			) as HTMLButtonElement | undefined;
+			expect(bannerRetryBtn).not.toBeUndefined();
+
+			await act(async () => {
+				bannerRetryBtn?.click();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+
+			expect(container.querySelector('[role="alert"]')).toBeNull();
+			expect(container.textContent).toContain("Skipped Acme Corp — Senior Frontend Engineer.");
+			expect(container.textContent).toContain("Skipped");
+			expect(sentMessages.filter((m) => m.type === "QUEUE_SKIP_ITEM")).toEqual([
+				{ type: "QUEUE_SKIP_ITEM", itemId: "item-1" },
+				{ type: "QUEUE_SKIP_ITEM", itemId: "item-1" },
+			]);
+
+			// Start an item mutation, unmount before it resolves, then settle late response safely
+			const removeBtn = container.querySelector(
+				'button[aria-label="Remove Acme Corp — Senior Frontend Engineer from queue"]',
+			) as HTMLButtonElement | null;
+			expect(removeBtn).not.toBeNull();
+
+			await act(async () => {
+				removeBtn?.click();
+				await Promise.resolve();
+			});
+			expect(resolveLateRemove).not.toBeNull();
+
+			await act(async () => {
+				root.unmount();
+				unmounted = true;
+			});
+
+			await act(async () => {
+				resolveLateRemove?.();
+				await new Promise((r) => setTimeout(r, 10));
+			});
+
+			expect(consoleErrors).toHaveLength(0);
+		} finally {
+			console.error = originalConsoleError;
+			if (!unmounted) {
+				await act(async () => {
+					root.unmount();
+				});
+			}
 			await happyWindow.close();
 			(globalThis as { window: unknown }).window = prevWindow;
 			(globalThis as { document: unknown }).document = prevDocument;

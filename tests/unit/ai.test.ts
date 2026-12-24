@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
+	ACTIONABLE_AI_ERROR_CODES,
+	ACTIONABLE_AI_ERROR_RE,
 	AI_PROVIDER_DEFAULTS,
 	AiProviderError,
 	DEFAULT_AI_TIMEOUT_MS,
@@ -8,6 +10,7 @@ import {
 	chatCompletion,
 	cleanAndParseJson,
 	fetchAvailableModels,
+	isActionableAiError,
 	parseJsonWithSchema,
 	resolveProviderConfig,
 	structuredCompletion,
@@ -838,5 +841,51 @@ describe("promptBuilders", () => {
 		expect(combined).not.toContain("hispanicLatino");
 		expect(combined).not.toContain("raceEthnicity");
 		expect(combined).not.toContain("veteranStatus");
+	});
+});
+
+describe("errorClassifier", () => {
+	it("matches all structured ACTIONABLE_AI_ERROR_CODES regardless of message text", () => {
+		for (const code of [
+			"PROVIDER_NOT_CONFIGURED",
+			"MISSING_API_KEY",
+			"INVALID_ENDPOINT",
+			"OLLAMA_CORS_ERROR",
+			"HTTP_ERROR",
+			"NETWORK_ERROR",
+			"TIMEOUT_ERROR",
+			"EMPTY_RESPONSE",
+			"INVALID_JSON",
+		]) {
+			expect(ACTIONABLE_AI_ERROR_CODES.has(code)).toBe(true);
+			expect(isActionableAiError("Generic failure", code)).toBe(true);
+		}
+	});
+
+	it("matches actionable message patterns via ACTIONABLE_AI_ERROR_RE and rejects non-config local errors", () => {
+		const actionableMessages = [
+			"401 Unauthorized: Your OpenAI API key was rejected or revoked.",
+			"403 Forbidden: Access denied for this model.",
+			"429 Too Many Requests: Rate limit exceeded.",
+			"Billing quota exceeded — add credits to continue.",
+			"Ollama CORS error: allow extension origin in local server settings.",
+			"Custom endpoint unreachable.",
+			"AI provider is not configured.",
+		];
+		for (const msg of actionableMessages) {
+			expect(ACTIONABLE_AI_ERROR_RE.test(msg)).toBe(true);
+			expect(isActionableAiError(msg)).toBe(true);
+		}
+
+		const nonActionableMessages = [
+			"Could not fill drafted text into page field.",
+			"No active tab.",
+			"Element detached from DOM.",
+			"Upload input rejected PDF.",
+		];
+		for (const msg of nonActionableMessages) {
+			expect(isActionableAiError(msg)).toBe(false);
+			expect(isActionableAiError(msg, "UNKNOWN_LOCAL_ERR")).toBe(false);
+		}
 	});
 });

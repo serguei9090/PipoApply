@@ -576,6 +576,7 @@ export function createBackgroundQueueOrchestrator(
 				frameId: summary.frameId,
 				variantId: null,
 				overwriteExisting: false,
+				replaceDocuments: false,
 			};
 
 			try {

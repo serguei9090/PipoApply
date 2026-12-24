@@ -12,7 +12,11 @@ import {
 	type FrameScanSummary,
 	type MatchTier,
 } from "../schema";
-import { fieldExplicitlyMentionsUS, validateCanonicalKeyForField } from "./adapters/adapterUtils";
+import {
+	fieldExplicitlyMentionsUS,
+	isCoverLetterFileField,
+	validateCanonicalKeyForField,
+} from "./adapters/adapterUtils";
 import type { CanonicalFieldKey, DateSegment, FieldIdentity } from "./adapters/types";
 import { isUncertainMatch } from "./attention";
 import { fillCombobox } from "./comboboxFiller";
@@ -47,7 +51,11 @@ import {
 	resolveHighlightTarget,
 } from "./fieldHighlights";
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
-import { hasTextPolarityConflict, selectBestOptionMatch } from "./optionMatcher";
+import {
+	type SelectBestOptionMatchOptions,
+	hasTextPolarityConflict,
+	selectBestOptionMatch,
+} from "./optionMatcher";
 
 export interface ResumeFilePayload {
 	fileName: string;
@@ -93,6 +101,7 @@ export interface FillFormOptions {
 	resumeFile?: ResumeFilePayload | null;
 	coverLetterFile?: ResumeFilePayload | null;
 	overwriteExisting?: boolean;
+	replaceDocuments?: boolean;
 	ignoreGate?: boolean;
 	enabledCategories?: Partial<AutofillCategories>;
 	delayRangeMs?: [number, number];
@@ -170,7 +179,11 @@ function isRadioControlDisabled(el: Element): boolean {
 	return false;
 }
 
-export function selectBestOption(select: HTMLSelectElement, targetValue: string): string | null {
+export function selectBestOption(
+	select: HTMLSelectElement,
+	targetValue: string,
+	options?: SelectBestOptionMatchOptions,
+): string | null {
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
 
@@ -186,6 +199,7 @@ export function selectBestOption(select: HTMLSelectElement, targetValue: string)
 			label: opt.textContent?.trim() ?? "",
 			value: opt.value.trim(),
 		})),
+		options,
 	);
 
 	if (!match) return null;
@@ -203,6 +217,7 @@ export function selectRadioOption(
 	groupName: string,
 	targetValue: string,
 	el?: Element | null,
+	options?: SelectBestOptionMatchOptions,
 ): string | null {
 	const normTarget = normalizeLabel(targetValue);
 	if (!normTarget) return null;
@@ -231,7 +246,7 @@ export function selectRadioOption(
 			};
 		});
 
-		const match = selectBestOptionMatch(targetValue, candidates);
+		const match = selectBestOptionMatch(targetValue, candidates, options);
 		if (!match) return null;
 
 		if (match.item.radio.getAttribute("aria-checked") !== "true") {
@@ -266,7 +281,7 @@ export function selectRadioOption(
 		};
 	});
 
-	const match = selectBestOptionMatch(targetValue, candidates);
+	const match = selectBestOptionMatch(targetValue, candidates, options);
 	if (!match) return null;
 
 	match.item.radio.click();
@@ -1413,6 +1428,7 @@ export async function fillForm(
 		resumeFile = null,
 		coverLetterFile = null,
 		overwriteExisting = false,
+		replaceDocuments = false,
 		ignoreGate = false,
 		enabledCategories,
 		delayRangeMs = [60, 140],
@@ -1435,9 +1451,9 @@ export async function fillForm(
 	}
 
 	// If Greenhouse/ATS unmounted the resume or cover letter <input type="file"> while showing an attached filename + "×",
-	// only clear existing chips when overwriting existing values, using the shared Shadow-DOM-aware helper.
+	// only clear existing chips when overwriting existing values or explicitly replacing documents, using the shared Shadow-DOM-aware helper.
 	let removedExistingAttachment = false;
-	if (effectiveCategories.documents && overwriteExisting) {
+	if (effectiveCategories.documents && (overwriteExisting || replaceDocuments)) {
 		let clearedAny = false;
 		if (resumeFile?.fileName) {
 			const clearedResume = clearScopedAttachmentChip(doc, {
@@ -1695,7 +1711,7 @@ export async function fillForm(
 					continue;
 				}
 				const canonicalKey = adapter.resolveCanonicalKey(field);
-				const isCoverLetter = field.normalizedLabel.includes("cover letter");
+				const isCoverLetter = isCoverLetterFileField(field);
 				const targetSection: "resume" | "coverLetter" | null =
 					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
 				const targetPayload =
@@ -1902,6 +1918,14 @@ export async function fillForm(
 					...effectiveAttentionMeta,
 				});
 			};
+			const isLocationField =
+				resolvedCanonicalKey !== null
+					? resolvedCanonicalKey === "location" ||
+						resolvedCanonicalKey === "city" ||
+						resolvedCanonicalKey === "state" ||
+						resolvedCanonicalKey === "country" ||
+						resolvedCanonicalKey === "experienceLocation"
+					: /\b(?:location|state|province|country|city)\b/.test(field.normalizedLabel);
 			if (field.kind === "combobox") {
 				const isSkillsMultiselect =
 					isWorkdayMultiselectControl(el) &&
@@ -1988,6 +2012,7 @@ export async function fillForm(
 					const res = await fillCombobox(el as HTMLElement, valueToApply, {
 						timeoutMs: comboboxTimeoutMs,
 						preferFirstMatch: field.normalizedLabel.includes("location"),
+						isLocationContext: isLocationField,
 						signal,
 					});
 					if (res.status === "cancelled") {
@@ -2030,7 +2055,9 @@ export async function fillForm(
 				}
 			} else if (field.kind === "select") {
 				const selectEl = el as HTMLSelectElement;
-				const applied = selectBestOption(selectEl, valueToApply);
+				const applied = selectBestOption(selectEl, valueToApply, {
+					isLocationContext: isLocationField,
+				});
 				if (applied) {
 					const selectedOpt = selectEl.options[selectEl.selectedIndex];
 					const selectAccepted: string[] = [];
@@ -2046,7 +2073,9 @@ export async function fillForm(
 					recordNeedsManualOutcome(field);
 				}
 			} else if (field.kind === "radio") {
-				const applied = selectRadioOption(doc, field.name, valueToApply, el);
+				const applied = selectRadioOption(doc, field.name, valueToApply, el, {
+					isLocationContext: isLocationField,
+				});
 				if (applied) {
 					const radioAccepted = collectRadioAcceptedValues(doc, field.name, el, applied);
 					auditMetaByFieldId.set(field.fieldId, {

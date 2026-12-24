@@ -38,6 +38,7 @@ function makeSummary(overrides: Partial<FrameScanSummary> = {}): FrameScanSummar
 		jobDescription: "",
 		requiredCount: 1,
 		hasFileInput: false,
+		hasAttachmentChip: false,
 		hasCaptcha: false,
 		hasLoginWall: false,
 		gateSeverity: "none",

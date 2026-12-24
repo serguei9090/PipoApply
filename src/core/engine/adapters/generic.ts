@@ -6,6 +6,7 @@ import {
 import {
 	getDefaultCanonicalAliases,
 	hasExplicitNonUsCountryMention,
+	isCoverLetterFileField,
 	validateCanonicalKeyForField,
 } from "./adapterUtils";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
@@ -283,10 +284,10 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 
 export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
 	if (field.kind === "file") {
-		const combined = `${field.label} ${field.name} ${field.id} ${field.ariaLabel}`.toLowerCase();
-		if (/\b(cover[\s_-]*letter)\b/i.test(combined)) {
+		if (isCoverLetterFileField(field)) {
 			return null;
 		}
+		const combined = `${field.label} ${field.name} ${field.id} ${field.ariaLabel}`.toLowerCase();
 		if (/\b(resume|cv|curriculum)\b/i.test(combined)) {
 			return validateCanonicalKeyForField("resumeFile", field);
 		}

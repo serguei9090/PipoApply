@@ -842,7 +842,7 @@ async function scanSingleFrame(
 function scoreFrameSummary(summary: FrameScanSummary): number {
 	let score = summary.fieldCount * 10;
 	if (summary.atsPlatform !== "custom") score += 50;
-	if (summary.hasFileInput) score += 20;
+	if (summary.hasFileInput || summary.hasAttachmentChip) score += 20;
 	if (summary.requiredCount > 0) score += 10;
 	if (summary.frameId === 0) score += 1;
 	return score;
@@ -892,6 +892,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 				fieldCount: 0,
 				requiredCount: 0,
 				hasFileInput: false,
+				hasAttachmentChip: false,
 				hasCaptcha: false,
 				hasLoginWall: false,
 				gateSeverity: "none",
@@ -970,6 +971,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 			fieldCount: 0,
 			requiredCount: 0,
 			hasFileInput: false,
+			hasAttachmentChip: false,
 			hasCaptcha: false,
 			hasLoginWall: false,
 			gateSeverity: "none",
@@ -1830,6 +1832,7 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 		tabId,
 		variantId: profile.activeVariantId ?? null,
 		overwriteExisting: false,
+		replaceDocuments: false,
 		enabledCategories: effectiveCategories,
 	};
 

@@ -1,5 +1,5 @@
 import { RotateCcw, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog, PageHeader, applyDocumentTheme } from "../../../components/common";
 import {
 	Badge,
@@ -77,9 +77,33 @@ export function SettingsView({
 	onQuarantinesChanged,
 }: SettingsViewProps) {
 	const [confirmClear, setConfirmClear] = useState(false);
+	const [isClearing, setIsClearing] = useState(false);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const [localQuarantines, setLocalQuarantines] = useState<QuarantineSnapshot[]>([]);
 	const [aggregatorReloadKey, setAggregatorReloadKey] = useState(0);
+
+	const latestSettingsRef = useRef<ExtensionSettings>(settings);
+	const lastPersistedSettingsRef = useRef<ExtensionSettings>(settings);
+	const pendingWritesRef = useRef(0);
+	const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+	const onSettingsChangeRef = useRef(onSettingsChange);
+	onSettingsChangeRef.current = onSettingsChange;
+	const clearingRef = useRef(false);
+	const isMountedRef = useRef(true);
+
+	useEffect(() => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+		};
+	}, []);
+
+	useEffect(() => {
+		if (pendingWritesRef.current === 0) {
+			latestSettingsRef.current = settings;
+			lastPersistedSettingsRef.current = settings;
+		}
+	}, [settings]);
 
 	const refreshLocalQuarantines = useCallback(async () => {
 		try {
@@ -105,38 +129,85 @@ export function SettingsView({
 		(item) => autofillCategories[item.key],
 	);
 
-	const updateSettings = async (patch: Partial<ExtensionSettings>) => {
-		const next: ExtensionSettings = { ...settings, ...patch };
-		try {
-			await localStore.setSettings(next);
-			if (patch.theme) {
-				applyDocumentTheme(patch.theme);
-			}
-			onSettingsChange(next);
-			setToast({ message: "Settings saved.", variant: "success" });
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Failed to save settings.",
-				variant: "danger",
-			});
+	const updateSettings = (updater: (prev: ExtensionSettings) => ExtensionSettings) => {
+		const prev = latestSettingsRef.current;
+		const optimisticNext = updater(prev);
+		latestSettingsRef.current = optimisticNext;
+		if (optimisticNext.theme !== prev.theme) {
+			applyDocumentTheme(optimisticNext.theme);
 		}
+		onSettingsChangeRef.current(optimisticNext);
+		pendingWritesRef.current += 1;
+
+		const queued = writeQueueRef.current.then(async () => {
+			const base = lastPersistedSettingsRef.current;
+			const nextToPersist = updater(base);
+			try {
+				await localStore.setSettings(nextToPersist);
+				lastPersistedSettingsRef.current = nextToPersist;
+				if (pendingWritesRef.current === 1) {
+					latestSettingsRef.current = nextToPersist;
+					if (nextToPersist.theme !== base.theme) {
+						applyDocumentTheme(nextToPersist.theme);
+					}
+					onSettingsChangeRef.current(nextToPersist);
+				}
+				if (isMountedRef.current) {
+					setToast({ message: "Settings saved.", variant: "success" });
+				}
+			} catch (err) {
+				const fallback = lastPersistedSettingsRef.current;
+				if (pendingWritesRef.current === 1) {
+					const previousTheme = latestSettingsRef.current.theme;
+					latestSettingsRef.current = fallback;
+					if (previousTheme !== fallback.theme) {
+						applyDocumentTheme(fallback.theme);
+					}
+					onSettingsChangeRef.current(fallback);
+				}
+				if (isMountedRef.current) {
+					setToast({
+						message: err instanceof Error ? err.message : "Failed to save settings.",
+						variant: "danger",
+					});
+				}
+			} finally {
+				pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+			}
+		});
+
+		writeQueueRef.current = queued;
+		return queued;
 	};
 
 	const handleClearAll = async () => {
+		if (clearingRef.current) return;
+		clearingRef.current = true;
+		setIsClearing(true);
 		try {
 			await localStore.clear();
 			await blobVault.clear();
-			setConfirmClear(false);
-			setAggregatorReloadKey((prev) => prev + 1);
+			if (isMountedRef.current) {
+				setAggregatorReloadKey((prev) => prev + 1);
+			}
 			await onDataReloaded();
 			await handleQuarantinesChanged();
-			setToast({ message: "All local PipoApply data cleared.", variant: "success" });
+			if (isMountedRef.current) {
+				setToast({ message: "All local PipoApply data cleared.", variant: "success" });
+			}
 		} catch (err) {
-			setConfirmClear(false);
-			setToast({
-				message: err instanceof Error ? err.message : "Failed to clear local data.",
-				variant: "danger",
-			});
+			if (isMountedRef.current) {
+				setToast({
+					message: err instanceof Error ? err.message : "Failed to clear local data.",
+					variant: "danger",
+				});
+			}
+		} finally {
+			clearingRef.current = false;
+			if (isMountedRef.current) {
+				setIsClearing(false);
+				setConfirmClear(false);
+			}
 		}
 	};
 
@@ -169,7 +240,10 @@ export function SettingsView({
 							label="Theme"
 							value={settings.theme}
 							options={THEME_OPTIONS}
-							onChange={(e) => void updateSettings({ theme: e.target.value as ThemeMode })}
+							onChange={(e) => {
+								const theme = e.target.value as ThemeMode;
+								void updateSettings((prev) => ({ ...prev, theme }));
+							}}
 						/>
 					</div>
 					<Switch
@@ -177,21 +251,27 @@ export function SettingsView({
 						label="Auto-log applications on fill"
 						description="Automatically record a 'Filled' entry in Application History when filling a page."
 						checked={settings.autoLogOnFill}
-						onChange={(checked) => void updateSettings({ autoLogOnFill: checked })}
+						onChange={(checked) =>
+							void updateSettings((prev) => ({ ...prev, autoLogOnFill: checked }))
+						}
 					/>
 					<Switch
 						variant="card"
 						label="Show floating assistant badge on application pages"
 						description="Display the floating status badge and '+ Save' chips on supported job application forms."
 						checked={settings.showOverlay}
-						onChange={(checked) => void updateSettings({ showOverlay: checked })}
+						onChange={(checked) =>
+							void updateSettings((prev) => ({ ...prev, showOverlay: checked }))
+						}
 					/>
 					<Switch
 						variant="card"
 						label="Auto-save custom answers on submit"
 						description="Automatically save newly answered custom questions to your Q&A Dictionary when submitting an application."
 						checked={settings.autoSaveAnswers}
-						onChange={(checked) => void updateSettings({ autoSaveAnswers: checked })}
+						onChange={(checked) =>
+							void updateSettings((prev) => ({ ...prev, autoSaveAnswers: checked }))
+						}
 					/>
 				</div>
 			</Card>
@@ -206,9 +286,10 @@ export function SettingsView({
 							disabled={allCategoriesEnabled}
 							leftIcon={<RotateCcw className="h-3 w-3" />}
 							onClick={() =>
-								void updateSettings({
+								void updateSettings((prev) => ({
+									...prev,
 									autofillCategories: { ...DEFAULT_AUTOFILL_CATEGORIES },
-								})
+								}))
 							}
 						>
 							Reset defaults
@@ -230,12 +311,13 @@ export function SettingsView({
 								description={item.description}
 								checked={autofillCategories[item.key]}
 								onChange={(checked) =>
-									void updateSettings({
+									void updateSettings((prev) => ({
+										...prev,
 										autofillCategories: {
-											...autofillCategories,
+											...(prev.autofillCategories ?? DEFAULT_AUTOFILL_CATEGORIES),
 											[item.key]: checked,
 										},
-									})
+									}))
 								}
 							/>
 						))}
@@ -296,8 +378,13 @@ export function SettingsView({
 					<Button
 						variant="danger"
 						size="sm"
+						disabled={isClearing}
 						leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-						onClick={() => setConfirmClear(true)}
+						onClick={() => {
+							if (!clearingRef.current) {
+								setConfirmClear(true);
+							}
+						}}
 					>
 						Clear All Data
 					</Button>
@@ -309,8 +396,14 @@ export function SettingsView({
 				title="Clear All Local Data"
 				message="This will permanently erase your profile, resume files, Q&A dictionary, application history, settings, AI and Job Discovery API keys, watchlists, saved searches, cached jobs, and tab queue state. Export a JSON backup first if you want to keep a copy—note that JSON backups do not include API keys."
 				confirmLabel="Yes, Clear Everything"
+				busy={isClearing}
+				busyLabel="Clearing..."
 				onConfirm={handleClearAll}
-				onCancel={() => setConfirmClear(false)}
+				onCancel={() => {
+					if (!clearingRef.current) {
+						setConfirmClear(false);
+					}
+				}}
 			/>
 		</div>
 	);

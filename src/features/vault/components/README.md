@@ -12,6 +12,8 @@ Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, opti
 - `VariantCard.tsx:VariantCardProps` — props contract (`variant`, `isActive`, `isReplacing?`, `onSetActive`, `onDelete`, `onPreview?`, `onDownload?`, `onRename?`, `onReplaceFile?`, `onAttachCoverLetter?`, `onRemoveCoverLetter?`).
 - `ProfileDiffModal.tsx:ProfileDiffView` — full-page diff review view for selectively applying personal info, experience, and education updates from an uploaded resume or LinkedIn export to the Master Profile.
 - `ProfileDiffModal.tsx:ProfileDiffViewProps` — props contract (`variantName`, `diff`, `onApply`, `onKeepCurrent`, optional `backLabel`, `subtitle`, `incomingLabel`, `keepCurrentLabel`, `mode`).
+- `ProfileDiffPromptModal.tsx:ProfileDiffPromptModal` — shared `"Update Master Profile?"` confirmation modal prompting users to keep their current profile or open `ProfileDiffView`, parameterized by `variantName` and `action` (`"added" | "updated"`).
+- `ProfileDiffPromptModal.tsx:ProfileDiffPromptModalProps` — props contract (`open`, optional `variantName`, optional `action`, `onKeepCurrent`, `onReviewDifferences`).
 
 ## Invariants
 - Only `.pdf`, `.docx`, `.md`, and `.markdown` files are accepted; unsupported, corrupt, or encrypted types show an error toast without mutating storage.
