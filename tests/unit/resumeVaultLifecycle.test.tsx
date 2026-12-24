@@ -2142,4 +2142,484 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			window.HTMLAnchorElement.prototype.click = origAnchorClick;
 		}
 	});
+
+	it("renders 3 preview items per ProfileDiffView column by default, toggles Show N more / Show less independently, and resets on diff change", async () => {
+		const buildDiff = (labelPrefix: string) => ({
+			isPopulatedProfile: true,
+			hasChanges: true,
+			personalDiffs: [],
+			experienceDiff: {
+				hasChanges: true,
+				currentCount: 5,
+				incomingCount: 6,
+				currentPreview: Array.from({ length: 5 }, (_, i) => `${labelPrefix} Cur Role ${i + 1}`),
+				incomingPreview: Array.from({ length: 6 }, (_, i) => `${labelPrefix} New Role ${i + 1}`),
+			},
+			educationDiff: {
+				hasChanges: true,
+				currentCount: 4,
+				incomingCount: 2,
+				currentPreview: Array.from({ length: 4 }, (_, i) => `${labelPrefix} Cur Edu ${i + 1}`),
+				incomingPreview: Array.from({ length: 2 }, (_, i) => `${labelPrefix} New Edu ${i + 1}`),
+			},
+		});
+
+		const firstDiff = buildDiff("V1");
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<ProfileDiffView
+					variantName="Senior Frontend Engineer"
+					diff={firstDiff}
+					onApply={() => {}}
+					onKeepCurrent={() => {}}
+				/>,
+			);
+		});
+
+		// Default view shows only first 3 items per column
+		expect(container.textContent).toContain("V1 Cur Role 3");
+		expect(container.textContent).not.toContain("V1 Cur Role 4");
+		expect(container.textContent).toContain("V1 New Role 3");
+		expect(container.textContent).not.toContain("V1 New Role 4");
+		expect(container.textContent).toContain("V1 Cur Edu 3");
+		expect(container.textContent).not.toContain("V1 Cur Edu 4");
+		expect(container.textContent).toContain("V1 New Edu 2");
+
+		const show2MoreBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Show 2 more",
+		);
+		const show3MoreBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Show 3 more",
+		);
+		const show1MoreBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Show 1 more",
+		);
+		expect(show2MoreBtn).toBeDefined();
+		expect(show3MoreBtn).toBeDefined();
+		expect(show1MoreBtn).toBeDefined();
+		expect(show2MoreBtn?.getAttribute("aria-expanded")).toBe("false");
+
+		// Expanding Current Profile experience does not expand New Resume or toggle the section checkbox
+		const expCheckbox = container.querySelector(
+			'input[type="checkbox"]',
+		) as HTMLInputElement | null;
+		expect(expCheckbox?.checked).toBe(false);
+
+		await act(async () => {
+			show2MoreBtn?.click();
+		});
+		expect(container.textContent).toContain("V1 Cur Role 4");
+		expect(container.textContent).toContain("V1 Cur Role 5");
+		expect(container.textContent).not.toContain("V1 New Role 4");
+		expect(expCheckbox?.checked).toBe(false);
+
+		const showLessBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Show less",
+		);
+		expect(showLessBtn).toBeDefined();
+		expect(showLessBtn?.getAttribute("aria-expanded")).toBe("true");
+
+		// Collapsing hides items 4 and 5 again
+		await act(async () => {
+			showLessBtn?.click();
+		});
+		expect(container.textContent).not.toContain("V1 Cur Role 4");
+
+		// Re-expand and switch to a new diff object -> expand state resets
+		const show3BtnAgain = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Show 3 more",
+		);
+		await act(async () => {
+			show3BtnAgain?.click();
+		});
+		expect(container.textContent).toContain("V1 New Role 6");
+
+		const secondDiff = buildDiff("V2");
+		await act(async () => {
+			root?.render(
+				<ProfileDiffView
+					variantName="Staff Frontend Engineer"
+					diff={secondDiff}
+					onApply={() => {}}
+					onKeepCurrent={() => {}}
+				/>,
+			);
+		});
+		expect(container.textContent).toContain("V2 New Role 3");
+		expect(container.textContent).not.toContain("V2 New Role 4");
+	});
+
+	it("validates cover letter format and pre-read size limit, infers safe MIME types, and clears coverLetterMimeType on removal", async () => {
+		const memVault = createMemoryBlobVault();
+		const putCalls: Array<{ key: string; fileName: string; mimeType?: string }> = [];
+		blobVault.get = memVault.get.bind(memVault);
+		blobVault.delete = memVault.delete.bind(memVault);
+		blobVault.put = async (key, data, meta) => {
+			putCalls.push({ key, fileName: meta.fileName, mimeType: meta.mimeType });
+			return memVault.put(key, data, meta);
+		};
+
+		const savedProfiles: CandidateProfile[] = [];
+		let currentProfile = CandidateProfileSchema.parse({
+			activeVariantId: "var-cl-1",
+			variants: [
+				{
+					id: "var-cl-1",
+					name: "Frontend Resume",
+					fileName: "frontend.pdf",
+					mimeType: "application/pdf",
+					fileSizeBytes: 512,
+					blobKey: "resume:var-cl-1",
+					summary: "",
+					skills: [],
+					rawText: "Frontend",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		localStore.setProfile = async (next) => {
+			savedProfiles.push(next);
+			currentProfile = next;
+		};
+
+		root = createRootFn(container);
+		const renderVault = async () => {
+			await act(async () => {
+				root?.render(
+					<ResumeVaultView
+						profile={currentProfile}
+						onProfileChange={(next) => {
+							currentProfile = next;
+						}}
+					/>,
+				);
+			});
+		};
+		await renderVault();
+
+		const selectCoverFile = async (file: File) => {
+			const input = container.querySelector(
+				'input[aria-label="Cover letter file input for Frontend Resume"]',
+			) as HTMLInputElement | null;
+			expect(input).not.toBeNull();
+			await act(async () => {
+				if (input) {
+					Object.defineProperty(input, "files", { value: [file], configurable: true });
+					input.dispatchEvent(new Event("change", { bubbles: true }));
+				}
+			});
+			await flushMicrotasks();
+		};
+
+		// 1. Unsupported extension rejected before reading buffer or mutating storage
+		let readCalled = false;
+		const badFile = new File(["<html>bad</html>"], "cover.html", { type: "text/html" });
+		badFile.arrayBuffer = async () => {
+			readCalled = true;
+			return new ArrayBuffer(0);
+		};
+		await selectCoverFile(badFile);
+		expect(readCalled).toBe(false);
+		expect(putCalls).toHaveLength(0);
+		expect(savedProfiles).toHaveLength(0);
+		expect(container.textContent).toContain("Unsupported cover letter format");
+
+		// 2. Oversized file rejected before calling arrayBuffer()
+		let oversizedReadCalled = false;
+		const oversizedFile = new File(["x"], "huge-cover.pdf", { type: "application/pdf" });
+		Object.defineProperty(oversizedFile, "size", { value: 16 * 1024 * 1024 });
+		oversizedFile.arrayBuffer = async () => {
+			oversizedReadCalled = true;
+			return new ArrayBuffer(1);
+		};
+		await selectCoverFile(oversizedFile);
+		expect(oversizedReadCalled).toBe(false);
+		expect(putCalls).toHaveLength(0);
+		expect(savedProfiles).toHaveLength(0);
+		expect(container.textContent).toContain("exceeds the maximum allowed limit");
+
+		// 3. First-time attachment with empty file.type infers MIME from extension without ConfirmDialog
+		const extCases: Array<{ name: string; expectedMime: string }> = [
+			{
+				name: "letter.docx",
+				expectedMime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+			},
+			{ name: "letter.doc", expectedMime: "application/msword" },
+			{ name: "letter.txt", expectedMime: "text/plain" },
+			{ name: "letter.md", expectedMime: "text/markdown" },
+		];
+
+		for (const testCase of extCases) {
+			// Reset variant to no cover letter so first-time attach runs immediately
+			currentProfile = {
+				...currentProfile,
+				variants: currentProfile.variants.map((v) => ({
+					...v,
+					coverLetterBlobKey: null,
+					coverLetterFileName: "",
+					coverLetterMimeType: "",
+					coverLetterSizeBytes: 0,
+				})),
+			};
+			await renderVault();
+
+			const file = new File(["Cover letter body"], testCase.name, { type: "" });
+			await selectCoverFile(file);
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(currentProfile.variants[0]?.coverLetterMimeType).toBe(testCase.expectedMime);
+			expect(putCalls.at(-1)?.mimeType).toBe(testCase.expectedMime);
+		}
+
+		// 4. Removing cover letter clears coverLetterMimeType as well
+		await renderVault();
+		const removeBtn = container.querySelector(
+			'button[aria-label="Remove cover letter from Frontend Resume"]',
+		) as HTMLButtonElement | null;
+		expect(removeBtn).not.toBeNull();
+		expect(removeBtn?.textContent?.trim()).toBe("Remove");
+		await act(async () => {
+			removeBtn?.click();
+		});
+		const confirmRemoveBtn = Array.from(
+			container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Remove");
+		expect(confirmRemoveBtn).toBeDefined();
+		await act(async () => {
+			confirmRemoveBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(currentProfile.variants[0]?.coverLetterBlobKey).toBeNull();
+		expect(currentProfile.variants[0]?.coverLetterFileName).toBe("");
+		expect(currentProfile.variants[0]?.coverLetterMimeType).toBe("");
+		expect(currentProfile.variants[0]?.coverLetterSizeBytes).toBe(0);
+	});
+
+	it("confirms before replacing an existing cover letter and supports cover letter preview and safe download", async () => {
+		const memVault = createMemoryBlobVault();
+		blobVault.get = memVault.get.bind(memVault);
+		blobVault.put = memVault.put.bind(memVault);
+		blobVault.delete = memVault.delete.bind(memVault);
+
+		const pdfBytes = new TextEncoder().encode("%PDF-1.4 cover letter");
+		await memVault.put("cover-var-p", pdfBytes, {
+			fileName: "old-cover.pdf",
+			mimeType: "application/pdf",
+		});
+
+		let currentProfile = CandidateProfileSchema.parse({
+			activeVariantId: "var-p",
+			variants: [
+				{
+					id: "var-p",
+					name: "Product Engineer",
+					fileName: "product.pdf",
+					mimeType: "application/pdf",
+					fileSizeBytes: 512,
+					blobKey: "resume:var-p",
+					coverLetterBlobKey: "cover-var-p",
+					coverLetterFileName: "old-cover.pdf",
+					coverLetterMimeType: "application/pdf",
+					coverLetterSizeBytes: pdfBytes.byteLength,
+					summary: "",
+					skills: [],
+					rawText: "Product resume",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		localStore.setProfile = async (next) => {
+			currentProfile = next;
+		};
+
+		const createdBlobs: Blob[] = [];
+		const revokedUrls: string[] = [];
+		URL.createObjectURL = (obj: Blob | MediaSource) => {
+			if (obj instanceof Blob) createdBlobs.push(obj);
+			return `blob:cl-${createdBlobs.length}`;
+		};
+		URL.revokeObjectURL = (url: string) => {
+			revokedUrls.push(url);
+		};
+
+		const clickedDownloads: Array<{ href: string; download: string }> = [];
+		const origAnchorClick = window.HTMLAnchorElement.prototype.click;
+		window.HTMLAnchorElement.prototype.click = function clickSpy(this: HTMLAnchorElement) {
+			clickedDownloads.push({ href: this.href, download: this.download });
+		};
+
+		const origSetTimeout = globalThis.setTimeout;
+		globalThis.setTimeout = ((fn: TimerHandler, delay?: number, ...args: unknown[]) => {
+			if (typeof fn === "function" && typeof delay === "number" && delay >= 1000) {
+				return 0 as unknown as ReturnType<typeof setTimeout>;
+			}
+			return origSetTimeout(fn, delay, ...args);
+		}) as typeof setTimeout;
+
+		try {
+			root = createRootFn(container);
+			const renderVault = async () => {
+				await act(async () => {
+					root?.render(
+						<ResumeVaultView
+							profile={currentProfile}
+							onProfileChange={(next) => {
+								currentProfile = next;
+							}}
+						/>,
+					);
+				});
+			};
+			await renderVault();
+
+			// 1. Preview PDF cover letter -> iframe + Download button, closing revokes URL
+			const previewCoverBtn = container.querySelector(
+				'button[aria-label="Preview cover letter for Product Engineer"]',
+			) as HTMLButtonElement | null;
+			expect(previewCoverBtn?.textContent?.trim()).toBe("Preview");
+			await act(async () => {
+				previewCoverBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(container.querySelector("iframe")?.getAttribute("src")).toBe("blob:cl-1");
+			expect(container.textContent).toContain("Preview: old-cover.pdf");
+
+			const closeBtn = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Close",
+			);
+			await act(async () => {
+				closeBtn?.click();
+			});
+			expect(revokedUrls).toContain("blob:cl-1");
+
+			// 2. Replace existing cover letter -> ConfirmDialog appears; cancel keeps old, confirm replaces
+			const coverInput = container.querySelector(
+				'input[aria-label="Cover letter file input for Product Engineer"]',
+			) as HTMLInputElement | null;
+			const nextTxtCover = new File(["Dear Hiring Manager,\nExcited to apply!"], "new-cover.txt", {
+				type: "text/plain",
+			});
+			await act(async () => {
+				if (coverInput) {
+					Object.defineProperty(coverInput, "files", {
+						value: [nextTxtCover],
+						configurable: true,
+					});
+					coverInput.dispatchEvent(new Event("change", { bubbles: true }));
+				}
+			});
+			expect(container.querySelector("dialog")?.textContent).toContain("Replace Cover Letter");
+			expect(container.querySelector("dialog")?.textContent).toContain("old-cover.pdf");
+			expect(container.querySelector("dialog")?.textContent).toContain("new-cover.txt");
+
+			// Cancel keeps old cover letter
+			const cancelBtn = Array.from(
+				container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Cancel");
+			await act(async () => {
+				cancelBtn?.click();
+			});
+			expect(currentProfile.variants[0]?.coverLetterFileName).toBe("old-cover.pdf");
+
+			// Select again and confirm replacement
+			await act(async () => {
+				if (coverInput) {
+					Object.defineProperty(coverInput, "files", {
+						value: [nextTxtCover],
+						configurable: true,
+					});
+					coverInput.dispatchEvent(new Event("change", { bubbles: true }));
+				}
+			});
+			const confirmReplaceBtn = Array.from(
+				container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Replace Cover Letter");
+			await act(async () => {
+				confirmReplaceBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(currentProfile.variants[0]?.coverLetterFileName).toBe("new-cover.txt");
+			expect(currentProfile.variants[0]?.coverLetterMimeType).toBe("text/plain");
+			await renderVault();
+
+			// 3. Preview .txt cover letter -> renders decoded text in <pre>
+			const previewTxtBtn = container.querySelector(
+				'button[aria-label="Preview cover letter for Product Engineer"]',
+			) as HTMLButtonElement | null;
+			await act(async () => {
+				previewTxtBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(container.querySelector("iframe")).toBeNull();
+			expect(container.querySelector("pre")?.textContent).toContain("Dear Hiring Manager");
+			const closeBtn2 = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Close",
+			);
+			await act(async () => {
+				closeBtn2?.click();
+			});
+
+			// 4. Preview .docx cover letter -> clear fallback message with Download button
+			await memVault.put("cover-var-p", new Uint8Array([80, 75, 3, 4]), {
+				fileName: "word-cover.docx",
+				mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+			});
+			currentProfile = {
+				...currentProfile,
+				variants: currentProfile.variants.map((v) => ({
+					...v,
+					coverLetterFileName: "word-cover.docx",
+					coverLetterMimeType:
+						"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				})),
+			};
+			await renderVault();
+
+			const previewDocxBtn = container.querySelector(
+				'button[aria-label="Preview cover letter for Product Engineer"]',
+			) as HTMLButtonElement | null;
+			await act(async () => {
+				previewDocxBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(container.textContent).toContain("Word documents (.doc/.docx)");
+			const modalDownloadBtn = Array.from(
+				container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Download");
+			expect(modalDownloadBtn).toBeDefined();
+			await act(async () => {
+				modalDownloadBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(clickedDownloads.at(-1)?.download).toBe("word-cover.docx");
+			const closeBtn3 = Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Close",
+			);
+			await act(async () => {
+				closeBtn3?.click();
+			});
+
+			// 5. Legacy cover letter with disallowed/empty MIME downloads safely as application/octet-stream
+			await memVault.put("cover-var-p", new TextEncoder().encode("legacy bytes"), {
+				fileName: "legacy-cover.doc",
+				mimeType: "text/html",
+			});
+			const downloadCoverBtn = container.querySelector(
+				'button[aria-label="Download cover letter for Product Engineer"]',
+			) as HTMLButtonElement | null;
+			expect(downloadCoverBtn?.textContent?.trim()).toBe("Download");
+			await act(async () => {
+				downloadCoverBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(createdBlobs.at(-1)?.type).toBe("application/octet-stream");
+			expect(clickedDownloads.at(-1)?.download).toBe("legacy-cover.doc");
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+			window.HTMLAnchorElement.prototype.click = origAnchorClick;
+		}
+	});
 });
