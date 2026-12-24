@@ -54,6 +54,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `postFillAttentionLedger.test.ts` — `fillCombobox` failure/cancellation restoration cleanup and unified post-fill attention ledger schema compatibility.
 - `profileDiff.test.ts` — Profile diff computation (`computeProfileDiff`) and selective merge (`applySelectedProfileDiff`) for resume-to-profile previews.
 - `profileDraftGuard.test.tsx` — Unsaved profile draft guard, external storage change notices, navigation confirmation, `beforeunload`, and save-error retries.
+- `profileLinksValidation.test.tsx` — `Links & Application Defaults` card grouping and `focusSection("linksDefaults")` focus targeting, `Required` badges and native `required` attributes on core contact fields, inline email/URL blur and save validation, `ZodError` field-path mapping, and autofill-paused warning toast behavior.
 - `profileParity.test.tsx` — EEO, visa, street address, pronouns, phone country code, international work authorization, and skills parity across `ProfileForm`, autofill, and `QuickCopyProfileTab`.
 - `quarantineUi.test.tsx` — Corrupted-storage quarantine recovery banner in `DashboardApp` and recovery/sanitized export controls in `SettingsView`.
 - `queue.test.ts` — Sequential tab-queue state machine (`tabQueueEngine`), randomized cooldown alarms, badge updates, and background orchestration.
