@@ -387,7 +387,39 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await page.close();
 			}
 
-			// 6. Workday login wall fixture
+			// 6. Workable fixture
+			{
+				const page = await context.newPage();
+				const guard = await attachNeverSubmitGuard(page);
+				await page.goto(`${server.baseUrl}/workable.html`, { waitUntil: "domcontentloaded" });
+
+				const result = await scanAndFillTab(context, extensionId, page, { extPage });
+				expect(result.fieldsDetected).toBeGreaterThan(0);
+				expect(result.filledCount).toBeGreaterThan(0);
+				expect(result.fillRate).toBeGreaterThan(0);
+				expect(result.gateStatus).toBe("ready");
+
+				await expect(page.locator("#firstname")).toHaveValue(seeded.personal.firstName);
+				await expect(page.locator("#lastname")).toHaveValue(seeded.personal.lastName);
+				await expect(page.locator("#email")).toHaveValue(seeded.personal.email);
+				await expect(page.locator("#phone")).toHaveValue(seeded.personal.phone);
+
+				await captureE2eEvidence(page, "tier1-workable-fixture", {
+					suite: "tier1-workable-fixture",
+					fieldsDetected: result.fieldsDetected,
+					filledCount: result.filledCount,
+					missingRequired: result.missingRequired,
+					fillRate: result.fillRate,
+					gateStatus: result.gateStatus,
+					blockedSubmits: guard.blockedRequests.length,
+				});
+
+				expect(await getSubmitAttempts(page)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				await page.close();
+			}
+
+			// 7. Workday login wall fixture
 			{
 				const page = await context.newPage();
 				const guard = await attachNeverSubmitGuard(page);
