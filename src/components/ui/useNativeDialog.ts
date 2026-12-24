@@ -4,6 +4,7 @@ export interface UseNativeDialogOptions {
 	dialogRef: RefObject<HTMLDialogElement | null>;
 	open: boolean;
 	onClose: () => void;
+	initialFocusRef?: RefObject<HTMLElement | null>;
 	fallbackFocusRef?: RefObject<HTMLElement | null>;
 	shouldRestoreFocus?: () => boolean;
 }
@@ -12,11 +13,14 @@ export function useNativeDialog({
 	dialogRef,
 	open,
 	onClose,
+	initialFocusRef,
 	fallbackFocusRef,
 	shouldRestoreFocus,
 }: UseNativeDialogOptions): void {
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
+	const initialFocusRefLatest = useRef(initialFocusRef);
+	initialFocusRefLatest.current = initialFocusRef;
 	const fallbackFocusRefLatest = useRef(fallbackFocusRef);
 	fallbackFocusRefLatest.current = fallbackFocusRef;
 	const shouldRestoreFocusRef = useRef(shouldRestoreFocus);
@@ -38,7 +42,10 @@ export function useNativeDialog({
 			dialog.setAttribute("open", "");
 		}
 
-		if (!dialog.contains(document.activeElement)) {
+		const initialTarget = initialFocusRefLatest.current?.current;
+		if (initialTarget?.isConnected && dialog.contains(initialTarget)) {
+			initialTarget.focus();
+		} else if (!dialog.contains(document.activeElement)) {
 			dialog.focus();
 		}
 

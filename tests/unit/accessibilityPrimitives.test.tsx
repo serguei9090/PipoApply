@@ -9,7 +9,7 @@ import { DataTable, type DataTableColumn } from "../../src/components/common/Dat
 import { Button } from "../../src/components/ui/Button";
 import { Input } from "../../src/components/ui/Input";
 import { LiveStatus } from "../../src/components/ui/LiveStatus";
-import { Modal } from "../../src/components/ui/Modal";
+import { Modal, getFocusableElements } from "../../src/components/ui/Modal";
 import { Popover } from "../../src/components/ui/Popover";
 import { ProgressBar } from "../../src/components/ui/ProgressBar";
 import { Select } from "../../src/components/ui/Select";
@@ -33,6 +33,7 @@ import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyPr
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { AiProvidersView } from "../../src/features/ai/components/AiProvidersView";
 import { DictionaryView } from "../../src/features/dictionary/components/DictionaryView";
+import { AddJobModal } from "../../src/features/history/components/AddJobModal";
 import { HistoryView } from "../../src/features/history/components/HistoryView";
 import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
 import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
@@ -65,6 +66,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		HTMLDialogElement: globalThis.HTMLDialogElement,
 		Node: globalThis.Node,
 		Event: globalThis.Event,
+		FocusEvent: globalThis.FocusEvent,
 		KeyboardEvent: globalThis.KeyboardEvent,
 		MouseEvent: globalThis.MouseEvent,
 		MutationObserver: globalThis.MutationObserver,
@@ -88,6 +90,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			HTMLDialogElement: happyWindow.HTMLDialogElement,
 			Node: happyWindow.Node,
 			Event: happyWindow.Event,
+			FocusEvent: happyWindow.FocusEvent,
 			KeyboardEvent: happyWindow.KeyboardEvent,
 			MouseEvent: happyWindow.MouseEvent,
 			MutationObserver: happyWindow.MutationObserver,
@@ -485,17 +488,40 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(headers[1]?.getAttribute("aria-sort")).toBe("descending");
 		expect(headers[2]?.getAttribute("aria-sort")).toBeNull();
 
+		// Unsorted sortable column renders muted ArrowUpDown; active sorted column renders brand-colored ArrowDown; non-sortable column renders no icon
+		const initialCompanyIcon = headers[0]?.querySelector("button svg");
+		const initialDateIcon = headers[1]?.querySelector("button svg");
+		expect(initialCompanyIcon).not.toBeNull();
+		expect(initialCompanyIcon?.getAttribute("aria-hidden")).toBe("true");
+		expect(initialCompanyIcon?.getAttribute("class")).toContain("lucide-arrow-up-down");
+		expect(initialCompanyIcon?.getAttribute("class")).toContain("text-ink-muted");
+		expect(initialDateIcon).not.toBeNull();
+		expect(initialDateIcon?.getAttribute("aria-hidden")).toBe("true");
+		expect(initialDateIcon?.getAttribute("class")).toContain("lucide-arrow-down");
+		expect(initialDateIcon?.getAttribute("class")).toContain("text-brand");
+		expect(headers[2]?.querySelector("svg")).toBeNull();
+
 		const companySortBtn = headers[0]?.querySelector("button");
 		await act(async () => {
 			companySortBtn?.click();
 		});
 		expect(headers[0]?.getAttribute("aria-sort")).toBe("ascending");
 		expect(headers[1]?.getAttribute("aria-sort")).toBe("none");
+		expect(headers[0]?.querySelector("button svg")?.getAttribute("class")).toContain(
+			"lucide-arrow-up",
+		);
+		expect(headers[0]?.querySelector("button svg")?.getAttribute("class")).toContain("text-brand");
+		expect(headers[1]?.querySelector("button svg")?.getAttribute("class")).toContain(
+			"lucide-arrow-up-down",
+		);
 
 		await act(async () => {
 			companySortBtn?.click();
 		});
 		expect(headers[0]?.getAttribute("aria-sort")).toBe("descending");
+		expect(headers[0]?.querySelector("button svg")?.getAttribute("class")).toContain(
+			"lucide-arrow-down",
+		);
 	});
 
 	it("Toast and FieldAssistantCard enforce 24x24px dismiss targets, focus-visible rings, and aria-expanded", async () => {
@@ -2014,5 +2040,250 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			container.querySelector<HTMLButtonElement>("#recreate-cols")?.click();
 		});
 		expect(sortCalls).toBe(0);
+	});
+
+	it("Popover dismisses on focusout leaving container and isolates Escape when nested inside a Modal", async () => {
+		function NestedPopoverModalHarness() {
+			const [modalOpen, setModalOpen] = useState(true);
+			const [popoverOpen, setPopoverOpen] = useState(false);
+
+			return (
+				<div>
+					<Modal open={modalOpen} title="Parent Modal" onClose={() => setModalOpen(false)}>
+						<div className="flex items-center gap-2">
+							<Popover
+								open={popoverOpen}
+								onOpenChange={setPopoverOpen}
+								trigger={(triggerProps) => (
+									<button {...triggerProps} type="button" id="nested-popover-trigger">
+										Refresh options
+									</button>
+								)}
+							>
+								<button type="button" id="nested-popover-action">
+									Force Refresh
+								</button>
+							</Popover>
+							<button type="button" id="next-control">
+								Next Control
+							</button>
+						</div>
+					</Modal>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<NestedPopoverModalHarness />);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>("#nested-popover-trigger");
+		const nextControl = container.querySelector<HTMLButtonElement>("#next-control");
+		expect(container.querySelector("dialog")).not.toBeNull();
+
+		// Open popover and verify focusout within container keeps it open
+		await act(async () => {
+			trigger?.click();
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+		const forceRefreshBtn = container.querySelector<HTMLButtonElement>("#nested-popover-action");
+		expect(forceRefreshBtn).not.toBeNull();
+
+		await act(async () => {
+			trigger?.dispatchEvent(
+				new FocusEvent("focusout", { bubbles: true, relatedTarget: forceRefreshBtn }),
+			);
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+
+		// Tabbing past Force Refresh to nextControl outside containerRef closes the popover
+		await act(async () => {
+			forceRefreshBtn?.dispatchEvent(
+				new FocusEvent("focusout", { bubbles: true, relatedTarget: nextControl }),
+			);
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(container.querySelector("#nested-popover-action")).toBeNull();
+		expect(container.querySelector("dialog")).not.toBeNull();
+
+		// Reopen popover inside Modal and press Escape -> closes ONLY Popover, returns focus to trigger, Modal stays open
+		await act(async () => {
+			trigger?.click();
+		});
+		const reopenedAction = container.querySelector<HTMLButtonElement>("#nested-popover-action");
+		reopenedAction?.focus();
+		expect(document.activeElement).toBe(reopenedAction);
+
+		await act(async () => {
+			reopenedAction?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(container.querySelector("#nested-popover-action")).toBeNull();
+		expect(container.querySelector("dialog")).not.toBeNull();
+		expect(document.activeElement).toBe(trigger);
+	});
+
+	it("Modal skips hidden, inert, aria-hidden, display:none, and visibility:hidden descendants during Tab trapping and supports body-first fallback focus", async () => {
+		function HiddenControlsModalHarness() {
+			return (
+				<Modal open title="Focus Trap Modal" onClose={() => {}}>
+					<button type="button" id="hidden-attr" hidden>
+						Hidden attr
+					</button>
+					<div inert>
+						<button type="button" id="inert-child">
+							Inert child
+						</button>
+					</div>
+					<div aria-hidden="true">
+						<button type="button" id="aria-hidden-child">
+							Aria hidden child
+						</button>
+					</div>
+					<div style={{ display: "none" }}>
+						<button type="button" id="display-none-child">
+							Display none child
+						</button>
+					</div>
+					<div style={{ visibility: "hidden" }}>
+						<button type="button" id="visibility-hidden-child">
+							Visibility hidden child
+						</button>
+					</div>
+					<button type="button" id="visible-body-first">
+						First visible body button
+					</button>
+					<button type="button" id="visible-body-last">
+						Last visible body button
+					</button>
+				</Modal>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<HiddenControlsModalHarness />);
+		});
+
+		const dialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(dialog).not.toBeNull();
+
+		// Without initialFocusRef, Modal focuses the first visible focusable element in body (not Close dialog or hidden buttons)
+		const firstVisibleBody = container.querySelector<HTMLButtonElement>("#visible-body-first");
+		const lastVisibleBody = container.querySelector<HTMLButtonElement>("#visible-body-last");
+		const closeDialogBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Close dialog"]',
+		);
+		expect(document.activeElement).toBe(firstVisibleBody);
+
+		// getFocusableElements only includes Close dialog + the two visible body buttons
+		expect(closeDialogBtn).not.toBeNull();
+		expect(firstVisibleBody).not.toBeNull();
+		expect(lastVisibleBody).not.toBeNull();
+		const focusable = dialog ? getFocusableElements(dialog) : [];
+		expect(focusable).toEqual([
+			closeDialogBtn as HTMLElement,
+			firstVisibleBody as HTMLElement,
+			lastVisibleBody as HTMLElement,
+		]);
+
+		// Tab from last visible button wraps to Close dialog (skipping all hidden/inert/aria-hidden buttons)
+		lastVisibleBody?.focus();
+		await act(async () => {
+			dialog?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(document.activeElement).toBe(closeDialogBtn);
+
+		// Shift+Tab from Close dialog wraps to last visible button
+		await act(async () => {
+			dialog?.dispatchEvent(
+				new KeyboardEvent("keydown", {
+					key: "Tab",
+					shiftKey: true,
+					bubbles: true,
+					cancelable: true,
+				}),
+			);
+		});
+		expect(document.activeElement).toBe(lastVisibleBody);
+	});
+
+	it("AddJobModal focuses the Company input on open and destructive ConfirmDialog focuses Cancel", async () => {
+		function FocusTargetsHarness() {
+			const [addOpen, setAddOpen] = useState(false);
+			const [confirmOpen, setConfirmOpen] = useState(false);
+
+			return (
+				<div>
+					<button type="button" id="open-add-job" onClick={() => setAddOpen(true)}>
+						Add Job
+					</button>
+					<button type="button" id="open-confirm-delete" onClick={() => setConfirmOpen(true)}>
+						Delete Job
+					</button>
+					<AddJobModal
+						open={addOpen}
+						statusOptions={[{ value: "saved", label: "Saved" }]}
+						resumeOptions={[{ value: "", label: "None" }]}
+						onClose={() => setAddOpen(false)}
+						onCreateJob={async () => true}
+					/>
+					<ConfirmDialog
+						open={confirmOpen}
+						title="Delete application"
+						message="This cannot be undone."
+						confirmLabel="Delete"
+						cancelLabel="Cancel"
+						danger
+						onConfirm={() => setConfirmOpen(false)}
+						onCancel={() => setConfirmOpen(false)}
+					/>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<FocusTargetsHarness />);
+		});
+
+		const addTrigger = container.querySelector<HTMLButtonElement>("#open-add-job");
+		addTrigger?.focus();
+		await act(async () => {
+			addTrigger?.click();
+		});
+
+		const companyInput = container.querySelector<HTMLInputElement>(
+			'input[placeholder="e.g. Stripe"]',
+		);
+		expect(companyInput).not.toBeNull();
+		expect(document.activeElement).toBe(companyInput);
+
+		// Close AddJobModal and verify focus returns to trigger
+		const addCloseBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Close dialog"]',
+		);
+		await act(async () => {
+			addCloseBtn?.click();
+		});
+		expect(document.activeElement).toBe(addTrigger);
+
+		// Open destructive ConfirmDialog and verify focus lands on Cancel button (not Close dialog)
+		const confirmTrigger = container.querySelector<HTMLButtonElement>("#open-confirm-delete");
+		confirmTrigger?.focus();
+		await act(async () => {
+			confirmTrigger?.click();
+		});
+
+		const cancelBtn = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("dialog button"),
+		).find((btn) => btn.textContent?.trim() === "Cancel");
+		expect(cancelBtn).not.toBeUndefined();
+		expect(document.activeElement).toBe(cancelBtn ?? null);
 	});
 });
