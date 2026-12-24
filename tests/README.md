@@ -75,7 +75,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 ### `tests/e2e/`
 
 - `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`launchExtensionContext` loading `dist/` and waiting with a bounded timeout for `onInstalled` readiness on fresh profiles), `.env.e2e` loader (`loadE2eEnv`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile` which closes unsolicited install onboarding tabs and verifies `chrome.storage.local` persistence), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/`test-results/e2e-summary.json` reporter (`captureE2eEvidence`).
-- `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback audits served over `127.0.0.1` across `greenhouse.html`, `lever.html`, `ashby.html`, `workday.html`, and an inline synthetic `/workday-login.html` login-wall route with Never-Submit verification.
+- `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback audits served over `127.0.0.1` across `greenhouse.html`, `mygreenhouse.html`, `lever.html`, `ashby.html`, `workday.html`, and an inline synthetic `/workday-login.html` login-wall route with Never-Submit verification.
 - `tier2-live.spec.ts` — Manual/nightly Playwright E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) launching Chromium with an optional persistent profile directory, executing `SCAN_FRAME`/`FILL_FRAME` under Never-Submit guardrails, and reporting measured fill metrics or CAPTCHA/login-wall gate states.
 
 ### `tests/fixtures/`
@@ -83,6 +83,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `ashby.html` — Representative Ashby job application form markup.
 - `greenhouse.html` — Representative Greenhouse job application form markup.
 - `lever.html` — Representative Lever job application form markup.
+- `mygreenhouse.html` — Sanitized MyGreenhouse multi-pattern fixture captured from live job postings (disabled pre-filled email, preferred first name, React-Select ARIA comboboxes, cover-letter attach buttons, multi-checkboxes, consent checkboxes, and conditional follow-ups).
 - `workday.html` — Representative Workday job application form markup.
 
 ## Invariants
