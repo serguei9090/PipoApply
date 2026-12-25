@@ -1538,15 +1538,41 @@ export async function fillForm(
 	let completed = 0;
 	let total = summary.fields.length;
 
+	const pushFieldOutcome = (
+		field: DetectedField,
+		outcome: Omit<FieldFillOutcome, "fieldId" | "selector" | "label">,
+	): void => {
+		outcomes.push({
+			fieldId: field.fieldId,
+			...(field.selector ? { selector: field.selector } : {}),
+			label: field.label,
+			...outcome,
+		});
+	};
+
+	const recordCategorySkippedOutcome = (field: DetectedField): void => {
+		skippedByCategoryFieldIds.add(field.fieldId);
+		pushFieldOutcome(field, {
+			status: "skipped",
+			source: "none",
+		});
+		completed += 1;
+	};
+
+	const recordUnmatchedOutcome = (field: DetectedField): void => {
+		if (field.required) missingFields.push(field);
+		pushFieldOutcome(field, {
+			status: "unmatched",
+			source: "none",
+		});
+	};
+
 	const recordNeedsManualOutcome = (
 		field: DetectedField,
 		attentionReason: AttentionReason = "needs_manual",
 	): void => {
 		if (field.required) missingFields.push(field);
-		outcomes.push({
-			fieldId: field.fieldId,
-			...(field.selector ? { selector: field.selector } : {}),
-			label: field.label,
+		pushFieldOutcome(field, {
 			status: "needs_manual",
 			source: "none",
 			attentionReason,
@@ -1672,10 +1698,7 @@ export async function fillForm(
 
 			// Respect existing values unless overwriteExisting is enabled (file inputs check filename match below)
 			if (field.filled && !overwriteExisting && field.kind !== "file") {
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
+				pushFieldOutcome(field, {
 					status: "skipped",
 					source: "manual",
 				});
@@ -1684,14 +1707,7 @@ export async function fillForm(
 			}
 
 			if (!el) {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
-					status: "unmatched",
-					source: "none",
-				});
+				recordUnmatchedOutcome(field);
 				completed += 1;
 				continue;
 			}
@@ -1699,15 +1715,7 @@ export async function fillForm(
 			// 1. File input handling (Resume PDF & paired Cover Letter — smart swap on variant change)
 			if (field.kind === "file") {
 				if (!effectiveCategories.documents) {
-					skippedByCategoryFieldIds.add(field.fieldId);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "skipped",
-						source: "none",
-					});
-					completed += 1;
+					recordCategorySkippedOutcome(field);
 					continue;
 				}
 				const canonicalKey = adapter.resolveCanonicalKey(field);
@@ -1733,19 +1741,13 @@ export async function fillForm(
 						filledCount += 1;
 						undoSnapshots.push(snapshot);
 						filledSelectors.push(field.selector);
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
+						pushFieldOutcome(field, {
 							status: "filled",
 							source: "resume",
 							valueApplied: targetPayload.fileName,
 						});
 					} else if (fileRes === "already_same") {
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
+						pushFieldOutcome(field, {
 							status: "skipped",
 							source: "resume",
 						});
@@ -1753,14 +1755,7 @@ export async function fillForm(
 						recordNeedsManualOutcome(field);
 					}
 				} else if (!field.filled) {
-					if (field.required) missingFields.push(field);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "unmatched",
-						source: "none",
-					});
+					recordUnmatchedOutcome(field);
 				}
 				completed += 1;
 				await sleep(randomDelayMs(delayRangeMs), signal);
@@ -1790,15 +1785,7 @@ export async function fillForm(
 				(canonicalCategory && !effectiveCategories[canonicalCategory]) ||
 				(field.isEeo && !effectiveCategories.workAuthEeo)
 			) {
-				skippedByCategoryFieldIds.add(field.fieldId);
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
-					status: "skipped",
-					source: "none",
-				});
-				completed += 1;
+				recordCategorySkippedOutcome(field);
 				continue;
 			}
 
@@ -1835,28 +1822,13 @@ export async function fillForm(
 					dictMatch &&
 					!effectiveCategories.customQa
 				) {
-					skippedByCategoryFieldIds.add(field.fieldId);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "skipped",
-						source: "none",
-					});
-					completed += 1;
+					recordCategorySkippedOutcome(field);
 					continue;
 				}
 			}
 
 			if (valueToApply === null || valueToApply === "") {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
-					status: "unmatched",
-					source: "none",
-				});
+				recordUnmatchedOutcome(field);
 				completed += 1;
 				continue;
 			}
@@ -1903,10 +1875,7 @@ export async function fillForm(
 				} else {
 					filledSelectors.push(field.selector);
 				}
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
+				pushFieldOutcome(field, {
 					status: "filled",
 					source,
 					valueApplied,
@@ -1997,10 +1966,7 @@ export async function fillForm(
 							attentionMeta: skillsAttentionMeta,
 						});
 					} else if (alreadyPresentCount > 0 && failedSkillCount === 0) {
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
+						pushFieldOutcome(field, {
 							status: "skipped",
 							source: "manual",
 						});
@@ -2200,11 +2166,12 @@ export async function fillForm(
 			auditedManualFailureSelectors.push(selector);
 		}
 	};
-	const downgradeOutcome = (
+	const resetOutcome = (
 		outcome: FieldFillOutcome,
-		reason: AttentionReason = "value_mismatch",
-	) => {
-		outcome.status = "needs_manual";
+		status: "needs_manual" | "skipped",
+		attentionReason?: AttentionReason,
+	): void => {
+		outcome.status = status;
 		outcome.source = "none";
 		outcome.valueApplied = undefined;
 		outcome.matchTier = undefined;
@@ -2214,21 +2181,7 @@ export async function fillForm(
 		outcome.truncated = undefined;
 		outcome.originalLength = undefined;
 		outcome.maxLength = undefined;
-		outcome.attentionReason = reason;
-	};
-
-	const markUnmountedAsSkipped = (outcome: FieldFillOutcome) => {
-		outcome.status = "skipped";
-		outcome.source = "none";
-		outcome.valueApplied = undefined;
-		outcome.matchTier = undefined;
-		outcome.matchConfidence = undefined;
-		outcome.needsReview = undefined;
-		outcome.dictionaryEntryId = undefined;
-		outcome.truncated = undefined;
-		outcome.originalLength = undefined;
-		outcome.maxLength = undefined;
-		outcome.attentionReason = undefined;
+		outcome.attentionReason = attentionReason;
 	};
 
 	for (const outcome of outcomes) {
@@ -2263,7 +2216,7 @@ export async function fillForm(
 						continue;
 					}
 				}
-				markUnmountedAsSkipped(outcome);
+				resetOutcome(outcome, "skipped");
 			}
 			continue;
 		}
@@ -2286,7 +2239,7 @@ export async function fillForm(
 
 		if (isIntentionallyUncheckedCheckbox) {
 			if (postField.filled) {
-				downgradeOutcome(outcome);
+				resetOutcome(outcome, "needs_manual", "value_mismatch");
 				recordAuditedManualFailure(outcome, origField, postField);
 			}
 			continue;
@@ -2311,7 +2264,7 @@ export async function fillForm(
 				),
 			);
 			if (!postField.filled || !allAppliedPresent) {
-				downgradeOutcome(outcome);
+				resetOutcome(outcome, "needs_manual", "value_mismatch");
 				recordAuditedManualFailure(outcome, origField, postField);
 			}
 			continue;
@@ -2330,7 +2283,7 @@ export async function fillForm(
 			!valuesMatchAfterFill(auditExpectedValue, postField.currentValue, auditKind, auditMeta);
 
 		if (!postField.filled || valueMismatch) {
-			downgradeOutcome(outcome);
+			resetOutcome(outcome, "needs_manual", "value_mismatch");
 			recordAuditedManualFailure(outcome, origField, postField);
 		}
 	}
