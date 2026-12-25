@@ -287,7 +287,10 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		if (isCoverLetterFileField(field)) {
 			return null;
 		}
-		const combined = `${field.label} ${field.name} ${field.id} ${field.ariaLabel}`.toLowerCase();
+		const combined =
+			`${field.normalizedLabel} ${field.label} ${field.name} ${field.id} ${field.ariaLabel}`
+				.replace(/_/g, " ")
+				.toLowerCase();
 		if (/\b(resume|cv|curriculum)\b/i.test(combined)) {
 			return validateCanonicalKeyForField("resumeFile", field);
 		}
