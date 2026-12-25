@@ -22,7 +22,6 @@ export {
 	formatReviewValuePreview,
 	getAttentionSummary,
 	getFieldMetadataKey,
-	isFieldNeedingAttention,
 	isFieldNeedingReview,
 	isManualFailureField,
 	isMissingRequiredField,
