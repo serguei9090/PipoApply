@@ -45,5 +45,15 @@ export {
 } from "./Tabs";
 export { Textarea, type TextareaProps } from "./Textarea";
 export { Toast, type ToastAction, type ToastProps, type ToastVariant } from "./Toast";
+export {
+	createPauseableTimer,
+	type PauseableTimer,
+	type PauseableTimerOptions,
+} from "./toastTimer";
 export { ToggleChip, type ToggleChipProps, type ToggleChipVariant } from "./ToggleChip";
 export { type UseNativeDialogOptions, useNativeDialog } from "./useNativeDialog";
+export {
+	type UsePauseableTimerControls,
+	type UsePauseableTimerOptions,
+	usePauseableTimer,
+} from "./usePauseableTimer";

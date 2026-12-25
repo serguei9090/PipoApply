@@ -369,4 +369,246 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 		expect(scheduledDelays).toEqual([3500, 6000, 6000]);
 		expect(clearedTimers.length).toBeGreaterThan(clearedBeforeSecond);
 	});
+
+	it("keeps actionable Toast persistent by default without scheduling any auto-dismiss timer", async () => {
+		const scheduledDelays: number[] = [];
+		const originalSetTimeout = happyWindow.setTimeout.bind(happyWindow);
+		happyWindow.setTimeout = ((fn: () => void, delay?: number) => {
+			scheduledDelays.push(delay ?? 0);
+			return originalSetTimeout(fn, delay);
+		}) as unknown as typeof happyWindow.setTimeout;
+
+		let undone = 0;
+		let dismissed = 0;
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<Toast
+					message='Removed "Acme Corp" from queue.'
+					variant="success"
+					action={{
+						label: "Undo",
+						onClick: () => {
+							undone += 1;
+						},
+					}}
+					onDismiss={() => {
+						dismissed += 1;
+					}}
+				/>,
+			);
+		});
+
+		expect(scheduledDelays).toEqual([]);
+		expect(dismissed).toBe(0);
+
+		const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(btn) => btn.textContent?.trim() === "Undo",
+		);
+		expect(undoBtn).toBeDefined();
+		await act(async () => {
+			undoBtn?.click();
+		});
+		expect(undone).toBe(1);
+	});
+
+	it("pauses non-actionable Toast timers on hover, focus, and hidden tab visibility, then resumes remaining time", async () => {
+		let now = 10_000;
+		const originalDateNow = Date.now;
+		Date.now = () => now;
+
+		type ScheduledEntry = { id: number; fn: () => void; delay: number; cleared: boolean };
+		let nextTimerId = 1;
+		const scheduled: ScheduledEntry[] = [];
+		happyWindow.setTimeout = ((fn: () => void, delay?: number) => {
+			const entry: ScheduledEntry = {
+				id: nextTimerId++,
+				fn,
+				delay: delay ?? 0,
+				cleared: false,
+			};
+			scheduled.push(entry);
+			return entry.id as unknown as ReturnType<typeof happyWindow.setTimeout>;
+		}) as unknown as typeof happyWindow.setTimeout;
+		happyWindow.clearTimeout = ((id: unknown) => {
+			const entry = scheduled.find((item) => item.id === id);
+			if (entry) entry.cleared = true;
+		}) as unknown as typeof happyWindow.clearTimeout;
+
+		let visibilityState: DocumentVisibilityState = "visible";
+		Object.defineProperty(document, "visibilityState", {
+			configurable: true,
+			get: () => visibilityState,
+		});
+
+		let dismissed = 0;
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<Toast
+						message="Saved."
+						variant="success"
+						onDismiss={() => {
+							dismissed += 1;
+						}}
+					/>,
+				);
+			});
+
+			expect(scheduled.map((s) => s.delay)).toEqual([3500]);
+			expect(scheduled[0]?.cleared).toBe(false);
+
+			// Hover after 1000ms -> pauses with 2500ms remaining
+			now += 1000;
+			const toastEl = container.querySelector<HTMLElement>('[role="status"]');
+			const dismissBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss notification"]',
+			);
+			expect(toastEl).not.toBeNull();
+			expect(dismissBtn).not.toBeNull();
+
+			await act(async () => {
+				toastEl?.dispatchEvent(
+					new happyWindow.MouseEvent("mouseover", { bubbles: true }) as unknown as Event,
+				);
+			});
+			expect(scheduled[0]?.cleared).toBe(true);
+
+			// Focus inside while hovered -> leaving hover must keep timer paused until focus also leaves
+			now += 500;
+			await act(async () => {
+				dismissBtn?.focus();
+			});
+			await act(async () => {
+				toastEl?.dispatchEvent(
+					new happyWindow.MouseEvent("mouseout", { bubbles: true }) as unknown as Event,
+				);
+			});
+			expect(scheduled.length).toBe(1);
+
+			// Blur out -> resumes with remaining 2500ms
+			now += 500;
+			await act(async () => {
+				dismissBtn?.blur();
+			});
+			expect(scheduled.length).toBe(2);
+			expect(scheduled[1]?.delay).toBe(2500);
+
+			// Hide tab after 1200ms -> pauses with 1300ms remaining
+			now += 1200;
+			visibilityState = "hidden";
+			await act(async () => {
+				document.dispatchEvent(new happyWindow.Event("visibilitychange") as unknown as Event);
+			});
+			expect(scheduled[1]?.cleared).toBe(true);
+
+			// Return to tab -> resumes with 1300ms remaining
+			now += 5000;
+			visibilityState = "visible";
+			await act(async () => {
+				document.dispatchEvent(new happyWindow.Event("visibilitychange") as unknown as Event);
+			});
+			expect(scheduled.length).toBe(3);
+			expect(scheduled[2]?.delay).toBe(1300);
+
+			// Trigger final timeout callback
+			await act(async () => {
+				scheduled[2]?.fn();
+			});
+			expect(dismissed).toBe(1);
+		} finally {
+			Date.now = originalDateNow;
+		}
+	});
+
+	it("dismisses Toast on Escape when focused inside and restores focus without dropping to document.body", async () => {
+		const main = document.createElement("main");
+		const triggerBtn = document.createElement("button");
+		triggerBtn.type = "button";
+		triggerBtn.textContent = "Remove item";
+		main.appendChild(triggerBtn);
+		const toastHost = document.createElement("div");
+		main.appendChild(toastHost);
+		container.appendChild(main);
+
+		triggerBtn.focus();
+		expect(document.activeElement).toBe(triggerBtn);
+
+		let dismissed = 0;
+		root = createRootFn(toastHost);
+		await act(async () => {
+			root?.render(
+				<Toast
+					message='Removed "Role A" from queue.'
+					variant="success"
+					action={{ label: "Undo", onClick: () => {} }}
+					onDismiss={() => {
+						dismissed += 1;
+						root?.render(null);
+					}}
+				/>,
+			);
+		});
+
+		const undoBtn = Array.from(toastHost.querySelectorAll<HTMLButtonElement>("button")).find(
+			(btn) => btn.textContent?.trim() === "Undo",
+		);
+		expect(undoBtn).toBeDefined();
+		if (!undoBtn) return;
+
+		await act(async () => {
+			undoBtn.focus();
+		});
+		expect(document.activeElement).toBe(undoBtn);
+
+		// Press Escape while focused inside Toast -> dismisses and restores focus to triggerBtn
+		await act(async () => {
+			undoBtn?.dispatchEvent(
+				new happyWindow.KeyboardEvent("keydown", {
+					key: "Escape",
+					bubbles: true,
+					cancelable: true,
+				}) as unknown as Event,
+			);
+		});
+		expect(dismissed).toBe(1);
+		expect(document.activeElement).toBe(triggerBtn);
+
+		// When previous trigger is removed from DOM before dismissal, restores focus to safe <main> fallback (not document.body)
+		await act(async () => {
+			root?.render(
+				<Toast
+					message='Removed "Role B" from queue.'
+					variant="success"
+					action={{ label: "Undo", onClick: () => {} }}
+					onDismiss={() => {
+						dismissed += 1;
+						root?.render(null);
+					}}
+				/>,
+			);
+		});
+		const dismissBtn = toastHost.querySelector<HTMLButtonElement>(
+			'button[aria-label="Dismiss notification"]',
+		);
+		expect(dismissBtn).not.toBeNull();
+		await act(async () => {
+			dismissBtn?.focus();
+		});
+		triggerBtn.remove();
+
+		await act(async () => {
+			dismissBtn?.dispatchEvent(
+				new happyWindow.KeyboardEvent("keydown", {
+					key: "Escape",
+					bubbles: true,
+					cancelable: true,
+				}) as unknown as Event,
+			);
+		});
+		expect(dismissed).toBe(2);
+		expect(document.activeElement).toBe(main);
+		expect(document.activeElement).not.toBe(document.body);
+	});
 });

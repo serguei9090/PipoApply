@@ -168,6 +168,10 @@ describe("badgeCoordinator arbitration", () => {
 
 		await coordinator1.setQueueNeedsCheckCount(2);
 		await coordinator1.setTabAttentionCount(10, 3);
+		// Untracked tab set to 0 stays sparse and does not insert a zero-count entry
+		await coordinator1.setTabAttentionCount(12, 0);
+		// Previously tracked tab dropping from positive count to 0 retains its fallback entry
+		await coordinator1.setTabAttentionCount(11, 1);
 		await coordinator1.setTabAttentionCount(11, 0);
 		expect(session.store[BADGE_COORDINATOR_STATE_KEY]).toEqual({
 			queueNeedsCheckCount: 2,
@@ -254,7 +258,17 @@ describe("badgeCoordinator arbitration", () => {
 				{ getSessionStorage: () => session.api },
 			);
 
-			// First write is tab-scoped 0 -> must hydrate Q2 from localStore before writing tab badge
+			// Untracked tab set to 0 hydrates queueNeedsCheckCount=2 from localStore without storing { 55: 0 } or calling chrome.action
+			await coordinator.setTabAttentionCount(55, 0);
+			expect(badgeTextCalls).toHaveLength(0);
+			expect(badgeColorCalls).toHaveLength(0);
+			expect(coordinator.getState()).toEqual({
+				queueNeedsCheckCount: 2,
+				tabAttentionCounts: {},
+			});
+
+			// Once tracked with a positive attention count, dropping to 0 falls back to hydrated Q2
+			await coordinator.setTabAttentionCount(55, 1);
 			await coordinator.setTabAttentionCount(55, 0);
 			expect(badgeTextCalls.at(-1)).toEqual({ tabId: 55, text: "Q2" });
 			expect(badgeColorCalls.at(-1)).toEqual({ tabId: 55, color: QUEUE_REVIEW_BADGE_COLOR });
@@ -305,9 +319,10 @@ describe("badgeCoordinator arbitration", () => {
 		expect(hydrationReads).toBe(1);
 		expect(coordinator.getState()).toEqual({
 			queueNeedsCheckCount: 3,
-			tabAttentionCounts: { 70: 0, 71: 2 },
+			tabAttentionCounts: { 71: 2 },
 		});
-		expect(badgeTextCalls).toContainEqual({ tabId: 70, text: "Q3" });
+		expect(badgeTextCalls).toContainEqual({ text: "Q3" });
+		expect(badgeTextCalls).not.toContainEqual({ tabId: 70, text: "Q3" });
 		expect(badgeTextCalls).toContainEqual({ tabId: 71, text: "2" });
 	});
 
@@ -411,6 +426,56 @@ describe("badgeCoordinator arbitration", () => {
 			queueNeedsCheckCount: 0,
 			tabAttentionCounts: { 9: 0 },
 		});
+	});
+
+	it("keeps tabAttentionCounts sparse for untracked tabs and scales setQueueNeedsCheckCount in O(1) across T navigated non-job tabs", async () => {
+		for (const tabCount of [10, 25, 50, 100]) {
+			const session = createMockSessionStorage();
+			let sessionSetCalls = 0;
+			const instrumentedSession = {
+				get: (keys: string | string[]) => session.api.get(keys),
+				set: async (items: Record<string, unknown>) => {
+					sessionSetCalls += 1;
+					await session.api.set(items);
+				},
+			};
+
+			let totalActionCalls = 0;
+			const coordinator = createBadgeCoordinator(
+				() => ({
+					setBadgeText: async () => {
+						totalActionCalls += 1;
+					},
+					setBadgeBackgroundColor: async () => {
+						totalActionCalls += 1;
+					},
+					setTitle: async () => {
+						totalActionCalls += 1;
+					},
+				}),
+				{
+					getSessionStorage: () => instrumentedSession,
+					getQueueNeedsCheckCount: async () => 0,
+				},
+			);
+
+			for (let tabId = 1; tabId <= tabCount; tabId += 1) {
+				await coordinator.setTabAttentionCount(tabId, 0);
+			}
+
+			const zeroEntries = Object.values(coordinator.getState().tabAttentionCounts).filter(
+				(count) => count === 0,
+			).length;
+			expect(zeroEntries).toBe(0);
+			expect(sessionSetCalls).toBe(0);
+			expect(totalActionCalls).toBe(0);
+
+			await coordinator.setQueueNeedsCheckCount(1);
+			expect(totalActionCalls).toBe(3);
+			expect(
+				Object.values(coordinator.getState().tabAttentionCounts).filter((count) => count === 0),
+			).toHaveLength(0);
+		}
 	});
 });
 
@@ -643,6 +708,157 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 		).toBeUndefined();
 		expect((session.store[ELECTED_FRAMES_KEY] as Record<string, unknown>)["88"]).toBeUndefined();
 		expect((session.store[FRAME_REGISTRY_KEY] as Record<string, unknown>)["88"]).toBeUndefined();
+	});
+
+	it("minimizes storage, badge, and message churn on warm non-job navigations and skips unchanged URL writes", async () => {
+		const session = createMockSessionStorage();
+		const localStoreData: Record<string, unknown> = {};
+		let sessionGetCalls = 0;
+		let sessionSetCalls = 0;
+		let localGetCalls = 0;
+		let actionCalls = 0;
+		const sentMessages: Array<{ tabId: number; message: unknown; frameId?: number }> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: {
+				session: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						sessionGetCalls += 1;
+						return session.api.get(keys);
+					},
+					set: async (items: Record<string, unknown>) => {
+						sessionSetCalls += 1;
+						await session.api.set(items);
+					},
+				},
+				local: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						localGetCalls += 1;
+						if (typeof keys === "string") {
+							return { [keys]: localStoreData[keys] };
+						}
+						return { ...localStoreData };
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(localStoreData, items);
+					},
+					clear: async () => {
+						for (const key of Object.keys(localStoreData)) {
+							delete localStoreData[key];
+						}
+					},
+				},
+			},
+			action: {
+				setBadgeText: async () => {
+					actionCalls += 1;
+				},
+				setBadgeBackgroundColor: async () => {
+					actionCalls += 1;
+				},
+				setTitle: async () => {
+					actionCalls += 1;
+				},
+			},
+			tabs: {
+				sendMessage: async (tabId: number, message: unknown, options?: { frameId?: number }) => {
+					sentMessages.push({ tabId, message, frameId: options?.frameId });
+					return { ok: true };
+				},
+			},
+			runtime: {},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const { handleTabUpdatedEvent, TAB_CATEGORY_OVERRIDES_KEY } = await import(
+			"../../src/entrypoints/background"
+		);
+
+		// Cold navigation warms badgeCoordinator hydration and queueOrchestrator openingTabIds cache
+		await handleTabUpdatedEvent(
+			501,
+			{ status: "loading", url: "https://news.example.com/article-1" },
+			{ id: 501, url: "https://news.example.com/article-1" } as chrome.tabs.Tab,
+		);
+		await handleTabUpdatedEvent(501, { status: "complete" }, {
+			id: 501,
+			url: "https://news.example.com/article-1",
+		} as chrome.tabs.Tab);
+
+		// Scenario 1B: Warm non-job navigation to a new URL (loading + complete)
+		sessionGetCalls = 0;
+		sessionSetCalls = 0;
+		localGetCalls = 0;
+		actionCalls = 0;
+		sentMessages.length = 0;
+
+		await handleTabUpdatedEvent(
+			501,
+			{ status: "loading", url: "https://news.example.com/article-2" },
+			{ id: 501, url: "https://news.example.com/article-2" } as chrome.tabs.Tab,
+		);
+		await handleTabUpdatedEvent(501, { status: "complete" }, {
+			id: 501,
+			url: "https://news.example.com/article-2",
+		} as chrome.tabs.Tab);
+
+		expect(sessionGetCalls).toBeLessThanOrEqual(1);
+		expect(sessionSetCalls).toBeLessThanOrEqual(1);
+		expect(localGetCalls).toBe(0);
+		expect(actionCalls).toBe(0);
+		expect(sentMessages).toHaveLength(0);
+
+		// Reloading the exact same URL skips LAST_KNOWN_TAB_URLS_KEY write completely (0 session sets)
+		sessionGetCalls = 0;
+		sessionSetCalls = 0;
+		localGetCalls = 0;
+		actionCalls = 0;
+		sentMessages.length = 0;
+
+		await handleTabUpdatedEvent(
+			501,
+			{ status: "loading", url: "https://news.example.com/article-2" },
+			{ id: 501, url: "https://news.example.com/article-2" } as chrome.tabs.Tab,
+		);
+		await handleTabUpdatedEvent(501, { status: "complete" }, {
+			id: 501,
+			url: "https://news.example.com/article-2",
+		} as chrome.tabs.Tab);
+
+		expect(sessionGetCalls).toBe(1);
+		expect(sessionSetCalls).toBe(0);
+		expect(localGetCalls).toBe(0);
+		expect(actionCalls).toBe(0);
+		expect(sentMessages).toHaveLength(0);
+
+		// When an override actually exists, navigating to a different canonical URL clears and broadcasts SYNC_TAB_CATEGORY_OVERRIDES
+		session.store[TAB_CATEGORY_OVERRIDES_KEY] = {
+			"501": {
+				canonicalUrl: "https://news.example.com/article-2",
+				overrides: { documents: false },
+				updatedAt: Date.now(),
+			},
+		};
+		sentMessages.length = 0;
+
+		await handleTabUpdatedEvent(
+			501,
+			{ status: "loading", url: "https://news.example.com/article-3" },
+			{ id: 501, url: "https://news.example.com/article-3" } as chrome.tabs.Tab,
+		);
+
+		expect(
+			(session.store[TAB_CATEGORY_OVERRIDES_KEY] as Record<string, unknown>)["501"],
+		).toBeUndefined();
+		expect(
+			sentMessages.some(
+				(entry) =>
+					entry.tabId === 501 &&
+					(entry.message as { type?: string }).type === "SYNC_TAB_CATEGORY_OVERRIDES" &&
+					(entry.message as { overrides?: unknown }).overrides === null,
+			),
+		).toBe(true);
 	});
 
 	it("guards FILL_COMPLETE badge updates against non-elected frames and allows unelected frame with fields to become elected when no election exists", async () => {
