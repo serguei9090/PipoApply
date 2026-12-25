@@ -1511,4 +1511,275 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 			Array.prototype.sort = originalArraySort;
 		}
 	});
+
+	it("shows Saving... busy state, guards duplicate note saves, recovers on failure, and applies focus-visible rings on Open and Archived Job Description", async () => {
+		const entries: ApplicationHistoryEntry[] = [
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-stripe",
+				canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/101",
+				company: "Stripe",
+				role: "Senior Frontend Engineer",
+				atsPlatform: "greenhouse",
+				status: "interview",
+				notes: "Initial notes.",
+				jobDescription: "Build resilient checkout experiences.",
+				createdAt: "2026-02-01T00:00:00.000Z",
+				updatedAt: "2026-02-18T00:00:00.000Z",
+			}),
+		];
+		historyState = HistoryStoreSchema.parse({ entries });
+
+		let setHistoryCalls = 0;
+		let pendingSave: {
+			resolve: () => void;
+			reject: (err: Error) => void;
+			next: HistoryStore;
+		} | null = null;
+		localStore.setHistory = (next: HistoryStore) => {
+			setHistoryCalls += 1;
+			return new Promise<void>((resolve, reject) => {
+				pendingSave = {
+					resolve: () => {
+						historyState = structuredClone(next);
+						resolve();
+					},
+					reject,
+					next,
+				};
+			});
+		};
+
+		function Harness() {
+			const [store, setStore] = useState<HistoryStore>(historyState);
+			return (
+				<HistoryView
+					history={store}
+					variants={sampleVariants}
+					onHistoryChange={(next) => {
+						historyState = next;
+						setStore(next);
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+		await flushMicrotasks();
+
+		const stripeBtn = container.querySelector<HTMLButtonElement>(
+			"tbody tr button[aria-expanded]",
+		) as HTMLButtonElement;
+		await act(async () => {
+			stripeBtn.click();
+		});
+
+		const drawer = container.querySelector<HTMLElement>("aside[aria-labelledby]") as HTMLElement;
+		expect(drawer).toBeTruthy();
+
+		// Focus-visible rings on Open external link and Archived Job Description toggle
+		const openLink = drawer.querySelector<HTMLAnchorElement>(
+			'a[href="https://boards.greenhouse.io/stripe/jobs/101"]',
+		);
+		expect(openLink).not.toBeNull();
+		expect(openLink?.className).toContain("focus-visible:outline-2");
+		expect(openLink?.className).toContain("focus-visible:outline-offset-2");
+		expect(openLink?.className).toContain("focus-visible:outline-[var(--color-focus-ring)]");
+
+		const jdToggle = findButtonByText(drawer, "Archived Job Description");
+		expect(jdToggle.className).toContain("focus-visible:outline-2");
+		expect(jdToggle.className).toContain("focus-visible:outline-offset-2");
+		expect(jdToggle.className).toContain("focus-visible:outline-[var(--color-focus-ring)]");
+
+		// Edit notes and click Save Notes twice while persistence is in flight
+		const notesTextarea = drawer.querySelector("textarea") as HTMLTextAreaElement;
+		await act(async () => {
+			setReactInputValue(notesTextarea, "Updated interview prep notes.", happyWindow);
+		});
+
+		const saveNotesBtn = findButtonByText(drawer, "Save Notes");
+		await act(async () => {
+			saveNotesBtn.click();
+		});
+		await act(async () => {
+			saveNotesBtn.click();
+		});
+
+		expect(setHistoryCalls).toBe(1);
+		expect(saveNotesBtn.disabled).toBe(true);
+		expect(saveNotesBtn.getAttribute("aria-busy")).toBe("true");
+		expect(saveNotesBtn.textContent?.trim()).toBe("Saving...");
+
+		// Failure clears busy state so user can retry without losing draft text
+		await act(async () => {
+			pendingSave?.reject(new Error("Write failed"));
+		});
+		await flushMicrotasks();
+
+		expect(saveNotesBtn.disabled).toBe(false);
+		expect(saveNotesBtn.getAttribute("aria-busy")).toBeNull();
+		expect(saveNotesBtn.textContent?.trim()).toBe("Save Notes");
+		expect(notesTextarea.value).toBe("Updated interview prep notes.");
+
+		// Retry succeeds
+		await act(async () => {
+			saveNotesBtn.click();
+		});
+		expect(setHistoryCalls).toBe(2);
+		expect(saveNotesBtn.textContent?.trim()).toBe("Saving...");
+
+		await act(async () => {
+			pendingSave?.resolve();
+		});
+		await flushMicrotasks();
+
+		expect(saveNotesBtn.disabled).toBe(true);
+		expect(saveNotesBtn.getAttribute("aria-busy")).toBeNull();
+		expect(saveNotesBtn.textContent?.trim()).toBe("Save Notes");
+		expect(drawer.textContent).toContain("Notes saved");
+		expect(historyState.entries[0]?.notes).toBe("Updated interview prep notes.");
+	});
+
+	it("serializes concurrent status, linked resume, and notes writes and recovers after a failed queued write", async () => {
+		const entries: ApplicationHistoryEntry[] = [
+			ApplicationHistoryEntrySchema.parse({
+				id: "entry-concurrent",
+				canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/101",
+				company: "Stripe",
+				role: "Senior Frontend Engineer",
+				atsPlatform: "greenhouse",
+				resumeVariantId: "var-fe",
+				status: "saved",
+				notes: "Initial note.",
+				createdAt: "2026-02-01T00:00:00.000Z",
+				updatedAt: "2026-02-18T00:00:00.000Z",
+			}),
+		];
+		historyState = HistoryStoreSchema.parse({ entries });
+
+		const deferredWrites: Array<{
+			next: HistoryStore;
+			resolve: () => void;
+			reject: (err: Error) => void;
+		}> = [];
+		localStore.setHistory = (next: HistoryStore) =>
+			new Promise<void>((resolve, reject) => {
+				deferredWrites.push({
+					next: structuredClone(next),
+					resolve: () => {
+						historyState = structuredClone(next);
+						resolve();
+					},
+					reject,
+				});
+			});
+
+		function Harness() {
+			const [store, setStore] = useState<HistoryStore>(historyState);
+			return (
+				<HistoryView
+					history={store}
+					variants={sampleVariants}
+					onHistoryChange={(next) => {
+						historyState = next;
+						setStore(next);
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+		await flushMicrotasks();
+
+		const stripeBtn = container.querySelector<HTMLButtonElement>(
+			"tbody tr button[aria-expanded]",
+		) as HTMLButtonElement;
+		await act(async () => {
+			stripeBtn.click();
+		});
+
+		const drawer = container.querySelector<HTMLElement>("aside[aria-labelledby]") as HTMLElement;
+		const statusSelect = drawer.querySelector<HTMLSelectElement>(
+			'select[aria-label="Detail status"]',
+		) as HTMLSelectElement;
+		const resumeSelect = drawer.querySelector<HTMLSelectElement>(
+			'select[aria-label="Linked resume"]',
+		) as HTMLSelectElement;
+		const notesTextarea = drawer.querySelector("textarea") as HTMLTextAreaElement;
+
+		await act(async () => {
+			setReactInputValue(notesTextarea, "Combined queued note.", happyWindow);
+		});
+		const saveNotesBtn = findButtonByText(drawer, "Save Notes");
+
+		// Trigger 3 overlapping mutations before the first write finishes
+		await act(async () => {
+			setReactSelectValue(statusSelect, "interview", happyWindow);
+			setReactSelectValue(resumeSelect, "var-ds", happyWindow);
+			saveNotesBtn.click();
+		});
+
+		// Strictly serialized: only the first write is in flight initially
+		expect(deferredWrites).toHaveLength(1);
+		expect(deferredWrites[0]?.next.entries[0]?.status).toBe("interview");
+
+		await act(async () => {
+			deferredWrites[0]?.resolve();
+		});
+		await flushMicrotasks();
+
+		expect(deferredWrites).toHaveLength(2);
+		expect(deferredWrites[1]?.next.entries[0]?.status).toBe("interview");
+		expect(deferredWrites[1]?.next.entries[0]?.resumeVariantId).toBe("var-ds");
+
+		await act(async () => {
+			deferredWrites[1]?.resolve();
+		});
+		await flushMicrotasks();
+
+		expect(deferredWrites).toHaveLength(3);
+		expect(deferredWrites[2]?.next.entries[0]?.status).toBe("interview");
+		expect(deferredWrites[2]?.next.entries[0]?.resumeVariantId).toBe("var-ds");
+		expect(deferredWrites[2]?.next.entries[0]?.notes).toBe("Combined queued note.");
+
+		await act(async () => {
+			deferredWrites[2]?.resolve();
+		});
+		await flushMicrotasks();
+
+		expect(historyState.entries[0]?.status).toBe("interview");
+		expect(historyState.entries[0]?.resumeVariantId).toBe("var-ds");
+		expect(historyState.entries[0]?.notes).toBe("Combined queued note.");
+
+		// Queue a failing write followed by a succeeding write -> second still executes against last committed store
+		await act(async () => {
+			setReactSelectValue(statusSelect, "rejected", happyWindow);
+			setReactSelectValue(statusSelect, "offer", happyWindow);
+		});
+
+		expect(deferredWrites).toHaveLength(4);
+		await act(async () => {
+			deferredWrites[3]?.reject(new Error("Transient storage error"));
+		});
+		await flushMicrotasks();
+
+		expect(deferredWrites).toHaveLength(5);
+		expect(deferredWrites[4]?.next.entries[0]?.status).toBe("offer");
+		expect(deferredWrites[4]?.next.entries[0]?.resumeVariantId).toBe("var-ds");
+		expect(deferredWrites[4]?.next.entries[0]?.notes).toBe("Combined queued note.");
+
+		await act(async () => {
+			deferredWrites[4]?.resolve();
+		});
+		await flushMicrotasks();
+
+		expect(historyState.entries[0]?.status).toBe("offer");
+		expect(historyState.entries[0]?.resumeVariantId).toBe("var-ds");
+		expect(historyState.entries[0]?.notes).toBe("Combined queued note.");
+	});
 });

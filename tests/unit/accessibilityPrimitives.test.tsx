@@ -2286,4 +2286,332 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(cancelBtn).not.toBeUndefined();
 		expect(document.activeElement).toBe(cancelBtn ?? null);
 	});
+
+	it("SideDrawer applies modal dialog semantics and Tab focus trap below lg, yields to nested modals, and updates on resize across lg", async () => {
+		let matchesDesktop = false;
+		const changeListeners = new Set<(event: MediaQueryListEvent) => void>();
+		const originalMatchMedia = happyWindow.matchMedia;
+		const mockMatchMedia = (query: string) =>
+			({
+				matches: query === "(min-width: 1024px)" ? matchesDesktop : false,
+				media: query,
+				onchange: null,
+				addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+					changeListeners.add(listener);
+				},
+				removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+					changeListeners.delete(listener);
+				},
+				dispatchEvent: () => true,
+			}) as unknown as MediaQueryList;
+
+		happyWindow.matchMedia = mockMatchMedia as unknown as typeof happyWindow.matchMedia;
+		globalThis.matchMedia = mockMatchMedia;
+
+		function MobileDrawerHarness() {
+			const [open, setOpen] = useState(false);
+			const [nestedOpen, setNestedOpen] = useState(false);
+			return (
+				<div>
+					<button type="button" id="outside-opener" onClick={() => setOpen(true)}>
+						Open Drawer
+					</button>
+					<SideDrawer
+						open={open}
+						title="Mobile Details"
+						closeLabel="Close mobile drawer"
+						onClose={() => setOpen(false)}
+					>
+						<button type="button" id="drawer-first-body" onClick={() => setNestedOpen(true)}>
+							Open Nested
+						</button>
+						<button type="button" id="drawer-last-body">
+							Last Action
+						</button>
+					</SideDrawer>
+					<Modal open={nestedOpen} title="Nested" onClose={() => setNestedOpen(false)}>
+						<button type="button" id="nested-action">
+							Nested Action
+						</button>
+					</Modal>
+				</div>
+			);
+		}
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<MobileDrawerHarness />);
+			});
+
+			const opener = container.querySelector<HTMLButtonElement>("#outside-opener");
+			opener?.focus();
+			await act(async () => {
+				opener?.click();
+			});
+
+			const aside = container.querySelector<HTMLElement>("aside[aria-labelledby]");
+			expect(aside).not.toBeNull();
+			expect(aside?.getAttribute("role")).toBe("dialog");
+			expect(aside?.getAttribute("aria-modal")).toBe("true");
+
+			const closeBtn = aside?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Close mobile drawer"]',
+			);
+			const lastBtn = aside?.querySelector<HTMLButtonElement>("#drawer-last-body");
+			expect(closeBtn).not.toBeNull();
+			expect(lastBtn).not.toBeNull();
+
+			// Tab on last focusable element wraps to first (close button)
+			lastBtn?.focus();
+			const tabForward = new KeyboardEvent("keydown", {
+				key: "Tab",
+				bubbles: true,
+				cancelable: true,
+			});
+			await act(async () => {
+				document.dispatchEvent(tabForward);
+			});
+			expect(tabForward.defaultPrevented).toBe(true);
+			expect(document.activeElement).toBe(closeBtn ?? null);
+
+			// Shift+Tab on first focusable element wraps to last
+			const tabBackward = new KeyboardEvent("keydown", {
+				key: "Tab",
+				shiftKey: true,
+				bubbles: true,
+				cancelable: true,
+			});
+			await act(async () => {
+				document.dispatchEvent(tabBackward);
+			});
+			expect(tabBackward.defaultPrevented).toBe(true);
+			expect(document.activeElement).toBe(lastBtn ?? null);
+
+			// Open nested Modal -> SideDrawer yields Tab and Escape handling
+			const openNestedBtn = aside?.querySelector<HTMLButtonElement>("#drawer-first-body");
+			await act(async () => {
+				openNestedBtn?.click();
+			});
+			expect(container.querySelector("dialog[open]")).not.toBeNull();
+
+			const nestedEsc = new KeyboardEvent("keydown", {
+				key: "Escape",
+				bubbles: true,
+				cancelable: true,
+			});
+			await act(async () => {
+				document.dispatchEvent(nestedEsc);
+			});
+			expect(container.querySelector("aside")).not.toBeNull();
+
+			// Close nested modal
+			const nestedDialog = container.querySelector<HTMLDialogElement>("dialog");
+			await act(async () => {
+				nestedDialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
+			});
+			expect(container.querySelector("dialog")).toBeNull();
+
+			// Resize viewport across lg (>= 1024px) while drawer is open -> non-modal & no Tab trap
+			matchesDesktop = true;
+			await act(async () => {
+				for (const listener of changeListeners) {
+					listener({ matches: true, media: "(min-width: 1024px)" } as MediaQueryListEvent);
+				}
+			});
+			expect(aside?.getAttribute("role")).toBeNull();
+			expect(aside?.getAttribute("aria-modal")).toBeNull();
+
+			lastBtn?.focus();
+			const desktopTab = new KeyboardEvent("keydown", {
+				key: "Tab",
+				bubbles: true,
+				cancelable: true,
+			});
+			await act(async () => {
+				document.dispatchEvent(desktopTab);
+			});
+			expect(desktopTab.defaultPrevented).toBe(false);
+
+			// Resize back below lg -> modal semantics return and Escape closes drawer itself
+			matchesDesktop = false;
+			await act(async () => {
+				for (const listener of changeListeners) {
+					listener({ matches: false, media: "(min-width: 1024px)" } as MediaQueryListEvent);
+				}
+			});
+			expect(aside?.getAttribute("role")).toBe("dialog");
+			expect(aside?.getAttribute("aria-modal")).toBe("true");
+
+			await act(async () => {
+				document.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+				);
+			});
+			expect(container.querySelector("aside")).toBeNull();
+			expect(document.activeElement).toBe(opener);
+		} finally {
+			happyWindow.matchMedia = originalMatchMedia;
+		}
+	});
+
+	it("AddJobModal marks required fields, focuses first invalid field, and prevents duplicate submission while saving", async () => {
+		const setInputValue = (el: HTMLInputElement, value: string) => {
+			const setter = Object.getOwnPropertyDescriptor(
+				happyWindow.HTMLInputElement.prototype,
+				"value",
+			)?.set;
+			if (setter) {
+				setter.call(el, value);
+			} else {
+				el.value = value;
+			}
+			el.dispatchEvent(new Event("input", { bubbles: true }));
+			el.dispatchEvent(new Event("change", { bubbles: true }));
+		};
+
+		let createCalls = 0;
+		let resolveCreate: ((ok: boolean) => void) | null = null;
+		let rejectCreate: ((err: Error) => void) | null = null;
+		let closeCalls = 0;
+
+		function ModalHarness() {
+			const [open, setOpen] = useState(true);
+			return (
+				<AddJobModal
+					open={open}
+					statusOptions={[{ value: "saved", label: "Saved" }]}
+					resumeOptions={[{ value: "", label: "No linked resume" }]}
+					onClose={() => {
+						closeCalls += 1;
+						setOpen(false);
+					}}
+					onCreateJob={() => {
+						createCalls += 1;
+						return new Promise<boolean>((resolve, reject) => {
+							resolveCreate = resolve;
+							rejectCreate = reject;
+						});
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ModalHarness />);
+		});
+
+		const dialog = container.querySelector<HTMLDialogElement>("dialog");
+		const form = dialog?.querySelector<HTMLFormElement>("form#add-job-form");
+		expect(form?.noValidate).toBe(true);
+
+		const inputs = Array.from(dialog?.querySelectorAll<HTMLInputElement>("input") ?? []);
+		const companyInput = inputs[0] as HTMLInputElement;
+		const roleInput = inputs[1] as HTMLInputElement;
+		const urlInput = inputs[2] as HTMLInputElement;
+
+		// Company and Role have required attributes and visual Required badges
+		expect(companyInput.required).toBe(true);
+		expect(roleInput.required).toBe(true);
+		expect(urlInput.required).toBe(false);
+		expect(dialog?.textContent).toContain("Required");
+
+		const saveBtn = Array.from(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Save Job",
+		) as HTMLButtonElement;
+		const cancelBtn = Array.from(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Cancel",
+		) as HTMLButtonElement;
+		const closeDialogBtn = dialog?.querySelector<HTMLButtonElement>(
+			'button[aria-label="Close dialog"]',
+		) as HTMLButtonElement;
+
+		// 1. Submit empty -> focuses Company input
+		urlInput.focus();
+		await act(async () => {
+			saveBtn.click();
+		});
+		expect(document.activeElement).toBe(companyInput);
+		expect(createCalls).toBe(0);
+
+		// 2. Fill Company only -> submit focuses Role input
+		await act(async () => {
+			setInputValue(companyInput, "Stripe");
+		});
+		urlInput.focus();
+		await act(async () => {
+			saveBtn.click();
+		});
+		expect(document.activeElement).toBe(roleInput);
+		expect(createCalls).toBe(0);
+
+		// 3. Fill Role + invalid URL -> submit focuses Job URL input
+		await act(async () => {
+			setInputValue(roleInput, "Staff Frontend Engineer");
+			setInputValue(urlInput, "javascript:alert(1)");
+		});
+		companyInput.focus();
+		await act(async () => {
+			saveBtn.click();
+		});
+		expect(document.activeElement).toBe(urlInput);
+		expect(createCalls).toBe(0);
+
+		// 4. Fix URL and submit twice while in flight -> single call, disabled controls, Saving...
+		await act(async () => {
+			setInputValue(urlInput, "https://boards.greenhouse.io/stripe/jobs/42");
+		});
+		await act(async () => {
+			saveBtn.click();
+		});
+		await act(async () => {
+			form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+		});
+
+		expect(createCalls).toBe(1);
+		expect(saveBtn.disabled).toBe(true);
+		expect(saveBtn.getAttribute("aria-busy")).toBe("true");
+		expect(saveBtn.textContent?.trim()).toBe("Saving...");
+		expect(cancelBtn.disabled).toBe(true);
+		expect(closeDialogBtn.disabled).toBe(true);
+
+		// Escape does not dismiss while submitting
+		await act(async () => {
+			dialog?.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(closeCalls).toBe(0);
+		expect(container.querySelector("dialog")).not.toBeNull();
+
+		// 5. Rejecting clears busy state and keeps form input intact for retry
+		await act(async () => {
+			rejectCreate?.(new Error("Storage write failed"));
+			await Promise.resolve();
+		});
+		await flushMicrotasks();
+
+		expect(saveBtn.disabled).toBe(false);
+		expect(saveBtn.getAttribute("aria-busy")).toBeNull();
+		expect(saveBtn.textContent?.trim()).toBe("Save Job");
+		expect(cancelBtn.disabled).toBe(false);
+		expect(companyInput.value).toBe("Stripe");
+		expect(roleInput.value).toBe("Staff Frontend Engineer");
+		expect(container.querySelector("dialog")).not.toBeNull();
+
+		// 6. Retry and resolve true -> closes modal
+		await act(async () => {
+			saveBtn.click();
+		});
+		expect(createCalls).toBe(2);
+		await act(async () => {
+			resolveCreate?.(true);
+			await Promise.resolve();
+		});
+		await flushMicrotasks();
+
+		expect(closeCalls).toBe(1);
+		expect(container.querySelector("dialog")).toBeNull();
+	});
 });
