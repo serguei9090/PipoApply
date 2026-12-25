@@ -254,6 +254,7 @@ export function initContentScript(): void {
 	let currentFrameId = 0;
 	let lastKnownCompany = "";
 	let lastKnownRouteBaseUrl = stripUrlHash(boundWindow.location?.href ?? "");
+	let lastFillPostSignature = "";
 	let scanPushTimer: number | null = null;
 	let syncedTopFrameGate: GateState = {
 		hasCaptcha: false,
@@ -284,6 +285,18 @@ export function initContentScript(): void {
 	});
 
 	const enrichScanSummary = (raw: FrameScanSummary): FrameScanSummary => {
+		if (fieldMetadataByKey.size > 0) {
+			const activeKeys = new Set<string>();
+			for (const field of raw.fields) {
+				activeKeys.add(getFieldMetadataKey(field));
+				activeKeys.add(field.fieldId);
+			}
+			for (const metaKey of fieldMetadataByKey.keys()) {
+				if (!activeKeys.has(metaKey)) {
+					fieldMetadataByKey.delete(metaKey);
+				}
+			}
+		}
 		const enrichedFields = applyFieldMetadata(raw.fields, fieldMetadataByKey);
 		lastScannedFields = enrichedFields;
 		const resolvedCompany =
@@ -955,6 +968,7 @@ export function initContentScript(): void {
 
 	const resetRouteStateAndScheduleScan = (): void => {
 		fieldMetadataByKey.clear();
+		lastFillPostSignature = "";
 		lastFillSnapshots = [];
 		overlay.setCanUndo(false);
 		pendingEditedFieldIds.clear();
@@ -978,6 +992,8 @@ export function initContentScript(): void {
 		if (isFilling || stepContinuation.isActive()) {
 			lastKnownRouteBaseUrl = nextBaseUrl;
 			if (!isFilling) {
+				fieldMetadataByKey.clear();
+				lastFillPostSignature = "";
 				schedulePushScan();
 			}
 			return false;
@@ -1091,6 +1107,13 @@ export function initContentScript(): void {
 				if (!isActiveContext()) {
 					teardown();
 					return;
+				}
+				if (
+					!isFilling &&
+					(!lastFillPostSignature || event.currentSignature !== lastFillPostSignature)
+				) {
+					fieldMetadataByKey.clear();
+					lastFillPostSignature = "";
 				}
 				schedulePushScan();
 				const gate = detectCaptchaOrLoginWall(boundDocument);
@@ -1475,6 +1498,9 @@ export function initContentScript(): void {
 						needsManual: false,
 						...(needsReview && attentionReason ? { attentionReason } : {}),
 					});
+					if (outcome.fieldId && outcome.fieldId !== key) {
+						fieldMetadataByKey.delete(outcome.fieldId);
+					}
 				} else if (outcome.status === "needs_manual") {
 					fieldMetadataByKey.set(key, {
 						fillSource: "none",
@@ -1485,6 +1511,32 @@ export function initContentScript(): void {
 						needsManual: true,
 						attentionReason: outcome.attentionReason ?? "needs_manual",
 					});
+					if (outcome.fieldId && outcome.fieldId !== key) {
+						fieldMetadataByKey.delete(outcome.fieldId);
+					}
+				} else if (
+					outcome.status === "unmatched" ||
+					(outcome.status === "skipped" && outcome.source === "none")
+				) {
+					fieldMetadataByKey.delete(key);
+					if (outcome.fieldId && outcome.fieldId !== key) {
+						fieldMetadataByKey.delete(outcome.fieldId);
+					}
+				} else if (
+					outcome.status === "skipped" &&
+					(outcome.source === "manual" || outcome.source === "resume")
+				) {
+					const existingByKey = fieldMetadataByKey.get(key);
+					const existingById =
+						outcome.fieldId && outcome.fieldId !== key
+							? fieldMetadataByKey.get(outcome.fieldId)
+							: undefined;
+					if (existingByKey?.needsManual) {
+						fieldMetadataByKey.delete(key);
+					}
+					if (existingById?.needsManual) {
+						fieldMetadataByKey.delete(outcome.fieldId);
+					}
 				}
 			}
 
@@ -1534,6 +1586,7 @@ export function initContentScript(): void {
 				: document.body
 					? computeFormStepSignature(document.body).signature
 					: preSignature;
+			lastFillPostSignature = postSignature;
 			stepContinuation.onFillComplete({
 				userInitiated,
 				request: message,
