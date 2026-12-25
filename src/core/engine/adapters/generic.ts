@@ -194,13 +194,13 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	},
 	{
 		key: "experienceStartDate",
-		pattern: /\b((?:experience|employment|work|role|job)[\s_-]*start[\s_-]*date)\b/i,
+		pattern: /\b((?:experience|employment|work|role|job)[\s_-]*start[\s_-]*(?:date|month|year))\b/i,
 		kinds: ["date", "text", "number", "select", "combobox"],
 		exclude: /\b(earliest|available|availab|notice)\b/i,
 	},
 	{
 		key: "experienceEndDate",
-		pattern: /\b((?:experience|employment|work|role|job)[\s_-]*end[\s_-]*date)\b/i,
+		pattern: /\b((?:experience|employment|work|role|job)[\s_-]*end[\s_-]*(?:date|month|year))\b/i,
 		kinds: ["date", "text", "number", "select", "combobox"],
 	},
 	{
@@ -213,13 +213,13 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{
 		key: "educationStartDate",
 		pattern:
-			/\b((?:education|school|university|college|attendance)[\s_-]*start[\s_-]*(?:date|year)|first[\s_-]*year[\s_-]*attended)\b/i,
+			/\b((?:education|school|university|college|attendance)[\s_-]*start[\s_-]*(?:date|month|year)|first[\s_-]*year[\s_-]*attended)\b/i,
 		kinds: ["date", "text", "number", "select", "combobox"],
 	},
 	{
 		key: "educationEndDate",
 		pattern:
-			/\b((?:education|school|university|college|attendance)[\s_-]*end[\s_-]*(?:date|year)|(?:expected[\s_-]*)?graduation[\s_-]*(?:date|year)|last[\s_-]*year[\s_-]*attended)\b/i,
+			/\b((?:education|school|university|college|attendance)[\s_-]*end[\s_-]*(?:date|month|year)|(?:expected[\s_-]*)?graduation[\s_-]*(?:date|month|year)|last[\s_-]*year[\s_-]*attended)\b/i,
 		kinds: ["date", "text", "number", "select", "combobox"],
 	},
 	{

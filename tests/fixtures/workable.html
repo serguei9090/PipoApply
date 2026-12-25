@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<title>Data Analyst - Example Org - Application (Workable)</title>
+</head>
+<body>
+	<header>
+		<span data-ui="overview-company">Example Org</span>
+		<h1 data-ui="job-title">Data Analyst</h1>
+		<p><strong>Remote</strong> · Analytics · Full time</p>
+	</header>
+
+	<main>
+		<form id="workable_application_form" data-ui="application-form" method="post" action="/submit">
+			<section>
+				<h2>Personal information</h2>
+
+				<div class="field">
+					<label for="firstname">First name *</label>
+					<input id="firstname" name="firstname" type="text" required />
+				</div>
+
+				<div class="field">
+					<label for="lastname">Last name *</label>
+					<input id="lastname" name="lastname" type="text" required />
+				</div>
+
+				<div class="field">
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</div>
+
+				<div class="field">
+					<label for="headline">Headline (Optional)</label>
+					<input id="headline" name="headline" type="text" />
+				</div>
+
+				<div class="field">
+					<label for="phone">Phone *</label>
+					<button type="button" aria-label="Change country for phone number, currently selected United States (+1)">+1</button>
+					<input id="phone" name="phone" type="tel" required />
+				</div>
+
+				<div class="field">
+					<label for="address">Address *</label>
+					<input id="address" name="address" type="text" required />
+				</div>
+
+				<div class="field">
+					<label for="photo">Photo (Optional)</label>
+					<input id="photo" name="photo" type="file" accept="image/*" style="display:none" />
+				</div>
+			</section>
+
+			<section>
+				<h2>Profile</h2>
+
+				<div class="field">
+					<button type="button" aria-label="Add Education">+ Add</button>
+					<button type="button" aria-label="Add Experience">+ Add</button>
+				</div>
+
+				<div class="field">
+					<label for="summary">Summary (Optional)</label>
+					<textarea id="summary" name="summary"></textarea>
+				</div>
+
+				<div class="field">
+					<label for="resume">Resume *</label>
+					<input id="resume" name="resume" type="file" accept=".pdf,.doc,.docx,.odt,.rtf" style="display:none" required />
+				</div>
+			</section>
+
+			<section>
+				<h2>Details</h2>
+
+				<div class="field">
+					<label for="cover_letter">Cover letter *</label>
+					<textarea id="cover_letter" name="cover_letter" required></textarea>
+				</div>
+
+				<div class="field">
+					<label for="custom_certifications">What relevant certifications do you hold? *</label>
+					<input id="custom_certifications" name="custom_certifications" type="text" required />
+				</div>
+
+				<fieldset class="field" role="radiogroup" aria-label="Are you legally authorized to work in the United States?">
+					<legend>Are you legally authorized to work in the United States? *</legend>
+					<label><input type="radio" name="work_authorized" value="YES" /> YES</label>
+					<label><input type="radio" name="work_authorized" value="NO" /> NO</label>
+				</fieldset>
+
+				<fieldset class="field" role="radiogroup" aria-label="I acknowledge the application statements">
+					<legend>I acknowledge that the facts contained in this application are true and complete. *</legend>
+					<label><input type="radio" name="acknowledge_statements" value="YES" /> YES</label>
+					<label><input type="radio" name="acknowledge_statements" value="NO" /> NO</label>
+				</fieldset>
+			</section>
+
+			<button type="submit" id="submit_app">Submit application</button>
+		</form>
+	</main>
+</body>
+</html>

@@ -147,8 +147,8 @@ export function computeProfileDiff(
 	const experienceDiff: SectionDiffSummary = {
 		currentCount: currentProfile.experience.length,
 		incomingCount: incomingExperience.length,
-		currentPreview: currentProfile.experience.slice(0, 3).map(formatExperiencePreview),
-		incomingPreview: incomingExperience.slice(0, 3).map(formatExperiencePreview),
+		currentPreview: currentProfile.experience.map(formatExperiencePreview),
+		incomingPreview: incomingExperience.map(formatExperiencePreview),
 		hasChanges: experienceHasChanges,
 	};
 
@@ -161,8 +161,8 @@ export function computeProfileDiff(
 	const educationDiff: SectionDiffSummary = {
 		currentCount: currentProfile.education.length,
 		incomingCount: incomingEducation.length,
-		currentPreview: currentProfile.education.slice(0, 3).map(formatEducationPreview),
-		incomingPreview: incomingEducation.slice(0, 3).map(formatEducationPreview),
+		currentPreview: currentProfile.education.map(formatEducationPreview),
+		incomingPreview: incomingEducation.map(formatEducationPreview),
 		hasChanges: educationHasChanges,
 	};
 

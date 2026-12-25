@@ -280,6 +280,7 @@ export function initContentScript(): void {
 			...request,
 			variantId: null,
 			replaceDocuments: false,
+			enabledCategories: undefined,
 		}),
 	});
 
