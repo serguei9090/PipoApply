@@ -20,7 +20,10 @@ import {
 	FillCompleteMessageSchema,
 	type ScanResultMessage,
 } from "../../src/core/messaging/protocol";
-import { getFillCompleteReviewLabels } from "../../src/core/messaging/scanHelpers";
+import {
+	getFillCompleteManualFailureLabels,
+	getFillCompleteReviewLabels,
+} from "../../src/core/messaging/scanHelpers";
 import {
 	CandidateProfileSchema,
 	DetectedFieldSchema,
@@ -73,6 +76,8 @@ function setupDomGlobals(html: string, url = "https://boards.greenhouse.io/acme/
 		MutationObserver: globalThis.MutationObserver,
 		CSS: globalThis.CSS,
 		CSSStyleSheet: globalThis.CSSStyleSheet,
+		File: globalThis.File,
+		DataTransfer: globalThis.DataTransfer,
 		chrome: (globalThis as unknown as { chrome?: unknown }).chrome,
 	};
 
@@ -94,6 +99,8 @@ function setupDomGlobals(html: string, url = "https://boards.greenhouse.io/acme/
 		MouseEvent: win.MouseEvent,
 		KeyboardEvent: win.KeyboardEvent,
 		MutationObserver: win.MutationObserver,
+		File: win.File,
+		DataTransfer: win.DataTransfer,
 		CSS: {
 			escape: (v: string) => v.replace(/([^\w-])/g, "\\$1"),
 		},
@@ -1317,5 +1324,555 @@ describe("post-fill audit & cross-surface attention parity", () => {
 		const afterUndo = getAttentionSummary(undoRes.summary?.fields ?? []);
 		expect(afterUndo.uncertainFields).toHaveLength(0);
 		expect(afterUndo.attentionCount).toBe(0);
+	});
+});
+
+describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMetadata precedence", () => {
+	test("applyFieldMetadata clears stale needs_manual when field becomes filled without value_mismatch, while keeping value_mismatch and empty-control failures", () => {
+		const filledNonMismatch = DetectedFieldSchema.parse({
+			fieldId: "f-filled",
+			selector: "#location",
+			kind: "text",
+			required: true,
+			filled: true,
+			currentValue: "London, UK",
+		});
+		const filledValueMismatch = DetectedFieldSchema.parse({
+			fieldId: "f-mismatch",
+			selector: "#email",
+			kind: "email",
+			required: true,
+			filled: true,
+			currentValue: "default@placeholder.org",
+		});
+		const emptyManual = DetectedFieldSchema.parse({
+			fieldId: "f-empty",
+			selector: "#city",
+			kind: "text",
+			required: false,
+			filled: false,
+		});
+
+		const metadataByKey = new Map<string, FieldReviewMetadata>([
+			[
+				"#location",
+				{
+					fillSource: "none",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: false,
+					reviewStatus: "none",
+					needsManual: true,
+					attentionReason: "needs_manual",
+				},
+			],
+			[
+				"#email",
+				{
+					fillSource: "none",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: false,
+					reviewStatus: "none",
+					needsManual: true,
+					attentionReason: "value_mismatch",
+				},
+			],
+			[
+				"#city",
+				{
+					fillSource: "none",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: false,
+					reviewStatus: "none",
+					needsManual: true,
+					attentionReason: "needs_manual",
+				},
+			],
+		]);
+
+		const enriched = applyFieldMetadata(
+			[filledNonMismatch, filledValueMismatch, emptyManual],
+			metadataByKey,
+		);
+		const [locField, emailField, cityField] = enriched;
+
+		// Filled field with prior needs_manual (non-mismatch) clears needsManual and attentionReason
+		expect(locField?.needsManual).toBeUndefined();
+		expect(locField?.attentionReason).toBeUndefined();
+		expect(locField?.needsReview).toBe(false);
+
+		// Filled field with value_mismatch stays flagged
+		expect(emailField?.needsManual).toBe(true);
+		expect(emailField?.attentionReason).toBe("value_mismatch");
+
+		// Empty control with needs_manual stays flagged
+		expect(cityField?.needsManual).toBe(true);
+		expect(cityField?.attentionReason).toBe("needs_manual");
+
+		const attention = getAttentionSummary(enriched);
+		expect(attention.manualFailureFields.map((f) => f.fieldId)).toEqual(["f-mismatch", "f-empty"]);
+		expect(attention.attentionCount).toBe(2);
+	});
+
+	test("re-fill with disabled category (skipped source: none) or cleared profile value (unmatched) clears prior needsManual", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name</label>
+				<input id="first_name" name="first_name" type="text" />
+				<div class="select__control">
+					<label for="state_cb">State</label>
+					<input id="state_cb" name="state" role="combobox" />
+				</div>
+			</form>
+		`);
+		let currentProfile = CandidateProfileSchema.parse({
+			...BASE_PROFILE,
+			personal: {
+				...BASE_PROFILE.personal,
+				state: "CA",
+			},
+		});
+		const origGetProfile = localStore.getProfile.bind(localStore);
+		const origGetDictionary = localStore.getDictionary.bind(localStore);
+		const origGetSettings = localStore.getSettings.bind(localStore);
+		localStore.getProfile = async () => currentProfile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({ entries: [] });
+		localStore.getSettings = async () =>
+			ExtensionSettingsSchema.parse({ showOverlay: false, autoLogOnFill: false });
+
+		activeCleanup = async () => {
+			localStore.getProfile = origGetProfile;
+			localStore.getDictionary = origGetDictionary;
+			localStore.getSettings = origGetSettings;
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// Run 1: #state_cb fails with needs_manual
+		const run1 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 30,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(
+			getAttentionSummary(run1.summary?.fields ?? []).manualFailureFields.map((f) => f.id),
+		).toEqual(["state_cb"]);
+		expect(getFillCompleteManualFailureLabels(run1)).toEqual(["State"]);
+
+		// Run 2a: Disable contactPersonal category -> status: "skipped", source: "none" clears needsManual
+		const run2Disabled = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 30,
+			frameId: 0,
+			overwriteExisting: true,
+			enabledCategories: {
+				contactPersonal: false,
+				experienceEducation: true,
+				documents: true,
+				workAuthEeo: true,
+				customQa: true,
+			},
+		});
+		expect(run2Disabled.outcomes?.find((o) => o.selector === "#state_cb")?.status).toBe("skipped");
+		expect(run2Disabled.outcomes?.find((o) => o.selector === "#state_cb")?.source).toBe("none");
+		expect(
+			getAttentionSummary(run2Disabled.summary?.fields ?? []).manualFailureFields,
+		).toHaveLength(0);
+		expect(getFillCompleteManualFailureLabels(run2Disabled)).toEqual([]);
+
+		// Re-trigger needs_manual on run 2b
+		const run2Fail = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 30,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(
+			getAttentionSummary(run2Fail.summary?.fields ?? []).manualFailureFields.map((f) => f.id),
+		).toEqual(["state_cb"]);
+
+		// Run 3: Clear profile state -> status: "unmatched" clears needsManual
+		currentProfile = CandidateProfileSchema.parse({
+			...BASE_PROFILE,
+			personal: {
+				...BASE_PROFILE.personal,
+				state: "",
+			},
+		});
+		const run3Unmatched = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 30,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(run3Unmatched.outcomes?.find((o) => o.selector === "#state_cb")?.status).toBe(
+			"unmatched",
+		);
+		expect(
+			getAttentionSummary(run3Unmatched.summary?.fields ?? []).manualFailureFields,
+		).toHaveLength(0);
+		expect(getFillCompleteManualFailureLabels(run3Unmatched)).toEqual([]);
+	});
+
+	test("re-fill skipping already-filled fields (source: manual) clears stale needsManual while preserving pending needsReview", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+				<label for="short_bio">Short Bio</label>
+				<textarea id="short_bio" name="short_bio" maxlength="10"></textarea>
+			</form>
+		`);
+		const now = new Date().toISOString();
+		const dictEntry = DictionaryEntrySchema.parse({
+			id: "bio-entry-skip",
+			questionLabel: "Short Bio",
+			normalizedLabel: "short bio",
+			answerValue: "A bio longer than ten characters",
+			fieldType: "textarea",
+			createdAt: now,
+			updatedAt: now,
+		});
+		const restoreStore = patchLocalStore({
+			dictionary: [dictEntry],
+			autoLogOnFill: false,
+		});
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const emailEl = env.doc.getElementById("email") as HTMLInputElement;
+		let revertActive = true;
+		emailEl.addEventListener("blur", () => {
+			if (revertActive && emailEl.value === "ada@example.com") {
+				emailEl.value = "reverted@default.org";
+			}
+		});
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// Run 1: #email fails with value_mismatch (still non-empty), #short_bio fills with needsReview (truncated)
+		const run1 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 31,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		const attention1 = getAttentionSummary(run1.summary?.fields ?? []);
+		expect(attention1.manualFailureFields.map((f) => f.id)).toEqual(["email"]);
+		expect(attention1.uncertainFields.map((f) => f.id)).toEqual(["short_bio"]);
+
+		// Run 2 with overwriteExisting: false -> both #email and #short_bio emit skipped (source: manual)
+		revertActive = false;
+		const run2 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 31,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(run2.outcomes?.find((o) => o.selector === "#email")).toMatchObject({
+			status: "skipped",
+			source: "manual",
+		});
+		expect(run2.outcomes?.find((o) => o.selector === "#short_bio")).toMatchObject({
+			status: "skipped",
+			source: "manual",
+		});
+
+		const attention2 = getAttentionSummary(run2.summary?.fields ?? []);
+		// Stale needsManual cleared on skipped manual field
+		expect(attention2.manualFailureFields).toHaveLength(0);
+		// Legitimate pending needsReview preserved on skipped filled field
+		expect(attention2.uncertainFields.map((f) => f.id)).toEqual(["short_bio"]);
+		expect(attention2.attentionCount).toBe(1);
+	});
+
+	test("re-fill skipping same already-attached resume (source: resume) clears prior needsManual", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<div class="resume-section">
+					<label for="resume_input">Resume *</label>
+					<input id="resume_input" name="resume" type="file" required />
+				</div>
+			</form>
+		`);
+		const profileWithResume = CandidateProfileSchema.parse({
+			...BASE_PROFILE,
+			activeVariantId: "v-1",
+			variants: [
+				{
+					id: "v-1",
+					name: "Main Resume",
+					fileName: "Ada_Resume.pdf",
+					blobKey: "blob-1",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+		const restoreStore = patchLocalStore({
+			profile: profileWithResume,
+			autoLogOnFill: false,
+		});
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		let failResumeAttach = true;
+		const { dispatchMessage } = installContentChromeMock((msg) => {
+			if ((msg as { type?: string }).type === "GET_RESUME_FILE") {
+				return {
+					type: "RESUME_FILE_RESPONSE",
+					found: true,
+					fileName: "Ada_Resume.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: failResumeAttach ? [""] : [btoa("%PDF-1.4 resume")],
+				};
+			}
+			return { ok: true };
+		});
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// Run 1: Empty base64 payload makes attachPdfFromBase64 return false -> needs_manual
+		const run1 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 32,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		failResumeAttach = false;
+		expect(
+			getAttentionSummary(run1.summary?.fields ?? []).manualFailureFields.map((f) => f.id),
+		).toEqual(["resume_input"]);
+
+		// Simulate file now present on the input (same filename)
+		const fileInput = env.doc.getElementById("resume_input") as HTMLInputElement;
+		const dt = new env.win.DataTransfer();
+		dt.items.add(new env.win.File(["%PDF-1.4"], "Ada_Resume.pdf", { type: "application/pdf" }));
+		Object.defineProperty(fileInput, "files", { value: dt.files, configurable: true });
+
+		// Run 2: replaceOrAttachFile returns "already_same" -> status: "skipped", source: "resume"
+		const run2 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 32,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(run2.outcomes?.find((o) => o.selector === "#resume_input")).toMatchObject({
+			status: "skipped",
+			source: "resume",
+		});
+		expect(getAttentionSummary(run2.summary?.fields ?? []).manualFailureFields).toHaveLength(0);
+		expect(getAttentionSummary(run2.summary?.fields ?? []).attentionCount).toBe(0);
+	});
+
+	test("same-URL SPA step transition clears prior step metadata even when Step 2 reuses selectors and field IDs", async () => {
+		const env = setupDomGlobals(`
+			<div id="wizard">
+				<h2>Step 1: Contact</h2>
+				<form>
+					<label for="shared_field">Email *</label>
+					<input id="shared_field" name="email" type="email" required />
+				</form>
+			</div>
+		`);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const step1Input = env.doc.getElementById("shared_field") as HTMLInputElement;
+		step1Input.addEventListener("blur", () => {
+			if (step1Input.value === "ada@example.com") {
+				step1Input.value = "reverted@placeholder.org";
+			}
+		});
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// Step 1 fill fails with value_mismatch on #shared_field
+		const step1Fill = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 33,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(
+			getAttentionSummary(step1Fill.summary?.fields ?? []).manualFailureFields.map(
+				(f) => f.selector,
+			),
+		).toEqual(["#shared_field"]);
+
+		// Transition to Step 2 on same URL reusing #shared_field (already filled with a Step 2 value)
+		const wizard = env.doc.getElementById("wizard") as HTMLElement;
+		wizard.innerHTML = `
+			<h2>Step 2: Experience</h2>
+			<form>
+				<label for="shared_field">Portfolio URL</label>
+				<input id="shared_field" name="portfolio" type="url" value="https://ada.dev" />
+			</form>
+		`;
+
+		// Wait past mutationWatcher debounce (250ms) so step change clears fieldMetadataByKey
+		await new Promise((r) => setTimeout(r, 350));
+
+		const step2Scan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 33,
+			frameId: 0,
+		});
+		const step2Field = step2Scan.summary.fields.find((f) => f.selector === "#shared_field");
+		expect(step2Field?.needsManual).toBeUndefined();
+		expect(step2Field?.needsReview).toBe(false);
+		expect(getAttentionSummary(step2Scan.summary.fields).attentionCount).toBe(0);
+	});
+
+	test("URL-changing SPA step transition during active stepContinuation clears prior step metadata", async () => {
+		const env = setupDomGlobals(
+			`
+			<div id="wizard">
+				<h2>Step 1</h2>
+				<form>
+					<label for="shared_field">Email *</label>
+					<input id="shared_field" name="email" type="email" required />
+				</form>
+			</div>
+		`,
+			"https://jobs.ashbyhq.com/acme/step-1",
+		);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const step1Input = env.doc.getElementById("shared_field") as HTMLInputElement;
+		step1Input.addEventListener("blur", () => {
+			if (step1Input.value === "ada@example.com") {
+				step1Input.value = "reverted@placeholder.org";
+			}
+		});
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// Step 1 fill activates stepContinuation and records needsManual on #shared_field
+		const step1Fill = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 34,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(
+			getAttentionSummary(step1Fill.summary?.fields ?? []).manualFailureFields.map(
+				(f) => f.selector,
+			),
+		).toEqual(["#shared_field"]);
+
+		// Update DOM to Step 2 reusing the exact same selector #shared_field (without waiting for mutationWatcher)
+		const wizard = env.doc.getElementById("wizard") as HTMLElement;
+		wizard.innerHTML = `
+			<h2>Step 1</h2>
+			<form>
+				<label for="shared_field">Email *</label>
+				<input id="shared_field" name="email" type="email" value="step2@example.com" required />
+			</form>
+		`;
+
+		// ROUTE_CHANGED fires with new base URL while stepContinuation is active -> returns reset: false but clears fieldMetadataByKey
+		const routeRes = await dispatchMessage<{ ok: boolean; reset: boolean }>({
+			type: "ROUTE_CHANGED",
+			tabId: 34,
+			url: "https://jobs.ashbyhq.com/acme/step-2",
+		});
+		expect(routeRes).toEqual({ ok: true, reset: false });
+
+		const step2Scan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 34,
+			frameId: 0,
+		});
+		const step2Field = step2Scan.summary.fields.find((f) => f.selector === "#shared_field");
+		expect(step2Field?.needsManual).toBeUndefined();
+		expect(step2Field?.needsReview).toBe(false);
+		expect(getAttentionSummary(step2Scan.summary.fields).attentionCount).toBe(0);
+	});
+
+	test("enrichScanSummary prunes unmounted keys so remounted controls do not inherit stale metadata", async () => {
+		const env = setupDomGlobals(`
+			<form id="f">
+				<label for="first_name">First Name</label>
+				<input id="first_name" name="first_name" type="text" />
+				<div id="dynamic_wrap">
+					<label for="email">Email *</label>
+					<input id="email" name="email" type="email" required />
+				</div>
+			</form>
+		`);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const emailEl = env.doc.getElementById("email") as HTMLInputElement;
+		emailEl.addEventListener("blur", () => {
+			if (emailEl.value === "ada@example.com") {
+				emailEl.value = "reverted@placeholder.org";
+			}
+		});
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const run1 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 35,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(
+			getAttentionSummary(run1.summary?.fields ?? []).manualFailureFields.map((f) => f.id),
+		).toEqual(["email"]);
+
+		// Unmount #email and run SCAN_FRAME -> enrichScanSummary prunes #email from fieldMetadataByKey
+		const wrap = env.doc.getElementById("dynamic_wrap") as HTMLElement;
+		wrap.innerHTML = "";
+		const midScan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 35,
+			frameId: 0,
+		});
+		expect(midScan.summary.fields.find((f) => f.id === "email")).toBeUndefined();
+
+		// Remount a fresh #email control with a value -> must not inherit stale value_mismatch metadata
+		wrap.innerHTML = `
+			<label for="email">Email *</label>
+			<input id="email" name="email" type="email" value="fresh@example.com" required />
+		`;
+		const finalScan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 35,
+			frameId: 0,
+		});
+		const remountedEmail = finalScan.summary.fields.find((f) => f.id === "email");
+		expect(remountedEmail?.needsManual).toBeUndefined();
+		expect(getAttentionSummary(finalScan.summary.fields).attentionCount).toBe(0);
 	});
 });

@@ -2973,4 +2973,104 @@ describe("TabQueueView plain copy, error sanitization, scoped busy states, and u
 			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
 		}
 	});
+
+	it("caches openingTabIds to skip chrome.storage.local reads while idle and invalidates on chrome.storage.onChanged", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const storageListeners: Array<(changes: Record<string, unknown>, areaName: string) => void> =
+			[];
+		let backendGetCalls = 0;
+
+		try {
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: {
+					onChanged: {
+						addListener: (
+							listener: (changes: Record<string, unknown>, areaName: string) => void,
+						) => {
+							storageListeners.push(listener);
+						},
+					},
+				},
+			};
+
+			const baseBackend = createMemoryStorageBackend();
+			const instrumentedBackend: StorageBackend = {
+				get: async (keys) => {
+					backendGetCalls += 1;
+					return baseBackend.get(keys);
+				},
+				set: (items) => baseBackend.set(items),
+				remove: (keys) => baseBackend.remove(keys),
+				clear: () => baseBackend.clear(),
+			};
+
+			const store = createLocalStore(instrumentedBackend);
+			const mock = createMockChromeApi();
+			const engine = createTabQueueEngine({
+				store,
+				chromeApi: mock.chromeApi,
+				now: () => 1_700_000_000_000,
+				random: () => 0.5,
+			});
+
+			const scannedTabs: number[] = [];
+			const orchestrator = createBackgroundQueueOrchestrator({
+				engine,
+				alarms: mock.chromeApi.alarms,
+				scanTab: async (tabId) => {
+					scannedTabs.push(tabId);
+					return {
+						...makeScanResult({
+							url: "https://boards.greenhouse.io/acme/jobs/101",
+							jobKey: "greenhouse:acme/101",
+							fieldCount: 1,
+						}),
+						tabId,
+					};
+				},
+				forwardFillFrame: async () => ({ ok: true }),
+				scanRetryDelaysMs: [],
+			});
+
+			// Cold handleTabUpdated reads storage once to populate empty openingTabIds cache
+			await orchestrator.handleTabUpdated(901, { status: "complete" });
+			expect(backendGetCalls).toBe(1);
+
+			// Subsequent non-job tab completions while idle read storage 0 times
+			backendGetCalls = 0;
+			await orchestrator.handleTabUpdated(902, { status: "complete" });
+			await orchestrator.handleTabUpdated(903, { status: "complete" });
+			await orchestrator.handleTabUpdated(904, { status: "complete" });
+			expect(backendGetCalls).toBe(0);
+			expect(scannedTabs).toHaveLength(0);
+
+			// External queueState mutation signaled via chrome.storage.onChanged invalidates cache
+			expect(storageListeners.length).toBeGreaterThan(0);
+			for (const listener of storageListeners) {
+				listener({ [STORAGE_KEYS.queueState]: { newValue: {} } }, "local");
+			}
+			await orchestrator.handleTabUpdated(905, { status: "complete" });
+			expect(backendGetCalls).toBe(1);
+
+			// Once re-cached as idle, subsequent calls again perform 0 storage reads
+			backendGetCalls = 0;
+			await orchestrator.handleTabUpdated(906, { status: "complete" });
+			expect(backendGetCalls).toBe(0);
+
+			// Starting a queue updates openingTabIds so the opening tab scans while unrelated tabs still short-circuit
+			await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/101"]);
+			const started = await orchestrator.startQueue();
+			const openingTabId = started.items[0]?.tabId ?? -1;
+
+			backendGetCalls = 0;
+			await orchestrator.handleTabUpdated(999, { status: "complete" });
+			expect(backendGetCalls).toBe(0);
+			expect(scannedTabs).toHaveLength(0);
+
+			await orchestrator.handleTabUpdated(openingTabId, { status: "complete" });
+			expect(scannedTabs).toEqual([openingTabId]);
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
 });

@@ -256,6 +256,39 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				waitUntil: "domcontentloaded",
 			});
 
+			// 0. Verify GET_RESUME_FILE returns seeded resume & cover letter PDFs from pipoapply-vault
+			{
+				const resumeResponse = await extPage.evaluate(async () => {
+					return chrome.runtime.sendMessage({
+						type: "GET_RESUME_FILE",
+						kind: "resume",
+					}) as Promise<{
+						found: boolean;
+						fileName: string;
+						base64Chunks: string[];
+					}>;
+				});
+				expect(resumeResponse.found).toBe(true);
+				expect(resumeResponse.fileName).toBe("pipo_e2e_resume.pdf");
+				expect(resumeResponse.base64Chunks.length).toBeGreaterThan(0);
+				expect(resumeResponse.base64Chunks[0]?.length ?? 0).toBeGreaterThan(0);
+
+				const coverLetterResponse = await extPage.evaluate(async () => {
+					return chrome.runtime.sendMessage({
+						type: "GET_RESUME_FILE",
+						kind: "cover_letter",
+					}) as Promise<{
+						found: boolean;
+						fileName: string;
+						base64Chunks: string[];
+					}>;
+				});
+				expect(coverLetterResponse.found).toBe(true);
+				expect(coverLetterResponse.fileName).toBe("pipo_e2e_cover_letter.pdf");
+				expect(coverLetterResponse.base64Chunks.length).toBeGreaterThan(0);
+				expect(coverLetterResponse.base64Chunks[0]?.length ?? 0).toBeGreaterThan(0);
+			}
+
 			// 1. Greenhouse fixture
 			{
 				const page = await context.newPage();
@@ -279,6 +312,12 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#react-select-country-input")).toHaveValue(
 					seeded.personal.country,
 				);
+				expect(
+					await page
+						.locator("#resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				expect(result.missingRequired).toBe(0);
 
 				await captureE2eEvidence(page, "tier1-greenhouse-fixture", {
 					suite: "tier1-greenhouse-fixture",
@@ -316,6 +355,12 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#lever-salary")).toHaveValue(
 					seeded.applicationDefaults.salaryExpectation,
 				);
+				expect(
+					await page
+						.locator("#resume-upload")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				expect(result.missingRequired).toBe(0);
 
 				await captureE2eEvidence(page, "tier1-lever-fixture", {
 					suite: "tier1-lever-fixture",
@@ -358,6 +403,12 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(
 					page.locator('#ashby-remote-listbox [role="option"][aria-selected="true"]'),
 				).toHaveText(seeded.applicationDefaults.remotePreference);
+				expect(
+					await page
+						.locator("#_systemfield_resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				expect(result.missingRequired).toBe(0);
 
 				await captureE2eEvidence(page, "tier1-ashby-fixture", {
 					suite: "tier1-ashby-fixture",
@@ -452,6 +503,17 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 					(o) => o.selector === "#react-select-location-input",
 				);
 				expect(locationOutcome?.status).toBe("needs_manual");
+				expect(
+					await page
+						.locator("#resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				expect(
+					await page
+						.locator("#cover_letter")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_cover_letter.pdf");
+				expect(result.fill.missingFields.filter((f) => f.kind === "file")).toHaveLength(0);
 
 				await captureE2eEvidence(page, "tier1-mygreenhouse-fixture", {
 					suite: "tier1-mygreenhouse-fixture",
@@ -484,6 +546,11 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#lastname")).toHaveValue(seeded.personal.lastName);
 				await expect(page.locator("#email")).toHaveValue(seeded.personal.email);
 				await expect(page.locator("#phone")).toHaveValue(seeded.personal.phone);
+				expect(
+					await page
+						.locator("#resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
 
 				await captureE2eEvidence(page, "tier1-workable-fixture", {
 					suite: "tier1-workable-fixture",
@@ -557,6 +624,88 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#gender_select")).toHaveValue("man");
 				await expect(page.locator("#veteran_select")).toHaveValue("no");
 				await expect(page.locator("#disability_select")).toHaveValue("decline");
+				expect(await getSubmitAttempts(page)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				await page.close();
+			}
+
+			// 9. Dropzone & upload edge-cases fixture
+			{
+				const page = await context.newPage();
+				const guard = await attachNeverSubmitGuard(page);
+				await page.goto(`${server.baseUrl}/dropzone-uploads.html`, {
+					waitUntil: "domcontentloaded",
+				});
+
+				const result = await scanAndFillTab(context, extensionId, page, { extPage });
+				expect(result.fieldsDetected).toBeGreaterThan(0);
+				expect(result.filledCount).toBeGreaterThan(0);
+				expect(result.gateStatus).toBe("ready");
+				expect(result.missingRequired).toBe(0);
+
+				await expect(page.locator("#first_name")).toHaveValue(seeded.personal.firstName);
+
+				// Hidden dropzone wrapper + snake_case ID
+				expect(
+					await page
+						.locator("#applicant_resume_upload")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+
+				// Dropzone dragenter, dragover, drop events with DataTransfer payload
+				const dropzoneEvents = await page.evaluate(
+					() =>
+						(
+							window as unknown as {
+								__dropzoneEvents?: Array<{ type: string; files: string[] }>;
+							}
+						).__dropzoneEvents ?? [],
+				);
+				expect(dropzoneEvents.map((e) => e.type)).toEqual(["dragenter", "dragover", "drop"]);
+				expect(dropzoneEvents.every((e) => e.files.includes("pipo_e2e_resume.pdf"))).toBe(true);
+
+				// snake_case cover letter in hidden wrapper
+				expect(
+					await page
+						.locator("#applicant_cover_letter_file")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_cover_letter.pdf");
+
+				// Workday file-upload-input-ref cover letter routing
+				expect(
+					await page
+						.locator("#wd_cover_letter")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_cover_letter.pdf");
+
+				// Remount-on-remove replacement
+				expect(
+					await page
+						.locator('#remount_resume_input[data-remounted="true"]')
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+
+				// Disabled fieldset and inactive step stayed excluded
+				expect(
+					await page
+						.locator("#disabled_fieldset_resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.length ?? 0),
+				).toBe(0);
+				expect(
+					await page
+						.locator("#inactive_step_resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.length ?? 0),
+				).toBe(0);
+
+				await captureE2eEvidence(page, "tier1-dropzone-uploads", {
+					suite: "tier1-dropzone-uploads",
+					fieldsDetected: result.fieldsDetected,
+					filledCount: result.filledCount,
+					missingRequired: result.missingRequired,
+					fillRate: result.fillRate,
+					gateStatus: result.gateStatus,
+					blockedSubmits: guard.blockedRequests.length,
+				});
 
 				expect(await getSubmitAttempts(page)).toHaveLength(0);
 				expect(guard.blockedRequests).toHaveLength(0);
