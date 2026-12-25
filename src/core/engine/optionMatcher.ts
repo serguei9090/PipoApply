@@ -21,12 +21,14 @@ export interface OptionCandidate<T> {
 
 export interface ScoreOptionMatchOptions {
 	isLocationContext?: boolean;
+	isMonthContext?: boolean;
 }
 
 export interface SelectBestOptionMatchOptions {
 	minConfidence?: number;
 	preferFirstMatch?: boolean;
 	isLocationContext?: boolean;
+	isMonthContext?: boolean;
 }
 
 export interface OptionMatchResult<T> {
@@ -170,6 +172,98 @@ function hasEeoSynonymMatch(normTarget: string, normCand: string): boolean {
 		if (bToA) return true;
 	}
 	return false;
+}
+
+const MONTH_ALIASES_BY_NUMBER: Readonly<Record<number, readonly string[]>> = {
+	1: ["01", "1", "jan", "january"],
+	2: ["02", "2", "feb", "february"],
+	3: ["03", "3", "mar", "march"],
+	4: ["04", "4", "apr", "april"],
+	5: ["05", "5", "may"],
+	6: ["06", "6", "jun", "june"],
+	7: ["07", "7", "jul", "july"],
+	8: ["08", "8", "aug", "august"],
+	9: ["09", "9", "sep", "sept", "september"],
+	10: ["10", "oct", "october"],
+	11: ["11", "nov", "november"],
+	12: ["12", "dec", "december"],
+};
+
+const MONTH_NAME_TO_NUMBER: Readonly<Record<string, number>> = {
+	jan: 1,
+	january: 1,
+	feb: 2,
+	february: 2,
+	mar: 3,
+	march: 3,
+	apr: 4,
+	april: 4,
+	may: 5,
+	jun: 6,
+	june: 6,
+	jul: 7,
+	july: 7,
+	aug: 8,
+	august: 8,
+	sep: 9,
+	sept: 9,
+	september: 9,
+	oct: 10,
+	october: 10,
+	nov: 11,
+	november: 11,
+	dec: 12,
+	december: 12,
+};
+
+export function resolveMonthNumber(value: string): number | null {
+	const cleaned = value.trim().toLowerCase().replace(/\.$/, "");
+	if (!cleaned) return null;
+	if (/^(?:0?[1-9]|1[0-2])$/.test(cleaned)) {
+		return Number.parseInt(cleaned, 10);
+	}
+	return MONTH_NAME_TO_NUMBER[cleaned] ?? null;
+}
+
+export function getMonthAliases(value: string): readonly string[] {
+	const monthNum = resolveMonthNumber(value);
+	if (monthNum === null) return [];
+	return MONTH_ALIASES_BY_NUMBER[monthNum] ?? [];
+}
+
+function resolveNamedMonthNumber(value: string): number | null {
+	const cleaned = value.trim().toLowerCase().replace(/\.$/, "");
+	if (!cleaned) return null;
+	const direct = MONTH_NAME_TO_NUMBER[cleaned];
+	if (direct !== undefined) return direct;
+	const tokens = normalizeLabel(cleaned).split(/\s+/).filter(Boolean);
+	let matched: number | null = null;
+	for (const token of tokens) {
+		const tokenMonth = MONTH_NAME_TO_NUMBER[token];
+		if (tokenMonth !== undefined) {
+			if (matched !== null && matched !== tokenMonth) return null;
+			matched = tokenMonth;
+		}
+	}
+	return matched;
+}
+
+export function hasNamedMonthOptionSet<T>(candidates: readonly OptionCandidate<T>[]): boolean {
+	const distinctMonths = new Set<number>();
+	let nonEmptyCount = 0;
+	let namedMonthCount = 0;
+	for (const candidate of candidates) {
+		const rawLabel = candidate.label.trim();
+		if (!rawLabel) continue;
+		nonEmptyCount += 1;
+		const month = resolveNamedMonthNumber(rawLabel);
+		if (month !== null) {
+			namedMonthCount += 1;
+			distinctMonths.add(month);
+		}
+	}
+	if (distinctMonths.size >= 6) return true;
+	return distinctMonths.size >= 2 && nonEmptyCount > 0 && namedMonthCount * 2 >= nonEmptyCount;
 }
 
 const DECLINE_PHRASE_PATTERNS: readonly RegExp[] = [
@@ -363,6 +457,7 @@ export function scoreOptionMatchDetailed(
 	}
 
 	const isLocationContext = options?.isLocationContext === true;
+	const isMonthContext = options?.isMonthContext === true;
 	const targetTokens = expandLocationTokens(target, normTarget, isLocationContext);
 	const candTokens = expandLocationTokens(candidate, normCand, isLocationContext);
 	let overlap = 0;
@@ -382,6 +477,55 @@ export function scoreOptionMatchDetailed(
 			candidatePolarity,
 			polarityConflict: false,
 		};
+	}
+
+	if (isMonthContext) {
+		const targetMonth = resolveMonthNumber(normTarget);
+		if (targetMonth !== null) {
+			const candMonth = resolveMonthNumber(normCand);
+			if (candMonth !== null) {
+				if (candMonth === targetMonth) {
+					return {
+						score: 0.95,
+						jaccard: 0.95,
+						tokenLengthDiff: 0,
+						targetPolarity,
+						candidatePolarity,
+						polarityConflict: false,
+					};
+				}
+				return {
+					score: 0,
+					jaccard: 0,
+					tokenLengthDiff,
+					targetPolarity,
+					candidatePolarity,
+					polarityConflict: false,
+				};
+			}
+
+			let hasMatchingMonthToken = false;
+			let hasConflictingMonthToken = false;
+			for (const token of candTokens) {
+				const tokenMonth = resolveMonthNumber(token);
+				if (tokenMonth === null) continue;
+				if (tokenMonth === targetMonth) {
+					hasMatchingMonthToken = true;
+				} else {
+					hasConflictingMonthToken = true;
+				}
+			}
+			if (hasMatchingMonthToken && !hasConflictingMonthToken) {
+				return {
+					score: 0.9,
+					jaccard: Math.max(jaccard, 1 / Math.max(1, candTokens.size)),
+					tokenLengthDiff,
+					targetPolarity,
+					candidatePolarity,
+					polarityConflict: false,
+				};
+			}
+		}
 	}
 
 	if (startsWithWholeWord(normCand, normTarget) || startsWithWholeWord(normTarget, normCand)) {
@@ -479,6 +623,11 @@ export function selectBestOptionMatch<T>(
 	const minConfidence = options?.minConfidence ?? DEFAULT_OPTION_MATCH_THRESHOLD;
 	const preferFirstMatch = options?.preferFirstMatch === true;
 	const isLocationContext = options?.isLocationContext === true;
+	const isMonthContext =
+		options?.isMonthContext !== undefined
+			? options.isMonthContext
+			: hasNamedMonthOptionSet(candidates);
+	const targetMonth = isMonthContext ? resolveMonthNumber(normTarget) : null;
 	const targetPolarity = classifyOptionPolarity(targetValue);
 
 	interface EvaluatedCandidate {
@@ -507,7 +656,10 @@ export function selectBestOptionMatch<T>(
 		let bestTokenLengthDiff = Number.POSITIVE_INFINITY;
 
 		if (rawLabel) {
-			const labelDetail = scoreOptionMatchDetailed(targetValue, rawLabel, { isLocationContext });
+			const labelDetail = scoreOptionMatchDetailed(targetValue, rawLabel, {
+				isLocationContext,
+				isMonthContext,
+			});
 			bestScore = labelDetail.score;
 			bestJaccard = labelDetail.jaccard;
 			bestTokenLengthDiff = labelDetail.tokenLengthDiff;
@@ -518,6 +670,16 @@ export function selectBestOptionMatch<T>(
 			if (normVal && normVal === normTarget) {
 				bestScore = 1.0;
 				bestJaccard = 1;
+				bestTokenLengthDiff = 0;
+			} else if (
+				isMonthContext &&
+				targetMonth !== null &&
+				normVal &&
+				resolveMonthNumber(normVal) === targetMonth &&
+				bestScore < 0.95
+			) {
+				bestScore = 0.95;
+				bestJaccard = 0.95;
 				bestTokenLengthDiff = 0;
 			}
 		}

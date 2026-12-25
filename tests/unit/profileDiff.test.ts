@@ -187,4 +187,59 @@ describe("profileDiff", () => {
 		expect(current.personal.githubUrl).toBe("");
 		expect(current.experience[0]?.company).toBe("Acme Corp");
 	});
+
+	test("computeProfileDiff returns full experience and education preview arrays without 3-item truncation", () => {
+		const current = CandidateProfileSchema.parse({
+			experience: Array.from({ length: 5 }, (_, idx) => ({
+				id: `cur-exp-${idx + 1}`,
+				company: `Current Co ${idx + 1}`,
+				title: `Role ${idx + 1}`,
+				startDate: `${2018 + idx}`,
+				endDate: `${2019 + idx}`,
+			})),
+			education: Array.from({ length: 4 }, (_, idx) => ({
+				id: `cur-edu-${idx + 1}`,
+				school: `Current School ${idx + 1}`,
+				degree: "BS",
+				fieldOfStudy: `Major ${idx + 1}`,
+			})),
+		});
+
+		const diff = computeProfileDiff(current, {
+			experience: Array.from({ length: 6 }, (_, idx) => ({
+				id: `inc-exp-${idx + 1}`,
+				company: `Incoming Co ${idx + 1}`,
+				title: `New Role ${idx + 1}`,
+				location: "Remote",
+				startDate: `${2019 + idx}`,
+				endDate: `${2020 + idx}`,
+				current: idx === 5,
+				summary: "",
+				bullets: [],
+			})),
+			education: Array.from({ length: 5 }, (_, idx) => ({
+				id: `inc-edu-${idx + 1}`,
+				school: `Incoming School ${idx + 1}`,
+				degree: "MS",
+				fieldOfStudy: `Field ${idx + 1}`,
+				startDate: "",
+				endDate: `${2020 + idx}`,
+				gpa: "",
+			})),
+		});
+
+		expect(diff.experienceDiff.currentCount).toBe(5);
+		expect(diff.experienceDiff.incomingCount).toBe(6);
+		expect(diff.experienceDiff.currentPreview).toHaveLength(5);
+		expect(diff.experienceDiff.incomingPreview).toHaveLength(6);
+		expect(diff.experienceDiff.currentPreview[4]).toContain("Role 5 @ Current Co 5");
+		expect(diff.experienceDiff.incomingPreview[5]).toContain("New Role 6 @ Incoming Co 6");
+
+		expect(diff.educationDiff.currentCount).toBe(4);
+		expect(diff.educationDiff.incomingCount).toBe(5);
+		expect(diff.educationDiff.currentPreview).toHaveLength(4);
+		expect(diff.educationDiff.incomingPreview).toHaveLength(5);
+		expect(diff.educationDiff.currentPreview[3]).toContain("Current School 4");
+		expect(diff.educationDiff.incomingPreview[4]).toContain("Incoming School 5");
+	});
 });
