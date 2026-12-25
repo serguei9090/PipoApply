@@ -360,6 +360,41 @@ describe("tabQueueEngine", () => {
 		expect(mock.alarmsCreated).toHaveLength(alarmCountBeforeFilling + 1);
 		expect(mock.alarmsCreated.at(-1)?.name).toBe(QUEUE_ALARM_NAME);
 	});
+
+	it("generates UUIDs by default and supports custom idGenerator injection in addUrls", async () => {
+		const uuidV4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+		const defaultStore = createLocalStore(createMemoryStorageBackend());
+		const defaultMock = createMockChromeApi();
+		const defaultEngine = createTabQueueEngine({
+			store: defaultStore,
+			chromeApi: defaultMock.chromeApi,
+		});
+
+		const defaultState = await defaultEngine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1001",
+			"https://jobs.lever.co/beta/1002",
+		]);
+		expect(defaultState.items).toHaveLength(2);
+		expect(defaultState.items[0]?.id).toMatch(uuidV4Pattern);
+		expect(defaultState.items[1]?.id).toMatch(uuidV4Pattern);
+		expect(defaultState.items[0]?.id).not.toBe(defaultState.items[1]?.id);
+
+		const customStore = createLocalStore(createMemoryStorageBackend());
+		const customMock = createMockChromeApi();
+		let sequence = 0;
+		const customEngine = createTabQueueEngine({
+			store: customStore,
+			chromeApi: customMock.chromeApi,
+			idGenerator: () => `custom-item-${++sequence}`,
+		});
+
+		const customState = await customEngine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/2001",
+			"https://jobs.lever.co/beta/2002",
+		]);
+		expect(customState.items.map((item) => item.id)).toEqual(["custom-item-1", "custom-item-2"]);
+	});
 });
 
 function makeScanResult(overrides: Partial<ScanResultMessage["summary"]> = {}): ScanResultMessage {
