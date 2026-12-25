@@ -183,12 +183,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 	const chromeApi = deps.chromeApi ?? getDefaultChromeApi();
 	const now = deps.now ?? (() => Date.now());
 	const random = deps.random ?? Math.random;
-	const idGenerator =
-		deps.idGenerator ??
-		(() =>
-			typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-				? crypto.randomUUID()
-				: `q-${now()}-${Math.floor(random() * 1_000_000)}`);
+	const idGenerator = deps.idGenerator ?? (() => crypto.randomUUID());
 
 	let mutationChain: Promise<void> = Promise.resolve();
 

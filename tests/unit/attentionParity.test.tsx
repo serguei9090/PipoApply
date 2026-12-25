@@ -154,6 +154,7 @@ describe("confidence propagation and uncertain fill flagging", () => {
 		const url = "https://boards.greenhouse.io/acmegames/jobs/1234567";
 		const { document } = loadFixture("greenhouse.html", url);
 		const profile = makeProfile();
+		profile.workAuthorization.authorizedInUS = null;
 
 		const dictionary: DictionaryEntry[] = [
 			{

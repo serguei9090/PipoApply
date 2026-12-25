@@ -56,17 +56,24 @@ export function AddJobModal({
 	onCreateJob,
 }: AddJobModalProps) {
 	const companyInputRef = useRef<HTMLInputElement>(null);
+	const roleInputRef = useRef<HTMLInputElement>(null);
+	const urlInputRef = useRef<HTMLInputElement>(null);
+	const submittingRef = useRef(false);
 	const [addForm, setAddForm] = useState<AddJobFormState>(INITIAL_ADD_JOB_FORM);
 	const [addErrors, setAddErrors] = useState<{ company?: string; role?: string; url?: string }>({});
+	const [submitting, setSubmitting] = useState(false);
 
 	useEffect(() => {
 		if (open) {
 			setAddForm(INITIAL_ADD_JOB_FORM);
 			setAddErrors({});
+			setSubmitting(false);
+			submittingRef.current = false;
 		}
 	}, [open]);
 
 	const handleSubmit = async () => {
+		if (submittingRef.current) return;
 		const company = addForm.company.trim();
 		const role = addForm.role.trim();
 		const rawUrl = addForm.url.trim();
@@ -82,6 +89,13 @@ export function AddJobModal({
 		}
 		if (nextErrors.company || nextErrors.role || nextErrors.url) {
 			setAddErrors(nextErrors);
+			if (nextErrors.company) {
+				companyInputRef.current?.focus();
+			} else if (nextErrors.role) {
+				roleInputRef.current?.focus();
+			} else if (nextErrors.url) {
+				urlInputRef.current?.focus();
+			}
 			return;
 		}
 
@@ -111,11 +125,20 @@ export function AddJobModal({
 			matchScore: null,
 		};
 
-		const created = await onCreateJob(newEntry);
-		if (created) {
-			setAddForm(INITIAL_ADD_JOB_FORM);
-			setAddErrors({});
-			onClose();
+		submittingRef.current = true;
+		setSubmitting(true);
+		try {
+			const created = await onCreateJob(newEntry);
+			if (created) {
+				setAddForm(INITIAL_ADD_JOB_FORM);
+				setAddErrors({});
+				onClose();
+			}
+		} catch {
+			// Caller handles error reporting; keep modal open and form values intact for retry.
+		} finally {
+			submittingRef.current = false;
+			setSubmitting(false);
 		}
 	};
 
@@ -124,20 +147,29 @@ export function AddJobModal({
 			open={open}
 			title="Add Job"
 			onClose={onClose}
+			dismissDisabled={submitting}
 			initialFocusRef={companyInputRef}
 			footer={
 				<>
-					<Button variant="secondary" size="sm" onClick={onClose}>
+					<Button variant="secondary" size="sm" disabled={submitting} onClick={onClose}>
 						Cancel
 					</Button>
-					<Button type="submit" form="add-job-form" variant="primary" size="sm">
-						Save Job
+					<Button
+						type="submit"
+						form="add-job-form"
+						variant="primary"
+						size="sm"
+						disabled={submitting}
+						aria-busy={submitting || undefined}
+					>
+						{submitting ? "Saving..." : "Save Job"}
 					</Button>
 				</>
 			}
 		>
 			<form
 				id="add-job-form"
+				noValidate
 				className="space-y-3"
 				onSubmit={(e) => {
 					e.preventDefault();
@@ -147,6 +179,7 @@ export function AddJobModal({
 				<Input
 					ref={companyInputRef}
 					label="Company"
+					required
 					placeholder="e.g. Stripe"
 					value={addForm.company}
 					error={addErrors.company}
@@ -158,7 +191,9 @@ export function AddJobModal({
 					}}
 				/>
 				<Input
+					ref={roleInputRef}
 					label="Role"
+					required
 					placeholder="e.g. Senior Frontend Engineer"
 					value={addForm.role}
 					error={addErrors.role}
@@ -170,6 +205,7 @@ export function AddJobModal({
 					}}
 				/>
 				<Input
+					ref={urlInputRef}
 					label="Job URL"
 					placeholder="https://boards.greenhouse.io/..."
 					value={addForm.url}

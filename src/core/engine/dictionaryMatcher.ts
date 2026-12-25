@@ -143,6 +143,14 @@ const TYPE_COMPATIBILITY: Record<DictionaryFieldType, ReadonlyArray<FieldKind>> 
 	number: ["number", "text"],
 };
 
+const TIER3_DISALLOWED_TEXT_TARGET_KINDS: ReadonlySet<FieldKind> = new Set([
+	"email",
+	"tel",
+	"url",
+	"number",
+	"date",
+]);
+
 function isBooleanCompatibleCheckboxEntry(
 	entryType: DictionaryFieldType,
 	answerValue?: string,
@@ -281,6 +289,9 @@ export function matchDictionaryEntryWithIndex(
 	let bestMatch: DictionaryMatchResult | null = null;
 
 	for (const indexed of bucket.entries) {
+		if (indexed.entry.fieldType === "text" && TIER3_DISALLOWED_TEXT_TARGET_KINDS.has(field.kind)) {
+			continue;
+		}
 		const { labelTokens: entryLabelTokens, tokens: entryTokens } = getIndexedEntryTokens(indexed);
 		if (entryTokens.size === 0) continue;
 
@@ -296,7 +307,8 @@ export function matchDictionaryEntryWithIndex(
 		}
 		if (overlap === 0) continue;
 
-		// Entity mismatch guard: reject when both field label and entry contain unmatched distinguishing tokens
+		// Entity mismatch guard: reject cross-entity mismatches and short strict-subset entries
+		// when the longer field label carries unmatched distinguishing tokens (or any qualifier on a 1-token entry).
 		const comparisonEntryTokens = entryLabelTokens.size > 0 ? entryLabelTokens : entryTokens;
 		let hasUnmatchedFieldEntity = false;
 		for (const tok of fieldTokens) {
@@ -305,17 +317,24 @@ export function matchDictionaryEntryWithIndex(
 				break;
 			}
 		}
-		if (hasUnmatchedFieldEntity) {
-			let hasUnmatchedEntryEntity = false;
-			for (const tok of comparisonEntryTokens) {
-				if (!fieldTokens.has(tok) && !NON_DISTINGUISHING_TOKENS.has(tok)) {
+		let hasUnmatchedEntryToken = false;
+		let hasUnmatchedEntryEntity = false;
+		for (const tok of comparisonEntryTokens) {
+			if (!fieldTokens.has(tok)) {
+				hasUnmatchedEntryToken = true;
+				if (!NON_DISTINGUISHING_TOKENS.has(tok)) {
 					hasUnmatchedEntryEntity = true;
 					break;
 				}
 			}
-			if (hasUnmatchedEntryEntity) {
-				continue;
-			}
+		}
+		const isEntryStrictSubsetOfField =
+			!hasUnmatchedEntryToken && comparisonEntryTokens.size < fieldTokens.size;
+		if (
+			(hasUnmatchedFieldEntity && (hasUnmatchedEntryEntity || isEntryStrictSubsetOfField)) ||
+			(isEntryStrictSubsetOfField && comparisonEntryTokens.size === 1)
+		) {
+			continue;
 		}
 
 		const minSize = Math.min(fieldTokens.size, entryTokens.size);

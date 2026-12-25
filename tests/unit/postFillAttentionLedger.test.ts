@@ -1218,9 +1218,9 @@ describe("post-fill audit & cross-surface attention parity", () => {
 		const now = new Date().toISOString();
 		const nativeEntry = DictionaryEntrySchema.parse({
 			id: "cb-native-entry",
-			questionLabel: "Promotional marketing updates",
-			normalizedLabel: "promotional marketing updates",
-			keywords: ["promotional", "marketing", "updates"],
+			questionLabel: "Receive promotional marketing updates from our company",
+			normalizedLabel: "receive promotional marketing updates from our company",
+			keywords: ["receive", "promotional", "marketing", "updates"],
 			answerValue: "No",
 			fieldType: "checkbox",
 			createdAt: now,
@@ -1228,9 +1228,9 @@ describe("post-fill audit & cross-surface attention parity", () => {
 		});
 		const ariaEntry = DictionaryEntrySchema.parse({
 			id: "cb-aria-entry",
-			questionLabel: "Newsletter alerts",
-			normalizedLabel: "newsletter alerts",
-			keywords: ["newsletter", "alerts"],
+			questionLabel: "Subscribe to our newsletter alerts",
+			normalizedLabel: "subscribe to our newsletter alerts",
+			keywords: ["subscribe", "newsletter", "alerts"],
 			answerValue: "No",
 			fieldType: "checkbox",
 			createdAt: now,

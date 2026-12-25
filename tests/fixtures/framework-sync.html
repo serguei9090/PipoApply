@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<title>Senior Data Analyst - Framework Sync Fixture</title>
+	<style>
+		body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 16px; color: #1f2937; }
+		section { border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; margin-bottom: 16px; background: #fff; }
+		h1 { font-size: 20px; margin-bottom: 12px; }
+		h2 { font-size: 15px; margin: 0 0 12px; color: #111827; }
+		.field { margin-bottom: 12px; }
+		label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+		input[type="text"], input[type="email"], input[type="url"], input[type="tel"], input[type="search"], select, button[role="combobox"] {
+			width: 100%; max-width: 380px; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; background: #fff; text-align: left;
+		}
+		.error { color: #b91c1c; font-size: 12px; margin-top: 4px; display: block; }
+		.error[hidden] { display: none; }
+		[role="listbox"] { border: 1px solid #9ca3af; border-radius: 6px; margin-top: 4px; max-width: 380px; background: #fff; padding: 4px 0; }
+		[role="option"] { padding: 6px 10px; cursor: pointer; }
+		[role="option"][aria-disabled="true"] { color: #9ca3af; cursor: default; }
+		[role="option"][aria-selected="true"] { background: #eff6ff; font-weight: 600; }
+		.portal-popover { position: fixed; top: 120px; right: 24px; width: 320px; padding: 10px; background: #fff; border: 1px solid #6b7280; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.12); z-index: 100; }
+	</style>
+</head>
+<body>
+	<h1>Senior Data Analyst — Framework Sync Application</h1>
+	<form id="framework-sync-form">
+		<section id="react-section">
+			<h2>React Controlled Inputs (_valueTracker + Blur Validation)</h2>
+			<div class="field">
+				<label for="react-first-name">First Name *</label>
+				<input id="react-first-name" name="first_name" type="text" required />
+				<span id="react-first-name-err" class="error">First Name is required</span>
+			</div>
+			<div class="field">
+				<label for="react-last-name">Last Name *</label>
+				<input id="react-last-name" name="last_name" type="text" required />
+				<span id="react-last-name-err" class="error">Last Name is required</span>
+			</div>
+			<div class="field">
+				<label for="react-work-auth">Are you legally authorized to work in the United States? *</label>
+				<select id="react-work-auth" name="work_auth" required>
+					<option value="">Select...</option>
+					<option value="Yes">Yes</option>
+					<option value="No">No</option>
+				</select>
+				<span id="react-work-auth-err" class="error">Work authorization is required</span>
+			</div>
+			<div class="field">
+				<label><input id="react-authorized-cb" name="authorized_in_us" type="checkbox" /> Legally authorized to work in the US</label>
+			</div>
+			<fieldset class="field">
+				<legend>Will you now or in the future require sponsorship?</legend>
+				<label><input type="radio" name="react_sponsorship" value="Yes" /> Yes</label>
+				<label><input type="radio" name="react_sponsorship" value="No" /> No</label>
+			</fieldset>
+		</section>
+
+		<section id="vue-section">
+			<h2>Vue Controlled Inputs (v-model + Blur Validation)</h2>
+			<div class="field">
+				<label for="vue-email">Email Address *</label>
+				<input id="vue-email" name="email" type="email" required />
+				<span id="vue-email-err" class="error">Email is required</span>
+			</div>
+			<div class="field">
+				<label for="vue-linkedin">LinkedIn Profile</label>
+				<input id="vue-linkedin" name="linkedin" type="url" />
+			</div>
+		</section>
+
+		<section id="shadow-section">
+			<h2>Open Shadow DOM Controls</h2>
+			<shadow-contact-card id="shadow-contact-host"></shadow-contact-card>
+		</section>
+
+		<section id="combobox-section">
+			<h2>ARIA 1.1 Composite &amp; Portal Async Comboboxes</h2>
+			<div class="field">
+				<label id="composite-country-label" for="composite-country-input">Country *</label>
+				<div
+					id="composite-country"
+					role="combobox"
+					aria-expanded="false"
+					aria-haspopup="listbox"
+					aria-labelledby="composite-country-label"
+					aria-owns="composite-country-lb"
+				>
+					<input
+						id="composite-country-input"
+						type="text"
+						aria-autocomplete="list"
+						aria-controls="composite-country-lb"
+						placeholder="Select country..."
+					/>
+				</div>
+				<div id="composite-country-lb" role="listbox" style="display: none;">
+					<div role="option" data-value="CA">Canada</div>
+					<div role="option" data-value="US">United States of America</div>
+					<div role="option" data-value="UK">United Kingdom</div>
+				</div>
+			</div>
+
+			<div class="field">
+				<label id="portal-state-label" for="portal-state-btn">State *</label>
+				<button
+					id="portal-state-btn"
+					type="button"
+					role="combobox"
+					aria-haspopup="listbox"
+					aria-expanded="false"
+					aria-labelledby="portal-state-label"
+				>
+					Select One
+				</button>
+			</div>
+		</section>
+
+		<button type="submit">Submit Application</button>
+	</form>
+
+	<script>
+		(() => {
+			const state = {
+				reactState: {
+					firstName: "",
+					lastName: "",
+					workAuth: "",
+					authorizedCheckbox: false,
+					requiresSponsorship: "",
+				},
+				vueState: {
+					email: "",
+					linkedin: "",
+				},
+				shadowComposedEvents: [],
+				compositeState: { country: "" },
+				portalState: { state: "" },
+			};
+			window.__frameworkSync = state;
+
+			// Attach React-like _valueTracker + strict state sync + blur revert/validation
+			function attachReactValueControl(el, key, errEl) {
+				let tracked = el.value;
+				el._valueTracker = {
+					getValue: () => tracked,
+					setValue: (v) => { tracked = String(v); },
+				};
+				const handleChange = (evt) => {
+					if (!evt.composed) return;
+					if (tracked === el.value) return;
+					tracked = el.value;
+					state.reactState[key] = el.value;
+					if (errEl) errEl.hidden = Boolean(state.reactState[key]);
+				};
+				el.addEventListener("input", handleChange);
+				el.addEventListener("change", handleChange);
+				el.addEventListener("focusout", (evt) => {
+					if (!evt.composed) return;
+					el.value = state.reactState[key];
+					if (errEl) errEl.hidden = Boolean(state.reactState[key]);
+				});
+			}
+
+			attachReactValueControl(
+				document.getElementById("react-first-name"),
+				"firstName",
+				document.getElementById("react-first-name-err"),
+			);
+			attachReactValueControl(
+				document.getElementById("react-last-name"),
+				"lastName",
+				document.getElementById("react-last-name-err"),
+			);
+			attachReactValueControl(
+				document.getElementById("react-work-auth"),
+				"workAuth",
+				document.getElementById("react-work-auth-err"),
+			);
+
+			// React controlled checkbox with _valueTracker + click handler
+			const authCb = document.getElementById("react-authorized-cb");
+			let authCbTracked = String(authCb.checked);
+			authCb._valueTracker = {
+				getValue: () => authCbTracked,
+				setValue: (v) => { authCbTracked = String(v); },
+			};
+			authCb.addEventListener("click", (evt) => {
+				if (!evt.composed) return;
+				const next = String(authCb.checked);
+				if (authCbTracked === next) return;
+				authCbTracked = next;
+				state.reactState.authorizedCheckbox = authCb.checked;
+			});
+			authCb.addEventListener("focusout", () => {
+				authCb.checked = state.reactState.authorizedCheckbox;
+			});
+
+			// React controlled radio group with _valueTracker + click handler
+			for (const radio of document.querySelectorAll('input[name="react_sponsorship"]')) {
+				let rTracked = String(radio.checked);
+				radio._valueTracker = {
+					getValue: () => rTracked,
+					setValue: (v) => { rTracked = String(v); },
+				};
+				radio.addEventListener("click", (evt) => {
+					if (!evt.composed) return;
+					if (radio.checked) {
+						rTracked = "true";
+						state.reactState.requiresSponsorship = radio.value;
+					}
+				});
+			}
+
+			// Vue-like controlled inputs requiring composed InputEvent / change + focusout validation
+			function attachVueControl(el, key, errEl) {
+				el.addEventListener("input", (evt) => {
+					if (!evt.composed) return;
+					state.vueState[key] = el.value;
+					if (errEl) errEl.hidden = Boolean(state.vueState[key]);
+				});
+				el.addEventListener("focusout", (evt) => {
+					if (!evt.composed) return;
+					el.value = state.vueState[key];
+					if (errEl) errEl.hidden = Boolean(state.vueState[key]);
+				});
+			}
+			attachVueControl(
+				document.getElementById("vue-email"),
+				"email",
+				document.getElementById("vue-email-err"),
+			);
+			attachVueControl(document.getElementById("vue-linkedin"), "linkedin", null);
+
+			// Open Shadow DOM custom element verifying composed events cross shadow boundary
+			const shadowHost = document.getElementById("shadow-contact-host");
+			const shadowRoot = shadowHost.attachShadow({ mode: "open" });
+			shadowRoot.innerHTML = `
+				<div class="field">
+					<label for="shadow-phone">Phone Number *</label>
+					<input id="shadow-phone" name="phone" type="tel" required />
+				</div>
+				<div class="field">
+					<label for="shadow-city">City</label>
+					<input id="shadow-city" name="city" type="text" />
+				</div>
+			`;
+			for (const evtType of ["focusin", "input", "change", "focusout"]) {
+				shadowHost.addEventListener(evtType, (evt) => {
+					if (evt.composed) {
+						state.shadowComposedEvents.push(evt.type);
+					}
+				});
+			}
+
+			// ARIA 1.1 composite combobox
+			const compWrapper = document.getElementById("composite-country");
+			const compInput = document.getElementById("composite-country-input");
+			const compLb = document.getElementById("composite-country-lb");
+			compWrapper.addEventListener("click", () => {
+				compWrapper.setAttribute("aria-expanded", "true");
+				compLb.style.display = "block";
+			});
+			for (const opt of compLb.querySelectorAll('[role="option"]')) {
+				opt.addEventListener("click", () => {
+					const label = opt.textContent.trim();
+					compInput.value = label;
+					state.compositeState.country = label;
+					for (const sib of compLb.querySelectorAll('[role="option"]')) {
+						sib.setAttribute("aria-selected", sib === opt ? "true" : "false");
+					}
+					compWrapper.setAttribute("aria-expanded", "false");
+					compLb.style.display = "none";
+				});
+			}
+
+			// Portal async combobox with portal search input, Loading... row, and keyboard open trigger
+			const portalBtn = document.getElementById("portal-state-btn");
+			const openPortal = () => {
+				if (document.getElementById("state-portal-popover")) return;
+				portalBtn.setAttribute("aria-expanded", "true");
+				const portal = document.createElement("div");
+				portal.id = "state-portal-popover";
+				portal.className = "portal-popover";
+				portal.innerHTML = `
+					<input id="portal-state-search" type="search" placeholder="Search state..." />
+					<div id="portal-state-listbox" role="listbox">
+						<div role="option" aria-disabled="true">Loading...</div>
+					</div>
+				`;
+				document.body.appendChild(portal);
+				portalBtn.setAttribute("aria-controls", "portal-state-listbox");
+
+				const searchInput = document.getElementById("portal-state-search");
+				const listbox = document.getElementById("portal-state-listbox");
+				const allStates = [
+					{ value: "CA", label: "California" },
+					{ value: "MA", label: "Massachusetts" },
+					{ value: "NY", label: "New York" },
+				];
+
+				const renderAsync = (query) => {
+					listbox.innerHTML = '<div role="option" aria-disabled="true">Loading...</div>';
+					setTimeout(() => {
+						const q = query.trim().toLowerCase();
+						const matches = q
+							? allStates.filter(
+									(s) => s.label.toLowerCase().includes(q) || s.value.toLowerCase() === q,
+								)
+							: allStates;
+						listbox.innerHTML = matches
+							.map((s) => `<div role="option" data-value="${s.value}">${s.label}</div>`)
+							.join("");
+						for (const opt of listbox.querySelectorAll('[role="option"]')) {
+							opt.addEventListener("click", () => {
+								const label = opt.textContent.trim();
+								portalBtn.textContent = label;
+								state.portalState.state = label;
+								portalBtn.setAttribute("aria-expanded", "false");
+								portal.remove();
+							});
+						}
+					}, 30);
+				};
+
+				let sTracked = "";
+				searchInput._valueTracker = {
+					getValue: () => sTracked,
+					setValue: (v) => { sTracked = String(v); },
+				};
+				searchInput.addEventListener("input", (evt) => {
+					if (!evt.composed) return;
+					if (sTracked === searchInput.value) return;
+					sTracked = searchInput.value;
+					renderAsync(searchInput.value);
+				});
+				renderAsync("");
+			};
+
+			portalBtn.addEventListener("keydown", (evt) => {
+				if (evt.composed && (evt.key === "ArrowDown" || evt.key === "Enter" || evt.key === " ")) {
+					openPortal();
+				}
+			});
+			portalBtn.addEventListener("click", openPortal);
+		})();
+	</script>
+</body>
+</html>

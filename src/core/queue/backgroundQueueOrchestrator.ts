@@ -21,8 +21,6 @@ import {
 } from "./tabQueueEngine";
 
 export const DEFAULT_SCAN_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000, 4_000] as const;
-export const DEFAULT_MAX_SCAN_RETRIES = DEFAULT_SCAN_RETRY_DELAYS_MS.length;
-export const DEFAULT_SCAN_RETRY_DELAY_MS = DEFAULT_SCAN_RETRY_DELAYS_MS[0];
 const MAX_HANDLED_FILL_RUN_IDS = 100;
 
 export interface BackgroundQueueOrchestratorDeps {
