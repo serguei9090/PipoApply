@@ -12,7 +12,7 @@ import {
 	Trash2,
 	Upload,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 import type { ResumeVariant } from "../../../core/schema";
 
@@ -71,6 +71,7 @@ export function VariantCard({
 	onPreviewCoverLetter,
 	onDownloadCoverLetter,
 }: VariantCardProps) {
+	const renameErrorId = useId();
 	const coverInputRef = useRef<HTMLInputElement>(null);
 	const replaceInputRef = useRef<HTMLInputElement>(null);
 	const renameInputRef = useRef<HTMLInputElement>(null);
@@ -134,6 +135,8 @@ export function VariantCard({
 										ref={renameInputRef}
 										type="text"
 										aria-label="Rename resume"
+										aria-invalid={renameError ? true : undefined}
+										aria-describedby={renameError ? renameErrorId : undefined}
 										value={draftName}
 										onChange={(e) => {
 											setDraftName(e.target.value);
@@ -165,7 +168,7 @@ export function VariantCard({
 									</Button>
 								</div>
 								{renameError ? (
-									<p role="alert" className="text-xs text-[var(--color-danger)]">
+									<p id={renameErrorId} role="alert" className="text-xs text-[var(--color-danger)]">
 										{renameError}
 									</p>
 								) : null}
@@ -173,7 +176,7 @@ export function VariantCard({
 						) : (
 							<div className="flex items-center gap-2 flex-wrap">
 								{canPreview && onPreview ? (
-									<h3 className="text-sm font-semibold text-ink truncate">
+									<h2 className="text-sm font-semibold text-ink truncate">
 										<button
 											type="button"
 											disabled={isReplacing}
@@ -182,9 +185,9 @@ export function VariantCard({
 										>
 											{variant.name}
 										</button>
-									</h3>
+									</h2>
 								) : (
-									<h3 className="text-sm font-semibold text-ink truncate">{variant.name}</h3>
+									<h2 className="text-sm font-semibold text-ink truncate">{variant.name}</h2>
 								)}
 								{isActive ? (
 									<Badge variant="primary" icon={<CircleCheck className="h-3 w-3" />}>
@@ -290,6 +293,7 @@ export function VariantCard({
 							variant="secondary"
 							size="sm"
 							disabled={isReplacing}
+							aria-label={`Set Active for ${variant.name}`}
 							onClick={() => onSetActive(variant.id)}
 						>
 							Set Active
@@ -388,6 +392,7 @@ export function VariantCard({
 							variant="ghost"
 							size="sm"
 							disabled={isReplacing}
+							aria-label={`Attach cover letter for ${variant.name}`}
 							leftIcon={<FilePlus2 className="h-3.5 w-3.5 text-brand" />}
 							onClick={() => coverInputRef.current?.click()}
 						>
