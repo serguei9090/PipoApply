@@ -723,6 +723,19 @@ function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): st
 	const placeholder = el.getAttribute("placeholder")?.trim();
 	if (placeholder) return placeholder;
 
+	// ARIA 1.1 composite combobox containers (e.g. <div role="combobox"><input ... /></div>)
+	// may delegate labelling to their inner text input.
+	if (
+		el.getAttribute("role")?.toLowerCase() === "combobox" &&
+		el.tagName.toLowerCase() !== "input"
+	) {
+		const innerInput = el.querySelector<HTMLInputElement>('input:not([type="hidden"])');
+		if (innerInput) {
+			const innerLabel = resolveFieldLabel(innerInput, doc, index);
+			if (innerLabel) return innerLabel;
+		}
+	}
+
 	return el.getAttribute("name")?.trim() ?? id ?? "";
 }
 
@@ -1022,6 +1035,15 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 
 	if ("value" in combobox && typeof (combobox as HTMLInputElement).value === "string") {
 		const val = (combobox as HTMLInputElement).value.trim();
+		if (val && (!filterInputPlaceholder || !PLACEHOLDER_VALUE_REGEX.test(val))) {
+			return val;
+		}
+		return "";
+	}
+
+	const innerInput = combobox.querySelector<HTMLInputElement>('input:not([type="hidden"])');
+	if (innerInput && typeof innerInput.value === "string") {
+		const val = innerInput.value.trim();
 		if (val && (!filterInputPlaceholder || !PLACEHOLDER_VALUE_REGEX.test(val))) {
 			return val;
 		}
@@ -1342,6 +1364,16 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		if (!kind) continue;
 		if (!isControlVisible(el, kind === "file")) continue;
 		if ((el as HTMLInputElement).disabled) continue;
+
+		// Deduplicate ARIA 1.1 composite comboboxes: when a text input is nested inside
+		// a [role="combobox"] container, skip the inner input so only the combobox emits a field.
+		if (
+			el.tagName.toLowerCase() === "input" &&
+			kind === "text" &&
+			el.parentElement?.closest('[role="combobox"]')
+		) {
+			continue;
+		}
 
 		// Deduplicate radio groups by name and support ARIA radiogroups
 		if (kind === "radio") {

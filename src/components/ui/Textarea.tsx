@@ -1,6 +1,7 @@
-import { type TextareaHTMLAttributes, useId } from "react";
+import { type Ref, type TextareaHTMLAttributes, useId } from "react";
 
 export interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
+	ref?: Ref<HTMLTextAreaElement>;
 	label?: string;
 	hint?: string;
 	error?: string;

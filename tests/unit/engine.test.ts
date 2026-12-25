@@ -3337,3 +3337,486 @@ describe("canonical field classification contract in distillDom, dictionaryMatch
 		}
 	});
 });
+
+describe("canonical profile precedence and hardened Tier-3 dictionary guards", () => {
+	function makeField(
+		overrides: Partial<Parameters<typeof matchDictionaryEntry>[0]>,
+	): Parameters<typeof matchDictionaryEntry>[0] {
+		return {
+			fieldId: "f-guard",
+			frameId: 0,
+			name: "q",
+			id: "q",
+			automationId: "",
+			label: "Question",
+			normalizedLabel: "question",
+			placeholder: "",
+			ariaLabel: "",
+			kind: "text",
+			required: false,
+			maxLength: null,
+			options: [],
+			currentValue: "",
+			selector: "#q",
+			isEeo: false,
+			isOpenEnded: false,
+			filled: false,
+			fillSource: "none",
+			...overrides,
+		};
+	}
+
+	const genericEntries: DictionaryEntry[] = [
+		{
+			id: "gen-address",
+			normalizedLabel: "address",
+			keywords: ["address"],
+			answerValue: "999 Generic St",
+			fieldType: "text",
+			createdAt: "2026-12-15T00:00:00Z",
+			usageCount: 1,
+		},
+		{
+			id: "gen-name",
+			normalizedLabel: "name",
+			keywords: ["name"],
+			answerValue: "Generic Name",
+			fieldType: "text",
+			createdAt: "2026-12-15T00:00:00Z",
+			usageCount: 1,
+		},
+		{
+			id: "gen-country",
+			normalizedLabel: "country",
+			keywords: ["country"],
+			answerValue: "Generic Country",
+			fieldType: "text",
+			createdAt: "2026-12-15T00:00:00Z",
+			usageCount: 1,
+		},
+		{
+			id: "gen-work-auth",
+			normalizedLabel: "work authorization",
+			keywords: ["work", "authorization"],
+			answerValue: "Generic Auth",
+			fieldType: "text",
+			createdAt: "2026-12-15T00:00:00Z",
+			usageCount: 1,
+		},
+		{
+			id: "gen-start-date",
+			normalizedLabel: "start date",
+			keywords: ["start", "date"],
+			answerValue: "2099-01-01",
+			fieldType: "text",
+			createdAt: "2026-12-15T00:00:00Z",
+			usageCount: 1,
+		},
+	];
+
+	test("blocks plain text dictionary entries from Tier-3 keyword matching structured field kinds while preserving Tier-1 and Tier-2", () => {
+		const structuredEntries: DictionaryEntry[] = [
+			{
+				id: "txt-email",
+				normalizedLabel: "contact email info",
+				keywords: ["contact", "email", "info"],
+				answerValue: "wrong@example.com",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "txt-tel",
+				normalizedLabel: "contact phone info",
+				keywords: ["contact", "phone", "info"],
+				answerValue: "555-0000",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "txt-url",
+				normalizedLabel: "personal website link",
+				keywords: ["personal", "website", "link"],
+				answerValue: "https://wrong.example.com",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "txt-number",
+				normalizedLabel: "expected bonus amount",
+				keywords: ["expected", "bonus", "amount"],
+				answerValue: "10000",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "txt-date",
+				normalizedLabel: "available join date",
+				keywords: ["available", "join", "date"],
+				answerValue: "2027-01-01",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "txt-linkedin",
+				normalizedLabel: "linkedin",
+				keywords: ["linkedin"],
+				answerValue: "https://linkedin.com/in/override",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		// Tier-3 keyword matches from plain text entries must be blocked for email/tel/url/number/date
+		expect(
+			matchDictionaryEntry(
+				makeField({
+					label: "Contact email",
+					normalizedLabel: "contact email",
+					kind: "email",
+				}),
+				structuredEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeField({
+					label: "Contact phone",
+					normalizedLabel: "contact phone",
+					kind: "tel",
+				}),
+				structuredEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeField({
+					label: "Personal website",
+					normalizedLabel: "personal website",
+					kind: "url",
+				}),
+				structuredEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeField({
+					label: "Expected bonus",
+					normalizedLabel: "expected bonus",
+					kind: "number",
+				}),
+				structuredEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeField({
+					label: "Available join",
+					normalizedLabel: "available join",
+					kind: "date",
+				}),
+				structuredEntries,
+			),
+		).toBeNull();
+
+		// Tier-1 exact match still works for text entry on structured kind
+		const exactEmail = matchDictionaryEntry(
+			makeField({
+				label: "Contact Email Info",
+				normalizedLabel: "contact email info",
+				kind: "email",
+			}),
+			structuredEntries,
+		);
+		expect(exactEmail?.tier).toBe("exact");
+		expect(exactEmail?.entry.id).toBe("txt-email");
+
+		// Tier-2 alias match still works for text entry on url kind
+		const aliasUrl = matchDictionaryEntry(
+			makeField({
+				id: "linkedin_url",
+				name: "linkedin_url",
+				label: "LinkedIn Profile URL",
+				normalizedLabel: "linkedin profile url",
+				kind: "url",
+			}),
+			structuredEntries,
+			greenhouseAdapter,
+		);
+		expect(aliasUrl?.tier).toBe("alias");
+		expect(aliasUrl?.entry.id).toBe("txt-linkedin");
+	});
+
+	test("rejects short strict-subset generic entries against longer labels while permitting valid paraphrased custom questions", () => {
+		const longerLabels = [
+			"Email Address",
+			"First Name",
+			"Last Name",
+			"Company Name",
+			"Country Code",
+			"Work Authorization Status",
+			"Experience Start Date",
+		];
+
+		for (const label of longerLabels) {
+			const field = makeField({
+				label,
+				normalizedLabel: label.toLowerCase(),
+				kind: "text",
+			});
+			expect(matchDictionaryEntry(field, genericEntries)).toBeNull();
+		}
+
+		// Paraphrased non-canonical custom question whose extra tokens are stop words / NON_DISTINGUISHING_TOKENS still matches
+		const customEntries: DictionaryEntry[] = [
+			...genericEntries,
+			{
+				id: "custom-hear",
+				normalizedLabel: "how did you hear about us",
+				keywords: ["hear", "referral", "source"],
+				answerValue: "LinkedIn",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+		];
+		const paraphrasedMatch = matchDictionaryEntry(
+			makeField({
+				label: "Where did you hear about this role?",
+				normalizedLabel: "where did you hear about this role",
+				kind: "select",
+				options: ["LinkedIn", "Other"],
+			}),
+			customEntries,
+		);
+		expect(paraphrasedMatch?.tier).toBe("keyword");
+		expect(paraphrasedMatch?.entry.id).toBe("custom-hear");
+	});
+
+	test("fills all 7 canonical fields from profile without review warnings when 5 generic Answer Bank entries exist, while preserving Tier-1/Tier-2 overrides and Tier-3 custom question fallback", async () => {
+		const url = "https://careers.example.com/jobs/engineer/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="email_addr">Email Address</label>
+					<input id="email_addr" name="email" type="email" />
+
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" />
+
+					<label for="last_name">Last Name</label>
+					<input id="last_name" name="last_name" type="text" />
+
+					<label for="company_name">Company Name</label>
+					<input id="company_name" name="current_company" type="text" />
+
+					<label for="country_code">Country Code</label>
+					<input id="country_code" name="country" type="text" />
+
+					<label for="work_auth_status">Work Authorization Status</label>
+					<input id="work_auth_status" name="work_authorization_status" type="text" />
+
+					<label for="exp_start_date">Experience Start Date</label>
+					<input id="exp_start_date" name="experience_start_date" type="date" />
+
+					<label for="linkedin_url">LinkedIn Profile URL</label>
+					<input id="linkedin_url" name="linkedin_url" type="url" />
+
+					<label for="hear_about">Where did you hear about this role?</label>
+					<select id="hear_about" name="custom_discovery_channel">
+						<option value="">Select...</option>
+						<option value="LinkedIn">LinkedIn</option>
+						<option value="Other">Other</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				fullName: "Jane Doe",
+				email: "jane.doe@example.com",
+				phone: "+1-555-0100",
+				phoneCountryCode: "+1",
+				country: "United States",
+				linkedinUrl: "https://linkedin.com/in/janedoe",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+				visaStatus: "US Citizen",
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Acme Corp",
+					title: "Senior Engineer",
+					startDate: "2022-03-01",
+					endDate: "Present",
+					current: true,
+					description: "Built systems",
+				},
+			],
+		});
+
+		const dictionary: DictionaryEntry[] = [
+			...genericEntries,
+			{
+				id: "tier2-linkedin",
+				normalizedLabel: "linkedin url",
+				keywords: ["linkedin"],
+				answerValue: "https://linkedin.com/in/custom-override",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 3,
+			},
+			{
+				id: "tier3-hear",
+				normalizedLabel: "how did you hear about our opening",
+				keywords: ["hear", "opening", "source"],
+				answerValue: "LinkedIn",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile,
+			dictionary,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+
+		const canonicalExpectations: Array<[string, string]> = [
+			["Email Address", "jane.doe@example.com"],
+			["First Name", "Jane"],
+			["Last Name", "Doe"],
+			["Company Name", "Acme Corp"],
+			["Country Code", "+1"],
+			["Work Authorization Status", "US Citizen"],
+			["Experience Start Date", "2022-03-01"],
+		];
+
+		for (const [label, expectedValue] of canonicalExpectations) {
+			const outcome = result.outcomes.find((o) => o.label === label);
+			expect(outcome?.status).toBe("filled");
+			expect(outcome?.source).toBe("profile");
+			expect(outcome?.matchConfidence).toBe(1.0);
+			expect(outcome?.needsReview).toBe(false);
+			expect(outcome?.valueApplied).toBe(expectedValue);
+		}
+
+		// Tier-2 alias override still beats canonical profile when customQa is enabled
+		const linkedinOutcome = result.outcomes.find((o) => o.label === "LinkedIn Profile URL");
+		expect(linkedinOutcome?.status).toBe("filled");
+		expect(linkedinOutcome?.source).toBe("dictionary");
+		expect(linkedinOutcome?.matchTier).toBe("alias");
+		expect(linkedinOutcome?.needsReview).toBe(false);
+		expect(linkedinOutcome?.valueApplied).toBe("https://linkedin.com/in/custom-override");
+
+		// Paraphrased non-canonical custom question still matches via Tier-3 keyword with needsReview: true
+		const hearOutcome = result.outcomes.find(
+			(o) => o.label === "Where did you hear about this role?",
+		);
+		expect(hearOutcome?.status).toBe("filled");
+		expect(hearOutcome?.source).toBe("dictionary");
+		expect(hearOutcome?.matchTier).toBe("keyword");
+		expect(hearOutcome?.needsReview).toBe(true);
+		expect(hearOutcome?.valueApplied).toBe("LinkedIn");
+
+		await win.close();
+	});
+
+	test("preserves customQa skip accounting for Tier-3-only custom fields when customQa is disabled and still fills canonical profile fields", async () => {
+		const url = "https://careers.example.com/jobs/engineer/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="linkedin_url">LinkedIn Profile URL</label>
+					<input id="linkedin_url" name="linkedin_url" type="url" />
+
+					<label for="hear_about">Where did you hear about this role?</label>
+					<select id="hear_about" name="custom_discovery_channel" required>
+						<option value="">Select...</option>
+						<option value="LinkedIn">LinkedIn</option>
+						<option value="Other">Other</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane.doe@example.com",
+				linkedinUrl: "https://linkedin.com/in/janedoe",
+			},
+		});
+
+		const dictionary: DictionaryEntry[] = [
+			{
+				id: "tier2-linkedin",
+				normalizedLabel: "linkedin url",
+				keywords: ["linkedin"],
+				answerValue: "https://linkedin.com/in/custom-override",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 3,
+			},
+			{
+				id: "tier3-hear",
+				normalizedLabel: "how did you hear about our opening",
+				keywords: ["hear", "opening", "source"],
+				answerValue: "LinkedIn",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile,
+			dictionary,
+			enabledCategories: {
+				contactPersonal: true,
+				experienceEducation: true,
+				documents: true,
+				workAuthEeo: true,
+				customQa: false,
+			},
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+
+		// LinkedIn falls back to canonical profile when customQa is disabled
+		const linkedinOutcome = result.outcomes.find((o) => o.label === "LinkedIn Profile URL");
+		expect(linkedinOutcome?.status).toBe("filled");
+		expect(linkedinOutcome?.source).toBe("profile");
+		expect(linkedinOutcome?.valueApplied).toBe("https://linkedin.com/in/janedoe");
+
+		// Custom question with no profile value is skipped by category and excluded from missingFields
+		const hearOutcome = result.outcomes.find(
+			(o) => o.label === "Where did you hear about this role?",
+		);
+		expect(hearOutcome?.status).toBe("skipped");
+		expect(hearOutcome?.source).toBe("none");
+		expect(result.missingFields).toHaveLength(0);
+
+		await win.close();
+	});
+});

@@ -16,7 +16,9 @@ const LONG_ANSWER_CHAR_THRESHOLD = 100;
 
 export interface DictionaryRowProps {
 	entry: DictionaryEntry;
-	onSave: (updated: DictionaryEntry) => boolean | void | Promise<boolean> | Promise<void>;
+	onSave: (
+		updated: DictionaryEntry,
+	) => boolean | string | void | Promise<boolean | string> | Promise<void>;
 	onDelete: (entry: DictionaryEntry) => void;
 	disabled?: boolean;
 }
@@ -29,8 +31,12 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 	const [label, setLabel] = useState(entry.normalizedLabel);
 	const [answerValue, setAnswerValue] = useState(entry.answerValue);
 	const [fieldType, setFieldType] = useState<DictionaryFieldType>(entry.fieldType);
+	const [labelError, setLabelError] = useState<string | null>(null);
+	const [answerError, setAnswerError] = useState<string | null>(null);
 	const answerRef = useRef<HTMLParagraphElement | null>(null);
 	const questionInputRef = useRef<HTMLInputElement>(null);
+	const answerInputRef = useRef<HTMLInputElement>(null);
+	const answerTextareaRef = useRef<HTMLTextAreaElement>(null);
 	const editButtonRef = useRef<HTMLButtonElement>(null);
 	const wasEditingRef = useRef(false);
 
@@ -72,6 +78,11 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 
 	const isBusy = disabled || submitting;
 	const isMultiline = fieldType === "textarea" || answerValue.includes("\n");
+	const punctuationOnlyLabelError =
+		label.trim().length > 0 && !normalizeLabel(label)
+			? "Question must include at least one letter or number."
+			: null;
+	const effectiveLabelError = labelError ?? punctuationOnlyLabelError;
 	const canExpand =
 		entry.answerValue.includes("\n") ||
 		entry.answerValue.length > LONG_ANSWER_CHAR_THRESHOLD ||
@@ -82,14 +93,39 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 		setLabel(entry.normalizedLabel);
 		setAnswerValue(entry.answerValue);
 		setFieldType(entry.fieldType);
+		setLabelError(null);
+		setAnswerError(null);
 		setEditing(true);
 	};
 
 	const handleSave = async () => {
 		if (isBusy) return;
+		const trimmedLabel = label.trim();
 		const cleanLabel = normalizeLabel(label);
 		const trimmedAnswer = answerValue.trim();
-		if (!cleanLabel || !trimmedAnswer) return;
+
+		const nextLabelError = !trimmedLabel
+			? "Question is required."
+			: !cleanLabel
+				? "Question must include at least one letter or number."
+				: null;
+		const nextAnswerError = !trimmedAnswer ? "Saved answer is required." : null;
+
+		if (nextLabelError || nextAnswerError) {
+			setLabelError(nextLabelError);
+			setAnswerError(nextAnswerError);
+			if (nextLabelError) {
+				questionInputRef.current?.focus();
+			} else if (isMultiline) {
+				answerTextareaRef.current?.focus();
+			} else {
+				answerInputRef.current?.focus();
+			}
+			return;
+		}
+
+		setLabelError(null);
+		setAnswerError(null);
 		const labelChanged = cleanLabel !== normalizeLabel(entry.normalizedLabel);
 		setSubmitting(true);
 		try {
@@ -101,6 +137,11 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 				fieldType,
 				updatedAt: new Date().toISOString(),
 			});
+			if (typeof result === "string" && result.trim().length > 0) {
+				setLabelError(result);
+				questionInputRef.current?.focus();
+				return;
+			}
 			if (result !== false) {
 				setEditing(false);
 			}
@@ -114,6 +155,8 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 		setLabel(entry.normalizedLabel);
 		setAnswerValue(entry.answerValue);
 		setFieldType(entry.fieldType);
+		setLabelError(null);
+		setAnswerError(null);
 		setEditing(false);
 	};
 
@@ -153,8 +196,12 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 							ref={questionInputRef}
 							label="Question"
 							value={label}
-							onChange={(e) => setLabel(e.target.value)}
+							onChange={(e) => {
+								setLabel(e.target.value);
+								if (labelError) setLabelError(null);
+							}}
 							onKeyDown={handleSingleLineKeyDown}
+							error={effectiveLabelError ?? undefined}
 							disabled={isBusy}
 						/>
 					</div>
@@ -163,7 +210,11 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 							label="Type"
 							value={fieldType}
 							options={DICTIONARY_FIELD_TYPE_OPTIONS}
-							onChange={(e) => setFieldType(e.target.value as DictionaryFieldType)}
+							onChange={(e) => {
+								setFieldType(e.target.value as DictionaryFieldType);
+								if (labelError) setLabelError(null);
+								if (answerError) setAnswerError(null);
+							}}
 							onKeyDown={handleSelectKeyDown}
 							disabled={isBusy}
 						/>
@@ -172,19 +223,29 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 				<div>
 					{isMultiline ? (
 						<Textarea
+							ref={answerTextareaRef}
 							label="Saved Answer"
 							rows={3}
 							value={answerValue}
-							onChange={(e) => setAnswerValue(e.target.value)}
+							onChange={(e) => {
+								setAnswerValue(e.target.value);
+								if (answerError) setAnswerError(null);
+							}}
 							onKeyDown={handleTextareaKeyDown}
+							error={answerError ?? undefined}
 							disabled={isBusy}
 						/>
 					) : (
 						<Input
+							ref={answerInputRef}
 							label="Saved Answer"
 							value={answerValue}
-							onChange={(e) => setAnswerValue(e.target.value)}
+							onChange={(e) => {
+								setAnswerValue(e.target.value);
+								if (answerError) setAnswerError(null);
+							}}
 							onKeyDown={handleSingleLineKeyDown}
+							error={answerError ?? undefined}
 							disabled={isBusy}
 						/>
 					)}
@@ -209,7 +270,7 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 						size="sm"
 						leftIcon={<Check className="h-3.5 w-3.5" />}
 						onClick={() => void handleSave()}
-						disabled={isBusy || !normalizeLabel(label) || !answerValue.trim()}
+						disabled={isBusy}
 					>
 						Save
 					</Button>

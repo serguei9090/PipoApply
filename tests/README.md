@@ -88,6 +88,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `ashby.html` — Representative Ashby job application form markup.
 - `bamboohr.html` — Sanitized offline BambooHR job application form markup matching `BAMBOOHR_DOM_SELECTOR`.
 - `dropzone-uploads.html` — Sanitized custom dropzone and upload edge-case fixture covering hidden dropzone wrappers, drag-and-drop listeners, `snake_case` IDs, Workday `file-upload-input-ref` cover letters, remount-on-remove replacement, and disabled fieldset / inactive step exclusions.
+- `framework-sync.html` — Self-contained framework-sync fixture covering React/Vue controlled inputs (`_valueTracker` + blur validation), open Shadow DOM controls, ARIA 1.1 composite comboboxes, and portal async comboboxes.
 - `greenhouse.html` — Representative Greenhouse job application form markup.
 - `icims.html` — Sanitized offline iCIMS job application form markup matching `ICIMS_DOM_SELECTOR`.
 - `lever.html` — Representative Lever job application form markup.
