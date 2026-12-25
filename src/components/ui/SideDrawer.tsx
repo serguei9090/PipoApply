@@ -1,5 +1,15 @@
 import { X } from "lucide-react";
-import { type ReactNode, type RefObject, useEffect, useId, useRef } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
+import { getFocusableElements } from "./Modal";
+
+const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
+
+function matchesDesktopViewport(): boolean {
+	if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+		return false;
+	}
+	return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+}
 
 export interface SideDrawerProps {
 	open: boolean;
@@ -32,6 +42,25 @@ export function SideDrawer({
 	fallbackFocusRefLatest.current = fallbackFocusRef;
 	const previousActiveRef = useRef<HTMLElement | null>(null);
 	const lastFocusKeyRef = useRef<string | number | null>(focusKey);
+	const [isDesktop, setIsDesktop] = useState<boolean>(matchesDesktopViewport);
+	const isDesktopRef = useRef(isDesktop);
+	isDesktopRef.current = isDesktop;
+
+	useEffect(() => {
+		if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+			return;
+		}
+		const mql = window.matchMedia(DESKTOP_MEDIA_QUERY);
+		setIsDesktop(mql.matches);
+		const handleChange = (event: MediaQueryListEvent) => {
+			setIsDesktop(event.matches);
+		};
+		if (typeof mql.addEventListener === "function") {
+			mql.addEventListener("change", handleChange);
+			return () => mql.removeEventListener("change", handleChange);
+		}
+		return undefined;
+	}, []);
 
 	useEffect(() => {
 		if (!open) return;
@@ -45,13 +74,44 @@ export function SideDrawer({
 			drawer.focus({ preventScroll: true });
 		}
 
+		const hasOtherModal = () =>
+			Array.from(
+				document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]'),
+			).some((el) => el !== drawer);
+
 		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== "Escape" || event.defaultPrevented) return;
-			if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) {
+			if (event.defaultPrevented) return;
+			if (event.key === "Escape") {
+				if (hasOtherModal()) return;
+				event.preventDefault();
+				onCloseRef.current();
 				return;
 			}
-			event.preventDefault();
-			onCloseRef.current();
+			if (event.key === "Tab" && !isDesktopRef.current) {
+				if (hasOtherModal()) return;
+				const focusable = getFocusableElements(drawer);
+				if (focusable.length === 0) {
+					event.preventDefault();
+					drawer.focus({ preventScroll: true });
+					return;
+				}
+				const first = focusable[0];
+				const last = focusable[focusable.length - 1];
+				const currentActive = document.activeElement;
+				if (event.shiftKey) {
+					if (
+						currentActive === first ||
+						currentActive === drawer ||
+						!drawer.contains(currentActive)
+					) {
+						event.preventDefault();
+						last?.focus();
+					}
+				} else if (currentActive === last || !drawer.contains(currentActive)) {
+					event.preventDefault();
+					first?.focus();
+				}
+			}
 		};
 
 		document.addEventListener("keydown", handleKeyDown);
@@ -103,6 +163,8 @@ export function SideDrawer({
 			/>
 			<aside
 				ref={drawerRef}
+				role={isDesktop ? undefined : "dialog"}
+				aria-modal={isDesktop ? undefined : true}
 				aria-labelledby={titleId}
 				tabIndex={-1}
 				className={`fixed top-0 right-0 bottom-0 z-40 flex w-full max-w-md flex-col overflow-hidden border-l border-border bg-surface shadow-[var(--shadow-overlay)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] lg:sticky lg:top-6 lg:right-auto lg:bottom-auto lg:z-auto lg:h-auto lg:max-h-[calc(100dvh-3rem)] lg:w-[380px] lg:max-w-none lg:shrink-0 lg:rounded-[var(--radius-lg)] lg:border lg:shadow-[var(--shadow-sm)] ${className}`.trim()}

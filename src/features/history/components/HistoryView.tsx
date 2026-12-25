@@ -62,7 +62,15 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 	const drawerHandleRef = useRef<HistoryDetailDrawerHandle>(null);
 
 	const historyRef = useRef(history);
-	historyRef.current = history;
+	const lastHistoryPropRef = useRef(history);
+	const pendingWriteCountRef = useRef(0);
+	const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+	if (history !== lastHistoryPropRef.current) {
+		lastHistoryPropRef.current = history;
+		if (pendingWriteCountRef.current === 0) {
+			historyRef.current = history;
+		}
+	}
 	const onHistoryChangeRef = useRef(onHistoryChange);
 	onHistoryChangeRef.current = onHistoryChange;
 	const selectedEntryIdRef = useRef(selectedEntryId);
@@ -139,30 +147,67 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 		});
 	}, [history.entries, query, statusFilter, variantNameById]);
 
+	const enqueueHistoryWrite = useCallback(
+		(
+			buildNext: (current: HistoryStore) => HistoryStore | null,
+			options: {
+				onSuccess?: (nextStore: HistoryStore) => void;
+				errorMessage: string;
+			},
+		): Promise<boolean> => {
+			pendingWriteCountRef.current += 1;
+			const runWrite = async (): Promise<boolean> => {
+				try {
+					const nextStore = buildNext(historyRef.current);
+					if (!nextStore) {
+						return false;
+					}
+					await localStore.setHistory(nextStore);
+					historyRef.current = nextStore;
+					onHistoryChangeRef.current(nextStore);
+					options.onSuccess?.(nextStore);
+					return true;
+				} catch {
+					setToast({ message: options.errorMessage, variant: "danger" });
+					return false;
+				} finally {
+					pendingWriteCountRef.current = Math.max(0, pendingWriteCountRef.current - 1);
+				}
+			};
+
+			const resultPromise = writeQueueRef.current.then(runWrite, runWrite);
+			writeQueueRef.current = resultPromise.then(
+				() => undefined,
+				() => undefined,
+			);
+			return resultPromise;
+		},
+		[],
+	);
+
 	const persistEntryUpdate = useCallback(
-		async (
+		(
 			id: string,
 			patch: Partial<ApplicationHistoryEntry>,
 			toastMessage?: string,
-		): Promise<boolean> => {
-			const currentHistory = historyRef.current;
-			const nextEntries = currentHistory.entries.map((entry) =>
-				entry.id === id ? { ...entry, ...patch, updatedAt: new Date().toISOString() } : entry,
-			);
-			const nextStore: HistoryStore = { ...currentHistory, entries: nextEntries };
-			try {
-				await localStore.setHistory(nextStore);
-				onHistoryChangeRef.current(nextStore);
-				if (toastMessage) {
-					setToast({ message: toastMessage, variant: "success" });
-				}
-				return true;
-			} catch {
-				setToast({ message: "Could not save changes to Application History.", variant: "danger" });
-				return false;
-			}
-		},
-		[],
+		): Promise<boolean> =>
+			enqueueHistoryWrite(
+				(currentHistory) => ({
+					...currentHistory,
+					entries: currentHistory.entries.map((entry) =>
+						entry.id === id ? { ...entry, ...patch, updatedAt: new Date().toISOString() } : entry,
+					),
+				}),
+				{
+					onSuccess: () => {
+						if (toastMessage) {
+							setToast({ message: toastMessage, variant: "success" });
+						}
+					},
+					errorMessage: "Could not save changes to Application History.",
+				},
+			),
+		[enqueueHistoryWrite],
 	);
 
 	const handleStatusChange = useCallback(
@@ -184,36 +229,50 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 	);
 
 	const handleSaveNotes = useCallback(
-		async (id: string, notes: string): Promise<boolean> => {
-			const target = historyRef.current.entries.find((entry) => entry.id === id);
-			if (!target || target.notes === notes) {
-				return false;
-			}
-			return persistEntryUpdate(id, { notes }, "Notes saved.");
-		},
-		[persistEntryUpdate],
+		(id: string, notes: string): Promise<boolean> =>
+			enqueueHistoryWrite(
+				(currentHistory) => {
+					const target = currentHistory.entries.find((entry) => entry.id === id);
+					if (!target || target.notes === notes) {
+						return null;
+					}
+					return {
+						...currentHistory,
+						entries: currentHistory.entries.map((entry) =>
+							entry.id === id ? { ...entry, notes, updatedAt: new Date().toISOString() } : entry,
+						),
+					};
+				},
+				{
+					onSuccess: () => {
+						setToast({ message: "Notes saved.", variant: "success" });
+					},
+					errorMessage: "Could not save changes to Application History.",
+				},
+			),
+		[enqueueHistoryWrite],
 	);
 
 	const handleConfirmDelete = async () => {
 		if (!pendingDelete) return;
 		const deletedId = pendingDelete.id;
-		const nextStore: HistoryStore = {
-			...history,
-			entries: history.entries.filter((e) => e.id !== deletedId),
-		};
-		try {
-			await localStore.setHistory(nextStore);
-			onHistoryChange(nextStore);
-			if (selectedEntryId === deletedId) {
-				setSelectedEntryId(null);
-				setPendingNavigation(null);
-			}
-			setPendingDelete(null);
-			setToast({ message: "Application entry deleted.", variant: "success" });
-		} catch {
-			setPendingDelete(null);
-			setToast({ message: "Could not delete application entry.", variant: "danger" });
-		}
+		await enqueueHistoryWrite(
+			(currentHistory) => ({
+				...currentHistory,
+				entries: currentHistory.entries.filter((e) => e.id !== deletedId),
+			}),
+			{
+				onSuccess: () => {
+					if (selectedEntryIdRef.current === deletedId) {
+						setSelectedEntryId(null);
+						setPendingNavigation(null);
+					}
+					setToast({ message: "Application entry deleted.", variant: "success" });
+				},
+				errorMessage: "Could not delete application entry.",
+			},
+		);
+		setPendingDelete(null);
 	};
 
 	const handleOpenAddModal = useCallback(() => {
@@ -225,23 +284,20 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 	}, []);
 
 	const handleCreateManualJob = useCallback(
-		async (newEntry: ApplicationHistoryEntry): Promise<boolean> => {
-			const currentHistory = historyRef.current;
-			const nextStore: HistoryStore = {
-				...currentHistory,
-				entries: [newEntry, ...currentHistory.entries],
-			};
-			try {
-				await localStore.setHistory(nextStore);
-				onHistoryChangeRef.current(nextStore);
-				setToast({ message: "Job added to Application History.", variant: "success" });
-				return true;
-			} catch {
-				setToast({ message: "Could not add job to Application History.", variant: "danger" });
-				return false;
-			}
-		},
-		[],
+		(newEntry: ApplicationHistoryEntry): Promise<boolean> =>
+			enqueueHistoryWrite(
+				(currentHistory) => ({
+					...currentHistory,
+					entries: [newEntry, ...currentHistory.entries],
+				}),
+				{
+					onSuccess: () => {
+						setToast({ message: "Job added to Application History.", variant: "success" });
+					},
+					errorMessage: "Could not add job to Application History.",
+				},
+			),
+		[enqueueHistoryWrite],
 	);
 
 	const baseResumeOptions = useMemo(

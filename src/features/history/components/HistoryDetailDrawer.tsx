@@ -52,10 +52,12 @@ export function HistoryDetailDrawer({
 }: HistoryDetailDrawerProps) {
 	const [draftNotes, setDraftNotes] = useState("");
 	const [notesSavedInline, setNotesSavedInline] = useState(false);
+	const [savingNotes, setSavingNotes] = useState(false);
 	const [jdExpanded, setJdExpanded] = useState(true);
 	const [jdCopied, setJdCopied] = useState(false);
 	const jdCopyTimerRef = useRef<number | null>(null);
 	const justSavedNotesRef = useRef<{ id: string; notes: string } | null>(null);
+	const savingNotesRef = useRef(false);
 
 	const hasUnsavedNotes = selectedEntry !== null && draftNotes !== selectedEntry.notes;
 	const hasUnsavedNotesRef = useRef(hasUnsavedNotes);
@@ -101,16 +103,25 @@ export function HistoryDetailDrawer({
 	}, [selectedEntry?.id, selectedEntry?.notes, clearJdCopyTimer]);
 
 	const handleSaveNotes = async () => {
-		if (!selectedEntry || draftNotes === selectedEntry.notes) return;
+		if (savingNotesRef.current || !selectedEntry || draftNotes === selectedEntry.notes) return;
 		const entryId = selectedEntry.id;
 		const notesToSave = draftNotes;
+		savingNotesRef.current = true;
+		setSavingNotes(true);
 		justSavedNotesRef.current = { id: entryId, notes: notesToSave };
-		const saved = await onSaveNotes(entryId, notesToSave);
-		if (saved) {
-			setNotesSavedInline(true);
-			hasUnsavedNotesRef.current = false;
-		} else {
+		try {
+			const saved = await onSaveNotes(entryId, notesToSave);
+			if (saved) {
+				setNotesSavedInline(true);
+				hasUnsavedNotesRef.current = false;
+			} else {
+				justSavedNotesRef.current = null;
+			}
+		} catch {
 			justSavedNotesRef.current = null;
+		} finally {
+			savingNotesRef.current = false;
+			setSavingNotes(false);
 		}
 	};
 
@@ -184,7 +195,7 @@ export function HistoryDetailDrawer({
 									href={selectedEntry.canonicalUrl}
 									target="_blank"
 									rel="noreferrer"
-									className="inline-flex shrink-0 items-center gap-1 font-medium text-brand hover:underline"
+									className="inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-sm)] font-medium text-brand hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 								>
 									<span>Open</span>
 									<ExternalLink className="h-3 w-3" />
@@ -229,10 +240,11 @@ export function HistoryDetailDrawer({
 							<Button
 								variant="primary"
 								size="sm"
-								disabled={!hasUnsavedNotes}
+								disabled={!hasUnsavedNotes || savingNotes}
+								aria-busy={savingNotes || undefined}
 								onClick={() => void handleSaveNotes()}
 							>
-								Save Notes
+								{savingNotes ? "Saving..." : "Save Notes"}
 							</Button>
 						</div>
 					</div>
@@ -243,7 +255,7 @@ export function HistoryDetailDrawer({
 								type="button"
 								aria-expanded={jdExpanded}
 								onClick={() => setJdExpanded((prev) => !prev)}
-								className="inline-flex items-center gap-1.5 text-xs font-medium text-ink hover:text-brand cursor-pointer"
+								className="inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-ink hover:text-brand cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 							>
 								{jdExpanded ? (
 									<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
