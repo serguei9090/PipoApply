@@ -23,6 +23,7 @@ import { isUncertainMatch } from "./attention";
 import { fillCombobox } from "./comboboxFiller";
 import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictionaryMatcher";
 import {
+	SCALAR_MAX_LENGTH_FIELD_KINDS,
 	detectAdapter,
 	distillDom,
 	findAttachmentContainer,
@@ -1943,10 +1944,15 @@ export async function fillForm(
 				continue;
 			}
 
-			// Apply maxLength truncation if applicable and track truncation metadata
+			// Apply maxLength truncation only for scalar text controls and track truncation metadata
 			let truncated = false;
 			let originalLength: number | undefined;
-			if (field.maxLength && valueToApply.length > field.maxLength) {
+			if (
+				SCALAR_MAX_LENGTH_FIELD_KINDS.has(field.kind) &&
+				field.maxLength !== null &&
+				field.maxLength > 0 &&
+				valueToApply.length > field.maxLength
+			) {
 				originalLength = valueToApply.length;
 				valueToApply = valueToApply.slice(0, field.maxLength);
 				truncated = true;

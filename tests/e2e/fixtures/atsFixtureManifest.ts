@@ -34,6 +34,18 @@ export type FixtureDomAssertion =
 	| { kind: "text"; selector: string; expected: FixtureExpectedString }
 	| { kind: "count"; selector: string; expected: number };
 
+export interface FixtureOutcomeAssertion {
+	selector: string;
+	status: string;
+}
+
+export interface FixtureEeoOverrides {
+	raceEthnicity?: string;
+	gender?: string;
+	veteranStatus?: string;
+	disabilityStatus?: string;
+}
+
 export interface AtsFixtureManifestEntry {
 	suite: string;
 	fileName: string;
@@ -41,6 +53,7 @@ export interface AtsFixtureManifestEntry {
 	expectedPlatform: AtsPlatform;
 	expectedGateStatus: FixtureGateStatus;
 	wireComboboxes?: boolean;
+	eeoOverrides?: FixtureEeoOverrides;
 	minFieldsDetected: number;
 	minFilledCount: number;
 	minFillRate: number;
@@ -54,6 +67,7 @@ export interface AtsFixtureManifestEntry {
 	expectedBlockedByGate?: boolean;
 	preFillAssertions?: readonly FixtureDomAssertion[];
 	assertions: readonly FixtureDomAssertion[];
+	expectedOutcomeStatuses?: readonly FixtureOutcomeAssertion[];
 	expectDropzoneEvents?: boolean;
 }
 
@@ -178,6 +192,26 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
 			{ kind: "disabled", selector: "#email" },
 			{ kind: "value", selector: "#linkedin_url", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#react-select-phone-country-input", expected: (c) => c.country },
+			{
+				kind: "value",
+				selector: "#current_location_text",
+				expected: (c) => `${c.city}, ${c.state}, ${c.country}`,
+			},
+			{ kind: "value", selector: "#react-select-auth-input", expected: "Yes" },
+			{ kind: "value", selector: "#react-select-sponsorship-input", expected: "No" },
+			{
+				kind: "value",
+				selector: "#react-select-gender-input",
+				expected: "Decline To Self Identify",
+			},
+			{
+				kind: "value",
+				selector: "#react-select-veteran-input",
+				expected: "I am not a protected veteran",
+			},
+			// Boston, MA profile must not silently select Miami/Austin/New York
+			{ kind: "value", selector: "#react-select-location-input", expected: "" },
 			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
 			{
 				kind: "file",
@@ -185,6 +219,7 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 				expectedFileName: (c) => c.coverLetterFileName,
 			},
 		],
+		expectedOutcomeStatuses: [{ selector: "#react-select-location-input", status: "needs_manual" }],
 	},
 	{
 		suite: "tier1-workable-fixture",
@@ -389,6 +424,30 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		expectedBlockedByGate: true,
 		preFillAssertions: [{ kind: "count", selector: 'input[type="password"]', expected: 2 }],
 		assertions: [],
+	},
+	{
+		suite: "tier1-eeo-workauth",
+		fileName: "eeo-workauth.html",
+		syntheticInlineRoute: true,
+		expectedPlatform: "custom",
+		expectedGateStatus: "ready",
+		eeoOverrides: {
+			raceEthnicity: "White",
+			gender: "Male",
+			veteranStatus: "No",
+			disabilityStatus: "Decline to self-identify",
+		},
+		minFieldsDetected: 5,
+		minFilledCount: 5,
+		minFillRate: 100,
+		expectedMissingRequired: 0,
+		assertions: [
+			{ kind: "value", selector: "#combined_work_auth", expected: "yes" },
+			{ kind: "value", selector: "#race_ethnicity", expected: "white" },
+			{ kind: "value", selector: "#gender_select", expected: "man" },
+			{ kind: "value", selector: "#veteran_select", expected: "no" },
+			{ kind: "value", selector: "#disability_select", expected: "decline" },
+		],
 	},
 	{
 		suite: "tier1-dropzone-uploads",

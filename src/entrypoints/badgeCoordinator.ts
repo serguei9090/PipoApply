@@ -208,10 +208,14 @@ export function createBadgeCoordinator(
 
 		// Sync any tracked tabs that currently have no per-tab attention count,
 		// while preserving active per-tab attention badges.
+		const zeroCountTabIds: number[] = [];
 		for (const [tabId, tabCount] of tabAttentionCounts.entries()) {
 			if (tabCount === 0) {
-				await applyQueueBadgeToTab(action, tabId);
+				zeroCountTabIds.push(tabId);
 			}
+		}
+		if (zeroCountTabIds.length > 0) {
+			await Promise.all(zeroCountTabIds.map((tabId) => applyQueueBadgeToTab(action, tabId)));
 		}
 	}
 
@@ -231,6 +235,9 @@ export function createBadgeCoordinator(
 		return enqueue(async () => {
 			await ensureHydrated();
 			const count = sanitizeCount(rawCount);
+			if (count === 0 && !tabAttentionCounts.has(tabId)) {
+				return;
+			}
 			tabAttentionCounts.set(tabId, count);
 			await persistState();
 

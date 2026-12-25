@@ -65,7 +65,8 @@ const CONTACT_MODIFIER_EXCLUSION_RE =
 
 const SCHOOL_MODIFIER_EXCLUSION_RE = /\bhigh[\s_-]*school\b/i;
 
-const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE = /\bwithout\b[^.?!]*\b(sponsorship|visa)\b/i;
+const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE =
+	/\b(?:without\b[^.?!]*|(?:(?:do|will)\s+not|don['’]?t|won['’]?t|not)\s+(?:(?:now\s+or\s+in\s+the\s+future|currently)\s+)?(?:require|need)\b[^.?!]*|no\b[^.?!,]*)\b(sponsorship|visa)\b/i;
 
 const PURE_REQUIRE_SPONSORSHIP_RE = /\brequire(?:s|d|ing)?\b[^.?!]*\b(sponsorship|visa)\b/i;
 
@@ -277,7 +278,7 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		pattern:
 			/^(?:current[\s_-]*)?country(?:[\s/_-]+(?:or[\s/_-]+)?(?:region|territory))?\s*\*?$|\bcountry[\s_-]*of[\s_-]*residence\b/i,
 		exclude:
-			/\b(country[\s_-]*code|phone[\s_-]*(?:number|code|ext(?:ension)?|prefix|dial)|dial|citizenship|authorized|work|visa|sponsorship|role|job|company|employment)\b/i,
+			/\b(country[\s_-]*code|country[\s_-]*phone[\s_-]*code|phone[\s_-]*(?:number|code|ext(?:ension)?|prefix|dial)|dial|citizenship|authorized|work|visa|sponsorship|role|job|company|employment)\b/i,
 	},
 	{
 		key: "location",
@@ -308,8 +309,10 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		field.name,
 		field.id,
 		field.placeholder,
-	].filter((s) => s.trim().length > 0);
-	const combinedText = candidates.join(" ").replace(/_/g, " ");
+	]
+		.filter((s) => s.trim().length > 0)
+		.map((s) => s.replace(/_/g, " "));
+	const combinedText = candidates.join(" ");
 
 	for (const rule of HEURISTIC_RULES) {
 		if (rule.kinds && !rule.kinds.includes(field.kind)) {

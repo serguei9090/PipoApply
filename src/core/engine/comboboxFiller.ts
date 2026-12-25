@@ -8,6 +8,7 @@ import {
 import {
 	DEFAULT_OPTION_MATCH_THRESHOLD,
 	containsWholeWord,
+	hasLocationLocalityOverlap,
 	hasNamedMonthOptionSet,
 	hasTextPolarityConflict,
 	matchesWholeWord,
@@ -663,7 +664,13 @@ export async function fillCombobox(
 	};
 
 	if (inputEl) {
-		setInputValueSilently(inputEl, targetValue);
+		const maxLenAttr = inputEl.getAttribute("maxlength");
+		const parsedMaxLen = maxLenAttr ? Number.parseInt(maxLenAttr, 10) : Number.NaN;
+		const typedQuery =
+			Number.isFinite(parsedMaxLen) && parsedMaxLen > 0 && targetValue.length > parsedMaxLen
+				? targetValue.slice(0, parsedMaxLen)
+				: targetValue;
+		setInputValueSilently(inputEl, typedQuery);
 	}
 
 	// 3. Wait for [role="option"] / .select__option via MutationObserver
@@ -730,7 +737,8 @@ export async function fillCombobox(
 			firstOpt &&
 			!hasTextPolarityConflict(targetValue, firstText) &&
 			highestAvailableScore > 0 &&
-			firstScore > 0
+			firstScore > 0 &&
+			(!isLocationContext || hasLocationLocalityOverlap(targetValue, firstText))
 		) {
 			bestOpt = firstOpt;
 			bestText = firstText || targetValue;

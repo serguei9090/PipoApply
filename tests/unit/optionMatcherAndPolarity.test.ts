@@ -792,3 +792,136 @@ describe("clause-aware polarity, non-prefix negation, and gated state expansion 
 		await win.close();
 	});
 });
+
+describe("EEOC parenthetical qualifiers, decline/EEO synonyms, and location fallback guard", () => {
+	test("strips parenthetical EEOC demographic qualifiers before negation checks while preserving non-parenthetical negations", () => {
+		expect(classifyOptionPolarity("White (Not Hispanic or Latino)")).toBe("neutral");
+		expect(classifyOptionPolarity("Asian (Not Hispanic or Latino)")).toBe("neutral");
+		expect(classifyOptionPolarity("Black or African American (Not Hispanic or Latino)")).toBe(
+			"neutral",
+		);
+		expect(classifyOptionPolarity("Two or More Races (Non-Hispanic or Latino)")).toBe("neutral");
+		expect(classifyOptionPolarity("White (Non-Hispanic)")).toBe("neutral");
+
+		// Non-parenthetical negations remain negative
+		expect(classifyOptionPolarity("Not Hispanic or Latino")).toBe("negative");
+		expect(classifyOptionPolarity("I am not a protected veteran")).toBe("negative");
+		expect(classifyOptionPolarity("No, I do not have a disability")).toBe("negative");
+
+		// Standard EEOC race options now score above threshold
+		expect(scoreOptionMatch("White", "White (Not Hispanic or Latino)")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Asian", "Asian (Not Hispanic or Latino)")).toBeGreaterThanOrEqual(0.6);
+		expect(
+			scoreOptionMatch("Black", "Black or African American (Not Hispanic or Latino)"),
+		).toBeGreaterThanOrEqual(0.6);
+	});
+
+	test("scores decline-to-decline variants and targeted EEO synonyms above threshold while preserving polarity conflicts", () => {
+		// Decline-to-decline semantic match
+		expect(
+			scoreOptionMatch("Decline to self-identify", "I don't wish to answer"),
+		).toBeGreaterThanOrEqual(0.6);
+		expect(
+			scoreOptionMatch("Decline to self-identify", "Prefer not to say"),
+		).toBeGreaterThanOrEqual(0.6);
+		expect(
+			scoreOptionMatch("I do not wish to answer", "Decline To Self Identify"),
+		).toBeGreaterThanOrEqual(0.6);
+		// Decline isolation preserved
+		expect(scoreOptionMatch("Decline to self-identify", "I am not a protected veteran")).toBe(0);
+		expect(scoreOptionMatch("Decline to self-identify", "White (Not Hispanic or Latino)")).toBe(0);
+
+		// Gender synonyms
+		expect(scoreOptionMatch("Male", "Man")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Man", "Male")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Female", "Woman")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Woman", "Female")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Male", "Female")).toBe(0);
+		expect(scoreOptionMatch("Male", "Woman")).toBe(0);
+		expect(scoreOptionMatch("Female", "Man")).toBe(0);
+
+		// Veteran synonyms
+		expect(scoreOptionMatch("No", "I am not a protected veteran")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("I am not a protected veteran", "No")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Yes", "Protected Veteran")).toBeGreaterThanOrEqual(0.6);
+		expect(
+			scoreOptionMatch(
+				"Yes",
+				"I identify as one or more of the classifications of protected veteran",
+			),
+		).toBeGreaterThanOrEqual(0.6);
+		// Polarity conflicts still return 0
+		expect(scoreOptionMatch("No", "Protected Veteran")).toBe(0);
+		expect(scoreOptionMatch("Yes", "I am not a protected veteran")).toBe(0);
+
+		// Disability synonyms
+		expect(scoreOptionMatch("No", "I do not have a disability")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("No", "I don't have a disability")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Do not have a disability", "No")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Yes", "Have a disability")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Yes", "I have a disability")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("No", "Yes, I have a disability")).toBe(0);
+		expect(scoreOptionMatch("Yes", "Do not have a disability")).toBe(0);
+
+		// Race synonyms
+		expect(scoreOptionMatch("Black", "African American")).toBeGreaterThanOrEqual(0.6);
+		expect(
+			scoreOptionMatch("African American", "Black (Not Hispanic or Latino)"),
+		).toBeGreaterThanOrEqual(0.6);
+		expect(
+			scoreOptionMatch("Multiracial", "Two or More Races (Not Hispanic or Latino)"),
+		).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Two or More Races", "Multi-racial")).toBeGreaterThanOrEqual(0.6);
+	});
+
+	test("fillCombobox returns needs_manual for Boston, MA when location listbox only contains unrelated US cities", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="loc-combo" role="combobox" aria-controls="loc-lb" />
+					<div id="loc-lb" role="listbox">
+						<div role="option" id="loc-mia">Miami, FL, United States</div>
+						<div role="option" id="loc-aus">Austin, TX, United States</div>
+						<div role="option" id="loc-nyc">New York, NY, United States</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("loc-combo") as HTMLInputElement;
+		for (const opt of Array.from(doc.querySelectorAll<HTMLElement>('[role="option"]'))) {
+			opt.addEventListener("click", () => {
+				input.value = opt.textContent?.trim() ?? "";
+			});
+		}
+
+		const resShort = await fillCombobox(input, "Boston, MA", {
+			timeoutMs: 80,
+			preferFirstMatch: true,
+			isLocationContext: true,
+		});
+		expect(resShort.status).toBe("needs_manual");
+		expect(resShort.matchedText).toBeNull();
+		expect(input.value).toBe("");
+
+		const resWithCountry = await fillCombobox(input, "Boston, MA, United States", {
+			timeoutMs: 80,
+			preferFirstMatch: true,
+			isLocationContext: true,
+		});
+		expect(resWithCountry.status).toBe("needs_manual");
+		expect(resWithCountry.matchedText).toBeNull();
+		expect(input.value).toBe("");
+
+		// Matching city/state still succeeds with isLocationContext: true
+		const resMatching = await fillCombobox(input, "Miami, FL", {
+			timeoutMs: 80,
+			preferFirstMatch: true,
+			isLocationContext: true,
+		});
+		expect(resMatching.status).toBe("filled");
+		expect(resMatching.matchedText).toBe("Miami, FL, United States");
+		await win.close();
+	});
+});

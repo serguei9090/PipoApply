@@ -23,6 +23,67 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 	const fixturesDir = path.resolve(process.cwd(), "tests/fixtures");
 	const server = http.createServer((req, res) => {
 		const reqPath = (req.url || "/").split("?")[0] ?? "/";
+		if (reqPath === "/eeo-workauth.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>EEO and Combined Work Auth Fixture</title></head>
+  <body>
+    <main>
+      <h1>Platform Engineer</h1>
+      <form id="eeo_workauth_form" method="post" action="/submit">
+        <div class="field">
+          <label for="combined_work_auth">Are you authorized to work in the US and not require sponsorship? *</label>
+          <select id="combined_work_auth" name="combined_work_auth" required>
+            <option value="">Select...</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="race_ethnicity">Race / Ethnicity</label>
+          <select id="race_ethnicity" name="race_ethnicity">
+            <option value="">Select...</option>
+            <option value="white">White (Not Hispanic or Latino)</option>
+            <option value="black">Black or African American (Not Hispanic or Latino)</option>
+            <option value="decline">Decline to self-identify</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="gender_select">Gender</label>
+          <select id="gender_select" name="gender_select">
+            <option value="">Select...</option>
+            <option value="man">Man</option>
+            <option value="woman">Woman</option>
+            <option value="decline">Prefer not to say</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="veteran_select">Veteran Status</label>
+          <select id="veteran_select" name="veteran_select">
+            <option value="">Select...</option>
+            <option value="no">I am not a protected veteran</option>
+            <option value="yes">Protected Veteran</option>
+            <option value="decline">I don't wish to answer</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="disability_select">Disability Status</label>
+          <select id="disability_select" name="disability_select">
+            <option value="">Select...</option>
+            <option value="yes">Yes, I have a disability</option>
+            <option value="no">No, I do not have a disability</option>
+            <option value="decline">I don't wish to answer</option>
+          </select>
+        </div>
+        <button type="submit">Submit</button>
+      </form>
+    </main>
+  </body>
+</html>`);
+			return;
+		}
+
 		if (reqPath === "/workday-login.html") {
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			res.end(`<!doctype html>
@@ -316,107 +377,137 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			}
 
 			for (const fixture of ATS_FIXTURE_MANIFEST) {
+				if (fixture.eeoOverrides) {
+					const customProfile = buildMockProfile(env.email);
+					customProfile.eeo = {
+						...customProfile.eeo,
+						...fixture.eeoOverrides,
+					};
+					await extPage.evaluate(async (profileToSet) => {
+						await chrome.storage.local.set({ profile: profileToSet });
+					}, customProfile);
+				}
+
 				const page = await context.newPage();
-				const externalRequests: string[] = [];
-				page.on("request", (req) => {
-					const reqUrl = req.url();
-					if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
-						externalRequests.push(`${req.method()} ${reqUrl}`);
+				try {
+					const externalRequests: string[] = [];
+					page.on("request", (req) => {
+						const reqUrl = req.url();
+						if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+							externalRequests.push(`${req.method()} ${reqUrl}`);
+						}
+					});
+
+					const guard = await attachNeverSubmitGuard(page);
+					await page.goto(`${server.baseUrl}/${fixture.fileName}`, {
+						waitUntil: "domcontentloaded",
+					});
+
+					if (fixture.wireComboboxes) {
+						await wireStaticComboboxes(page);
 					}
-				});
 
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/${fixture.fileName}`, {
-					waitUntil: "domcontentloaded",
-				});
+					if (fixture.preFillAssertions && fixture.preFillAssertions.length > 0) {
+						await runDomAssertions(page, fixture.preFillAssertions, profileCtx);
+					}
 
-				if (fixture.wireComboboxes) {
-					await wireStaticComboboxes(page);
-				}
+					const result = await scanAndFillTab(context, extensionId, page, { extPage });
 
-				if (fixture.preFillAssertions && fixture.preFillAssertions.length > 0) {
-					await runDomAssertions(page, fixture.preFillAssertions, profileCtx);
-				}
+					expect(result.scan.summary.atsPlatform, `${fixture.suite} atsPlatform`).toBe(
+						fixture.expectedPlatform,
+					);
+					expect(result.gateStatus, `${fixture.suite} gateStatus`).toBe(fixture.expectedGateStatus);
+					expect(result.fieldsDetected, `${fixture.suite} fieldsDetected`).toBeGreaterThanOrEqual(
+						fixture.minFieldsDetected,
+					);
+					expect(result.filledCount, `${fixture.suite} filledCount`).toBeGreaterThanOrEqual(
+						fixture.minFilledCount,
+					);
+					expect(result.fillRate, `${fixture.suite} fillRate`).toBeGreaterThanOrEqual(
+						fixture.minFillRate,
+					);
 
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
+					if (fixture.expectedHasLoginWall !== undefined) {
+						expect(result.scan.summary.hasLoginWall).toBe(fixture.expectedHasLoginWall);
+						expect(result.fill.hasLoginWall).toBe(fixture.expectedHasLoginWall);
+					}
+					if (fixture.expectedBlockedByGate !== undefined) {
+						expect(result.fill.blockedByGate).toBe(fixture.expectedBlockedByGate);
+						if (fixture.expectedBlockedByGate) {
+							expect(result.filledCount).toBe(0);
+						}
+					}
+					if (fixture.expectedMetadata?.role !== undefined) {
+						expect(result.scan.summary.role, `${fixture.suite} role`).toBe(
+							fixture.expectedMetadata.role,
+						);
+					}
+					if (fixture.expectedMetadata?.company !== undefined) {
+						expect(result.scan.summary.company, `${fixture.suite} company`).toBe(
+							fixture.expectedMetadata.company,
+						);
+					}
+					if (fixture.expectedMissingRequired !== undefined) {
+						expect(result.missingRequired, `${fixture.suite} missingRequired`).toBe(
+							fixture.expectedMissingRequired,
+						);
+					}
+					if (fixture.expectedMissingFileFields !== undefined) {
+						expect(
+							result.fill.missingFields.filter((f) => f.kind === "file"),
+							`${fixture.suite} missing file fields`,
+						).toHaveLength(fixture.expectedMissingFileFields);
+					}
 
-				expect(result.scan.summary.atsPlatform, `${fixture.suite} atsPlatform`).toBe(
-					fixture.expectedPlatform,
-				);
-				expect(result.gateStatus, `${fixture.suite} gateStatus`).toBe(fixture.expectedGateStatus);
-				expect(result.fieldsDetected, `${fixture.suite} fieldsDetected`).toBeGreaterThanOrEqual(
-					fixture.minFieldsDetected,
-				);
-				expect(result.filledCount, `${fixture.suite} filledCount`).toBeGreaterThanOrEqual(
-					fixture.minFilledCount,
-				);
-				expect(result.fillRate, `${fixture.suite} fillRate`).toBeGreaterThanOrEqual(
-					fixture.minFillRate,
-				);
+					await runDomAssertions(page, fixture.assertions, profileCtx);
 
-				if (fixture.expectedHasLoginWall !== undefined) {
-					expect(result.scan.summary.hasLoginWall).toBe(fixture.expectedHasLoginWall);
-					expect(result.fill.hasLoginWall).toBe(fixture.expectedHasLoginWall);
-				}
-				if (fixture.expectedBlockedByGate !== undefined) {
-					expect(result.fill.blockedByGate).toBe(fixture.expectedBlockedByGate);
-					if (fixture.expectedBlockedByGate) {
-						expect(result.filledCount).toBe(0);
+					if (fixture.expectedOutcomeStatuses) {
+						for (const expectedOutcome of fixture.expectedOutcomeStatuses) {
+							const outcome = result.fill.outcomes?.find(
+								(o) => o.selector === expectedOutcome.selector,
+							);
+							expect(outcome?.status, `${fixture.suite} ${expectedOutcome.selector} outcome`).toBe(
+								expectedOutcome.status,
+							);
+						}
+					}
+
+					if (fixture.expectDropzoneEvents) {
+						const dropzoneEvents = await page.evaluate(
+							() =>
+								(
+									window as unknown as {
+										__dropzoneEvents?: Array<{ type: string; files: string[] }>;
+									}
+								).__dropzoneEvents ?? [],
+						);
+						expect(dropzoneEvents.map((e) => e.type)).toEqual(["dragenter", "dragover", "drop"]);
+						expect(dropzoneEvents.every((e) => e.files.includes(profileCtx.resumeFileName))).toBe(
+							true,
+						);
+					}
+
+					await captureE2eEvidence(page, fixture.suite, {
+						suite: fixture.suite,
+						fieldsDetected: result.fieldsDetected,
+						filledCount: result.filledCount,
+						missingRequired: result.missingRequired,
+						fillRate: result.fillRate,
+						gateStatus: result.gateStatus,
+						blockedSubmits: guard.blockedRequests.length,
+					});
+
+					expect(await getSubmitAttempts(page), `${fixture.suite} submitAttempts`).toHaveLength(0);
+					expect(guard.blockedRequests, `${fixture.suite} blockedRequests`).toHaveLength(0);
+					expect(externalRequests, `${fixture.suite} externalRequests`).toHaveLength(0);
+				} finally {
+					await page.close();
+					if (fixture.eeoOverrides) {
+						await extPage.evaluate(async (defaultProfile) => {
+							await chrome.storage.local.set({ profile: defaultProfile });
+						}, seeded);
 					}
 				}
-				if (fixture.expectedMetadata?.role !== undefined) {
-					expect(result.scan.summary.role, `${fixture.suite} role`).toBe(
-						fixture.expectedMetadata.role,
-					);
-				}
-				if (fixture.expectedMetadata?.company !== undefined) {
-					expect(result.scan.summary.company, `${fixture.suite} company`).toBe(
-						fixture.expectedMetadata.company,
-					);
-				}
-				if (fixture.expectedMissingRequired !== undefined) {
-					expect(result.missingRequired, `${fixture.suite} missingRequired`).toBe(
-						fixture.expectedMissingRequired,
-					);
-				}
-				if (fixture.expectedMissingFileFields !== undefined) {
-					expect(
-						result.fill.missingFields.filter((f) => f.kind === "file"),
-						`${fixture.suite} missing file fields`,
-					).toHaveLength(fixture.expectedMissingFileFields);
-				}
-
-				await runDomAssertions(page, fixture.assertions, profileCtx);
-
-				if (fixture.expectDropzoneEvents) {
-					const dropzoneEvents = await page.evaluate(
-						() =>
-							(
-								window as unknown as {
-									__dropzoneEvents?: Array<{ type: string; files: string[] }>;
-								}
-							).__dropzoneEvents ?? [],
-					);
-					expect(dropzoneEvents.map((e) => e.type)).toEqual(["dragenter", "dragover", "drop"]);
-					expect(dropzoneEvents.every((e) => e.files.includes(profileCtx.resumeFileName))).toBe(
-						true,
-					);
-				}
-
-				await captureE2eEvidence(page, fixture.suite, {
-					suite: fixture.suite,
-					fieldsDetected: result.fieldsDetected,
-					filledCount: result.filledCount,
-					missingRequired: result.missingRequired,
-					fillRate: result.fillRate,
-					gateStatus: result.gateStatus,
-					blockedSubmits: guard.blockedRequests.length,
-				});
-
-				expect(await getSubmitAttempts(page), `${fixture.suite} submitAttempts`).toHaveLength(0);
-				expect(guard.blockedRequests, `${fixture.suite} blockedRequests`).toHaveLength(0);
-				expect(externalRequests, `${fixture.suite} externalRequests`).toHaveLength(0);
-				await page.close();
 			}
 
 			await extPage.close();
