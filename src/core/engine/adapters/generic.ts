@@ -354,7 +354,16 @@ export function extractGenericMetadata(
 	let hostCompany = "";
 	try {
 		const parsed = new URL(url);
-		hostCompany = parsed.hostname.replace(/^www\./, "").split(".")[0] ?? "";
+		const normalizedHost = parsed.hostname.toLowerCase();
+		const isLocalOrIpHost =
+			normalizedHost === "localhost" ||
+			normalizedHost === "127.0.0.1" ||
+			normalizedHost === "::1" ||
+			normalizedHost === "[::1]" ||
+			/^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalizedHost);
+		if (!isLocalOrIpHost) {
+			hostCompany = normalizedHost.replace(/^www\./, "").split(".")[0] ?? "";
+		}
 	} catch {
 		hostCompany = "";
 	}

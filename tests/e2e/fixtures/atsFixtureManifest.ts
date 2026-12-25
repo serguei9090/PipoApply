@@ -1,0 +1,429 @@
+import type { AtsPlatform } from "../../../src/core/schema";
+
+export type FixtureGateStatus = "ready" | "login_wall" | "captcha_blocked" | "blocked";
+
+export interface FixtureProfileContext {
+	firstName: string;
+	lastName: string;
+	fullName: string;
+	email: string;
+	phone: string;
+	city: string;
+	state: string;
+	country: string;
+	postalCode: string;
+	location: string;
+	linkedinUrl: string;
+	githubUrl: string;
+	currentCompany: string;
+	currentTitle: string;
+	salaryExpectation: string;
+	remotePreference: string;
+	resumeFileName: string;
+	coverLetterFileName: string;
+}
+
+export type FixtureExpectedString = string | ((ctx: FixtureProfileContext) => string);
+
+export type FixtureDomAssertion =
+	| { kind: "value"; selector: string; expected: FixtureExpectedString }
+	| { kind: "checked"; selector: string }
+	| { kind: "disabled"; selector: string }
+	| { kind: "file"; selector: string; expectedFileName: FixtureExpectedString }
+	| { kind: "fileEmpty"; selector: string }
+	| { kind: "text"; selector: string; expected: FixtureExpectedString }
+	| { kind: "count"; selector: string; expected: number };
+
+export interface AtsFixtureManifestEntry {
+	suite: string;
+	fileName: string;
+	syntheticInlineRoute?: boolean;
+	expectedPlatform: AtsPlatform;
+	expectedGateStatus: FixtureGateStatus;
+	wireComboboxes?: boolean;
+	minFieldsDetected: number;
+	minFilledCount: number;
+	minFillRate: number;
+	expectedMissingRequired?: number;
+	expectedMissingFileFields?: number;
+	expectedMetadata?: {
+		company?: string;
+		role?: string;
+	};
+	expectedHasLoginWall?: boolean;
+	expectedBlockedByGate?: boolean;
+	preFillAssertions?: readonly FixtureDomAssertion[];
+	assertions: readonly FixtureDomAssertion[];
+	expectDropzoneEvents?: boolean;
+}
+
+export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
+	{
+		suite: "tier1-greenhouse-fixture",
+		fileName: "greenhouse.html",
+		expectedPlatform: "greenhouse",
+		expectedGateStatus: "ready",
+		wireComboboxes: true,
+		minFieldsDetected: 1,
+		minFilledCount: 1,
+		minFillRate: 1,
+		expectedMissingRequired: 0,
+		expectedMetadata: {
+			role: "Senior Data Analyst",
+			company: "Acme Games",
+		},
+		assertions: [
+			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#last_name", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#email", expected: (c) => c.email },
+			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
+			{ kind: "value", selector: "#linkedin_url", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#work_auth", expected: "1" },
+			{ kind: "value", selector: "#job_application_gender", expected: "decline" },
+			{ kind: "value", selector: "#react-select-country-input", expected: (c) => c.country },
+			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+		],
+	},
+	{
+		suite: "tier1-lever-fixture",
+		fileName: "lever.html",
+		expectedPlatform: "lever",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 1,
+		minFilledCount: 1,
+		minFillRate: 1,
+		expectedMissingRequired: 0,
+		expectedMetadata: {
+			role: "Product Data Analyst",
+			company: "Nimbus Tech",
+		},
+		assertions: [
+			{ kind: "value", selector: "#lever-name", expected: (c) => c.fullName },
+			{ kind: "value", selector: "#lever-email", expected: (c) => c.email },
+			{ kind: "value", selector: "#lever-phone", expected: (c) => c.phone },
+			{ kind: "value", selector: "#lever-org", expected: (c) => c.currentCompany },
+			{ kind: "value", selector: "#lever-linkedin", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#lever-github", expected: (c) => c.githubUrl },
+			{ kind: "value", selector: "#lever-salary", expected: (c) => c.salaryExpectation },
+			{ kind: "file", selector: "#resume-upload", expectedFileName: (c) => c.resumeFileName },
+		],
+	},
+	{
+		suite: "tier1-ashby-fixture",
+		fileName: "ashby.html",
+		expectedPlatform: "ashby",
+		expectedGateStatus: "ready",
+		wireComboboxes: true,
+		minFieldsDetected: 1,
+		minFilledCount: 1,
+		minFillRate: 1,
+		expectedMissingRequired: 0,
+		assertions: [
+			{ kind: "value", selector: "#_systemfield_name", expected: (c) => c.fullName },
+			{ kind: "value", selector: "#_systemfield_email", expected: (c) => c.email },
+			{ kind: "value", selector: "#_systemfield_phone", expected: (c) => c.phone },
+			{
+				kind: "value",
+				selector: "#_systemfield_location",
+				expected: (c) => `${c.city}, ${c.state}, ${c.country}`,
+			},
+			{ kind: "checked", selector: 'input[name="sponsorship_q"][value="No"]' },
+			{ kind: "value", selector: "#ashby-remote-combo", expected: (c) => c.remotePreference },
+			{
+				kind: "text",
+				selector: '#ashby-remote-listbox [role="option"][aria-selected="true"]',
+				expected: (c) => c.remotePreference,
+			},
+			{
+				kind: "file",
+				selector: "#_systemfield_resume",
+				expectedFileName: (c) => c.resumeFileName,
+			},
+		],
+	},
+	{
+		suite: "tier1-workday-fixture",
+		fileName: "workday.html",
+		expectedPlatform: "workday",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 1,
+		minFilledCount: 1,
+		minFillRate: 1,
+		assertions: [
+			{ kind: "value", selector: "#legalNameSection_firstName", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#legalNameSection_lastName", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#email", expected: (c) => c.email },
+			{ kind: "value", selector: "#phone-number", expected: (c) => c.phone },
+			{ kind: "value", selector: "#addressSection_city", expected: (c) => c.city },
+			{ kind: "value", selector: "#addressSection_postalCode", expected: (c) => c.postalCode },
+		],
+	},
+	{
+		suite: "tier1-mygreenhouse-fixture",
+		fileName: "mygreenhouse.html",
+		expectedPlatform: "greenhouse",
+		expectedGateStatus: "ready",
+		wireComboboxes: true,
+		minFieldsDetected: 1,
+		minFilledCount: 1,
+		minFillRate: 53,
+		expectedMissingFileFields: 0,
+		expectedMetadata: {
+			role: "Data and Analytics Analyst",
+			company: "Example Analytics Corp",
+		},
+		assertions: [
+			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#last_name", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
+			{ kind: "disabled", selector: "#email" },
+			{ kind: "value", selector: "#linkedin_url", expected: (c) => c.linkedinUrl },
+			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+			{
+				kind: "file",
+				selector: "#cover_letter",
+				expectedFileName: (c) => c.coverLetterFileName,
+			},
+		],
+	},
+	{
+		suite: "tier1-workable-fixture",
+		fileName: "workable.html",
+		expectedPlatform: "workable",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 1,
+		minFilledCount: 1,
+		minFillRate: 1,
+		expectedMetadata: {
+			role: "Data Analyst",
+			company: "Example Org",
+		},
+		assertions: [
+			{ kind: "value", selector: "#firstname", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#lastname", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#email", expected: (c) => c.email },
+			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
+			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+		],
+	},
+	{
+		suite: "tier1-bamboohr-fixture",
+		fileName: "bamboohr.html",
+		expectedPlatform: "bamboohr",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 8,
+		minFilledCount: 8,
+		minFillRate: 80,
+		expectedMissingRequired: 0,
+		expectedMetadata: {
+			role: "Analytics Engineer",
+			company: "Cedar Grove Labs",
+		},
+		assertions: [
+			{ kind: "value", selector: "#bamboohr_firstName", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#bamboohr_lastName", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#bamboohr_email", expected: (c) => c.email },
+			{ kind: "value", selector: "#bamboohr_phoneNumber", expected: (c) => c.phone },
+			{ kind: "value", selector: "#bamboohr_city", expected: (c) => c.city },
+			{ kind: "value", selector: "#bamboohr_province", expected: (c) => c.state },
+			{ kind: "value", selector: "#bamboohr_zipCode", expected: (c) => c.postalCode },
+			{ kind: "value", selector: "#bamboohr_linkedinUrl", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#bamboohr_desiredPay", expected: (c) => c.salaryExpectation },
+			{ kind: "file", selector: "#bamboohr_resume", expectedFileName: (c) => c.resumeFileName },
+		],
+	},
+	{
+		suite: "tier1-icims-fixture",
+		fileName: "icims.html",
+		expectedPlatform: "icims",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 8,
+		minFilledCount: 8,
+		minFillRate: 80,
+		expectedMissingRequired: 0,
+		expectedMetadata: {
+			role: "Business Intelligence Analyst",
+			company: "Northstar Logistics",
+		},
+		assertions: [
+			{ kind: "value", selector: "#rcf100_firstName", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#rcf101_lastName", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#icims_emailAddress", expected: (c) => c.email },
+			{ kind: "value", selector: "#icims_phoneNumber", expected: (c) => c.phone },
+			{ kind: "value", selector: "#icims_city", expected: (c) => c.city },
+			{ kind: "value", selector: "#icims_state", expected: (c) => c.state },
+			{ kind: "value", selector: "#icims_zip", expected: (c) => c.postalCode },
+			{ kind: "value", selector: "#icims_linkedinUrl", expected: (c) => c.linkedinUrl },
+			{
+				kind: "file",
+				selector: "#icims_resumeUpload",
+				expectedFileName: (c) => c.resumeFileName,
+			},
+		],
+	},
+	{
+		suite: "tier1-rippling-fixture",
+		fileName: "rippling.html",
+		expectedPlatform: "rippling",
+		expectedGateStatus: "ready",
+		wireComboboxes: true,
+		minFieldsDetected: 8,
+		minFilledCount: 8,
+		minFillRate: 80,
+		expectedMissingRequired: 0,
+		expectedMetadata: {
+			role: "Data Platform Analyst",
+			company: "Harborview Systems",
+		},
+		assertions: [
+			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#last_name", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#email", expected: (c) => c.email },
+			{ kind: "value", selector: "#phone_number", expected: (c) => c.phone },
+			{ kind: "value", selector: "#linkedin_url", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#work_authorization", expected: "yes" },
+			{ kind: "value", selector: "#react-select-country-input", expected: (c) => c.country },
+			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+		],
+	},
+	{
+		suite: "tier1-smartrecruiters-fixture",
+		fileName: "smartrecruiters.html",
+		expectedPlatform: "smartrecruiters",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 8,
+		minFilledCount: 8,
+		minFillRate: 80,
+		expectedMissingRequired: 0,
+		expectedMetadata: {
+			role: "Senior BI Developer",
+			company: "Summit Retail Group",
+		},
+		assertions: [
+			{ kind: "value", selector: "#input-first-name", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#input-last-name", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#input-email", expected: (c) => c.email },
+			{ kind: "value", selector: "#input-phone-number", expected: (c) => c.phone },
+			{
+				kind: "value",
+				selector: "#input-location",
+				expected: (c) => `${c.city}, ${c.state}, ${c.country}`,
+			},
+			{ kind: "value", selector: "#input-linkedinUrl", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#input-company", expected: (c) => c.currentCompany },
+			{ kind: "value", selector: "#input-title", expected: (c) => c.currentTitle },
+			{ kind: "file", selector: "#resume-upload", expectedFileName: (c) => c.resumeFileName },
+		],
+	},
+	{
+		suite: "tier1-taleo-fixture",
+		fileName: "taleo.html",
+		expectedPlatform: "taleo",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 8,
+		minFilledCount: 8,
+		minFillRate: 80,
+		expectedMissingRequired: 0,
+		expectedMetadata: {
+			role: "Operations Data Analyst",
+			company: "Meridian Health Systems",
+		},
+		assertions: [
+			{
+				kind: "value",
+				selector: "#et-ef-content-ftf-gp-j_id1-candidate_FirstName",
+				expected: (c) => c.firstName,
+			},
+			{
+				kind: "value",
+				selector: "#et-ef-content-ftf-gp-j_id1-candidate_LastName",
+				expected: (c) => c.lastName,
+			},
+			{
+				kind: "value",
+				selector: "#et-ef-content-ftf-gp-j_id1-candidate_EmailAddress",
+				expected: (c) => c.email,
+			},
+			{
+				kind: "value",
+				selector: "#et-ef-content-ftf-gp-j_id1-candidate_MobilePhone",
+				expected: (c) => c.phone,
+			},
+			{
+				kind: "value",
+				selector: "#et-ef-content-ftf-gp-j_id1-candidate_City",
+				expected: (c) => c.city,
+			},
+			{
+				kind: "value",
+				selector: "#et-ef-content-ftf-gp-j_id1-candidate_ZipCode",
+				expected: (c) => c.postalCode,
+			},
+			{
+				kind: "value",
+				selector: "#et-ef-content-ftf-gp-j_id1-candidate_CurrentEmployer",
+				expected: (c) => c.currentCompany,
+			},
+			{
+				kind: "value",
+				selector: "#et-ef-content-ftf-gp-j_id1-candidate_CurrentJobTitle",
+				expected: (c) => c.currentTitle,
+			},
+			{
+				kind: "file",
+				selector: "#et-ef-content-ftf-gp-j_id1-candidate_Resume",
+				expectedFileName: (c) => c.resumeFileName,
+			},
+		],
+	},
+	{
+		suite: "tier1-workday-login-wall",
+		fileName: "workday-login.html",
+		syntheticInlineRoute: true,
+		expectedPlatform: "workday",
+		expectedGateStatus: "login_wall",
+		minFieldsDetected: 0,
+		minFilledCount: 0,
+		minFillRate: 0,
+		expectedHasLoginWall: true,
+		expectedBlockedByGate: true,
+		preFillAssertions: [{ kind: "count", selector: 'input[type="password"]', expected: 2 }],
+		assertions: [],
+	},
+	{
+		suite: "tier1-dropzone-uploads",
+		fileName: "dropzone-uploads.html",
+		expectedPlatform: "workday",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 1,
+		minFilledCount: 1,
+		minFillRate: 1,
+		expectedMissingRequired: 0,
+		expectDropzoneEvents: true,
+		assertions: [
+			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
+			{
+				kind: "file",
+				selector: "#applicant_resume_upload",
+				expectedFileName: (c) => c.resumeFileName,
+			},
+			{
+				kind: "file",
+				selector: "#applicant_cover_letter_file",
+				expectedFileName: (c) => c.coverLetterFileName,
+			},
+			{
+				kind: "file",
+				selector: "#wd_cover_letter",
+				expectedFileName: (c) => c.coverLetterFileName,
+			},
+			{
+				kind: "file",
+				selector: '#remount_resume_input[data-remounted="true"]',
+				expectedFileName: (c) => c.resumeFileName,
+			},
+			{ kind: "fileEmpty", selector: "#disabled_fieldset_resume" },
+			{ kind: "fileEmpty", selector: "#inactive_step_resume" },
+		],
+	},
+];
