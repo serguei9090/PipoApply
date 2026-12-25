@@ -8,6 +8,7 @@ import {
 import {
 	DEFAULT_OPTION_MATCH_THRESHOLD,
 	containsWholeWord,
+	hasLocationLocalityOverlap,
 	hasNamedMonthOptionSet,
 	hasTextPolarityConflict,
 	matchesWholeWord,
@@ -736,7 +737,8 @@ export async function fillCombobox(
 			firstOpt &&
 			!hasTextPolarityConflict(targetValue, firstText) &&
 			highestAvailableScore > 0 &&
-			firstScore > 0
+			firstScore > 0 &&
+			(!isLocationContext || hasLocationLocalityOverlap(targetValue, firstText))
 		) {
 			bestOpt = firstOpt;
 			bestText = firstText || targetValue;
