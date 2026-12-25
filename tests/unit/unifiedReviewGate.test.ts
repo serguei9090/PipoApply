@@ -207,9 +207,9 @@ describe("Unified review-gate contract", () => {
 
 		const keywordEntry = DictionaryEntrySchema.parse({
 			id: "dict-keyword-1",
-			label: "Relocation timeline",
-			normalizedLabel: "relocation timeline",
-			keywords: ["relocation", "timeline"],
+			label: "Please explain your relocation preference timeline for this role",
+			normalizedLabel: "please explain your relocation preference timeline for this role",
+			keywords: ["explain", "relocation", "preference", "timeline"],
 			answerValue: "30 days",
 			fieldType: "text",
 			createdAt: "2026-01-01T00:00:00.000Z",
@@ -351,9 +351,9 @@ describe("Unified review-gate contract", () => {
 				}),
 				DictionaryEntrySchema.parse({
 					id: "dict-reloc",
-					label: "Relocation timeline",
-					normalizedLabel: "relocation timeline",
-					keywords: ["relocation", "timeline"],
+					label: "Please explain your relocation preference timeline for this role",
+					normalizedLabel: "please explain your relocation preference timeline for this role",
+					keywords: ["explain", "relocation", "preference", "timeline"],
 					answerValue: "30 days",
 					fieldType: "text",
 					createdAt: "2026-01-01T00:00:00.000Z",

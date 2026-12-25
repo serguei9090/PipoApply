@@ -1872,7 +1872,7 @@ export async function fillForm(
 				continue;
 			}
 
-			// 2. Resolve value: Repeater fields use indexed Profile only; standalone fields use Dictionary (3-tier) -> Adapter Canonical Profile
+			// 2. Resolve value: Repeater fields use indexed Profile only; standalone fields use Dictionary (Tier 1 exact / Tier 2 alias) -> Adapter Canonical Profile -> Dictionary (Tier 3 keyword)
 			let valueToApply: string | null = null;
 			let source: FillSource = "none";
 			let matchTier: MatchTier | null = null;
@@ -1903,7 +1903,8 @@ export async function fillForm(
 				repeaterIndex === null
 					? matchDictionaryEntryWithIndex(field, dictionaryIndex, adapter, el)
 					: null;
-			if (dictMatch && effectiveCategories.customQa) {
+			const isHighConfidenceDictMatch = dictMatch !== null && dictMatch.tier !== "keyword";
+			if (isHighConfidenceDictMatch && effectiveCategories.customQa) {
 				valueToApply = dictMatch.entry.answerValue;
 				source = "dictionary";
 				matchTier = dictMatch.tier;
@@ -1921,20 +1922,25 @@ export async function fillForm(
 						}
 						profileVal = formatDateForField(profileVal, dateSegment, field.kind);
 					}
-					if (profileVal !== null) {
+					if (profileVal !== null && profileVal !== "") {
 						valueToApply = profileVal;
 						source = "profile";
 						matchConfidence = 1.0;
 						needsReview = false;
 					}
 				}
-				if (
-					(valueToApply === null || valueToApply === "") &&
-					dictMatch &&
-					!effectiveCategories.customQa
-				) {
-					recordCategorySkippedOutcome(field);
-					continue;
+				if ((valueToApply === null || valueToApply === "") && dictMatch) {
+					if (effectiveCategories.customQa) {
+						valueToApply = dictMatch.entry.answerValue;
+						source = "dictionary";
+						matchTier = dictMatch.tier;
+						matchConfidence = dictMatch.confidence;
+						needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
+						matchedDictionaryEntryId = dictMatch.entry.id;
+					} else {
+						recordCategorySkippedOutcome(field);
+						continue;
+					}
 				}
 			}
 
