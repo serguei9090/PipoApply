@@ -38,6 +38,7 @@ import {
 	clearScopedAttachmentChip,
 	findElementByIdInRoot,
 	findLabelForInRoot,
+	getParentOrHost,
 	getWindow,
 	hasScopedAttachmentChip,
 	isElementVisible,
@@ -973,11 +974,39 @@ function resolveNativeCheckboxIntent(
 	return null;
 }
 
+const EEO_CANONICAL_KEYS: ReadonlySet<CanonicalFieldKey> = new Set([
+	"gender",
+	"hispanicLatino",
+	"raceEthnicity",
+	"veteranStatus",
+	"disabilityStatus",
+	"sexualOrientation",
+]);
+
+function isCheckboxElementDisabled(el: Element): boolean {
+	if (
+		(el as HTMLInputElement).disabled ||
+		el.hasAttribute("disabled") ||
+		el.getAttribute("aria-disabled")?.toLowerCase() === "true"
+	) {
+		return true;
+	}
+	let parent = getParentOrHost(el);
+	while (parent) {
+		if (parent.tagName?.toUpperCase() === "FIELDSET" && parent.hasAttribute("disabled")) {
+			return true;
+		}
+		parent = getParentOrHost(parent);
+	}
+	return false;
+}
+
 export function setCheckboxOption(
 	checkbox: HTMLInputElement,
 	targetValue: string,
 	options?: { doc?: Document; matchLabelOrValue?: boolean },
 ): boolean {
+	if (isCheckboxElementDisabled(checkbox)) return false;
 	const shouldCheck = resolveNativeCheckboxIntent(checkbox, targetValue, options);
 	if (shouldCheck === null) return false;
 	if (checkbox.checked !== shouldCheck) checkbox.click();
@@ -990,6 +1019,11 @@ export function fillCheckboxControl(
 	targetValue: string,
 	options?: { doc?: Document; matchLabelOrValue?: boolean },
 ): CheckboxFillResult {
+	const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
+	if (isCheckboxElementDisabled(el)) {
+		return { verified: false, resolvedIntent: null, isYesNoGroup: Boolean(yesnoGroup) };
+	}
+
 	const doc = options?.doc ?? el.ownerDocument;
 	const matchLabelOrValue = options?.matchLabelOrValue ?? true;
 	const trimmed = targetValue.trim();
@@ -1016,7 +1050,6 @@ export function fillCheckboxControl(
 		return { verified, resolvedIntent: verified ? shouldCheck : null, isYesNoGroup: false };
 	}
 
-	const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 	if (yesnoGroup) {
 		if (explicit === null) {
 			return { verified: false, resolvedIntent: null, isYesNoGroup: true };
@@ -1028,7 +1061,7 @@ export function fillCheckboxControl(
 				(b) => normalizeLabel(b.textContent ?? "") === targetOption,
 			) ??
 			null;
-		if (!yesnoBtn) {
+		if (!yesnoBtn || isCheckboxElementDisabled(yesnoBtn)) {
 			return { verified: false, resolvedIntent: null, isYesNoGroup: true };
 		}
 		yesnoBtn.click();
@@ -2200,6 +2233,17 @@ export async function fillForm(
 				if (checkboxResult.verified && checkboxResult.resolvedIntent !== null) {
 					checkboxIntentByFieldId.set(field.fieldId, checkboxResult.resolvedIntent);
 					recordFilledOutcome(valueToApply);
+				} else if (
+					checkboxResult.resolvedIntent === null &&
+					!checkboxResult.isYesNoGroup &&
+					resolvedCanonicalKey !== null &&
+					EEO_CANONICAL_KEYS.has(resolvedCanonicalKey) &&
+					parseExplicitBoolean(valueToApply) === null
+				) {
+					pushFieldOutcome(field, {
+						status: "skipped",
+						source,
+					});
 				} else {
 					recordNeedsManualOutcome(field);
 				}

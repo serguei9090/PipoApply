@@ -184,6 +184,9 @@ async function runDomAssertions(
 			case "checked":
 				await expect(page.locator(assertion.selector)).toBeChecked();
 				break;
+			case "unchecked":
+				await expect(page.locator(assertion.selector)).not.toBeChecked();
+				break;
 			case "disabled":
 				await expect(page.locator(assertion.selector)).toBeDisabled();
 				break;
@@ -460,6 +463,50 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 					}
 
 					await runDomAssertions(page, fixture.assertions, profileCtx);
+
+					if (fixture.expectedDetectedFields) {
+						for (const expectedField of fixture.expectedDetectedFields) {
+							const detected = result.scan.summary.fields.find(
+								(f) => f.selector === expectedField.selector,
+							);
+							expect(
+								detected,
+								`${fixture.suite} detected field ${expectedField.selector}`,
+							).toBeDefined();
+							if (expectedField.kind !== undefined) {
+								expect(detected?.kind, `${fixture.suite} ${expectedField.selector} kind`).toBe(
+									expectedField.kind,
+								);
+							}
+							if (expectedField.required !== undefined) {
+								expect(
+									detected?.required,
+									`${fixture.suite} ${expectedField.selector} required`,
+								).toBe(expectedField.required);
+							}
+							if (expectedField.labelContains) {
+								for (const fragment of expectedField.labelContains) {
+									expect(
+										detected?.label,
+										`${fixture.suite} ${expectedField.selector} label contains "${fragment}"`,
+									).toContain(fragment);
+								}
+							}
+						}
+					}
+
+					if (fixture.excludedSelectors) {
+						for (const excludedSelector of fixture.excludedSelectors) {
+							expect(
+								result.scan.summary.fields.some((f) => f.selector === excludedSelector),
+								`${fixture.suite} ${excludedSelector} excluded from scan`,
+							).toBe(false);
+							expect(
+								result.fill.outcomes?.some((o) => o.selector === excludedSelector) ?? false,
+								`${fixture.suite} ${excludedSelector} excluded from fill outcomes`,
+							).toBe(false);
+						}
+					}
 
 					if (fixture.expectedOutcomeStatuses) {
 						for (const expectedOutcome of fixture.expectedOutcomeStatuses) {

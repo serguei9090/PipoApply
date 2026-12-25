@@ -7,6 +7,7 @@ import {
 	getDefaultCanonicalAliases,
 	hasExplicitNonUsCountryMention,
 	isCoverLetterFileField,
+	isLegalOrConsentCheckboxField,
 	validateCanonicalKeyForField,
 } from "./adapterUtils";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
@@ -299,6 +300,10 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		if (/\b(resume|cv|curriculum)\b/i.test(combined)) {
 			return validateCanonicalKeyForField("resumeFile", field);
 		}
+		return null;
+	}
+
+	if (isLegalOrConsentCheckboxField(field)) {
 		return null;
 	}
 

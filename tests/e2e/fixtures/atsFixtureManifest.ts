@@ -28,11 +28,19 @@ export type FixtureExpectedString = string | ((ctx: FixtureProfileContext) => st
 export type FixtureDomAssertion =
 	| { kind: "value"; selector: string; expected: FixtureExpectedString }
 	| { kind: "checked"; selector: string }
+	| { kind: "unchecked"; selector: string }
 	| { kind: "disabled"; selector: string }
 	| { kind: "file"; selector: string; expectedFileName: FixtureExpectedString }
 	| { kind: "fileEmpty"; selector: string }
 	| { kind: "text"; selector: string; expected: FixtureExpectedString }
 	| { kind: "count"; selector: string; expected: number };
+
+export interface FixtureDetectedFieldAssertion {
+	selector: string;
+	kind?: string;
+	labelContains?: readonly string[];
+	required?: boolean;
+}
 
 export interface FixtureOutcomeAssertion {
 	selector: string;
@@ -67,6 +75,8 @@ export interface AtsFixtureManifestEntry {
 	expectedBlockedByGate?: boolean;
 	preFillAssertions?: readonly FixtureDomAssertion[];
 	assertions: readonly FixtureDomAssertion[];
+	expectedDetectedFields?: readonly FixtureDetectedFieldAssertion[];
+	excludedSelectors?: readonly string[];
 	expectedOutcomeStatuses?: readonly FixtureOutcomeAssertion[];
 	expectDropzoneEvents?: boolean;
 }
@@ -218,7 +228,43 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 				selector: "#cover_letter",
 				expectedFileName: (c) => c.coverLetterFileName,
 			},
+			// Required consent checkbox must never be auto-checked; disabled future consent stays disabled and unchecked
+			{ kind: "unchecked", selector: "#consent_required" },
+			{ kind: "disabled", selector: "#consent_future" },
+			{ kind: "unchecked", selector: "#consent_future" },
 		],
+		expectedDetectedFields: [
+			{
+				selector: "#lang_spanish",
+				kind: "checkbox",
+				labelContains: ["Languages spoken", "Spanish"],
+				required: false,
+			},
+			{
+				selector: "#lang_mandarin",
+				kind: "checkbox",
+				labelContains: ["Languages spoken", "Mandarin"],
+				required: false,
+			},
+			{
+				selector: "#lang_french",
+				kind: "checkbox",
+				labelContains: ["Languages spoken", "French"],
+				required: false,
+			},
+			{
+				selector: "#lang_other",
+				kind: "checkbox",
+				labelContains: ["Languages spoken", "Other"],
+				required: false,
+			},
+			{
+				selector: "#consent_required",
+				kind: "checkbox",
+				required: true,
+			},
+		],
+		excludedSelectors: ["#consent_future"],
 		expectedOutcomeStatuses: [{ selector: "#react-select-location-input", status: "needs_manual" }],
 	},
 	{

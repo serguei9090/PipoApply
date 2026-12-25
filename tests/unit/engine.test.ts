@@ -12,6 +12,7 @@ import {
 	createDictionaryIndex,
 	detectConfirmation,
 	distillDom,
+	fillCheckboxControl,
 	fillCombobox,
 	fillForm,
 	genericAdapter,
@@ -29,6 +30,10 @@ import {
 	smartrecruitersAdapter,
 	watchForConfirmation,
 } from "../../src/core/engine";
+import {
+	isLegalOrConsentCheckboxField,
+	validateCanonicalKeyForField,
+} from "../../src/core/engine/adapters/adapterUtils";
 import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
 import { normalizeLabel as normalizeLabelFromLeaf } from "../../src/core/engine/normalizeLabel";
 import {
@@ -3816,6 +3821,256 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 		expect(hearOutcome?.status).toBe("skipped");
 		expect(hearOutcome?.source).toBe("none");
 		expect(result.missingFields).toHaveLength(0);
+
+		await win.close();
+	});
+});
+
+describe("Checkbox legend context, required isolation, disabled guards, consent guards, and EEO skip logic", () => {
+	test("preserves fieldset legend context on checkboxes without colliding on generic labels or bleeding required markers", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html>
+			<head>
+				<style>
+					legend.css-required::after { content: " *"; }
+				</style>
+			</head>
+			<body>
+				<form>
+					<fieldset class="field">
+						<legend class="required css-required">Languages spoken *</legend>
+						<label><input id="lang_spanish" type="checkbox" value="Spanish" /> Spanish</label>
+						<label><input id="lang_other" type="checkbox" value="Other" /> Other</label>
+					</fieldset>
+					<fieldset class="field">
+						<legend>Tools used</legend>
+						<label><input id="tool_other" type="checkbox" value="Other" /> Other</label>
+					</fieldset>
+					<div class="field">
+						<label class="required"><input id="consent_req" type="checkbox" required /> I agree to data processing. *</label>
+						<label><input id="newsletter_opt" type="checkbox" /> Subscribe to updates</label>
+					</div>
+				</form>
+			</body>
+			</html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, url);
+		const langSpanish = summary.fields.find((f) => f.id === "lang_spanish");
+		const langOther = summary.fields.find((f) => f.id === "lang_other");
+		const toolOther = summary.fields.find((f) => f.id === "tool_other");
+		const consentReq = summary.fields.find((f) => f.id === "consent_req");
+		const newsletterOpt = summary.fields.find((f) => f.id === "newsletter_opt");
+
+		expect(langSpanish?.label).toBe("Languages spoken *: Spanish");
+		expect(langSpanish?.normalizedLabel).toBe("languages spoken spanish");
+		expect(langOther?.label).toBe("Languages spoken *: Other");
+		expect(toolOther?.label).toBe("Tools used: Other");
+		expect(langOther?.normalizedLabel).not.toBe(toolOther?.normalizedLabel);
+
+		// Required markers on <legend> or sibling checkbox labels must not bleed onto optional siblings
+		expect(langSpanish?.required).toBe(false);
+		expect(langOther?.required).toBe(false);
+		expect(toolOther?.required).toBe(false);
+		expect(consentReq?.required).toBe(true);
+		expect(newsletterOpt?.required).toBe(false);
+
+		await win.close();
+	});
+
+	test("excludes disabled fieldsets and aria-disabled checkboxes from distillDom and blocks fillCheckboxControl", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset disabled>
+						<legend>Disabled section</legend>
+						<label><input id="fs_disabled_cb" type="checkbox" value="yes" /> Disabled fieldset option</label>
+						<div id="fs_disabled_aria" role="checkbox" aria-checked="false" aria-label="Disabled fieldset ARIA"></div>
+					</fieldset>
+					<div id="aria_disabled_cb" role="checkbox" aria-checked="false" aria-disabled="true" aria-label="ARIA disabled option"></div>
+					<div id="aria_enabled_cb" role="checkbox" aria-checked="false" aria-label="ARIA enabled option"></div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const ariaEnabled = doc.getElementById("aria_enabled_cb") as HTMLElement;
+		const ariaDisabled = doc.getElementById("aria_disabled_cb") as HTMLElement;
+		const fsDisabledCb = doc.getElementById("fs_disabled_cb") as HTMLInputElement;
+		const fsDisabledAria = doc.getElementById("fs_disabled_aria") as HTMLElement;
+
+		let disabledClicks = 0;
+		for (const el of [ariaDisabled, fsDisabledCb, fsDisabledAria]) {
+			el.addEventListener("click", () => {
+				disabledClicks += 1;
+			});
+		}
+		ariaEnabled.addEventListener("click", () => {
+			ariaEnabled.setAttribute(
+				"aria-checked",
+				ariaEnabled.getAttribute("aria-checked") === "true" ? "false" : "true",
+			);
+		});
+
+		const summary = distillDom(doc, url);
+		const ids = summary.fields.map((f) => f.id);
+		expect(ids).toEqual(["aria_enabled_cb"]);
+
+		expect(fillCheckboxControl(fsDisabledCb, "true", { doc })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
+		expect(fillCheckboxControl(fsDisabledAria, "true", { doc })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
+		expect(fillCheckboxControl(ariaDisabled, "true", { doc })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
+		expect(disabledClicks).toBe(0);
+		expect(fsDisabledCb.checked).toBe(false);
+		expect(ariaDisabled.getAttribute("aria-checked")).toBe("false");
+
+		expect(fillCheckboxControl(ariaEnabled, "true", { doc })).toEqual({
+			verified: true,
+			resolvedIntent: true,
+			isYesNoGroup: false,
+		});
+		expect(ariaEnabled.getAttribute("aria-checked")).toBe("true");
+
+		await win.close();
+	});
+
+	test("blocks legal and consent checkboxes mentioning work authorization or sponsorship in genericAdapter, validateCanonicalKeyForField, and Tier 3 dictionaryMatcher", () => {
+		const consentWorkAuthField = {
+			fieldId: "f-0-1",
+			frameId: 0,
+			name: "consent_sponsorship",
+			id: "consent_sponsorship",
+			automationId: "",
+			label:
+				"I certify and agree that my work authorization and sponsorship answers are true and accurate.",
+			normalizedLabel:
+				"i certify and agree that my work authorization and sponsorship answers are true and accurate",
+			placeholder: "",
+			ariaLabel: "",
+			kind: "checkbox" as const,
+			required: true,
+			maxLength: null,
+			options: [],
+			currentValue: "",
+			selector: "#consent_sponsorship",
+			isEeo: false,
+			isOpenEnded: false,
+			filled: false,
+			fillSource: "none" as const,
+		};
+
+		const privacyConsentField = {
+			...consentWorkAuthField,
+			fieldId: "f-0-2",
+			name: "privacy_consent",
+			id: "privacy_consent",
+			label: "I agree to allow processing of my application data and Privacy Policy.",
+			normalizedLabel: "i agree to allow processing of my application data and privacy policy",
+			selector: "#privacy_consent",
+		};
+
+		const legitimateWorkAuthCheckbox = {
+			...consentWorkAuthField,
+			fieldId: "f-0-3",
+			name: "authorized_in_us",
+			id: "authorized_in_us",
+			label: "Legally authorized to work in the US",
+			normalizedLabel: "legally authorized to work in the us",
+			selector: "#authorized_in_us",
+		};
+
+		expect(isLegalOrConsentCheckboxField(consentWorkAuthField)).toBe(true);
+		expect(isLegalOrConsentCheckboxField(privacyConsentField)).toBe(true);
+		expect(isLegalOrConsentCheckboxField(legitimateWorkAuthCheckbox)).toBe(false);
+
+		expect(genericAdapter.resolveCanonicalKey(consentWorkAuthField)).toBeNull();
+		expect(genericAdapter.resolveCanonicalKey(privacyConsentField)).toBeNull();
+		expect(validateCanonicalKeyForField("authorizedInUS", consentWorkAuthField)).toBeNull();
+		expect(validateCanonicalKeyForField("requiresSponsorship", consentWorkAuthField)).toBeNull();
+		expect(genericAdapter.resolveCanonicalKey(legitimateWorkAuthCheckbox)).toBe("authorizedInUS");
+
+		const entries: DictionaryEntry[] = [
+			{
+				id: "cb-work-auth",
+				normalizedLabel: "work authorization sponsorship",
+				keywords: ["work", "authorization", "sponsorship", "application", "data"],
+				answerValue: "true",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		expect(matchDictionaryEntry(consentWorkAuthField, entries, genericAdapter)).toBeNull();
+		expect(matchDictionaryEntry(privacyConsentField, entries, genericAdapter)).toBeNull();
+	});
+
+	test("records skipped instead of needs_manual for unselected canonical EEO checkbox options in fillForm", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset>
+						<legend>Race / Ethnicity</legend>
+						<label><input id="race_white" type="checkbox" value="White" /> White</label>
+						<label><input id="race_asian" type="checkbox" value="Asian" /> Asian</label>
+						<label><input id="race_other" type="checkbox" value="Other" /> Other</label>
+					</fieldset>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const profile = CandidateProfileSchema.parse({
+			eeo: {
+				raceEthnicity: "White",
+			},
+		});
+
+		const result = await fillForm(doc, url, {
+			profile,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+
+		const whiteEl = doc.getElementById("race_white") as HTMLInputElement;
+		const asianEl = doc.getElementById("race_asian") as HTMLInputElement;
+		const otherEl = doc.getElementById("race_other") as HTMLInputElement;
+
+		expect(whiteEl.checked).toBe(true);
+		expect(asianEl.checked).toBe(false);
+		expect(otherEl.checked).toBe(false);
+
+		const whiteOutcome = result.outcomes.find((o) => o.selector === "#race_white");
+		const asianOutcome = result.outcomes.find((o) => o.selector === "#race_asian");
+		const otherOutcome = result.outcomes.find((o) => o.selector === "#race_other");
+
+		expect(whiteOutcome?.status).toBe("filled");
+		expect(asianOutcome?.status).toBe("skipped");
+		expect(otherOutcome?.status).toBe("skipped");
+		expect(result.outcomes.some((o) => o.status === "needs_manual")).toBe(false);
+		expect(result.completionStatus).toBe("complete");
 
 		await win.close();
 	});
