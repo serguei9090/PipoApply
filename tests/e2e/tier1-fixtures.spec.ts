@@ -107,6 +107,101 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 			return;
 		}
 
+		if (reqPath === "/conditional-rescan.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>Conditional Follow-up Rescan Fixture</title></head>
+  <body>
+    <main>
+      <h1>Senior Data Analyst</h1>
+      <form id="application_form" method="post" action="/submit">
+        <div class="field">
+          <label for="state">State *</label>
+          <select id="state" name="state" required>
+            <option value="">Select state...</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="country">Country *</label>
+          <select id="country" name="country" required>
+            <option value="">Select country...</option>
+            <option value="US">United States</option>
+            <option value="CA">Canada</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="resume">Resume *</label>
+          <input id="resume" name="resume" type="file" required />
+        </div>
+        <div id="file-followup"></div>
+        <div class="field">
+          <label for="work_auth">Are you authorized to work in the United States? *</label>
+          <select id="work_auth" name="work_auth" required>
+            <option value="">Select...</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </div>
+        <div id="staggered-followup"></div>
+        <button type="submit">Submit Application</button>
+      </form>
+    </main>
+    <script>
+      (() => {
+        const country = document.getElementById("country");
+        const state = document.getElementById("state");
+        const resume = document.getElementById("resume");
+        const fileFollowup = document.getElementById("file-followup");
+        const workAuth = document.getElementById("work_auth");
+        const staggeredFollowup = document.getElementById("staggered-followup");
+
+        country?.addEventListener("change", () => {
+          if (country.value === "US") {
+            setTimeout(() => {
+              state.innerHTML =
+                '<option value="">Select state...</option>' +
+                '<option value="MA">Massachusetts</option>' +
+                '<option value="CA">California</option>';
+            }, 30);
+          }
+        });
+
+        resume?.addEventListener("change", () => {
+          if ((resume.files?.length ?? 0) > 0 && !document.getElementById("linkedin_url")) {
+            fileFollowup.innerHTML =
+              '<label for="linkedin_url">LinkedIn Profile</label>' +
+              '<input id="linkedin_url" name="linkedin_url" type="url" />';
+          }
+        });
+
+        workAuth?.addEventListener("change", () => {
+          if (workAuth.value === "yes") {
+            setTimeout(() => {
+              if (!document.getElementById("city")) {
+                const div = document.createElement("div");
+                div.innerHTML =
+                  '<label for="city">City</label><input id="city" name="city" type="text" />';
+                staggeredFollowup.appendChild(div);
+              }
+            }, 30);
+            setTimeout(() => {
+              if (!document.getElementById("postal_code")) {
+                const div = document.createElement("div");
+                div.innerHTML =
+                  '<label for="postal_code">Postal Code</label><input id="postal_code" name="postal_code" type="text" />';
+                staggeredFollowup.appendChild(div);
+              }
+            }, 60);
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>`);
+			return;
+		}
+
 		const safeName = path.basename(reqPath === "/" ? "greenhouse.html" : reqPath);
 		const filePath = path.join(fixturesDir, safeName);
 		if (!fs.existsSync(filePath)) {
@@ -508,6 +603,196 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						}, seeded);
 					}
 				}
+			}
+
+			await extPage.close();
+		} finally {
+			await cleanup();
+			await server.close();
+		}
+	});
+
+	test("Workday multi-step #step-2, Back-then-Forward revisit, and conditional follow-up rescans under Never-Submit guard", async () => {
+		const env = loadE2eEnv();
+		const seeded = buildMockProfile(env.email);
+		const profileWithNotice = {
+			...seeded,
+			workAuthorization: {
+				...seeded.workAuthorization,
+				noticePeriod: "2026-06-01",
+			},
+		};
+		const server = await startLocalFixtureServer();
+		const { context, extensionId, cleanup } = await launchExtensionContext();
+		try {
+			await seedMockProfile(context, extensionId, env.email);
+
+			const extPage = await context.newPage();
+			await extPage.goto(`chrome-extension://${extensionId}/dashboard.html`, {
+				waitUntil: "domcontentloaded",
+			});
+			await extPage.evaluate(async (profileToSet) => {
+				await chrome.storage.local.set({ profile: profileToSet });
+			}, profileWithNotice);
+
+			// 1. Workday multi-step wizard: fill #step-1 -> click Next -> auto-continue & verify all 7 #step-2 controls -> Back -> Forward revisit
+			const workdayPage = await context.newPage();
+			try {
+				const externalRequests: string[] = [];
+				workdayPage.on("request", (req) => {
+					const reqUrl = req.url();
+					if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+						externalRequests.push(`${req.method()} ${reqUrl}`);
+					}
+				});
+
+				const guard = await attachNeverSubmitGuard(workdayPage);
+				await workdayPage.goto(`${server.baseUrl}/workday.html`, {
+					waitUntil: "domcontentloaded",
+				});
+
+				const step1Result = await scanAndFillTab(context, extensionId, workdayPage, { extPage });
+				expect(step1Result.scan.summary.atsPlatform).toBe("workday");
+				await expect(workdayPage.locator("#legalNameSection_firstName")).toHaveValue(
+					seeded.personal.firstName,
+				);
+				await expect(workdayPage.locator("#legalNameSection_lastName")).toHaveValue(
+					seeded.personal.lastName,
+				);
+
+				// Advance #step-1 -> #step-2; stepContinuation should automatically fill all 7 #step-2 controls
+				await workdayPage.locator("#workday-next-step").click();
+				await expect(workdayPage.locator("#step-2")).toBeVisible();
+
+				await expect(workdayPage.locator("#workExperience-1--jobTitle")).toHaveValue(
+					seeded.experience[0]?.title ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#workExperience-1--companyName")).toHaveValue(
+					seeded.experience[0]?.company ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#availableStartDate")).toHaveValue("2026-06-01", {
+					timeout: 10_000,
+				});
+				await expect(workdayPage.locator("#education-1--school")).toHaveValue(
+					seeded.education[0]?.school ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#education-1--degree")).toHaveText(
+					seeded.education[0]?.degree ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#linkedinQuestion")).toHaveValue(
+					seeded.personal.linkedinUrl,
+					{ timeout: 10_000 },
+				);
+				await expect
+					.poll(
+						async () =>
+							workdayPage
+								.locator("#file-upload-input-ref")
+								.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+						{ timeout: 10_000 },
+					)
+					.toBe("pipo_e2e_resume.pdf");
+
+				// Wait for Step 2 fill + post-fill highlight pass to finish before navigating Back
+				await expect(workdayPage.locator("#linkedinQuestion")).toHaveAttribute(
+					"data-pipoapply-highlight",
+					"filled",
+					{ timeout: 10_000 },
+				);
+
+				await captureE2eEvidence(workdayPage, "tier1-workday-step2", {
+					suite: "tier1-workday-step2",
+					fieldsDetected: 7,
+					filledCount: 7,
+					missingRequired: 0,
+					fillRate: 100,
+					gateStatus: "ready",
+					blockedSubmits: guard.blockedRequests.length,
+				});
+
+				// Back-then-Forward revisit: navigate Back to #step-1, wait for Step 1 revisit fill to settle,
+				// clear an unsubmitted #step-2 field programmatically, then navigate Forward to #step-2 and
+				// confirm continuation re-fills the cleared control without overwriting existing values.
+				await workdayPage.locator("#workday-prev-step").click();
+				await expect(workdayPage.locator("#step-1")).toBeVisible();
+				await expect(workdayPage.locator("#addressSection_countryRegion")).toHaveAttribute(
+					"data-pipoapply-highlight",
+					"missing",
+					{ timeout: 10_000 },
+				);
+
+				await workdayPage.evaluate(() => {
+					const linkedin = document.getElementById("linkedinQuestion") as HTMLInputElement | null;
+					if (linkedin) linkedin.value = "";
+				});
+
+				await workdayPage.locator("#workday-next-step").click();
+				await expect(workdayPage.locator("#step-2")).toBeVisible();
+				await expect(workdayPage.locator("#linkedinQuestion")).toHaveValue(
+					seeded.personal.linkedinUrl,
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#workExperience-1--jobTitle")).toHaveValue(
+					seeded.experience[0]?.title ?? "",
+				);
+
+				expect(await getSubmitAttempts(workdayPage)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				expect(externalRequests).toHaveLength(0);
+			} finally {
+				await workdayPage.close();
+			}
+
+			// 2. Conditional follow-up fields: cascading select, file trigger, and staggered async reveal in one fill run
+			const condPage = await context.newPage();
+			try {
+				const externalRequests: string[] = [];
+				condPage.on("request", (req) => {
+					const reqUrl = req.url();
+					if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+						externalRequests.push(`${req.method()} ${reqUrl}`);
+					}
+				});
+
+				const guard = await attachNeverSubmitGuard(condPage);
+				await condPage.goto(`${server.baseUrl}/conditional-rescan.html`, {
+					waitUntil: "domcontentloaded",
+				});
+
+				const condResult = await scanAndFillTab(context, extensionId, condPage, { extPage });
+				expect(condResult.missingRequired).toBe(0);
+
+				await expect(condPage.locator("#country")).toHaveValue("US");
+				await expect(condPage.locator("#state")).toHaveValue("MA");
+				expect(
+					await condPage
+						.locator("#resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				await expect(condPage.locator("#linkedin_url")).toHaveValue(seeded.personal.linkedinUrl);
+				await expect(condPage.locator("#work_auth")).toHaveValue("yes");
+				await expect(condPage.locator("#city")).toHaveValue(seeded.personal.city);
+				await expect(condPage.locator("#postal_code")).toHaveValue(seeded.personal.postalCode);
+
+				await captureE2eEvidence(condPage, "tier1-conditional-rescan", {
+					suite: "tier1-conditional-rescan",
+					fieldsDetected: condResult.fieldsDetected,
+					filledCount: condResult.filledCount,
+					missingRequired: condResult.missingRequired,
+					fillRate: condResult.fillRate,
+					gateStatus: condResult.gateStatus,
+					blockedSubmits: guard.blockedRequests.length,
+				});
+
+				expect(await getSubmitAttempts(condPage)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				expect(externalRequests).toHaveLength(0);
+			} finally {
+				await condPage.close();
 			}
 
 			await extPage.close();

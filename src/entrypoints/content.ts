@@ -1032,6 +1032,7 @@ export function initContentScript(): void {
 		if (!isFilling && event && event.isTrusted) {
 			const eventTarget = getEventTarget(event);
 			if (event.type === "input" || event.type === "change") {
+				stepContinuation.pause();
 				clearFieldHighlightForElement(eventTarget);
 				const field = findFieldForElement(eventTarget);
 				if (field) {
@@ -1052,6 +1053,7 @@ export function initContentScript(): void {
 				);
 				const yesnoInput = yesnoGroup?.querySelector<HTMLInputElement>('input[type="checkbox"]');
 				if (optionEl) {
+					stepContinuation.pause();
 					const comboboxEl = findComboboxForOption(optionEl);
 					if (comboboxEl) {
 						clearFieldHighlightForElement(comboboxEl);
@@ -1059,10 +1061,12 @@ export function initContentScript(): void {
 						if (field) trackUserFieldEdit(field, comboboxEl, true);
 					}
 				} else if (yesnoInput) {
+					stepContinuation.pause();
 					clearFieldHighlightForElement(yesnoGroup);
 					const field = findFieldForElement(yesnoInput);
 					if (field) trackUserFieldEdit(field, yesnoInput, true);
 				} else if (eventTarget.closest(".react-datepicker")) {
+					stepContinuation.pause();
 					const dateInput = resolveDatepickerInput(eventTarget);
 					const dateField = dateInput ? findFieldForElement(dateInput) : null;
 					if (dateField) {
@@ -1072,12 +1076,14 @@ export function initContentScript(): void {
 				} else {
 					const ariaRadioGroup = eventTarget.closest('[role="radiogroup"]');
 					if (ariaRadioGroup && !ariaRadioGroup.querySelector('input[type="radio"]')) {
+						stepContinuation.pause();
 						clearFieldHighlightForElement(ariaRadioGroup);
 						const field = findFieldForElement(ariaRadioGroup);
 						if (field) trackUserFieldEdit(field, ariaRadioGroup, true);
 					} else {
 						const clickedRadio = resolveClickedRadioInput(eventTarget);
 						if (clickedRadio) {
+							stepContinuation.pause();
 							clearFieldHighlightForElement(clickedRadio);
 							const field = findFieldForElement(clickedRadio);
 							if (field) trackUserFieldEdit(field, clickedRadio, true);

@@ -230,6 +230,7 @@ export {
 	startsWithWholeWord,
 } from "./optionMatcher";
 export {
+	DEFAULT_STEP_CONTINUATION_IDLE_TTL_MS,
 	createStepContinuationController,
 	type StepContinuationCheckInput,
 	type StepContinuationController,
