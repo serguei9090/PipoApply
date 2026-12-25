@@ -257,15 +257,135 @@ async function getTabCategoryOverridesMap(): Promise<Record<string, TabCategoryO
 	return {};
 }
 
+const STEP_QUERY_PARAMS = new Set([
+	"step",
+	"page",
+	"stage",
+	"section",
+	"tab",
+	"wizard",
+	"wizardstep",
+	"wizard_step",
+	"currentstep",
+	"current_step",
+	"stepindex",
+	"step_index",
+	"formstep",
+	"form_step",
+	"applicationstep",
+	"application_step",
+	"screen",
+	"view",
+]);
+
+const WIZARD_STEP_SEGMENT_RE =
+	/^(?:step[-_]?\d+|page[-_]?\d+|stage[-_]?\d+|questions?|review|experience|education|documents?|resume|demographics?|eeo|voluntary|personal(?:-?info)?|contact(?:-?info)?|profile|summary|confirm|confirmation|submit|disclosure|work-?auth(?:orization)?|additional(?:-?info)?|my-?information|my-?experience|application-?questions|voluntary-?disclosures|self-?identify)$/i;
+
+const APPLICATION_TAIL_SEGMENT_RE =
+	/^(?:apply|application|applymanually|autofillwithresume|usemylastapplication|applywithlinkedin)$/i;
+
+const STEP_INDEX_PREFIX_RE = /^(?:step|page|stage)$/i;
+
+const GENERIC_JOB_LIST_SEGMENTS = new Set(["jobs", "careers", "positions", "openings"]);
+
+function normalizeApplicationScopePath(pathname: string): string[] {
+	const segments = pathname
+		.split("/")
+		.filter(Boolean)
+		.map((segment) => segment.toLowerCase());
+
+	while (segments.length > 1) {
+		const last = segments[segments.length - 1] ?? "";
+		const prev = segments[segments.length - 2] ?? "";
+
+		if (segments.length > 2 && /^\d+$/.test(last) && STEP_INDEX_PREFIX_RE.test(prev)) {
+			segments.pop();
+			segments.pop();
+			continue;
+		}
+		if (WIZARD_STEP_SEGMENT_RE.test(last)) {
+			segments.pop();
+			continue;
+		}
+		if (
+			APPLICATION_TAIL_SEGMENT_RE.test(last) &&
+			(segments.length > 2 || !GENERIC_JOB_LIST_SEGMENTS.has(prev))
+		) {
+			segments.pop();
+			continue;
+		}
+		break;
+	}
+
+	return segments;
+}
+
+function extractStableApplicationQuery(parsed: URL): string {
+	const kept: Array<[string, string]> = [];
+	for (const [key, value] of parsed.searchParams.entries()) {
+		if (!STEP_QUERY_PARAMS.has(key.toLowerCase())) {
+			kept.push([key, value]);
+		}
+	}
+	kept.sort(([aKey, aVal], [bKey, bVal]) => aKey.localeCompare(bKey) || aVal.localeCompare(bVal));
+	return kept.map(([k, v]) => `${k}=${v}`).join("&");
+}
+
+export function isSameApplicationUrl(urlA: string, urlB: string): boolean {
+	const canonicalA = normalizeCanonicalUrl(urlA);
+	const canonicalB = normalizeCanonicalUrl(urlB);
+	if (!canonicalA || !canonicalB) return false;
+	if (canonicalA === canonicalB) return true;
+
+	let parsedA: URL;
+	let parsedB: URL;
+	try {
+		parsedA = new URL(canonicalA);
+		parsedB = new URL(canonicalB);
+	} catch {
+		return false;
+	}
+
+	if (parsedA.origin !== parsedB.origin) {
+		return false;
+	}
+
+	const { jobKey: jobKeyA } = extractJobKey(canonicalA);
+	const { jobKey: jobKeyB } = extractJobKey(canonicalB);
+	if (jobKeyA || jobKeyB) {
+		return Boolean(jobKeyA && jobKeyB && jobKeyA === jobKeyB);
+	}
+
+	if (extractStableApplicationQuery(parsedA) !== extractStableApplicationQuery(parsedB)) {
+		return false;
+	}
+
+	const scopeA = normalizeApplicationScopePath(parsedA.pathname);
+	const scopeB = normalizeApplicationScopePath(parsedB.pathname);
+	if (scopeA.length === 0 || scopeA.length !== scopeB.length) {
+		return false;
+	}
+
+	return scopeA.every((segment, index) => segment === scopeB[index]);
+}
+
+async function getTabCategoryOverrideRecord(
+	tabId: number,
+): Promise<TabCategoryOverrideRecord | null> {
+	const map = await getTabCategoryOverridesMap();
+	const record = map[String(tabId)];
+	if (!record || typeof record !== "object") return null;
+	return record;
+}
+
 async function getTabCategoryOverrides(
 	tabId: number,
 	currentUrl?: string,
 ): Promise<Partial<AutofillCategories> | null> {
-	const map = await getTabCategoryOverridesMap();
-	const record = map[String(tabId)];
-	if (!record || typeof record !== "object") return null;
+	const record = await getTabCategoryOverrideRecord(tabId);
+	if (!record) return null;
 	if (currentUrl && record.canonicalUrl) {
-		if (normalizeCanonicalUrl(currentUrl) !== record.canonicalUrl) {
+		if (!isSameApplicationUrl(currentUrl, record.canonicalUrl)) {
 			return null;
 		}
 	}
@@ -846,13 +966,19 @@ export async function handleTabUpdatedEvent(
 			sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
 		}
 
-		const isSameCanonicalUrl = Boolean(
-			prevBaseUrl &&
+		const overrideRecord = snapshot.overridesMap[tabKey];
+		const overrideComparisonUrl =
+			prevBaseUrl ??
+			(overrideRecord && typeof overrideRecord === "object"
+				? overrideRecord.canonicalUrl
+				: undefined);
+		const isSameApp = Boolean(
+			overrideComparisonUrl &&
 				nextBaseUrl &&
-				normalizeCanonicalUrl(prevBaseUrl) === normalizeCanonicalUrl(nextBaseUrl),
+				isSameApplicationUrl(overrideComparisonUrl, nextBaseUrl),
 		);
 		let shouldSyncClearedCategoryOverrides = false;
-		if (!isSameCanonicalUrl && tabKey in snapshot.overridesMap) {
+		if (!isSameApp && tabKey in snapshot.overridesMap) {
 			delete snapshot.overridesMap[tabKey];
 			sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
 			shouldSyncClearedCategoryOverrides = true;
@@ -907,8 +1033,17 @@ export async function handleTabUpdatedEvent(
 				sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
 			}
 
+			const overrideRecord = snapshot.overridesMap[tabKey];
+			const overrideComparisonUrl =
+				prevBaseUrl ??
+				(overrideRecord && typeof overrideRecord === "object"
+					? overrideRecord.canonicalUrl
+					: undefined);
+			const isSameApp = Boolean(
+				overrideComparisonUrl && isSameApplicationUrl(overrideComparisonUrl, nextBaseUrl),
+			);
 			let shouldSyncClearedCategoryOverrides = false;
-			if (tabKey in snapshot.overridesMap) {
+			if (!isSameApp && tabKey in snapshot.overridesMap) {
 				delete snapshot.overridesMap[tabKey];
 				sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
 				shouldSyncClearedCategoryOverrides = true;
@@ -2009,7 +2144,7 @@ export async function handleFillPageCommand(tab?: chrome.tabs.Tab): Promise<{
 	}
 
 	const effectiveUrl =
-		tab?.url ?? electedMap[String(tabId)]?.url ?? (await getLastKnownTabUrl(tabId));
+		tab?.url || (await getLastKnownTabUrl(tabId)) || electedMap[String(tabId)]?.url;
 	const effectiveCategories = await resolveEffectiveCategoriesForTab(tabId, effectiveUrl);
 	if (!hasAnyActiveCategory(effectiveCategories)) {
 		await notifyFillCommandError(ZERO_CATEGORIES_ACTIVE_NOTICE, targetTab);
@@ -2412,7 +2547,7 @@ export function handleBackgroundMessage(
 						);
 						const activeOverrides = await getTabCategoryOverrides(
 							targetTabId,
-							sender.tab?.url ?? message.summary.url,
+							sender.tab?.url || (await getLastKnownTabUrl(targetTabId)) || message.summary.url,
 						);
 						if (activeOverrides) {
 							await syncTabCategoryOverridesToFrames(targetTabId, activeOverrides, resolvedFrameId);

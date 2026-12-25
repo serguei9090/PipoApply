@@ -1113,6 +1113,215 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 			expect(blockedResponse.filledCount).toBe(0);
 			expect(blockedResponse.error).toContain("enable at least one category");
 		});
+
+		it("replays step 2+ continuations with live SYNC_TAB_CATEGORY_OVERRIDES and falls back to settings when cleared", async () => {
+			document.body.innerHTML = `
+				<form id="wizard-form">
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form>
+			`;
+
+			let contentOnMessage:
+				| ((
+						msg: PipoMessage,
+						sender: chrome.runtime.MessageSender,
+						sendResponse: (res?: unknown) => void,
+				  ) => boolean | undefined)
+				| null = null;
+			const sentMessages: PipoMessage[] = [];
+			let fillCompleteResolvers: Array<(msg: FillCompleteMessage) => void> = [];
+
+			const waitForNextFillComplete = (): Promise<FillCompleteMessage> =>
+				new Promise<FillCompleteMessage>((resolve, reject) => {
+					const timer = setTimeout(() => {
+						reject(new Error("Timed out waiting for continuation FILL_COMPLETE"));
+					}, 3000);
+					fillCompleteResolvers.push((msg) => {
+						clearTimeout(timer);
+						resolve(msg);
+					});
+				});
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					id: "test-ext",
+					onMessage: {
+						addListener: (fn: typeof contentOnMessage) => {
+							contentOnMessage = fn;
+						},
+						removeListener: () => {},
+					},
+					sendMessage: async (msg: PipoMessage) => {
+						sentMessages.push(msg);
+						if (msg.type === "FILL_COMPLETE" && fillCompleteResolvers.length > 0) {
+							const next = fillCompleteResolvers.shift();
+							next?.(msg);
+						}
+						return undefined;
+					},
+				},
+				storage: {
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+			};
+
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					onboardingCompleted: true,
+					personal: {
+						firstName: "Jane",
+						lastName: "Doe",
+						email: "jane@example.com",
+						phone: "555-1234",
+						country: "United States",
+					},
+					eeo: {
+						gender: "Female",
+					},
+					workAuthorization: {
+						authorizedInUS: true,
+						requiresSponsorship: false,
+					},
+				});
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoLogOnFill: false,
+				});
+
+			(window as unknown as Record<string, unknown>).__PIPOAPPLY_CONTENT_INITIALIZED__ = undefined;
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			initContentScript();
+			expect(contentOnMessage).not.toBeNull();
+
+			try {
+				// Step 1: Side Panel sends explicit all-true enabledCategories snapshot
+				const step1Response = await new Promise<FillCompleteMessage>((resolve) => {
+					contentOnMessage?.(
+						{
+							type: "FILL_FRAME",
+							tabId: 88,
+							frameId: 0,
+							variantId: "v1",
+							overwriteExisting: false,
+							replaceDocuments: false,
+							enabledCategories: {
+								contactPersonal: true,
+								experienceEducation: true,
+								documents: true,
+								workAuthEeo: true,
+								customQa: true,
+							},
+						},
+						{},
+						(res) => resolve(res as FillCompleteMessage),
+					);
+				});
+				expect(step1Response.filledCount).toBe(1);
+				expect((document.getElementById("first_name") as HTMLInputElement).value).toBe("Jane");
+
+				// Mid-application: user disables workAuthEeo before step 2 mounts
+				await new Promise<void>((resolve) => {
+					contentOnMessage?.(
+						{
+							type: "SYNC_TAB_CATEGORY_OVERRIDES",
+							tabId: 88,
+							overrides: { workAuthEeo: false },
+						},
+						{},
+						() => resolve(),
+					);
+				});
+
+				// Step 2 mounts via SPA DOM mutation -> continuation must honor live workAuthEeo: false
+				const step2Promise = waitForNextFillComplete();
+				document.body.innerHTML = `
+					<form id="wizard-form-step-2">
+						<label for="email">Email</label>
+						<input id="email" name="email" type="email" required />
+						<label for="gender">Gender</label>
+						<select id="gender" name="gender" required>
+							<option value="">Select...</option>
+							<option value="Female">Female</option>
+							<option value="Male">Male</option>
+						</select>
+					</form>
+				`;
+				const step2Complete = await step2Promise;
+				expect(step2Complete.filledCount).toBe(1);
+				expect((document.getElementById("email") as HTMLInputElement).value).toBe(
+					"jane@example.com",
+				);
+				expect((document.getElementById("gender") as HTMLSelectElement).value).toBe("");
+
+				// Clear overrides via null -> step 3 continuation must fall back to settings.autofillCategories (workAuthEeo: true)
+				await new Promise<void>((resolve) => {
+					contentOnMessage?.(
+						{
+							type: "SYNC_TAB_CATEGORY_OVERRIDES",
+							tabId: 88,
+							overrides: null,
+						},
+						{},
+						() => resolve(),
+					);
+				});
+
+				const step3Promise = waitForNextFillComplete();
+				document.body.innerHTML = `
+					<form id="wizard-form-step-3">
+						<label for="phone">Phone</label>
+						<input id="phone" name="phone" type="tel" required />
+						<label for="gender_step3">Gender</label>
+						<select id="gender_step3" name="gender_step3" required>
+							<option value="">Select...</option>
+							<option value="Female">Female</option>
+							<option value="Male">Male</option>
+						</select>
+					</form>
+				`;
+				const step3Complete = await step3Promise;
+				expect(step3Complete.filledCount).toBe(2);
+				expect((document.getElementById("phone") as HTMLInputElement).value).toBe("555-1234");
+				expect((document.getElementById("gender_step3") as HTMLSelectElement).value).toBe("Female");
+
+				// Disabling all 5 categories via SYNC_TAB_CATEGORY_OVERRIDES blocks step 4 continuation
+				await new Promise<void>((resolve) => {
+					contentOnMessage?.(
+						{
+							type: "SYNC_TAB_CATEGORY_OVERRIDES",
+							tabId: 88,
+							overrides: {
+								contactPersonal: false,
+								experienceEducation: false,
+								documents: false,
+								workAuthEeo: false,
+								customQa: false,
+							},
+						},
+						{},
+						() => resolve(),
+					);
+				});
+
+				const step4Promise = waitForNextFillComplete();
+				document.body.innerHTML = `
+					<form id="wizard-form-step-4">
+						<label for="last_name">Last Name</label>
+						<input id="last_name" name="last_name" type="text" required />
+					</form>
+				`;
+				const step4Complete = await step4Promise;
+				expect(step4Complete.filledCount).toBe(0);
+				expect(step4Complete.error).toContain("enable at least one category");
+				expect((document.getElementById("last_name") as HTMLInputElement).value).toBe("");
+			} finally {
+				fillCompleteResolvers = [];
+				window.dispatchEvent(new window.Event("pagehide"));
+			}
+		});
 	});
 
 	describe("background.ts per-tab category override sync, lifecycle, and Alt+Shift+F command", () => {
@@ -1158,7 +1367,12 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 				},
 				storage: {
 					session: {
-						get: async (key: string) => ({ [key]: sessionData[key] }),
+						get: async (keys: string | string[]) => {
+							if (Array.isArray(keys)) {
+								return Object.fromEntries(keys.map((k) => [k, sessionData[k]]));
+							}
+							return { [keys]: sessionData[keys] };
+						},
 						set: async (items: Record<string, unknown>) => {
 							Object.assign(sessionData, items);
 						},
@@ -1329,6 +1543,295 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 				| Record<string, unknown>
 				| undefined;
 			expect(storedMap?.["101"]).toBeUndefined();
+		});
+
+		it("resolves top-level last-known tab URL before elected child iframe URL on Alt+Shift+F when tab.url is missing", async () => {
+			const sessionData: Record<string, unknown> = {};
+			const sentTabMessages: Array<{ tabId: number; message: unknown; frameId?: number }> = [];
+
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					onboardingCompleted: true,
+					personal: {
+						firstName: "Jane",
+						lastName: "Doe",
+						email: "jane@example.com",
+						phone: "555-1234",
+						country: "United States",
+					},
+					workAuthorization: {
+						authorizedInUS: true,
+						requiresSponsorship: false,
+					},
+				});
+			localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					getURL: (path: string) => `chrome-extension://test-ext/${path}`,
+					sendMessage: async () => undefined,
+					onMessage: { addListener: () => {} },
+					onInstalled: { addListener: () => {} },
+					onStartup: { addListener: () => {} },
+					onConnect: { addListener: () => {} },
+				},
+				tabs: {
+					query: async () => [{ id: 202 }],
+					get: async () => ({ id: 202 }),
+					sendMessage: async (tabId: number, message: unknown, options?: { frameId?: number }) => {
+						sentTabMessages.push({ tabId, message, frameId: options?.frameId });
+						return { ok: true };
+					},
+					onUpdated: { addListener: () => {} },
+					onRemoved: { addListener: () => {} },
+				},
+				storage: {
+					session: {
+						get: async (keys: string | string[]) => {
+							if (Array.isArray(keys)) {
+								return Object.fromEntries(keys.map((k) => [k, sessionData[k]]));
+							}
+							return { [keys]: sessionData[keys] };
+						},
+						set: async (items: Record<string, unknown>) => {
+							Object.assign(sessionData, items);
+						},
+					},
+					onChanged: { addListener: () => {} },
+				},
+				action: {
+					setBadgeText: async () => {},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				scripting: {
+					executeScript: async () => [],
+				},
+			};
+
+			const bg = await import("../../src/entrypoints/background");
+			const topLevelUrl = "https://careers.acme.com/engineering/senior-role";
+			const childIframeUrl = "https://boards.greenhouse.io/embed/job_app?for=acme&token=456";
+
+			sessionData[bg.ELECTED_FRAMES_KEY] = {
+				"202": {
+					frameId: 2,
+					url: childIframeUrl,
+					company: "Acme",
+					role: "Senior Engineer",
+					jobKey: "greenhouse:456",
+					atsPlatform: "greenhouse",
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+					updatedAt: Date.now(),
+				},
+			};
+			sessionData[bg.LAST_KNOWN_TAB_URLS_KEY] = {
+				"202": topLevelUrl,
+			};
+
+			// Persist per-tab override scoped to the top-level company career page URL
+			await new Promise<void>((resolve) => {
+				bg.handleBackgroundMessage(
+					{
+						type: "SET_TAB_CATEGORY_OVERRIDES",
+						tabId: 202,
+						url: topLevelUrl,
+						overrides: { customQa: false },
+					},
+					{ url: "chrome-extension://test-ext/sidepanel.html" },
+					() => resolve(),
+				);
+			});
+
+			// Invoke Alt+Shift+F with tab.url undefined while electedMap holds the child iframe URL
+			sentTabMessages.length = 0;
+			const cmdRes = await bg.handleFillPageCommand({ id: 202 } as chrome.tabs.Tab);
+			expect(cmdRes.ok).toBe(true);
+
+			const fillCall = sentTabMessages.find(
+				(m) => (m.message as { type?: string }).type === "FILL_FRAME",
+			);
+			expect(fillCall).toBeDefined();
+			expect(fillCall?.frameId).toBe(2);
+			expect(
+				(fillCall?.message as { enabledCategories?: Record<string, boolean> }).enabledCategories,
+			).toEqual({
+				contactPersonal: true,
+				experienceEducation: true,
+				documents: true,
+				workAuthEeo: true,
+				customQa: false,
+			});
+		});
+
+		it("preserves overrides across same-application SPA step URLs and clears on different-job or cross-origin navigation", async () => {
+			const sessionData: Record<string, unknown> = {};
+			const sentTabMessages: Array<{ tabId: number; message: unknown; frameId?: number }> = [];
+
+			localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					getURL: (path: string) => `chrome-extension://test-ext/${path}`,
+					sendMessage: async () => undefined,
+					onMessage: { addListener: () => {} },
+					onInstalled: { addListener: () => {} },
+					onStartup: { addListener: () => {} },
+					onConnect: { addListener: () => {} },
+				},
+				tabs: {
+					query: async () => [{ id: 303, url: "https://careers.acme.com/apply?step=1" }],
+					get: async () => ({ id: 303, url: "https://careers.acme.com/apply?step=1" }),
+					sendMessage: async (tabId: number, message: unknown, options?: { frameId?: number }) => {
+						sentTabMessages.push({ tabId, message, frameId: options?.frameId });
+						return { ok: true };
+					},
+					onUpdated: { addListener: () => {} },
+					onRemoved: { addListener: () => {} },
+				},
+				storage: {
+					session: {
+						get: async (keys: string | string[]) => {
+							if (Array.isArray(keys)) {
+								return Object.fromEntries(keys.map((k) => [k, sessionData[k]]));
+							}
+							return { [keys]: sessionData[keys] };
+						},
+						set: async (items: Record<string, unknown>) => {
+							Object.assign(sessionData, items);
+						},
+					},
+					onChanged: { addListener: () => {} },
+				},
+				action: {
+					setBadgeText: async () => {},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				scripting: {
+					executeScript: async () => [],
+				},
+			};
+
+			const bg = await import("../../src/entrypoints/background");
+			const getOverridesForUrl = (url: string) =>
+				new Promise<{ ok?: boolean; overrides?: Record<string, boolean> | null }>((resolve) => {
+					bg.handleBackgroundMessage(
+						{ type: "GET_TAB_CATEGORY_OVERRIDES", tabId: 303, url },
+						{ url: "chrome-extension://test-ext/sidepanel.html" },
+						(res) => resolve(res as { ok?: boolean; overrides?: Record<string, boolean> | null }),
+					);
+				});
+
+			sessionData[bg.LAST_KNOWN_TAB_URLS_KEY] = {
+				"303": "https://careers.acme.com/apply?step=1",
+			};
+
+			await new Promise<void>((resolve) => {
+				bg.handleBackgroundMessage(
+					{
+						type: "SET_TAB_CATEGORY_OVERRIDES",
+						tabId: 303,
+						url: "https://careers.acme.com/apply?step=1",
+						overrides: { workAuthEeo: false },
+					},
+					{ url: "chrome-extension://test-ext/sidepanel.html" },
+					() => resolve(),
+				);
+			});
+
+			// 1. Same-application query step change (/apply?step=1 -> /apply?step=2) preserves overrides
+			sentTabMessages.length = 0;
+			await bg.handleTabUpdatedEvent(303, {
+				url: "https://careers.acme.com/apply?step=2",
+			});
+			expect(
+				sentTabMessages.some(
+					(m) =>
+						(m.message as { type?: string }).type === "SYNC_TAB_CATEGORY_OVERRIDES" &&
+						(m.message as { overrides?: unknown }).overrides === null,
+				),
+			).toBe(false);
+			expect((await getOverridesForUrl("https://careers.acme.com/apply?step=2")).overrides).toEqual(
+				{ workAuthEeo: false },
+			);
+
+			// 2. Same-application wizard subpath changes (/apply/step-2, /apply/questions) preserve overrides
+			await bg.handleTabUpdatedEvent(303, {
+				url: "https://careers.acme.com/apply/step-2",
+			});
+			expect((await getOverridesForUrl("https://careers.acme.com/apply/step-2")).overrides).toEqual(
+				{ workAuthEeo: false },
+			);
+
+			await bg.handleTabUpdatedEvent(303, {
+				url: "https://careers.acme.com/apply/questions",
+			});
+			expect(
+				(await getOverridesForUrl("https://careers.acme.com/apply/questions")).overrides,
+			).toEqual({ workAuthEeo: false });
+
+			// 3. Cross-origin navigation clears overrides and syncs null to frames
+			sentTabMessages.length = 0;
+			await bg.handleTabUpdatedEvent(303, {
+				url: "https://other.example.com/apply/questions",
+			});
+			expect(
+				sentTabMessages.some(
+					(m) =>
+						m.tabId === 303 &&
+						(m.message as { type?: string }).type === "SYNC_TAB_CATEGORY_OVERRIDES" &&
+						(m.message as { overrides?: unknown }).overrides === null,
+				),
+			).toBe(true);
+			expect(
+				(await getOverridesForUrl("https://other.example.com/apply/questions")).overrides,
+			).toBeNull();
+
+			// 4. Query-parameter job ID change (/apply?jobId=123&step=1 -> /apply?jobId=999&step=1) clears overrides
+			sessionData[bg.LAST_KNOWN_TAB_URLS_KEY] = {
+				"303": "https://careers.acme.com/apply?jobId=123&step=1",
+			};
+			await new Promise<void>((resolve) => {
+				bg.handleBackgroundMessage(
+					{
+						type: "SET_TAB_CATEGORY_OVERRIDES",
+						tabId: 303,
+						url: "https://careers.acme.com/apply?jobId=123&step=1",
+						overrides: { customQa: false },
+					},
+					{ url: "chrome-extension://test-ext/sidepanel.html" },
+					() => resolve(),
+				);
+			});
+
+			// Same jobId, next step -> preserved
+			await bg.handleTabUpdatedEvent(303, {
+				url: "https://careers.acme.com/apply?jobId=123&step=2",
+			});
+			expect(
+				(await getOverridesForUrl("https://careers.acme.com/apply?jobId=123&step=2")).overrides,
+			).toEqual({ customQa: false });
+
+			// Different jobId -> cleared and synced as null
+			sentTabMessages.length = 0;
+			await bg.handleTabUpdatedEvent(303, {
+				url: "https://careers.acme.com/apply?jobId=999&step=1",
+			});
+			expect(
+				sentTabMessages.some(
+					(m) =>
+						m.tabId === 303 &&
+						(m.message as { type?: string }).type === "SYNC_TAB_CATEGORY_OVERRIDES" &&
+						(m.message as { overrides?: unknown }).overrides === null,
+				),
+			).toBe(true);
+			expect(
+				(await getOverridesForUrl("https://careers.acme.com/apply?jobId=999&step=1")).overrides,
+			).toBeNull();
 		});
 	});
 });

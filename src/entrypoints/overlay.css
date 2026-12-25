@@ -26,8 +26,9 @@
 .pipo-pill {
 	display: inline-flex;
 	align-items: center;
-	gap: 10px;
-	padding: 8px 14px;
+	gap: 8px;
+	max-width: calc(100vw - 32px);
+	padding: 6px 10px 6px 6px;
 	background: var(--bg-surface);
 	color: var(--text-primary);
 	border: 1px solid var(--border-strong);
@@ -108,13 +109,44 @@
 .pipo-pill-status {
 	display: inline-flex;
 	align-items: center;
-	gap: 8px;
+	gap: 6px;
+	min-width: 0;
+	flex: 1 1 auto;
 	background: transparent;
 	border: none;
-	padding: 0;
+	border-radius: var(--radius-full);
+	padding: 4px 8px;
 	font: inherit;
 	color: inherit;
 	cursor: pointer;
+	transition: background-color 120ms ease;
+}
+
+.pipo-pill-status:hover {
+	background: var(--bg-subtle);
+}
+
+.pipo-pill-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.pipo-pill-chevron {
+	width: 14px;
+	height: 14px;
+	color: var(--text-secondary);
+	flex-shrink: 0;
+	transition: transform 160ms ease, color 120ms ease;
+}
+
+.pipo-pill-status:hover .pipo-pill-chevron {
+	color: var(--text-primary);
+}
+
+.pipo-pill-status[aria-expanded="true"] .pipo-pill-chevron {
+	transform: rotate(180deg);
 }
 
 .pipo-pill-divider {
@@ -128,6 +160,7 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
+	flex-shrink: 0;
 }
 
 .pipo-pill-link {
@@ -145,6 +178,7 @@
 	font-weight: 500;
 	line-height: 1.2;
 	color: var(--text-secondary);
+	white-space: nowrap;
 	cursor: pointer;
 	transition: color 120ms ease;
 }
@@ -446,6 +480,8 @@
 
 @media (prefers-reduced-motion: reduce) {
 	.pipo-pill,
+	.pipo-pill-status,
+	.pipo-pill-chevron,
 	.pipo-btn,
 	.pipo-select,
 	.pipo-dot--filling {

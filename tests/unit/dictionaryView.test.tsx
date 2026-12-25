@@ -1004,4 +1004,87 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		expect(container.textContent).toContain("work authorization");
 		expect(container.textContent).toContain("desired salary");
 	});
+
+	it("manages inline-edit keyboard focus on mount, edit start, cancel, save, and rejected save", async () => {
+		let shouldAcceptSave = false;
+		const entry = makeEntry({
+			id: "dict-focus",
+			normalizedLabel: "work authorization",
+			answerValue: "Yes",
+		});
+
+		await act(async () => {
+			root?.render(
+				<DictionaryRow entry={entry} onSave={() => shouldAcceptSave} onDelete={() => {}} />,
+			);
+		});
+
+		// 1. Initial mount must not steal focus to Edit button
+		const editBtnInitial = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Edit work authorization"]',
+		);
+		expect(editBtnInitial).not.toBeNull();
+		expect(document.activeElement).not.toBe(editBtnInitial);
+
+		// 2. Clicking Edit focuses the Question input
+		await act(async () => {
+			editBtnInitial?.click();
+		});
+		const questionInput = findInputByLabel(container, "Question");
+		expect(document.activeElement).toBe(questionInput);
+
+		// 3. Clicking Cancel restores focus to the Edit button
+		await act(async () => {
+			findButtonByText(container, "Cancel").click();
+		});
+		const editBtnAfterCancel = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Edit work authorization"]',
+		);
+		expect(document.activeElement).toBe(editBtnAfterCancel);
+
+		// 4. Pressing Escape also restores focus to the Edit button
+		await act(async () => {
+			editBtnAfterCancel?.click();
+		});
+		const questionInputAfterReopen = findInputByLabel(container, "Question");
+		expect(document.activeElement).toBe(questionInputAfterReopen);
+		await act(async () => {
+			questionInputAfterReopen.dispatchEvent(
+				new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		const editBtnAfterEscape = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Edit work authorization"]',
+		);
+		expect(document.activeElement).toBe(editBtnAfterEscape);
+
+		// 5. Rejected save (onSave returning false) keeps edit mode open and preserves focus inside edit form
+		await act(async () => {
+			editBtnAfterEscape?.click();
+		});
+		const questionInputForSave = findInputByLabel(container, "Question");
+		expect(document.activeElement).toBe(questionInputForSave);
+		await act(async () => {
+			questionInputForSave.dispatchEvent(
+				new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+			);
+		});
+		await flushMicrotasks();
+		expect(findInputByLabel(container, "Question")).toBe(questionInputForSave);
+		expect(document.activeElement).toBe(questionInputForSave);
+
+		// 6. Successful save (onSave returning true) exits edit mode and restores focus to Edit button
+		shouldAcceptSave = true;
+		await act(async () => {
+			questionInputForSave.dispatchEvent(
+				new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+			);
+		});
+		await flushMicrotasks();
+		const editBtnAfterSave = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Edit work authorization"]',
+		);
+		expect(editBtnAfterSave).not.toBeNull();
+		expect(document.activeElement).toBe(editBtnAfterSave);
+	});
 });

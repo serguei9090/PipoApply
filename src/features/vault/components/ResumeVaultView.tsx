@@ -4,6 +4,7 @@ import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/commo
 import { Button, Modal, Switch, Toast, type ToastVariant } from "../../../components/ui";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
 import {
+	assertWithinSizeLimit,
 	blobVault,
 	hasPdfMagicHeader,
 	localStore,
@@ -30,9 +31,40 @@ export interface ResumeVaultViewProps {
 }
 
 interface PreviewState {
+	kind: "resume" | "cover-letter";
 	variant: ResumeVariant;
+	title: string;
 	pdfUrl: string | null;
 	textContent: string | null;
+	fallbackMessage?: string;
+}
+
+const COVER_LETTER_EXTENSION_MIME: Readonly<Record<string, string>> = {
+	".pdf": "application/pdf",
+	".doc": "application/msword",
+	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".txt": "text/plain",
+	".md": "text/markdown",
+};
+
+function getCoverLetterExtension(fileName: string): string | null {
+	const lower = fileName.trim().toLowerCase();
+	for (const ext of Object.keys(COVER_LETTER_EXTENSION_MIME)) {
+		if (lower.endsWith(ext)) return ext;
+	}
+	return null;
+}
+
+function resolveCoverLetterMimeType(file: File, ext: string): string {
+	const rawMime = file.type.split(";")[0]?.trim().toLowerCase() ?? "";
+	if (rawMime === "application/msword") {
+		return "application/msword";
+	}
+	const normalized = normalizeSafeDocumentMimeType(file.type);
+	if (normalized) {
+		return normalized;
+	}
+	return COVER_LETTER_EXTENSION_MIME[ext] ?? "application/octet-stream";
 }
 
 function isPdfVariant(variant: ResumeVariant): boolean {
@@ -52,6 +84,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		null,
 	);
 	const [pendingReplace, setPendingReplace] = useState<{
+		variant: ResumeVariant;
+		file: File;
+	} | null>(null);
+	const [pendingReplaceCoverLetter, setPendingReplaceCoverLetter] = useState<{
 		variant: ResumeVariant;
 		file: File;
 	} | null>(null);
@@ -259,7 +295,13 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							message: "Saved file is not a valid PDF document. Showing extracted text instead.",
 							variant: "warning",
 						});
-						setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
+						setPreview({
+							kind: "resume",
+							variant,
+							title: variant.name,
+							pdfUrl: null,
+							textContent: variant.rawText,
+						});
 						return;
 					}
 					const blob = new Blob([record.data], {
@@ -267,14 +309,26 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					});
 					const url = URL.createObjectURL(blob);
 					previewUrlRef.current = url;
-					setPreview({ variant, pdfUrl: url, textContent: null });
+					setPreview({
+						kind: "resume",
+						variant,
+						title: variant.name,
+						pdfUrl: url,
+						textContent: null,
+					});
 					return;
 				}
 				setToast({
 					message: "Saved file could not be found on this device. Showing extracted text instead.",
 					variant: "danger",
 				});
-				setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
+				setPreview({
+					kind: "resume",
+					variant,
+					title: variant.name,
+					pdfUrl: null,
+					textContent: variant.rawText,
+				});
 				return;
 			} catch (err) {
 				if (!mountedRef.current || seq !== previewSeqRef.current) return;
@@ -282,12 +336,163 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					message: err instanceof Error ? err.message : "Failed to load saved resume file.",
 					variant: "danger",
 				});
-				setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
+				setPreview({
+					kind: "resume",
+					variant,
+					title: variant.name,
+					pdfUrl: null,
+					textContent: variant.rawText,
+				});
 				return;
 			}
 		}
 
-		setPreview({ variant, pdfUrl: null, textContent: variant.rawText });
+		setPreview({
+			kind: "resume",
+			variant,
+			title: variant.name,
+			pdfUrl: null,
+			textContent: variant.rawText,
+		});
+	};
+
+	const handleDownloadCoverLetter = async (variant: ResumeVariant) => {
+		if (!variant.coverLetterBlobKey) {
+			setToast({ message: "No saved cover letter is available to download.", variant: "danger" });
+			return;
+		}
+		try {
+			const record = await blobVault.get(variant.coverLetterBlobKey);
+			if (!record) {
+				setToast({
+					message: "Saved cover letter could not be found on this device.",
+					variant: "danger",
+				});
+				return;
+			}
+			const safeMimeType =
+				normalizeSafeDocumentMimeType(record.mimeType) ?? "application/octet-stream";
+			const blob = new Blob([record.data], {
+				type: safeMimeType,
+			});
+			triggerBlobDownload(
+				blob,
+				record.fileName || variant.coverLetterFileName || `${variant.name}-cover-letter`,
+			);
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to download cover letter.",
+				variant: "danger",
+			});
+		}
+	};
+
+	const handlePreviewCoverLetter = async (variant: ResumeVariant) => {
+		const seq = ++previewSeqRef.current;
+		if (previewUrlRef.current) {
+			URL.revokeObjectURL(previewUrlRef.current);
+			previewUrlRef.current = null;
+		}
+
+		if (!variant.coverLetterBlobKey) {
+			setToast({ message: "No saved cover letter is available to preview.", variant: "danger" });
+			return;
+		}
+
+		try {
+			const record = await blobVault.get(variant.coverLetterBlobKey);
+			if (!mountedRef.current || seq !== previewSeqRef.current) return;
+			if (!record) {
+				setToast({
+					message: "Saved cover letter could not be found on this device.",
+					variant: "danger",
+				});
+				return;
+			}
+
+			const displayName =
+				variant.coverLetterFileName || record.fileName || `${variant.name} Cover Letter`;
+			const lowerName = displayName.toLowerCase();
+			const baseMime = (record.mimeType || variant.coverLetterMimeType || "")
+				.split(";")[0]
+				?.trim()
+				.toLowerCase();
+			const isPdf = baseMime === "application/pdf" || lowerName.endsWith(".pdf");
+			const isText =
+				baseMime === "text/plain" ||
+				baseMime === "text/markdown" ||
+				lowerName.endsWith(".txt") ||
+				lowerName.endsWith(".md");
+
+			if (isPdf) {
+				const isAllowedPdfMime =
+					record.mimeType.trim() === "" ||
+					normalizeSafeDocumentMimeType(record.mimeType) === "application/pdf";
+				if (!isAllowedPdfMime || !hasPdfMagicHeader(record.data)) {
+					setToast({
+						message: "Saved cover letter is not a valid PDF document.",
+						variant: "warning",
+					});
+					setPreview({
+						kind: "cover-letter",
+						variant,
+						title: displayName,
+						pdfUrl: null,
+						textContent: null,
+						fallbackMessage:
+							"This cover letter cannot be previewed inline as a PDF. Use Download to open the saved file.",
+					});
+					return;
+				}
+				const blob = new Blob([record.data], { type: "application/pdf" });
+				const url = URL.createObjectURL(blob);
+				previewUrlRef.current = url;
+				setPreview({
+					kind: "cover-letter",
+					variant,
+					title: displayName,
+					pdfUrl: url,
+					textContent: null,
+				});
+				return;
+			}
+
+			if (isText) {
+				const decoded = new TextDecoder().decode(record.data);
+				setPreview({
+					kind: "cover-letter",
+					variant,
+					title: displayName,
+					pdfUrl: null,
+					textContent: decoded,
+					fallbackMessage: "This cover letter file is empty.",
+				});
+				return;
+			}
+
+			const isWordDoc =
+				baseMime === "application/msword" ||
+				baseMime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+				lowerName.endsWith(".doc") ||
+				lowerName.endsWith(".docx");
+
+			setPreview({
+				kind: "cover-letter",
+				variant,
+				title: displayName,
+				pdfUrl: null,
+				textContent: null,
+				fallbackMessage: isWordDoc
+					? "Inline preview is not available for Word documents (.doc/.docx). Use Download below to open this cover letter."
+					: "Inline preview is not available for this file format. Use Download below to open this cover letter.",
+			});
+		} catch (err) {
+			if (!mountedRef.current || seq !== previewSeqRef.current) return;
+			setToast({
+				message: err instanceof Error ? err.message : "Failed to load saved cover letter.",
+				variant: "danger",
+			});
+		}
 	};
 
 	const handleConfirmReplace = async () => {
@@ -347,11 +552,23 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 
 	const handleAttachCoverLetter = async (variantId: string, file: File) => {
 		try {
+			const ext = getCoverLetterExtension(file.name);
+			if (!ext) {
+				setToast({
+					message:
+						"Unsupported cover letter format. Upload a .pdf, .doc, .docx, .txt, or .md file.",
+					variant: "danger",
+				});
+				return;
+			}
+			assertWithinSizeLimit(file.size);
+			const mimeType = resolveCoverLetterMimeType(file, ext);
 			const coverKey = `cover-${variantId}`;
 			const buffer = await file.arrayBuffer();
+			assertWithinSizeLimit(buffer.byteLength);
 			await blobVault.put(coverKey, buffer, {
 				fileName: file.name,
-				mimeType: file.type || "application/pdf",
+				mimeType,
 			});
 			const nextProfile: CandidateProfile = {
 				...profile,
@@ -361,8 +578,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 								...v,
 								coverLetterBlobKey: coverKey,
 								coverLetterFileName: file.name,
-								coverLetterMimeType: file.type || "application/pdf",
-								coverLetterSizeBytes: file.size,
+								coverLetterMimeType: mimeType,
+								coverLetterSizeBytes: buffer.byteLength,
 								updatedAt: new Date().toISOString(),
 							}
 						: v,
@@ -377,6 +594,21 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				variant: "danger",
 			});
 		}
+	};
+
+	const handleSelectCoverLetter = (variant: ResumeVariant, file: File) => {
+		if (variant.coverLetterBlobKey) {
+			setPendingReplaceCoverLetter({ variant, file });
+			return;
+		}
+		void handleAttachCoverLetter(variant.id, file);
+	};
+
+	const handleConfirmReplaceCoverLetter = async () => {
+		if (!pendingReplaceCoverLetter) return;
+		const { variant, file } = pendingReplaceCoverLetter;
+		setPendingReplaceCoverLetter(null);
+		await handleAttachCoverLetter(variant.id, file);
 	};
 
 	const handleConfirmRemoveCoverLetter = async () => {
@@ -394,6 +626,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 								...v,
 								coverLetterBlobKey: null,
 								coverLetterFileName: "",
+								coverLetterMimeType: "",
 								coverLetterSizeBytes: 0,
 								updatedAt: new Date().toISOString(),
 							}
@@ -401,6 +634,9 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				),
 			};
 			await localStore.setProfile(nextProfile);
+			if (preview?.kind === "cover-letter" && preview.variant.id === target.id) {
+				closePreview();
+			}
 			onProfileChange(nextProfile);
 			setToast({ message: "Removed paired cover letter.", variant: "success" });
 		} catch (err) {
@@ -516,8 +752,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							onDownload={(v) => void handleDownloadVariant(v)}
 							onRename={(id, nextName) => void handleRenameVariant(id, nextName)}
 							onReplaceFile={(v, file) => setPendingReplace({ variant: v, file })}
-							onAttachCoverLetter={(id, file) => void handleAttachCoverLetter(id, file)}
+							onAttachCoverLetter={(_id, file) => handleSelectCoverLetter(variant, file)}
 							onRemoveCoverLetter={() => setPendingRemoveCoverLetter(variant)}
+							onPreviewCoverLetter={(v) => void handlePreviewCoverLetter(v)}
+							onDownloadCoverLetter={(v) => void handleDownloadCoverLetter(v)}
 						/>
 					))}
 				</div>
@@ -556,14 +794,33 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				onCancel={() => setPendingReplace(null)}
 			/>
 
+			<ConfirmDialog
+				open={pendingReplaceCoverLetter !== null}
+				title="Replace Cover Letter"
+				message={`Replace "${pendingReplaceCoverLetter?.variant.coverLetterFileName ?? ""}" on "${pendingReplaceCoverLetter?.variant.name ?? ""}" with "${pendingReplaceCoverLetter?.file.name ?? ""}"?`}
+				confirmLabel="Replace Cover Letter"
+				danger={false}
+				onConfirm={() => void handleConfirmReplaceCoverLetter()}
+				onCancel={() => setPendingReplaceCoverLetter(null)}
+			/>
+
 			<Modal
 				open={preview !== null}
-				title={preview ? `Preview: ${preview.variant.name}` : "Resume Preview"}
+				title={preview ? `Preview: ${preview.title}` : "Resume Preview"}
 				size="lg"
 				onClose={closePreview}
 				footer={
 					<div className="flex flex-wrap items-center justify-end gap-2">
-						{preview?.variant.blobKey ? (
+						{preview?.kind === "cover-letter" && preview.variant.coverLetterBlobKey ? (
+							<Button
+								variant="secondary"
+								size="sm"
+								leftIcon={<Download className="h-3.5 w-3.5" />}
+								onClick={() => void handleDownloadCoverLetter(preview.variant)}
+							>
+								Download
+							</Button>
+						) : preview?.kind === "resume" && preview.variant.blobKey ? (
 							<Button
 								variant="secondary"
 								size="sm"
@@ -581,17 +838,24 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 			>
 				{preview?.pdfUrl ? (
 					<iframe
-						title={`Preview of ${preview.variant.name}`}
+						title={`Preview of ${preview.title}`}
 						src={preview.pdfUrl}
 						className="h-[65vh] w-full rounded-[var(--radius-md)] border border-border bg-subtle/20"
 					/>
 				) : preview?.textContent && preview.textContent.trim().length > 0 ? (
-					<pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap rounded-[var(--radius-md)] border border-border bg-subtle/40 p-3 font-mono text-xs text-ink">
+					<pre
+						// biome-ignore lint/a11y/noNoninteractiveTabindex: WCAG 2.2 SC 2.1.1 (G202) requires scrollable container to be keyboard-focusable
+						tabIndex={0}
+						// biome-ignore lint/a11y/useSemanticElements: explicit role="region" names the scrollable text preview container consistently across assistive technologies
+						role="region"
+						aria-label={`Extracted text preview for ${preview.variant.name}`}
+						className="max-h-[65vh] overflow-auto whitespace-pre-wrap rounded-[var(--radius-md)] border border-border bg-subtle/40 p-3 font-mono text-xs text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+					>
 						{preview.textContent}
 					</pre>
 				) : (
 					<p className="text-sm text-ink-secondary">
-						No preview text is available for this resume file.
+						{preview?.fallbackMessage ?? "No preview text is available for this resume file."}
 					</p>
 				)}
 			</Modal>
