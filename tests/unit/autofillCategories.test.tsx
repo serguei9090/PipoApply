@@ -1367,7 +1367,12 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 				},
 				storage: {
 					session: {
-						get: async (key: string) => ({ [key]: sessionData[key] }),
+						get: async (keys: string | string[]) => {
+							if (Array.isArray(keys)) {
+								return Object.fromEntries(keys.map((k) => [k, sessionData[k]]));
+							}
+							return { [keys]: sessionData[keys] };
+						},
 						set: async (items: Record<string, unknown>) => {
 							Object.assign(sessionData, items);
 						},
@@ -1582,7 +1587,12 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 				},
 				storage: {
 					session: {
-						get: async (key: string) => ({ [key]: sessionData[key] }),
+						get: async (keys: string | string[]) => {
+							if (Array.isArray(keys)) {
+								return Object.fromEntries(keys.map((k) => [k, sessionData[k]]));
+							}
+							return { [keys]: sessionData[keys] };
+						},
 						set: async (items: Record<string, unknown>) => {
 							Object.assign(sessionData, items);
 						},
@@ -1684,7 +1694,12 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 				},
 				storage: {
 					session: {
-						get: async (key: string) => ({ [key]: sessionData[key] }),
+						get: async (keys: string | string[]) => {
+							if (Array.isArray(keys)) {
+								return Object.fromEntries(keys.map((k) => [k, sessionData[k]]));
+							}
+							return { [keys]: sessionData[keys] };
+						},
 						set: async (items: Record<string, unknown>) => {
 							Object.assign(sessionData, items);
 						},

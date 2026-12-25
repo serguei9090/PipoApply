@@ -17,6 +17,67 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 	const fixturesDir = path.resolve(process.cwd(), "tests/fixtures");
 	const server = http.createServer((req, res) => {
 		const reqPath = (req.url || "/").split("?")[0] ?? "/";
+		if (reqPath === "/eeo-workauth.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>EEO and Combined Work Auth Fixture</title></head>
+  <body>
+    <main>
+      <h1>Platform Engineer</h1>
+      <form id="eeo_workauth_form" method="post" action="/submit">
+        <div class="field">
+          <label for="combined_work_auth">Are you authorized to work in the US and not require sponsorship? *</label>
+          <select id="combined_work_auth" name="combined_work_auth" required>
+            <option value="">Select...</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="race_ethnicity">Race / Ethnicity</label>
+          <select id="race_ethnicity" name="race_ethnicity">
+            <option value="">Select...</option>
+            <option value="white">White (Not Hispanic or Latino)</option>
+            <option value="black">Black or African American (Not Hispanic or Latino)</option>
+            <option value="decline">Decline to self-identify</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="gender_select">Gender</label>
+          <select id="gender_select" name="gender_select">
+            <option value="">Select...</option>
+            <option value="man">Man</option>
+            <option value="woman">Woman</option>
+            <option value="decline">Prefer not to say</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="veteran_select">Veteran Status</label>
+          <select id="veteran_select" name="veteran_select">
+            <option value="">Select...</option>
+            <option value="no">I am not a protected veteran</option>
+            <option value="yes">Protected Veteran</option>
+            <option value="decline">I don't wish to answer</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="disability_select">Disability Status</label>
+          <select id="disability_select" name="disability_select">
+            <option value="">Select...</option>
+            <option value="yes">Yes, I have a disability</option>
+            <option value="no">No, I do not have a disability</option>
+            <option value="decline">I don't wish to answer</option>
+          </select>
+        </div>
+        <button type="submit">Submit</button>
+      </form>
+    </main>
+  </body>
+</html>`);
+			return;
+		}
+
 		if (reqPath === "/workday-login.html") {
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			res.end(`<!doctype html>
@@ -422,6 +483,26 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#phone")).toHaveValue(seeded.personal.phone);
 				await expect(page.locator("#email")).toBeDisabled();
 				await expect(page.locator("#linkedin_url")).toHaveValue(seeded.personal.linkedinUrl);
+				await expect(page.locator("#react-select-phone-country-input")).toHaveValue(
+					seeded.personal.country,
+				);
+				await expect(page.locator("#current_location_text")).toHaveValue(
+					`${seeded.personal.city}, ${seeded.personal.state}, ${seeded.personal.country}`,
+				);
+				await expect(page.locator("#react-select-auth-input")).toHaveValue("Yes");
+				await expect(page.locator("#react-select-sponsorship-input")).toHaveValue("No");
+				await expect(page.locator("#react-select-gender-input")).toHaveValue(
+					"Decline To Self Identify",
+				);
+				await expect(page.locator("#react-select-veteran-input")).toHaveValue(
+					"I am not a protected veteran",
+				);
+				// Boston, MA profile must not silently select Miami/Austin/New York
+				await expect(page.locator("#react-select-location-input")).toHaveValue("");
+				const locationOutcome = result.fill.outcomes?.find(
+					(o) => o.selector === "#react-select-location-input",
+				);
+				expect(locationOutcome?.status).toBe("needs_manual");
 				expect(
 					await page
 						.locator("#resume")
@@ -515,7 +596,40 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await page.close();
 			}
 
-			// 8. Dropzone & upload edge-cases fixture
+			// 8. EEOC race, EEO synonyms, decline variants, and combined work-authorization fixture
+			{
+				const customProfile = buildMockProfile(env.email);
+				customProfile.eeo = {
+					...customProfile.eeo,
+					raceEthnicity: "White",
+					gender: "Male",
+					veteranStatus: "No",
+					disabilityStatus: "Decline to self-identify",
+				};
+				await extPage.evaluate(async (profileToSet) => {
+					await chrome.storage.local.set({ profile: profileToSet });
+				}, customProfile);
+
+				const page = await context.newPage();
+				const guard = await attachNeverSubmitGuard(page);
+				await page.goto(`${server.baseUrl}/eeo-workauth.html`, { waitUntil: "domcontentloaded" });
+
+				const result = await scanAndFillTab(context, extensionId, page, { extPage });
+				expect(result.gateStatus).toBe("ready");
+				expect(result.filledCount).toBe(5);
+				expect(result.missingRequired).toBe(0);
+
+				await expect(page.locator("#combined_work_auth")).toHaveValue("yes");
+				await expect(page.locator("#race_ethnicity")).toHaveValue("white");
+				await expect(page.locator("#gender_select")).toHaveValue("man");
+				await expect(page.locator("#veteran_select")).toHaveValue("no");
+				await expect(page.locator("#disability_select")).toHaveValue("decline");
+				expect(await getSubmitAttempts(page)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				await page.close();
+			}
+
+			// 9. Dropzone & upload edge-cases fixture
 			{
 				const page = await context.newPage();
 				const guard = await attachNeverSubmitGuard(page);

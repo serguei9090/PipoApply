@@ -100,6 +100,80 @@ const AMBIGUOUS_NON_LOCATION_CODES = new Set(["ok"]);
 const STANDALONE_UPPERCASE_CODE_RE = /^[\s(]*([A-Z]{2,3})[\s.)]*$/;
 const COMMA_SEGMENT_UPPERCASE_CODE_RE = /^([A-Z]{2,3})(?:\s+\d{5}(?:-\d{4})?|\s*\([^)]*\))?$/;
 
+const COUNTRY_ONLY_TOKENS = new Set([
+	"united",
+	"states",
+	"us",
+	"usa",
+	"america",
+	"kingdom",
+	"uk",
+	"britain",
+	"canada",
+	"australia",
+	"germany",
+	"france",
+	"india",
+	"mexico",
+	"spain",
+	"italy",
+	"japan",
+	"china",
+	"brazil",
+	"ireland",
+	"netherlands",
+	"sweden",
+	"switzerland",
+	"singapore",
+	"israel",
+	"poland",
+	"portugal",
+	"belgium",
+	"austria",
+	"norway",
+	"denmark",
+	"finland",
+]);
+
+const PARENTHETICAL_EEOC_QUALIFIER_RE =
+	/\(\s*(?:not|non)[\s-]+(?:hispanic|latino)(?:\s*(?:or|\/)\s*(?:hispanic|latino))?\s*\)/gi;
+
+const EEO_SYNONYM_PAIRS: readonly (readonly [readonly string[], readonly string[]])[] = [
+	// Gender
+	[["male"], ["man"]],
+	[["female"], ["woman"]],
+	// Veteran status
+	[["no"], ["not a protected veteran"]],
+	[["yes"], ["protected veteran"]],
+	// Disability status
+	[["no"], ["do not have a disability"]],
+	[["yes"], ["have a disability"]],
+	// Common race terms
+	[["black"], ["african american"]],
+	[["two or more races"], ["multiracial", "multi racial"]],
+];
+
+function matchesEeoSynonymPhrase(normText: string, phrase: string): boolean {
+	if (phrase === "yes" || phrase === "no") {
+		return normText === phrase;
+	}
+	return containsWholeWord(normText, phrase);
+}
+
+function hasEeoSynonymMatch(normTarget: string, normCand: string): boolean {
+	for (const [groupA, groupB] of EEO_SYNONYM_PAIRS) {
+		const aToB =
+			groupA.some((phrase) => matchesEeoSynonymPhrase(normTarget, phrase)) &&
+			groupB.some((phrase) => matchesEeoSynonymPhrase(normCand, phrase));
+		if (aToB) return true;
+		const bToA =
+			groupB.some((phrase) => matchesEeoSynonymPhrase(normTarget, phrase)) &&
+			groupA.some((phrase) => matchesEeoSynonymPhrase(normCand, phrase));
+		if (bToA) return true;
+	}
+	return false;
+}
+
 const MONTH_ALIASES_BY_NUMBER: Readonly<Record<number, readonly string[]>> = {
 	1: ["01", "1", "jan", "january"],
 	2: ["02", "2", "feb", "february"],
@@ -295,6 +369,21 @@ function expandLocationTokens(raw: string, norm: string, isLocationContext = fal
 	return tokens;
 }
 
+export function hasLocationLocalityOverlap(target: string, candidate: string): boolean {
+	const normTarget = normalizeOptionText(target);
+	const normCand = normalizeOptionText(candidate);
+	if (!normTarget || !normCand) return false;
+
+	const targetTokens = expandLocationTokens(target, normTarget, true);
+	const candTokens = expandLocationTokens(candidate, normCand, true);
+	for (const token of targetTokens) {
+		if (!COUNTRY_ONLY_TOKENS.has(token) && candTokens.has(token)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 export function classifyOptionPolarity(text: string): OptionPolarity {
 	const norm = normalizeOptionText(text);
 	if (!norm) return "neutral";
@@ -305,7 +394,9 @@ export function classifyOptionPolarity(text: string): OptionPolarity {
 	if (LEADING_AFFIRMATIVE_CLAUSE_PATTERN.test(norm) && !YES_OR_NO_PROMPT_PATTERN.test(text)) {
 		return "affirmative";
 	}
-	if (NEGATION_TOKEN_PATTERNS.some((pattern) => pattern.test(norm))) {
+	const strippedForNegation = text.replace(PARENTHETICAL_EEOC_QUALIFIER_RE, " ").trim();
+	const negationNorm = strippedForNegation ? normalizeOptionText(strippedForNegation) : norm;
+	if (NEGATION_TOKEN_PATTERNS.some((pattern) => pattern.test(negationNorm))) {
 		return "negative";
 	}
 	if (AFFIRMATIVE_TOKEN_PATTERNS.some((pattern) => pattern.test(norm))) {
@@ -451,6 +542,20 @@ export function scoreOptionMatchDetailed(
 	if (containsWholeWord(normCand, normTarget) || containsWholeWord(normTarget, normCand)) {
 		return {
 			score: 0.8,
+			jaccard,
+			tokenLengthDiff,
+			targetPolarity,
+			candidatePolarity,
+			polarityConflict: false,
+		};
+	}
+
+	if (
+		(targetPolarity === "decline" && candidatePolarity === "decline") ||
+		hasEeoSynonymMatch(normTarget, normCand)
+	) {
+		return {
+			score: Math.max(jaccard, 0.75),
 			jaccard,
 			tokenLengthDiff,
 			targetPolarity,
