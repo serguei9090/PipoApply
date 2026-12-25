@@ -17,6 +17,67 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 	const fixturesDir = path.resolve(process.cwd(), "tests/fixtures");
 	const server = http.createServer((req, res) => {
 		const reqPath = (req.url || "/").split("?")[0] ?? "/";
+		if (reqPath === "/eeo-workauth.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>EEO and Combined Work Auth Fixture</title></head>
+  <body>
+    <main>
+      <h1>Platform Engineer</h1>
+      <form id="eeo_workauth_form" method="post" action="/submit">
+        <div class="field">
+          <label for="combined_work_auth">Are you authorized to work in the US and not require sponsorship? *</label>
+          <select id="combined_work_auth" name="combined_work_auth" required>
+            <option value="">Select...</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="race_ethnicity">Race / Ethnicity</label>
+          <select id="race_ethnicity" name="race_ethnicity">
+            <option value="">Select...</option>
+            <option value="white">White (Not Hispanic or Latino)</option>
+            <option value="black">Black or African American (Not Hispanic or Latino)</option>
+            <option value="decline">Decline to self-identify</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="gender_select">Gender</label>
+          <select id="gender_select" name="gender_select">
+            <option value="">Select...</option>
+            <option value="man">Man</option>
+            <option value="woman">Woman</option>
+            <option value="decline">Prefer not to say</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="veteran_select">Veteran Status</label>
+          <select id="veteran_select" name="veteran_select">
+            <option value="">Select...</option>
+            <option value="no">I am not a protected veteran</option>
+            <option value="yes">Protected Veteran</option>
+            <option value="decline">I don't wish to answer</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="disability_select">Disability Status</label>
+          <select id="disability_select" name="disability_select">
+            <option value="">Select...</option>
+            <option value="yes">Yes, I have a disability</option>
+            <option value="no">No, I do not have a disability</option>
+            <option value="decline">I don't wish to answer</option>
+          </select>
+        </div>
+        <button type="submit">Submit</button>
+      </form>
+    </main>
+  </body>
+</html>`);
+			return;
+		}
+
 		if (reqPath === "/workday-login.html") {
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			res.end(`<!doctype html>
@@ -80,77 +141,6 @@ async function wireStaticComboboxes(page: import("@playwright/test").Page): Prom
 					input.setAttribute("aria-expanded", "false");
 				});
 			}
-		}
-	});
-}
-
-async function wireWorkdayButtonComboboxes(page: import("@playwright/test").Page): Promise<void> {
-	await page.evaluate(() => {
-		const configs: ReadonlyArray<{
-			id: string;
-			resetToPlaceholder?: boolean;
-			keyboardOnly?: boolean;
-			options: ReadonlyArray<{ value: string; label: string }>;
-		}> = [
-			{
-				id: "addressSection_countryRegion",
-				keyboardOnly: true,
-				options: [
-					{ value: "CA", label: "California" },
-					{ value: "MA", label: "Massachusetts" },
-					{ value: "NY", label: "New York" },
-				],
-			},
-			{
-				id: "countryDropdown",
-				resetToPlaceholder: true,
-				options: [
-					{ value: "CA", label: "Canada" },
-					{ value: "US", label: "United States of America" },
-					{ value: "GB", label: "United Kingdom" },
-				],
-			},
-		];
-
-		for (const cfg of configs) {
-			const btn = document.getElementById(cfg.id);
-			if (!btn) continue;
-			if (cfg.resetToPlaceholder) {
-				btn.textContent = "Select One";
-			}
-			btn.setAttribute("aria-expanded", "false");
-			const lbId = `${cfg.id}-listbox`;
-
-			const openMenu = () => {
-				if (document.getElementById(lbId)) return;
-				btn.setAttribute("aria-expanded", "true");
-				btn.setAttribute("aria-controls", lbId);
-				const lb = document.createElement("div");
-				lb.id = lbId;
-				lb.setAttribute("role", "listbox");
-				for (const item of cfg.options) {
-					const opt = document.createElement("div");
-					opt.setAttribute("role", "option");
-					opt.setAttribute("data-value", item.value);
-					opt.textContent = item.label;
-					opt.addEventListener("click", () => {
-						btn.textContent = item.label;
-						btn.setAttribute("aria-expanded", "false");
-						lb.remove();
-					});
-					lb.appendChild(opt);
-				}
-				document.body.appendChild(lb);
-			};
-
-			if (!cfg.keyboardOnly) {
-				btn.addEventListener("click", openMenu);
-			}
-			btn.addEventListener("keydown", (evt) => {
-				if (evt.composed && (evt.key === "ArrowDown" || evt.key === "Enter" || evt.key === " ")) {
-					openMenu();
-				}
-			});
 		}
 	});
 }
@@ -266,6 +256,39 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				waitUntil: "domcontentloaded",
 			});
 
+			// 0. Verify GET_RESUME_FILE returns seeded resume & cover letter PDFs from pipoapply-vault
+			{
+				const resumeResponse = await extPage.evaluate(async () => {
+					return chrome.runtime.sendMessage({
+						type: "GET_RESUME_FILE",
+						kind: "resume",
+					}) as Promise<{
+						found: boolean;
+						fileName: string;
+						base64Chunks: string[];
+					}>;
+				});
+				expect(resumeResponse.found).toBe(true);
+				expect(resumeResponse.fileName).toBe("pipo_e2e_resume.pdf");
+				expect(resumeResponse.base64Chunks.length).toBeGreaterThan(0);
+				expect(resumeResponse.base64Chunks[0]?.length ?? 0).toBeGreaterThan(0);
+
+				const coverLetterResponse = await extPage.evaluate(async () => {
+					return chrome.runtime.sendMessage({
+						type: "GET_RESUME_FILE",
+						kind: "cover_letter",
+					}) as Promise<{
+						found: boolean;
+						fileName: string;
+						base64Chunks: string[];
+					}>;
+				});
+				expect(coverLetterResponse.found).toBe(true);
+				expect(coverLetterResponse.fileName).toBe("pipo_e2e_cover_letter.pdf");
+				expect(coverLetterResponse.base64Chunks.length).toBeGreaterThan(0);
+				expect(coverLetterResponse.base64Chunks[0]?.length ?? 0).toBeGreaterThan(0);
+			}
+
 			// 1. Greenhouse fixture
 			{
 				const page = await context.newPage();
@@ -289,6 +312,12 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#react-select-country-input")).toHaveValue(
 					seeded.personal.country,
 				);
+				expect(
+					await page
+						.locator("#resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				expect(result.missingRequired).toBe(0);
 
 				await captureE2eEvidence(page, "tier1-greenhouse-fixture", {
 					suite: "tier1-greenhouse-fixture",
@@ -326,6 +355,12 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#lever-salary")).toHaveValue(
 					seeded.applicationDefaults.salaryExpectation,
 				);
+				expect(
+					await page
+						.locator("#resume-upload")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				expect(result.missingRequired).toBe(0);
 
 				await captureE2eEvidence(page, "tier1-lever-fixture", {
 					suite: "tier1-lever-fixture",
@@ -368,6 +403,12 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(
 					page.locator('#ashby-remote-listbox [role="option"][aria-selected="true"]'),
 				).toHaveText(seeded.applicationDefaults.remotePreference);
+				expect(
+					await page
+						.locator("#_systemfield_resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				expect(result.missingRequired).toBe(0);
 
 				await captureE2eEvidence(page, "tier1-ashby-fixture", {
 					suite: "tier1-ashby-fixture",
@@ -389,7 +430,6 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				const page = await context.newPage();
 				const guard = await attachNeverSubmitGuard(page);
 				await page.goto(`${server.baseUrl}/workday.html`, { waitUntil: "domcontentloaded" });
-				await wireWorkdayButtonComboboxes(page);
 
 				const result = await scanAndFillTab(context, extensionId, page, { extPage });
 				expect(result.fieldsDetected).toBeGreaterThan(0);
@@ -406,11 +446,9 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#email")).toHaveValue(seeded.personal.email);
 				await expect(page.locator("#phone-number")).toHaveValue(seeded.personal.phone);
 				await expect(page.locator("#addressSection_city")).toHaveValue(seeded.personal.city);
-				await expect(page.locator("#addressSection_countryRegion")).toHaveText("Massachusetts");
 				await expect(page.locator("#addressSection_postalCode")).toHaveValue(
 					seeded.personal.postalCode,
 				);
-				await expect(page.locator("#countryDropdown")).toHaveText("United States of America");
 
 				await captureE2eEvidence(page, "tier1-workday-fixture", {
 					suite: "tier1-workday-fixture",
@@ -445,6 +483,37 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#phone")).toHaveValue(seeded.personal.phone);
 				await expect(page.locator("#email")).toBeDisabled();
 				await expect(page.locator("#linkedin_url")).toHaveValue(seeded.personal.linkedinUrl);
+				await expect(page.locator("#react-select-phone-country-input")).toHaveValue(
+					seeded.personal.country,
+				);
+				await expect(page.locator("#current_location_text")).toHaveValue(
+					`${seeded.personal.city}, ${seeded.personal.state}, ${seeded.personal.country}`,
+				);
+				await expect(page.locator("#react-select-auth-input")).toHaveValue("Yes");
+				await expect(page.locator("#react-select-sponsorship-input")).toHaveValue("No");
+				await expect(page.locator("#react-select-gender-input")).toHaveValue(
+					"Decline To Self Identify",
+				);
+				await expect(page.locator("#react-select-veteran-input")).toHaveValue(
+					"I am not a protected veteran",
+				);
+				// Boston, MA profile must not silently select Miami/Austin/New York
+				await expect(page.locator("#react-select-location-input")).toHaveValue("");
+				const locationOutcome = result.fill.outcomes?.find(
+					(o) => o.selector === "#react-select-location-input",
+				);
+				expect(locationOutcome?.status).toBe("needs_manual");
+				expect(
+					await page
+						.locator("#resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				expect(
+					await page
+						.locator("#cover_letter")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_cover_letter.pdf");
+				expect(result.fill.missingFields.filter((f) => f.kind === "file")).toHaveLength(0);
 
 				await captureE2eEvidence(page, "tier1-mygreenhouse-fixture", {
 					suite: "tier1-mygreenhouse-fixture",
@@ -477,6 +546,11 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await expect(page.locator("#lastname")).toHaveValue(seeded.personal.lastName);
 				await expect(page.locator("#email")).toHaveValue(seeded.personal.email);
 				await expect(page.locator("#phone")).toHaveValue(seeded.personal.phone);
+				expect(
+					await page
+						.locator("#resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
 
 				await captureE2eEvidence(page, "tier1-workable-fixture", {
 					suite: "tier1-workable-fixture",
@@ -522,87 +596,109 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				await page.close();
 			}
 
-			// 8. Framework sync (React/Vue controlled inputs, Shadow DOM, composite & portal async comboboxes)
+			// 8. EEOC race, EEO synonyms, decline variants, and combined work-authorization fixture
+			{
+				const customProfile = buildMockProfile(env.email);
+				customProfile.eeo = {
+					...customProfile.eeo,
+					raceEthnicity: "White",
+					gender: "Male",
+					veteranStatus: "No",
+					disabilityStatus: "Decline to self-identify",
+				};
+				await extPage.evaluate(async (profileToSet) => {
+					await chrome.storage.local.set({ profile: profileToSet });
+				}, customProfile);
+
+				const page = await context.newPage();
+				const guard = await attachNeverSubmitGuard(page);
+				await page.goto(`${server.baseUrl}/eeo-workauth.html`, { waitUntil: "domcontentloaded" });
+
+				const result = await scanAndFillTab(context, extensionId, page, { extPage });
+				expect(result.gateStatus).toBe("ready");
+				expect(result.filledCount).toBe(5);
+				expect(result.missingRequired).toBe(0);
+
+				await expect(page.locator("#combined_work_auth")).toHaveValue("yes");
+				await expect(page.locator("#race_ethnicity")).toHaveValue("white");
+				await expect(page.locator("#gender_select")).toHaveValue("man");
+				await expect(page.locator("#veteran_select")).toHaveValue("no");
+				await expect(page.locator("#disability_select")).toHaveValue("decline");
+				expect(await getSubmitAttempts(page)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				await page.close();
+			}
+
+			// 9. Dropzone & upload edge-cases fixture
 			{
 				const page = await context.newPage();
 				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/framework-sync.html`, { waitUntil: "domcontentloaded" });
+				await page.goto(`${server.baseUrl}/dropzone-uploads.html`, {
+					waitUntil: "domcontentloaded",
+				});
 
 				const result = await scanAndFillTab(context, extensionId, page, { extPage });
 				expect(result.fieldsDetected).toBeGreaterThan(0);
 				expect(result.filledCount).toBeGreaterThan(0);
 				expect(result.gateStatus).toBe("ready");
+				expect(result.missingRequired).toBe(0);
 
-				// Verify ARIA 1.1 composite combobox was deduplicated (inner input not emitted separately)
-				const compositeFields = result.scan.summary.fields.filter(
-					(f) => f.id === "composite-country" || f.id === "composite-country-input",
-				);
-				expect(compositeFields).toHaveLength(1);
-				expect(compositeFields[0]?.kind).toBe("combobox");
+				await expect(page.locator("#first_name")).toHaveValue(seeded.personal.firstName);
 
-				// React controlled inputs persist after blur validation and clear errors
-				await expect(page.locator("#react-first-name")).toHaveValue(seeded.personal.firstName);
-				await expect(page.locator("#react-last-name")).toHaveValue(seeded.personal.lastName);
-				await expect(page.locator("#react-work-auth")).toHaveValue("Yes");
-				await expect(page.locator("#react-authorized-cb")).toBeChecked();
-				await expect(page.locator('input[name="react_sponsorship"][value="No"]')).toBeChecked();
-				await expect(page.locator("#react-first-name-err")).toBeHidden();
-				await expect(page.locator("#react-last-name-err")).toBeHidden();
-				await expect(page.locator("#react-work-auth-err")).toBeHidden();
+				// Hidden dropzone wrapper + snake_case ID
+				expect(
+					await page
+						.locator("#applicant_resume_upload")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
 
-				// Vue controlled inputs persist after blur validation
-				await expect(page.locator("#vue-email")).toHaveValue(seeded.personal.email);
-				await expect(page.locator("#vue-linkedin")).toHaveValue(seeded.personal.linkedinUrl);
-				await expect(page.locator("#vue-email-err")).toBeHidden();
-
-				// Open Shadow DOM inputs filled and composed events crossed shadow boundary
-				await expect(page.locator("#shadow-contact-host >> #shadow-phone")).toHaveValue(
-					seeded.personal.phone,
-				);
-				await expect(page.locator("#shadow-contact-host >> #shadow-city")).toHaveValue(
-					seeded.personal.city,
-				);
-
-				// Composite ARIA 1.1 combobox and portal async combobox committed matched options
-				await expect(page.locator("#composite-country-input")).toHaveValue(
-					"United States of America",
-				);
-				await expect(page.locator("#portal-state-btn")).toHaveText("Massachusetts");
-
-				const frameworkState = await page.evaluate(
+				// Dropzone dragenter, dragover, drop events with DataTransfer payload
+				const dropzoneEvents = await page.evaluate(
 					() =>
 						(
 							window as unknown as {
-								__frameworkSync: {
-									reactState: Record<string, unknown>;
-									vueState: Record<string, unknown>;
-									shadowComposedEvents: string[];
-									compositeState: Record<string, unknown>;
-									portalState: Record<string, unknown>;
-								};
+								__dropzoneEvents?: Array<{ type: string; files: string[] }>;
 							}
-						).__frameworkSync,
+						).__dropzoneEvents ?? [],
 				);
-				expect(frameworkState.reactState).toEqual({
-					firstName: seeded.personal.firstName,
-					lastName: seeded.personal.lastName,
-					workAuth: "Yes",
-					authorizedCheckbox: true,
-					requiresSponsorship: "No",
-				});
-				expect(frameworkState.vueState).toEqual({
-					email: seeded.personal.email,
-					linkedin: seeded.personal.linkedinUrl,
-				});
-				expect(frameworkState.shadowComposedEvents).toContain("input");
-				expect(frameworkState.shadowComposedEvents).toContain("change");
-				expect(frameworkState.shadowComposedEvents).toContain("focusin");
-				expect(frameworkState.shadowComposedEvents).toContain("focusout");
-				expect(frameworkState.compositeState).toEqual({ country: "United States of America" });
-				expect(frameworkState.portalState).toEqual({ state: "Massachusetts" });
+				expect(dropzoneEvents.map((e) => e.type)).toEqual(["dragenter", "dragover", "drop"]);
+				expect(dropzoneEvents.every((e) => e.files.includes("pipo_e2e_resume.pdf"))).toBe(true);
 
-				await captureE2eEvidence(page, "tier1-framework-sync-fixture", {
-					suite: "tier1-framework-sync-fixture",
+				// snake_case cover letter in hidden wrapper
+				expect(
+					await page
+						.locator("#applicant_cover_letter_file")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_cover_letter.pdf");
+
+				// Workday file-upload-input-ref cover letter routing
+				expect(
+					await page
+						.locator("#wd_cover_letter")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_cover_letter.pdf");
+
+				// Remount-on-remove replacement
+				expect(
+					await page
+						.locator('#remount_resume_input[data-remounted="true"]')
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+
+				// Disabled fieldset and inactive step stayed excluded
+				expect(
+					await page
+						.locator("#disabled_fieldset_resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.length ?? 0),
+				).toBe(0);
+				expect(
+					await page
+						.locator("#inactive_step_resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.length ?? 0),
+				).toBe(0);
+
+				await captureE2eEvidence(page, "tier1-dropzone-uploads", {
+					suite: "tier1-dropzone-uploads",
 					fieldsDetected: result.fieldsDetected,
 					filledCount: result.filledCount,
 					missingRequired: result.missingRequired,

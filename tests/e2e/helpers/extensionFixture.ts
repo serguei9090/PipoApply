@@ -200,15 +200,46 @@ export function buildMockProfile(email: string) {
 			{
 				id: "var-e2e-1",
 				name: "Data Analyst Resume",
-				fileName: "pipo_e2e_resume.pdf",
-				blobKey: "",
+				fileName: E2E_RESUME_FILE_NAME,
+				mimeType: "application/pdf",
+				fileSizeBytes: buildSyntheticPdfBytes("Synthetic E2E Resume Fixture").length,
+				blobKey: E2E_RESUME_BLOB_KEY,
+				coverLetterBlobKey: E2E_COVER_LETTER_BLOB_KEY,
+				coverLetterFileName: E2E_COVER_LETTER_FILE_NAME,
+				coverLetterMimeType: "application/pdf",
+				coverLetterSizeBytes: buildSyntheticPdfBytes("Synthetic E2E Cover Letter Fixture").length,
 				rawText: "Senior Data Analyst with 5 years of SQL, Python, dbt, Snowflake, and Looker.",
 				skills: ["SQL", "Python", "dbt", "Snowflake", "Looker"],
 				summary: "Senior Data Analyst",
+				createdAt: new Date().toISOString(),
 				updatedAt: new Date().toISOString(),
 			},
 		],
 	};
+}
+
+const E2E_BLOB_VAULT_DB_NAME = "pipoapply-vault";
+const E2E_BLOB_VAULT_STORE_NAME = "resumes";
+const E2E_BLOB_VAULT_DB_VERSION = 1;
+const E2E_RESUME_BLOB_KEY = "blob-e2e-resume-1";
+const E2E_COVER_LETTER_BLOB_KEY = "blob-e2e-cover-letter-1";
+const E2E_RESUME_FILE_NAME = "pipo_e2e_resume.pdf";
+const E2E_COVER_LETTER_FILE_NAME = "pipo_e2e_cover_letter.pdf";
+
+function buildSyntheticPdfBytes(title: string): number[] {
+	const safeTitle = title.replace(/[()\\]/g, "");
+	const pdfText = [
+		"%PDF-1.4",
+		"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj",
+		"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj",
+		"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >> endobj",
+		`4 0 obj << /Length ${safeTitle.length + 28} >> stream`,
+		`BT /F1 12 Tf 72 720 Td (${safeTitle}) Tj ET`,
+		"endstream endobj",
+		"%%EOF",
+		"",
+	].join("\n");
+	return Array.from(new TextEncoder().encode(pdfText));
 }
 
 export async function seedMockProfile(
@@ -217,6 +248,8 @@ export async function seedMockProfile(
 	email: string,
 ): Promise<void> {
 	const mockProfile = buildMockProfile(email);
+	const resumePdfBytes = buildSyntheticPdfBytes("Synthetic E2E Resume Fixture");
+	const coverLetterPdfBytes = buildSyntheticPdfBytes("Synthetic E2E Cover Letter Fixture");
 	const onboardingUrl = `chrome-extension://${extensionId}/dashboard.html#onboarding`;
 	const page = await context.newPage();
 	try {
@@ -224,7 +257,15 @@ export async function seedMockProfile(
 			waitUntil: "domcontentloaded",
 		});
 		await page.evaluate(
-			async ({ profileToSeed, targetOnboardingUrl }) => {
+			async ({
+				profileToSeed,
+				targetOnboardingUrl,
+				dbName,
+				storeName,
+				dbVersion,
+				resumeRecord,
+				coverLetterRecord,
+			}) => {
 				await chrome.storage.local.set({
 					profile: profileToSeed,
 					settings: {
@@ -239,6 +280,47 @@ export async function seedMockProfile(
 						onboardingCompleted: true,
 					},
 				});
+
+				const db = await new Promise<IDBDatabase>((resolve, reject) => {
+					const request = indexedDB.open(dbName, dbVersion);
+					request.onupgradeneeded = () => {
+						const upgradeDb = request.result;
+						if (!upgradeDb.objectStoreNames.contains(storeName)) {
+							upgradeDb.createObjectStore(storeName, { keyPath: "key" });
+						}
+					};
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () =>
+						reject(request.error ?? new Error("Failed to open IndexedDB vault"));
+				});
+
+				try {
+					const nowIso = new Date().toISOString();
+					const records = [resumeRecord, coverLetterRecord].map((rec) => {
+						const buffer = Uint8Array.from(rec.bytes).buffer;
+						return {
+							key: rec.key,
+							fileName: rec.fileName,
+							mimeType: "application/pdf",
+							sizeBytes: buffer.byteLength,
+							data: buffer,
+							updatedAt: nowIso,
+						};
+					});
+
+					await new Promise<void>((resolve, reject) => {
+						const tx = db.transaction(storeName, "readwrite");
+						const store = tx.objectStore(storeName);
+						for (const record of records) {
+							store.put(record);
+						}
+						tx.oncomplete = () => resolve();
+						tx.onerror = () =>
+							reject(tx.error ?? new Error("Failed to seed PDF blobs in IndexedDB vault"));
+					});
+				} finally {
+					db.close();
+				}
 
 				if (chrome.tabs?.query && chrome.tabs?.remove) {
 					const currentTab = chrome.tabs.getCurrent ? await chrome.tabs.getCurrent() : undefined;
@@ -256,29 +338,77 @@ export async function seedMockProfile(
 					}
 				}
 			},
-			{ profileToSeed: mockProfile, targetOnboardingUrl: onboardingUrl },
+			{
+				profileToSeed: mockProfile,
+				targetOnboardingUrl: onboardingUrl,
+				dbName: E2E_BLOB_VAULT_DB_NAME,
+				storeName: E2E_BLOB_VAULT_STORE_NAME,
+				dbVersion: E2E_BLOB_VAULT_DB_VERSION,
+				resumeRecord: {
+					key: E2E_RESUME_BLOB_KEY,
+					fileName: E2E_RESUME_FILE_NAME,
+					bytes: resumePdfBytes,
+				},
+				coverLetterRecord: {
+					key: E2E_COVER_LETTER_BLOB_KEY,
+					fileName: E2E_COVER_LETTER_FILE_NAME,
+					bytes: coverLetterPdfBytes,
+				},
+			},
 		);
 
 		const persisted = await page.evaluate(
-			async ({ expectedEmail, expectedFirstName }) => {
+			async ({ expectedEmail, expectedFirstName, dbName, storeName, dbVersion, expectedKeys }) => {
 				const stored = await chrome.storage.local.get("profile");
 				const profile = stored.profile as
 					| { personal?: { email?: string; firstName?: string } }
 					| undefined;
-				return (
-					profile?.personal?.email === expectedEmail &&
-					profile?.personal?.firstName === expectedFirstName
-				);
+				if (
+					profile?.personal?.email !== expectedEmail ||
+					profile?.personal?.firstName !== expectedFirstName
+				) {
+					return false;
+				}
+
+				const db = await new Promise<IDBDatabase>((resolve, reject) => {
+					const request = indexedDB.open(dbName, dbVersion);
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () =>
+						reject(request.error ?? new Error("Failed to open IndexedDB vault for verification"));
+				});
+				try {
+					for (const key of expectedKeys) {
+						const record = await new Promise<{ sizeBytes?: number } | undefined>(
+							(resolve, reject) => {
+								const tx = db.transaction(storeName, "readonly");
+								const req = tx.objectStore(storeName).get(key);
+								req.onsuccess = () => resolve(req.result as { sizeBytes?: number } | undefined);
+								req.onerror = () =>
+									reject(req.error ?? new Error(`Failed to read vault blob ${key}`));
+							},
+						);
+						if (!record || !record.sizeBytes || record.sizeBytes <= 0) {
+							return false;
+						}
+					}
+				} finally {
+					db.close();
+				}
+				return true;
 			},
 			{
 				expectedEmail: mockProfile.personal.email,
 				expectedFirstName: mockProfile.personal.firstName,
+				dbName: E2E_BLOB_VAULT_DB_NAME,
+				storeName: E2E_BLOB_VAULT_STORE_NAME,
+				dbVersion: E2E_BLOB_VAULT_DB_VERSION,
+				expectedKeys: [E2E_RESUME_BLOB_KEY, E2E_COVER_LETTER_BLOB_KEY],
 			},
 		);
 
 		if (!persisted) {
 			throw new Error(
-				`Seeded mock profile did not persist in chrome.storage.local for ${mockProfile.personal.email}`,
+				`Seeded mock profile or PDF blobs did not persist for ${mockProfile.personal.email}`,
 			);
 		}
 	} finally {

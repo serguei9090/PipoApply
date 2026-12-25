@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { Window } from "happy-dom";
 import { detectAdapter, distillDom } from "../domDistiller";
 import { createDeepDomScanContext } from "../domUtils";
@@ -1486,5 +1488,265 @@ describe("canonical field classification contract regression suite", () => {
 				makeField({ label: "Are you legally authorized to work for us?", kind: "select" }),
 			),
 		).toBe(false);
+	});
+
+	test("maps phone-prefixed country combobox, snake_case location text, and negative-clause combined work-auth prompts accurately", () => {
+		// MyGreenhouse Country * combobox whose ID contains phone-country maps to country
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "react-select-phone-country-input",
+					label: "Country *",
+					normalizedLabel: "country",
+					kind: "combobox",
+				}),
+			),
+		).toBe("country");
+
+		// Real dial-code fields still map to phoneCountryCode
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "phone_country_code",
+					label: "Country Code",
+					normalizedLabel: "country code",
+					kind: "combobox",
+				}),
+			),
+		).toBe("phoneCountryCode");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "dial_code",
+					label: "Dial Code",
+					normalizedLabel: "dial code",
+					kind: "select",
+				}),
+			),
+		).toBe("phoneCountryCode");
+
+		// Snake_case location ID and "where are you currently located" phrase map to location
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "current_location_text",
+					label: "Where are you currently located in the United States? CITY, STATE? *",
+					normalizedLabel: "where are you currently located in the united states city state",
+					kind: "text",
+				}),
+			),
+		).toBe("location");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "current_location_text",
+					label: "City and State",
+					normalizedLabel: "city and state",
+					kind: "text",
+				}),
+			),
+		).toBe("location");
+
+		// Combined US work-authorization with negative sponsorship clauses (without the word "without")
+		for (const prompt of [
+			"Are you authorized to work in the US and not require sponsorship?",
+			"Are you legally authorized to work in the United States and do not need visa sponsorship?",
+			"Are you authorized to work in the US with no sponsorship required?",
+			"Are you legally authorized to work in the US and will not require immigration sponsorship?",
+		]) {
+			expect(
+				genericAdapter.resolveCanonicalKey(
+					makeField({
+						label: prompt,
+						normalizedLabel: prompt.toLowerCase().replace(/[^a-z0-9\s]/g, ""),
+						kind: "select",
+					}),
+				),
+			).toBe("authorizedWithoutSponsorship");
+		}
+
+		// Non-US combined work-authorization prompts still return null
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Are you authorized to work in Canada and not require sponsorship?",
+					normalizedLabel: "are you authorized to work in canada and not require sponsorship",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+
+		// Pure sponsorship prompt still maps to requiresSponsorship
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Will you now or in the future require immigration sponsorship?",
+					normalizedLabel: "will you now or in the future require immigration sponsorship",
+					kind: "combobox",
+				}),
+			),
+		).toBe("requiresSponsorship");
+	});
+});
+
+describe("MyGreenhouse detection, metadata, phone country, and location rules", () => {
+	const myGreenhouseHtml = readFileSync(
+		path.resolve(process.cwd(), "tests/fixtures/mygreenhouse.html"),
+		"utf-8",
+	);
+
+	test("matches embedded MyGreenhouse forms via DOM selector and extracts role and company metadata", () => {
+		const embeddedUrl = "https://careers.example.com/apply";
+		const embeddedDoc = createDoc(embeddedUrl, myGreenhouseHtml);
+
+		expect(greenhouseAdapter.matches(embeddedUrl, embeddedDoc)).toBe(true);
+		expect(detectAdapter(embeddedUrl, embeddedDoc).platform).toBe("greenhouse");
+
+		const embeddedMeta = greenhouseAdapter.extractMetadata(embeddedUrl, embeddedDoc);
+		expect(embeddedMeta.role).toBe("Data and Analytics Analyst");
+		expect(embeddedMeta.company).toBe("Example Analytics Corp");
+
+		const hostedUrl = "https://my.greenhouse.io/view_job?job_id=1234567";
+		const hostedDoc = createDoc(hostedUrl, myGreenhouseHtml);
+		const hostedMeta = greenhouseAdapter.extractMetadata(hostedUrl, hostedDoc);
+		expect(hostedMeta.role).toBe("Data and Analytics Analyst");
+		expect(hostedMeta.company).toBe("Example Analytics Corp");
+
+		// Standard Greenhouse metadata extraction remains unchanged
+		const standardUrl = "https://boards.greenhouse.io/acmegames/jobs/1234567";
+		const standardHtml = readFileSync(
+			path.resolve(process.cwd(), "tests/fixtures/greenhouse.html"),
+			"utf-8",
+		);
+		const standardDoc = createDoc(standardUrl, standardHtml);
+		const standardMeta = greenhouseAdapter.extractMetadata(standardUrl, standardDoc);
+		expect(standardMeta.role).toBe("Senior Data Analyst");
+		expect(standardMeta.company).toBe("Acme Games");
+		expect(standardMeta.jobKey).toBe("greenhouse:1234567");
+	});
+
+	test("resolves required MyGreenhouse country and location fields in distillDom and adapters", () => {
+		const url = "https://careers.example.com/apply";
+		const doc = createDoc(url, myGreenhouseHtml);
+		const summary = distillDom(doc, url);
+
+		expect(summary.atsPlatform).toBe("greenhouse");
+		expect(summary.role).toBe("Data and Analytics Analyst");
+		expect(summary.company).toBe("Example Analytics Corp");
+
+		const countryField = summary.fields.find((f) => f.id === "react-select-phone-country-input");
+		expect(countryField).toBeDefined();
+		if (countryField) {
+			expect(greenhouseAdapter.resolveCanonicalKey(countryField)).toBe("country");
+			expect(genericAdapter.resolveCanonicalKey(countryField)).toBe("country");
+		}
+
+		const locationField = summary.fields.find((f) => f.id === "current_location_text");
+		expect(locationField).toBeDefined();
+		if (locationField) {
+			expect(greenhouseAdapter.resolveCanonicalKey(locationField)).toBe("location");
+			expect(genericAdapter.resolveCanonicalKey(locationField)).toBe("location");
+		}
+
+		// Generic adapter also resolves Country * combobox with phone-country ID
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "react-select-phone-country-input",
+					label: "Country *",
+					normalizedLabel: "country",
+					kind: "combobox",
+				}),
+			),
+		).toBe("country");
+
+		// Location rule matches opaque Greenhouse IDs with "currently located" wording and underscore-delimited IDs
+		expect(
+			greenhouseAdapter.resolveCanonicalKey(
+				makeField({
+					id: "question_123456",
+					name: "question_123456",
+					label: "Where are you currently located in the United States? CITY, STATE? *",
+					normalizedLabel: "where are you currently located in the united states city state",
+					kind: "text",
+				}),
+			),
+		).toBe("location");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					id: "current_location_text",
+					name: "current_location_text",
+					kind: "text",
+				}),
+			),
+		).toBe("location");
+	});
+
+	test("preserves phoneCountryCode, experienceLocation, and relocation/textarea exclusions", () => {
+		// Dial-code fields still route to phoneCountryCode, never country
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Country Code",
+					normalizedLabel: "country code",
+					kind: "combobox",
+				}),
+			),
+		).toBe("phoneCountryCode");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Phone Country Code",
+					normalizedLabel: "phone country code",
+					id: "phone_country_code",
+					kind: "select",
+				}),
+			),
+		).toBe("phoneCountryCode");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Country",
+					normalizedLabel: "country",
+					name: "phone_number",
+					kind: "select",
+				}),
+			),
+		).toBeNull();
+
+		// Experience location is not hijacked by personal location
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Work Location",
+					normalizedLabel: "work location",
+					id: "work_location_input",
+					kind: "text",
+				}),
+			),
+		).toBe("experienceLocation");
+
+		// Relocation text inputs and open-ended location textareas remain null
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Relocation",
+					normalizedLabel: "relocation",
+					id: "relocation_details",
+					kind: "text",
+				}),
+			),
+		).toBeNull();
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Where are you currently located and what are your relocation plans?",
+					normalizedLabel: "where are you currently located and what are your relocation plans",
+					kind: "textarea",
+					isOpenEnded: true,
+				}),
+			),
+		).toBeNull();
 	});
 });

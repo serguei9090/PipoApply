@@ -993,6 +993,250 @@ describe("Guided value-preview attention review in floating overlay", () => {
 	});
 });
 
+describe("ContentOverlayController save toast persistence, pauseable timer, Escape, and focus restoration", () => {
+	test("keeps Undo save toast persistent without scheduling a timer and allows Undo after more than 8 seconds", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="custom_q">Why Acme?</label>
+				<input id="custom_q" type="text" />
+			</form>
+		`);
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const scheduledDelays: number[] = [];
+		const origSetTimeout = win.setTimeout.bind(win);
+		win.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+			scheduledDelays.push(delay ?? 0);
+			return origSetTimeout(fn, delay, ...args);
+		}) as typeof win.setTimeout;
+
+		let now = 50_000;
+		const origDateNow = Date.now;
+		Date.now = () => now;
+
+		const overlay = new ContentOverlayController({ onJumpToField: () => {} });
+		let undoCalls = 0;
+
+		try {
+			await act(async () => {
+				overlay.showSaveToast("Saved 1 custom answer to Dictionary", {
+					onUndo: async () => {
+						undoCalls += 1;
+						overlay.showSaveToast("Reverted 1 saved answer", { durationMs: 3000 });
+					},
+				});
+			});
+
+			// Undo save toast must NOT schedule any auto-dismiss timeout
+			expect(scheduledDelays).toEqual([]);
+			const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+			const saveToast = shadow?.querySelector('[data-testid="pipo-save-toast"]');
+			expect(saveToast).not.toBeNull();
+
+			// Simulate > 8 seconds elapsing
+			now += 12_000;
+			expect(overlay.getState().saveToast?.canUndo).toBe(true);
+
+			const undoBtn = Array.from(
+				saveToast?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((btn) => btn.textContent?.trim() === "Undo");
+			expect(undoBtn).toBeDefined();
+
+			await act(async () => {
+				if (undoBtn) dispatchTrustedClick(undoBtn);
+				await flushMicrotasks();
+			});
+
+			expect(undoCalls).toBe(1);
+			// Confirmation toast without Undo schedules its 3000ms timer
+			expect(scheduledDelays).toEqual([3000]);
+			expect(overlay.getState().saveToast?.message).toBe("Reverted 1 saved answer");
+			expect(overlay.getState().saveToast?.canUndo).toBe(false);
+		} finally {
+			win.setTimeout = origSetTimeout;
+			Date.now = origDateNow;
+			await act(async () => {
+				overlay.unmount();
+			});
+		}
+	});
+
+	test("pauses timed save toast on hover, closed Shadow DOM focus, and hidden tab visibility, then resumes remaining time", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		let now = 20_000;
+		const origDateNow = Date.now;
+		Date.now = () => now;
+
+		type ScheduledEntry = { id: number; fn: () => void; delay: number; cleared: boolean };
+		let nextTimerId = 1;
+		const scheduled: ScheduledEntry[] = [];
+		const origSetTimeout = win.setTimeout.bind(win);
+		const origClearTimeout = win.clearTimeout.bind(win);
+		win.setTimeout = ((fn: () => void, delay?: number) => {
+			const entry: ScheduledEntry = {
+				id: nextTimerId++,
+				fn,
+				delay: delay ?? 0,
+				cleared: false,
+			};
+			scheduled.push(entry);
+			return entry.id as unknown as ReturnType<typeof win.setTimeout>;
+		}) as unknown as typeof win.setTimeout;
+		win.clearTimeout = ((id: unknown) => {
+			const entry = scheduled.find((item) => item.id === id);
+			if (entry) entry.cleared = true;
+		}) as unknown as typeof win.clearTimeout;
+
+		let visibilityState: DocumentVisibilityState = "visible";
+		Object.defineProperty(document, "visibilityState", {
+			configurable: true,
+			get: () => visibilityState,
+		});
+
+		const overlay = new ContentOverlayController({ onJumpToField: () => {} });
+
+		try {
+			await act(async () => {
+				overlay.showSaveToast("Reverted 1 saved answer", { durationMs: 3000 });
+			});
+
+			expect(scheduled.map((s) => s.delay)).toEqual([3000]);
+			const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+			const saveToast = shadow?.querySelector<HTMLElement>('[data-testid="pipo-save-toast"]');
+			const dismissBtn = saveToast?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss save notification"]',
+			);
+			expect(saveToast).not.toBeNull();
+			expect(dismissBtn).not.toBeNull();
+
+			// Hover after 800ms -> pauses with 2200ms remaining
+			now += 800;
+			await act(async () => {
+				saveToast?.dispatchEvent(
+					new win.MouseEvent("mouseover", { bubbles: true }) as unknown as Event,
+				);
+			});
+			expect(scheduled[0]?.cleared).toBe(true);
+
+			// Focus dismiss button inside closed Shadow DOM while hovered, then leave hover
+			await act(async () => {
+				dismissBtn?.focus();
+			});
+			await act(async () => {
+				saveToast?.dispatchEvent(
+					new win.MouseEvent("mouseout", { bubbles: true }) as unknown as Event,
+				);
+			});
+			// Still paused because focus is inside
+			expect(scheduled.length).toBe(1);
+
+			// Blur out -> resumes with 2200ms remaining
+			await act(async () => {
+				dismissBtn?.blur();
+			});
+			expect(scheduled.length).toBe(2);
+			expect(scheduled[1]?.delay).toBe(2200);
+
+			// Hide tab after 1000ms -> pauses with 1200ms remaining
+			now += 1000;
+			visibilityState = "hidden";
+			await act(async () => {
+				document.dispatchEvent(new win.Event("visibilitychange") as unknown as Event);
+			});
+			expect(scheduled[1]?.cleared).toBe(true);
+
+			// Return to tab -> resumes with 1200ms remaining
+			now += 4000;
+			visibilityState = "visible";
+			await act(async () => {
+				document.dispatchEvent(new win.Event("visibilitychange") as unknown as Event);
+			});
+			expect(scheduled.length).toBe(3);
+			expect(scheduled[2]?.delay).toBe(1200);
+
+			// Fire remaining timer -> dismisses save toast
+			await act(async () => {
+				scheduled[2]?.fn();
+			});
+			expect(overlay.getState().saveToast).toBeNull();
+			expect(shadow?.querySelector('[data-testid="pipo-save-toast"]')).toBeNull();
+		} finally {
+			win.setTimeout = origSetTimeout;
+			win.clearTimeout = origClearTimeout;
+			Date.now = origDateNow;
+			await act(async () => {
+				overlay.unmount();
+			});
+		}
+	});
+
+	test("dismisses save toast on Escape while focused inside closed Shadow DOM and restores focus to previous page element", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="custom_answer">Why do you want to join?</label>
+				<input id="custom_answer" type="text" />
+			</form>
+		`);
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const overlay = new ContentOverlayController({ onJumpToField: () => {} });
+		const input = document.getElementById("custom_answer") as HTMLInputElement;
+		input.focus();
+		expect(document.activeElement).toBe(input);
+
+		try {
+			await act(async () => {
+				overlay.showSaveToast("Saved 1 custom answer to Dictionary", {
+					onUndo: () => {},
+				});
+			});
+
+			const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+			const saveToast = shadow?.querySelector<HTMLElement>('[data-testid="pipo-save-toast"]');
+			const undoBtn = Array.from(
+				saveToast?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((btn) => btn.textContent?.trim() === "Undo");
+			expect(undoBtn).toBeDefined();
+
+			await act(async () => {
+				undoBtn?.focus();
+			});
+			expect(shadow?.activeElement).toBe(undoBtn);
+
+			// Press Escape while focused inside .pipo-save-toast
+			await act(async () => {
+				undoBtn?.dispatchEvent(
+					new win.KeyboardEvent("keydown", {
+						key: "Escape",
+						bubbles: true,
+						cancelable: true,
+					}) as unknown as Event,
+				);
+			});
+
+			expect(overlay.getState().saveToast).toBeNull();
+			expect(shadow?.querySelector('[data-testid="pipo-save-toast"]')).toBeNull();
+			expect(document.activeElement).toBe(input);
+			expect(document.activeElement).not.toBe(document.body);
+		} finally {
+			await act(async () => {
+				overlay.unmount();
+			});
+		}
+	});
+});
+
 describe("Overlay pill expand chevron, hover state, and viewport clamping", () => {
 	test("renders .pipo-pill-chevron after tooltipped .pipo-pill-label and toggles aria-expanded", async () => {
 		const { cleanup, getClosedShadowRoot } = setupDomGlobals();

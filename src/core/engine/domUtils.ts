@@ -4,6 +4,7 @@ export interface ElementVisibilityOptions {
 	checkAriaHidden?: boolean;
 	checkAncestorVisibility?: boolean;
 	checkDisabledFieldset?: boolean;
+	allowHiddenFileWrapper?: boolean;
 }
 
 export const YESNO_GROUP_SELECTOR = '.ashby-application-form-input-yesno, [class*="yesno"]';
@@ -801,6 +802,121 @@ function isHiddenNode(
 	return false;
 }
 
+const STRUCTURAL_HIDDEN_ANCESTOR_TAGS = new Set([
+	"SECTION",
+	"FORM",
+	"MAIN",
+	"BODY",
+	"HTML",
+	"FIELDSET",
+	"DIALOG",
+]);
+
+const STRUCTURAL_HIDDEN_ROLES = new Set(["tabpanel", "dialog", "alertdialog"]);
+const INACTIVE_STEP_HINT_RE =
+	/(?:^|[\s_-])(?:step|wizard|tab[\s_-]?panel|tab[\s_-]?pane|modal|dialog|page)(?:$|[\s_-]|\d)/i;
+const UPLOAD_CONTAINER_SELECTOR =
+	'.field, [class*="file" i], [class*="upload" i], [class*="dropzone" i], [class*="drop-zone" i], [class*="attachment" i], .application-field, [data-testid*="upload" i], [data-testid*="dropzone" i], [data-automation-id*="file" i], [data-automation-id*="upload" i], [data-automation-id*="dropzone" i], label';
+const UPLOAD_TRIGGER_SELECTOR =
+	'button:not([disabled]), [role="button"]:not([aria-disabled="true"]), label, [class*="dropzone" i], [class*="drop-zone" i], [class*="upload" i]';
+
+function isInactiveStepOrStructuralAncestor(node: Element): boolean {
+	const tag = node.tagName?.toUpperCase() ?? "";
+	if (STRUCTURAL_HIDDEN_ANCESTOR_TAGS.has(tag)) {
+		return true;
+	}
+	const role = (node.getAttribute("role") ?? "").trim().toLowerCase();
+	if (STRUCTURAL_HIDDEN_ROLES.has(role)) {
+		return true;
+	}
+	if (node.hasAttribute("data-step")) {
+		return true;
+	}
+	const automationId = node.getAttribute("data-automation-id") ?? "";
+	if (/(?:page|step)/i.test(automationId)) {
+		return true;
+	}
+	const idAndClass = `${node.getAttribute("id") ?? ""} ${node.getAttribute("class") ?? ""}`;
+	return INACTIVE_STEP_HINT_RE.test(idAndClass);
+}
+
+function hasDisabledFieldsetAncestor(el: Element): boolean {
+	let parent = getParentOrHost(el);
+	while (parent) {
+		if (parent.tagName?.toUpperCase() === "FIELDSET" && parent.hasAttribute("disabled")) {
+			return true;
+		}
+		parent = getParentOrHost(parent);
+	}
+	return false;
+}
+
+function hasVisibleUploadContainerOrTrigger(
+	el: Element,
+	checkAncestorVisibility: boolean,
+	checkDisabledFieldset: boolean,
+): boolean {
+	if (checkDisabledFieldset && hasDisabledFieldsetAncestor(el)) {
+		return false;
+	}
+
+	let hiddenAncestors = 0;
+	let visibleContainer: Element | null = null;
+	let parent = getParentOrHost(el);
+
+	while (parent) {
+		const tag = parent.tagName?.toUpperCase() ?? "";
+		if (tag === "BODY" || tag === "HTML") {
+			break;
+		}
+		const hidden = isHiddenNode(parent, true, checkAncestorVisibility, checkDisabledFieldset);
+		if (hidden) {
+			if (isInactiveStepOrStructuralAncestor(parent)) {
+				return false;
+			}
+			hiddenAncestors += 1;
+			if (hiddenAncestors > 4) {
+				return false;
+			}
+		} else if (!visibleContainer && tag !== "FORM" && tag !== "MAIN") {
+			visibleContainer = parent;
+		}
+		parent = getParentOrHost(parent);
+	}
+
+	const visibilityOpts: ElementVisibilityOptions = {
+		checkAncestorVisibility,
+		checkDisabledFieldset,
+	};
+
+	if (visibleContainer && isElementVisible(visibleContainer, visibilityOpts)) {
+		if (visibleContainer.matches(UPLOAD_CONTAINER_SELECTOR)) {
+			return true;
+		}
+		const triggers = Array.from(visibleContainer.querySelectorAll(UPLOAD_TRIGGER_SELECTOR));
+		if (
+			triggers.some(
+				(trigger) =>
+					trigger !== el &&
+					!trigger.hasAttribute("disabled") &&
+					isElementVisible(trigger, visibilityOpts),
+			)
+		) {
+			return true;
+		}
+	}
+
+	const inputId = el.getAttribute("id");
+	if (inputId && el.ownerDocument) {
+		const label = findLabelForInRoot(el, inputId, el.ownerDocument);
+		if (label && isElementVisible(label, visibilityOpts)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 export function isElementVisible(el: Element, options: ElementVisibilityOptions = {}): boolean {
 	const {
 		checkSelf = true,
@@ -808,6 +924,7 @@ export function isElementVisible(el: Element, options: ElementVisibilityOptions 
 		checkAriaHidden = true,
 		checkAncestorVisibility = true,
 		checkDisabledFieldset = false,
+		allowHiddenFileWrapper = false,
 	} = options;
 
 	if (
@@ -830,6 +947,13 @@ export function isElementVisible(el: Element, options: ElementVisibilityOptions 
 	let parent = getParentOrHost(el);
 	while (parent) {
 		if (isHiddenNode(parent, checkAriaHidden, checkAncestorVisibility, checkDisabledFieldset)) {
+			if (allowHiddenFileWrapper) {
+				return hasVisibleUploadContainerOrTrigger(
+					el,
+					checkAncestorVisibility,
+					checkDisabledFieldset,
+				);
+			}
 			return false;
 		}
 		parent = getParentOrHost(parent);

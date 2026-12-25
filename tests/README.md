@@ -6,7 +6,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 
 - **Bun unit suite (`tests/unit/`):** Fast, offline unit and component tests executed via `bun run test` (`bun test tests/unit src`) with `happy-dom` and dependency-injected browser, storage, and network mocks to verify core schemas, storage migrations, ATS DOM adapters, form filling, undo/overlay behavior, AI providers, tab queue orchestration, and React UI flows without launching Chrome.
 - **Playwright E2E suite (`tests/e2e/`):** End-to-end MV3 extension tests executed via Playwright (`bun run test:e2e` and `bun run test:e2e:live`) that build the extension into `dist/`, launch Chromium with the unpacked extension loaded, and exercise either local fixtures in `tests/fixtures/` (Tier 1) or configured live ATS URLs from `.env.e2e` (Tier 2) under Never-Submit guardrails.
-- **Static ATS fixtures (`tests/fixtures/`):** Read-only HTML snapshots of representative Greenhouse, Lever, Ashby, and Workday job application forms shared by both unit tests and Tier 1 E2E specs.
+- **Static ATS fixtures (`tests/fixtures/`):** Read-only HTML snapshots of representative Greenhouse, Lever, Ashby, Workday, MyGreenhouse, and Workable job application forms shared by both unit tests and Tier 1 E2E specs.
 
 ## Interface
 
@@ -36,6 +36,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `engine.test.ts` — DOM distillation, dictionary matching, human-like form filling, combobox filling, and ATS adapters.
 - `errorRecovery.test.ts` — `FillCompleteMessageSchema` warnings validation, warning toast variants, and `importResumeFile` AI fallback warnings.
 - `experienceBullets.test.tsx` — Resume/profile experience bullet editing, raw line preservation, and blur normalization.
+- `fileUploads.test.ts` — Hidden dropzone wrapper visibility (`isElementVisible`/`distillDom`), disabled fieldset and inactive step exclusion, Workday `file-upload-input-ref` cover letter routing, `snake_case` ID normalization and combined Resume/Cover Letter routing (`generic.ts`, `adapterUtils.ts`), remount-on-remove input re-query (`replaceOrAttachFile`), dropzone `dragenter`/`dragover`/`drop` event delivery (`attachPdfFromBase64`), and `fillForm` `forceReplace` forwarding.
 - `frameRegistryAndBadge.test.tsx` — `badgeCoordinator` per-tab/queue arbitration with session-storage persistence, push-based frame registry lifecycle, and dead-frame recovery.
 - `gateDetection.test.tsx` — Split gate detection (`hasCaptcha`, `hasLoginWall`, `gateReasons`) across reCAPTCHA, hCaptcha, Cloudflare Turnstile, and password login walls.
 - `hydrationSkeletons.test.tsx` — Explicit `initialLoading` hydration skeletons, scanning placeholders, disabled queue header actions during load, empty-state transitions, and non-blocking `chrome.storage.onChanged` updates across `SidePanelApp`, `JobDiscoveryView`, and `TabQueueView`.
@@ -76,13 +77,14 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 
 ### `tests/e2e/`
 
-- `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`launchExtensionContext` loading `dist/` and waiting with a bounded timeout for `onInstalled` readiness on fresh profiles), `.env.e2e` loader (`loadE2eEnv`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile` which closes unsolicited install onboarding tabs and verifies `chrome.storage.local` persistence), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/`test-results/e2e-summary.json` reporter (`captureE2eEvidence`).
-- `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback audits served over `127.0.0.1` across `greenhouse.html`, `mygreenhouse.html`, `lever.html`, `ashby.html`, `workday.html` (including `button[role="combobox"]` controls), `workable.html`, `framework-sync.html` (React/Vue controlled inputs, Shadow DOM, composite ARIA and portal async comboboxes), and an inline synthetic `/workday-login.html` login-wall route with Never-Submit verification.
+- `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`launchExtensionContext` loading `dist/` and waiting with a bounded timeout for `onInstalled` readiness on fresh profiles), `.env.e2e` loader (`loadE2eEnv`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile` which seeds synthetic resume and cover letter PDF `ArrayBuffer` records into the `pipoapply-vault` IndexedDB `resumes` store, closes unsolicited install onboarding tabs, and verifies `chrome.storage.local` + IndexedDB persistence), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/`test-results/e2e-summary.json` reporter (`captureE2eEvidence`).
+- `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback/file-upload audits served over `127.0.0.1` across `greenhouse.html`, `mygreenhouse.html`, `lever.html`, `ashby.html`, `workday.html` (including `button[role="combobox"]` controls), `workable.html`, `dropzone-uploads.html`, `framework-sync.html` (React/Vue controlled inputs, Shadow DOM, composite ARIA and portal async comboboxes), and an inline synthetic `/workday-login.html` login-wall route with Never-Submit verification.
 - `tier2-live.spec.ts` — Manual/nightly Playwright E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) launching Chromium with an optional persistent profile directory, executing `SCAN_FRAME`/`FILL_FRAME` under Never-Submit guardrails, and reporting measured fill metrics or CAPTCHA/login-wall gate states.
 
 ### `tests/fixtures/`
 
 - `ashby.html` — Representative Ashby job application form markup.
+- `dropzone-uploads.html` — Sanitized custom dropzone and upload edge-case fixture covering hidden dropzone wrappers, drag-and-drop listeners, `snake_case` IDs, Workday `file-upload-input-ref` cover letters, remount-on-remove replacement, and disabled fieldset / inactive step exclusions.
 - `framework-sync.html` — Self-contained framework-sync fixture covering React/Vue controlled inputs (`_valueTracker` + blur validation), open Shadow DOM controls, ARIA 1.1 composite comboboxes, and portal async comboboxes.
 - `greenhouse.html` — Representative Greenhouse job application form markup.
 - `lever.html` — Representative Lever job application form markup.
