@@ -34,13 +34,23 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 	const [newLabel, setNewLabel] = useState("");
 	const [newAnswer, setNewAnswer] = useState("");
 	const [newType, setNewType] = useState<DictionaryFieldType>("text");
+	const [newLabelError, setNewLabelError] = useState<string | null>(null);
+	const [newAnswerError, setNewAnswerError] = useState<string | null>(null);
 	const [isSaving, setIsSaving] = useState(false);
 	const [pendingDelete, setPendingDelete] = useState<DictionaryEntry | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const isSavingRef = useRef(false);
 	const replaceButtonRef = useRef<HTMLButtonElement | null>(null);
+	const newLabelInputRef = useRef<HTMLInputElement>(null);
+	const newAnswerInputRef = useRef<HTMLInputElement>(null);
+	const newAnswerTextareaRef = useRef<HTMLTextAreaElement>(null);
 
 	const normalizedNewLabel = useMemo(() => normalizeLabel(newLabel), [newLabel]);
+	const punctuationOnlyNewLabelError =
+		newLabel.trim().length > 0 && !normalizedNewLabel
+			? "Question must include at least one letter or number."
+			: null;
+	const effectiveNewLabelError = newLabelError ?? punctuationOnlyNewLabelError;
 
 	const existingMatch = useMemo(() => {
 		if (!normalizedNewLabel) return null;
@@ -91,7 +101,31 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 
 	const handleAdd = async (options: { allowOverwrite?: boolean } = {}) => {
 		if (isSavingRef.current) return;
-		if (!normalizedNewLabel || !newAnswer.trim()) return;
+		const trimmedLabel = newLabel.trim();
+		const trimmedAnswer = newAnswer.trim();
+
+		const nextLabelError = !trimmedLabel
+			? "Question is required."
+			: !normalizedNewLabel
+				? "Question must include at least one letter or number."
+				: null;
+		const nextAnswerError = !trimmedAnswer ? "Answer is required." : null;
+
+		if (nextLabelError || nextAnswerError) {
+			setNewLabelError(nextLabelError);
+			setNewAnswerError(nextAnswerError);
+			if (nextLabelError) {
+				newLabelInputRef.current?.focus();
+			} else if (newType === "textarea") {
+				newAnswerTextareaRef.current?.focus();
+			} else {
+				newAnswerInputRef.current?.focus();
+			}
+			return;
+		}
+
+		setNewLabelError(null);
+		setNewAnswerError(null);
 
 		if (existingMatch && !options.allowOverwrite) {
 			replaceButtonRef.current?.focus();
@@ -114,6 +148,8 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		if (ok) {
 			setNewLabel("");
 			setNewAnswer("");
+			setNewLabelError(null);
+			setNewAnswerError(null);
 		}
 	};
 
@@ -129,7 +165,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		}
 	};
 
-	const handleUpdate = async (updated: DictionaryEntry): Promise<boolean> => {
+	const handleUpdate = async (updated: DictionaryEntry): Promise<boolean | string> => {
 		if (isSavingRef.current) return false;
 		const targetLabel = normalizeLabel(updated.normalizedLabel);
 		const hasDuplicate = dictionary.entries.some(
@@ -139,11 +175,12 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 				e.fieldType === updated.fieldType,
 		);
 		if (hasDuplicate) {
+			const duplicateMessage = `An entry for "${targetLabel}" (${getFieldKindLabel(updated.fieldType)}) already exists.`;
 			setToast({
-				message: `An entry for "${targetLabel}" (${getFieldKindLabel(updated.fieldType)}) already exists.`,
+				message: duplicateMessage,
 				variant: "warning",
 			});
-			return false;
+			return duplicateMessage;
 		}
 
 		const next = dictionary.entries.map((e) => (e.id === updated.id ? updated : e));
@@ -175,23 +212,33 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 
 			<Card header={<h2 className="text-sm font-semibold text-ink">Add Saved Answer</h2>}>
 				<form onSubmit={handleAddSubmit} className="space-y-3">
-					<div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
+					<div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-start">
 						<div className={isTextareaAdd ? "sm:col-span-8" : "sm:col-span-5"}>
 							<Input
+								ref={newLabelInputRef}
 								label="Question"
 								value={newLabel}
-								onChange={(e) => setNewLabel(e.target.value)}
+								onChange={(e) => {
+									setNewLabel(e.target.value);
+									if (newLabelError) setNewLabelError(null);
+								}}
 								placeholder="how did you hear about us"
+								error={effectiveNewLabelError ?? undefined}
 								disabled={isSaving}
 							/>
 						</div>
 						{!isTextareaAdd ? (
 							<div className="sm:col-span-4">
 								<Input
+									ref={newAnswerInputRef}
 									label="Answer"
 									value={newAnswer}
-									onChange={(e) => setNewAnswer(e.target.value)}
+									onChange={(e) => {
+										setNewAnswer(e.target.value);
+										if (newAnswerError) setNewAnswerError(null);
+									}}
 									placeholder="LinkedIn"
+									error={newAnswerError ?? undefined}
 									disabled={isSaving}
 								/>
 							</div>
@@ -201,18 +248,22 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 								label="Type"
 								value={newType}
 								options={DICTIONARY_FIELD_TYPE_OPTIONS}
-								onChange={(e) => setNewType(e.target.value as DictionaryFieldType)}
+								onChange={(e) => {
+									setNewType(e.target.value as DictionaryFieldType);
+									if (newLabelError) setNewLabelError(null);
+									if (newAnswerError) setNewAnswerError(null);
+								}}
 								disabled={isSaving}
 							/>
 						</div>
-						<div className="sm:col-span-1">
+						<div className="sm:col-span-1 sm:mt-5">
 							<Button
 								type="submit"
 								variant="primary"
 								size="md"
 								fullWidth
 								aria-label="Add dictionary entry"
-								disabled={isSaving || !normalizedNewLabel || !newAnswer.trim()}
+								disabled={isSaving}
 							>
 								<Plus className="h-4 w-4" />
 							</Button>
@@ -220,12 +271,17 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 						{isTextareaAdd ? (
 							<div className="sm:col-span-12">
 								<Textarea
+									ref={newAnswerTextareaRef}
 									label="Answer"
 									rows={3}
 									value={newAnswer}
-									onChange={(e) => setNewAnswer(e.target.value)}
+									onChange={(e) => {
+										setNewAnswer(e.target.value);
+										if (newAnswerError) setNewAnswerError(null);
+									}}
 									onKeyDown={handleAddTextareaKeyDown}
 									placeholder="Write a multi-line saved answer..."
+									error={newAnswerError ?? undefined}
 									disabled={isSaving}
 								/>
 							</div>

@@ -198,18 +198,31 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		);
 		expect(addButton).not.toBeNull();
 
-		// Punctuation-only label normalizes to "" -> button stays disabled
+		// Punctuation-only label normalizes to "" -> shows inline alert, keeps Add clickable, blocks submit, and focuses Question
 		await act(async () => {
 			setInputValue(questionInput, "***???");
 			setInputValue(answerInput, "LinkedIn");
 		});
-		expect(addButton?.disabled).toBe(true);
+		expect(addButton?.disabled).toBe(false);
+		expect(questionInput.getAttribute("aria-invalid")).toBe("true");
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Question must include at least one letter or number.",
+		);
 
-		// Valid label with punctuation and capitalization
+		await act(async () => {
+			addButton?.click();
+		});
+		await flushMicrotasks();
+		expect(persisted).toBeNull();
+		expect(document.activeElement).toBe(questionInput);
+
+		// Valid label with punctuation and capitalization clears inline error
 		await act(async () => {
 			setInputValue(questionInput, "  How did you hear about us?*  ");
 			setInputValue(answerInput, "  LinkedIn  ");
 		});
+		expect(questionInput.getAttribute("aria-invalid")).toBeNull();
+		expect(container.querySelector('[role="alert"]')).toBeNull();
 		expect(addButton?.disabled).toBe(false);
 
 		await act(async () => {
@@ -253,16 +266,29 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		const questionInput = findInputByLabel(container, "Question");
 		const saveButton = findButtonByText(container, "Save");
 
-		// Punctuation-only label disables Save
+		// Punctuation-only label shows inline alert, keeps Save clickable, blocks submit, and focuses Question
 		await act(async () => {
 			setInputValue(questionInput, "***");
 		});
-		expect(saveButton.disabled).toBe(true);
+		expect(saveButton.disabled).toBe(false);
+		expect(questionInput.getAttribute("aria-invalid")).toBe("true");
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Question must include at least one letter or number.",
+		);
 
-		// Change label to a different question
+		await act(async () => {
+			saveButton.click();
+		});
+		await flushMicrotasks();
+		expect(savedEntries).toHaveLength(0);
+		expect(document.activeElement).toBe(questionInput);
+
+		// Change label to a different question clears inline error
 		await act(async () => {
 			setInputValue(questionInput, "Years of React Experience?*");
 		});
+		expect(questionInput.getAttribute("aria-invalid")).toBeNull();
+		expect(container.querySelector('[role="alert"]')).toBeNull();
 		expect(saveButton.disabled).toBe(false);
 
 		await act(async () => {
@@ -479,18 +505,26 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		});
 		await flushMicrotasks();
 
-		// Save rejected: no persistence, warning toast shown, row stays in edit mode
+		// Save rejected: no persistence, warning toast + inline row alert shown, Question focused, row stays in edit mode
 		expect(persistedCalls).toHaveLength(0);
 		const toastEl = container.querySelector('[role="status"]');
 		expect(toastEl).not.toBeNull();
 		expect(toastEl?.className).toContain("var(--color-warning");
 		expect(toastEl?.textContent).toContain("already exists");
+		expect(rowQuestionInput?.getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(rowQuestionInput ?? null);
+		const inlineAlert = container.querySelector('[role="alert"]');
+		expect(inlineAlert?.textContent).toContain(
+			'An entry for "desired salary" (Short text) already exists.',
+		);
 		expect(findButtonByText(container, "Save")).toBeDefined();
 
-		// Resolve conflict by changing to a unique label and saving again
+		// Resolve conflict by changing to a unique label (clears inline error) and saving again
 		await act(async () => {
 			if (rowQuestionInput) setInputValue(rowQuestionInput, "availability date");
 		});
+		expect(rowQuestionInput?.getAttribute("aria-invalid")).toBeNull();
+		expect(container.querySelector('[role="alert"]')).toBeNull();
 		await act(async () => {
 			findButtonByText(container, "Save").click();
 		});
@@ -1086,5 +1120,165 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		);
 		expect(editBtnAfterSave).not.toBeNull();
 		expect(document.activeElement).toBe(editBtnAfterSave);
+	});
+
+	it("validates blank inputs in DictionaryView Add form, focuses first invalid field, and clears errors on edit or type change", async () => {
+		let persisted = false;
+		localStore.setDictionary = async () => {
+			persisted = true;
+		};
+
+		const store = DictionaryStoreSchema.parse({ entries: [] });
+		await act(async () => {
+			root?.render(<DictionaryView dictionary={store} onDictionaryChange={() => {}} />);
+		});
+
+		const questionInput = findInputByLabel(container, "Question");
+		const answerInput = findInputByLabel(container, "Answer");
+		const typeSelect = findSelectByLabel(container, "Type");
+		const addButton = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Add dictionary entry"]',
+		);
+		expect(addButton?.disabled).toBe(false);
+
+		// Submit with both blank -> shows both errors and focuses Question
+		await act(async () => {
+			addButton?.click();
+		});
+		await flushMicrotasks();
+		expect(persisted).toBe(false);
+		expect(questionInput.getAttribute("aria-invalid")).toBe("true");
+		expect(answerInput.getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(questionInput);
+		const alerts = Array.from(container.querySelectorAll('[role="alert"]')).map((el) =>
+			el.textContent?.trim(),
+		);
+		expect(alerts).toContain("Question is required.");
+		expect(alerts).toContain("Answer is required.");
+
+		// Typing in Question clears Question error; submitting with blank Answer focuses Answer
+		await act(async () => {
+			setInputValue(questionInput, "preferred location");
+		});
+		expect(questionInput.getAttribute("aria-invalid")).toBeNull();
+		expect(answerInput.getAttribute("aria-invalid")).toBe("true");
+
+		await act(async () => {
+			addButton?.click();
+		});
+		await flushMicrotasks();
+		expect(persisted).toBe(false);
+		expect(document.activeElement).toBe(answerInput);
+
+		// Changing Type to textarea clears previous errors; submitting blank textarea focuses Textarea
+		await act(async () => {
+			setInputValue(typeSelect, "textarea");
+		});
+		expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+
+		const answerTextarea = findTextareaByLabel(container, "Answer");
+		await act(async () => {
+			addButton?.click();
+		});
+		await flushMicrotasks();
+		expect(persisted).toBe(false);
+		expect(answerTextarea.getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(answerTextarea);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain("Answer is required.");
+
+		// Typing in Textarea clears the error
+		await act(async () => {
+			setInputValue(answerTextarea, "Remote or San Francisco");
+		});
+		expect(answerTextarea.getAttribute("aria-invalid")).toBeNull();
+		expect(container.querySelector('[role="alert"]')).toBeNull();
+	});
+
+	it("validates blank fields in DictionaryRow edit form, focuses first invalid field, and clears errors on edit, type change, or cancel", async () => {
+		const savedEntries: DictionaryEntry[] = [];
+		const entry = makeEntry({
+			id: "dict-validate",
+			normalizedLabel: "notice period",
+			answerValue: "2 weeks",
+			fieldType: "text",
+		});
+
+		await act(async () => {
+			root?.render(
+				<DictionaryRow
+					entry={entry}
+					onSave={(updated) => {
+						savedEntries.push(updated);
+						return true;
+					}}
+					onDelete={() => {}}
+				/>,
+			);
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Edit").click();
+		});
+
+		const questionInput = findInputByLabel(container, "Question");
+		const answerInput = findInputByLabel(container, "Saved Answer");
+		const typeSelect = findSelectByLabel(container, "Type");
+		const saveButton = findButtonByText(container, "Save");
+
+		// Clear both fields and submit -> shows inline errors and focuses Question
+		await act(async () => {
+			setInputValue(questionInput, "   ");
+			setInputValue(answerInput, "   ");
+		});
+		await act(async () => {
+			saveButton.click();
+		});
+		await flushMicrotasks();
+		expect(savedEntries).toHaveLength(0);
+		expect(questionInput.getAttribute("aria-invalid")).toBe("true");
+		expect(answerInput.getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(questionInput);
+
+		// Restore Question, submit with blank Answer -> focuses Saved Answer input
+		await act(async () => {
+			setInputValue(questionInput, "notice period");
+		});
+		expect(questionInput.getAttribute("aria-invalid")).toBeNull();
+		await act(async () => {
+			saveButton.click();
+		});
+		await flushMicrotasks();
+		expect(savedEntries).toHaveLength(0);
+		expect(answerInput.getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(answerInput);
+
+		// Switch Type to textarea -> clears errors; submitting blank textarea focuses Textarea
+		await act(async () => {
+			setInputValue(typeSelect, "textarea");
+		});
+		expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+
+		const answerTextarea = findTextareaByLabel(container, "Saved Answer");
+		await act(async () => {
+			saveButton.click();
+		});
+		await flushMicrotasks();
+		expect(savedEntries).toHaveLength(0);
+		expect(answerTextarea.getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(answerTextarea);
+
+		// Cancel clears errors and restores focus to Edit button; re-opening edit has no stale errors
+		await act(async () => {
+			findButtonByText(container, "Cancel").click();
+		});
+		const editBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Edit notice period"]',
+		);
+		expect(document.activeElement).toBe(editBtn);
+
+		await act(async () => {
+			editBtn?.click();
+		});
+		expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0);
 	});
 });
