@@ -8,6 +8,7 @@ import {
 import {
 	DEFAULT_OPTION_MATCH_THRESHOLD,
 	containsWholeWord,
+	hasNamedMonthOptionSet,
 	hasTextPolarityConflict,
 	matchesWholeWord,
 	scoreOptionMatch,
@@ -22,6 +23,7 @@ export interface ComboboxFillOptions {
 	minConfidence?: number;
 	preferFirstMatch?: boolean;
 	isLocationContext?: boolean;
+	isMonthContext?: boolean;
 	signal?: AbortSignal;
 }
 
@@ -603,6 +605,7 @@ function isSelectionCommitted(params: {
 	inputMutatedDuringSelect: boolean;
 	preClickInputValue: string | null;
 	isLocationContext?: boolean;
+	isMonthContext?: boolean;
 }): boolean {
 	const {
 		element,
@@ -616,6 +619,7 @@ function isSelectionCommitted(params: {
 		inputMutatedDuringSelect,
 		preClickInputValue,
 		isLocationContext = false,
+		isMonthContext = false,
 	} = params;
 	if (!persistedValue) return false;
 
@@ -630,7 +634,8 @@ function isSelectionCommitted(params: {
 		return (
 			normVal === normBest ||
 			(normBestDataValue.length > 0 && normVal === normBestDataValue) ||
-			scoreOptionMatch(bestText, value, { isLocationContext }) >= DEFAULT_OPTION_MATCH_THRESHOLD
+			scoreOptionMatch(bestText, value, { isLocationContext, isMonthContext }) >=
+				DEFAULT_OPTION_MATCH_THRESHOLD
 		);
 	};
 
@@ -690,6 +695,7 @@ function waitForCommitSettlement(params: {
 	preClickInputValue: string | null;
 	timeoutMs: number;
 	isLocationContext?: boolean;
+	isMonthContext?: boolean;
 	signal?: AbortSignal;
 }): Promise<CommitSettlementResult> {
 	const {
@@ -703,6 +709,7 @@ function waitForCommitSettlement(params: {
 		preClickInputValue,
 		timeoutMs,
 		isLocationContext = false,
+		isMonthContext = false,
 		signal,
 	} = params;
 	let inputMutated = params.inputMutatedDuringSelect;
@@ -725,6 +732,7 @@ function waitForCommitSettlement(params: {
 			inputMutatedDuringSelect: inputMutated,
 			preClickInputValue,
 			isLocationContext,
+			isMonthContext,
 		});
 		return {
 			committed,
@@ -863,6 +871,7 @@ export async function fillCombobox(
 		minConfidence = 0.6,
 		preferFirstMatch = false,
 		isLocationContext = false,
+		isMonthContext,
 		signal,
 	} = options;
 
@@ -1011,12 +1020,15 @@ export async function fillCombobox(
 			value:
 				opt.getAttribute("data-value")?.trim() || opt.getAttribute("value")?.trim() || undefined,
 		}));
+		const effectiveMonthContext =
+			isMonthContext !== undefined ? isMonthContext : hasNamedMonthOptionSet(candidates);
 		const match = selectBestOptionMatch(targetValue, candidates, {
 			minConfidence,
 			preferFirstMatch,
 			isLocationContext,
+			isMonthContext: effectiveMonthContext,
 		});
-		return { eligible, candidates, match };
+		return { eligible, candidates, match, effectiveMonthContext };
 	};
 
 	// 3. Wait for [role="option"] / .select__option via MutationObserver
@@ -1069,6 +1081,7 @@ export async function fillCombobox(
 	}
 
 	const optionCandidates = evaluated.candidates;
+	const effectiveMonthContext = evaluated.effectiveMonthContext;
 	const selectedMatch = evaluated.match;
 
 	let bestOpt: HTMLElement | null = selectedMatch?.item ?? null;
@@ -1078,7 +1091,10 @@ export async function fillCombobox(
 	if (!bestOpt || bestScore < minConfidence) {
 		let highestAvailableScore = 0;
 		for (const candidate of optionCandidates) {
-			const score = scoreOptionMatch(targetValue, candidate.label, { isLocationContext });
+			const score = scoreOptionMatch(targetValue, candidate.label, {
+				isLocationContext,
+				isMonthContext: effectiveMonthContext,
+			});
 			if (score > highestAvailableScore) {
 				highestAvailableScore = score;
 			}
@@ -1086,7 +1102,10 @@ export async function fillCombobox(
 		const firstOpt = eligibleOptions[0];
 		const firstText = firstOpt?.textContent?.trim() ?? "";
 		const firstScore = firstOpt
-			? scoreOptionMatch(targetValue, firstText, { isLocationContext })
+			? scoreOptionMatch(targetValue, firstText, {
+					isLocationContext,
+					isMonthContext: effectiveMonthContext,
+				})
 			: 0;
 		if (
 			preferFirstMatch &&
@@ -1144,6 +1163,7 @@ export async function fillCombobox(
 		preClickInputValue,
 		timeoutMs,
 		isLocationContext,
+		isMonthContext: effectiveMonthContext,
 		signal,
 	});
 	if (signal?.aborted) {
@@ -1179,6 +1199,7 @@ export async function fillCombobox(
 			preClickInputValue,
 			timeoutMs,
 			isLocationContext,
+			isMonthContext: effectiveMonthContext,
 			signal,
 		});
 		if (signal?.aborted) {
@@ -1207,6 +1228,7 @@ export async function fillCombobox(
 			inputMutatedDuringSelect,
 			preClickInputValue,
 			isLocationContext,
+			isMonthContext: effectiveMonthContext,
 		});
 	} else if (!committed) {
 		dispatchFocusOut(element, win);

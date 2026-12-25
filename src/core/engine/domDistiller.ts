@@ -1300,6 +1300,43 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 	const seenElements = new Set<Element>();
 	let counter = 0;
 
+	const pushField = (params: {
+		el: Element;
+		kind: FieldKind;
+		name: string;
+		label: string;
+		required: boolean;
+		options: string[];
+		currentValue: string;
+		isEeo: boolean;
+		placeholder?: string;
+		maxLength?: number | null;
+		isOpenEnded?: boolean;
+	}): void => {
+		counter += 1;
+		fields.push({
+			fieldId: `f-${frameId}-${counter}`,
+			frameId,
+			name: params.name,
+			id: params.el.getAttribute("id") ?? "",
+			automationId: params.el.getAttribute("data-automation-id") ?? "",
+			label: params.label,
+			normalizedLabel: normalizeLabel(params.label),
+			placeholder: params.placeholder ?? "",
+			ariaLabel: params.el.getAttribute("aria-label") ?? "",
+			kind: params.kind,
+			required: params.required,
+			maxLength: params.maxLength ?? null,
+			options: params.options,
+			currentValue: params.currentValue,
+			selector: buildDeepSelector(params.el, doc, MAX_SHADOW_DOM_DEPTH, index),
+			isEeo: params.isEeo,
+			isOpenEnded: params.isOpenEnded ?? false,
+			filled: params.currentValue.length > 0,
+			fillSource: "none",
+		});
+	};
+
 	for (const el of rawControls) {
 		if (seenElements.has(el)) continue;
 		seenElements.add(el);
@@ -1333,33 +1370,20 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				const currentValue = readRadioGroupValueInternal(el, doc, index);
 				const groupName = el.getAttribute("name") ?? "";
 				const groupLabel = resolveFieldLabel(el, doc, index) || groupName;
-				const normalizedLabel = normalizeLabel(groupLabel);
 				const required =
 					el.getAttribute("aria-required") === "true" ||
 					ariaRadios.some((r) => r.getAttribute("aria-required") === "true") ||
 					groupLabel.includes("*");
 
-				counter += 1;
-				fields.push({
-					fieldId: `f-${frameId}-${counter}`,
-					frameId,
-					name: groupName,
-					id: el.getAttribute("id") ?? "",
-					automationId: el.getAttribute("data-automation-id") ?? "",
-					label: groupLabel,
-					normalizedLabel,
-					placeholder: "",
-					ariaLabel: el.getAttribute("aria-label") ?? "",
+				pushField({
+					el,
 					kind: "radio",
+					name: groupName,
+					label: groupLabel,
 					required,
-					maxLength: null,
 					options,
 					currentValue,
-					selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 					isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
-					isOpenEnded: false,
-					filled: currentValue.length > 0,
-					fillSource: "none",
 				});
 				continue;
 			}
@@ -1388,45 +1412,28 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			const currentValue = readRadioGroupValueInternal(el, doc, index);
 
 			const groupLabel = resolveNativeRadioGroupLabel(el, radios, doc, index, groupName);
-
-			const normalizedLabel = normalizeLabel(groupLabel);
 			const required =
 				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
 				groupLabel.includes("*") ||
 				hasRequiredLabelIndicator(el, doc, index);
 
-			counter += 1;
-			fields.push({
-				fieldId: `f-${frameId}-${counter}`,
-				frameId,
-				name: groupName,
-				id: el.getAttribute("id") ?? "",
-				automationId: el.getAttribute("data-automation-id") ?? "",
-				label: groupLabel,
-				normalizedLabel,
-				placeholder: "",
-				ariaLabel: el.getAttribute("aria-label") ?? "",
+			pushField({
+				el,
 				kind: "radio",
+				name: groupName,
+				label: groupLabel,
 				required,
-				maxLength: null,
 				options,
 				currentValue,
-				selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 				isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
-				isOpenEnded: false,
-				filled: currentValue.length > 0,
-				fillSource: "none",
 			});
 			continue;
 		}
 
 		const label = resolveFieldLabel(el, doc, index);
-		const normalizedLabel = normalizeLabel(label);
 		const name = el.getAttribute("name") ?? "";
 		const id = el.getAttribute("id") ?? "";
-		const automationId = el.getAttribute("data-automation-id") ?? "";
 		const placeholder = el.getAttribute("placeholder") ?? "";
-		const ariaLabel = el.getAttribute("aria-label") ?? "";
 		const required =
 			(el as HTMLInputElement).required ||
 			el.getAttribute("aria-required") === "true" ||
@@ -1443,27 +1450,18 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const isEeo = EEO_PATTERN.test(combinedText);
 		const isOpenEnded = kind === "textarea" || (!isEeo && OPEN_ENDED_PATTERN.test(label));
 
-		counter += 1;
-		fields.push({
-			fieldId: `f-${frameId}-${counter}`,
-			frameId,
-			name,
-			id,
-			automationId,
-			label,
-			normalizedLabel,
-			placeholder,
-			ariaLabel,
+		pushField({
+			el,
 			kind,
+			name,
+			label,
 			required,
-			maxLength,
 			options,
 			currentValue,
-			selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 			isEeo,
+			placeholder,
+			maxLength,
 			isOpenEnded,
-			filled: currentValue.length > 0,
-			fillSource: "none",
 		});
 	}
 
