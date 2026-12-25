@@ -277,9 +277,13 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		pattern:
 			/^(?:current[\s_-]*)?country(?:[\s/_-]+(?:or[\s/_-]+)?(?:region|territory))?\s*\*?$|\bcountry[\s_-]*of[\s_-]*residence\b/i,
 		exclude:
-			/\b(country[\s_-]*code|phone|dial|citizenship|authorized|work|visa|sponsorship|role|job|company|employment)\b/i,
+			/\b(country[\s_-]*code|phone[\s_-]*(?:number|code|ext(?:ension)?|prefix|dial)|dial|citizenship|authorized|work|visa|sponsorship|role|job|company|employment)\b/i,
 	},
-	{ key: "location", pattern: /\b(location|where[\s_-]*are[\s_-]*you[\s_-]*located)\b/i },
+	{
+		key: "location",
+		pattern:
+			/(?:^|[^a-z0-9])location(?:$|[^a-z0-9])|\bwhere[\s_-]*are[\s_-]*you[\s_-]*(?:currently[\s_-]*)?located\b/i,
+	},
 ];
 
 export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
@@ -287,7 +291,10 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		if (isCoverLetterFileField(field)) {
 			return null;
 		}
-		const combined = `${field.label} ${field.name} ${field.id} ${field.ariaLabel}`.toLowerCase();
+		const combined =
+			`${field.normalizedLabel} ${field.label} ${field.name} ${field.id} ${field.ariaLabel}`
+				.replace(/_/g, " ")
+				.toLowerCase();
 		if (/\b(resume|cv|curriculum)\b/i.test(combined)) {
 			return validateCanonicalKeyForField("resumeFile", field);
 		}

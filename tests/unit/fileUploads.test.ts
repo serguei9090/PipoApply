@@ -1,0 +1,317 @@
+import { describe, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import {
+	attachPdfFromBase64,
+	distillDom,
+	fillForm,
+	isCoverLetterFileField,
+	resolveGenericCanonicalKey,
+	workdayAdapter,
+} from "../../src/core/engine";
+import type { FieldIdentity } from "../../src/core/engine/adapters/types";
+import { isElementVisible } from "../../src/core/engine/domUtils";
+import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
+import { CandidateProfileSchema } from "../../src/core/schema";
+
+const SAMPLE_PDF_BASE64 = btoa("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n");
+
+function makeFileField(overrides: Partial<FieldIdentity> = {}): FieldIdentity {
+	return {
+		kind: "file",
+		label: "",
+		normalizedLabel: "",
+		name: "",
+		id: "",
+		ariaLabel: "",
+		placeholder: "",
+		...overrides,
+	};
+}
+
+describe("hidden dropzone wrapper visibility (isElementVisible & distillDom)", () => {
+	test("keeps file inputs eligible inside hidden dropzone wrappers when a visible upload container or trigger exists", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="resume-dropzone">
+						<button type="button">Upload Resume</button>
+						<div style="display: none" aria-hidden="true" hidden>
+							<input id="dropzone_resume" name="dropzone_resume" type="file" required />
+						</div>
+					</div>
+					<div class="upload-box">
+						<label for="label_triggered_resume">Resume Upload</label>
+						<div style="display: none">
+							<input id="label_triggered_resume" type="file" />
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const dropzoneInput = doc.getElementById("dropzone_resume") as Element;
+		expect(
+			isElementVisible(dropzoneInput, {
+				checkSelf: false,
+				checkAncestorVisibility: false,
+				checkDisabledFieldset: true,
+				allowHiddenFileWrapper: true,
+			}),
+		).toBe(true);
+
+		const summary = distillDom(doc, "https://example.com/apply");
+		expect(summary.fields.some((f) => f.id === "dropzone_resume")).toBe(true);
+		expect(summary.fields.some((f) => f.id === "label_triggered_resume")).toBe(true);
+		expect(summary.hasFileInput).toBe(true);
+	});
+
+	test("excludes file inputs inside disabled fieldsets, inactive wizard steps, or unlabelled hidden wrappers", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset disabled>
+						<div class="upload-box">
+							<button type="button">Upload</button>
+							<div hidden>
+								<input id="disabled_fs_file" type="file" />
+							</div>
+						</div>
+					</fieldset>
+					<section id="step-2" data-automation-id="myExperiencePage" hidden>
+						<div class="upload-box">
+							<button type="button">Upload Step 2</button>
+							<input id="inactive_step_file" type="file" />
+						</div>
+					</section>
+					<div class="wizard-step" style="display: none">
+						<div class="dropzone">
+							<button type="button">Upload Hidden Step</button>
+							<input id="hidden_wizard_file" type="file" />
+						</div>
+					</div>
+					<div hidden>
+						<input id="orphan_hidden_file" type="file" />
+					</div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, "https://example.com/apply");
+		expect(summary.fields.some((f) => f.id === "disabled_fs_file")).toBe(false);
+		expect(summary.fields.some((f) => f.id === "inactive_step_file")).toBe(false);
+		expect(summary.fields.some((f) => f.id === "hidden_wizard_file")).toBe(false);
+		expect(summary.fields.some((f) => f.id === "orphan_hidden_file")).toBe(false);
+		expect(summary.hasFileInput).toBe(false);
+	});
+});
+
+describe("Workday, generic, and adapterUtils file field routing", () => {
+	test("Workday file-upload-input-ref routes cover letter inputs to null and resume inputs to resumeFile", () => {
+		const coverLetterField = makeFileField({
+			label: "Cover Letter",
+			normalizedLabel: "cover letter",
+			id: "wd-cover-letter",
+			name: "file-upload-input-ref",
+			automationId: "file-upload-input-ref",
+		});
+		expect(workdayAdapter.resolveCanonicalKey(coverLetterField)).toBeNull();
+		expect(isCoverLetterFileField(coverLetterField)).toBe(true);
+
+		const resumeField = makeFileField({
+			label: "Resume/CV",
+			normalizedLabel: "resume cv",
+			id: "wd-resume",
+			name: "file-upload-input-ref",
+			automationId: "file-upload-input-ref",
+		});
+		expect(workdayAdapter.resolveCanonicalKey(resumeField)).toBe("resumeFile");
+		expect(isCoverLetterFileField(resumeField)).toBe(false);
+	});
+
+	test("Workday resolves ancestor coverLetterSection on file-upload-input-ref without mapping to resumeFile", () => {
+		const win = new Window({ url: "https://acme.myworkdayjobs.com/en-US/careers/job/123" });
+		win.document.write(`
+			<html><body>
+				<div data-automation-id="coverLetterSection">
+					<input id="file-upload-input-ref" data-automation-id="file-upload-input-ref" type="file" />
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+		const input = win.document.getElementById("file-upload-input-ref") as unknown as Element;
+		const field = makeFileField({
+			id: "file-upload-input-ref",
+			automationId: "file-upload-input-ref",
+		});
+		expect(workdayAdapter.resolveCanonicalKey(field, input)).toBeNull();
+	});
+
+	test("normalizes underscores in snake_case IDs and routes combined Resume / Cover Letter labels to resumeFile", () => {
+		const snakeResume = makeFileField({
+			id: "applicant_resume_upload",
+			name: "applicant_resume_upload",
+		});
+		expect(resolveGenericCanonicalKey(snakeResume)).toBe("resumeFile");
+		expect(isCoverLetterFileField(snakeResume)).toBe(false);
+
+		const snakeCoverLetter = makeFileField({
+			id: "applicant_cover_letter_file",
+			name: "applicant_cover_letter_file",
+		});
+		expect(resolveGenericCanonicalKey(snakeCoverLetter)).toBeNull();
+		expect(isCoverLetterFileField(snakeCoverLetter)).toBe(true);
+
+		const combinedLabel = makeFileField({
+			label: "Resume / Cover Letter",
+			normalizedLabel: "resume cover letter",
+			id: "documents_upload",
+		});
+		expect(resolveGenericCanonicalKey(combinedLabel)).toBe("resumeFile");
+		expect(isCoverLetterFileField(combinedLabel)).toBe(false);
+	});
+});
+
+describe("replaceOrAttachFile, attachPdfFromBase64, and fillForm forceReplace forwarding", () => {
+	test("re-queries a remounted file input after clicking remove", async () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<div class="upload-field" id="upload-container">
+					<span class="file-name" data-filename="old_resume.pdf">old_resume.pdf</span>
+					<button type="button" id="remove-btn" aria-label="Remove attachment">Remove</button>
+					<input id="resume_input" name="resume_input" type="file" />
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+		const container = doc.getElementById("upload-container") as Element;
+		const originalInput = doc.getElementById("resume_input") as HTMLInputElement;
+		const removeBtn = doc.getElementById("remove-btn") as HTMLButtonElement;
+
+		let remountedInput: HTMLInputElement | null = null;
+		removeBtn.addEventListener("click", () => {
+			container.querySelector(".file-name")?.remove();
+			originalInput.remove();
+			const fresh = doc.createElement("input");
+			fresh.id = "resume_input";
+			fresh.name = "resume_input";
+			fresh.type = "file";
+			fresh.setAttribute("data-remounted", "true");
+			container.appendChild(fresh);
+			remountedInput = fresh;
+		});
+
+		const result = await replaceOrAttachFile(originalInput, {
+			fileName: "new_resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [SAMPLE_PDF_BASE64],
+		});
+
+		expect(result).toBe("attached");
+		expect(originalInput.isConnected).toBe(false);
+		expect(remountedInput).not.toBeNull();
+		expect((remountedInput as unknown as HTMLInputElement).files?.[0]?.name).toBe("new_resume.pdf");
+	});
+
+	test("attachPdfFromBase64 dispatches dragenter, dragover, drop (with DataTransfer), input, and change events", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<div class="upload-dropzone" id="dropzone">
+					<input id="resume_input" type="file" />
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+		const dropzone = doc.getElementById("dropzone") as Element;
+		const input = doc.getElementById("resume_input") as HTMLInputElement;
+
+		const seenEvents: Array<{ type: string; fileName: string | null }> = [];
+		for (const type of ["dragenter", "dragover", "drop"]) {
+			dropzone.addEventListener(type, (event) => {
+				const dt = (event as DragEvent).dataTransfer;
+				seenEvents.push({ type, fileName: dt?.files?.[0]?.name ?? null });
+			});
+		}
+		for (const type of ["input", "change"]) {
+			input.addEventListener(type, () => {
+				seenEvents.push({ type, fileName: input.files?.[0]?.name ?? null });
+			});
+		}
+
+		const ok = attachPdfFromBase64(input, {
+			fileName: "pipo_resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [SAMPLE_PDF_BASE64],
+		});
+
+		expect(ok).toBe(true);
+		expect(input.files?.[0]?.name).toBe("pipo_resume.pdf");
+		expect(seenEvents.map((e) => e.type)).toEqual([
+			"dragenter",
+			"dragover",
+			"drop",
+			"input",
+			"change",
+		]);
+		expect(seenEvents.every((e) => e.fileName === "pipo_resume.pdf")).toBe(true);
+	});
+
+	test("fillForm forwards replaceDocuments as forceReplace to replaceOrAttachFile", async () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="upload-field">
+						<label for="applicant_resume_upload">Resume</label>
+						<input id="applicant_resume_upload" name="applicant_resume_upload" type="file" />
+					</div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("applicant_resume_upload") as HTMLInputElement;
+
+		// Pre-attach the same filename
+		attachPdfFromBase64(input, {
+			fileName: "same_resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [SAMPLE_PDF_BASE64],
+		});
+
+		const profile = CandidateProfileSchema.parse({});
+		const payload = {
+			fileName: "same_resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [SAMPLE_PDF_BASE64],
+		};
+
+		const skippedRes = await fillForm(doc, "https://example.com/apply", {
+			profile,
+			resumeFile: payload,
+			replaceDocuments: false,
+			overwriteExisting: false,
+			delayRangeMs: [0, 0],
+		});
+		expect(skippedRes.outcomes.find((o) => o.label === "Resume")?.status).toBe("skipped");
+
+		const replacedRes = await fillForm(doc, "https://example.com/apply", {
+			profile,
+			resumeFile: payload,
+			replaceDocuments: true,
+			overwriteExisting: false,
+			delayRangeMs: [0, 0],
+		});
+		expect(replacedRes.outcomes.find((o) => o.label === "Resume")?.status).toBe("filled");
+		expect(input.files?.[0]?.name).toBe("same_resume.pdf");
+	});
+});

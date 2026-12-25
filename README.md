@@ -10,7 +10,7 @@ PipoApply stores your candidate profile, role-tailored PDF/Markdown resumes (in 
 
 | Path | Contract | Purpose |
 | :--- | :--- | :--- |
-| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.js`), plus EGM v0.2.0 documentation validator (`check-egm-docs.js`). |
+| `scripts/` | [scripts/README.md](./scripts/README.md) | MV3 extension build and `dist/manifest.json` generator (`compile-extension.js`), EGM v0.2.0 documentation validator (`check-egm-docs.js`), and Windows Playwright Chrome CDP attachment helper (`playwright-attach.ps1`). |
 | `src/` | [src/README.md](./src/README.md) | Core engine, 3-layer React/Tailwind UI, design tokens (`styles/`), domain features, and MV3 entrypoints. |
 | `tests/` | [tests/README.md](./tests/README.md) | Bun unit test suite (`tests/unit/`), Playwright E2E specs (`tests/e2e/`), and deterministic ATS HTML fixtures (`tests/fixtures/`). |
 | `.github/workflows/` | [.github/workflows/README.md](./.github/workflows/README.md) | GitHub Actions CI (`ci.yml`) and tagged MV3 release packaging/attestation (`release.yml`). |
