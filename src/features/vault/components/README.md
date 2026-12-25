@@ -17,7 +17,7 @@ Provides the Resume Vault UI for uploading PDF, DOCX, and Markdown resumes, opti
 
 ## Invariants
 - Only `.pdf`, `.docx`, `.md`, and `.markdown` files are accepted; unsupported, corrupt, or encrypted types show an error toast without mutating storage.
-- Both new uploads and confirmed in-place file replacements run through `runResumeImport`: if `mergeIntoProfile` is enabled and the Master Profile is already populated with detected differences, the variant is saved first and the user is prompted (`Modal` -> `ProfileDiffView`) before any Master Profile fields are overwritten; otherwise, when no populated profile diff prompt runs, `runResumeImport` calls `applyProfilePatch(..., { overwriteEmptyOnly: true })`.
+- Both new uploads and confirmed in-place file replacements run through `runResumeImport`: if `mergeIntoProfile` is enabled and the Master Profile is already populated with detected differences, the variant is saved first and the user is prompted (`ProfileDiffPromptModal` -> `ProfileDiffView` via `../hooks/useResumeProfileDiffFlow.ts:useResumeProfileDiffFlow`) before any Master Profile fields are overwritten; otherwise, when no populated profile diff prompt runs, `runResumeImport` calls `applyProfilePatch(..., { overwriteEmptyOnly: true })`.
 - In `ProfileDiffView`, newly added personal fields (and experience/education when current count is 0) are pre-selected by default; existing non-empty values are not pre-selected.
 - AI enhancement (`PARSE_RESUME_AI`) is strictly optional and falls back to the deterministic local parse on any runtime error.
 - Paired cover letters are stored in `blobVault` under `cover-${variantId}` and their `coverLetterBlobKey` is deleted from `blobVault` when the cover letter is removed.
