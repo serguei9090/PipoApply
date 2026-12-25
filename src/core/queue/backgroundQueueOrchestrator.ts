@@ -10,6 +10,7 @@ import {
 	isBlockingGate,
 } from "../messaging/scanHelpers";
 import type { QueueItem, QueueState } from "../schema";
+import { STORAGE_KEYS } from "../storage/localStore";
 import {
 	DEFAULT_TAB_TIMEOUT_MS,
 	QUEUE_ALARM_NAME,
@@ -329,6 +330,35 @@ export function createBackgroundQueueOrchestrator(
 	const activeReadinessByTabId = new Map<number, TabReadinessController>();
 	// Tracks recently handled fillRunIds to guard against duplicate or replayed FILL_COMPLETE broadcasts.
 	const handledFillRunIds = new Set<string>();
+	// In-memory cache of currently opening queue tab IDs to avoid reading chrome.storage.local on every non-job tab load.
+	let openingTabIds: Set<number> | null = null;
+
+	function syncOpeningTabIds(state: QueueState): void {
+		const next = new Set<number>();
+		if (state.status === "running") {
+			for (const item of state.items) {
+				if (item.status === "opening" && typeof item.tabId === "number") {
+					next.add(item.tabId);
+				}
+			}
+		}
+		openingTabIds = next;
+	}
+
+	function invalidateOpeningTabIds(): void {
+		openingTabIds = null;
+	}
+
+	if (
+		typeof chrome !== "undefined" &&
+		typeof chrome.storage?.onChanged?.addListener === "function"
+	) {
+		chrome.storage.onChanged.addListener((changes, areaName) => {
+			if (areaName === "local" && STORAGE_KEYS.queueState in changes) {
+				invalidateOpeningTabIds();
+			}
+		});
+	}
 
 	function cancelReadinessWait(tabId: number): void {
 		const controller = activeReadinessByTabId.get(tabId);
@@ -365,6 +395,7 @@ export function createBackgroundQueueOrchestrator(
 	}
 
 	async function syncTimeoutAlarmForState(state: QueueState): Promise<void> {
+		syncOpeningTabIds(state);
 		const inFlight = findInFlightItem(state);
 		if (state.status === "running" && inFlight) {
 			await armTimeoutAlarm();
@@ -375,6 +406,7 @@ export function createBackgroundQueueOrchestrator(
 
 	async function findOpeningItem(tabId: number): Promise<QueueItem | undefined> {
 		const state = await engine.getState();
+		syncOpeningTabIds(state);
 		if (state.status !== "running") {
 			return undefined;
 		}
@@ -437,6 +469,7 @@ export function createBackgroundQueueOrchestrator(
 		}
 
 		const state = await engine.getState();
+		syncOpeningTabIds(state);
 		const item = state.items.find((entry) => entry.tabId === tabId);
 		if (
 			!item ||
@@ -478,6 +511,9 @@ export function createBackgroundQueueOrchestrator(
 			return;
 		}
 		if (processingTabIds.has(tabId)) {
+			return;
+		}
+		if (openingTabIds !== null && !openingTabIds.has(tabId)) {
 			return;
 		}
 		const openingItem = await findOpeningItem(tabId);
@@ -610,6 +646,7 @@ export function createBackgroundQueueOrchestrator(
 	async function handleTabRemoved(tabId: number): Promise<void> {
 		cancelReadinessWait(tabId);
 		const state = await engine.getState();
+		syncOpeningTabIds(state);
 		const item = state.items.find((entry) => entry.tabId === tabId);
 		if (!item || (item.status !== "opening" && item.status !== "filling")) {
 			return;
@@ -623,6 +660,7 @@ export function createBackgroundQueueOrchestrator(
 
 	async function handleTimeoutAlarm(): Promise<void> {
 		const state = await engine.getState();
+		syncOpeningTabIds(state);
 		const inFlight = findInFlightItem(state);
 		if (!inFlight) {
 			await clearTimeoutAlarm();
@@ -663,6 +701,7 @@ export function createBackgroundQueueOrchestrator(
 
 	async function handleAlarm(alarmName: string): Promise<void> {
 		if (alarmName === QUEUE_ALARM_NAME) {
+			invalidateOpeningTabIds();
 			const nextState = await engine.processNextAlarm();
 			await syncTimeoutAlarmForState(nextState);
 			await maybeScanAlreadyLoadedTab(nextState);
@@ -674,14 +713,19 @@ export function createBackgroundQueueOrchestrator(
 	}
 
 	async function getState(): Promise<QueueState> {
-		return engine.getState();
+		const state = await engine.getState();
+		syncOpeningTabIds(state);
+		return state;
 	}
 
 	async function addUrls(inputs: Array<string | QueueUrlInput>): Promise<QueueState> {
-		return engine.addUrls(inputs);
+		const state = await engine.addUrls(inputs);
+		syncOpeningTabIds(state);
+		return state;
 	}
 
 	async function startQueue(): Promise<QueueState> {
+		invalidateOpeningTabIds();
 		const nextState = await engine.startQueue();
 		await syncTimeoutAlarmForState(nextState);
 		return maybeScanAlreadyLoadedTab(nextState);
@@ -690,10 +734,13 @@ export function createBackgroundQueueOrchestrator(
 	async function pauseQueue(): Promise<QueueState> {
 		cancelAllReadinessWaits();
 		await clearTimeoutAlarm();
-		return engine.pauseQueue();
+		const nextState = await engine.pauseQueue();
+		syncOpeningTabIds(nextState);
+		return nextState;
 	}
 
 	async function resumeQueue(): Promise<QueueState> {
+		invalidateOpeningTabIds();
 		const nextState = await engine.resumeQueue();
 		await syncTimeoutAlarmForState(nextState);
 		return maybeScanAlreadyLoadedTab(nextState);
@@ -702,7 +749,9 @@ export function createBackgroundQueueOrchestrator(
 	async function clearQueue(): Promise<QueueState> {
 		cancelAllReadinessWaits();
 		await clearTimeoutAlarm();
-		return engine.clearQueue();
+		const nextState = await engine.clearQueue();
+		syncOpeningTabIds(nextState);
+		return nextState;
 	}
 
 	async function removeItem(itemId: string): Promise<QueueState> {
@@ -714,6 +763,7 @@ export function createBackgroundQueueOrchestrator(
 
 	async function retryItem(itemId: string): Promise<QueueState> {
 		cancelReadinessWaitByItemId(itemId);
+		invalidateOpeningTabIds();
 		const nextState = await engine.retryItem(itemId);
 		await syncTimeoutAlarmForState(nextState);
 		return nextState;
@@ -727,7 +777,9 @@ export function createBackgroundQueueOrchestrator(
 	}
 
 	async function openItemTab(itemId: string): Promise<QueueState> {
-		return engine.openItemTab(itemId);
+		const nextState = await engine.openItemTab(itemId);
+		syncOpeningTabIds(nextState);
+		return nextState;
 	}
 
 	async function markItemSubmitted(
