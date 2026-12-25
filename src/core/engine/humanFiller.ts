@@ -15,6 +15,7 @@ import {
 import {
 	fieldExplicitlyMentionsUS,
 	isCoverLetterFileField,
+	resolveGenericDateSegment,
 	validateCanonicalKeyForField,
 } from "./adapters/adapterUtils";
 import type { CanonicalFieldKey, DateSegment, FieldIdentity } from "./adapters/types";
@@ -53,6 +54,7 @@ import {
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
 import {
 	type SelectBestOptionMatchOptions,
+	getMonthAliases,
 	hasTextPolarityConflict,
 	selectBestOptionMatch,
 } from "./optionMatcher";
@@ -1514,7 +1516,7 @@ export async function fillForm(
 	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
 	const checkboxIntentByFieldId = new Map<string, boolean>();
-	const dateSegmentFieldIds = new Set<string>();
+	const dateSegmentByFieldId = new Map<string, DateSegment>();
 	const auditMetaByFieldId = new Map<string, ValueMatchOptions>();
 	const multiselectAuditByFieldId = new Map<
 		string,
@@ -1804,9 +1806,10 @@ export async function fillForm(
 				if (canonicalKey) {
 					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex, field);
 					if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
-						dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
+						dateSegment =
+							adapter.resolveDateSegment?.(field, el) ?? resolveGenericDateSegment(field, el);
 						if (dateSegment) {
-							dateSegmentFieldIds.add(field.fieldId);
+							dateSegmentByFieldId.set(field.fieldId, dateSegment);
 						}
 						profileVal = formatDateForField(profileVal, dateSegment, field.kind);
 					}
@@ -1974,11 +1977,13 @@ export async function fillForm(
 						recordNeedsManualOutcome(field);
 					}
 				} else {
+					const isMonthField = dateSegment === "month";
 					const preFillChips = readComboboxRenderedValues(el);
 					const res = await fillCombobox(el as HTMLElement, valueToApply, {
 						timeoutMs: comboboxTimeoutMs,
 						preferFirstMatch: field.normalizedLabel.includes("location"),
 						isLocationContext: isLocationField,
+						isMonthContext: isMonthField,
 						signal,
 					});
 					if (res.status === "cancelled") {
@@ -1988,6 +1993,11 @@ export async function fillForm(
 						const appliedValue = res.matchedText ?? valueToApply;
 						const comboAccepted: string[] = [];
 						addAcceptedValue(comboAccepted, appliedValue);
+						if (isMonthField) {
+							for (const alias of getMonthAliases(valueToApply)) {
+								addAcceptedValue(comboAccepted, alias);
+							}
+						}
 						const parsedCombo = parseParentheticalDisplay(appliedValue);
 						if (parsedCombo) {
 							addAcceptedValue(comboAccepted, parsedCombo.code);
@@ -2020,9 +2030,11 @@ export async function fillForm(
 					}
 				}
 			} else if (field.kind === "select") {
+				const isMonthField = dateSegment === "month";
 				const selectEl = el as HTMLSelectElement;
 				const applied = selectBestOption(selectEl, valueToApply, {
 					isLocationContext: isLocationField,
+					isMonthContext: isMonthField,
 				});
 				if (applied) {
 					const selectedOpt = selectEl.options[selectEl.selectedIndex];
@@ -2030,6 +2042,11 @@ export async function fillForm(
 					addAcceptedValue(selectAccepted, applied);
 					addAcceptedValue(selectAccepted, selectedOpt?.value);
 					addAcceptedValue(selectAccepted, selectedOpt?.textContent);
+					if (isMonthField) {
+						for (const alias of getMonthAliases(valueToApply)) {
+							addAcceptedValue(selectAccepted, alias);
+						}
+					}
 					auditMetaByFieldId.set(field.fieldId, {
 						acceptedValues: selectAccepted,
 						intendedValue: valueToApply,
@@ -2270,9 +2287,15 @@ export async function fillForm(
 			continue;
 		}
 
-		const auditKind: FieldKind = dateSegmentFieldIds.has(origField.fieldId)
-			? "number"
-			: origField.kind;
+		const fieldDateSegment = dateSegmentByFieldId.get(origField.fieldId);
+		const auditKind: FieldKind =
+			fieldDateSegment &&
+			!(
+				fieldDateSegment === "month" &&
+				(origField.kind === "select" || origField.kind === "combobox")
+			)
+				? "number"
+				: origField.kind;
 		const auditExpectedValue =
 			origField.kind === "checkbox" && resolvedCheckboxIntent !== undefined
 				? String(resolvedCheckboxIntent)
