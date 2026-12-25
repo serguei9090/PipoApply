@@ -720,6 +720,8 @@ describe("UI component dark-mode & AI parity", () => {
 			const main = container.querySelector("main");
 			const skeleton = container.querySelector('[role="status"]');
 			const activeNav = nav?.querySelector('button[aria-current="page"]');
+			const leftFade = nav?.previousElementSibling;
+			const rightFade = nav?.nextElementSibling;
 
 			expect(shell?.className).toContain("flex-col");
 			expect(shell?.className).toContain("md:flex-row");
@@ -727,6 +729,10 @@ describe("UI component dark-mode & AI parity", () => {
 			expect(nav?.className).toContain("overflow-x-auto");
 			expect(nav?.className).toContain("md:min-h-0");
 			expect(nav?.className).toContain("md:overflow-y-auto");
+			expect(leftFade?.getAttribute("aria-hidden")).toBe("true");
+			expect(leftFade?.className).toContain("bg-linear-to-r");
+			expect(rightFade?.getAttribute("aria-hidden")).toBe("true");
+			expect(rightFade?.className).toContain("bg-linear-to-l");
 			expect(main?.className).toContain("px-4");
 			expect(main?.className).toContain("md:px-6");
 			expect(activeNav).not.toBeNull();

@@ -783,7 +783,7 @@ export function DashboardApp() {
 				<div className="relative flex min-w-0 flex-1 flex-col md:min-h-0">
 					<div
 						aria-hidden="true"
-						className="pointer-events-none absolute inset-y-0 left-0 z-10 w-2 bg-gradient-to-r from-surface/70 to-transparent md:hidden"
+						className="pointer-events-none absolute inset-y-0 left-0 z-10 w-2 bg-linear-to-r from-surface/70 to-transparent md:hidden"
 					/>
 					<nav
 						aria-label="Dashboard sections"
@@ -835,7 +835,7 @@ export function DashboardApp() {
 					</nav>
 					<div
 						aria-hidden="true"
-						className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-gradient-to-l from-surface to-transparent md:hidden"
+						className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-linear-to-l from-surface to-transparent md:hidden"
 					/>
 				</div>
 			</aside>
