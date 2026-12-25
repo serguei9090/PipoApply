@@ -3336,6 +3336,239 @@ describe("canonical field classification contract in distillDom, dictionaryMatch
 			await usWin.close();
 		}
 	});
+
+	test("guards requiresSponsorship for non-US candidates and explicit non-US prompts across generic, workday, and rippling", async () => {
+		const nonUsProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "lukas@example.de",
+				country: "Germany",
+			},
+			workAuthorization: {
+				authorizedInUS: false,
+				requiresSponsorship: true,
+			},
+		});
+
+		const usProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+
+		const emptyCountryProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Alex",
+				lastName: "Rivera",
+				email: "alex@example.com",
+				country: "",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+
+		// Direct resolveProfileValue checks for requiresSponsorship
+		expect(
+			resolveProfileValue("requiresSponsorship", nonUsProfile, null, {
+				name: "sponsorship",
+				id: "sponsorship",
+				label: "Will you now or in the future require sponsorship?",
+				normalizedLabel: "will you now or in the future require sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBeNull();
+		expect(
+			resolveProfileValue("requiresSponsorship", nonUsProfile, null, {
+				name: "h1b",
+				id: "h1b",
+				label: "Will you require H-1B sponsorship?",
+				normalizedLabel: "will you require h1b sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBeNull();
+		expect(
+			resolveProfileValue("requiresSponsorship", nonUsProfile, null, {
+				name: "us_sponsorship",
+				id: "us_sponsorship",
+				label: "Will you now or in the future require sponsorship to work in the United States?",
+				normalizedLabel:
+					"will you now or in the future require sponsorship to work in the united states",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("Yes");
+		expect(
+			resolveProfileValue("requiresSponsorship", usProfile, null, {
+				name: "sponsorship",
+				id: "sponsorship",
+				label: "Will you now or in the future require sponsorship?",
+				normalizedLabel: "will you now or in the future require sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("No");
+		expect(
+			resolveProfileValue("requiresSponsorship", emptyCountryProfile, null, {
+				name: "sponsorship",
+				id: "sponsorship",
+				label: "Will you now or in the future require sponsorship?",
+				normalizedLabel: "will you now or in the future require sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("No");
+
+		// End-to-end fillForm across generic, workday, and rippling
+		const cases = [
+			{
+				name: "generic",
+				url: "https://careers.example.co.uk/apply",
+				html: `
+					<form>
+						<label for="spons_unspec">Will you now or in the future require visa sponsorship?</label>
+						<select id="spons_unspec" name="sponsorship_unspec">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_uk">Will you require visa sponsorship to work in the United Kingdom?</label>
+						<select id="spons_uk" name="sponsorship_uk">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_ca">Do you require sponsorship to work in Canada?</label>
+						<select id="spons_ca" name="sponsorship_ca">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_us">Will you require visa sponsorship to work in the United States?</label>
+						<select id="spons_us" name="sponsorship_us">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</form>
+				`,
+			},
+			{
+				name: "workday",
+				url: "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/London/Engineer_R2",
+				html: `
+					<div data-automation-id="workdayApplication">
+						<label for="spons_unspec">Will you require visa sponsorship?</label>
+						<select id="spons_unspec" data-automation-id="sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_uk">Will you require visa sponsorship to work in the UK?</label>
+						<select id="spons_uk" data-automation-id="visaSponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_ca">Will you require visa sponsorship to work in Canada?</label>
+						<select id="spons_ca" data-automation-id="sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_us">Will you require US visa sponsorship?</label>
+						<select id="spons_us" data-automation-id="visaSponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</div>
+				`,
+			},
+			{
+				name: "rippling",
+				url: "https://ats.rippling.com/acme/jobs/67890",
+				html: `
+					<form data-testid="rippling-ats-form">
+						<label for="spons_unspec">Will you require sponsorship?</label>
+						<select id="spons_unspec" name="requires_sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_uk">Do you require sponsorship in the United Kingdom?</label>
+						<select id="spons_uk" name="requires_sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_ca">Do you require sponsorship to work in Canada?</label>
+						<select id="spons_ca" name="sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_us">Will you require sponsorship to work in the U.S.?</label>
+						<select id="spons_us" name="sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</form>
+				`,
+			},
+		];
+
+		for (const testCase of cases) {
+			// Non-US candidate skips unspecified, UK, and Canada sponsorship prompts, but fills explicit US
+			const nonUsWin = new Window({ url: testCase.url });
+			nonUsWin.document.write(`<html><body>${testCase.html}</body></html>`);
+			const nonUsDoc = nonUsWin.document as unknown as Document;
+			await fillForm(nonUsDoc, testCase.url, {
+				profile: nonUsProfile,
+				dictionary: [],
+				delayRangeMs: [0, 0],
+			});
+
+			expect((nonUsDoc.getElementById("spons_unspec") as HTMLSelectElement | null)?.value).toBe("");
+			expect((nonUsDoc.getElementById("spons_uk") as HTMLSelectElement | null)?.value).toBe("");
+			expect((nonUsDoc.getElementById("spons_ca") as HTMLSelectElement | null)?.value).toBe("");
+			expect((nonUsDoc.getElementById("spons_us") as HTMLSelectElement | null)?.value).toBe("Yes");
+			await nonUsWin.close();
+
+			// US candidate skips explicit UK and Canada sponsorship prompts, while filling unspecified and US
+			const usWin = new Window({ url: testCase.url });
+			usWin.document.write(`<html><body>${testCase.html}</body></html>`);
+			const usDoc = usWin.document as unknown as Document;
+			await fillForm(usDoc, testCase.url, {
+				profile: usProfile,
+				dictionary: [],
+				delayRangeMs: [0, 0],
+			});
+
+			expect((usDoc.getElementById("spons_unspec") as HTMLSelectElement | null)?.value).toBe("No");
+			expect((usDoc.getElementById("spons_uk") as HTMLSelectElement | null)?.value).toBe("");
+			expect((usDoc.getElementById("spons_ca") as HTMLSelectElement | null)?.value).toBe("");
+			expect((usDoc.getElementById("spons_us") as HTMLSelectElement | null)?.value).toBe("No");
+			await usWin.close();
+		}
+	});
 });
 
 describe("canonical profile precedence and hardened Tier-3 dictionary guards", () => {
