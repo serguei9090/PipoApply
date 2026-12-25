@@ -6,7 +6,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 
 - **Bun unit suite (`tests/unit/`):** Fast, offline unit and component tests executed via `bun run test` (`bun test tests/unit src`) with `happy-dom` and dependency-injected browser, storage, and network mocks to verify core schemas, storage migrations, ATS DOM adapters, form filling, undo/overlay behavior, AI providers, tab queue orchestration, and React UI flows without launching Chrome.
 - **Playwright E2E suite (`tests/e2e/`):** End-to-end MV3 extension tests executed via Playwright (`bun run test:e2e` and `bun run test:e2e:live`) that build the extension into `dist/`, launch Chromium with the unpacked extension loaded, and exercise either local fixtures in `tests/fixtures/` (Tier 1) or configured live ATS URLs from `.env.e2e` (Tier 2) under Never-Submit guardrails.
-- **Static ATS fixtures (`tests/fixtures/`):** Read-only HTML snapshots of representative Greenhouse, Lever, Ashby, and Workday job application forms shared by both unit tests and Tier 1 E2E specs.
+- **Static ATS fixtures (`tests/fixtures/`):** Read-only HTML snapshots of representative Greenhouse, Lever, Ashby, Workday, MyGreenhouse, and Workable job application forms shared by both unit tests and Tier 1 E2E specs.
 
 ## Interface
 
