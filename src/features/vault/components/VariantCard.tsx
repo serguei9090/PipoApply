@@ -11,9 +11,8 @@ import {
 	RefreshCw,
 	Trash2,
 	Upload,
-	X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Badge, Button, Card } from "../../../components/ui";
 import type { ResumeVariant } from "../../../core/schema";
 
@@ -29,6 +28,8 @@ export interface VariantCardProps {
 	onReplaceFile?: (variant: ResumeVariant, file: File) => void;
 	onAttachCoverLetter?: (variantId: string, file: File) => void;
 	onRemoveCoverLetter?: (variantId: string) => void;
+	onPreviewCoverLetter?: (variant: ResumeVariant) => void;
+	onDownloadCoverLetter?: (variant: ResumeVariant) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -67,7 +68,10 @@ export function VariantCard({
 	onReplaceFile,
 	onAttachCoverLetter,
 	onRemoveCoverLetter,
+	onPreviewCoverLetter,
+	onDownloadCoverLetter,
 }: VariantCardProps) {
+	const renameErrorId = useId();
 	const coverInputRef = useRef<HTMLInputElement>(null);
 	const replaceInputRef = useRef<HTMLInputElement>(null);
 	const renameInputRef = useRef<HTMLInputElement>(null);
@@ -131,6 +135,8 @@ export function VariantCard({
 										ref={renameInputRef}
 										type="text"
 										aria-label="Rename resume"
+										aria-invalid={renameError ? true : undefined}
+										aria-describedby={renameError ? renameErrorId : undefined}
 										value={draftName}
 										onChange={(e) => {
 											setDraftName(e.target.value);
@@ -162,7 +168,7 @@ export function VariantCard({
 									</Button>
 								</div>
 								{renameError ? (
-									<p role="alert" className="text-xs text-[var(--color-danger)]">
+									<p id={renameErrorId} role="alert" className="text-xs text-[var(--color-danger)]">
 										{renameError}
 									</p>
 								) : null}
@@ -170,7 +176,7 @@ export function VariantCard({
 						) : (
 							<div className="flex items-center gap-2 flex-wrap">
 								{canPreview && onPreview ? (
-									<h3 className="text-sm font-semibold text-ink truncate">
+									<h2 className="text-sm font-semibold text-ink truncate">
 										<button
 											type="button"
 											disabled={isReplacing}
@@ -179,9 +185,9 @@ export function VariantCard({
 										>
 											{variant.name}
 										</button>
-									</h3>
+									</h2>
 								) : (
-									<h3 className="text-sm font-semibold text-ink truncate">{variant.name}</h3>
+									<h2 className="text-sm font-semibold text-ink truncate">{variant.name}</h2>
 								)}
 								{isActive ? (
 									<Badge variant="primary" icon={<CircleCheck className="h-3 w-3" />}>
@@ -287,6 +293,7 @@ export function VariantCard({
 							variant="secondary"
 							size="sm"
 							disabled={isReplacing}
+							aria-label={`Set Active for ${variant.name}`}
 							onClick={() => onSetActive(variant.id)}
 						>
 							Set Active
@@ -311,6 +318,7 @@ export function VariantCard({
 						ref={coverInputRef}
 						type="file"
 						accept=".pdf,.doc,.docx,.txt,.md,application/pdf,text/plain,text/markdown"
+						aria-label={`Cover letter file input for ${variant.name}`}
 						disabled={isReplacing}
 						className="hidden"
 						onChange={(e) => {
@@ -330,13 +338,37 @@ export function VariantCard({
 									· {formatBytes(variant.coverLetterSizeBytes ?? 0)}
 								</span>
 							</div>
-							<div className="flex items-center gap-1 shrink-0">
+							<div className="flex flex-wrap items-center gap-1 shrink-0">
+								{onPreviewCoverLetter ? (
+									<Button
+										variant="ghost"
+										size="sm"
+										disabled={isReplacing}
+										aria-label={`Preview cover letter for ${variant.name}`}
+										leftIcon={<Eye className="h-3.5 w-3.5" />}
+										onClick={() => onPreviewCoverLetter(variant)}
+									>
+										Preview
+									</Button>
+								) : null}
+								{onDownloadCoverLetter ? (
+									<Button
+										variant="ghost"
+										size="sm"
+										disabled={isReplacing}
+										aria-label={`Download cover letter for ${variant.name}`}
+										leftIcon={<Download className="h-3.5 w-3.5" />}
+										onClick={() => onDownloadCoverLetter(variant)}
+									>
+										Download
+									</Button>
+								) : null}
 								<Button
 									variant="ghost"
 									size="sm"
 									disabled={isReplacing}
 									aria-label={`Replace cover letter for ${variant.name}`}
-									leftIcon={<RefreshCw className="h-3 w-3" />}
+									leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
 									onClick={() => coverInputRef.current?.click()}
 								>
 									Replace Cover Letter
@@ -347,9 +379,10 @@ export function VariantCard({
 										size="sm"
 										disabled={isReplacing}
 										aria-label={`Remove cover letter from ${variant.name}`}
+										leftIcon={<Trash2 className="h-3.5 w-3.5" />}
 										onClick={() => onRemoveCoverLetter(variant.id)}
 									>
-										<X className="h-3.5 w-3.5" />
+										Remove
 									</Button>
 								) : null}
 							</div>
@@ -359,6 +392,7 @@ export function VariantCard({
 							variant="ghost"
 							size="sm"
 							disabled={isReplacing}
+							aria-label={`Attach cover letter for ${variant.name}`}
 							leftIcon={<FilePlus2 className="h-3.5 w-3.5 text-brand" />}
 							onClick={() => coverInputRef.current?.click()}
 						>

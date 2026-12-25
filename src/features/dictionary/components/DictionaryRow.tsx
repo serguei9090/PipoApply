@@ -30,6 +30,20 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 	const [answerValue, setAnswerValue] = useState(entry.answerValue);
 	const [fieldType, setFieldType] = useState<DictionaryFieldType>(entry.fieldType);
 	const answerRef = useRef<HTMLParagraphElement | null>(null);
+	const questionInputRef = useRef<HTMLInputElement>(null);
+	const editButtonRef = useRef<HTMLButtonElement>(null);
+	const wasEditingRef = useRef(false);
+
+	useEffect(() => {
+		if (editing) {
+			wasEditingRef.current = true;
+			questionInputRef.current?.focus();
+			questionInputRef.current?.select();
+		} else if (wasEditingRef.current) {
+			wasEditingRef.current = false;
+			editButtonRef.current?.focus();
+		}
+	}, [editing]);
 
 	useEffect(() => {
 		if (!editing) {
@@ -136,6 +150,7 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 				<div className="flex flex-col gap-3 sm:flex-row">
 					<div className="min-w-0 flex-1">
 						<Input
+							ref={questionInputRef}
 							label="Question"
 							value={label}
 							onChange={(e) => setLabel(e.target.value)}
@@ -234,6 +249,7 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 			</div>
 			<div className="flex items-center gap-1 shrink-0">
 				<Button
+					ref={editButtonRef}
 					variant="ghost"
 					size="sm"
 					aria-label={`Edit ${entry.normalizedLabel}`}

@@ -11,6 +11,7 @@ import {
 	CANONICAL_ALIASES,
 	CANONICAL_FIELD_CONTRACTS,
 	type CanonicalFieldKey,
+	type DateSegment,
 	type FieldIdentity,
 	type PageMetadata,
 } from "./types";
@@ -148,8 +149,18 @@ export function isCoverLetterFileField(
 	field: Pick<FieldIdentity, "kind" | "normalizedLabel" | "label" | "name" | "id" | "ariaLabel">,
 ): boolean {
 	if (field.kind !== "file") return false;
-	const combined = `${field.normalizedLabel} ${field.label} ${field.name} ${field.id} ${field.ariaLabel}`;
-	return /\b(cover[\s_-]*letter)\b/i.test(combined);
+	const labelText = `${field.normalizedLabel} ${field.label} ${field.ariaLabel}`.replace(/_/g, " ");
+	if (/\b(resume|cv|curriculum)\b/i.test(labelText)) {
+		return false;
+	}
+	if (/\b(cover[\s-]*letter)\b/i.test(labelText)) {
+		return true;
+	}
+	const attrText = `${field.name} ${field.id}`.replace(/_/g, " ");
+	if (/\b(resume|cv|curriculum)\b/i.test(attrText)) {
+		return false;
+	}
+	return /\b(cover[\s-]*letter)\b/i.test(attrText);
 }
 
 export function resolveMappedCanonicalKey(
@@ -262,4 +273,145 @@ export function extractPlatformMetadata(
 		jobKey: (isPlatformUrl ? parsed.jobKey : "") || formatAtsJobKey(platform, jobKeyTenant, jobId),
 		jobDescription: fallback.jobDescription,
 	};
+}
+
+const MULTI_SEGMENT_DATE_FORMAT_RE =
+	/\b(?:(?:mm|m)\s*[-/.]\s*(?:dd|d)\s*[-/.]\s*(?:yyyy|yy)|(?:dd|d)\s*[-/.]\s*(?:mm|m)\s*[-/.]\s*(?:yyyy|yy)|(?:yyyy|yy)\s*[-/.]\s*(?:mm|m)(?:\s*[-/.]\s*(?:dd|d))?|(?:mm|m)\s*[-/.]\s*(?:yyyy|yy)|month\s*(?:\/|&|and|-)\s*year|year\s*(?:\/|&|and|-)\s*month|day\s*(?:\/|&|and|-)\s*month|month\s*(?:\/|&|and|-)\s*day)\b/i;
+
+const SELECT_NAMED_MONTH_RE =
+	/^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?$/i;
+
+function inferDateSegmentFromSelectOptions(element?: Element | null): DateSegment | null {
+	if (!element || element.tagName?.toLowerCase() !== "select") {
+		return null;
+	}
+	const selectEl = element as HTMLSelectElement;
+	const options = Array.from(selectEl.options ?? []);
+	const distinctNamedMonths = new Set<string>();
+	const numericValues = new Set<number>();
+	let nonNumericOptionCount = 0;
+
+	for (const opt of options) {
+		const rawVal = opt.value?.trim() ?? "";
+		const rawText = opt.textContent?.trim() ?? "";
+		if (!rawVal && !rawText) continue;
+		// Skip placeholder options (empty value with prompt text like "Select...")
+		if (!rawVal) continue;
+
+		const labelLower = rawText.toLowerCase().replace(/\.$/, "");
+		const valLower = rawVal.toLowerCase().replace(/\.$/, "");
+		if (SELECT_NAMED_MONTH_RE.test(labelLower)) {
+			distinctNamedMonths.add(labelLower.slice(0, 3));
+			continue;
+		}
+		if (SELECT_NAMED_MONTH_RE.test(valLower)) {
+			distinctNamedMonths.add(valLower.slice(0, 3));
+			continue;
+		}
+
+		// Handle composite month labels like "05 - May" or "May (05)"
+		const labelTokens = rawText
+			.toLowerCase()
+			.split(/[\s\-()/.,]+/)
+			.filter(Boolean);
+		const matchedNamedToken = labelTokens.find((token) => SELECT_NAMED_MONTH_RE.test(token));
+		if (matchedNamedToken) {
+			distinctNamedMonths.add(matchedNamedToken.slice(0, 3));
+			continue;
+		}
+
+		const candidateNumText = /^\d{1,4}$/.test(rawText)
+			? rawText
+			: /^\d{1,4}$/.test(rawVal)
+				? rawVal
+				: "";
+		if (candidateNumText) {
+			numericValues.add(Number.parseInt(candidateNumText, 10));
+		} else {
+			nonNumericOptionCount += 1;
+		}
+	}
+
+	if (distinctNamedMonths.size >= 6) {
+		return "month";
+	}
+
+	if (numericValues.size > 0 && nonNumericOptionCount === 0) {
+		const nums = Array.from(numericValues);
+		const allYears = nums.every((n) => n >= 1900 && n <= 2100);
+		if (allYears && nums.length >= 4) {
+			return "year";
+		}
+
+		const allMonthNums = nums.every((n) => n >= 1 && n <= 12);
+		if (allMonthNums && nums.length === 12) {
+			return "month";
+		}
+
+		const allDayNums = nums.every((n) => n >= 1 && n <= 31);
+		if (allDayNums && nums.length >= 28 && nums.length <= 31) {
+			return "day";
+		}
+	}
+
+	return null;
+}
+
+export function resolveGenericDateSegment(
+	field: FieldIdentity,
+	element?: Element | null,
+): DateSegment | null {
+	if (field.kind === "date") {
+		return null;
+	}
+
+	const rawParts = [
+		field.label,
+		field.normalizedLabel,
+		field.ariaLabel,
+		field.placeholder,
+		field.name,
+		field.id,
+		field.automationId ?? "",
+	].filter((part) => part.trim().length > 0);
+
+	const rawCombined = rawParts.join(" ");
+	if (MULTI_SEGMENT_DATE_FORMAT_RE.test(rawCombined)) {
+		return null;
+	}
+
+	const normalizedCombined = normalizeIdentifierTokens(rawCombined).toLowerCase();
+	const detected = new Set<DateSegment>();
+
+	if (/\byear\b/.test(normalizedCombined)) {
+		detected.add("year");
+	}
+	if (/\bmonth\b/.test(normalizedCombined)) {
+		detected.add("month");
+	}
+	if (/\bday\b/.test(normalizedCombined)) {
+		detected.add("day");
+	}
+
+	for (const shortHint of [field.ariaLabel, field.placeholder]) {
+		const trimmed = shortHint.trim().toLowerCase();
+		if (!trimmed) continue;
+		if (/^(?:yyyy|year|\(yyyy\))$/.test(trimmed)) {
+			detected.add("year");
+		} else if (/^(?:mm|month|\(mm\))$/.test(trimmed)) {
+			detected.add("month");
+		} else if (/^(?:dd|day|\(dd\))$/.test(trimmed)) {
+			detected.add("day");
+		}
+	}
+
+	if (detected.size === 1) {
+		const [only] = detected;
+		return only ?? null;
+	}
+	if (detected.size > 1) {
+		return null;
+	}
+
+	return inferDateSegmentFromSelectOptions(element);
 }

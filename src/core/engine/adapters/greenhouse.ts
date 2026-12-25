@@ -32,6 +32,7 @@ const GREENHOUSE_ID_MAP: Record<string, CanonicalFieldKey> = {
 	job_application_location: "location",
 	"candidate-location": "location",
 	candidate_location: "location",
+	"react-select-phone-country-input": "country",
 	job_application_gender: "gender",
 	job_application_hispanic_ethnicity: "hispanicLatino",
 	hispanic_ethnicity: "hispanicLatino",
@@ -41,7 +42,7 @@ const GREENHOUSE_ID_MAP: Record<string, CanonicalFieldKey> = {
 };
 
 const GREENHOUSE_DOM_SELECTOR =
-	'#application_form, #grnhse_app, form[action*="greenhouse.io"], [data-source="greenhouse"]';
+	'#application_form, #mygreenhouse_application_form, #grnhse_app, form[action*="greenhouse.io"], [data-source="greenhouse"]';
 
 export const greenhouseAdapter: AtsAdapter = {
 	platform: "greenhouse",
@@ -59,10 +60,13 @@ export const greenhouseAdapter: AtsAdapter = {
 		const role =
 			querySelectorInRoots(
 				ctx.roots,
-				"h1.app-title, .job-post-header h1, h1",
+				"h1.app-title, .job-post-header h1, .job-post-header h2, h1",
 			)?.textContent?.trim() || fallback.role;
 		const companyText =
-			querySelectorInRoots(ctx.roots, ".company-name, .job-post-header .company")
+			querySelectorInRoots(
+				ctx.roots,
+				".company-name, .job-post-header .company, .job-post-header h3",
+			)
 				?.textContent?.replace(/^at\s+/i, "")
 				.trim() ||
 			urlCompany ||

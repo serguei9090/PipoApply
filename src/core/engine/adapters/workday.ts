@@ -9,6 +9,7 @@ import {
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	hasNonApplicantModifier,
+	isCoverLetterFileField,
 	matchesAtsPlatform,
 	slugifyCompany,
 	validateCanonicalKeyForField,
@@ -82,7 +83,7 @@ const WORKDAY_AUTOMATION_MAP: Record<string, CanonicalFieldKey> = {
 	personalwebsite: "websiteUrl",
 	socialnetworkaccount: "linkedinUrl",
 
-	// Resume
+	// Resume (resolveCanonicalKey checks isCoverLetterFileField before accepting resumeFile for file-upload-input-ref)
 	resumesection: "resumeFile",
 	"file-upload-input-ref": "resumeFile",
 	resumeupload: "resumeFile",
@@ -442,6 +443,23 @@ export const workdayAdapter: AtsAdapter = {
 
 	resolveCanonicalKey(field: FieldIdentity, element?: Element | null): CanonicalFieldKey | null {
 		const ancestor = collectAncestorContext(element);
+		if (field.kind === "file") {
+			if (isCoverLetterFileField(field)) {
+				return null;
+			}
+			const combinedFileText =
+				`${field.normalizedLabel} ${field.label} ${field.name} ${field.id} ${field.ariaLabel}`.replace(
+					/_/g,
+					" ",
+				);
+			const hasResumeSignal = /\b(resume|cv|curriculum)\b/i.test(combinedFileText);
+			if (
+				!hasResumeSignal &&
+				ancestor.tokens.some((token) => /cover[\s_-]*letter/i.test(token.replace(/_/g, " ")))
+			) {
+				return null;
+			}
+		}
 		const directCandidates = [field.automationId, field.id, field.name].filter(
 			(candidate): candidate is string => Boolean(candidate && candidate.trim().length > 0),
 		);

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Build, packaging, and documentation validation scripts for the PipoApply Chrome Manifest V3 (MV3) extension. Contains the extension compilation script (`compile-extension.js`) that runs the Vite/Bun build, verifies required output artifacts, and generates `dist/manifest.json`, plus the zero-dependency EGM v0.2.0 documentation validator (`check-egm-docs.js`).
+Build, packaging, documentation validation, and browser attachment scripts for the PipoApply Chrome Manifest V3 (MV3) extension. Contains the extension compilation script (`compile-extension.js`) that runs the Vite/Bun build, verifies required output artifacts, and generates `dist/manifest.json`, the zero-dependency EGM v0.2.0 documentation validator (`check-egm-docs.js`), and the Windows Playwright Chrome CDP attachment helper (`playwright-attach.ps1`).
 
 ## Interface
 
@@ -12,7 +12,7 @@ Build, packaging, and documentation validation scripts for the PipoApply Chrome 
 - `compile-extension.js:requiredArtifacts`: List of build outputs verified after `bun run build` (`dist/background.js`, `dist/content.js`, `dist/pdf.worker.min.mjs`, `dist/theme-init.js`, `dist/sidepanel.html`, `dist/dashboard.html`).
 - `compile-extension.js:manifest`: Generated MV3 manifest object populated with `../package.json` version (fallback `"0.1.0"`), permissions, host permissions, content script rules, and web-accessible resources. When `PIPO_E2E_LOCALHOST=1` is set in the environment, appends `"http://127.0.0.1/*"` to `host_permissions` and `content_scripts[0].matches` for local Tier 1 E2E fixture testing; default builds omit all localhost entries.
 - `check-egm-docs.js` (CLI script & ES module, executed via `bun run check:docs`, `node scripts/check-egm-docs.js [rootDir]`, or `bun scripts/check-egm-docs.js [rootDir]`): Standalone EGM v0.2.0 validator exporting `REQUIRED_HEADINGS`, `TEST_COVERAGE_SUBDIRS`, `TOP_LEVEL_EGM_READMES`, `findEgmDirectories`, `findEgmReadmes`, `extractHeadings`, `extractRelativeLinks`, `extractExportedSymbols`, `hasChildDirectoryReference`, `extractBacktickedSiblingFiles`, `extractBacktickedTestFiles`, and `validateEgmDocs(rootDir)`. Rejects unknown CLI flags starting with `-` (and extra positional arguments) with an error on `stderr` and exit code `1`; otherwise exits with code `0` when all checks pass or `1` with file-level diagnostics on any failure.
-- `playwright-attach.ps1` (PowerShell helper, executed via `pwsh scripts/playwright-attach.ps1 [-Profile "<name>"] [<playwright-cli commands...>]`): Attaches `playwright-cli` to an authenticated Chrome profile via the Playwright Extension (`extension://chrome/<Profile>`, defaulting to `PLAYWRIGHT_CHROME_PROFILE` or `"Profile 13"`), loading `PLAYWRIGHT_MCP_EXTENSION_TOKEN` from the environment or gitignored `.env.playwright` / `scratch/.env.playwright`, and runs any passed `playwright-cli -s=chrome` commands in the same session so the daemon stays alive on Windows.
+- `playwright-attach.ps1` (PowerShell helper, executed via `pwsh scripts/playwright-attach.ps1 [-ProfileName "<name>"] [<playwright-cli commands...>]`): Attaches `playwright-cli` to an authenticated Chrome profile via the Playwright Extension (`extension://chrome/<ProfileName>`, defaulting to `PLAYWRIGHT_CHROME_PROFILE` or `"Profile 13"`), loading `PLAYWRIGHT_MCP_EXTENSION_TOKEN` from the environment or gitignored `.env.playwright` / `scratch/.env.playwright`, and runs any passed `playwright-cli -s=chrome` commands in the same session so the daemon stays alive on Windows.
 
 ## Invariants
 
@@ -30,6 +30,7 @@ Build, packaging, and documentation validation scripts for the PipoApply Chrome 
 
 - `compile-extension.js`: Executes `bun run build` synchronously in `rootDir` with inherited stdio, mutating `dist/`; reads `../package.json` and `src/core/permissions/originRegistry.json`; writes `dist/manifest.json` (UTF-8, 2-space indented JSON with trailing newline); writes status logs to `stdout`/`stderr` and calls `process.exit(1)` on any caught error.
 - `check-egm-docs.js`: Read-only filesystem inspection of `README.md`, `tests/README.md`, `tests/unit/`, `tests/e2e/`, `tests/fixtures/`, `.github/workflows/README.md`, `docs/README.md`, `src/`, and `scripts/`; writes pass/failure diagnostics to `stdout`/`stderr` and calls `process.exit(1)` on invalid CLI arguments or validation failures.
+- `playwright-attach.ps1`: When `PLAYWRIGHT_MCP_EXTENSION_TOKEN` is unset, reads the first existing `.env.playwright` or `scratch/.env.playwright` file at the repository root and assigns parsed entries to `Env:` process environment variables; attaches `playwright-cli` to Chrome CDP at `extension://chrome/<ProfileName>`; and runs `playwright-cli -s=chrome tab-list` (when no commands are passed) or executes each passed command via `Invoke-Expression`.
 
 ## Verification
 

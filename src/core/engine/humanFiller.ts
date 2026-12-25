@@ -15,6 +15,7 @@ import {
 import {
 	fieldExplicitlyMentionsUS,
 	isCoverLetterFileField,
+	resolveGenericDateSegment,
 	validateCanonicalKeyForField,
 } from "./adapters/adapterUtils";
 import type { CanonicalFieldKey, DateSegment, FieldIdentity } from "./adapters/types";
@@ -53,6 +54,7 @@ import {
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
 import {
 	type SelectBestOptionMatchOptions,
+	getMonthAliases,
 	hasTextPolarityConflict,
 	selectBestOptionMatch,
 } from "./optionMatcher";
@@ -304,6 +306,91 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
+const DROPZONE_TARGET_SELECTOR =
+	'[class*="dropzone" i], [class*="drop-zone" i], [data-testid*="dropzone" i], [data-automation-id*="dropzone" i], [data-dropzone]';
+
+function findRemountedFileInput(
+	container: Element | null,
+	doc: Document | null,
+	originalId: string,
+	originalName: string | null,
+): HTMLInputElement | null {
+	if (container?.isConnected) {
+		const candidates = Array.from(
+			container.querySelectorAll<HTMLInputElement>('input[type="file"]:not([disabled])'),
+		);
+		if (originalId) {
+			const byId = candidates.find((el) => el.id === originalId);
+			if (byId) return byId;
+		}
+		if (originalName) {
+			const byName = candidates.find((el) => el.getAttribute("name") === originalName);
+			if (byName) return byName;
+		}
+		if (candidates[0]) {
+			return candidates[0];
+		}
+	}
+
+	if (originalId && doc) {
+		const byId = doc.getElementById(originalId);
+		if (
+			byId &&
+			byId.tagName.toLowerCase() === "input" &&
+			byId.getAttribute("type")?.toLowerCase() === "file" &&
+			!byId.hasAttribute("disabled")
+		) {
+			return byId as HTMLInputElement;
+		}
+	}
+
+	return null;
+}
+
+function resolveDropzoneEventTarget(input: HTMLInputElement): Element {
+	const container = findAttachmentContainer(input);
+	if (container) {
+		const dropzone = container.querySelector(DROPZONE_TARGET_SELECTOR);
+		if (dropzone && !dropzone.contains(input)) {
+			return dropzone;
+		}
+	}
+	return input;
+}
+
+function createDragEvent(
+	win: Window & typeof globalThis,
+	type: "dragenter" | "dragover" | "drop",
+	dataTransfer: DataTransfer,
+): Event {
+	const DragEventCtor = (win as unknown as { DragEvent?: typeof DragEvent }).DragEvent;
+	let event: Event;
+	if (typeof DragEventCtor === "function") {
+		try {
+			event = new DragEventCtor(type, {
+				bubbles: true,
+				cancelable: true,
+				dataTransfer,
+			});
+		} catch {
+			event = new win.Event(type, { bubbles: true, cancelable: true });
+		}
+	} else {
+		event = new win.Event(type, { bubbles: true, cancelable: true });
+	}
+	if (!("dataTransfer" in event) || !(event as DragEvent).dataTransfer) {
+		try {
+			Object.defineProperty(event, "dataTransfer", {
+				value: dataTransfer,
+				configurable: true,
+			});
+		} catch {
+			// Ignore if non-configurable in this runtime
+		}
+	}
+	return event;
+}
+
 export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
@@ -318,6 +405,11 @@ export async function replaceOrAttachFile(
 	}
 
 	const container = findAttachmentContainer(input);
+	const wasConnected = input.isConnected;
+	const doc = input.ownerDocument;
+	const originalId = input.id;
+	const originalName = input.getAttribute("name");
+	let targetInput: HTMLInputElement = input;
 
 	if (container) {
 		const chipTexts = getExplicitAttachmentChipNames(container);
@@ -340,11 +432,21 @@ export async function replaceOrAttachFile(
 			if (removeBtn) {
 				removeBtn.click();
 				await sleep(150, signal);
+				if (wasConnected && !targetInput.isConnected) {
+					const remounted = findRemountedFileInput(container, doc, originalId, originalName);
+					if (remounted) {
+						targetInput = remounted;
+					}
+				}
 			}
 		}
 	}
 
-	return attachPdfFromBase64(input, fileData) ? "attached" : "failed";
+	if (wasConnected && !targetInput.isConnected) {
+		return "failed";
+	}
+
+	return attachPdfFromBase64(targetInput, fileData) ? "attached" : "failed";
 }
 
 export function attachPdfFromBase64(input: HTMLInputElement, fileData: ResumeFilePayload): boolean {
@@ -362,6 +464,11 @@ export function attachPdfFromBase64(input: HTMLInputElement, fileData: ResumeFil
 	const dt = new DataTransferCtor();
 	dt.items.add(file);
 	input.files = dt.files;
+
+	const dropTarget = resolveDropzoneEventTarget(input);
+	dropTarget.dispatchEvent(createDragEvent(win, "dragenter", dt));
+	dropTarget.dispatchEvent(createDragEvent(win, "dragover", dt));
+	dropTarget.dispatchEvent(createDragEvent(win, "drop", dt));
 
 	input.dispatchEvent(new win.Event("input", { bubbles: true }));
 	input.dispatchEvent(new win.Event("change", { bubbles: true }));
@@ -1514,7 +1621,7 @@ export async function fillForm(
 	const processedElements = new Set<Element>();
 	const yesnoFieldIds = new Set<string>();
 	const checkboxIntentByFieldId = new Map<string, boolean>();
-	const dateSegmentFieldIds = new Set<string>();
+	const dateSegmentByFieldId = new Map<string, DateSegment>();
 	const auditMetaByFieldId = new Map<string, ValueMatchOptions>();
 	const multiselectAuditByFieldId = new Map<
 		string,
@@ -1538,15 +1645,41 @@ export async function fillForm(
 	let completed = 0;
 	let total = summary.fields.length;
 
+	const pushFieldOutcome = (
+		field: DetectedField,
+		outcome: Omit<FieldFillOutcome, "fieldId" | "selector" | "label">,
+	): void => {
+		outcomes.push({
+			fieldId: field.fieldId,
+			...(field.selector ? { selector: field.selector } : {}),
+			label: field.label,
+			...outcome,
+		});
+	};
+
+	const recordCategorySkippedOutcome = (field: DetectedField): void => {
+		skippedByCategoryFieldIds.add(field.fieldId);
+		pushFieldOutcome(field, {
+			status: "skipped",
+			source: "none",
+		});
+		completed += 1;
+	};
+
+	const recordUnmatchedOutcome = (field: DetectedField): void => {
+		if (field.required) missingFields.push(field);
+		pushFieldOutcome(field, {
+			status: "unmatched",
+			source: "none",
+		});
+	};
+
 	const recordNeedsManualOutcome = (
 		field: DetectedField,
 		attentionReason: AttentionReason = "needs_manual",
 	): void => {
 		if (field.required) missingFields.push(field);
-		outcomes.push({
-			fieldId: field.fieldId,
-			...(field.selector ? { selector: field.selector } : {}),
-			label: field.label,
+		pushFieldOutcome(field, {
 			status: "needs_manual",
 			source: "none",
 			attentionReason,
@@ -1672,10 +1805,7 @@ export async function fillForm(
 
 			// Respect existing values unless overwriteExisting is enabled (file inputs check filename match below)
 			if (field.filled && !overwriteExisting && field.kind !== "file") {
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
+				pushFieldOutcome(field, {
 					status: "skipped",
 					source: "manual",
 				});
@@ -1684,14 +1814,7 @@ export async function fillForm(
 			}
 
 			if (!el) {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
-					status: "unmatched",
-					source: "none",
-				});
+				recordUnmatchedOutcome(field);
 				completed += 1;
 				continue;
 			}
@@ -1699,18 +1822,10 @@ export async function fillForm(
 			// 1. File input handling (Resume PDF & paired Cover Letter — smart swap on variant change)
 			if (field.kind === "file") {
 				if (!effectiveCategories.documents) {
-					skippedByCategoryFieldIds.add(field.fieldId);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "skipped",
-						source: "none",
-					});
-					completed += 1;
+					recordCategorySkippedOutcome(field);
 					continue;
 				}
-				const canonicalKey = adapter.resolveCanonicalKey(field);
+				const canonicalKey = adapter.resolveCanonicalKey(field, el);
 				const isCoverLetter = isCoverLetterFileField(field);
 				const targetSection: "resume" | "coverLetter" | null =
 					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
@@ -1724,7 +1839,9 @@ export async function fillForm(
 				if (targetPayload && targetSection) {
 					const snapshot = captureFieldSnapshot(doc, field, el);
 					const attachmentContainer = findAttachmentContainer(el);
-					const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal);
+					const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal, {
+						forceReplace: overwriteExisting || replaceDocuments,
+					});
 					if (fileRes === "attached") {
 						fileUploadAuditByFieldId.set(field.fieldId, {
 							container: attachmentContainer,
@@ -1733,19 +1850,13 @@ export async function fillForm(
 						filledCount += 1;
 						undoSnapshots.push(snapshot);
 						filledSelectors.push(field.selector);
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
+						pushFieldOutcome(field, {
 							status: "filled",
 							source: "resume",
 							valueApplied: targetPayload.fileName,
 						});
 					} else if (fileRes === "already_same") {
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
+						pushFieldOutcome(field, {
 							status: "skipped",
 							source: "resume",
 						});
@@ -1753,14 +1864,7 @@ export async function fillForm(
 						recordNeedsManualOutcome(field);
 					}
 				} else if (!field.filled) {
-					if (field.required) missingFields.push(field);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "unmatched",
-						source: "none",
-					});
+					recordUnmatchedOutcome(field);
 				}
 				completed += 1;
 				await sleep(randomDelayMs(delayRangeMs), signal);
@@ -1790,15 +1894,7 @@ export async function fillForm(
 				(canonicalCategory && !effectiveCategories[canonicalCategory]) ||
 				(field.isEeo && !effectiveCategories.workAuthEeo)
 			) {
-				skippedByCategoryFieldIds.add(field.fieldId);
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
-					status: "skipped",
-					source: "none",
-				});
-				completed += 1;
+				recordCategorySkippedOutcome(field);
 				continue;
 			}
 
@@ -1817,9 +1913,10 @@ export async function fillForm(
 				if (canonicalKey) {
 					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex, field);
 					if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
-						dateSegment = adapter.resolveDateSegment?.(field, el) ?? null;
+						dateSegment =
+							adapter.resolveDateSegment?.(field, el) ?? resolveGenericDateSegment(field, el);
 						if (dateSegment) {
-							dateSegmentFieldIds.add(field.fieldId);
+							dateSegmentByFieldId.set(field.fieldId, dateSegment);
 						}
 						profileVal = formatDateForField(profileVal, dateSegment, field.kind);
 					}
@@ -1835,28 +1932,13 @@ export async function fillForm(
 					dictMatch &&
 					!effectiveCategories.customQa
 				) {
-					skippedByCategoryFieldIds.add(field.fieldId);
-					outcomes.push({
-						fieldId: field.fieldId,
-						...(field.selector ? { selector: field.selector } : {}),
-						label: field.label,
-						status: "skipped",
-						source: "none",
-					});
-					completed += 1;
+					recordCategorySkippedOutcome(field);
 					continue;
 				}
 			}
 
 			if (valueToApply === null || valueToApply === "") {
-				if (field.required) missingFields.push(field);
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
-					status: "unmatched",
-					source: "none",
-				});
+				recordUnmatchedOutcome(field);
 				completed += 1;
 				continue;
 			}
@@ -1903,10 +1985,7 @@ export async function fillForm(
 				} else {
 					filledSelectors.push(field.selector);
 				}
-				outcomes.push({
-					fieldId: field.fieldId,
-					...(field.selector ? { selector: field.selector } : {}),
-					label: field.label,
+				pushFieldOutcome(field, {
 					status: "filled",
 					source,
 					valueApplied,
@@ -1997,10 +2076,7 @@ export async function fillForm(
 							attentionMeta: skillsAttentionMeta,
 						});
 					} else if (alreadyPresentCount > 0 && failedSkillCount === 0) {
-						outcomes.push({
-							fieldId: field.fieldId,
-							...(field.selector ? { selector: field.selector } : {}),
-							label: field.label,
+						pushFieldOutcome(field, {
 							status: "skipped",
 							source: "manual",
 						});
@@ -2008,11 +2084,13 @@ export async function fillForm(
 						recordNeedsManualOutcome(field);
 					}
 				} else {
+					const isMonthField = dateSegment === "month";
 					const preFillChips = readComboboxRenderedValues(el);
 					const res = await fillCombobox(el as HTMLElement, valueToApply, {
 						timeoutMs: comboboxTimeoutMs,
 						preferFirstMatch: field.normalizedLabel.includes("location"),
 						isLocationContext: isLocationField,
+						isMonthContext: isMonthField,
 						signal,
 					});
 					if (res.status === "cancelled") {
@@ -2022,6 +2100,11 @@ export async function fillForm(
 						const appliedValue = res.matchedText ?? valueToApply;
 						const comboAccepted: string[] = [];
 						addAcceptedValue(comboAccepted, appliedValue);
+						if (isMonthField) {
+							for (const alias of getMonthAliases(valueToApply)) {
+								addAcceptedValue(comboAccepted, alias);
+							}
+						}
 						const parsedCombo = parseParentheticalDisplay(appliedValue);
 						if (parsedCombo) {
 							addAcceptedValue(comboAccepted, parsedCombo.code);
@@ -2054,9 +2137,11 @@ export async function fillForm(
 					}
 				}
 			} else if (field.kind === "select") {
+				const isMonthField = dateSegment === "month";
 				const selectEl = el as HTMLSelectElement;
 				const applied = selectBestOption(selectEl, valueToApply, {
 					isLocationContext: isLocationField,
+					isMonthContext: isMonthField,
 				});
 				if (applied) {
 					const selectedOpt = selectEl.options[selectEl.selectedIndex];
@@ -2064,6 +2149,11 @@ export async function fillForm(
 					addAcceptedValue(selectAccepted, applied);
 					addAcceptedValue(selectAccepted, selectedOpt?.value);
 					addAcceptedValue(selectAccepted, selectedOpt?.textContent);
+					if (isMonthField) {
+						for (const alias of getMonthAliases(valueToApply)) {
+							addAcceptedValue(selectAccepted, alias);
+						}
+					}
 					auditMetaByFieldId.set(field.fieldId, {
 						acceptedValues: selectAccepted,
 						intendedValue: valueToApply,
@@ -2200,11 +2290,12 @@ export async function fillForm(
 			auditedManualFailureSelectors.push(selector);
 		}
 	};
-	const downgradeOutcome = (
+	const resetOutcome = (
 		outcome: FieldFillOutcome,
-		reason: AttentionReason = "value_mismatch",
-	) => {
-		outcome.status = "needs_manual";
+		status: "needs_manual" | "skipped",
+		attentionReason?: AttentionReason,
+	): void => {
+		outcome.status = status;
 		outcome.source = "none";
 		outcome.valueApplied = undefined;
 		outcome.matchTier = undefined;
@@ -2214,21 +2305,7 @@ export async function fillForm(
 		outcome.truncated = undefined;
 		outcome.originalLength = undefined;
 		outcome.maxLength = undefined;
-		outcome.attentionReason = reason;
-	};
-
-	const markUnmountedAsSkipped = (outcome: FieldFillOutcome) => {
-		outcome.status = "skipped";
-		outcome.source = "none";
-		outcome.valueApplied = undefined;
-		outcome.matchTier = undefined;
-		outcome.matchConfidence = undefined;
-		outcome.needsReview = undefined;
-		outcome.dictionaryEntryId = undefined;
-		outcome.truncated = undefined;
-		outcome.originalLength = undefined;
-		outcome.maxLength = undefined;
-		outcome.attentionReason = undefined;
+		outcome.attentionReason = attentionReason;
 	};
 
 	for (const outcome of outcomes) {
@@ -2263,7 +2340,7 @@ export async function fillForm(
 						continue;
 					}
 				}
-				markUnmountedAsSkipped(outcome);
+				resetOutcome(outcome, "skipped");
 			}
 			continue;
 		}
@@ -2286,7 +2363,7 @@ export async function fillForm(
 
 		if (isIntentionallyUncheckedCheckbox) {
 			if (postField.filled) {
-				downgradeOutcome(outcome);
+				resetOutcome(outcome, "needs_manual", "value_mismatch");
 				recordAuditedManualFailure(outcome, origField, postField);
 			}
 			continue;
@@ -2311,15 +2388,21 @@ export async function fillForm(
 				),
 			);
 			if (!postField.filled || !allAppliedPresent) {
-				downgradeOutcome(outcome);
+				resetOutcome(outcome, "needs_manual", "value_mismatch");
 				recordAuditedManualFailure(outcome, origField, postField);
 			}
 			continue;
 		}
 
-		const auditKind: FieldKind = dateSegmentFieldIds.has(origField.fieldId)
-			? "number"
-			: origField.kind;
+		const fieldDateSegment = dateSegmentByFieldId.get(origField.fieldId);
+		const auditKind: FieldKind =
+			fieldDateSegment &&
+			!(
+				fieldDateSegment === "month" &&
+				(origField.kind === "select" || origField.kind === "combobox")
+			)
+				? "number"
+				: origField.kind;
 		const auditExpectedValue =
 			origField.kind === "checkbox" && resolvedCheckboxIntent !== undefined
 				? String(resolvedCheckboxIntent)
@@ -2330,7 +2413,7 @@ export async function fillForm(
 			!valuesMatchAfterFill(auditExpectedValue, postField.currentValue, auditKind, auditMeta);
 
 		if (!postField.filled || valueMismatch) {
-			downgradeOutcome(outcome);
+			resetOutcome(outcome, "needs_manual", "value_mismatch");
 			recordAuditedManualFailure(outcome, origField, postField);
 		}
 	}
