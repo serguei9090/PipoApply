@@ -681,3 +681,64 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 		}
 	});
 });
+
+describe("ARIA 1.1 composite combobox deduplication", () => {
+	test("distillDom skips nested text input inside [role='combobox'] and fillForm commits option without overwriting", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="field">
+						<label id="country-label" for="composite-country-input">Country</label>
+						<div id="composite-country" role="combobox" aria-expanded="false" aria-haspopup="listbox" aria-labelledby="country-label" aria-owns="composite-country-lb">
+							<input id="composite-country-input" type="text" aria-autocomplete="list" aria-controls="composite-country-lb" />
+						</div>
+						<div id="composite-country-lb" role="listbox" style="display: none;">
+							<div role="option" id="comp-opt-ca" data-value="CA">Canada</div>
+							<div role="option" id="comp-opt-us" data-value="US">United States of America</div>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+
+		const doc = win.document as unknown as Document;
+		const summary = distillDom(doc, url);
+
+		// Only the composite [role="combobox"] container is emitted — not the nested text input
+		expect(summary.fieldCount).toBe(1);
+		expect(summary.fields[0]?.id).toBe("composite-country");
+		expect(summary.fields[0]?.kind).toBe("combobox");
+		expect(summary.fields[0]?.normalizedLabel).toBe("country");
+
+		const wrapper = doc.getElementById("composite-country") as HTMLElement;
+		const innerInput = doc.getElementById("composite-country-input") as HTMLInputElement;
+		const listbox = doc.getElementById("composite-country-lb") as HTMLElement;
+		const usOpt = doc.getElementById("comp-opt-us") as HTMLElement;
+
+		wrapper.addEventListener("click", () => {
+			wrapper.setAttribute("aria-expanded", "true");
+			listbox.style.display = "block";
+		});
+		usOpt.addEventListener("click", () => {
+			innerInput.value = "United States of America";
+			usOpt.setAttribute("aria-selected", "true");
+			wrapper.setAttribute("aria-expanded", "false");
+			listbox.style.display = "none";
+		});
+
+		const fillResult = await fillForm(doc, url, {
+			profile: makeProfile(),
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+
+		expect(fillResult.filledCount).toBe(1);
+		expect(innerInput.value).toBe("United States of America");
+		expect(readComboboxValue(wrapper)).toBe("United States of America");
+		await win.close();
+	});
+});
