@@ -23,6 +23,7 @@ import { isUncertainMatch } from "./attention";
 import { fillCombobox } from "./comboboxFiller";
 import { createDictionaryIndex, matchDictionaryEntryWithIndex } from "./dictionaryMatcher";
 import {
+	SCALAR_MAX_LENGTH_FIELD_KINDS,
 	detectAdapter,
 	distillDom,
 	findAttachmentContainer,
@@ -306,6 +307,91 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
+const DROPZONE_TARGET_SELECTOR =
+	'[class*="dropzone" i], [class*="drop-zone" i], [data-testid*="dropzone" i], [data-automation-id*="dropzone" i], [data-dropzone]';
+
+function findRemountedFileInput(
+	container: Element | null,
+	doc: Document | null,
+	originalId: string,
+	originalName: string | null,
+): HTMLInputElement | null {
+	if (container?.isConnected) {
+		const candidates = Array.from(
+			container.querySelectorAll<HTMLInputElement>('input[type="file"]:not([disabled])'),
+		);
+		if (originalId) {
+			const byId = candidates.find((el) => el.id === originalId);
+			if (byId) return byId;
+		}
+		if (originalName) {
+			const byName = candidates.find((el) => el.getAttribute("name") === originalName);
+			if (byName) return byName;
+		}
+		if (candidates[0]) {
+			return candidates[0];
+		}
+	}
+
+	if (originalId && doc) {
+		const byId = doc.getElementById(originalId);
+		if (
+			byId &&
+			byId.tagName.toLowerCase() === "input" &&
+			byId.getAttribute("type")?.toLowerCase() === "file" &&
+			!byId.hasAttribute("disabled")
+		) {
+			return byId as HTMLInputElement;
+		}
+	}
+
+	return null;
+}
+
+function resolveDropzoneEventTarget(input: HTMLInputElement): Element {
+	const container = findAttachmentContainer(input);
+	if (container) {
+		const dropzone = container.querySelector(DROPZONE_TARGET_SELECTOR);
+		if (dropzone && !dropzone.contains(input)) {
+			return dropzone;
+		}
+	}
+	return input;
+}
+
+function createDragEvent(
+	win: Window & typeof globalThis,
+	type: "dragenter" | "dragover" | "drop",
+	dataTransfer: DataTransfer,
+): Event {
+	const DragEventCtor = (win as unknown as { DragEvent?: typeof DragEvent }).DragEvent;
+	let event: Event;
+	if (typeof DragEventCtor === "function") {
+		try {
+			event = new DragEventCtor(type, {
+				bubbles: true,
+				cancelable: true,
+				dataTransfer,
+			});
+		} catch {
+			event = new win.Event(type, { bubbles: true, cancelable: true });
+		}
+	} else {
+		event = new win.Event(type, { bubbles: true, cancelable: true });
+	}
+	if (!("dataTransfer" in event) || !(event as DragEvent).dataTransfer) {
+		try {
+			Object.defineProperty(event, "dataTransfer", {
+				value: dataTransfer,
+				configurable: true,
+			});
+		} catch {
+			// Ignore if non-configurable in this runtime
+		}
+	}
+	return event;
+}
+
 export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
@@ -320,6 +406,11 @@ export async function replaceOrAttachFile(
 	}
 
 	const container = findAttachmentContainer(input);
+	const wasConnected = input.isConnected;
+	const doc = input.ownerDocument;
+	const originalId = input.id;
+	const originalName = input.getAttribute("name");
+	let targetInput: HTMLInputElement = input;
 
 	if (container) {
 		const chipTexts = getExplicitAttachmentChipNames(container);
@@ -342,11 +433,21 @@ export async function replaceOrAttachFile(
 			if (removeBtn) {
 				removeBtn.click();
 				await sleep(150, signal);
+				if (wasConnected && !targetInput.isConnected) {
+					const remounted = findRemountedFileInput(container, doc, originalId, originalName);
+					if (remounted) {
+						targetInput = remounted;
+					}
+				}
 			}
 		}
 	}
 
-	return attachPdfFromBase64(input, fileData) ? "attached" : "failed";
+	if (wasConnected && !targetInput.isConnected) {
+		return "failed";
+	}
+
+	return attachPdfFromBase64(targetInput, fileData) ? "attached" : "failed";
 }
 
 export function attachPdfFromBase64(input: HTMLInputElement, fileData: ResumeFilePayload): boolean {
@@ -364,6 +465,11 @@ export function attachPdfFromBase64(input: HTMLInputElement, fileData: ResumeFil
 	const dt = new DataTransferCtor();
 	dt.items.add(file);
 	input.files = dt.files;
+
+	const dropTarget = resolveDropzoneEventTarget(input);
+	dropTarget.dispatchEvent(createDragEvent(win, "dragenter", dt));
+	dropTarget.dispatchEvent(createDragEvent(win, "dragover", dt));
+	dropTarget.dispatchEvent(createDragEvent(win, "drop", dt));
 
 	input.dispatchEvent(new win.Event("input", { bubbles: true }));
 	input.dispatchEvent(new win.Event("change", { bubbles: true }));
@@ -1720,7 +1826,7 @@ export async function fillForm(
 					recordCategorySkippedOutcome(field);
 					continue;
 				}
-				const canonicalKey = adapter.resolveCanonicalKey(field);
+				const canonicalKey = adapter.resolveCanonicalKey(field, el);
 				const isCoverLetter = isCoverLetterFileField(field);
 				const targetSection: "resume" | "coverLetter" | null =
 					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
@@ -1734,7 +1840,9 @@ export async function fillForm(
 				if (targetPayload && targetSection) {
 					const snapshot = captureFieldSnapshot(doc, field, el);
 					const attachmentContainer = findAttachmentContainer(el);
-					const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal);
+					const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal, {
+						forceReplace: overwriteExisting || replaceDocuments,
+					});
 					if (fileRes === "attached") {
 						fileUploadAuditByFieldId.set(field.fieldId, {
 							container: attachmentContainer,
@@ -1836,10 +1944,15 @@ export async function fillForm(
 				continue;
 			}
 
-			// Apply maxLength truncation if applicable and track truncation metadata
+			// Apply maxLength truncation only for scalar text controls and track truncation metadata
 			let truncated = false;
 			let originalLength: number | undefined;
-			if (field.maxLength && valueToApply.length > field.maxLength) {
+			if (
+				SCALAR_MAX_LENGTH_FIELD_KINDS.has(field.kind) &&
+				field.maxLength !== null &&
+				field.maxLength > 0 &&
+				valueToApply.length > field.maxLength
+			) {
 				originalLength = valueToApply.length;
 				valueToApply = valueToApply.slice(0, field.maxLength);
 				truncated = true;

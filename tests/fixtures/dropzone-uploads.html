@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<title>Senior Data Analyst - Dropzone Upload Fixture</title>
+	<style>
+		body { font-family: system-ui, sans-serif; max-width: 720px; margin: 24px auto; padding: 0 16px; color: #1f2937; }
+		.field, .upload-dropzone, .upload-field { border: 1px solid #d1d5db; border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+		.upload-dropzone { border-style: dashed; background: #f9fafb; }
+		.file-chip { display: inline-flex; align-items: center; gap: 8px; background: #eef2ff; padding: 4px 10px; border-radius: 6px; margin-right: 8px; }
+		.status { font-size: 12px; color: #4b5563; margin-top: 6px; }
+	</style>
+</head>
+<body>
+	<main data-automation-id="workdayApplication">
+		<h1>Senior Data Analyst — Upload Edge Cases</h1>
+		<form id="dropzone-application-form">
+			<div class="field">
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+			</div>
+
+			<!-- 1. Hidden dropzone wrapper + snake_case ID + drag-and-drop listeners -->
+			<div class="upload-dropzone" id="resume-dropzone" data-dropzone="resume">
+				<label for="applicant_resume_upload">Resume / CV *</label>
+				<p>Drag and drop your PDF resume here or click Upload.</p>
+				<button type="button" id="resume-upload-trigger">Upload Resume</button>
+				<div style="display: none" aria-hidden="true" hidden>
+					<input
+						id="applicant_resume_upload"
+						name="applicant_resume_upload"
+						type="file"
+						accept=".pdf"
+						required
+					/>
+				</div>
+				<div class="status" id="dropzone-event-status">Waiting for drop...</div>
+			</div>
+
+			<!-- 2. snake_case cover letter ID inside hidden wrapper -->
+			<div class="upload-field" id="snake-cover-letter-field">
+				<label for="applicant_cover_letter_file">Cover Letter (Optional)</label>
+				<button type="button">Choose Cover Letter</button>
+				<div hidden aria-hidden="true">
+					<input
+						id="applicant_cover_letter_file"
+						name="applicant_cover_letter_file"
+						type="file"
+						accept=".pdf"
+					/>
+				</div>
+			</div>
+
+			<!-- 3. Workday file-upload-input-ref cover letter -->
+			<div class="upload-field" data-automation-id="coverLetterSection">
+				<label for="wd_cover_letter">Cover Letter</label>
+				<input
+					id="wd_cover_letter"
+					name="file-upload-input-ref"
+					data-automation-id="file-upload-input-ref"
+					type="file"
+					accept=".pdf"
+				/>
+			</div>
+
+			<!-- 4. Remount-on-remove resume replacement widget -->
+			<div class="field upload-field" id="remount-upload-field">
+				<label for="remount_resume_input">Updated Resume *</label>
+				<div class="attachment" id="remount-chip">
+					<span class="file-name" data-filename="old_resume.pdf">old_resume.pdf</span>
+					<button type="button" id="remount-remove-btn" aria-label="Remove attachment">Remove</button>
+				</div>
+				<input
+					id="remount_resume_input"
+					name="remount_resume_input"
+					type="file"
+					accept=".pdf"
+					required
+				/>
+			</div>
+
+			<!-- 5. Disabled fieldset (must stay excluded) -->
+			<fieldset disabled>
+				<div class="upload-field">
+					<button type="button">Upload Disabled</button>
+					<div hidden>
+						<input id="disabled_fieldset_resume" name="disabled_fieldset_resume" type="file" accept=".pdf" />
+					</div>
+				</div>
+			</fieldset>
+
+			<!-- 6. Inactive wizard step (must stay excluded) -->
+			<section id="step-2" data-automation-id="myExperiencePage" hidden>
+				<div class="upload-field">
+					<label for="inactive_step_resume">Step 2 Resume</label>
+					<input id="inactive_step_resume" name="inactive_step_resume" type="file" accept=".pdf" />
+				</div>
+			</section>
+
+			<button type="submit">Submit Application</button>
+		</form>
+	</main>
+
+	<script>
+		window.__dropzoneEvents = [];
+		const dropzone = document.getElementById("resume-dropzone");
+		const statusEl = document.getElementById("dropzone-event-status");
+		for (const eventName of ["dragenter", "dragover", "drop"]) {
+			dropzone.addEventListener(eventName, (event) => {
+				event.preventDefault();
+				const fileNames = Array.from(event.dataTransfer?.files ?? []).map((f) => f.name);
+				window.__dropzoneEvents.push({ type: eventName, files: fileNames });
+				statusEl.textContent = `Received: ${window.__dropzoneEvents.map((e) => e.type).join(", ")}`;
+			});
+		}
+
+		const removeBtn = document.getElementById("remount-remove-btn");
+		removeBtn.addEventListener("click", () => {
+			const container = document.getElementById("remount-upload-field");
+			const chip = document.getElementById("remount-chip");
+			const oldInput = document.getElementById("remount_resume_input");
+			if (chip) chip.remove();
+			if (oldInput) oldInput.remove();
+			const freshInput = document.createElement("input");
+			freshInput.id = "remount_resume_input";
+			freshInput.name = "remount_resume_input";
+			freshInput.type = "file";
+			freshInput.accept = ".pdf";
+			freshInput.required = true;
+			freshInput.setAttribute("data-remounted", "true");
+			container.appendChild(freshInput);
+		});
+	</script>
+</body>
+</html>

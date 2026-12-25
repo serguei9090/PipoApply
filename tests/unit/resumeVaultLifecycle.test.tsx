@@ -340,7 +340,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			expect(revokedUrls).toContain("blob:mock-1");
 
 			// 2. Click-to-preview on variant name opens PDF iframe modal
-			const titlePreviewBtn = Array.from(container.querySelectorAll("h3 button")).find((b) =>
+			const titlePreviewBtn = Array.from(container.querySelectorAll("h2 button")).find((b) =>
 				b.textContent?.includes("Staff Engineer PDF"),
 			) as HTMLButtonElement | undefined;
 			expect(titlePreviewBtn).toBeDefined();
@@ -779,14 +779,20 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		) as HTMLButtonElement | null;
 		expect(replaceCoverBtn?.textContent?.trim()).toBe("Replace Cover Letter");
 
-		// Text-only variant (blobKey: null, rawText non-empty) has clickable title button
-		const titleBtn = container.querySelector("h3 button") as HTMLButtonElement | null;
+		// Text-only variant (blobKey: null, rawText non-empty) has clickable h2 title button (no skipped h3)
+		expect(container.querySelector("h3")).toBeNull();
+		const titleBtn = container.querySelector("h2 button") as HTMLButtonElement | null;
 		expect(titleBtn).not.toBeNull();
 		expect(titleBtn?.textContent?.trim()).toBe("Text Only Resume");
 		await act(async () => {
 			titleBtn?.click();
 		});
-		expect(container.querySelector("pre")?.textContent).toContain("Plain text resume body");
+		const previewPre = container.querySelector("pre");
+		expect(previewPre?.textContent).toContain("Plain text resume body");
+		expect(previewPre?.getAttribute("tabindex")).toBe("0");
+		expect(previewPre?.getAttribute("role")).toBe("region");
+		expect(previewPre?.getAttribute("aria-label")).toContain("Text Only Resume");
+		expect(previewPre?.className).toContain("focus-visible:outline-2");
 		const closeBtn = Array.from(container.querySelectorAll("button")).find(
 			(b) => b.textContent?.trim() === "Close",
 		);
@@ -794,7 +800,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			closeBtn?.click();
 		});
 
-		// Clicking Rename focuses the input; Escape restores focus to Rename button
+		// Clicking Rename focuses the input; empty submit links error via aria-invalid & aria-describedby; Escape restores focus
 		await act(async () => {
 			renameBtnInitial?.click();
 		});
@@ -803,6 +809,26 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		) as HTMLInputElement | null;
 		expect(renameInput).not.toBeNull();
 		expect(document.activeElement).toBe(renameInput);
+		expect(renameInput?.getAttribute("aria-invalid")).toBeNull();
+		expect(renameInput?.getAttribute("aria-describedby")).toBeNull();
+
+		await act(async () => {
+			if (renameInput) setInputValue(renameInput, "   ");
+		});
+		await act(async () => {
+			renameInput?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		});
+		const renameAlert = container.querySelector('p[role="alert"]');
+		expect(renameAlert?.textContent).toContain("Resume name cannot be empty.");
+		expect(renameAlert?.id).toBeTruthy();
+		expect(renameInput?.getAttribute("aria-invalid")).toBe("true");
+		expect(renameInput?.getAttribute("aria-describedby")).toBe(renameAlert?.id);
+
+		await act(async () => {
+			if (renameInput) setInputValue(renameInput, "Valid Name");
+		});
+		expect(renameInput?.getAttribute("aria-invalid")).toBeNull();
+		expect(renameInput?.getAttribute("aria-describedby")).toBeNull();
 
 		await act(async () => {
 			renameInput?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -827,6 +853,63 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			'button[aria-label="Rename Text Only Resume"]',
 		) as HTMLButtonElement | null;
 		expect(document.activeElement).toBe(renameBtnAfterSave);
+	});
+
+	it("exposes variant-specific aria-labels on Set Active and Attach Cover Letter and uses h2 for non-previewable cards", async () => {
+		localStore.setProfile = async () => {};
+
+		const profile = CandidateProfileSchema.parse({
+			activeVariantId: "var-active",
+			variants: [
+				{
+					id: "var-active",
+					name: "Primary Resume",
+					fileName: "primary.pdf",
+					mimeType: "application/pdf",
+					fileSizeBytes: 128,
+					blobKey: "resume:var-active",
+					summary: "",
+					skills: [],
+					rawText: "Primary resume text",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "var-inactive",
+					name: "Frontend Resume",
+					fileName: "",
+					mimeType: "text/plain",
+					fileSizeBytes: 0,
+					blobKey: null,
+					summary: "",
+					skills: [],
+					rawText: "",
+					createdAt: "2026-01-02T00:00:00.000Z",
+					updatedAt: "2026-01-02T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ResumeVaultView profile={profile} onProfileChange={() => {}} />);
+		});
+
+		expect(container.querySelector("h3")).toBeNull();
+		const headings = Array.from(container.querySelectorAll("h2")).map((h) => h.textContent?.trim());
+		expect(headings).toEqual(["Primary Resume", "Frontend Resume"]);
+
+		const setActiveBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Set Active for Frontend Resume"]',
+		);
+		expect(setActiveBtn).not.toBeNull();
+		expect(setActiveBtn?.textContent?.trim()).toBe("Set Active");
+
+		const attachCoverBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Attach cover letter for Frontend Resume"]',
+		);
+		expect(attachCoverBtn).not.toBeNull();
+		expect(attachCoverBtn?.textContent?.trim()).toBe("+ Attach Cover Letter");
 	});
 
 	it("shows danger toasts on storage failures for rename, set active, remove cover letter, delete, and apply diff", async () => {
