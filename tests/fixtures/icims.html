@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<title>Business Intelligence Analyst - Northstar Logistics - iCIMS</title>
+</head>
+<body>
+	<div class="iCIMS_MainWrapper">
+		<header class="iCIMS_JobHeaderTag">
+			<span class="iCIMS_CompanyName">Northstar Logistics</span>
+			<h1 class="iCIMS_Header">Business Intelligence Analyst</h1>
+		</header>
+
+		<form id="icims_application_form" action="/submit" method="post">
+			<div class="field">
+				<label for="rcf100_firstName">First Name *</label>
+				<input id="rcf100_firstName" name="personProfileFields.firstName" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="rcf101_lastName">Last Name *</label>
+				<input id="rcf101_lastName" name="personProfileFields.lastName" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="icims_emailAddress">Email Address *</label>
+				<input id="icims_emailAddress" name="personProfileFields.email" type="email" required />
+			</div>
+
+			<div class="field">
+				<label for="icims_phoneNumber">Phone Number *</label>
+				<input id="icims_phoneNumber" name="personProfileFields.phones[0].number" type="tel" required />
+			</div>
+
+			<div class="field">
+				<label for="icims_city">City</label>
+				<input id="icims_city" name="personProfileFields.addresses[0].city" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="icims_state">State</label>
+				<input id="icims_state" name="personProfileFields.addresses[0].state" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="icims_zip">Postal Code</label>
+				<input id="icims_zip" name="personProfileFields.addresses[0].zip" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="icims_linkedinUrl">LinkedIn URL</label>
+				<input id="icims_linkedinUrl" name="linkedinUrl" type="url" />
+			</div>
+
+			<div class="field">
+				<label for="icims_resumeUpload">Resume *</label>
+				<input id="icims_resumeUpload" name="personProfileFields.resume" type="file" accept=".pdf,.doc,.docx" required />
+			</div>
+
+			<button type="submit">Submit Profile</button>
+		</form>
+	</div>
+</body>
+</html>

@@ -6,7 +6,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 
 - **Bun unit suite (`tests/unit/`):** Fast, offline unit and component tests executed via `bun run test` (`bun test tests/unit src`) with `happy-dom` and dependency-injected browser, storage, and network mocks to verify core schemas, storage migrations, ATS DOM adapters, form filling, undo/overlay behavior, AI providers, tab queue orchestration, and React UI flows without launching Chrome.
 - **Playwright E2E suite (`tests/e2e/`):** End-to-end MV3 extension tests executed via Playwright (`bun run test:e2e` and `bun run test:e2e:live`) that build the extension into `dist/`, launch Chromium with the unpacked extension loaded, and exercise either local fixtures in `tests/fixtures/` (Tier 1) or configured live ATS URLs from `.env.e2e` (Tier 2) under Never-Submit guardrails.
-- **Static ATS fixtures (`tests/fixtures/`):** Read-only HTML snapshots of representative Greenhouse, Lever, Ashby, Workday, MyGreenhouse, and Workable job application forms shared by both unit tests and Tier 1 E2E specs.
+- **Static ATS fixtures (`tests/fixtures/`):** Read-only HTML snapshots of representative Greenhouse, Lever, Ashby, Workday, MyGreenhouse, Workable, BambooHR, iCIMS, Rippling, SmartRecruiters, and Taleo job application forms shared by both unit tests and Tier 1 E2E specs.
 
 ## Interface
 
@@ -18,6 +18,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `aiProvidersConcurrency.test.tsx` — `AiProvidersView` stale connection-test guards, auto-ping timer cancellation, debounced writes, and `DashboardApp` storage reload ordering.
 - `aiProvidersModelCombobox.test.tsx` — `AiProvidersView` non-destructive connection pings preserving unlisted model IDs, amber warning banner with `Switch to recommended`, searchable custom-capable `Combobox` over 150 models with keyboard navigation, and `100% Local mode` status card.
 - `ariaFocusOverlayShortcuts.test.tsx` — `SidePanelApp` tablist/tabpanel ARIA and keyboard navigation, focus-visible rings, `OnboardingWizard` step semantics, quiet overlay live regions, and window-scoped `toggle-sidepanel` shortcuts.
+- `atsFixtureParity.test.ts` — Adapter parity check asserting every platform in `REGISTERED_ATS_PLATFORMS` has a ready Tier 1 entry in `ATS_FIXTURE_MANIFEST`, offline fixture hygiene checks, plus unit tests for MyGreenhouse detection/metadata, native `<select>` classification in Rippling/Workday wrappers, and `extractGenericMetadata` localhost/IP host filtering.
 - `atsUrlParser.test.ts` — Shared DOM-free ATS URL parser (`src/core/ats`) detection across all ten built-in ATS platforms, canonical job keys, and parity with adapters and `tabQueueEngine`.
 - `attentionParity.test.tsx` — Parity between Side Panel attention checklist items and in-page field highlights, plus confidence propagation and uncertain-fill flagging.
 - `autoSaveAnswers.test.tsx` — Custom answer auto-save guardrails, multi-step SPA session retention, submit button detection, and PII/ephemeral-field filtering.
@@ -77,18 +78,24 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 
 ### `tests/e2e/`
 
+- `fixtures/atsFixtureManifest.ts` — Typed Tier 1 ATS fixture matrix (`ATS_FIXTURE_MANIFEST`) declaring each fixture's HTML file, expected `atsPlatform`, gate status, metadata expectations, fill thresholds, and DOM readback assertions across all 10 dedicated ATS adapters plus `mygreenhouse.html`, `/workday-login.html`, and `dropzone-uploads.html`.
 - `helpers/extensionFixture.ts` — Playwright MV3 extension launcher (`launchExtensionContext` loading `dist/` and waiting with a bounded timeout for `onInstalled` readiness on fresh profiles), `.env.e2e` loader (`loadE2eEnv`), mock profile builder/seeder (`buildMockProfile`, `seedMockProfile` which seeds synthetic resume and cover letter PDF `ArrayBuffer` records into the `pipoapply-vault` IndexedDB `resumes` store, closes unsolicited install onboarding tabs, and verifies `chrome.storage.local` + IndexedDB persistence), shared `SCAN_FRAME`/`FILL_FRAME` dispatcher (`resolveTabIdForUrl`, `scanAndFillTab`), Never-Submit route & form-submit guardrail (`attachNeverSubmitGuard`, `getSubmitAttempts`), and screenshot/`test-results/e2e-summary.json` reporter (`captureE2eEvidence`).
-- `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and full `SCAN_FRAME`/`FILL_FRAME`/DOM-readback/file-upload audits served over `127.0.0.1` across `greenhouse.html`, `mygreenhouse.html`, `lever.html`, `ashby.html`, `workday.html` (including `button[role="combobox"]` controls), `workable.html`, `dropzone-uploads.html`, `framework-sync.html` (React/Vue controlled inputs, Shadow DOM, composite ARIA and portal async comboboxes), and an inline synthetic `/workday-login.html` login-wall route with Never-Submit verification.
+- `tier1-fixtures.spec.ts` — CI-safe Playwright E2E suite for Dashboard Job Discovery (searchable `CountrySelect`, Send to Queue, Save) and a data-driven `SCAN_FRAME`/`FILL_FRAME`/platform-parity/DOM-readback/file-upload audit loop over `ATS_FIXTURE_MANIFEST` served over `127.0.0.1` with Never-Submit and zero-external-network verification.
 - `tier2-live.spec.ts` — Manual/nightly Playwright E2E runner for live ATS URLs configured in `.env.e2e` (`.env.e2e.example` template) launching Chromium with an optional persistent profile directory, executing `SCAN_FRAME`/`FILL_FRAME` under Never-Submit guardrails, and reporting measured fill metrics or CAPTCHA/login-wall gate states.
 
 ### `tests/fixtures/`
 
 - `ashby.html` — Representative Ashby job application form markup.
+- `bamboohr.html` — Sanitized offline BambooHR job application form markup matching `BAMBOOHR_DOM_SELECTOR`.
 - `dropzone-uploads.html` — Sanitized custom dropzone and upload edge-case fixture covering hidden dropzone wrappers, drag-and-drop listeners, `snake_case` IDs, Workday `file-upload-input-ref` cover letters, remount-on-remove replacement, and disabled fieldset / inactive step exclusions.
 - `framework-sync.html` — Self-contained framework-sync fixture covering React/Vue controlled inputs (`_valueTracker` + blur validation), open Shadow DOM controls, ARIA 1.1 composite comboboxes, and portal async comboboxes.
 - `greenhouse.html` — Representative Greenhouse job application form markup.
+- `icims.html` — Sanitized offline iCIMS job application form markup matching `ICIMS_DOM_SELECTOR`.
 - `lever.html` — Representative Lever job application form markup.
 - `mygreenhouse.html` — Sanitized MyGreenhouse multi-pattern fixture captured from live job postings (disabled pre-filled email, preferred first name, React-Select ARIA comboboxes, cover-letter attach buttons, multi-checkboxes, consent checkboxes, and conditional follow-ups).
+- `rippling.html` — Sanitized offline Rippling job application form markup matching `RIPPLING_DOM_SELECTOR`, including a native `<select>` inside a `[data-testid*="select"]` wrapper and a React-Select combobox.
+- `smartrecruiters.html` — Sanitized offline SmartRecruiters job application form markup matching `SMARTRECRUITERS_DOM_SELECTOR`.
+- `taleo.html` — Sanitized offline Taleo job application form markup matching `TALEO_DOM_SELECTOR`.
 - `workable.html` — Sanitized Workable application form fixture captured from a live public posting (personal info, phone country selector, address, optional photo, repeater Add buttons, resume upload, custom text, and YES/NO radio groups).
 - `workday.html` — Representative Workday job application form markup.
 

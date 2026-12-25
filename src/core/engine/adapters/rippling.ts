@@ -74,6 +74,9 @@ export const ripplingAdapter: AtsAdapter = {
 	getCanonicalAliases: getDefaultCanonicalAliases,
 
 	isReactSelect(el: Element): boolean {
+		if (el.tagName.toLowerCase() === "select") {
+			return false;
+		}
 		return Boolean(
 			el.getAttribute("role") === "combobox" ||
 				el.id.startsWith("react-select-") ||

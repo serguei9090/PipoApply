@@ -3,6 +3,12 @@ import http from "node:http";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+	ATS_FIXTURE_MANIFEST,
+	type FixtureDomAssertion,
+	type FixtureExpectedString,
+	type FixtureProfileContext,
+} from "./fixtures/atsFixtureManifest";
+import {
 	attachNeverSubmitGuard,
 	buildMockProfile,
 	captureE2eEvidence,
@@ -145,6 +151,68 @@ async function wireStaticComboboxes(page: import("@playwright/test").Page): Prom
 	});
 }
 
+function resolveExpectedString(
+	expected: FixtureExpectedString,
+	ctx: FixtureProfileContext,
+): string {
+	return typeof expected === "function" ? expected(ctx) : expected;
+}
+
+function isAllowedOfflineRequestUrl(url: string, localBaseUrl: string): boolean {
+	return (
+		url.startsWith(`${localBaseUrl}/`) ||
+		url === localBaseUrl ||
+		url.startsWith("data:") ||
+		url.startsWith("blob:") ||
+		url.startsWith("about:") ||
+		url.startsWith("chrome-extension://")
+	);
+}
+
+async function runDomAssertions(
+	page: import("@playwright/test").Page,
+	assertions: readonly FixtureDomAssertion[],
+	ctx: FixtureProfileContext,
+): Promise<void> {
+	for (const assertion of assertions) {
+		switch (assertion.kind) {
+			case "value":
+				await expect(page.locator(assertion.selector)).toHaveValue(
+					resolveExpectedString(assertion.expected, ctx),
+				);
+				break;
+			case "checked":
+				await expect(page.locator(assertion.selector)).toBeChecked();
+				break;
+			case "disabled":
+				await expect(page.locator(assertion.selector)).toBeDisabled();
+				break;
+			case "file":
+				expect(
+					await page
+						.locator(assertion.selector)
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe(resolveExpectedString(assertion.expectedFileName, ctx));
+				break;
+			case "fileEmpty":
+				expect(
+					await page
+						.locator(assertion.selector)
+						.evaluate((el) => (el as HTMLInputElement).files?.length ?? 0),
+				).toBe(0);
+				break;
+			case "text":
+				await expect(page.locator(assertion.selector)).toHaveText(
+					resolveExpectedString(assertion.expected, ctx),
+				);
+				break;
+			case "count":
+				await expect(page.locator(assertion.selector)).toHaveCount(assertion.expected);
+				break;
+		}
+	}
+}
+
 test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixtures", () => {
 	test("Dashboard Job Discovery: searchable CountrySelect, saved search, Send to Queue & Save", async () => {
 		const env = loadE2eEnv();
@@ -242,10 +310,29 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 		}
 	});
 
-	test("Local ATS fixtures: SCAN_FRAME + FILL_FRAME + DOM audit across Greenhouse, Lever, Ashby, Workday & login wall", async () => {
+	test("Local ATS fixture matrix: SCAN_FRAME + FILL_FRAME + platform parity & DOM audit across all 10 ATS adapters", async () => {
 		const env = loadE2eEnv();
 		const seeded = buildMockProfile(env.email);
-		const fullName = `${seeded.personal.firstName} ${seeded.personal.lastName}`;
+		const profileCtx: FixtureProfileContext = {
+			firstName: seeded.personal.firstName,
+			lastName: seeded.personal.lastName,
+			fullName: `${seeded.personal.firstName} ${seeded.personal.lastName}`,
+			email: seeded.personal.email,
+			phone: seeded.personal.phone,
+			city: seeded.personal.city,
+			state: seeded.personal.state,
+			country: seeded.personal.country,
+			postalCode: seeded.personal.postalCode,
+			location: seeded.personal.location,
+			linkedinUrl: seeded.personal.linkedinUrl,
+			githubUrl: seeded.personal.githubUrl,
+			currentCompany: seeded.experience[0]?.company ?? "",
+			currentTitle: seeded.experience[0]?.title ?? "",
+			salaryExpectation: seeded.applicationDefaults.salaryExpectation,
+			remotePreference: seeded.applicationDefaults.remotePreference,
+			resumeFileName: "pipo_e2e_resume.pdf",
+			coverLetterFileName: "pipo_e2e_cover_letter.pdf",
+		};
 		const server = await startLocalFixtureServer();
 		const { context, extensionId, cleanup } = await launchExtensionContext();
 		try {
@@ -269,7 +356,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 					}>;
 				});
 				expect(resumeResponse.found).toBe(true);
-				expect(resumeResponse.fileName).toBe("pipo_e2e_resume.pdf");
+				expect(resumeResponse.fileName).toBe(profileCtx.resumeFileName);
 				expect(resumeResponse.base64Chunks.length).toBeGreaterThan(0);
 				expect(resumeResponse.base64Chunks[0]?.length ?? 0).toBeGreaterThan(0);
 
@@ -284,432 +371,143 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 					}>;
 				});
 				expect(coverLetterResponse.found).toBe(true);
-				expect(coverLetterResponse.fileName).toBe("pipo_e2e_cover_letter.pdf");
+				expect(coverLetterResponse.fileName).toBe(profileCtx.coverLetterFileName);
 				expect(coverLetterResponse.base64Chunks.length).toBeGreaterThan(0);
 				expect(coverLetterResponse.base64Chunks[0]?.length ?? 0).toBeGreaterThan(0);
 			}
 
-			// 1. Greenhouse fixture
-			{
-				const page = await context.newPage();
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/greenhouse.html`, { waitUntil: "domcontentloaded" });
-				await wireStaticComboboxes(page);
-
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
-				expect(result.fieldsDetected).toBeGreaterThan(0);
-				expect(result.filledCount).toBeGreaterThan(0);
-				expect(result.fillRate).toBeGreaterThan(0);
-				expect(result.gateStatus).toBe("ready");
-
-				await expect(page.locator("#first_name")).toHaveValue(seeded.personal.firstName);
-				await expect(page.locator("#last_name")).toHaveValue(seeded.personal.lastName);
-				await expect(page.locator("#email")).toHaveValue(seeded.personal.email);
-				await expect(page.locator("#phone")).toHaveValue(seeded.personal.phone);
-				await expect(page.locator("#linkedin_url")).toHaveValue(seeded.personal.linkedinUrl);
-				await expect(page.locator("#work_auth")).toHaveValue("1");
-				await expect(page.locator("#job_application_gender")).toHaveValue("decline");
-				await expect(page.locator("#react-select-country-input")).toHaveValue(
-					seeded.personal.country,
-				);
-				expect(
-					await page
-						.locator("#resume")
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_resume.pdf");
-				expect(result.missingRequired).toBe(0);
-
-				await captureE2eEvidence(page, "tier1-greenhouse-fixture", {
-					suite: "tier1-greenhouse-fixture",
-					fieldsDetected: result.fieldsDetected,
-					filledCount: result.filledCount,
-					missingRequired: result.missingRequired,
-					fillRate: result.fillRate,
-					gateStatus: result.gateStatus,
-					blockedSubmits: guard.blockedRequests.length,
-				});
-
-				expect(await getSubmitAttempts(page)).toHaveLength(0);
-				expect(guard.blockedRequests).toHaveLength(0);
-				await page.close();
-			}
-
-			// 2. Lever fixture
-			{
-				const page = await context.newPage();
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/lever.html`, { waitUntil: "domcontentloaded" });
-
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
-				expect(result.fieldsDetected).toBeGreaterThan(0);
-				expect(result.filledCount).toBeGreaterThan(0);
-				expect(result.fillRate).toBeGreaterThan(0);
-				expect(result.gateStatus).toBe("ready");
-
-				await expect(page.locator("#lever-name")).toHaveValue(fullName);
-				await expect(page.locator("#lever-email")).toHaveValue(seeded.personal.email);
-				await expect(page.locator("#lever-phone")).toHaveValue(seeded.personal.phone);
-				await expect(page.locator("#lever-org")).toHaveValue(seeded.experience[0]?.company ?? "");
-				await expect(page.locator("#lever-linkedin")).toHaveValue(seeded.personal.linkedinUrl);
-				await expect(page.locator("#lever-github")).toHaveValue(seeded.personal.githubUrl);
-				await expect(page.locator("#lever-salary")).toHaveValue(
-					seeded.applicationDefaults.salaryExpectation,
-				);
-				expect(
-					await page
-						.locator("#resume-upload")
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_resume.pdf");
-				expect(result.missingRequired).toBe(0);
-
-				await captureE2eEvidence(page, "tier1-lever-fixture", {
-					suite: "tier1-lever-fixture",
-					fieldsDetected: result.fieldsDetected,
-					filledCount: result.filledCount,
-					missingRequired: result.missingRequired,
-					fillRate: result.fillRate,
-					gateStatus: result.gateStatus,
-					blockedSubmits: guard.blockedRequests.length,
-				});
-
-				expect(await getSubmitAttempts(page)).toHaveLength(0);
-				expect(guard.blockedRequests).toHaveLength(0);
-				await page.close();
-			}
-
-			// 3. Ashby fixture
-			{
-				const page = await context.newPage();
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/ashby.html`, { waitUntil: "domcontentloaded" });
-				await wireStaticComboboxes(page);
-
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
-				expect(result.fieldsDetected).toBeGreaterThan(0);
-				expect(result.filledCount).toBeGreaterThan(0);
-				expect(result.fillRate).toBeGreaterThan(0);
-				expect(result.gateStatus).toBe("ready");
-
-				await expect(page.locator("#_systemfield_name")).toHaveValue(fullName);
-				await expect(page.locator("#_systemfield_email")).toHaveValue(seeded.personal.email);
-				await expect(page.locator("#_systemfield_phone")).toHaveValue(seeded.personal.phone);
-				await expect(page.locator("#_systemfield_location")).toHaveValue(
-					`${seeded.personal.city}, ${seeded.personal.state}, ${seeded.personal.country}`,
-				);
-				await expect(page.locator('input[name="sponsorship_q"][value="No"]')).toBeChecked();
-				await expect(page.locator("#ashby-remote-combo")).toHaveValue(
-					seeded.applicationDefaults.remotePreference,
-				);
-				await expect(
-					page.locator('#ashby-remote-listbox [role="option"][aria-selected="true"]'),
-				).toHaveText(seeded.applicationDefaults.remotePreference);
-				expect(
-					await page
-						.locator("#_systemfield_resume")
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_resume.pdf");
-				expect(result.missingRequired).toBe(0);
-
-				await captureE2eEvidence(page, "tier1-ashby-fixture", {
-					suite: "tier1-ashby-fixture",
-					fieldsDetected: result.fieldsDetected,
-					filledCount: result.filledCount,
-					missingRequired: result.missingRequired,
-					fillRate: result.fillRate,
-					gateStatus: result.gateStatus,
-					blockedSubmits: guard.blockedRequests.length,
-				});
-
-				expect(await getSubmitAttempts(page)).toHaveLength(0);
-				expect(guard.blockedRequests).toHaveLength(0);
-				await page.close();
-			}
-
-			// 4. Workday fixture
-			{
-				const page = await context.newPage();
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/workday.html`, { waitUntil: "domcontentloaded" });
-
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
-				expect(result.fieldsDetected).toBeGreaterThan(0);
-				expect(result.filledCount).toBeGreaterThan(0);
-				expect(result.fillRate).toBeGreaterThan(0);
-				expect(result.gateStatus).toBe("ready");
-
-				await expect(page.locator("#legalNameSection_firstName")).toHaveValue(
-					seeded.personal.firstName,
-				);
-				await expect(page.locator("#legalNameSection_lastName")).toHaveValue(
-					seeded.personal.lastName,
-				);
-				await expect(page.locator("#email")).toHaveValue(seeded.personal.email);
-				await expect(page.locator("#phone-number")).toHaveValue(seeded.personal.phone);
-				await expect(page.locator("#addressSection_city")).toHaveValue(seeded.personal.city);
-				await expect(page.locator("#addressSection_postalCode")).toHaveValue(
-					seeded.personal.postalCode,
-				);
-
-				await captureE2eEvidence(page, "tier1-workday-fixture", {
-					suite: "tier1-workday-fixture",
-					fieldsDetected: result.fieldsDetected,
-					filledCount: result.filledCount,
-					missingRequired: result.missingRequired,
-					fillRate: result.fillRate,
-					gateStatus: result.gateStatus,
-					blockedSubmits: guard.blockedRequests.length,
-				});
-
-				expect(await getSubmitAttempts(page)).toHaveLength(0);
-				expect(guard.blockedRequests).toHaveLength(0);
-				await page.close();
-			}
-
-			// 5. MyGreenhouse multi-pattern fixture
-			{
-				const page = await context.newPage();
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/mygreenhouse.html`, { waitUntil: "domcontentloaded" });
-				await wireStaticComboboxes(page);
-
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
-				expect(result.fieldsDetected).toBeGreaterThan(0);
-				expect(result.filledCount).toBeGreaterThan(0);
-				expect(result.fillRate).toBeGreaterThan(0);
-				expect(result.gateStatus).toBe("ready");
-
-				await expect(page.locator("#first_name")).toHaveValue(seeded.personal.firstName);
-				await expect(page.locator("#last_name")).toHaveValue(seeded.personal.lastName);
-				await expect(page.locator("#phone")).toHaveValue(seeded.personal.phone);
-				await expect(page.locator("#email")).toBeDisabled();
-				await expect(page.locator("#linkedin_url")).toHaveValue(seeded.personal.linkedinUrl);
-				await expect(page.locator("#react-select-phone-country-input")).toHaveValue(
-					seeded.personal.country,
-				);
-				await expect(page.locator("#current_location_text")).toHaveValue(
-					`${seeded.personal.city}, ${seeded.personal.state}, ${seeded.personal.country}`,
-				);
-				await expect(page.locator("#react-select-auth-input")).toHaveValue("Yes");
-				await expect(page.locator("#react-select-sponsorship-input")).toHaveValue("No");
-				await expect(page.locator("#react-select-gender-input")).toHaveValue(
-					"Decline To Self Identify",
-				);
-				await expect(page.locator("#react-select-veteran-input")).toHaveValue(
-					"I am not a protected veteran",
-				);
-				// Boston, MA profile must not silently select Miami/Austin/New York
-				await expect(page.locator("#react-select-location-input")).toHaveValue("");
-				const locationOutcome = result.fill.outcomes?.find(
-					(o) => o.selector === "#react-select-location-input",
-				);
-				expect(locationOutcome?.status).toBe("needs_manual");
-				expect(
-					await page
-						.locator("#resume")
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_resume.pdf");
-				expect(
-					await page
-						.locator("#cover_letter")
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_cover_letter.pdf");
-				expect(result.fill.missingFields.filter((f) => f.kind === "file")).toHaveLength(0);
-
-				await captureE2eEvidence(page, "tier1-mygreenhouse-fixture", {
-					suite: "tier1-mygreenhouse-fixture",
-					fieldsDetected: result.fieldsDetected,
-					filledCount: result.filledCount,
-					missingRequired: result.missingRequired,
-					fillRate: result.fillRate,
-					gateStatus: result.gateStatus,
-					blockedSubmits: guard.blockedRequests.length,
-				});
-
-				expect(await getSubmitAttempts(page)).toHaveLength(0);
-				expect(guard.blockedRequests).toHaveLength(0);
-				await page.close();
-			}
-
-			// 6. Workable fixture
-			{
-				const page = await context.newPage();
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/workable.html`, { waitUntil: "domcontentloaded" });
-
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
-				expect(result.fieldsDetected).toBeGreaterThan(0);
-				expect(result.filledCount).toBeGreaterThan(0);
-				expect(result.fillRate).toBeGreaterThan(0);
-				expect(result.gateStatus).toBe("ready");
-
-				await expect(page.locator("#firstname")).toHaveValue(seeded.personal.firstName);
-				await expect(page.locator("#lastname")).toHaveValue(seeded.personal.lastName);
-				await expect(page.locator("#email")).toHaveValue(seeded.personal.email);
-				await expect(page.locator("#phone")).toHaveValue(seeded.personal.phone);
-				expect(
-					await page
-						.locator("#resume")
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_resume.pdf");
-
-				await captureE2eEvidence(page, "tier1-workable-fixture", {
-					suite: "tier1-workable-fixture",
-					fieldsDetected: result.fieldsDetected,
-					filledCount: result.filledCount,
-					missingRequired: result.missingRequired,
-					fillRate: result.fillRate,
-					gateStatus: result.gateStatus,
-					blockedSubmits: guard.blockedRequests.length,
-				});
-
-				expect(await getSubmitAttempts(page)).toHaveLength(0);
-				expect(guard.blockedRequests).toHaveLength(0);
-				await page.close();
-			}
-
-			// 7. Workday login wall fixture
-			{
-				const page = await context.newPage();
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/workday-login.html`, { waitUntil: "domcontentloaded" });
-				await expect(page.locator('input[type="password"]')).toHaveCount(2);
-
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
-				expect(result.scan.summary.hasLoginWall).toBe(true);
-				expect(result.fill.hasLoginWall).toBe(true);
-				expect(result.fill.blockedByGate).toBe(true);
-				expect(result.filledCount).toBe(0);
-				expect(result.gateStatus).toBe("login_wall");
-
-				await captureE2eEvidence(page, "tier1-workday-login-wall", {
-					suite: "tier1-workday-login-wall",
-					fieldsDetected: result.fieldsDetected,
-					filledCount: result.filledCount,
-					missingRequired: result.missingRequired,
-					fillRate: result.fillRate,
-					gateStatus: result.gateStatus,
-					blockedSubmits: guard.blockedRequests.length,
-				});
-
-				expect(await getSubmitAttempts(page)).toHaveLength(0);
-				expect(guard.blockedRequests).toHaveLength(0);
-				await page.close();
-			}
-
-			// 8. EEOC race, EEO synonyms, decline variants, and combined work-authorization fixture
-			{
-				const customProfile = buildMockProfile(env.email);
-				customProfile.eeo = {
-					...customProfile.eeo,
-					raceEthnicity: "White",
-					gender: "Male",
-					veteranStatus: "No",
-					disabilityStatus: "Decline to self-identify",
-				};
-				await extPage.evaluate(async (profileToSet) => {
-					await chrome.storage.local.set({ profile: profileToSet });
-				}, customProfile);
+			for (const fixture of ATS_FIXTURE_MANIFEST) {
+				if (fixture.eeoOverrides) {
+					const customProfile = buildMockProfile(env.email);
+					customProfile.eeo = {
+						...customProfile.eeo,
+						...fixture.eeoOverrides,
+					};
+					await extPage.evaluate(async (profileToSet) => {
+						await chrome.storage.local.set({ profile: profileToSet });
+					}, customProfile);
+				}
 
 				const page = await context.newPage();
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/eeo-workauth.html`, { waitUntil: "domcontentloaded" });
+				try {
+					const externalRequests: string[] = [];
+					page.on("request", (req) => {
+						const reqUrl = req.url();
+						if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+							externalRequests.push(`${req.method()} ${reqUrl}`);
+						}
+					});
 
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
-				expect(result.gateStatus).toBe("ready");
-				expect(result.filledCount).toBe(5);
-				expect(result.missingRequired).toBe(0);
+					const guard = await attachNeverSubmitGuard(page);
+					await page.goto(`${server.baseUrl}/${fixture.fileName}`, {
+						waitUntil: "domcontentloaded",
+					});
 
-				await expect(page.locator("#combined_work_auth")).toHaveValue("yes");
-				await expect(page.locator("#race_ethnicity")).toHaveValue("white");
-				await expect(page.locator("#gender_select")).toHaveValue("man");
-				await expect(page.locator("#veteran_select")).toHaveValue("no");
-				await expect(page.locator("#disability_select")).toHaveValue("decline");
-				expect(await getSubmitAttempts(page)).toHaveLength(0);
-				expect(guard.blockedRequests).toHaveLength(0);
-				await page.close();
-			}
+					if (fixture.wireComboboxes) {
+						await wireStaticComboboxes(page);
+					}
 
-			// 9. Dropzone & upload edge-cases fixture
-			{
-				const page = await context.newPage();
-				const guard = await attachNeverSubmitGuard(page);
-				await page.goto(`${server.baseUrl}/dropzone-uploads.html`, {
-					waitUntil: "domcontentloaded",
-				});
+					if (fixture.preFillAssertions && fixture.preFillAssertions.length > 0) {
+						await runDomAssertions(page, fixture.preFillAssertions, profileCtx);
+					}
 
-				const result = await scanAndFillTab(context, extensionId, page, { extPage });
-				expect(result.fieldsDetected).toBeGreaterThan(0);
-				expect(result.filledCount).toBeGreaterThan(0);
-				expect(result.gateStatus).toBe("ready");
-				expect(result.missingRequired).toBe(0);
+					const result = await scanAndFillTab(context, extensionId, page, { extPage });
 
-				await expect(page.locator("#first_name")).toHaveValue(seeded.personal.firstName);
+					expect(result.scan.summary.atsPlatform, `${fixture.suite} atsPlatform`).toBe(
+						fixture.expectedPlatform,
+					);
+					expect(result.gateStatus, `${fixture.suite} gateStatus`).toBe(fixture.expectedGateStatus);
+					expect(result.fieldsDetected, `${fixture.suite} fieldsDetected`).toBeGreaterThanOrEqual(
+						fixture.minFieldsDetected,
+					);
+					expect(result.filledCount, `${fixture.suite} filledCount`).toBeGreaterThanOrEqual(
+						fixture.minFilledCount,
+					);
+					expect(result.fillRate, `${fixture.suite} fillRate`).toBeGreaterThanOrEqual(
+						fixture.minFillRate,
+					);
 
-				// Hidden dropzone wrapper + snake_case ID
-				expect(
-					await page
-						.locator("#applicant_resume_upload")
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_resume.pdf");
+					if (fixture.expectedHasLoginWall !== undefined) {
+						expect(result.scan.summary.hasLoginWall).toBe(fixture.expectedHasLoginWall);
+						expect(result.fill.hasLoginWall).toBe(fixture.expectedHasLoginWall);
+					}
+					if (fixture.expectedBlockedByGate !== undefined) {
+						expect(result.fill.blockedByGate).toBe(fixture.expectedBlockedByGate);
+						if (fixture.expectedBlockedByGate) {
+							expect(result.filledCount).toBe(0);
+						}
+					}
+					if (fixture.expectedMetadata?.role !== undefined) {
+						expect(result.scan.summary.role, `${fixture.suite} role`).toBe(
+							fixture.expectedMetadata.role,
+						);
+					}
+					if (fixture.expectedMetadata?.company !== undefined) {
+						expect(result.scan.summary.company, `${fixture.suite} company`).toBe(
+							fixture.expectedMetadata.company,
+						);
+					}
+					if (fixture.expectedMissingRequired !== undefined) {
+						expect(result.missingRequired, `${fixture.suite} missingRequired`).toBe(
+							fixture.expectedMissingRequired,
+						);
+					}
+					if (fixture.expectedMissingFileFields !== undefined) {
+						expect(
+							result.fill.missingFields.filter((f) => f.kind === "file"),
+							`${fixture.suite} missing file fields`,
+						).toHaveLength(fixture.expectedMissingFileFields);
+					}
 
-				// Dropzone dragenter, dragover, drop events with DataTransfer payload
-				const dropzoneEvents = await page.evaluate(
-					() =>
-						(
-							window as unknown as {
-								__dropzoneEvents?: Array<{ type: string; files: string[] }>;
-							}
-						).__dropzoneEvents ?? [],
-				);
-				expect(dropzoneEvents.map((e) => e.type)).toEqual(["dragenter", "dragover", "drop"]);
-				expect(dropzoneEvents.every((e) => e.files.includes("pipo_e2e_resume.pdf"))).toBe(true);
+					await runDomAssertions(page, fixture.assertions, profileCtx);
 
-				// snake_case cover letter in hidden wrapper
-				expect(
-					await page
-						.locator("#applicant_cover_letter_file")
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_cover_letter.pdf");
+					if (fixture.expectedOutcomeStatuses) {
+						for (const expectedOutcome of fixture.expectedOutcomeStatuses) {
+							const outcome = result.fill.outcomes?.find(
+								(o) => o.selector === expectedOutcome.selector,
+							);
+							expect(outcome?.status, `${fixture.suite} ${expectedOutcome.selector} outcome`).toBe(
+								expectedOutcome.status,
+							);
+						}
+					}
 
-				// Workday file-upload-input-ref cover letter routing
-				expect(
-					await page
-						.locator("#wd_cover_letter")
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_cover_letter.pdf");
+					if (fixture.expectDropzoneEvents) {
+						const dropzoneEvents = await page.evaluate(
+							() =>
+								(
+									window as unknown as {
+										__dropzoneEvents?: Array<{ type: string; files: string[] }>;
+									}
+								).__dropzoneEvents ?? [],
+						);
+						expect(dropzoneEvents.map((e) => e.type)).toEqual(["dragenter", "dragover", "drop"]);
+						expect(dropzoneEvents.every((e) => e.files.includes(profileCtx.resumeFileName))).toBe(
+							true,
+						);
+					}
 
-				// Remount-on-remove replacement
-				expect(
-					await page
-						.locator('#remount_resume_input[data-remounted="true"]')
-						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
-				).toBe("pipo_e2e_resume.pdf");
+					await captureE2eEvidence(page, fixture.suite, {
+						suite: fixture.suite,
+						fieldsDetected: result.fieldsDetected,
+						filledCount: result.filledCount,
+						missingRequired: result.missingRequired,
+						fillRate: result.fillRate,
+						gateStatus: result.gateStatus,
+						blockedSubmits: guard.blockedRequests.length,
+					});
 
-				// Disabled fieldset and inactive step stayed excluded
-				expect(
-					await page
-						.locator("#disabled_fieldset_resume")
-						.evaluate((el) => (el as HTMLInputElement).files?.length ?? 0),
-				).toBe(0);
-				expect(
-					await page
-						.locator("#inactive_step_resume")
-						.evaluate((el) => (el as HTMLInputElement).files?.length ?? 0),
-				).toBe(0);
-
-				await captureE2eEvidence(page, "tier1-dropzone-uploads", {
-					suite: "tier1-dropzone-uploads",
-					fieldsDetected: result.fieldsDetected,
-					filledCount: result.filledCount,
-					missingRequired: result.missingRequired,
-					fillRate: result.fillRate,
-					gateStatus: result.gateStatus,
-					blockedSubmits: guard.blockedRequests.length,
-				});
-
-				expect(await getSubmitAttempts(page)).toHaveLength(0);
-				expect(guard.blockedRequests).toHaveLength(0);
-				await page.close();
+					expect(await getSubmitAttempts(page), `${fixture.suite} submitAttempts`).toHaveLength(0);
+					expect(guard.blockedRequests, `${fixture.suite} blockedRequests`).toHaveLength(0);
+					expect(externalRequests, `${fixture.suite} externalRequests`).toHaveLength(0);
+				} finally {
+					await page.close();
+					if (fixture.eeoOverrides) {
+						await extPage.evaluate(async (defaultProfile) => {
+							await chrome.storage.local.set({ profile: defaultProfile });
+						}, seeded);
+					}
+				}
 			}
 
 			await extPage.close();

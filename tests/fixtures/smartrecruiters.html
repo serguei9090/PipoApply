@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<title>Senior BI Developer - Summit Retail Group - SmartRecruiters</title>
+</head>
+<body>
+	<main>
+		<header class="job-ad-header">
+			<span data-test="company-name">Summit Retail Group</span>
+			<h1 class="job-title" data-test="job-title">Senior BI Developer</h1>
+		</header>
+
+		<form
+			id="sr_application_form"
+			class="sr-application-form"
+			data-test="application-form"
+			action="/submit"
+			method="post"
+		>
+			<div class="field">
+				<label for="input-first-name">First Name *</label>
+				<input id="input-first-name" name="first-name" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="input-last-name">Last Name *</label>
+				<input id="input-last-name" name="last-name" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="input-email">Email *</label>
+				<input id="input-email" name="email" type="email" required />
+			</div>
+
+			<div class="field">
+				<label for="input-phone-number">Phone Number *</label>
+				<input id="input-phone-number" name="phone-number" type="tel" required />
+			</div>
+
+			<div class="field">
+				<label for="input-location">Location</label>
+				<input id="input-location" name="location" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="input-linkedinUrl">LinkedIn</label>
+				<input id="input-linkedinUrl" name="linkedinUrl" type="url" />
+			</div>
+
+			<div class="field">
+				<label for="input-company">Current Company</label>
+				<input id="input-company" name="company" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="input-title">Current Title</label>
+				<input id="input-title" name="title" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="resume-upload">Resume *</label>
+				<input id="resume-upload" name="resume-upload" type="file" accept=".pdf,.doc,.docx" required />
+			</div>
+
+			<button type="submit">Submit Application</button>
+		</form>
+	</main>
+</body>
+</html>

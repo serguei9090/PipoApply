@@ -50,6 +50,10 @@ const ADAPTERS: readonly AtsAdapter[] = [
 	genericAdapter,
 ];
 
+export const REGISTERED_ATS_PLATFORMS: readonly AtsAdapter["platform"][] = ADAPTERS.filter(
+	(adapter) => adapter !== genericAdapter,
+).map((adapter) => adapter.platform);
+
 const EEO_PATTERN =
 	/\b(gender|race|ethnicity|hispanic|latino|veteran|disabilit(y|ies)|sexual[\s_-]*orientation|demographic|equal\s+employment|eeo)\b/i;
 
@@ -838,6 +842,8 @@ function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 	const tag = el.tagName.toLowerCase();
 	const role = el.getAttribute("role")?.toLowerCase();
 
+	if (tag === "select") return "select";
+
 	if (
 		role === "combobox" ||
 		(tag === "button" && el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox") ||
@@ -851,7 +857,6 @@ function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 	}
 
 	if (tag === "textarea") return "textarea";
-	if (tag === "select") return "select";
 
 	if (tag === "input") {
 		const type = (el.getAttribute("type") ?? "text").toLowerCase();

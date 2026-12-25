@@ -114,6 +114,7 @@ export {
 } from "./dictionaryUpsert";
 export {
 	FORM_CONTROL_SELECTOR,
+	REGISTERED_ATS_PLATFORMS,
 	buildUniqueSelector,
 	detectAdapter,
 	detectCaptchaOrLoginWall,

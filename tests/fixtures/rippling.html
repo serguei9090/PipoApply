@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="generator" content="Rippling ATS" />
+	<title>Data Platform Analyst - Harborview Systems - Rippling</title>
+</head>
+<body>
+	<main>
+		<header>
+			<span data-testid="company-name">Harborview Systems</span>
+			<h1 data-testid="job-title">Data Platform Analyst</h1>
+		</header>
+
+		<form id="rippling_application_form" data-testid="rippling-ats-form" action="/submit" method="post">
+			<div class="field">
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="candidate.first_name" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="last_name">Last Name *</label>
+				<input id="last_name" name="candidate.last_name" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="email">Email *</label>
+				<input id="email" name="candidate.email" type="email" required />
+			</div>
+
+			<div class="field">
+				<label for="phone_number">Phone Number *</label>
+				<input id="phone_number" name="candidate.phone_number" type="tel" required />
+			</div>
+
+			<div class="field">
+				<label for="linkedin_url">LinkedIn URL</label>
+				<input id="linkedin_url" name="candidate.linkedin_url" type="url" />
+			</div>
+
+			<div class="field" data-testid="work-auth-select">
+				<label for="work_authorization">Are you legally authorized to work in the United States? *</label>
+				<select id="work_authorization" name="candidate.work_authorization" required>
+					<option value="">Select an option</option>
+					<option value="yes">Yes</option>
+					<option value="no">No</option>
+				</select>
+			</div>
+
+			<div class="field" data-testid="country-select-wrapper">
+				<label for="react-select-country-input">Country *</label>
+				<div class="select__control">
+					<input
+						id="react-select-country-input"
+						class="select__input"
+						role="combobox"
+						aria-expanded="false"
+						aria-controls="react-select-country-listbox"
+						aria-required="true"
+						type="text"
+					/>
+				</div>
+				<div id="react-select-country-listbox" role="listbox">
+					<div class="select__option" role="option" data-value="US">United States</div>
+					<div class="select__option" role="option" data-value="CA">Canada</div>
+					<div class="select__option" role="option" data-value="UK">United Kingdom</div>
+				</div>
+			</div>
+
+			<div class="field">
+				<label for="resume">Resume *</label>
+				<input id="resume" name="candidate.resume" type="file" accept=".pdf,.doc,.docx" required />
+			</div>
+
+			<button type="submit">Submit Application</button>
+		</form>
+	</main>
+</body>
+</html>
