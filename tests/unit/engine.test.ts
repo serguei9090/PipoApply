@@ -1687,6 +1687,158 @@ describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visib
 		expect(shadowGroup?.options).toEqual(["Yes", "No"]);
 	});
 
+	test("resolves per-question labels in multi-question fieldsets, per-option .radio-field wrappers, and host-labeled open ShadowRoots", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset>
+						<legend>Work Authorization</legend>
+						<div role="radiogroup" aria-label="Are you authorized to work in the US?">
+							<label><input type="radio" name="q_auth" value="Yes" /> Yes</label>
+							<label><input type="radio" name="q_auth" value="No" /> No</label>
+						</div>
+						<div role="radiogroup" aria-label="Will you require visa sponsorship?">
+							<label><input type="radio" name="q_sponsor" value="Yes" /> Yes</label>
+							<label><input type="radio" name="q_sponsor" value="No" /> No</label>
+						</div>
+					</fieldset>
+
+					<fieldset>
+						<legend>Screening Questions</legend>
+						<div class="field">
+							<span class="question-title">Are you willing to commute?</span>
+							<label><input type="radio" name="q_commute" value="Yes" /> Yes</label>
+							<label><input type="radio" name="q_commute" value="No" /> No</label>
+						</div>
+						<div class="field">
+							<label><input type="radio" name="q_unlabeled_in_section" value="Yes" /> Yes</label>
+							<label><input type="radio" name="q_unlabeled_in_section" value="No" /> No</label>
+						</div>
+					</fieldset>
+
+					<div class="application-question">
+						<div class="question-title">Are you legally authorized to work in the United States?</div>
+						<div class="radio-field">
+							<input id="q42_yes" type="radio" name="question_42" value="Yes" />
+							<label for="q42_yes">Yes</label>
+						</div>
+						<div class="radio-field">
+							<input id="q42_no" type="radio" name="question_42" value="No" />
+							<label for="q42_no">No</label>
+						</div>
+					</div>
+
+					<div class="application-question">
+						<div class="question-title">Do you have active security clearance?</div>
+						<div class="radio-field-group">
+							<div class="radio-field">
+								<input id="q43_yes" type="radio" name="question_43" value="Yes" />
+								<label for="q43_yes">Yes</label>
+							</div>
+							<div class="radio-field">
+								<input id="q43_no" type="radio" name="question_43" value="No" />
+								<label for="q43_no">No</label>
+							</div>
+						</div>
+					</div>
+
+					<fieldset>
+						<legend>Have you worked here before?</legend>
+						<div class="radio-field">
+							<label><input type="radio" name="single_fieldset_wrapped" value="Yes" /> Yes</label>
+						</div>
+						<div class="radio-field">
+							<label><input type="radio" name="single_fieldset_wrapped" value="No" /> No</label>
+						</div>
+					</fieldset>
+
+					<spl-radio-group id="sr-host-attr" label="Will you require visa sponsorship?"></spl-radio-group>
+
+					<div class="application-question">
+						<span class="question-title">Are you open to travel up to 25%?</span>
+						<spl-radio-group id="sr-host-outer"></spl-radio-group>
+					</div>
+
+					<div id="sr-host-unlabeled"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const srHostAttr = doc.getElementById("sr-host-attr") as HTMLElement;
+		const srShadowAttr = srHostAttr.attachShadow({ mode: "open" });
+		srShadowAttr.innerHTML = `
+			<div class="radio-field">
+				<input id="q99_yes" type="radio" name="question_99" value="Yes" />
+				<label for="q99_yes">Yes</label>
+			</div>
+			<div class="radio-field">
+				<input id="q99_no" type="radio" name="question_99" value="No" />
+				<label for="q99_no">No</label>
+			</div>
+		`;
+
+		const srHostOuter = doc.getElementById("sr-host-outer") as HTMLElement;
+		const srShadowOuter = srHostOuter.attachShadow({ mode: "open" });
+		srShadowOuter.innerHTML = `
+			<label><input type="radio" name="question_100" value="Yes" /> Yes</label>
+			<label><input type="radio" name="question_100" value="No" /> No</label>
+		`;
+
+		const srHostUnlabeled = doc.getElementById("sr-host-unlabeled") as HTMLElement;
+		const srShadowUnlabeled = srHostUnlabeled.attachShadow({ mode: "open" });
+		srShadowUnlabeled.innerHTML = `
+			<div class="radio-field">
+				<label><input type="radio" name="question_101" value="Yes" /> Yes</label>
+			</div>
+			<div class="radio-field">
+				<label><input type="radio" name="question_101" value="No" /> No</label>
+			</div>
+		`;
+
+		const summary = distillDom(doc, "https://example.com/apply");
+		const byName = new Map(
+			summary.fields.filter((f) => f.kind === "radio").map((f) => [f.name, f]),
+		);
+
+		const qAuth = byName.get("q_auth");
+		expect(qAuth?.label).toBe("Are you authorized to work in the US?");
+		expect(qAuth && genericAdapter.resolveCanonicalKey(qAuth)).toBe("authorizedInUS");
+
+		const qSponsor = byName.get("q_sponsor");
+		expect(qSponsor?.label).toBe("Will you require visa sponsorship?");
+		expect(qSponsor && genericAdapter.resolveCanonicalKey(qSponsor)).toBe("requiresSponsorship");
+
+		const qCommute = byName.get("q_commute");
+		expect(qCommute?.label).toBe("Are you willing to commute?");
+
+		const qUnlabeledInSection = byName.get("q_unlabeled_in_section");
+		expect(qUnlabeledInSection?.label).toBe("q_unlabeled_in_section");
+
+		const q42 = byName.get("question_42");
+		expect(q42?.label).toBe("Are you legally authorized to work in the United States?");
+		expect(q42?.options).toEqual(["Yes", "No"]);
+
+		const q43 = byName.get("question_43");
+		expect(q43?.label).toBe("Do you have active security clearance?");
+		expect(q43?.options).toEqual(["Yes", "No"]);
+
+		const singleFieldsetWrapped = byName.get("single_fieldset_wrapped");
+		expect(singleFieldsetWrapped?.label).toBe("Have you worked here before?");
+
+		const q99 = byName.get("question_99");
+		expect(q99?.label).toBe("Will you require visa sponsorship?");
+		expect(q99?.options).toEqual(["Yes", "No"]);
+		expect(q99 && genericAdapter.resolveCanonicalKey(q99)).toBe("requiresSponsorship");
+
+		const q100 = byName.get("question_100");
+		expect(q100?.label).toBe("Are you open to travel up to 25%?");
+
+		const q101 = byName.get("question_101");
+		expect(q101?.label).toBe("question_101");
+	});
+
 	test("enforces ancestor visibility for file inputs while preserving Greenhouse self-hidden file inputs", () => {
 		const ghUrl = "https://boards.greenhouse.io/acmegames/jobs/1234567";
 		const { document: ghDoc } = loadFixture("greenhouse.html", ghUrl);
