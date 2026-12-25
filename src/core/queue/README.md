@@ -18,8 +18,6 @@ Barrel re-exports in `index.ts` expose the public API from `tabQueueEngine.ts` a
   - `tabQueueEngine.ts:MIN_COOLDOWN_MS` (`3_000`) / `tabQueueEngine.ts:MAX_COOLDOWN_MS` (`8_000`)
   - `tabQueueEngine.ts:DEFAULT_TAB_TIMEOUT_MS` (`45_000`)
   - `backgroundQueueOrchestrator.ts:DEFAULT_SCAN_RETRY_DELAYS_MS` (`[500, 1_000, 2_000, 4_000, 4_000]`)
-  - `backgroundQueueOrchestrator.ts:DEFAULT_MAX_SCAN_RETRIES` (`5`)
-  - `backgroundQueueOrchestrator.ts:DEFAULT_SCAN_RETRY_DELAY_MS` (`500`)
 - **Types**
   - `tabQueueEngine.ts:QueueTabGroupColor`, `QueueChromeTabsApi`, `QueueChromeTabGroupsApi`, `QueueChromeAlarmsApi`, `QueueChromeActionApi`, `QueueChromeApi` — Injectable Chrome API surface.
   - `tabQueueEngine.ts:QueueUrlInput`, `QueueTabMetadata`, `TabQueueEngineDeps`, `TabQueueEngine` — Queue input, tab metadata, dependency injection (including optional `onBadgeCountChange` for centralized badge coordination), and engine method contracts.
