@@ -72,6 +72,16 @@ export function detectAdapter(
 
 export { normalizeLabel };
 
+export const SCALAR_MAX_LENGTH_FIELD_KINDS: ReadonlySet<FieldKind> = new Set<FieldKind>([
+	"text",
+	"textarea",
+	"email",
+	"tel",
+	"url",
+	"number",
+	"date",
+]);
+
 export interface GateDetectionResult {
 	hasCaptcha: boolean;
 	hasLoginWall: boolean;
@@ -1401,7 +1411,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			label.includes("*") ||
 			hasRequiredLabelIndicator(el, doc, index);
 
-		const maxLenAttr = el.getAttribute("maxlength");
+		const maxLenAttr = SCALAR_MAX_LENGTH_FIELD_KINDS.has(kind)
+			? el.getAttribute("maxlength")
+			: null;
 		const parsedMaxLen = maxLenAttr ? Number.parseInt(maxLenAttr, 10) : Number.NaN;
 		const maxLength = Number.isFinite(parsedMaxLen) && parsedMaxLen > 0 ? parsedMaxLen : null;
 
