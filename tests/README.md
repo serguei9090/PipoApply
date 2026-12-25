@@ -28,6 +28,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `contentOverlay.test.ts` — `ContentOverlayController` dismiss/enabled state handling and `initContentScript` `showOverlay` setting synchronization with `SCAN_RESULT`.
 - `coverLetter.test.tsx` — Cover letter prompt builder (`buildCoverLetterMessages`) EEO exclusion/tone switching and client-side PDF 1.4 encoder (`coverLetterPdf`).
 - `customControlsAndShadowDom.test.ts` — Nested open Shadow DOM end-to-end distillation/fill/undo, generic `button[aria-haspopup='listbox']` comboboxes, and ARIA `role='radiogroup'` controls.
+- `dateSegmentAndMonthAlias.test.ts` — Shared `resolveGenericDateSegment` fallback across all 10 non-Workday adapters (preserving Workday precedence and full-date guardrails), month alias lookup and month-context matching in `optionMatcher`/`selectBestOption`/`fillCombobox`, and control-aware post-fill auditing for month dropdowns.
 - `destructiveGuards.test.tsx` — Confirmation dialogs (`ConfirmDialog`) for `JsonBackupPanel` imports and safe non-blocking profile merges in `OnboardingWizard`.
 - `dictionaryUpsert.test.ts` — Shared dictionary upsert helpers and duplicate detection.
 - `dictionaryView.test.tsx` — Dashboard Q&A Dictionary label normalization, keyword recomputation/preservation, duplicate handling on add/edit, and row prop synchronization.

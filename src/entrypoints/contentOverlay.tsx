@@ -225,6 +225,23 @@ function GateNoticeIcon({ isLoginOnly }: { isLoginOnly: boolean }) {
 	);
 }
 
+function PillChevronIcon() {
+	return (
+		<svg
+			className="pipo-pill-chevron"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<path d="m18 15-6-6-6 6" />
+		</svg>
+	);
+}
+
 function OverlayView({
 	state,
 	callbacks,
@@ -873,7 +890,10 @@ function OverlayView({
 													: ""
 								}`}
 							/>
-							<span>{pillLabel}</span>
+							<span className="pipo-pill-label" title={pillLabel}>
+								{pillLabel}
+							</span>
+							<PillChevronIcon />
 						</button>
 						<span className="pipo-pill-divider" aria-hidden="true" />
 						<span className="pipo-pill-inline-actions">

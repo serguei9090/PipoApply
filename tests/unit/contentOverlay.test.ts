@@ -1236,3 +1236,188 @@ describe("ContentOverlayController save toast persistence, pauseable timer, Esca
 		}
 	});
 });
+
+describe("Overlay pill expand chevron, hover state, and viewport clamping", () => {
+	test("renders .pipo-pill-chevron after tooltipped .pipo-pill-label and toggles aria-expanded", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+			onFillPage: () => {},
+		});
+
+		await act(async () => {
+			overlay.updateFillStatus(0, 8, [], []);
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		const statusBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		expect(statusBtn).not.toBeNull();
+		expect(statusBtn?.getAttribute("aria-expanded")).toBe("false");
+		expect(statusBtn?.getAttribute("aria-controls")).toBe("pipo-pill-actions");
+
+		const labelEl = statusBtn?.querySelector<HTMLSpanElement>(".pipo-pill-label");
+		expect(labelEl).not.toBeNull();
+		expect(labelEl?.textContent).toBe("PipoApply: 8 fields ready");
+		expect(labelEl?.getAttribute("title")).toBe("PipoApply: 8 fields ready");
+
+		const chevronEl = statusBtn?.querySelector<SVGSVGElement>("svg.pipo-pill-chevron");
+		expect(chevronEl).not.toBeNull();
+		expect(chevronEl?.getAttribute("aria-hidden")).toBe("true");
+		expect(labelEl?.nextElementSibling).toBe(chevronEl);
+
+		await act(async () => {
+			if (statusBtn) dispatchTrustedClick(statusBtn);
+		});
+		expect(statusBtn?.getAttribute("aria-expanded")).toBe("true");
+		expect(shadow.querySelector("#pipo-pill-actions")).not.toBeNull();
+
+		await act(async () => {
+			if (statusBtn) dispatchTrustedClick(statusBtn);
+		});
+		expect(statusBtn?.getAttribute("aria-expanded")).toBe("false");
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("preserves full title tooltip and keeps Review and Dismiss links intact with long status strings", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		let dismissed = false;
+		const jumpedIds: string[] = [];
+		const overlay = new ContentOverlayController({
+			onJumpToField: (field) => {
+				jumpedIds.push(field.fieldId);
+			},
+			onDismiss: () => {
+				dismissed = true;
+			},
+		});
+
+		const [flagged1, flagged2, manualField] = [
+			DetectedFieldSchema.parse({
+				fieldId: "f-1",
+				label: "Work Authorization",
+				kind: "select",
+				required: true,
+				filled: true,
+				currentValue: "Authorized",
+				needsReview: true,
+				reviewStatus: "pending",
+				attentionReason: "truncated",
+				selector: "#f-1",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "f-2",
+				label: "Sponsorship",
+				kind: "select",
+				required: true,
+				filled: true,
+				currentValue: "No",
+				needsReview: true,
+				reviewStatus: "pending",
+				selector: "#f-2",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "f-3",
+				label: "Portfolio",
+				kind: "url",
+				required: false,
+				filled: false,
+				needsManual: true,
+				attentionReason: "needs_manual",
+				selector: "#f-3",
+			}),
+		] as const;
+
+		await act(async () => {
+			overlay.updateFillStatus(14, 22, [], [flagged1, flagged2], {
+				truncatedCount: 1,
+				manualFailureFields: [manualField],
+			});
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		const expectedLongLabel = "PipoApply: 14/22 filled (3 need attention · 1 truncated)";
+		const labelEl = shadow.querySelector<HTMLSpanElement>(".pipo-pill-label");
+		expect(labelEl?.textContent).toBe(expectedLongLabel);
+		expect(labelEl?.getAttribute("title")).toBe(expectedLongLabel);
+		expect(shadow.querySelector("svg.pipo-pill-chevron")).not.toBeNull();
+
+		const inlineActions = shadow.querySelector<HTMLElement>(".pipo-pill-inline-actions");
+		expect(inlineActions).not.toBeNull();
+		const actionButtons = Array.from(
+			inlineActions?.querySelectorAll<HTMLButtonElement>("button.pipo-pill-link") ?? [],
+		);
+		expect(actionButtons.map((btn) => btn.textContent?.trim())).toEqual(["Review", "Dismiss"]);
+
+		// Clicking Review still jumps to the first flagged field
+		const reviewBtn = actionButtons[0];
+		expect(reviewBtn).toBeDefined();
+		await act(async () => {
+			if (reviewBtn) dispatchTrustedClick(reviewBtn);
+		});
+		expect(jumpedIds).toEqual(["f-1"]);
+
+		// Long status notice (87 chars) updates title tooltip while keeping Dismiss intact
+		const zeroCatNotice =
+			"Autofill paused: enable at least one category in the Side Panel or Settings.";
+		await act(async () => {
+			overlay.setStatusNotice(zeroCatNotice, 0);
+		});
+		const expectedNoticeLabel = `PipoApply: ${zeroCatNotice}`;
+		expect(labelEl?.textContent).toBe(expectedNoticeLabel);
+		expect(labelEl?.getAttribute("title")).toBe(expectedNoticeLabel);
+
+		const dismissBtn = Array.from(
+			shadow.querySelectorAll<HTMLButtonElement>(".pipo-pill-inline-actions button.pipo-pill-link"),
+		).find((btn) => btn.textContent?.trim() === "Dismiss");
+		expect(dismissBtn).toBeDefined();
+
+		await act(async () => {
+			if (dismissBtn) dispatchTrustedClick(dismissBtn);
+		});
+		expect(dismissed).toBe(true);
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("overlay.css clamps .pipo-pill width, styles hover/truncation/chevron rotation, and respects reduced motion", async () => {
+		const css = await Bun.file(
+			new URL("../../src/entrypoints/overlay.css", import.meta.url),
+		).text();
+
+		expect(css).toMatch(/\.pipo-pill\s*\{[^}]*max-width:\s*calc\(100vw - 32px\)/s);
+		expect(css).toMatch(/\.pipo-pill-status\s*\{[^}]*min-width:\s*0[^}]*flex:\s*1 1 auto/s);
+		expect(css).toMatch(/\.pipo-pill-status:hover\s*\{[^}]*background:\s*var\(--bg-subtle\)/s);
+		expect(css).toMatch(
+			/\.pipo-pill-label\s*\{[^}]*min-width:\s*0[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis[^}]*white-space:\s*nowrap/s,
+		);
+		expect(css).toMatch(/\.pipo-pill-chevron\s*\{[^}]*flex-shrink:\s*0/s);
+		expect(css).toMatch(
+			/\.pipo-pill-status\[aria-expanded="true"\]\s+\.pipo-pill-chevron\s*\{[^}]*transform:\s*rotate\(180deg\)/s,
+		);
+		expect(css).toMatch(/\.pipo-pill-inline-actions\s*\{[^}]*flex-shrink:\s*0/s);
+		expect(css).toMatch(
+			/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.pipo-pill-chevron[^}]*transition:\s*none/s,
+		);
+	});
+});
