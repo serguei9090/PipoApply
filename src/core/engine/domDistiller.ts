@@ -72,6 +72,16 @@ export function detectAdapter(
 
 export { normalizeLabel };
 
+export const SCALAR_MAX_LENGTH_FIELD_KINDS: ReadonlySet<FieldKind> = new Set<FieldKind>([
+	"text",
+	"textarea",
+	"email",
+	"tel",
+	"url",
+	"number",
+	"date",
+]);
+
 export interface GateDetectionResult {
 	hasCaptcha: boolean;
 	hasLoginWall: boolean;
@@ -274,10 +284,8 @@ export function detectCaptchaOrLoginWall(
 
 	// Login wall detection
 	let hasLoginWall = false;
-	const hasFileInput = querySelectorAllInRoots(roots, 'input[type="file"]').some(
-		(el) =>
-			!el.hasAttribute("disabled") &&
-			isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false }),
+	const hasFileInput = querySelectorAllInRoots(roots, 'input[type="file"]').some((el) =>
+		isControlVisible(el, true),
 	);
 	const hasVisiblePasswordInput = querySelectorAllInRoots(roots, 'input[type="password"]').some(
 		(el) => !el.hasAttribute("disabled") && isGateElementVisible(el),
@@ -523,11 +531,17 @@ export function buildUniqueSelector(el: Element, doc: Document): string {
 }
 
 function isControlVisible(el: Element, isFileInput: boolean): boolean {
-	// File inputs are frequently visually hidden behind custom upload buttons on ATS forms,
-	// so skip self-level hidden/display:none checks, but still enforce disabled and ancestor visibility.
+	// File inputs are frequently visually hidden behind custom upload buttons or dropzone wrappers
+	// on ATS forms, so allow hidden dropzone wrappers when a visible upload container or trigger
+	// exists while still excluding disabled inputs, disabled fieldsets, and inactive form steps.
 	if (isFileInput) {
 		if (el.hasAttribute("disabled")) return false;
-		return isElementVisible(el, { checkSelf: false, checkAncestorVisibility: false });
+		return isElementVisible(el, {
+			checkSelf: false,
+			checkAncestorVisibility: false,
+			checkDisabledFieldset: true,
+			allowHiddenFileWrapper: true,
+		});
 	}
 	// Ashby Yes/No button groups frequently hide their backing checkbox (e.g. display: none)
 	// behind visible Yes/No buttons. Keep the control eligible if the group and at least one
@@ -1278,6 +1292,43 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 	const seenElements = new Set<Element>();
 	let counter = 0;
 
+	const pushField = (params: {
+		el: Element;
+		kind: FieldKind;
+		name: string;
+		label: string;
+		required: boolean;
+		options: string[];
+		currentValue: string;
+		isEeo: boolean;
+		placeholder?: string;
+		maxLength?: number | null;
+		isOpenEnded?: boolean;
+	}): void => {
+		counter += 1;
+		fields.push({
+			fieldId: `f-${frameId}-${counter}`,
+			frameId,
+			name: params.name,
+			id: params.el.getAttribute("id") ?? "",
+			automationId: params.el.getAttribute("data-automation-id") ?? "",
+			label: params.label,
+			normalizedLabel: normalizeLabel(params.label),
+			placeholder: params.placeholder ?? "",
+			ariaLabel: params.el.getAttribute("aria-label") ?? "",
+			kind: params.kind,
+			required: params.required,
+			maxLength: params.maxLength ?? null,
+			options: params.options,
+			currentValue: params.currentValue,
+			selector: buildDeepSelector(params.el, doc, MAX_SHADOW_DOM_DEPTH, index),
+			isEeo: params.isEeo,
+			isOpenEnded: params.isOpenEnded ?? false,
+			filled: params.currentValue.length > 0,
+			fillSource: "none",
+		});
+	};
+
 	for (const el of rawControls) {
 		if (seenElements.has(el)) continue;
 		seenElements.add(el);
@@ -1301,33 +1352,20 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				const currentValue = readRadioGroupValueInternal(el, doc, index);
 				const groupName = el.getAttribute("name") ?? "";
 				const groupLabel = resolveFieldLabel(el, doc, index) || groupName;
-				const normalizedLabel = normalizeLabel(groupLabel);
 				const required =
 					el.getAttribute("aria-required") === "true" ||
 					ariaRadios.some((r) => r.getAttribute("aria-required") === "true") ||
 					groupLabel.includes("*");
 
-				counter += 1;
-				fields.push({
-					fieldId: `f-${frameId}-${counter}`,
-					frameId,
-					name: groupName,
-					id: el.getAttribute("id") ?? "",
-					automationId: el.getAttribute("data-automation-id") ?? "",
-					label: groupLabel,
-					normalizedLabel,
-					placeholder: "",
-					ariaLabel: el.getAttribute("aria-label") ?? "",
+				pushField({
+					el,
 					kind: "radio",
+					name: groupName,
+					label: groupLabel,
 					required,
-					maxLength: null,
 					options,
 					currentValue,
-					selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 					isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
-					isOpenEnded: false,
-					filled: currentValue.length > 0,
-					fillSource: "none",
 				});
 				continue;
 			}
@@ -1356,52 +1394,37 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			const currentValue = readRadioGroupValueInternal(el, doc, index);
 
 			const groupLabel = resolveNativeRadioGroupLabel(el, radios, doc, index, groupName);
-
-			const normalizedLabel = normalizeLabel(groupLabel);
 			const required =
 				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
 				groupLabel.includes("*") ||
 				hasRequiredLabelIndicator(el, doc, index);
 
-			counter += 1;
-			fields.push({
-				fieldId: `f-${frameId}-${counter}`,
-				frameId,
-				name: groupName,
-				id: el.getAttribute("id") ?? "",
-				automationId: el.getAttribute("data-automation-id") ?? "",
-				label: groupLabel,
-				normalizedLabel,
-				placeholder: "",
-				ariaLabel: el.getAttribute("aria-label") ?? "",
+			pushField({
+				el,
 				kind: "radio",
+				name: groupName,
+				label: groupLabel,
 				required,
-				maxLength: null,
 				options,
 				currentValue,
-				selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 				isEeo: EEO_PATTERN.test(groupLabel) || EEO_PATTERN.test(groupName),
-				isOpenEnded: false,
-				filled: currentValue.length > 0,
-				fillSource: "none",
 			});
 			continue;
 		}
 
 		const label = resolveFieldLabel(el, doc, index);
-		const normalizedLabel = normalizeLabel(label);
 		const name = el.getAttribute("name") ?? "";
 		const id = el.getAttribute("id") ?? "";
-		const automationId = el.getAttribute("data-automation-id") ?? "";
 		const placeholder = el.getAttribute("placeholder") ?? "";
-		const ariaLabel = el.getAttribute("aria-label") ?? "";
 		const required =
 			(el as HTMLInputElement).required ||
 			el.getAttribute("aria-required") === "true" ||
 			label.includes("*") ||
 			hasRequiredLabelIndicator(el, doc, index);
 
-		const maxLenAttr = el.getAttribute("maxlength");
+		const maxLenAttr = SCALAR_MAX_LENGTH_FIELD_KINDS.has(kind)
+			? el.getAttribute("maxlength")
+			: null;
 		const parsedMaxLen = maxLenAttr ? Number.parseInt(maxLenAttr, 10) : Number.NaN;
 		const maxLength = Number.isFinite(parsedMaxLen) && parsedMaxLen > 0 ? parsedMaxLen : null;
 
@@ -1411,27 +1434,18 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const isEeo = EEO_PATTERN.test(combinedText);
 		const isOpenEnded = kind === "textarea" || (!isEeo && OPEN_ENDED_PATTERN.test(label));
 
-		counter += 1;
-		fields.push({
-			fieldId: `f-${frameId}-${counter}`,
-			frameId,
-			name,
-			id,
-			automationId,
-			label,
-			normalizedLabel,
-			placeholder,
-			ariaLabel,
+		pushField({
+			el,
 			kind,
+			name,
+			label,
 			required,
-			maxLength,
 			options,
 			currentValue,
-			selector: buildDeepSelector(el, doc, MAX_SHADOW_DOM_DEPTH, index),
 			isEeo,
+			placeholder,
+			maxLength,
 			isOpenEnded,
-			filled: currentValue.length > 0,
-			fillSource: "none",
 		});
 	}
 

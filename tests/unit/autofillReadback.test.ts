@@ -245,6 +245,227 @@ describe("maxLength truncation tracking", () => {
 			},
 		]);
 		expect(result.completionStatus).toBe("partial");
+		expect(result.outcomes[0]?.needsReview).toBe(true);
+		expect(result.outcomes[0]?.attentionReason).toBe("truncated");
+		expect(shouldAutoLogApplication(result, true)).toBe(false);
+		await win.close();
+	});
+
+	test("does not truncate or flag Workday profile skills multiselect when search input has maxlength", async () => {
+		const url = "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Engineer/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div data-automation-id="multiselectInputContainer">
+						<label for="skills-input">Skills *</label>
+						<ul data-automation-id="selectedItemList"></ul>
+						<input id="skills-input" role="combobox" aria-controls="skills-listbox" aria-required="true" maxlength="12" />
+						<div id="skills-listbox" role="listbox">
+							<div role="option" data-skill="TypeScript">TypeScript</div>
+							<div role="option" data-skill="React">React</div>
+							<div role="option" data-skill="Distributed Systems">Distributed Systems</div>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("skills-input") as HTMLInputElement;
+		const list = doc.querySelector('[data-automation-id="selectedItemList"]') as HTMLElement;
+		const selected: string[] = [];
+		const typedQueries: string[] = [];
+
+		input.addEventListener("input", () => {
+			typedQueries.push(input.value);
+		});
+
+		for (const opt of Array.from(doc.querySelectorAll<HTMLElement>('[role="option"]'))) {
+			opt.addEventListener("click", () => {
+				const name = opt.getAttribute("data-skill") ?? "";
+				if (name && !selected.includes(name)) {
+					selected.push(name);
+				}
+				input.value = "";
+				list.innerHTML = selected
+					.map((skill) => `<li data-automation-id="selectedItem">${skill}</li>`)
+					.join("");
+			});
+		}
+
+		const scan = distillDom(doc, url);
+		expect(scan.fields[0]?.kind).toBe("combobox");
+		expect(scan.fields[0]?.maxLength).toBeNull();
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile({
+				skills: ["TypeScript", "React", "Distributed Systems"],
+			}),
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(1);
+		expect(result.outcomes[0]?.status).toBe("filled");
+		expect(result.outcomes[0]?.valueApplied).toBe("TypeScript, React, Distributed Systems");
+		expect(result.outcomes[0]?.truncated).toBeUndefined();
+		expect(result.outcomes[0]?.needsReview).toBe(false);
+		expect(result.outcomes[0]?.attentionReason).toBeUndefined();
+		expect(result.truncatedFields).toEqual([]);
+		expect(result.completionStatus).toBe("complete");
+		expect(shouldAutoLogApplication(result, true)).toBe(true);
+		expect(typedQueries).toContain("Distributed ");
+		expect(typedQueries.every((q) => q.length <= 12)).toBe(true);
+		await win.close();
+	});
+
+	test("does not truncate or drop Workday dictionary skills multiselect entries when search input has maxlength", async () => {
+		const url = "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Engineer/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div data-automation-id="multiselectInputContainer">
+						<label for="skills-input">Skills *</label>
+						<ul data-automation-id="selectedItemList"></ul>
+						<input id="skills-input" role="combobox" aria-controls="skills-listbox" aria-required="true" maxlength="12" />
+						<div id="skills-listbox" role="listbox">
+							<div role="option" data-skill="TypeScript">TypeScript</div>
+							<div role="option" data-skill="React">React</div>
+							<div role="option" data-skill="GraphQL">GraphQL</div>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("skills-input") as HTMLInputElement;
+		const list = doc.querySelector('[data-automation-id="selectedItemList"]') as HTMLElement;
+		const selected: string[] = [];
+
+		for (const opt of Array.from(doc.querySelectorAll<HTMLElement>('[role="option"]'))) {
+			opt.addEventListener("click", () => {
+				const name = opt.getAttribute("data-skill") ?? "";
+				if (name && !selected.includes(name)) {
+					selected.push(name);
+				}
+				input.value = "";
+				list.innerHTML = selected
+					.map((skill) => `<li data-automation-id="selectedItem">${skill}</li>`)
+					.join("");
+			});
+		}
+
+		const now = new Date().toISOString();
+		const dictionary: DictionaryEntry[] = [
+			{
+				id: "dict-skills-1",
+				normalizedLabel: "skills",
+				keywords: ["skills"],
+				answerValue: "TypeScript, React, GraphQL",
+				fieldType: "select",
+				usageCount: 1,
+				createdAt: now,
+				updatedAt: now,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile({ skills: [] }),
+			dictionary,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.filledCount).toBe(1);
+		expect(result.outcomes[0]?.status).toBe("filled");
+		expect(result.outcomes[0]?.source).toBe("dictionary");
+		expect(result.outcomes[0]?.valueApplied).toBe("TypeScript, React, GraphQL");
+		expect(result.outcomes[0]?.truncated).toBeUndefined();
+		expect(result.outcomes[0]?.needsReview).toBe(false);
+		expect(result.outcomes[0]?.attentionReason).toBeUndefined();
+		expect(result.truncatedFields).toEqual([]);
+		expect(result.completionStatus).toBe("complete");
+		expect(shouldAutoLogApplication(result, true)).toBe(true);
+		await win.close();
+	});
+
+	test("clamps only typed search query on single-select combobox with maxlength while matching full targetValue", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9003-combo";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="select__container">
+						<label for="degree-input">Degree *</label>
+						<div class="select__control">
+							<div class="select__single-value"></div>
+							<input id="degree-input" class="select__input" role="combobox" aria-controls="degree-list" aria-required="true" maxlength="12" />
+						</div>
+						<div id="degree-list" role="listbox">
+							<div role="option" id="opt-ba">Bachelor of Arts</div>
+							<div role="option" id="opt-bs">Bachelor of Science</div>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("degree-input") as HTMLInputElement;
+		const singleValue = doc.querySelector(".select__single-value") as HTMLElement;
+		const typedQueries: string[] = [];
+
+		input.addEventListener("input", () => {
+			typedQueries.push(input.value);
+		});
+
+		for (const opt of Array.from(doc.querySelectorAll<HTMLElement>('[role="option"]'))) {
+			opt.addEventListener("click", () => {
+				singleValue.textContent = opt.textContent?.trim() ?? "";
+				input.value = "";
+			});
+		}
+
+		const scan = distillDom(doc, url);
+		expect(scan.fields[0]?.kind).toBe("combobox");
+		expect(scan.fields[0]?.maxLength).toBeNull();
+
+		const now = new Date().toISOString();
+		const dictionary: DictionaryEntry[] = [
+			{
+				id: "dict-degree-1",
+				normalizedLabel: "degree",
+				keywords: ["degree"],
+				answerValue: "Bachelor of Science",
+				fieldType: "select",
+				usageCount: 1,
+				createdAt: now,
+				updatedAt: now,
+			},
+		];
+
+		// Also verify humanFiller's field.kind guard when a hand-built initialSummary sets maxLength on a combobox
+		const handBuiltSummary = {
+			...scan,
+			fields: scan.fields.map((f) => ({ ...f, maxLength: 12 })),
+		};
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary,
+			initialSummary: handBuiltSummary,
+			delayRangeMs: [0, 0],
+		});
+
+		expect(typedQueries).toEqual(["Bachelor of "]);
+		expect(result.filledCount).toBe(1);
+		expect(result.outcomes[0]?.status).toBe("filled");
+		expect(result.outcomes[0]?.valueApplied).toBe("Bachelor of Science");
+		expect(result.outcomes[0]?.truncated).toBeUndefined();
+		expect(result.outcomes[0]?.needsReview).toBe(false);
+		expect(result.outcomes[0]?.attentionReason).toBeUndefined();
+		expect(result.truncatedFields).toEqual([]);
+		expect(result.completionStatus).toBe("complete");
+		expect(shouldAutoLogApplication(result, true)).toBe(true);
+		await win.close();
 	});
 });
 
@@ -1563,6 +1784,94 @@ describe("kind-aware canonical audit matching and unmount reconciliation", () =>
 		expect(doc.getElementById("first_name")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("filled");
 		expect(doc.getElementById("sponsorship")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("filled");
 		expect(doc.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}="review"]`)).toHaveLength(0);
+		await win.close();
+	});
+
+	test("clears truncation, match, and review metadata on both downgraded and unmounted outcomes", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/9605";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="short_note">Short Summary Note</label>
+					<input id="short_note" name="short_note" type="text" maxlength="10" />
+
+					<div id="removable_block">
+						<label for="visa_summary">Visa Summary Note</label>
+						<input id="visa_summary" name="visa_summary" type="text" maxlength="8" />
+					</div>
+
+					<label for="trigger_field">First Name *</label>
+					<input id="trigger_field" name="first_name" type="text" required />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const shortNoteInput = doc.getElementById("short_note") as HTMLInputElement;
+		const removableBlock = doc.getElementById("removable_block") as HTMLElement;
+		const triggerInput = doc.getElementById("trigger_field") as HTMLInputElement;
+
+		// Filling the later field both reverts short_note (triggering downgrade) and unmounts visa_summary
+		triggerInput.addEventListener("blur", () => {
+			shortNoteInput.value = "";
+			removableBlock.remove();
+		});
+
+		const dict: DictionaryEntry[] = [
+			{
+				id: "d-short-note",
+				normalizedLabel: "short summary note",
+				keywords: ["short", "summary", "note"],
+				answerValue: "A value that is definitely longer than ten chars",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-visa-summary",
+				normalizedLabel: "visa summary note",
+				keywords: ["visa", "summary", "note"],
+				answerValue: "No sponsorship required now or later",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const result = await fillForm(doc, url, {
+			profile: makeProfile(),
+			dictionary: dict,
+			delayRangeMs: [0, 0],
+		});
+
+		const downgradedOutcome = result.outcomes.find((o) => o.label.includes("Short Summary Note"));
+		expect(downgradedOutcome?.status).toBe("needs_manual");
+		expect(downgradedOutcome?.source).toBe("none");
+		expect(downgradedOutcome?.valueApplied).toBeUndefined();
+		expect(downgradedOutcome?.matchTier).toBeUndefined();
+		expect(downgradedOutcome?.matchConfidence).toBeUndefined();
+		expect(downgradedOutcome?.needsReview).toBeUndefined();
+		expect(downgradedOutcome?.dictionaryEntryId).toBeUndefined();
+		expect(downgradedOutcome?.truncated).toBeUndefined();
+		expect(downgradedOutcome?.originalLength).toBeUndefined();
+		expect(downgradedOutcome?.maxLength).toBeUndefined();
+		expect(downgradedOutcome?.attentionReason).toBe("value_mismatch");
+
+		const unmountedOutcome = result.outcomes.find((o) => o.label.includes("Visa Summary Note"));
+		expect(unmountedOutcome?.status).toBe("skipped");
+		expect(unmountedOutcome?.source).toBe("none");
+		expect(unmountedOutcome?.valueApplied).toBeUndefined();
+		expect(unmountedOutcome?.matchTier).toBeUndefined();
+		expect(unmountedOutcome?.matchConfidence).toBeUndefined();
+		expect(unmountedOutcome?.needsReview).toBeUndefined();
+		expect(unmountedOutcome?.dictionaryEntryId).toBeUndefined();
+		expect(unmountedOutcome?.truncated).toBeUndefined();
+		expect(unmountedOutcome?.originalLength).toBeUndefined();
+		expect(unmountedOutcome?.maxLength).toBeUndefined();
+		expect(unmountedOutcome?.attentionReason).toBeUndefined();
+
+		expect(result.truncatedFields).toHaveLength(0);
+		expect(result.matchedDictionaryEntryIds).toHaveLength(0);
 		await win.close();
 	});
 });

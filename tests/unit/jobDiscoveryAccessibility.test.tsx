@@ -1355,6 +1355,42 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		});
 		await flushMicrotasks();
 
+		// ConfirmDialog opens with cached + older counts and preserves dismissedJobKeys on Cancel
+		const restoreDialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(restoreDialog).not.toBeNull();
+		expect(restoreDialog?.textContent).toContain("Restore all dismissed jobs?");
+		expect(restoreDialog?.textContent).toContain("2 cached dismissed jobs");
+		expect(restoreDialog?.textContent).toContain("1 older dismissed job");
+
+		const cancelRestoreBtn = Array.from(
+			restoreDialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Cancel");
+		await act(async () => {
+			cancelRestoreBtn?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector("dialog")).toBeNull();
+		expect((await localStore.getAggregatorConfig()).dismissedJobKeys).toEqual([
+			"older-session-job",
+			"j1",
+			"j2",
+		]);
+
+		// Re-open and confirm Restore all
+		await act(async () => {
+			emptyRestoreBtn?.click();
+		});
+		await flushMicrotasks();
+		const confirmRestoreDialog = container.querySelector<HTMLDialogElement>("dialog");
+		const confirmRestoreBtn = Array.from(
+			confirmRestoreDialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Restore all");
+		expect(confirmRestoreBtn).toBeDefined();
+		await act(async () => {
+			confirmRestoreBtn?.click();
+		});
+		await flushMicrotasks();
+
 		// All dismissedJobKeys cleared, in-session jobs restored in original order, focus moved to first restored job
 		const persistedConfig = await localStore.getAggregatorConfig();
 		const persistedCache = await localStore.getAggregatorCache();
@@ -1375,7 +1411,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			),
 		).toBe(false);
 
-		// Toast notes that older dismissed jobs will return on the next refresh
+		// Toast notes that older dismissed jobs will return on the next refresh and offers Undo
 		const restoreToast = Array.from(container.querySelectorAll('[role="status"]')).find((el) =>
 			el.textContent?.includes("next refresh"),
 		);
@@ -1384,6 +1420,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(restoreToast?.textContent).toContain(
 			"1 older dismissed job will return on the next refresh",
 		);
+		expect(restoreToast?.textContent).toContain("Undo");
 	});
 
 	it("JobDiscoveryView renders match badges using canonical getMatchScoreBand thresholds", async () => {
@@ -2580,6 +2617,333 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		} finally {
 			dialogProto.showModal = originalShowModal;
 			dialogProto.close = originalClose;
+		}
+	});
+
+	it("gates list-header Restore dismissed behind ConfirmDialog, shows a 6000ms Undo toast, and merges concurrent dismissals on Undo", async () => {
+		const storageListeners: Array<
+			(changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => void
+		> = [];
+		const originalChrome = (globalThis as Record<string, unknown>).chrome;
+		(globalThis as Record<string, unknown>).chrome = {
+			storage: {
+				onChanged: {
+					addListener: (
+						fn: (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => void,
+					) => {
+						storageListeners.push(fn);
+					},
+					removeListener: (
+						fn: (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => void,
+					) => {
+						const idx = storageListeners.indexOf(fn);
+						if (idx >= 0) storageListeners.splice(idx, 1);
+					},
+				},
+			},
+		};
+
+		const recordedTimeouts: number[] = [];
+		const originalSetTimeout = happyWindow.setTimeout.bind(happyWindow);
+		happyWindow.setTimeout = ((...args: Parameters<typeof happyWindow.setTimeout>) => {
+			const delay = args[1];
+			if (typeof delay === "number") {
+				recordedTimeouts.push(delay);
+			}
+			return originalSetTimeout(...args);
+		}) as typeof happyWindow.setTimeout;
+
+		try {
+			const config = AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				dismissedJobKeys: ["older-1", "older-2", "j-hidden"],
+			});
+			const cache = AggregatorCacheSchema.parse({
+				jobs: [
+					makeJob({ jobKey: "j-active", title: "Senior Product Designer", company: "Linear" }),
+					makeJob({ jobKey: "j-hidden", title: "Staff Frontend Engineer", company: "Vercel" }),
+				],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			});
+
+			await localStore.setAggregatorConfig(config);
+			await localStore.setAggregatorCache(cache);
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<JobDiscoveryView />);
+			});
+			await flushMicrotasks();
+
+			const listHeaderRestoreBtn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((b) => b.textContent?.includes("Restore dismissed (3)"));
+			expect(listHeaderRestoreBtn).toBeDefined();
+
+			await act(async () => {
+				listHeaderRestoreBtn?.click();
+			});
+			await flushMicrotasks();
+
+			const dialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialog).not.toBeNull();
+			expect(dialog?.textContent).toContain("Restore all dismissed jobs?");
+			expect(dialog?.textContent).toContain(
+				"This restores 1 cached dismissed job now and allows 2 older dismissed jobs to return on the next refresh. You can undo right after restoring.",
+			);
+
+			const cancelBtn = Array.from(
+				dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Cancel");
+			await act(async () => {
+				cancelBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(container.querySelector("dialog")).toBeNull();
+			expect((await localStore.getAggregatorConfig()).dismissedJobKeys).toEqual([
+				"older-1",
+				"older-2",
+				"j-hidden",
+			]);
+
+			// Confirm bulk restore
+			recordedTimeouts.length = 0;
+			await act(async () => {
+				listHeaderRestoreBtn?.click();
+			});
+			await flushMicrotasks();
+			const confirmBtn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("dialog button"),
+			).find((b) => b.textContent?.trim() === "Restore all");
+			expect(confirmBtn).toBeDefined();
+			await act(async () => {
+				confirmBtn?.click();
+			});
+			await flushMicrotasks();
+
+			expect((await localStore.getAggregatorConfig()).dismissedJobKeys).toEqual([]);
+			expect(recordedTimeouts).toContain(6000);
+
+			// Simulate a concurrent dismissal arriving before Undo is clicked
+			const concurrentConfig = AggregatorConfigSchema.parse({
+				...config,
+				dismissedJobKeys: ["concurrent-dismissed-job"],
+			});
+			await localStore.setAggregatorConfig(concurrentConfig);
+			await act(async () => {
+				for (const listener of storageListeners) {
+					listener(
+						{
+							[STORAGE_KEYS.aggregatorConfig]: {
+								newValue: concurrentConfig,
+								oldValue: { ...config, dismissedJobKeys: [] },
+							},
+						},
+						"local",
+					);
+				}
+			});
+			await flushMicrotasks();
+
+			const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+				(b) => b.textContent?.trim() === "Undo",
+			);
+			expect(undoBtn).toBeDefined();
+			await act(async () => {
+				undoBtn?.click();
+			});
+			await flushMicrotasks();
+
+			const afterUndoConfig = await localStore.getAggregatorConfig();
+			expect(afterUndoConfig.dismissedJobKeys).toEqual([
+				"older-1",
+				"older-2",
+				"j-hidden",
+				"concurrent-dismissed-job",
+			]);
+			expect(
+				Array.from(container.querySelectorAll<HTMLButtonElement>("button")).some(
+					(b) => b.textContent?.trim() === "Undo",
+				),
+			).toBe(false);
+		} finally {
+			if (root) {
+				await act(async () => {
+					root?.unmount();
+				});
+				root = null;
+			}
+			happyWindow.setTimeout = originalSetTimeout;
+			(globalThis as Record<string, unknown>).chrome = originalChrome;
+		}
+	});
+
+	it("scopes batch selection to visibleJobs and prunes off-page or filtered-out rows on pagination and filter resets", async () => {
+		const sentMessages: unknown[] = [];
+		const originalChrome = (globalThis as Record<string, unknown>).chrome;
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async (msg: unknown) => {
+					sentMessages.push(msg);
+					return { ok: true };
+				},
+			},
+		};
+
+		try {
+			const totalJobs = JOB_DISCOVERY_PAGE_SIZE + 10;
+			const jobs = Array.from({ length: totalJobs }, (_, index) =>
+				makeJob({
+					jobKey: `j-vis-${index + 1}`,
+					title: index === 0 ? "Alpha Lead Engineer" : `Platform Role ${index + 1}`,
+					company: "Acme Corp",
+					location: "Remote - US",
+					remote: true,
+					url: `https://boards.greenhouse.io/acme/jobs/j-vis-${index + 1}`,
+					matchScore: Math.max(10, 99 - index),
+				}),
+			);
+
+			await localStore.setAggregatorConfig(
+				AggregatorConfigSchema.parse({
+					...DEFAULT_AGGREGATOR_CONFIG,
+					activeSearchId: null,
+				}),
+			);
+			await localStore.setAggregatorCache(
+				AggregatorCacheSchema.parse({
+					jobs,
+					sourceMeta: {},
+					updatedAt: "2026-12-17T00:00:00Z",
+				}),
+			);
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<JobDiscoveryView />);
+			});
+			await flushMicrotasks();
+
+			const findShowMoreButton = () =>
+				Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((btn) =>
+					btn.textContent?.includes("Show more"),
+				);
+			const batchSection = () =>
+				container.querySelector<HTMLElement>('section[aria-label="Batch actions"]');
+
+			// Expand to reveal page 2 rows (41..50)
+			await act(async () => {
+				findShowMoreButton()?.click();
+			});
+			await flushMicrotasks();
+			expect(container.querySelectorAll("h3 button").length).toBe(totalJobs);
+
+			// Check row 1 (page 1) and row 45 (page 2)
+			const page1Checkbox = container.querySelector<HTMLInputElement>(
+				'input[aria-label="Select Alpha Lead Engineer"]',
+			);
+			const page2Checkbox = container.querySelector<HTMLInputElement>(
+				'input[aria-label="Select Platform Role 45"]',
+			);
+			expect(page1Checkbox).not.toBeNull();
+			expect(page2Checkbox).not.toBeNull();
+			await act(async () => {
+				page1Checkbox?.click();
+				page2Checkbox?.click();
+			});
+			await flushMicrotasks();
+			expect(batchSection()?.textContent).toContain("2 selected");
+			expect(batchSection()?.textContent).toContain("Send 2 to Queue");
+
+			// Toggle Remote switch (all jobs are remote, so filteredJobs is unchanged but pagination resets to 40)
+			const remoteSwitch = Array.from(
+				container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+			).find((btn) => btn.parentElement?.textContent?.trim() === "Remote");
+			expect(remoteSwitch).toBeDefined();
+			await act(async () => {
+				remoteSwitch?.click();
+			});
+			await flushMicrotasks();
+
+			// Visible list resets to 40 and off-page row 45 is pruned from selection
+			expect(container.querySelectorAll("h3 button").length).toBe(JOB_DISCOVERY_PAGE_SIZE);
+			expect(batchSection()?.textContent).toContain("1 selected");
+			expect(batchSection()?.textContent).toContain("Send 1 to Queue");
+
+			// Re-expanding Show more does NOT resurrect the stale checkmark on row 45
+			await act(async () => {
+				findShowMoreButton()?.click();
+			});
+			await flushMicrotasks();
+			const reExpandedPage2Checkbox = container.querySelector<HTMLInputElement>(
+				'input[aria-label="Select Platform Role 45"]',
+			);
+			expect(reExpandedPage2Checkbox?.checked).toBe(false);
+			expect(batchSection()?.textContent).toContain("1 selected");
+
+			// Check row 45 again, reset pagination by toggling Remote off, then run Send to Queue
+			await act(async () => {
+				reExpandedPage2Checkbox?.click();
+			});
+			await flushMicrotasks();
+			expect(batchSection()?.textContent).toContain("2 selected");
+
+			await act(async () => {
+				remoteSwitch?.click();
+			});
+			await flushMicrotasks();
+			expect(batchSection()?.textContent).toContain("1 selected");
+
+			const sendBtn = Array.from(
+				batchSection()?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Send 1 to Queue");
+			expect(sendBtn).toBeDefined();
+			await act(async () => {
+				sendBtn?.click();
+			});
+			await flushMicrotasks();
+
+			// Only page 1 row URL was queued; off-page row 45 was not touched
+			expect(sentMessages).toEqual([
+				{
+					type: "QUEUE_ADD_URLS",
+					urls: ["https://boards.greenhouse.io/acme/jobs/j-vis-1"],
+				},
+			]);
+
+			// Filter out a checked page-1 row and verify clearing the filter does not resurrect its checkmark
+			const row2Checkbox = container.querySelector<HTMLInputElement>(
+				'input[aria-label="Select Platform Role 2"]',
+			);
+			expect(row2Checkbox).not.toBeNull();
+			await act(async () => {
+				row2Checkbox?.click();
+			});
+			await flushMicrotasks();
+			expect(batchSection()?.textContent).toContain("1 selected");
+
+			const filterInput = container.querySelector<HTMLInputElement>(
+				'input[placeholder="Filter titles, companies, skills..."]',
+			);
+			expect(filterInput).not.toBeNull();
+			await act(async () => {
+				setNativeInputValue(filterInput as HTMLInputElement, "Alpha Lead");
+			});
+			await flushMicrotasks();
+			expect(batchSection()).toBeNull();
+
+			await act(async () => {
+				setNativeInputValue(filterInput as HTMLInputElement, "");
+			});
+			await flushMicrotasks();
+			const row2CheckboxAfterClear = container.querySelector<HTMLInputElement>(
+				'input[aria-label="Select Platform Role 2"]',
+			);
+			expect(row2CheckboxAfterClear?.checked).toBe(false);
+			expect(batchSection()).toBeNull();
+		} finally {
+			(globalThis as Record<string, unknown>).chrome = originalChrome;
 		}
 	});
 });

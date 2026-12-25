@@ -19,6 +19,65 @@ export interface ProfileDiffViewProps {
 	mode?: "add" | "replace";
 }
 
+const DEFAULT_PREVIEW_LIMIT = 3;
+
+type PreviewColumnKey = "exp-current" | "exp-incoming" | "edu-current" | "edu-incoming";
+
+function SectionPreviewColumn({
+	heading,
+	items,
+	emptyMessage,
+	expanded,
+	onToggleExpand,
+	keyPrefix,
+	listTextClassName,
+}: {
+	heading: string;
+	items: string[];
+	emptyMessage?: string;
+	expanded: boolean;
+	onToggleExpand: () => void;
+	keyPrefix: string;
+	listTextClassName: string;
+}) {
+	const visibleItems = expanded ? items : items.slice(0, DEFAULT_PREVIEW_LIMIT);
+	const hiddenCount = items.length - DEFAULT_PREVIEW_LIMIT;
+
+	return (
+		<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
+			<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+				{heading}
+			</span>
+			{items.length > 0 ? (
+				<>
+					<ul className={`mt-2 space-y-2 text-sm ${listTextClassName}`}>
+						{visibleItems.map((line, i) => (
+							<li
+								key={`${keyPrefix}-${i}-${line}`}
+								className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
+							>
+								{line}
+							</li>
+						))}
+					</ul>
+					{hiddenCount > 0 ? (
+						<button
+							type="button"
+							aria-expanded={expanded}
+							onClick={onToggleExpand}
+							className="mt-2.5 text-sm font-medium text-brand hover:underline cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+						>
+							{expanded ? "Show less" : `Show ${hiddenCount} more`}
+						</button>
+					) : null}
+				</>
+			) : emptyMessage ? (
+				<p className="mt-2 text-sm text-ink-muted">{emptyMessage}</p>
+			) : null}
+		</div>
+	);
+}
+
 export function ProfileDiffView({
 	variantName,
 	diff,
@@ -38,6 +97,9 @@ export function ProfileDiffView({
 	const [selectedPersonal, setSelectedPersonal] = useState<Set<PersonalFieldKey>>(new Set());
 	const [replaceExperience, setReplaceExperience] = useState(false);
 	const [replaceEducation, setReplaceEducation] = useState(false);
+	const [expandedColumns, setExpandedColumns] = useState<
+		Partial<Record<PreviewColumnKey, boolean>>
+	>({});
 
 	useEffect(() => {
 		const initialKeys = new Set<PersonalFieldKey>(
@@ -46,7 +108,12 @@ export function ProfileDiffView({
 		setSelectedPersonal(initialKeys);
 		setReplaceExperience(diff.experienceDiff.hasChanges && diff.experienceDiff.currentCount === 0);
 		setReplaceEducation(diff.educationDiff.hasChanges && diff.educationDiff.currentCount === 0);
+		setExpandedColumns({});
 	}, [diff]);
+
+	const toggleColumnExpanded = (column: PreviewColumnKey) => {
+		setExpandedColumns((prev) => ({ ...prev, [column]: !prev[column] }));
+	};
 
 	const togglePersonalKey = (key: PersonalFieldKey) => {
 		setSelectedPersonal((prev) => {
@@ -192,55 +259,38 @@ export function ProfileDiffView({
 						</div>
 					}
 				>
-					<label className="flex cursor-pointer items-start gap-3">
-						<input
-							type="checkbox"
-							checked={replaceExperience}
-							onChange={(e) => setReplaceExperience(e.target.checked)}
-							className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
-						/>
-						<div className="min-w-0 flex-1 space-y-3">
+					<div className="space-y-3">
+						<label className="inline-flex cursor-pointer items-start gap-3">
+							<input
+								type="checkbox"
+								checked={replaceExperience}
+								onChange={(e) => setReplaceExperience(e.target.checked)}
+								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
+							/>
 							<span className="text-sm font-semibold text-ink">
 								Replace Master Profile Experience with parsed roles from {variantName}
 							</span>
-							<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
-									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-										Current Profile ({diff.experienceDiff.currentCount})
-									</span>
-									{diff.experienceDiff.currentPreview.length > 0 ? (
-										<ul className="mt-2 space-y-2 text-sm text-ink-secondary">
-											{diff.experienceDiff.currentPreview.map((line, i) => (
-												<li
-													key={`cur-exp-${i}-${line}`}
-													className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
-												>
-													{line}
-												</li>
-											))}
-										</ul>
-									) : (
-										<p className="mt-2 text-sm text-ink-muted">No roles saved yet.</p>
-									)}
-								</div>
-								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
-									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-										{incomingLabel} ({diff.experienceDiff.incomingCount})
-									</span>
-									<ul className="mt-2 space-y-2 text-sm font-medium text-ink">
-										{diff.experienceDiff.incomingPreview.map((line, i) => (
-											<li
-												key={`inc-exp-${i}-${line}`}
-												className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
-											>
-												{line}
-											</li>
-										))}
-									</ul>
-								</div>
-							</div>
+						</label>
+						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+							<SectionPreviewColumn
+								heading={`Current Profile (${diff.experienceDiff.currentCount})`}
+								items={diff.experienceDiff.currentPreview}
+								emptyMessage="No roles saved yet."
+								expanded={Boolean(expandedColumns["exp-current"])}
+								onToggleExpand={() => toggleColumnExpanded("exp-current")}
+								keyPrefix="cur-exp"
+								listTextClassName="text-ink-secondary"
+							/>
+							<SectionPreviewColumn
+								heading={`${incomingLabel} (${diff.experienceDiff.incomingCount})`}
+								items={diff.experienceDiff.incomingPreview}
+								expanded={Boolean(expandedColumns["exp-incoming"])}
+								onToggleExpand={() => toggleColumnExpanded("exp-incoming")}
+								keyPrefix="inc-exp"
+								listTextClassName="font-medium text-ink"
+							/>
 						</div>
-					</label>
+					</div>
 				</Card>
 			) : null}
 
@@ -255,55 +305,38 @@ export function ProfileDiffView({
 						</div>
 					}
 				>
-					<label className="flex cursor-pointer items-start gap-3">
-						<input
-							type="checkbox"
-							checked={replaceEducation}
-							onChange={(e) => setReplaceEducation(e.target.checked)}
-							className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
-						/>
-						<div className="min-w-0 flex-1 space-y-3">
+					<div className="space-y-3">
+						<label className="inline-flex cursor-pointer items-start gap-3">
+							<input
+								type="checkbox"
+								checked={replaceEducation}
+								onChange={(e) => setReplaceEducation(e.target.checked)}
+								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
+							/>
 							<span className="text-sm font-semibold text-ink">
 								Replace Master Profile Education with parsed entries from {variantName}
 							</span>
-							<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
-									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-										Current Profile ({diff.educationDiff.currentCount})
-									</span>
-									{diff.educationDiff.currentPreview.length > 0 ? (
-										<ul className="mt-2 space-y-2 text-sm text-ink-secondary">
-											{diff.educationDiff.currentPreview.map((line, i) => (
-												<li
-													key={`cur-edu-${i}-${line}`}
-													className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
-												>
-													{line}
-												</li>
-											))}
-										</ul>
-									) : (
-										<p className="mt-2 text-sm text-ink-muted">No education saved yet.</p>
-									)}
-								</div>
-								<div className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3">
-									<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-										{incomingLabel} ({diff.educationDiff.incomingCount})
-									</span>
-									<ul className="mt-2 space-y-2 text-sm font-medium text-ink">
-										{diff.educationDiff.incomingPreview.map((line, i) => (
-											<li
-												key={`inc-edu-${i}-${line}`}
-												className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
-											>
-												{line}
-											</li>
-										))}
-									</ul>
-								</div>
-							</div>
+						</label>
+						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+							<SectionPreviewColumn
+								heading={`Current Profile (${diff.educationDiff.currentCount})`}
+								items={diff.educationDiff.currentPreview}
+								emptyMessage="No education saved yet."
+								expanded={Boolean(expandedColumns["edu-current"])}
+								onToggleExpand={() => toggleColumnExpanded("edu-current")}
+								keyPrefix="cur-edu"
+								listTextClassName="text-ink-secondary"
+							/>
+							<SectionPreviewColumn
+								heading={`${incomingLabel} (${diff.educationDiff.incomingCount})`}
+								items={diff.educationDiff.incomingPreview}
+								expanded={Boolean(expandedColumns["edu-incoming"])}
+								onToggleExpand={() => toggleColumnExpanded("edu-incoming")}
+								keyPrefix="inc-edu"
+								listTextClassName="font-medium text-ink"
+							/>
 						</div>
-					</label>
+					</div>
 				</Card>
 			) : null}
 
