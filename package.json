@@ -19,7 +19,7 @@
 		"format": "biome check --write .",
 		"format:check": "biome format .",
 		"test": "bun test tests/unit src",
-		"test:e2e": "PIPO_E2E_LOCALHOST=1 bun run build:extension && bunx playwright test tests/e2e/tier1-fixtures.spec.ts",
+		"test:e2e": "PIPO_E2E_LOCALHOST=1 bun run build:extension && PIPO_E2E_DIST_DIR=dist-e2e bunx playwright test tests/e2e/tier1-fixtures.spec.ts",
 		"test:e2e:live": "bun run build:extension && bunx playwright test tests/e2e/tier2-live.spec.ts",
 		"prepare": "lefthook install"
 	},

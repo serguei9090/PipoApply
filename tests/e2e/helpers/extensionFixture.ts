@@ -82,10 +82,14 @@ async function waitForInstallReadiness(
 
 export async function launchExtensionContext(options?: {
 	persistentDir?: string;
+	extensionDir?: string;
 }): Promise<{ context: BrowserContext; extensionId: string; cleanup: () => Promise<void> }> {
-	const distPath = path.resolve(process.cwd(), "dist");
+	const resolvedDir = options?.extensionDir ?? process.env.PIPO_E2E_DIST_DIR ?? "dist";
+	const distPath = path.resolve(process.cwd(), resolvedDir);
 	if (!fs.existsSync(path.join(distPath, "manifest.json"))) {
-		throw new Error("dist/manifest.json not found. Run `bun run build:extension` first.");
+		throw new Error(
+			`${resolvedDir}/manifest.json not found. Run \`bun run build:extension\` first.`,
+		);
 	}
 
 	const isTemp = !options?.persistentDir;
@@ -563,47 +567,265 @@ export interface NeverSubmitGuardHandle {
 	submitAttempts: string[];
 }
 
+export interface NeverSubmitGuardOptions {
+	allowAuthPosts?: boolean;
+	strictLocalhost?: boolean;
+	allowedOrigins?: readonly string[];
+}
+
+const AUTH_PATH_SEGMENTS = new Set([
+	"login",
+	"signin",
+	"sign-in",
+	"auth",
+	"oauth",
+	"oauth2",
+	"session",
+	"token",
+	"sso",
+	"authorize",
+]);
+
+const EXCLUDED_SUBMIT_SEGMENTS = new Set([
+	"apply",
+	"application",
+	"applications",
+	"submit",
+	"submission",
+	"submissions",
+]);
+
+const MUTATING_HTTP_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+export function isAllowedAuthPostUrl(rawUrl: string): boolean {
+	try {
+		const parsed = new URL(rawUrl);
+		const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
+		if (segments.some((segment) => EXCLUDED_SUBMIT_SEGMENTS.has(segment))) {
+			return false;
+		}
+		return segments.some((segment) => AUTH_PATH_SEGMENTS.has(segment));
+	} catch {
+		return false;
+	}
+}
+
+interface ContextGuardState {
+	activeHandle: NeverSubmitGuardHandle;
+	options: NeverSubmitGuardOptions;
+}
+
+const contextGuardStates = new WeakMap<BrowserContext, ContextGuardState>();
+
+function isAllowedStrictOriginUrl(rawUrl: string, options: NeverSubmitGuardOptions): boolean {
+	try {
+		const parsed = new URL(rawUrl);
+		if (
+			parsed.protocol === "chrome-extension:" ||
+			parsed.protocol === "data:" ||
+			parsed.protocol === "blob:" ||
+			parsed.protocol === "about:"
+		) {
+			return true;
+		}
+		if (options.strictLocalhost && parsed.hostname === "127.0.0.1") {
+			return true;
+		}
+		if (options.allowedOrigins && options.allowedOrigins.length > 0) {
+			return options.allowedOrigins.includes(parsed.origin);
+		}
+		return false;
+	} catch {
+		return false;
+	}
+}
+
 export async function attachNeverSubmitGuard(
 	page: Page,
-	options?: { allowAuthPosts?: boolean },
+	options?: NeverSubmitGuardOptions,
 ): Promise<NeverSubmitGuardHandle> {
 	const handle: NeverSubmitGuardHandle = {
 		blockedRequests: [],
 		submitAttempts: [],
 	};
+	const normalizedOptions: NeverSubmitGuardOptions = { ...(options ?? {}) };
+	const context = page.context();
+	const existingState = contextGuardStates.get(context);
 
-	await page.route("**/*", async (route) => {
+	if (existingState) {
+		existingState.activeHandle = handle;
+		existingState.options = normalizedOptions;
+		return handle;
+	}
+
+	const state: ContextGuardState = {
+		activeHandle: handle,
+		options: normalizedOptions,
+	};
+	contextGuardStates.set(context, state);
+
+	await context.route("**/*", async (route) => {
 		const req = route.request();
 		const method = req.method().toUpperCase();
-		if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
-			const url = req.url();
-			const isAuthUrl = /\/(login|signin|sign-in|auth|oauth|session|token)/i.test(url);
-			if (options?.allowAuthPosts && isAuthUrl) {
-				await route.continue();
-				return;
-			}
-			handle.blockedRequests.push(`${method} ${url}`);
+		const url = req.url();
+		const currentOptions = state.options;
+
+		if (
+			url.startsWith("chrome-extension://") ||
+			url.startsWith("data:") ||
+			url.startsWith("blob:") ||
+			url.startsWith("about:")
+		) {
+			await route.continue();
+			return;
+		}
+
+		const enforceOriginAllowlist =
+			Boolean(currentOptions.strictLocalhost) ||
+			Boolean(currentOptions.allowedOrigins && currentOptions.allowedOrigins.length > 0);
+
+		if (enforceOriginAllowlist && !isAllowedStrictOriginUrl(url, currentOptions)) {
+			state.activeHandle.blockedRequests.push(`${method} ${url}`);
 			await route.abort("blockedbyclient");
 			return;
 		}
+
+		if (MUTATING_HTTP_METHODS.has(method)) {
+			if (currentOptions.allowAuthPosts && isAllowedAuthPostUrl(url)) {
+				await route.continue();
+				return;
+			}
+			state.activeHandle.blockedRequests.push(`${method} ${url}`);
+			await route.abort("blockedbyclient");
+			return;
+		}
+
 		await route.continue();
 	});
 
-	await page.addInitScript(() => {
-		(window as unknown as { __PIPO_E2E_SUBMIT_ATTEMPTS__: string[] }).__PIPO_E2E_SUBMIT_ATTEMPTS__ =
-			[];
-		document.addEventListener(
-			"submit",
-			(e) => {
-				e.preventDefault();
-				e.stopImmediatePropagation();
-				const target = e.target as HTMLFormElement | null;
-				(
-					window as unknown as { __PIPO_E2E_SUBMIT_ATTEMPTS__: string[] }
-				).__PIPO_E2E_SUBMIT_ATTEMPTS__.push(target?.id || target?.action || "form-submit");
-			},
-			true,
-		);
+	await context.exposeBinding("__pipoE2eRecordSubmitAttempt", (_source, detail: unknown) => {
+		const entry = typeof detail === "string" && detail.length > 0 ? detail : "form-submit";
+		state.activeHandle.submitAttempts.push(entry);
+	});
+
+	await context.addInitScript(() => {
+		if (window.location.protocol === "chrome-extension:") {
+			return;
+		}
+
+		const win = window as unknown as {
+			__PIPO_E2E_SUBMIT_ATTEMPTS__?: string[];
+			__PIPO_E2E_GUARD_INSTALLED__?: boolean;
+			__pipoE2eRecordSubmitAttempt?: (detail: string) => Promise<void> | void;
+		};
+
+		win.__PIPO_E2E_SUBMIT_ATTEMPTS__ = [];
+		if (win.__PIPO_E2E_GUARD_INSTALLED__) {
+			return;
+		}
+		win.__PIPO_E2E_GUARD_INSTALLED__ = true;
+
+		const recordAttempt = (detail: string) => {
+			if (!Array.isArray(win.__PIPO_E2E_SUBMIT_ATTEMPTS__)) {
+				win.__PIPO_E2E_SUBMIT_ATTEMPTS__ = [];
+			}
+			win.__PIPO_E2E_SUBMIT_ATTEMPTS__.push(detail);
+			try {
+				void win.__pipoE2eRecordSubmitAttempt?.(detail);
+			} catch {
+				// Ignore binding errors during teardown.
+			}
+		};
+
+		const describeForm = (form: HTMLFormElement | null | undefined): string =>
+			form?.id || form?.getAttribute("action") || "form";
+
+		const onSubmitEvent = (event: Event) => {
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			const target = event.target as HTMLFormElement | null;
+			recordAttempt(`submit:${describeForm(target)}`);
+		};
+
+		const isSubmitControl = (el: Element): boolean => {
+			if (el instanceof HTMLInputElement) {
+				const inputType = (el.getAttribute("type") ?? "").toLowerCase();
+				return inputType === "submit" || inputType === "image";
+			}
+			if (el instanceof HTMLButtonElement) {
+				const attrType = el.getAttribute("type")?.toLowerCase();
+				if (attrType === "submit") return true;
+				if (!attrType && el.form) return true;
+				return false;
+			}
+			return false;
+		};
+
+		const findSubmitControl = (event: Event): Element | null => {
+			const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+			for (const node of path) {
+				if (node instanceof Element && isSubmitControl(node)) {
+					return node;
+				}
+			}
+			if (event.target instanceof Element) {
+				const match = event.target.closest('button, input[type="submit"], input[type="image"]');
+				if (match && isSubmitControl(match)) {
+					return match;
+				}
+			}
+			return null;
+		};
+
+		const onClickEvent = (event: Event) => {
+			const control = findSubmitControl(event);
+			if (!control) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			const label =
+				control.id ||
+				control.getAttribute("name") ||
+				control.textContent?.trim() ||
+				"submit-button";
+			recordAttempt(`submit-click:${label}`);
+		};
+
+		const guardRoot = (root: Document | ShadowRoot) => {
+			root.addEventListener("submit", onSubmitEvent, true);
+			root.addEventListener("click", onClickEvent, true);
+		};
+
+		guardRoot(document);
+
+		const originalAttachShadow = Element.prototype.attachShadow;
+		Element.prototype.attachShadow = function patchedAttachShadow(
+			init: ShadowRootInit,
+		): ShadowRoot {
+			const shadowRoot = originalAttachShadow.call(this, init);
+			guardRoot(shadowRoot);
+			return shadowRoot;
+		};
+
+		HTMLFormElement.prototype.submit = function patchedSubmit(): void {
+			recordAttempt(`form.submit:${describeForm(this)}`);
+		};
+
+		HTMLFormElement.prototype.requestSubmit = function patchedRequestSubmit(
+			submitter?: HTMLElement | null,
+		): void {
+			const suffix = submitter?.id ? `#${submitter.id}` : "";
+			recordAttempt(`form.requestSubmit:${describeForm(this)}${suffix}`);
+		};
+
+		if (typeof navigator.sendBeacon === "function") {
+			navigator.sendBeacon = function patchedSendBeacon(
+				url: string | URL,
+				_data?: BodyInit | null,
+			): boolean {
+				recordAttempt(`navigator.sendBeacon:${String(url)}`);
+				return false;
+			};
+		}
 	});
 
 	return handle;
