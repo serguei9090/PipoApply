@@ -13,11 +13,14 @@ import {
 	buildMockProfile,
 	captureE2eEvidence,
 	getSubmitAttempts,
+	isAllowedAuthPostUrl,
 	launchExtensionContext,
 	loadE2eEnv,
 	scanAndFillTab,
 	seedMockProfile,
 } from "./helpers/extensionFixture";
+
+const TIER1_EXTENSION_DIR = process.env.PIPO_E2E_DIST_DIR ?? "dist-e2e";
 
 function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Promise<void> }> {
 	const fixturesDir = path.resolve(process.cwd(), "tests/fixtures");
@@ -107,6 +110,126 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 			return;
 		}
 
+		if (reqPath === "/conditional-rescan.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>Conditional Follow-up Rescan Fixture</title></head>
+  <body>
+    <main>
+      <h1>Senior Data Analyst</h1>
+      <form id="application_form" method="post" action="/submit">
+        <div class="field">
+          <label for="state">State *</label>
+          <select id="state" name="state" required>
+            <option value="">Select state...</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="country">Country *</label>
+          <select id="country" name="country" required>
+            <option value="">Select country...</option>
+            <option value="US">United States</option>
+            <option value="CA">Canada</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="resume">Resume *</label>
+          <input id="resume" name="resume" type="file" required />
+        </div>
+        <div id="file-followup"></div>
+        <div class="field">
+          <label for="work_auth">Are you authorized to work in the United States? *</label>
+          <select id="work_auth" name="work_auth" required>
+            <option value="">Select...</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </div>
+        <div id="staggered-followup"></div>
+        <button type="submit">Submit Application</button>
+      </form>
+    </main>
+    <script>
+      (() => {
+        const country = document.getElementById("country");
+        const state = document.getElementById("state");
+        const resume = document.getElementById("resume");
+        const fileFollowup = document.getElementById("file-followup");
+        const workAuth = document.getElementById("work_auth");
+        const staggeredFollowup = document.getElementById("staggered-followup");
+
+        country?.addEventListener("change", () => {
+          if (country.value === "US") {
+            setTimeout(() => {
+              state.innerHTML =
+                '<option value="">Select state...</option>' +
+                '<option value="MA">Massachusetts</option>' +
+                '<option value="CA">California</option>';
+            }, 30);
+          }
+        });
+
+        resume?.addEventListener("change", () => {
+          if ((resume.files?.length ?? 0) > 0 && !document.getElementById("linkedin_url")) {
+            fileFollowup.innerHTML =
+              '<label for="linkedin_url">LinkedIn Profile</label>' +
+              '<input id="linkedin_url" name="linkedin_url" type="url" />';
+          }
+        });
+
+        workAuth?.addEventListener("change", () => {
+          if (workAuth.value === "yes") {
+            setTimeout(() => {
+              if (!document.getElementById("city")) {
+                const div = document.createElement("div");
+                div.innerHTML =
+                  '<label for="city">City</label><input id="city" name="city" type="text" />';
+                staggeredFollowup.appendChild(div);
+              }
+            }, 30);
+            setTimeout(() => {
+              if (!document.getElementById("postal_code")) {
+                const div = document.createElement("div");
+                div.innerHTML =
+                  '<label for="postal_code">Postal Code</label><input id="postal_code" name="postal_code" type="text" />';
+                staggeredFollowup.appendChild(div);
+              }
+            }, 60);
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>`);
+			return;
+		}
+
+		if (reqPath === "/guard-test.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>Never-Submit Guard Test Fixture</title></head>
+  <body>
+    <main>
+      <h1>Guard Verification</h1>
+      <form id="guard_form" method="post" action="/submit">
+        <input id="candidate_name" name="name" type="text" value="Pipo Tester" />
+        <button type="submit" id="guard_submit_btn">Submit Application</button>
+      </form>
+      <div id="shadow_host"></div>
+      <a id="external_popup_link" href="https://example.com/external-popup" target="_blank" rel="noopener">Open external</a>
+    </main>
+    <script>
+      const host = document.getElementById("shadow_host");
+      const shadow = host.attachShadow({ mode: "open" });
+      shadow.innerHTML = '<form id="shadow_form" method="post" action="/submit"><button type="submit" id="shadow_submit_btn">Shadow Submit</button></form>';
+    </script>
+  </body>
+</html>`);
+			return;
+		}
+
 		const safeName = path.basename(reqPath === "/" ? "greenhouse.html" : reqPath);
 		const filePath = path.join(fixturesDir, safeName);
 		if (!fs.existsSync(filePath)) {
@@ -151,6 +274,77 @@ async function wireStaticComboboxes(page: import("@playwright/test").Page): Prom
 	});
 }
 
+async function wireWorkdayButtonComboboxes(page: import("@playwright/test").Page): Promise<void> {
+	await page.evaluate(() => {
+		const configs: ReadonlyArray<{
+			id: string;
+			resetToPlaceholder?: boolean;
+			keyboardOnly?: boolean;
+			options: ReadonlyArray<{ value: string; label: string }>;
+		}> = [
+			{
+				id: "addressSection_countryRegion",
+				keyboardOnly: true,
+				options: [
+					{ value: "CA", label: "California" },
+					{ value: "MA", label: "Massachusetts" },
+					{ value: "NY", label: "New York" },
+				],
+			},
+			{
+				id: "countryDropdown",
+				resetToPlaceholder: true,
+				options: [
+					{ value: "CA", label: "Canada" },
+					{ value: "US", label: "United States of America" },
+					{ value: "GB", label: "United Kingdom" },
+				],
+			},
+		];
+
+		for (const cfg of configs) {
+			const btn = document.getElementById(cfg.id);
+			if (!btn) continue;
+			if (cfg.resetToPlaceholder) {
+				btn.textContent = "Select One";
+			}
+			btn.setAttribute("aria-expanded", "false");
+			const lbId = `${cfg.id}-listbox`;
+
+			const openMenu = () => {
+				if (document.getElementById(lbId)) return;
+				btn.setAttribute("aria-expanded", "true");
+				btn.setAttribute("aria-controls", lbId);
+				const lb = document.createElement("div");
+				lb.id = lbId;
+				lb.setAttribute("role", "listbox");
+				for (const item of cfg.options) {
+					const opt = document.createElement("div");
+					opt.setAttribute("role", "option");
+					opt.setAttribute("data-value", item.value);
+					opt.textContent = item.label;
+					opt.addEventListener("click", () => {
+						btn.textContent = item.label;
+						btn.setAttribute("aria-expanded", "false");
+						lb.remove();
+					});
+					lb.appendChild(opt);
+				}
+				document.body.appendChild(lb);
+			};
+
+			if (!cfg.keyboardOnly) {
+				btn.addEventListener("click", openMenu);
+			}
+			btn.addEventListener("keydown", (evt) => {
+				if (evt.composed && (evt.key === "ArrowDown" || evt.key === "Enter" || evt.key === " ")) {
+					openMenu();
+				}
+			});
+		}
+	});
+}
+
 function resolveExpectedString(
 	expected: FixtureExpectedString,
 	ctx: FixtureProfileContext,
@@ -184,6 +378,9 @@ async function runDomAssertions(
 			case "checked":
 				await expect(page.locator(assertion.selector)).toBeChecked();
 				break;
+			case "unchecked":
+				await expect(page.locator(assertion.selector)).not.toBeChecked();
+				break;
 			case "disabled":
 				await expect(page.locator(assertion.selector)).toBeDisabled();
 				break;
@@ -209,6 +406,9 @@ async function runDomAssertions(
 			case "count":
 				await expect(page.locator(assertion.selector)).toHaveCount(assertion.expected);
 				break;
+			case "hidden":
+				await expect(page.locator(assertion.selector)).toBeHidden();
+				break;
 		}
 	}
 }
@@ -216,7 +416,9 @@ async function runDomAssertions(
 test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixtures", () => {
 	test("Dashboard Job Discovery: searchable CountrySelect, saved search, Send to Queue & Save", async () => {
 		const env = loadE2eEnv();
-		const { context, extensionId, cleanup } = await launchExtensionContext();
+		const { context, extensionId, cleanup } = await launchExtensionContext({
+			extensionDir: TIER1_EXTENSION_DIR,
+		});
 		try {
 			await seedMockProfile(context, extensionId, env.email);
 
@@ -316,6 +518,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 		const profileCtx: FixtureProfileContext = {
 			firstName: seeded.personal.firstName,
 			lastName: seeded.personal.lastName,
+			preferredName: seeded.personal.preferredName,
 			fullName: `${seeded.personal.firstName} ${seeded.personal.lastName}`,
 			email: seeded.personal.email,
 			phone: seeded.personal.phone,
@@ -326,6 +529,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			location: seeded.personal.location,
 			linkedinUrl: seeded.personal.linkedinUrl,
 			githubUrl: seeded.personal.githubUrl,
+			websiteUrl: seeded.personal.websiteUrl,
 			currentCompany: seeded.experience[0]?.company ?? "",
 			currentTitle: seeded.experience[0]?.title ?? "",
 			salaryExpectation: seeded.applicationDefaults.salaryExpectation,
@@ -334,7 +538,9 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			coverLetterFileName: "pipo_e2e_cover_letter.pdf",
 		};
 		const server = await startLocalFixtureServer();
-		const { context, extensionId, cleanup } = await launchExtensionContext();
+		const { context, extensionId, cleanup } = await launchExtensionContext({
+			extensionDir: TIER1_EXTENSION_DIR,
+		});
 		try {
 			await seedMockProfile(context, extensionId, env.email);
 
@@ -398,13 +604,17 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						}
 					});
 
-					const guard = await attachNeverSubmitGuard(page);
+					const guard = await attachNeverSubmitGuard(page, { strictLocalhost: true });
 					await page.goto(`${server.baseUrl}/${fixture.fileName}`, {
 						waitUntil: "domcontentloaded",
 					});
 
 					if (fixture.wireComboboxes) {
 						await wireStaticComboboxes(page);
+					}
+
+					if (fixture.wireWorkdayButtonComboboxes) {
+						await wireWorkdayButtonComboboxes(page);
 					}
 
 					if (fixture.preFillAssertions && fixture.preFillAssertions.length > 0) {
@@ -447,19 +657,71 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 							fixture.expectedMetadata.company,
 						);
 					}
-					if (fixture.expectedMissingRequired !== undefined) {
-						expect(result.missingRequired, `${fixture.suite} missingRequired`).toBe(
-							fixture.expectedMissingRequired,
-						);
-					}
+					expect(result.missingRequired, `${fixture.suite} missingRequired`).toBe(
+						fixture.expectedMissingRequired,
+					);
+					expect(result.fill.missingFields, `${fixture.suite} fill.missingFields`).toHaveLength(
+						fixture.expectedMissingRequired,
+					);
 					if (fixture.expectedMissingFileFields !== undefined) {
 						expect(
 							result.fill.missingFields.filter((f) => f.kind === "file"),
 							`${fixture.suite} missing file fields`,
 						).toHaveLength(fixture.expectedMissingFileFields);
 					}
+					if (fixture.expectedMissingFieldSelectors) {
+						const actualMissingSelectors = result.fill.missingFields.map((f) => f.selector).sort();
+						const expectedMissingSelectors = [...fixture.expectedMissingFieldSelectors].sort();
+						expect(actualMissingSelectors, `${fixture.suite} missing field selectors`).toEqual(
+							expectedMissingSelectors,
+						);
+					}
 
 					await runDomAssertions(page, fixture.assertions, profileCtx);
+
+					if (fixture.expectedDetectedFields) {
+						for (const expectedField of fixture.expectedDetectedFields) {
+							const detected = result.scan.summary.fields.find(
+								(f) => f.selector === expectedField.selector,
+							);
+							expect(
+								detected,
+								`${fixture.suite} detected field ${expectedField.selector}`,
+							).toBeDefined();
+							if (expectedField.kind !== undefined) {
+								expect(detected?.kind, `${fixture.suite} ${expectedField.selector} kind`).toBe(
+									expectedField.kind,
+								);
+							}
+							if (expectedField.required !== undefined) {
+								expect(
+									detected?.required,
+									`${fixture.suite} ${expectedField.selector} required`,
+								).toBe(expectedField.required);
+							}
+							if (expectedField.labelContains) {
+								for (const fragment of expectedField.labelContains) {
+									expect(
+										detected?.label,
+										`${fixture.suite} ${expectedField.selector} label contains "${fragment}"`,
+									).toContain(fragment);
+								}
+							}
+						}
+					}
+
+					if (fixture.excludedSelectors) {
+						for (const excludedSelector of fixture.excludedSelectors) {
+							expect(
+								result.scan.summary.fields.some((f) => f.selector === excludedSelector),
+								`${fixture.suite} ${excludedSelector} excluded from scan`,
+							).toBe(false);
+							expect(
+								result.fill.outcomes?.some((o) => o.selector === excludedSelector) ?? false,
+								`${fixture.suite} ${excludedSelector} excluded from fill outcomes`,
+							).toBe(false);
+						}
+					}
 
 					if (fixture.expectedOutcomeStatuses) {
 						for (const expectedOutcome of fixture.expectedOutcomeStatuses) {
@@ -487,6 +749,49 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						);
 					}
 
+					if (fixture.expectFrameworkSync) {
+						// Verify ARIA 1.1 composite combobox was deduplicated (inner input not emitted separately)
+						const compositeFields = result.scan.summary.fields.filter(
+							(f) => f.id === "composite-country" || f.id === "composite-country-input",
+						);
+						expect(compositeFields).toHaveLength(1);
+						expect(compositeFields[0]?.kind).toBe("combobox");
+
+						const frameworkState = await page.evaluate(
+							() =>
+								(
+									window as unknown as {
+										__frameworkSync: {
+											reactState: Record<string, unknown>;
+											vueState: Record<string, unknown>;
+											shadowComposedEvents: string[];
+											compositeState: Record<string, unknown>;
+											portalState: Record<string, unknown>;
+										};
+									}
+								).__frameworkSync,
+						);
+						expect(frameworkState.reactState).toEqual({
+							firstName: profileCtx.firstName,
+							lastName: profileCtx.lastName,
+							workAuth: "Yes",
+							authorizedCheckbox: true,
+							requiresSponsorship: "No",
+						});
+						expect(frameworkState.vueState).toEqual({
+							email: profileCtx.email,
+							linkedin: profileCtx.linkedinUrl,
+						});
+						expect(frameworkState.shadowComposedEvents).toContain("input");
+						expect(frameworkState.shadowComposedEvents).toContain("change");
+						expect(frameworkState.shadowComposedEvents).toContain("focusin");
+						expect(frameworkState.shadowComposedEvents).toContain("focusout");
+						expect(frameworkState.compositeState).toEqual({
+							country: "United States of America",
+						});
+						expect(frameworkState.portalState).toEqual({ state: "Massachusetts" });
+					}
+
 					await captureE2eEvidence(page, fixture.suite, {
 						suite: fixture.suite,
 						fieldsDetected: result.fieldsDetected,
@@ -497,6 +802,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						blockedSubmits: guard.blockedRequests.length,
 					});
 
+					expect(guard.submitAttempts, `${fixture.suite} guard.submitAttempts`).toHaveLength(0);
 					expect(await getSubmitAttempts(page), `${fixture.suite} submitAttempts`).toHaveLength(0);
 					expect(guard.blockedRequests, `${fixture.suite} blockedRequests`).toHaveLength(0);
 					expect(externalRequests, `${fixture.suite} externalRequests`).toHaveLength(0);
@@ -511,6 +817,303 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			}
 
 			await extPage.close();
+		} finally {
+			await cleanup();
+			await server.close();
+		}
+	});
+
+	test("Workday multi-step #step-2, Back-then-Forward revisit, and conditional follow-up rescans under Never-Submit guard", async () => {
+		const env = loadE2eEnv();
+		const seeded = buildMockProfile(env.email);
+		const profileWithNotice = {
+			...seeded,
+			workAuthorization: {
+				...seeded.workAuthorization,
+				noticePeriod: "2026-06-01",
+			},
+		};
+		const server = await startLocalFixtureServer();
+		const { context, extensionId, cleanup } = await launchExtensionContext();
+		try {
+			await seedMockProfile(context, extensionId, env.email);
+
+			const extPage = await context.newPage();
+			await extPage.goto(`chrome-extension://${extensionId}/dashboard.html`, {
+				waitUntil: "domcontentloaded",
+			});
+			await extPage.evaluate(async (profileToSet) => {
+				await chrome.storage.local.set({ profile: profileToSet });
+			}, profileWithNotice);
+
+			// 1. Workday multi-step wizard: fill #step-1 -> click Next -> auto-continue & verify all 7 #step-2 controls -> Back -> Forward revisit
+			const workdayPage = await context.newPage();
+			try {
+				const externalRequests: string[] = [];
+				workdayPage.on("request", (req) => {
+					const reqUrl = req.url();
+					if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+						externalRequests.push(`${req.method()} ${reqUrl}`);
+					}
+				});
+
+				const guard = await attachNeverSubmitGuard(workdayPage);
+				await workdayPage.goto(`${server.baseUrl}/workday.html`, {
+					waitUntil: "domcontentloaded",
+				});
+
+				const step1Result = await scanAndFillTab(context, extensionId, workdayPage, { extPage });
+				expect(step1Result.scan.summary.atsPlatform).toBe("workday");
+				await expect(workdayPage.locator("#legalNameSection_firstName")).toHaveValue(
+					seeded.personal.firstName,
+				);
+				await expect(workdayPage.locator("#legalNameSection_lastName")).toHaveValue(
+					seeded.personal.lastName,
+				);
+
+				// Advance #step-1 -> #step-2; stepContinuation should automatically fill all 7 #step-2 controls
+				await workdayPage.locator("#workday-next-step").click();
+				await expect(workdayPage.locator("#step-2")).toBeVisible();
+
+				await expect(workdayPage.locator("#workExperience-1--jobTitle")).toHaveValue(
+					seeded.experience[0]?.title ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#workExperience-1--companyName")).toHaveValue(
+					seeded.experience[0]?.company ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#availableStartDate")).toHaveValue("2026-06-01", {
+					timeout: 10_000,
+				});
+				await expect(workdayPage.locator("#education-1--school")).toHaveValue(
+					seeded.education[0]?.school ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#education-1--degree")).toHaveText(
+					seeded.education[0]?.degree ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#linkedinQuestion")).toHaveValue(
+					seeded.personal.linkedinUrl,
+					{ timeout: 10_000 },
+				);
+				await expect
+					.poll(
+						async () =>
+							workdayPage
+								.locator("#file-upload-input-ref")
+								.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+						{ timeout: 10_000 },
+					)
+					.toBe("pipo_e2e_resume.pdf");
+
+				// Wait for Step 2 fill + post-fill highlight pass to finish before navigating Back
+				await expect(workdayPage.locator("#linkedinQuestion")).toHaveAttribute(
+					"data-pipoapply-highlight",
+					"filled",
+					{ timeout: 10_000 },
+				);
+
+				await captureE2eEvidence(workdayPage, "tier1-workday-step2", {
+					suite: "tier1-workday-step2",
+					fieldsDetected: 7,
+					filledCount: 7,
+					missingRequired: 0,
+					fillRate: 100,
+					gateStatus: "ready",
+					blockedSubmits: guard.blockedRequests.length,
+				});
+
+				// Back-then-Forward revisit: navigate Back to #step-1, wait for Step 1 revisit fill to settle,
+				// clear an unsubmitted #step-2 field programmatically, then navigate Forward to #step-2 and
+				// confirm continuation re-fills the cleared control without overwriting existing values.
+				await workdayPage.locator("#workday-prev-step").click();
+				await expect(workdayPage.locator("#step-1")).toBeVisible();
+				await expect(workdayPage.locator("#addressSection_countryRegion")).toHaveAttribute(
+					"data-pipoapply-highlight",
+					"missing",
+					{ timeout: 10_000 },
+				);
+
+				await workdayPage.evaluate(() => {
+					const linkedin = document.getElementById("linkedinQuestion") as HTMLInputElement | null;
+					if (linkedin) linkedin.value = "";
+				});
+
+				await workdayPage.locator("#workday-next-step").click();
+				await expect(workdayPage.locator("#step-2")).toBeVisible();
+				await expect(workdayPage.locator("#linkedinQuestion")).toHaveValue(
+					seeded.personal.linkedinUrl,
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#workExperience-1--jobTitle")).toHaveValue(
+					seeded.experience[0]?.title ?? "",
+				);
+
+				expect(await getSubmitAttempts(workdayPage)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				expect(externalRequests).toHaveLength(0);
+			} finally {
+				await workdayPage.close();
+			}
+
+			// 2. Conditional follow-up fields: cascading select, file trigger, and staggered async reveal in one fill run
+			const condPage = await context.newPage();
+			try {
+				const externalRequests: string[] = [];
+				condPage.on("request", (req) => {
+					const reqUrl = req.url();
+					if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+						externalRequests.push(`${req.method()} ${reqUrl}`);
+					}
+				});
+
+				const guard = await attachNeverSubmitGuard(condPage);
+				await condPage.goto(`${server.baseUrl}/conditional-rescan.html`, {
+					waitUntil: "domcontentloaded",
+				});
+
+				const condResult = await scanAndFillTab(context, extensionId, condPage, { extPage });
+				expect(condResult.missingRequired).toBe(0);
+
+				await expect(condPage.locator("#country")).toHaveValue("US");
+				await expect(condPage.locator("#state")).toHaveValue("MA");
+				expect(
+					await condPage
+						.locator("#resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				await expect(condPage.locator("#linkedin_url")).toHaveValue(seeded.personal.linkedinUrl);
+				await expect(condPage.locator("#work_auth")).toHaveValue("yes");
+				await expect(condPage.locator("#city")).toHaveValue(seeded.personal.city);
+				await expect(condPage.locator("#postal_code")).toHaveValue(seeded.personal.postalCode);
+
+				await captureE2eEvidence(condPage, "tier1-conditional-rescan", {
+					suite: "tier1-conditional-rescan",
+					fieldsDetected: condResult.fieldsDetected,
+					filledCount: condResult.filledCount,
+					missingRequired: condResult.missingRequired,
+					fillRate: condResult.fillRate,
+					gateStatus: condResult.gateStatus,
+					blockedSubmits: guard.blockedRequests.length,
+				});
+
+				expect(await getSubmitAttempts(condPage)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				expect(externalRequests).toHaveLength(0);
+			} finally {
+				await condPage.close();
+			}
+
+			await extPage.close();
+		} finally {
+			await cleanup();
+			await server.close();
+		}
+	});
+
+	test("Never-Submit guard blocks programmatic submits, Shadow DOM submits, sendBeacon, submit clicks, popups, and external GET requests", async () => {
+		// Verify exact auth path segment matching and application submission exclusion
+		expect(isAllowedAuthPostUrl("https://company.myworkdayjobs.com/wday/cxs/company/login")).toBe(
+			true,
+		);
+		expect(isAllowedAuthPostUrl("https://auth.example.com/oauth/token")).toBe(true);
+		expect(isAllowedAuthPostUrl("https://id.example.com/sign-in")).toBe(true);
+		expect(isAllowedAuthPostUrl("https://jobs.lever.co/nimbustech/abc-123/apply")).toBe(false);
+		expect(isAllowedAuthPostUrl("https://example.com/auth/apply")).toBe(false);
+		expect(isAllowedAuthPostUrl("https://example.com/oauth/submit")).toBe(false);
+		expect(isAllowedAuthPostUrl("https://example.com/work-authorization")).toBe(false);
+		expect(isAllowedAuthPostUrl("https://example.com/api/applications?next=/login")).toBe(false);
+
+		const server = await startLocalFixtureServer();
+		const { context, cleanup } = await launchExtensionContext({
+			extensionDir: TIER1_EXTENSION_DIR,
+		});
+		try {
+			const page = await context.newPage();
+			const guard = await attachNeverSubmitGuard(page, { strictLocalhost: true });
+
+			await page.goto(`${server.baseUrl}/guard-test.html`, {
+				waitUntil: "domcontentloaded",
+			});
+
+			// 1. Programmatic form.submit()
+			await page.evaluate(() => {
+				const form = document.getElementById("guard_form") as HTMLFormElement;
+				form.submit();
+			});
+
+			// 2. Programmatic form.requestSubmit()
+			await page.evaluate(() => {
+				const form = document.getElementById("guard_form") as HTMLFormElement;
+				form.requestSubmit();
+			});
+
+			// 3. navigator.sendBeacon()
+			const beaconResult = await page.evaluate(() =>
+				navigator.sendBeacon("/submit", "beacon-payload"),
+			);
+			expect(beaconResult).toBe(false);
+
+			// 4. Submit button click
+			await page.locator("#guard_submit_btn").click();
+
+			// 5. Shadow DOM submit event
+			await page.evaluate(() => {
+				const host = document.getElementById("shadow_host");
+				const shadowForm = host?.shadowRoot?.getElementById("shadow_form") as HTMLFormElement;
+				shadowForm.dispatchEvent(new Event("submit", { cancelable: true }));
+			});
+
+			// 6. External GET request blocked by strictLocalhost allowlist
+			const externalGetResult = await page.evaluate(async () => {
+				try {
+					await fetch("https://example.com/external-ping");
+					return "allowed";
+				} catch {
+					return "blocked";
+				}
+			});
+			expect(externalGetResult).toBe("blocked");
+
+			// 7. External target="_blank" popup navigation blocked at BrowserContext level
+			const popupPromise = context.waitForEvent("page");
+			await page.locator("#external_popup_link").click();
+			const popupPage = await popupPromise;
+			await popupPage.waitForTimeout(250);
+			await popupPage.close();
+
+			// Confirm page never navigated away from /guard-test.html
+			expect(page.url()).toBe(`${server.baseUrl}/guard-test.html`);
+
+			// Confirm handle.submitAttempts was populated via Playwright binding for every submit vector
+			await expect.poll(() => guard.submitAttempts.length).toBeGreaterThanOrEqual(5);
+			expect(guard.submitAttempts.some((a) => a.startsWith("form.submit:guard_form"))).toBe(true);
+			expect(guard.submitAttempts.some((a) => a.startsWith("form.requestSubmit:guard_form"))).toBe(
+				true,
+			);
+			expect(guard.submitAttempts.some((a) => a.startsWith("navigator.sendBeacon:/submit"))).toBe(
+				true,
+			);
+			expect(guard.submitAttempts.some((a) => a.startsWith("submit-click:guard_submit_btn"))).toBe(
+				true,
+			);
+			expect(guard.submitAttempts.some((a) => a.startsWith("submit:shadow_form"))).toBe(true);
+
+			// Confirm getSubmitAttempts(page) matches the page-recorded attempts
+			const pageAttempts = await getSubmitAttempts(page);
+			expect(pageAttempts.length).toBeGreaterThanOrEqual(5);
+
+			// Confirm external GET and popup requests were blocked and recorded
+			expect(guard.blockedRequests.some((r) => r === "GET https://example.com/external-ping")).toBe(
+				true,
+			);
+			expect(
+				guard.blockedRequests.some((r) => r === "GET https://example.com/external-popup"),
+			).toBe(true);
+
+			await page.close();
 		} finally {
 			await cleanup();
 			await server.close();

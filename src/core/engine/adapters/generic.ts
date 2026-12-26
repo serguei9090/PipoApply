@@ -9,6 +9,7 @@ import {
 	getDefaultCanonicalAliases,
 	hasExplicitNonUsCountryMention,
 	isFileAcceptCompatible,
+	isLegalOrConsentCheckboxField,
 	validateCanonicalKeyForField,
 } from "./adapterUtils";
 import { extractJobDescriptionBySelectors } from "./jdExtractor";
@@ -154,6 +155,7 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		pattern: /\b(sponsorship|require[\s_-]*visa|h[\s-]*1b)\b/i,
 		kinds: BOOLEAN_CHOICE_KINDS,
 		exclude: COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE,
+		guard: (combinedText) => !hasExplicitNonUsCountryMention(combinedText),
 	},
 	{ key: "willingToRelocate", pattern: /\b(relocat(e|ion))\b/i },
 	{
@@ -297,6 +299,10 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		) {
 			return validateCanonicalKeyForField("resumeFile", field);
 		}
+		return null;
+	}
+
+	if (isLegalOrConsentCheckboxField(field)) {
 		return null;
 	}
 

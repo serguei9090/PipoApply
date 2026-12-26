@@ -3,6 +3,7 @@ export {
 	DEFAULT_SCAN_RETRY_DELAYS_MS,
 	type BackgroundQueueOrchestrator,
 	type BackgroundQueueOrchestratorDeps,
+	type HandleScanResultContext,
 } from "./backgroundQueueOrchestrator";
 export {
 	computeCooldownMs,

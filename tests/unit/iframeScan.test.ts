@@ -1220,4 +1220,349 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 			}
 		}
 	});
+
+	test("background promotes higher-scoring late child iframe over frame 0, merges top-frame gate and metadata, updates badge on FILL_COMPLETE, and routes fill-page and frameless FOCUS_FIELD to child", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		const sentTabMessages: Array<{
+			tabId: number;
+			msg: Record<string, unknown>;
+			opts?: { frameId?: number };
+		}> = [];
+		const runtimeMessages: Array<Record<string, unknown>> = [];
+		const badgeUpdates: Array<{ tabId?: number; text: string }> = [];
+
+		const { localStore } = await import("../../src/core/storage");
+		const { CandidateProfileSchema, ExtensionSettingsSchema } = await import(
+			"../../src/core/schema"
+		);
+		const origGetProfile = localStore.getProfile;
+		const origGetSettings = localStore.getSettings;
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					fullName: "Ada Lovelace",
+					email: "ada@example.com",
+					phone: "555-0100",
+					country: "United States",
+					location: "Austin, TX",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+				activeVariantId: "v1",
+				variants: [
+					{
+						id: "v1",
+						name: "Default",
+						fileName: "ada-resume.pdf",
+						mimeType: "application/pdf",
+						sizeBytes: 1024,
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+						rawText: "Ada Lovelace Software Engineer",
+						blobKey: "blob-v1",
+						skills: ["TypeScript"],
+					},
+				],
+			});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async (details: { tabId?: number; text: string }) => {
+					badgeUpdates.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			scripting: {
+				executeScript: async () => [{ frameId: 0 }],
+			},
+			tabs: {
+				sendMessage: async (
+					tabId: number,
+					msg: Record<string, unknown>,
+					opts?: { frameId?: number },
+				) => {
+					sentTabMessages.push({ tabId, msg, opts });
+					if (msg.type === "SCAN_FRAME" && opts?.frameId === 0) {
+						return {
+							type: "SCAN_RESULT",
+							summary: makeSummary({
+								frameId: 0,
+								url: "https://careers.acme.com/jobs/123",
+								atsPlatform: "custom",
+								company: "Acme Corp",
+								role: "Staff Platform Engineer",
+								jobKey: "acme:123",
+								jobDescription: "Build distributed cloud infrastructure.",
+								fieldCount: 0,
+								requiredCount: 0,
+								hasCaptcha: false,
+								hasLoginWall: false,
+								gateSeverity: "none",
+								gateReasons: [],
+								fields: [],
+							}),
+						};
+					}
+					return { ok: true };
+				},
+			},
+			runtime: {
+				getURL: (p: string) => `chrome-extension://test/${p}`,
+				sendMessage: async (msg: Record<string, unknown>) => {
+					runtimeMessages.push(msg);
+					return { ok: true };
+				},
+			},
+		};
+
+		try {
+			const { handleScanTab, handleBackgroundMessage, handleFillPageCommand, ELECTED_FRAMES_KEY } =
+				await import("../../src/entrypoints/background");
+
+			// 1. Initial scan elects frame 0 with zero fields and top-frame job metadata
+			const initialScan = await handleScanTab({ type: "SCAN_FRAME", tabId: 77 });
+			expect(initialScan.summary.frameId).toBe(0);
+			expect(initialScan.summary.fieldCount).toBe(0);
+			const initialElected = (
+				session.store[ELECTED_FRAMES_KEY] as Record<
+					string,
+					{ frameId: number; fieldCount?: number; electionScore?: number }
+				>
+			)["77"];
+			expect(initialElected?.frameId).toBe(0);
+			expect(initialElected?.fieldCount).toBe(0);
+			expect(initialElected?.electionScore).toBe(1);
+
+			// 2. Late Greenhouse child iframe (frame 42) pushes SCAN_RESULT with generic titles
+			const childField1 = makeSummary({ frameId: 42 }).fields[0];
+			if (!childField1) throw new Error("Expected child field");
+			const childField2 = {
+				...childField1,
+				fieldId: "f-42-2",
+				name: "phone",
+				id: "phone",
+				label: "Phone",
+				normalizedLabel: "phone",
+				kind: "tel" as const,
+				required: true,
+				filled: false,
+			};
+			await new Promise<void>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "SCAN_RESULT",
+						summary: makeSummary({
+							frameId: 0, // content script often reports 0 before ack
+							url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+							atsPlatform: "greenhouse",
+							company: "Greenhouse",
+							role: "Application",
+							jobKey: "",
+							jobDescription: "",
+							fieldCount: 2,
+							requiredCount: 2,
+							fields: [
+								{ ...childField1, frameId: 0 },
+								{ ...childField2, frameId: 0 },
+							],
+						}),
+					},
+					{
+						tab: { id: 77, url: "https://careers.acme.com/jobs/123" } as chrome.tabs.Tab,
+						frameId: 42,
+					},
+					() => resolve(),
+				);
+			});
+
+			const promoted = (
+				session.store[ELECTED_FRAMES_KEY] as Record<
+					string,
+					{
+						frameId: number;
+						company: string;
+						role: string;
+						jobKey: string;
+						jobDescription?: string;
+						fieldCount?: number;
+					}
+				>
+			)["77"];
+			expect(promoted?.frameId).toBe(42);
+			expect(promoted?.company).toBe("Acme Corp");
+			expect(promoted?.role).toBe("Staff Platform Engineer");
+			expect(promoted?.jobKey).toBe("acme:123");
+			expect(promoted?.jobDescription).toBe("Build distributed cloud infrastructure.");
+			expect(promoted?.fieldCount).toBe(2);
+
+			// SYNC_TAB_GATE_STATE synced to promoted child frame 42 and broadcast to Side Panel
+			expect(
+				sentTabMessages.some(
+					(m) => m.tabId === 77 && m.opts?.frameId === 42 && m.msg.type === "SYNC_TAB_GATE_STATE",
+				),
+			).toBe(true);
+			expect(
+				runtimeMessages.some(
+					(m) => m.type === "SYNC_TAB_GATE_STATE" && m.tabId === 77 && m.frameId === 42,
+				),
+			).toBe(true);
+			expect(badgeUpdates.at(-1)).toEqual({ tabId: 77, text: "2" });
+
+			// 3. Lower-scoring child iframe (frame 99, 0 fields custom) must NOT displace frame 42
+			await new Promise<void>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "SCAN_RESULT",
+						summary: makeSummary({
+							frameId: 99,
+							atsPlatform: "custom",
+							fieldCount: 0,
+							requiredCount: 0,
+							fields: [],
+						}),
+					},
+					{
+						tab: { id: 77, url: "https://careers.acme.com/jobs/123" } as chrome.tabs.Tab,
+						frameId: 99,
+					},
+					() => resolve(),
+				);
+			});
+			expect(
+				(session.store[ELECTED_FRAMES_KEY] as Record<string, { frameId: number }>)["77"]?.frameId,
+			).toBe(42);
+
+			// 4. Promoted child iframe sends FILL_COMPLETE with 1 missing required + 1 review item -> badge = "2"
+			badgeUpdates.length = 0;
+			await new Promise<void>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "FILL_COMPLETE",
+						tabId: 77,
+						frameId: 42,
+						filledCount: 1,
+						totalCount: 2,
+						missingFields: [{ ...childField1, frameId: 42, required: true, filled: false }],
+						outcomes: [
+							{
+								fieldId: "f-42-2",
+								label: "Phone",
+								status: "filled",
+								source: "profile",
+								needsReview: true,
+							},
+						],
+						cancelled: false,
+						hasCaptcha: false,
+						hasLoginWall: false,
+						blockedByGate: false,
+						canUndo: true,
+						undoableFieldCount: 1,
+					},
+					{
+						tab: { id: 77, url: "https://careers.acme.com/jobs/123" } as chrome.tabs.Tab,
+						frameId: 42,
+					},
+					() => resolve(),
+				);
+			});
+			expect(badgeUpdates.at(-1)).toEqual({ tabId: 77, text: "2" });
+
+			// 5. fill-page shortcut and frameless FOCUS_FIELD route to promoted child frame 42
+			sentTabMessages.length = 0;
+			const fillCmd = await handleFillPageCommand({
+				id: 77,
+				url: "https://careers.acme.com/jobs/123",
+			} as chrome.tabs.Tab);
+			expect(fillCmd.ok).toBe(true);
+			expect(sentTabMessages.at(-1)).toMatchObject({
+				tabId: 77,
+				opts: { frameId: 42 },
+				msg: { type: "FILL_FRAME", tabId: 77, frameId: 42 },
+			});
+
+			await new Promise<void>((resolve) => {
+				handleBackgroundMessage(
+					{
+						type: "FOCUS_FIELD",
+						tabId: 77,
+						fieldId: "f-42-1",
+						selector: "#email",
+					},
+					{ url: "chrome-extension://test/sidepanel.html" },
+					() => resolve(),
+				);
+			});
+			expect(sentTabMessages.at(-1)).toMatchObject({
+				tabId: 77,
+				opts: { frameId: 42 },
+				msg: { type: "FOCUS_FIELD", tabId: 77, frameId: 42, fieldId: "f-42-1" },
+			});
+		} finally {
+			localStore.getProfile = origGetProfile;
+			localStore.getSettings = origGetSettings;
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
+
+	test("mergePushedScanResult promotes fillable child SCAN_RESULT over empty frame 0 with merged top-frame gate and metadata", () => {
+		const emptyTopFrame = makeSummary({
+			frameId: 0,
+			atsPlatform: "custom",
+			company: "Stripe",
+			role: "Staff Engineer",
+			jobKey: "stripe:789",
+			jobDescription: "Build payments APIs.",
+			fieldCount: 0,
+			requiredCount: 0,
+			hasCaptcha: true,
+			hasLoginWall: false,
+			gateSeverity: "blocking",
+			gateReasons: ["recaptcha"],
+			fields: [],
+		});
+
+		const childPush = makeSummary({
+			frameId: 0,
+			atsPlatform: "greenhouse",
+			company: "Greenhouse",
+			role: "Application",
+			jobKey: "",
+			jobDescription: "",
+			fieldCount: 1,
+			requiredCount: 1,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+		});
+
+		const merged = mergePushedScanResult({
+			currentScan: emptyTopFrame,
+			activeTabId: 10,
+			incoming: childPush,
+			senderTabId: 10,
+			senderFrameId: 42,
+		});
+
+		expect(merged).not.toBeNull();
+		expect(merged?.frameId).toBe(42);
+		expect(merged?.fieldCount).toBe(1);
+		expect(merged?.fields[0]?.frameId).toBe(42);
+		expect(merged?.company).toBe("Stripe");
+		expect(merged?.role).toBe("Staff Engineer");
+		expect(merged?.jobKey).toBe("stripe:789");
+		expect(merged?.jobDescription).toBe("Build payments APIs.");
+		expect(merged?.hasCaptcha).toBe(true);
+		expect(merged?.gateSeverity).toBe("blocking");
+		expect(merged?.gateReasons).toEqual(["recaptcha"]);
+	});
 });

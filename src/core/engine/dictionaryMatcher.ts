@@ -5,7 +5,10 @@ import type {
 	FieldKind,
 	MatchTier,
 } from "../schema";
-import { validateCanonicalKeyForField } from "./adapters/adapterUtils";
+import {
+	isLegalOrConsentCheckboxField,
+	validateCanonicalKeyForField,
+} from "./adapters/adapterUtils";
 import { type AtsAdapter, CANONICAL_ALIASES } from "./adapters/types";
 import { normalizeLabel } from "./domDistiller";
 
@@ -281,8 +284,8 @@ export function matchDictionaryEntryWithIndex(
 		}
 	}
 
-	// Tier 3: Tokenized keyword overlap (disabled for open-ended textarea fields to prevent cross-question false positives)
-	if (field.kind === "textarea") return null;
+	// Tier 3: Tokenized keyword overlap (disabled for open-ended textarea fields and legal/consent checkboxes to prevent cross-question false positives and unintended attestations)
+	if (field.kind === "textarea" || isLegalOrConsentCheckboxField(field)) return null;
 	const fieldTokens = new Set(tokenize(fieldNorm));
 	if (fieldTokens.size === 0) return null;
 

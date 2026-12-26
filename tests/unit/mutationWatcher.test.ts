@@ -284,4 +284,64 @@ describe("mutationWatcher shadowRoot performance & incremental observation", () 
 			counter.restore();
 		}
 	});
+
+	test("produces distinct signatures for two unlabeled wizard steps with identical input counts", () => {
+		// 1. Disambiguation via associated label text and placeholder
+		const win1 = new Window({ url: "https://example.com/apply" });
+		const doc1 = win1.document as unknown as Document;
+		doc1.body.innerHTML = `
+			<div id="wizard">
+				<section id="step-1">
+					<label>First Name <input type="text" /></label>
+					<input type="text" placeholder="Email Address" />
+				</section>
+				<section id="step-2" hidden>
+					<label>Company Name <input type="text" /></label>
+					<input type="text" placeholder="Job Title" />
+				</section>
+			</div>
+		`;
+		const wizard1 = doc1.getElementById("wizard") as Element;
+		const sig1 = computeFormStepSignature(wizard1);
+		expect(sig1.fieldCount).toBe(2);
+		expect(sig1.signature).toContain("label:first name");
+		expect(sig1.signature).toContain("ph:email address");
+
+		(doc1.getElementById("step-1") as HTMLElement).setAttribute("hidden", "");
+		(doc1.getElementById("step-2") as HTMLElement).removeAttribute("hidden");
+		const sig2 = computeFormStepSignature(wizard1);
+		expect(sig2.fieldCount).toBe(2);
+		expect(sig2.signature).toContain("label:company name");
+		expect(sig2.signature).toContain("ph:job title");
+		expect(sig2.signature).not.toBe(sig1.signature);
+
+		// 2. Disambiguation via DOM index within parent form when completely unlabeled with no placeholder
+		const win2 = new Window({ url: "https://example.com/apply" });
+		const doc2 = win2.document as unknown as Document;
+		doc2.body.innerHTML = `
+			<form id="wizard-form">
+				<section id="bare-step-1">
+					<input type="text" />
+					<input type="text" />
+				</section>
+				<section id="bare-step-2" hidden>
+					<input type="text" />
+					<input type="text" />
+				</section>
+			</form>
+		`;
+		const form2 = doc2.getElementById("wizard-form") as Element;
+		const bareSig1 = computeFormStepSignature(form2);
+		expect(bareSig1.fieldCount).toBe(2);
+		expect(bareSig1.signature).toContain("input:text@0");
+		expect(bareSig1.signature).toContain("input:text@1");
+
+		(doc2.getElementById("bare-step-1") as HTMLElement).setAttribute("hidden", "");
+		(doc2.getElementById("bare-step-2") as HTMLElement).removeAttribute("hidden");
+		const bareSig2 = computeFormStepSignature(form2);
+		expect(bareSig2.fieldCount).toBe(2);
+		expect(bareSig2.signature).toContain("input:text@2");
+		expect(bareSig2.signature).toContain("input:text@3");
+		expect(bareSig2.signature).not.toBe(bareSig1.signature);
+	});
 });

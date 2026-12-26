@@ -1808,3 +1808,352 @@ describe("Workday repeater-aware dictionary lookup & fill precedence", () => {
 		expect(result.matchedDictionaryEntryIds).toEqual(["dict-notice"]);
 	});
 });
+
+describe("Conditional rescans, Workday availableStartDate, and bounded step continuation", () => {
+	test("Pass 2+ retries an already-mounted State select populated after Country without stale needs_manual outcomes", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/99" });
+		win.document.write(`
+			<form id="application_form">
+				<label for="state">State *</label>
+				<select id="state" name="state" required>
+					<option value="">Select state...</option>
+				</select>
+				<label for="country">Country *</label>
+				<select id="country" name="country" required>
+					<option value="">Select country...</option>
+					<option value="US">United States of America</option>
+					<option value="CA">Canada</option>
+				</select>
+			</form>
+		`);
+		const doc = win.document as unknown as Document;
+		const countrySelect = doc.getElementById("country") as HTMLSelectElement;
+		const stateSelect = doc.getElementById("state") as HTMLSelectElement;
+
+		countrySelect.addEventListener("change", () => {
+			if (countrySelect.value === "US") {
+				setTimeout(() => {
+					stateSelect.innerHTML = `
+						<option value="">Select state...</option>
+						<option value="FL">Florida</option>
+						<option value="CA">California</option>
+					`;
+				}, 30);
+			}
+		});
+
+		const profile = makeMultiEntryProfile();
+		const result = await fillForm(doc, "https://boards.greenhouse.io/acme/jobs/99", {
+			profile,
+			delayRangeMs: [0, 0],
+			rescanTimeoutMs: 300,
+		});
+
+		expect(countrySelect.value).toBe("US");
+		expect(stateSelect.value).toBe("FL");
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.outcomes.filter((o) => o.status === "needs_manual")).toHaveLength(0);
+		expect(result.outcomes.find((o) => o.selector === "#state")?.status).toBe("filled");
+	});
+
+	test("Pass 2+ fills a follow-up field revealed by a file upload", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/100" });
+		const prevFile = globalThis.File;
+		const prevDataTransfer = globalThis.DataTransfer;
+		Object.assign(globalThis, {
+			File: win.File,
+			DataTransfer: win.DataTransfer,
+		});
+		try {
+			win.document.write(`
+				<form id="application_form">
+					<label for="resume">Resume *</label>
+					<input id="resume" name="resume" type="file" required />
+					<div id="post-upload-container"></div>
+				</form>
+			`);
+			const doc = win.document as unknown as Document;
+			const resumeInput = doc.getElementById("resume") as HTMLInputElement;
+			const container = doc.getElementById("post-upload-container") as HTMLElement;
+
+			resumeInput.addEventListener("change", () => {
+				if ((resumeInput.files?.length ?? 0) > 0) {
+					container.innerHTML = `
+						<label for="linkedin_url">LinkedIn Profile</label>
+						<input id="linkedin_url" name="linkedin" type="url" />
+					`;
+				}
+			});
+
+			const profile = makeMultiEntryProfile();
+			const result = await fillForm(doc, "https://boards.greenhouse.io/acme/jobs/100", {
+				profile,
+				resumeFile: {
+					fileName: "resume.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [btoa("%PDF-1.4 resume")],
+				},
+				delayRangeMs: [0, 0],
+				rescanTimeoutMs: 250,
+			});
+
+			expect(resumeInput.files?.[0]?.name).toBe("resume.pdf");
+			expect((doc.getElementById("linkedin_url") as HTMLInputElement | null)?.value).toBe(
+				"https://linkedin.com/in/cinthya",
+			);
+			expect(result.filledCount).toBe(2);
+		} finally {
+			Object.assign(globalThis, {
+				File: prevFile,
+				DataTransfer: prevDataTransfer,
+			});
+		}
+	});
+
+	test("Pass 2+ settles and fills staggered async fields arriving 30 ms apart", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/101" });
+		win.document.write(`
+			<form id="application_form">
+				<label for="country">Country</label>
+				<select id="country" name="country">
+					<option value="">Select...</option>
+					<option value="US">United States of America</option>
+				</select>
+				<div id="async-container"></div>
+			</form>
+		`);
+		const doc = win.document as unknown as Document;
+		const countrySelect = doc.getElementById("country") as HTMLSelectElement;
+		const container = doc.getElementById("async-container") as HTMLElement;
+
+		countrySelect.addEventListener("change", () => {
+			setTimeout(() => {
+				const div1 = doc.createElement("div");
+				div1.innerHTML = `<label for="city">City</label><input id="city" name="city" type="text" />`;
+				container.appendChild(div1);
+			}, 30);
+			setTimeout(() => {
+				const div2 = doc.createElement("div");
+				div2.innerHTML = `<label for="postal_code">Postal Code</label><input id="postal_code" name="postal_code" type="text" />`;
+				container.appendChild(div2);
+			}, 60);
+			setTimeout(() => {
+				const div3 = doc.createElement("div");
+				div3.innerHTML = `<label for="linkedin">LinkedIn</label><input id="linkedin" name="linkedin" type="url" />`;
+				container.appendChild(div3);
+			}, 90);
+		});
+
+		const profile = makeMultiEntryProfile();
+		const result = await fillForm(doc, "https://boards.greenhouse.io/acme/jobs/101", {
+			profile,
+			delayRangeMs: [0, 0],
+			rescanTimeoutMs: 400,
+		});
+
+		expect((doc.getElementById("city") as HTMLInputElement | null)?.value).toBe("Miami");
+		expect((doc.getElementById("postal_code") as HTMLInputElement | null)?.value).toBe("33101");
+		expect((doc.getElementById("linkedin") as HTMLInputElement | null)?.value).toBe(
+			"https://linkedin.com/in/cinthya",
+		);
+		expect(result.filledCount).toBe(4);
+	});
+
+	test("Pass 2+ expands and fills a conditionally revealed Workday repeater", async () => {
+		const win = new Window({ url: WORKDAY_URL });
+		win.document.write(`
+			<div data-automation-id="workdayApplication">
+				<label for="has_exp">Previously Employed?</label>
+				<select id="has_exp" name="previouslyEmployed" data-automation-id="candidateIsPreviousWorker">
+					<option value="">Select...</option>
+					<option value="yes">Yes</option>
+					<option value="no">No</option>
+				</select>
+				<div id="exp-wrapper" data-automation-id="workExperienceSection" hidden>
+					<div id="exp-rows">
+						<div data-automation-id="workExperience-1">
+							<label for="workExperience-1--jobTitle">Job Title</label>
+							<input id="workExperience-1--jobTitle" name="workExperience-1--jobTitle" data-automation-id="jobTitle" type="text" />
+						</div>
+					</div>
+					<button type="button" id="add-exp" data-automation-id="add-button">Add Another</button>
+				</div>
+			</div>
+		`);
+		const doc = win.document as unknown as Document;
+		const selectEl = doc.getElementById("has_exp") as HTMLSelectElement;
+		const expWrapper = doc.getElementById("exp-wrapper") as HTMLElement;
+		const expRows = doc.getElementById("exp-rows") as HTMLElement;
+		const addBtn = doc.getElementById("add-exp") as HTMLButtonElement;
+
+		selectEl.addEventListener("change", () => {
+			expWrapper.removeAttribute("hidden");
+		});
+		let rowCount = 1;
+		addBtn.addEventListener("click", () => {
+			rowCount += 1;
+			const row = doc.createElement("div");
+			row.setAttribute("data-automation-id", `workExperience-${rowCount}`);
+			row.innerHTML = `
+				<label for="workExperience-${rowCount}--jobTitle">Job Title</label>
+				<input id="workExperience-${rowCount}--jobTitle" name="workExperience-${rowCount}--jobTitle" data-automation-id="jobTitle" type="text" />
+			`;
+			expRows.appendChild(row);
+		});
+
+		const profile = makeMultiEntryProfile();
+		profile.applicationDefaults.previouslyEmployed = false;
+
+		await fillForm(doc, WORKDAY_URL, {
+			profile,
+			delayRangeMs: [0, 0],
+			rescanTimeoutMs: 250,
+			repeaterTimeoutMs: 250,
+		});
+
+		expect((doc.getElementById("workExperience-1--jobTitle") as HTMLInputElement).value).toBe(
+			"Senior Data Analyst",
+		);
+		expect(
+			(doc.getElementById("workExperience-2--jobTitle") as HTMLInputElement | null)?.value,
+		).toBe("Data Analyst");
+	});
+
+	test("workdayAdapter maps native date #availableStartDate inside workExperienceSection to noticePeriod while blocking numeric split-date sub-inputs", () => {
+		const { document } = loadFixture();
+		const availEl = document.getElementById("availableStartDate") as Element;
+		expect(availEl).not.toBeNull();
+
+		// Native type="date" #availableStartDate in workday.html maps to noticePeriod, NOT experienceStartDate
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				{
+					id: "availableStartDate",
+					name: "dateSectionMonth-input",
+					automationId: "dateSectionMonth-input",
+					label: "Earliest Start Date",
+					normalizedLabel: "earliest start date",
+					ariaLabel: "",
+					placeholder: "",
+					kind: "date",
+				},
+				availEl,
+			),
+		).toBe("noticePeriod");
+
+		// Numeric split-date text/number sub-inputs inside workExperienceSection must return null (neither noticePeriod nor experienceStartDate)
+		for (const kind of ["text", "number"] as const) {
+			expect(
+				workdayAdapter.resolveCanonicalKey(
+					{
+						id: "availableStartDate",
+						name: "dateSectionMonth-input",
+						automationId: "dateSectionMonth-input",
+						label: "Earliest Start Date",
+						normalizedLabel: "earliest start date",
+						ariaLabel: "",
+						placeholder: "",
+						kind,
+					},
+					availEl,
+				),
+			).toBeNull();
+		}
+	});
+
+	test("createStepContinuationController allows Back-then-Forward re-fill and expires after idle TTL", () => {
+		let nowMs = 1_000_000;
+		const controller = createStepContinuationController<{ tabId: number; frameId: number }>({
+			idleTtlMs: 5 * 60 * 1000,
+			now: () => nowMs,
+		});
+		const req = { tabId: 42, frameId: 0 };
+
+		// Step 1 fill arms continuation
+		controller.onFillComplete({
+			userInitiated: true,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "step-1|aid:firstName",
+			postSignature: "step-1|aid:firstName",
+		});
+		expect(controller.isActive()).toBe(true);
+
+		// Step 1 -> Step 2
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-2|aid:jobTitle",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toEqual(req);
+		controller.onFillComplete({
+			userInitiated: false,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "step-2|aid:jobTitle",
+			postSignature: "step-2|aid:jobTitle",
+		});
+
+		// Same Step 2 signature is still deduplicated
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-2|aid:jobTitle",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toBeNull();
+
+		// Step 2 -> Back to Step 1
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-1|aid:firstName",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toEqual(req);
+		controller.onFillComplete({
+			userInitiated: false,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "step-1|aid:firstName",
+			postSignature: "step-1|aid:firstName",
+		});
+
+		// Step 1 -> Forward to Step 2 again (revisit permitted!)
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-2|aid:jobTitle",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toEqual(req);
+		controller.onFillComplete({
+			userInitiated: false,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "step-2|aid:jobTitle",
+			postSignature: "step-2|aid:jobTitle",
+		});
+
+		// Advance clock past idle TTL (5 minutes) -> expires automatically
+		nowMs += 5 * 60 * 1000 + 1;
+		expect(controller.isActive()).toBe(false);
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-3|aid:review",
+				fieldCount: 1,
+				isFilling: false,
+				hasCaptcha: false,
+			}),
+		).toBeNull();
+	});
+});
