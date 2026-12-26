@@ -429,7 +429,16 @@ describe("FieldAssistantCard and SidePanelApp AI error recovery", () => {
 		const { createRoot } = await import("react-dom/client");
 
 		const profile = CandidateProfileSchema.parse({
-			personal: { firstName: "Alex", lastName: "Chen", email: "alex@example.com" },
+			personal: {
+				firstName: "Alex",
+				lastName: "Chen",
+				email: "alex@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
 		});
 		const settings = ExtensionSettingsSchema.parse({
 			aiProvider: "ollama",

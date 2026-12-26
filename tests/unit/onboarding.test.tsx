@@ -682,7 +682,7 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		expect(savedProfile.workAuthorization.requiresSponsorship).toBe(false);
 	});
 
-	it("shows Profile Strength checklist, resume CTA, and disables Fill Page in SidePanel when core fields are unset", async () => {
+	it("shows single setup card in SidePanel when profile is empty and routes Upload Resume and manual setup CTAs", async () => {
 		const openedUrls: string[] = [];
 		Object.assign(globalThis, {
 			chrome: {
@@ -716,18 +716,18 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		});
 		await flushMicrotasks();
 
-		expect(container.textContent).toContain("Profile Strength");
 		expect(container.textContent).toContain("Set up autofill in one step");
-		expect(container.textContent).toContain(
-			"Upload a resume or add profile info to enable autofill.",
-		);
+		expect(container.textContent).not.toContain("Profile Strength");
+		expect(container.querySelector('section[aria-label="Autofill Categories"]')).toBeNull();
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Fill Page",
+			),
+		).toBeUndefined();
 
 		// Header Dashboard button has visible label
 		const dashboardBtn = findButtonByText(container, "Dashboard");
 		expect(dashboardBtn.getAttribute("aria-label")).toBe("Open Dashboard");
-
-		const fillButton = findButtonByText(container, "Fill Page");
-		expect(fillButton.disabled).toBe(true);
 
 		// Clicking Upload Resume opens dashboard.html#vault
 		await act(async () => {
@@ -740,12 +740,6 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 			findButtonByText(container, "Enter profile manually").click();
 		});
 		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#profile");
-
-		// Clicking Finish Setup Wizard opens dashboard.html#onboarding
-		await act(async () => {
-			findButtonByText(container, "Finish Setup Wizard").click();
-		});
-		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#onboarding");
 	});
 
 	it("swaps SidePanel from inline setup card to Active Resume Variant selector on storage change", async () => {
@@ -814,7 +808,11 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 
 		expect(isEmptyProfile(currentProfile)).toBe(true);
 		expect(container.textContent).toContain("Set up autofill in one step");
-		expect(findButtonByText(container, "Fill Page").disabled).toBe(true);
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Fill Page",
+			),
+		).toBeUndefined();
 
 		// Simulate uploading a resume + saving core details in Dashboard
 		currentProfile = CandidateProfileSchema.parse({
