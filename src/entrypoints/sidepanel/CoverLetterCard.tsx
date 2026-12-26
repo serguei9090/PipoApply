@@ -278,15 +278,15 @@ export function CoverLetterCard({
 
 	return (
 		<Card padding="sm">
-			<div className="flex items-center justify-between gap-2">
+			<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2">
 				<button
 					type="button"
 					aria-expanded={expanded}
 					onClick={() => setExpanded((prev) => !prev)}
-					className="flex min-w-0 flex-1 items-center gap-1.5 rounded text-left text-xs font-semibold text-ink hover:text-brand cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+					className="flex min-w-fit max-w-full flex-1 items-center gap-1.5 rounded text-left text-xs font-semibold text-ink hover:text-brand cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 				>
 					<Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--color-ai)]" aria-hidden="true" />
-					<span className="truncate">AI Cover Letter</span>
+					<span className="whitespace-nowrap">AI Cover Letter</span>
 					{expanded ? (
 						<ChevronUp className="ml-auto h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
 					) : (
@@ -303,7 +303,7 @@ export function CoverLetterCard({
 							variant="secondary"
 							size="xs"
 							onClick={onOpenAiSettings}
-							className="shrink-0 !border-[var(--color-ai-border)] !bg-[var(--color-ai-soft)] !text-[var(--color-ai)] hover:!bg-[var(--color-ai)] hover:!text-[var(--color-ai-text)]"
+							className="ml-auto shrink-0 !border-[var(--color-ai-border)] !bg-[var(--color-ai-soft)] !text-[var(--color-ai)] hover:!bg-[var(--color-ai)] hover:!text-[var(--color-ai-text)]"
 						>
 							Configure AI
 						</Button>
@@ -320,7 +320,7 @@ export function CoverLetterCard({
 								)
 							}
 							onClick={() => void handleGenerateClick()}
-							className="shrink-0"
+							className="ml-auto shrink-0"
 						>
 							{generating ? "Generating..." : "Generate Cover Letter"}
 						</Button>
@@ -331,7 +331,7 @@ export function CoverLetterCard({
 			{expanded ? (
 				<div className="mt-2.5 space-y-2.5">
 					{/* Tone selector + word count */}
-					<div className="flex items-center justify-between gap-2">
+					<div className="flex flex-wrap items-center justify-between gap-2">
 						<fieldset
 							aria-label="Tone selector"
 							className="inline-flex rounded-[var(--radius-sm)] border border-border bg-subtle p-0.5 m-0"
@@ -384,15 +384,15 @@ export function CoverLetterCard({
 
 					{/* Inline Configure AI notice (only when unconfigured with no runtime error) */}
 					{!aiConfigured && !errorMessage ? (
-						<div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-ai-border)] bg-[var(--color-ai-soft)] px-2.5 py-2">
-							<p className="text-[11px] text-[var(--color-ai)]">
+						<div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-ai-border)] bg-[var(--color-ai-soft)] px-2.5 py-2">
+							<p className="min-w-0 flex-1 text-[11px] text-[var(--color-ai)]">
 								Configure an AI provider key to generate tailored cover letters.
 							</p>
 							<Button
 								variant="secondary"
 								size="xs"
 								onClick={onOpenAiSettings}
-								className="shrink-0 !border-[var(--color-ai-border)] !text-[var(--color-ai)]"
+								className="ml-auto shrink-0 !border-[var(--color-ai-border)] !text-[var(--color-ai)]"
 							>
 								Configure AI
 							</Button>
@@ -462,7 +462,7 @@ export function CoverLetterCard({
 						<>
 							{/* Inline Undo banner after Regenerate replaces an existing draft */}
 							{previousDraft ? (
-								<div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-ai-border)] bg-[var(--color-ai-soft)] px-2.5 py-1.5">
+								<div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--color-ai-border)] bg-[var(--color-ai-soft)] px-2.5 py-1.5">
 									<div className="flex min-w-0 items-center gap-1.5">
 										<Info
 											className="h-3.5 w-3.5 shrink-0 text-[var(--color-ai)]"
@@ -472,7 +472,7 @@ export function CoverLetterCard({
 											Draft replaced.
 										</span>
 									</div>
-									<div className="flex shrink-0 items-center gap-1">
+									<div className="ml-auto flex shrink-0 items-center gap-1">
 										<Button
 											variant="secondary"
 											size="xs"
@@ -552,6 +552,7 @@ export function CoverLetterCard({
 											)
 										}
 										onClick={() => void handleAttachPdfClick()}
+										className="min-w-0 leading-tight"
 									>
 										{attaching ? "Attaching..." : "Attach as PDF"}
 									</Button>
@@ -567,6 +568,7 @@ export function CoverLetterCard({
 											)
 										}
 										onClick={() => void handleFillTextBoxClick()}
+										className="min-w-0 leading-tight"
 									>
 										{fillingText ? "Filling..." : "Fill Text Box"}
 									</Button>
@@ -623,6 +625,7 @@ export function CoverLetterCard({
 												)
 											}
 											onClick={() => void handleCopyClick()}
+											className="min-w-0 leading-tight"
 										>
 											{copied ? "Copied" : "Copy"}
 										</Button>
@@ -632,6 +635,7 @@ export function CoverLetterCard({
 											disabled={!hasDraft}
 											leftIcon={<Download className="h-3.5 w-3.5" />}
 											onClick={handleDownloadPdfClick}
+											className="min-w-0 leading-tight"
 										>
 											Download PDF
 										</Button>
@@ -641,12 +645,12 @@ export function CoverLetterCard({
 
 							{/* Compact secondary actions */}
 							<div
-								className={`flex items-center gap-1.5 border-t border-border/60 pt-2 ${
+								className={`flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2 ${
 									hasDetectedCoverField ? "justify-between" : "justify-end"
 								}`}
 							>
 								{hasDetectedCoverField ? (
-									<div className="flex items-center gap-1.5">
+									<div className="flex flex-wrap items-center gap-1.5">
 										<Button
 											variant="secondary"
 											size="xs"
@@ -685,7 +689,7 @@ export function CoverLetterCard({
 										)
 									}
 									onClick={() => void handleGenerateClick()}
-									className="!border-[var(--color-ai-border)] !bg-[var(--color-ai-soft)] !text-[var(--color-ai)] hover:!bg-[var(--color-ai)] hover:!text-[var(--color-ai-text)]"
+									className="ml-auto !border-[var(--color-ai-border)] !bg-[var(--color-ai-soft)] !text-[var(--color-ai)] hover:!bg-[var(--color-ai)] hover:!text-[var(--color-ai-text)]"
 								>
 									{generating ? "Generating..." : "Regenerate"}
 								</Button>

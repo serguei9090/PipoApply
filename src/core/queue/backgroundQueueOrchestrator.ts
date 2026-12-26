@@ -1,3 +1,4 @@
+import { getAttentionSummary } from "../engine/attention";
 import {
 	type FillCompleteMessage,
 	FillCompleteMessageSchema,
@@ -5,9 +6,11 @@ import {
 	type ScanResultMessage,
 } from "../messaging/protocol";
 import {
+	type GateState,
 	getFillCompleteManualFailureLabels,
 	getFillCompleteReviewLabels,
 	isBlockingGate,
+	mergeGateStates,
 } from "../messaging/scanHelpers";
 import type { QueueItem, QueueState } from "../schema";
 import { STORAGE_KEYS } from "../storage/localStore";
@@ -36,6 +39,12 @@ export interface BackgroundQueueOrchestratorDeps {
 	wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
+export interface HandleScanResultContext {
+	isElectedFrame?: boolean;
+	isTopFrameGateUpdate?: boolean;
+	mergedGate?: GateState;
+}
+
 export interface BackgroundQueueOrchestrator {
 	getState(): Promise<QueueState>;
 	addUrls(inputs: Array<string | QueueUrlInput>): Promise<QueueState>;
@@ -54,7 +63,11 @@ export interface BackgroundQueueOrchestrator {
 	): Promise<QueueState>;
 	handleTabUpdated(tabId: number, changeInfo: { status?: string }): Promise<void>;
 	handleTabRemoved(tabId: number): Promise<void>;
-	handleScanResult(message: ScanResultMessage, senderTabId?: number): Promise<void>;
+	handleScanResult(
+		message: ScanResultMessage,
+		senderTabId?: number,
+		context?: HandleScanResultContext,
+	): Promise<void>;
 	handleFillComplete(message: FillCompleteMessage, senderTabId?: number): Promise<void>;
 	handleAlarm(alarmName: string): Promise<void>;
 }
@@ -415,7 +428,11 @@ export function createBackgroundQueueOrchestrator(
 		return (await findOpeningItem(tabId)) !== undefined;
 	}
 
-	async function handleScanResult(message: ScanResultMessage, senderTabId?: number): Promise<void> {
+	async function handleScanResult(
+		message: ScanResultMessage,
+		senderTabId?: number,
+		context?: HandleScanResultContext,
+	): Promise<void> {
 		const tabId =
 			typeof senderTabId === "number"
 				? senderTabId
@@ -425,17 +442,55 @@ export function createBackgroundQueueOrchestrator(
 		if (tabId === null) {
 			return;
 		}
-		if (!isBlockingGate(message.summary) && message.summary.fieldCount <= 0) {
-			return;
-		}
 		const readiness = activeReadinessByTabId.get(tabId);
-		if (!readiness) {
+		if (readiness) {
+			if (isBlockingGate(message.summary) || message.summary.fieldCount > 0) {
+				readiness.notifyReady({
+					...message,
+					tabId,
+				});
+			}
 			return;
 		}
-		readiness.notifyReady({
-			...message,
-			tabId,
-		});
+
+		const isElectedFrame = context?.isElectedFrame ?? false;
+		const isTopFrameGateUpdate = context?.isTopFrameGateUpdate ?? false;
+		if (!isElectedFrame && !isTopFrameGateUpdate) {
+			return;
+		}
+
+		const effectiveGate = context?.mergedGate ?? message.summary;
+		const hasBlockingGate = isBlockingGate(effectiveGate);
+		if (!isElectedFrame && !hasBlockingGate) {
+			return;
+		}
+
+		const attentionCount = getAttentionSummary(message.summary.fields).attentionCount;
+		const canResolveNeedsCheck =
+			isElectedFrame && message.summary.fieldCount > 0 && attentionCount === 0 && !hasBlockingGate;
+		if (!hasBlockingGate && !canResolveNeedsCheck) {
+			return;
+		}
+
+		const state = await engine.getState();
+		syncOpeningTabIds(state);
+		const item = state.items.find((entry) => entry.tabId === tabId);
+		if (!item) {
+			return;
+		}
+
+		if (hasBlockingGate && item.status === "filled") {
+			const gateReason =
+				effectiveGate.hasLoginWall && !effectiveGate.hasCaptcha
+					? "Sign-in required"
+					: "CAPTCHA detected";
+			await engine.markTabNeedsUserCheck(tabId, gateReason);
+			return;
+		}
+
+		if (canResolveNeedsCheck && item.status === "needs_user_check") {
+			await engine.markTabFilled(tabId);
+		}
 	}
 
 	async function handleFillComplete(
@@ -473,6 +528,7 @@ export function createBackgroundQueueOrchestrator(
 			!item ||
 			(item.status !== "opening" &&
 				item.status !== "filling" &&
+				item.status !== "filled" &&
 				item.status !== "needs_user_check" &&
 				item.status !== "failed")
 		) {
@@ -526,6 +582,7 @@ export function createBackgroundQueueOrchestrator(
 			let scanResult: ScanResultMessage;
 			try {
 				scanResult = await scanTab(tabId);
+				let wokenScanResult: ScanResultMessage | null = null;
 
 				for (const delayMs of scanRetryDelaysMs) {
 					if (readiness.cancelled) {
@@ -535,7 +592,7 @@ export function createBackgroundQueueOrchestrator(
 						break;
 					}
 					if (readiness.wokenResult) {
-						scanResult = readiness.wokenResult;
+						wokenScanResult = readiness.wokenResult;
 						readiness.wokenResult = null;
 						break;
 					}
@@ -545,7 +602,8 @@ export function createBackgroundQueueOrchestrator(
 						return;
 					}
 					if (outcome.kind === "ready") {
-						scanResult = outcome.scanResult;
+						wokenScanResult = outcome.scanResult;
+						readiness.wokenResult = null;
 						break;
 					}
 					if (!(await isTabStillOpening(tabId)) || readiness.cancelled) {
@@ -556,12 +614,40 @@ export function createBackgroundQueueOrchestrator(
 
 				if (
 					!readiness.cancelled &&
+					!wokenScanResult &&
 					!isBlockingGate(scanResult.summary) &&
 					scanResult.summary.fieldCount === 0 &&
 					readiness.wokenResult
 				) {
-					scanResult = readiness.wokenResult;
+					wokenScanResult = readiness.wokenResult;
 					readiness.wokenResult = null;
+				}
+
+				if (wokenScanResult) {
+					if (readiness.cancelled || !(await isTabStillOpening(tabId))) {
+						return;
+					}
+					const rescanResult = await scanTab(tabId);
+					if (readiness.cancelled || !(await isTabStillOpening(tabId))) {
+						return;
+					}
+					if (isBlockingGate(rescanResult.summary) || rescanResult.summary.fieldCount > 0) {
+						scanResult = rescanResult;
+					} else {
+						// Child iframe may be temporarily unreachable during the wake re-scan:
+						// fall back to wokenScanResult while preserving any gate state from rescanResult.
+						const mergedGate = mergeGateStates(wokenScanResult.summary, rescanResult.summary);
+						scanResult = {
+							...wokenScanResult,
+							summary: {
+								...wokenScanResult.summary,
+								hasCaptcha: mergedGate.hasCaptcha,
+								hasLoginWall: mergedGate.hasLoginWall,
+								gateSeverity: mergedGate.gateSeverity,
+								gateReasons: mergedGate.gateReasons,
+							},
+						};
+					}
 				}
 			} catch {
 				if (!readiness.cancelled && (await isTabStillOpening(tabId))) {

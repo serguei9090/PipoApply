@@ -1196,6 +1196,76 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		expect(container.textContent).not.toContain("Redraft");
 		expect(container.textContent).toContain("Ask Pipo");
 	});
+
+	it("updates live when a late child iframe pushes fields while Side Panel is on an empty frame 0, preserving top-frame metadata and merged gate", async () => {
+		const tabUrl = "https://careers.acme.com/jobs/101";
+		activeTab = { id: 101, url: tabUrl };
+		scanByTabId.set(
+			101,
+			FrameScanSummarySchema.parse({
+				frameId: 0,
+				url: tabUrl,
+				atsPlatform: "custom",
+				company: "Acme Corp",
+				role: "Staff Engineer",
+				jobKey: "acme:101",
+				fieldCount: 0,
+				requiredCount: 0,
+				hasFileInput: false,
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["recaptcha"],
+				fields: [],
+			}),
+		);
+
+		await mountSidePanel();
+		expect(container.textContent).toContain("No Fields Found");
+
+		const childField = makeField({
+			fieldId: "f-42-1",
+			frameId: 0,
+			label: "Why do you want to join Acme?",
+			required: true,
+			filled: false,
+		});
+		const childPush = FrameScanSummarySchema.parse({
+			frameId: 0,
+			url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+			atsPlatform: "greenhouse",
+			company: "Greenhouse",
+			role: "Application",
+			jobKey: "",
+			fieldCount: 1,
+			requiredCount: 1,
+			hasFileInput: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+			fields: [childField],
+		});
+
+		await act(async () => {
+			for (const listener of runtimeListeners) {
+				listener(
+					{
+						type: "SCAN_RESULT",
+						tabId: 101,
+						summary: childPush,
+					},
+					{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+				);
+			}
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain("Why do you want to join Acme?");
+		expect(container.textContent).toContain("Acme Corp");
+		expect(container.textContent).toContain("Staff Engineer");
+		expect(container.textContent).toContain("Autofill Paused");
+	});
 });
 
 describe("content.ts FILL_COMPLETE fillRunId and post-fill SCAN_RESULT refresh", () => {

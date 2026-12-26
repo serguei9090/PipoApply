@@ -2,7 +2,9 @@ import { FORM_CONTROL_SELECTOR } from "./domDistiller";
 import {
 	MAX_SHADOW_DOM_DEPTH,
 	collectOpenShadowRoots,
+	findElementByIdInRoot,
 	getOpenShadowRoot,
+	getTreeRoot,
 	getWindow,
 	isElementVisible,
 	querySelectorAllInRoots,
@@ -67,7 +69,74 @@ function extractStepHeader(roots: readonly ParentNode[]): string {
 	return "";
 }
 
-function getControlToken(el: Element): string {
+function extractControlLabelText(el: Element): string {
+	const normalizeTokenText = (raw: string): string =>
+		raw.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 64);
+
+	const labelledBy = el.getAttribute("aria-labelledby")?.trim();
+	if (labelledBy && el.ownerDocument) {
+		const parts = labelledBy
+			.split(/\s+/)
+			.map((refId) => findElementByIdInRoot(el, refId, el.ownerDocument)?.textContent?.trim() ?? "")
+			.filter(Boolean);
+		const joined = normalizeTokenText(parts.join(" "));
+		if (joined) return joined;
+	}
+
+	const wrappingLabel = el.closest("label");
+	if (wrappingLabel) {
+		const text = normalizeTokenText(wrappingLabel.textContent ?? "");
+		if (text) return text;
+	}
+
+	const prevSibling = el.previousElementSibling;
+	if (
+		prevSibling &&
+		prevSibling.tagName.toLowerCase() === "label" &&
+		!prevSibling.getAttribute("for") &&
+		!prevSibling.querySelector(FORM_CONTROL_SELECTOR)
+	) {
+		const text = normalizeTokenText(prevSibling.textContent ?? "");
+		if (text) return text;
+	}
+
+	const parent = el.parentElement;
+	if (parent) {
+		const parentLabel = parent.querySelector("label");
+		if (
+			parentLabel &&
+			!parentLabel.getAttribute("for") &&
+			!parentLabel.querySelector(FORM_CONTROL_SELECTOR) &&
+			parent.querySelectorAll(FORM_CONTROL_SELECTOR).length === 1
+		) {
+			const text = normalizeTokenText(parentLabel.textContent ?? "");
+			if (text) return text;
+		}
+	}
+
+	return "";
+}
+
+function getControlDomIndex(
+	el: Element,
+	containerControlsCache: WeakMap<ParentNode, Element[]>,
+): number {
+	const container: ParentNode | null = el.closest("form") ?? getTreeRoot(el);
+	if (!container || typeof container.querySelectorAll !== "function") {
+		return -1;
+	}
+	let controls = containerControlsCache.get(container);
+	if (!controls) {
+		controls = Array.from(container.querySelectorAll(FORM_CONTROL_SELECTOR));
+		containerControlsCache.set(container, controls);
+	}
+	return controls.indexOf(el);
+}
+
+function getControlToken(
+	el: Element,
+	containerControlsCache: WeakMap<ParentNode, Element[]>,
+): string {
 	const automationId = el.getAttribute("data-automation-id")?.trim();
 	if (automationId) return `aid:${automationId}`;
 	const name = el.getAttribute("name")?.trim();
@@ -76,9 +145,18 @@ function getControlToken(el: Element): string {
 	if (id) return `id:${id}`;
 	const ariaLabel = el.getAttribute("aria-label")?.trim();
 	if (ariaLabel) return `aria:${ariaLabel}`;
+
+	const labelText = extractControlLabelText(el);
+	if (labelText) return `label:${labelText}`;
+
+	const placeholder = el.getAttribute("placeholder")?.replace(/\s+/g, " ").trim().toLowerCase();
+	if (placeholder) return `ph:${placeholder.slice(0, 64)}`;
+
 	const tag = el.tagName.toLowerCase();
 	const type = el.getAttribute("type")?.toLowerCase() ?? "";
-	return type ? `${tag}:${type}` : tag;
+	const base = type ? `${tag}:${type}` : tag;
+	const domIndex = getControlDomIndex(el, containerControlsCache);
+	return domIndex >= 0 ? `${base}@${domIndex}` : base;
 }
 
 function computeFormStepSnapshotWithShadows(root: ParentNode): {
@@ -89,7 +167,8 @@ function computeFormStepSnapshotWithShadows(root: ParentNode): {
 	const roots: ParentNode[] = [root, ...shadowRoots];
 	const stepHeader = extractStepHeader(roots);
 	const controls = querySelectorAllInRoots(roots, FORM_CONTROL_SELECTOR).filter(isVisibleControl);
-	const tokens = controls.map(getControlToken);
+	const containerControlsCache = new WeakMap<ParentNode, Element[]>();
+	const tokens = controls.map((el) => getControlToken(el, containerControlsCache));
 	const signature = `${stepHeader.toLowerCase()}|${tokens.join(",")}`;
 
 	return {
