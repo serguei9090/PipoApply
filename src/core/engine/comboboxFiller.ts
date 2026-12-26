@@ -38,10 +38,28 @@ const OPTION_SELECTOR = '[role="option"], .select__option, .ant-select-item-opti
 const SEARCH_INPUT_SELECTOR =
 	'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="image"])';
 const MAX_COMMIT_SETTLE_MS = 150;
+const COMBOBOX_OBSERVER_OPTIONS: MutationObserverInit = {
+	childList: true,
+	subtree: true,
+	attributes: true,
+	characterData: true,
+};
 const LOADING_OPTION_RE =
 	/^(?:loading|searching|fetching|please\s+wait|type\s+to\s+search)(?:\s*(?:\.{1,3}|\u2026))?$/i;
 const NO_RESULTS_OPTION_RE =
 	/^no\s+(?:options|results|matches)(?:\s+found)?(?:\s*(?:\.{1,3}|\u2026))?$/i;
+
+function observeComboboxDom(observer: MutationObserver, el: HTMLElement): void {
+	const doc = el.ownerDocument;
+	const observeRoot = doc.body ?? doc.documentElement;
+	if (observeRoot) {
+		observer.observe(observeRoot, COMBOBOX_OBSERVER_OPTIONS);
+	}
+	const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : null;
+	if (rootNode && rootNode.nodeType === 11 && "host" in rootNode) {
+		observer.observe(rootNode, COMBOBOX_OBSERVER_OPTIONS);
+	}
+}
 
 function isOptionDisabled(opt: HTMLElement): boolean {
 	if (opt.getAttribute("aria-disabled")?.toLowerCase() === "true") return true;
@@ -251,7 +269,6 @@ function waitForOptions(
 
 	const win = getWindow(el);
 	const ObserverCtor = win.MutationObserver ?? MutationObserver;
-	const doc = el.ownerDocument;
 
 	return new Promise<HTMLElement[]>((resolve) => {
 		if (signal?.aborted) {
@@ -295,21 +312,7 @@ function waitForOptions(
 			}
 		});
 
-		observer.observe(doc.body ?? doc.documentElement, {
-			childList: true,
-			subtree: true,
-			attributes: true,
-			characterData: true,
-		});
-		const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : null;
-		if (rootNode && rootNode.nodeType === 11 && "host" in rootNode) {
-			observer.observe(rootNode, {
-				childList: true,
-				subtree: true,
-				attributes: true,
-				characterData: true,
-			});
-		}
+		observeComboboxDom(observer, el);
 
 		if (unchangedFromPreQuery) {
 			const settleWindowMs = Math.min(40, Math.max(10, Math.floor(timeoutMs / 3)));
@@ -423,7 +426,6 @@ function waitForPortalInputOrOptions(
 
 	const win = getWindow(el);
 	const ObserverCtor = win.MutationObserver ?? MutationObserver;
-	const doc = el.ownerDocument;
 
 	return new Promise((resolve) => {
 		let settled = false;
@@ -457,21 +459,7 @@ function waitForPortalInputOrOptions(
 		};
 
 		const observer = new ObserverCtor(check);
-		observer.observe(doc.body ?? doc.documentElement, {
-			childList: true,
-			subtree: true,
-			attributes: true,
-			characterData: true,
-		});
-		const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : null;
-		if (rootNode && rootNode.nodeType === 11 && "host" in rootNode) {
-			observer.observe(rootNode, {
-				childList: true,
-				subtree: true,
-				attributes: true,
-				characterData: true,
-			});
-		}
+		observeComboboxDom(observer, el);
 
 		const timer = setTimeout(() => {
 			finish({
@@ -758,7 +746,6 @@ function waitForCommitSettlement(params: {
 	const settleMs = Math.max(0, Math.min(timeoutMs, MAX_COMMIT_SETTLE_MS));
 	const win = getWindow(element);
 	const ObserverCtor = win.MutationObserver ?? MutationObserver;
-	const doc = element.ownerDocument;
 
 	return new Promise<CommitSettlementResult>((resolve) => {
 		if (signal?.aborted) {
@@ -818,24 +805,7 @@ function waitForCommitSettlement(params: {
 		const observer = new ObserverCtor(() => {
 			check();
 		});
-		const observeRoot = doc.body ?? doc.documentElement;
-		if (observeRoot) {
-			observer.observe(observeRoot, {
-				childList: true,
-				subtree: true,
-				attributes: true,
-				characterData: true,
-			});
-		}
-		const rootNode = typeof element.getRootNode === "function" ? element.getRootNode() : null;
-		if (rootNode && rootNode.nodeType === 11 && "host" in rootNode) {
-			observer.observe(rootNode, {
-				childList: true,
-				subtree: true,
-				attributes: true,
-				characterData: true,
-			});
-		}
+		observeComboboxDom(observer, element);
 
 		queueMicrotask(() => {
 			check();
@@ -1159,23 +1129,31 @@ export async function fillCombobox(
 		);
 	});
 
-	const clickSettlement = await waitForCommitSettlement({
-		element,
-		inputEl,
-		bestOpt,
-		bestText,
-		targetValue,
-		preClickChips,
-		hasExpandedClosed,
-		inputMutatedDuringSelect,
-		preClickInputValue,
-		timeoutMs,
-		isLocationContext,
-		isMonthContext: effectiveMonthContext,
-		signal,
-	});
-	if (signal?.aborted) {
-		cleanupFailedCombobox();
+	const settleSelection = async (): Promise<CommitSettlementResult | null> => {
+		const settlement = await waitForCommitSettlement({
+			element,
+			inputEl,
+			bestOpt,
+			bestText,
+			targetValue,
+			preClickChips,
+			hasExpandedClosed,
+			inputMutatedDuringSelect,
+			preClickInputValue,
+			timeoutMs,
+			isLocationContext,
+			isMonthContext: effectiveMonthContext,
+			signal,
+		});
+		if (signal?.aborted) {
+			cleanupFailedCombobox();
+			return null;
+		}
+		return settlement;
+	};
+
+	const clickSettlement = await settleSelection();
+	if (!clickSettlement) {
 		return { status: "cancelled", matchedText: null, confidence: 0 };
 	}
 	inputMutatedDuringSelect = clickSettlement.inputMutatedDuringSelect;
@@ -1195,23 +1173,8 @@ export async function fillCombobox(
 			);
 		});
 		inputMutatedDuringSelect = inputMutatedDuringSelect || enterMutated;
-		const enterSettlement = await waitForCommitSettlement({
-			element,
-			inputEl,
-			bestOpt,
-			bestText,
-			targetValue,
-			preClickChips,
-			hasExpandedClosed,
-			inputMutatedDuringSelect,
-			preClickInputValue,
-			timeoutMs,
-			isLocationContext,
-			isMonthContext: effectiveMonthContext,
-			signal,
-		});
-		if (signal?.aborted) {
-			cleanupFailedCombobox();
+		const enterSettlement = await settleSelection();
+		if (!enterSettlement) {
 			return { status: "cancelled", matchedText: null, confidence: 0 };
 		}
 		inputMutatedDuringSelect = enterSettlement.inputMutatedDuringSelect;
