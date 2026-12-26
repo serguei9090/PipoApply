@@ -3,12 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
-const distDir = path.resolve(rootDir, "dist");
+const enableE2eLocalhost = process.env.PIPO_E2E_LOCALHOST === "1";
+const outDirName = enableE2eLocalhost ? "dist-e2e" : "dist";
+const distDir = path.resolve(rootDir, outDirName);
 
-console.log("Starting PipoApply MV3 extension build...");
+console.log(`Starting PipoApply MV3 extension build (${outDirName}/)...`);
 
 try {
-	execSync("bun run build", { cwd: rootDir, stdio: "inherit" });
+	execSync("bun run build", {
+		cwd: rootDir,
+		stdio: "inherit",
+		env: { ...process.env, PIPO_OUT_DIR: outDirName },
+	});
 
 	const requiredArtifacts = [
 		"background.js",
@@ -21,7 +27,7 @@ try {
 	for (const artifact of requiredArtifacts) {
 		const fullPath = path.join(distDir, artifact);
 		if (!fs.existsSync(fullPath)) {
-			throw new Error(`Missing required build artifact: dist/${artifact}`);
+			throw new Error(`Missing required build artifact: ${outDirName}/${artifact}`);
 		}
 	}
 
@@ -34,10 +40,11 @@ try {
 	const jobDiscoveryPatterns = (originRegistry.jobDiscoveryOrigins ?? []).map(
 		(origin) => origin.pattern,
 	);
-	const enableE2eLocalhost = process.env.PIPO_E2E_LOCALHOST === "1";
 	const e2eLocalhostPatterns = enableE2eLocalhost ? ["http://127.0.0.1/*"] : [];
 	if (enableE2eLocalhost) {
-		console.log("PIPO_E2E_LOCALHOST=1 enabled: adding http://127.0.0.1/* for Tier 1 E2E.");
+		console.log(
+			`PIPO_E2E_LOCALHOST=1 enabled: adding http://127.0.0.1/* to ${outDirName}/manifest.json for Tier 1 E2E.`,
+		);
 	}
 	const manifest = {
 		manifest_version: 3,
@@ -105,7 +112,7 @@ try {
 		`${JSON.stringify(manifest, null, 2)}\n`,
 		"utf-8",
 	);
-	console.log("PipoApply MV3 extension compiled cleanly to dist/.");
+	console.log(`PipoApply MV3 extension compiled cleanly to ${outDirName}/.`);
 } catch (error) {
 	console.error("Extension compilation failed:", error.message);
 	process.exit(1);

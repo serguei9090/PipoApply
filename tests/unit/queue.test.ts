@@ -2320,7 +2320,7 @@ describe("event-driven SPA readiness and explicit fill error handling", () => {
 		await tab1Promise;
 
 		expect(waitSignals[0]?.aborted).toBe(true);
-		expect(scanCalls).toEqual([tab1]);
+		expect(scanCalls).toEqual([tab1, tab1]);
 		expect(fillCalls).toHaveLength(1);
 		expect(fillCalls[0]).toMatchObject({ type: "FILL_FRAME", tabId: tab1, frameId: 9 });
 		expect((await orchestrator.getState()).items[0]?.status).toBe("filling");
@@ -2343,6 +2343,200 @@ describe("event-driven SPA readiness and explicit fill error handling", () => {
 		expect(finalState.items[1]?.status).toBe("needs_user_check");
 		expect(finalState.items[1]?.reason).toBe("Sign-in required");
 		expect(fillCalls).toHaveLength(1);
+	});
+
+	it("re-scans on late child iframe wake to enforce top-frame CAPTCHA/login gates and preserve merged metadata", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const scanCalls: number[] = [];
+		const fillCalls: FillFrameMessage[] = [];
+		let tab1ScanCount = 0;
+		let tab2ScanCount = 0;
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelaysMs: [5_000, 5_000],
+			wait: (_ms, signal) =>
+				new Promise<void>((_resolve, reject) => {
+					if (signal) {
+						signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+					}
+				}),
+			scanTab: async (tabId) => {
+				scanCalls.push(tabId);
+				if (tabId === 100) {
+					tab1ScanCount += 1;
+					if (tab1ScanCount === 1) {
+						return makeScanResult({
+							frameId: 0,
+							fieldCount: 0,
+							company: "Acme Corp",
+							role: "Staff Engineer",
+						});
+					}
+					// Authoritative re-scan after wake detects top-frame CAPTCHA merged onto child iframe
+					return makeScanResult({
+						frameId: 42,
+						fieldCount: 5,
+						company: "Acme Corp",
+						role: "Staff Engineer",
+						hasCaptcha: true,
+						gateSeverity: "blocking",
+						gateReasons: ["recaptcha"],
+					});
+				}
+				tab2ScanCount += 1;
+				if (tab2ScanCount === 1) {
+					return makeScanResult({
+						frameId: 0,
+						fieldCount: 0,
+						company: "Beta Labs",
+						role: "Principal Engineer",
+					});
+				}
+				// Authoritative re-scan after wake returns promoted child with top-frame metadata
+				return makeScanResult({
+					frameId: 42,
+					fieldCount: 5,
+					atsPlatform: "greenhouse",
+					company: "Beta Labs",
+					role: "Principal Engineer",
+				});
+			},
+			forwardFillFrame: async (msg) => {
+				fillCalls.push(msg);
+				return { ok: true };
+			},
+		});
+
+		await orchestrator.addUrls([
+			"https://careers.acme.com/jobs/1",
+			"https://careers.beta.com/jobs/2",
+		]);
+
+		// Tab 1: frame 0 initially 0 fields, child iframe pushes fields while top frame gains CAPTCHA
+		const started = await orchestrator.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+		const tab1Promise = orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		await new Promise((r) => setTimeout(r, 10));
+
+		// Raw unmerged child iframe SCAN_RESULT wakes Tab Queue without CAPTCHA
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 42,
+				fieldCount: 5,
+				company: "Greenhouse",
+				role: "Application",
+				hasCaptcha: false,
+				gateSeverity: "none",
+			}),
+			tab1,
+		);
+		await tab1Promise;
+
+		const afterTab1 = await orchestrator.getState();
+		expect(scanCalls).toEqual([tab1, tab1]);
+		expect(afterTab1.items[0]?.status).toBe("needs_user_check");
+		expect(afterTab1.items[0]?.reason).toBe("CAPTCHA detected");
+		expect(fillCalls).toHaveLength(0);
+
+		// Tab 2: clean top frame + late child iframe -> re-scans, records top-frame metadata, fills child frame 42
+		await orchestrator.handleAlarm(QUEUE_ALARM_NAME);
+		const tab2 = (await orchestrator.getState()).items[1]?.tabId ?? -1;
+		const tab2Promise = orchestrator.handleTabUpdated(tab2, { status: "complete" });
+		await new Promise((r) => setTimeout(r, 10));
+
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 42,
+				fieldCount: 5,
+				company: "Greenhouse",
+				role: "Application",
+			}),
+			tab2,
+		);
+		await tab2Promise;
+
+		const afterTab2 = await orchestrator.getState();
+		expect(afterTab2.items[1]?.status).toBe("filling");
+		expect(afterTab2.items[1]?.company).toBe("Beta Labs");
+		expect(afterTab2.items[1]?.role).toBe("Principal Engineer");
+		expect(fillCalls).toHaveLength(1);
+		expect(fillCalls[0]).toMatchObject({ type: "FILL_FRAME", tabId: tab2, frameId: 42 });
+	});
+
+	it("respects cancellation and pause during wake re-scan without dispatching FILL_FRAME", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const fillCalls: FillFrameMessage[] = [];
+		let scanAttempt = 0;
+		let resolveWakeRescan: ((res: ScanResultMessage) => void) | null = null;
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanRetryDelaysMs: [5_000],
+			wait: (_ms, signal) =>
+				new Promise<void>((_resolve, reject) => {
+					if (signal) {
+						signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+					}
+				}),
+			scanTab: async () => {
+				scanAttempt += 1;
+				if (scanAttempt === 1) {
+					return makeScanResult({ frameId: 0, fieldCount: 0 });
+				}
+				return new Promise<ScanResultMessage>((resolve) => {
+					resolveWakeRescan = resolve;
+				});
+			},
+			forwardFillFrame: async (msg) => {
+				fillCalls.push(msg);
+				return { ok: true };
+			},
+		});
+
+		await orchestrator.addUrls(["https://careers.acme.com/jobs/1"]);
+		const started = await orchestrator.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+
+		const tab1Promise = orchestrator.handleTabUpdated(tab1, { status: "complete" });
+		await new Promise((r) => setTimeout(r, 10));
+
+		// Trigger wake so orchestrator enters wake re-scan
+		await orchestrator.handleScanResult(makeScanResult({ frameId: 42, fieldCount: 4 }), tab1);
+		await new Promise((r) => setTimeout(r, 10));
+		expect(resolveWakeRescan).not.toBeNull();
+
+		// Pause the queue while wake re-scan is in flight
+		await orchestrator.pauseQueue();
+
+		// Complete wake re-scan -> must NOT mark filling or dispatch FILL_FRAME
+		(resolveWakeRescan as ((res: ScanResultMessage) => void) | null)?.(
+			makeScanResult({ frameId: 42, fieldCount: 4 }),
+		);
+		await tab1Promise;
+
+		const state = await orchestrator.getState();
+		expect(state.status).toBe("paused");
+		expect(state.items[0]?.status).toBe("opening");
+		expect(fillCalls).toHaveLength(0);
 	});
 
 	it("uses bounded adaptive fallback scans (11.5s < 45s) for slow SPA forms and exits cleanly when no fields ever mount", async () => {

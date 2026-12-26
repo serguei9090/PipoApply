@@ -19,12 +19,12 @@
 		"format": "biome check --write .",
 		"format:check": "biome format .",
 		"test": "bun test tests/unit src",
-		"test:e2e": "PIPO_E2E_LOCALHOST=1 bun run build:extension && bunx playwright test tests/e2e/tier1-fixtures.spec.ts",
+		"test:e2e": "PIPO_E2E_LOCALHOST=1 bun run build:extension && PIPO_E2E_DIST_DIR=dist-e2e bunx playwright test tests/e2e/tier1-fixtures.spec.ts",
 		"test:e2e:live": "bun run build:extension && bunx playwright test tests/e2e/tier2-live.spec.ts",
 		"prepare": "lefthook install"
 	},
 	"dependencies": {
-		"lucide-react": "^1.94.0",
+		"lucide-react": "^1.95.0",
 		"pdfjs-dist": "^5.3.31",
 		"react": "^19.1.0",
 		"react-dom": "^19.1.0",
@@ -34,9 +34,9 @@
 		"@biomejs/biome": "^1.9.4",
 		"@playwright/test": "^1.66.1",
 		"@tailwindcss/vite": "^4.1.10",
-		"@types/bun": "^1.4.5",
+		"@types/bun": "^1.5.0",
 		"@types/chrome": "^0.3.10",
-		"@types/node": "^22.15.32",
+		"@types/node": "^26.6.12",
 		"@types/react": "^19.1.8",
 		"@types/react-dom": "^19.1.6",
 		"@vitejs/plugin-react": "^4.5.2",
@@ -44,7 +44,7 @@
 		"happy-dom": "^21.0.4",
 		"lefthook": "^2.3.3",
 		"tailwindcss": "^4.1.10",
-		"typescript": "^5.8.3",
+		"typescript": "^7.1.2",
 		"vite": "^6.3.5"
 	}
 }

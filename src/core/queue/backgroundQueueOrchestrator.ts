@@ -10,6 +10,7 @@ import {
 	getFillCompleteManualFailureLabels,
 	getFillCompleteReviewLabels,
 	isBlockingGate,
+	mergeGateStates,
 } from "../messaging/scanHelpers";
 import type { QueueItem, QueueState } from "../schema";
 import { STORAGE_KEYS } from "../storage/localStore";
@@ -581,6 +582,7 @@ export function createBackgroundQueueOrchestrator(
 			let scanResult: ScanResultMessage;
 			try {
 				scanResult = await scanTab(tabId);
+				let wokenScanResult: ScanResultMessage | null = null;
 
 				for (const delayMs of scanRetryDelaysMs) {
 					if (readiness.cancelled) {
@@ -590,7 +592,7 @@ export function createBackgroundQueueOrchestrator(
 						break;
 					}
 					if (readiness.wokenResult) {
-						scanResult = readiness.wokenResult;
+						wokenScanResult = readiness.wokenResult;
 						readiness.wokenResult = null;
 						break;
 					}
@@ -600,7 +602,8 @@ export function createBackgroundQueueOrchestrator(
 						return;
 					}
 					if (outcome.kind === "ready") {
-						scanResult = outcome.scanResult;
+						wokenScanResult = outcome.scanResult;
+						readiness.wokenResult = null;
 						break;
 					}
 					if (!(await isTabStillOpening(tabId)) || readiness.cancelled) {
@@ -611,12 +614,40 @@ export function createBackgroundQueueOrchestrator(
 
 				if (
 					!readiness.cancelled &&
+					!wokenScanResult &&
 					!isBlockingGate(scanResult.summary) &&
 					scanResult.summary.fieldCount === 0 &&
 					readiness.wokenResult
 				) {
-					scanResult = readiness.wokenResult;
+					wokenScanResult = readiness.wokenResult;
 					readiness.wokenResult = null;
+				}
+
+				if (wokenScanResult) {
+					if (readiness.cancelled || !(await isTabStillOpening(tabId))) {
+						return;
+					}
+					const rescanResult = await scanTab(tabId);
+					if (readiness.cancelled || !(await isTabStillOpening(tabId))) {
+						return;
+					}
+					if (isBlockingGate(rescanResult.summary) || rescanResult.summary.fieldCount > 0) {
+						scanResult = rescanResult;
+					} else {
+						// Child iframe may be temporarily unreachable during the wake re-scan:
+						// fall back to wokenScanResult while preserving any gate state from rescanResult.
+						const mergedGate = mergeGateStates(wokenScanResult.summary, rescanResult.summary);
+						scanResult = {
+							...wokenScanResult,
+							summary: {
+								...wokenScanResult.summary,
+								hasCaptcha: mergedGate.hasCaptcha,
+								hasLoginWall: mergedGate.hasLoginWall,
+								gateSeverity: mergedGate.gateSeverity,
+								gateReasons: mergedGate.gateReasons,
+							},
+						};
+					}
 				}
 			} catch {
 				if (!readiness.cancelled && (await isTabStillOpening(tabId))) {
