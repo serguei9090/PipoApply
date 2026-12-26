@@ -1259,66 +1259,61 @@ export function initContentScript(): void {
 			const preScan = withSyncedTopFrameGate(distillDom(document, window.location.href, frameId));
 			lastScannedFields = preScan.fields;
 
-			if (!readiness.canFillProfile) {
-				const notice = readiness.profileBlockedReason ?? PROFILE_INCOMPLETE_NOTICE;
+			const abortPreFill = (options: {
+				completionStatus: NonNullable<FillCompleteMessage["completionStatus"]>;
+				blockedByGate: boolean;
+				missingFields?: DetectedField[];
+				statusNotice?: string;
+				error?: string;
+			}): FillCompleteMessage => {
 				completedPostScan = preScan;
 				syncOverlayFromSummary(preScan);
-				overlay.setStatusNotice(notice, 4500);
+				if (options.statusNotice !== undefined) {
+					overlay.setStatusNotice(options.statusNotice, 4500);
+				}
 				stepContinuation.pause();
-				const blockedProfileMsg: FillCompleteMessage = {
+				const msg: FillCompleteMessage = {
 					type: "FILL_COMPLETE",
 					tabId: message.tabId,
 					fillRunId,
 					frameId,
 					filledCount: 0,
 					totalCount: preScan.fieldCount,
-					missingFields: [],
+					missingFields: options.missingFields ?? [],
 					outcomes: [],
 					summary: preScan,
 					truncatedFields: [],
-					completionStatus: "empty",
+					completionStatus: options.completionStatus,
 					cancelled: false,
 					hasCaptcha: preScan.hasCaptcha,
 					hasLoginWall: preScan.hasLoginWall,
-					blockedByGate: false,
+					blockedByGate: options.blockedByGate,
 					canUndo: false,
 					undoableFieldCount: 0,
-					error: notice,
+					...(options.error !== undefined ? { error: options.error } : {}),
 				};
-				void chrome.runtime.sendMessage(blockedProfileMsg).catch(() => {
+				void chrome.runtime.sendMessage(msg).catch(() => {
 					// Ignore when side panel is closed.
 				});
-				return blockedProfileMsg;
+				return msg;
+			};
+
+			if (!readiness.canFillProfile) {
+				const notice = readiness.profileBlockedReason ?? PROFILE_INCOMPLETE_NOTICE;
+				return abortPreFill({
+					completionStatus: "empty",
+					blockedByGate: false,
+					statusNotice: notice,
+					error: notice,
+				});
 			}
 
 			if (!message.ignoreGate && (preScan.hasCaptcha || preScan.hasLoginWall)) {
-				const requiredMissing = preScan.fields.filter(isMissingRequiredField);
-				completedPostScan = preScan;
-				syncOverlayFromSummary(preScan);
-				stepContinuation.pause();
-				const blockedMsg: FillCompleteMessage = {
-					type: "FILL_COMPLETE",
-					tabId: message.tabId,
-					fillRunId,
-					frameId,
-					filledCount: 0,
-					totalCount: preScan.fieldCount,
-					missingFields: requiredMissing,
-					outcomes: [],
-					summary: preScan,
-					truncatedFields: [],
+				return abortPreFill({
 					completionStatus: "blocked_captcha",
-					cancelled: false,
-					hasCaptcha: preScan.hasCaptcha,
-					hasLoginWall: preScan.hasLoginWall,
 					blockedByGate: true,
-					canUndo: false,
-					undoableFieldCount: 0,
-				};
-				void chrome.runtime.sendMessage(blockedMsg).catch(() => {
-					// Ignore when side panel is closed.
+					missingFields: preScan.fields.filter(isMissingRequiredField),
 				});
-				return blockedMsg;
 			}
 
 			const enabledCategories: AutofillCategories = {
@@ -1327,34 +1322,12 @@ export function initContentScript(): void {
 				...(message.enabledCategories ?? syncedCategoryOverrides ?? {}),
 			};
 			if (!Object.values(enabledCategories).some(Boolean)) {
-				completedPostScan = preScan;
-				syncOverlayFromSummary(preScan);
-				overlay.setStatusNotice(ZERO_CATEGORIES_ACTIVE_NOTICE, 4500);
-				stepContinuation.pause();
-				const blockedCategoriesMsg: FillCompleteMessage = {
-					type: "FILL_COMPLETE",
-					tabId: message.tabId,
-					fillRunId,
-					frameId,
-					filledCount: 0,
-					totalCount: preScan.fieldCount,
-					missingFields: [],
-					outcomes: [],
-					summary: preScan,
-					truncatedFields: [],
+				return abortPreFill({
 					completionStatus: "empty",
-					cancelled: false,
-					hasCaptcha: preScan.hasCaptcha,
-					hasLoginWall: preScan.hasLoginWall,
 					blockedByGate: false,
-					canUndo: false,
-					undoableFieldCount: 0,
+					statusNotice: ZERO_CATEGORIES_ACTIVE_NOTICE,
 					error: ZERO_CATEGORIES_ACTIVE_NOTICE,
-				};
-				void chrome.runtime.sendMessage(blockedCategoriesMsg).catch(() => {
-					// Ignore when side panel is closed.
 				});
-				return blockedCategoriesMsg;
 			}
 
 			const fieldKeyById = new Map<string, string>();
