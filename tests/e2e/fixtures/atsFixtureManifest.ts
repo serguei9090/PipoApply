@@ -37,6 +37,13 @@ export type FixtureDomAssertion =
 	| { kind: "text"; selector: string; expected: FixtureExpectedString }
 	| { kind: "count"; selector: string; expected: number };
 
+export interface FixtureDetectedFieldAssertion {
+	selector: string;
+	kind?: string;
+	labelContains?: readonly string[];
+	required?: boolean;
+}
+
 export interface FixtureOutcomeAssertion {
 	selector: string;
 	status: string;
@@ -71,6 +78,8 @@ export interface AtsFixtureManifestEntry {
 	expectedBlockedByGate?: boolean;
 	preFillAssertions?: readonly FixtureDomAssertion[];
 	assertions: readonly FixtureDomAssertion[];
+	expectedDetectedFields?: readonly FixtureDetectedFieldAssertion[];
+	excludedSelectors?: readonly string[];
 	expectedOutcomeStatuses?: readonly FixtureOutcomeAssertion[];
 	expectDropzoneEvents?: boolean;
 }
@@ -239,7 +248,51 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 				selector: "#react-select-veteran-input",
 				expected: "I am not a protected veteran",
 			},
+			// Boston, MA profile must not silently select Miami/Austin/New York
+			{ kind: "value", selector: "#react-select-location-input", expected: "" },
+			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+			{
+				kind: "file",
+				selector: "#cover_letter",
+				expectedFileName: (c) => c.coverLetterFileName,
+			},
+			// Required consent checkbox must never be auto-checked; disabled future consent stays disabled and unchecked
+			{ kind: "unchecked", selector: "#consent_required" },
+			{ kind: "disabled", selector: "#consent_future" },
+			{ kind: "unchecked", selector: "#consent_future" },
 		],
+		expectedDetectedFields: [
+			{
+				selector: "#lang_spanish",
+				kind: "checkbox",
+				labelContains: ["Languages spoken", "Spanish"],
+				required: false,
+			},
+			{
+				selector: "#lang_mandarin",
+				kind: "checkbox",
+				labelContains: ["Languages spoken", "Mandarin"],
+				required: false,
+			},
+			{
+				selector: "#lang_french",
+				kind: "checkbox",
+				labelContains: ["Languages spoken", "French"],
+				required: false,
+			},
+			{
+				selector: "#lang_other",
+				kind: "checkbox",
+				labelContains: ["Languages spoken", "Other"],
+				required: false,
+			},
+			{
+				selector: "#consent_required",
+				kind: "checkbox",
+				required: true,
+			},
+		],
+		excludedSelectors: ["#consent_future"],
 		expectedOutcomeStatuses: [{ selector: "#react-select-location-input", status: "needs_manual" }],
 	},
 	{
@@ -250,7 +303,7 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		minFieldsDetected: 13,
 		minFilledCount: 6,
 		minFillRate: 46,
-		expectedMissingRequired: 4,
+		expectedMissingRequired: 3,
 		expectedMissingFileFields: 0,
 		expectedMetadata: {
 			role: "Data Analyst",
