@@ -39,6 +39,7 @@ export type CanonicalFieldKey =
 	| "experienceEndDate"
 	| "experienceCurrent"
 	| "experienceDescription"
+	| "profileSummary"
 	| "school"
 	| "degree"
 	| "fieldOfStudy"
@@ -167,6 +168,7 @@ export const CANONICAL_FIELD_CONTRACTS: Readonly<
 	experienceEndDate: contract(DATE_FIELD_KINDS),
 	experienceCurrent: contract(BOOLEAN_CHOICE_KINDS),
 	experienceDescription: contract(["textarea", "text"], { allowOpenEnded: true }),
+	profileSummary: contract(["textarea", "text"], { allowOpenEnded: true }),
 	school: contract(SELECTABLE_TEXT_KINDS),
 	degree: contract(SELECTABLE_TEXT_KINDS),
 	fieldOfStudy: contract(SELECTABLE_TEXT_KINDS),
@@ -270,6 +272,7 @@ export const CANONICAL_ALIASES: Record<CanonicalFieldKey, string[]> = {
 		"responsibilities",
 		"work description",
 	],
+	profileSummary: ["summary", "professional summary", "profile summary", "bio", "about you"],
 	school: ["school", "university", "college", "institution"],
 	degree: ["degree", "highest degree", "education level"],
 	fieldOfStudy: ["discipline", "major", "field of study"],

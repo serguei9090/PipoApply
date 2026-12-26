@@ -406,6 +406,24 @@ export function isCoverLetterFileField(
 	return classifyFileField(field) === "cover_letter";
 }
 
+export function isCoverLetterTextField(
+	field: Pick<FieldIdentity, "kind" | "normalizedLabel" | "label" | "name" | "id" | "ariaLabel">,
+): boolean {
+	if (field.kind !== "textarea" && field.kind !== "text") return false;
+	const labelText = `${field.normalizedLabel} ${field.label} ${field.ariaLabel}`.replace(/_/g, " ");
+	if (/\b(resume|cv|curriculum)\b/i.test(labelText)) {
+		return false;
+	}
+	if (/\b(cover[\s-]*letter)\b/i.test(labelText)) {
+		return true;
+	}
+	const attrText = `${field.name} ${field.id}`.replace(/_/g, " ");
+	if (/\b(resume|cv|curriculum)\b/i.test(attrText)) {
+		return false;
+	}
+	return /\b(cover[\s-]*letter)\b/i.test(attrText);
+}
+
 export function resolveMappedCanonicalKey(
 	field: FieldIdentity,
 	fieldMap: Readonly<Record<string, CanonicalFieldKey>>,
