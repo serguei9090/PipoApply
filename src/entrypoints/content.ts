@@ -1531,10 +1531,10 @@ export function initContentScript(): void {
 						outcome.fieldId && outcome.fieldId !== key
 							? fieldMetadataByKey.get(outcome.fieldId)
 							: undefined;
-					if (existingByKey?.needsManual) {
+					if (existingByKey?.needsManual && existingByKey.attentionReason !== "value_mismatch") {
 						fieldMetadataByKey.delete(key);
 					}
-					if (existingById?.needsManual) {
+					if (existingById?.needsManual && existingById.attentionReason !== "value_mismatch") {
 						fieldMetadataByKey.delete(outcome.fieldId);
 					}
 				}
