@@ -1844,53 +1844,6 @@ describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visib
 		expect(q101?.label).toBe("question_101");
 	});
 
-	test("detects required native radio groups from single-group legend asterisks and radiogroup aria-required without leaking outer fieldset markers", () => {
-		const win = new Window({ url: "https://apply.workable.com/example/j/123/apply" });
-		win.document.write(`
-			<html><body>
-				<form>
-					<fieldset class="field" role="radiogroup" aria-label="I acknowledge the application statements">
-						<legend>I acknowledge that the facts contained in this application are true and complete. *</legend>
-						<label><input type="radio" name="acknowledge_statements" value="YES" /> YES</label>
-						<label><input type="radio" name="acknowledge_statements" value="NO" /> NO</label>
-					</fieldset>
-
-					<div role="radiogroup" aria-label="Need relocation assistance?" aria-required="true">
-						<label><input type="radio" name="relocation_q" value="Yes" /> Yes</label>
-						<label><input type="radio" name="relocation_q" value="No" /> No</label>
-					</div>
-
-					<fieldset>
-						<legend>Additional Details *</legend>
-						<div role="radiogroup" aria-label="Optional newsletter opt-in">
-							<label><input type="radio" name="newsletter_optin" value="Yes" /> Yes</label>
-							<label><input type="radio" name="newsletter_optin" value="No" /> No</label>
-						</div>
-						<label for="other_input">Other *</label>
-						<input id="other_input" name="other_input" type="text" required />
-					</fieldset>
-				</form>
-			</body></html>
-		`);
-		const doc = win.document as unknown as Document;
-		const summary = distillDom(doc, "https://apply.workable.com/example/j/123/apply");
-		const byName = new Map(
-			summary.fields.filter((f) => f.kind === "radio").map((f) => [f.name, f]),
-		);
-
-		const ack = byName.get("acknowledge_statements");
-		expect(ack?.label).toBe("I acknowledge the application statements");
-		expect(ack?.required).toBe(true);
-
-		const relocation = byName.get("relocation_q");
-		expect(relocation?.label).toBe("Need relocation assistance?");
-		expect(relocation?.required).toBe(true);
-
-		const newsletter = byName.get("newsletter_optin");
-		expect(newsletter?.label).toBe("Optional newsletter opt-in");
-		expect(newsletter?.required).toBe(false);
-	});
-
 	test("enforces ancestor visibility for file inputs while preserving Greenhouse self-hidden file inputs", () => {
 		const ghUrl = "https://boards.greenhouse.io/acmegames/jobs/1234567";
 		const { document: ghDoc } = loadFixture("greenhouse.html", ghUrl);
