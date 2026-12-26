@@ -274,6 +274,77 @@ async function wireStaticComboboxes(page: import("@playwright/test").Page): Prom
 	});
 }
 
+async function wireWorkdayButtonComboboxes(page: import("@playwright/test").Page): Promise<void> {
+	await page.evaluate(() => {
+		const configs: ReadonlyArray<{
+			id: string;
+			resetToPlaceholder?: boolean;
+			keyboardOnly?: boolean;
+			options: ReadonlyArray<{ value: string; label: string }>;
+		}> = [
+			{
+				id: "addressSection_countryRegion",
+				keyboardOnly: true,
+				options: [
+					{ value: "CA", label: "California" },
+					{ value: "MA", label: "Massachusetts" },
+					{ value: "NY", label: "New York" },
+				],
+			},
+			{
+				id: "countryDropdown",
+				resetToPlaceholder: true,
+				options: [
+					{ value: "CA", label: "Canada" },
+					{ value: "US", label: "United States of America" },
+					{ value: "GB", label: "United Kingdom" },
+				],
+			},
+		];
+
+		for (const cfg of configs) {
+			const btn = document.getElementById(cfg.id);
+			if (!btn) continue;
+			if (cfg.resetToPlaceholder) {
+				btn.textContent = "Select One";
+			}
+			btn.setAttribute("aria-expanded", "false");
+			const lbId = `${cfg.id}-listbox`;
+
+			const openMenu = () => {
+				if (document.getElementById(lbId)) return;
+				btn.setAttribute("aria-expanded", "true");
+				btn.setAttribute("aria-controls", lbId);
+				const lb = document.createElement("div");
+				lb.id = lbId;
+				lb.setAttribute("role", "listbox");
+				for (const item of cfg.options) {
+					const opt = document.createElement("div");
+					opt.setAttribute("role", "option");
+					opt.setAttribute("data-value", item.value);
+					opt.textContent = item.label;
+					opt.addEventListener("click", () => {
+						btn.textContent = item.label;
+						btn.setAttribute("aria-expanded", "false");
+						lb.remove();
+					});
+					lb.appendChild(opt);
+				}
+				document.body.appendChild(lb);
+			};
+
+			if (!cfg.keyboardOnly) {
+				btn.addEventListener("click", openMenu);
+			}
+			btn.addEventListener("keydown", (evt) => {
+				if (evt.composed && (evt.key === "ArrowDown" || evt.key === "Enter" || evt.key === " ")) {
+					openMenu();
+				}
+			});
+		}
+	});
+}
+
 function resolveExpectedString(
 	expected: FixtureExpectedString,
 	ctx: FixtureProfileContext,
@@ -334,6 +405,9 @@ async function runDomAssertions(
 				break;
 			case "count":
 				await expect(page.locator(assertion.selector)).toHaveCount(assertion.expected);
+				break;
+			case "hidden":
+				await expect(page.locator(assertion.selector)).toBeHidden();
 				break;
 		}
 	}
@@ -539,6 +613,10 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						await wireStaticComboboxes(page);
 					}
 
+					if (fixture.wireWorkdayButtonComboboxes) {
+						await wireWorkdayButtonComboboxes(page);
+					}
+
 					if (fixture.preFillAssertions && fixture.preFillAssertions.length > 0) {
 						await runDomAssertions(page, fixture.preFillAssertions, profileCtx);
 					}
@@ -669,6 +747,49 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						expect(dropzoneEvents.every((e) => e.files.includes(profileCtx.resumeFileName))).toBe(
 							true,
 						);
+					}
+
+					if (fixture.expectFrameworkSync) {
+						// Verify ARIA 1.1 composite combobox was deduplicated (inner input not emitted separately)
+						const compositeFields = result.scan.summary.fields.filter(
+							(f) => f.id === "composite-country" || f.id === "composite-country-input",
+						);
+						expect(compositeFields).toHaveLength(1);
+						expect(compositeFields[0]?.kind).toBe("combobox");
+
+						const frameworkState = await page.evaluate(
+							() =>
+								(
+									window as unknown as {
+										__frameworkSync: {
+											reactState: Record<string, unknown>;
+											vueState: Record<string, unknown>;
+											shadowComposedEvents: string[];
+											compositeState: Record<string, unknown>;
+											portalState: Record<string, unknown>;
+										};
+									}
+								).__frameworkSync,
+						);
+						expect(frameworkState.reactState).toEqual({
+							firstName: profileCtx.firstName,
+							lastName: profileCtx.lastName,
+							workAuth: "Yes",
+							authorizedCheckbox: true,
+							requiresSponsorship: "No",
+						});
+						expect(frameworkState.vueState).toEqual({
+							email: profileCtx.email,
+							linkedin: profileCtx.linkedinUrl,
+						});
+						expect(frameworkState.shadowComposedEvents).toContain("input");
+						expect(frameworkState.shadowComposedEvents).toContain("change");
+						expect(frameworkState.shadowComposedEvents).toContain("focusin");
+						expect(frameworkState.shadowComposedEvents).toContain("focusout");
+						expect(frameworkState.compositeState).toEqual({
+							country: "United States of America",
+						});
+						expect(frameworkState.portalState).toEqual({ state: "Massachusetts" });
 					}
 
 					await captureE2eEvidence(page, fixture.suite, {

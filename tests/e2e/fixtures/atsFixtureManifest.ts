@@ -35,7 +35,8 @@ export type FixtureDomAssertion =
 	| { kind: "file"; selector: string; expectedFileName: FixtureExpectedString }
 	| { kind: "fileEmpty"; selector: string }
 	| { kind: "text"; selector: string; expected: FixtureExpectedString }
-	| { kind: "count"; selector: string; expected: number };
+	| { kind: "count"; selector: string; expected: number }
+	| { kind: "hidden"; selector: string };
 
 export interface FixtureDetectedFieldAssertion {
 	selector: string;
@@ -63,6 +64,7 @@ export interface AtsFixtureManifestEntry {
 	expectedPlatform: AtsPlatform;
 	expectedGateStatus: FixtureGateStatus;
 	wireComboboxes?: boolean;
+	wireWorkdayButtonComboboxes?: boolean;
 	eeoOverrides?: FixtureEeoOverrides;
 	minFieldsDetected: number;
 	minFilledCount: number;
@@ -82,6 +84,7 @@ export interface AtsFixtureManifestEntry {
 	excludedSelectors?: readonly string[];
 	expectedOutcomeStatuses?: readonly FixtureOutcomeAssertion[];
 	expectDropzoneEvents?: boolean;
+	expectFrameworkSync?: boolean;
 }
 
 export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
@@ -174,9 +177,10 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		fileName: "workday.html",
 		expectedPlatform: "workday",
 		expectedGateStatus: "ready",
+		wireWorkdayButtonComboboxes: true,
 		minFieldsDetected: 8,
-		minFilledCount: 6,
-		minFillRate: 75,
+		minFilledCount: 8,
+		minFillRate: 100,
 		expectedMissingRequired: 0,
 		assertions: [
 			{ kind: "value", selector: "#legalNameSection_firstName", expected: (c) => c.firstName },
@@ -184,7 +188,9 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			{ kind: "value", selector: "#email", expected: (c) => c.email },
 			{ kind: "value", selector: "#phone-number", expected: (c) => c.phone },
 			{ kind: "value", selector: "#addressSection_city", expected: (c) => c.city },
+			{ kind: "text", selector: "#addressSection_countryRegion", expected: "Massachusetts" },
 			{ kind: "value", selector: "#addressSection_postalCode", expected: (c) => c.postalCode },
+			{ kind: "text", selector: "#countryDropdown", expected: "United States of America" },
 		],
 	},
 	{
@@ -562,6 +568,46 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			},
 			{ kind: "fileEmpty", selector: "#disabled_fieldset_resume" },
 			{ kind: "fileEmpty", selector: "#inactive_step_resume" },
+		],
+	},
+	{
+		suite: "tier1-framework-sync-fixture",
+		fileName: "framework-sync.html",
+		expectedPlatform: "custom",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 11,
+		minFilledCount: 11,
+		minFillRate: 100,
+		expectedMissingRequired: 0,
+		expectFrameworkSync: true,
+		assertions: [
+			{ kind: "value", selector: "#react-first-name", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#react-last-name", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#react-work-auth", expected: "Yes" },
+			{ kind: "checked", selector: "#react-authorized-cb" },
+			{ kind: "checked", selector: 'input[name="react_sponsorship"][value="No"]' },
+			{ kind: "hidden", selector: "#react-first-name-err" },
+			{ kind: "hidden", selector: "#react-last-name-err" },
+			{ kind: "hidden", selector: "#react-work-auth-err" },
+			{ kind: "value", selector: "#vue-email", expected: (c) => c.email },
+			{ kind: "value", selector: "#vue-linkedin", expected: (c) => c.linkedinUrl },
+			{ kind: "hidden", selector: "#vue-email-err" },
+			{
+				kind: "value",
+				selector: "#shadow-contact-host >> #shadow-phone",
+				expected: (c) => c.phone,
+			},
+			{
+				kind: "value",
+				selector: "#shadow-contact-host >> #shadow-city",
+				expected: (c) => c.city,
+			},
+			{
+				kind: "value",
+				selector: "#composite-country-input",
+				expected: "United States of America",
+			},
+			{ kind: "text", selector: "#portal-state-btn", expected: "Massachusetts" },
 		],
 	},
 ];
