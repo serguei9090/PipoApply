@@ -1488,6 +1488,149 @@ describe("canonical field classification contract regression suite", () => {
 				makeField({ label: "Are you legally authorized to work for us?", kind: "select" }),
 			),
 		).toBe(false);
+
+		// Generic, Workday, and Rippling reject explicit UK/Canada (and dual UK/US) sponsorship prompts
+		const nonUsSponsorshipCases: Array<{
+			name: string;
+			adapter: typeof genericAdapter;
+			field: Partial<FieldIdentity>;
+		}> = [
+			{
+				name: "generic UK sponsorship",
+				adapter: genericAdapter,
+				field: {
+					label: "Will you require visa sponsorship to work in the United Kingdom?",
+					normalizedLabel: "will you require visa sponsorship to work in the united kingdom",
+					kind: "select",
+				},
+			},
+			{
+				name: "generic Canada sponsorship",
+				adapter: genericAdapter,
+				field: {
+					label: "Do you require sponsorship to work in Canada?",
+					normalizedLabel: "do you require sponsorship to work in canada",
+					kind: "select",
+				},
+			},
+			{
+				name: "generic dual UK or US sponsorship",
+				adapter: genericAdapter,
+				field: {
+					label: "Will you require sponsorship in the UK or US?",
+					normalizedLabel: "will you require sponsorship in the uk or us",
+					kind: "select",
+				},
+			},
+			{
+				name: "workday sponsorship UK label",
+				adapter: workdayAdapter,
+				field: {
+					automationId: "sponsorship",
+					label: "Will you require visa sponsorship to work in the UK?",
+					normalizedLabel: "will you require visa sponsorship to work in the uk",
+					kind: "select",
+				},
+			},
+			{
+				name: "workday visasponsorship Canada label",
+				adapter: workdayAdapter,
+				field: {
+					automationId: "visaSponsorship",
+					label: "Will you require visa sponsorship to work in Canada?",
+					normalizedLabel: "will you require visa sponsorship to work in canada",
+					kind: "select",
+				},
+			},
+			{
+				name: "rippling requires_sponsorship UK label",
+				adapter: ripplingAdapter,
+				field: {
+					name: "requires_sponsorship",
+					label: "Do you require sponsorship in the United Kingdom?",
+					normalizedLabel: "do you require sponsorship in the united kingdom",
+					kind: "select",
+				},
+			},
+			{
+				name: "rippling sponsorship Canada label",
+				adapter: ripplingAdapter,
+				field: {
+					name: "sponsorship",
+					label: "Will you require sponsorship for employment in Canada?",
+					normalizedLabel: "will you require sponsorship for employment in canada",
+					kind: "select",
+				},
+			},
+		];
+
+		for (const testCase of nonUsSponsorshipCases) {
+			expect(
+				testCase.adapter.resolveCanonicalKey(makeField(testCase.field)),
+				testCase.name,
+			).toBeNull();
+		}
+
+		// Generic, Workday, and Rippling still resolve explicit US and unspecified sponsorship prompts
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Will you now or in the future require sponsorship for employment visa status?",
+					normalizedLabel:
+						"will you now or in the future require sponsorship for employment visa status",
+					kind: "select",
+				}),
+			),
+		).toBe("requiresSponsorship");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Will you require visa sponsorship to work in the United States?",
+					normalizedLabel: "will you require visa sponsorship to work in the united states",
+					kind: "select",
+				}),
+			),
+		).toBe("requiresSponsorship");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "sponsorship",
+					label: "Will you require visa sponsorship?",
+					normalizedLabel: "will you require visa sponsorship",
+					kind: "select",
+				}),
+			),
+		).toBe("requiresSponsorship");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "visaSponsorship",
+					label: "Will you require US visa sponsorship?",
+					normalizedLabel: "will you require us visa sponsorship",
+					kind: "select",
+				}),
+			),
+		).toBe("requiresSponsorship");
+		expect(
+			ripplingAdapter.resolveCanonicalKey(
+				makeField({
+					name: "requires_sponsorship",
+					label: "Will you require sponsorship?",
+					normalizedLabel: "will you require sponsorship",
+					kind: "select",
+				}),
+			),
+		).toBe("requiresSponsorship");
+		expect(
+			ripplingAdapter.resolveCanonicalKey(
+				makeField({
+					name: "sponsorship",
+					label: "Will you require sponsorship to work in the U.S.?",
+					normalizedLabel: "will you require sponsorship to work in the us",
+					kind: "select",
+				}),
+			),
+		).toBe("requiresSponsorship");
 	});
 
 	test("maps phone-prefixed country combobox, snake_case location text, and negative-clause combined work-auth prompts accurately", () => {
