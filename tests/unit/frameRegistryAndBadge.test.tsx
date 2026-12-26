@@ -477,6 +477,40 @@ describe("badgeCoordinator arbitration", () => {
 			).toHaveLength(0);
 		}
 	});
+
+	it("resets cached state and re-hydrates when the session storage reference changes", async () => {
+		const sessionA = createMockSessionStorage();
+		let activeSession: typeof sessionA.api | undefined = sessionA.api;
+		const badgeTextCalls: Array<{ tabId?: number; text: string }> = [];
+
+		const coordinator = createBadgeCoordinator(
+			() => ({
+				setBadgeText: async (details) => {
+					badgeTextCalls.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			}),
+			{
+				getSessionStorage: () => activeSession,
+				getQueueNeedsCheckCount: async () => 0,
+			},
+		);
+
+		await coordinator.setQueueNeedsCheckCount(1);
+		expect(coordinator.getState().queueNeedsCheckCount).toBe(1);
+
+		// Switching session storage reference to undefined (e.g. isolated test chrome mock) must reset stale Q1 state
+		activeSession = undefined;
+		badgeTextCalls.length = 0;
+		await coordinator.setTabAttentionCount(77, 3);
+		await coordinator.setTabAttentionCount(77, 0);
+		expect(badgeTextCalls).toEqual([
+			{ tabId: 77, text: "3" },
+			{ tabId: 77, text: "" },
+		]);
+		expect(coordinator.getState().queueNeedsCheckCount).toBe(0);
+	});
 });
 
 describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE guard, and dead-frame recovery", () => {
