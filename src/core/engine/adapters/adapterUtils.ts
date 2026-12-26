@@ -94,7 +94,9 @@ export function validateCanonicalKeyForField(
 		return null;
 	}
 	if (
-		(key === "authorizedInUS" || key === "authorizedWithoutSponsorship") &&
+		(key === "authorizedInUS" ||
+			key === "authorizedWithoutSponsorship" ||
+			key === "requiresSponsorship") &&
 		hasExplicitNonUsCountryMention(identityText)
 	) {
 		return null;

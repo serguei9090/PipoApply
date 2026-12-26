@@ -678,6 +678,9 @@ export function resolveProfileValue(
 			return null;
 		}
 		case "requiresSponsorship":
+			if (isNonUsCountry(p.country) && (!field || !fieldExplicitlyMentionsUS(field))) {
+				return null;
+			}
 			return resolveNullableBoolean(w.requiresSponsorship);
 		case "visaStatus":
 			return resolveNonEmptyString(w.visaStatus);
