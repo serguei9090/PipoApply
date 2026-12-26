@@ -20,7 +20,12 @@ import {
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
 } from "../../src/core/queue";
-import { ExtensionSettingsSchema, type QueueState, QueueStateSchema } from "../../src/core/schema";
+import {
+	DetectedFieldSchema,
+	ExtensionSettingsSchema,
+	type QueueState,
+	QueueStateSchema,
+} from "../../src/core/schema";
 import {
 	STORAGE_KEYS,
 	type StorageBackend,
@@ -3301,5 +3306,320 @@ describe("TabQueueView plain copy, error sanitization, scoped busy states, and u
 		} finally {
 			(globalThis as { chrome?: unknown }).chrome = prevChrome;
 		}
+	});
+});
+
+describe("bidirectional queue status reconciliation", () => {
+	it("allows filled <-> needs_user_check transitions without scheduling next pending item and keeps submitted/skipped terminal", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const badgeCounts: number[] = [];
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			onBadgeCountChange: (count) => {
+				badgeCounts.push(count);
+			},
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/101",
+			"https://boards.greenhouse.io/acme/jobs/102",
+			"https://boards.greenhouse.io/acme/jobs/103",
+		]);
+
+		const started = await engine.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+		await engine.markTabFilled(tab1);
+		const alarmsAfterInitialFill = mock.alarmsCreated.length;
+		expect(alarmsAfterInitialFill).toBe(1);
+
+		// Post-fill transition: filled -> needs_user_check must NOT schedule next pending item
+		const backToNeedsCheck = await engine.markTabNeedsUserCheck(
+			tab1,
+			"Missing required fields (1): Work Authorization",
+		);
+		expect(backToNeedsCheck.items[0]?.status).toBe("needs_user_check");
+		expect(backToNeedsCheck.items[0]?.reason).toBe(
+			"Missing required fields (1): Work Authorization",
+		);
+		expect(mock.alarmsCreated.length).toBe(alarmsAfterInitialFill);
+		expect(badgeCounts.at(-1)).toBe(1);
+
+		// Post-fill transition: needs_user_check -> filled clears reason, decrements badge, no new alarm
+		const resolved = await engine.markTabFilled(tab1);
+		expect(resolved.items[0]?.status).toBe("filled");
+		expect(resolved.items[0]?.reason).toBe("");
+		expect(mock.alarmsCreated.length).toBe(alarmsAfterInitialFill);
+		expect(badgeCounts.at(-1)).toBe(0);
+
+		// Terminal states submitted & skipped cannot be transitioned back
+		const submitted = await engine.markItemSubmitted(tab1);
+		expect(submitted.items[0]?.status).toBe("submitted");
+		const afterSubmittedAttempt = await engine.markTabNeedsUserCheck(tab1, "Should be ignored");
+		expect(afterSubmittedAttempt.items[0]?.status).toBe("submitted");
+		expect(afterSubmittedAttempt.items[0]?.reason).toBe("");
+
+		const item2Id = submitted.items[1]?.id ?? "";
+		const skipped = await engine.skipItem(item2Id);
+		expect(skipped.items[1]?.status).toBe("skipped");
+		const afterSkippedAttempt = await engine.markTabFilled(item2Id);
+		expect(afterSkippedAttempt.items[1]?.status).toBe("skipped");
+		const afterSkippedNeedsCheck = await engine.markTabNeedsUserCheck(item2Id, "Ignored");
+		expect(afterSkippedNeedsCheck.items[1]?.status).toBe("skipped");
+	});
+
+	it("reconciles needs_user_check back to filled on clean elected-frame SCAN_RESULT while ignoring non-elected, empty, or gated scans", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const badgeCounts: number[] = [];
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			onBadgeCountChange: (count) => {
+				badgeCounts.push(count);
+			},
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({ ...makeScanResult({ fieldCount: 2 }), tabId }),
+			forwardFillFrame: async () => ({ ok: true }),
+			scanRetryDelaysMs: [],
+		});
+
+		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/100"]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+		await engine.markTabNeedsUserCheck(tabId, "Missing required fields (1): Email");
+		expect(badgeCounts.at(-1)).toBe(1);
+
+		const cleanFilledField = DetectedFieldSchema.parse({
+			fieldId: "f-1",
+			frameId: 42,
+			label: "Email",
+			name: "email",
+			id: "email",
+			kind: "email",
+			required: true,
+			filled: true,
+			selector: "#email",
+			fillSource: "profile",
+			matchTier: "exact",
+			matchConfidence: 1,
+			needsReview: false,
+			reviewStatus: "confirmed",
+		});
+
+		// 1. Non-elected auxiliary iframe clean scan -> stays needs_user_check
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 99, fieldCount: 1, fields: [cleanFilledField] }),
+			tabId,
+			{ isElectedFrame: false },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+
+		// 2. Elected frame with fieldCount === 0 -> stays needs_user_check
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 42, fieldCount: 0, fields: [] }),
+			tabId,
+			{ isElectedFrame: true },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+
+		// 3. Elected frame with clean fields while merged top-frame CAPTCHA is active -> stays needs_user_check
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 42, fieldCount: 1, fields: [cleanFilledField] }),
+			tabId,
+			{
+				isElectedFrame: true,
+				mergedGate: {
+					hasCaptcha: true,
+					hasLoginWall: false,
+					gateSeverity: "blocking",
+					gateReasons: ["reCAPTCHA"],
+				},
+			},
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+
+		// 4. Elected frame with remaining uncertain field -> stays needs_user_check
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 42,
+				fieldCount: 1,
+				fields: [
+					{
+						...cleanFilledField,
+						needsReview: true,
+						reviewStatus: "pending",
+					},
+				],
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+
+		// 5. Elected frame with fieldCount > 0, attentionCount === 0, no blocking gate -> transitions to filled
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 42, fieldCount: 1, fields: [cleanFilledField] }),
+			tabId,
+			{
+				isElectedFrame: true,
+				mergedGate: {
+					hasCaptcha: false,
+					hasLoginWall: false,
+					gateSeverity: "none",
+					gateReasons: [],
+				},
+			},
+		);
+		const afterClean = await orchestrator.getState();
+		expect(afterClean.items[0]?.status).toBe("filled");
+		expect(afterClean.items[0]?.reason).toBe("");
+		expect(badgeCounts.at(-1)).toBe(0);
+
+		// 6. Top-frame gate update reporting login wall on filled item -> transitions back to needs_user_check
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 0, fieldCount: 0, hasLoginWall: true, gateSeverity: "blocking" }),
+			tabId,
+			{
+				isElectedFrame: false,
+				isTopFrameGateUpdate: true,
+				mergedGate: {
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["Sign in"],
+				},
+			},
+		);
+		const afterGate = await orchestrator.getState();
+		expect(afterGate.items[0]?.status).toBe("needs_user_check");
+		expect(afterGate.items[0]?.reason).toBe("Sign-in required");
+		expect(badgeCounts.at(-1)).toBe(1);
+	});
+
+	it("transitions a filled tab back to needs_user_check on Step 2+ FILL_COMPLETE issues without advancing queue", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const badgeCounts: number[] = [];
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			onBadgeCountChange: (count) => {
+				badgeCounts.push(count);
+			},
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({ ...makeScanResult({ fieldCount: 2 }), tabId }),
+			forwardFillFrame: async () => ({ ok: true }),
+			scanRetryDelaysMs: [],
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/200",
+			"https://boards.greenhouse.io/acme/jobs/201",
+		]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+
+		// Step 1 fills cleanly
+		await orchestrator.handleFillComplete(
+			makeFillComplete({ tabId, fillRunId: "step-1", filledCount: 3, totalCount: 3 }),
+			tabId,
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+		const cooldownAlarmsAfterStep1 = mock.alarmsCreated.filter(
+			(alarm) => alarm.name === QUEUE_ALARM_NAME,
+		).length;
+		expect(cooldownAlarmsAfterStep1).toBe(1);
+
+		// Step 2 reports missing required field + uncertain value
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				fillRunId: "step-2",
+				filledCount: 2,
+				totalCount: 3,
+				missingFields: [
+					DetectedFieldSchema.parse({
+						fieldId: "step2-visa",
+						frameId: 0,
+						label: "Work Authorization",
+						name: "visa",
+						id: "visa",
+						kind: "select",
+						required: true,
+						filled: false,
+						selector: "#visa",
+					}),
+				],
+				outcomes: [
+					{
+						fieldId: "step2-salary",
+						label: "Desired Salary",
+						selector: "#salary",
+						status: "filled",
+						source: "dictionary",
+						needsReview: true,
+					},
+				],
+			}),
+			tabId,
+		);
+
+		const afterStep2 = await orchestrator.getState();
+		expect(afterStep2.items[0]?.status).toBe("needs_user_check");
+		expect(afterStep2.items[0]?.reason).toContain(
+			"Missing required fields (1): Work Authorization",
+		);
+		expect(afterStep2.items[0]?.reason).toContain("Needs review (1): Desired Salary");
+		expect(badgeCounts.at(-1)).toBe(1);
+		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
+			cooldownAlarmsAfterStep1,
+		);
+
+		// Step 2 re-fill succeeds cleanly -> back to filled
+		await orchestrator.handleFillComplete(
+			makeFillComplete({ tabId, fillRunId: "step-2-retry", filledCount: 3, totalCount: 3 }),
+			tabId,
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+		expect(badgeCounts.at(-1)).toBe(0);
+
+		// Step 3 hits CAPTCHA -> back to needs_user_check
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				fillRunId: "step-3-captcha",
+				filledCount: 0,
+				totalCount: 0,
+				blockedByGate: true,
+				hasCaptcha: true,
+			}),
+			tabId,
+		);
+		const afterStep3 = await orchestrator.getState();
+		expect(afterStep3.items[0]?.status).toBe("needs_user_check");
+		expect(afterStep3.items[0]?.reason).toBe("CAPTCHA detected");
+		expect(badgeCounts.at(-1)).toBe(1);
+		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
+			cooldownAlarmsAfterStep1,
+		);
 	});
 });
