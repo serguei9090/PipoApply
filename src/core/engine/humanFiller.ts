@@ -11,11 +11,14 @@ import {
 	type FillSource,
 	type FrameScanSummary,
 	type MatchTier,
+	type PersonalInfo,
+	type ResumeVariant,
 } from "../schema";
 import {
 	classifyFileField,
 	collectFileAncestorTokens,
 	fieldExplicitlyMentionsUS,
+	isCoverLetterTextField,
 	isFileAcceptCompatible,
 	resolveGenericDateSegment,
 	validateCanonicalKeyForField,
@@ -106,6 +109,7 @@ export interface FillFormOptions {
 	dictionary?: readonly DictionaryEntry[];
 	resumeFile?: ResumeFilePayload | null;
 	coverLetterFile?: ResumeFilePayload | null;
+	coverLetterText?: string | null;
 	overwriteExisting?: boolean;
 	replaceDocuments?: boolean;
 	ignoreGate?: boolean;
@@ -503,6 +507,20 @@ function resolveNonEmptyString(value: string): string | null {
 	return trimmed.length > 0 ? trimmed : null;
 }
 
+function resolveActiveVariant(profile: CandidateProfile): ResumeVariant | null {
+	if (profile.activeVariantId) {
+		const matched = profile.variants.find((variant) => variant.id === profile.activeVariantId);
+		if (matched) return matched;
+	}
+	return profile.variants[0] ?? null;
+}
+
+function resolveStructuredLocation(p: PersonalInfo): string | null {
+	const structured = [p.city.trim(), p.state.trim(), p.country.trim()].filter(Boolean).join(", ");
+	if (p.city.trim() || p.state.trim()) return structured;
+	return resolveNonEmptyString(p.location) || structured || null;
+}
+
 function resolveProfileSkills(profile: CandidateProfile): string[] {
 	const dedupe = (items: readonly string[]): string[] => {
 		const seen = new Set<string>();
@@ -572,6 +590,7 @@ const CANONICAL_FIELD_CATEGORY: Readonly<Record<CanonicalFieldKey, AutofillCateg
 	experienceEndDate: "experienceEducation",
 	experienceCurrent: "experienceEducation",
 	experienceDescription: "experienceEducation",
+	profileSummary: "experienceEducation",
 	school: "experienceEducation",
 	degree: "experienceEducation",
 	fieldOfStudy: "experienceEducation",
@@ -650,16 +669,12 @@ export function resolveProfileValue(
 		case "pronouns":
 			return resolveNonEmptyString(p.pronouns);
 		case "streetAddress":
-			return resolveNonEmptyString(p.streetAddress);
+			return resolveNonEmptyString(p.streetAddress) || resolveStructuredLocation(p);
 		case "location": {
 			if (isRepeaterEntry) {
 				return exp ? resolveNonEmptyString(exp.location) : null;
 			}
-			const structured = [p.city.trim(), p.state.trim(), p.country.trim()]
-				.filter(Boolean)
-				.join(", ");
-			if (p.city.trim() || p.state.trim()) return structured;
-			return resolveNonEmptyString(p.location) || structured || null;
+			return resolveStructuredLocation(p);
 		}
 		case "city":
 			return resolveNonEmptyString(p.city);
@@ -745,6 +760,13 @@ export function resolveProfileValue(
 				}
 			}
 			return lines.length > 0 ? lines.join("\n") : null;
+		}
+		case "profileSummary": {
+			const activeVariant = resolveActiveVariant(profile);
+			return (
+				resolveNonEmptyString(activeVariant?.summary ?? "") ||
+				resolveNonEmptyString(profile.experience[0]?.summary ?? "")
+			);
 		}
 		case "school":
 			return edu ? resolveNonEmptyString(edu.school) : null;
@@ -1604,6 +1626,7 @@ export async function fillForm(
 		dictionary = [],
 		resumeFile = null,
 		coverLetterFile = null,
+		coverLetterText = null,
 		overwriteExisting = false,
 		replaceDocuments = false,
 		ignoreGate = false,
@@ -1622,6 +1645,9 @@ export async function fillForm(
 		...DEFAULT_AUTOFILL_CATEGORIES,
 		...enabledCategories,
 	};
+	const resolvedCoverLetterText =
+		resolveNonEmptyString(coverLetterText ?? "") ||
+		resolveNonEmptyString(resolveActiveVariant(profile)?.coverLetterText ?? "");
 
 	if (applyHighlights) {
 		clearFieldHighlights(doc);
@@ -2029,6 +2055,7 @@ export async function fillForm(
 			const canonicalCategory = canonicalKey
 				? getCanonicalFieldCategory(canonicalKey, repeaterIndex)
 				: null;
+			const isCoverLetterText = canonicalKey === null && isCoverLetterTextField(field);
 
 			if (
 				(canonicalCategory && !effectiveCategories[canonicalCategory]) ||
@@ -2066,6 +2093,19 @@ export async function fillForm(
 						source = "profile";
 						matchConfidence = 1.0;
 						needsReview = false;
+					}
+				}
+				if ((valueToApply === null || valueToApply === "") && isCoverLetterText) {
+					if (effectiveCategories.documents) {
+						if (resolvedCoverLetterText) {
+							valueToApply = resolvedCoverLetterText;
+							source = "resume";
+							matchConfidence = 1.0;
+							needsReview = false;
+						}
+					} else if (!dictMatch) {
+						recordCategorySkippedOutcome(field);
+						continue;
 					}
 				}
 				if ((valueToApply === null || valueToApply === "") && dictMatch) {

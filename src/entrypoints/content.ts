@@ -1428,6 +1428,7 @@ export function initContentScript(): void {
 				dictionary: dictionary.entries,
 				resumeFile,
 				coverLetterFile,
+				coverLetterText: targetVariant?.coverLetterText ?? null,
 				overwriteExisting: message.overwriteExisting,
 				replaceDocuments: Boolean(message.replaceDocuments),
 				ignoreGate: Boolean(message.ignoreGate),

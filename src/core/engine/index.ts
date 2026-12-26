@@ -56,6 +56,7 @@ export {
 	collectFileAncestorTokens,
 	hasNonApplicantModifier,
 	isCoverLetterFileField,
+	isCoverLetterTextField,
 	isFileAcceptCompatible,
 	resolveGenericDateSegment,
 	selectFileUploadTargetField,

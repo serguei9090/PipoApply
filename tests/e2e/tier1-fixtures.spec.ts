@@ -255,9 +255,11 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 
 async function wireStaticComboboxes(page: import("@playwright/test").Page): Promise<void> {
 	await page.evaluate(() => {
-		const comboboxes = document.querySelectorAll<HTMLInputElement>('input[role="combobox"]');
-		for (const input of comboboxes) {
-			const listboxId = input.getAttribute("aria-controls");
+		const comboboxes = document.querySelectorAll<HTMLElement>(
+			'input[role="combobox"], button[role="combobox"]',
+		);
+		for (const control of comboboxes) {
+			const listboxId = control.getAttribute("aria-controls");
 			const listbox = listboxId ? document.getElementById(listboxId) : null;
 			if (!listbox) continue;
 			const options = listbox.querySelectorAll<HTMLElement>('[role="option"]');
@@ -266,8 +268,13 @@ async function wireStaticComboboxes(page: import("@playwright/test").Page): Prom
 					for (const sibling of options) {
 						sibling.setAttribute("aria-selected", sibling === opt ? "true" : "false");
 					}
-					input.value = opt.textContent?.trim() ?? "";
-					input.setAttribute("aria-expanded", "false");
+					const selectedText = opt.textContent?.trim() ?? "";
+					if (control instanceof HTMLInputElement) {
+						control.value = selectedText;
+					} else {
+						control.textContent = selectedText;
+					}
+					control.setAttribute("aria-expanded", "false");
 				});
 			}
 		}
@@ -532,10 +539,12 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			websiteUrl: seeded.personal.websiteUrl,
 			currentCompany: seeded.experience[0]?.company ?? "",
 			currentTitle: seeded.experience[0]?.title ?? "",
+			profileSummary: seeded.variants[0]?.summary ?? "",
 			salaryExpectation: seeded.applicationDefaults.salaryExpectation,
 			remotePreference: seeded.applicationDefaults.remotePreference,
 			resumeFileName: "pipo_e2e_resume.pdf",
 			coverLetterFileName: "pipo_e2e_cover_letter.pdf",
+			coverLetterText: seeded.variants[0]?.coverLetterText ?? "",
 		};
 		const server = await startLocalFixtureServer();
 		const { context, extensionId, cleanup } = await launchExtensionContext({

@@ -21,6 +21,8 @@ const WORKABLE_FIELD_MAP: Record<string, CanonicalFieldKey> = {
 	portfolio: "portfolioUrl",
 	company: "currentCompany",
 	title: "currentTitle",
+	headline: "currentTitle",
+	summary: "profileSummary",
 	school: "school",
 	degree: "degree",
 	field_of_study: "fieldOfStudy",
