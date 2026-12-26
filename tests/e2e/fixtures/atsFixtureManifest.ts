@@ -303,7 +303,7 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		minFieldsDetected: 13,
 		minFilledCount: 6,
 		minFillRate: 46,
-		expectedMissingRequired: 4,
+		expectedMissingRequired: 3,
 		expectedMissingFileFields: 0,
 		expectedMetadata: {
 			role: "Data Analyst",
