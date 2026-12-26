@@ -947,6 +947,272 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 		expect(badgeCalls.at(-1)).toEqual({ tabId: 31, text: "1" });
 	});
 
+	it("reconciles needs_user_check -> filled before updating tab badge (no stale Q1 flash) and guards non-elected iframes and top-frame gates", async () => {
+		const session = createMockSessionStorage();
+		const badgeCalls: Array<{ tabId?: number; text: string }> = [];
+		const origGetQueueState = localStore.getQueueState;
+		const origSetQueueState = localStore.setQueueState;
+
+		let persistedQueue = QueueStateSchema.parse({
+			status: "completed",
+			items: [
+				{
+					id: "q-100",
+					url: "https://boards.greenhouse.io/acme/jobs/100",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/100",
+					tabId: 100,
+					status: "needs_user_check",
+					reason: "Missing required fields (1): Email",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		try {
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: { session: session.api },
+				action: {
+					setBadgeText: async (details: { tabId?: number; text: string }) => {
+						badgeCalls.push(details);
+					},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				runtime: {
+					sendMessage: async () => ({ ok: true }),
+				},
+				sidePanel: { setPanelBehavior: async () => {} },
+				tabs: {
+					sendMessage: async () => ({ ok: true }),
+				},
+				alarms: {
+					create: async () => {},
+					clear: async () => true,
+				},
+			};
+			localStore.getQueueState = async () => persistedQueue;
+			localStore.setQueueState = async (next) => {
+				persistedQueue = next;
+			};
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.setDictionary = async () => {};
+
+			const { handleBackgroundMessage, ELECTED_FRAMES_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+
+			const sendMsg = (msg: PipoMessage, sender: chrome.runtime.MessageSender) =>
+				new Promise<void>((resolve) => {
+					handleBackgroundMessage(msg, sender, () => resolve());
+				});
+
+			// Seed elected child iframe (frameId 42) with 1 missing required field and an active top-frame CAPTCHA
+			const unresolvedField = makeField({
+				fieldId: "f-100-1",
+				frameId: 42,
+				required: true,
+				filled: false,
+			});
+			await sendMsg(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({ frameId: 42, fields: [unresolvedField] }),
+				},
+				{ tab: { id: 100 } as chrome.tabs.Tab, frameId: 42 },
+			);
+			await sendMsg(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({
+						frameId: 0,
+						fields: [],
+						fieldCount: 0,
+						hasCaptcha: true,
+						gateSeverity: "blocking",
+						gateReasons: ["reCAPTCHA"],
+					}),
+				},
+				{ tab: { id: 100 } as chrome.tabs.Tab, frameId: 0 },
+			);
+
+			const cleanField = makeField({
+				fieldId: "f-100-1",
+				frameId: 42,
+				required: true,
+				filled: true,
+			});
+
+			// 1. Non-elected auxiliary iframe (frameId 99) sends clean scan -> must NOT clear needs_user_check
+			await sendMsg(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({ frameId: 99, fields: [{ ...cleanField, frameId: 99 }] }),
+				},
+				{ tab: { id: 100 } as chrome.tabs.Tab, frameId: 99 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("needs_user_check");
+
+			// 2. Elected child iframe sends clean scan while top-frame CAPTCHA is still active -> stays needs_user_check
+			await sendMsg(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({ frameId: 42, fields: [cleanField] }),
+				},
+				{ tab: { id: 100 } as chrome.tabs.Tab, frameId: 42 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("needs_user_check");
+
+			// 3. Top-frame CAPTCHA clears, then elected child iframe sends clean scan ->
+			//    queue reconciles to filled BEFORE updateTabAttentionBadge(100, 0), so NO "Q1" flash on tab 100!
+			await sendMsg(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({ frameId: 0, fields: [], fieldCount: 0, hasCaptcha: false }),
+				},
+				{ tab: { id: 100 } as chrome.tabs.Tab, frameId: 0 },
+			);
+			// Restore per-tab attention badge to "1" right before final resolution scan
+			await sendMsg(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({ frameId: 42, fields: [unresolvedField] }),
+				},
+				{ tab: { id: 100 } as chrome.tabs.Tab, frameId: 42 },
+			);
+			expect(
+				(session.store[ELECTED_FRAMES_KEY] as Record<string, { hasCaptcha: boolean }>)["100"]
+					?.hasCaptcha,
+			).toBe(false);
+
+			badgeCalls.length = 0;
+			await sendMsg(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({ frameId: 42, fields: [cleanField] }),
+				},
+				{ tab: { id: 100 } as chrome.tabs.Tab, frameId: 42 },
+			);
+
+			expect(persistedQueue.items[0]?.status).toBe("filled");
+			expect(persistedQueue.items[0]?.reason).toBe("");
+			const tab100Calls = badgeCalls.filter((call) => call.tabId === 100);
+			expect(tab100Calls.some((call) => call.text === "Q1")).toBe(false);
+			expect(tab100Calls.at(-1)).toEqual({ tabId: 100, text: "" });
+			expect(badgeCalls).toContainEqual({ text: "" });
+		} finally {
+			localStore.getQueueState = origGetQueueState;
+			localStore.setQueueState = origSetQueueState;
+		}
+	});
+
+	it("transitions a filled queued tab back to needs_user_check on Step 2 FILL_COMPLETE and top-frame gate updates", async () => {
+		const session = createMockSessionStorage();
+		const badgeCalls: Array<{ tabId?: number; text: string }> = [];
+		const origGetQueueState = localStore.getQueueState;
+		const origSetQueueState = localStore.setQueueState;
+
+		let persistedQueue = QueueStateSchema.parse({
+			status: "completed",
+			items: [
+				{
+					id: "q-200",
+					url: "https://boards.greenhouse.io/acme/jobs/200",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/200",
+					tabId: 200,
+					status: "filled",
+					reason: "",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		try {
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: { session: session.api },
+				action: {
+					setBadgeText: async (details: { tabId?: number; text: string }) => {
+						badgeCalls.push(details);
+					},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				runtime: {
+					sendMessage: async () => ({ ok: true }),
+				},
+				sidePanel: { setPanelBehavior: async () => {} },
+				tabs: {
+					sendMessage: async () => ({ ok: true }),
+				},
+				alarms: {
+					create: async () => {},
+					clear: async () => true,
+				},
+			};
+			localStore.getQueueState = async () => persistedQueue;
+			localStore.setQueueState = async (next) => {
+				persistedQueue = next;
+			};
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.setDictionary = async () => {};
+
+			const { handleBackgroundMessage } = await import("../../src/entrypoints/background");
+			const sendMsg = (msg: PipoMessage, sender: chrome.runtime.MessageSender) =>
+				new Promise<void>((resolve) => {
+					handleBackgroundMessage(msg, sender, () => resolve());
+				});
+
+			const step2Missing = makeField({
+				fieldId: "f-200-missing",
+				frameId: 0,
+				label: "Work Authorization",
+				required: true,
+				filled: false,
+			});
+			const step2Uncertain = makeField({
+				fieldId: "f-200-uncertain",
+				frameId: 0,
+				label: "Desired Salary",
+				required: false,
+				filled: true,
+				needsReview: true,
+				reviewStatus: "pending",
+			});
+
+			badgeCalls.length = 0;
+			await sendMsg(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 200,
+					frameId: 0,
+					fillRunId: "bg-step-2",
+					filledCount: 1,
+					totalCount: 2,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					cancelled: false,
+					blockedByGate: false,
+					missingFields: [step2Missing],
+					summary: makeSummary({ frameId: 0, fields: [step2Missing, step2Uncertain] }),
+				},
+				{ tab: { id: 200 } as chrome.tabs.Tab, frameId: 0 },
+			);
+
+			expect(persistedQueue.items[0]?.status).toBe("needs_user_check");
+			expect(persistedQueue.items[0]?.reason).toContain(
+				"Missing required fields (1): Work Authorization",
+			);
+			expect(persistedQueue.items[0]?.reason).toContain("Needs review (1): Desired Salary");
+			expect(badgeCalls).toContainEqual({ text: "Q1" });
+			expect(badgeCalls.filter((call) => call.tabId === 200).at(-1)).toEqual({
+				tabId: 200,
+				text: "2",
+			});
+		} finally {
+			localStore.getQueueState = origGetQueueState;
+			localStore.setQueueState = origSetQueueState;
+		}
+	});
+
 	it("recovers from dead frame targets on handleFillPageCommand by clearing stale election, re-scanning, and retrying once", async () => {
 		const session = createMockSessionStorage();
 		const fillTargets: number[] = [];
