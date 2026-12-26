@@ -4,9 +4,11 @@ import {
 	querySelectorInRoots,
 } from "../domUtils";
 import {
+	PDF_DOCUMENT_PROBE,
+	classifyFileField,
 	getDefaultCanonicalAliases,
 	hasExplicitNonUsCountryMention,
-	isCoverLetterFileField,
+	isFileAcceptCompatible,
 	isLegalOrConsentCheckboxField,
 	validateCanonicalKeyForField,
 } from "./adapterUtils";
@@ -291,14 +293,10 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 
 export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
 	if (field.kind === "file") {
-		if (isCoverLetterFileField(field)) {
-			return null;
-		}
-		const combined =
-			`${field.normalizedLabel} ${field.label} ${field.name} ${field.id} ${field.ariaLabel}`
-				.replace(/_/g, " ")
-				.toLowerCase();
-		if (/\b(resume|cv|curriculum)\b/i.test(combined)) {
+		if (
+			classifyFileField(field) === "resume" &&
+			isFileAcceptCompatible(field.accept, PDF_DOCUMENT_PROBE)
+		) {
 			return validateCanonicalKeyForField("resumeFile", field);
 		}
 		return null;

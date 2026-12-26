@@ -2164,7 +2164,9 @@ export function SidePanelApp() {
 															<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
 															<span className="font-mono truncate">{activeVariant.fileName}</span>
 														</div>
-														{(scan?.hasFileInput || scan?.hasAttachmentChip) && !filling ? (
+														{((scan?.hasDocumentFileInput ?? scan?.hasFileInput) ||
+															scan?.hasAttachmentChip) &&
+														!filling ? (
 															<Button
 																variant="ghost"
 																size="sm"

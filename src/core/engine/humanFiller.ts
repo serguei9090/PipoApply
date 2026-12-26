@@ -15,9 +15,11 @@ import {
 	type ResumeVariant,
 } from "../schema";
 import {
+	classifyFileField,
+	collectFileAncestorTokens,
 	fieldExplicitlyMentionsUS,
-	isCoverLetterFileField,
 	isCoverLetterTextField,
+	isFileAcceptCompatible,
 	resolveGenericDateSegment,
 	validateCanonicalKeyForField,
 } from "./adapters/adapterUtils";
@@ -403,8 +405,17 @@ export async function replaceOrAttachFile(
 	signal?: AbortSignal,
 	options?: { forceReplace?: boolean },
 ): Promise<"attached" | "already_same" | "failed"> {
+	const payloadDescriptor = {
+		fileName: fileData.fileName || "resume.pdf",
+		mimeType: fileData.mimeType || "application/pdf",
+	};
+	const initialAccept = input.getAttribute("accept") ?? input.accept ?? "";
+	if (!isFileAcceptCompatible(initialAccept, payloadDescriptor)) {
+		return "failed";
+	}
+
 	const forceReplace = options?.forceReplace === true;
-	const targetName = (fileData.fileName || "resume.pdf").trim().toLowerCase();
+	const targetName = payloadDescriptor.fileName.trim().toLowerCase();
 	const currentInputFile = input.files?.[0]?.name?.trim().toLowerCase();
 	if (!forceReplace && currentInputFile && currentInputFile === targetName) {
 		return "already_same";
@@ -449,6 +460,11 @@ export async function replaceOrAttachFile(
 	}
 
 	if (wasConnected && !targetInput.isConnected) {
+		return "failed";
+	}
+
+	const targetAccept = targetInput.getAttribute("accept") ?? targetInput.accept ?? "";
+	if (!isFileAcceptCompatible(targetAccept, payloadDescriptor)) {
 		return "failed";
 	}
 
@@ -1959,7 +1975,9 @@ export async function fillForm(
 					continue;
 				}
 				const canonicalKey = adapter.resolveCanonicalKey(field, el);
-				const isCoverLetter = isCoverLetterFileField(field);
+				const isCoverLetter =
+					classifyFileField(field, { ancestorTokens: collectFileAncestorTokens(el) }) ===
+					"cover_letter";
 				const targetSection: "resume" | "coverLetter" | null =
 					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
 				const targetPayload =

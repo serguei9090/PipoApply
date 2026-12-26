@@ -5,6 +5,12 @@ import {
 	FrameScanSummarySchema,
 	type GateSeverity,
 } from "../schema";
+import {
+	PDF_DOCUMENT_PROBE,
+	classifyFileField,
+	collectFileAncestorTokens,
+	isFileAcceptCompatible,
+} from "./adapters/adapterUtils";
 import { ashbyAdapter } from "./adapters/ashby";
 import { bamboohrAdapter } from "./adapters/bamboohr";
 import { genericAdapter } from "./adapters/generic";
@@ -1544,6 +1550,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 	const seenRadioNames = new Map<ParentNode, Set<string>>();
 	const seenElements = new Set<Element>();
 	let counter = 0;
+	let hasDocumentFileInput = false;
 
 	const pushField = (params: {
 		el: Element;
@@ -1555,11 +1562,12 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		currentValue: string;
 		isEeo: boolean;
 		placeholder?: string;
+		accept?: string;
 		maxLength?: number | null;
 		isOpenEnded?: boolean;
 	}): void => {
 		counter += 1;
-		fields.push({
+		const field: DetectedField = {
 			fieldId: `f-${frameId}-${counter}`,
 			frameId,
 			name: params.name,
@@ -1569,6 +1577,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			normalizedLabel: normalizeLabel(params.label),
 			placeholder: params.placeholder ?? "",
 			ariaLabel: params.el.getAttribute("aria-label") ?? "",
+			...(params.kind === "file" ? { accept: params.accept ?? "" } : {}),
 			kind: params.kind,
 			required: params.required,
 			maxLength: params.maxLength ?? null,
@@ -1579,7 +1588,15 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			isOpenEnded: params.isOpenEnded ?? false,
 			filled: params.currentValue.length > 0,
 			fillSource: "none",
-		});
+		};
+		fields.push(field);
+		if (params.kind === "file" && !hasDocumentFileInput) {
+			const ancestorTokens = collectFileAncestorTokens(params.el);
+			const category = classifyFileField(field, { ancestorTokens });
+			if (category !== "non_document" && isFileAcceptCompatible(field.accept, PDF_DOCUMENT_PROBE)) {
+				hasDocumentFileInput = true;
+			}
+		}
 	};
 
 	for (const el of rawControls) {
@@ -1685,6 +1702,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const name = el.getAttribute("name") ?? "";
 		const id = el.getAttribute("id") ?? "";
 		const placeholder = el.getAttribute("placeholder") ?? "";
+		const accept = kind === "file" ? (el.getAttribute("accept") ?? "").trim() : undefined;
 		const required =
 			(el as HTMLInputElement).required ||
 			el.getAttribute("aria-required") === "true" ||
@@ -1713,6 +1731,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			currentValue,
 			isEeo,
 			placeholder,
+			accept,
 			maxLength,
 			isOpenEnded,
 		});
@@ -1729,6 +1748,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		fieldCount: fields.length,
 		requiredCount: fields.filter((f) => f.required).length,
 		hasFileInput: fields.some((f) => f.kind === "file"),
+		hasDocumentFileInput,
 		hasAttachmentChip: hasDocumentAttachmentChip(doc, scanContext),
 		hasCaptcha: gate.hasCaptcha,
 		hasLoginWall: gate.hasLoginWall,

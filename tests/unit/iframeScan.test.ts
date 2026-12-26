@@ -1167,6 +1167,60 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 		}
 	});
 
+	test("scoreFrameSummary adds no +20 boost when a frame has only non-document file inputs", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		if (!prevChrome) {
+			(globalThis as { chrome?: unknown }).chrome = { runtime: {} };
+		}
+		try {
+			const { scoreFrameSummary } = await import("../../src/entrypoints/background");
+			const baseFrame = makeSummary({
+				frameId: 1,
+				atsPlatform: "custom",
+				fieldCount: 2,
+				requiredCount: 0,
+				hasFileInput: false,
+				hasDocumentFileInput: false,
+				hasAttachmentChip: false,
+			});
+			const photoOnlyFrame = makeSummary({
+				frameId: 1,
+				atsPlatform: "custom",
+				fieldCount: 2,
+				requiredCount: 0,
+				hasFileInput: true,
+				hasDocumentFileInput: false,
+				hasAttachmentChip: false,
+			});
+			const documentFrame = makeSummary({
+				frameId: 1,
+				atsPlatform: "custom",
+				fieldCount: 2,
+				requiredCount: 0,
+				hasFileInput: true,
+				hasDocumentFileInput: true,
+				hasAttachmentChip: false,
+			});
+			const chipFrame = makeSummary({
+				frameId: 1,
+				atsPlatform: "custom",
+				fieldCount: 2,
+				requiredCount: 0,
+				hasFileInput: false,
+				hasDocumentFileInput: false,
+				hasAttachmentChip: true,
+			});
+
+			expect(scoreFrameSummary(photoOnlyFrame)).toBe(scoreFrameSummary(baseFrame));
+			expect(scoreFrameSummary(documentFrame)).toBe(scoreFrameSummary(baseFrame) + 20);
+			expect(scoreFrameSummary(chipFrame)).toBe(scoreFrameSummary(baseFrame) + 20);
+		} finally {
+			if (!prevChrome) {
+				(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			}
+		}
+	});
+
 	test("background promotes higher-scoring late child iframe over frame 0, merges top-frame gate and metadata, updates badge on FILL_COMPLETE, and routes fill-page and frameless FOCUS_FIELD to child", async () => {
 		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
 		const session = createMockSessionStorage();

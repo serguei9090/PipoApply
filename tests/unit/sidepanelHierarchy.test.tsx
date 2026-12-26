@@ -791,4 +791,89 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		expect(fillMsgs[0]?.overwriteExisting).toBe(false);
 		expect(fillMsgs[0]?.replaceDocuments).toBe(false);
 	});
+
+	it("SidePanelApp hides Swap on Page when only non-document file inputs exist (hasFileInput true, hasDocumentFileInput false)", async () => {
+		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
+		const activeUrl = "https://boards.greenhouse.io/acme/jobs/556";
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					email: "ada@example.com",
+					phone: "555-0100",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+				activeVariantId: "v-staff",
+				variants: [
+					{
+						id: "v-staff",
+						name: "Staff Engineer",
+						fileName: "Ada_Staff_Resume.pdf",
+						blobKey: "blob-staff",
+						createdAt: "2026-01-01T00:00:00Z",
+						updatedAt: "2026-01-01T00:00:00Z",
+					},
+				],
+			});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ theme: "dark" });
+
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 23, url: activeUrl }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (msg: Record<string, unknown>) => {
+					if (msg.type === "SCAN_FRAME") {
+						return {
+							type: "SCAN_RESULT",
+							summary: {
+								frameId: 0,
+								url: activeUrl,
+								atsPlatform: "greenhouse",
+								company: "Acme Labs",
+								role: "Staff Engineer",
+								jobKey: "greenhouse:acme/556",
+								jobDescription: "",
+								fieldCount: 1,
+								requiredCount: 0,
+								hasFileInput: true,
+								hasDocumentFileInput: false,
+								hasAttachmentChip: false,
+								hasCaptcha: false,
+								hasLoginWall: false,
+								gateSeverity: "none",
+								gateReasons: [],
+								fields: [],
+							},
+						};
+					}
+					return null;
+				},
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const swapBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Swap on Page",
+		);
+		expect(swapBtn).toBeUndefined();
+	});
 });
