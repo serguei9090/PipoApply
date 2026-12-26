@@ -465,6 +465,8 @@ export const workdayAdapter: AtsAdapter = {
 		);
 		const rawIdentifiers = `${field.automationId ?? ""} ${field.id} ${field.name}`;
 		const isSplitDateSection = /datesection/i.test(rawIdentifiers);
+		const isNumericSplitDateSubInput =
+			isSplitDateSection && (field.kind === "text" || field.kind === "number");
 		const isEducationRepeater =
 			ancestor.section === "education" ||
 			/(?:^|\s)(?:input-\d+-)?education-\d+--/i.test(rawIdentifiers);
@@ -475,7 +477,7 @@ export const workdayAdapter: AtsAdapter = {
 			if (detectRepeaterSection(candidate)) {
 				const resolved = resolveWorkdayAutomationId(candidate);
 				if (resolved) {
-					if (resolved === "noticePeriod" && isSplitDateSection) continue;
+					if (resolved === "noticePeriod" && isNumericSplitDateSubInput) continue;
 					if (resolved === "location" && isEducationRepeater) {
 						return null;
 					}
@@ -494,7 +496,7 @@ export const workdayAdapter: AtsAdapter = {
 		for (const candidate of directCandidates) {
 			const resolved = resolveWorkdayAutomationId(candidate, sectionHint);
 			if (resolved) {
-				if (resolved === "noticePeriod" && isSplitDateSection) continue;
+				if (resolved === "noticePeriod" && isNumericSplitDateSubInput) continue;
 				if (resolved === "location" && isEducationRepeater) {
 					return null;
 				}
@@ -530,11 +532,15 @@ export const workdayAdapter: AtsAdapter = {
 			}
 
 			const labelText = field.normalizedLabel || field.label;
-			// Never write free-text values (such as noticePeriod) into Workday split numeric date sub-inputs.
-			if (
-				!isSplitDateSection &&
-				/\b((?:earliest|available)\s+start\s+date|availab|notice)\b/i.test(labelText)
-			) {
+			const hasExplicitAvailableStartIdentity =
+				/\bavailable\s*start\s*date\b|availablestartdate/i.test(rawIdentifiers) ||
+				/\b((?:earliest|available)\s+start\s+date|availab|notice)\b/i.test(labelText);
+			if (hasExplicitAvailableStartIdentity) {
+				// Never write free-text values (such as noticePeriod) into Workday split numeric date sub-inputs,
+				// and never fall through to workExperience/education start date patterns.
+				if (isNumericSplitDateSubInput) {
+					return null;
+				}
 				return validateCanonicalKeyForField("noticePeriod", field);
 			}
 

@@ -566,6 +566,69 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(redraftBtn?.className).toContain("text-[var(--color-ai-text)]");
 	});
 
+	it("FieldAssistantCard renders Indigo Redraft during AI needsReview and brand Ready to Save header after confirm", async () => {
+		let aiField = DetectedFieldSchema.parse({
+			fieldId: "f-ai-review",
+			kind: "textarea",
+			label: "Why do you want to join Acme?",
+			name: "why_acme",
+			id: "why_acme",
+			required: true,
+			filled: true,
+			currentValue: "I admire Acme's engineering culture.",
+			fillSource: "ai",
+			needsReview: true,
+			reviewStatus: "pending",
+			frameId: 0,
+		});
+
+		root = createRootFn(container);
+		const renderCard = async (tick: number) => {
+			await act(async () => {
+				root?.render(
+					<FieldAssistantCard
+						fields={[aiField]}
+						dictionaryEntries={[]}
+						company="Acme"
+						aiConfigured={true}
+						lastEditedFieldId={tick > 0 ? aiField.fieldId : null}
+						lastEditedTick={tick}
+						onFocusField={() => {}}
+						onConfirmField={() => {
+							aiField = { ...aiField, needsReview: false, reviewStatus: "confirmed" };
+						}}
+						onAskPipo={async () => ({ ok: true, text: "Fresh AI draft" })}
+						onSaveField={async () => ({ ok: true })}
+						onOpenAiSettings={() => {}}
+					/>,
+				);
+			});
+		};
+
+		await renderCard(1);
+
+		const buttons = Array.from(container.querySelectorAll("button"));
+		const confirmBtn = buttons.find((b) => b.textContent?.trim() === "Confirm");
+		const redraftBtn = buttons.find((b) => b.textContent?.trim() === "Redraft");
+		const editBtn = buttons.find((b) => b.textContent?.trim() === "Edit");
+
+		expect(confirmBtn).toBeDefined();
+		expect(redraftBtn).toBeDefined();
+		expect(editBtn).toBeDefined();
+		expect(redraftBtn?.className).toContain("bg-[var(--color-ai)]");
+		expect(redraftBtn?.className).toContain("text-[var(--color-ai-text)]");
+
+		await act(async () => {
+			confirmBtn?.click();
+		});
+		await renderCard(1);
+
+		const header = container.querySelector('[data-testid="field-assistant-header"]');
+		expect(header?.getAttribute("data-state")).toBe("saveable");
+		expect(header?.textContent).toContain("Ready to Save (1)");
+		expect(header?.className).toContain("text-brand");
+	});
+
 	it("ResumeUploadDropzone uses Teal tokens for local loading and Indigo only when enhanceWithAi is true", async () => {
 		root = createRootFn(container);
 		await act(async () => {
