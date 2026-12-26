@@ -1030,6 +1030,48 @@ function resolveNativeRadioGroupLabel(
 	return groupName;
 }
 
+function hasScopedRadioGroupRequiredIndicator(
+	el: Element,
+	radios: readonly HTMLInputElement[],
+	doc: Document,
+): boolean {
+	const groupElements: readonly Element[] = radios.length > 0 ? radios : [el];
+	const lca = findLowestCommonAncestor(groupElements);
+	if (!lca) {
+		return false;
+	}
+
+	const radioIds = new Set<string>();
+	for (const radio of radios) {
+		const radioId = radio.getAttribute("id");
+		if (radioId) {
+			radioIds.add(radioId);
+		}
+	}
+
+	let current: Element | null = lca;
+	while (current && !isRadioLabelTraversalStop(current, doc)) {
+		if (hasUnrelatedFormControls(current, groupElements)) {
+			break;
+		}
+		if (
+			current.getAttribute("role")?.toLowerCase() === "radiogroup" &&
+			current.getAttribute("aria-required") === "true"
+		) {
+			return true;
+		}
+		if (current.matches(NATIVE_RADIO_WRAPPER_SELECTOR)) {
+			const wrapperLabel = extractWrapperRadioQuestionLabel(current, radioIds, doc);
+			if (wrapperLabel.includes("*")) {
+				return true;
+			}
+		}
+		current = current.parentElement;
+	}
+
+	return false;
+}
+
 function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 	const tag = el.tagName.toLowerCase();
 	const role = el.getAttribute("role")?.toLowerCase();
@@ -1626,6 +1668,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			const required =
 				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
 				groupLabel.includes("*") ||
+				hasScopedRadioGroupRequiredIndicator(el, radios, doc) ||
 				hasRequiredLabelIndicator(el, doc, index);
 
 			pushField({
