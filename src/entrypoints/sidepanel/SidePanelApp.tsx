@@ -2032,8 +2032,8 @@ export function SidePanelApp() {
 										<div className="mt-2.5 rounded-[var(--radius-sm)] border border-border bg-subtle/40 p-2">
 											{activeVariantMatch.score !== null ? (
 												<>
-													<div className="flex items-center justify-between gap-2">
-														<div className="flex items-center gap-1.5 min-w-0">
+													<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+														<div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
 															<Badge
 																variant={getMatchBadgeVariant(activeVariantMatch.score)}
 																data-match-band={activeVariantMatch.band}
@@ -2042,7 +2042,7 @@ export function SidePanelApp() {
 																	? `${activeVariantMatch.score}% Low Match`
 																	: `${activeVariantMatch.score}% Match`}
 															</Badge>
-															<span className="text-[11px] text-ink-muted truncate">
+															<span className="text-[11px] text-ink-muted whitespace-nowrap">
 																{activeVariantMatch.matchedKeywords.length}/
 																{activeVariantMatch.totalKeywords} keywords
 															</span>
@@ -2059,6 +2059,7 @@ export function SidePanelApp() {
 																)
 															}
 															onClick={() => setKeywordsExpanded((prev) => !prev)}
+															className="ml-auto shrink-0"
 														>
 															Keywords
 														</Button>
@@ -2111,7 +2112,7 @@ export function SidePanelApp() {
 													) : null}
 												</>
 											) : (
-												<div className="flex items-center gap-2">
+												<div className="flex flex-wrap items-center gap-2">
 													<Badge variant="neutral" data-match-band="unavailable">
 														No Score
 													</Badge>
@@ -2126,7 +2127,7 @@ export function SidePanelApp() {
 									) : null}
 									{activeVariant?.fileName ? (
 										<div className="mt-2 space-y-1.5">
-											<div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+											<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-ink-muted">
 												<div className="flex items-center gap-1.5 min-w-0">
 													<FileText className="h-3.5 w-3.5 shrink-0 text-brand" />
 													<span className="font-mono truncate">{activeVariant.fileName}</span>
@@ -2145,7 +2146,7 @@ export function SidePanelApp() {
 															swappingResume
 														}
 														onClick={() => void handleSwapResumeOnPage()}
-														className="!px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
+														className="ml-auto !px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
 													>
 														{swappingResume ? "Swapping..." : "Swap on Page"}
 													</Button>
@@ -2247,12 +2248,12 @@ export function SidePanelApp() {
 								onClick={() => setCategoriesExpanded((prev) => !prev)}
 								className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-subtle/40 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus-ring)]"
 							>
-								<div className="flex items-center gap-2 min-w-0">
+								<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
 									<span className="text-xs font-semibold text-ink shrink-0">
 										Autofill Categories
 									</span>
 									<span
-										className={`inline-flex items-center rounded-[var(--radius-full)] border px-2 py-0.5 text-[11px] font-medium truncate ${
+										className={`inline-flex max-w-full items-center rounded-[var(--radius-full)] border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
 											hasNoActiveCategories
 												? "border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
 												: hasCategoryOverrides
@@ -2407,7 +2408,7 @@ export function SidePanelApp() {
 										{isBlockedByGate ? "Autofill Paused" : "Fill Page"}
 									</Button>
 									{hasNoActiveCategories ? (
-										<output className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-2.5 py-2 text-[11px] text-[var(--color-warning)]">
+										<output className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-2.5 py-2 text-[11px] text-[var(--color-warning)]">
 											<span>At least one category is required to fill this page.</span>
 											<button
 												type="button"
@@ -2416,7 +2417,7 @@ export function SidePanelApp() {
 														? handleResetCategories
 														: handleEnableAllCategoriesForTab
 												}
-												className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
+												className="ml-auto shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
 											>
 												{hasCategoryOverrides ? "Reset to defaults" : "Enable all"}
 											</button>
@@ -2545,7 +2546,7 @@ export function SidePanelApp() {
 			</Tabs>
 
 			<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
-				<div className="flex items-center justify-between gap-2">
+				<div className="flex flex-wrap items-center justify-between gap-2">
 					<div className="flex items-center gap-2">
 						<span className="text-xs text-ink-muted">Status:</span>
 						<StatusPill status={currentStatus} />
@@ -2558,6 +2559,7 @@ export function SidePanelApp() {
 						}
 						leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
 						onClick={handleMarkSubmitted}
+						className="ml-auto"
 					>
 						{markingSubmitted ? "Marking..." : "Mark Submitted"}
 					</Button>
