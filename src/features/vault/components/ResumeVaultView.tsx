@@ -4,6 +4,7 @@ import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/commo
 import { Button, Modal, Switch, Toast, type ToastVariant } from "../../../components/ui";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
 import {
+	type ResumeBlobRecord,
 	assertWithinSizeLimit,
 	blobVault,
 	hasPdfMagicHeader,
@@ -74,6 +75,18 @@ function isPdfVariant(variant: ResumeVariant): boolean {
 	);
 }
 
+function resetPreviewLifecycle(
+	previewSeqRef: { current: number },
+	previewUrlRef: { current: string | null },
+): number {
+	previewSeqRef.current += 1;
+	if (previewUrlRef.current) {
+		URL.revokeObjectURL(previewUrlRef.current);
+		previewUrlRef.current = null;
+	}
+	return previewSeqRef.current;
+}
+
 export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVaultViewProps) {
 	const [loading, setLoading] = useState(false);
 	const [mergeIntoProfile, setMergeIntoProfile] = useState(true);
@@ -114,21 +127,93 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		mountedRef.current = true;
 		return () => {
 			mountedRef.current = false;
-			previewSeqRef.current += 1;
-			if (previewUrlRef.current) {
-				URL.revokeObjectURL(previewUrlRef.current);
-				previewUrlRef.current = null;
-			}
+			resetPreviewLifecycle(previewSeqRef, previewUrlRef);
 		};
 	}, []);
 
 	const closePreview = () => {
-		previewSeqRef.current += 1;
-		if (previewUrlRef.current) {
-			URL.revokeObjectURL(previewUrlRef.current);
-			previewUrlRef.current = null;
-		}
+		resetPreviewLifecycle(previewSeqRef, previewUrlRef);
 		setPreview(null);
+	};
+
+	const downloadStoredBlob = async ({
+		blobKey,
+		fallbackFileName,
+		missingKeyMessage,
+		missingRecordMessage,
+		errorFallbackMessage,
+	}: {
+		blobKey: string | null | undefined;
+		fallbackFileName: string;
+		missingKeyMessage: string;
+		missingRecordMessage: string;
+		errorFallbackMessage: string;
+	}) => {
+		if (!blobKey) {
+			setToast({ message: missingKeyMessage, variant: "danger" });
+			return;
+		}
+		try {
+			const record = await blobVault.get(blobKey);
+			if (!record) {
+				setToast({
+					message: missingRecordMessage,
+					variant: "danger",
+				});
+				return;
+			}
+			const safeMimeType =
+				normalizeSafeDocumentMimeType(record.mimeType) ?? "application/octet-stream";
+			const blob = new Blob([record.data], {
+				type: safeMimeType,
+			});
+			triggerBlobDownload(blob, record.fileName || fallbackFileName);
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : errorFallbackMessage,
+				variant: "danger",
+			});
+		}
+	};
+
+	const openPdfPreview = ({
+		record,
+		kind,
+		variant,
+		title,
+		invalidPdfToastMessage,
+		invalidFallbackPreview,
+	}: {
+		record: ResumeBlobRecord;
+		kind: PreviewState["kind"];
+		variant: ResumeVariant;
+		title: string;
+		invalidPdfToastMessage: string;
+		invalidFallbackPreview: PreviewState;
+	}) => {
+		const isAllowedPdfMime =
+			record.mimeType.trim() === "" ||
+			normalizeSafeDocumentMimeType(record.mimeType) === "application/pdf";
+		if (!isAllowedPdfMime || !hasPdfMagicHeader(record.data)) {
+			setToast({
+				message: invalidPdfToastMessage,
+				variant: "warning",
+			});
+			setPreview(invalidFallbackPreview);
+			return;
+		}
+		const blob = new Blob([record.data], {
+			type: "application/pdf",
+		});
+		const url = URL.createObjectURL(blob);
+		previewUrlRef.current = url;
+		setPreview({
+			kind,
+			variant,
+			title,
+			pdfUrl: url,
+			textContent: null,
+		});
 	};
 
 	const runResumeImport = async ({
@@ -248,73 +333,37 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	};
 
 	const handleDownloadVariant = async (variant: ResumeVariant) => {
-		if (!variant.blobKey) {
-			setToast({ message: "No saved file is available to download.", variant: "danger" });
-			return;
-		}
-		try {
-			const record = await blobVault.get(variant.blobKey);
-			if (!record) {
-				setToast({
-					message: "Saved file could not be found on this device.",
-					variant: "danger",
-				});
-				return;
-			}
-			const safeMimeType =
-				normalizeSafeDocumentMimeType(record.mimeType) ?? "application/octet-stream";
-			const blob = new Blob([record.data], {
-				type: safeMimeType,
-			});
-			triggerBlobDownload(blob, record.fileName || variant.fileName || `${variant.name}.pdf`);
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Failed to download resume file.",
-				variant: "danger",
-			});
-		}
+		await downloadStoredBlob({
+			blobKey: variant.blobKey,
+			fallbackFileName: variant.fileName || `${variant.name}.pdf`,
+			missingKeyMessage: "No saved file is available to download.",
+			missingRecordMessage: "Saved file could not be found on this device.",
+			errorFallbackMessage: "Failed to download resume file.",
+		});
 	};
 
 	const handlePreviewVariant = async (variant: ResumeVariant) => {
-		const seq = ++previewSeqRef.current;
-		if (previewUrlRef.current) {
-			URL.revokeObjectURL(previewUrlRef.current);
-			previewUrlRef.current = null;
-		}
+		const seq = resetPreviewLifecycle(previewSeqRef, previewUrlRef);
 
 		if (isPdfVariant(variant) && variant.blobKey) {
 			try {
 				const record = await blobVault.get(variant.blobKey);
 				if (!mountedRef.current || seq !== previewSeqRef.current) return;
 				if (record) {
-					const isAllowedPdfMime =
-						record.mimeType.trim() === "" ||
-						normalizeSafeDocumentMimeType(record.mimeType) === "application/pdf";
-					if (!isAllowedPdfMime || !hasPdfMagicHeader(record.data)) {
-						setToast({
-							message: "Saved file is not a valid PDF document. Showing extracted text instead.",
-							variant: "warning",
-						});
-						setPreview({
+					openPdfPreview({
+						record,
+						kind: "resume",
+						variant,
+						title: variant.name,
+						invalidPdfToastMessage:
+							"Saved file is not a valid PDF document. Showing extracted text instead.",
+						invalidFallbackPreview: {
 							kind: "resume",
 							variant,
 							title: variant.name,
 							pdfUrl: null,
 							textContent: variant.rawText,
-						});
-						return;
-					}
-					const blob = new Blob([record.data], {
-						type: "application/pdf",
-					});
-					const url = URL.createObjectURL(blob);
-					previewUrlRef.current = url;
-					setPreview({
-						kind: "resume",
-						variant,
-						title: variant.name,
-						pdfUrl: url,
-						textContent: null,
+						},
 					});
 					return;
 				}
@@ -357,42 +406,17 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	};
 
 	const handleDownloadCoverLetter = async (variant: ResumeVariant) => {
-		if (!variant.coverLetterBlobKey) {
-			setToast({ message: "No saved cover letter is available to download.", variant: "danger" });
-			return;
-		}
-		try {
-			const record = await blobVault.get(variant.coverLetterBlobKey);
-			if (!record) {
-				setToast({
-					message: "Saved cover letter could not be found on this device.",
-					variant: "danger",
-				});
-				return;
-			}
-			const safeMimeType =
-				normalizeSafeDocumentMimeType(record.mimeType) ?? "application/octet-stream";
-			const blob = new Blob([record.data], {
-				type: safeMimeType,
-			});
-			triggerBlobDownload(
-				blob,
-				record.fileName || variant.coverLetterFileName || `${variant.name}-cover-letter`,
-			);
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Failed to download cover letter.",
-				variant: "danger",
-			});
-		}
+		await downloadStoredBlob({
+			blobKey: variant.coverLetterBlobKey,
+			fallbackFileName: variant.coverLetterFileName || `${variant.name}-cover-letter`,
+			missingKeyMessage: "No saved cover letter is available to download.",
+			missingRecordMessage: "Saved cover letter could not be found on this device.",
+			errorFallbackMessage: "Failed to download cover letter.",
+		});
 	};
 
 	const handlePreviewCoverLetter = async (variant: ResumeVariant) => {
-		const seq = ++previewSeqRef.current;
-		if (previewUrlRef.current) {
-			URL.revokeObjectURL(previewUrlRef.current);
-			previewUrlRef.current = null;
-		}
+		const seq = resetPreviewLifecycle(previewSeqRef, previewUrlRef);
 
 		if (!variant.coverLetterBlobKey) {
 			setToast({ message: "No saved cover letter is available to preview.", variant: "danger" });
@@ -425,15 +449,13 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				lowerName.endsWith(".md");
 
 			if (isPdf) {
-				const isAllowedPdfMime =
-					record.mimeType.trim() === "" ||
-					normalizeSafeDocumentMimeType(record.mimeType) === "application/pdf";
-				if (!isAllowedPdfMime || !hasPdfMagicHeader(record.data)) {
-					setToast({
-						message: "Saved cover letter is not a valid PDF document.",
-						variant: "warning",
-					});
-					setPreview({
+				openPdfPreview({
+					record,
+					kind: "cover-letter",
+					variant,
+					title: displayName,
+					invalidPdfToastMessage: "Saved cover letter is not a valid PDF document.",
+					invalidFallbackPreview: {
 						kind: "cover-letter",
 						variant,
 						title: displayName,
@@ -441,18 +463,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 						textContent: null,
 						fallbackMessage:
 							"This cover letter cannot be previewed inline as a PDF. Use Download to open the saved file.",
-					});
-					return;
-				}
-				const blob = new Blob([record.data], { type: "application/pdf" });
-				const url = URL.createObjectURL(blob);
-				previewUrlRef.current = url;
-				setPreview({
-					kind: "cover-letter",
-					variant,
-					title: displayName,
-					pdfUrl: url,
-					textContent: null,
+					},
 				});
 				return;
 			}
