@@ -75,17 +75,25 @@
 						type="text"
 					/>
 
-					<label for="addressSection_countryRegion">State</label>
-					<button
-						id="addressSection_countryRegion"
-						type="button"
-						role="combobox"
-						aria-haspopup="listbox"
-						aria-label="State"
-						data-automation-id="addressSection_countryRegion"
-					>
-						Select One
-					</button>
+					<div>
+						<label for="addressSection_countryRegion">State</label>
+						<button
+							id="addressSection_countryRegion"
+							type="button"
+							role="combobox"
+							aria-haspopup="listbox"
+							aria-controls="addressSection_countryRegion-listbox"
+							aria-label="State"
+							data-automation-id="addressSection_countryRegion"
+						>
+							Select One
+						</button>
+						<ul id="addressSection_countryRegion-listbox" role="listbox">
+							<li role="option" data-value="CA">California</li>
+							<li role="option" data-value="MA">Massachusetts</li>
+							<li role="option" data-value="NY">New York</li>
+						</ul>
+					</div>
 
 					<label for="addressSection_postalCode">Postal Code</label>
 					<input

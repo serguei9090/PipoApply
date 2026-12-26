@@ -17,10 +17,12 @@ export interface FixtureProfileContext {
 	githubUrl: string;
 	currentCompany: string;
 	currentTitle: string;
+	profileSummary: string;
 	salaryExpectation: string;
 	remotePreference: string;
 	resumeFileName: string;
 	coverLetterFileName: string;
+	coverLetterText: string;
 }
 
 export type FixtureExpectedString = string | ((ctx: FixtureProfileContext) => string);
@@ -160,15 +162,17 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		fileName: "workday.html",
 		expectedPlatform: "workday",
 		expectedGateStatus: "ready",
-		minFieldsDetected: 1,
-		minFilledCount: 1,
-		minFillRate: 1,
+		wireComboboxes: true,
+		minFieldsDetected: 8,
+		minFilledCount: 7,
+		minFillRate: 85,
 		assertions: [
 			{ kind: "value", selector: "#legalNameSection_firstName", expected: (c) => c.firstName },
 			{ kind: "value", selector: "#legalNameSection_lastName", expected: (c) => c.lastName },
 			{ kind: "value", selector: "#email", expected: (c) => c.email },
 			{ kind: "value", selector: "#phone-number", expected: (c) => c.phone },
 			{ kind: "value", selector: "#addressSection_city", expected: (c) => c.city },
+			{ kind: "text", selector: "#addressSection_countryRegion", expected: "Massachusetts" },
 			{ kind: "value", selector: "#addressSection_postalCode", expected: (c) => c.postalCode },
 		],
 	},
@@ -226,9 +230,9 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		fileName: "workable.html",
 		expectedPlatform: "workable",
 		expectedGateStatus: "ready",
-		minFieldsDetected: 1,
-		minFilledCount: 1,
-		minFillRate: 1,
+		minFieldsDetected: 13,
+		minFilledCount: 10,
+		minFillRate: 76,
 		expectedMetadata: {
 			role: "Data Analyst",
 			company: "Example Org",
@@ -237,8 +241,17 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			{ kind: "value", selector: "#firstname", expected: (c) => c.firstName },
 			{ kind: "value", selector: "#lastname", expected: (c) => c.lastName },
 			{ kind: "value", selector: "#email", expected: (c) => c.email },
+			{ kind: "value", selector: "#headline", expected: (c) => c.currentTitle },
 			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
+			{
+				kind: "value",
+				selector: "#address",
+				expected: (c) => `${c.city}, ${c.state}, ${c.country}`,
+			},
+			{ kind: "value", selector: "#summary", expected: (c) => c.profileSummary },
 			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+			{ kind: "value", selector: "#cover_letter", expected: (c) => c.coverLetterText },
+			{ kind: "checked", selector: 'input[name="work_authorized"][value="YES"]' },
 		],
 	},
 	{

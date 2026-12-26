@@ -433,4 +433,160 @@ describe("EEO, visa, address, international work auth, and skills parity", () =>
 			root.unmount();
 		});
 	});
+
+	it("falls back streetAddress to structured location when streetAddress is empty while preserving exact streetAddress and empty-profile null", () => {
+		const withStreet = CandidateProfileSchema.parse({
+			personal: {
+				streetAddress: "742 Evergreen Terrace",
+				city: "Boston",
+				state: "MA",
+				country: "United States",
+			},
+		});
+		expect(resolveProfileValue("streetAddress", withStreet)).toBe("742 Evergreen Terrace");
+
+		const withStructuredLocation = CandidateProfileSchema.parse({
+			personal: {
+				location: "Boston, MA",
+				city: "Boston",
+				state: "MA",
+				country: "United States",
+			},
+		});
+		expect(resolveProfileValue("streetAddress", withStructuredLocation)).toBe(
+			"Boston, MA, United States",
+		);
+
+		const withFreeformLocation = CandidateProfileSchema.parse({
+			personal: {
+				location: "Remote - US",
+			},
+		});
+		expect(resolveProfileValue("streetAddress", withFreeformLocation)).toBe("Remote - US");
+
+		const emptyProfile = CandidateProfileSchema.parse({});
+		expect(resolveProfileValue("streetAddress", emptyProfile)).toBeNull();
+	});
+
+	it("resolves profileSummary from active variant with fallback to first experience summary and fills Workable cover letter textarea safely", async () => {
+		const variantSummaryProfile = CandidateProfileSchema.parse({
+			experience: [
+				{
+					id: "exp-1",
+					company: "Acme Analytics",
+					title: "Senior Data Analyst",
+					summary: "Experience-level summary",
+				},
+			],
+			activeVariantId: "var-1",
+			variants: [
+				{
+					id: "var-1",
+					name: "Analytics Resume",
+					summary: "Variant-level summary",
+					rawText: "Raw resume text that must never be copied into cover letter",
+					coverLetterText: "Dear Hiring Manager, I am excited to apply.",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		expect(resolveProfileValue("profileSummary", variantSummaryProfile)).toBe(
+			"Variant-level summary",
+		);
+
+		const expFallbackProfile = CandidateProfileSchema.parse({
+			experience: [
+				{
+					id: "exp-1",
+					company: "Acme Analytics",
+					title: "Senior Data Analyst",
+					summary: "Experience-level summary",
+				},
+			],
+		});
+		expect(resolveProfileValue("profileSummary", expFallbackProfile)).toBe(
+			"Experience-level summary",
+		);
+		expect(resolveProfileValue("profileSummary", CandidateProfileSchema.parse({}))).toBeNull();
+
+		const workableHtml = `
+			<form data-ui="application-form">
+				<label for="headline">Headline</label>
+				<input id="headline" name="headline" type="text" />
+				<label for="summary">Summary</label>
+				<textarea id="summary" name="summary"></textarea>
+				<label for="cover_letter">Cover letter *</label>
+				<textarea id="cover_letter" name="cover_letter" required></textarea>
+			</form>
+		`;
+
+		// 1. Fills headline, summary, and cover letter textarea when coverLetterText is provided
+		document.body.innerHTML = workableHtml;
+		const filledRes = await fillForm(document, "https://apply.workable.com/example/j/12345/", {
+			profile: variantSummaryProfile,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+		expect(filledRes.filledCount).toBe(3);
+		expect((document.getElementById("headline") as HTMLInputElement).value).toBe(
+			"Senior Data Analyst",
+		);
+		expect((document.getElementById("summary") as HTMLTextAreaElement).value).toBe(
+			"Variant-level summary",
+		);
+		expect((document.getElementById("cover_letter") as HTMLTextAreaElement).value).toBe(
+			"Dear Hiring Manager, I am excited to apply.",
+		);
+
+		// 2. Leaves cover letter textarea unmatched when coverLetterText is absent (never copies rawText)
+		const baseVariant = variantSummaryProfile.variants[0];
+		expect(baseVariant).toBeDefined();
+		const noCoverLetterProfile = CandidateProfileSchema.parse({
+			...variantSummaryProfile,
+			variants: baseVariant
+				? [
+						{
+							...baseVariant,
+							coverLetterText: undefined,
+						},
+					]
+				: [],
+		});
+		document.body.innerHTML = workableHtml;
+		const noCoverRes = await fillForm(document, "https://apply.workable.com/example/j/12345/", {
+			profile: noCoverLetterProfile,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+		expect(noCoverRes.filledCount).toBe(2);
+		expect((document.getElementById("cover_letter") as HTMLTextAreaElement).value).toBe("");
+		expect(noCoverRes.missingFields.map((f) => f.id)).toEqual(["cover_letter"]);
+
+		// 3. Dictionary exact match takes precedence over coverLetterText
+		document.body.innerHTML = workableHtml;
+		await fillForm(document, "https://apply.workable.com/example/j/12345/", {
+			profile: variantSummaryProfile,
+			dictionary: [
+				{
+					id: "dict-cover-1",
+					normalizedLabel: "cover letter",
+					fieldType: "textarea",
+					answerValue: "Custom dictionary cover letter answer",
+					keywords: ["cover", "letter"],
+					usageCount: 1,
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+		expect((document.getElementById("cover_letter") as HTMLTextAreaElement).value).toBe(
+			"Custom dictionary cover letter answer",
+		);
+	});
 });

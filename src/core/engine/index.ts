@@ -51,6 +51,7 @@ export {
 export {
 	hasNonApplicantModifier,
 	isCoverLetterFileField,
+	isCoverLetterTextField,
 	resolveGenericDateSegment,
 	validateCanonicalKeyForField,
 } from "./adapters/adapterUtils";

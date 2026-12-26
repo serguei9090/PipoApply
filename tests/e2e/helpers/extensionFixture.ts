@@ -208,6 +208,8 @@ export function buildMockProfile(email: string) {
 				coverLetterFileName: E2E_COVER_LETTER_FILE_NAME,
 				coverLetterMimeType: "application/pdf",
 				coverLetterSizeBytes: buildSyntheticPdfBytes("Synthetic E2E Cover Letter Fixture").length,
+				coverLetterText:
+					"Dear Hiring Team, I am excited to apply for the Data Analyst role with 5 years of SQL, Python, and dbt experience.",
 				rawText: "Senior Data Analyst with 5 years of SQL, Python, dbt, Snowflake, and Looker.",
 				skills: ["SQL", "Python", "dbt", "Snowflake", "Looker"],
 				summary: "Senior Data Analyst",
