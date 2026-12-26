@@ -861,4 +861,54 @@ describe("content script resume swap, text-only warning suppression, and step re
 
 		expect(fillRes.warnings).toContain("Resume PDF blob not found in local vault.");
 	});
+
+	test("pauses automatic step continuation after a trusted manual DOM edit", async () => {
+		const env = setupDomGlobals(`
+			<div id="wizard">
+				<h2>Step 1: Contact</h2>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+			</div>
+		`);
+
+		const profile = makeBaseProfile();
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// Step 1: user-initiated fill arms stepContinuation
+		await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 111,
+			frameId: 0,
+			variantId: null,
+			overwriteExisting: false,
+		});
+		const firstNameInput = env.doc.getElementById("first_name") as HTMLInputElement;
+		expect(firstNameInput.value).toBe("Ada");
+
+		// Simulate a trusted manual DOM edit on Step 1 -> should pause continuation
+		firstNameInput.value = "Ada Byron";
+		const trustedInput = new env.win.Event("input", { bubbles: true });
+		Object.defineProperty(trustedInput, "isTrusted", { value: true });
+		firstNameInput.dispatchEvent(trustedInput as unknown as Event);
+
+		// Advance to Step 2 -> must NOT auto-fill because continuation was paused by manual edit
+		const wizard = env.doc.getElementById("wizard") as HTMLDivElement;
+		wizard.innerHTML = `
+			<h2>Step 2: Details</h2>
+			<label for="email">Email *</label>
+			<input id="email" name="email" type="email" required />
+		`;
+
+		await new Promise((r) => setTimeout(r, 400));
+		const step2Email = env.doc.getElementById("email") as HTMLInputElement | null;
+		expect(step2Email?.value).toBe("");
+	});
 });
