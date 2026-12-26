@@ -701,6 +701,257 @@ describe("FieldAssistantCard Needs Attention checklist", () => {
 			root.unmount();
 		});
 	});
+
+	test("exposes Redraft alongside Confirm and Edit for AI-drafted fields needing review and keeps inline error recovery", async () => {
+		const { win, cleanup } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { createRoot } = await import("react-dom/client");
+		const container = win.document.createElement("div");
+		win.document.body.appendChild(container);
+		const root = createRoot(container as unknown as HTMLElement);
+
+		const aiField = DetectedFieldSchema.parse({
+			fieldId: "f-ai-review",
+			label: "Why do you want to join Acme?",
+			kind: "textarea",
+			required: true,
+			filled: true,
+			currentValue: "I admire Acme's engineering culture.",
+			fillSource: "ai",
+			needsReview: true,
+			reviewStatus: "pending",
+			attentionReason: "uncertain",
+			selector: "#why-acme",
+		});
+		const dictField = DetectedFieldSchema.parse({
+			fieldId: "f-dict-review",
+			label: "Work Authorization",
+			kind: "text",
+			required: true,
+			filled: true,
+			currentValue: "Yes",
+			fillSource: "dictionary",
+			matchTier: "keyword",
+			matchConfidence: 0.72,
+			needsReview: true,
+			reviewStatus: "pending",
+			selector: "#work-auth",
+		});
+
+		let askCalls = 0;
+		let openSettingsCalls = 0;
+		let shouldFailNext = false;
+
+		const renderCard = async (aiConfigured: boolean) => {
+			await act(async () => {
+				root.render(
+					<FieldAssistantCard
+						fields={[aiField, dictField]}
+						company="Acme"
+						aiConfigured={aiConfigured}
+						onFocusField={() => {}}
+						onConfirmField={() => {}}
+						onAskPipo={async () => {
+							askCalls += 1;
+							if (shouldFailNext) {
+								return {
+									ok: false,
+									error: "API key invalid.",
+									code: "AI_AUTH_ERROR",
+								};
+							}
+							return { ok: true, text: "Updated AI draft." };
+						}}
+						onSaveField={async () => ({ ok: true })}
+						onOpenAiSettings={() => {
+							openSettingsCalls += 1;
+						}}
+					/>,
+				);
+			});
+		};
+
+		// When aiConfigured is false, Redraft stays hidden even for fillSource: "ai"
+		await renderCard(false);
+		let items = Array.from(container.querySelectorAll("li"));
+		let aiItem = items.find((li) => li.textContent?.includes("Why do you want to join Acme?"));
+		expect(aiItem?.textContent).toContain("Confirm");
+		expect(aiItem?.textContent).toContain("Edit");
+		expect(aiItem?.textContent).not.toContain("Redraft");
+
+		// When aiConfigured is true, AI field renders Confirm, Redraft, and Edit; dictionary field does not get Redraft
+		await renderCard(true);
+		items = Array.from(container.querySelectorAll("li"));
+		aiItem = items.find((li) => li.textContent?.includes("Why do you want to join Acme?"));
+		const dictItem = items.find((li) => li.textContent?.includes("Work Authorization"));
+
+		const aiButtons = Array.from(aiItem?.querySelectorAll("button") ?? [])
+			.map((b) => b.textContent?.trim())
+			.filter((t) => t === "Confirm" || t === "Redraft" || t === "Edit");
+		expect(aiButtons).toEqual(["Confirm", "Redraft", "Edit"]);
+
+		const dictButtons = Array.from(dictItem?.querySelectorAll("button") ?? [])
+			.map((b) => b.textContent?.trim())
+			.filter((t) => t === "Confirm" || t === "Redraft" || t === "Edit");
+		expect(dictButtons).toEqual(["Confirm", "Edit"]);
+
+		// Clicking Redraft invokes onAskPipo
+		const redraftBtn = Array.from(aiItem?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Redraft",
+		);
+		expect(redraftBtn).toBeDefined();
+		await act(async () => {
+			redraftBtn?.click();
+		});
+		expect(askCalls).toBe(1);
+
+		// Failed Redraft while needsReview is true keeps inline role="alert" with Configure AI recovery
+		shouldFailNext = true;
+		await act(async () => {
+			redraftBtn?.click();
+		});
+		expect(askCalls).toBe(2);
+		const alertEl = aiItem?.querySelector('[role="alert"]');
+		expect(alertEl?.textContent).toContain("API key invalid.");
+		const configureBtn = Array.from(alertEl?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Configure AI",
+		);
+		expect(configureBtn).toBeDefined();
+		await act(async () => {
+			configureBtn?.click();
+		});
+		expect(openSettingsCalls).toBe(1);
+
+		await act(async () => {
+			root.unmount();
+		});
+	});
+
+	test("renders Ready to Save header when only filled session-touched fields remain and counts only unfilled fields in Unmatched Fields", async () => {
+		const { win, cleanup } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { createRoot } = await import("react-dom/client");
+		const container = win.document.createElement("div");
+		win.document.body.appendChild(container);
+		const root = createRoot(container as unknown as HTMLElement);
+
+		const aiDraftField = DetectedFieldSchema.parse({
+			fieldId: "f-why",
+			label: "Why do you want to join Acme?",
+			kind: "textarea",
+			required: true,
+			filled: false,
+			selector: "#why-acme",
+		});
+		const optionalEmptyField = DetectedFieldSchema.parse({
+			fieldId: "f-referral",
+			label: "Referral source",
+			kind: "text",
+			required: false,
+			filled: false,
+			selector: "#referral",
+		});
+
+		let currentFields: DetectedField[] = [aiDraftField];
+
+		const renderCard = async () => {
+			await act(async () => {
+				root.render(
+					<FieldAssistantCard
+						fields={currentFields}
+						company="Acme"
+						aiConfigured={true}
+						onFocusField={() => {}}
+						onConfirmField={(f) => {
+							currentFields = currentFields.map((item) =>
+								item.fieldId === f.fieldId
+									? { ...item, needsReview: false, reviewStatus: "confirmed" }
+									: item,
+							);
+						}}
+						onAskPipo={async (f) => {
+							currentFields = currentFields.map((item) =>
+								item.fieldId === f.fieldId
+									? {
+											...item,
+											filled: true,
+											currentValue: "I admire Acme's engineering culture.",
+											fillSource: "ai",
+											needsReview: true,
+											reviewStatus: "pending",
+										}
+									: item,
+							);
+							return { ok: true, text: "I admire Acme's engineering culture." };
+						}}
+						onSaveField={async () => ({ ok: true })}
+						onOpenAiSettings={() => {}}
+					/>,
+				);
+			});
+		};
+
+		await renderCard();
+
+		// Ask Pipo drafts the field and marks it session-touched + needsReview
+		const askBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+			b.textContent?.includes("Ask Pipo"),
+		);
+		await act(async () => {
+			askBtn?.click();
+		});
+		await renderCard();
+
+		let header = container.querySelector('[data-testid="field-assistant-header"]');
+		expect(header?.getAttribute("data-state")).toBe("attention");
+		expect(header?.textContent).toContain("Needs Attention (1)");
+
+		// Confirming the AI draft leaves only a filled session-touched entry -> Ready to Save (1)
+		const confirmBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Confirm",
+		);
+		await act(async () => {
+			confirmBtn?.click();
+		});
+		await renderCard();
+
+		header = container.querySelector('[data-testid="field-assistant-header"]');
+		expect(header?.getAttribute("data-state")).toBe("saveable");
+		expect(header?.textContent).toContain("Ready to Save (1)");
+		expect(header?.textContent).not.toContain("Unmatched Fields");
+		expect(header?.className).toContain("text-brand");
+		expect(header?.querySelector("svg")).not.toBeNull();
+
+		// When an unfilled optional field is also present with attentionCount === 0,
+		// Unmatched Fields counts only unfilledPrimaryCount (1), not primaryFields.length (2)
+		currentFields = [...currentFields, optionalEmptyField];
+		await renderCard();
+
+		header = container.querySelector('[data-testid="field-assistant-header"]');
+		expect(header?.getAttribute("data-state")).toBe("unmatched");
+		expect(header?.textContent).toContain("Unmatched Fields (1)");
+
+		// Removing the unfilled optional field returns to Ready to Save (1), then dismissing returns to complete
+		currentFields = [currentFields[0] as DetectedField];
+		await renderCard();
+		header = container.querySelector('[data-testid="field-assistant-header"]');
+		expect(header?.getAttribute("data-state")).toBe("saveable");
+
+		const dismissBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.getAttribute("aria-label") === "Dismiss field prompt",
+		);
+		expect(dismissBtn).toBeDefined();
+		await act(async () => {
+			dismissBtn?.click();
+		});
+		header = container.querySelector('[data-testid="field-assistant-header"]');
+		expect(header?.getAttribute("data-state")).toBe("complete");
+		expect(header?.textContent).toContain("All Required Fields Filled");
+
+		await act(async () => {
+			root.unmount();
+		});
+	});
 });
 
 describe("ContentOverlayController unified count and dismissal persistence", () => {
