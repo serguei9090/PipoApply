@@ -19,10 +19,12 @@ export interface FixtureProfileContext {
 	websiteUrl: string;
 	currentCompany: string;
 	currentTitle: string;
+	profileSummary: string;
 	salaryExpectation: string;
 	remotePreference: string;
 	resumeFileName: string;
 	coverLetterFileName: string;
+	coverLetterText: string;
 }
 
 export type FixtureExpectedString = string | ((ctx: FixtureProfileContext) => string);
@@ -307,9 +309,9 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		expectedPlatform: "workable",
 		expectedGateStatus: "ready",
 		minFieldsDetected: 13,
-		minFilledCount: 6,
-		minFillRate: 46,
-		expectedMissingRequired: 3,
+		minFilledCount: 10,
+		minFillRate: 76,
+		expectedMissingRequired: 1,
 		expectedMissingFileFields: 0,
 		expectedMetadata: {
 			role: "Data Analyst",
@@ -319,8 +321,16 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			{ kind: "value", selector: "#firstname", expected: (c) => c.firstName },
 			{ kind: "value", selector: "#lastname", expected: (c) => c.lastName },
 			{ kind: "value", selector: "#email", expected: (c) => c.email },
+			{ kind: "value", selector: "#headline", expected: (c) => c.currentTitle },
 			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
+			{
+				kind: "value",
+				selector: "#address",
+				expected: (c) => `${c.city}, ${c.state}, ${c.country}`,
+			},
+			{ kind: "value", selector: "#summary", expected: (c) => c.profileSummary },
 			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+			{ kind: "value", selector: "#cover_letter", expected: (c) => c.coverLetterText },
 			{ kind: "checked", selector: 'input[name="work_authorized"][value="YES"]' },
 			{ kind: "unchecked", selector: 'input[name="acknowledge_statements"][value="YES"]' },
 		],

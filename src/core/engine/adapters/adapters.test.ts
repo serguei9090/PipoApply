@@ -11,6 +11,7 @@ import {
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	hasNonApplicantModifier,
+	isCoverLetterTextField,
 	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
 	slugifyCompany,
@@ -775,6 +776,14 @@ describe("guarded heuristics & EEO exclusions", () => {
 		expect(workableAdapter.resolveCanonicalKey(makeField({ name: "address" }))).toBe(
 			"streetAddress",
 		);
+		expect(workableAdapter.resolveCanonicalKey(makeField({ name: "headline", kind: "text" }))).toBe(
+			"currentTitle",
+		);
+		expect(
+			workableAdapter.resolveCanonicalKey(
+				makeField({ name: "summary", kind: "textarea", isOpenEnded: true }),
+			),
+		).toBe("profileSummary");
 		expect(taleoAdapter.resolveCanonicalKey(makeField({ id: "Candidate.Address" }))).toBe(
 			"streetAddress",
 		);
@@ -1141,6 +1150,64 @@ describe("adapterUtils", () => {
 		expect(customMeta.role).toBe("Platform Lead");
 		expect(customMeta.jobKey).toBe("smartrecruiters:acme-global-inc/SR-42");
 	});
+
+	test("isCoverLetterTextField matches cover letter textareas and text inputs while excluding resumes and file inputs", () => {
+		expect(
+			isCoverLetterTextField(
+				makeField({
+					kind: "textarea",
+					id: "cover_letter",
+					name: "cover_letter",
+					label: "Cover letter *",
+					normalizedLabel: "cover letter",
+				}),
+			),
+		).toBe(true);
+		expect(
+			isCoverLetterTextField(
+				makeField({
+					kind: "text",
+					id: "cover-letter-note",
+					name: "cover-letter-note",
+					label: "Cover Letter",
+					normalizedLabel: "cover letter",
+				}),
+			),
+		).toBe(true);
+		expect(
+			isCoverLetterTextField(
+				makeField({
+					kind: "file",
+					id: "cover_letter",
+					name: "cover_letter",
+					label: "Cover letter",
+					normalizedLabel: "cover letter",
+				}),
+			),
+		).toBe(false);
+		expect(
+			isCoverLetterTextField(
+				makeField({
+					kind: "textarea",
+					id: "resume_cover_letter",
+					name: "resume_cover_letter",
+					label: "Paste Resume / Cover Letter",
+					normalizedLabel: "paste resume cover letter",
+				}),
+			),
+		).toBe(false);
+		expect(
+			isCoverLetterTextField(
+				makeField({
+					kind: "textarea",
+					id: "cv_notes",
+					name: "cv_notes",
+					label: "Curriculum Vitae",
+					normalizedLabel: "curriculum vitae",
+				}),
+			),
+		).toBe(false);
+	});
 });
 
 describe("canonical field classification contract regression suite", () => {
@@ -1148,7 +1215,7 @@ describe("canonical field classification contract regression suite", () => {
 		const aliasKeys = Object.keys(CANONICAL_ALIASES).sort();
 		const contractKeys = Object.keys(CANONICAL_FIELD_CONTRACTS).sort();
 		expect(contractKeys).toEqual(aliasKeys);
-		expect(contractKeys.length).toBe(51);
+		expect(contractKeys.length).toBe(52);
 
 		for (const key of contractKeys as CanonicalFieldKey[]) {
 			expect(CANONICAL_FIELD_CONTRACTS[key].allowedKinds.length).toBeGreaterThan(0);

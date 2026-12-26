@@ -137,6 +137,7 @@ export const ResumeVariantSchema = z.object({
 	coverLetterFileName: z.string().optional(),
 	coverLetterMimeType: z.string().optional(),
 	coverLetterSizeBytes: z.number().int().nonnegative().optional(),
+	coverLetterText: z.string().optional(),
 	summary: z.string().default(""),
 	skills: z.array(z.string()).default([]),
 	rawText: z.string().default(""),
