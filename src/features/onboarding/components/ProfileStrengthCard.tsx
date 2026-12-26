@@ -23,8 +23,6 @@ import type { CandidateProfile } from "../../../core/schema";
 export interface ProfileStrengthCardProps {
 	profile: CandidateProfile;
 	compact?: boolean;
-	collapsible?: boolean;
-	defaultCollapsed?: boolean;
 	onDismiss?: () => void;
 	onNavigate: (section: ProfileStrengthTargetSection, sectionId?: ProfileStrengthSectionId) => void;
 	strengthOverride?: ProfileStrengthResult;
@@ -33,17 +31,14 @@ export interface ProfileStrengthCardProps {
 export function ProfileStrengthCard({
 	profile,
 	compact = false,
-	collapsible,
-	defaultCollapsed,
 	onDismiss,
 	onNavigate,
 	strengthOverride,
 }: ProfileStrengthCardProps) {
 	const strength = strengthOverride ?? calculateProfileStrength(profile);
-	const canCollapse = Boolean((collapsible ?? compact) && strength.canFillPage);
-	const initialCollapsed = Boolean((defaultCollapsed ?? true) && canCollapse);
+	const canCollapse = compact && strength.canFillPage;
 
-	const [collapsed, setCollapsed] = useState(initialCollapsed);
+	const [collapsed, setCollapsed] = useState(canCollapse);
 	const [dismissed, setDismissed] = useState(false);
 
 	useEffect(() => {
@@ -52,10 +47,8 @@ export function ProfileStrengthCard({
 			setDismissed(false);
 			return;
 		}
-		if (defaultCollapsed ?? true) {
-			setCollapsed(true);
-		}
-	}, [canCollapse, defaultCollapsed]);
+		setCollapsed(true);
+	}, [canCollapse]);
 
 	if (canCollapse && dismissed) {
 		return null;
