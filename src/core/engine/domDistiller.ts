@@ -806,66 +806,258 @@ function isRadioOptionLabelElement(
 	return false;
 }
 
+function findLowestCommonAncestor(elements: readonly Element[]): Element | null {
+	if (elements.length === 0) {
+		return null;
+	}
+	let current: Element | null = elements[0] ?? null;
+	while (current) {
+		if (elements.every((node) => current?.contains(node))) {
+			return current;
+		}
+		current = current.parentElement;
+	}
+	return null;
+}
+
+function isRadioLabelTraversalStop(el: Element, doc: Document): boolean {
+	if (el === doc.body || el === doc.documentElement) {
+		return true;
+	}
+	const tag = el.tagName.toLowerCase();
+	return tag === "form" || tag === "body" || tag === "html";
+}
+
+function hasUnrelatedFormControls(
+	container: Element,
+	allowedElements: readonly Element[],
+): boolean {
+	const allowedSet = new Set<Element>(allowedElements);
+	const controls = container.querySelectorAll(FORM_CONTROL_SELECTOR);
+	for (const ctrl of Array.from(controls)) {
+		if (allowedSet.has(ctrl)) {
+			continue;
+		}
+		if (allowedElements.length > 0 && allowedElements.every((el) => ctrl.contains(el))) {
+			continue;
+		}
+		if (allowedElements.some((el) => el.contains(ctrl))) {
+			continue;
+		}
+		return true;
+	}
+	return false;
+}
+
+function resolveAriaRadioGroupLabel(el: Element, doc: Document): string {
+	const labelledBy = el.getAttribute("aria-labelledby");
+	if (labelledBy) {
+		const texts = labelledBy
+			.split(/\s+/)
+			.map((refId) => findElementByIdInRoot(el, refId, doc)?.textContent?.trim() ?? "")
+			.filter(Boolean);
+		if (texts.length > 0) {
+			return texts.join(" ");
+		}
+	}
+
+	return el.getAttribute("aria-label")?.trim() ?? "";
+}
+
+function extractWrapperRadioQuestionLabel(
+	wrapper: Element,
+	radioIds: ReadonlySet<string>,
+	doc: Document,
+	excludeContaining?: Element,
+): string {
+	if (wrapper.tagName.toLowerCase() === "fieldset") {
+		for (const child of Array.from(wrapper.children)) {
+			if (
+				child.tagName.toLowerCase() === "legend" &&
+				(!excludeContaining || !child.contains(excludeContaining)) &&
+				!isRadioOptionLabelElement(child, radioIds, doc)
+			) {
+				const legendText = child.textContent?.trim();
+				if (legendText) {
+					return legendText;
+				}
+			}
+		}
+	}
+
+	const candidates = wrapper.querySelectorAll(NATIVE_RADIO_LABEL_CANDIDATE_SELECTOR);
+	for (const candidate of Array.from(candidates)) {
+		if (excludeContaining && candidate.contains(excludeContaining)) {
+			continue;
+		}
+		const enclosingLabel = candidate.closest("label");
+		if (
+			isRadioOptionLabelElement(candidate, radioIds, doc) ||
+			(enclosingLabel &&
+				enclosingLabel !== candidate &&
+				isRadioOptionLabelElement(enclosingLabel, radioIds, doc))
+		) {
+			continue;
+		}
+
+		const text = candidate.textContent?.trim();
+		if (text) {
+			return text;
+		}
+	}
+
+	return "";
+}
+
+function resolveScopedRadioGroupAncestors(
+	startEl: Element,
+	allowedElements: readonly Element[],
+	radioIds: ReadonlySet<string>,
+	doc: Document,
+	excludeContaining?: Element,
+): string {
+	// Pass 1: [role="radiogroup"] (aria-labelledby then aria-label) takes precedence over
+	// wrappers and enclosing <fieldset> legends.
+	let current: Element | null = startEl;
+	while (current && !isRadioLabelTraversalStop(current, doc)) {
+		if (hasUnrelatedFormControls(current, allowedElements)) {
+			break;
+		}
+		if (current.getAttribute("role")?.toLowerCase() === "radiogroup") {
+			const ariaGroupLabel = resolveAriaRadioGroupLabel(current, doc);
+			if (ariaGroupLabel) {
+				return ariaGroupLabel;
+			}
+		}
+		current = current.parentElement;
+	}
+
+	// Pass 2: Walk upward through matching question wrappers and single-group <fieldset>s,
+	// continuing upward if a wrapper only contains option labels.
+	current = startEl;
+	while (current && !isRadioLabelTraversalStop(current, doc)) {
+		if (hasUnrelatedFormControls(current, allowedElements)) {
+			break;
+		}
+		if (current.matches(NATIVE_RADIO_WRAPPER_SELECTOR)) {
+			const wrapperLabel = extractWrapperRadioQuestionLabel(
+				current,
+				radioIds,
+				doc,
+				excludeContaining,
+			);
+			if (wrapperLabel) {
+				return wrapperLabel;
+			}
+		}
+		current = current.parentElement;
+	}
+
+	return "";
+}
+
+function resolveRadioShadowHostLabel(
+	el: Element,
+	doc: Document,
+	index: DomScanIndex | undefined,
+	depth = 0,
+): string {
+	if (depth >= MAX_SHADOW_DOM_DEPTH || !isInsideShadowRoot(el)) {
+		return "";
+	}
+
+	const rootNode = el.getRootNode() as ShadowRoot;
+	const host = rootNode.host;
+	if (!host || host.nodeType !== 1) {
+		return "";
+	}
+
+	const hostAttrLabel =
+		host.getAttribute("label")?.trim() ||
+		host.getAttribute("aria-label")?.trim() ||
+		host.getAttribute("data-label")?.trim() ||
+		"";
+	if (hostAttrLabel) {
+		return hostAttrLabel;
+	}
+
+	const hostInShadow = isInsideShadowRoot(host);
+	const hostId = host.getAttribute("id");
+	if (hostId) {
+		if (!hostInShadow && index) {
+			const indexedText = index.labelForText.get(hostId);
+			if (indexedText) {
+				return indexedText;
+			}
+		} else {
+			const labelFor = findLabelForInRoot(host, hostId, doc);
+			if (labelFor?.textContent?.trim()) {
+				return labelFor.textContent.trim();
+			}
+		}
+	}
+
+	const wrappingLabel = host.closest("label");
+	if (wrappingLabel) {
+		const text = extractTextSkippingControls(wrappingLabel).trim();
+		if (text) {
+			return text;
+		}
+	}
+
+	const hostAriaLabel = resolveAriaRadioGroupLabel(host, doc);
+	if (hostAriaLabel) {
+		return hostAriaLabel;
+	}
+
+	if (host.parentElement) {
+		const outerWrapperLabel = resolveScopedRadioGroupAncestors(
+			host.parentElement,
+			[host],
+			new Set<string>(),
+			doc,
+			host,
+		);
+		if (outerWrapperLabel) {
+			return outerWrapperLabel;
+		}
+	}
+
+	if (hostInShadow) {
+		return resolveRadioShadowHostLabel(host, doc, index, depth + 1);
+	}
+
+	return "";
+}
+
 function resolveNativeRadioGroupLabel(
 	el: Element,
 	radios: readonly HTMLInputElement[],
 	doc: Document,
-	_index: DomScanIndex | undefined,
+	index: DomScanIndex | undefined,
 	groupName: string,
 ): string {
-	const fieldsetLegend = el.closest("fieldset")?.querySelector("legend")?.textContent?.trim();
-	if (fieldsetLegend) {
-		return fieldsetLegend;
-	}
-
-	const wrappingRadioGroup = el.closest('[role="radiogroup"]');
-	if (wrappingRadioGroup) {
-		const labelledBy = wrappingRadioGroup.getAttribute("aria-labelledby");
-		if (labelledBy) {
-			const texts = labelledBy
-				.split(/\s+/)
-				.map(
-					(refId) =>
-						findElementByIdInRoot(wrappingRadioGroup, refId, doc)?.textContent?.trim() ?? "",
-				)
-				.filter(Boolean);
-			if (texts.length > 0) {
-				return texts.join(" ");
-			}
-		}
-
-		const ariaLabel = wrappingRadioGroup.getAttribute("aria-label")?.trim();
-		if (ariaLabel) {
-			return ariaLabel;
+	const groupElements: readonly Element[] = radios.length > 0 ? radios : [el];
+	const radioIds = new Set<string>();
+	for (const radio of radios) {
+		const radioId = radio.getAttribute("id");
+		if (radioId) {
+			radioIds.add(radioId);
 		}
 	}
 
-	const wrapper = el.closest(NATIVE_RADIO_WRAPPER_SELECTOR);
-	if (wrapper) {
-		const radioIds = new Set<string>();
-		for (const radio of radios) {
-			const radioId = radio.getAttribute("id");
-			if (radioId) {
-				radioIds.add(radioId);
-			}
+	const lca = findLowestCommonAncestor(groupElements);
+	if (lca) {
+		const resolved = resolveScopedRadioGroupAncestors(lca, groupElements, radioIds, doc);
+		if (resolved) {
+			return resolved;
 		}
+	}
 
-		const candidates = wrapper.querySelectorAll(NATIVE_RADIO_LABEL_CANDIDATE_SELECTOR);
-		for (const candidate of Array.from(candidates)) {
-			const enclosingLabel = candidate.closest("label");
-			if (
-				isRadioOptionLabelElement(candidate, radioIds, doc) ||
-				(enclosingLabel &&
-					enclosingLabel !== candidate &&
-					isRadioOptionLabelElement(enclosingLabel, radioIds, doc))
-			) {
-				continue;
-			}
-
-			const text = candidate.textContent?.trim();
-			if (text) {
-				return text;
-			}
+	if (isInsideShadowRoot(el)) {
+		const shadowHostLabel = resolveRadioShadowHostLabel(el, doc, index);
+		if (shadowHostLabel) {
+			return shadowHostLabel;
 		}
 	}
 

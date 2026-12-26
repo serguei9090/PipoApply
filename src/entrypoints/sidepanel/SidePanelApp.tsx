@@ -113,7 +113,18 @@ export function mergePushedScanResult(params: {
 
 	const resolvedFrameId = typeof senderFrameId === "number" ? senderFrameId : incoming.frameId;
 
-	if (currentScan !== null && currentScan.frameId !== resolvedFrameId) {
+	const isPromotingChildOverEmptyTopFrame =
+		currentScan !== null &&
+		currentScan.frameId === 0 &&
+		currentScan.fieldCount === 0 &&
+		resolvedFrameId !== 0 &&
+		incoming.fieldCount > 0;
+
+	if (
+		currentScan !== null &&
+		currentScan.frameId !== resolvedFrameId &&
+		!isPromotingChildOverEmptyTopFrame
+	) {
 		return null;
 	}
 
@@ -132,9 +143,19 @@ export function mergePushedScanResult(params: {
 			: incoming.role;
 	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
 	const jobDescription = incoming.jobDescription || currentScan?.jobDescription || "";
+	const effectiveTopFrameGate =
+		topFrameGate ??
+		(isPromotingChildOverEmptyTopFrame && currentScan
+			? {
+					hasCaptcha: Boolean(currentScan.hasCaptcha),
+					hasLoginWall: Boolean(currentScan.hasLoginWall),
+					gateSeverity: resolveEffectiveGateSeverity(currentScan),
+					gateReasons: [...(currentScan.gateReasons ?? [])],
+				}
+			: null);
 	const mergedGate =
 		resolvedFrameId !== 0
-			? mergeGateStates(incoming, topFrameGate)
+			? mergeGateStates(incoming, effectiveTopFrameGate)
 			: {
 					hasCaptcha: incoming.hasCaptcha,
 					hasLoginWall: incoming.hasLoginWall,
@@ -677,8 +698,9 @@ export function SidePanelApp() {
 			}
 
 			if (message.type === "SCAN_RESULT") {
+				const previousScan = scanRef.current;
 				const merged = mergePushedScanResult({
-					currentScan: scanRef.current,
+					currentScan: previousScan,
 					activeTabId: activeTabIdRef.current,
 					incoming: message.summary,
 					senderTabId: sender?.tab?.id ?? message.tabId,
@@ -692,6 +714,13 @@ export function SidePanelApp() {
 						hasLoginWall: Boolean(merged.hasLoginWall),
 						gateSeverity: resolveEffectiveGateSeverity(merged),
 						gateReasons: [...(merged.gateReasons ?? [])],
+					};
+				} else if (previousScan?.frameId === 0 && topFrameGateRef.current === null) {
+					topFrameGateRef.current = {
+						hasCaptcha: Boolean(previousScan.hasCaptcha),
+						hasLoginWall: Boolean(previousScan.hasLoginWall),
+						gateSeverity: resolveEffectiveGateSeverity(previousScan),
+						gateReasons: [...(previousScan.gateReasons ?? [])],
 					};
 				}
 				updateScan(merged);

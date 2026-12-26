@@ -5,6 +5,7 @@ export type FixtureGateStatus = "ready" | "login_wall" | "captcha_blocked" | "bl
 export interface FixtureProfileContext {
 	firstName: string;
 	lastName: string;
+	preferredName: string;
 	fullName: string;
 	email: string;
 	phone: string;
@@ -15,6 +16,7 @@ export interface FixtureProfileContext {
 	location: string;
 	linkedinUrl: string;
 	githubUrl: string;
+	websiteUrl: string;
 	currentCompany: string;
 	currentTitle: string;
 	salaryExpectation: string;
@@ -65,8 +67,9 @@ export interface AtsFixtureManifestEntry {
 	minFieldsDetected: number;
 	minFilledCount: number;
 	minFillRate: number;
-	expectedMissingRequired?: number;
+	expectedMissingRequired: number;
 	expectedMissingFileFields?: number;
+	expectedMissingFieldSelectors?: readonly string[];
 	expectedMetadata?: {
 		company?: string;
 		role?: string;
@@ -88,9 +91,9 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		expectedPlatform: "greenhouse",
 		expectedGateStatus: "ready",
 		wireComboboxes: true,
-		minFieldsDetected: 1,
-		minFilledCount: 1,
-		minFillRate: 1,
+		minFieldsDetected: 10,
+		minFilledCount: 9,
+		minFillRate: 90,
 		expectedMissingRequired: 0,
 		expectedMetadata: {
 			role: "Senior Data Analyst",
@@ -103,6 +106,7 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
 			{ kind: "value", selector: "#linkedin_url", expected: (c) => c.linkedinUrl },
 			{ kind: "value", selector: "#work_auth", expected: "1" },
+			{ kind: "value", selector: "#why_acme", expected: "" },
 			{ kind: "value", selector: "#job_application_gender", expected: "decline" },
 			{ kind: "value", selector: "#react-select-country-input", expected: (c) => c.country },
 			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
@@ -113,9 +117,9 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		fileName: "lever.html",
 		expectedPlatform: "lever",
 		expectedGateStatus: "ready",
-		minFieldsDetected: 1,
-		minFilledCount: 1,
-		minFillRate: 1,
+		minFieldsDetected: 8,
+		minFilledCount: 8,
+		minFillRate: 100,
 		expectedMissingRequired: 0,
 		expectedMetadata: {
 			role: "Product Data Analyst",
@@ -138,9 +142,9 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		expectedPlatform: "ashby",
 		expectedGateStatus: "ready",
 		wireComboboxes: true,
-		minFieldsDetected: 1,
-		minFilledCount: 1,
-		minFillRate: 1,
+		minFieldsDetected: 7,
+		minFilledCount: 7,
+		minFillRate: 100,
 		expectedMissingRequired: 0,
 		assertions: [
 			{ kind: "value", selector: "#_systemfield_name", expected: (c) => c.fullName },
@@ -170,9 +174,10 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		fileName: "workday.html",
 		expectedPlatform: "workday",
 		expectedGateStatus: "ready",
-		minFieldsDetected: 1,
-		minFilledCount: 1,
-		minFillRate: 1,
+		minFieldsDetected: 8,
+		minFilledCount: 6,
+		minFillRate: 75,
+		expectedMissingRequired: 0,
 		assertions: [
 			{ kind: "value", selector: "#legalNameSection_firstName", expected: (c) => c.firstName },
 			{ kind: "value", selector: "#legalNameSection_lastName", expected: (c) => c.lastName },
@@ -188,10 +193,12 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		expectedPlatform: "greenhouse",
 		expectedGateStatus: "ready",
 		wireComboboxes: true,
-		minFieldsDetected: 1,
-		minFilledCount: 1,
-		minFillRate: 53,
+		minFieldsDetected: 23,
+		minFilledCount: 15,
+		minFillRate: 65,
+		expectedMissingRequired: 2,
 		expectedMissingFileFields: 0,
+		expectedMissingFieldSelectors: ["#react-select-location-input", "#consent_required"],
 		expectedMetadata: {
 			role: "Data and Analytics Analyst",
 			company: "Example Analytics Corp",
@@ -199,10 +206,22 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		assertions: [
 			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
 			{ kind: "value", selector: "#last_name", expected: (c) => c.lastName },
-			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
+			{ kind: "value", selector: "#preferred_first_name", expected: (c) => c.preferredName },
 			{ kind: "disabled", selector: "#email" },
-			{ kind: "value", selector: "#linkedin_url", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#email", expected: "candidate@example.com" },
 			{ kind: "value", selector: "#react-select-phone-country-input", expected: (c) => c.country },
+			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
+			// Boston, MA profile must not silently select Miami/Austin/New York
+			{ kind: "value", selector: "#react-select-location-input", expected: "" },
+			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+			{
+				kind: "file",
+				selector: "#cover_letter",
+				expectedFileName: (c) => c.coverLetterFileName,
+			},
+			{ kind: "value", selector: "#linkedin_url", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#website_url", expected: (c) => c.websiteUrl },
+			{ kind: "value", selector: "#salary_expectation", expected: (c) => c.salaryExpectation },
 			{
 				kind: "value",
 				selector: "#current_location_text",
@@ -210,6 +229,15 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			},
 			{ kind: "value", selector: "#react-select-auth-input", expected: "Yes" },
 			{ kind: "value", selector: "#react-select-sponsorship-input", expected: "No" },
+			{ kind: "value", selector: "#react-select-accommodation-input", expected: "" },
+			{ kind: "value", selector: "#accommodation_details", expected: "" },
+			{ kind: "unchecked", selector: "#lang_spanish" },
+			{ kind: "unchecked", selector: "#lang_mandarin" },
+			{ kind: "unchecked", selector: "#lang_french" },
+			{ kind: "unchecked", selector: "#lang_other" },
+			{ kind: "unchecked", selector: "#consent_required" },
+			{ kind: "disabled", selector: "#consent_future" },
+			{ kind: "unchecked", selector: "#consent_future" },
 			{
 				kind: "value",
 				selector: "#react-select-gender-input",
@@ -272,9 +300,11 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		fileName: "workable.html",
 		expectedPlatform: "workable",
 		expectedGateStatus: "ready",
-		minFieldsDetected: 1,
-		minFilledCount: 1,
-		minFillRate: 1,
+		minFieldsDetected: 13,
+		minFilledCount: 6,
+		minFillRate: 46,
+		expectedMissingRequired: 4,
+		expectedMissingFileFields: 0,
 		expectedMetadata: {
 			role: "Data Analyst",
 			company: "Example Org",
@@ -285,6 +315,8 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			{ kind: "value", selector: "#email", expected: (c) => c.email },
 			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
 			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+			{ kind: "checked", selector: 'input[name="work_authorized"][value="YES"]' },
+			{ kind: "unchecked", selector: 'input[name="acknowledge_statements"][value="YES"]' },
 		],
 	},
 	{
@@ -463,9 +495,10 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		syntheticInlineRoute: true,
 		expectedPlatform: "workday",
 		expectedGateStatus: "login_wall",
-		minFieldsDetected: 0,
+		minFieldsDetected: 3,
 		minFilledCount: 0,
 		minFillRate: 0,
+		expectedMissingRequired: 3,
 		expectedHasLoginWall: true,
 		expectedBlockedByGate: true,
 		preFillAssertions: [{ kind: "count", selector: 'input[type="password"]', expected: 2 }],
@@ -500,9 +533,9 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		fileName: "dropzone-uploads.html",
 		expectedPlatform: "workday",
 		expectedGateStatus: "ready",
-		minFieldsDetected: 1,
-		minFilledCount: 1,
-		minFillRate: 1,
+		minFieldsDetected: 5,
+		minFilledCount: 5,
+		minFillRate: 100,
 		expectedMissingRequired: 0,
 		expectDropzoneEvents: true,
 		assertions: [

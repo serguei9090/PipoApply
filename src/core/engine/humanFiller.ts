@@ -679,6 +679,9 @@ export function resolveProfileValue(
 			return null;
 		}
 		case "requiresSponsorship":
+			if (isNonUsCountry(p.country) && (!field || !fieldExplicitlyMentionsUS(field))) {
+				return null;
+			}
 			return resolveNullableBoolean(w.requiresSponsorship);
 		case "visaStatus":
 			return resolveNonEmptyString(w.visaStatus);
@@ -903,10 +906,6 @@ export function parseExplicitBoolean(value: string): boolean | null {
 	return null;
 }
 
-export function parseBooleanString(value: string): boolean {
-	return parseExplicitBoolean(value) === true;
-}
-
 export interface CheckboxFillResult {
 	verified: boolean;
 	resolvedIntent: boolean | null;
@@ -999,19 +998,6 @@ function isCheckboxElementDisabled(el: Element): boolean {
 		parent = getParentOrHost(parent);
 	}
 	return false;
-}
-
-export function setCheckboxOption(
-	checkbox: HTMLInputElement,
-	targetValue: string,
-	options?: { doc?: Document; matchLabelOrValue?: boolean },
-): boolean {
-	if (isCheckboxElementDisabled(checkbox)) return false;
-	const shouldCheck = resolveNativeCheckboxIntent(checkbox, targetValue, options);
-	if (shouldCheck === null) return false;
-	if (checkbox.checked !== shouldCheck) checkbox.click();
-	if (checkbox.checked !== shouldCheck) setCheckboxValue(checkbox, shouldCheck);
-	return checkbox.checked === shouldCheck;
 }
 
 export function fillCheckboxControl(
