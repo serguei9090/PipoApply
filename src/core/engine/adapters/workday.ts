@@ -6,10 +6,12 @@ import {
 	querySelectorInRoots,
 } from "../domUtils";
 import {
+	PDF_DOCUMENT_PROBE,
+	classifyFileField,
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	hasNonApplicantModifier,
-	isCoverLetterFileField,
+	isFileAcceptCompatible,
 	matchesAtsPlatform,
 	slugifyCompany,
 	validateCanonicalKeyForField,
@@ -367,6 +369,7 @@ function collectAncestorContext(element: Element | null | undefined): {
 	for (let depth = 0; depth < 8 && current; depth += 1) {
 		const aid = current.getAttribute("data-automation-id")?.trim() ?? "";
 		const id = current.getAttribute("id")?.trim() ?? "";
+		const ariaLabel = current.getAttribute("aria-label")?.trim() ?? "";
 
 		for (const attr of [aid, id]) {
 			if (!attr) continue;
@@ -379,6 +382,9 @@ function collectAncestorContext(element: Element | null | undefined): {
 				const sec = detectRepeaterSection(attr);
 				if (sec) section = sec;
 			}
+		}
+		if (ariaLabel) {
+			tokens.push(ariaLabel);
 		}
 
 		if (aid === "workExperienceSection" || aid === "educationSection" || aid === "addressSection") {
@@ -444,18 +450,13 @@ export const workdayAdapter: AtsAdapter = {
 	resolveCanonicalKey(field: FieldIdentity, element?: Element | null): CanonicalFieldKey | null {
 		const ancestor = collectAncestorContext(element);
 		if (field.kind === "file") {
-			if (isCoverLetterFileField(field)) {
-				return null;
-			}
-			const combinedFileText =
-				`${field.normalizedLabel} ${field.label} ${field.name} ${field.id} ${field.ariaLabel}`.replace(
-					/_/g,
-					" ",
-				);
-			const hasResumeSignal = /\b(resume|cv|curriculum)\b/i.test(combinedFileText);
+			const accept = (field.accept ?? element?.getAttribute("accept") ?? "").trim();
+			const fileField: FieldIdentity = accept ? { ...field, accept } : field;
+			const category = classifyFileField(fileField, { ancestorTokens: ancestor.tokens });
 			if (
-				!hasResumeSignal &&
-				ancestor.tokens.some((token) => /cover[\s_-]*letter/i.test(token.replace(/_/g, " ")))
+				category === "cover_letter" ||
+				category === "non_document" ||
+				!isFileAcceptCompatible(accept, PDF_DOCUMENT_PROBE)
 			) {
 				return null;
 			}

@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { Window } from "happy-dom";
 import {
 	attachPdfFromBase64,
+	classifyFileField,
 	distillDom,
 	fillForm,
 	isCoverLetterFileField,
+	isFileAcceptCompatible,
 	resolveGenericCanonicalKey,
+	selectFileUploadTargetField,
 	workdayAdapter,
 } from "../../src/core/engine";
 import type { FieldIdentity } from "../../src/core/engine/adapters/types";
@@ -313,5 +318,221 @@ describe("replaceOrAttachFile, attachPdfFromBase64, and fillForm forceReplace fo
 		});
 		expect(replacedRes.outcomes.find((o) => o.label === "Resume")?.status).toBe("filled");
 		expect(input.files?.[0]?.name).toBe("same_resume.pdf");
+	});
+
+	test("replaceOrAttachFile returns failed and leaves input.files empty when accept rejects PDF", async () => {
+		const win = new Window({ url: "https://apply.workable.com/acme/j/123456/" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="photo">Photo (Optional)</label>
+					<input id="photo" name="photo" type="file" accept="image/*" />
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+		const photoInput = doc.getElementById("photo") as HTMLInputElement;
+
+		const res = await replaceOrAttachFile(photoInput, {
+			fileName: "resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [SAMPLE_PDF_BASE64],
+		});
+
+		expect(res).toBe("failed");
+		expect(photoInput.files?.length ?? 0).toBe(0);
+	});
+});
+
+describe("shared file-input classifier, accept validation, Workable & Workday routing", () => {
+	test("isFileAcceptCompatible parses MIME wildcards, explicit extensions, exact MIME, and empty/wildcard accept", () => {
+		const pdf = { fileName: "resume.pdf", mimeType: "application/pdf" };
+		expect(isFileAcceptCompatible("", pdf)).toBe(true);
+		expect(isFileAcceptCompatible(undefined, pdf)).toBe(true);
+		expect(isFileAcceptCompatible("*/*", pdf)).toBe(true);
+		expect(isFileAcceptCompatible("*", pdf)).toBe(true);
+		expect(isFileAcceptCompatible(".pdf,.doc,.docx,.odt,.rtf", pdf)).toBe(true);
+		expect(isFileAcceptCompatible(".PDF, .DOCX", pdf)).toBe(true);
+		expect(isFileAcceptCompatible("application/pdf", pdf)).toBe(true);
+		expect(isFileAcceptCompatible("application/*", pdf)).toBe(true);
+		expect(isFileAcceptCompatible("image/*, .pdf", pdf)).toBe(true);
+		// Cross-inference between extension and MIME
+		expect(isFileAcceptCompatible("application/pdf", { fileName: "resume.pdf" })).toBe(true);
+		expect(isFileAcceptCompatible(".pdf", { mimeType: "application/pdf" })).toBe(true);
+
+		// Incompatible non-document accept lists
+		expect(isFileAcceptCompatible("image/*", pdf)).toBe(false);
+		expect(isFileAcceptCompatible("image/png, image/jpeg", pdf)).toBe(false);
+		expect(isFileAcceptCompatible(".png,.jpg,.jpeg", pdf)).toBe(false);
+		expect(isFileAcceptCompatible("video/*", pdf)).toBe(false);
+		expect(isFileAcceptCompatible(".doc,.docx", pdf)).toBe(false);
+	});
+
+	test("classifyFileField categorizes resume, cover_letter, non_document, and generic_document", () => {
+		expect(
+			classifyFileField(
+				makeFileField({ label: "Resume *", id: "resume", accept: ".pdf,.doc,.docx" }),
+			),
+		).toBe("resume");
+		expect(classifyFileField(makeFileField({ label: "Cover Letter", id: "cover_letter" }))).toBe(
+			"cover_letter",
+		);
+		expect(
+			classifyFileField(
+				makeFileField({ label: "Photo (Optional)", id: "photo", accept: "image/*" }),
+			),
+		).toBe("non_document");
+		expect(classifyFileField(makeFileField({ label: "Academic Transcript", id: "upload-1" }))).toBe(
+			"non_document",
+		);
+		expect(classifyFileField(makeFileField({ label: "Design Portfolio", id: "upload-2" }))).toBe(
+			"non_document",
+		);
+		expect(
+			classifyFileField(makeFileField({ label: "Upload File", id: "file-1", accept: "" })),
+		).toBe("generic_document");
+		expect(
+			classifyFileField(
+				makeFileField({
+					id: "file-upload-input-ref",
+					automationId: "file-upload-input-ref",
+				}),
+				{ ancestorTokens: ["profilePhotoSection"] },
+			),
+		).toBe("non_document");
+	});
+
+	test("Workday file-upload-input-ref maps only Resume to resumeFile across Profile Photo, Academic Transcript, Design Portfolio, and Resume", async () => {
+		const win = new Window({ url: "https://acme.myworkdayjobs.com/en-US/careers/job/123" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div data-automation-id="profilePhotoSection">
+						<label for="wd-photo">Profile Photo</label>
+						<input id="wd-photo" data-automation-id="file-upload-input-ref" type="file" accept="image/*" />
+					</div>
+					<div data-automation-id="transcriptSection">
+						<label for="wd-transcript">Academic Transcript</label>
+						<input id="wd-transcript" data-automation-id="file-upload-input-ref" type="file" accept=".pdf" />
+					</div>
+					<div data-automation-id="portfolioSection">
+						<label for="wd-portfolio">Design Portfolio</label>
+						<input id="wd-portfolio" data-automation-id="file-upload-input-ref" type="file" accept=".pdf" />
+					</div>
+					<div data-automation-id="resumeSection">
+						<label for="wd-resume">Resume</label>
+						<input id="wd-resume" data-automation-id="file-upload-input-ref" type="file" accept=".pdf,.doc,.docx" />
+					</div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+		const url = "https://acme.myworkdayjobs.com/en-US/careers/job/123";
+		const summary = distillDom(doc, url);
+
+		const byId = new Map(summary.fields.map((f) => [f.id, f]));
+		const getField = (id: string) => {
+			const field = byId.get(id);
+			if (!field) throw new Error(`Expected field ${id}`);
+			return field;
+		};
+		expect(
+			workdayAdapter.resolveCanonicalKey(getField("wd-photo"), doc.getElementById("wd-photo")),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				getField("wd-transcript"),
+				doc.getElementById("wd-transcript"),
+			),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				getField("wd-portfolio"),
+				doc.getElementById("wd-portfolio"),
+			),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(getField("wd-resume"), doc.getElementById("wd-resume")),
+		).toBe("resumeFile");
+
+		// Also verify unlabeled inputs distinguished purely by ancestor tokens
+		const unlabeledTranscript = makeFileField({
+			id: "file-upload-input-ref",
+			automationId: "file-upload-input-ref",
+		});
+		expect(
+			workdayAdapter.resolveCanonicalKey(unlabeledTranscript, doc.getElementById("wd-transcript")),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(unlabeledTranscript, doc.getElementById("wd-portfolio")),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(unlabeledTranscript, doc.getElementById("wd-photo")),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(unlabeledTranscript, doc.getElementById("wd-resume")),
+		).toBe("resumeFile");
+
+		// Full-page fillForm attaches resume.pdf only to Resume and leaves the other three untouched
+		await fillForm(doc, url, {
+			profile: CandidateProfileSchema.parse({}),
+			resumeFile: {
+				fileName: "resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [SAMPLE_PDF_BASE64],
+			},
+			delayRangeMs: [0, 0],
+		});
+
+		expect((doc.getElementById("wd-photo") as HTMLInputElement).files?.length ?? 0).toBe(0);
+		expect((doc.getElementById("wd-transcript") as HTMLInputElement).files?.length ?? 0).toBe(0);
+		expect((doc.getElementById("wd-portfolio") as HTMLInputElement).files?.length ?? 0).toBe(0);
+		expect((doc.getElementById("wd-resume") as HTMLInputElement).files?.[0]?.name).toBe(
+			"resume.pdf",
+		);
+	});
+
+	test("distillDom and selectFileUploadTargetField on workable.html capture accept and select #resume over #photo", () => {
+		const fixtureHtml = readFileSync(resolve(import.meta.dir, "../fixtures/workable.html"), "utf8");
+		const win = new Window({ url: "https://apply.workable.com/acme/j/123456/" });
+		win.document.write(fixtureHtml);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, "https://apply.workable.com/acme/j/123456/");
+		const photo = summary.fields.find((f) => f.id === "photo");
+		const resume = summary.fields.find((f) => f.id === "resume");
+
+		expect(photo?.accept).toBe("image/*");
+		expect(resume?.accept).toBe(".pdf,.doc,.docx,.odt,.rtf");
+		expect(summary.hasFileInput).toBe(true);
+		expect(summary.hasDocumentFileInput).toBe(true);
+
+		const target = selectFileUploadTargetField(summary.fields, "resume", {
+			fileName: "resume.pdf",
+			mimeType: "application/pdf",
+		});
+		expect(target?.id).toBe("resume");
+	});
+
+	test("distillDom reports hasDocumentFileInput: false on a photo-only form", () => {
+		const win = new Window({ url: "https://example.com/profile" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="avatar">Profile Photo</label>
+					<input id="avatar" name="avatar" type="file" accept="image/*" />
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, "https://example.com/profile");
+		expect(summary.hasFileInput).toBe(true);
+		expect(summary.hasDocumentFileInput).toBe(false);
+		expect(summary.fields.find((f) => f.id === "avatar")?.accept).toBe("image/*");
 	});
 });

@@ -1163,10 +1163,12 @@ async function scanSingleFrame(
 	return null;
 }
 
-function scoreFrameSummary(summary: FrameScanSummary): number {
+export function scoreFrameSummary(summary: FrameScanSummary): number {
 	let score = summary.fieldCount * 10;
 	if (summary.atsPlatform !== "custom") score += 50;
-	if (summary.hasFileInput || summary.hasAttachmentChip) score += 20;
+	if ((summary.hasDocumentFileInput ?? summary.hasFileInput) || summary.hasAttachmentChip) {
+		score += 20;
+	}
 	if (summary.requiredCount > 0) score += 10;
 	if (summary.frameId === 0) score += 1;
 	return score;
@@ -1216,6 +1218,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 				fieldCount: 0,
 				requiredCount: 0,
 				hasFileInput: false,
+				hasDocumentFileInput: false,
 				hasAttachmentChip: false,
 				hasCaptcha: false,
 				hasLoginWall: false,
@@ -1295,6 +1298,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 			fieldCount: 0,
 			requiredCount: 0,
 			hasFileInput: false,
+			hasDocumentFileInput: false,
 			hasAttachmentChip: false,
 			hasCaptcha: false,
 			hasLoginWall: false,

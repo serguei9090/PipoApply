@@ -22,7 +22,6 @@ import {
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isComboboxElement,
-	isCoverLetterFileField,
 	isMissingRequiredField,
 	isSubmitButtonElement,
 	queryDeepSelector,
@@ -33,6 +32,7 @@ import {
 	sanitizeNumericValue,
 	scoreResumeAgainstJd,
 	selectBestOption,
+	selectFileUploadTargetField,
 	selectRadioOption,
 	setFieldHighlight,
 	setNativeValue,
@@ -1370,12 +1370,13 @@ export function initContentScript(): void {
 			const warnings: string[] = [];
 			const targetVariant =
 				profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
-			const hasDocumentTarget = preScan.hasFileInput || preScan.hasAttachmentChip;
+			const hasDocumentFileInput = preScan.hasDocumentFileInput ?? preScan.hasFileInput;
+			const hasDocumentTarget = hasDocumentFileInput || preScan.hasAttachmentChip;
 			const shouldLoadResume =
 				enabledCategories.documents && (hasDocumentTarget || Boolean(targetVariant?.blobKey));
 			const shouldLoadCoverLetter =
 				enabledCategories.documents &&
-				(preScan.hasFileInput || Boolean(targetVariant?.coverLetterBlobKey));
+				(hasDocumentFileInput || Boolean(targetVariant?.coverLetterBlobKey));
 			if (shouldLoadResume || shouldLoadCoverLetter) {
 				try {
 					const [fileRes, coverRes] = (await Promise.all([
@@ -1859,10 +1860,14 @@ export function initContentScript(): void {
 							field = lastScannedFields.find((f) => f.fieldId === attachMsg.fieldId);
 						}
 						if (!field) {
-							const fileFields = lastScannedFields.filter((f) => f.kind === "file");
-							field = isCoverTarget
-								? fileFields.find((f) => isCoverLetterFileField(f))
-								: fileFields.find((f) => !isCoverLetterFileField(f));
+							field = selectFileUploadTargetField(
+								lastScannedFields,
+								isCoverTarget ? "cover_letter" : "resume",
+								{
+									fileName: attachMsg.fileName,
+									mimeType: attachMsg.mimeType || "application/pdf",
+								},
+							);
 						}
 						return field;
 					};

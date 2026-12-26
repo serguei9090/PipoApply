@@ -49,9 +49,17 @@ export {
 	workdayAdapter,
 } from "./adapters/workday";
 export {
+	type ClassifyFileFieldOptions,
+	type FileFieldCategory,
+	type FilePayloadDescriptor,
+	PDF_DOCUMENT_PROBE,
+	classifyFileField,
+	collectFileAncestorTokens,
 	hasNonApplicantModifier,
 	isCoverLetterFileField,
+	isFileAcceptCompatible,
 	resolveGenericDateSegment,
+	selectFileUploadTargetField,
 	validateCanonicalKeyForField,
 } from "./adapters/adapterUtils";
 export {

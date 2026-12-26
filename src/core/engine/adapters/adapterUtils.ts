@@ -3,6 +3,7 @@ import type { AtsPlatform } from "../../schema";
 import {
 	type DeepDomScanContext,
 	createDeepDomScanContext,
+	getParentOrHost,
 	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
@@ -145,22 +146,239 @@ export interface ResolveMappedCanonicalKeyOptions {
 	normalizeCandidate?: (candidate: string) => string | readonly string[];
 }
 
-export function isCoverLetterFileField(
-	field: Pick<FieldIdentity, "kind" | "normalizedLabel" | "label" | "name" | "id" | "ariaLabel">,
+export type FileFieldCategory = "resume" | "cover_letter" | "non_document" | "generic_document";
+
+export interface FilePayloadDescriptor {
+	fileName?: string;
+	mimeType?: string;
+}
+
+export interface ClassifyFileFieldOptions {
+	ancestorTokens?: readonly string[];
+}
+
+type ClassifiableFileField = Pick<
+	FieldIdentity,
+	"kind" | "normalizedLabel" | "label" | "name" | "id" | "ariaLabel"
+> &
+	Partial<Pick<FieldIdentity, "placeholder" | "automationId" | "accept">>;
+
+const RESUME_FILE_RE = /\b(resume|resumes|cv|curriculum)\b/i;
+const COVER_LETTER_FILE_RE = /\b(cover[\s-]*letter)\b/i;
+const NON_DOCUMENT_FILE_RE =
+	/\b(?:photo|photos|photograph|avatar|headshot|picture|portrait|selfie|image|images|video|audio|voice|recording|showreel|transcript|transcripts|portfolio|portfolios|work[\s-]*samples?|writing[\s-]*samples?|code[\s-]*samples?|certificate|certificates|certification|certifications|diploma|diplomas|license|licenses|passport|id[\s-]*card|identification|vaccination|immunization|reference[\s-]*letters?|recommendation[\s-]*letters?|letters?[\s-]*of[\s-]*recommendation|pay[\s-]*stubs?|signature|slide[\s-]*deck|presentation)\b/i;
+
+const MIME_TO_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
+	"application/pdf": [".pdf"],
+	"application/msword": [".doc"],
+	"application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
+	"application/rtf": [".rtf"],
+	"text/rtf": [".rtf"],
+	"application/vnd.oasis.opendocument.text": [".odt"],
+	"text/plain": [".txt"],
+	"image/png": [".png"],
+	"image/jpeg": [".jpg", ".jpeg"],
+	"image/gif": [".gif"],
+	"image/webp": [".webp"],
+	"image/svg+xml": [".svg"],
+};
+
+const EXTENSION_TO_MIMES: Readonly<Record<string, readonly string[]>> = {
+	".pdf": ["application/pdf"],
+	".doc": ["application/msword"],
+	".docx": ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+	".rtf": ["application/rtf", "text/rtf"],
+	".odt": ["application/vnd.oasis.opendocument.text"],
+	".txt": ["text/plain"],
+	".png": ["image/png"],
+	".jpg": ["image/jpeg"],
+	".jpeg": ["image/jpeg"],
+	".gif": ["image/gif"],
+	".webp": ["image/webp"],
+	".svg": ["image/svg+xml"],
+};
+
+const STANDARD_DOCUMENT_PROBES: readonly FilePayloadDescriptor[] = [
+	{ fileName: "resume.pdf", mimeType: "application/pdf" },
+	{ fileName: "resume.doc", mimeType: "application/msword" },
+	{
+		fileName: "resume.docx",
+		mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	},
+	{ fileName: "resume.rtf", mimeType: "application/rtf" },
+	{ fileName: "resume.odt", mimeType: "application/vnd.oasis.opendocument.text" },
+	{ fileName: "resume.txt", mimeType: "text/plain" },
+];
+
+export const PDF_DOCUMENT_PROBE: Readonly<FilePayloadDescriptor> = {
+	fileName: "resume.pdf",
+	mimeType: "application/pdf",
+};
+
+function extractFileExtension(fileName?: string): string {
+	if (!fileName) return "";
+	const trimmed = fileName.trim().toLowerCase();
+	const lastDot = trimmed.lastIndexOf(".");
+	if (lastDot <= 0 || lastDot === trimmed.length - 1) return "";
+	return trimmed.slice(lastDot);
+}
+
+export function isFileAcceptCompatible(
+	accept: string | null | undefined,
+	file: FilePayloadDescriptor,
 ): boolean {
-	if (field.kind !== "file") return false;
-	const labelText = `${field.normalizedLabel} ${field.label} ${field.ariaLabel}`.replace(/_/g, " ");
-	if (/\b(resume|cv|curriculum)\b/i.test(labelText)) {
-		return false;
+	if (!accept || !accept.trim()) return true;
+	const tokens = accept
+		.split(",")
+		.map((token) => token.trim().toLowerCase())
+		.filter(Boolean);
+	if (tokens.length === 0) return true;
+
+	const rawMime = (file.mimeType ?? "").trim().toLowerCase().split(";")[0]?.trim() ?? "";
+	const extension = extractFileExtension(file.fileName);
+
+	const candidateMimes = new Set<string>();
+	const candidateExtensions = new Set<string>();
+	if (rawMime) {
+		candidateMimes.add(rawMime);
+		for (const ext of MIME_TO_EXTENSIONS[rawMime] ?? []) {
+			candidateExtensions.add(ext);
+		}
 	}
-	if (/\b(cover[\s-]*letter)\b/i.test(labelText)) {
-		return true;
+	if (extension) {
+		candidateExtensions.add(extension);
+		for (const mime of EXTENSION_TO_MIMES[extension] ?? []) {
+			candidateMimes.add(mime);
+		}
 	}
-	const attrText = `${field.name} ${field.id}`.replace(/_/g, " ");
-	if (/\b(resume|cv|curriculum)\b/i.test(attrText)) {
-		return false;
+
+	for (const token of tokens) {
+		if (token === "*" || token === "*/*") {
+			return true;
+		}
+		if (token.startsWith(".")) {
+			if (candidateExtensions.has(token)) {
+				return true;
+			}
+			continue;
+		}
+		if (token.endsWith("/*")) {
+			const prefix = token.slice(0, -1); // e.g. "image/" or "application/"
+			for (const mime of candidateMimes) {
+				if (mime.startsWith(prefix)) {
+					return true;
+				}
+			}
+			continue;
+		}
+		if (token.includes("/")) {
+			if (candidateMimes.has(token)) {
+				return true;
+			}
+		}
 	}
-	return /\b(cover[\s-]*letter)\b/i.test(attrText);
+
+	return false;
+}
+
+function classifyNormalizedFileText(
+	text: string,
+): Exclude<FileFieldCategory, "generic_document"> | null {
+	if (!text.trim()) return null;
+	if (RESUME_FILE_RE.test(text)) return "resume";
+	if (COVER_LETTER_FILE_RE.test(text)) return "cover_letter";
+	if (NON_DOCUMENT_FILE_RE.test(text)) return "non_document";
+	return null;
+}
+
+export function collectFileAncestorTokens(element: Element | null | undefined): string[] {
+	const tokens: string[] = [];
+	if (!element) return tokens;
+
+	let current: Element | null = getParentOrHost(element);
+	for (let depth = 0; depth < 6 && current; depth += 1) {
+		const tag = current.tagName?.toLowerCase() ?? "";
+		if (tag === "body" || tag === "html") break;
+
+		const aid = current.getAttribute("data-automation-id")?.trim() ?? "";
+		const id = current.getAttribute("id")?.trim() ?? "";
+		const ariaLabel = current.getAttribute("aria-label")?.trim() ?? "";
+		const testId = current.getAttribute("data-testid")?.trim() ?? "";
+
+		for (const attr of [aid, id, ariaLabel, testId]) {
+			if (attr) tokens.push(attr);
+		}
+
+		if (aid === "workExperienceSection" || aid === "educationSection" || aid === "addressSection") {
+			break;
+		}
+		current = getParentOrHost(current);
+	}
+	return tokens;
+}
+
+export function classifyFileField(
+	field: ClassifiableFileField,
+	options?: ClassifyFileFieldOptions,
+): FileFieldCategory {
+	if (field.kind !== "file") return "non_document";
+
+	const accept = field.accept?.trim() ?? "";
+	if (accept && !STANDARD_DOCUMENT_PROBES.some((probe) => isFileAcceptCompatible(accept, probe))) {
+		return "non_document";
+	}
+
+	const labelText = normalizeIdentifierTokens(
+		`${field.normalizedLabel} ${field.label} ${field.ariaLabel} ${field.placeholder ?? ""}`,
+	);
+	const fromLabel = classifyNormalizedFileText(labelText);
+	if (fromLabel) return fromLabel;
+
+	const attrText = normalizeIdentifierTokens(
+		`${field.name} ${field.id} ${field.automationId ?? ""}`,
+	);
+	const fromAttr = classifyNormalizedFileText(attrText);
+	if (fromAttr) return fromAttr;
+
+	if (options?.ancestorTokens && options.ancestorTokens.length > 0) {
+		const ancestorText = normalizeIdentifierTokens(options.ancestorTokens.join(" "));
+		const fromAncestor = classifyNormalizedFileText(ancestorText);
+		if (fromAncestor) return fromAncestor;
+	}
+
+	return "generic_document";
+}
+
+export function selectFileUploadTargetField<T extends ClassifiableFileField>(
+	fields: readonly T[],
+	targetKind: "resume" | "cover_letter",
+	payload?: FilePayloadDescriptor,
+): T | undefined {
+	const effectivePayload: FilePayloadDescriptor = payload ?? {
+		fileName: targetKind === "cover_letter" ? "cover-letter.pdf" : "resume.pdf",
+		mimeType: "application/pdf",
+	};
+
+	const compatible = fields.filter(
+		(f) => f.kind === "file" && isFileAcceptCompatible(f.accept, effectivePayload),
+	);
+	if (compatible.length === 0) return undefined;
+
+	if (targetKind === "cover_letter") {
+		return compatible.find((f) => classifyFileField(f) === "cover_letter");
+	}
+
+	const explicitResume = compatible.find((f) => classifyFileField(f) === "resume");
+	if (explicitResume) return explicitResume;
+
+	return compatible.find((f) => classifyFileField(f) === "generic_document");
+}
+
+export function isCoverLetterFileField(
+	field: Pick<FieldIdentity, "kind" | "normalizedLabel" | "label" | "name" | "id" | "ariaLabel"> &
+		Partial<Pick<FieldIdentity, "placeholder" | "automationId" | "accept">>,
+): boolean {
+	return classifyFileField(field) === "cover_letter";
 }
 
 export function resolveMappedCanonicalKey(
@@ -171,7 +389,12 @@ export function resolveMappedCanonicalKey(
 	if (field.kind === "file") {
 		const genericFileKey = resolveGenericCanonicalKey(field);
 		if (genericFileKey) return genericFileKey;
-		if (isCoverLetterFileField(field)) {
+		const category = classifyFileField(field);
+		if (
+			category === "cover_letter" ||
+			category === "non_document" ||
+			!isFileAcceptCompatible(field.accept, PDF_DOCUMENT_PROBE)
+		) {
 			return null;
 		}
 	}

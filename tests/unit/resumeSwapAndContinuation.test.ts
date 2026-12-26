@@ -861,4 +861,76 @@ describe("content script resume swap, text-only warning suppression, and step re
 
 		expect(fillRes.warnings).toContain("Resume PDF blob not found in local vault.");
 	});
+
+	test("ATTACH_GENERATED_FILE on workable.html selects #resume, attaches resume.pdf, and leaves #photo empty", async () => {
+		const { readFileSync } = await import("node:fs");
+		const { resolve } = await import("node:path");
+		const fixtureHtml = readFileSync(resolve(import.meta.dir, "../fixtures/workable.html"), "utf8");
+		const env = setupDomGlobals(fixtureHtml, "https://apply.workable.com/acme/j/123456/");
+
+		const profile = makeBaseProfile();
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock(() => ({ ok: true }));
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const attachRes = await dispatchMessage<{ ok?: boolean; status?: string }>({
+			type: "ATTACH_GENERATED_FILE",
+			tabId: 111,
+			frameId: 0,
+			targetKind: "resume",
+			fileName: "resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 resume")],
+		});
+
+		expect(attachRes.ok).toBe(true);
+		expect(attachRes.status).toBe("attached");
+		const photoInput = env.doc.getElementById("photo") as HTMLInputElement;
+		const resumeInput = env.doc.getElementById("resume") as HTMLInputElement;
+		expect(photoInput.files?.length ?? 0).toBe(0);
+		expect(resumeInput.files?.[0]?.name).toBe("resume.pdf");
+	});
+
+	test("photo-only form skips GET_RESUME_FILE prefetching and emits no missing-resume warning when no vault blob exists", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+				<label for="avatar">Profile Photo</label>
+				<input id="avatar" name="avatar" type="file" accept="image/*" />
+			</form>
+		`);
+
+		const profile = makeBaseProfile({ variants: [] });
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { sentMessages, dispatchMessage } = installContentChromeMock(() => ({ ok: true }));
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 112,
+			frameId: 0,
+			variantId: null,
+			overwriteExisting: false,
+		});
+
+		expect(fillRes.warnings).toBeUndefined();
+		expect(
+			sentMessages.filter((m) => (m as { type?: string }).type === "GET_RESUME_FILE"),
+		).toHaveLength(0);
+	});
 });
