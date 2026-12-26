@@ -1511,7 +1511,7 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 		expect(getFillCompleteManualFailureLabels(run3Unmatched)).toEqual([]);
 	});
 
-	test("re-fill skipping already-filled fields (source: manual) clears stale needsManual while preserving pending needsReview", async () => {
+	test("re-fill skipping already-filled fields (source: manual) preserves value_mismatch and pending needsReview until resolved", async () => {
 		const env = setupDomGlobals(`
 			<form>
 				<label for="email">Email *</label>
@@ -1560,6 +1560,7 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 		});
 		const attention1 = getAttentionSummary(run1.summary?.fields ?? []);
 		expect(attention1.manualFailureFields.map((f) => f.id)).toEqual(["email"]);
+		expect(attention1.manualFailureFields[0]?.attentionReason).toBe("value_mismatch");
 		expect(attention1.uncertainFields.map((f) => f.id)).toEqual(["short_bio"]);
 
 		// Run 2 with overwriteExisting: false -> both #email and #short_bio emit skipped (source: manual)
@@ -1580,11 +1581,165 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 		});
 
 		const attention2 = getAttentionSummary(run2.summary?.fields ?? []);
-		// Stale needsManual cleared on skipped manual field
-		expect(attention2.manualFailureFields).toHaveLength(0);
+		// Reverted value_mismatch stays flagged on skipped non-overwriting fill
+		expect(attention2.manualFailureFields.map((f) => f.id)).toEqual(["email"]);
+		expect(attention2.manualFailureFields[0]?.attentionReason).toBe("value_mismatch");
+		expect(emailEl.value).toBe("reverted@default.org");
 		// Legitimate pending needsReview preserved on skipped filled field
 		expect(attention2.uncertainFields.map((f) => f.id)).toEqual(["short_bio"]);
+		expect(attention2.attentionCount).toBe(2);
+
+		// Run 3 with overwriteExisting: true -> successful fill replaces value_mismatch and clears manualFailureFields
+		const run3 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 31,
+			frameId: 0,
+			overwriteExisting: true,
+		});
+		expect(run3.outcomes?.find((o) => o.selector === "#email")).toMatchObject({
+			status: "filled",
+		});
+		expect(emailEl.value).toBe("ada@example.com");
+		const attention3 = getAttentionSummary(run3.summary?.fields ?? []);
+		expect(attention3.manualFailureFields).toHaveLength(0);
+		expect(attention3.uncertainFields.map((f) => f.id)).toEqual(["short_bio"]);
+		expect(attention3.attentionCount).toBe(1);
+	});
+
+	test("re-fill skipping already-filled field (source: manual) still clears non-value_mismatch needsManual", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="state_select">State</label>
+				<select id="state_select" name="state">
+					<option value="">Select state</option>
+					<option value="TX">Texas</option>
+				</select>
+			</form>
+		`);
+		const profileWithState = CandidateProfileSchema.parse({
+			...BASE_PROFILE,
+			personal: {
+				...BASE_PROFILE.personal,
+				state: "CA",
+			},
+		});
+		const restoreStore = patchLocalStore({
+			profile: profileWithState,
+			autoLogOnFill: false,
+		});
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// Run 1: #state_select fails with non-value_mismatch needs_manual (profile state "CA" not in options)
+		const run1 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 34,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		const attention1 = getAttentionSummary(run1.summary?.fields ?? []);
+		expect(attention1.manualFailureFields.map((f) => f.id)).toEqual(["state_select"]);
+		expect(attention1.manualFailureFields[0]?.attentionReason).not.toBe("value_mismatch");
+
+		// Field becomes populated without a trusted edit event, then Run 2 skips it as source: "manual"
+		const stateSelect = env.doc.getElementById("state_select") as HTMLSelectElement;
+		stateSelect.value = "TX";
+		const run2 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 34,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(run2.outcomes?.find((o) => o.selector === "#state_select")).toMatchObject({
+			status: "skipped",
+			source: "manual",
+		});
+		const attention2 = getAttentionSummary(run2.summary?.fields ?? []);
+		expect(attention2.manualFailureFields).toHaveLength(0);
+		expect(attention2.attentionCount).toBe(0);
+
+		// Clearing the select back to empty confirms fieldMetadataByKey deleted the stale needsManual entry
+		stateSelect.value = "";
+		const postScan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 34,
+			frameId: 0,
+		});
+		const stateField = postScan.summary.fields.find((f) => f.id === "state_select");
+		expect(stateField?.needsManual).toBeUndefined();
+		expect(getAttentionSummary(postScan.summary.fields).manualFailureFields).toHaveLength(0);
+	});
+
+	test("genuine user edit still clears preserved value_mismatch after a skipped non-overwriting fill", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>
+		`);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const emailEl = env.doc.getElementById("email") as HTMLInputElement;
+		let revertActive = true;
+		emailEl.addEventListener("blur", () => {
+			if (revertActive && emailEl.value === "ada@example.com") {
+				emailEl.value = "reverted@placeholder.org";
+			}
+		});
+
+		const { sentMessages, dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// Run 1 triggers value_mismatch
+		const run1 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 35,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(getAttentionSummary(run1.summary?.fields ?? []).attentionCount).toBe(1);
+
+		// Run 2 skips populated #email (overwriteExisting: false) and preserves value_mismatch
+		revertActive = false;
+		const run2 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 35,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		const attention2 = getAttentionSummary(run2.summary?.fields ?? []);
+		expect(attention2.manualFailureFields.map((f) => f.id)).toEqual(["email"]);
+		expect(attention2.manualFailureFields[0]?.attentionReason).toBe("value_mismatch");
 		expect(attention2.attentionCount).toBe(1);
+
+		// Genuine user edit clears value_mismatch via pushScanToSidePanel
+		emailEl.value = "ada.lovelace@real.org";
+		const inputEvent = new env.win.Event("input", { bubbles: true });
+		Object.defineProperty(inputEvent, "isTrusted", { value: true });
+		emailEl.dispatchEvent(inputEvent as unknown as Event);
+
+		await new Promise((r) => setTimeout(r, 520));
+
+		const scanMessages = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "SCAN_RESULT",
+		) as ScanResultMessage[];
+		const latestScan = scanMessages[scanMessages.length - 1];
+		expect(latestScan).toBeDefined();
+		const emailAfterEdit = latestScan?.summary.fields.find((f) => f.id === "email");
+		expect(emailAfterEdit?.needsManual).toBeUndefined();
+		expect(emailAfterEdit?.attentionReason).toBeUndefined();
+		expect(getAttentionSummary(latestScan?.summary.fields ?? []).attentionCount).toBe(0);
 	});
 
 	test("re-fill skipping same already-attached resume (source: resume) clears prior needsManual", async () => {
