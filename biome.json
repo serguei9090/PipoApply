@@ -7,7 +7,7 @@
 	},
 	"files": {
 		"ignoreUnknown": true,
-		"ignore": ["dist", "node_modules", "bun.lock", ".agent"]
+		"ignore": ["dist", "dist-e2e", "node_modules", "bun.lock", ".agent"]
 	},
 	"formatter": {
 		"enabled": true,

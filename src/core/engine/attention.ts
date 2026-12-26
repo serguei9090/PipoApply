@@ -24,7 +24,6 @@ export interface AttentionSummary {
 	uncertainFields: DetectedField[];
 	missingRequiredFields: DetectedField[];
 	manualFailureFields: DetectedField[];
-	attentionFields: DetectedField[];
 	truncatedCount: number;
 }
 
@@ -74,15 +73,6 @@ export function isFieldNeedingReview(field: DetectedField): boolean {
  */
 export function isMissingRequiredField(field: DetectedField): boolean {
 	return Boolean(field.required && (!field.filled || field.needsManual));
-}
-
-/**
- * Returns true if a field requires user attention (uncertain fill, missing required, or manual failure).
- */
-export function isFieldNeedingAttention(field: DetectedField): boolean {
-	return (
-		isFieldNeedingReview(field) || isMissingRequiredField(field) || isManualFailureField(field)
-	);
 }
 
 /**
@@ -189,7 +179,6 @@ export function getAttentionSummary(fields: readonly DetectedField[]): Attention
 		uncertainFields,
 		missingRequiredFields,
 		manualFailureFields,
-		attentionFields: [...uncertainFields, ...missingRequiredFields, ...manualFailureFields],
 		truncatedCount,
 	};
 }

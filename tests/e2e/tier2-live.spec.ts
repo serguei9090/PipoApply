@@ -79,6 +79,7 @@ test.describe("Tier 2 E2E — Live ATS Pages (Never-Submit Guarded)", () => {
 				});
 
 				const submitAttempts = await getSubmitAttempts(page);
+				expect(guard.submitAttempts).toHaveLength(0);
 				expect(submitAttempts).toHaveLength(0);
 				await page.close();
 			}
