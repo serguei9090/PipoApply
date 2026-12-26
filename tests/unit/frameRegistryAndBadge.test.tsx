@@ -477,6 +477,49 @@ describe("badgeCoordinator arbitration", () => {
 			).toHaveLength(0);
 		}
 	});
+
+	it("resets cached state and re-hydrates when the session storage reference changes", async () => {
+		const session1 = createMockSessionStorage();
+		let activeSession: ReturnType<typeof createMockSessionStorage>["api"] | undefined =
+			session1.api;
+		const badgeTextCalls: Array<{ tabId?: number; text: string }> = [];
+
+		const coordinator = createBadgeCoordinator(
+			() => ({
+				setBadgeText: async (details) => {
+					badgeTextCalls.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			}),
+			{
+				getSessionStorage: () => activeSession,
+				getQueueNeedsCheckCount: async () => 0,
+			},
+		);
+
+		await coordinator.setQueueNeedsCheckCount(1);
+		await coordinator.setTabAttentionCount(77, 2);
+		expect(coordinator.getState()).toEqual({
+			queueNeedsCheckCount: 1,
+			tabAttentionCounts: { 77: 2 },
+		});
+
+		// Simulate switching to an environment without session storage (e.g. another test's chrome mock)
+		activeSession = undefined;
+		badgeTextCalls.length = 0;
+
+		await coordinator.setTabAttentionCount(77, 3);
+		await coordinator.setTabAttentionCount(77, 0);
+		expect(badgeTextCalls).toEqual([
+			{ tabId: 77, text: "3" },
+			{ tabId: 77, text: "" },
+		]);
+		expect(coordinator.getState()).toEqual({
+			queueNeedsCheckCount: 0,
+			tabAttentionCounts: { 77: 0 },
+		});
+	});
 });
 
 describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE guard, and dead-frame recovery", () => {
