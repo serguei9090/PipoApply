@@ -10,12 +10,10 @@ import {
 	clearFieldHighlights,
 	fillCheckboxControl,
 	fillForm,
-	parseBooleanString,
 	parseExplicitBoolean,
 	sanitizeNumericValue,
 	selectBestOption,
 	selectRadioOption,
-	setCheckboxOption,
 	undoFillRun,
 } from "../../src/core/engine";
 import {
@@ -1317,14 +1315,7 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 });
 
 describe("shared humanFiller control helpers", () => {
-	test("parseBooleanString, parseExplicitBoolean, and sanitizeNumericValue handle expected edge cases", () => {
-		expect(parseBooleanString("true")).toBe(true);
-		expect(parseBooleanString(" YES ")).toBe(true);
-		expect(parseBooleanString("agree")).toBe(true);
-		expect(parseBooleanString("false")).toBe(false);
-		expect(parseBooleanString("no")).toBe(false);
-		expect(parseBooleanString("custom label")).toBe(false);
-
+	test("parseExplicitBoolean and sanitizeNumericValue handle expected edge cases", () => {
 		expect(parseExplicitBoolean("true")).toBe(true);
 		expect(parseExplicitBoolean(" YES ")).toBe(true);
 		expect(parseExplicitBoolean("1")).toBe(true);
@@ -1343,7 +1334,7 @@ describe("shared humanFiller control helpers", () => {
 		expect(sanitizeNumericValue("not-a-number")).toBe("not-a-number");
 	});
 
-	test("selectBestOption, selectRadioOption, setCheckboxOption, and fillCheckboxControl unify checkbox resolution", () => {
+	test("selectBestOption, selectRadioOption, and fillCheckboxControl unify checkbox resolution", () => {
 		const { document } = createFormDoc(`
 			<form>
 				<select id="sel">
@@ -1380,24 +1371,48 @@ describe("shared humanFiller control helpers", () => {
 		const cb = document.getElementById("cb_ctrl") as HTMLInputElement;
 		cb.addEventListener("click", (e) => e.preventDefault());
 		// Label-matched check by default (matchLabelOrValue defaults to true) uses setCheckboxValue fallback
-		expect(setCheckboxOption(cb, "Receive Alerts", { doc: document })).toBe(true);
+		expect(fillCheckboxControl(cb, "Receive Alerts", { doc: document })).toEqual({
+			verified: true,
+			resolvedIntent: true,
+			isYesNoGroup: false,
+		});
 		expect(cb.checked).toBe(true);
-		// Unmatched non-boolean string returns false and preserves pre-checked state
-		expect(setCheckboxOption(cb, "Unrelated Option", { doc: document })).toBe(false);
+		// Unmatched non-boolean string returns unverified and preserves pre-checked state
+		expect(fillCheckboxControl(cb, "Unrelated Option", { doc: document })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
 		expect(cb.checked).toBe(true);
 		// Partial substring does not match (cb.value is "alerts", label is "Receive Alerts")
-		expect(setCheckboxOption(cb, "Receive", { doc: document })).toBe(false);
+		expect(fillCheckboxControl(cb, "Receive", { doc: document })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
 		expect(cb.checked).toBe(true);
-		// Opting out of label matching returns false without unchecking
+		// Opting out of label matching returns unverified without unchecking
 		expect(
-			setCheckboxOption(cb, "Receive Alerts", { doc: document, matchLabelOrValue: false }),
-		).toBe(false);
+			fillCheckboxControl(cb, "Receive Alerts", { doc: document, matchLabelOrValue: false }),
+		).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
 		expect(cb.checked).toBe(true);
 		// Explicit false unchecks the box
-		expect(setCheckboxOption(cb, "no", { doc: document })).toBe(true);
+		expect(fillCheckboxControl(cb, "no", { doc: document })).toEqual({
+			verified: true,
+			resolvedIntent: false,
+			isYesNoGroup: false,
+		});
 		expect(cb.checked).toBe(false);
 		// Default mode without explicit options still checks label-matched input
-		expect(setCheckboxOption(cb, "Receive Alerts")).toBe(true);
+		expect(fillCheckboxControl(cb, "Receive Alerts")).toEqual({
+			verified: true,
+			resolvedIntent: true,
+			isYesNoGroup: false,
+		});
 		expect(cb.checked).toBe(true);
 
 		// ARIA role="checkbox" supports label match, rejects unmatched without clicking, and handles explicit booleans

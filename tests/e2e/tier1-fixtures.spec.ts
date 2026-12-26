@@ -13,11 +13,14 @@ import {
 	buildMockProfile,
 	captureE2eEvidence,
 	getSubmitAttempts,
+	isAllowedAuthPostUrl,
 	launchExtensionContext,
 	loadE2eEnv,
 	scanAndFillTab,
 	seedMockProfile,
 } from "./helpers/extensionFixture";
+
+const TIER1_EXTENSION_DIR = process.env.PIPO_E2E_DIST_DIR ?? "dist-e2e";
 
 function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Promise<void> }> {
 	const fixturesDir = path.resolve(process.cwd(), "tests/fixtures");
@@ -202,6 +205,31 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 			return;
 		}
 
+		if (reqPath === "/guard-test.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>Never-Submit Guard Test Fixture</title></head>
+  <body>
+    <main>
+      <h1>Guard Verification</h1>
+      <form id="guard_form" method="post" action="/submit">
+        <input id="candidate_name" name="name" type="text" value="Pipo Tester" />
+        <button type="submit" id="guard_submit_btn">Submit Application</button>
+      </form>
+      <div id="shadow_host"></div>
+      <a id="external_popup_link" href="https://example.com/external-popup" target="_blank" rel="noopener">Open external</a>
+    </main>
+    <script>
+      const host = document.getElementById("shadow_host");
+      const shadow = host.attachShadow({ mode: "open" });
+      shadow.innerHTML = '<form id="shadow_form" method="post" action="/submit"><button type="submit" id="shadow_submit_btn">Shadow Submit</button></form>';
+    </script>
+  </body>
+</html>`);
+			return;
+		}
+
 		const safeName = path.basename(reqPath === "/" ? "greenhouse.html" : reqPath);
 		const filePath = path.join(fixturesDir, safeName);
 		if (!fs.existsSync(filePath)) {
@@ -279,6 +307,9 @@ async function runDomAssertions(
 			case "checked":
 				await expect(page.locator(assertion.selector)).toBeChecked();
 				break;
+			case "unchecked":
+				await expect(page.locator(assertion.selector)).not.toBeChecked();
+				break;
 			case "disabled":
 				await expect(page.locator(assertion.selector)).toBeDisabled();
 				break;
@@ -311,7 +342,9 @@ async function runDomAssertions(
 test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixtures", () => {
 	test("Dashboard Job Discovery: searchable CountrySelect, saved search, Send to Queue & Save", async () => {
 		const env = loadE2eEnv();
-		const { context, extensionId, cleanup } = await launchExtensionContext();
+		const { context, extensionId, cleanup } = await launchExtensionContext({
+			extensionDir: TIER1_EXTENSION_DIR,
+		});
 		try {
 			await seedMockProfile(context, extensionId, env.email);
 
@@ -411,6 +444,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 		const profileCtx: FixtureProfileContext = {
 			firstName: seeded.personal.firstName,
 			lastName: seeded.personal.lastName,
+			preferredName: seeded.personal.preferredName,
 			fullName: `${seeded.personal.firstName} ${seeded.personal.lastName}`,
 			email: seeded.personal.email,
 			phone: seeded.personal.phone,
@@ -421,6 +455,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			location: seeded.personal.location,
 			linkedinUrl: seeded.personal.linkedinUrl,
 			githubUrl: seeded.personal.githubUrl,
+			websiteUrl: seeded.personal.websiteUrl,
 			currentCompany: seeded.experience[0]?.company ?? "",
 			currentTitle: seeded.experience[0]?.title ?? "",
 			salaryExpectation: seeded.applicationDefaults.salaryExpectation,
@@ -429,7 +464,9 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			coverLetterFileName: "pipo_e2e_cover_letter.pdf",
 		};
 		const server = await startLocalFixtureServer();
-		const { context, extensionId, cleanup } = await launchExtensionContext();
+		const { context, extensionId, cleanup } = await launchExtensionContext({
+			extensionDir: TIER1_EXTENSION_DIR,
+		});
 		try {
 			await seedMockProfile(context, extensionId, env.email);
 
@@ -493,7 +530,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						}
 					});
 
-					const guard = await attachNeverSubmitGuard(page);
+					const guard = await attachNeverSubmitGuard(page, { strictLocalhost: true });
 					await page.goto(`${server.baseUrl}/${fixture.fileName}`, {
 						waitUntil: "domcontentloaded",
 					});
@@ -542,19 +579,71 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 							fixture.expectedMetadata.company,
 						);
 					}
-					if (fixture.expectedMissingRequired !== undefined) {
-						expect(result.missingRequired, `${fixture.suite} missingRequired`).toBe(
-							fixture.expectedMissingRequired,
-						);
-					}
+					expect(result.missingRequired, `${fixture.suite} missingRequired`).toBe(
+						fixture.expectedMissingRequired,
+					);
+					expect(result.fill.missingFields, `${fixture.suite} fill.missingFields`).toHaveLength(
+						fixture.expectedMissingRequired,
+					);
 					if (fixture.expectedMissingFileFields !== undefined) {
 						expect(
 							result.fill.missingFields.filter((f) => f.kind === "file"),
 							`${fixture.suite} missing file fields`,
 						).toHaveLength(fixture.expectedMissingFileFields);
 					}
+					if (fixture.expectedMissingFieldSelectors) {
+						const actualMissingSelectors = result.fill.missingFields.map((f) => f.selector).sort();
+						const expectedMissingSelectors = [...fixture.expectedMissingFieldSelectors].sort();
+						expect(actualMissingSelectors, `${fixture.suite} missing field selectors`).toEqual(
+							expectedMissingSelectors,
+						);
+					}
 
 					await runDomAssertions(page, fixture.assertions, profileCtx);
+
+					if (fixture.expectedDetectedFields) {
+						for (const expectedField of fixture.expectedDetectedFields) {
+							const detected = result.scan.summary.fields.find(
+								(f) => f.selector === expectedField.selector,
+							);
+							expect(
+								detected,
+								`${fixture.suite} detected field ${expectedField.selector}`,
+							).toBeDefined();
+							if (expectedField.kind !== undefined) {
+								expect(detected?.kind, `${fixture.suite} ${expectedField.selector} kind`).toBe(
+									expectedField.kind,
+								);
+							}
+							if (expectedField.required !== undefined) {
+								expect(
+									detected?.required,
+									`${fixture.suite} ${expectedField.selector} required`,
+								).toBe(expectedField.required);
+							}
+							if (expectedField.labelContains) {
+								for (const fragment of expectedField.labelContains) {
+									expect(
+										detected?.label,
+										`${fixture.suite} ${expectedField.selector} label contains "${fragment}"`,
+									).toContain(fragment);
+								}
+							}
+						}
+					}
+
+					if (fixture.excludedSelectors) {
+						for (const excludedSelector of fixture.excludedSelectors) {
+							expect(
+								result.scan.summary.fields.some((f) => f.selector === excludedSelector),
+								`${fixture.suite} ${excludedSelector} excluded from scan`,
+							).toBe(false);
+							expect(
+								result.fill.outcomes?.some((o) => o.selector === excludedSelector) ?? false,
+								`${fixture.suite} ${excludedSelector} excluded from fill outcomes`,
+							).toBe(false);
+						}
+					}
 
 					if (fixture.expectedOutcomeStatuses) {
 						for (const expectedOutcome of fixture.expectedOutcomeStatuses) {
@@ -592,6 +681,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						blockedSubmits: guard.blockedRequests.length,
 					});
 
+					expect(guard.submitAttempts, `${fixture.suite} guard.submitAttempts`).toHaveLength(0);
 					expect(await getSubmitAttempts(page), `${fixture.suite} submitAttempts`).toHaveLength(0);
 					expect(guard.blockedRequests, `${fixture.suite} blockedRequests`).toHaveLength(0);
 					expect(externalRequests, `${fixture.suite} externalRequests`).toHaveLength(0);
@@ -796,6 +886,113 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			}
 
 			await extPage.close();
+		} finally {
+			await cleanup();
+			await server.close();
+		}
+	});
+
+	test("Never-Submit guard blocks programmatic submits, Shadow DOM submits, sendBeacon, submit clicks, popups, and external GET requests", async () => {
+		// Verify exact auth path segment matching and application submission exclusion
+		expect(isAllowedAuthPostUrl("https://company.myworkdayjobs.com/wday/cxs/company/login")).toBe(
+			true,
+		);
+		expect(isAllowedAuthPostUrl("https://auth.example.com/oauth/token")).toBe(true);
+		expect(isAllowedAuthPostUrl("https://id.example.com/sign-in")).toBe(true);
+		expect(isAllowedAuthPostUrl("https://jobs.lever.co/nimbustech/abc-123/apply")).toBe(false);
+		expect(isAllowedAuthPostUrl("https://example.com/auth/apply")).toBe(false);
+		expect(isAllowedAuthPostUrl("https://example.com/oauth/submit")).toBe(false);
+		expect(isAllowedAuthPostUrl("https://example.com/work-authorization")).toBe(false);
+		expect(isAllowedAuthPostUrl("https://example.com/api/applications?next=/login")).toBe(false);
+
+		const server = await startLocalFixtureServer();
+		const { context, cleanup } = await launchExtensionContext({
+			extensionDir: TIER1_EXTENSION_DIR,
+		});
+		try {
+			const page = await context.newPage();
+			const guard = await attachNeverSubmitGuard(page, { strictLocalhost: true });
+
+			await page.goto(`${server.baseUrl}/guard-test.html`, {
+				waitUntil: "domcontentloaded",
+			});
+
+			// 1. Programmatic form.submit()
+			await page.evaluate(() => {
+				const form = document.getElementById("guard_form") as HTMLFormElement;
+				form.submit();
+			});
+
+			// 2. Programmatic form.requestSubmit()
+			await page.evaluate(() => {
+				const form = document.getElementById("guard_form") as HTMLFormElement;
+				form.requestSubmit();
+			});
+
+			// 3. navigator.sendBeacon()
+			const beaconResult = await page.evaluate(() =>
+				navigator.sendBeacon("/submit", "beacon-payload"),
+			);
+			expect(beaconResult).toBe(false);
+
+			// 4. Submit button click
+			await page.locator("#guard_submit_btn").click();
+
+			// 5. Shadow DOM submit event
+			await page.evaluate(() => {
+				const host = document.getElementById("shadow_host");
+				const shadowForm = host?.shadowRoot?.getElementById("shadow_form") as HTMLFormElement;
+				shadowForm.dispatchEvent(new Event("submit", { cancelable: true }));
+			});
+
+			// 6. External GET request blocked by strictLocalhost allowlist
+			const externalGetResult = await page.evaluate(async () => {
+				try {
+					await fetch("https://example.com/external-ping");
+					return "allowed";
+				} catch {
+					return "blocked";
+				}
+			});
+			expect(externalGetResult).toBe("blocked");
+
+			// 7. External target="_blank" popup navigation blocked at BrowserContext level
+			const popupPromise = context.waitForEvent("page");
+			await page.locator("#external_popup_link").click();
+			const popupPage = await popupPromise;
+			await popupPage.waitForTimeout(250);
+			await popupPage.close();
+
+			// Confirm page never navigated away from /guard-test.html
+			expect(page.url()).toBe(`${server.baseUrl}/guard-test.html`);
+
+			// Confirm handle.submitAttempts was populated via Playwright binding for every submit vector
+			await expect.poll(() => guard.submitAttempts.length).toBeGreaterThanOrEqual(5);
+			expect(guard.submitAttempts.some((a) => a.startsWith("form.submit:guard_form"))).toBe(true);
+			expect(guard.submitAttempts.some((a) => a.startsWith("form.requestSubmit:guard_form"))).toBe(
+				true,
+			);
+			expect(guard.submitAttempts.some((a) => a.startsWith("navigator.sendBeacon:/submit"))).toBe(
+				true,
+			);
+			expect(guard.submitAttempts.some((a) => a.startsWith("submit-click:guard_submit_btn"))).toBe(
+				true,
+			);
+			expect(guard.submitAttempts.some((a) => a.startsWith("submit:shadow_form"))).toBe(true);
+
+			// Confirm getSubmitAttempts(page) matches the page-recorded attempts
+			const pageAttempts = await getSubmitAttempts(page);
+			expect(pageAttempts.length).toBeGreaterThanOrEqual(5);
+
+			// Confirm external GET and popup requests were blocked and recorded
+			expect(guard.blockedRequests.some((r) => r === "GET https://example.com/external-ping")).toBe(
+				true,
+			);
+			expect(
+				guard.blockedRequests.some((r) => r === "GET https://example.com/external-popup"),
+			).toBe(true);
+
+			await page.close();
 		} finally {
 			await cleanup();
 			await server.close();

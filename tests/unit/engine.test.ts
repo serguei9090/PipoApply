@@ -12,6 +12,7 @@ import {
 	createDictionaryIndex,
 	detectConfirmation,
 	distillDom,
+	fillCheckboxControl,
 	fillCombobox,
 	fillForm,
 	genericAdapter,
@@ -29,6 +30,10 @@ import {
 	smartrecruitersAdapter,
 	watchForConfirmation,
 } from "../../src/core/engine";
+import {
+	isLegalOrConsentCheckboxField,
+	validateCanonicalKeyForField,
+} from "../../src/core/engine/adapters/adapterUtils";
 import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
 import { normalizeLabel as normalizeLabelFromLeaf } from "../../src/core/engine/normalizeLabel";
 import {
@@ -1687,6 +1692,158 @@ describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visib
 		expect(shadowGroup?.options).toEqual(["Yes", "No"]);
 	});
 
+	test("resolves per-question labels in multi-question fieldsets, per-option .radio-field wrappers, and host-labeled open ShadowRoots", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset>
+						<legend>Work Authorization</legend>
+						<div role="radiogroup" aria-label="Are you authorized to work in the US?">
+							<label><input type="radio" name="q_auth" value="Yes" /> Yes</label>
+							<label><input type="radio" name="q_auth" value="No" /> No</label>
+						</div>
+						<div role="radiogroup" aria-label="Will you require visa sponsorship?">
+							<label><input type="radio" name="q_sponsor" value="Yes" /> Yes</label>
+							<label><input type="radio" name="q_sponsor" value="No" /> No</label>
+						</div>
+					</fieldset>
+
+					<fieldset>
+						<legend>Screening Questions</legend>
+						<div class="field">
+							<span class="question-title">Are you willing to commute?</span>
+							<label><input type="radio" name="q_commute" value="Yes" /> Yes</label>
+							<label><input type="radio" name="q_commute" value="No" /> No</label>
+						</div>
+						<div class="field">
+							<label><input type="radio" name="q_unlabeled_in_section" value="Yes" /> Yes</label>
+							<label><input type="radio" name="q_unlabeled_in_section" value="No" /> No</label>
+						</div>
+					</fieldset>
+
+					<div class="application-question">
+						<div class="question-title">Are you legally authorized to work in the United States?</div>
+						<div class="radio-field">
+							<input id="q42_yes" type="radio" name="question_42" value="Yes" />
+							<label for="q42_yes">Yes</label>
+						</div>
+						<div class="radio-field">
+							<input id="q42_no" type="radio" name="question_42" value="No" />
+							<label for="q42_no">No</label>
+						</div>
+					</div>
+
+					<div class="application-question">
+						<div class="question-title">Do you have active security clearance?</div>
+						<div class="radio-field-group">
+							<div class="radio-field">
+								<input id="q43_yes" type="radio" name="question_43" value="Yes" />
+								<label for="q43_yes">Yes</label>
+							</div>
+							<div class="radio-field">
+								<input id="q43_no" type="radio" name="question_43" value="No" />
+								<label for="q43_no">No</label>
+							</div>
+						</div>
+					</div>
+
+					<fieldset>
+						<legend>Have you worked here before?</legend>
+						<div class="radio-field">
+							<label><input type="radio" name="single_fieldset_wrapped" value="Yes" /> Yes</label>
+						</div>
+						<div class="radio-field">
+							<label><input type="radio" name="single_fieldset_wrapped" value="No" /> No</label>
+						</div>
+					</fieldset>
+
+					<spl-radio-group id="sr-host-attr" label="Will you require visa sponsorship?"></spl-radio-group>
+
+					<div class="application-question">
+						<span class="question-title">Are you open to travel up to 25%?</span>
+						<spl-radio-group id="sr-host-outer"></spl-radio-group>
+					</div>
+
+					<div id="sr-host-unlabeled"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const srHostAttr = doc.getElementById("sr-host-attr") as HTMLElement;
+		const srShadowAttr = srHostAttr.attachShadow({ mode: "open" });
+		srShadowAttr.innerHTML = `
+			<div class="radio-field">
+				<input id="q99_yes" type="radio" name="question_99" value="Yes" />
+				<label for="q99_yes">Yes</label>
+			</div>
+			<div class="radio-field">
+				<input id="q99_no" type="radio" name="question_99" value="No" />
+				<label for="q99_no">No</label>
+			</div>
+		`;
+
+		const srHostOuter = doc.getElementById("sr-host-outer") as HTMLElement;
+		const srShadowOuter = srHostOuter.attachShadow({ mode: "open" });
+		srShadowOuter.innerHTML = `
+			<label><input type="radio" name="question_100" value="Yes" /> Yes</label>
+			<label><input type="radio" name="question_100" value="No" /> No</label>
+		`;
+
+		const srHostUnlabeled = doc.getElementById("sr-host-unlabeled") as HTMLElement;
+		const srShadowUnlabeled = srHostUnlabeled.attachShadow({ mode: "open" });
+		srShadowUnlabeled.innerHTML = `
+			<div class="radio-field">
+				<label><input type="radio" name="question_101" value="Yes" /> Yes</label>
+			</div>
+			<div class="radio-field">
+				<label><input type="radio" name="question_101" value="No" /> No</label>
+			</div>
+		`;
+
+		const summary = distillDom(doc, "https://example.com/apply");
+		const byName = new Map(
+			summary.fields.filter((f) => f.kind === "radio").map((f) => [f.name, f]),
+		);
+
+		const qAuth = byName.get("q_auth");
+		expect(qAuth?.label).toBe("Are you authorized to work in the US?");
+		expect(qAuth && genericAdapter.resolveCanonicalKey(qAuth)).toBe("authorizedInUS");
+
+		const qSponsor = byName.get("q_sponsor");
+		expect(qSponsor?.label).toBe("Will you require visa sponsorship?");
+		expect(qSponsor && genericAdapter.resolveCanonicalKey(qSponsor)).toBe("requiresSponsorship");
+
+		const qCommute = byName.get("q_commute");
+		expect(qCommute?.label).toBe("Are you willing to commute?");
+
+		const qUnlabeledInSection = byName.get("q_unlabeled_in_section");
+		expect(qUnlabeledInSection?.label).toBe("q_unlabeled_in_section");
+
+		const q42 = byName.get("question_42");
+		expect(q42?.label).toBe("Are you legally authorized to work in the United States?");
+		expect(q42?.options).toEqual(["Yes", "No"]);
+
+		const q43 = byName.get("question_43");
+		expect(q43?.label).toBe("Do you have active security clearance?");
+		expect(q43?.options).toEqual(["Yes", "No"]);
+
+		const singleFieldsetWrapped = byName.get("single_fieldset_wrapped");
+		expect(singleFieldsetWrapped?.label).toBe("Have you worked here before?");
+
+		const q99 = byName.get("question_99");
+		expect(q99?.label).toBe("Will you require visa sponsorship?");
+		expect(q99?.options).toEqual(["Yes", "No"]);
+		expect(q99 && genericAdapter.resolveCanonicalKey(q99)).toBe("requiresSponsorship");
+
+		const q100 = byName.get("question_100");
+		expect(q100?.label).toBe("Are you open to travel up to 25%?");
+
+		const q101 = byName.get("question_101");
+		expect(q101?.label).toBe("question_101");
+	});
+
 	test("enforces ancestor visibility for file inputs while preserving Greenhouse self-hidden file inputs", () => {
 		const ghUrl = "https://boards.greenhouse.io/acmegames/jobs/1234567";
 		const { document: ghDoc } = loadFixture("greenhouse.html", ghUrl);
@@ -3336,6 +3493,239 @@ describe("canonical field classification contract in distillDom, dictionaryMatch
 			await usWin.close();
 		}
 	});
+
+	test("guards requiresSponsorship for non-US candidates and explicit non-US prompts across generic, workday, and rippling", async () => {
+		const nonUsProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Lukas",
+				lastName: "Weber",
+				email: "lukas@example.de",
+				country: "Germany",
+			},
+			workAuthorization: {
+				authorizedInUS: false,
+				requiresSponsorship: true,
+			},
+		});
+
+		const usProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+
+		const emptyCountryProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Alex",
+				lastName: "Rivera",
+				email: "alex@example.com",
+				country: "",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+
+		// Direct resolveProfileValue checks for requiresSponsorship
+		expect(
+			resolveProfileValue("requiresSponsorship", nonUsProfile, null, {
+				name: "sponsorship",
+				id: "sponsorship",
+				label: "Will you now or in the future require sponsorship?",
+				normalizedLabel: "will you now or in the future require sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBeNull();
+		expect(
+			resolveProfileValue("requiresSponsorship", nonUsProfile, null, {
+				name: "h1b",
+				id: "h1b",
+				label: "Will you require H-1B sponsorship?",
+				normalizedLabel: "will you require h1b sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBeNull();
+		expect(
+			resolveProfileValue("requiresSponsorship", nonUsProfile, null, {
+				name: "us_sponsorship",
+				id: "us_sponsorship",
+				label: "Will you now or in the future require sponsorship to work in the United States?",
+				normalizedLabel:
+					"will you now or in the future require sponsorship to work in the united states",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("Yes");
+		expect(
+			resolveProfileValue("requiresSponsorship", usProfile, null, {
+				name: "sponsorship",
+				id: "sponsorship",
+				label: "Will you now or in the future require sponsorship?",
+				normalizedLabel: "will you now or in the future require sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("No");
+		expect(
+			resolveProfileValue("requiresSponsorship", emptyCountryProfile, null, {
+				name: "sponsorship",
+				id: "sponsorship",
+				label: "Will you now or in the future require sponsorship?",
+				normalizedLabel: "will you now or in the future require sponsorship",
+				ariaLabel: "",
+				placeholder: "",
+				kind: "select",
+			}),
+		).toBe("No");
+
+		// End-to-end fillForm across generic, workday, and rippling
+		const cases = [
+			{
+				name: "generic",
+				url: "https://careers.example.co.uk/apply",
+				html: `
+					<form>
+						<label for="spons_unspec">Will you now or in the future require visa sponsorship?</label>
+						<select id="spons_unspec" name="sponsorship_unspec">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_uk">Will you require visa sponsorship to work in the United Kingdom?</label>
+						<select id="spons_uk" name="sponsorship_uk">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_ca">Do you require sponsorship to work in Canada?</label>
+						<select id="spons_ca" name="sponsorship_ca">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_us">Will you require visa sponsorship to work in the United States?</label>
+						<select id="spons_us" name="sponsorship_us">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</form>
+				`,
+			},
+			{
+				name: "workday",
+				url: "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/London/Engineer_R2",
+				html: `
+					<div data-automation-id="workdayApplication">
+						<label for="spons_unspec">Will you require visa sponsorship?</label>
+						<select id="spons_unspec" data-automation-id="sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_uk">Will you require visa sponsorship to work in the UK?</label>
+						<select id="spons_uk" data-automation-id="visaSponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_ca">Will you require visa sponsorship to work in Canada?</label>
+						<select id="spons_ca" data-automation-id="sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_us">Will you require US visa sponsorship?</label>
+						<select id="spons_us" data-automation-id="visaSponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</div>
+				`,
+			},
+			{
+				name: "rippling",
+				url: "https://ats.rippling.com/acme/jobs/67890",
+				html: `
+					<form data-testid="rippling-ats-form">
+						<label for="spons_unspec">Will you require sponsorship?</label>
+						<select id="spons_unspec" name="requires_sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_uk">Do you require sponsorship in the United Kingdom?</label>
+						<select id="spons_uk" name="requires_sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_ca">Do you require sponsorship to work in Canada?</label>
+						<select id="spons_ca" name="sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+						<label for="spons_us">Will you require sponsorship to work in the U.S.?</label>
+						<select id="spons_us" name="sponsorship">
+							<option value="">Select...</option>
+							<option value="Yes">Yes</option>
+							<option value="No">No</option>
+						</select>
+					</form>
+				`,
+			},
+		];
+
+		for (const testCase of cases) {
+			// Non-US candidate skips unspecified, UK, and Canada sponsorship prompts, but fills explicit US
+			const nonUsWin = new Window({ url: testCase.url });
+			nonUsWin.document.write(`<html><body>${testCase.html}</body></html>`);
+			const nonUsDoc = nonUsWin.document as unknown as Document;
+			await fillForm(nonUsDoc, testCase.url, {
+				profile: nonUsProfile,
+				dictionary: [],
+				delayRangeMs: [0, 0],
+			});
+
+			expect((nonUsDoc.getElementById("spons_unspec") as HTMLSelectElement | null)?.value).toBe("");
+			expect((nonUsDoc.getElementById("spons_uk") as HTMLSelectElement | null)?.value).toBe("");
+			expect((nonUsDoc.getElementById("spons_ca") as HTMLSelectElement | null)?.value).toBe("");
+			expect((nonUsDoc.getElementById("spons_us") as HTMLSelectElement | null)?.value).toBe("Yes");
+			await nonUsWin.close();
+
+			// US candidate skips explicit UK and Canada sponsorship prompts, while filling unspecified and US
+			const usWin = new Window({ url: testCase.url });
+			usWin.document.write(`<html><body>${testCase.html}</body></html>`);
+			const usDoc = usWin.document as unknown as Document;
+			await fillForm(usDoc, testCase.url, {
+				profile: usProfile,
+				dictionary: [],
+				delayRangeMs: [0, 0],
+			});
+
+			expect((usDoc.getElementById("spons_unspec") as HTMLSelectElement | null)?.value).toBe("No");
+			expect((usDoc.getElementById("spons_uk") as HTMLSelectElement | null)?.value).toBe("");
+			expect((usDoc.getElementById("spons_ca") as HTMLSelectElement | null)?.value).toBe("");
+			expect((usDoc.getElementById("spons_us") as HTMLSelectElement | null)?.value).toBe("No");
+			await usWin.close();
+		}
+	});
 });
 
 describe("canonical profile precedence and hardened Tier-3 dictionary guards", () => {
@@ -3816,6 +4206,256 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 		expect(hearOutcome?.status).toBe("skipped");
 		expect(hearOutcome?.source).toBe("none");
 		expect(result.missingFields).toHaveLength(0);
+
+		await win.close();
+	});
+});
+
+describe("Checkbox legend context, required isolation, disabled guards, consent guards, and EEO skip logic", () => {
+	test("preserves fieldset legend context on checkboxes without colliding on generic labels or bleeding required markers", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html>
+			<head>
+				<style>
+					legend.css-required::after { content: " *"; }
+				</style>
+			</head>
+			<body>
+				<form>
+					<fieldset class="field">
+						<legend class="required css-required">Languages spoken *</legend>
+						<label><input id="lang_spanish" type="checkbox" value="Spanish" /> Spanish</label>
+						<label><input id="lang_other" type="checkbox" value="Other" /> Other</label>
+					</fieldset>
+					<fieldset class="field">
+						<legend>Tools used</legend>
+						<label><input id="tool_other" type="checkbox" value="Other" /> Other</label>
+					</fieldset>
+					<div class="field">
+						<label class="required"><input id="consent_req" type="checkbox" required /> I agree to data processing. *</label>
+						<label><input id="newsletter_opt" type="checkbox" /> Subscribe to updates</label>
+					</div>
+				</form>
+			</body>
+			</html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, url);
+		const langSpanish = summary.fields.find((f) => f.id === "lang_spanish");
+		const langOther = summary.fields.find((f) => f.id === "lang_other");
+		const toolOther = summary.fields.find((f) => f.id === "tool_other");
+		const consentReq = summary.fields.find((f) => f.id === "consent_req");
+		const newsletterOpt = summary.fields.find((f) => f.id === "newsletter_opt");
+
+		expect(langSpanish?.label).toBe("Languages spoken *: Spanish");
+		expect(langSpanish?.normalizedLabel).toBe("languages spoken spanish");
+		expect(langOther?.label).toBe("Languages spoken *: Other");
+		expect(toolOther?.label).toBe("Tools used: Other");
+		expect(langOther?.normalizedLabel).not.toBe(toolOther?.normalizedLabel);
+
+		// Required markers on <legend> or sibling checkbox labels must not bleed onto optional siblings
+		expect(langSpanish?.required).toBe(false);
+		expect(langOther?.required).toBe(false);
+		expect(toolOther?.required).toBe(false);
+		expect(consentReq?.required).toBe(true);
+		expect(newsletterOpt?.required).toBe(false);
+
+		await win.close();
+	});
+
+	test("excludes disabled fieldsets and aria-disabled checkboxes from distillDom and blocks fillCheckboxControl", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset disabled>
+						<legend>Disabled section</legend>
+						<label><input id="fs_disabled_cb" type="checkbox" value="yes" /> Disabled fieldset option</label>
+						<div id="fs_disabled_aria" role="checkbox" aria-checked="false" aria-label="Disabled fieldset ARIA"></div>
+					</fieldset>
+					<div id="aria_disabled_cb" role="checkbox" aria-checked="false" aria-disabled="true" aria-label="ARIA disabled option"></div>
+					<div id="aria_enabled_cb" role="checkbox" aria-checked="false" aria-label="ARIA enabled option"></div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const ariaEnabled = doc.getElementById("aria_enabled_cb") as HTMLElement;
+		const ariaDisabled = doc.getElementById("aria_disabled_cb") as HTMLElement;
+		const fsDisabledCb = doc.getElementById("fs_disabled_cb") as HTMLInputElement;
+		const fsDisabledAria = doc.getElementById("fs_disabled_aria") as HTMLElement;
+
+		let disabledClicks = 0;
+		for (const el of [ariaDisabled, fsDisabledCb, fsDisabledAria]) {
+			el.addEventListener("click", () => {
+				disabledClicks += 1;
+			});
+		}
+		ariaEnabled.addEventListener("click", () => {
+			ariaEnabled.setAttribute(
+				"aria-checked",
+				ariaEnabled.getAttribute("aria-checked") === "true" ? "false" : "true",
+			);
+		});
+
+		const summary = distillDom(doc, url);
+		const ids = summary.fields.map((f) => f.id);
+		expect(ids).toEqual(["aria_enabled_cb"]);
+
+		expect(fillCheckboxControl(fsDisabledCb, "true", { doc })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
+		expect(fillCheckboxControl(fsDisabledAria, "true", { doc })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
+		expect(fillCheckboxControl(ariaDisabled, "true", { doc })).toEqual({
+			verified: false,
+			resolvedIntent: null,
+			isYesNoGroup: false,
+		});
+		expect(disabledClicks).toBe(0);
+		expect(fsDisabledCb.checked).toBe(false);
+		expect(ariaDisabled.getAttribute("aria-checked")).toBe("false");
+
+		expect(fillCheckboxControl(ariaEnabled, "true", { doc })).toEqual({
+			verified: true,
+			resolvedIntent: true,
+			isYesNoGroup: false,
+		});
+		expect(ariaEnabled.getAttribute("aria-checked")).toBe("true");
+
+		await win.close();
+	});
+
+	test("blocks legal and consent checkboxes mentioning work authorization or sponsorship in genericAdapter, validateCanonicalKeyForField, and Tier 3 dictionaryMatcher", () => {
+		const consentWorkAuthField = {
+			fieldId: "f-0-1",
+			frameId: 0,
+			name: "consent_sponsorship",
+			id: "consent_sponsorship",
+			automationId: "",
+			label:
+				"I certify and agree that my work authorization and sponsorship answers are true and accurate.",
+			normalizedLabel:
+				"i certify and agree that my work authorization and sponsorship answers are true and accurate",
+			placeholder: "",
+			ariaLabel: "",
+			kind: "checkbox" as const,
+			required: true,
+			maxLength: null,
+			options: [],
+			currentValue: "",
+			selector: "#consent_sponsorship",
+			isEeo: false,
+			isOpenEnded: false,
+			filled: false,
+			fillSource: "none" as const,
+		};
+
+		const privacyConsentField = {
+			...consentWorkAuthField,
+			fieldId: "f-0-2",
+			name: "privacy_consent",
+			id: "privacy_consent",
+			label: "I agree to allow processing of my application data and Privacy Policy.",
+			normalizedLabel: "i agree to allow processing of my application data and privacy policy",
+			selector: "#privacy_consent",
+		};
+
+		const legitimateWorkAuthCheckbox = {
+			...consentWorkAuthField,
+			fieldId: "f-0-3",
+			name: "authorized_in_us",
+			id: "authorized_in_us",
+			label: "Legally authorized to work in the US",
+			normalizedLabel: "legally authorized to work in the us",
+			selector: "#authorized_in_us",
+		};
+
+		expect(isLegalOrConsentCheckboxField(consentWorkAuthField)).toBe(true);
+		expect(isLegalOrConsentCheckboxField(privacyConsentField)).toBe(true);
+		expect(isLegalOrConsentCheckboxField(legitimateWorkAuthCheckbox)).toBe(false);
+
+		expect(genericAdapter.resolveCanonicalKey(consentWorkAuthField)).toBeNull();
+		expect(genericAdapter.resolveCanonicalKey(privacyConsentField)).toBeNull();
+		expect(validateCanonicalKeyForField("authorizedInUS", consentWorkAuthField)).toBeNull();
+		expect(validateCanonicalKeyForField("requiresSponsorship", consentWorkAuthField)).toBeNull();
+		expect(genericAdapter.resolveCanonicalKey(legitimateWorkAuthCheckbox)).toBe("authorizedInUS");
+
+		const entries: DictionaryEntry[] = [
+			{
+				id: "cb-work-auth",
+				normalizedLabel: "work authorization sponsorship",
+				keywords: ["work", "authorization", "sponsorship", "application", "data"],
+				answerValue: "true",
+				fieldType: "checkbox",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		expect(matchDictionaryEntry(consentWorkAuthField, entries, genericAdapter)).toBeNull();
+		expect(matchDictionaryEntry(privacyConsentField, entries, genericAdapter)).toBeNull();
+	});
+
+	test("records skipped instead of needs_manual for unselected canonical EEO checkbox options in fillForm", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset>
+						<legend>Race / Ethnicity</legend>
+						<label><input id="race_white" type="checkbox" value="White" /> White</label>
+						<label><input id="race_asian" type="checkbox" value="Asian" /> Asian</label>
+						<label><input id="race_other" type="checkbox" value="Other" /> Other</label>
+					</fieldset>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const profile = CandidateProfileSchema.parse({
+			eeo: {
+				raceEthnicity: "White",
+			},
+		});
+
+		const result = await fillForm(doc, url, {
+			profile,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+
+		const whiteEl = doc.getElementById("race_white") as HTMLInputElement;
+		const asianEl = doc.getElementById("race_asian") as HTMLInputElement;
+		const otherEl = doc.getElementById("race_other") as HTMLInputElement;
+
+		expect(whiteEl.checked).toBe(true);
+		expect(asianEl.checked).toBe(false);
+		expect(otherEl.checked).toBe(false);
+
+		const whiteOutcome = result.outcomes.find((o) => o.selector === "#race_white");
+		const asianOutcome = result.outcomes.find((o) => o.selector === "#race_asian");
+		const otherOutcome = result.outcomes.find((o) => o.selector === "#race_other");
+
+		expect(whiteOutcome?.status).toBe("filled");
+		expect(asianOutcome?.status).toBe("skipped");
+		expect(otherOutcome?.status).toBe("skipped");
+		expect(result.outcomes.some((o) => o.status === "needs_manual")).toBe(false);
+		expect(result.completionStatus).toBe("complete");
 
 		await win.close();
 	});
