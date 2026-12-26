@@ -187,6 +187,72 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		expect(fullReady?.querySelector('button[aria-label="Expand profile strength"]')).toBeNull();
 	});
 
+	it("ProfileStrengthCard collapses on canFillPage false->true and resets collapsed/dismissed on true->false", async () => {
+		const { ProfileStrengthCard } = await import(
+			"../../src/features/onboarding/components/ProfileStrengthCard"
+		);
+
+		const readyProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				email: "ada@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+
+		const incompleteCoreProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				email: "ada@example.com",
+			},
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<ProfileStrengthCard profile={incompleteCoreProfile} compact onNavigate={() => {}} />,
+			);
+		});
+
+		// Starts expanded when canFillPage is false
+		expect(container.querySelector("ul")).not.toBeNull();
+		expect(container.textContent).toContain("Finish Setup Wizard");
+
+		// Transitioning canFillPage false -> true collapses the mounted compact card
+		await act(async () => {
+			root?.render(<ProfileStrengthCard profile={readyProfile} compact onNavigate={() => {}} />);
+		});
+		expect(container.querySelector("ul")).toBeNull();
+		expect(
+			container
+				.querySelector('button[aria-label="Expand profile strength"]')
+				?.getAttribute("aria-expanded"),
+		).toBe("false");
+
+		// Dismiss while ready
+		const dismissBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Dismiss profile strength"]',
+		);
+		await act(async () => {
+			dismissBtn?.click();
+		});
+		expect(container.textContent).toBe("");
+
+		// Transitioning canFillPage true -> false resets collapsed and dismissed so warning stays visible
+		await act(async () => {
+			root?.render(
+				<ProfileStrengthCard profile={incompleteCoreProfile} compact onNavigate={() => {}} />,
+			);
+		});
+		expect(container.querySelector("ul")).not.toBeNull();
+		expect(container.textContent).toContain("Autofill paused until core details are confirmed");
+	});
+
 	it("SidePanelApp renders Fill Page before collapsed ProfileStrengthCard when canFillProfile is true, and uses compact AI: OpenAI badge", async () => {
 		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
 

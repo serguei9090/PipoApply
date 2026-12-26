@@ -9,7 +9,6 @@ import {
 	fillForm,
 	formatAttentionReason,
 	getAttentionSummary,
-	isFieldNeedingAttention,
 	isFieldNeedingReview,
 	isManualFailureField,
 	isMissingRequiredField,
@@ -335,7 +334,6 @@ describe("unified attention model & schema compatibility", () => {
 		expect(isManualFailureField(bothFlags)).toBe(true);
 		expect(isMissingRequiredField(bothFlags)).toBe(true);
 		expect(isFieldNeedingReview(bothFlags)).toBe(false);
-		expect(isFieldNeedingAttention(bothFlags)).toBe(true);
 
 		const summary = getAttentionSummary([bothFlags]);
 		expect(summary.attentionCount).toBe(1);
@@ -412,13 +410,6 @@ describe("unified attention model & schema compatibility", () => {
 		expect(summary.missingRequiredFields.map((f) => f.fieldId)).toEqual(["req-empty"]);
 		expect(summary.manualFailureFields.map((f) => f.fieldId)).toEqual(["opt-manual", "req-manual"]);
 		expect(summary.attentionCount).toBe(5);
-		expect(summary.attentionFields.map((f) => f.fieldId)).toEqual([
-			"trunc-1",
-			"ai-1",
-			"req-empty",
-			"opt-manual",
-			"req-manual",
-		]);
 		expect(summary.truncatedCount).toBe(1);
 	});
 

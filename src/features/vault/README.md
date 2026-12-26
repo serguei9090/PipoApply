@@ -4,7 +4,7 @@
 Domain feature module for managing role-tailored resume variants (PDF, `.docx`, and Markdown) with optional paired cover letters, local/AI resume parsing backed by shared parser helpers, IndexedDB binary blob storage, and interactive Master Profile diffing.
 
 ## Interface
-- `components/ResumeVaultView.tsx:ResumeVaultView` — primary Resume Vault screen with resume upload, diff review, variant switching, preview modal, file download, inline rename, confirmed in-place file replacement, paired cover letter attachment/removal, and deletion.
+- `components/ResumeVaultView.tsx:ResumeVaultView` — primary Resume Vault screen with resume upload, diff review, variant switching, preview modal, file download, inline rename, confirmed in-place file replacement, paired cover letter attachment, preview, download, confirmed replacement, and removal, and deletion.
 - `components/ResumeUploadDropzone.tsx:ResumeUploadDropzone` — PDF, `.docx`, and Markdown upload dropzone with optional AI enhancement toggle.
 - `components/VariantCard.tsx:VariantCard`, `components/VariantCard.tsx:getAttachmentBadgeLabel` — resume variant summary card with preview, download, inline rename, in-place replace, active-variant switching, deletion, and optional paired cover letter controls.
 - `components/ProfileDiffModal.tsx:ProfileDiffView` — full-page selective diff review view.
