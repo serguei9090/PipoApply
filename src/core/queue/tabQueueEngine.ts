@@ -166,7 +166,12 @@ function isInFlightStatus(status: QueueItem["status"] | undefined): boolean {
 }
 
 function canReconcileTabStatus(status: QueueItem["status"]): boolean {
-	return isInFlightStatus(status) || status === "needs_user_check" || status === "failed";
+	return (
+		isInFlightStatus(status) ||
+		status === "filled" ||
+		status === "needs_user_check" ||
+		status === "failed"
+	);
 }
 
 interface TransitionQueueItemOptions {

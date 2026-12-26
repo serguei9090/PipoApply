@@ -38,6 +38,7 @@ import {
 	clearScopedAttachmentChip,
 	findElementByIdInRoot,
 	findLabelForInRoot,
+	getParentOrHost,
 	getWindow,
 	hasScopedAttachmentChip,
 	isElementVisible,
@@ -678,6 +679,9 @@ export function resolveProfileValue(
 			return null;
 		}
 		case "requiresSponsorship":
+			if (isNonUsCountry(p.country) && (!field || !fieldExplicitlyMentionsUS(field))) {
+				return null;
+			}
 			return resolveNullableBoolean(w.requiresSponsorship);
 		case "visaStatus":
 			return resolveNonEmptyString(w.visaStatus);
@@ -902,10 +906,6 @@ export function parseExplicitBoolean(value: string): boolean | null {
 	return null;
 }
 
-export function parseBooleanString(value: string): boolean {
-	return parseExplicitBoolean(value) === true;
-}
-
 export interface CheckboxFillResult {
 	verified: boolean;
 	resolvedIntent: boolean | null;
@@ -973,16 +973,31 @@ function resolveNativeCheckboxIntent(
 	return null;
 }
 
-export function setCheckboxOption(
-	checkbox: HTMLInputElement,
-	targetValue: string,
-	options?: { doc?: Document; matchLabelOrValue?: boolean },
-): boolean {
-	const shouldCheck = resolveNativeCheckboxIntent(checkbox, targetValue, options);
-	if (shouldCheck === null) return false;
-	if (checkbox.checked !== shouldCheck) checkbox.click();
-	if (checkbox.checked !== shouldCheck) setCheckboxValue(checkbox, shouldCheck);
-	return checkbox.checked === shouldCheck;
+const EEO_CANONICAL_KEYS: ReadonlySet<CanonicalFieldKey> = new Set([
+	"gender",
+	"hispanicLatino",
+	"raceEthnicity",
+	"veteranStatus",
+	"disabilityStatus",
+	"sexualOrientation",
+]);
+
+function isCheckboxElementDisabled(el: Element): boolean {
+	if (
+		(el as HTMLInputElement).disabled ||
+		el.hasAttribute("disabled") ||
+		el.getAttribute("aria-disabled")?.toLowerCase() === "true"
+	) {
+		return true;
+	}
+	let parent = getParentOrHost(el);
+	while (parent) {
+		if (parent.tagName?.toUpperCase() === "FIELDSET" && parent.hasAttribute("disabled")) {
+			return true;
+		}
+		parent = getParentOrHost(parent);
+	}
+	return false;
 }
 
 export function fillCheckboxControl(
@@ -990,6 +1005,11 @@ export function fillCheckboxControl(
 	targetValue: string,
 	options?: { doc?: Document; matchLabelOrValue?: boolean },
 ): CheckboxFillResult {
+	const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
+	if (isCheckboxElementDisabled(el)) {
+		return { verified: false, resolvedIntent: null, isYesNoGroup: Boolean(yesnoGroup) };
+	}
+
 	const doc = options?.doc ?? el.ownerDocument;
 	const matchLabelOrValue = options?.matchLabelOrValue ?? true;
 	const trimmed = targetValue.trim();
@@ -1016,7 +1036,6 @@ export function fillCheckboxControl(
 		return { verified, resolvedIntent: verified ? shouldCheck : null, isYesNoGroup: false };
 	}
 
-	const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 	if (yesnoGroup) {
 		if (explicit === null) {
 			return { verified: false, resolvedIntent: null, isYesNoGroup: true };
@@ -1028,7 +1047,7 @@ export function fillCheckboxControl(
 				(b) => normalizeLabel(b.textContent ?? "") === targetOption,
 			) ??
 			null;
-		if (!yesnoBtn) {
+		if (!yesnoBtn || isCheckboxElementDisabled(yesnoBtn)) {
 			return { verified: false, resolvedIntent: null, isYesNoGroup: true };
 		}
 		yesnoBtn.click();
@@ -1077,8 +1096,42 @@ const MAX_REPEATER_ADD_CLICKS = 10;
 const MAX_RESCAN_PASSES = 3;
 const DEFAULT_REPEATER_TIMEOUT_MS = 1000;
 const DEFAULT_RESCAN_TIMEOUT_MS = 350;
+const RESCAN_SETTLE_QUIET_MS = 60;
 const DOM_POLL_INTERVAL_MS = 25;
-const CONDITIONAL_FIELD_KINDS = new Set<FieldKind>(["combobox", "select", "radio", "checkbox"]);
+const CONDITIONAL_FIELD_KINDS = new Set<FieldKind>([
+	"combobox",
+	"select",
+	"radio",
+	"checkbox",
+	"file",
+]);
+
+function getElementRetrySignature(el: Element): string {
+	const tag = el.tagName.toLowerCase();
+	if (tag === "select") {
+		const selectEl = el as HTMLSelectElement;
+		return `select:${Array.from(selectEl.options)
+			.map((opt) => `${opt.value}=${opt.textContent?.trim() ?? ""}:${opt.disabled ? "1" : "0"}`)
+			.join("|")}`;
+	}
+	if (el.getAttribute("role")?.toLowerCase() === "radiogroup") {
+		const radios = Array.from(el.querySelectorAll('[role="radio"]'));
+		return `radiogroup:${radios
+			.map(
+				(r) =>
+					`${r.textContent?.trim() ?? ""}:${r.getAttribute("aria-disabled") === "true" ? "1" : "0"}`,
+			)
+			.join("|")}`;
+	}
+	const listboxId = el.getAttribute("aria-controls")?.trim();
+	const listbox = listboxId && el.ownerDocument ? el.ownerDocument.getElementById(listboxId) : null;
+	const listboxOptions = listbox
+		? Array.from(listbox.querySelectorAll('[role="option"], .select__option'))
+				.map((o) => o.textContent?.trim() ?? "")
+				.join("|")
+		: "";
+	return `${tag}:${el.hasAttribute("disabled") ? "1" : "0"}:${el.getAttribute("placeholder") ?? ""}:${listboxOptions}`;
+}
 
 function isNodeVisible(el: Element): boolean {
 	if (el.hasAttribute("disabled")) return false;
@@ -1619,7 +1672,12 @@ export async function fillForm(
 	const missingFields: DetectedField[] = [];
 	const skippedByCategoryFieldIds = new Set<string>();
 	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
-	const processedElements = new Set<Element>();
+	const settledElements = new Set<Element>();
+	const attemptedUnfilled = new Map<
+		Element,
+		{ signature: string; status: "needs_manual" | "unmatched"; retried: boolean }
+	>();
+	const outcomeIndexByElement = new Map<Element, number>();
 	const yesnoFieldIds = new Set<string>();
 	const checkboxIntentByFieldId = new Map<string, boolean>();
 	const dateSegmentByFieldId = new Map<string, DateSegment>();
@@ -1649,42 +1707,85 @@ export async function fillForm(
 	const pushFieldOutcome = (
 		field: DetectedField,
 		outcome: Omit<FieldFillOutcome, "fieldId" | "selector" | "label">,
+		element?: Element | null,
 	): void => {
-		outcomes.push({
+		const entry: FieldFillOutcome = {
 			fieldId: field.fieldId,
 			...(field.selector ? { selector: field.selector } : {}),
 			label: field.label,
 			...outcome,
-		});
+		};
+		if (element) {
+			const existingIdx = outcomeIndexByElement.get(element);
+			if (existingIdx !== undefined) {
+				outcomes[existingIdx] = entry;
+				return;
+			}
+			outcomeIndexByElement.set(element, outcomes.length);
+		}
+		outcomes.push(entry);
 	};
 
-	const recordCategorySkippedOutcome = (field: DetectedField): void => {
+	const recordCategorySkippedOutcome = (field: DetectedField, element?: Element | null): void => {
+		if (element) {
+			settledElements.add(element);
+			attemptedUnfilled.delete(element);
+		}
 		skippedByCategoryFieldIds.add(field.fieldId);
-		pushFieldOutcome(field, {
-			status: "skipped",
-			source: "none",
-		});
+		pushFieldOutcome(
+			field,
+			{
+				status: "skipped",
+				source: "none",
+			},
+			element,
+		);
 		completed += 1;
 	};
 
-	const recordUnmatchedOutcome = (field: DetectedField): void => {
+	const recordUnmatchedOutcome = (field: DetectedField, element?: Element | null): void => {
+		if (element) {
+			const prev = attemptedUnfilled.get(element);
+			attemptedUnfilled.set(element, {
+				signature: getElementRetrySignature(element),
+				status: "unmatched",
+				retried: prev !== undefined,
+			});
+		}
 		if (field.required) missingFields.push(field);
-		pushFieldOutcome(field, {
-			status: "unmatched",
-			source: "none",
-		});
+		pushFieldOutcome(
+			field,
+			{
+				status: "unmatched",
+				source: "none",
+			},
+			element,
+		);
 	};
 
 	const recordNeedsManualOutcome = (
 		field: DetectedField,
 		attentionReason: AttentionReason = "needs_manual",
+		element?: Element | null,
 	): void => {
+		if (element) {
+			const prev = attemptedUnfilled.get(element);
+			attemptedUnfilled.set(element, {
+				signature: getElementRetrySignature(element),
+				status: "needs_manual",
+				retried: prev !== undefined,
+			});
+		}
 		if (field.required) missingFields.push(field);
-		pushFieldOutcome(field, {
-			status: "needs_manual",
-			source: "none",
-			attentionReason,
-		});
+		pushFieldOutcome(
+			field,
+			{
+				status: "needs_manual",
+				source: "none",
+				attentionReason,
+			},
+			element,
+		);
 	};
 
 	const finalizeResult = (
@@ -1800,16 +1901,21 @@ export async function fillForm(
 			onProgress?.({ completed, total, currentLabel: field.label || field.name });
 
 			const el = field.selector ? queryDeepSelector(doc, field.selector) : null;
-			if (el) {
-				processedElements.add(el);
-			}
 
 			// Respect existing values unless overwriteExisting is enabled (file inputs check filename match below)
 			if (field.filled && !overwriteExisting && field.kind !== "file") {
-				pushFieldOutcome(field, {
-					status: "skipped",
-					source: "manual",
-				});
+				if (el) {
+					settledElements.add(el);
+					attemptedUnfilled.delete(el);
+				}
+				pushFieldOutcome(
+					field,
+					{
+						status: "skipped",
+						source: "manual",
+					},
+					el,
+				);
 				completed += 1;
 				continue;
 			}
@@ -1823,7 +1929,7 @@ export async function fillForm(
 			// 1. File input handling (Resume PDF & paired Cover Letter — smart swap on variant change)
 			if (field.kind === "file") {
 				if (!effectiveCategories.documents) {
-					recordCategorySkippedOutcome(field);
+					recordCategorySkippedOutcome(field, el);
 					continue;
 				}
 				const canonicalKey = adapter.resolveCanonicalKey(field, el);
@@ -1844,6 +1950,11 @@ export async function fillForm(
 						forceReplace: overwriteExisting || replaceDocuments,
 					});
 					if (fileRes === "attached") {
+						settledElements.add(el);
+						attemptedUnfilled.delete(el);
+						if (CONDITIONAL_FIELD_KINDS.has(field.kind)) {
+							filledConditionalInPass = true;
+						}
 						fileUploadAuditByFieldId.set(field.fieldId, {
 							container: attachmentContainer,
 							section: targetSection,
@@ -1851,21 +1962,31 @@ export async function fillForm(
 						filledCount += 1;
 						undoSnapshots.push(snapshot);
 						filledSelectors.push(field.selector);
-						pushFieldOutcome(field, {
-							status: "filled",
-							source: "resume",
-							valueApplied: targetPayload.fileName,
-						});
+						pushFieldOutcome(
+							field,
+							{
+								status: "filled",
+								source: "resume",
+								valueApplied: targetPayload.fileName,
+							},
+							el,
+						);
 					} else if (fileRes === "already_same") {
-						pushFieldOutcome(field, {
-							status: "skipped",
-							source: "resume",
-						});
+						settledElements.add(el);
+						attemptedUnfilled.delete(el);
+						pushFieldOutcome(
+							field,
+							{
+								status: "skipped",
+								source: "resume",
+							},
+							el,
+						);
 					} else {
-						recordNeedsManualOutcome(field);
+						recordNeedsManualOutcome(field, "needs_manual", el);
 					}
 				} else if (!field.filled) {
-					recordUnmatchedOutcome(field);
+					recordUnmatchedOutcome(field, el);
 				}
 				completed += 1;
 				await sleep(randomDelayMs(delayRangeMs), signal);
@@ -1895,7 +2016,7 @@ export async function fillForm(
 				(canonicalCategory && !effectiveCategories[canonicalCategory]) ||
 				(field.isEeo && !effectiveCategories.workAuthEeo)
 			) {
-				recordCategorySkippedOutcome(field);
+				recordCategorySkippedOutcome(field, el);
 				continue;
 			}
 
@@ -1938,14 +2059,14 @@ export async function fillForm(
 						needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
 						matchedDictionaryEntryId = dictMatch.entry.id;
 					} else {
-						recordCategorySkippedOutcome(field);
+						recordCategorySkippedOutcome(field, el);
 						continue;
 					}
 				}
 			}
 
 			if (valueToApply === null || valueToApply === "") {
-				recordUnmatchedOutcome(field);
+				recordUnmatchedOutcome(field, el);
 				completed += 1;
 				continue;
 			}
@@ -1990,6 +2111,8 @@ export async function fillForm(
 				const effectiveNeedsReview = overrides?.needsReview ?? needsReview;
 				const effectiveAttentionMeta = overrides?.attentionMeta ?? filledAttentionMeta;
 				fieldFilled = true;
+				settledElements.add(el);
+				attemptedUnfilled.delete(el);
 				filledCount += 1;
 				undoSnapshots.push(snapshot);
 				if (effectiveNeedsReview) {
@@ -1997,17 +2120,21 @@ export async function fillForm(
 				} else {
 					filledSelectors.push(field.selector);
 				}
-				pushFieldOutcome(field, {
-					status: "filled",
-					source,
-					valueApplied,
-					matchTier,
-					matchConfidence,
-					needsReview: effectiveNeedsReview,
-					...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
-					...truncationMeta,
-					...effectiveAttentionMeta,
-				});
+				pushFieldOutcome(
+					field,
+					{
+						status: "filled",
+						source,
+						valueApplied,
+						matchTier,
+						matchConfidence,
+						needsReview: effectiveNeedsReview,
+						...(matchedDictionaryEntryId ? { dictionaryEntryId: matchedDictionaryEntryId } : {}),
+						...truncationMeta,
+						...effectiveAttentionMeta,
+					},
+					el,
+				);
 			};
 			const isLocationField =
 				resolvedCanonicalKey !== null
@@ -2088,12 +2215,18 @@ export async function fillForm(
 							attentionMeta: skillsAttentionMeta,
 						});
 					} else if (alreadyPresentCount > 0 && failedSkillCount === 0) {
-						pushFieldOutcome(field, {
-							status: "skipped",
-							source: "manual",
-						});
+						settledElements.add(el);
+						attemptedUnfilled.delete(el);
+						pushFieldOutcome(
+							field,
+							{
+								status: "skipped",
+								source: "manual",
+							},
+							el,
+						);
 					} else {
-						recordNeedsManualOutcome(field);
+						recordNeedsManualOutcome(field, "needs_manual", el);
 					}
 				} else {
 					const isMonthField = dateSegment === "month";
@@ -2145,7 +2278,7 @@ export async function fillForm(
 						}
 						recordFilledOutcome(appliedValue);
 					} else {
-						recordNeedsManualOutcome(field);
+						recordNeedsManualOutcome(field, "needs_manual", el);
 					}
 				}
 			} else if (field.kind === "select") {
@@ -2172,7 +2305,7 @@ export async function fillForm(
 					});
 					recordFilledOutcome(applied);
 				} else {
-					recordNeedsManualOutcome(field);
+					recordNeedsManualOutcome(field, "needs_manual", el);
 				}
 			} else if (field.kind === "radio") {
 				const applied = selectRadioOption(doc, field.name, valueToApply, el, {
@@ -2186,7 +2319,7 @@ export async function fillForm(
 					});
 					recordFilledOutcome(applied);
 				} else {
-					recordNeedsManualOutcome(field);
+					recordNeedsManualOutcome(field, "needs_manual", el);
 				}
 			} else if (field.kind === "checkbox") {
 				const checkboxResult = fillCheckboxControl(el, valueToApply, {
@@ -2200,8 +2333,19 @@ export async function fillForm(
 				if (checkboxResult.verified && checkboxResult.resolvedIntent !== null) {
 					checkboxIntentByFieldId.set(field.fieldId, checkboxResult.resolvedIntent);
 					recordFilledOutcome(valueToApply);
+				} else if (
+					checkboxResult.resolvedIntent === null &&
+					!checkboxResult.isYesNoGroup &&
+					resolvedCanonicalKey !== null &&
+					EEO_CANONICAL_KEYS.has(resolvedCanonicalKey) &&
+					parseExplicitBoolean(valueToApply) === null
+				) {
+					pushFieldOutcome(field, {
+						status: "skipped",
+						source,
+					});
 				} else {
-					recordNeedsManualOutcome(field);
+					recordNeedsManualOutcome(field, "needs_manual", el);
 				}
 			} else {
 				const inputEl = el as HTMLInputElement | HTMLTextAreaElement;
@@ -2213,7 +2357,7 @@ export async function fillForm(
 				if (valuesMatchAfterFill(nativeValue, domValue, readbackKind)) {
 					recordFilledOutcome(nativeValue);
 				} else {
-					recordNeedsManualOutcome(field, "value_mismatch");
+					recordNeedsManualOutcome(field, "value_mismatch", el);
 				}
 			}
 
@@ -2238,19 +2382,33 @@ export async function fillForm(
 		}
 
 		const rescanTimeoutMs = Math.max(0, options.rescanTimeoutMs ?? DEFAULT_RESCAN_TIMEOUT_MS);
-		const collectNewlyRevealed = (): DetectedField[] => {
+		const quietWindowMs = Math.min(RESCAN_SETTLE_QUIET_MS, rescanTimeoutMs);
+		const collectRescanCandidates = (includeUnchangedNeedsManual: boolean): DetectedField[] => {
 			const rescan = distillDom(doc, url, frameId);
 			const revealed: DetectedField[] = [];
 			for (const candidate of rescan.fields) {
 				const candidateEl = candidate.selector ? queryDeepSelector(doc, candidate.selector) : null;
-				if (!candidateEl || processedElements.has(candidateEl)) {
+				if (!candidateEl || settledElements.has(candidateEl)) {
 					continue;
 				}
-				const effectiveField = fieldById.has(candidate.fieldId)
-					? { ...candidate, fieldId: `${candidate.fieldId}-p${pass + 1}` }
-					: candidate;
-				fieldById.set(effectiveField.fieldId, effectiveField);
-				revealed.push(effectiveField);
+				const priorAttempt = attemptedUnfilled.get(candidateEl);
+				if (priorAttempt) {
+					if (candidate.filled) {
+						settledElements.add(candidateEl);
+						attemptedUnfilled.delete(candidateEl);
+						continue;
+					}
+					const currentSig = getElementRetrySignature(candidateEl);
+					const signatureChanged = currentSig !== priorAttempt.signature;
+					const allowUnchangedRetry =
+						includeUnchangedNeedsManual &&
+						priorAttempt.status === "needs_manual" &&
+						!priorAttempt.retried;
+					if (!signatureChanged && !allowUnchangedRetry) {
+						continue;
+					}
+				}
+				revealed.push(candidate);
 			}
 			return revealed;
 		};
@@ -2260,24 +2418,66 @@ export async function fillForm(
 			return finalizeResult(true);
 		}
 
-		let newlyRevealed = collectNewlyRevealed();
+		let newlyRevealed = collectRescanCandidates(false);
 		const rescanDeadline = Date.now() + rescanTimeoutMs;
-		while (newlyRevealed.length === 0 && !signal?.aborted) {
-			const remaining = rescanDeadline - Date.now();
-			if (remaining <= 0) break;
-			await sleep(Math.min(DOM_POLL_INTERVAL_MS, remaining), signal);
+		let lastCandidateCount = newlyRevealed.length;
+		let lastChangeAt = newlyRevealed.length > 0 ? Date.now() : 0;
+
+		while (!signal?.aborted) {
+			const now = Date.now();
+			const remaining = rescanDeadline - now;
+			if (newlyRevealed.length > 0) {
+				const quietElapsed = now - lastChangeAt;
+				if (quietElapsed >= quietWindowMs || remaining <= 0) {
+					break;
+				}
+				await sleep(
+					Math.min(DOM_POLL_INTERVAL_MS, remaining, quietWindowMs - quietElapsed),
+					signal,
+				);
+			} else {
+				if (remaining <= 0) break;
+				await sleep(Math.min(DOM_POLL_INTERVAL_MS, remaining), signal);
+			}
 			if (signal?.aborted) {
 				return finalizeResult(true);
 			}
-			newlyRevealed = collectNewlyRevealed();
+			newlyRevealed = collectRescanCandidates(false);
+			if (newlyRevealed.length !== lastCandidateCount) {
+				lastCandidateCount = newlyRevealed.length;
+				lastChangeAt = newlyRevealed.length > 0 ? Date.now() : 0;
+			}
+		}
+
+		if (adapter.platform === "workday" && effectiveCategories.experienceEducation) {
+			const repeaterTimeoutMs = options.repeaterTimeoutMs ?? DEFAULT_REPEATER_TIMEOUT_MS;
+			const didExpand = await expandWorkdayRepeaters(doc, profile, repeaterTimeoutMs, signal);
+			if (signal?.aborted) {
+				return finalizeResult(true);
+			}
+			if (didExpand) {
+				newlyRevealed = collectRescanCandidates(false);
+			}
+		}
+
+		if (newlyRevealed.length === 0 && attemptedUnfilled.size > 0) {
+			newlyRevealed = collectRescanCandidates(true);
 		}
 
 		if (newlyRevealed.length === 0) {
 			break;
 		}
 
-		total += newlyRevealed.length;
-		currentFields = newlyRevealed;
+		const nextPassFields = newlyRevealed.map((candidate) => {
+			const effectiveField = fieldById.has(candidate.fieldId)
+				? { ...candidate, fieldId: `${candidate.fieldId}-p${pass + 1}` }
+				: candidate;
+			fieldById.set(effectiveField.fieldId, effectiveField);
+			return effectiveField;
+		});
+
+		total += nextPassFields.length;
+		currentFields = nextPassFields;
 	}
 
 	if (signal?.aborted) {

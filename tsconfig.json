@@ -23,5 +23,5 @@
 		}
 	},
 	"include": ["src", "vite.config.ts", "playwright.config.ts", "tests"],
-	"exclude": ["dist", "node_modules"]
+	"exclude": ["dist", "dist-e2e", "node_modules"]
 }
