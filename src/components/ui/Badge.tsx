@@ -26,12 +26,23 @@ export function Badge({
 	children,
 	...props
 }: BadgeProps) {
+	if (!icon) {
+		return (
+			<span
+				className={`inline-block max-w-full shrink-0 truncate align-middle rounded-[var(--radius-full)] border px-2 py-0.5 text-xs font-medium ${VARIANT_CLASSES[variant]} ${className}`}
+				{...props}
+			>
+				{children}
+			</span>
+		);
+	}
+
 	return (
 		<span
 			className={`inline-flex max-w-full shrink-0 items-center gap-1 rounded-[var(--radius-full)] border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${VARIANT_CLASSES[variant]} ${className}`}
 			{...props}
 		>
-			{icon ? <span className="shrink-0">{icon}</span> : null}
+			<span className="shrink-0">{icon}</span>
 			<span className="min-w-0 truncate">{children}</span>
 		</span>
 	);

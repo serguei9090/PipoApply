@@ -157,7 +157,7 @@ describe("Side Panel narrow-viewport wrapping rows and fluid button heights", ()
 		expect(mdBtn?.className).toContain("focus-visible:outline-2");
 	});
 
-	it("Badge enforces max-w-full min-w-0 containment with inner truncation for narrow flex rows", async () => {
+	it("Badge enforces max-w-full shrink-0 containment with truncation for both text-only and icon badges", async () => {
 		root = createRootFn(container);
 		await act(async () => {
 			root?.render(
@@ -165,19 +165,28 @@ describe("Side Panel narrow-viewport wrapping rows and fluid button heights", ()
 					<Badge variant="primary">SmartRecruiters</Badge>
 					<Badge variant="primary">SuccessFactors</Badge>
 					<Badge variant="primary">Custom site</Badge>
+					<Badge variant="warning" icon={<span aria-hidden="true">!</span>}>
+						No form fields
+					</Badge>
 				</div>,
 			);
 		});
 
 		const badges = Array.from(container.querySelectorAll("div > span"));
-		expect(badges).toHaveLength(3);
-		for (const badge of badges) {
+		expect(badges).toHaveLength(4);
+		for (const badge of badges.slice(0, 3)) {
 			expect(badge.className).toContain("max-w-full");
 			expect(badge.className).toContain("shrink-0");
-			const innerText = badge.querySelector("span.truncate");
-			expect(innerText).not.toBeNull();
-			expect(innerText?.className).toContain("min-w-0");
+			expect(badge.className).toContain("truncate");
+			expect(badge.querySelector("span")).toBeNull();
 		}
+
+		const iconBadge = badges[3];
+		expect(iconBadge?.className).toContain("max-w-full");
+		expect(iconBadge?.className).toContain("shrink-0");
+		const innerText = iconBadge?.querySelector("span.truncate");
+		expect(innerText).not.toBeNull();
+		expect(innerText?.className).toContain("min-w-0");
 	});
 
 	it("PageStatusCard wraps scanning and ready header rows cleanly across long ATS platform labels", async () => {
