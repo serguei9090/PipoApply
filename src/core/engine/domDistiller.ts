@@ -642,7 +642,12 @@ function hasRequiredLabelIndicator(
 	const isIsolatedCheckbox = kind === "checkbox" && !el.closest(YESNO_GROUP_SELECTOR);
 	if (!isIsolatedCheckbox) {
 		const fieldsetLegend = el.closest("fieldset")?.querySelector("legend");
-		if (fieldsetLegend) candidates.add(fieldsetLegend);
+		if (fieldsetLegend) {
+			if (kind === "radio" && fieldsetLegend.textContent?.includes("*")) {
+				return true;
+			}
+			candidates.add(fieldsetLegend);
+		}
 
 		const wrapper = el.closest(
 			".field, .application-field, .application-question, .ashby-application-form-field-entry, .ant-form-item, fieldset, [class*='field']",
@@ -1665,7 +1670,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			const required =
 				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
 				groupLabel.includes("*") ||
-				hasRequiredLabelIndicator(el, doc, index);
+				hasRequiredLabelIndicator(el, doc, index, "radio");
 
 			pushField({
 				el,

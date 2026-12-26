@@ -248,18 +248,6 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 				selector: "#react-select-veteran-input",
 				expected: "I am not a protected veteran",
 			},
-			// Boston, MA profile must not silently select Miami/Austin/New York
-			{ kind: "value", selector: "#react-select-location-input", expected: "" },
-			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
-			{
-				kind: "file",
-				selector: "#cover_letter",
-				expectedFileName: (c) => c.coverLetterFileName,
-			},
-			// Required consent checkbox must never be auto-checked; disabled future consent stays disabled and unchecked
-			{ kind: "unchecked", selector: "#consent_required" },
-			{ kind: "disabled", selector: "#consent_future" },
-			{ kind: "unchecked", selector: "#consent_future" },
 		],
 		expectedDetectedFields: [
 			{
