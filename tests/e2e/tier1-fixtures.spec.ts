@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { chromium, expect, test } from "@playwright/test";
 import {
 	ATS_FIXTURE_MANIFEST,
 	type FixtureDomAssertion,
@@ -514,6 +514,258 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 		} finally {
 			await cleanup();
 			await server.close();
+		}
+	});
+
+	test("Side Panel cards render with zero horizontal overflow or button clipping at 320px and 360px", async () => {
+		const distDir = path.resolve(process.cwd(), "dist");
+		const mimeTypes: Record<string, string> = {
+			".html": "text/html; charset=utf-8",
+			".js": "application/javascript; charset=utf-8",
+			".mjs": "application/javascript; charset=utf-8",
+			".css": "text/css; charset=utf-8",
+			".svg": "image/svg+xml",
+			".png": "image/png",
+		};
+		const distServer = http.createServer((req, res) => {
+			const reqPath = (req.url || "/").split("?")[0] ?? "/";
+			const relativePath = reqPath === "/" ? "sidepanel.html" : reqPath.replace(/^\/+/, "");
+			const filePath = path.resolve(distDir, relativePath);
+			if (!filePath.startsWith(distDir) || !fs.existsSync(filePath)) {
+				res.writeHead(404);
+				res.end("Not found");
+				return;
+			}
+			const ext = path.extname(filePath);
+			res.writeHead(200, { "Content-Type": mimeTypes[ext] ?? "application/octet-stream" });
+			res.end(fs.readFileSync(filePath));
+		});
+
+		await new Promise<void>((resolve) => distServer.listen(0, "127.0.0.1", () => resolve()));
+		const addr = distServer.address();
+		const port = typeof addr === "object" && addr ? addr.port : 0;
+		const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim() || undefined;
+		const browser = await chromium.launch({
+			executablePath,
+			headless: true,
+			args: ["--no-sandbox", "--disable-dev-shm-usage"],
+		});
+
+		const mockScan = {
+			frameId: 0,
+			url: "https://jobs.smartrecruiters.com/AcmeCorp/743999123456-senior-frontend-engineer",
+			atsPlatform: "smartrecruiters",
+			company: "Acme Corp",
+			role: "Senior Frontend Engineer",
+			jobKey: "smartrecruiters:AcmeCorp/743999123456",
+			jobDescription:
+				"Looking for React, TypeScript, GraphQL, Kubernetes, Terraform, Rust, Go, Docker, AWS, Python, SQL, and Accessibility.",
+			fieldCount: 18,
+			requiredCount: 6,
+			hasFileInput: true,
+			hasAttachmentChip: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+			fields: [
+				{
+					fieldId: "cl-file",
+					frameId: 0,
+					selector: "#cover_letter_file",
+					kind: "file",
+					label: "Cover Letter Upload",
+					normalizedLabel: "cover letter upload",
+					name: "cover_letter_file",
+					id: "cover_letter_file",
+					placeholder: "",
+					required: false,
+					filled: false,
+					currentValue: "",
+					isEeo: false,
+					isOpenEnded: false,
+					maxLength: null,
+					options: [],
+				},
+				{
+					fieldId: "cl-text",
+					frameId: 0,
+					selector: "#cover_letter_text",
+					kind: "textarea",
+					label: "Cover Letter",
+					normalizedLabel: "cover letter",
+					name: "cover_letter_text",
+					id: "cover_letter_text",
+					placeholder: "",
+					required: false,
+					filled: false,
+					currentValue: "",
+					isEeo: false,
+					isOpenEnded: true,
+					maxLength: null,
+					options: [],
+				},
+			],
+		};
+
+		try {
+			for (const width of [320, 360, 420]) {
+				const context = await browser.newContext({ viewport: { width, height: 1150 } });
+				const page = await context.newPage();
+				try {
+					await page.addInitScript((scanPayload) => {
+						const store: Record<string, unknown> = {
+							profile: {
+								schemaVersion: 2,
+								personal: {
+									firstName: "Ada",
+									lastName: "Lovelace",
+									fullName: "Ada Lovelace",
+									email: "ada@example.com",
+									phone: "+1-555-0100",
+									country: "United States",
+								},
+								workAuthorization: { authorizedInUS: true, requiresSponsorship: false },
+								activeVariantId: "var-frontend",
+								variants: [
+									{
+										id: "var-frontend",
+										name: "Frontend Resume",
+										fileName: "ada-frontend-resume.pdf",
+										rawText:
+											"Senior Frontend Engineer skilled in React, TypeScript, and Accessibility.",
+										skills: ["React", "TypeScript", "Accessibility"],
+										createdAt: "2026-01-01T00:00:00.000Z",
+										updatedAt: "2026-01-01T00:00:00.000Z",
+									},
+								],
+							},
+							settings: {
+								schemaVersion: 2,
+								theme: "light",
+								aiProvider: "openai-compat",
+								aiApiKey: "sk-test-1234",
+								aiModel: "gpt-4o-mini",
+							},
+							history: { schemaVersion: 2, entries: [] },
+							dictionary: { schemaVersion: 2, entries: [] },
+						};
+
+						(window as unknown as { chrome: unknown }).chrome = {
+							storage: {
+								local: {
+									get: async (keys?: string | string[] | Record<string, unknown>) => {
+										if (!keys) return store;
+										const arr = Array.isArray(keys)
+											? keys
+											: typeof keys === "string"
+												? [keys]
+												: Object.keys(keys);
+										const out: Record<string, unknown> = {};
+										for (const k of arr) {
+											if (k in store) out[k] = store[k];
+										}
+										return out;
+									},
+									set: async (obj: Record<string, unknown>) => {
+										Object.assign(store, obj);
+									},
+									remove: async () => {},
+									clear: async () => {},
+								},
+								onChanged: { addListener: () => {}, removeListener: () => {} },
+							},
+							tabs: {
+								query: async () => [{ id: 42, url: scanPayload.url }],
+								onActivated: { addListener: () => {}, removeListener: () => {} },
+								onUpdated: { addListener: () => {}, removeListener: () => {} },
+							},
+							permissions: { contains: async () => true },
+							runtime: {
+								onMessage: { addListener: () => {}, removeListener: () => {} },
+								connect: () => ({
+									onMessage: { addListener: () => {}, removeListener: () => {} },
+									onDisconnect: { addListener: () => {}, removeListener: () => {} },
+									postMessage: () => {},
+									disconnect: () => {},
+								}),
+								sendMessage: async (msg: { type: string }) => {
+									if (msg.type === "GET_TAB_CATEGORY_OVERRIDES") {
+										return { overrides: { documents: false } };
+									}
+									if (msg.type === "SCAN_FRAME") {
+										return { type: "SCAN_RESULT", summary: scanPayload };
+									}
+									if (msg.type === "ASK_AI_COVER_LETTER") {
+										return {
+											ok: true,
+											text: "Dear Hiring Manager,\n\nI am excited to apply for the Senior Frontend Engineer role at Acme Corp.",
+										};
+									}
+									return { ok: true };
+								},
+							},
+						};
+					}, mockScan);
+
+					await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, {
+						waitUntil: "networkidle",
+					});
+					await expect(page.locator('[data-page-eligibility="ready"]')).toBeVisible();
+					await expect(page.getByText("SmartRecruiters")).toBeVisible();
+					await expect(page.getByText("active · Custom")).toBeVisible();
+
+					const generateBtn = page.getByRole("button", { name: "Generate Cover Letter" }).first();
+					await generateBtn.click();
+					await expect(page.getByLabel("Cover letter editor")).toBeVisible();
+
+					const metrics = await page.evaluate(() => {
+						const cards = Array.from(
+							document.querySelectorAll("main > div > div, main > div > section"),
+						);
+						const overflowingCards = cards.filter((el) => el.scrollWidth > el.clientWidth).length;
+						const clippedButtons = Array.from(document.querySelectorAll("button"))
+							.filter(
+								(b) => b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1,
+							)
+							.map((b) => (b.textContent || b.getAttribute("aria-label") || "").trim());
+
+						const findButtonHeight = (label: string) => {
+							const btn = Array.from(document.querySelectorAll("button")).find(
+								(b) => b.textContent?.trim() === label,
+							);
+							return btn ? Math.round(btn.getBoundingClientRect().height) : null;
+						};
+
+						return {
+							docOverflow:
+								document.documentElement.scrollWidth > document.documentElement.clientWidth,
+							mainOverflow:
+								(document.querySelector("main")?.scrollWidth ?? 0) >
+								(document.querySelector("main")?.clientWidth ?? 0),
+							overflowingCards,
+							clippedButtons,
+							fillPageHeight: findButtonHeight("Fill Page"),
+							attachPdfHeight: findButtonHeight("Attach as PDF"),
+						};
+					});
+
+					expect(metrics.docOverflow, `docOverflow at ${width}px`).toBe(false);
+					expect(metrics.mainOverflow, `mainOverflow at ${width}px`).toBe(false);
+					expect(metrics.overflowingCards, `overflowingCards at ${width}px`).toBe(0);
+					expect(metrics.clippedButtons, `clippedButtons at ${width}px`).toEqual([]);
+
+					if (width === 420) {
+						expect(metrics.fillPageHeight).toBe(36);
+						expect(metrics.attachPdfHeight).toBe(32);
+					}
+				} finally {
+					await context.close();
+				}
+			}
+		} finally {
+			await browser.close();
+			await new Promise<void>((resolve) => distServer.close(() => resolve()));
 		}
 	});
 });

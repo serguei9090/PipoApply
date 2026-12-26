@@ -63,14 +63,14 @@ export function PageStatusCard({
 				{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" loading skeleton for assistive technologies */}
 				<div role="status" aria-label="Scanning page" className="min-h-[72px] space-y-2">
 					<span className="sr-only">Scanning page...</span>
-					<div className="flex items-center justify-between gap-2">
-						<div className="flex min-w-0 items-center gap-2">
-							<div className="h-5 w-20 animate-pulse rounded-[var(--radius-full)] bg-subtle" />
+					<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+						<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+							<div className="h-5 w-20 shrink-0 animate-pulse rounded-[var(--radius-full)] bg-subtle" />
 							<span aria-hidden="true" className="text-xs text-ink-muted whitespace-nowrap">
 								Scanning page...
 							</span>
 						</div>
-						<div className="flex shrink-0 items-center gap-1">
+						<div className="ml-auto flex shrink-0 items-center gap-1">
 							<Button
 								variant="ghost"
 								size="xs"
@@ -148,14 +148,14 @@ export function PageStatusCard({
 		return (
 			<Card padding="sm" data-page-eligibility="ready">
 				<div className="space-y-2">
-					<div className="flex items-center justify-between gap-2">
-						<div className="flex min-w-0 items-center gap-1.5">
+					<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+						<div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
 							<Badge variant="primary">{getAtsPlatformLabel(scan.atsPlatform)}</Badge>
 							<span className="text-xs text-ink-muted whitespace-nowrap">
 								{scan.fieldCount} {scan.fieldCount === 1 ? "field" : "fields"}
 							</span>
 						</div>
-						<div className="flex shrink-0 items-center gap-1">
+						<div className="ml-auto flex shrink-0 items-center gap-1">
 							{saveJobButton}
 							{rescanButton}
 						</div>
@@ -254,11 +254,11 @@ export function PageStatusCard({
 		return (
 			<Card padding="sm" data-page-eligibility="needs_permission">
 				<div className="space-y-2.5">
-					<div className="flex items-center justify-between gap-2">
+					<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
 						<Badge variant="warning" icon={<TriangleAlert className="h-3 w-3" />}>
 							Permission Needed
 						</Badge>
-						<div className="flex shrink-0 items-center gap-1">{saveJobButton}</div>
+						<div className="ml-auto flex shrink-0 items-center gap-1">{saveJobButton}</div>
 					</div>
 
 					<div className="min-w-0 space-y-0.5">
@@ -325,11 +325,11 @@ export function PageStatusCard({
 	return (
 		<Card padding="sm" data-page-eligibility="no_fields">
 			<div className="space-y-2.5">
-				<div className="flex items-center justify-between gap-2">
+				<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
 					<Badge variant="neutral" icon={<FileSearch className="h-3 w-3" />}>
 						0 Fields
 					</Badge>
-					<div className="flex shrink-0 items-center gap-1">{saveJobButton}</div>
+					<div className="ml-auto flex shrink-0 items-center gap-1">{saveJobButton}</div>
 				</div>
 
 				<div className="min-w-0 space-y-0.5">
