@@ -89,14 +89,14 @@ export function ProfileStrengthCard({
 		return (
 			<Card padding="sm">
 				<div className="flex items-center justify-between gap-2">
-					<div className="flex min-w-0 items-center gap-1.5">
+					<div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
 						<Sparkles className="h-4 w-4 shrink-0 text-brand" />
 						<span className="text-xs font-semibold text-ink whitespace-nowrap">
 							Profile Strength
 						</span>
 						<Badge variant={scoreVariant}>{strength.score}%</Badge>
 						{remainingCount > 0 ? (
-							<span className="text-xs text-ink-muted truncate">
+							<span className="text-xs text-ink-muted whitespace-nowrap">
 								{remainingCount} optional {remainingCount === 1 ? "item" : "items"}
 							</span>
 						) : null}

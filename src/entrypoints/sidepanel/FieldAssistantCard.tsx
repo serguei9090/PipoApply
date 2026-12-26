@@ -261,7 +261,7 @@ export function FieldAssistantCard({
 		const needsManual = Boolean(field.needsManual);
 		const isMissingFile = missingRequired && field.kind === "file";
 		const draftedText = draftedTextById[field.fieldId];
-		const wasDrafted = typeof draftedText === "string";
+		const wasDrafted = typeof draftedText === "string" || field.fillSource === "ai";
 		const showAskPipo = aiConfigured && isTextLike && !field.filled && !wasDrafted;
 		const showRedraft = aiConfigured && isTextLike && wasDrafted;
 		const isDrafting = draftingId === field.fieldId;
@@ -283,6 +283,25 @@ export function FieldAssistantCard({
 		const isCompanySpecific =
 			!isCoverLetterTextField &&
 			(mentionsCompany(field.label || "", company) || mentionsCompany(draftedText ?? "", company));
+
+		const redraftButton = showRedraft ? (
+			<Button
+				variant="ai"
+				size="sm"
+				disabled={isDrafting}
+				leftIcon={
+					isDrafting ? (
+						<LoaderCircle className="h-3 w-3 animate-spin" />
+					) : (
+						<RotateCcw className="h-3 w-3" />
+					)
+				}
+				onClick={() => void handleAskClick(field)}
+				className="!h-7 !px-2.5 !text-[11px]"
+			>
+				{isDrafting ? "Thinking..." : "Redraft"}
+			</Button>
+		) : null;
 
 		return (
 			<li
@@ -401,6 +420,7 @@ export function FieldAssistantCard({
 									Confirm
 								</Button>
 							) : null}
+							{redraftButton}
 							<Button
 								variant="secondary"
 								size="sm"
@@ -431,24 +451,7 @@ export function FieldAssistantCard({
 								</Button>
 							) : null}
 
-							{showRedraft ? (
-								<Button
-									variant="ai"
-									size="sm"
-									disabled={isDrafting}
-									leftIcon={
-										isDrafting ? (
-											<LoaderCircle className="h-3 w-3 animate-spin" />
-										) : (
-											<RotateCcw className="h-3 w-3" />
-										)
-									}
-									onClick={() => void handleAskClick(field)}
-									className="!h-7 !px-2.5 !text-[11px]"
-								>
-									{isDrafting ? "Thinking..." : "Redraft"}
-								</Button>
-							) : null}
+							{redraftButton}
 
 							{missingRequired || needsManual ? (
 								<Button
@@ -500,6 +503,8 @@ export function FieldAssistantCard({
 		);
 	};
 
+	const unfilledPrimaryCount = primaryFields.filter((f) => !f.filled).length;
+
 	return (
 		<Card
 			padding="sm"
@@ -514,14 +519,23 @@ export function FieldAssistantCard({
 							<CircleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 							<span>Needs Attention ({attentionCount})</span>
 						</div>
-					) : primaryFields.length > 0 ? (
+					) : unfilledPrimaryCount > 0 ? (
 						<div
 							className="flex items-center gap-1.5 text-ink-secondary"
 							data-testid="field-assistant-header"
 							data-state="unmatched"
 						>
 							<Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-							<span>Unmatched Fields ({primaryFields.length})</span>
+							<span>Unmatched Fields ({unfilledPrimaryCount})</span>
+						</div>
+					) : primaryFields.length > 0 ? (
+						<div
+							className="flex items-center gap-1.5 text-brand"
+							data-testid="field-assistant-header"
+							data-state="saveable"
+						>
+							<BookmarkPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span>Ready to Save ({primaryFields.length})</span>
 						</div>
 					) : (
 						<div

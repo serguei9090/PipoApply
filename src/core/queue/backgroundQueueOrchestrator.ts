@@ -1,3 +1,4 @@
+import { getAttentionSummary } from "../engine/attention";
 import {
 	type FillCompleteMessage,
 	FillCompleteMessageSchema,
@@ -5,6 +6,7 @@ import {
 	type ScanResultMessage,
 } from "../messaging/protocol";
 import {
+	type GateState,
 	getFillCompleteManualFailureLabels,
 	getFillCompleteReviewLabels,
 	isBlockingGate,
@@ -37,6 +39,12 @@ export interface BackgroundQueueOrchestratorDeps {
 	wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
+export interface HandleScanResultContext {
+	isElectedFrame?: boolean;
+	isTopFrameGateUpdate?: boolean;
+	mergedGate?: GateState;
+}
+
 export interface BackgroundQueueOrchestrator {
 	getState(): Promise<QueueState>;
 	addUrls(inputs: Array<string | QueueUrlInput>): Promise<QueueState>;
@@ -55,7 +63,11 @@ export interface BackgroundQueueOrchestrator {
 	): Promise<QueueState>;
 	handleTabUpdated(tabId: number, changeInfo: { status?: string }): Promise<void>;
 	handleTabRemoved(tabId: number): Promise<void>;
-	handleScanResult(message: ScanResultMessage, senderTabId?: number): Promise<void>;
+	handleScanResult(
+		message: ScanResultMessage,
+		senderTabId?: number,
+		context?: HandleScanResultContext,
+	): Promise<void>;
 	handleFillComplete(message: FillCompleteMessage, senderTabId?: number): Promise<void>;
 	handleAlarm(alarmName: string): Promise<void>;
 }
@@ -416,7 +428,11 @@ export function createBackgroundQueueOrchestrator(
 		return (await findOpeningItem(tabId)) !== undefined;
 	}
 
-	async function handleScanResult(message: ScanResultMessage, senderTabId?: number): Promise<void> {
+	async function handleScanResult(
+		message: ScanResultMessage,
+		senderTabId?: number,
+		context?: HandleScanResultContext,
+	): Promise<void> {
 		const tabId =
 			typeof senderTabId === "number"
 				? senderTabId
@@ -426,17 +442,55 @@ export function createBackgroundQueueOrchestrator(
 		if (tabId === null) {
 			return;
 		}
-		if (!isBlockingGate(message.summary) && message.summary.fieldCount <= 0) {
-			return;
-		}
 		const readiness = activeReadinessByTabId.get(tabId);
-		if (!readiness) {
+		if (readiness) {
+			if (isBlockingGate(message.summary) || message.summary.fieldCount > 0) {
+				readiness.notifyReady({
+					...message,
+					tabId,
+				});
+			}
 			return;
 		}
-		readiness.notifyReady({
-			...message,
-			tabId,
-		});
+
+		const isElectedFrame = context?.isElectedFrame ?? false;
+		const isTopFrameGateUpdate = context?.isTopFrameGateUpdate ?? false;
+		if (!isElectedFrame && !isTopFrameGateUpdate) {
+			return;
+		}
+
+		const effectiveGate = context?.mergedGate ?? message.summary;
+		const hasBlockingGate = isBlockingGate(effectiveGate);
+		if (!isElectedFrame && !hasBlockingGate) {
+			return;
+		}
+
+		const attentionCount = getAttentionSummary(message.summary.fields).attentionCount;
+		const canResolveNeedsCheck =
+			isElectedFrame && message.summary.fieldCount > 0 && attentionCount === 0 && !hasBlockingGate;
+		if (!hasBlockingGate && !canResolveNeedsCheck) {
+			return;
+		}
+
+		const state = await engine.getState();
+		syncOpeningTabIds(state);
+		const item = state.items.find((entry) => entry.tabId === tabId);
+		if (!item) {
+			return;
+		}
+
+		if (hasBlockingGate && item.status === "filled") {
+			const gateReason =
+				effectiveGate.hasLoginWall && !effectiveGate.hasCaptcha
+					? "Sign-in required"
+					: "CAPTCHA detected";
+			await engine.markTabNeedsUserCheck(tabId, gateReason);
+			return;
+		}
+
+		if (canResolveNeedsCheck && item.status === "needs_user_check") {
+			await engine.markTabFilled(tabId);
+		}
 	}
 
 	async function handleFillComplete(
@@ -474,6 +528,7 @@ export function createBackgroundQueueOrchestrator(
 			!item ||
 			(item.status !== "opening" &&
 				item.status !== "filling" &&
+				item.status !== "filled" &&
 				item.status !== "needs_user_check" &&
 				item.status !== "failed")
 		) {

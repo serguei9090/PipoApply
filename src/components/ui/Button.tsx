@@ -25,8 +25,8 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
 	xs: "min-h-6 min-w-6 px-2 py-0.5 text-[11px] gap-1 rounded-[var(--radius-sm)]",
-	sm: "h-8 px-2.5 text-xs gap-1.5 rounded-[var(--radius-sm)]",
-	md: "h-9 px-3.5 text-sm gap-2 rounded-[var(--radius-md)]",
+	sm: "min-h-8 px-2.5 py-1.5 text-xs gap-1.5 rounded-[var(--radius-sm)]",
+	md: "min-h-9 px-3.5 py-1.5 text-sm gap-2 rounded-[var(--radius-md)]",
 };
 
 export function Button({
@@ -45,7 +45,7 @@ export function Button({
 		<button
 			type={type}
 			disabled={disabled}
-			className={`inline-flex items-center justify-center font-medium transition-colors cursor-pointer select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
+			className={`inline-flex items-center justify-center text-center font-medium transition-colors cursor-pointer select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed ${VARIANT_CLASSES[variant]} ${SIZE_CLASSES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
 			{...props}
 		>
 			{leftIcon ? <span className="shrink-0">{leftIcon}</span> : null}

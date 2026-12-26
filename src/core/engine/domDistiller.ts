@@ -557,7 +557,12 @@ function isControlVisible(el: Element, isFileInput: boolean): boolean {
 		const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 		if (yesnoGroup) {
 			if (el.hasAttribute("disabled")) return false;
-			if (!isElementVisible(yesnoGroup, { checkAncestorVisibility: false })) {
+			if (
+				!isElementVisible(yesnoGroup, {
+					checkAncestorVisibility: false,
+					checkDisabledFieldset: true,
+				})
+			) {
 				return false;
 			}
 			const buttons = Array.from(yesnoGroup.querySelectorAll("button"));
@@ -565,12 +570,13 @@ function isControlVisible(el: Element, isFileInput: boolean): boolean {
 				return buttons.some(
 					(btn) =>
 						!btn.hasAttribute("disabled") &&
-						isElementVisible(btn, { checkAncestorVisibility: false }),
+						btn.getAttribute("aria-disabled")?.toLowerCase() !== "true" &&
+						isElementVisible(btn, { checkAncestorVisibility: false, checkDisabledFieldset: true }),
 				);
 			}
 		}
 	}
-	return isElementVisible(el, { checkAncestorVisibility: false });
+	return isElementVisible(el, { checkAncestorVisibility: false, checkDisabledFieldset: true });
 }
 
 const REQUIRED_LABEL_CLASS_RE = /(?:^|_)required(?:_|$)/i;
@@ -606,7 +612,12 @@ function elementHasRequiredMarker(labelEl: Element, checkComputedAfter: boolean)
 	return false;
 }
 
-function hasRequiredLabelIndicator(el: Element, doc: Document, index?: DomScanIndex): boolean {
+function hasRequiredLabelIndicator(
+	el: Element,
+	doc: Document,
+	index?: DomScanIndex,
+	kind?: FieldKind,
+): boolean {
 	const candidates = new Set<Element>();
 	const inShadow = isInsideShadowRoot(el);
 
@@ -628,20 +639,23 @@ function hasRequiredLabelIndicator(el: Element, doc: Document, index?: DomScanIn
 		}
 	}
 
-	const fieldsetLegend = el.closest("fieldset")?.querySelector("legend");
-	if (fieldsetLegend) candidates.add(fieldsetLegend);
+	const isIsolatedCheckbox = kind === "checkbox" && !el.closest(YESNO_GROUP_SELECTOR);
+	if (!isIsolatedCheckbox) {
+		const fieldsetLegend = el.closest("fieldset")?.querySelector("legend");
+		if (fieldsetLegend) candidates.add(fieldsetLegend);
 
-	const wrapper = el.closest(
-		".field, .application-field, .application-question, .ashby-application-form-field-entry, .ant-form-item, fieldset, [class*='field']",
-	);
-	if (wrapper) {
-		for (const labelEl of Array.from(
-			wrapper.querySelectorAll(
-				"label, legend, .application-label, .ant-form-item-label, [class*='label'], [class*='question-title']",
-			),
-		)) {
-			if (!labelEl.contains(el)) {
-				candidates.add(labelEl);
+		const wrapper = el.closest(
+			".field, .application-field, .application-question, .ashby-application-form-field-entry, .ant-form-item, fieldset, [class*='field']",
+		);
+		if (wrapper) {
+			for (const labelEl of Array.from(
+				wrapper.querySelectorAll(
+					"label, legend, .application-label, .ant-form-item-label, [class*='label'], [class*='question-title']",
+				),
+			)) {
+				if (!labelEl.contains(el)) {
+					candidates.add(labelEl);
+				}
 			}
 		}
 	}
@@ -653,6 +667,26 @@ function hasRequiredLabelIndicator(el: Element, doc: Document, index?: DomScanIn
 		}
 	}
 	return false;
+}
+
+function resolveCheckboxLabelWithLegend(el: Element, ownLabel: string): string {
+	const fieldset = el.closest("fieldset");
+	if (!fieldset) return ownLabel;
+
+	const legendEl =
+		Array.from(fieldset.children).find((child) => child.tagName.toUpperCase() === "LEGEND") ??
+		fieldset.querySelector("legend");
+	const legendText = legendEl?.textContent?.trim() ?? "";
+	if (!legendText) return ownLabel;
+	if (!ownLabel) return legendText;
+
+	const normLegend = normalizeLabel(legendText);
+	const normOwn = normalizeLabel(ownLabel);
+	if (normLegend && normOwn && (normOwn === normLegend || normOwn.includes(normLegend))) {
+		return ownLabel;
+	}
+
+	return legendText.endsWith(":") ? `${legendText} ${ownLabel}` : `${legendText}: ${ownLabel}`;
 }
 
 function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): string {
@@ -1597,7 +1631,12 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const kind = inferFieldKind(el, adapter);
 		if (!kind) continue;
 		if (!isControlVisible(el, kind === "file")) continue;
-		if ((el as HTMLInputElement).disabled) continue;
+		if (
+			(el as HTMLInputElement).disabled ||
+			el.getAttribute("aria-disabled")?.toLowerCase() === "true"
+		) {
+			continue;
+		}
 
 		// Deduplicate ARIA 1.1 composite comboboxes: when a text input is nested inside
 		// a [role="combobox"] container, skip the inner input so only the combobox emits a field.
@@ -1684,15 +1723,16 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			continue;
 		}
 
-		const label = resolveFieldLabel(el, doc, index);
+		const ownLabel = resolveFieldLabel(el, doc, index);
+		const label = kind === "checkbox" ? resolveCheckboxLabelWithLegend(el, ownLabel) : ownLabel;
 		const name = el.getAttribute("name") ?? "";
 		const id = el.getAttribute("id") ?? "";
 		const placeholder = el.getAttribute("placeholder") ?? "";
 		const required =
 			(el as HTMLInputElement).required ||
 			el.getAttribute("aria-required") === "true" ||
-			label.includes("*") ||
-			hasRequiredLabelIndicator(el, doc, index);
+			(kind === "checkbox" ? ownLabel.includes("*") : label.includes("*")) ||
+			hasRequiredLabelIndicator(el, doc, index, kind);
 
 		const maxLenAttr = SCALAR_MAX_LENGTH_FIELD_KINDS.has(kind)
 			? el.getAttribute("maxlength")

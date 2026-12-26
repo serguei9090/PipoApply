@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { chromium, expect, test } from "@playwright/test";
 import {
 	ATS_FIXTURE_MANIFEST,
 	type FixtureDomAssertion,
@@ -110,6 +110,101 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 			return;
 		}
 
+		if (reqPath === "/conditional-rescan.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+  <head><meta charset="UTF-8" /><title>Conditional Follow-up Rescan Fixture</title></head>
+  <body>
+    <main>
+      <h1>Senior Data Analyst</h1>
+      <form id="application_form" method="post" action="/submit">
+        <div class="field">
+          <label for="state">State *</label>
+          <select id="state" name="state" required>
+            <option value="">Select state...</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="country">Country *</label>
+          <select id="country" name="country" required>
+            <option value="">Select country...</option>
+            <option value="US">United States</option>
+            <option value="CA">Canada</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="resume">Resume *</label>
+          <input id="resume" name="resume" type="file" required />
+        </div>
+        <div id="file-followup"></div>
+        <div class="field">
+          <label for="work_auth">Are you authorized to work in the United States? *</label>
+          <select id="work_auth" name="work_auth" required>
+            <option value="">Select...</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </div>
+        <div id="staggered-followup"></div>
+        <button type="submit">Submit Application</button>
+      </form>
+    </main>
+    <script>
+      (() => {
+        const country = document.getElementById("country");
+        const state = document.getElementById("state");
+        const resume = document.getElementById("resume");
+        const fileFollowup = document.getElementById("file-followup");
+        const workAuth = document.getElementById("work_auth");
+        const staggeredFollowup = document.getElementById("staggered-followup");
+
+        country?.addEventListener("change", () => {
+          if (country.value === "US") {
+            setTimeout(() => {
+              state.innerHTML =
+                '<option value="">Select state...</option>' +
+                '<option value="MA">Massachusetts</option>' +
+                '<option value="CA">California</option>';
+            }, 30);
+          }
+        });
+
+        resume?.addEventListener("change", () => {
+          if ((resume.files?.length ?? 0) > 0 && !document.getElementById("linkedin_url")) {
+            fileFollowup.innerHTML =
+              '<label for="linkedin_url">LinkedIn Profile</label>' +
+              '<input id="linkedin_url" name="linkedin_url" type="url" />';
+          }
+        });
+
+        workAuth?.addEventListener("change", () => {
+          if (workAuth.value === "yes") {
+            setTimeout(() => {
+              if (!document.getElementById("city")) {
+                const div = document.createElement("div");
+                div.innerHTML =
+                  '<label for="city">City</label><input id="city" name="city" type="text" />';
+                staggeredFollowup.appendChild(div);
+              }
+            }, 30);
+            setTimeout(() => {
+              if (!document.getElementById("postal_code")) {
+                const div = document.createElement("div");
+                div.innerHTML =
+                  '<label for="postal_code">Postal Code</label><input id="postal_code" name="postal_code" type="text" />';
+                staggeredFollowup.appendChild(div);
+              }
+            }, 60);
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>`);
+			return;
+		}
+
 		if (reqPath === "/guard-test.html") {
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			res.end(`<!doctype html>
@@ -179,6 +274,77 @@ async function wireStaticComboboxes(page: import("@playwright/test").Page): Prom
 	});
 }
 
+async function wireWorkdayButtonComboboxes(page: import("@playwright/test").Page): Promise<void> {
+	await page.evaluate(() => {
+		const configs: ReadonlyArray<{
+			id: string;
+			resetToPlaceholder?: boolean;
+			keyboardOnly?: boolean;
+			options: ReadonlyArray<{ value: string; label: string }>;
+		}> = [
+			{
+				id: "addressSection_countryRegion",
+				keyboardOnly: true,
+				options: [
+					{ value: "CA", label: "California" },
+					{ value: "MA", label: "Massachusetts" },
+					{ value: "NY", label: "New York" },
+				],
+			},
+			{
+				id: "countryDropdown",
+				resetToPlaceholder: true,
+				options: [
+					{ value: "CA", label: "Canada" },
+					{ value: "US", label: "United States of America" },
+					{ value: "GB", label: "United Kingdom" },
+				],
+			},
+		];
+
+		for (const cfg of configs) {
+			const btn = document.getElementById(cfg.id);
+			if (!btn) continue;
+			if (cfg.resetToPlaceholder) {
+				btn.textContent = "Select One";
+			}
+			btn.setAttribute("aria-expanded", "false");
+			const lbId = `${cfg.id}-listbox`;
+
+			const openMenu = () => {
+				if (document.getElementById(lbId)) return;
+				btn.setAttribute("aria-expanded", "true");
+				btn.setAttribute("aria-controls", lbId);
+				const lb = document.createElement("div");
+				lb.id = lbId;
+				lb.setAttribute("role", "listbox");
+				for (const item of cfg.options) {
+					const opt = document.createElement("div");
+					opt.setAttribute("role", "option");
+					opt.setAttribute("data-value", item.value);
+					opt.textContent = item.label;
+					opt.addEventListener("click", () => {
+						btn.textContent = item.label;
+						btn.setAttribute("aria-expanded", "false");
+						lb.remove();
+					});
+					lb.appendChild(opt);
+				}
+				document.body.appendChild(lb);
+			};
+
+			if (!cfg.keyboardOnly) {
+				btn.addEventListener("click", openMenu);
+			}
+			btn.addEventListener("keydown", (evt) => {
+				if (evt.composed && (evt.key === "ArrowDown" || evt.key === "Enter" || evt.key === " ")) {
+					openMenu();
+				}
+			});
+		}
+	});
+}
+
 function resolveExpectedString(
 	expected: FixtureExpectedString,
 	ctx: FixtureProfileContext,
@@ -239,6 +405,9 @@ async function runDomAssertions(
 				break;
 			case "count":
 				await expect(page.locator(assertion.selector)).toHaveCount(assertion.expected);
+				break;
+			case "hidden":
+				await expect(page.locator(assertion.selector)).toBeHidden();
 				break;
 		}
 	}
@@ -444,6 +613,10 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						await wireStaticComboboxes(page);
 					}
 
+					if (fixture.wireWorkdayButtonComboboxes) {
+						await wireWorkdayButtonComboboxes(page);
+					}
+
 					if (fixture.preFillAssertions && fixture.preFillAssertions.length > 0) {
 						await runDomAssertions(page, fixture.preFillAssertions, profileCtx);
 					}
@@ -506,6 +679,50 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 
 					await runDomAssertions(page, fixture.assertions, profileCtx);
 
+					if (fixture.expectedDetectedFields) {
+						for (const expectedField of fixture.expectedDetectedFields) {
+							const detected = result.scan.summary.fields.find(
+								(f) => f.selector === expectedField.selector,
+							);
+							expect(
+								detected,
+								`${fixture.suite} detected field ${expectedField.selector}`,
+							).toBeDefined();
+							if (expectedField.kind !== undefined) {
+								expect(detected?.kind, `${fixture.suite} ${expectedField.selector} kind`).toBe(
+									expectedField.kind,
+								);
+							}
+							if (expectedField.required !== undefined) {
+								expect(
+									detected?.required,
+									`${fixture.suite} ${expectedField.selector} required`,
+								).toBe(expectedField.required);
+							}
+							if (expectedField.labelContains) {
+								for (const fragment of expectedField.labelContains) {
+									expect(
+										detected?.label,
+										`${fixture.suite} ${expectedField.selector} label contains "${fragment}"`,
+									).toContain(fragment);
+								}
+							}
+						}
+					}
+
+					if (fixture.excludedSelectors) {
+						for (const excludedSelector of fixture.excludedSelectors) {
+							expect(
+								result.scan.summary.fields.some((f) => f.selector === excludedSelector),
+								`${fixture.suite} ${excludedSelector} excluded from scan`,
+							).toBe(false);
+							expect(
+								result.fill.outcomes?.some((o) => o.selector === excludedSelector) ?? false,
+								`${fixture.suite} ${excludedSelector} excluded from fill outcomes`,
+							).toBe(false);
+						}
+					}
+
 					if (fixture.expectedOutcomeStatuses) {
 						for (const expectedOutcome of fixture.expectedOutcomeStatuses) {
 							const outcome = result.fill.outcomes?.find(
@@ -532,6 +749,49 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						);
 					}
 
+					if (fixture.expectFrameworkSync) {
+						// Verify ARIA 1.1 composite combobox was deduplicated (inner input not emitted separately)
+						const compositeFields = result.scan.summary.fields.filter(
+							(f) => f.id === "composite-country" || f.id === "composite-country-input",
+						);
+						expect(compositeFields).toHaveLength(1);
+						expect(compositeFields[0]?.kind).toBe("combobox");
+
+						const frameworkState = await page.evaluate(
+							() =>
+								(
+									window as unknown as {
+										__frameworkSync: {
+											reactState: Record<string, unknown>;
+											vueState: Record<string, unknown>;
+											shadowComposedEvents: string[];
+											compositeState: Record<string, unknown>;
+											portalState: Record<string, unknown>;
+										};
+									}
+								).__frameworkSync,
+						);
+						expect(frameworkState.reactState).toEqual({
+							firstName: profileCtx.firstName,
+							lastName: profileCtx.lastName,
+							workAuth: "Yes",
+							authorizedCheckbox: true,
+							requiresSponsorship: "No",
+						});
+						expect(frameworkState.vueState).toEqual({
+							email: profileCtx.email,
+							linkedin: profileCtx.linkedinUrl,
+						});
+						expect(frameworkState.shadowComposedEvents).toContain("input");
+						expect(frameworkState.shadowComposedEvents).toContain("change");
+						expect(frameworkState.shadowComposedEvents).toContain("focusin");
+						expect(frameworkState.shadowComposedEvents).toContain("focusout");
+						expect(frameworkState.compositeState).toEqual({
+							country: "United States of America",
+						});
+						expect(frameworkState.portalState).toEqual({ state: "Massachusetts" });
+					}
+
 					await captureE2eEvidence(page, fixture.suite, {
 						suite: fixture.suite,
 						fieldsDetected: result.fieldsDetected,
@@ -554,6 +814,449 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						}, seeded);
 					}
 				}
+			}
+
+			await extPage.close();
+		} finally {
+			await cleanup();
+			await server.close();
+		}
+	});
+
+	test("Side Panel cards render with zero horizontal overflow or button clipping at 320px and 360px", async () => {
+		const e2eDistDir = path.resolve(process.cwd(), TIER1_EXTENSION_DIR);
+		const distDir = fs.existsSync(e2eDistDir) ? e2eDistDir : path.resolve(process.cwd(), "dist");
+		const mimeTypes: Record<string, string> = {
+			".html": "text/html; charset=utf-8",
+			".js": "application/javascript; charset=utf-8",
+			".mjs": "application/javascript; charset=utf-8",
+			".css": "text/css; charset=utf-8",
+			".svg": "image/svg+xml",
+			".png": "image/png",
+		};
+		const distServer = http.createServer((req, res) => {
+			const reqPath = (req.url || "/").split("?")[0] ?? "/";
+			const relativePath = reqPath === "/" ? "sidepanel.html" : reqPath.replace(/^\/+/, "");
+			const filePath = path.resolve(distDir, relativePath);
+			if (!filePath.startsWith(distDir) || !fs.existsSync(filePath)) {
+				res.writeHead(404);
+				res.end("Not found");
+				return;
+			}
+			const ext = path.extname(filePath);
+			res.writeHead(200, { "Content-Type": mimeTypes[ext] ?? "application/octet-stream" });
+			res.end(fs.readFileSync(filePath));
+		});
+
+		await new Promise<void>((resolve) => distServer.listen(0, "127.0.0.1", () => resolve()));
+		const addr = distServer.address();
+		const port = typeof addr === "object" && addr ? addr.port : 0;
+		const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim() || undefined;
+		const browser = await chromium.launch({
+			executablePath,
+			headless: true,
+			args: ["--no-sandbox", "--disable-dev-shm-usage"],
+		});
+
+		const mockScan = {
+			frameId: 0,
+			url: "https://jobs.smartrecruiters.com/AcmeCorp/743999123456-senior-frontend-engineer",
+			atsPlatform: "smartrecruiters",
+			company: "Acme Corp",
+			role: "Senior Frontend Engineer",
+			jobKey: "smartrecruiters:AcmeCorp/743999123456",
+			jobDescription:
+				"Looking for React, TypeScript, GraphQL, Kubernetes, Terraform, Rust, Go, Docker, AWS, Python, SQL, and Accessibility.",
+			fieldCount: 18,
+			requiredCount: 6,
+			hasFileInput: true,
+			hasAttachmentChip: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+			fields: [
+				{
+					fieldId: "cl-file",
+					frameId: 0,
+					selector: "#cover_letter_file",
+					kind: "file",
+					label: "Cover Letter Upload",
+					normalizedLabel: "cover letter upload",
+					name: "cover_letter_file",
+					id: "cover_letter_file",
+					placeholder: "",
+					required: false,
+					filled: false,
+					currentValue: "",
+					isEeo: false,
+					isOpenEnded: false,
+					maxLength: null,
+					options: [],
+				},
+				{
+					fieldId: "cl-text",
+					frameId: 0,
+					selector: "#cover_letter_text",
+					kind: "textarea",
+					label: "Cover Letter",
+					normalizedLabel: "cover letter",
+					name: "cover_letter_text",
+					id: "cover_letter_text",
+					placeholder: "",
+					required: false,
+					filled: false,
+					currentValue: "",
+					isEeo: false,
+					isOpenEnded: true,
+					maxLength: null,
+					options: [],
+				},
+			],
+		};
+
+		try {
+			for (const width of [320, 360, 420]) {
+				const context = await browser.newContext({ viewport: { width, height: 1150 } });
+				const page = await context.newPage();
+				try {
+					await page.addInitScript((scanPayload) => {
+						const store: Record<string, unknown> = {
+							profile: {
+								schemaVersion: 2,
+								personal: {
+									firstName: "Ada",
+									lastName: "Lovelace",
+									fullName: "Ada Lovelace",
+									email: "ada@example.com",
+									phone: "+1-555-0100",
+									country: "United States",
+								},
+								workAuthorization: { authorizedInUS: true, requiresSponsorship: false },
+								activeVariantId: "var-frontend",
+								variants: [
+									{
+										id: "var-frontend",
+										name: "Frontend Resume",
+										fileName: "ada-frontend-resume.pdf",
+										rawText:
+											"Senior Frontend Engineer skilled in React, TypeScript, and Accessibility.",
+										skills: ["React", "TypeScript", "Accessibility"],
+										createdAt: "2026-01-01T00:00:00.000Z",
+										updatedAt: "2026-01-01T00:00:00.000Z",
+									},
+								],
+							},
+							settings: {
+								schemaVersion: 2,
+								theme: "light",
+								aiProvider: "openai-compat",
+								aiApiKey: "sk-test-1234",
+								aiModel: "gpt-4o-mini",
+							},
+							history: { schemaVersion: 2, entries: [] },
+							dictionary: { schemaVersion: 2, entries: [] },
+						};
+
+						(window as unknown as { chrome: unknown }).chrome = {
+							storage: {
+								local: {
+									get: async (keys?: string | string[] | Record<string, unknown>) => {
+										if (!keys) return store;
+										const arr = Array.isArray(keys)
+											? keys
+											: typeof keys === "string"
+												? [keys]
+												: Object.keys(keys);
+										const out: Record<string, unknown> = {};
+										for (const k of arr) {
+											if (k in store) out[k] = store[k];
+										}
+										return out;
+									},
+									set: async (obj: Record<string, unknown>) => {
+										Object.assign(store, obj);
+									},
+									remove: async () => {},
+									clear: async () => {},
+								},
+								onChanged: { addListener: () => {}, removeListener: () => {} },
+							},
+							tabs: {
+								query: async () => [{ id: 42, url: scanPayload.url }],
+								onActivated: { addListener: () => {}, removeListener: () => {} },
+								onUpdated: { addListener: () => {}, removeListener: () => {} },
+							},
+							permissions: { contains: async () => true },
+							runtime: {
+								onMessage: { addListener: () => {}, removeListener: () => {} },
+								connect: () => ({
+									onMessage: { addListener: () => {}, removeListener: () => {} },
+									onDisconnect: { addListener: () => {}, removeListener: () => {} },
+									postMessage: () => {},
+									disconnect: () => {},
+								}),
+								sendMessage: async (msg: { type: string }) => {
+									if (msg.type === "GET_TAB_CATEGORY_OVERRIDES") {
+										return { overrides: { documents: false } };
+									}
+									if (msg.type === "SCAN_FRAME") {
+										return { type: "SCAN_RESULT", summary: scanPayload };
+									}
+									if (msg.type === "ASK_AI_COVER_LETTER") {
+										return {
+											ok: true,
+											text: "Dear Hiring Manager,\n\nI am excited to apply for the Senior Frontend Engineer role at Acme Corp.",
+										};
+									}
+									return { ok: true };
+								},
+							},
+						};
+					}, mockScan);
+
+					await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, {
+						waitUntil: "networkidle",
+					});
+					await expect(page.locator('[data-page-eligibility="ready"]')).toBeVisible();
+					await expect(page.getByText("SmartRecruiters")).toBeVisible();
+					await expect(page.getByText("active · Custom")).toBeVisible();
+
+					const generateBtn = page.getByRole("button", { name: "Generate Cover Letter" }).first();
+					await generateBtn.click();
+					await expect(page.getByLabel("Cover letter editor")).toBeVisible();
+
+					const metrics = await page.evaluate(() => {
+						const cards = Array.from(
+							document.querySelectorAll("main > div > div, main > div > section"),
+						);
+						const overflowingCards = cards.filter((el) => el.scrollWidth > el.clientWidth).length;
+						const clippedButtons = Array.from(document.querySelectorAll("button"))
+							.filter(
+								(b) => b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1,
+							)
+							.map((b) => (b.textContent || b.getAttribute("aria-label") || "").trim());
+
+						const findButtonHeight = (label: string) => {
+							const btn = Array.from(document.querySelectorAll("button")).find(
+								(b) => b.textContent?.trim() === label,
+							);
+							return btn ? Math.round(btn.getBoundingClientRect().height) : null;
+						};
+
+						return {
+							docOverflow:
+								document.documentElement.scrollWidth > document.documentElement.clientWidth,
+							mainOverflow:
+								(document.querySelector("main")?.scrollWidth ?? 0) >
+								(document.querySelector("main")?.clientWidth ?? 0),
+							overflowingCards,
+							clippedButtons,
+							fillPageHeight: findButtonHeight("Fill Page"),
+							attachPdfHeight: findButtonHeight("Attach as PDF"),
+						};
+					});
+
+					expect(metrics.docOverflow, `docOverflow at ${width}px`).toBe(false);
+					expect(metrics.mainOverflow, `mainOverflow at ${width}px`).toBe(false);
+					expect(metrics.overflowingCards, `overflowingCards at ${width}px`).toBe(0);
+					expect(metrics.clippedButtons, `clippedButtons at ${width}px`).toEqual([]);
+
+					if (width === 420) {
+						expect(metrics.fillPageHeight).toBe(36);
+						expect(metrics.attachPdfHeight).toBe(32);
+					}
+				} finally {
+					await context.close();
+				}
+			}
+		} finally {
+			await browser.close();
+			await new Promise<void>((resolve) => distServer.close(() => resolve()));
+		}
+	});
+
+	test("Workday multi-step #step-2, Back-then-Forward revisit, and conditional follow-up rescans under Never-Submit guard", async () => {
+		const env = loadE2eEnv();
+		const seeded = buildMockProfile(env.email);
+		const profileWithNotice = {
+			...seeded,
+			workAuthorization: {
+				...seeded.workAuthorization,
+				noticePeriod: "2026-06-01",
+			},
+		};
+		const server = await startLocalFixtureServer();
+		const { context, extensionId, cleanup } = await launchExtensionContext();
+		try {
+			await seedMockProfile(context, extensionId, env.email);
+
+			const extPage = await context.newPage();
+			await extPage.goto(`chrome-extension://${extensionId}/dashboard.html`, {
+				waitUntil: "domcontentloaded",
+			});
+			await extPage.evaluate(async (profileToSet) => {
+				await chrome.storage.local.set({ profile: profileToSet });
+			}, profileWithNotice);
+
+			// 1. Workday multi-step wizard: fill #step-1 -> click Next -> auto-continue & verify all 7 #step-2 controls -> Back -> Forward revisit
+			const workdayPage = await context.newPage();
+			try {
+				const externalRequests: string[] = [];
+				workdayPage.on("request", (req) => {
+					const reqUrl = req.url();
+					if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+						externalRequests.push(`${req.method()} ${reqUrl}`);
+					}
+				});
+
+				const guard = await attachNeverSubmitGuard(workdayPage);
+				await workdayPage.goto(`${server.baseUrl}/workday.html`, {
+					waitUntil: "domcontentloaded",
+				});
+
+				const step1Result = await scanAndFillTab(context, extensionId, workdayPage, { extPage });
+				expect(step1Result.scan.summary.atsPlatform).toBe("workday");
+				await expect(workdayPage.locator("#legalNameSection_firstName")).toHaveValue(
+					seeded.personal.firstName,
+				);
+				await expect(workdayPage.locator("#legalNameSection_lastName")).toHaveValue(
+					seeded.personal.lastName,
+				);
+
+				// Advance #step-1 -> #step-2; stepContinuation should automatically fill all 7 #step-2 controls
+				await workdayPage.locator("#workday-next-step").click();
+				await expect(workdayPage.locator("#step-2")).toBeVisible();
+
+				await expect(workdayPage.locator("#workExperience-1--jobTitle")).toHaveValue(
+					seeded.experience[0]?.title ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#workExperience-1--companyName")).toHaveValue(
+					seeded.experience[0]?.company ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#availableStartDate")).toHaveValue("2026-06-01", {
+					timeout: 10_000,
+				});
+				await expect(workdayPage.locator("#education-1--school")).toHaveValue(
+					seeded.education[0]?.school ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#education-1--degree")).toHaveText(
+					seeded.education[0]?.degree ?? "",
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#linkedinQuestion")).toHaveValue(
+					seeded.personal.linkedinUrl,
+					{ timeout: 10_000 },
+				);
+				await expect
+					.poll(
+						async () =>
+							workdayPage
+								.locator("#file-upload-input-ref")
+								.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+						{ timeout: 10_000 },
+					)
+					.toBe("pipo_e2e_resume.pdf");
+
+				// Wait for Step 2 fill + post-fill highlight pass to finish before navigating Back
+				await expect(workdayPage.locator("#linkedinQuestion")).toHaveAttribute(
+					"data-pipoapply-highlight",
+					"filled",
+					{ timeout: 10_000 },
+				);
+
+				await captureE2eEvidence(workdayPage, "tier1-workday-step2", {
+					suite: "tier1-workday-step2",
+					fieldsDetected: 7,
+					filledCount: 7,
+					missingRequired: 0,
+					fillRate: 100,
+					gateStatus: "ready",
+					blockedSubmits: guard.blockedRequests.length,
+				});
+
+				// Back-then-Forward revisit: navigate Back to #step-1, wait for Step 1 revisit fill to settle,
+				// clear an unsubmitted #step-2 field programmatically, then navigate Forward to #step-2 and
+				// confirm continuation re-fills the cleared control without overwriting existing values.
+				await workdayPage.locator("#workday-prev-step").click();
+				await expect(workdayPage.locator("#step-1")).toBeVisible();
+				await expect(workdayPage.locator("#addressSection_countryRegion")).toHaveAttribute(
+					"data-pipoapply-highlight",
+					"missing",
+					{ timeout: 10_000 },
+				);
+
+				await workdayPage.evaluate(() => {
+					const linkedin = document.getElementById("linkedinQuestion") as HTMLInputElement | null;
+					if (linkedin) linkedin.value = "";
+				});
+
+				await workdayPage.locator("#workday-next-step").click();
+				await expect(workdayPage.locator("#step-2")).toBeVisible();
+				await expect(workdayPage.locator("#linkedinQuestion")).toHaveValue(
+					seeded.personal.linkedinUrl,
+					{ timeout: 10_000 },
+				);
+				await expect(workdayPage.locator("#workExperience-1--jobTitle")).toHaveValue(
+					seeded.experience[0]?.title ?? "",
+				);
+
+				expect(await getSubmitAttempts(workdayPage)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				expect(externalRequests).toHaveLength(0);
+			} finally {
+				await workdayPage.close();
+			}
+
+			// 2. Conditional follow-up fields: cascading select, file trigger, and staggered async reveal in one fill run
+			const condPage = await context.newPage();
+			try {
+				const externalRequests: string[] = [];
+				condPage.on("request", (req) => {
+					const reqUrl = req.url();
+					if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+						externalRequests.push(`${req.method()} ${reqUrl}`);
+					}
+				});
+
+				const guard = await attachNeverSubmitGuard(condPage);
+				await condPage.goto(`${server.baseUrl}/conditional-rescan.html`, {
+					waitUntil: "domcontentloaded",
+				});
+
+				const condResult = await scanAndFillTab(context, extensionId, condPage, { extPage });
+				expect(condResult.missingRequired).toBe(0);
+
+				await expect(condPage.locator("#country")).toHaveValue("US");
+				await expect(condPage.locator("#state")).toHaveValue("MA");
+				expect(
+					await condPage
+						.locator("#resume")
+						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				).toBe("pipo_e2e_resume.pdf");
+				await expect(condPage.locator("#linkedin_url")).toHaveValue(seeded.personal.linkedinUrl);
+				await expect(condPage.locator("#work_auth")).toHaveValue("yes");
+				await expect(condPage.locator("#city")).toHaveValue(seeded.personal.city);
+				await expect(condPage.locator("#postal_code")).toHaveValue(seeded.personal.postalCode);
+
+				await captureE2eEvidence(condPage, "tier1-conditional-rescan", {
+					suite: "tier1-conditional-rescan",
+					fieldsDetected: condResult.fieldsDetected,
+					filledCount: condResult.filledCount,
+					missingRequired: condResult.missingRequired,
+					fillRate: condResult.fillRate,
+					gateStatus: condResult.gateStatus,
+					blockedSubmits: guard.blockedRequests.length,
+				});
+
+				expect(await getSubmitAttempts(condPage)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				expect(externalRequests).toHaveLength(0);
+			} finally {
+				await condPage.close();
 			}
 
 			await extPage.close();
