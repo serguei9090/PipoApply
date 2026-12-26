@@ -159,6 +159,11 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 					lastName: "Lovelace",
 					email: "ada@example.com",
 					phone: "555-0100",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
 				},
 				variants: [
 					{
@@ -267,12 +272,12 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			expect(keywordsButton?.className).toContain(cls);
 		}
 
-		const setupWizardButton = Array.from(container.querySelectorAll("button")).find((b) =>
-			b.textContent?.includes("Setup Wizard"),
+		const dictionaryButton = Array.from(container.querySelectorAll("button")).find((b) =>
+			b.textContent?.includes("Dictionary"),
 		);
-		expect(setupWizardButton).toBeDefined();
+		expect(dictionaryButton).toBeDefined();
 		for (const cls of FOCUS_RING_CLASSES) {
-			expect(setupWizardButton?.className).toContain(cls);
+			expect(dictionaryButton?.className).toContain(cls);
 		}
 
 		// ArrowRight switches to Profile tab and moves focus

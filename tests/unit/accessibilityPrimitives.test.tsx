@@ -993,7 +993,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(autofillPanel?.getAttribute("aria-labelledby")).toBe(tabs[0]?.id ?? null);
 
 		const setupWizardBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-			(b) => b.textContent?.trim() === "Setup Wizard",
+			(b) => b.textContent?.trim() === "Finish Setup Wizard",
 		);
 		expect(setupWizardBtn).toBeDefined();
 		expect(setupWizardBtn?.className).toContain("focus-visible:outline-2");

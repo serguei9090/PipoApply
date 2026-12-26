@@ -138,6 +138,10 @@ describe("View-specific hydration loading skeletons", () => {
 				email: "ada@example.com",
 				country: "United States",
 			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
 			activeVariantId: "var-1",
 			variants: [
 				{
@@ -260,10 +264,16 @@ describe("View-specific hydration loading skeletons", () => {
 
 	it("SidePanelApp transitions from resume skeleton to empty state when storage has no resume", async () => {
 		const profileDeferred = createDeferred<ReturnType<typeof CandidateProfileSchema.parse>>();
-		const partialProfileWithoutResume = CandidateProfileSchema.parse({
+		const readyProfileWithoutResume = CandidateProfileSchema.parse({
 			personal: {
 				firstName: "Ada",
+				lastName: "Lovelace",
 				email: "ada@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
 			},
 			variants: [],
 		});
@@ -286,7 +296,7 @@ describe("View-specific hydration loading skeletons", () => {
 		).not.toBeNull();
 		expect(container.textContent).not.toContain("No resume uploaded yet");
 
-		profileDeferred.resolve(partialProfileWithoutResume);
+		profileDeferred.resolve(readyProfileWithoutResume);
 		await flushMicrotasks();
 
 		expect(

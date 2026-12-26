@@ -1138,4 +1138,67 @@ describe("combobox framework sync, async loading, portal search, button keyboard
 		expect(elapsed).toBeLessThan(300);
 		await win.close();
 	});
+
+	test("handles null document.body and document.documentElement without throwing while observing open ShadowRoot", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		const doc = win.document as unknown as Document;
+
+		// Test 1: button combobox entering waitForPortalInputOrOptions with null document root
+		const portalHost = doc.createElement("div");
+		const portalShadow = portalHost.attachShadow({ mode: "open" });
+		portalShadow.innerHTML = `
+			<button id="null-root-btn" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="null-root-lb">
+				Select Country
+			</button>
+			<div id="null-root-lb" role="listbox"></div>
+		`;
+		const trigger = portalShadow.getElementById("null-root-btn") as HTMLButtonElement;
+		const portalLb = portalShadow.getElementById("null-root-lb") as HTMLElement;
+
+		// Test 2: input combobox entering waitForOptions with null document root
+		const inputHost = doc.createElement("div");
+		const inputShadow = inputHost.attachShadow({ mode: "open" });
+		inputShadow.innerHTML = `
+			<input id="null-root-input" role="combobox" aria-controls="null-root-input-lb" />
+			<div id="null-root-input-lb" role="listbox"></div>
+		`;
+		const input = inputShadow.getElementById("null-root-input") as HTMLInputElement;
+		const inputLb = inputShadow.getElementById("null-root-input-lb") as HTMLElement;
+
+		// Remove documentElement so both doc.body and doc.documentElement are null
+		doc.documentElement?.remove();
+		expect(doc.body).toBeNull();
+		expect(doc.documentElement).toBeNull();
+
+		trigger.addEventListener("click", () => {
+			trigger.setAttribute("aria-expanded", "true");
+			setTimeout(() => {
+				portalLb.innerHTML = `<div role="option" id="null-root-opt">United States</div>`;
+				portalShadow.getElementById("null-root-opt")?.addEventListener("click", () => {
+					trigger.textContent = "United States";
+					trigger.setAttribute("aria-expanded", "false");
+					portalLb.style.display = "none";
+				});
+			}, 15);
+		});
+
+		const portalRes = await fillCombobox(trigger, "United States", { timeoutMs: 250 });
+		expect(portalRes.status).toBe("filled");
+		expect(portalRes.matchedText).toBe("United States");
+
+		input.addEventListener("input", () => {
+			setTimeout(() => {
+				inputLb.innerHTML = `<div role="option" id="null-root-input-opt">Canada</div>`;
+				inputShadow.getElementById("null-root-input-opt")?.addEventListener("click", () => {
+					input.value = "Canada";
+					inputLb.style.display = "none";
+				});
+			}, 15);
+		});
+
+		const inputRes = await fillCombobox(input, "Canada", { timeoutMs: 250 });
+		expect(inputRes.status).toBe("filled");
+		expect(inputRes.matchedText).toBe("Canada");
+		await win.close();
+	});
 });
