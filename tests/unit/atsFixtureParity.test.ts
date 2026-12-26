@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Window } from "happy-dom";
@@ -75,6 +75,19 @@ describe("Tier 1 ATS fixture matrix parity & offline hygiene", () => {
 				}
 			});
 		}
+	});
+
+	test("every HTML fixture in tests/fixtures/ is registered as a non-synthetic entry in ATS_FIXTURE_MANIFEST", () => {
+		const registeredFiles = new Set(
+			ATS_FIXTURE_MANIFEST.filter((entry) => !entry.syntheticInlineRoute).map(
+				(entry) => entry.fileName,
+			),
+		);
+		const diskHtmlFiles = readdirSync(FIXTURES_DIR)
+			.filter((file) => file.endsWith(".html"))
+			.sort();
+		const orphanedFixtures = diskHtmlFiles.filter((file) => !registeredFiles.has(file));
+		expect(orphanedFixtures).toEqual([]);
 	});
 });
 

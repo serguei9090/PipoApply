@@ -75,25 +75,17 @@
 						type="text"
 					/>
 
-					<div>
-						<label for="addressSection_countryRegion">State</label>
-						<button
-							id="addressSection_countryRegion"
-							type="button"
-							role="combobox"
-							aria-haspopup="listbox"
-							aria-controls="addressSection_countryRegion-listbox"
-							aria-label="State"
-							data-automation-id="addressSection_countryRegion"
-						>
-							Select One
-						</button>
-						<ul id="addressSection_countryRegion-listbox" role="listbox">
-							<li role="option" data-value="CA">California</li>
-							<li role="option" data-value="MA">Massachusetts</li>
-							<li role="option" data-value="NY">New York</li>
-						</ul>
-					</div>
+					<label for="addressSection_countryRegion">State</label>
+					<button
+						id="addressSection_countryRegion"
+						type="button"
+						role="combobox"
+						aria-haspopup="listbox"
+						aria-label="State"
+						data-automation-id="addressSection_countryRegion"
+					>
+						Select One
+					</button>
 
 					<label for="addressSection_postalCode">Postal Code</label>
 					<input
@@ -113,6 +105,16 @@
 						data-automation-id="countryDropdown"
 					>
 						United States of America
+					</button>
+				</div>
+
+				<div data-automation-id="bottomNavigation">
+					<button
+						id="workday-next-step"
+						type="button"
+						data-automation-id="bottom-navigation-next-button"
+					>
+						Save and Continue
 					</button>
 				</div>
 			</section>
@@ -187,8 +189,77 @@
 						type="file"
 					/>
 				</div>
+
+				<div data-automation-id="bottomNavigation">
+					<button
+						id="workday-prev-step"
+						type="button"
+						data-automation-id="bottom-navigation-back-button"
+					>
+						Back
+					</button>
+				</div>
 			</section>
 		</main>
 	</div>
+	<script>
+		(() => {
+			const step1 = document.getElementById("step-1");
+			const step2 = document.getElementById("step-2");
+			const activeStep = document.querySelector('[data-automation-id="progressBarActiveStep"]');
+			const nextBtn = document.getElementById("workday-next-step");
+			const prevBtn = document.getElementById("workday-prev-step");
+
+			const showStep = (stepNumber) => {
+				if (!step1 || !step2) return;
+				if (stepNumber === 2) {
+					step1.setAttribute("hidden", "");
+					step2.removeAttribute("hidden");
+					if (activeStep) activeStep.textContent = "My Experience";
+				} else {
+					step2.setAttribute("hidden", "");
+					step1.removeAttribute("hidden");
+					if (activeStep) activeStep.textContent = "My Information";
+				}
+			};
+
+			nextBtn?.addEventListener("click", () => showStep(2));
+			prevBtn?.addEventListener("click", () => showStep(1));
+
+			const degreeBtn = document.getElementById("education-1--degree");
+			const degreeOptions = [
+				"High School Diploma",
+				"Associate of Science",
+				"Bachelor of Science",
+				"Master of Science",
+				"Doctor of Philosophy",
+			];
+			degreeBtn?.addEventListener("click", () => {
+				const existing = document.getElementById("workday-degree-listbox");
+				if (existing) {
+					existing.remove();
+					degreeBtn.setAttribute("aria-expanded", "false");
+					return;
+				}
+				const ul = document.createElement("ul");
+				ul.id = "workday-degree-listbox";
+				ul.setAttribute("role", "listbox");
+				for (const optText of degreeOptions) {
+					const li = document.createElement("li");
+					li.setAttribute("role", "option");
+					li.textContent = optText;
+					li.addEventListener("click", () => {
+						degreeBtn.textContent = optText;
+						degreeBtn.setAttribute("aria-expanded", "false");
+						ul.remove();
+					});
+					ul.appendChild(li);
+				}
+				degreeBtn.setAttribute("aria-controls", ul.id);
+				degreeBtn.setAttribute("aria-expanded", "true");
+				document.body.appendChild(ul);
+			});
+		})();
+	</script>
 </body>
 </html>

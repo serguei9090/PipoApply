@@ -22,7 +22,6 @@ export {
 	formatReviewValuePreview,
 	getAttentionSummary,
 	getFieldMetadataKey,
-	isFieldNeedingAttention,
 	isFieldNeedingReview,
 	isManualFailureField,
 	isMissingRequiredField,
@@ -187,7 +186,6 @@ export {
 	formatDateForField,
 	getCanonicalFieldCategory,
 	type ParsedProfileDate,
-	parseBooleanString,
 	parseExplicitBoolean,
 	parseProfileDate,
 	type ResumeFilePayload,
@@ -196,7 +194,6 @@ export {
 	sanitizeNumericValue,
 	selectBestOption,
 	selectRadioOption,
-	setCheckboxOption,
 	setNativeValue,
 	shouldAutoLogApplication,
 	type TruncatedFieldInfo,
@@ -231,6 +228,7 @@ export {
 	startsWithWholeWord,
 } from "./optionMatcher";
 export {
+	DEFAULT_STEP_CONTINUATION_IDLE_TTL_MS,
 	createStepContinuationController,
 	type StepContinuationCheckInput,
 	type StepContinuationController,
