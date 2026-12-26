@@ -290,7 +290,94 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		).toBeUndefined();
 	});
 
-	it("SidePanelApp keeps ProfileStrengthCard above Fill Page when !canFillProfile and shows compact Profile prompt on zero-field scan", async () => {
+	it("SidePanelApp gates empty profile behind Set up autofill in one step without ProfileStrengthCard, Autofill Categories, or Fill Page", async () => {
+		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
+
+		localStore.getProfile = async () => CandidateProfileSchema.parse({});
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+
+		const activeUrl = "https://boards.greenhouse.io/acme/jobs/12345";
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 10, url: activeUrl }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async () => ({
+					type: "SCAN_RESULT",
+					summary: {
+						frameId: 0,
+						url: activeUrl,
+						atsPlatform: "greenhouse",
+						company: "Acme Labs",
+						role: "Senior Frontend Engineer",
+						jobKey: "greenhouse:acme/12345",
+						fieldCount: 14,
+						requiredCount: 4,
+						hasFileInput: true,
+						hasCaptcha: false,
+						fields: [],
+					},
+				}),
+			},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		// PageStatusCard, Dashboard button, and Profile tab stay accessible
+		expect(container.textContent).toContain("Acme Labs");
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Save Job",
+			),
+		).toBeDefined();
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Dashboard",
+			),
+		).toBeDefined();
+		expect(container.querySelector("#sidepanel-tab-profile")).not.toBeNull();
+
+		// Single empty-profile setup card renders
+		expect(container.textContent).toContain("Set up autofill in one step");
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Upload Resume",
+			),
+		).toBeDefined();
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Enter profile manually",
+			),
+		).toBeDefined();
+
+		// ProfileStrengthCard, Autofill Categories, and disabled Fill Page are suppressed
+		expect(container.textContent).not.toContain("Profile Strength");
+		expect(container.querySelector('section[aria-label="Autofill Categories"]')).toBeNull();
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Fill Page",
+			),
+		).toBeUndefined();
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Finish Setup Wizard",
+			),
+		).toBeUndefined();
+	});
+
+	it("SidePanelApp gates partial profile behind ProfileStrengthCard without Complete Setup, Autofill Categories, or Fill Page, and keeps zero-field Profile prompt", async () => {
 		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
 
 		const incompleteCoreProfile = CandidateProfileSchema.parse({
@@ -342,22 +429,27 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		});
 		await flushMicrotasks();
 
-		// ProfileStrengthCard (Finish Setup Wizard) appears BEFORE Fill Page
+		// ProfileStrengthCard (Finish Setup Wizard) renders as the single onboarding surface
 		const setupBtn = Array.from(container.querySelectorAll("button")).find(
 			(b) => b.textContent?.trim() === "Finish Setup Wizard",
 		);
-		const fillBtn = Array.from(container.querySelectorAll("button")).find(
-			(b) => b.textContent?.trim() === "Fill Page",
-		);
 		expect(setupBtn).toBeDefined();
-		expect(fillBtn).toBeDefined();
+		expect(container.textContent).toContain("Profile Strength");
+		expect(container.textContent).toContain("Autofill paused until core details are confirmed");
+
+		// Duplicate resume setup card, Autofill Categories, and disabled Fill Page block are suppressed
+		expect(container.textContent).not.toContain("No resume uploaded yet");
+		expect(container.querySelector('section[aria-label="Autofill Categories"]')).toBeNull();
 		expect(
-			Boolean(
-				setupBtn &&
-					fillBtn &&
-					(setupBtn.compareDocumentPosition(fillBtn) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Fill Page",
 			),
-		).toBe(true);
+		).toBeUndefined();
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Setup Wizard",
+			),
+		).toBeUndefined();
 
 		// Zero-field scan shows compact banner with one-click switch to Profile tab
 		const openProfileBtn = Array.from(container.querySelectorAll("button")).find(

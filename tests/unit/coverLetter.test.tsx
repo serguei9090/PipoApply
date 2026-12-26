@@ -32,6 +32,11 @@ function makeProfile(overrides: Partial<CandidateProfile> = {}): CandidateProfil
 			fullName: "Alex Chen",
 			email: "alex@example.com",
 			location: "San Francisco, CA",
+			country: "United States",
+		},
+		workAuthorization: {
+			authorizedInUS: true,
+			requiresSponsorship: false,
 		},
 		experience: [
 			{
