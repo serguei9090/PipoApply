@@ -104,6 +104,7 @@ export function createBadgeCoordinator(
 	let queueNeedsCheckCount = 0;
 	const tabAttentionCounts = new Map<number, number>();
 	let hydrationPromise: Promise<void> | null = null;
+	let hydratedSessionRef: BadgeSessionStorageApi | undefined;
 	let operationChain: Promise<void> = Promise.resolve();
 
 	function enqueue<T>(fn: () => Promise<T>): Promise<T> {
@@ -115,9 +116,8 @@ export function createBadgeCoordinator(
 		return next;
 	}
 
-	async function hydrateFromStorage(): Promise<void> {
+	async function hydrateFromStorage(session: BadgeSessionStorageApi | undefined): Promise<void> {
 		let hydratedFromSession = false;
-		const session = getSessionStorage();
 		if (session) {
 			try {
 				const data = await session.get(BADGE_COORDINATOR_STATE_KEY);
@@ -150,8 +150,15 @@ export function createBadgeCoordinator(
 	}
 
 	function ensureHydrated(): Promise<void> {
+		const currentSession = getSessionStorage();
+		if (hydrationPromise && currentSession !== hydratedSessionRef) {
+			queueNeedsCheckCount = 0;
+			tabAttentionCounts.clear();
+			hydrationPromise = null;
+		}
 		if (!hydrationPromise) {
-			hydrationPromise = hydrateFromStorage();
+			hydratedSessionRef = currentSession;
+			hydrationPromise = hydrateFromStorage(currentSession);
 		}
 		return hydrationPromise;
 	}
