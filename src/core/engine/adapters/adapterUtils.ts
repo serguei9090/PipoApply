@@ -7,7 +7,14 @@ import {
 	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
-import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
+import {
+	COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE,
+	PURE_REQUIRE_SPONSORSHIP_RE,
+	VISA_STATUS_LABEL_RE,
+	VISA_STATUS_SPONSORSHIP_EXCLUDE_RE,
+	extractGenericMetadata,
+	resolveGenericCanonicalKey,
+} from "./generic";
 import {
 	CANONICAL_ALIASES,
 	CANONICAL_FIELD_CONTRACTS,
@@ -118,12 +125,29 @@ export function validateCanonicalKeyForField(
 		return null;
 	}
 	if (
-		(key === "authorizedInUS" ||
-			key === "authorizedWithoutSponsorship" ||
-			key === "requiresSponsorship") &&
-		hasExplicitNonUsCountryMention(identityText)
+		key === "authorizedInUS" ||
+		key === "authorizedWithoutSponsorship" ||
+		key === "requiresSponsorship"
 	) {
-		return null;
+		if (hasExplicitNonUsCountryMention(identityText)) {
+			return null;
+		}
+		const workAuthText = identityText.replace(/_/g, " ");
+		if (key === "authorizedInUS") {
+			if (
+				COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(workAuthText) ||
+				PURE_REQUIRE_SPONSORSHIP_RE.test(workAuthText) ||
+				(VISA_STATUS_LABEL_RE.test(workAuthText) &&
+					!VISA_STATUS_SPONSORSHIP_EXCLUDE_RE.test(workAuthText))
+			) {
+				return null;
+			}
+		} else if (
+			key === "requiresSponsorship" &&
+			COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(workAuthText)
+		) {
+			return null;
+		}
 	}
 	return key;
 }
