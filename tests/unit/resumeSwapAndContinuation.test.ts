@@ -144,8 +144,10 @@ function installContentChromeMock(onSendMessage?: (msg: unknown) => unknown | Pr
 		return await new Promise<T>((resolve, reject) => {
 			const timer = setTimeout(() => reject(new Error("Message handler timed out")), 4000);
 			let handled = false;
+			let settled = false;
 			for (const listener of listeners) {
 				const res = listener(message, {}, (response) => {
+					settled = true;
 					clearTimeout(timer);
 					resolve(response as T);
 				});
@@ -153,7 +155,7 @@ function installContentChromeMock(onSendMessage?: (msg: unknown) => unknown | Pr
 					handled = true;
 				}
 			}
-			if (!handled) {
+			if (!handled && !settled) {
 				clearTimeout(timer);
 				reject(new Error("No async listener handled message"));
 			}
@@ -982,5 +984,415 @@ describe("content script resume swap, text-only warning suppression, and step re
 		await new Promise((r) => setTimeout(r, 400));
 		const step2Email = env.doc.getElementById("email") as HTMLInputElement | null;
 		expect(step2Email?.value).toBe("");
+	});
+
+	test("superseded FILL_FRAME during GET_RESUME_FILE exits quietly without clearing isFilling, metadata, or continuation", async () => {
+		const env = setupDomGlobals(`
+			<div id="wizard">
+				<h2>Step 1: Contact</h2>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+				<label for="resume_input">Resume *</label>
+				<input id="resume_input" name="resume" type="file" required />
+			</div>
+		`);
+
+		const profile = makeBaseProfile({
+			activeVariantId: "v1",
+			variants: [
+				{
+					id: "v1",
+					name: "Variant 1",
+					fileName: "Resume_V1.pdf",
+					blobKey: "blob-v1",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+				{
+					id: "v2",
+					name: "Variant 2",
+					fileName: "Resume_V2.pdf",
+					blobKey: "blob-v2",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const v1Resume = { resolve: null as ((res: ResumeFileResponse) => void) | null };
+		const v2Resume = { resolve: null as ((res: ResumeFileResponse) => void) | null };
+		let deferredV1 = false;
+		let deferredV2 = false;
+		let markV1!: () => void;
+		let markV2!: () => void;
+		const v1Requested = new Promise<void>((resolve) => {
+			markV1 = resolve;
+		});
+		const v2Requested = new Promise<void>((resolve) => {
+			markV2 = resolve;
+		});
+
+		const { sentMessages, dispatchMessage } = installContentChromeMock((msg) => {
+			const m = msg as GetResumeFileMessage;
+			if (m.type === "GET_RESUME_FILE" && m.kind === "resume") {
+				if (m.variantId === "v1" && !deferredV1) {
+					deferredV1 = true;
+					markV1();
+					return new Promise<ResumeFileResponse>((resolve) => {
+						v1Resume.resolve = resolve;
+					});
+				}
+				if (m.variantId === "v2" && !deferredV2) {
+					deferredV2 = true;
+					markV2();
+					return new Promise<ResumeFileResponse>((resolve) => {
+						v2Resume.resolve = resolve;
+					});
+				}
+				return {
+					type: "RESUME_FILE_RESPONSE",
+					found: true,
+					fileName: "Resume_V2.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [btoa("%PDF-1.4 v2")],
+				} satisfies ResumeFileResponse;
+			}
+			return { ok: true };
+		});
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+		await new Promise((r) => setTimeout(r, 20));
+		sentMessages.length = 0;
+
+		const run1Promise = dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 120,
+			frameId: 0,
+			variantId: "v1",
+			overwriteExisting: true,
+		});
+		await v1Requested;
+
+		const run2Promise = dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 120,
+			frameId: 0,
+			variantId: "v2",
+			overwriteExisting: true,
+		});
+		await v2Requested;
+
+		// Resolve superseded run 1 while run 2 is still awaiting GET_RESUME_FILE
+		v1Resume.resolve?.({
+			type: "RESUME_FILE_RESPONSE",
+			found: true,
+			fileName: "Resume_V1.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 v1")],
+		});
+		const run1Res = await run1Promise;
+		expect(run1Res.cancelled).toBe(true);
+
+		// While run 2 is still in flight, superseded run 1 must not broadcast FILL_COMPLETE or unpause watchers
+		const marker = env.doc.createElement("div");
+		marker.id = "mid-fill-mutation";
+		env.doc.getElementById("wizard")?.appendChild(marker);
+		await new Promise((r) => setTimeout(r, 320));
+
+		expect(
+			sentMessages.filter((m) => (m as { type?: string }).type === "FILL_COMPLETE"),
+		).toHaveLength(0);
+		expect(
+			sentMessages.filter((m) => (m as { type?: string }).type === "SCAN_RESULT"),
+		).toHaveLength(0);
+
+		// Now let run 2 finish
+		v2Resume.resolve?.({
+			type: "RESUME_FILE_RESPONSE",
+			found: true,
+			fileName: "Resume_V2.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 v2")],
+		});
+		const run2Res = await run2Promise;
+		expect(run2Res.cancelled).toBe(false);
+
+		const completeBroadcasts = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "FILL_COMPLETE",
+		) as FillCompleteMessage[];
+		expect(completeBroadcasts).toHaveLength(1);
+		expect(completeBroadcasts[0]?.fillRunId).toBe(run2Res.fillRunId);
+		expect(
+			sentMessages.filter((m) => (m as { type?: string }).type === "SCAN_RESULT").length,
+		).toBeGreaterThanOrEqual(1);
+
+		const resumeInput = env.doc.getElementById("resume_input") as HTMLInputElement;
+		expect(resumeInput.files?.[0]?.name).toBe("Resume_V2.pdf");
+
+		// Review metadata from run 2 is preserved
+		const scanRes = await dispatchMessage<{
+			summary: { fields: Array<{ name: string; fillSource?: string }> };
+		}>({
+			type: "SCAN_FRAME",
+			tabId: 120,
+			frameId: 0,
+		});
+		const firstNameField = scanRes.summary.fields.find((f) => f.name === "first_name");
+		expect(firstNameField?.fillSource).toBe("profile");
+
+		// Step continuation remains active for run 2
+		const wizard = env.doc.getElementById("wizard") as HTMLDivElement;
+		wizard.innerHTML = `
+			<h2>Step 2: Details</h2>
+			<label for="last_name">Last Name *</label>
+			<input id="last_name" name="last_name" type="text" required />
+		`;
+		const deadline = Date.now() + 2000;
+		let step2Value = "";
+		while (Date.now() < deadline) {
+			step2Value = (env.doc.getElementById("last_name") as HTMLInputElement | null)?.value ?? "";
+			if (step2Value) break;
+			await new Promise((r) => setTimeout(r, 40));
+		}
+		expect(step2Value).toBe("Lovelace");
+	});
+
+	test("superseded FILL_FRAME aborted mid-fillForm does not pause stepContinuation or flush watchers during replacement fill", async () => {
+		const env = setupDomGlobals(`
+			<div id="wizard">
+				<h2>Step 1: Contact</h2>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+				<label for="last_name">Last Name *</label>
+				<input id="last_name" name="last_name" type="text" required />
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+				<label for="phone">Phone *</label>
+				<input id="phone" name="phone" type="tel" required />
+			</div>
+		`);
+
+		const profile = makeBaseProfile({
+			activeVariantId: "v2",
+			variants: [
+				{
+					id: "v2",
+					name: "Variant 2",
+					fileName: "Resume_V2.pdf",
+					blobKey: "blob-v2",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const run2State: {
+			resolveResume: ((res: ResumeFileResponse) => void) | null;
+			promise: Promise<FillCompleteMessage> | null;
+		} = {
+			resolveResume: null,
+			promise: null,
+		};
+		let supersededTriggered = false;
+
+		const { sentMessages, dispatchMessage } = installContentChromeMock((msg) => {
+			const m = msg as { type?: string; variantId?: string | null; kind?: string };
+			if (m.type === "FILL_PROGRESS" && !supersededTriggered) {
+				supersededTriggered = true;
+				// Trigger replacement run while run 1 is mid-fillForm
+				run2State.promise = dispatchMessage<FillCompleteMessage>({
+					type: "FILL_FRAME",
+					tabId: 121,
+					frameId: 0,
+					variantId: "v2",
+					overwriteExisting: true,
+				});
+				return { ok: true };
+			}
+			if (m.type === "GET_RESUME_FILE" && m.kind === "resume") {
+				if (m.variantId === "v2" && !run2State.resolveResume) {
+					return new Promise<ResumeFileResponse>((resolve) => {
+						run2State.resolveResume = resolve;
+					});
+				}
+				return {
+					type: "RESUME_FILE_RESPONSE",
+					found: true,
+					fileName: "Resume_V2.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [btoa("%PDF-1.4 v2")],
+				} satisfies ResumeFileResponse;
+			}
+			return { ok: true };
+		});
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+		await new Promise((r) => setTimeout(r, 20));
+		sentMessages.length = 0;
+
+		// Run 1 starts without document category so it immediately enters fillForm
+		const run1Res = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 121,
+			frameId: 0,
+			variantId: null,
+			overwriteExisting: true,
+			enabledCategories: {
+				personal: true,
+				workAuth: true,
+				documents: false,
+				eeo: true,
+				customQuestions: true,
+			},
+		});
+
+		expect(supersededTriggered).toBe(true);
+		expect(run1Res.cancelled).toBe(true);
+		expect(run2State.promise).not.toBeNull();
+
+		// Wait past mutation watcher debounce while run 2 is still blocked on GET_RESUME_FILE
+		const extra = env.doc.createElement("span");
+		extra.textContent = "loading";
+		env.doc.getElementById("wizard")?.appendChild(extra);
+		await new Promise((r) => setTimeout(r, 320));
+
+		// Superseded run 1 must not have broadcast FILL_COMPLETE or pushed SCAN_RESULT
+		expect(
+			sentMessages.filter((m) => (m as { type?: string }).type === "FILL_COMPLETE"),
+		).toHaveLength(0);
+		expect(
+			sentMessages.filter((m) => (m as { type?: string }).type === "SCAN_RESULT"),
+		).toHaveLength(0);
+
+		// Allow run 2 to proceed and complete
+		run2State.resolveResume?.({
+			type: "RESUME_FILE_RESPONSE",
+			found: true,
+			fileName: "Resume_V2.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [btoa("%PDF-1.4 v2")],
+		});
+		if (!run2State.promise) {
+			throw new Error("Expected replacement run promise to be created");
+		}
+		const run2Res = await run2State.promise;
+		expect(run2Res.cancelled).toBe(false);
+
+		const completeBroadcasts = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "FILL_COMPLETE",
+		) as FillCompleteMessage[];
+		expect(completeBroadcasts).toHaveLength(1);
+		expect(completeBroadcasts[0]?.fillRunId).toBe(run2Res.fillRunId);
+
+		// Step continuation must still be active (not paused by aborted run 1)
+		const wizard = env.doc.getElementById("wizard") as HTMLDivElement;
+		wizard.innerHTML = `
+			<h2>Step 2: Location</h2>
+			<label for="location">Location *</label>
+			<input id="location" name="location" type="text" required />
+		`;
+		const deadline = Date.now() + 2000;
+		let step2Location = "";
+		while (Date.now() < deadline) {
+			step2Location = (env.doc.getElementById("location") as HTMLInputElement | null)?.value ?? "";
+			if (step2Location) break;
+			await new Promise((r) => setTimeout(r, 40));
+		}
+		expect(step2Location).toBe("Miami, FL");
+	});
+
+	test("standalone CANCEL_FILL still resets isFilling, flushes watchers, broadcasts cancelled FILL_COMPLETE, and pauses continuation", async () => {
+		const env = setupDomGlobals(`
+			<div id="wizard">
+				<h2>Step 1: Contact</h2>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+				<label for="last_name">Last Name *</label>
+				<input id="last_name" name="last_name" type="text" required />
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+				<label for="phone">Phone *</label>
+				<input id="phone" name="phone" type="tel" required />
+			</div>
+		`);
+
+		const profile = makeBaseProfile({ variants: [] });
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		let cancelSent = false;
+		const { sentMessages, dispatchMessage } = installContentChromeMock((msg) => {
+			const m = msg as { type?: string };
+			if (m.type === "FILL_PROGRESS" && !cancelSent) {
+				cancelSent = true;
+				void dispatchMessage({ type: "CANCEL_FILL", tabId: 122, frameId: 0 });
+			}
+			return { ok: true };
+		});
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+		await new Promise((r) => setTimeout(r, 20));
+		sentMessages.length = 0;
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 122,
+			frameId: 0,
+			variantId: null,
+			overwriteExisting: true,
+		});
+
+		expect(cancelSent).toBe(true);
+		expect(fillRes.cancelled).toBe(true);
+
+		// Standalone CANCEL_FILL must still broadcast FILL_COMPLETE and push SCAN_RESULT (isFilling reset)
+		const completeBroadcasts = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "FILL_COMPLETE",
+		) as FillCompleteMessage[];
+		expect(completeBroadcasts).toHaveLength(1);
+		expect(completeBroadcasts[0]?.cancelled).toBe(true);
+		expect(
+			sentMessages.filter((m) => (m as { type?: string }).type === "SCAN_RESULT").length,
+		).toBeGreaterThanOrEqual(1);
+
+		// Watchers must be unpaused after standalone cancel, while stepContinuation stays paused
+		sentMessages.length = 0;
+		const wizard = env.doc.getElementById("wizard") as HTMLDivElement;
+		wizard.innerHTML = `
+			<h2>Step 2: Location</h2>
+			<label for="location">Location *</label>
+			<input id="location" name="location" type="text" required />
+		`;
+		const scanDeadline = Date.now() + 1500;
+		while (
+			Date.now() < scanDeadline &&
+			sentMessages.filter((m) => (m as { type?: string }).type === "SCAN_RESULT").length === 0
+		) {
+			await new Promise((r) => setTimeout(r, 40));
+		}
+
+		// Watcher is active (pushed SCAN_RESULT), but Step 2 did NOT auto-fill
+		expect(
+			sentMessages.filter((m) => (m as { type?: string }).type === "SCAN_RESULT").length,
+		).toBeGreaterThanOrEqual(1);
+		expect((env.doc.getElementById("location") as HTMLInputElement).value).toBe("");
 	});
 });
