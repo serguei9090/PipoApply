@@ -311,8 +311,12 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		minFieldsDetected: 13,
 		minFilledCount: 10,
 		minFillRate: 76,
-		expectedMissingRequired: 1,
+		expectedMissingRequired: 2,
 		expectedMissingFileFields: 0,
+		expectedMissingFieldSelectors: [
+			"#custom_certifications",
+			"body > main > form > section:nth-of-type(3) > fieldset:nth-of-type(2) > label:nth-of-type(1) > input",
+		],
 		expectedMetadata: {
 			role: "Data Analyst",
 			company: "Example Org",
