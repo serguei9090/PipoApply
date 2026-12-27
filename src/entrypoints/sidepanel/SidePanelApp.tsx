@@ -1897,7 +1897,7 @@ export function SidePanelApp() {
 						aria-label="Report broken form"
 						title="Report broken form"
 						onClick={() => void handleReportIssue()}
-						className="!h-7 !px-1"
+						className="h-7! px-1!"
 					>
 						<Flag className="h-3.5 w-3.5" />
 					</Button>
@@ -1907,7 +1907,7 @@ export function SidePanelApp() {
 						aria-label={`Theme: ${settings?.theme ?? "system"}`}
 						title={`Theme: ${settings?.theme ?? "system"}`}
 						onClick={handleToggleTheme}
-						className="!h-7 !px-1"
+						className="h-7! px-1!"
 					>
 						<ThemeIcon className="h-3.5 w-3.5" />
 					</Button>
@@ -1917,7 +1917,7 @@ export function SidePanelApp() {
 						aria-label="Open Dashboard"
 						rightIcon={<ExternalLink className="h-3 w-3" />}
 						onClick={() => handleOpenDashboard()}
-						className="!h-7 !px-1.5 whitespace-nowrap"
+						className="h-7! px-1.5! whitespace-nowrap"
 					>
 						Dashboard
 					</Button>
@@ -2174,7 +2174,7 @@ export function SidePanelApp() {
 																	!isPageReady || !tabId || isBlockedByGate || swappingResume
 																}
 																onClick={() => void handleSwapResumeOnPage()}
-																className="ml-auto !px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
+																className="ml-auto px-2! py-0.5! text-[11px]! shrink-0 text-brand"
 															>
 																{swappingResume ? "Swapping..." : "Swap on Page"}
 															</Button>
