@@ -236,6 +236,7 @@ interface WaitForOptionsConfig {
 	preExistingOptions?: ReadonlySet<HTMLElement>;
 	preQueryOptions?: ReadonlySet<HTMLElement>;
 	waitForMutationSettle?: boolean;
+	hasAcceptableMatch?: (options: HTMLElement[]) => boolean;
 }
 
 function waitForOptions(
@@ -247,6 +248,7 @@ function waitForOptions(
 	const preExistingOptions = config?.preExistingOptions;
 	const preQueryOptions = config?.preQueryOptions;
 	const waitForMutationSettle = config?.waitForMutationSettle ?? false;
+	const hasAcceptableMatch = config?.hasAcceptableMatch;
 
 	const hasLoadingState = (): boolean =>
 		isComboboxBusy(el) ||
@@ -259,7 +261,11 @@ function waitForOptions(
 		preQueryOptions.size > 0 &&
 		sameOptionList(immediate, preQueryOptions);
 
-	if (immediate.length > 0 && !hasLoadingState() && !unchangedFromPreQuery) {
+	if (
+		immediate.length > 0 &&
+		!hasLoadingState() &&
+		(!unchangedFromPreQuery || Boolean(hasAcceptableMatch?.(immediate)))
+	) {
 		return Promise.resolve(immediate);
 	}
 
@@ -277,22 +283,12 @@ function waitForOptions(
 		}
 
 		let settled = false;
-		let settleTimer: ReturnType<typeof setTimeout> | null = null;
-		let sawMutation = false;
-
-		const clearSettleTimer = () => {
-			if (settleTimer !== null) {
-				clearTimeout(settleTimer);
-				settleTimer = null;
-			}
-		};
 
 		const finish = (opts: HTMLElement[]) => {
 			if (settled) return;
 			settled = true;
 			observer.disconnect();
 			clearTimeout(timer);
-			clearSettleTimer();
 			signal?.removeEventListener("abort", onAbort);
 			resolve(opts);
 		};
@@ -301,28 +297,24 @@ function waitForOptions(
 		signal?.addEventListener("abort", onAbort, { once: true });
 
 		const observer = new ObserverCtor(() => {
-			sawMutation = true;
-			clearSettleTimer();
 			if (hasLoadingState()) {
 				return;
 			}
 			const opts = querySelectableComboboxOptions(el, preExistingOptions);
-			if (opts.length > 0) {
-				finish(opts);
+			if (opts.length === 0) {
+				return;
 			}
+			const stillUnchangedFromPreQuery =
+				unchangedFromPreQuery &&
+				preQueryOptions !== undefined &&
+				sameOptionList(opts, preQueryOptions);
+			if (stillUnchangedFromPreQuery && !hasAcceptableMatch?.(opts)) {
+				return;
+			}
+			finish(opts);
 		});
 
 		observeComboboxDom(observer, el);
-
-		if (unchangedFromPreQuery) {
-			const settleWindowMs = Math.min(40, Math.max(10, Math.floor(timeoutMs / 3)));
-			settleTimer = setTimeout(() => {
-				settleTimer = null;
-				if (!sawMutation && !hasLoadingState()) {
-					finish(querySelectableComboboxOptions(el, preExistingOptions));
-				}
-			}, settleWindowMs);
-		}
 
 		const timer = setTimeout(() => {
 			finish(hasLoadingState() ? [] : querySelectableComboboxOptions(el, preExistingOptions));
@@ -1008,6 +1000,11 @@ export async function fillCombobox(
 		return { eligible, candidates, match, effectiveMonthContext };
 	};
 
+	const hasAcceptableMatch = (rawOptions: HTMLElement[]): boolean => {
+		const { match } = evaluateOptions(rawOptions);
+		return match !== null && match.score >= minConfidence;
+	};
+
 	// 3. Wait for [role="option"] / .select__option via MutationObserver
 	const firstPassBudget = canRetryUnfiltered
 		? Math.min(remainingBudget(), Math.max(1, Math.floor(timeoutMs * 0.6)))
@@ -1018,6 +1015,7 @@ export async function fillCombobox(
 			preExistingOptions,
 			preQueryOptions,
 			waitForMutationSettle: inputEl !== null,
+			hasAcceptableMatch,
 		}));
 
 	if (signal?.aborted) {
@@ -1028,11 +1026,17 @@ export async function fillCombobox(
 	// 4. Filter out hidden, disabled, or placeholder/loading options and fuzzy-match
 	let evaluated = evaluateOptions(optionEls);
 
+	const optionsUnchangedFromPreQuery =
+		preQueryOptions !== undefined &&
+		preQueryOptions.size > 0 &&
+		sameOptionList(optionEls, preQueryOptions);
+
 	// If typed filtering yielded no confident match, clear the query and retry against unfiltered options
 	// within the remaining timeoutMs and AbortSignal budget.
 	if (
 		canRetryUnfiltered &&
 		inputEl &&
+		!optionsUnchangedFromPreQuery &&
 		(!evaluated.match || evaluated.match.score < minConfidence) &&
 		!signal?.aborted &&
 		remainingBudget() > 0
@@ -1043,6 +1047,7 @@ export async function fillCombobox(
 			preExistingOptions,
 			preQueryOptions: preClearOptions,
 			waitForMutationSettle: true,
+			hasAcceptableMatch,
 		});
 		if (signal?.aborted) {
 			cleanupFailedCombobox();
