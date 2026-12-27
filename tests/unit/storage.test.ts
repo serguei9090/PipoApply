@@ -960,6 +960,7 @@ describe("schema salvage and quarantine", () => {
 			},
 			autoLogOnFill: false,
 			showOverlay: "not-a-bool", // invalid -> true
+			overlayCorner: "center-screen", // invalid -> bottom-right
 		};
 
 		const result = migrateStorageValueWithMetadata("settings", rawSettings);
@@ -971,6 +972,14 @@ describe("schema salvage and quarantine", () => {
 		expect(result.data.apiKeys).toEqual({ gemini: "sk-valid-key" });
 		expect(result.data.autoLogOnFill).toBe(false);
 		expect(result.data.showOverlay).toBe(true);
+		expect(result.data.overlayCorner).toBe("bottom-right");
+
+		const validCornerResult = migrateStorageValueWithMetadata("settings", {
+			...rawSettings,
+			overlayCorner: "top-left",
+		});
+		expect(validCornerResult.salvaged).toBe(true);
+		expect(validCornerResult.data.overlayCorner).toBe("top-left");
 	});
 
 	it("salvages valid array entries in dictionary, history, and queueState while dropping malformed items", () => {

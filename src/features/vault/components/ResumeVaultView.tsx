@@ -87,6 +87,18 @@ function resetPreviewLifecycle(
 	return previewSeqRef.current;
 }
 
+type VaultMutationKind =
+	| "delete-variant"
+	| "remove-cover-letter"
+	| "replace-resume"
+	| "replace-cover-letter"
+	| "attach-cover-letter";
+
+interface ActiveVaultMutation {
+	kind: VaultMutationKind;
+	variantId: string;
+}
+
 export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVaultViewProps) {
 	const [loading, setLoading] = useState(false);
 	const [mergeIntoProfile, setMergeIntoProfile] = useState(true);
@@ -104,7 +116,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 		variant: ResumeVariant;
 		file: File;
 	} | null>(null);
-	const [replacingId, setReplacingId] = useState<string | null>(null);
+	const [activeMutation, setActiveMutation] = useState<ActiveVaultMutation | null>(null);
+	const mutationInFlightRef = useRef(false);
 	const [preview, setPreview] = useState<PreviewState | null>(null);
 	const previewUrlRef = useRef<string | null>(null);
 	const previewSeqRef = useRef(0);
@@ -507,10 +520,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	};
 
 	const handleConfirmReplace = async () => {
-		if (!pendingReplace) return;
+		if (!pendingReplace || mutationInFlightRef.current) return;
 		const { variant: target, file } = pendingReplace;
-		setPendingReplace(null);
-		setReplacingId(target.id);
+		mutationInFlightRef.current = true;
+		setActiveMutation({ kind: "replace-resume", variantId: target.id });
 		try {
 			await runResumeImport({
 				file,
@@ -543,7 +556,9 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				fallbackErrorMessage: "Failed to replace resume file.",
 			});
 		} finally {
-			setReplacingId(null);
+			mutationInFlightRef.current = false;
+			setActiveMutation(null);
+			setPendingReplace(null);
 		}
 	};
 
@@ -608,23 +623,38 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	};
 
 	const handleSelectCoverLetter = (variant: ResumeVariant, file: File) => {
+		if (mutationInFlightRef.current) return;
 		if (variant.coverLetterBlobKey) {
 			setPendingReplaceCoverLetter({ variant, file });
 			return;
 		}
-		void handleAttachCoverLetter(variant.id, file);
+		mutationInFlightRef.current = true;
+		setActiveMutation({ kind: "attach-cover-letter", variantId: variant.id });
+		void handleAttachCoverLetter(variant.id, file).finally(() => {
+			mutationInFlightRef.current = false;
+			setActiveMutation(null);
+		});
 	};
 
 	const handleConfirmReplaceCoverLetter = async () => {
-		if (!pendingReplaceCoverLetter) return;
+		if (!pendingReplaceCoverLetter || mutationInFlightRef.current) return;
 		const { variant, file } = pendingReplaceCoverLetter;
-		setPendingReplaceCoverLetter(null);
-		await handleAttachCoverLetter(variant.id, file);
+		mutationInFlightRef.current = true;
+		setActiveMutation({ kind: "replace-cover-letter", variantId: variant.id });
+		try {
+			await handleAttachCoverLetter(variant.id, file);
+		} finally {
+			mutationInFlightRef.current = false;
+			setActiveMutation(null);
+			setPendingReplaceCoverLetter(null);
+		}
 	};
 
 	const handleConfirmRemoveCoverLetter = async () => {
-		if (!pendingRemoveCoverLetter) return;
+		if (!pendingRemoveCoverLetter || mutationInFlightRef.current) return;
 		const target = pendingRemoveCoverLetter;
+		mutationInFlightRef.current = true;
+		setActiveMutation({ kind: "remove-cover-letter", variantId: target.id });
 		try {
 			if (target.coverLetterBlobKey) {
 				await blobVault.delete(target.coverLetterBlobKey);
@@ -656,13 +686,17 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				variant: "danger",
 			});
 		} finally {
+			mutationInFlightRef.current = false;
+			setActiveMutation(null);
 			setPendingRemoveCoverLetter(null);
 		}
 	};
 
 	const handleConfirmDelete = async () => {
-		if (!pendingDelete) return;
+		if (!pendingDelete || mutationInFlightRef.current) return;
 		const target = pendingDelete;
+		mutationInFlightRef.current = true;
+		setActiveMutation({ kind: "delete-variant", variantId: target.id });
 		try {
 			if (target.blobKey) {
 				await blobVault.delete(target.blobKey);
@@ -694,6 +728,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				variant: "danger",
 			});
 		} finally {
+			mutationInFlightRef.current = false;
+			setActiveMutation(null);
 			setPendingDelete(null);
 		}
 	};
@@ -756,7 +792,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							key={variant.id}
 							variant={variant}
 							isActive={profile.activeVariantId === variant.id}
-							isReplacing={replacingId === variant.id}
+							isBusy={activeMutation?.variantId === variant.id}
+							isReplacing={
+								activeMutation?.kind === "replace-resume" && activeMutation.variantId === variant.id
+							}
 							onSetActive={(id) => void handleSetActive(id)}
 							onDelete={setPendingDelete}
 							onPreview={(v) => void handlePreviewVariant(v)}
@@ -782,8 +821,15 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 						: "attached file"
 				}? This cannot be undone.`}
 				confirmLabel="Delete"
+				busy={activeMutation?.kind === "delete-variant"}
+				busyLabel="Deleting..."
+				confirmDisabled={activeMutation !== null}
 				onConfirm={() => void handleConfirmDelete()}
-				onCancel={() => setPendingDelete(null)}
+				onCancel={() => {
+					if (!mutationInFlightRef.current) {
+						setPendingDelete(null);
+					}
+				}}
 			/>
 
 			<ConfirmDialog
@@ -791,8 +837,15 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				title="Remove Cover Letter"
 				message={`Remove "${pendingRemoveCoverLetter?.coverLetterFileName ?? ""}" from "${pendingRemoveCoverLetter?.name ?? ""}"? This cannot be undone.`}
 				confirmLabel="Remove"
+				busy={activeMutation?.kind === "remove-cover-letter"}
+				busyLabel="Removing..."
+				confirmDisabled={activeMutation !== null}
 				onConfirm={() => void handleConfirmRemoveCoverLetter()}
-				onCancel={() => setPendingRemoveCoverLetter(null)}
+				onCancel={() => {
+					if (!mutationInFlightRef.current) {
+						setPendingRemoveCoverLetter(null);
+					}
+				}}
 			/>
 
 			<ConfirmDialog
@@ -801,8 +854,15 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				message={`Replace the file for "${pendingReplace?.variant.name ?? ""}" with "${pendingReplace?.file.name ?? ""}"? Your resume name, paired cover letter, and Application History links will be preserved.`}
 				confirmLabel="Replace File"
 				danger={false}
+				busy={activeMutation?.kind === "replace-resume"}
+				busyLabel="Replacing..."
+				confirmDisabled={activeMutation !== null}
 				onConfirm={() => void handleConfirmReplace()}
-				onCancel={() => setPendingReplace(null)}
+				onCancel={() => {
+					if (!mutationInFlightRef.current) {
+						setPendingReplace(null);
+					}
+				}}
 			/>
 
 			<ConfirmDialog
@@ -811,8 +871,15 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				message={`Replace "${pendingReplaceCoverLetter?.variant.coverLetterFileName ?? ""}" on "${pendingReplaceCoverLetter?.variant.name ?? ""}" with "${pendingReplaceCoverLetter?.file.name ?? ""}"?`}
 				confirmLabel="Replace Cover Letter"
 				danger={false}
+				busy={activeMutation?.kind === "replace-cover-letter"}
+				busyLabel="Replacing..."
+				confirmDisabled={activeMutation !== null}
 				onConfirm={() => void handleConfirmReplaceCoverLetter()}
-				onCancel={() => setPendingReplaceCoverLetter(null)}
+				onCancel={() => {
+					if (!mutationInFlightRef.current) {
+						setPendingReplaceCoverLetter(null);
+					}
+				}}
 			/>
 
 			<Modal

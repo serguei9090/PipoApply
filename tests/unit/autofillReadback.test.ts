@@ -1284,6 +1284,40 @@ describe("clearScopedAttachmentChip", () => {
 			await win.close();
 		}
 	});
+
+	test("continues walking higher ancestors when a closer matched ancestor has no explicit remove button", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/3" });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<div id="resume_section">
+							<div class="chip-wrapper">
+								<label>Resume</label>
+								<span>Alex_Old_Resume.pdf</span>
+							</div>
+							<button id="remove_resume_outer" type="button" aria-label="Remove resume">×</button>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			let clicks = 0;
+			doc.getElementById("remove_resume_outer")?.addEventListener("click", () => {
+				clicks += 1;
+			});
+
+			const removed = clearScopedAttachmentChip(doc, {
+				targetSectionRe: /\bresume\b|\bcv\b/i,
+				skipIfMatchesFileName: "Alex_New_Resume.pdf",
+			});
+
+			expect(removed).toBe(true);
+			expect(clicks).toBe(1);
+		} finally {
+			await win.close();
+		}
+	});
 });
 
 describe("kind-aware canonical audit matching and unmount reconciliation", () => {
@@ -1745,8 +1779,8 @@ describe("kind-aware canonical audit matching and unmount reconciliation", () =>
 		const dict: DictionaryEntry[] = [
 			{
 				id: "d-visa-note",
-				normalizedLabel: "immigration visa sponsorship note details",
-				keywords: ["visa", "details", "immigration", "sponsorship"],
+				normalizedLabel: "your visa application details",
+				keywords: ["visa", "details", "application"],
 				answerValue: "None needed",
 				fieldType: "text",
 				createdAt: "2026-12-15T00:00:00Z",

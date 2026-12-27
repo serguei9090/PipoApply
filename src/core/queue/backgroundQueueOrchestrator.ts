@@ -1,4 +1,4 @@
-import { getAttentionSummary } from "../engine/attention";
+import { type AttentionSummary, getAttentionSummary } from "../engine/attention";
 import {
 	type FillCompleteMessage,
 	FillCompleteMessageSchema,
@@ -12,7 +12,7 @@ import {
 	isBlockingGate,
 	mergeGateStates,
 } from "../messaging/scanHelpers";
-import type { QueueItem, QueueState } from "../schema";
+import type { NeedsUserCheckKind, QueueItem, QueueState } from "../schema";
 import { STORAGE_KEYS } from "../storage/localStore";
 import {
 	DEFAULT_TAB_TIMEOUT_MS,
@@ -259,15 +259,74 @@ function formatMissingFieldsReason(message: FillCompleteMessage): string {
 	);
 }
 
-function collectNeedsUserCheckReason(message: FillCompleteMessage): string | null {
+function formatScanAttentionReason(attentionSummary: AttentionSummary): string {
 	const reasons: string[] = [];
 
+	if (attentionSummary.missingRequiredFields.length > 0) {
+		const count = attentionSummary.missingRequiredFields.length;
+		const labels = attentionSummary.missingRequiredFields.map(
+			(field) => field.label || field.name || field.id,
+		);
+		reasons.push(
+			formatLabelListReason(
+				"Missing required fields",
+				"Missing 1 required field",
+				`Missing ${count} required fields`,
+				labels,
+				count,
+			),
+		);
+	}
+
+	if (attentionSummary.manualFailureFields.length > 0) {
+		const count = attentionSummary.manualFailureFields.length;
+		const labels = attentionSummary.manualFailureFields.map(
+			(field) => field.label || field.name || field.id,
+		);
+		reasons.push(
+			formatLabelListReason(
+				"Needs manual entry",
+				"1 field needs manual entry",
+				`${count} fields need manual entry`,
+				labels,
+				count,
+			),
+		);
+	}
+
+	if (attentionSummary.uncertainFields.length > 0) {
+		const count = attentionSummary.uncertainFields.length;
+		const labels = attentionSummary.uncertainFields.map(
+			(field) => field.label || field.name || field.id,
+		);
+		reasons.push(
+			formatLabelListReason(
+				"Needs review",
+				"1 field needs review",
+				`${count} fields need review`,
+				labels,
+				count,
+			),
+		);
+	}
+
+	return reasons.join("; ");
+}
+
+function collectNeedsUserCheckReason(
+	message: FillCompleteMessage,
+): { reason: string; kind: NeedsUserCheckKind } | null {
+	const reasons: string[] = [];
+	let hasAttentionReason = false;
+
 	if (message.missingFields.length > 0) {
+		hasAttentionReason = true;
 		reasons.push(formatMissingFieldsReason(message));
 	}
 
 	const manualFailureLabels = getFillCompleteManualFailureLabels(message);
 	if (manualFailureLabels.length > 0) {
+		hasAttentionReason = true;
 		reasons.push(
 			formatLabelListReason(
 				"Needs manual entry",
@@ -281,6 +340,7 @@ function collectNeedsUserCheckReason(message: FillCompleteMessage): string | nul
 
 	const reviewLabels = getFillCompleteReviewLabels(message);
 	if (reviewLabels.length > 0) {
+		hasAttentionReason = true;
 		reasons.push(
 			formatLabelListReason(
 				"Needs review",
@@ -294,6 +354,7 @@ function collectNeedsUserCheckReason(message: FillCompleteMessage): string | nul
 
 	const truncatedFields = message.truncatedFields ?? [];
 	if (truncatedFields.length > 0) {
+		hasAttentionReason = true;
 		reasons.push(
 			formatLabelListReason(
 				"Truncated fields",
@@ -314,7 +375,15 @@ function collectNeedsUserCheckReason(message: FillCompleteMessage): string | nul
 		reasons.push("No fields filled");
 	}
 
-	return reasons.length > 0 ? reasons.join("; ") : null;
+	if (reasons.length === 0) {
+		return null;
+	}
+
+	const isAttentionOnly = hasAttentionReason && warnings.length === 0 && message.filledCount > 0;
+	return {
+		reason: reasons.join("; "),
+		kind: isAttentionOnly ? "attention" : "other",
+	};
 }
 
 function getDefaultGetTab():
@@ -465,10 +534,15 @@ export function createBackgroundQueueOrchestrator(
 			return;
 		}
 
-		const attentionCount = getAttentionSummary(message.summary.fields).attentionCount;
+		const attentionSummary = getAttentionSummary(message.summary.fields);
+		const hasAttentionIssues =
+			isElectedFrame && !hasBlockingGate && attentionSummary.attentionCount > 0;
 		const canResolveNeedsCheck =
-			isElectedFrame && message.summary.fieldCount > 0 && attentionCount === 0 && !hasBlockingGate;
-		if (!hasBlockingGate && !canResolveNeedsCheck) {
+			isElectedFrame &&
+			message.summary.fieldCount > 0 &&
+			attentionSummary.attentionCount === 0 &&
+			!hasBlockingGate;
+		if (!hasBlockingGate && !hasAttentionIssues && !canResolveNeedsCheck) {
 			return;
 		}
 
@@ -484,11 +558,24 @@ export function createBackgroundQueueOrchestrator(
 				effectiveGate.hasLoginWall && !effectiveGate.hasCaptcha
 					? "Sign-in required"
 					: "CAPTCHA detected";
-			await engine.markTabNeedsUserCheck(tabId, gateReason);
+			await engine.markTabNeedsUserCheck(tabId, gateReason, "gate");
 			return;
 		}
 
-		if (canResolveNeedsCheck && item.status === "needs_user_check") {
+		if (hasAttentionIssues && item.status === "filled") {
+			await engine.markTabNeedsUserCheck(
+				tabId,
+				formatScanAttentionReason(attentionSummary),
+				"attention",
+			);
+			return;
+		}
+
+		if (
+			canResolveNeedsCheck &&
+			item.status === "needs_user_check" &&
+			(item.needsUserCheckKind === "attention" || item.needsUserCheckKind === "gate")
+		) {
 			await engine.markTabFilled(tabId);
 		}
 	}
@@ -537,7 +624,7 @@ export function createBackgroundQueueOrchestrator(
 
 		let nextState: QueueState;
 		if (message.error) {
-			nextState = await engine.markTabNeedsUserCheck(tabId, message.error);
+			nextState = await engine.markTabNeedsUserCheck(tabId, message.error, "other");
 		} else if (
 			!message.gateOverridden &&
 			(message.blockedByGate || message.hasCaptcha || message.hasLoginWall)
@@ -545,13 +632,14 @@ export function createBackgroundQueueOrchestrator(
 			nextState = await engine.markTabNeedsUserCheck(
 				tabId,
 				message.hasLoginWall && !message.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",
+				"gate",
 			);
 		} else if (message.cancelled) {
-			nextState = await engine.markTabNeedsUserCheck(tabId, "Autofill cancelled");
+			nextState = await engine.markTabNeedsUserCheck(tabId, "Autofill cancelled", "other");
 		} else {
-			const reviewReason = collectNeedsUserCheckReason(message);
-			if (reviewReason) {
-				nextState = await engine.markTabNeedsUserCheck(tabId, reviewReason);
+			const reviewCheck = collectNeedsUserCheckReason(message);
+			if (reviewCheck) {
+				nextState = await engine.markTabNeedsUserCheck(tabId, reviewCheck.reason, reviewCheck.kind);
 			} else {
 				nextState = await engine.markTabFilled(tabId);
 			}
@@ -669,6 +757,7 @@ export function createBackgroundQueueOrchestrator(
 				const nextState = await engine.markTabNeedsUserCheck(
 					tabId,
 					summary.hasLoginWall && !summary.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",
+					"gate",
 				);
 				await syncTimeoutAlarmForState(nextState);
 				return;
@@ -678,6 +767,7 @@ export function createBackgroundQueueOrchestrator(
 				const nextState = await engine.markTabNeedsUserCheck(
 					tabId,
 					"No fillable form fields detected",
+					"other",
 				);
 				await syncTimeoutAlarmForState(nextState);
 				return;
@@ -708,13 +798,14 @@ export function createBackgroundQueueOrchestrator(
 				}
 				const responseError = extractResponseError(response);
 				if (responseError) {
-					const nextState = await engine.markTabNeedsUserCheck(tabId, responseError);
+					const nextState = await engine.markTabNeedsUserCheck(tabId, responseError, "other");
 					await syncTimeoutAlarmForState(nextState);
 				}
 			} catch {
 				const nextState = await engine.markTabNeedsUserCheck(
 					tabId,
 					"Could not start autofill on this tab. Open the tab to review or retry.",
+					"other",
 				);
 				await syncTimeoutAlarmForState(nextState);
 			}
@@ -738,6 +829,7 @@ export function createBackgroundQueueOrchestrator(
 		const nextState = await engine.markTabNeedsUserCheck(
 			tabId,
 			"Tab closed before autofill completed",
+			"other",
 		);
 		await syncTimeoutAlarmForState(nextState);
 	}
@@ -757,7 +849,7 @@ export function createBackgroundQueueOrchestrator(
 			inFlight.status === "opening"
 				? "Timed out waiting for job page to load"
 				: "Timed out waiting for autofill to complete";
-		const nextState = await engine.markTabNeedsUserCheck(inFlight.id, reason);
+		const nextState = await engine.markTabNeedsUserCheck(inFlight.id, reason, "other");
 		await syncTimeoutAlarmForState(nextState);
 	}
 

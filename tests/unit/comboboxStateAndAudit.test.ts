@@ -464,7 +464,7 @@ describe("Workday skills partial fill, pre-existing pill auditing, and combobox 
 		const dictionary: DictionaryEntry[] = [
 			{
 				id: "dict-referral",
-				normalizedLabel: "where did you learn about this engineering opportunity",
+				normalizedLabel: "where did you learn about this opportunity",
 				keywords: ["learn", "role", "opportunity"],
 				answerValue: "LinkedIn",
 				fieldType: "combobox",
@@ -1199,6 +1199,185 @@ describe("combobox framework sync, async loading, portal search, button keyboard
 		const inputRes = await fillCombobox(input, "Canada", { timeoutMs: 250 });
 		expect(inputRes.status).toBe("filled");
 		expect(inputRes.matchedText).toBe("Canada");
+		await win.close();
+	});
+
+	test("waits for initial unfiltered options to be replaced asynchronously after 100ms", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="async-unfiltered-combo" role="combobox" aria-controls="async-unfiltered-lb" />
+					<div id="async-unfiltered-lb" role="listbox" style="display: none;"></div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("async-unfiltered-combo") as HTMLInputElement;
+		const lb = doc.getElementById("async-unfiltered-lb") as HTMLElement;
+
+		const renderOptions = (labels: string[]) => {
+			lb.innerHTML = labels.map((label) => `<div role="option">${label}</div>`).join("");
+			for (const opt of Array.from(lb.querySelectorAll<HTMLElement>('[role="option"]'))) {
+				opt.addEventListener("click", () => {
+					input.value = opt.textContent?.trim() ?? "";
+					lb.style.display = "none";
+				});
+			}
+		};
+
+		input.addEventListener("click", () => {
+			lb.style.display = "block";
+			renderOptions(["California", "New York"]);
+		});
+		input.addEventListener("input", () => {
+			const q = input.value.trim().toLowerCase();
+			if (!q) return;
+			setTimeout(() => {
+				if (q.includes("mass")) {
+					renderOptions(["Massachusetts"]);
+				}
+			}, 100);
+		});
+
+		const res = await fillCombobox(input, "Massachusetts", { timeoutMs: 300 });
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("Massachusetts");
+		expect(input.value).toBe("Massachusetts");
+		await win.close();
+	});
+
+	test("waits for 150ms debounced search without clearing input or resolving on unrelated DOM mutations", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="debounced-combo" role="combobox" aria-controls="debounced-lb" />
+					<div id="debounced-lb" role="listbox" style="display: none;"></div>
+				</div>
+				<div id="unrelated-status">idle</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("debounced-combo") as HTMLInputElement;
+		const lb = doc.getElementById("debounced-lb") as HTMLElement;
+		const unrelated = doc.getElementById("unrelated-status") as HTMLElement;
+
+		const renderOptions = (labels: string[]) => {
+			lb.innerHTML = labels.map((label) => `<div role="option">${label}</div>`).join("");
+			for (const opt of Array.from(lb.querySelectorAll<HTMLElement>('[role="option"]'))) {
+				opt.addEventListener("click", () => {
+					input.value = opt.textContent?.trim() ?? "";
+					lb.style.display = "none";
+				});
+			}
+		};
+
+		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+		let clearedDuringSearch = false;
+
+		input.addEventListener("click", () => {
+			lb.style.display = "block";
+			renderOptions(["California", "New York"]);
+		});
+		input.addEventListener("input", () => {
+			if (debounceTimer !== null) {
+				clearTimeout(debounceTimer);
+				debounceTimer = null;
+			}
+			const q = input.value.trim().toLowerCase();
+			if (!q) {
+				clearedDuringSearch = true;
+				renderOptions(["California", "New York"]);
+				return;
+			}
+			// Trigger an unrelated DOM mutation before the debounced search finishes
+			setTimeout(() => {
+				unrelated.textContent = "typing...";
+			}, 30);
+			debounceTimer = setTimeout(() => {
+				debounceTimer = null;
+				if (q.includes("mass")) {
+					renderOptions(["Massachusetts"]);
+				}
+			}, 150);
+		});
+
+		const res = await fillCombobox(input, "Massachusetts", { timeoutMs: 400 });
+		expect(clearedDuringSearch).toBe(false);
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("Massachusetts");
+		expect(input.value).toBe("Massachusetts");
+		await win.close();
+	});
+
+	test("resolves immediately when static unfiltered options already contain an acceptable match", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="static-unfiltered-combo" role="combobox" aria-controls="static-unfiltered-lb" />
+					<div id="static-unfiltered-lb" role="listbox" style="display: none;">
+						<div role="option" id="static-opt-ca">California</div>
+						<div role="option" id="static-opt-ma">Massachusetts</div>
+						<div role="option" id="static-opt-ny">New York</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("static-unfiltered-combo") as HTMLInputElement;
+		const lb = doc.getElementById("static-unfiltered-lb") as HTMLElement;
+		const maOpt = doc.getElementById("static-opt-ma") as HTMLElement;
+
+		input.addEventListener("click", () => {
+			lb.style.display = "block";
+		});
+		maOpt.addEventListener("click", () => {
+			input.value = "Massachusetts";
+			lb.style.display = "none";
+		});
+
+		const start = Date.now();
+		const res = await fillCombobox(input, "Massachusetts", { timeoutMs: 500 });
+		const elapsed = Date.now() - start;
+
+		expect(res.status).toBe("filled");
+		expect(res.matchedText).toBe("Massachusetts");
+		expect(input.value).toBe("Massachusetts");
+		expect(elapsed).toBeLessThan(150);
+		await win.close();
+	});
+
+	test("skips redundant unfiltered clear retry when options never change and never match", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="select__container">
+					<input id="stale-nomatch-combo" role="combobox" aria-controls="stale-nomatch-lb" />
+					<div id="stale-nomatch-lb" role="listbox" style="display: none;">
+						<div role="option">California</div>
+						<div role="option">New York</div>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("stale-nomatch-combo") as HTMLInputElement;
+		const lb = doc.getElementById("stale-nomatch-lb") as HTMLElement;
+
+		const inputValues: string[] = [];
+		input.addEventListener("click", () => {
+			lb.style.display = "block";
+		});
+		input.addEventListener("input", () => {
+			inputValues.push(input.value);
+		});
+
+		const res = await fillCombobox(input, "Texas", { timeoutMs: 200 });
+		expect(res.status).toBe("needs_manual");
+		// Only typed query and cleanup restore; no redundant unfiltered clear retry
+		expect(inputValues).toEqual(["Texas", ""]);
 		await win.close();
 	});
 });

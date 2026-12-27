@@ -15,6 +15,7 @@ import {
 	type AutofillCategoryKey,
 	DEFAULT_AUTOFILL_CATEGORIES,
 	type ExtensionSettings,
+	type OverlayCorner,
 	type ThemeMode,
 } from "../../../core/schema";
 import { type QuarantineSnapshot, blobVault, localStore } from "../../../core/storage";
@@ -35,6 +36,13 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
 	{ value: "system", label: "System Default" },
 	{ value: "light", label: "Light Mode" },
 	{ value: "dark", label: "Dark Mode" },
+];
+
+const OVERLAY_CORNER_OPTIONS: Array<{ value: OverlayCorner; label: string }> = [
+	{ value: "bottom-right", label: "Bottom right" },
+	{ value: "bottom-left", label: "Bottom left" },
+	{ value: "top-left", label: "Top left" },
+	{ value: "top-right", label: "Top right" },
 ];
 
 const AUTOFILL_CATEGORY_ITEMS: ReadonlyArray<{
@@ -266,6 +274,17 @@ export function SettingsView({
 							void updateSettings((prev) => ({ ...prev, showOverlay: checked }))
 						}
 					/>
+					<div className="max-w-xs">
+						<Select
+							label="Floating assistant corner"
+							value={settings.overlayCorner ?? "bottom-right"}
+							options={OVERLAY_CORNER_OPTIONS}
+							onChange={(e) => {
+								const overlayCorner = e.target.value as OverlayCorner;
+								void updateSettings((prev) => ({ ...prev, overlayCorner }));
+							}}
+						/>
+					</div>
 					<Switch
 						variant="card"
 						label="Auto-save custom answers on submit"

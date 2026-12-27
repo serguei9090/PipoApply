@@ -28,6 +28,7 @@ import {
 	readRadioGroupValue,
 	resolveProfileValue,
 	smartrecruitersAdapter,
+	upsertDictionaryEntry,
 	watchForConfirmation,
 } from "../../src/core/engine";
 import {
@@ -2002,6 +2003,230 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 		const pythonMatch = matchDictionaryEntry(pythonField, entries);
 		expect(pythonMatch?.tier).toBe("exact");
 		expect(pythonMatch?.entry.answerValue).toBe("6");
+	});
+
+	test("symmetrically rejects Tier 3 specific-to-generic and generic-to-specific entity mismatches", () => {
+		const specificEntries: DictionaryEntry[] = [
+			{
+				id: "spec-acme",
+				normalizedLabel: "have you ever worked at acme corp",
+				keywords: ["ever", "worked", "acme", "corp"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "spec-python",
+				normalizedLabel: "years of python experience",
+				keywords: ["years", "python", "experience"],
+				answerValue: "6",
+				fieldType: "number",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+			{
+				id: "spec-us-long",
+				normalizedLabel: "are you authorized to work in the united states",
+				keywords: ["authorized", "work", "united", "states"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 3,
+			},
+			{
+				id: "spec-us-short",
+				normalizedLabel: "are you authorized to work in the us",
+				keywords: ["authorized", "work", "us"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 3,
+			},
+			{
+				id: "spec-austin",
+				normalizedLabel: "are you willing to relocate to austin",
+				keywords: ["willing", "relocate", "austin"],
+				answerValue: "No",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		// Specific entry -> generic field must be rejected
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Have you ever worked here?",
+					normalizedLabel: "have you ever worked here",
+					kind: "select",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Years of experience",
+					normalizedLabel: "years of experience",
+					kind: "number",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Total years of experience",
+					normalizedLabel: "total years of experience",
+					kind: "number",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you authorized to work here?",
+					normalizedLabel: "are you authorized to work here",
+					kind: "select",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you willing to relocate?",
+					normalizedLabel: "are you willing to relocate",
+					kind: "select",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+
+		const genericEntries: DictionaryEntry[] = [
+			{
+				id: "gen-worked-here",
+				normalizedLabel: "have you ever worked here",
+				keywords: ["ever", "worked", "here"],
+				answerValue: "No",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "gen-exp",
+				normalizedLabel: "years of experience",
+				keywords: ["years", "experience"],
+				answerValue: "10",
+				fieldType: "number",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "gen-total-exp",
+				normalizedLabel: "total years of experience",
+				keywords: ["total", "years", "experience"],
+				answerValue: "10",
+				fieldType: "number",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "gen-auth-here",
+				normalizedLabel: "are you authorized to work here",
+				keywords: ["authorized", "work", "here"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "gen-relocate",
+				normalizedLabel: "are you willing to relocate",
+				keywords: ["willing", "relocate"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		// Generic entry -> specific field must also be rejected (including entries with "here")
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Have you ever worked at Acme Corp?",
+					normalizedLabel: "have you ever worked at acme corp",
+					kind: "select",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Years of Python experience",
+					normalizedLabel: "years of python experience",
+					kind: "number",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you authorized to work in the United States?",
+					normalizedLabel: "are you authorized to work in the united states",
+					kind: "select",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you authorized to work in the US?",
+					normalizedLabel: "are you authorized to work in the us",
+					kind: "select",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you willing to relocate to Austin?",
+					normalizedLabel: "are you willing to relocate to austin",
+					kind: "select",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+
+		// Contextual first-person pronoun "us" stays non-distinguishing while country "in the us" stays distinguishing
+		const hearAboutUsMatch = matchDictionaryEntry(
+			makeDetectedField({
+				label: "Where did you hear about this role?",
+				normalizedLabel: "where did you hear about this role",
+				kind: "select",
+			}),
+			[
+				{
+					id: "pronoun-us",
+					normalizedLabel: "how did you hear about us",
+					keywords: ["hear", "referral", "source"],
+					answerValue: "LinkedIn",
+					fieldType: "select",
+					createdAt: "2026-12-15T00:00:00Z",
+					usageCount: 2,
+				},
+			],
+		);
+		expect(hearAboutUsMatch?.tier).toBe("keyword");
+		expect(hearAboutUsMatch?.entry.id).toBe("pronoun-us");
 	});
 
 	test("matches saved boolean select/combobox/radio entries onto Ashby checkbox fields and vice versa", () => {
@@ -4458,5 +4683,517 @@ describe("Checkbox legend context, required isolation, disabled guards, consent 
 		expect(result.completionStatus).toBe("complete");
 
 		await win.close();
+	});
+});
+
+describe("dictionaryMatcher exact fieldType and recency preference across Tiers 1-3", () => {
+	function makeField(
+		overrides: Partial<Parameters<typeof matchDictionaryEntry>[0]>,
+	): Parameters<typeof matchDictionaryEntry>[0] {
+		return {
+			fieldId: "f-pref",
+			frameId: 0,
+			name: "q",
+			id: "q",
+			automationId: "",
+			label: "",
+			normalizedLabel: "",
+			placeholder: "",
+			ariaLabel: "",
+			kind: "text",
+			required: false,
+			maxLength: null,
+			options: [],
+			currentValue: "",
+			selector: "#q",
+			isEeo: false,
+			isOpenEnded: false,
+			filled: false,
+			fillSource: "none",
+			...overrides,
+		};
+	}
+
+	test("Tier 1 prefers exact fieldType over earlier cross-type entries across combobox/select/radio, text/textarea, and boolean select/checkbox pairs", () => {
+		const choiceEntries: DictionaryEntry[] = [
+			{
+				id: "choice-combobox",
+				normalizedLabel: "work arrangement",
+				keywords: ["work", "arrangement"],
+				answerValue: "Hybrid",
+				fieldType: "combobox",
+				createdAt: "2026-12-10T00:00:00Z",
+				updatedAt: "2026-12-20T00:00:00Z",
+				usageCount: 3,
+			},
+			{
+				id: "choice-select",
+				normalizedLabel: "work arrangement",
+				keywords: ["work", "arrangement"],
+				answerValue: "Remote",
+				fieldType: "select",
+				createdAt: "2026-12-01T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "choice-radio",
+				normalizedLabel: "work arrangement",
+				keywords: ["work", "arrangement"],
+				answerValue: "On-site",
+				fieldType: "radio",
+				createdAt: "2026-12-02T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const choiceIndex = createDictionaryIndex(choiceEntries);
+		const selectField = makeField({
+			label: "Work Arrangement",
+			normalizedLabel: "work arrangement",
+			kind: "select",
+		});
+		const comboboxField = makeField({
+			label: "Work Arrangement",
+			normalizedLabel: "work arrangement",
+			kind: "combobox",
+		});
+		const radioField = makeField({
+			label: "Work Arrangement",
+			normalizedLabel: "work arrangement",
+			kind: "radio",
+		});
+
+		expect(matchDictionaryEntryWithIndex(selectField, choiceIndex)?.entry.id).toBe("choice-select");
+		expect(matchDictionaryEntry(selectField, choiceEntries)?.entry.id).toBe("choice-select");
+		expect(matchDictionaryEntryWithIndex(comboboxField, choiceIndex)?.entry.id).toBe(
+			"choice-combobox",
+		);
+		expect(matchDictionaryEntryWithIndex(radioField, choiceIndex)?.entry.id).toBe("choice-radio");
+
+		// When no exact radio entry exists, cross-type fallback breaks ties by recency
+		const noRadioEntries = choiceEntries.slice(0, 2);
+		expect(matchDictionaryEntry(radioField, noRadioEntries)?.entry.id).toBe("choice-combobox");
+
+		// text <-> textarea pair: exact type wins regardless of array order or newer cross-type entry
+		const textEntries: DictionaryEntry[] = [
+			{
+				id: "bio-text",
+				normalizedLabel: "professional summary",
+				keywords: ["professional", "summary"],
+				answerValue: "Short summary",
+				fieldType: "text",
+				createdAt: "2026-12-20T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "bio-textarea",
+				normalizedLabel: "professional summary",
+				keywords: ["professional", "summary"],
+				answerValue: "Long multi-paragraph summary",
+				fieldType: "textarea",
+				createdAt: "2026-12-01T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		const textIndex = createDictionaryIndex(textEntries);
+		expect(
+			matchDictionaryEntryWithIndex(
+				makeField({
+					label: "Professional Summary",
+					normalizedLabel: "professional summary",
+					kind: "textarea",
+				}),
+				textIndex,
+			)?.entry.id,
+		).toBe("bio-textarea");
+		expect(
+			matchDictionaryEntryWithIndex(
+				makeField({
+					label: "Professional Summary",
+					normalizedLabel: "professional summary",
+					kind: "text",
+				}),
+				textIndex,
+			)?.entry.id,
+		).toBe("bio-text");
+
+		// boolean select <-> checkbox pair
+		const boolEntries: DictionaryEntry[] = [
+			{
+				id: "auth-select",
+				normalizedLabel: "willing to relocate",
+				keywords: ["willing", "relocate"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-20T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "auth-checkbox",
+				normalizedLabel: "willing to relocate",
+				keywords: ["willing", "relocate"],
+				answerValue: "false",
+				fieldType: "checkbox",
+				createdAt: "2026-12-01T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		const boolIndex = createDictionaryIndex(boolEntries);
+		expect(
+			matchDictionaryEntryWithIndex(
+				makeField({
+					label: "Willing to relocate",
+					normalizedLabel: "willing to relocate",
+					kind: "checkbox",
+				}),
+				boolIndex,
+			)?.entry.id,
+		).toBe("auth-checkbox");
+		expect(
+			matchDictionaryEntryWithIndex(
+				makeField({
+					label: "Willing to relocate",
+					normalizedLabel: "willing to relocate",
+					kind: "select",
+				}),
+				boolIndex,
+			)?.entry.id,
+		).toBe("auth-select");
+	});
+
+	test("upsertDictionaryEntry in-place updates are never shadowed by earlier cross-type entries in matcher or fillForm", async () => {
+		let entries: DictionaryEntry[] = [];
+		entries = upsertDictionaryEntry(
+			entries,
+			{ label: "Preferred Office", answerValue: "New York", fieldType: "select" },
+			{ now: "2026-12-10T00:00:00Z" },
+		).entries;
+		entries = upsertDictionaryEntry(
+			entries,
+			{ label: "Preferred Office", answerValue: "San Francisco", fieldType: "combobox" },
+			{ now: "2026-12-11T00:00:00Z" },
+		).entries;
+		entries = upsertDictionaryEntry(
+			entries,
+			{ label: "Preferred Office", answerValue: "Austin", fieldType: "select" },
+			{ now: "2026-12-12T00:00:00Z" },
+		).entries;
+
+		// Confirm combobox entry remained at index 0 while select entry updated in place at index 1
+		expect(entries[0]?.fieldType).toBe("combobox");
+		expect(entries[1]?.fieldType).toBe("select");
+		expect(entries[1]?.answerValue).toBe("Austin");
+
+		const selectField = makeField({
+			label: "Preferred Office",
+			normalizedLabel: "preferred office",
+			kind: "select",
+		});
+		const match = matchDictionaryEntry(selectField, entries);
+		expect(match?.tier).toBe("exact");
+		expect(match?.entry.fieldType).toBe("select");
+		expect(match?.entry.answerValue).toBe("Austin");
+
+		const url = "https://boards.greenhouse.io/acme/jobs/12345";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label for="office">Preferred Office</label>
+					<select id="office" name="office">
+						<option value="">Select...</option>
+						<option value="sf">San Francisco</option>
+						<option value="aus">Austin</option>
+						<option value="ny">New York</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const result = await fillForm(doc, url, {
+			profile: CandidateProfileSchema.parse({}),
+			dictionary: entries,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+		});
+
+		const selectEl = doc.getElementById("office") as HTMLSelectElement;
+		expect(selectEl.value).toBe("aus");
+		const outcome = result.outcomes.find((o) => o.selector === "#office");
+		expect(outcome?.status).toBe("filled");
+		expect(outcome?.source).toBe("dictionary");
+		expect(outcome?.needsReview).toBe(false);
+
+		await win.close();
+	});
+
+	test("Tier 2 canonical alias matching prefers exact fieldType, then recency (including url/email/tel cross-type kinds), then array order", () => {
+		// Exact fieldType beats earlier cross-type alias match on remotePreference
+		const remoteEntries: DictionaryEntry[] = [
+			{
+				id: "remote-combobox",
+				normalizedLabel: "work mode",
+				keywords: ["work", "mode"],
+				answerValue: "Hybrid",
+				fieldType: "combobox",
+				createdAt: "2026-12-20T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "remote-select",
+				normalizedLabel: "remote preference",
+				keywords: ["remote", "preference"],
+				answerValue: "Remote",
+				fieldType: "select",
+				createdAt: "2026-12-01T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		const remoteField = makeField({
+			id: "remote_pref",
+			name: "remote_pref",
+			label: "Work Preference",
+			normalizedLabel: "work preference",
+			kind: "select",
+		});
+		const remoteMatch = matchDictionaryEntry(remoteField, remoteEntries, ashbyAdapter);
+		expect(remoteMatch?.tier).toBe("alias");
+		expect(remoteMatch?.entry.id).toBe("remote-select");
+
+		// Cross-type-only field kind (url) breaks ties by recency (updatedAt ?? createdAt), then array order
+		const urlEntries: DictionaryEntry[] = [
+			{
+				id: "linkedin-older",
+				normalizedLabel: "linkedin profile",
+				keywords: ["linkedin"],
+				answerValue: "https://linkedin.com/in/older",
+				fieldType: "text",
+				createdAt: "2026-12-01T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "linkedin-newer",
+				normalizedLabel: "linkedin",
+				keywords: ["linkedin"],
+				answerValue: "https://linkedin.com/in/newer",
+				fieldType: "text",
+				createdAt: "2026-12-01T00:00:00Z",
+				updatedAt: "2026-12-18T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		const linkedinField = makeField({
+			id: "linkedin_url",
+			name: "linkedin_url",
+			label: "LinkedIn Profile URL",
+			normalizedLabel: "linkedin profile url",
+			kind: "url",
+		});
+		const urlMatch = matchDictionaryEntry(linkedinField, urlEntries, greenhouseAdapter);
+		expect(urlMatch?.tier).toBe("alias");
+		expect(urlMatch?.entry.id).toBe("linkedin-newer");
+	});
+
+	test("Tier 3 keyword matching breaks equal-score ties by exact fieldType, then recency, then array order, while preserving higher scores", () => {
+		const field = makeField({
+			label: "Preferred regional office",
+			normalizedLabel: "preferred regional office",
+			kind: "select",
+		});
+
+		// Equal score: combobox at index 0 (newer) vs select at index 1 (older) -> exact select wins
+		const exactTieEntries: DictionaryEntry[] = [
+			{
+				id: "kw-combobox",
+				normalizedLabel: "preferred regional office location",
+				keywords: ["preferred", "regional", "office"],
+				answerValue: "Seattle",
+				fieldType: "combobox",
+				createdAt: "2026-12-20T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "kw-select",
+				normalizedLabel: "preferred regional office city",
+				keywords: ["preferred", "regional", "office"],
+				answerValue: "Austin",
+				fieldType: "select",
+				createdAt: "2026-12-01T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		const exactTieMatch = matchDictionaryEntry(field, exactTieEntries);
+		expect(exactTieMatch?.tier).toBe("keyword");
+		expect(exactTieMatch?.entry.id).toBe("kw-select");
+
+		// Equal score + both exact type -> newer updatedAt wins over earlier index
+		const recencyTieEntries: DictionaryEntry[] = [
+			{
+				id: "kw-select-older",
+				normalizedLabel: "preferred regional office location",
+				keywords: ["preferred", "regional", "office"],
+				answerValue: "Seattle",
+				fieldType: "select",
+				createdAt: "2026-12-01T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "kw-select-newer",
+				normalizedLabel: "preferred regional office city",
+				keywords: ["preferred", "regional", "office"],
+				answerValue: "Denver",
+				fieldType: "select",
+				createdAt: "2026-12-01T00:00:00Z",
+				updatedAt: "2026-12-19T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		const recencyTieMatch = matchDictionaryEntry(field, recencyTieEntries);
+		expect(recencyTieMatch?.tier).toBe("keyword");
+		expect(recencyTieMatch?.entry.id).toBe("kw-select-newer");
+
+		// Strictly higher score still wins over lower-scoring exact-type entry
+		const scoreBeatsTypeEntries: DictionaryEntry[] = [
+			{
+				id: "kw-select-lower-score",
+				normalizedLabel: "preferred regional office campus building",
+				keywords: ["preferred", "regional", "office", "campus", "building"],
+				answerValue: "Austin",
+				fieldType: "select",
+				createdAt: "2026-12-20T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "kw-combobox-higher-score",
+				normalizedLabel: "preferred regional office",
+				keywords: ["preferred", "regional", "office", "hub"],
+				answerValue: "Seattle",
+				fieldType: "combobox",
+				createdAt: "2026-12-01T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		const nonExactLabelField = makeField({
+			label: "Preferred regional office hub",
+			normalizedLabel: "preferred regional office hub",
+			kind: "select",
+		});
+		const higherScoreMatch = matchDictionaryEntry(nonExactLabelField, scoreBeatsTypeEntries);
+		expect(higherScoreMatch?.tier).toBe("keyword");
+		expect(higherScoreMatch?.entry.id).toBe("kw-combobox-higher-score");
+
+		// Boolean select vs checkbox in Tier 3 equal-score tie
+		const boolTier3Entries: DictionaryEntry[] = [
+			{
+				id: "kw-bool-select",
+				normalizedLabel: "require future visa sponsorship",
+				keywords: ["require", "future", "visa", "sponsorship"],
+				answerValue: "No",
+				fieldType: "select",
+				createdAt: "2026-12-20T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "kw-bool-checkbox",
+				normalizedLabel: "require future visa sponsorship",
+				keywords: ["require", "future", "visa", "sponsorship"],
+				answerValue: "false",
+				fieldType: "checkbox",
+				createdAt: "2026-12-01T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		const checkboxTier3Field = makeField({
+			label: "Will you require visa sponsorship?",
+			normalizedLabel: "will you require visa sponsorship",
+			kind: "checkbox",
+		});
+		const boolTier3Match = matchDictionaryEntry(checkboxTier3Field, boolTier3Entries);
+		expect(boolTier3Match?.tier).toBe("keyword");
+		expect(boolTier3Match?.entry.id).toBe("kw-bool-checkbox");
+	});
+
+	test("treats missing or invalid timestamps as -Infinity so valid timestamps win and equal/invalid timestamps preserve array order", () => {
+		const emailField = makeField({
+			label: "Work Contact",
+			normalizedLabel: "work contact",
+			kind: "email",
+		});
+
+		// Invalid timestamps at index 0 lose to valid timestamp at index 1
+		const invalidVsValid: DictionaryEntry[] = [
+			{
+				id: "invalid-ts",
+				normalizedLabel: "work contact",
+				keywords: ["work", "contact"],
+				answerValue: "old@example.com",
+				fieldType: "text",
+				createdAt: "not-a-date",
+				updatedAt: "also-invalid",
+				usageCount: 1,
+			},
+			{
+				id: "valid-ts",
+				normalizedLabel: "work contact",
+				keywords: ["work", "contact"],
+				answerValue: "valid@example.com",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		expect(matchDictionaryEntry(emailField, invalidVsValid)?.entry.id).toBe("valid-ts");
+
+		// Invalid updatedAt falls back to valid createdAt
+		const fallbackToCreatedAt: DictionaryEntry[] = [
+			{
+				id: "older-valid",
+				normalizedLabel: "work contact",
+				keywords: ["work", "contact"],
+				answerValue: "older@example.com",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "newer-created-invalid-updated",
+				normalizedLabel: "work contact",
+				keywords: ["work", "contact"],
+				answerValue: "newer@example.com",
+				fieldType: "text",
+				createdAt: "2026-06-01T00:00:00Z",
+				updatedAt: "invalid-date",
+				usageCount: 1,
+			},
+		];
+		expect(matchDictionaryEntry(emailField, fallbackToCreatedAt)?.entry.id).toBe(
+			"newer-created-invalid-updated",
+		);
+
+		// Two invalid timestamps keep deterministic array order (index 0 wins)
+		const bothInvalid: DictionaryEntry[] = [
+			{
+				id: "invalid-first",
+				normalizedLabel: "work contact",
+				keywords: ["work", "contact"],
+				answerValue: "first@example.com",
+				fieldType: "text",
+				createdAt: "",
+				usageCount: 1,
+			},
+			{
+				id: "invalid-second",
+				normalizedLabel: "work contact",
+				keywords: ["work", "contact"],
+				answerValue: "second@example.com",
+				fieldType: "text",
+				createdAt: "not-a-date",
+				usageCount: 1,
+			},
+		];
+		expect(matchDictionaryEntry(emailField, bothInvalid)?.entry.id).toBe("invalid-first");
 	});
 });

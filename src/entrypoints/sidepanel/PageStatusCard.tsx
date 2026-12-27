@@ -302,7 +302,7 @@ export function PageStatusCard({
 							disabled={isRequestingPermission || !canAllowSite}
 							leftIcon={<Globe className="h-3.5 w-3.5" />}
 							onClick={onAllowSite}
-							className="!border-brand !text-brand hover:!bg-brand-soft"
+							className="border-brand! text-brand! hover:bg-brand-soft!"
 						>
 							{isRequestingPermission ? "Requesting Access..." : "Allow This Site & Scan"}
 						</Button>

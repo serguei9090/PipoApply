@@ -1,9 +1,6 @@
 export interface PauseableTimerOptions {
 	durationMs: number;
 	onTimeout: () => void;
-	now?: () => number;
-	setTimeoutFn?: (callback: () => void, delayMs: number) => number;
-	clearTimeoutFn?: (id: number) => void;
 }
 
 export interface PauseableTimer {
@@ -11,19 +8,11 @@ export interface PauseableTimer {
 	pause: (reason?: string) => void;
 	resume: (reason?: string) => void;
 	cancel: () => void;
-	getRemainingMs: () => number;
-	isPaused: () => boolean;
-	isRunning: () => boolean;
 }
 
 export function createPauseableTimer(options: PauseableTimerOptions): PauseableTimer {
 	const initialDurationMs =
 		Number.isFinite(options.durationMs) && options.durationMs > 0 ? options.durationMs : 0;
-	const getNow = options.now ?? (() => Date.now());
-	const scheduleTimeout =
-		options.setTimeoutFn ??
-		((callback: () => void, delayMs: number) => window.setTimeout(callback, delayMs));
-	const clearScheduledTimeout = options.clearTimeoutFn ?? ((id: number) => window.clearTimeout(id));
 
 	let remainingMs = initialDurationMs;
 	let timerId: number | null = null;
@@ -42,8 +31,8 @@ export function createPauseableTimer(options: PauseableTimerOptions): PauseableT
 			options.onTimeout();
 			return;
 		}
-		startedAt = getNow();
-		timerId = scheduleTimeout(() => {
+		startedAt = Date.now();
+		timerId = window.setTimeout(() => {
 			timerId = null;
 			startedAt = null;
 			remainingMs = 0;
@@ -66,10 +55,10 @@ export function createPauseableTimer(options: PauseableTimerOptions): PauseableT
 			}
 			pauseReasons.add(reason);
 			if (timerId !== null) {
-				clearScheduledTimeout(timerId);
+				window.clearTimeout(timerId);
 				timerId = null;
 				if (startedAt !== null) {
-					const elapsed = Math.max(0, getNow() - startedAt);
+					const elapsed = Math.max(0, Date.now() - startedAt);
 					remainingMs = Math.max(0, remainingMs - elapsed);
 					startedAt = null;
 				}
@@ -87,26 +76,11 @@ export function createPauseableTimer(options: PauseableTimerOptions): PauseableT
 		cancel() {
 			cancelled = true;
 			if (timerId !== null) {
-				clearScheduledTimeout(timerId);
+				window.clearTimeout(timerId);
 				timerId = null;
 			}
 			startedAt = null;
 			pauseReasons.clear();
-		},
-		getRemainingMs() {
-			if (completed || cancelled) {
-				return 0;
-			}
-			if (timerId !== null && startedAt !== null) {
-				return Math.max(0, remainingMs - Math.max(0, getNow() - startedAt));
-			}
-			return remainingMs;
-		},
-		isPaused() {
-			return pauseReasons.size > 0;
-		},
-		isRunning() {
-			return timerId !== null;
 		},
 	};
 }

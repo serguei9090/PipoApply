@@ -104,8 +104,17 @@ export function mergePushedScanResult(params: {
 	senderTabId?: number;
 	senderFrameId?: number;
 	topFrameGate?: GateState | null;
+	allowChildPromotion?: boolean;
 }): FrameScanSummary | null {
-	const { currentScan, activeTabId, incoming, senderTabId, senderFrameId, topFrameGate } = params;
+	const {
+		currentScan,
+		activeTabId,
+		incoming,
+		senderTabId,
+		senderFrameId,
+		topFrameGate,
+		allowChildPromotion,
+	} = params;
 
 	if (typeof senderTabId === "number" && activeTabId !== null && senderTabId !== activeTabId) {
 		return null;
@@ -113,17 +122,17 @@ export function mergePushedScanResult(params: {
 
 	const resolvedFrameId = typeof senderFrameId === "number" ? senderFrameId : incoming.frameId;
 
-	const isPromotingChildOverEmptyTopFrame =
+	const isPromotingChildOverTopFrame =
 		currentScan !== null &&
 		currentScan.frameId === 0 &&
-		currentScan.fieldCount === 0 &&
 		resolvedFrameId !== 0 &&
-		incoming.fieldCount > 0;
+		incoming.fieldCount > 0 &&
+		(currentScan.fieldCount === 0 || Boolean(allowChildPromotion));
 
 	if (
 		currentScan !== null &&
 		currentScan.frameId !== resolvedFrameId &&
-		!isPromotingChildOverEmptyTopFrame
+		!isPromotingChildOverTopFrame
 	) {
 		return null;
 	}
@@ -145,7 +154,7 @@ export function mergePushedScanResult(params: {
 	const jobDescription = incoming.jobDescription || currentScan?.jobDescription || "";
 	const effectiveTopFrameGate =
 		topFrameGate ??
-		(isPromotingChildOverEmptyTopFrame && currentScan
+		(isPromotingChildOverTopFrame && currentScan
 			? {
 					hasCaptcha: Boolean(currentScan.hasCaptcha),
 					hasLoginWall: Boolean(currentScan.hasLoginWall),
@@ -393,6 +402,7 @@ export function SidePanelApp() {
 	const activeTabIdRef = useRef<number | null>(null);
 	const scanRef = useRef<FrameScanSummary | null>(null);
 	const topFrameGateRef = useRef<GateState | null>(null);
+	const fillingFrameIdRef = useRef<number | null>(null);
 	const activeCanonicalUrlRef = useRef<string>("");
 	const scanRequestIdRef = useRef(0);
 	const handledFillRunIdsRef = useRef<Set<string>>(new Set());
@@ -438,12 +448,33 @@ export function SidePanelApp() {
 			const senderTabId = sender?.tabId ?? message.tabId;
 			const resolvedFrameId =
 				typeof sender?.frameId === "number" ? sender.frameId : message.frameId;
-
-			if (
-				scanRef.current !== null &&
+			const previousScan = scanRef.current;
+			const isFrameMatch =
+				previousScan === null ||
+				typeof resolvedFrameId !== "number" ||
+				previousScan.frameId === resolvedFrameId;
+			const matchesFillingFrame =
 				typeof resolvedFrameId === "number" &&
-				scanRef.current.frameId !== resolvedFrameId
-			) {
+				fillingFrameIdRef.current !== null &&
+				fillingFrameIdRef.current === resolvedFrameId;
+			const hasOtherActiveChildFill =
+				fillingFrameIdRef.current !== null &&
+				fillingFrameIdRef.current !== 0 &&
+				fillingFrameIdRef.current !== resolvedFrameId;
+			const hasIncomingChildFields =
+				(message.summary?.fieldCount ?? 0) > 0 ||
+				message.totalCount > 0 ||
+				message.filledCount > 0 ||
+				message.missingFields.length > 0;
+			const isPromotableChildFrame =
+				previousScan !== null &&
+				previousScan.frameId === 0 &&
+				typeof resolvedFrameId === "number" &&
+				resolvedFrameId !== 0 &&
+				!hasOtherActiveChildFill &&
+				(matchesFillingFrame || hasIncomingChildFields);
+
+			if (!isFrameMatch && !isPromotableChildFrame && !matchesFillingFrame) {
 				return;
 			}
 
@@ -453,7 +484,12 @@ export function SidePanelApp() {
 				}
 				handledFillRunIdsRef.current.add(message.fillRunId);
 			}
+			fillingFrameIdRef.current = null;
 			setFilling(false);
+
+			const isCancelledOrErroredChildFill =
+				!isFrameMatch && (message.cancelled || Boolean(message.error));
+
 			if (typeof message.canUndo === "boolean") {
 				setCanUndo(message.canUndo);
 				if (!message.canUndo) {
@@ -463,39 +499,63 @@ export function SidePanelApp() {
 			if (typeof message.undoableFieldCount === "number") {
 				setUndoableFieldCount(message.undoableFieldCount);
 			}
-			if (message.summary) {
-				const merged = mergePushedScanResult({
-					currentScan: scanRef.current,
-					activeTabId: activeTabIdRef.current,
-					incoming: message.summary,
-					senderTabId,
-					senderFrameId: resolvedFrameId,
-					topFrameGate: topFrameGateRef.current,
-				});
-				if (merged) {
-					updateScan(merged);
-					const skippedByCategoryKeys = new Set<string>();
-					for (const outcome of message.outcomes ?? []) {
-						if (outcome.status === "skipped" && outcome.source === "none") {
-							skippedByCategoryKeys.add(outcome.fieldId);
-							if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
-						}
+			if (!isCancelledOrErroredChildFill) {
+				if (message.summary) {
+					if (
+						previousScan?.frameId === 0 &&
+						typeof resolvedFrameId === "number" &&
+						resolvedFrameId !== 0 &&
+						topFrameGateRef.current === null
+					) {
+						topFrameGateRef.current = {
+							hasCaptcha: Boolean(previousScan.hasCaptcha),
+							hasLoginWall: Boolean(previousScan.hasLoginWall),
+							gateSeverity: resolveEffectiveGateSeverity(previousScan),
+							gateReasons: [...(previousScan.gateReasons ?? [])],
+						};
 					}
+					const merged = mergePushedScanResult({
+						currentScan: previousScan,
+						activeTabId: activeTabIdRef.current,
+						incoming: message.summary,
+						senderTabId,
+						senderFrameId: resolvedFrameId,
+						topFrameGate: topFrameGateRef.current,
+						allowChildPromotion: isPromotableChildFrame,
+					});
+					if (merged) {
+						if (merged.frameId === 0) {
+							topFrameGateRef.current = {
+								hasCaptcha: Boolean(merged.hasCaptcha),
+								hasLoginWall: Boolean(merged.hasLoginWall),
+								gateSeverity: resolveEffectiveGateSeverity(merged),
+								gateReasons: [...(merged.gateReasons ?? [])],
+							};
+						}
+						updateScan(merged);
+						const skippedByCategoryKeys = new Set<string>();
+						for (const outcome of message.outcomes ?? []) {
+							if (outcome.status === "skipped" && outcome.source === "none") {
+								skippedByCategoryKeys.add(outcome.fieldId);
+								if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
+							}
+						}
+						setMissingFields(
+							merged.fields.filter(
+								(field) =>
+									isMissingRequiredField(field) &&
+									!skippedByCategoryKeys.has(field.fieldId) &&
+									(!field.selector || !skippedByCategoryKeys.has(field.selector)),
+							),
+						);
+					}
+				} else {
 					setMissingFields(
-						merged.fields.filter(
-							(field) =>
-								isMissingRequiredField(field) &&
-								!skippedByCategoryKeys.has(field.fieldId) &&
-								(!field.selector || !skippedByCategoryKeys.has(field.selector)),
+						message.missingFields.map((field) =>
+							typeof resolvedFrameId === "number" ? { ...field, frameId: resolvedFrameId } : field,
 						),
 					);
 				}
-			} else {
-				setMissingFields(
-					message.missingFields.map((field) =>
-						typeof resolvedFrameId === "number" ? { ...field, frameId: resolvedFrameId } : field,
-					),
-				);
 			}
 			const nextToast = buildFillCompleteToast(message, {
 				activeCategoryCount: activeCategoryCountRef.current,
@@ -532,6 +592,7 @@ export function SidePanelApp() {
 				setLastEditedFieldId(null);
 				setLastEditedTick(0);
 				setProgress({ completed: 0, total: 0, label: "" });
+				fillingFrameIdRef.current = null;
 				setFilling(false);
 				setCanUndo(false);
 				setUndoableFieldCount(0);
@@ -750,6 +811,21 @@ export function SidePanelApp() {
 					updateScan(synced.nextScan);
 				}
 			} else if (message.type === "FILL_PROGRESS") {
+				const resolvedFrameId =
+					typeof sender?.frameId === "number" ? sender.frameId : message.frameId;
+				const currentScan = scanRef.current;
+				const isAcceptedProgressFrame =
+					typeof resolvedFrameId !== "number" ||
+					currentScan === null ||
+					currentScan.frameId === resolvedFrameId ||
+					fillingFrameIdRef.current === resolvedFrameId ||
+					(currentScan.frameId === 0 &&
+						resolvedFrameId !== 0 &&
+						(fillingFrameIdRef.current === null || fillingFrameIdRef.current === 0));
+				if (!isAcceptedProgressFrame) return;
+				if (typeof resolvedFrameId === "number") {
+					fillingFrameIdRef.current = resolvedFrameId;
+				}
 				setFilling(true);
 				setProgress({
 					completed: message.completed,
@@ -1155,6 +1231,7 @@ export function SidePanelApp() {
 			return;
 		}
 		const targetTabId = tabId;
+		fillingFrameIdRef.current = scan?.frameId ?? null;
 		setFilling(true);
 		setProgress({ completed: 0, total: scan?.fieldCount ?? 0, label: "Starting..." });
 		try {
@@ -1177,6 +1254,7 @@ export function SidePanelApp() {
 					frameId: scanRef.current?.frameId ?? response.frameId,
 				});
 			} else if (!response) {
+				fillingFrameIdRef.current = null;
 				setFilling(false);
 				setToast({
 					message: "No fillable form responded on this tab. Click Refresh and try again.",
@@ -1190,6 +1268,7 @@ export function SidePanelApp() {
 					response.error.trim()
 						? response.error.trim()
 						: "Failed to start autofill.";
+				fillingFrameIdRef.current = null;
 				setFilling(false);
 				setToast({
 					message: errorMessage,
@@ -1198,6 +1277,7 @@ export function SidePanelApp() {
 			}
 		} catch (err) {
 			if (activeTabIdRef.current !== targetTabId) return;
+			fillingFrameIdRef.current = null;
 			setFilling(false);
 			setToast({
 				message: err instanceof Error ? err.message : "Failed to start autofill.",
@@ -1213,12 +1293,13 @@ export function SidePanelApp() {
 			await chrome.runtime.sendMessage({
 				type: "CANCEL_FILL",
 				tabId: targetTabId,
-				frameId: scan?.frameId,
+				frameId: fillingFrameIdRef.current ?? scan?.frameId,
 			});
 		} catch {
 			// Ensure the UI recovers even if the messaging channel rejects.
 		} finally {
 			if (activeTabIdRef.current === targetTabId) {
+				fillingFrameIdRef.current = null;
 				setFilling(false);
 			}
 		}
@@ -1897,7 +1978,7 @@ export function SidePanelApp() {
 						aria-label="Report broken form"
 						title="Report broken form"
 						onClick={() => void handleReportIssue()}
-						className="!h-7 !px-1"
+						className="h-7! px-1!"
 					>
 						<Flag className="h-3.5 w-3.5" />
 					</Button>
@@ -1907,7 +1988,7 @@ export function SidePanelApp() {
 						aria-label={`Theme: ${settings?.theme ?? "system"}`}
 						title={`Theme: ${settings?.theme ?? "system"}`}
 						onClick={handleToggleTheme}
-						className="!h-7 !px-1"
+						className="h-7! px-1!"
 					>
 						<ThemeIcon className="h-3.5 w-3.5" />
 					</Button>
@@ -1917,7 +1998,7 @@ export function SidePanelApp() {
 						aria-label="Open Dashboard"
 						rightIcon={<ExternalLink className="h-3 w-3" />}
 						onClick={() => handleOpenDashboard()}
-						className="!h-7 !px-1.5 whitespace-nowrap"
+						className="h-7! px-1.5! whitespace-nowrap"
 					>
 						Dashboard
 					</Button>
@@ -2174,7 +2255,7 @@ export function SidePanelApp() {
 																	!isPageReady || !tabId || isBlockedByGate || swappingResume
 																}
 																onClick={() => void handleSwapResumeOnPage()}
-																className="ml-auto !px-2 !py-0.5 !text-[11px] shrink-0 text-brand"
+																className="ml-auto px-2! py-0.5! text-[11px]! shrink-0 text-brand"
 															>
 																{swappingResume ? "Swapping..." : "Swap on Page"}
 															</Button>

@@ -1,5 +1,11 @@
 import { detectAtsPlatformFromUrl, parseAtsUrl } from "../ats";
-import { type AtsPlatform, type QueueItem, type QueueState, QueueStateSchema } from "../schema";
+import {
+	type AtsPlatform,
+	type NeedsUserCheckKind,
+	type QueueItem,
+	type QueueState,
+	QueueStateSchema,
+} from "../schema";
 import { type LocalStore, localStore as defaultLocalStore } from "../storage/localStore";
 
 export const QUEUE_ALARM_NAME = "pipoapply-queue-next";
@@ -97,7 +103,11 @@ export interface TabQueueEngine {
 		matchJobKey?: string,
 	): Promise<QueueState>;
 	markTabFilling(tabIdOrItemId: number | string, metadata?: QueueTabMetadata): Promise<QueueState>;
-	markTabNeedsUserCheck(tabIdOrItemId: number | string, reason: string): Promise<QueueState>;
+	markTabNeedsUserCheck(
+		tabIdOrItemId: number | string,
+		reason: string,
+		kind?: NeedsUserCheckKind,
+	): Promise<QueueState>;
 	markTabFailed(tabIdOrItemId: number | string, reason: string): Promise<QueueState>;
 	markTabFilled(tabIdOrItemId: number | string): Promise<QueueState>;
 	processNextAlarm(): Promise<QueueState>;
@@ -172,6 +182,11 @@ function canReconcileTabStatus(status: QueueItem["status"]): boolean {
 		status === "needs_user_check" ||
 		status === "failed"
 	);
+}
+
+function clearNeedsUserCheckKind(item: QueueItem): Omit<QueueItem, "needsUserCheckKind"> {
+	const { needsUserCheckKind: _cleared, ...rest } = item;
+	return rest;
 }
 
 interface TransitionQueueItemOptions {
@@ -622,7 +637,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		return transitionQueueItem({
 			resolveIndex: (items) => items.findIndex((item) => item.id === itemId),
 			updateItem: (item, timestamp) => ({
-				...item,
+				...clearNeedsUserCheckKind(item),
 				tabId: null,
 				status: "pending",
 				reason: "",
@@ -642,7 +657,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		return transitionQueueItem({
 			resolveIndex: (items) => items.findIndex((item) => item.id === itemId),
 			updateItem: (item, timestamp) => ({
-				...item,
+				...clearNeedsUserCheckKind(item),
 				status: "skipped",
 				reason: "",
 				updatedAt: timestamp,
@@ -703,7 +718,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				return idx;
 			},
 			updateItem: (item, timestamp) => ({
-				...item,
+				...clearNeedsUserCheckKind(item),
 				status: "submitted",
 				reason: "",
 				updatedAt: timestamp,
@@ -721,7 +736,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 			resolveIndex: (items) => findItemIndex(items, tabIdOrItemId),
 			canTransition: (target) => target.status === "opening",
 			updateItem: (item, timestamp) => ({
-				...item,
+				...clearNeedsUserCheckKind(item),
 				status: "filling",
 				company: metadata?.company?.trim() || item.company,
 				role: metadata?.role?.trim() || item.role,
@@ -739,6 +754,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 	async function markTabNeedsUserCheck(
 		tabIdOrItemId: number | string,
 		reason: string,
+		kind: NeedsUserCheckKind = "other",
 	): Promise<QueueState> {
 		return transitionQueueItem({
 			resolveIndex: (items) => findItemIndex(items, tabIdOrItemId),
@@ -747,6 +763,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				...item,
 				status: "needs_user_check",
 				reason: reason.trim(),
+				needsUserCheckKind: kind,
 				updatedAt: timestamp,
 			}),
 			shouldScheduleNext: ({ target, updatedState }) =>
@@ -762,7 +779,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 			resolveIndex: (items) => findItemIndex(items, tabIdOrItemId),
 			canTransition: (target) => target.status === "pending" || isInFlightStatus(target.status),
 			updateItem: (item, timestamp) => ({
-				...item,
+				...clearNeedsUserCheckKind(item),
 				status: "failed",
 				reason: reason.trim() || "Could not process job tab.",
 				updatedAt: timestamp,
@@ -776,7 +793,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 			resolveIndex: (items) => findItemIndex(items, tabIdOrItemId),
 			canTransition: (target) => canReconcileTabStatus(target.status),
 			updateItem: (item, timestamp) => ({
-				...item,
+				...clearNeedsUserCheckKind(item),
 				status: "filled",
 				reason: "",
 				updatedAt: timestamp,

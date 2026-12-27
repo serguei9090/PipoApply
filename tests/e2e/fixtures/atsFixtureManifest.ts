@@ -78,6 +78,8 @@ export interface AtsFixtureManifestEntry {
 		company?: string;
 		role?: string;
 	};
+	iframeSelector?: string;
+	topFrameAssertions?: readonly FixtureDomAssertion[];
 	expectedHasLoginWall?: boolean;
 	expectedBlockedByGate?: boolean;
 	preFillAssertions?: readonly FixtureDomAssertion[];
@@ -104,6 +106,35 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			role: "Senior Data Analyst",
 			company: "Acme Games",
 		},
+		assertions: [
+			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#last_name", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#email", expected: (c) => c.email },
+			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
+			{ kind: "value", selector: "#linkedin_url", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#work_auth", expected: "1" },
+			{ kind: "value", selector: "#why_acme", expected: "" },
+			{ kind: "value", selector: "#job_application_gender", expected: "decline" },
+			{ kind: "value", selector: "#react-select-country-input", expected: (c) => c.country },
+			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+		],
+	},
+	{
+		suite: "tier1-greenhouse-iframe-fixture",
+		fileName: "greenhouse-iframe.html",
+		iframeSelector: "#grnhse_iframe",
+		expectedPlatform: "greenhouse",
+		expectedGateStatus: "ready",
+		wireComboboxes: true,
+		minFieldsDetected: 10,
+		minFilledCount: 9,
+		minFillRate: 90,
+		expectedMissingRequired: 0,
+		expectedMetadata: {
+			role: "Senior Data Analyst",
+			company: "Acme Games",
+		},
+		topFrameAssertions: [{ kind: "value", selector: "#career-search", expected: "" }],
 		assertions: [
 			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
 			{ kind: "value", selector: "#last_name", expected: (c) => c.lastName },
