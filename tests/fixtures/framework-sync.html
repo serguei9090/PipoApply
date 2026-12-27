@@ -101,6 +101,26 @@
 				</div>
 			</div>
 
+			<div class="field" id="strict-composite-location-field">
+				<label for="strict-composite-location-input">Location *</label>
+				<div role="combobox" aria-expanded="false" aria-haspopup="listbox">
+					<input
+						id="strict-composite-location-input"
+						name="location"
+						type="text"
+						required
+						aria-autocomplete="list"
+						aria-controls="strict-composite-location-lb"
+						placeholder="Select location..."
+					/>
+				</div>
+				<div id="strict-composite-location-lb" role="listbox" style="display: none;">
+					<div role="option" data-value="Boston, MA">Boston, MA</div>
+					<div role="option" data-value="New York, NY">New York, NY</div>
+					<div role="option" data-value="San Francisco, CA">San Francisco, CA</div>
+				</div>
+			</div>
+
 			<div class="field">
 				<label id="portal-state-label" for="portal-state-btn">State *</label>
 				<button
@@ -134,7 +154,7 @@
 					linkedin: "",
 				},
 				shadowComposedEvents: [],
-				compositeState: { country: "" },
+				compositeState: { country: "", strictLocation: "" },
 				portalState: { state: "" },
 			};
 			window.__frameworkSync = state;
@@ -271,6 +291,29 @@
 					}
 					compWrapper.setAttribute("aria-expanded", "false");
 					compLb.style.display = "none";
+				});
+			}
+
+			// Strict ARIA 1.1 composite combobox (id, name, required, aria-controls on inner input only)
+			const strictCompWrapper = document.querySelector(
+				'#strict-composite-location-field [role="combobox"]',
+			);
+			const strictCompInput = document.getElementById("strict-composite-location-input");
+			const strictCompLb = document.getElementById("strict-composite-location-lb");
+			strictCompWrapper.addEventListener("click", () => {
+				strictCompWrapper.setAttribute("aria-expanded", "true");
+				strictCompLb.style.display = "block";
+			});
+			for (const opt of strictCompLb.querySelectorAll('[role="option"]')) {
+				opt.addEventListener("click", () => {
+					const label = opt.textContent.trim();
+					strictCompInput.value = label;
+					state.compositeState.strictLocation = label;
+					for (const sib of strictCompLb.querySelectorAll('[role="option"]')) {
+						sib.setAttribute("aria-selected", sib === opt ? "true" : "false");
+					}
+					strictCompWrapper.setAttribute("aria-expanded", "false");
+					strictCompLb.style.display = "none";
 				});
 			}
 

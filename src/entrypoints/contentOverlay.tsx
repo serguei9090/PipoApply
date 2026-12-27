@@ -10,12 +10,38 @@ import {
 	isFieldNeedingReview,
 } from "../core/engine";
 import { getGateReadiness } from "../core/profile/fillReadiness";
-import type { DetectedField, GateSeverity, ThemeMode } from "../core/schema";
+import {
+	type DetectedField,
+	type GateSeverity,
+	type OverlayCorner,
+	OverlayCornerSchema,
+	type ThemeMode,
+} from "../core/schema";
 import tokensCss from "../styles/tokens.css";
 import overlayCss from "./overlay.css";
 
 export const OVERLAY_HOST_ID = "pipoapply-overlay-host";
 const OVERLAY_ACTIONS_ID = "pipo-pill-actions";
+
+export const OVERLAY_CORNER_CYCLE: readonly OverlayCorner[] = [
+	"bottom-right",
+	"bottom-left",
+	"top-left",
+	"top-right",
+];
+
+const OVERLAY_CORNER_LABELS: Record<OverlayCorner, string> = {
+	"bottom-right": "bottom right",
+	"bottom-left": "bottom left",
+	"top-left": "top left",
+	"top-right": "top right",
+};
+
+export function getNextOverlayCorner(current: OverlayCorner): OverlayCorner {
+	const index = OVERLAY_CORNER_CYCLE.indexOf(current);
+	if (index === -1) return "bottom-right";
+	return OVERLAY_CORNER_CYCLE[(index + 1) % OVERLAY_CORNER_CYCLE.length] ?? "bottom-right";
+}
 
 export interface OverlayResumeVariant {
 	id: string;
@@ -36,6 +62,8 @@ export interface OverlaySaveToast {
 
 export interface OverlayState {
 	visible: boolean;
+	corner: OverlayCorner;
+	collapsed: boolean;
 	filledCount: number;
 	totalCount: number;
 	missingFields: DetectedField[];
@@ -70,6 +98,7 @@ export interface OverlayCallbacks {
 	onFinishSetup?: () => Promise<void> | void;
 	onSelectVariant?: (variantId: string) => Promise<void> | void;
 	onUndoLastFill?: () => Promise<string | undefined> | string | undefined;
+	onChangeCorner?: (corner: OverlayCorner) => Promise<void> | void;
 	onDismiss?: () => void;
 }
 
@@ -242,10 +271,47 @@ function PillChevronIcon() {
 	);
 }
 
+function CornerDockIcon() {
+	return (
+		<svg
+			className="pipo-pill-corner-icon"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			<rect x="3" y="4" width="18" height="16" rx="2" />
+			<rect x="12" y="11" width="6" height="5" rx="1" fill="currentColor" stroke="none" />
+		</svg>
+	);
+}
+
+function EdgeTabChevronIcon({ side }: { side: "left" | "right" }) {
+	return (
+		<svg
+			className="pipo-edge-tab-icon"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			{side === "right" ? <path d="m15 18-6-6 6-6" /> : <path d="m9 18 6-6-6-6" />}
+		</svg>
+	);
+}
+
 function OverlayView({
 	state,
 	callbacks,
-	onDismiss,
+	onCycleCorner,
+	onHide,
+	onRestore,
 	onUndoSaveToast,
 	onDismissSaveToast,
 	onPauseSaveToastTimer,
@@ -255,7 +321,9 @@ function OverlayView({
 }: {
 	state: OverlayState;
 	callbacks: OverlayCallbacks;
-	onDismiss: () => void;
+	onCycleCorner: () => void;
+	onHide: () => void;
+	onRestore: () => void;
 	onUndoSaveToast: () => Promise<void> | void;
 	onDismissSaveToast: () => void;
 	onPauseSaveToastTimer: (reason: string) => void;
@@ -281,7 +349,22 @@ function OverlayView({
 	const [confirming, setConfirming] = useState(false);
 	const [undoingSaveToast, setUndoingSaveToast] = useState(false);
 	const toggleButtonRef = useRef<HTMLButtonElement | null>(null);
+	const edgeTabRef = useRef<HTMLButtonElement | null>(null);
+	const pendingFocusTargetRef = useRef<"pill" | "edge-tab" | null>(null);
 	const askPipoButtonRef = useRef<HTMLButtonElement | null>(null);
+
+	useEffect(() => {
+		if (state.collapsed) {
+			setExpanded(false);
+			if (pendingFocusTargetRef.current === "edge-tab") {
+				pendingFocusTargetRef.current = null;
+				edgeTabRef.current?.focus();
+			}
+		} else if (pendingFocusTargetRef.current === "pill") {
+			pendingFocusTargetRef.current = null;
+			toggleButtonRef.current?.focus();
+		}
+	}, [state.collapsed]);
 
 	const dismissDraftError = () => {
 		setDraftError(null);
@@ -480,6 +563,20 @@ function OverlayView({
 	const showSaveToast = Boolean(state.saveToast);
 	const pillLabel = formatPillLabel(state, attentionCount);
 	const liveAnnouncement = formatLiveAnnouncement(state, attentionCount);
+	const dotClassName = `pipo-dot ${
+		state.filling
+			? "pipo-dot--filling"
+			: isGated
+				? "pipo-dot--danger"
+				: isAdvisory || attentionCount > 0 || !state.canFillProfile || state.truncatedCount > 0
+					? "pipo-dot--warning"
+					: state.filledCount > 0
+						? "pipo-dot--success"
+						: ""
+	}`;
+	const nextCorner = getNextOverlayCorner(state.corner);
+	const edgeSide: "left" | "right" =
+		state.corner === "bottom-left" || state.corner === "top-left" ? "left" : "right";
 
 	if (!showPill && !showSaveToast) {
 		return null;
@@ -488,6 +585,8 @@ function OverlayView({
 	return (
 		<section
 			className="pipo-pill-container"
+			data-corner={state.corner}
+			data-collapsed={state.collapsed ? "true" : "false"}
 			aria-label="PipoApply status"
 			onFocus={(e) => {
 				if (
@@ -604,311 +703,329 @@ function OverlayView({
 			) : null}
 
 			{showPill ? (
-				<>
-					{draftError ? (
-						<section
-							aria-label="Ask Pipo error"
-							className="pipo-draft-error"
-							data-testid="pipo-draft-error-popover"
-						>
-							<DraftErrorIcon />
-							<div className="pipo-draft-error-body">
-								<p className="pipo-draft-error-msg">{draftError.message}</p>
-								<div className="pipo-draft-error-actions">
-									{draftError.actionable && callbacks.onOpenAiSettings ? (
-										<button
-											type="button"
-											className="pipo-btn pipo-btn--primary"
-											onClick={(e) => {
-												if (!isTrustedInteraction(e)) return;
-												callbacks.onOpenAiSettings?.();
-											}}
-										>
-											Configure AI
-										</button>
-									) : null}
-									<button
-										type="button"
-										className="pipo-pill-link"
-										onClick={(e) => {
-											if (!isTrustedInteraction(e)) return;
-											dismissDraftError();
-										}}
-									>
-										Dismiss
-									</button>
-								</div>
-							</div>
-						</section>
-					) : null}
-
-					{expanded || showAskPipo ? (
-						<div id={OVERLAY_ACTIONS_ID} className="pipo-pill-actions">
-							{expanded && gate.overlayNotice ? (
-								isGated ? (
-									<div
-										role="alert"
-										data-gate-severity="blocking"
-										className="pipo-gate-notice pipo-gate-notice--danger"
-									>
-										<GateNoticeIcon isLoginOnly={isLoginOnlyGate} />
-										<span>{gate.overlayNotice}</span>
-									</div>
-								) : (
-									<output
-										data-gate-severity="advisory"
-										className="pipo-gate-notice pipo-gate-notice--warning"
-									>
-										<GateNoticeIcon isLoginOnly={false} />
-										<span>{gate.overlayNotice}</span>
-									</output>
-								)
-							) : null}
-
-							{expanded && activeAttentionField && !state.filling && !isGated ? (
-								<div className="pipo-attention-card" data-testid="pipo-attention-card">
-									<div className="pipo-attention-header">
-										<div className="pipo-attention-meta">
-											<span className="pipo-attention-eyebrow">{attentionPositionLabel}</span>
-											<span className="pipo-attention-label">
-												{activeAttentionField.label ||
-													activeAttentionField.name ||
-													activeAttentionField.fieldId}
-											</span>
-										</div>
-									</div>
-									<div className="pipo-attention-reason-row">
-										<span className="pipo-attention-reason" title={activeAttentionReason}>
-											{activeAttentionReason}
-										</span>
-									</div>
-									{activeAttentionPreview ? (
-										<p
-											className="pipo-attention-preview"
-											data-testid="pipo-attention-preview"
-											title={activeAttentionPreview}
-										>
-											{activeAttentionPreview}
-										</p>
-									) : activeAttentionManualGuidance ? (
-										<p className="pipo-attention-guidance" data-testid="pipo-attention-guidance">
-											{activeAttentionManualGuidance}
-										</p>
-									) : null}
-									<div className="pipo-attention-actions">
-										{canConfirmActiveField ? (
+				state.collapsed ? (
+					<button
+						ref={edgeTabRef}
+						type="button"
+						className="pipo-edge-tab"
+						data-testid="pipo-edge-tab"
+						aria-label={`Restore PipoApply assistant (${pillLabel})`}
+						title="Show PipoApply assistant"
+						onClick={(e) => {
+							if (!isTrustedInteraction(e)) return;
+							pendingFocusTargetRef.current = "pill";
+							onRestore();
+						}}
+					>
+						<span className={dotClassName} aria-hidden="true" />
+						<EdgeTabChevronIcon side={edgeSide} />
+					</button>
+				) : (
+					<>
+						{draftError ? (
+							<section
+								aria-label="Ask Pipo error"
+								className="pipo-draft-error"
+								data-testid="pipo-draft-error-popover"
+							>
+								<DraftErrorIcon />
+								<div className="pipo-draft-error-body">
+									<p className="pipo-draft-error-msg">{draftError.message}</p>
+									<div className="pipo-draft-error-actions">
+										{draftError.actionable && callbacks.onOpenAiSettings ? (
 											<button
 												type="button"
-												className="pipo-btn pipo-btn--primary pipo-attention-btn"
-												disabled={confirming}
+												className="pipo-btn pipo-btn--primary"
 												onClick={(e) => {
-													if (!isTrustedInteraction(e) || confirming) return;
-													void handleConfirmActiveField();
+													if (!isTrustedInteraction(e)) return;
+													callbacks.onOpenAiSettings?.();
 												}}
 											>
-												{confirming ? "Confirming..." : "Confirm"}
+												Configure AI
 											</button>
 										) : null}
 										<button
 											type="button"
-											className="pipo-btn pipo-attention-btn"
+											className="pipo-pill-link"
 											onClick={(e) => {
 												if (!isTrustedInteraction(e)) return;
-												handleReviewNext();
+												dismissDraftError();
 											}}
 										>
-											{secondaryAttentionActionLabel}
+											Dismiss
 										</button>
 									</div>
 								</div>
-							) : null}
+							</section>
+						) : null}
 
-							{expanded && callbacks.onSelectVariant ? (
-								<select
-									className="pipo-select"
-									aria-label="Resume variant"
-									value={selectedVariantId}
-									disabled={state.filling || state.variants.length === 0}
-									onChange={(e) => {
-										if (!isTrustedInteraction(e)) return;
-										void callbacks.onSelectVariant?.(e.target.value);
-									}}
-								>
-									{state.variants.length === 0 ? (
-										<option value="">No resumes saved</option>
+						{expanded || showAskPipo ? (
+							<div id={OVERLAY_ACTIONS_ID} className="pipo-pill-actions">
+								{expanded && gate.overlayNotice ? (
+									isGated ? (
+										<div
+											role="alert"
+											data-gate-severity="blocking"
+											className="pipo-gate-notice pipo-gate-notice--danger"
+										>
+											<GateNoticeIcon isLoginOnly={isLoginOnlyGate} />
+											<span>{gate.overlayNotice}</span>
+										</div>
 									) : (
-										state.variants.map((variant) => (
-											<option key={variant.id} value={variant.id}>
-												{variant.name || variant.fileName || "Resume"}
-											</option>
-										))
-									)}
-								</select>
-							) : null}
+										<output
+											data-gate-severity="advisory"
+											className="pipo-gate-notice pipo-gate-notice--warning"
+										>
+											<GateNoticeIcon isLoginOnly={false} />
+											<span>{gate.overlayNotice}</span>
+										</output>
+									)
+								) : null}
 
-							{expanded && state.filling ? (
-								callbacks.onCancelFill ? (
+								{expanded && activeAttentionField && !state.filling && !isGated ? (
+									<div className="pipo-attention-card" data-testid="pipo-attention-card">
+										<div className="pipo-attention-header">
+											<div className="pipo-attention-meta">
+												<span className="pipo-attention-eyebrow">{attentionPositionLabel}</span>
+												<span className="pipo-attention-label">
+													{activeAttentionField.label ||
+														activeAttentionField.name ||
+														activeAttentionField.fieldId}
+												</span>
+											</div>
+										</div>
+										<div className="pipo-attention-reason-row">
+											<span className="pipo-attention-reason" title={activeAttentionReason}>
+												{activeAttentionReason}
+											</span>
+										</div>
+										{activeAttentionPreview ? (
+											<p
+												className="pipo-attention-preview"
+												data-testid="pipo-attention-preview"
+												title={activeAttentionPreview}
+											>
+												{activeAttentionPreview}
+											</p>
+										) : activeAttentionManualGuidance ? (
+											<p className="pipo-attention-guidance" data-testid="pipo-attention-guidance">
+												{activeAttentionManualGuidance}
+											</p>
+										) : null}
+										<div className="pipo-attention-actions">
+											{canConfirmActiveField ? (
+												<button
+													type="button"
+													className="pipo-btn pipo-btn--primary pipo-attention-btn"
+													disabled={confirming}
+													onClick={(e) => {
+														if (!isTrustedInteraction(e) || confirming) return;
+														void handleConfirmActiveField();
+													}}
+												>
+													{confirming ? "Confirming..." : "Confirm"}
+												</button>
+											) : null}
+											<button
+												type="button"
+												className="pipo-btn pipo-attention-btn"
+												onClick={(e) => {
+													if (!isTrustedInteraction(e)) return;
+													handleReviewNext();
+												}}
+											>
+												{secondaryAttentionActionLabel}
+											</button>
+										</div>
+									</div>
+								) : null}
+
+								{expanded && callbacks.onSelectVariant ? (
+									<select
+										className="pipo-select"
+										aria-label="Resume variant"
+										value={selectedVariantId}
+										disabled={state.filling || state.variants.length === 0}
+										onChange={(e) => {
+											if (!isTrustedInteraction(e)) return;
+											void callbacks.onSelectVariant?.(e.target.value);
+										}}
+									>
+										{state.variants.length === 0 ? (
+											<option value="">No resumes saved</option>
+										) : (
+											state.variants.map((variant) => (
+												<option key={variant.id} value={variant.id}>
+													{variant.name || variant.fileName || "Resume"}
+												</option>
+											))
+										)}
+									</select>
+								) : null}
+
+								{expanded && state.filling ? (
+									callbacks.onCancelFill ? (
+										<button
+											type="button"
+											className="pipo-btn pipo-btn--danger"
+											onClick={(e) => {
+												if (!isTrustedInteraction(e)) return;
+												callbacks.onCancelFill?.();
+											}}
+										>
+											Cancel
+										</button>
+									) : null
+								) : expanded && callbacks.onFillPage ? (
+									<button
+										type="button"
+										className="pipo-btn pipo-btn--primary"
+										disabled={isFillDisabled}
+										onClick={(e) => {
+											if (!isTrustedInteraction(e) || isFillDisabled) return;
+											void callbacks.onFillPage?.();
+										}}
+									>
+										Fill Page
+									</button>
+								) : null}
+
+								{expanded && isGated && !state.filling && callbacks.onRescan ? (
+									<button
+										type="button"
+										className="pipo-btn"
+										disabled={rescanning || state.filling}
+										onClick={(e) => {
+											if (!isTrustedInteraction(e) || rescanning || state.filling) return;
+											void handleRescan();
+										}}
+									>
+										{rescanning ? "Scanning..." : "Rescan Page"}
+									</button>
+								) : null}
+
+								{expanded && isGated && !state.filling && callbacks.onFillAnyway ? (
 									<button
 										type="button"
 										className="pipo-btn pipo-btn--danger"
+										disabled={isFillAnywayDisabled}
 										onClick={(e) => {
-											if (!isTrustedInteraction(e)) return;
-											callbacks.onCancelFill?.();
+											if (!isTrustedInteraction(e) || isFillAnywayDisabled) return;
+											void callbacks.onFillAnyway?.();
 										}}
 									>
-										Cancel
+										Fill Anyway
 									</button>
-								) : null
-							) : expanded && callbacks.onFillPage ? (
-								<button
-									type="button"
-									className="pipo-btn pipo-btn--primary"
-									disabled={isFillDisabled}
-									onClick={(e) => {
-										if (!isTrustedInteraction(e) || isFillDisabled) return;
-										void callbacks.onFillPage?.();
-									}}
-								>
-									Fill Page
-								</button>
-							) : null}
+								) : null}
 
-							{expanded && isGated && !state.filling && callbacks.onRescan ? (
-								<button
-									type="button"
-									className="pipo-btn"
-									disabled={rescanning || state.filling}
-									onClick={(e) => {
-										if (!isTrustedInteraction(e) || rescanning || state.filling) return;
-										void handleRescan();
-									}}
-								>
-									{rescanning ? "Scanning..." : "Rescan Page"}
-								</button>
-							) : null}
+								{expanded && !state.canFillProfile && !state.filling && callbacks.onFinishSetup ? (
+									<button
+										type="button"
+										className="pipo-btn"
+										onClick={(e) => {
+											if (!isTrustedInteraction(e)) return;
+											void callbacks.onFinishSetup?.();
+										}}
+									>
+										Finish Setup
+									</button>
+								) : null}
 
-							{expanded && isGated && !state.filling && callbacks.onFillAnyway ? (
-								<button
-									type="button"
-									className="pipo-btn pipo-btn--danger"
-									disabled={isFillAnywayDisabled}
-									onClick={(e) => {
-										if (!isTrustedInteraction(e) || isFillAnywayDisabled) return;
-										void callbacks.onFillAnyway?.();
-									}}
-								>
-									Fill Anyway
-								</button>
-							) : null}
+								{expanded && state.canUndo && !state.filling && callbacks.onUndoLastFill ? (
+									<button
+										type="button"
+										className="pipo-btn"
+										disabled={undoing}
+										onClick={(e) => {
+											if (!isTrustedInteraction(e)) return;
+											void handleUndo();
+										}}
+									>
+										{undoing ? "Undoing..." : "Undo Last Fill"}
+									</button>
+								) : null}
 
-							{expanded && !state.canFillProfile && !state.filling && callbacks.onFinishSetup ? (
-								<button
-									type="button"
-									className="pipo-btn"
-									onClick={(e) => {
-										if (!isTrustedInteraction(e)) return;
-										void callbacks.onFinishSetup?.();
-									}}
-								>
-									Finish Setup
-								</button>
-							) : null}
+								{showAskPipo ? (
+									<button
+										ref={askPipoButtonRef}
+										type="button"
+										className="pipo-btn"
+										disabled={drafting}
+										onMouseDown={(e) => {
+											if (!isTrustedInteraction(e)) return;
+											e.preventDefault();
+										}}
+										onClick={(e) => {
+											if (!isTrustedInteraction(e)) return;
+											void handleAskPipo();
+										}}
+									>
+										{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
+									</button>
+								) : null}
+							</div>
+						) : null}
 
-							{expanded && state.canUndo && !state.filling && callbacks.onUndoLastFill ? (
-								<button
-									type="button"
-									className="pipo-btn"
-									disabled={undoing}
-									onClick={(e) => {
-										if (!isTrustedInteraction(e)) return;
-										void handleUndo();
-									}}
-								>
-									{undoing ? "Undoing..." : "Undo Last Fill"}
-								</button>
-							) : null}
-
-							{showAskPipo ? (
-								<button
-									ref={askPipoButtonRef}
-									type="button"
-									className="pipo-btn"
-									disabled={drafting}
-									onMouseDown={(e) => {
-										if (!isTrustedInteraction(e)) return;
-										e.preventDefault();
-									}}
-									onClick={(e) => {
-										if (!isTrustedInteraction(e)) return;
-										void handleAskPipo();
-									}}
-								>
-									{drafting ? "Thinking..." : (draftNote ?? "✨ Ask Pipo")}
-								</button>
-							) : null}
-						</div>
-					) : null}
-
-					<div className="pipo-pill">
-						<button
-							ref={toggleButtonRef}
-							type="button"
-							className="pipo-pill-status"
-							onClick={(e) => {
-								if (!isTrustedInteraction(e)) return;
-								handleToggleExpanded();
-							}}
-							aria-expanded={expanded}
-							aria-controls={OVERLAY_ACTIONS_ID}
-						>
-							<span
-								className={`pipo-dot ${
-									state.filling
-										? "pipo-dot--filling"
-										: isGated
-											? "pipo-dot--danger"
-											: isAdvisory ||
-													attentionCount > 0 ||
-													!state.canFillProfile ||
-													state.truncatedCount > 0
-												? "pipo-dot--warning"
-												: state.filledCount > 0
-													? "pipo-dot--success"
-													: ""
-								}`}
-							/>
-							<span className="pipo-pill-label" title={pillLabel}>
-								{pillLabel}
-							</span>
-							<PillChevronIcon />
-						</button>
-						<span className="pipo-pill-divider" aria-hidden="true" />
-						<span className="pipo-pill-inline-actions">
-							{hasAttention && !state.filling && !isGated ? (
-								<button
-									type="button"
-									className="pipo-pill-link pipo-pill-link--primary"
-									onClick={(e) => {
-										if (!isTrustedInteraction(e)) return;
-										handlePillReview();
-									}}
-								>
-									Review
-								</button>
-							) : null}
+						<div className="pipo-pill">
 							<button
 								type="button"
-								className="pipo-pill-link"
+								className="pipo-pill-corner-btn"
+								data-testid="pipo-corner-btn"
+								aria-label={`Move assistant to ${OVERLAY_CORNER_LABELS[nextCorner]} corner`}
+								title="Move corner"
 								onClick={(e) => {
 									if (!isTrustedInteraction(e)) return;
-									onDismiss();
+									onCycleCorner();
 								}}
 							>
-								Dismiss
+								<CornerDockIcon />
 							</button>
-						</span>
-					</div>
-				</>
+							<button
+								ref={toggleButtonRef}
+								type="button"
+								className="pipo-pill-status"
+								onClick={(e) => {
+									if (!isTrustedInteraction(e)) return;
+									handleToggleExpanded();
+								}}
+								aria-expanded={expanded}
+								aria-controls={OVERLAY_ACTIONS_ID}
+							>
+								<span className={dotClassName} />
+								<span className="pipo-pill-label" title={pillLabel}>
+									{pillLabel}
+								</span>
+								<PillChevronIcon />
+							</button>
+							<span className="pipo-pill-divider" aria-hidden="true" />
+							<span className="pipo-pill-inline-actions">
+								{hasAttention && !state.filling && !isGated ? (
+									<button
+										type="button"
+										className="pipo-pill-link pipo-pill-link--primary"
+										onClick={(e) => {
+											if (!isTrustedInteraction(e)) return;
+											handlePillReview();
+										}}
+									>
+										Review
+									</button>
+								) : null}
+								<button
+									type="button"
+									className="pipo-pill-link"
+									onClick={(e) => {
+										if (!isTrustedInteraction(e)) return;
+										pendingFocusTargetRef.current = "edge-tab";
+										onHide();
+									}}
+								>
+									Hide
+								</button>
+							</span>
+						</div>
+					</>
+				)
 			) : null}
 		</section>
 	);
@@ -923,6 +1040,8 @@ export class ContentOverlayController {
 	private enabled = true;
 	private state: OverlayState = {
 		visible: false,
+		corner: "bottom-right",
+		collapsed: false,
 		filledCount: 0,
 		totalCount: 0,
 		missingFields: [],
@@ -1009,23 +1128,35 @@ export class ContentOverlayController {
 
 		if (typeof chrome !== "undefined" && chrome.storage?.local) {
 			void chrome.storage.local.get("settings").then((result) => {
-				const rawSettings = result.settings as { theme?: ThemeMode } | undefined;
+				const rawSettings = result.settings as
+					| { theme?: ThemeMode; overlayCorner?: OverlayCorner }
+					| undefined;
 				if (rawSettings?.theme) {
 					this.themeMode = rawSettings.theme;
 					if (this.host) {
 						applyThemeToHost(this.host, this.themeMode);
 					}
 				}
+				const parsedCorner = OverlayCornerSchema.safeParse(rawSettings?.overlayCorner);
+				if (parsedCorner.success) {
+					this.setCorner(parsedCorner.data);
+				}
 			});
 
 			this.storageListener = (changes, areaName) => {
 				if (areaName !== "local" || !changes.settings) return;
-				const next = changes.settings.newValue as { theme?: ThemeMode } | undefined;
+				const next = changes.settings.newValue as
+					| { theme?: ThemeMode; overlayCorner?: OverlayCorner }
+					| undefined;
 				if (next?.theme) {
 					this.themeMode = next.theme;
 					if (this.host) {
 						applyThemeToHost(this.host, this.themeMode);
 					}
+				}
+				const parsedCorner = OverlayCornerSchema.safeParse(next?.overlayCorner);
+				if (parsedCorner.success) {
+					this.setCorner(parsedCorner.data);
 				}
 			};
 			chrome.storage.onChanged?.addListener(this.storageListener);
@@ -1425,6 +1556,56 @@ export class ContentOverlayController {
 		return this.enabled;
 	}
 
+	setCorner(corner: OverlayCorner): void {
+		if (this.state.corner === corner) return;
+		this.state = { ...this.state, corner };
+		if (this.host) {
+			this.render();
+		}
+	}
+
+	getCorner(): OverlayCorner {
+		return this.state.corner;
+	}
+
+	collapse(): void {
+		if (this.state.collapsed) return;
+		this.state = { ...this.state, collapsed: true };
+		if (this.root) {
+			this.render();
+		}
+	}
+
+	restore(): void {
+		const gate = getGateReadiness({
+			hasCaptcha: this.state.hasCaptcha,
+			hasLoginWall: this.state.hasLoginWall,
+			gateSeverity: this.state.gateSeverity,
+		});
+		const hasActiveContent = this.state.totalCount > 0 || gate.effectiveSeverity !== "none";
+		const shouldShow = this.enabled && hasActiveContent;
+		this.dismissed = false;
+		this.state = {
+			...this.state,
+			collapsed: false,
+			visible: shouldShow || Boolean(this.state.statusNotice),
+		};
+		if (this.state.visible) {
+			this.mount();
+		}
+		if (this.root) {
+			this.render();
+		}
+	}
+
+	isCollapsed(): boolean {
+		return this.state.collapsed;
+	}
+
+	resetDismissed(): void {
+		this.dismissed = false;
+	}
+
 	hide(): void {
 		this.state = { ...this.state, visible: false };
 		if (this.root) {
@@ -1492,7 +1673,13 @@ export class ContentOverlayController {
 			<OverlayView
 				state={this.state}
 				callbacks={this.callbacks}
-				onDismiss={() => this.dismiss()}
+				onCycleCorner={() => {
+					const nextCorner = getNextOverlayCorner(this.state.corner);
+					this.setCorner(nextCorner);
+					void this.callbacks.onChangeCorner?.(nextCorner);
+				}}
+				onHide={() => this.collapse()}
+				onRestore={() => this.restore()}
 				onUndoSaveToast={async () => {
 					const handler = this.saveToastUndoHandler;
 					if (!handler) return;

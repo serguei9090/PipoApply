@@ -1178,5 +1178,55 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			expect(clearTrigger.disabled).toBe(false);
 			expect(container.textContent ?? "").toContain("All local PipoApply data cleared.");
 		});
+
+		it("persists floating assistant corner changes via the SettingsView corner selector", async () => {
+			localStore.listQuarantines = async () => [];
+			localStore.getAggregatorConfig = async () => structuredClone(DEFAULT_AGGREGATOR_CONFIG);
+
+			const persisted: ExtensionSettings[] = [];
+			localStore.setSettings = async (next) => {
+				persisted.push(next);
+			};
+
+			function Harness() {
+				const [settings, setSettings] = useState(() => ExtensionSettingsSchema.parse({}));
+				return (
+					<SettingsView
+						settings={settings}
+						onSettingsChange={setSettings}
+						onDataReloaded={async () => {}}
+					/>
+				);
+			}
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<Harness />);
+			});
+			await flushMicrotasks();
+
+			const label = Array.from(container.querySelectorAll("label")).find(
+				(l) => l.textContent?.trim() === "Floating assistant corner",
+			);
+			expect(label).toBeDefined();
+			const select = container.querySelector<HTMLSelectElement>(
+				`select[id="${label?.getAttribute("for")}"]`,
+			);
+			expect(select).not.toBeNull();
+			expect(select?.value).toBe("bottom-right");
+
+			await act(async () => {
+				if (select) {
+					const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+					setter?.call(select, "top-right");
+					select.dispatchEvent(new Event("change", { bubbles: true }));
+				}
+			});
+			await flushMicrotasks();
+
+			expect(select?.value).toBe("top-right");
+			expect(persisted.length).toBe(1);
+			expect(persisted[0]?.overlayCorner).toBe("top-right");
+		});
 	});
 });

@@ -33,6 +33,7 @@ Barrel re-exports in `index.ts` expose all schemas and types from seven domain m
   - `fieldSchema.ts:ReviewStatusSchema` / `ReviewStatus`
   - `fieldSchema.ts:AttentionReasonSchema` / `AttentionReason`
   - `fieldSchema.ts:GateSeveritySchema` / `GateSeverity`
+  - `fieldSchema.ts:FileCategorySchema` / `FileCategory`
   - `fieldSchema.ts:DetectedFieldSchema` / `DetectedField`
   - `fieldSchema.ts:FieldFillOutcomeSchema`
   - `fieldSchema.ts:FrameScanSummarySchema` / `FrameScanSummary`
@@ -48,6 +49,7 @@ Barrel re-exports in `index.ts` expose all schemas and types from seven domain m
   - `queueSchema.ts:QueueStateSchema` / `QueueState`
 - **Extension Settings (`settingsSchema.ts`)**
   - `settingsSchema.ts:ThemeModeSchema` / `ThemeMode`
+  - `settingsSchema.ts:OverlayCornerSchema` / `OverlayCorner`
   - `settingsSchema.ts:AiProviderIdSchema` / `AiProviderId`
   - `settingsSchema.ts:AutofillCategoriesSchema` / `AutofillCategories` / `AutofillCategoryKey` / `DEFAULT_AUTOFILL_CATEGORIES`
   - `settingsSchema.ts:EndpointUrlSchema` — Validates stored AI endpoint strings as either empty or valid `http://`/`https://` URLs

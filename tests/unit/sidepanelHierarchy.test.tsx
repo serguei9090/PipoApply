@@ -876,4 +876,203 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		);
 		expect(swapBtn).toBeUndefined();
 	});
+
+	it("SidePanelApp ignores non-document video input labeled Cover Letter Video and matches valid cover-letter file inputs", async () => {
+		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
+		const activeUrl = "https://acme.myworkdayjobs.com/en-US/careers/job/999";
+
+		const setupPanel = async (fields: Record<string, unknown>[]) => {
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					personal: {
+						firstName: "Ada",
+						lastName: "Lovelace",
+						email: "ada@example.com",
+						phone: "555-0100",
+						country: "United States",
+					},
+					workAuthorization: {
+						authorizedInUS: true,
+						requiresSponsorship: false,
+					},
+					activeVariantId: "v-staff",
+					variants: [
+						{
+							id: "v-staff",
+							name: "Staff Engineer",
+							fileName: "Ada_Staff_Resume.pdf",
+							blobKey: "blob-staff",
+							createdAt: "2026-01-01T00:00:00Z",
+							updatedAt: "2026-01-01T00:00:00Z",
+						},
+					],
+				});
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.getHistory = async () => HistoryStoreSchema.parse({});
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					theme: "dark",
+					aiProvider: "gemini",
+					apiKeys: { gemini: "test-key" },
+				});
+
+			(globalThis as Record<string, unknown>).chrome = {
+				tabs: {
+					query: async () => [{ id: 24, url: activeUrl }],
+					onActivated: { addListener: () => {}, removeListener: () => {} },
+					onUpdated: { addListener: () => {}, removeListener: () => {} },
+				},
+				storage: {
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+				runtime: {
+					onMessage: { addListener: () => {}, removeListener: () => {} },
+					sendMessage: async (msg: Record<string, unknown>) => {
+						if (msg.type === "SCAN_FRAME") {
+							return {
+								type: "SCAN_RESULT",
+								summary: {
+									frameId: 0,
+									url: activeUrl,
+									atsPlatform: "workday",
+									company: "Acme Labs",
+									role: "Staff Engineer",
+									jobKey: "workday:acme/999",
+									jobDescription: "Build reliable systems.",
+									fieldCount: fields.length,
+									requiredCount: 0,
+									hasFileInput: true,
+									hasDocumentFileInput: fields.some((f) => f.fileCategory !== "non_document"),
+									hasAttachmentChip: false,
+									hasCaptcha: false,
+									hasLoginWall: false,
+									gateSeverity: "none",
+									gateReasons: [],
+									fields,
+								},
+							};
+						}
+						if (msg.type === "ASK_AI_COVER_LETTER") {
+							return { ok: true, text: "Dear Hiring Manager,\n\nI am excited to apply." };
+						}
+						return null;
+					},
+				},
+			};
+
+			if (root) {
+				await act(async () => {
+					root?.unmount();
+				});
+			}
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<SidePanelApp />);
+			});
+			await flushMicrotasks();
+
+			const generateBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+				b.textContent?.includes("Generate Cover Letter"),
+			);
+			expect(generateBtn).toBeDefined();
+			await act(async () => {
+				generateBtn?.click();
+			});
+			await flushMicrotasks();
+		};
+
+		// 1. Non-document video input labeled "Cover Letter Video" must NOT offer "Attach as PDF"
+		await setupPanel([
+			{
+				fieldId: "f-0-1",
+				frameId: 0,
+				name: "cover_letter_video",
+				id: "cover_letter_video",
+				automationId: "",
+				label: "Cover Letter Video",
+				normalizedLabel: "cover letter video",
+				placeholder: "",
+				ariaLabel: "",
+				accept: "video/*",
+				kind: "file",
+				required: false,
+				maxLength: null,
+				options: [],
+				currentValue: "",
+				selector: "#cover_letter_video",
+				isEeo: false,
+				isOpenEnded: false,
+				filled: false,
+				fillSource: "none",
+			},
+		]);
+		expect(
+			Array.from(container.querySelectorAll("button")).find((b) =>
+				b.textContent?.includes("Attach as PDF"),
+			),
+		).toBeUndefined();
+
+		// 2. Workday input with persisted fileCategory: "cover_letter" MUST offer "Attach as PDF"
+		await setupPanel([
+			{
+				fieldId: "f-0-2",
+				frameId: 0,
+				name: "",
+				id: "wd-cl",
+				automationId: "file-upload-input-ref",
+				label: "",
+				normalizedLabel: "",
+				placeholder: "",
+				ariaLabel: "",
+				accept: ".pdf,.doc,.docx",
+				fileCategory: "cover_letter",
+				kind: "file",
+				required: false,
+				maxLength: null,
+				options: [],
+				currentValue: "",
+				selector: "#wd-cl",
+				isEeo: false,
+				isOpenEnded: false,
+				filled: false,
+				fillSource: "none",
+			},
+		]);
+		expect(
+			Array.from(container.querySelectorAll("button")).find((b) =>
+				b.textContent?.includes("Attach as PDF"),
+			),
+		).toBeDefined();
+
+		// 3. Input with ariaLabel: "Cover Letter" and no fileCategory falls back to isCoverLetterFileField and offers "Attach as PDF"
+		await setupPanel([
+			{
+				fieldId: "f-0-3",
+				frameId: 0,
+				name: "attachment",
+				id: "attachment",
+				automationId: "",
+				label: "",
+				normalizedLabel: "",
+				placeholder: "",
+				ariaLabel: "Cover Letter",
+				accept: ".pdf,.docx",
+				kind: "file",
+				required: false,
+				maxLength: null,
+				options: [],
+				currentValue: "",
+				selector: "#attachment",
+				isEeo: false,
+				isOpenEnded: false,
+				filled: false,
+				fillSource: "none",
+			},
+		]);
+		expect(
+			Array.from(container.querySelectorAll("button")).find((b) =>
+				b.textContent?.includes("Attach as PDF"),
+			),
+		).toBeDefined();
+	});
 });

@@ -768,6 +768,12 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						}
 					}
 
+					if (fixture.expectedCompletionStatus !== undefined) {
+						expect(result.fill.completionStatus, `${fixture.suite} completionStatus`).toBe(
+							fixture.expectedCompletionStatus,
+						);
+					}
+
 					if (fixture.expectDropzoneEvents) {
 						const dropzoneEvents = await page.evaluate(
 							() =>
@@ -790,6 +796,16 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						);
 						expect(compositeFields).toHaveLength(1);
 						expect(compositeFields[0]?.kind).toBe("combobox");
+
+						// Verify strict composite combobox (inner-only id, name, required, aria-controls)
+						const strictCompositeFields = result.scan.summary.fields.filter(
+							(f) => f.id === "strict-composite-location-input",
+						);
+						expect(strictCompositeFields).toHaveLength(1);
+						expect(strictCompositeFields[0]?.kind).toBe("combobox");
+						expect(strictCompositeFields[0]?.name).toBe("location");
+						expect(strictCompositeFields[0]?.required).toBe(true);
+						expect(strictCompositeFields[0]?.options).toContain("Boston, MA");
 
 						const frameworkState = await page.evaluate(
 							() =>
@@ -822,6 +838,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						expect(frameworkState.shadowComposedEvents).toContain("focusout");
 						expect(frameworkState.compositeState).toEqual({
 							country: "United States of America",
+							strictLocation: "Boston, MA",
 						});
 						expect(frameworkState.portalState).toEqual({ state: "Massachusetts" });
 					}
