@@ -759,12 +759,13 @@ export function DashboardApp() {
 						onDataReloaded={loadAll}
 						quarantines={quarantines}
 						onQuarantinesChanged={loadQuarantines}
+						onNavigate={handleSelectSection}
 					/>
 				);
 			case "ai":
 				return <AiProvidersView settings={settings} onSettingsChange={setSettings} />;
 			case "discovery":
-				return <JobDiscoveryView />;
+				return <JobDiscoveryView onNavigate={handleSelectSection} />;
 			case "queue":
 				return <TabQueueView />;
 		}

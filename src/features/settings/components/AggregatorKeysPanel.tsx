@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff } from "lucide-react";
+import { CircleAlert, CircleCheck, Compass, ExternalLink, Eye, EyeOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
 	Badge,
@@ -76,6 +76,9 @@ const PROVIDER_TOGGLE_CONFIG: Record<
 
 export interface AggregatorKeysPanelProps {
 	reloadTrigger?: number;
+	embedded?: boolean;
+	onOpenJobDiscovery?: () => void;
+	onConfigSaved?: (next: AggregatorConfig) => void;
 }
 
 function normalizeAdzunaCredentials(
@@ -222,7 +225,12 @@ function SecretKeyInput({
 	);
 }
 
-export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelProps) {
+export function AggregatorKeysPanel({
+	reloadTrigger = 0,
+	embedded = false,
+	onOpenJobDiscovery,
+	onConfigSaved,
+}: AggregatorKeysPanelProps) {
 	const [config, setConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const [saveState, setSaveState] = useState<Record<ProviderKey, ProviderSaveState>>({
@@ -242,6 +250,8 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 	const loadSeqRef = useRef(0);
 	const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
 	const selfWritePayloadsRef = useRef<Map<string, number>>(new Map());
+	const onConfigSavedRef = useRef(onConfigSaved);
+	onConfigSavedRef.current = onConfigSaved;
 
 	const clearProviderTimer = useCallback((provider: ProviderKey) => {
 		const timerRef = provider === "adzuna" ? adzunaTimerRef : jsearchTimerRef;
@@ -308,6 +318,7 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 				try {
 					await localStore.setAggregatorConfig(nextPersisted);
 					persistedConfigRef.current = nextPersisted;
+					onConfigSavedRef.current?.(nextPersisted);
 					if (mountedRef.current) {
 						setSaveState((prev) => {
 							const updated = { ...prev };
@@ -636,121 +647,147 @@ export function AggregatorKeysPanel({ reloadTrigger = 0 }: AggregatorKeysPanelPr
 	const adzunaMissingHint = getAdzunaMissingHint(config.apiKeys);
 	const jsearchMissingHint = getJSearchMissingHint(config.apiKeys);
 
+	const panelContent = (
+		<div className={embedded ? "space-y-3" : "space-y-4"}>
+			<p className="text-xs text-ink-muted">
+				Optional paid/keyed sources for broader local or non-remote job search. Both enforce a
+				strict 12-hour cooldown to stay within free-tier limits, and keys auto-save locally while
+				being stripped from JSON backups.
+			</p>
+
+			{toast ? (
+				<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+			) : null}
+
+			<div className="space-y-2 rounded-[var(--radius-md)] border border-border p-3">
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<div className="flex flex-wrap items-center gap-2">
+						<Switch
+							label="Enable Adzuna API"
+							checked={config.apiKeys.adzunaEnabled}
+							onChange={(checked) => void handleToggleProvider("adzuna", checked)}
+						/>
+						<ProviderStatusBadge
+							enabled={config.apiKeys.adzunaEnabled}
+							saveState={saveState.adzuna}
+							missingHint={adzunaMissingHint}
+						/>
+					</div>
+					<a
+						href={ADZUNA_KEYS_URL}
+						target="_blank"
+						rel="noreferrer"
+						className="inline-flex items-center gap-1 rounded text-xs font-medium text-[var(--color-primary)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+					>
+						Get Adzuna Keys
+						<ExternalLink className="h-3 w-3" aria-hidden="true" />
+					</a>
+				</div>
+				{config.apiKeys.adzunaEnabled ? (
+					<div className="grid grid-cols-1 items-start gap-2 pt-2 sm:grid-cols-3">
+						<Input
+							label="Adzuna App ID"
+							monospace
+							placeholder="e.g. a1b2c3d4"
+							value={config.apiKeys.adzunaAppId}
+							onChange={(e) => handleAdzunaFieldChange("adzunaAppId", e.target.value)}
+							onBlur={() => flushProvider("adzuna", { normalizeDraft: true })}
+						/>
+						<SecretKeyInput
+							label="Adzuna App Key"
+							placeholder="Enter App Key"
+							value={config.apiKeys.adzunaAppKey}
+							visible={showAdzunaKey}
+							onToggleVisible={() => setShowAdzunaKey((prev) => !prev)}
+							onChange={(value) => handleAdzunaFieldChange("adzunaAppKey", value)}
+							onBlur={() => flushProvider("adzuna", { normalizeDraft: true })}
+						/>
+						<Select
+							label="Country Code"
+							value={VALID_ADZUNA_COUNTRIES.has(normalizedCountry) ? normalizedCountry : rawCountry}
+							options={countryOptions}
+							onChange={(e) =>
+								handleAdzunaFieldChange("adzunaCountry", e.target.value, { immediate: true })
+							}
+							onBlur={() => flushProvider("adzuna", { normalizeDraft: true })}
+						/>
+					</div>
+				) : null}
+			</div>
+
+			<div className="space-y-2 rounded-[var(--radius-md)] border border-border p-3">
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<div className="flex flex-wrap items-center gap-2">
+						<Switch
+							label="Enable JSearch (RapidAPI)"
+							checked={config.apiKeys.jsearchEnabled}
+							onChange={(checked) => void handleToggleProvider("jsearch", checked)}
+						/>
+						<ProviderStatusBadge
+							enabled={config.apiKeys.jsearchEnabled}
+							saveState={saveState.jsearch}
+							missingHint={jsearchMissingHint}
+						/>
+					</div>
+					<a
+						href={JSEARCH_KEYS_URL}
+						target="_blank"
+						rel="noreferrer"
+						className="inline-flex items-center gap-1 rounded text-xs font-medium text-[var(--color-primary)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+					>
+						Get RapidAPI Key
+						<ExternalLink className="h-3 w-3" aria-hidden="true" />
+					</a>
+				</div>
+				{config.apiKeys.jsearchEnabled ? (
+					<SecretKeyInput
+						label="RapidAPI Key"
+						placeholder="Enter RapidAPI Key"
+						value={config.apiKeys.jsearchApiKey}
+						visible={showJSearchKey}
+						onToggleVisible={() => setShowJSearchKey((prev) => !prev)}
+						onChange={handleJSearchFieldChange}
+						onBlur={() => flushProvider("jsearch", { normalizeDraft: true })}
+						className="pt-2"
+					/>
+				) : null}
+			</div>
+		</div>
+	);
+
+	if (embedded) {
+		return (
+			<div className="border-t border-border pt-3">
+				<p className="mb-2 text-xs font-medium text-ink-secondary">
+					Optional Paid API Sources (Adzuna &amp; JSearch)
+				</p>
+				{panelContent}
+			</div>
+		);
+	}
+
 	return (
 		<Card
 			header={
-				<h2 className="text-sm font-semibold text-ink">
-					Optional Job Discovery API Keys (Adzuna &amp; JSearch)
-				</h2>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<h2 className="text-sm font-semibold text-ink">
+						Optional Job Discovery API Keys (Adzuna &amp; JSearch)
+					</h2>
+					{onOpenJobDiscovery ? (
+						<Button
+							type="button"
+							variant="secondary"
+							size="sm"
+							leftIcon={<Compass className="h-3.5 w-3.5" aria-hidden="true" />}
+							onClick={onOpenJobDiscovery}
+						>
+							Open Job Discovery
+						</Button>
+					) : null}
+				</div>
 			}
 		>
-			<div className="space-y-4">
-				<p className="text-xs text-ink-muted">
-					Optional paid/keyed sources for broader local or non-remote job search. Both enforce a
-					strict 12-hour cooldown to stay within free-tier limits, and keys auto-save locally while
-					being stripped from JSON backups.
-				</p>
-
-				{toast ? (
-					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
-				) : null}
-
-				<div className="space-y-2 rounded-[var(--radius-md)] border border-border p-3">
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<div className="flex flex-wrap items-center gap-2">
-							<Switch
-								label="Enable Adzuna API"
-								checked={config.apiKeys.adzunaEnabled}
-								onChange={(checked) => void handleToggleProvider("adzuna", checked)}
-							/>
-							<ProviderStatusBadge
-								enabled={config.apiKeys.adzunaEnabled}
-								saveState={saveState.adzuna}
-								missingHint={adzunaMissingHint}
-							/>
-						</div>
-						<a
-							href={ADZUNA_KEYS_URL}
-							target="_blank"
-							rel="noreferrer"
-							className="inline-flex items-center gap-1 rounded text-xs font-medium text-[var(--color-primary)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-						>
-							Get Adzuna Keys
-							<ExternalLink className="h-3 w-3" aria-hidden="true" />
-						</a>
-					</div>
-					{config.apiKeys.adzunaEnabled ? (
-						<div className="grid grid-cols-1 items-start gap-2 pt-2 sm:grid-cols-3">
-							<Input
-								label="Adzuna App ID"
-								monospace
-								placeholder="e.g. a1b2c3d4"
-								value={config.apiKeys.adzunaAppId}
-								onChange={(e) => handleAdzunaFieldChange("adzunaAppId", e.target.value)}
-								onBlur={() => flushProvider("adzuna", { normalizeDraft: true })}
-							/>
-							<SecretKeyInput
-								label="Adzuna App Key"
-								placeholder="Enter App Key"
-								value={config.apiKeys.adzunaAppKey}
-								visible={showAdzunaKey}
-								onToggleVisible={() => setShowAdzunaKey((prev) => !prev)}
-								onChange={(value) => handleAdzunaFieldChange("adzunaAppKey", value)}
-								onBlur={() => flushProvider("adzuna", { normalizeDraft: true })}
-							/>
-							<Select
-								label="Country Code"
-								value={
-									VALID_ADZUNA_COUNTRIES.has(normalizedCountry) ? normalizedCountry : rawCountry
-								}
-								options={countryOptions}
-								onChange={(e) =>
-									handleAdzunaFieldChange("adzunaCountry", e.target.value, { immediate: true })
-								}
-								onBlur={() => flushProvider("adzuna", { normalizeDraft: true })}
-							/>
-						</div>
-					) : null}
-				</div>
-
-				<div className="space-y-2 rounded-[var(--radius-md)] border border-border p-3">
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<div className="flex flex-wrap items-center gap-2">
-							<Switch
-								label="Enable JSearch (RapidAPI)"
-								checked={config.apiKeys.jsearchEnabled}
-								onChange={(checked) => void handleToggleProvider("jsearch", checked)}
-							/>
-							<ProviderStatusBadge
-								enabled={config.apiKeys.jsearchEnabled}
-								saveState={saveState.jsearch}
-								missingHint={jsearchMissingHint}
-							/>
-						</div>
-						<a
-							href={JSEARCH_KEYS_URL}
-							target="_blank"
-							rel="noreferrer"
-							className="inline-flex items-center gap-1 rounded text-xs font-medium text-[var(--color-primary)] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-						>
-							Get RapidAPI Key
-							<ExternalLink className="h-3 w-3" aria-hidden="true" />
-						</a>
-					</div>
-					{config.apiKeys.jsearchEnabled ? (
-						<SecretKeyInput
-							label="RapidAPI Key"
-							placeholder="Enter RapidAPI Key"
-							value={config.apiKeys.jsearchApiKey}
-							visible={showJSearchKey}
-							onToggleVisible={() => setShowJSearchKey((prev) => !prev)}
-							onChange={handleJSearchFieldChange}
-							onBlur={() => flushProvider("jsearch", { normalizeDraft: true })}
-							className="pt-2"
-						/>
-					) : null}
-				</div>
-			</div>
+			{panelContent}
 		</Card>
 	);
 }

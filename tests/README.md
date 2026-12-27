@@ -44,6 +44,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `iframeScan.test.ts` — `ScanFrameMessageSchema` `frameId` preservation, non-elected frame filtering, and `electBestFrame` top-frame blocking/advisory gate propagation.
 - `jdScoringAndArchiving.test.tsx` — Job description extraction across Greenhouse, Lever, Ashby, and Workday adapters and `MAX_JOB_DESCRIPTION_CHARS` truncation.
 - `jobDiscoveryAccessibility.test.tsx` — `Combobox`, `ToggleChip`, `ChipRemoveButton`, `CountrySelect`, and `JobDiscoveryView` ARIA semantics, keyboard navigation, and error toasts.
+- `jobDiscoveryPaidApisAndResumeSwitcher.test.tsx` — Embedded `AggregatorKeysPanel` inside `JobDiscoveryView` Sources card, live `chrome.storage.onChanged` key sync with `SettingsView`, inline Active Resume switcher with immediate rescoring, empty-resume `Open Resume Vault` buttons, and `DashboardApp` cross-section navigation.
 - `jobLifecycleAndDrawer.test.tsx` — Application lifecycle stages (`saved`, `offer`, etc.), one-click bookmarking, duplicate warnings, resume badges, and history detail drawer editing.
 - `markSubmitted.test.tsx` — Manual and detected application submission marking flows (`LOG_APPLICATION` and `UPDATE_APPLICATION_STATUS`) with error handling.
 - `mutationWatcher.test.ts` — Incremental Shadow DOM observation, `isPaused`/`flushPending` gating, and single-walk `computeFormStepSignature` regressions.
