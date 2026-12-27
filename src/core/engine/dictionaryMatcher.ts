@@ -24,6 +24,7 @@ interface IndexedDictionaryEntry {
 	readonly entry: DictionaryEntry;
 	readonly index: number;
 	readonly normalizedLabel: string;
+	readonly recencyMs: number;
 	labelTokens: ReadonlySet<string> | null;
 	tokens: ReadonlySet<string> | null;
 }
@@ -88,6 +89,7 @@ const NON_DISTINGUISHING_TOKENS = new Set([
 	"company",
 	"could",
 	"currently",
+	"details",
 	"did",
 	"does",
 	"had",
@@ -108,6 +110,8 @@ const NON_DISTINGUISHING_TOKENS = new Set([
 	"out",
 	"over",
 	"position",
+	"question",
+	"range",
 	"role",
 	"should",
 	"so",
@@ -132,6 +136,18 @@ const NON_DISTINGUISHING_TOKENS = new Set([
 	"why",
 	"would",
 ]);
+
+const FIRST_PERSON_US_PHRASE_RE = /\b(?:about|tell|join|contact|with|for|let)\s+us\b/gi;
+const STANDALONE_US_RE = /\bus\b/i;
+
+function isNonDistinguishingToken(token: string, normalizedText: string): boolean {
+	if (NON_DISTINGUISHING_TOKENS.has(token)) return true;
+	if (token === "us") {
+		const stripped = normalizedText.replace(FIRST_PERSON_US_PHRASE_RE, "");
+		return stripped !== normalizedText && !STANDALONE_US_RE.test(stripped);
+	}
+	return false;
+}
 
 const BOOLEAN_LIKE_VALUE_RE = /^(yes|no|true|false)$/i;
 
@@ -165,6 +181,34 @@ function isBooleanCompatibleCheckboxEntry(
 	);
 }
 
+function parseTimestampMs(raw: string | undefined): number {
+	if (!raw) return Number.NEGATIVE_INFINITY;
+	const parsed = Date.parse(raw);
+	return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+}
+
+function getEntryRecencyMs(entry: DictionaryEntry): number {
+	const updated = parseTimestampMs(entry.updatedAt);
+	if (updated !== Number.NEGATIVE_INFINITY) return updated;
+	return parseTimestampMs(entry.createdAt);
+}
+
+function isPreferredCandidate(
+	candidate: IndexedDictionaryEntry,
+	incumbent: IndexedDictionaryEntry,
+	kind: FieldKind,
+): boolean {
+	const candidateExact = candidate.entry.fieldType === kind;
+	const incumbentExact = incumbent.entry.fieldType === kind;
+	if (candidateExact !== incumbentExact) {
+		return candidateExact;
+	}
+	if (candidate.recencyMs !== incumbent.recencyMs) {
+		return candidate.recencyMs > incumbent.recencyMs;
+	}
+	return candidate.index < incumbent.index;
+}
+
 function addIndexedEntryToKind(
 	byKind: Map<FieldKind, DictionaryKindBucket>,
 	kind: FieldKind,
@@ -176,8 +220,11 @@ function addIndexedEntryToKind(
 		byKind.set(kind, bucket);
 	}
 	bucket.entries.push(indexed);
-	if (indexed.normalizedLabel && !bucket.exactByLabel.has(indexed.normalizedLabel)) {
-		bucket.exactByLabel.set(indexed.normalizedLabel, indexed);
+	if (indexed.normalizedLabel) {
+		const existing = bucket.exactByLabel.get(indexed.normalizedLabel);
+		if (!existing || isPreferredCandidate(indexed, existing, kind)) {
+			bucket.exactByLabel.set(indexed.normalizedLabel, indexed);
+		}
 	}
 }
 
@@ -215,6 +262,7 @@ export function createDictionaryIndex(entries: readonly DictionaryEntry[]): Dict
 			entry,
 			index,
 			normalizedLabel: normalizeLabel(entry.normalizedLabel),
+			recencyMs: getEntryRecencyMs(entry),
 			labelTokens: null,
 			tokens: null,
 		};
@@ -274,7 +322,10 @@ export function matchDictionaryEntryWithIndex(
 				const normalizedAlias = normalizeLabel(rawAlias);
 				if (!normalizedAlias) continue;
 				const candidate = bucket.exactByLabel.get(normalizedAlias);
-				if (candidate && (!bestAliasMatch || candidate.index < bestAliasMatch.index)) {
+				if (
+					candidate &&
+					(!bestAliasMatch || isPreferredCandidate(candidate, bestAliasMatch, field.kind))
+				) {
 					bestAliasMatch = candidate;
 				}
 			}
@@ -289,7 +340,8 @@ export function matchDictionaryEntryWithIndex(
 	const fieldTokens = new Set(tokenize(fieldNorm));
 	if (fieldTokens.size === 0) return null;
 
-	let bestMatch: DictionaryMatchResult | null = null;
+	let bestMatch: IndexedDictionaryEntry | null = null;
+	let bestScore = -1;
 
 	for (const indexed of bucket.entries) {
 		if (indexed.entry.fieldType === "text" && TIER3_DISALLOWED_TEXT_TARGET_KINDS.has(field.kind)) {
@@ -310,22 +362,30 @@ export function matchDictionaryEntryWithIndex(
 		}
 		if (overlap === 0) continue;
 
-		// Entity mismatch guard: reject cross-entity mismatches and short strict-subset entries
-		// when the longer field label carries unmatched distinguishing tokens (or any qualifier on a 1-token entry).
+		// Entity mismatch guard: reject cross-entity and asymmetric specific/generic mismatches
+		// in both directions, as well as 1-token strict-subset entries against longer labels.
 		const comparisonEntryTokens = entryLabelTokens.size > 0 ? entryLabelTokens : entryTokens;
 		let hasUnmatchedFieldEntity = false;
+		let isFieldEntitySubsetOfEntryLabel = true;
 		for (const tok of fieldTokens) {
-			if (!entryTokens.has(tok) && !NON_DISTINGUISHING_TOKENS.has(tok)) {
+			if (isNonDistinguishingToken(tok, fieldNorm)) continue;
+			if (!entryTokens.has(tok)) {
 				hasUnmatchedFieldEntity = true;
 				break;
 			}
+			if (!comparisonEntryTokens.has(tok)) {
+				isFieldEntitySubsetOfEntryLabel = false;
+			}
+		}
+		if (hasUnmatchedFieldEntity) {
+			continue;
 		}
 		let hasUnmatchedEntryToken = false;
 		let hasUnmatchedEntryEntity = false;
 		for (const tok of comparisonEntryTokens) {
 			if (!fieldTokens.has(tok)) {
 				hasUnmatchedEntryToken = true;
-				if (!NON_DISTINGUISHING_TOKENS.has(tok)) {
+				if (!isNonDistinguishingToken(tok, indexed.normalizedLabel)) {
 					hasUnmatchedEntryEntity = true;
 					break;
 				}
@@ -334,7 +394,7 @@ export function matchDictionaryEntryWithIndex(
 		const isEntryStrictSubsetOfField =
 			!hasUnmatchedEntryToken && comparisonEntryTokens.size < fieldTokens.size;
 		if (
-			(hasUnmatchedFieldEntity && (hasUnmatchedEntryEntity || isEntryStrictSubsetOfField)) ||
+			(hasUnmatchedEntryEntity && isFieldEntitySubsetOfEntryLabel) ||
 			(isEntryStrictSubsetOfField && comparisonEntryTokens.size === 1)
 		) {
 			continue;
@@ -349,16 +409,23 @@ export function matchDictionaryEntryWithIndex(
 		const meetsThreshold =
 			(overlap >= 2 && score >= 0.5) || (overlap === 1 && entryTokens.size === 1 && jaccard >= 0.5);
 
-		if (meetsThreshold && (!bestMatch || score > bestMatch.confidence)) {
-			bestMatch = {
-				entry: indexed.entry,
-				tier: "keyword",
-				confidence: Number(score.toFixed(3)),
-			};
+		if (
+			meetsThreshold &&
+			(!bestMatch ||
+				score > bestScore ||
+				(score === bestScore && isPreferredCandidate(indexed, bestMatch, field.kind)))
+		) {
+			bestMatch = indexed;
+			bestScore = score;
 		}
 	}
 
-	return bestMatch;
+	if (!bestMatch) return null;
+	return {
+		entry: bestMatch.entry,
+		tier: "keyword",
+		confidence: Number(bestScore.toFixed(3)),
+	};
 }
 
 /**

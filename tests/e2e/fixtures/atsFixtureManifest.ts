@@ -78,6 +78,8 @@ export interface AtsFixtureManifestEntry {
 		company?: string;
 		role?: string;
 	};
+	iframeSelector?: string;
+	topFrameAssertions?: readonly FixtureDomAssertion[];
 	expectedHasLoginWall?: boolean;
 	expectedBlockedByGate?: boolean;
 	preFillAssertions?: readonly FixtureDomAssertion[];
@@ -85,6 +87,7 @@ export interface AtsFixtureManifestEntry {
 	expectedDetectedFields?: readonly FixtureDetectedFieldAssertion[];
 	excludedSelectors?: readonly string[];
 	expectedOutcomeStatuses?: readonly FixtureOutcomeAssertion[];
+	expectedCompletionStatus?: string;
 	expectDropzoneEvents?: boolean;
 	expectFrameworkSync?: boolean;
 }
@@ -104,6 +107,35 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			role: "Senior Data Analyst",
 			company: "Acme Games",
 		},
+		assertions: [
+			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#last_name", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#email", expected: (c) => c.email },
+			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
+			{ kind: "value", selector: "#linkedin_url", expected: (c) => c.linkedinUrl },
+			{ kind: "value", selector: "#work_auth", expected: "1" },
+			{ kind: "value", selector: "#why_acme", expected: "" },
+			{ kind: "value", selector: "#job_application_gender", expected: "decline" },
+			{ kind: "value", selector: "#react-select-country-input", expected: (c) => c.country },
+			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
+		],
+	},
+	{
+		suite: "tier1-greenhouse-iframe-fixture",
+		fileName: "greenhouse-iframe.html",
+		iframeSelector: "#grnhse_iframe",
+		expectedPlatform: "greenhouse",
+		expectedGateStatus: "ready",
+		wireComboboxes: true,
+		minFieldsDetected: 10,
+		minFilledCount: 9,
+		minFillRate: 90,
+		expectedMissingRequired: 0,
+		expectedMetadata: {
+			role: "Senior Data Analyst",
+			company: "Acme Games",
+		},
+		topFrameAssertions: [{ kind: "value", selector: "#career-search", expected: "" }],
 		assertions: [
 			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
 			{ kind: "value", selector: "#last_name", expected: (c) => c.lastName },
@@ -589,8 +621,8 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 		fileName: "framework-sync.html",
 		expectedPlatform: "custom",
 		expectedGateStatus: "ready",
-		minFieldsDetected: 11,
-		minFilledCount: 11,
+		minFieldsDetected: 12,
+		minFilledCount: 12,
 		minFillRate: 100,
 		expectedMissingRequired: 0,
 		expectFrameworkSync: true,
@@ -621,7 +653,60 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 				selector: "#composite-country-input",
 				expected: "United States of America",
 			},
+			{
+				kind: "value",
+				selector: "#strict-composite-location-input",
+				expected: "Boston, MA",
+			},
 			{ kind: "text", selector: "#portal-state-btn", expected: "Massachusetts" },
+		],
+	},
+	{
+		suite: "tier1-multi-checkbox-fixture",
+		fileName: "multi-checkbox.html",
+		expectedPlatform: "custom",
+		expectedGateStatus: "ready",
+		eeoOverrides: {
+			gender: "Male",
+			raceEthnicity: "Black",
+		},
+		minFieldsDetected: 16,
+		minFilledCount: 9,
+		minFillRate: 55,
+		expectedMissingRequired: 0,
+		expectedCompletionStatus: "complete",
+		assertions: [
+			{ kind: "value", selector: "#first_name", expected: (c) => c.firstName },
+			{ kind: "value", selector: "#last_name", expected: (c) => c.lastName },
+			{ kind: "value", selector: "#email", expected: (c) => c.email },
+			{ kind: "checked", selector: "#skill_sql" },
+			{ kind: "checked", selector: "#skill_python" },
+			{ kind: "checked", selector: "#skill_dbt" },
+			{ kind: "unchecked", selector: "#skill_java" },
+			{ kind: "unchecked", selector: "#skill_rust" },
+			{ kind: "checked", selector: "#aria_skill_snowflake" },
+			{ kind: "unchecked", selector: "#aria_skill_go" },
+			{ kind: "checked", selector: "#gender_man" },
+			{ kind: "unchecked", selector: "#gender_woman" },
+			{ kind: "unchecked", selector: "#gender_decline" },
+			{ kind: "checked", selector: "#race_african_american" },
+			{ kind: "unchecked", selector: "#race_white" },
+			{ kind: "unchecked", selector: "#race_decline" },
+		],
+		expectedOutcomeStatuses: [
+			{ selector: "#skill_sql", status: "filled" },
+			{ selector: "#skill_python", status: "filled" },
+			{ selector: "#skill_dbt", status: "filled" },
+			{ selector: "#skill_java", status: "skipped" },
+			{ selector: "#skill_rust", status: "skipped" },
+			{ selector: "#aria_skill_snowflake", status: "filled" },
+			{ selector: "#aria_skill_go", status: "skipped" },
+			{ selector: "#gender_man", status: "filled" },
+			{ selector: "#gender_woman", status: "skipped" },
+			{ selector: "#gender_decline", status: "skipped" },
+			{ selector: "#race_african_american", status: "filled" },
+			{ selector: "#race_white", status: "skipped" },
+			{ selector: "#race_decline", status: "skipped" },
 		],
 	},
 ];

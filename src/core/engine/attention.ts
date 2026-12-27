@@ -1,12 +1,19 @@
 import type {
 	AttentionReason,
 	DetectedField,
+	FieldKind,
 	FillSource,
 	MatchTier,
 	ReviewStatus,
 } from "../schema";
 
 export const REVIEW_CONFIDENCE_THRESHOLD = 0.85;
+
+export interface FieldMetadataIdentity {
+	name: string;
+	label: string;
+	kind: FieldKind;
+}
 
 export interface FieldReviewMetadata {
 	fillSource: FillSource;
@@ -17,6 +24,8 @@ export interface FieldReviewMetadata {
 	valueApplied?: string;
 	needsManual?: boolean;
 	attentionReason?: AttentionReason;
+	elementRef?: WeakRef<Element>;
+	boundIdentity?: FieldMetadataIdentity;
 }
 
 export interface AttentionSummary {
@@ -188,6 +197,36 @@ export function getFieldMetadataKey(field: Pick<DetectedField, "selector" | "fie
 }
 
 /**
+ * Checks whether a stored metadata record still matches the live DOM element
+ * and field identity attributes (`name`, `label`, `kind`) of a scanned field.
+ */
+export function isFieldMetadataIdentityMatch(
+	meta: FieldReviewMetadata,
+	field: Pick<DetectedField, "name" | "label" | "kind">,
+	liveElement?: Element | null,
+): boolean {
+	if (meta.elementRef) {
+		const boundEl = meta.elementRef.deref();
+		if (!boundEl || !boundEl.isConnected) {
+			return false;
+		}
+		if (liveElement !== undefined && liveElement !== boundEl) {
+			return false;
+		}
+	}
+	if (meta.boundIdentity) {
+		if (
+			meta.boundIdentity.name !== field.name ||
+			meta.boundIdentity.label !== field.label ||
+			meta.boundIdentity.kind !== field.kind
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
  * Applies tracked fill/review metadata onto freshly distilled DOM fields.
  */
 export function applyFieldMetadata(
@@ -204,7 +243,7 @@ export function applyFieldMetadata(
 
 	return fields.map((field) => {
 		const meta = metadataByKey.get(getFieldMetadataKey(field)) ?? metadataByKey.get(field.fieldId);
-		if (!meta) {
+		if (!meta || !isFieldMetadataIdentityMatch(meta, field)) {
 			return {
 				...field,
 				needsReview: field.needsReview ?? false,

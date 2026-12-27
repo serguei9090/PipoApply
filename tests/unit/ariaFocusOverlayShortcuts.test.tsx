@@ -567,6 +567,318 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 		}
 	});
 
+	it("ContentOverlayController lets Escape pass through to host ATS inputs during expanded Review and draftError states while keeping in-overlay Escape scoped", async () => {
+		const captured: { shadow: ShadowRoot | null } = { shadow: null };
+		const origAttachShadow = happyWindow.HTMLElement.prototype.attachShadow;
+		happyWindow.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+			const shadow = origAttachShadow.call(this, init);
+			captured.shadow = shadow as unknown as ShadowRoot;
+			return shadow;
+		};
+
+		const hostInput = document.createElement("input");
+		hostInput.id = "ats-dropdown";
+		container.appendChild(hostInput);
+
+		const flaggedField = DetectedFieldSchema.parse({
+			fieldId: "f-dropdown",
+			label: "Work Authorization",
+			kind: "select",
+			required: true,
+			filled: false,
+			selector: "#ats-dropdown",
+			needsReview: true,
+		});
+		const textField = DetectedFieldSchema.parse({
+			fieldId: "f-essay",
+			label: "Why do you want to join?",
+			kind: "textarea",
+			required: false,
+			filled: false,
+			selector: "#ats-dropdown",
+		});
+
+		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {
+				hostInput.focus();
+			},
+			onAskAiDraft: async () => ({
+				ok: false,
+				error: "API key missing",
+				code: "MISSING_API_KEY",
+			}),
+		});
+
+		try {
+			await act(async () => {
+				overlay.setAiConfigured(true);
+				overlay.updateFillStatus(1, 2, [flaggedField], [flaggedField]);
+				overlay.setFocusedTextField(textField);
+			});
+
+			const shadow = captured.shadow;
+			expect(shadow).not.toBeNull();
+
+			// Click Review -> expands tray and jumps focus to host ATS input
+			const reviewBtn = Array.from(
+				shadow?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Review");
+			expect(reviewBtn).toBeDefined();
+			await act(async () => {
+				const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
+				Object.defineProperty(clickEvent, "isTrusted", { value: true });
+				reviewBtn?.dispatchEvent(clickEvent);
+			});
+
+			const toggleBtn = shadow?.querySelector<HTMLButtonElement>(".pipo-pill-status");
+			expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+			expect(document.activeElement).toBe(hostInput);
+
+			// Dispatch Escape on focused host input while expanded -> must NOT be prevented or collapse tray or steal focus
+			const hostEscapeState: { prevented: boolean | null } = { prevented: null };
+			const hostEscListener = (e: KeyboardEvent) => {
+				hostEscapeState.prevented = e.defaultPrevented;
+			};
+			hostInput.addEventListener("keydown", hostEscListener);
+			const hostExpandedEsc = new KeyboardEvent("keydown", {
+				key: "Escape",
+				bubbles: true,
+				cancelable: true,
+			});
+			await act(async () => {
+				hostInput.dispatchEvent(hostExpandedEsc);
+			});
+			hostInput.removeEventListener("keydown", hostEscListener);
+
+			expect(hostExpandedEsc.defaultPrevented).toBe(false);
+			expect(hostEscapeState.prevented).toBe(false);
+			expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+			expect(shadow?.querySelector("#pipo-pill-actions")).not.toBeNull();
+			expect(document.activeElement).toBe(hostInput);
+
+			// Trigger Ask Pipo draftError while keeping focus on host input
+			const askBtn = Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(b) => b.textContent?.includes("Ask Pipo"),
+			);
+			expect(askBtn).toBeDefined();
+			await act(async () => {
+				const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
+				Object.defineProperty(clickEvent, "isTrusted", { value: true });
+				askBtn?.dispatchEvent(clickEvent);
+			});
+			await flushMicrotasks();
+			expect(shadow?.querySelector('[data-testid="pipo-draft-error-popover"]')).not.toBeNull();
+
+			hostInput.focus();
+			expect(document.activeElement).toBe(hostInput);
+
+			// Dispatch Escape on focused host input while draftError is visible -> must NOT be prevented or steal focus
+			const hostDraftEsc = new KeyboardEvent("keydown", {
+				key: "Escape",
+				bubbles: true,
+				cancelable: true,
+			});
+			await act(async () => {
+				hostInput.dispatchEvent(hostDraftEsc);
+			});
+			expect(hostDraftEsc.defaultPrevented).toBe(false);
+			expect(shadow?.querySelector('[data-testid="pipo-draft-error-popover"]')).not.toBeNull();
+			expect(document.activeElement).toBe(hostInput);
+
+			// Move focus inside .pipo-pill-container -> first Escape closes draftError, second Escape collapses tray and focuses .pipo-pill-status
+			const pillContainer = shadow?.querySelector<HTMLElement>(".pipo-pill-container");
+			const errorDismissBtn = shadow?.querySelector<HTMLButtonElement>(
+				'[data-testid="pipo-draft-error-popover"] .pipo-pill-link',
+			);
+			expect(errorDismissBtn).not.toBeNull();
+			await act(async () => {
+				errorDismissBtn?.focus();
+			});
+			const inOverlayDraftEsc = new KeyboardEvent("keydown", {
+				key: "Escape",
+				bubbles: true,
+				cancelable: true,
+			});
+			await act(async () => {
+				errorDismissBtn?.dispatchEvent(inOverlayDraftEsc);
+			});
+			expect(inOverlayDraftEsc.defaultPrevented).toBe(true);
+			expect(shadow?.querySelector('[data-testid="pipo-draft-error-popover"]')).toBeNull();
+			expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+			expect(shadow?.activeElement).toBe(askBtn);
+
+			const inOverlayExpandEsc = new KeyboardEvent("keydown", {
+				key: "Escape",
+				bubbles: true,
+				cancelable: true,
+			});
+			await act(async () => {
+				pillContainer?.dispatchEvent(inOverlayExpandEsc);
+			});
+			expect(inOverlayExpandEsc.defaultPrevented).toBe(true);
+			expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+			expect(shadow?.activeElement).toBe(toggleBtn);
+		} finally {
+			happyWindow.HTMLElement.prototype.attachShadow = origAttachShadow;
+			await act(async () => {
+				overlay.unmount();
+			});
+		}
+	});
+
+	it("ContentOverlayController.dismiss restores host focus when dismissed from inside the pill, falls back safely, and preserves host focus on programmatic dismiss", async () => {
+		const captured: { shadow: ShadowRoot | null } = { shadow: null };
+		const origAttachShadow = happyWindow.HTMLElement.prototype.attachShadow;
+		happyWindow.HTMLElement.prototype.attachShadow = function (init: ShadowRootInit) {
+			const shadow = origAttachShadow.call(this, init);
+			captured.shadow = shadow as unknown as ShadowRoot;
+			return shadow;
+		};
+
+		const mainEl = document.createElement("main");
+		const hostInput = document.createElement("input");
+		hostInput.id = "host-email";
+		const removableInput = document.createElement("input");
+		removableInput.id = "host-temp";
+		mainEl.appendChild(hostInput);
+		mainEl.appendChild(removableInput);
+		container.appendChild(mainEl);
+
+		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
+
+		// 1. Dismissing from inside the pill restores focus to the prior connected host element
+		const overlay1 = new ContentOverlayController({ onJumpToField: () => {} });
+		try {
+			await act(async () => {
+				overlay1.updateFillStatus(0, 2, []);
+			});
+			const shadow1 = captured.shadow;
+			const dismissBtn1 = Array.from(
+				shadow1?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Dismiss");
+			expect(dismissBtn1).toBeDefined();
+
+			hostInput.focus();
+			expect(document.activeElement).toBe(hostInput);
+
+			await act(async () => {
+				dismissBtn1?.focus();
+			});
+			expect(shadow1?.activeElement).toBe(dismissBtn1);
+
+			await act(async () => {
+				const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
+				Object.defineProperty(clickEvent, "isTrusted", { value: true });
+				dismissBtn1?.dispatchEvent(clickEvent);
+			});
+
+			expect(overlay1.isDismissed()).toBe(true);
+			expect(document.activeElement).toBe(hostInput);
+			expect(document.activeElement).not.toBe(document.body);
+		} finally {
+			await act(async () => {
+				overlay1.unmount();
+			});
+		}
+
+		// 2. Dismissing from inside the pill when prior host element was removed falls back to visible save toast, or to host landmark/control
+		const overlay2 = new ContentOverlayController({ onJumpToField: () => {} });
+		try {
+			await act(async () => {
+				overlay2.updateFillStatus(0, 2, []);
+				overlay2.showSaveToast("Saved answer", { onUndo: () => {} });
+			});
+			const shadow2 = captured.shadow;
+			const dismissBtn2 = Array.from(
+				shadow2?.querySelectorAll<HTMLButtonElement>(".pipo-pill button") ?? [],
+			).find((b) => b.textContent?.trim() === "Dismiss");
+			expect(dismissBtn2).toBeDefined();
+
+			removableInput.focus();
+			await act(async () => {
+				dismissBtn2?.focus();
+			});
+			removableInput.remove();
+
+			await act(async () => {
+				overlay2.dismiss();
+			});
+
+			const saveToastUndoBtn = shadow2?.querySelector<HTMLButtonElement>(
+				'[data-testid="pipo-save-toast"] button',
+			);
+			expect(saveToastUndoBtn).not.toBeNull();
+			expect(shadow2?.activeElement).toBe(saveToastUndoBtn);
+		} finally {
+			await act(async () => {
+				overlay2.unmount();
+			});
+		}
+
+		// 3. Dismissing from inside the pill with detached prior host element and no save toast falls back to host landmark
+		const detachedInput = document.createElement("input");
+		detachedInput.id = "host-detached";
+		mainEl.appendChild(detachedInput);
+		const overlay3 = new ContentOverlayController({ onJumpToField: () => {} });
+		try {
+			await act(async () => {
+				overlay3.updateFillStatus(0, 2, []);
+			});
+			const shadow3 = captured.shadow;
+			const dismissBtn3 = Array.from(
+				shadow3?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Dismiss");
+			expect(dismissBtn3).toBeDefined();
+
+			detachedInput.focus();
+			await act(async () => {
+				dismissBtn3?.focus();
+			});
+			detachedInput.remove();
+
+			await act(async () => {
+				overlay3.dismiss();
+			});
+
+			expect(document.activeElement).toBe(mainEl);
+			expect(document.activeElement).not.toBe(document.body);
+		} finally {
+			await act(async () => {
+				overlay3.unmount();
+			});
+		}
+
+		// 4. Programmatic dismiss while focus is already on a host input leaves focus on that host input
+		const overlay4 = new ContentOverlayController({ onJumpToField: () => {} });
+		try {
+			await act(async () => {
+				overlay4.updateFillStatus(0, 2, []);
+			});
+			const shadow4 = captured.shadow;
+			const toggleBtn4 = shadow4?.querySelector<HTMLButtonElement>(".pipo-pill-status");
+			hostInput.focus();
+			await act(async () => {
+				toggleBtn4?.focus();
+			});
+			// Return focus to host input before programmatic dismiss
+			hostInput.focus();
+			expect(document.activeElement).toBe(hostInput);
+
+			await act(async () => {
+				overlay4.dismiss();
+			});
+
+			expect(overlay4.isDismissed()).toBe(true);
+			expect(document.activeElement).toBe(hostInput);
+		} finally {
+			happyWindow.HTMLElement.prototype.attachShadow = origAttachShadow;
+			await act(async () => {
+				overlay4.unmount();
+			});
+		}
+	});
+
 	it("background toggle-sidepanel scopes closing by windowId and opens Window B without closing Window A", async () => {
 		const openedCalls: Array<{ windowId?: number; tabId?: number }> = [];
 		(globalThis as Record<string, unknown>).chrome = {
