@@ -1071,50 +1071,18 @@ export function JobDiscoveryView({
 		});
 	};
 
-	const handleSendToQueue = async (job: DiscoveredJob) => {
-		const canonical =
-			jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url);
-		if (appliedUrls.has(canonical) || queuedUrls.has(canonical)) return;
+	const dispatchQueueAddUrls = async (
+		jobs: DiscoveredJob[],
+		options: {
+			successMessage: string;
+			failureMessage: string;
+			clearSelection?: boolean;
+		},
+	) => {
+		const urls = jobs.map((job) => job.url);
 		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
 			setToast({
-				message: `Failed to send "${job.title}" to Tab Queue.`,
-				variant: "danger",
-			});
-			return;
-		}
-		try {
-			const response = (await chrome.runtime.sendMessage({
-				type: "QUEUE_ADD_URLS",
-				urls: [job.url],
-			})) as { ok?: boolean; error?: string } | undefined;
-			if (response?.ok) {
-				if (store) {
-					store.markUrlsQueued([job.url]);
-				} else {
-					setLocalQueueState((prev) => appendOptimisticQueueUrls(prev, [job.url]));
-				}
-				setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
-				return;
-			}
-			setToast({
-				message: response?.error ?? `Failed to send "${job.title}" to Tab Queue.`,
-				variant: "danger",
-			});
-		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : `Failed to send "${job.title}" to Tab Queue.`,
-				variant: "danger",
-			});
-		}
-	};
-
-	const handleBatchSendToQueue = async () => {
-		if (selectedQueueableJobs.length === 0) return;
-		const jobsToQueue = selectedQueueableJobs;
-		const urls = jobsToQueue.map((j) => j.url);
-		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
-			setToast({
-				message: `Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
+				message: options.failureMessage,
 				variant: "danger",
 			});
 			return;
@@ -1130,28 +1098,43 @@ export function JobDiscoveryView({
 				} else {
 					setLocalQueueState((prev) => appendOptimisticQueueUrls(prev, urls));
 				}
-				setSelectedJobKeys(new Set());
-				setToast({
-					message: `Sent ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
-					variant: "success",
-				});
+				if (options.clearSelection) {
+					setSelectedJobKeys(new Set());
+				}
+				setToast({ message: options.successMessage, variant: "success" });
 				return;
 			}
 			setToast({
-				message:
-					response?.error ??
-					`Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
+				message: response?.error ?? options.failureMessage,
 				variant: "danger",
 			});
 		} catch (err) {
 			setToast({
-				message:
-					err instanceof Error
-						? err.message
-						: `Failed to send ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
+				message: err instanceof Error ? err.message : options.failureMessage,
 				variant: "danger",
 			});
 		}
+	};
+
+	const handleSendToQueue = async (job: DiscoveredJob) => {
+		const canonical =
+			jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url);
+		if (appliedUrls.has(canonical) || queuedUrls.has(canonical)) return;
+		await dispatchQueueAddUrls([job], {
+			successMessage: `Sent "${job.title}" to Tab Queue.`,
+			failureMessage: `Failed to send "${job.title}" to Tab Queue.`,
+		});
+	};
+
+	const handleBatchSendToQueue = async () => {
+		if (selectedQueueableJobs.length === 0) return;
+		const jobsToQueue = selectedQueueableJobs;
+		const countLabel = `${jobsToQueue.length} job${jobsToQueue.length === 1 ? "" : "s"}`;
+		await dispatchQueueAddUrls(jobsToQueue, {
+			successMessage: `Sent ${countLabel} to Tab Queue.`,
+			failureMessage: `Failed to send ${countLabel} to Tab Queue.`,
+			clearSelection: true,
+		});
 	};
 
 	const handleSaveJob = async (job: DiscoveredJob) => {
