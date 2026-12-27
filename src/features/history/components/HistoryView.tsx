@@ -1,9 +1,11 @@
 import { ExternalLink, FileText, History, Plus, Trash2 } from "lucide-react";
 import {
 	type Dispatch,
+	type Ref,
 	type SetStateAction,
 	useCallback,
 	useEffect,
+	useImperativeHandle,
 	useMemo,
 	useRef,
 	useState,
@@ -48,10 +50,16 @@ export function createDefaultHistoryTriageState(): HistoryTriageState {
 	};
 }
 
+export interface HistoryViewHandle {
+	save: () => Promise<boolean>;
+}
+
 export interface HistoryViewProps {
+	ref?: Ref<HistoryViewHandle>;
 	history: HistoryStore;
 	variants?: ResumeVariant[];
 	onHistoryChange: (next: HistoryStore) => void;
+	onDirtyChange?: (isDirty: boolean) => void;
 	triageStore?: HistoryTriageStore;
 }
 
@@ -79,9 +87,11 @@ const sortByStatus = (row: ApplicationHistoryEntry) => row.status;
 const sortByDate = (row: ApplicationHistoryEntry) => row.updatedAt;
 
 export function HistoryView({
+	ref,
 	history,
 	variants = [],
 	onHistoryChange,
+	onDirtyChange,
 	triageStore,
 }: HistoryViewProps) {
 	const [localTriage, setLocalTriage] = useState<HistoryTriageState>(
@@ -93,6 +103,20 @@ export function HistoryView({
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const filterInputRef = useRef<HTMLInputElement>(null);
 	const drawerHandleRef = useRef<HistoryDetailDrawerHandle>(null);
+
+	useImperativeHandle(
+		ref,
+		() => ({
+			save: async () => (await drawerHandleRef.current?.saveNotes()) ?? false,
+		}),
+		[],
+	);
+
+	useEffect(() => {
+		return () => {
+			onDirtyChange?.(false);
+		};
+	}, [onDirtyChange]);
 
 	const triage = triageStore ? triageStore.state : localTriage;
 	const setTriage = triageStore ? triageStore.setState : setLocalTriage;
@@ -605,6 +629,7 @@ export function HistoryView({
 					onStatusChange={handleStatusChange}
 					onResumeVariantChange={handleResumeVariantChange}
 					onSaveNotes={handleSaveNotes}
+					onDirtyChange={onDirtyChange}
 					onToast={setToast}
 				/>
 			</div>
