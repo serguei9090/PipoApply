@@ -903,6 +903,7 @@ export function formatDateForField(
 	raw: string,
 	segment: DateSegment | null,
 	kind: FieldKind,
+	inputType?: string | null,
 ): string | null {
 	const parsed = parseProfileDate(raw);
 	if (!parsed) {
@@ -922,6 +923,10 @@ export function formatDateForField(
 	}
 
 	if (kind === "date") {
+		const normalizedInputType = inputType?.trim().toLowerCase() ?? "";
+		if (normalizedInputType === "month") {
+			return parsed.month !== null ? `${parsed.year}-${pad2(parsed.month)}` : null;
+		}
 		const m = parsed.month ?? 1;
 		const d = parsed.day ?? 1;
 		return `${parsed.year}-${pad2(m)}-${pad2(d)}`;
@@ -1421,9 +1426,15 @@ export function valuesMatchAfterFill(
 		if (/^\d{1,4}$/.test(exp) && /^\d{1,4}$/.test(act)) {
 			return Number.parseInt(exp, 10) === Number.parseInt(act, 10);
 		}
-		const expTime = Date.parse(exp);
-		const actTime = Date.parse(act);
-		if (Number.isFinite(expTime) && Number.isFinite(actTime) && expTime === actTime) {
+		const expDate = parseProfileDate(exp);
+		const actDate = parseProfileDate(act);
+		if (
+			expDate !== null &&
+			actDate !== null &&
+			expDate.year === actDate.year &&
+			expDate.month === actDate.month &&
+			expDate.day === actDate.day
+		) {
 			return true;
 		}
 		return false;
@@ -2079,15 +2090,7 @@ export async function fillForm(
 				matchedDictionaryEntryId = dictMatch.entry.id;
 			} else {
 				if (canonicalKey) {
-					let profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex, field);
-					if (profileVal !== null && DATE_CANONICAL_KEYS.has(canonicalKey)) {
-						dateSegment =
-							adapter.resolveDateSegment?.(field, el) ?? resolveGenericDateSegment(field, el);
-						if (dateSegment) {
-							dateSegmentByFieldId.set(field.fieldId, dateSegment);
-						}
-						profileVal = formatDateForField(profileVal, dateSegment, field.kind);
-					}
+					const profileVal = resolveProfileValue(canonicalKey, profile, repeaterIndex, field);
 					if (profileVal !== null && profileVal !== "") {
 						valueToApply = profileVal;
 						source = "profile";
@@ -2119,6 +2122,34 @@ export async function fillForm(
 					} else {
 						recordCategorySkippedOutcome(field, el);
 						continue;
+					}
+				}
+			}
+
+			if (valueToApply !== null && valueToApply !== "") {
+				const htmlInputType =
+					el.tagName.toLowerCase() === "input"
+						? (el.getAttribute("type") ?? "text").toLowerCase()
+						: null;
+				const isDateCanonicalKey =
+					resolvedCanonicalKey !== null && DATE_CANONICAL_KEYS.has(resolvedCanonicalKey);
+				dateSegment = isDateCanonicalKey
+					? (adapter.resolveDateSegment?.(field, el) ?? resolveGenericDateSegment(field, el))
+					: (adapter.resolveDateSegment?.(field, el) ?? null);
+				if (dateSegment) {
+					dateSegmentByFieldId.set(field.fieldId, dateSegment);
+				}
+				if (
+					field.kind === "date" ||
+					dateSegment !== null ||
+					(source === "profile" && isDateCanonicalKey)
+				) {
+					const shouldFormat =
+						source === "profile" ||
+						field.kind === "date" ||
+						parseProfileDate(valueToApply) !== null;
+					if (shouldFormat) {
+						valueToApply = formatDateForField(valueToApply, dateSegment, field.kind, htmlInputType);
 					}
 				}
 			}

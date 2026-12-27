@@ -3,6 +3,7 @@ import { Window } from "happy-dom";
 import {
 	ashbyAdapter,
 	bamboohrAdapter,
+	distillDom,
 	fillCombobox,
 	fillForm,
 	formatDateForField,
@@ -18,11 +19,16 @@ import {
 	selectBestOption,
 	smartrecruitersAdapter,
 	taleoAdapter,
+	valuesMatchAfterFill,
 	workableAdapter,
 	workdayAdapter,
 } from "../../src/core/engine";
 import type { AtsAdapter, FieldIdentity } from "../../src/core/engine/adapters/types";
-import { CandidateProfileSchema, type FieldKind } from "../../src/core/schema";
+import {
+	CandidateProfileSchema,
+	type DictionaryEntry,
+	type FieldKind,
+} from "../../src/core/schema";
 
 const GREENHOUSE_URL = "https://boards.greenhouse.io/acmegames/jobs/9090";
 const GENERIC_URL = "https://careers.example.com/apply/123";
@@ -571,5 +577,187 @@ describe("end-to-end fillForm split year & month controls and post-fill audit", 
 		const outcome = result.outcomes.find((o) => o.label === "Graduation Month");
 		expect(outcome?.status).toBe("needs_manual");
 		expect(result.filledCount).toBe(0);
+	});
+});
+
+describe("month inputs, dictionary & noticePeriod date formatting, and timezone-independent readback", () => {
+	test("distillDom classifies <input type='month'> as kind 'date' and formatDateForField formats YYYY-MM vs YYYY-MM-DD", () => {
+		const win = new Window({ url: GENERIC_URL });
+		win.document.write(`
+			<form>
+				<label for="exp-start">Experience Start Date</label>
+				<input id="exp-start" name="experience_start" type="month" />
+				<label for="avail-date">Available Start Date</label>
+				<input id="avail-date" name="available_date" type="date" />
+			</form>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const scan = distillDom(doc, GENERIC_URL);
+		const monthField = scan.fields.find((f) => f.id === "exp-start");
+		const dateField = scan.fields.find((f) => f.id === "avail-date");
+		expect(monthField?.kind).toBe("date");
+		expect(dateField?.kind).toBe("date");
+
+		expect(formatDateForField("May 2021", null, "date", "month")).toBe("2021-05");
+		expect(formatDateForField("2024-08-15", null, "date", "month")).toBe("2024-08");
+		expect(formatDateForField("05/01/2026", null, "date", "month")).toBe("2026-05");
+		expect(formatDateForField("2024", null, "date", "month")).toBeNull();
+		expect(formatDateForField("2 weeks", null, "date", "month")).toBe("2 weeks");
+
+		expect(formatDateForField("05/01/2026", null, "date", "date")).toBe("2026-05-01");
+		expect(formatDateForField("May 1, 2026", null, "date", "date")).toBe("2026-05-01");
+		expect(formatDateForField("May 2021", null, "date")).toBe("2021-05-01");
+	});
+
+	test("fillForm populates <input type='month'> with YYYY-MM from profile dates ('May 2021' and '2024-08-15')", async () => {
+		const win = new Window({ url: GENERIC_URL });
+		win.document.write(`
+			<form>
+				<label for="exp-start">Start Date</label>
+				<input id="exp-start" name="experience_start_date" type="month" />
+
+				<label for="exp-end">End Date</label>
+				<input id="exp-end" name="experience_end_date" type="month" />
+			</form>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Analytical Engines Inc",
+					title: "Principal Engineer",
+					location: "London",
+					startDate: "May 2021",
+					endDate: "2024-08-15",
+					current: false,
+					summary: "Designed algorithms.",
+					bullets: [],
+				},
+			],
+		});
+
+		const result = await fillForm(doc, GENERIC_URL, {
+			profile,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+		});
+
+		expect((doc.getElementById("exp-start") as HTMLInputElement).value).toBe("2021-05");
+		expect((doc.getElementById("exp-end") as HTMLInputElement).value).toBe("2024-08");
+		expect(result.outcomes.find((o) => o.label === "Start Date")?.status).toBe("filled");
+		expect(result.outcomes.find((o) => o.label === "End Date")?.status).toBe("filled");
+		expect(result.filledCount).toBe(2);
+		expect(result.completionStatus).toBe("complete");
+	});
+
+	test("fillForm formats dictionary matches (exact and keyword fallback) and noticePeriod dates for <input type='date'>, while leaving unparseable noticePeriod intact on text inputs", async () => {
+		const win = new Window({ url: GENERIC_URL });
+		win.document.write(`
+			<form>
+				<label for="avail-exact">Earliest Availability Date</label>
+				<input id="avail-exact" name="earliest_availability_date" type="date" />
+
+				<label for="avail-keyword">Preferred Relocation Date</label>
+				<input id="avail-keyword" name="preferred_relocation_date" type="date" />
+
+				<label for="notice-date">Notice Period</label>
+				<input id="notice-date" name="notice_period" type="date" />
+			</form>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const now = "2026-01-01T00:00:00Z";
+		const dictionary: DictionaryEntry[] = [
+			{
+				id: "dict-exact-date",
+				normalizedLabel: "earliest availability date",
+				keywords: ["earliest", "availability", "date"],
+				answerValue: "05/01/2026",
+				fieldType: "date",
+				createdAt: now,
+				usageCount: 1,
+			},
+			{
+				id: "dict-keyword-date",
+				normalizedLabel: "relocation start date",
+				keywords: ["preferred", "relocation", "date"],
+				answerValue: "06/15/2026",
+				fieldType: "date",
+				createdAt: now,
+				usageCount: 1,
+			},
+		];
+
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+				noticePeriod: "May 1, 2026",
+			},
+		});
+
+		const result = await fillForm(doc, GENERIC_URL, {
+			profile,
+			dictionary,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+		});
+
+		expect((doc.getElementById("avail-exact") as HTMLInputElement).value).toBe("2026-05-01");
+		expect((doc.getElementById("avail-keyword") as HTMLInputElement).value).toBe("2026-06-15");
+		expect((doc.getElementById("notice-date") as HTMLInputElement).value).toBe("2026-05-01");
+		expect(result.outcomes.every((o) => o.status === "filled")).toBe(true);
+		expect(result.filledCount).toBe(3);
+
+		// Unparseable noticePeriod ("2 weeks") remains untouched on plain text inputs
+		const textWin = new Window({ url: GENERIC_URL });
+		textWin.document.write(`
+			<form>
+				<label for="notice-text">Notice Period</label>
+				<input id="notice-text" name="notice_period" type="text" />
+			</form>
+		`);
+		const textDoc = textWin.document as unknown as Document;
+		const textResult = await fillForm(textDoc, GENERIC_URL, {
+			profile: CandidateProfileSchema.parse({
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+					noticePeriod: "2 weeks",
+				},
+			}),
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+		});
+		expect((textDoc.getElementById("notice-text") as HTMLInputElement).value).toBe("2 weeks");
+		expect(textResult.outcomes[0]?.status).toBe("filled");
+		expect(textResult.filledCount).toBe(1);
+	});
+
+	test("valuesMatchAfterFill compares calendar parts without timezone drift", () => {
+		expect(valuesMatchAfterFill("2026-05-01", "05/01/2026", "date")).toBe(true);
+		expect(valuesMatchAfterFill("2026-05-01", "May 1, 2026", "date")).toBe(true);
+		expect(valuesMatchAfterFill("2021-05", "2021-05", "date")).toBe(true);
+		expect(valuesMatchAfterFill("2021-05", "May 2021", "date")).toBe(true);
+		expect(valuesMatchAfterFill("2021-05", "05/2021", "date")).toBe(true);
+		expect(valuesMatchAfterFill("2026-05-01", "2026-05-02", "date")).toBe(false);
+		expect(valuesMatchAfterFill("2021-05", "2021-06", "date")).toBe(false);
+		expect(valuesMatchAfterFill("2021-05", "2021-05-01", "date")).toBe(false);
+		expect(valuesMatchAfterFill("2026-05-01", "not-a-date", "date")).toBe(false);
 	});
 });
