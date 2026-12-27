@@ -18,10 +18,50 @@ export type JobSourceId = z.infer<typeof JobSourceIdSchema>;
 export const PublicJobSourceIdSchema = z.enum(["remotive", "arbeitnow", "themuse"]);
 export type PublicJobSourceId = z.infer<typeof PublicJobSourceIdSchema>;
 
+export const VALID_ADZUNA_COUNTRY_CODES = [
+	"us",
+	"gb",
+	"ca",
+	"au",
+	"de",
+	"fr",
+	"nl",
+	"in",
+	"br",
+	"at",
+	"be",
+	"ch",
+	"es",
+	"it",
+	"mx",
+	"nz",
+	"pl",
+	"sg",
+	"za",
+] as const;
+export type AdzunaCountryCode = (typeof VALID_ADZUNA_COUNTRY_CODES)[number];
+export const VALID_ADZUNA_COUNTRY_CODE_SET: ReadonlySet<string> = new Set(
+	VALID_ADZUNA_COUNTRY_CODES,
+);
+
+export const WATCHLIST_SLUG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,119}$/;
+
+export function normalizeAdzunaCountryCode(country: string): AdzunaCountryCode | null {
+	const normalized = country.trim().toLowerCase();
+	return VALID_ADZUNA_COUNTRY_CODE_SET.has(normalized) ? (normalized as AdzunaCountryCode) : null;
+}
+
 export const WatchlistCompanySchema = z.object({
 	id: z.string().min(1),
 	platform: WatchlistPlatformSchema,
-	slug: z.string().trim().min(1),
+	slug: z
+		.string()
+		.trim()
+		.min(1)
+		.regex(
+			WATCHLIST_SLUG_REGEX,
+			"Board slug must start with a letter or number and contain only letters, numbers, hyphens, or underscores.",
+		),
 	label: z.string().trim().default(""),
 	enabled: z.boolean().default(true),
 });
@@ -42,7 +82,14 @@ export const AggregatorApiKeysSchema = z.object({
 	adzunaEnabled: z.boolean().default(false),
 	adzunaAppId: z.string().default(""),
 	adzunaAppKey: z.string().default(""),
-	adzunaCountry: z.string().default("us"),
+	adzunaCountry: z
+		.string()
+		.trim()
+		.toLowerCase()
+		.refine((value) => VALID_ADZUNA_COUNTRY_CODE_SET.has(value), {
+			message: "Unsupported Adzuna country code.",
+		})
+		.default("us"),
 	jsearchEnabled: z.boolean().default(false),
 	jsearchApiKey: z.string().default(""),
 });

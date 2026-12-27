@@ -1,5 +1,10 @@
 import { detectAtsPlatformFromUrl } from "../../../core/ats";
-import type { JobSourceId, WatchlistPlatform } from "../../../core/schema";
+import {
+	type JobSourceId,
+	WATCHLIST_SLUG_REGEX,
+	type WatchlistPlatform,
+	normalizeAdzunaCountryCode,
+} from "../../../core/schema";
 
 export interface RawDiscoveredJob {
 	source: JobSourceId;
@@ -57,12 +62,23 @@ async function fetchJsonWithTimeout<T>(
 	}
 }
 
+function assertValidWatchlistSlug(slug: string, platformLabel: string): string {
+	const trimmed = slug.trim();
+	if (!WATCHLIST_SLUG_REGEX.test(trimmed)) {
+		throw new Error(
+			`Invalid ${platformLabel} board slug "${trimmed}": must start with a letter or number and contain only letters, numbers, hyphens, or underscores.`,
+		);
+	}
+	return trimmed;
+}
+
 export async function fetchGreenhouseBoard(
 	slug: string,
 	companyLabel?: string,
 	fetchFn: FetchLike = fetch,
 ): Promise<RawDiscoveredJob[]> {
-	const cleanSlug = encodeURIComponent(slug.trim());
+	const validSlug = assertValidWatchlistSlug(slug, "Greenhouse");
+	const cleanSlug = encodeURIComponent(validSlug);
 	const data = await fetchJsonWithTimeout<{
 		jobs?: Array<{
 			title?: string;
@@ -73,7 +89,7 @@ export async function fetchGreenhouseBoard(
 		}>;
 	}>(`https://boards-api.greenhouse.io/v1/boards/${cleanSlug}/jobs?content=true`, fetchFn);
 
-	const company = companyLabel?.trim() || slug.trim();
+	const company = companyLabel?.trim() || validSlug;
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of data.jobs ?? []) {
 		if (!item.title || !item.absolute_url) continue;
@@ -98,7 +114,8 @@ export async function fetchLeverBoard(
 	companyLabel?: string,
 	fetchFn: FetchLike = fetch,
 ): Promise<RawDiscoveredJob[]> {
-	const cleanSlug = encodeURIComponent(slug.trim());
+	const validSlug = assertValidWatchlistSlug(slug, "Lever");
+	const cleanSlug = encodeURIComponent(validSlug);
 	const data = await fetchJsonWithTimeout<
 		Array<{
 			text?: string;
@@ -112,7 +129,7 @@ export async function fetchLeverBoard(
 		}>
 	>(`https://api.lever.co/v0/postings/${cleanSlug}?mode=json`, fetchFn);
 
-	const company = companyLabel?.trim() || slug.trim();
+	const company = companyLabel?.trim() || validSlug;
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of Array.isArray(data) ? data : []) {
 		const url = item.hostedUrl || item.applyUrl;
@@ -140,7 +157,8 @@ export async function fetchAshbyBoard(
 	companyLabel?: string,
 	fetchFn: FetchLike = fetch,
 ): Promise<RawDiscoveredJob[]> {
-	const cleanSlug = encodeURIComponent(slug.trim());
+	const validSlug = assertValidWatchlistSlug(slug, "Ashby");
+	const cleanSlug = encodeURIComponent(validSlug);
 	const data = await fetchJsonWithTimeout<{
 		jobs?: Array<{
 			title?: string;
@@ -154,7 +172,7 @@ export async function fetchAshbyBoard(
 		}>;
 	}>(`https://api.ashbyhq.com/posting-api/job-board/${cleanSlug}`, fetchFn);
 
-	const company = companyLabel?.trim() || slug.trim();
+	const company = companyLabel?.trim() || validSlug;
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of data.jobs ?? []) {
 		const url = item.jobUrl || item.applyUrl;
@@ -304,7 +322,12 @@ export async function fetchAdzunaJobs(
 	},
 	fetchFn: FetchLike = fetch,
 ): Promise<RawDiscoveredJob[]> {
-	const country = encodeURIComponent((params.country || "us").trim().toLowerCase());
+	const rawCountry = params.country === undefined ? "us" : params.country;
+	const validCountry = normalizeAdzunaCountryCode(rawCountry);
+	if (!validCountry) {
+		throw new Error(`Invalid Adzuna country code "${rawCountry.trim()}".`);
+	}
+	const country = encodeURIComponent(validCountry);
 	const qs = new URLSearchParams({
 		app_id: params.appId.trim(),
 		app_key: params.appKey.trim(),
