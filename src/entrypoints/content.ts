@@ -70,6 +70,7 @@ import {
 	ExtensionSettingsSchema,
 	type FieldKind,
 	type FrameScanSummary,
+	OverlayCornerSchema,
 } from "../core/schema";
 import { localStore } from "../core/storage";
 import { ContentOverlayController } from "./contentOverlay";
@@ -83,6 +84,7 @@ declare global {
 const SCAN_PUSH_DEBOUNCE_MS = 450;
 const DEFAULT_SETTINGS = ExtensionSettingsSchema.parse({});
 const DEFAULT_SHOW_OVERLAY = DEFAULT_SETTINGS.showOverlay;
+const DEFAULT_OVERLAY_CORNER = DEFAULT_SETTINGS.overlayCorner;
 const DEFAULT_AUTO_SAVE_ANSWERS = DEFAULT_SETTINGS.autoSaveAnswers;
 const ZERO_CATEGORIES_ACTIVE_NOTICE =
 	"Autofill paused: enable at least one category in the Side Panel or Settings.";
@@ -815,9 +817,20 @@ export function initContentScript(): void {
 			const result = performUndoLastFill();
 			return result.ok ? result.notice : undefined;
 		},
+		onChangeCorner: async (corner) => {
+			overlay.setCorner(corner);
+			try {
+				const currentSettings = await localStore.getSettings();
+				await localStore.setSettings({
+					...currentSettings,
+					overlayCorner: corner,
+				});
+			} catch {
+				// Ignore storage errors if extension context was invalidated.
+			}
+		},
 		onDismiss: () => {
 			overlayDismissed = true;
-			clearFieldHighlights(document);
 		},
 		onAskAiDraft: async (field) => {
 			if (typeof chrome === "undefined" || !chrome.runtime?.id) {
@@ -1672,6 +1685,7 @@ export function initContentScript(): void {
 				const nextSettings = changes.settings.newValue as
 					| {
 							showOverlay?: boolean;
+							overlayCorner?: string;
 							autoSaveAnswers?: boolean;
 							aiProvider?: string;
 							apiKeys?: Record<string, string | undefined>;
@@ -1681,13 +1695,24 @@ export function initContentScript(): void {
 					typeof nextSettings?.showOverlay === "boolean"
 						? nextSettings.showOverlay
 						: DEFAULT_SHOW_OVERLAY;
+				const parsedCorner = OverlayCornerSchema.safeParse(nextSettings?.overlayCorner);
+				const nextOverlayCorner = parsedCorner.success ? parsedCorner.data : DEFAULT_OVERLAY_CORNER;
 				autoSaveAnswersEnabled =
 					typeof nextSettings?.autoSaveAnswers === "boolean"
 						? nextSettings.autoSaveAnswers
 						: DEFAULT_AUTO_SAVE_ANSWERS;
 				hasSettingsUpdateFromStorage = true;
+				const wasShowOverlayEnabled = showOverlayEnabled;
 				showOverlayEnabled = nextShowOverlay;
+				overlay.setCorner(nextOverlayCorner);
 				overlay.setAiConfigured(isAiProviderConfigured(nextSettings));
+				if (showOverlayEnabled) {
+					overlayDismissed = false;
+					overlay.resetDismissed();
+					if (!wasShowOverlayEnabled) {
+						overlay.restore();
+					}
+				}
 				overlay.setEnabled(showOverlayEnabled);
 				if (showOverlayEnabled && !overlayDismissed) {
 					syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
@@ -1710,6 +1735,7 @@ export function initContentScript(): void {
 			if (!hasSettingsUpdateFromStorage) {
 				showOverlayEnabled = settings.showOverlay;
 				autoSaveAnswersEnabled = settings.autoSaveAnswers;
+				overlay.setCorner(settings.overlayCorner);
 				overlay.setAiConfigured(isAiProviderConfigured(settings));
 				overlay.setEnabled(showOverlayEnabled);
 			}
