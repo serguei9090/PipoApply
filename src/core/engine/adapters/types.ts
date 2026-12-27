@@ -175,7 +175,7 @@ export const CANONICAL_FIELD_CONTRACTS: Readonly<
 	educationStartDate: contract(DATE_FIELD_KINDS),
 	educationEndDate: contract(DATE_FIELD_KINDS),
 	gpa: contract(NUMERIC_TEXT_KINDS),
-	skills: contract(["text", "textarea", "combobox"], { allowOpenEnded: true }),
+	skills: contract(["text", "textarea", "combobox", "checkbox"], { allowOpenEnded: true }),
 	gender: contract(DEMOGRAPHIC_TEXT_OR_CHOICE_KINDS),
 	hispanicLatino: contract(BOOLEAN_CHOICE_KINDS),
 	raceEthnicity: contract(BOOLEAN_CHOICE_KINDS),

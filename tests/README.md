@@ -46,6 +46,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `jobDiscoveryAccessibility.test.tsx` — `Combobox`, `ToggleChip`, `ChipRemoveButton`, `CountrySelect`, and `JobDiscoveryView` ARIA semantics, keyboard navigation, and error toasts.
 - `jobLifecycleAndDrawer.test.tsx` — Application lifecycle stages (`saved`, `offer`, etc.), one-click bookmarking, duplicate warnings, resume badges, and history detail drawer editing.
 - `markSubmitted.test.tsx` — Manual and detected application submission marking flows (`LOG_APPLICATION` and `UPDATE_APPLICATION_STATUS`) with error handling.
+- `multiCheckboxMatching.test.ts` — Delimited multi-value checkbox tokenization, EEO synonym matching, polarity conflict guards, and `fillForm` multi-checkbox sibling reconciliation across native `<fieldset>`, ARIA `role="group"`, and shared-`name` groups.
 - `mutationWatcher.test.ts` — Incremental Shadow DOM observation, `isPaused`/`flushPending` gating, and single-walk `computeFormStepSignature` regressions.
 - `onboarding.test.tsx` — Safe cold-start defaults, schema v1-to-v2 migration, and first-run install/onboarding flows (including empty-profile initialization, populated-profile preservation on install, and silent update migration).
 - `optionMatcherAndPolarity.test.ts` — Polarity classification, decline-to-answer isolation, polarity-conflict rejection, Jaccard/token-length tie-breaking, disabled/placeholder filtering, combobox commit polarity verification, and end-to-end `fillForm` post-fill polarity audit downgrades across select, radio, and combobox controls.
@@ -93,6 +94,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `greenhouse.html` — Representative Greenhouse job application form markup.
 - `icims.html` — Sanitized offline iCIMS job application form markup matching `ICIMS_DOM_SELECTOR`.
 - `lever.html` — Representative Lever job application form markup.
+- `multi-checkbox.html` — Positive multi-checkbox fixture covering delimited multi-value skills selection (native `<fieldset>` and ARIA `role="group"`/`role="checkbox"`), EEO synonym checkbox groups (`Man` for `Male`, `African American` for `Black`), and clean sibling reconciliation.
 - `mygreenhouse.html` — Sanitized MyGreenhouse multi-pattern fixture captured from live job postings (disabled pre-filled email, preferred first name, React-Select ARIA comboboxes, cover-letter attach buttons, multi-checkboxes, consent checkboxes, and conditional follow-ups).
 - `rippling.html` — Sanitized offline Rippling job application form markup matching `RIPPLING_DOM_SELECTOR`, including a native `<select>` inside a `[data-testid*="select"]` wrapper and a React-Select combobox.
 - `smartrecruiters.html` — Sanitized offline SmartRecruiters job application form markup matching `SMARTRECRUITERS_DOM_SELECTOR`.
