@@ -22,6 +22,7 @@ import {
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isComboboxElement,
+	isFieldMetadataIdentityMatch,
 	isMissingRequiredField,
 	isSubmitButtonElement,
 	queryDeepSelector,
@@ -254,7 +255,6 @@ export function initContentScript(): void {
 	let currentFrameId = 0;
 	let lastKnownCompany = "";
 	let lastKnownRouteBaseUrl = stripUrlHash(boundWindow.location?.href ?? "");
-	let lastFillPostSignature = "";
 	let scanPushTimer: number | null = null;
 	let syncedTopFrameGate: GateState = {
 		hasCaptcha: false,
@@ -284,15 +284,65 @@ export function initContentScript(): void {
 		}),
 	});
 
+	const resolveFieldElement = (selector?: string | null): Element | null => {
+		if (!selector) return null;
+		try {
+			return queryDeepSelector(document, selector);
+		} catch {
+			return null;
+		}
+	};
+
+	const buildBoundMetadata = (
+		meta: Omit<FieldReviewMetadata, "elementRef" | "boundIdentity">,
+		options: {
+			field?: DetectedField;
+			selector?: string;
+			element?: Element | null;
+			fallback?: FieldReviewMetadata;
+		},
+	): FieldReviewMetadata => {
+		const el =
+			resolveFieldElement(options.selector ?? options.field?.selector) ??
+			options.element ??
+			options.fallback?.elementRef?.deref() ??
+			null;
+		const boundIdentity = options.field
+			? {
+					name: options.field.name,
+					label: options.field.label,
+					kind: options.field.kind,
+				}
+			: options.fallback?.boundIdentity;
+		return {
+			...meta,
+			...(el ? { elementRef: new WeakRef(el) } : {}),
+			...(boundIdentity ? { boundIdentity } : {}),
+		};
+	};
+
 	const enrichScanSummary = (raw: FrameScanSummary): FrameScanSummary => {
 		if (fieldMetadataByKey.size > 0) {
-			const activeKeys = new Set<string>();
+			const fieldByMetaKey = new Map<string, DetectedField>();
 			for (const field of raw.fields) {
-				activeKeys.add(getFieldMetadataKey(field));
-				activeKeys.add(field.fieldId);
+				const primaryKey = getFieldMetadataKey(field);
+				if (primaryKey) {
+					fieldByMetaKey.set(primaryKey, field);
+				}
+				if (field.fieldId && !fieldByMetaKey.has(field.fieldId)) {
+					fieldByMetaKey.set(field.fieldId, field);
+				}
 			}
-			for (const metaKey of fieldMetadataByKey.keys()) {
-				if (!activeKeys.has(metaKey)) {
+			for (const [metaKey, meta] of fieldMetadataByKey.entries()) {
+				const matchedField = fieldByMetaKey.get(metaKey);
+				if (!matchedField) {
+					fieldMetadataByKey.delete(metaKey);
+					continue;
+				}
+				const liveEl = matchedField.selector
+					? resolveFieldElement(matchedField.selector)
+					: undefined;
+				if (!isFieldMetadataIdentityMatch(meta, matchedField, liveEl)) {
 					fieldMetadataByKey.delete(metaKey);
 				}
 			}
@@ -659,27 +709,31 @@ export function initContentScript(): void {
 		const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(params.fieldId);
 		const wasManualFailure = Boolean(existing?.needsManual || targetField?.needsManual);
 		const confirmedSource = existing?.fillSource ?? targetField?.fillSource ?? "dictionary";
-		fieldMetadataByKey.set(key, {
-			fillSource: confirmedSource,
-			matchTier: existing?.matchTier ?? targetField?.matchTier ?? null,
-			matchConfidence: existing?.matchConfidence ?? targetField?.matchConfidence ?? null,
-			needsReview: false,
-			reviewStatus: "confirmed",
-			valueApplied: existing?.valueApplied ?? targetField?.currentValue,
-			needsManual: false,
-			attentionReason: undefined,
-		});
+		const selectorToClear = params.selector || targetField?.selector;
+		const targetEl = resolveFieldElement(selectorToClear);
+		fieldMetadataByKey.set(
+			key,
+			buildBoundMetadata(
+				{
+					fillSource: confirmedSource,
+					matchTier: existing?.matchTier ?? targetField?.matchTier ?? null,
+					matchConfidence: existing?.matchConfidence ?? targetField?.matchConfidence ?? null,
+					needsReview: false,
+					reviewStatus: "confirmed",
+					valueApplied: existing?.valueApplied ?? targetField?.currentValue,
+					needsManual: false,
+					attentionReason: undefined,
+				},
+				{
+					field: targetField,
+					selector: selectorToClear,
+					element: targetEl,
+					fallback: existing,
+				},
+			),
+		);
 		if (params.fieldId && params.fieldId !== key) {
 			fieldMetadataByKey.delete(params.fieldId);
-		}
-		const selectorToClear = params.selector || targetField?.selector;
-		let targetEl: Element | null = null;
-		if (selectorToClear) {
-			try {
-				targetEl = queryDeepSelector(document, selectorToClear);
-			} catch {
-				targetEl = null;
-			}
 		}
 		if (targetEl) {
 			clearFieldHighlightForElement(targetEl);
@@ -844,16 +898,25 @@ export function initContentScript(): void {
 			const ok = await fillSingleField(field.selector, res.text);
 			if (ok) {
 				const key = getFieldMetadataKey(field);
-				fieldMetadataByKey.set(key, {
-					fillSource: "ai",
-					matchTier: null,
-					matchConfidence: null,
-					needsReview: true,
-					reviewStatus: "pending",
-					valueApplied: res.text,
-					needsManual: false,
-					attentionReason: "uncertain",
-				});
+				fieldMetadataByKey.set(
+					key,
+					buildBoundMetadata(
+						{
+							fillSource: "ai",
+							matchTier: null,
+							matchConfidence: null,
+							needsReview: true,
+							reviewStatus: "pending",
+							valueApplied: res.text,
+							needsManual: false,
+							attentionReason: "uncertain",
+						},
+						{
+							field,
+							selector: field.selector,
+						},
+					),
+				);
 				setFieldHighlight(document, field.selector, "review");
 				pushScanToSidePanel();
 				return { ok: true };
@@ -923,14 +986,26 @@ export function initContentScript(): void {
 				const key = getFieldMetadataKey(editedField);
 				const existing = fieldMetadataByKey.get(key) ?? fieldMetadataByKey.get(editedField.fieldId);
 				if (existing) {
-					fieldMetadataByKey.set(key, {
-						...existing,
-						fillSource: "manual",
-						needsReview: false,
-						reviewStatus: "confirmed",
-						needsManual: false,
-						attentionReason: undefined,
-					});
+					fieldMetadataByKey.set(
+						key,
+						buildBoundMetadata(
+							{
+								fillSource: "manual",
+								matchTier: existing.matchTier,
+								matchConfidence: existing.matchConfidence,
+								needsReview: false,
+								reviewStatus: "confirmed",
+								valueApplied: existing.valueApplied,
+								needsManual: false,
+								attentionReason: undefined,
+							},
+							{
+								field: editedField,
+								selector: editedField.selector,
+								fallback: existing,
+							},
+						),
+					);
 					if (key !== editedField.fieldId) {
 						fieldMetadataByKey.delete(editedField.fieldId);
 					}
@@ -968,7 +1043,6 @@ export function initContentScript(): void {
 
 	const resetRouteStateAndScheduleScan = (): void => {
 		fieldMetadataByKey.clear();
-		lastFillPostSignature = "";
 		lastFillSnapshots = [];
 		overlay.setCanUndo(false);
 		pendingEditedFieldIds.clear();
@@ -993,7 +1067,6 @@ export function initContentScript(): void {
 			lastKnownRouteBaseUrl = nextBaseUrl;
 			if (!isFilling) {
 				fieldMetadataByKey.clear();
-				lastFillPostSignature = "";
 				schedulePushScan();
 			}
 			return false;
@@ -1113,13 +1186,6 @@ export function initContentScript(): void {
 				if (!isActiveContext()) {
 					teardown();
 					return;
-				}
-				if (
-					!isFilling &&
-					(!lastFillPostSignature || event.currentSignature !== lastFillPostSignature)
-				) {
-					fieldMetadataByKey.clear();
-					lastFillPostSignature = "";
 				}
 				schedulePushScan();
 				const gate = detectCaptchaOrLoginWall(boundDocument);
@@ -1337,8 +1403,14 @@ export function initContentScript(): void {
 			}
 
 			const fieldKeyById = new Map<string, string>();
+			const fieldById = new Map<string, DetectedField>();
+			const fieldBySelector = new Map<string, DetectedField>();
 			for (const field of preScan.fields) {
 				fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
+				fieldById.set(field.fieldId, field);
+				if (field.selector) {
+					fieldBySelector.set(field.selector, field);
+				}
 			}
 			if (showOverlayEnabled && preScan.fields.length > 0) {
 				overlay.setFilling(true, preScan.fields.length);
@@ -1460,38 +1532,63 @@ export function initContentScript(): void {
 				if (!fieldKeyById.has(field.fieldId)) {
 					fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
 				}
+				fieldById.set(field.fieldId, field);
+				if (field.selector) {
+					fieldBySelector.set(field.selector, field);
+				}
 			}
 
 			for (const outcome of result.outcomes) {
 				const key = outcome.selector || fieldKeyById.get(outcome.fieldId) || outcome.fieldId;
+				const matchedField =
+					(outcome.selector ? fieldBySelector.get(outcome.selector) : undefined) ??
+					fieldById.get(outcome.fieldId);
 				if (outcome.status === "filled") {
 					const needsReview = Boolean(outcome.needsReview);
 					const attentionReason =
 						outcome.attentionReason ??
 						(outcome.truncated ? "truncated" : needsReview ? "uncertain" : undefined);
-					fieldMetadataByKey.set(key, {
-						fillSource: outcome.source,
-						matchTier: outcome.matchTier ?? null,
-						matchConfidence: outcome.matchConfidence ?? null,
-						needsReview,
-						reviewStatus: needsReview ? "pending" : "none",
-						valueApplied: outcome.valueApplied,
-						needsManual: false,
-						...(needsReview && attentionReason ? { attentionReason } : {}),
-					});
+					fieldMetadataByKey.set(
+						key,
+						buildBoundMetadata(
+							{
+								fillSource: outcome.source,
+								matchTier: outcome.matchTier ?? null,
+								matchConfidence: outcome.matchConfidence ?? null,
+								needsReview,
+								reviewStatus: needsReview ? "pending" : "none",
+								valueApplied: outcome.valueApplied,
+								needsManual: false,
+								...(needsReview && attentionReason ? { attentionReason } : {}),
+							},
+							{
+								field: matchedField,
+								selector: outcome.selector || matchedField?.selector,
+							},
+						),
+					);
 					if (outcome.fieldId && outcome.fieldId !== key) {
 						fieldMetadataByKey.delete(outcome.fieldId);
 					}
 				} else if (outcome.status === "needs_manual") {
-					fieldMetadataByKey.set(key, {
-						fillSource: "none",
-						matchTier: null,
-						matchConfidence: null,
-						needsReview: false,
-						reviewStatus: "none",
-						needsManual: true,
-						attentionReason: outcome.attentionReason ?? "needs_manual",
-					});
+					fieldMetadataByKey.set(
+						key,
+						buildBoundMetadata(
+							{
+								fillSource: "none",
+								matchTier: null,
+								matchConfidence: null,
+								needsReview: false,
+								reviewStatus: "none",
+								needsManual: true,
+								attentionReason: outcome.attentionReason ?? "needs_manual",
+							},
+							{
+								field: matchedField,
+								selector: outcome.selector || matchedField?.selector,
+							},
+						),
+					);
 					if (outcome.fieldId && outcome.fieldId !== key) {
 						fieldMetadataByKey.delete(outcome.fieldId);
 					}
@@ -1567,7 +1664,6 @@ export function initContentScript(): void {
 				: document.body
 					? computeFormStepSignature(document.body).signature
 					: preSignature;
-			lastFillPostSignature = postSignature;
 			stepContinuation.onFillComplete({
 				userInitiated,
 				request: message,
@@ -1765,20 +1861,42 @@ export function initContentScript(): void {
 				const single = message as FillSingleFieldMessage;
 				void fillSingleField(single.selector, single.value).then((ok) => {
 					if (ok) {
-						const key = single.selector || single.fieldId || "";
+						const findSingleTargetField = (): DetectedField | undefined =>
+							lastScannedFields.find(
+								(f) =>
+									(single.selector && f.selector === single.selector) ||
+									(single.fieldId && f.fieldId === single.fieldId),
+							);
+						let targetField = findSingleTargetField();
+						if (!targetField) {
+							buildEnrichedScan(currentFrameId);
+							targetField = findSingleTargetField();
+						}
+						const key =
+							single.selector ||
+							(targetField ? getFieldMetadataKey(targetField) : single.fieldId || "");
 						if (single.fillSource === "ai" || single.needsReview) {
 							const needsReview = single.needsReview ?? single.fillSource === "ai";
 							if (key) {
-								fieldMetadataByKey.set(key, {
-									fillSource: single.fillSource ?? "ai",
-									matchTier: null,
-									matchConfidence: null,
-									needsReview,
-									reviewStatus: needsReview ? "pending" : "none",
-									valueApplied: single.value,
-									needsManual: false,
-									...(needsReview ? { attentionReason: "uncertain" } : {}),
-								});
+								fieldMetadataByKey.set(
+									key,
+									buildBoundMetadata(
+										{
+											fillSource: single.fillSource ?? "ai",
+											matchTier: null,
+											matchConfidence: null,
+											needsReview,
+											reviewStatus: needsReview ? "pending" : "none",
+											valueApplied: single.value,
+											needsManual: false,
+											...(needsReview ? { attentionReason: "uncertain" } : {}),
+										},
+										{
+											field: targetField,
+											selector: single.selector || targetField?.selector,
+										},
+									),
+								);
 								if (single.fieldId && single.fieldId !== key) {
 									fieldMetadataByKey.delete(single.fieldId);
 								}
@@ -1786,11 +1904,7 @@ export function initContentScript(): void {
 							if (needsReview) {
 								setFieldHighlight(document, single.selector, "review");
 							} else {
-								try {
-									clearFieldHighlightForElement(queryDeepSelector(document, single.selector));
-								} catch {
-									// Ignore invalid selector
-								}
+								clearFieldHighlightForElement(resolveFieldElement(single.selector));
 							}
 						} else {
 							if (key) {
@@ -1798,25 +1912,32 @@ export function initContentScript(): void {
 									fieldMetadataByKey.get(key) ??
 									(single.fieldId ? fieldMetadataByKey.get(single.fieldId) : undefined);
 								if (existing) {
-									fieldMetadataByKey.set(key, {
-										...existing,
-										fillSource: single.fillSource ?? "manual",
-										needsReview: false,
-										reviewStatus: "confirmed",
-										valueApplied: single.value,
-										needsManual: false,
-										attentionReason: undefined,
-									});
+									fieldMetadataByKey.set(
+										key,
+										buildBoundMetadata(
+											{
+												fillSource: single.fillSource ?? "manual",
+												matchTier: existing.matchTier,
+												matchConfidence: existing.matchConfidence,
+												needsReview: false,
+												reviewStatus: "confirmed",
+												valueApplied: single.value,
+												needsManual: false,
+												attentionReason: undefined,
+											},
+											{
+												field: targetField,
+												selector: single.selector || targetField?.selector,
+												fallback: existing,
+											},
+										),
+									);
 									if (single.fieldId && single.fieldId !== key) {
 										fieldMetadataByKey.delete(single.fieldId);
 									}
 								}
 							}
-							try {
-								clearFieldHighlightForElement(queryDeepSelector(document, single.selector));
-							} catch {
-								// Ignore invalid selector
-							}
+							clearFieldHighlightForElement(resolveFieldElement(single.selector));
 						}
 					}
 					pushScanToSidePanel();
@@ -1922,15 +2043,25 @@ export function initContentScript(): void {
 					}
 
 					const metaKey = targetField ? getFieldMetadataKey(targetField) : selector;
-					fieldMetadataByKey.set(metaKey, {
-						fillSource: "ai",
-						matchTier: null,
-						matchConfidence: null,
-						needsReview: false,
-						reviewStatus: "confirmed",
-						valueApplied: attachMsg.fileName,
-						needsManual: false,
-					});
+					fieldMetadataByKey.set(
+						metaKey,
+						buildBoundMetadata(
+							{
+								fillSource: "ai",
+								matchTier: null,
+								matchConfidence: null,
+								needsReview: false,
+								reviewStatus: "confirmed",
+								valueApplied: attachMsg.fileName,
+								needsManual: false,
+							},
+							{
+								field: targetField,
+								selector,
+								element: el,
+							},
+						),
+					);
 					clearFieldHighlightForElement(el);
 					pushScanToSidePanel();
 					sendResponse({
