@@ -44,6 +44,7 @@ import { TabQueueView } from "../../features/queue/components";
 import { QuarantineBanner } from "../../features/settings/components/QuarantineRecovery";
 import { SettingsView } from "../../features/settings/components/SettingsView";
 import { ResumeVaultView } from "../../features/vault/components/ResumeVaultView";
+import { useDashboardTriageStore } from "./dashboardTriageStore";
 
 type NavSection =
 	| "onboarding"
@@ -473,6 +474,7 @@ export function DashboardApp() {
 	const [pendingProfileSectionId, setPendingProfileSectionId] =
 		useState<ProfileStrengthSectionId | null>(null);
 	const [savingBeforeNav, setSavingBeforeNav] = useState(false);
+	const triageStore = useDashboardTriageStore({ profile, history });
 
 	const profileFormRef = useRef<ProfileFormHandle>(null);
 	const settingsReloadSeqRef = useRef(0);
@@ -649,6 +651,13 @@ export function DashboardApp() {
 		}
 	};
 
+	const handleDataReloaded = useCallback(async () => {
+		await loadAll();
+		if (triageStore.discovery.data.hasLoaded) {
+			await triageStore.discovery.reloadData();
+		}
+	}, [loadAll, triageStore.discovery]);
+
 	const renderContent = () => {
 		if (loadError) {
 			return (
@@ -747,7 +756,12 @@ export function DashboardApp() {
 				return <DictionaryView dictionary={dictionary} onDictionaryChange={setDictionary} />;
 			case "history":
 				return (
-					<HistoryView history={history} variants={profile.variants} onHistoryChange={setHistory} />
+					<HistoryView
+						history={history}
+						variants={profile.variants}
+						onHistoryChange={setHistory}
+						triageStore={triageStore.history}
+					/>
 				);
 			case "permissions":
 				return <AllowedSitesView />;
@@ -756,7 +770,7 @@ export function DashboardApp() {
 					<SettingsView
 						settings={settings}
 						onSettingsChange={setSettings}
-						onDataReloaded={loadAll}
+						onDataReloaded={handleDataReloaded}
 						quarantines={quarantines}
 						onQuarantinesChanged={loadQuarantines}
 					/>
@@ -764,7 +778,9 @@ export function DashboardApp() {
 			case "ai":
 				return <AiProvidersView settings={settings} onSettingsChange={setSettings} />;
 			case "discovery":
-				return <JobDiscoveryView />;
+				return (
+					<JobDiscoveryView profile={profile} history={history} store={triageStore.discovery} />
+				);
 			case "queue":
 				return <TabQueueView />;
 		}

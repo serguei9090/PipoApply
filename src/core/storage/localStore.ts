@@ -432,6 +432,12 @@ function salvageSettings(
 		"showOverlay",
 		issues,
 	);
+	const overlayCorner = salvageLeafField(
+		ExtensionSettingsSchema.shape.overlayCorner,
+		record.overlayCorner,
+		"overlayCorner",
+		issues,
+	);
 	const autoSaveAnswers = salvageLeafField(
 		ExtensionSettingsSchema.shape.autoSaveAnswers,
 		record.autoSaveAnswers,
@@ -454,6 +460,7 @@ function salvageSettings(
 		apiKeys,
 		autoLogOnFill,
 		showOverlay,
+		overlayCorner,
 		autoSaveAnswers,
 		autofillCategories,
 	});

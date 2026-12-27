@@ -14,6 +14,7 @@ export {
 } from "./autoSaveAnswers";
 export {
 	type AttentionSummary,
+	type FieldMetadataIdentity,
 	type FieldReviewMetadata,
 	REVIEW_CONFIDENCE_THRESHOLD,
 	applyFieldMetadata,
@@ -22,6 +23,7 @@ export {
 	formatReviewValuePreview,
 	getAttentionSummary,
 	getFieldMetadataKey,
+	isFieldMetadataIdentityMatch,
 	isFieldNeedingReview,
 	isManualFailureField,
 	isMissingRequiredField,
