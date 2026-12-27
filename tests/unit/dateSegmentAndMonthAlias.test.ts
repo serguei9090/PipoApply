@@ -760,4 +760,48 @@ describe("month inputs, dictionary & noticePeriod date formatting, and timezone-
 		expect(valuesMatchAfterFill("2021-05", "2021-05-01", "date")).toBe(false);
 		expect(valuesMatchAfterFill("2026-05-01", "not-a-date", "date")).toBe(false);
 	});
+
+	test("native <input type='date'> and <input type='month'> ignore Workday split-date segment attributes", async () => {
+		expect(formatDateForField("2026-06-01", "month", "date", "date")).toBe("2026-06-01");
+		expect(formatDateForField("2026-06-01", "month", "date", "month")).toBe("2026-06");
+
+		const workdayUrl = "https://acme.myworkdayjobs.com/en-US/careers/job/Engineer_1234/apply";
+		const win = new Window({ url: workdayUrl });
+		win.document.write(`
+			<form data-automation-id="applyForm">
+				<label for="availableStartDate">Earliest Start Date</label>
+				<input
+					id="availableStartDate"
+					name="dateSectionMonth-input"
+					data-automation-id="dateSectionMonth-input"
+					type="date"
+				/>
+			</form>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+				noticePeriod: "2026-06-01",
+			},
+		});
+
+		const result = await fillForm(doc, workdayUrl, {
+			profile,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+		});
+
+		expect((doc.getElementById("availableStartDate") as HTMLInputElement).value).toBe("2026-06-01");
+		expect(result.outcomes[0]?.status).toBe("filled");
+		expect(result.filledCount).toBe(1);
+	});
 });

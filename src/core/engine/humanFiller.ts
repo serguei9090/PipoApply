@@ -911,6 +911,16 @@ export function formatDateForField(
 	}
 
 	const pad2 = (n: number) => String(n).padStart(2, "0");
+	const normalizedInputType = inputType?.trim().toLowerCase() ?? "";
+
+	if (kind === "date" && (normalizedInputType === "date" || normalizedInputType === "month")) {
+		if (normalizedInputType === "month") {
+			return parsed.month !== null ? `${parsed.year}-${pad2(parsed.month)}` : null;
+		}
+		const m = parsed.month ?? 1;
+		const d = parsed.day ?? 1;
+		return `${parsed.year}-${pad2(m)}-${pad2(d)}`;
+	}
 
 	if (segment === "year") {
 		return String(parsed.year);
@@ -923,10 +933,6 @@ export function formatDateForField(
 	}
 
 	if (kind === "date") {
-		const normalizedInputType = inputType?.trim().toLowerCase() ?? "";
-		if (normalizedInputType === "month") {
-			return parsed.month !== null ? `${parsed.year}-${pad2(parsed.month)}` : null;
-		}
 		const m = parsed.month ?? 1;
 		const d = parsed.day ?? 1;
 		return `${parsed.year}-${pad2(m)}-${pad2(d)}`;
@@ -2131,11 +2137,15 @@ export async function fillForm(
 					el.tagName.toLowerCase() === "input"
 						? (el.getAttribute("type") ?? "text").toLowerCase()
 						: null;
+				const isNativeDateControl =
+					field.kind === "date" || htmlInputType === "date" || htmlInputType === "month";
 				const isDateCanonicalKey =
 					resolvedCanonicalKey !== null && DATE_CANONICAL_KEYS.has(resolvedCanonicalKey);
-				dateSegment = isDateCanonicalKey
-					? (adapter.resolveDateSegment?.(field, el) ?? resolveGenericDateSegment(field, el))
-					: (adapter.resolveDateSegment?.(field, el) ?? null);
+				dateSegment = isNativeDateControl
+					? null
+					: isDateCanonicalKey
+						? (adapter.resolveDateSegment?.(field, el) ?? resolveGenericDateSegment(field, el))
+						: (adapter.resolveDateSegment?.(field, el) ?? null);
 				if (dateSegment) {
 					dateSegmentByFieldId.set(field.fieldId, dateSegment);
 				}
