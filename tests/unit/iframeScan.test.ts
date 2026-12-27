@@ -643,6 +643,256 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 		}
 	});
 
+	test("handleScanTab selectively injects content.js into unresponsive child ATS iframe when frame 0 has fieldCount >= 1, elects child frame, and merges top-frame gate and metadata", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		let childInjected = false;
+		const injectTargets: Array<{ tabId: number; allFrames?: boolean; frameIds?: number[] }> = [];
+		const scannedFrameIds: number[] = [];
+		const sentTabMessages: Array<{
+			tabId: number;
+			msg: Record<string, unknown>;
+			opts?: { frameId?: number };
+		}> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			scripting: {
+				executeScript: async (injection: {
+					target: { tabId: number; allFrames?: boolean; frameIds?: number[] };
+					files?: string[];
+					func?: () => boolean;
+				}) => {
+					if (injection.files?.includes("content.js")) {
+						injectTargets.push(injection.target);
+						if (injection.target.frameIds?.includes(42)) {
+							childInjected = true;
+						}
+						return [];
+					}
+					return [{ frameId: 0 }, { frameId: 42 }];
+				},
+			},
+			tabs: {
+				sendMessage: async (
+					tabId: number,
+					msg: Record<string, unknown>,
+					opts?: { frameId?: number },
+				) => {
+					sentTabMessages.push({ tabId, msg, opts });
+					if (msg.type === "SCAN_FRAME") {
+						if (typeof opts?.frameId === "number") {
+							scannedFrameIds.push(opts.frameId);
+						}
+						if (opts?.frameId === 0) {
+							return {
+								type: "SCAN_RESULT",
+								summary: makeSummary({
+									frameId: 0,
+									atsPlatform: "custom",
+									company: "Host Corp",
+									role: "Staff Engineer",
+									fieldCount: 1,
+									requiredCount: 0,
+									hasCaptcha: true,
+									gateSeverity: "blocking",
+									gateReasons: ["recaptcha"],
+									fields: [
+										{
+											fieldId: "search-box",
+											frameId: 0,
+											selector: "#career-search",
+											kind: "text",
+											label: "Search jobs",
+											normalizedLabel: "search jobs",
+											name: "q",
+											id: "career-search",
+											automationId: "",
+											placeholder: "Search open roles",
+											ariaLabel: "Search jobs",
+											required: false,
+											filled: false,
+											currentValue: "",
+											fillSource: "none",
+											isEeo: false,
+											isOpenEnded: false,
+											maxLength: null,
+											options: [],
+										},
+									],
+								}),
+							};
+						}
+						if (opts?.frameId === 42) {
+							if (!childInjected) {
+								throw new Error("Could not establish connection. Receiving end does not exist.");
+							}
+							return {
+								type: "SCAN_RESULT",
+								summary: makeSummary({
+									frameId: 42,
+									atsPlatform: "greenhouse",
+									company: "Greenhouse",
+									role: "Job Application",
+									fieldCount: 3,
+									requiredCount: 2,
+									hasCaptcha: false,
+									hasLoginWall: false,
+									gateSeverity: "none",
+									gateReasons: [],
+								}),
+							};
+						}
+					}
+					return { ok: true };
+				},
+				get: async () => ({
+					id: 79,
+					url: "https://careers.hostcorp.com/jobs/staff-engineer",
+					title: "Staff Engineer - Host Corp",
+				}),
+			},
+			runtime: {
+				sendMessage: async () => ({ ok: true }),
+			},
+		};
+
+		try {
+			const { handleScanTab, ELECTED_FRAMES_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+			const result = await handleScanTab({ type: "SCAN_FRAME", tabId: 79 });
+
+			expect(injectTargets).toEqual([{ tabId: 79, frameIds: [42] }]);
+			expect(scannedFrameIds).toEqual([0, 42, 42]);
+			expect(result.summary.frameId).toBe(42);
+			expect(result.summary.atsPlatform).toBe("greenhouse");
+			expect(result.summary.fieldCount).toBe(3);
+			expect(result.summary.company).toBe("Host Corp");
+			expect(result.summary.role).toBe("Staff Engineer");
+			expect(result.summary.hasCaptcha).toBe(true);
+			expect(result.summary.gateSeverity).toBe("blocking");
+			expect(result.summary.gateReasons).toEqual(["recaptcha"]);
+			expect(result.topFrameGate).toEqual({
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["recaptcha"],
+			});
+
+			const electedMap = session.store[ELECTED_FRAMES_KEY] as Record<
+				string,
+				{
+					frameId: number;
+					company: string;
+					role: string;
+					hasCaptcha: boolean;
+					gateSeverity: string;
+					gateReasons: string[];
+				}
+			>;
+			expect(electedMap["79"]?.frameId).toBe(42);
+			expect(electedMap["79"]?.company).toBe("Host Corp");
+			expect(electedMap["79"]?.role).toBe("Staff Engineer");
+			expect(electedMap["79"]?.hasCaptcha).toBe(true);
+			expect(electedMap["79"]?.gateSeverity).toBe("blocking");
+			expect(electedMap["79"]?.gateReasons).toEqual(["recaptcha"]);
+
+			const syncMsg = sentTabMessages.find(
+				(entry) => entry.msg.type === "SYNC_TAB_GATE_STATE" && entry.opts?.frameId === 42,
+			);
+			expect(syncMsg?.msg).toMatchObject({
+				type: "SYNC_TAB_GATE_STATE",
+				tabId: 79,
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["recaptcha"],
+			});
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
+
+	test("handleScanTab preserves responsive frame 0 results without throwing when selective child-frame executeScript rejects", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		const injectTargets: Array<{ tabId: number; allFrames?: boolean; frameIds?: number[] }> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			scripting: {
+				executeScript: async (injection: {
+					target: { tabId: number; allFrames?: boolean; frameIds?: number[] };
+					files?: string[];
+					func?: () => boolean;
+				}) => {
+					if (injection.files?.includes("content.js")) {
+						injectTargets.push(injection.target);
+						throw new Error("Cannot access contents of restricted child frame");
+					}
+					return [{ frameId: 0 }, { frameId: 99 }];
+				},
+			},
+			tabs: {
+				sendMessage: async (
+					_tabId: number,
+					msg: Record<string, unknown>,
+					opts?: { frameId?: number },
+				) => {
+					if (msg.type === "SCAN_FRAME") {
+						if (opts?.frameId === 0) {
+							return {
+								type: "SCAN_RESULT",
+								summary: makeSummary({
+									frameId: 0,
+									atsPlatform: "custom",
+									company: "Host Corp",
+									role: "Careers Search",
+									fieldCount: 1,
+									requiredCount: 0,
+								}),
+							};
+						}
+						throw new Error("Frame 99 unresponsive");
+					}
+					return { ok: true };
+				},
+				get: async () => ({
+					id: 80,
+					url: "https://careers.hostcorp.com/search",
+					title: "Careers Search",
+				}),
+			},
+			runtime: {
+				sendMessage: async () => ({ ok: true }),
+			},
+		};
+
+		try {
+			const { handleScanTab } = await import("../../src/entrypoints/background");
+			const result = await handleScanTab({ type: "SCAN_FRAME", tabId: 80 });
+
+			expect(injectTargets).toEqual([{ tabId: 80, frameIds: [99] }]);
+			expect(result.summary.frameId).toBe(0);
+			expect(result.summary.fieldCount).toBe(1);
+			expect(result.summary.company).toBe("Host Corp");
+			expect(result.summary.role).toBe("Careers Search");
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
+
 	test("background updates tab gate state on frame 0 and elected iframe SCAN_RESULT and blocks handleFillPageCommand when gated", async () => {
 		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
 		const session = createMockSessionStorage();

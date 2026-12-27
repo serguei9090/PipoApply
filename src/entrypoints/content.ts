@@ -19,6 +19,7 @@ import {
 	fillCombobox,
 	fillForm,
 	findElementByIdInRoot,
+	formatDateForField,
 	getAttentionSummary,
 	getFieldMetadataKey,
 	isComboboxElement,
@@ -203,13 +204,16 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 		return selectRadioOption(document, el.name, value, el) !== null;
 	}
 	if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-		const inputType = el instanceof HTMLInputElement ? (el.type || "text").toLowerCase() : "";
+		const inputType =
+			el instanceof HTMLInputElement
+				? (el.getAttribute("type") ?? el.type ?? "text").toLowerCase()
+				: "";
 		const kind: FieldKind =
 			el instanceof HTMLTextAreaElement
 				? "textarea"
 				: inputType === "number"
 					? "number"
-					: inputType === "date"
+					: inputType === "date" || inputType === "month"
 						? "date"
 						: inputType === "tel"
 							? "tel"
@@ -218,7 +222,12 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 								: inputType === "email"
 									? "email"
 									: "text";
-		const valueToSet = kind === "number" ? sanitizeNumericValue(value) : value;
+		const valueToSet =
+			kind === "number"
+				? sanitizeNumericValue(value)
+				: kind === "date"
+					? (formatDateForField(value, null, kind, inputType) ?? value)
+					: value;
 		setNativeValue(el, valueToSet);
 		return valuesMatchAfterFill(valueToSet, el.value, kind);
 	}
@@ -1445,6 +1454,7 @@ export function initContentScript(): void {
 					const progressMsg: FillProgressMessage = {
 						type: "FILL_PROGRESS",
 						tabId: message.tabId,
+						frameId,
 						completed: event.completed,
 						total: event.total,
 						currentLabel: event.currentLabel,

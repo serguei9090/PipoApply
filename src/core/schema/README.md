@@ -43,6 +43,7 @@ Barrel re-exports in `index.ts` expose all schemas and types from seven domain m
   - `historySchema.ts:HistoryStoreSchema` / `HistoryStore`
 - **Tab Queue (`queueSchema.ts`)**
   - `queueSchema.ts:QueueItemStatusSchema` / `QueueItemStatus`
+  - `queueSchema.ts:NeedsUserCheckKindSchema` / `NeedsUserCheckKind`
   - `queueSchema.ts:QueueItemSchema` / `QueueItem`
   - `queueSchema.ts:QueueStateSchema` / `QueueState`
 - **Extension Settings (`settingsSchema.ts`)**

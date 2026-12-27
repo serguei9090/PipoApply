@@ -1150,6 +1150,7 @@ function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 			case "file":
 				return "file";
 			case "date":
+			case "month":
 				return "date";
 			default:
 				return "text";

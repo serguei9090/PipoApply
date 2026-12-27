@@ -1083,6 +1083,17 @@ const ATTACHMENT_FILENAME_RE = /\.(pdf|docx?|txt|rtf)$/i;
 const DOCUMENT_ATTACHMENT_SECTION_RE = /\bresume\b|\bcv\b|\bcover[\s_-]*letter\b/i;
 const EXCLUDED_ATTACHMENT_BUTTON_RE = /attach|upload|google drive|dropbox|enter manually|choose/i;
 const REMOVE_ATTACHMENT_INDICATOR_RE = /remove|delete|clear|close/i;
+const ATTACHMENT_CHIP_CANDIDATE_SELECTOR = "span, p, div, a, li";
+const ATTACHMENT_CHIP_MAX_ANCESTOR_DEPTH = 4;
+const ATTACHMENT_CHIP_STOP_TAGS = new Set(["form", "body", "html", "main"]);
+
+interface WalkScopedAttachmentChipsOptions {
+	targetSectionRe: RegExp;
+	otherSectionRe?: RegExp;
+	scanContext?: DeepDomScanContext;
+	chipFilter?: (chipText: string) => boolean;
+	onMatch: (match: { chipText: string; ancestor: Element }) => boolean | undefined;
+}
 
 function readAttachmentChipFileName(node: Element): string | null {
 	const dataFileName = node.getAttribute("data-filename")?.trim() ?? "";
@@ -1120,6 +1131,44 @@ function isExplicitAttachmentRemoveButton(btn: Element): boolean {
 	);
 }
 
+function walkScopedAttachmentChips(
+	root: ParentNode,
+	options: WalkScopedAttachmentChipsOptions,
+): boolean {
+	const { targetSectionRe, otherSectionRe, scanContext, chipFilter, onMatch } = options;
+	const candidates = scanContext
+		? querySelectorAllInRoots<HTMLElement>(scanContext.roots, ATTACHMENT_CHIP_CANDIDATE_SELECTOR)
+		: queryDeepSelectorAll<HTMLElement>(root, ATTACHMENT_CHIP_CANDIDATE_SELECTOR);
+
+	for (const node of candidates) {
+		if (node.children.length > 2) continue;
+		const chipText = readAttachmentChipFileName(node);
+		if (!chipText) continue;
+		if (chipFilter && !chipFilter(chipText)) continue;
+
+		let ancestor: Element | null = getParentOrHost(node);
+		for (let depth = 0; depth < ATTACHMENT_CHIP_MAX_ANCESTOR_DEPTH && ancestor; depth += 1) {
+			const tag = ancestor.tagName?.toLowerCase();
+			if (tag && ATTACHMENT_CHIP_STOP_TAGS.has(tag)) {
+				break;
+			}
+			const ctxText = (ancestor.textContent ?? "").toLowerCase();
+			if (otherSectionRe?.test(ctxText)) {
+				break;
+			}
+			if (targetSectionRe.test(ctxText)) {
+				const result = onMatch({ chipText, ancestor });
+				if (result !== undefined) {
+					return result;
+				}
+			}
+			ancestor = getParentOrHost(ancestor);
+		}
+	}
+
+	return false;
+}
+
 /**
  * Checks whether any attached filename chip exists inside a resume/CV or cover-letter
  * section (traversing open Shadow DOM roots), ignoring unrelated filenames elsewhere on the page.
@@ -1128,30 +1177,11 @@ export function hasDocumentAttachmentChip(
 	root: ParentNode,
 	scanContext?: DeepDomScanContext,
 ): boolean {
-	const candidates = scanContext
-		? querySelectorAllInRoots<HTMLElement>(scanContext.roots, "span, p, div, a, li")
-		: queryDeepSelectorAll<HTMLElement>(root, "span, p, div, a, li");
-
-	for (const node of candidates) {
-		if (node.children.length > 2) continue;
-		const chipText = readAttachmentChipFileName(node);
-		if (!chipText) continue;
-
-		let ancestor: Element | null = getParentOrHost(node);
-		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
-			const tag = ancestor.tagName?.toLowerCase();
-			if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
-				break;
-			}
-			const ctxText = (ancestor.textContent ?? "").toLowerCase();
-			if (DOCUMENT_ATTACHMENT_SECTION_RE.test(ctxText)) {
-				return true;
-			}
-			ancestor = getParentOrHost(ancestor);
-		}
-	}
-
-	return false;
+	return walkScopedAttachmentChips(root, {
+		targetSectionRe: DOCUMENT_ATTACHMENT_SECTION_RE,
+		scanContext,
+		onMatch: () => true,
+	});
 }
 
 /**
@@ -1168,32 +1198,12 @@ export function hasScopedAttachmentChip(
 		return false;
 	}
 
-	const candidates = queryDeepSelectorAll<HTMLElement>(root, "span, p, div, a, li");
-
-	for (const node of candidates) {
-		if (node.children.length > 2) continue;
-		const chipText = readAttachmentChipFileName(node);
-		if (!chipText) continue;
-		if (!chipText.toLowerCase().includes(targetName)) continue;
-
-		let ancestor: Element | null = getParentOrHost(node);
-		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
-			const tag = ancestor.tagName?.toLowerCase();
-			if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
-				break;
-			}
-			const ctxText = (ancestor.textContent ?? "").toLowerCase();
-			if (otherSectionRe?.test(ctxText)) {
-				break;
-			}
-			if (targetSectionRe.test(ctxText)) {
-				return true;
-			}
-			ancestor = getParentOrHost(ancestor);
-		}
-	}
-
-	return false;
+	return walkScopedAttachmentChips(root, {
+		targetSectionRe,
+		otherSectionRe,
+		chipFilter: (chipText) => chipText.toLowerCase().includes(targetName),
+		onMatch: () => true,
+	});
 }
 
 /**
@@ -1209,43 +1219,27 @@ export function clearScopedAttachmentChip(
 ): boolean {
 	const { targetSectionRe, otherSectionRe, skipIfMatchesFileName } = options;
 	const targetName = skipIfMatchesFileName?.trim().toLowerCase() ?? "";
-	const candidates = queryDeepSelectorAll<HTMLElement>(root, "span, p, div, a, li");
 
-	for (const node of candidates) {
-		if (node.children.length > 2) continue;
-		const chipText = readAttachmentChipFileName(node);
-		if (!chipText) continue;
-
-		let ancestor: Element | null = getParentOrHost(node);
-		for (let depth = 0; depth < 4 && ancestor; depth += 1) {
-			const tag = ancestor.tagName?.toLowerCase();
-			if (tag === "form" || tag === "body" || tag === "html" || tag === "main") {
-				break;
+	return walkScopedAttachmentChips(root, {
+		targetSectionRe,
+		otherSectionRe,
+		onMatch: ({ chipText, ancestor }) => {
+			if (targetName && chipText.toLowerCase().includes(targetName)) {
+				return false;
 			}
-			const ctxText = (ancestor.textContent ?? "").toLowerCase();
-			if (otherSectionRe?.test(ctxText)) {
-				break;
+			const ancestorShadow = getOpenShadowRoot(ancestor);
+			const buttons = [
+				...queryDeepSelectorAll<HTMLElement>(ancestor, 'button, [role="button"]'),
+				...(ancestorShadow
+					? queryDeepSelectorAll<HTMLElement>(ancestorShadow, 'button, [role="button"]')
+					: []),
+			];
+			const removeBtn = buttons.find(isExplicitAttachmentRemoveButton);
+			if (removeBtn) {
+				removeBtn.click();
+				return true;
 			}
-			if (targetSectionRe.test(ctxText)) {
-				if (targetName && chipText.toLowerCase().includes(targetName)) {
-					return false;
-				}
-				const ancestorShadow = getOpenShadowRoot(ancestor);
-				const buttons = [
-					...queryDeepSelectorAll<HTMLElement>(ancestor, 'button, [role="button"]'),
-					...(ancestorShadow
-						? queryDeepSelectorAll<HTMLElement>(ancestorShadow, 'button, [role="button"]')
-						: []),
-				];
-				const removeBtn = buttons.find(isExplicitAttachmentRemoveButton);
-				if (removeBtn) {
-					removeBtn.click();
-					return true;
-				}
-			}
-			ancestor = getParentOrHost(ancestor);
-		}
-	}
-
-	return false;
+			return undefined;
+		},
+	});
 }

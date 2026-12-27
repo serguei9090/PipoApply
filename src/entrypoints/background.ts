@@ -1003,6 +1003,81 @@ async function readTabLifecycleSessionSnapshot(): Promise<TabLifecycleSessionSna
 	}
 }
 
+interface TabNavigationCleanupParams {
+	tabId: number;
+	tabKey: string;
+	hasSessionStorage: boolean;
+	snapshot: TabLifecycleSessionSnapshot;
+	sessionUpdates: Record<string, unknown>;
+	prevBaseUrl: string | undefined;
+	nextBaseUrl: string | undefined;
+	badgeResetMode: "clear" | "zero";
+}
+
+async function cleanupTabStateOnNavigation({
+	tabId,
+	tabKey,
+	hasSessionStorage,
+	snapshot,
+	sessionUpdates,
+	prevBaseUrl,
+	nextBaseUrl,
+	badgeResetMode,
+}: TabNavigationCleanupParams): Promise<number[]> {
+	const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
+	const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
+
+	if (tabKey in snapshot.electedMap) {
+		delete snapshot.electedMap[tabKey];
+		sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
+	}
+	if (tabKey in snapshot.registryMap) {
+		delete snapshot.registryMap[tabKey];
+		sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
+	}
+
+	const overrideRecord = snapshot.overridesMap[tabKey];
+	const overrideComparisonUrl =
+		prevBaseUrl ??
+		(overrideRecord && typeof overrideRecord === "object"
+			? overrideRecord.canonicalUrl
+			: undefined);
+	const isSameApp = Boolean(
+		overrideComparisonUrl &&
+			nextBaseUrl &&
+			isSameApplicationUrl(overrideComparisonUrl, nextBaseUrl),
+	);
+	let shouldSyncClearedCategoryOverrides = false;
+	if (!isSameApp && tabKey in snapshot.overridesMap) {
+		delete snapshot.overridesMap[tabKey];
+		sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
+		shouldSyncClearedCategoryOverrides = true;
+	}
+
+	if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
+		try {
+			await chrome.storage.session.set(sessionUpdates);
+		} catch {
+			// Ignore session storage write failures during tab navigation cleanup.
+		}
+	}
+
+	if (badgeResetMode === "clear") {
+		await badgeCoordinator.clearTab(tabId);
+	} else {
+		await updateTabAttentionBadge(tabId, 0);
+	}
+
+	if (shouldSyncClearedCategoryOverrides) {
+		await syncTabCategoryOverridesToFrames(tabId, null, undefined, [
+			...registeredFrameIds,
+			electedFrameId,
+		]);
+	}
+
+	return registeredFrameIds;
+}
+
 export async function handleTabUpdatedEvent(
 	tabId: number,
 	changeInfo: { status?: string; url?: string },
@@ -1029,51 +1104,16 @@ export async function handleTabUpdatedEvent(
 			}
 		}
 
-		const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
-		const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
-
-		if (tabKey in snapshot.electedMap) {
-			delete snapshot.electedMap[tabKey];
-			sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
-		}
-		if (tabKey in snapshot.registryMap) {
-			delete snapshot.registryMap[tabKey];
-			sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
-		}
-
-		const overrideRecord = snapshot.overridesMap[tabKey];
-		const overrideComparisonUrl =
-			prevBaseUrl ??
-			(overrideRecord && typeof overrideRecord === "object"
-				? overrideRecord.canonicalUrl
-				: undefined);
-		const isSameApp = Boolean(
-			overrideComparisonUrl &&
-				nextBaseUrl &&
-				isSameApplicationUrl(overrideComparisonUrl, nextBaseUrl),
-		);
-		let shouldSyncClearedCategoryOverrides = false;
-		if (!isSameApp && tabKey in snapshot.overridesMap) {
-			delete snapshot.overridesMap[tabKey];
-			sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
-			shouldSyncClearedCategoryOverrides = true;
-		}
-
-		if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
-			try {
-				await chrome.storage.session.set(sessionUpdates);
-			} catch {
-				// Ignore session storage write failures during tab navigation cleanup.
-			}
-		}
-
-		await badgeCoordinator.clearTab(tabId);
-		if (shouldSyncClearedCategoryOverrides) {
-			await syncTabCategoryOverridesToFrames(tabId, null, undefined, [
-				...registeredFrameIds,
-				electedFrameId,
-			]);
-		}
+		await cleanupTabStateOnNavigation({
+			tabId,
+			tabKey,
+			hasSessionStorage,
+			snapshot,
+			sessionUpdates,
+			prevBaseUrl,
+			nextBaseUrl,
+			badgeResetMode: "clear",
+		});
 	} else if (typeof changeInfo.url === "string") {
 		const snapshot = await readTabLifecycleSessionSnapshot();
 		const nextBaseUrl = stripUrlHash(changeInfo.url);
@@ -1096,49 +1136,16 @@ export async function handleTabUpdatedEvent(
 
 		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 		if (!isHashOnlyChange) {
-			const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
-			const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
-
-			if (tabKey in snapshot.electedMap) {
-				delete snapshot.electedMap[tabKey];
-				sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
-			}
-			if (tabKey in snapshot.registryMap) {
-				delete snapshot.registryMap[tabKey];
-				sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
-			}
-
-			const overrideRecord = snapshot.overridesMap[tabKey];
-			const overrideComparisonUrl =
-				prevBaseUrl ??
-				(overrideRecord && typeof overrideRecord === "object"
-					? overrideRecord.canonicalUrl
-					: undefined);
-			const isSameApp = Boolean(
-				overrideComparisonUrl && isSameApplicationUrl(overrideComparisonUrl, nextBaseUrl),
-			);
-			let shouldSyncClearedCategoryOverrides = false;
-			if (!isSameApp && tabKey in snapshot.overridesMap) {
-				delete snapshot.overridesMap[tabKey];
-				sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
-				shouldSyncClearedCategoryOverrides = true;
-			}
-
-			if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
-				try {
-					await chrome.storage.session.set(sessionUpdates);
-				} catch {
-					// Ignore session storage write failures during SPA route cleanup.
-				}
-			}
-
-			await updateTabAttentionBadge(tabId, 0);
-			if (shouldSyncClearedCategoryOverrides) {
-				await syncTabCategoryOverridesToFrames(tabId, null, undefined, [
-					...registeredFrameIds,
-					electedFrameId,
-				]);
-			}
+			const registeredFrameIds = await cleanupTabStateOnNavigation({
+				tabId,
+				tabKey,
+				hasSessionStorage,
+				snapshot,
+				sessionUpdates,
+				prevBaseUrl,
+				nextBaseUrl,
+				badgeResetMode: "zero",
+			});
 			await notifyTabRouteChanged(tabId, nextBaseUrl, registeredFrameIds);
 		} else if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
 			try {
@@ -1306,16 +1313,25 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 	}
 
 	let frameIds = await discoverFrameIds(tabId);
-	let scanResults = (
-		await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
-	).filter((s): s is SingleFrameScanResult => s !== null);
+	const initialScanEntries = await Promise.all(
+		frameIds.map(async (frameId) => ({
+			frameId,
+			result: await scanSingleFrame(tabId, frameId),
+		})),
+	);
+	let scanResults = initialScanEntries
+		.map((entry) => entry.result)
+		.filter((s): s is SingleFrameScanResult => s !== null);
+	const unresponsiveFrameIds = initialScanEntries
+		.filter((entry) => entry.result === null)
+		.map((entry) => entry.frameId);
 
 	// If no frame responded or every responding frame reported zero fields
 	// (e.g. newly permitted custom domain or dynamically mounted child ATS iframe),
 	// inject content.js across all frames and re-scan once.
-	const needsFrameInjection =
+	const needsAllFramesInjection =
 		scanResults.length === 0 || scanResults.every((r) => r.summary.fieldCount === 0);
-	if (needsFrameInjection) {
+	if (needsAllFramesInjection) {
 		try {
 			await chrome.scripting.executeScript({
 				target: { tabId, allFrames: true },
@@ -1330,6 +1346,31 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 			}
 		} catch {
 			// Permission not granted or restricted URL (chrome://, etc.) — keep existing scanResults.
+		}
+	} else if (unresponsiveFrameIds.length > 0) {
+		// One or more frames responded with fields (e.g. top-frame search bar), while
+		// discovered child frames did not respond to SCAN_FRAME. Inject content.js
+		// selectively into unresponsive frames once and merge their scan results.
+		try {
+			await chrome.scripting.executeScript({
+				target: { tabId, frameIds: unresponsiveFrameIds },
+				files: ["content.js"],
+			});
+			const retryResults = (
+				await Promise.all(unresponsiveFrameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
+			).filter((s): s is SingleFrameScanResult => s !== null);
+			if (retryResults.length > 0) {
+				const mergedByFrameId = new Map<number, SingleFrameScanResult>();
+				for (const existing of scanResults) {
+					mergedByFrameId.set(existing.summary.frameId, existing);
+				}
+				for (const retried of retryResults) {
+					mergedByFrameId.set(retried.summary.frameId, retried);
+				}
+				scanResults = Array.from(mergedByFrameId.values());
+			}
+		} catch {
+			// Restricted or unreachable child frame — keep existing responsive scanResults.
 		}
 	}
 

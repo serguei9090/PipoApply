@@ -1629,4 +1629,262 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 			happyWindow.matchMedia = origMatchMedia;
 		}
 	});
+
+	it("validates LinkedIn URL inline on blur and Step 2 submit, focuses the field, and accepts empty, whitespace-only, and https:// URLs", async () => {
+		let savedProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane.doe@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+		let setProfileCalls = 0;
+		localStore.setProfile = async (next: CandidateProfile) => {
+			setProfileCalls += 1;
+			savedProfile = structuredClone(next);
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard
+					profile={savedProfile}
+					onProfileChange={(next) => {
+						savedProfile = next;
+					}}
+					onComplete={() => {}}
+				/>,
+			);
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Enter details manually").click();
+		});
+
+		const linkedInInput = findInputByLabel(container, "LinkedIn URL (optional)");
+		expect(linkedInInput.type).toBe("url");
+
+		// Blur with a scheme-less URL shows inline guidance immediately
+		await act(async () => {
+			linkedInInput.focus();
+			setInputValue(linkedInInput, "linkedin.com/in/jane-doe");
+			linkedInInput.blur();
+		});
+		expect(linkedInInput.getAttribute("aria-invalid")).toBe("true");
+		expect(container.textContent).toContain("Include https:// at the start of this URL.");
+
+		// Editing the LinkedIn field clears the inline error
+		await act(async () => {
+			setInputValue(linkedInInput, "linkedin.com/in/jane-doe-updated");
+		});
+		expect(linkedInInput.getAttribute("aria-invalid")).toBeNull();
+
+		// Submitting Step 2 with a scheme-less URL blocks save, shows banner + inline error, and focuses LinkedIn input
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		await flushMicrotasks();
+		expect(setProfileCalls).toBe(0);
+		expect(linkedInInput.getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(linkedInInput);
+		const alerts = Array.from(container.querySelectorAll('[role="alert"]')).map((el) =>
+			el.textContent?.trim(),
+		);
+		expect(alerts).toContain("Include https:// at the start of this URL.");
+
+		// Whitespace-only LinkedIn URL stays valid and advances to Step 3
+		await act(async () => {
+			setInputValue(linkedInInput, "   ");
+			linkedInInput.blur();
+		});
+		expect(linkedInInput.getAttribute("aria-invalid")).toBeNull();
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		await flushMicrotasks();
+		expect(setProfileCalls).toBe(1);
+		expect(container.textContent).toContain("You're ready to start applying");
+
+		// Go back to Step 2 and verify empty and https:// URLs both save cleanly
+		await act(async () => {
+			findButtonByText(container, "Back").click();
+		});
+		await act(async () => {
+			setInputValue(findInputByLabel(container, "LinkedIn URL (optional)"), "");
+		});
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		await flushMicrotasks();
+		expect(setProfileCalls).toBe(2);
+		expect(container.textContent).toContain("You're ready to start applying");
+
+		await act(async () => {
+			findButtonByText(container, "Back").click();
+		});
+		await act(async () => {
+			setInputValue(
+				findInputByLabel(container, "LinkedIn URL (optional)"),
+				"https://linkedin.com/in/jane-doe",
+			);
+		});
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		await flushMicrotasks();
+		expect(setProfileCalls).toBe(3);
+		expect(savedProfile.personal.linkedinUrl).toBe("https://linkedin.com/in/jane-doe");
+		expect(container.textContent).toContain("You're ready to start applying");
+	});
+
+	it("catches a pre-filled scheme-less LinkedIn URL when jumping to Step 3 and focuses the LinkedIn input before saving", async () => {
+		const prefilledProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane.doe@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+		// Simulate a resume import / external draft that pre-filled a scheme-less LinkedIn URL
+		prefilledProfile.personal.linkedinUrl = "linkedin.com/in/jane-doe";
+
+		let setProfileCalls = 0;
+		localStore.setProfile = async () => {
+			setProfileCalls += 1;
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard
+					profile={prefilledProfile}
+					onProfileChange={() => {}}
+					onComplete={() => {}}
+				/>,
+			);
+		});
+
+		const stepButtons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Onboarding steps"] button'),
+		);
+		expect(stepButtons[2]?.disabled).toBe(false);
+
+		await act(async () => {
+			stepButtons[2]?.click();
+		});
+		await flushMicrotasks();
+
+		expect(setProfileCalls).toBe(0);
+		expect(container.textContent).toContain("Step 2: Confirm contact info & work authorization");
+		const linkedInInput = findInputByLabel(container, "LinkedIn URL (optional)");
+		expect(linkedInInput.getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(linkedInInput);
+		expect(container.textContent).toContain("Include https:// at the start of this URL.");
+	});
+
+	it("formats ZodError save failures into safe toast copy instead of raw JSON across Step 2, stepper jump, and finish", async () => {
+		const createLinkedInZodError = () => {
+			try {
+				CandidateProfileSchema.parse({
+					personal: {
+						linkedinUrl: "linkedin.com/in/jane-doe",
+					},
+				});
+			} catch (err) {
+				return err;
+			}
+			throw new Error("Expected CandidateProfileSchema.parse to throw");
+		};
+
+		const baseProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane.doe@example.com",
+				country: "United States",
+				linkedinUrl: "https://linkedin.com/in/jane-doe",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+		});
+
+		// 1. handleContinueFromStep2 catch path
+		localStore.setProfile = async () => {
+			throw createLinkedInZodError();
+		};
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard profile={baseProfile} onProfileChange={() => {}} onComplete={() => {}} />,
+			);
+		});
+		await act(async () => {
+			findButtonByText(container, "Enter details manually").click();
+		});
+		await act(async () => {
+			findButtonByText(container, "Save & Continue").click();
+		});
+		await flushMicrotasks();
+
+		expect(container.textContent).toContain(
+			"Some profile fields are invalid. Please review the highlighted entries and try saving again.",
+		);
+		expect(container.textContent).not.toContain('"code"');
+		expect(container.textContent).not.toContain('"path"');
+		const linkedInInput = findInputByLabel(container, "LinkedIn URL (optional)");
+		expect(linkedInInput.getAttribute("aria-invalid")).toBe("true");
+		expect(document.activeElement).toBe(linkedInInput);
+		expect(container.textContent).toContain("Include https:// at the start of this URL.");
+
+		// 2. handleJumpToStep(3) from Step 1 catch path
+		await act(async () => {
+			findButtonByText(container, "Back").click();
+		});
+		const step1Nav = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Onboarding steps"] button'),
+		);
+		await act(async () => {
+			step1Nav[2]?.click();
+		});
+		await flushMicrotasks();
+		expect(container.textContent).toContain(
+			"Some profile fields are invalid. Please review the highlighted entries and try saving again.",
+		);
+		expect(container.textContent).not.toContain('"code"');
+
+		// 3. handleFinish on Step 3 catch path
+		let shouldThrow = false;
+		localStore.setProfile = async () => {
+			if (shouldThrow) {
+				throw createLinkedInZodError();
+			}
+		};
+		await act(async () => {
+			step1Nav[2]?.click();
+		});
+		await flushMicrotasks();
+		expect(container.textContent).toContain("You're ready to start applying");
+
+		shouldThrow = true;
+		await act(async () => {
+			findButtonByText(container, "Start Applying").click();
+		});
+		await flushMicrotasks();
+		expect(container.textContent).toContain(
+			"Some profile fields are invalid. Please review the highlighted entries and try saving again.",
+		);
+		expect(container.textContent).not.toContain('"code"');
+	});
 });
