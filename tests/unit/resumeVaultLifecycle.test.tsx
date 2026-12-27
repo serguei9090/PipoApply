@@ -34,6 +34,38 @@ function setInputValue(input: HTMLInputElement, value: string) {
 	input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+async function openResumeOverflowMenu(
+	container: HTMLElement,
+	variantName: string,
+): Promise<HTMLButtonElement> {
+	const trigger = container.querySelector(
+		`button[aria-label="More options for ${variantName}"]`,
+	) as HTMLButtonElement | null;
+	expect(trigger).not.toBeNull();
+	if (trigger?.getAttribute("aria-expanded") !== "true") {
+		await act(async () => {
+			trigger?.click();
+		});
+	}
+	return trigger as HTMLButtonElement;
+}
+
+async function openCoverLetterOverflowMenu(
+	container: HTMLElement,
+	variantName: string,
+): Promise<HTMLButtonElement> {
+	const trigger = container.querySelector(
+		`button[aria-label="More cover letter options for ${variantName}"]`,
+	) as HTMLButtonElement | null;
+	expect(trigger).not.toBeNull();
+	if (trigger?.getAttribute("aria-expanded") !== "true") {
+		await act(async () => {
+			trigger?.click();
+		});
+	}
+	return trigger as HTMLButtonElement;
+}
+
 describe("Resume Vault lifecycle: preview, download, inline rename, and in-place replace", () => {
 	let happyWindow: Window;
 	let container: HTMLDivElement;
@@ -198,7 +230,8 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 
 		await renderView();
 
-		// Enter rename mode
+		// Enter rename mode via overflow menu
+		await openResumeOverflowMenu(container, "Backend Resume");
 		const renameBtn = container.querySelector(
 			'button[aria-label="Rename Backend Resume"]',
 		) as HTMLButtonElement | null;
@@ -234,6 +267,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		expect(container.querySelector('input[aria-label="Rename resume"]')).toBeNull();
 
 		// Rename again and commit with Enter
+		await openResumeOverflowMenu(container, "Backend Resume");
 		const renameBtn2 = container.querySelector(
 			'button[aria-label="Rename Backend Resume"]',
 		) as HTMLButtonElement | null;
@@ -322,7 +356,8 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 				root?.render(<ResumeVaultView profile={profile} onProfileChange={() => {}} />);
 			});
 
-			// 1. Download button triggers download and defers revoking object URL
+			// 1. Download menu item triggers download and defers revoking object URL
+			await openResumeOverflowMenu(container, "Staff Engineer PDF");
 			const downloadBtn = container.querySelector(
 				'button[aria-label="Download Staff Engineer PDF"]',
 			) as HTMLButtonElement | null;
@@ -761,23 +796,34 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			root?.render(<ResumeVaultView profile={profile} onProfileChange={() => {}} />);
 		});
 
-		// Initial mount must not steal focus to Rename button
-		const renameBtnInitial = container.querySelector(
-			'button[aria-label="Rename Text Only Resume"]',
+		// Initial mount must not steal focus to the More trigger button
+		const moreBtnInitial = container.querySelector(
+			'button[aria-label="More options for Text Only Resume"]',
 		) as HTMLButtonElement | null;
-		expect(renameBtnInitial).not.toBeNull();
-		expect(document.activeElement).not.toBe(renameBtnInitial);
+		expect(moreBtnInitial).not.toBeNull();
+		expect(document.activeElement).not.toBe(moreBtnInitial);
 
-		// Distinct Replace File and Replace Cover Letter labels and aria-labels
+		// Distinct Replace File and Replace Cover Letter labels and aria-labels inside their menus
+		await openResumeOverflowMenu(container, "Text Only Resume");
 		const replaceFileBtn = container.querySelector(
 			'button[aria-label="Replace file for Text Only Resume"]',
 		) as HTMLButtonElement | null;
 		expect(replaceFileBtn?.textContent?.trim()).toBe("Replace File");
+		await act(async () => {
+			moreBtnInitial?.click();
+		});
 
+		await openCoverLetterOverflowMenu(container, "Text Only Resume");
 		const replaceCoverBtn = container.querySelector(
 			'button[aria-label="Replace cover letter for Text Only Resume"]',
 		) as HTMLButtonElement | null;
 		expect(replaceCoverBtn?.textContent?.trim()).toBe("Replace Cover Letter");
+		const coverMoreBtn = container.querySelector(
+			'button[aria-label="More cover letter options for Text Only Resume"]',
+		) as HTMLButtonElement | null;
+		await act(async () => {
+			coverMoreBtn?.click();
+		});
 
 		// Text-only variant (blobKey: null, rawText non-empty) has clickable h2 title button (no skipped h3)
 		expect(container.querySelector("h3")).toBeNull();
@@ -800,9 +846,13 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			closeBtn?.click();
 		});
 
-		// Clicking Rename focuses the input; empty submit links error via aria-invalid & aria-describedby; Escape restores focus
+		// Clicking Rename from the overflow menu focuses the input; empty submit links error via aria-invalid & aria-describedby; Escape restores focus to the More trigger
+		await openResumeOverflowMenu(container, "Text Only Resume");
+		const renameMenuItem = container.querySelector(
+			'button[aria-label="Rename Text Only Resume"]',
+		) as HTMLButtonElement | null;
 		await act(async () => {
-			renameBtnInitial?.click();
+			renameMenuItem?.click();
 		});
 		const renameInput = container.querySelector(
 			'input[aria-label="Rename resume"]',
@@ -833,14 +883,18 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		await act(async () => {
 			renameInput?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 		});
-		const renameBtnAfterCancel = container.querySelector(
+		const moreBtnAfterCancel = container.querySelector(
+			'button[aria-label="More options for Text Only Resume"]',
+		) as HTMLButtonElement | null;
+		expect(document.activeElement).toBe(moreBtnAfterCancel);
+
+		// Clicking Rename again and committing via Enter restores focus to the More trigger
+		await openResumeOverflowMenu(container, "Text Only Resume");
+		const renameMenuItem2 = container.querySelector(
 			'button[aria-label="Rename Text Only Resume"]',
 		) as HTMLButtonElement | null;
-		expect(document.activeElement).toBe(renameBtnAfterCancel);
-
-		// Clicking Rename again and committing via Enter restores focus to Rename button
 		await act(async () => {
-			renameBtnAfterCancel?.click();
+			renameMenuItem2?.click();
 		});
 		const renameInput2 = container.querySelector(
 			'input[aria-label="Rename resume"]',
@@ -849,10 +903,10 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		await act(async () => {
 			renameInput2?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
 		});
-		const renameBtnAfterSave = container.querySelector(
-			'button[aria-label="Rename Text Only Resume"]',
+		const moreBtnAfterSave = container.querySelector(
+			'button[aria-label="More options for Text Only Resume"]',
 		) as HTMLButtonElement | null;
-		expect(document.activeElement).toBe(renameBtnAfterSave);
+		expect(document.activeElement).toBe(moreBtnAfterSave);
 	});
 
 	it("exposes variant-specific aria-labels on Set Active and Attach Cover Letter and uses h2 for non-previewable cards", async () => {
@@ -963,6 +1017,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		localStore.setProfile = async () => {
 			throw new Error("Rename storage failure");
 		};
+		await openResumeOverflowMenu(container, "Primary Resume");
 		const renameBtn = container.querySelector(
 			'button[aria-label="Rename Primary Resume"]',
 		) as HTMLButtonElement | null;
@@ -1002,6 +1057,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		blobVault.delete = async () => {
 			throw new Error("Cover letter delete failure");
 		};
+		await openCoverLetterOverflowMenu(container, "Primary Resume");
 		const removeCoverBtn = container.querySelector(
 			'button[aria-label="Remove cover letter from Primary Resume"]',
 		) as HTMLButtonElement | null;
@@ -1029,6 +1085,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		blobVault.delete = async () => {
 			throw new Error("Delete variant failure");
 		};
+		await openResumeOverflowMenu(container, "Primary Resume");
 		const deleteBtn = container.querySelector(
 			'button[aria-label="Delete Primary Resume"]',
 		) as HTMLButtonElement | null;
@@ -1604,6 +1661,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		};
 		await renderView();
 
+		await openCoverLetterOverflowMenu(container, "Primary Resume");
 		const removeBtn = container.querySelector(
 			'button[aria-label="Remove cover letter from Primary Resume"]',
 		) as HTMLButtonElement | null;
@@ -1635,8 +1693,12 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		expect(currentProfile.variants[0]?.coverLetterBlobKey).toBe("cover-var-1");
 
 		// Confirm deletes blob, clears metadata, closes dialog, and shows success toast
+		await openCoverLetterOverflowMenu(container, "Primary Resume");
+		const removeBtn2 = container.querySelector(
+			'button[aria-label="Remove cover letter from Primary Resume"]',
+		) as HTMLButtonElement | null;
 		await act(async () => {
-			removeBtn?.click();
+			removeBtn2?.click();
 		});
 		const confirmDialog = container.querySelector("dialog");
 		const confirmBtn = Array.from(confirmDialog?.querySelectorAll("button") ?? []).find(
@@ -1754,13 +1816,21 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			confirmReplaceBtn?.click();
 		});
 
-		// While replace is in-flight, target card shows spinner and disables conflicting actions
-		const primaryReplaceBtn = container.querySelector(
-			'button[aria-label="Replace file for Primary Resume"]',
+		// While replace is in-flight, confirmation modal stays open with busy spinner and target card disables conflicting actions
+		const activeReplaceDialog = container.querySelector("dialog");
+		expect(activeReplaceDialog).not.toBeNull();
+		const busyConfirmBtn = Array.from(activeReplaceDialog?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Replacing...",
+		);
+		expect(busyConfirmBtn).toBeDefined();
+		expect(busyConfirmBtn?.disabled).toBe(true);
+		expect(busyConfirmBtn?.querySelector(".animate-spin")).not.toBeNull();
+
+		const primaryMoreBtn = container.querySelector(
+			'button[aria-label="More options for Primary Resume"]',
 		) as HTMLButtonElement | null;
-		expect(primaryReplaceBtn?.textContent?.trim()).toBe("Replacing...");
-		expect(primaryReplaceBtn?.disabled).toBe(true);
-		expect(primaryReplaceBtn?.querySelector(".animate-spin")).not.toBeNull();
+		expect(primaryMoreBtn?.disabled).toBe(true);
+		expect(primaryMoreBtn?.querySelector(".animate-spin")).not.toBeNull();
 
 		expect(
 			(
@@ -1772,28 +1842,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		expect(
 			(
 				container.querySelector(
-					'button[aria-label="Download Primary Resume"]',
-				) as HTMLButtonElement | null
-			)?.disabled,
-		).toBe(true);
-		expect(
-			(
-				container.querySelector(
-					'button[aria-label="Rename Primary Resume"]',
-				) as HTMLButtonElement | null
-			)?.disabled,
-		).toBe(true);
-		expect(
-			(
-				container.querySelector(
-					'button[aria-label="Delete Primary Resume"]',
-				) as HTMLButtonElement | null
-			)?.disabled,
-		).toBe(true);
-		expect(
-			(
-				container.querySelector(
-					'button[aria-label="Remove cover letter from Primary Resume"]',
+					'button[aria-label="More cover letter options for Primary Resume"]',
 				) as HTMLButtonElement | null
 			)?.disabled,
 		).toBe(true);
@@ -1802,27 +1851,27 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		expect(
 			(
 				container.querySelector(
-					'button[aria-label="Replace file for Secondary Resume"]',
+					'button[aria-label="More options for Secondary Resume"]',
 				) as HTMLButtonElement | null
 			)?.disabled,
 		).toBe(false);
 		expect(
 			(
 				container.querySelector(
-					'button[aria-label="Delete Secondary Resume"]',
+					'button[aria-label="Set Active for Secondary Resume"]',
 				) as HTMLButtonElement | null
 			)?.disabled,
 		).toBe(false);
 
-		// Resolve replace -> state clears and buttons re-enable
+		// Resolve replace -> dialog closes, state clears, and buttons re-enable
 		await act(async () => {
 			if (lastPutRecord) resolvePut?.(lastPutRecord);
 		});
 		await flushMicrotasks();
 
-		expect(primaryReplaceBtn?.textContent?.trim()).toBe("Replace File");
-		expect(primaryReplaceBtn?.disabled).toBe(false);
-		expect(primaryReplaceBtn?.querySelector(".animate-spin")).toBeNull();
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(primaryMoreBtn?.disabled).toBe(false);
+		expect(primaryMoreBtn?.querySelector(".animate-spin")).toBeNull();
 
 		// Error during replace also clears replacing state in finally
 		await act(async () => {
@@ -1840,15 +1889,16 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		await act(async () => {
 			confirmReplaceBtn2?.click();
 		});
-		expect(primaryReplaceBtn?.disabled).toBe(true);
+		expect(primaryMoreBtn?.disabled).toBe(true);
 
 		await act(async () => {
 			rejectPut?.(new Error("Replace write failed"));
 		});
 		await flushMicrotasks();
 
-		expect(primaryReplaceBtn?.disabled).toBe(false);
-		expect(primaryReplaceBtn?.textContent?.trim()).toBe("Replace File");
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(primaryMoreBtn?.disabled).toBe(false);
+		expect(primaryMoreBtn?.querySelector(".animate-spin")).toBeNull();
 		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
 			"Replace write failed",
 		);
@@ -2211,6 +2261,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			await clickClose();
 
 			// 5. Downloading a blob with disallowed MIME (text/html) coerces Blob type to application/octet-stream
+			await openResumeOverflowMenu(container, "HTML Spoofed PDF");
 			const htmlDownloadBtn = container.querySelector(
 				'button[aria-label="Download HTML Spoofed PDF"]',
 			) as HTMLButtonElement | null;
@@ -2457,6 +2508,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 
 		// 4. Removing cover letter clears coverLetterMimeType as well
 		await renderVault();
+		await openCoverLetterOverflowMenu(container, "Frontend Resume");
 		const removeBtn = container.querySelector(
 			'button[aria-label="Remove cover letter from Frontend Resume"]',
 		) as HTMLButtonElement | null;
@@ -2690,6 +2742,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 				fileName: "legacy-cover.doc",
 				mimeType: "text/html",
 			});
+			await openCoverLetterOverflowMenu(container, "Product Engineer");
 			const downloadCoverBtn = container.querySelector(
 				'button[aria-label="Download cover letter for Product Engineer"]',
 			) as HTMLButtonElement | null;
@@ -2704,5 +2757,423 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 			globalThis.setTimeout = origSetTimeout;
 			window.HTMLAnchorElement.prototype.click = origAnchorClick;
 		}
+	});
+
+	it("consolidates secondary and destructive actions into keyboard-accessible overflow menus with danger separation", async () => {
+		const downloadedKeys: string[] = [];
+		blobVault.get = async (key) => {
+			downloadedKeys.push(key);
+			return {
+				key,
+				fileName: key.startsWith("cover-") ? "cover.pdf" : "fullstack.pdf",
+				mimeType: "application/pdf",
+				sizeBytes: 12,
+				data: new TextEncoder().encode("%PDF-1.4 ok").buffer,
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			};
+		};
+		URL.createObjectURL = () => "blob:menu-test";
+		URL.revokeObjectURL = () => {};
+		const origAnchorClick = window.HTMLAnchorElement.prototype.click;
+		window.HTMLAnchorElement.prototype.click = () => {};
+
+		try {
+			const profile = CandidateProfileSchema.parse({
+				activeVariantId: "var-active",
+				variants: [
+					{
+						id: "var-active",
+						name: "Active Frontend",
+						fileName: "frontend.pdf",
+						mimeType: "application/pdf",
+						fileSizeBytes: 1024,
+						blobKey: "resume:var-active",
+						coverLetterBlobKey: "cover-var-active",
+						coverLetterFileName: "cover-frontend.pdf",
+						coverLetterMimeType: "application/pdf",
+						coverLetterSizeBytes: 512,
+						summary: "",
+						skills: ["TypeScript"],
+						rawText: "Frontend resume",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					},
+					{
+						id: "var-secondary",
+						name: "Staff Full-Stack",
+						fileName: "fullstack.pdf",
+						mimeType: "application/pdf",
+						fileSizeBytes: 2048,
+						blobKey: "resume:var-secondary",
+						coverLetterBlobKey: "cover-var-secondary",
+						coverLetterFileName: "cover-fullstack.pdf",
+						coverLetterMimeType: "application/pdf",
+						coverLetterSizeBytes: 512,
+						summary: "",
+						skills: ["Python"],
+						rawText: "Full-stack resume",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					},
+				],
+			});
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<ResumeVaultView profile={profile} onProfileChange={() => {}} />);
+			});
+
+			// Resting state: secondary & destructive buttons are not rendered inline
+			expect(container.querySelector('button[aria-label="Download Staff Full-Stack"]')).toBeNull();
+			expect(container.querySelector('button[aria-label="Rename Staff Full-Stack"]')).toBeNull();
+			expect(
+				container.querySelector('button[aria-label="Replace file for Staff Full-Stack"]'),
+			).toBeNull();
+			expect(container.querySelector('button[aria-label="Delete Staff Full-Stack"]')).toBeNull();
+			expect(
+				container.querySelector('button[aria-label="Download cover letter for Staff Full-Stack"]'),
+			).toBeNull();
+			expect(
+				container.querySelector('button[aria-label="Replace cover letter for Staff Full-Stack"]'),
+			).toBeNull();
+			expect(
+				container.querySelector('button[aria-label="Remove cover letter from Staff Full-Stack"]'),
+			).toBeNull();
+
+			// Active card has 4 inline action buttons (Preview + More in header, Preview + More in cover row)
+			// Non-active card has 3 inline header action buttons (Preview + Set Active + More) and 2 cover-row buttons (Preview + More)
+			const activePreview = container.querySelector('button[aria-label="Preview Active Frontend"]');
+			const activeMore = container.querySelector(
+				'button[aria-label="More options for Active Frontend"]',
+			);
+			const activeCoverPreview = container.querySelector(
+				'button[aria-label="Preview cover letter for Active Frontend"]',
+			);
+			const activeCoverMore = container.querySelector(
+				'button[aria-label="More cover letter options for Active Frontend"]',
+			);
+			expect(activePreview).not.toBeNull();
+			expect(activeMore).not.toBeNull();
+			expect(activeCoverPreview).not.toBeNull();
+			expect(activeCoverMore).not.toBeNull();
+			expect(
+				container.querySelector('button[aria-label="Set Active for Active Frontend"]'),
+			).toBeNull();
+
+			// Open resume overflow menu on non-active card and verify structure, divider, and danger tokens
+			const resumeTrigger = await openResumeOverflowMenu(container, "Staff Full-Stack");
+			const resumeMenu = container.querySelector(
+				'[role="menu"][aria-label="Actions for Staff Full-Stack"]',
+			) as HTMLElement | null;
+			expect(resumeMenu).not.toBeNull();
+
+			const resumeItems = Array.from(
+				resumeMenu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+			);
+			expect(resumeItems.map((b) => b.textContent?.trim())).toEqual([
+				"Download",
+				"Rename",
+				"Replace File",
+				"Delete",
+			]);
+			const resumeSeparator = resumeMenu?.querySelector("hr");
+			expect(resumeSeparator).not.toBeNull();
+			const deleteItem = resumeItems[3];
+			expect(deleteItem?.className).toContain("text-[var(--color-danger)]");
+			expect(deleteItem?.className).toContain("hover:bg-[var(--color-danger-soft)]");
+			// Separator appears between Replace File and Delete
+			const menuChildren = Array.from(resumeMenu?.children ?? []);
+			expect(menuChildren.indexOf(resumeSeparator as Element)).toBe(3);
+			expect(menuChildren.indexOf(deleteItem as Element)).toBe(4);
+
+			// Keyboard navigation: first item focused on open, ArrowDown/ArrowUp/End/Home move focus, Escape closes and returns focus to trigger
+			expect(document.activeElement).toBe(resumeItems[0] ?? null);
+			await act(async () => {
+				resumeMenu?.dispatchEvent(
+					new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+				);
+			});
+			expect(document.activeElement).toBe(resumeItems[1] ?? null);
+			await act(async () => {
+				resumeMenu?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+			});
+			expect(document.activeElement).toBe(resumeItems[3] ?? null);
+			await act(async () => {
+				resumeMenu?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+			});
+			expect(document.activeElement).toBe(resumeItems[0] ?? null);
+			await act(async () => {
+				resumeMenu?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+			});
+			expect(document.activeElement).toBe(resumeItems[3] ?? null);
+			await act(async () => {
+				document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+			});
+			expect(
+				container.querySelector('[role="menu"][aria-label="Actions for Staff Full-Stack"]'),
+			).toBeNull();
+			expect(document.activeElement).toBe(resumeTrigger);
+
+			// Dispatch Download from resume menu closes menu and triggers blob read
+			await openResumeOverflowMenu(container, "Staff Full-Stack");
+			const downloadResumeItem = container.querySelector(
+				'button[aria-label="Download Staff Full-Stack"]',
+			) as HTMLButtonElement | null;
+			await act(async () => {
+				downloadResumeItem?.click();
+			});
+			await flushMicrotasks();
+			expect(downloadedKeys).toContain("resume:var-secondary");
+			expect(
+				container.querySelector('[role="menu"][aria-label="Actions for Staff Full-Stack"]'),
+			).toBeNull();
+
+			// Open cover-letter overflow menu and verify items, divider, danger styling, and Escape restoration
+			const coverTrigger = await openCoverLetterOverflowMenu(container, "Staff Full-Stack");
+			const coverMenu = container.querySelector(
+				'[role="menu"][aria-label="Cover letter actions for Staff Full-Stack"]',
+			) as HTMLElement | null;
+			expect(coverMenu).not.toBeNull();
+
+			const coverItems = Array.from(
+				coverMenu?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+			);
+			expect(coverItems.map((b) => b.textContent?.trim())).toEqual([
+				"Download",
+				"Replace Cover Letter",
+				"Remove",
+			]);
+			const coverSeparator = coverMenu?.querySelector("hr");
+			expect(coverSeparator).not.toBeNull();
+			const removeItem = coverItems[2];
+			expect(removeItem?.className).toContain("text-[var(--color-danger)]");
+			expect(removeItem?.className).toContain("hover:bg-[var(--color-danger-soft)]");
+			const coverChildren = Array.from(coverMenu?.children ?? []);
+			expect(coverChildren.indexOf(coverSeparator as Element)).toBe(2);
+			expect(coverChildren.indexOf(removeItem as Element)).toBe(3);
+
+			await act(async () => {
+				document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+			});
+			expect(
+				container.querySelector(
+					'[role="menu"][aria-label="Cover letter actions for Staff Full-Stack"]',
+				),
+			).toBeNull();
+			expect(document.activeElement).toBe(coverTrigger);
+		} finally {
+			window.HTMLAnchorElement.prototype.click = origAnchorClick;
+		}
+	});
+
+	it("locks all four ConfirmDialog modals during pending writes, blocks dismissal and double-clicks, and disables only targeted card actions", async () => {
+		let deleteCalls = 0;
+		let putCalls = 0;
+		let setProfileCalls = 0;
+
+		let resolveDelete: (() => void) | null = null;
+		let resolvePut: ((record: ResumeBlobRecord) => void) | null = null;
+
+		blobVault.delete = async () => {
+			deleteCalls += 1;
+			await new Promise<void>((resolve) => {
+				resolveDelete = resolve;
+			});
+		};
+		blobVault.put = async () => {
+			putCalls += 1;
+			return await new Promise<ResumeBlobRecord>((resolve) => {
+				resolvePut = resolve;
+			});
+		};
+
+		let currentProfile = CandidateProfileSchema.parse({
+			activeVariantId: "var-1",
+			variants: [
+				{
+					id: "var-1",
+					name: "Primary Resume",
+					fileName: "primary.pdf",
+					mimeType: "application/pdf",
+					fileSizeBytes: 1024,
+					blobKey: "resume:var-1",
+					coverLetterBlobKey: "cover-var-1",
+					coverLetterFileName: "cover-1.pdf",
+					coverLetterMimeType: "application/pdf",
+					coverLetterSizeBytes: 512,
+					summary: "",
+					skills: ["TypeScript"],
+					rawText: "Primary resume",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "var-2",
+					name: "Secondary Resume",
+					fileName: "secondary.pdf",
+					mimeType: "application/pdf",
+					fileSizeBytes: 1024,
+					blobKey: "resume:var-2",
+					summary: "",
+					skills: ["Go"],
+					rawText: "Secondary resume",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		localStore.setProfile = async (next) => {
+			setProfileCalls += 1;
+			currentProfile = next;
+		};
+
+		root = createRootFn(container);
+		const renderView = async () => {
+			await act(async () => {
+				root?.render(
+					<ResumeVaultView
+						profile={currentProfile}
+						onProfileChange={(next) => {
+							currentProfile = next;
+						}}
+					/>,
+				);
+			});
+		};
+		await renderView();
+
+		const assertDialogLocked = async (busyLabel: string) => {
+			const dialog = container.querySelector("dialog");
+			expect(dialog).not.toBeNull();
+			const buttons = Array.from(dialog?.querySelectorAll("button") ?? []);
+			const cancelBtn = buttons.find((b) => b.textContent?.trim() === "Cancel");
+			const closeBtn = dialog?.querySelector(
+				'button[aria-label="Close dialog"]',
+			) as HTMLButtonElement | null;
+			const confirmBtn = buttons.find((b) => b.textContent?.trim() === busyLabel);
+
+			expect(cancelBtn?.disabled).toBe(true);
+			expect(closeBtn?.disabled).toBe(true);
+			expect(confirmBtn?.disabled).toBe(true);
+			expect(confirmBtn?.getAttribute("aria-busy")).toBe("true");
+			expect(confirmBtn?.querySelector(".animate-spin")).not.toBeNull();
+
+			// Escape, backdrop mousedown, and Cancel click must NOT dismiss while busy
+			await act(async () => {
+				dialog?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+				dialog?.dispatchEvent(
+					new happyWindow.MouseEvent("mousedown", { bubbles: true }) as unknown as Event,
+				);
+				cancelBtn?.click();
+			});
+			expect(container.querySelector("dialog")).not.toBeNull();
+		};
+
+		// 1. Replace Cover Letter modal: rapid double-click executes only 1 write and locks dialog
+		const coverInput = container.querySelector(
+			'input[aria-label="Cover letter file input for Primary Resume"]',
+		) as HTMLInputElement | null;
+		const nextCoverFile = new File(["Cover v2"], "cover-v2.txt", { type: "text/plain" });
+		await act(async () => {
+			if (coverInput) {
+				Object.defineProperty(coverInput, "files", {
+					value: [nextCoverFile],
+					configurable: true,
+				});
+				coverInput.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		});
+		const confirmReplaceCoverBtn = Array.from(
+			container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Replace Cover Letter");
+		expect(confirmReplaceCoverBtn).toBeDefined();
+		await act(async () => {
+			confirmReplaceCoverBtn?.click();
+			confirmReplaceCoverBtn?.click();
+		});
+		await assertDialogLocked("Replacing...");
+		expect(putCalls).toBe(1);
+		expect(
+			(
+				container.querySelector(
+					'button[aria-label="More options for Primary Resume"]',
+				) as HTMLButtonElement | null
+			)?.disabled,
+		).toBe(true);
+		expect(
+			(
+				container.querySelector(
+					'button[aria-label="More options for Secondary Resume"]',
+				) as HTMLButtonElement | null
+			)?.disabled,
+		).toBe(false);
+
+		await act(async () => {
+			resolvePut?.({
+				key: "cover-var-1",
+				fileName: "cover-v2.txt",
+				mimeType: "text/plain",
+				sizeBytes: 8,
+				data: new TextEncoder().encode("Cover v2").buffer,
+				updatedAt: new Date().toISOString(),
+			});
+		});
+		await flushMicrotasks();
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(putCalls).toBe(1);
+		expect(setProfileCalls).toBe(1);
+		await renderView();
+
+		// 2. Remove Cover Letter modal: rapid double-click executes only 1 write and locks dialog
+		await openCoverLetterOverflowMenu(container, "Primary Resume");
+		const removeCoverItem = container.querySelector(
+			'button[aria-label="Remove cover letter from Primary Resume"]',
+		) as HTMLButtonElement | null;
+		await act(async () => {
+			removeCoverItem?.click();
+		});
+		const confirmRemoveCoverBtn = Array.from(
+			container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Remove");
+		await act(async () => {
+			confirmRemoveCoverBtn?.click();
+			confirmRemoveCoverBtn?.click();
+		});
+		await assertDialogLocked("Removing...");
+		expect(deleteCalls).toBe(1);
+		await act(async () => {
+			resolveDelete?.();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(deleteCalls).toBe(1);
+		expect(setProfileCalls).toBe(2);
+		await renderView();
+
+		// 3. Delete Resume Variant modal: rapid double-click executes only 1 write and locks dialog
+		await openResumeOverflowMenu(container, "Primary Resume");
+		const deleteItem = container.querySelector(
+			'button[aria-label="Delete Primary Resume"]',
+		) as HTMLButtonElement | null;
+		await act(async () => {
+			deleteItem?.click();
+		});
+		const confirmDeleteBtn = Array.from(
+			container.querySelector("dialog")?.querySelectorAll("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Delete");
+		await act(async () => {
+			confirmDeleteBtn?.click();
+			confirmDeleteBtn?.click();
+		});
+		await assertDialogLocked("Deleting...");
+		expect(deleteCalls).toBe(2);
+		await act(async () => {
+			resolveDelete?.();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(deleteCalls).toBe(2);
+		expect(setProfileCalls).toBe(3);
 	});
 });
