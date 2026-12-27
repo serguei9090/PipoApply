@@ -33,6 +33,7 @@ Barrel re-exports in `index.ts` expose all schemas and types from seven domain m
   - `fieldSchema.ts:ReviewStatusSchema` / `ReviewStatus`
   - `fieldSchema.ts:AttentionReasonSchema` / `AttentionReason`
   - `fieldSchema.ts:GateSeveritySchema` / `GateSeverity`
+  - `fieldSchema.ts:FileCategorySchema` / `FileCategory`
   - `fieldSchema.ts:DetectedFieldSchema` / `DetectedField`
   - `fieldSchema.ts:FieldFillOutcomeSchema`
   - `fieldSchema.ts:FrameScanSummarySchema` / `FrameScanSummary`

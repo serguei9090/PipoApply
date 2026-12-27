@@ -43,6 +43,7 @@ import type { CoverLetterTone } from "../../core/ai";
 import {
 	type ResumeFilePayload,
 	type ResumeMatchResult,
+	isCoverLetterFileField,
 	isMissingRequiredField,
 	scoreResumeAgainstJd,
 } from "../../core/engine";
@@ -1434,7 +1435,9 @@ export function SidePanelApp() {
 			fields.find(
 				(f) =>
 					f.kind === "file" &&
-					/\bcover\s*letter\b/i.test(`${f.normalizedLabel} ${f.label} ${f.name} ${f.id}`),
+					(f.fileCategory !== undefined
+						? f.fileCategory === "cover_letter"
+						: isCoverLetterFileField(f)),
 			) ?? null
 		);
 	}, [scan?.fields]);

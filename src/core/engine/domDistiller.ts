@@ -5,12 +5,7 @@ import {
 	FrameScanSummarySchema,
 	type GateSeverity,
 } from "../schema";
-import {
-	PDF_DOCUMENT_PROBE,
-	classifyFileField,
-	collectFileAncestorTokens,
-	isFileAcceptCompatible,
-} from "./adapters/adapterUtils";
+import { classifyFileField, collectFileAncestorTokens } from "./adapters/adapterUtils";
 import { ashbyAdapter } from "./adapters/ashby";
 import { bamboohrAdapter } from "./adapters/bamboohr";
 import { genericAdapter } from "./adapters/generic";
@@ -1589,14 +1584,15 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			filled: params.currentValue.length > 0,
 			fillSource: "none",
 		};
-		fields.push(field);
-		if (params.kind === "file" && !hasDocumentFileInput) {
+		if (params.kind === "file") {
 			const ancestorTokens = collectFileAncestorTokens(params.el);
-			const category = classifyFileField(field, { ancestorTokens });
-			if (category !== "non_document" && isFileAcceptCompatible(field.accept, PDF_DOCUMENT_PROBE)) {
+			const fileCategory = classifyFileField(field, { ancestorTokens });
+			field.fileCategory = fileCategory;
+			if (fileCategory !== "non_document") {
 				hasDocumentFileInput = true;
 			}
 		}
+		fields.push(field);
 	};
 
 	for (const el of rawControls) {

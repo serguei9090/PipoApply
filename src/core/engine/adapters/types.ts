@@ -70,7 +70,7 @@ export type FieldIdentity = Pick<
 	DetectedField,
 	"name" | "id" | "label" | "normalizedLabel" | "ariaLabel" | "placeholder" | "kind"
 > &
-	Partial<Pick<DetectedField, "automationId" | "isOpenEnded" | "accept">>;
+	Partial<Pick<DetectedField, "automationId" | "isOpenEnded" | "accept" | "fileCategory">>;
 
 export interface CanonicalFieldContract {
 	readonly allowedKinds: ReadonlyArray<FieldIdentity["kind"]>;
