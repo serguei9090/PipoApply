@@ -5181,7 +5181,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const exactTieEntries: DictionaryEntry[] = [
 			{
 				id: "kw-combobox",
-				normalizedLabel: "preferred regional office location",
+				normalizedLabel: "preferred regional office role",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Seattle",
 				fieldType: "combobox",
@@ -5190,7 +5190,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 			{
 				id: "kw-select",
-				normalizedLabel: "preferred regional office city",
+				normalizedLabel: "preferred regional office position",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Austin",
 				fieldType: "select",
@@ -5206,7 +5206,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const recencyTieEntries: DictionaryEntry[] = [
 			{
 				id: "kw-select-older",
-				normalizedLabel: "preferred regional office location",
+				normalizedLabel: "preferred regional office role",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Seattle",
 				fieldType: "select",
@@ -5215,7 +5215,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 			{
 				id: "kw-select-newer",
-				normalizedLabel: "preferred regional office city",
+				normalizedLabel: "preferred regional office position",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Denver",
 				fieldType: "select",
@@ -5232,8 +5232,8 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const scoreBeatsTypeEntries: DictionaryEntry[] = [
 			{
 				id: "kw-select-lower-score",
-				normalizedLabel: "preferred regional office campus building",
-				keywords: ["preferred", "regional", "office", "campus", "building"],
+				normalizedLabel: "preferred regional office role position application",
+				keywords: ["preferred", "regional", "office", "role", "position", "application"],
 				answerValue: "Austin",
 				fieldType: "select",
 				createdAt: "2026-12-20T00:00:00Z",
@@ -5242,7 +5242,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			{
 				id: "kw-combobox-higher-score",
 				normalizedLabel: "preferred regional office",
-				keywords: ["preferred", "regional", "office", "hub"],
+				keywords: ["preferred", "regional", "office", "details"],
 				answerValue: "Seattle",
 				fieldType: "combobox",
 				createdAt: "2026-12-01T00:00:00Z",
@@ -5250,8 +5250,8 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 		];
 		const nonExactLabelField = makeField({
-			label: "Preferred regional office hub",
-			normalizedLabel: "preferred regional office hub",
+			label: "Preferred regional office details",
+			normalizedLabel: "preferred regional office details",
 			kind: "select",
 		});
 		const higherScoreMatch = matchDictionaryEntry(nonExactLabelField, scoreBeatsTypeEntries);
@@ -5262,8 +5262,8 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const boolTier3Entries: DictionaryEntry[] = [
 			{
 				id: "kw-bool-select",
-				normalizedLabel: "require future visa sponsorship",
-				keywords: ["require", "future", "visa", "sponsorship"],
+				normalizedLabel: "currently require visa sponsorship",
+				keywords: ["currently", "require", "visa", "sponsorship"],
 				answerValue: "No",
 				fieldType: "select",
 				createdAt: "2026-12-20T00:00:00Z",
@@ -5271,8 +5271,8 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 			{
 				id: "kw-bool-checkbox",
-				normalizedLabel: "require future visa sponsorship",
-				keywords: ["require", "future", "visa", "sponsorship"],
+				normalizedLabel: "currently require visa sponsorship",
+				keywords: ["currently", "require", "visa", "sponsorship"],
 				answerValue: "false",
 				fieldType: "checkbox",
 				createdAt: "2026-12-01T00:00:00Z",
