@@ -248,6 +248,13 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		exclude:
 			/\b(years|describe|explain|tell[\s_-]*us|rate|rating|proficiency|level|how[\s_-]*many)\b/i,
 	},
+	{
+		key: "skills",
+		pattern: /^(?:(?:technical|key|core|relevant|additional)[\s_-]*)?skills\b/i,
+		kinds: ["checkbox"],
+		exclude:
+			/\b(years|describe|explain|tell[\s_-]*us|rate|rating|proficiency|level|how[\s_-]*many)\b/i,
+	},
 	{ key: "gender", pattern: /\b(gender)\b/i },
 	{ key: "hispanicLatino", pattern: /\b(hispanic|latino)\b/i },
 	{

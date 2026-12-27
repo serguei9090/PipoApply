@@ -767,6 +767,12 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						}
 					}
 
+					if (fixture.expectedCompletionStatus !== undefined) {
+						expect(result.fill.completionStatus, `${fixture.suite} completionStatus`).toBe(
+							fixture.expectedCompletionStatus,
+						);
+					}
+
 					if (fixture.expectDropzoneEvents) {
 						const dropzoneEvents = await page.evaluate(
 							() =>
