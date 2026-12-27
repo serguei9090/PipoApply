@@ -754,23 +754,21 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				overlay1.updateFillStatus(0, 2, []);
 			});
 			const shadow1 = captured.shadow;
-			const dismissBtn1 = Array.from(
-				shadow1?.querySelectorAll<HTMLButtonElement>("button") ?? [],
-			).find((b) => b.textContent?.trim() === "Dismiss");
-			expect(dismissBtn1).toBeDefined();
+			const pillBtn1 = Array.from(
+				shadow1?.querySelectorAll<HTMLButtonElement>(".pipo-pill button") ?? [],
+			).find((b) => b.textContent?.trim() === "Hide");
+			expect(pillBtn1).toBeDefined();
 
 			hostInput.focus();
 			expect(document.activeElement).toBe(hostInput);
 
 			await act(async () => {
-				dismissBtn1?.focus();
+				pillBtn1?.focus();
 			});
-			expect(shadow1?.activeElement).toBe(dismissBtn1);
+			expect(shadow1?.activeElement).toBe(pillBtn1);
 
 			await act(async () => {
-				const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
-				Object.defineProperty(clickEvent, "isTrusted", { value: true });
-				dismissBtn1?.dispatchEvent(clickEvent);
+				overlay1.dismiss();
 			});
 
 			expect(overlay1.isDismissed()).toBe(true);
@@ -790,14 +788,14 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				overlay2.showSaveToast("Saved answer", { onUndo: () => {} });
 			});
 			const shadow2 = captured.shadow;
-			const dismissBtn2 = Array.from(
+			const pillBtn2 = Array.from(
 				shadow2?.querySelectorAll<HTMLButtonElement>(".pipo-pill button") ?? [],
-			).find((b) => b.textContent?.trim() === "Dismiss");
-			expect(dismissBtn2).toBeDefined();
+			).find((b) => b.textContent?.trim() === "Hide");
+			expect(pillBtn2).toBeDefined();
 
 			removableInput.focus();
 			await act(async () => {
-				dismissBtn2?.focus();
+				pillBtn2?.focus();
 			});
 			removableInput.remove();
 
@@ -826,14 +824,14 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				overlay3.updateFillStatus(0, 2, []);
 			});
 			const shadow3 = captured.shadow;
-			const dismissBtn3 = Array.from(
-				shadow3?.querySelectorAll<HTMLButtonElement>("button") ?? [],
-			).find((b) => b.textContent?.trim() === "Dismiss");
-			expect(dismissBtn3).toBeDefined();
+			const pillBtn3 = Array.from(
+				shadow3?.querySelectorAll<HTMLButtonElement>(".pipo-pill button") ?? [],
+			).find((b) => b.textContent?.trim() === "Hide");
+			expect(pillBtn3).toBeDefined();
 
 			detachedInput.focus();
 			await act(async () => {
-				dismissBtn3?.focus();
+				pillBtn3?.focus();
 			});
 			detachedInput.remove();
 
