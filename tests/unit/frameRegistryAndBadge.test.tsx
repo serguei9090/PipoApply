@@ -1006,6 +1006,7 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 					tabId: 100,
 					status: "needs_user_check",
 					reason: "Missing required fields (1): Email",
+					needsUserCheckKind: "attention",
 					updatedAt: "2026-01-01T00:00:00.000Z",
 				},
 			],

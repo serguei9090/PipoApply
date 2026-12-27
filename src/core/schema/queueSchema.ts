@@ -13,6 +13,8 @@ export const QueueItemStatusSchema = z.enum([
 	"skipped",
 ]);
 
+export const NeedsUserCheckKindSchema = z.enum(["attention", "gate", "other"]);
+
 export const QueueItemSchema = z.object({
 	id: z.string(),
 	url: z.string(),
@@ -23,6 +25,7 @@ export const QueueItemSchema = z.object({
 	tabId: z.number().int().nullable().default(null),
 	status: QueueItemStatusSchema.default("pending"),
 	reason: z.string().default(""),
+	needsUserCheckKind: NeedsUserCheckKindSchema.optional(),
 	updatedAt: z.string(),
 });
 
@@ -36,5 +39,6 @@ export const QueueStateSchema = z.object({
 });
 
 export type QueueItemStatus = z.infer<typeof QueueItemStatusSchema>;
+export type NeedsUserCheckKind = z.infer<typeof NeedsUserCheckKindSchema>;
 export type QueueItem = z.infer<typeof QueueItemSchema>;
 export type QueueState = z.infer<typeof QueueStateSchema>;
