@@ -24,6 +24,7 @@ interface IndexedDictionaryEntry {
 	readonly entry: DictionaryEntry;
 	readonly index: number;
 	readonly normalizedLabel: string;
+	readonly recencyMs: number;
 	labelTokens: ReadonlySet<string> | null;
 	tokens: ReadonlySet<string> | null;
 }
@@ -165,6 +166,34 @@ function isBooleanCompatibleCheckboxEntry(
 	);
 }
 
+function parseTimestampMs(raw: string | undefined): number {
+	if (!raw) return Number.NEGATIVE_INFINITY;
+	const parsed = Date.parse(raw);
+	return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+}
+
+function getEntryRecencyMs(entry: DictionaryEntry): number {
+	const updated = parseTimestampMs(entry.updatedAt);
+	if (updated !== Number.NEGATIVE_INFINITY) return updated;
+	return parseTimestampMs(entry.createdAt);
+}
+
+function isPreferredCandidate(
+	candidate: IndexedDictionaryEntry,
+	incumbent: IndexedDictionaryEntry,
+	kind: FieldKind,
+): boolean {
+	const candidateExact = candidate.entry.fieldType === kind;
+	const incumbentExact = incumbent.entry.fieldType === kind;
+	if (candidateExact !== incumbentExact) {
+		return candidateExact;
+	}
+	if (candidate.recencyMs !== incumbent.recencyMs) {
+		return candidate.recencyMs > incumbent.recencyMs;
+	}
+	return candidate.index < incumbent.index;
+}
+
 function addIndexedEntryToKind(
 	byKind: Map<FieldKind, DictionaryKindBucket>,
 	kind: FieldKind,
@@ -176,8 +205,11 @@ function addIndexedEntryToKind(
 		byKind.set(kind, bucket);
 	}
 	bucket.entries.push(indexed);
-	if (indexed.normalizedLabel && !bucket.exactByLabel.has(indexed.normalizedLabel)) {
-		bucket.exactByLabel.set(indexed.normalizedLabel, indexed);
+	if (indexed.normalizedLabel) {
+		const existing = bucket.exactByLabel.get(indexed.normalizedLabel);
+		if (!existing || isPreferredCandidate(indexed, existing, kind)) {
+			bucket.exactByLabel.set(indexed.normalizedLabel, indexed);
+		}
 	}
 }
 
@@ -215,6 +247,7 @@ export function createDictionaryIndex(entries: readonly DictionaryEntry[]): Dict
 			entry,
 			index,
 			normalizedLabel: normalizeLabel(entry.normalizedLabel),
+			recencyMs: getEntryRecencyMs(entry),
 			labelTokens: null,
 			tokens: null,
 		};
@@ -274,7 +307,10 @@ export function matchDictionaryEntryWithIndex(
 				const normalizedAlias = normalizeLabel(rawAlias);
 				if (!normalizedAlias) continue;
 				const candidate = bucket.exactByLabel.get(normalizedAlias);
-				if (candidate && (!bestAliasMatch || candidate.index < bestAliasMatch.index)) {
+				if (
+					candidate &&
+					(!bestAliasMatch || isPreferredCandidate(candidate, bestAliasMatch, field.kind))
+				) {
 					bestAliasMatch = candidate;
 				}
 			}
@@ -289,7 +325,8 @@ export function matchDictionaryEntryWithIndex(
 	const fieldTokens = new Set(tokenize(fieldNorm));
 	if (fieldTokens.size === 0) return null;
 
-	let bestMatch: DictionaryMatchResult | null = null;
+	let bestMatch: IndexedDictionaryEntry | null = null;
+	let bestScore = -1;
 
 	for (const indexed of bucket.entries) {
 		if (indexed.entry.fieldType === "text" && TIER3_DISALLOWED_TEXT_TARGET_KINDS.has(field.kind)) {
@@ -349,16 +386,23 @@ export function matchDictionaryEntryWithIndex(
 		const meetsThreshold =
 			(overlap >= 2 && score >= 0.5) || (overlap === 1 && entryTokens.size === 1 && jaccard >= 0.5);
 
-		if (meetsThreshold && (!bestMatch || score > bestMatch.confidence)) {
-			bestMatch = {
-				entry: indexed.entry,
-				tier: "keyword",
-				confidence: Number(score.toFixed(3)),
-			};
+		if (
+			meetsThreshold &&
+			(!bestMatch ||
+				score > bestScore ||
+				(score === bestScore && isPreferredCandidate(indexed, bestMatch, field.kind)))
+		) {
+			bestMatch = indexed;
+			bestScore = score;
 		}
 	}
 
-	return bestMatch;
+	if (!bestMatch) return null;
+	return {
+		entry: bestMatch.entry,
+		tier: "keyword",
+		confidence: Number(bestScore.toFixed(3)),
+	};
 }
 
 /**

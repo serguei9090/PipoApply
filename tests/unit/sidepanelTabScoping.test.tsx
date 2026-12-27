@@ -5,6 +5,7 @@ import type { Root } from "react-dom/client";
 import {
 	type FillCompleteMessage,
 	FillCompleteMessageSchema,
+	FillProgressMessageSchema,
 	type PipoMessage,
 	ScanResultMessageSchema,
 } from "../../src/core/messaging/protocol";
@@ -1265,6 +1266,665 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		expect(container.textContent).toContain("Acme Corp");
 		expect(container.textContent).toContain("Staff Engineer");
 		expect(container.textContent).toContain("Autofill Paused");
+	});
+
+	it("accepts optional frameId on FillProgressMessageSchema", () => {
+		const withoutFrameId = FillProgressMessageSchema.parse({
+			type: "FILL_PROGRESS",
+			tabId: 101,
+			completed: 1,
+			total: 3,
+			currentLabel: "Email",
+		});
+		expect(withoutFrameId.frameId).toBeUndefined();
+
+		const withFrameId = FillProgressMessageSchema.parse({
+			type: "FILL_PROGRESS",
+			tabId: 101,
+			frameId: 42,
+			completed: 2,
+			total: 3,
+			currentLabel: "Phone",
+		});
+		expect(withFrameId.frameId).toBe(42);
+	});
+
+	it("promotes child iframe FILL_PROGRESS and FILL_COMPLETE over an empty frame 0 scan, preserving top-frame metadata, gate, missing fields, and undo", async () => {
+		const tabUrl = "https://careers.acme.com/jobs/101";
+		activeTab = { id: 101, url: tabUrl };
+		scanByTabId.set(
+			101,
+			FrameScanSummarySchema.parse({
+				frameId: 0,
+				url: tabUrl,
+				atsPlatform: "custom",
+				company: "Acme Corp",
+				role: "Staff Engineer",
+				jobKey: "acme:101",
+				fieldCount: 0,
+				requiredCount: 0,
+				hasFileInput: false,
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["recaptcha"],
+				fields: [],
+			}),
+		);
+
+		const sentMessages: PipoMessage[] = [];
+		customSendMessage = async (message) => {
+			sentMessages.push(message);
+			if (message.type === "SCAN_FRAME") {
+				const targetTabId = message.tabId ?? activeTab.id;
+				const summary = scanByTabId.get(targetTabId);
+				return summary ? { type: "SCAN_RESULT", tabId: targetTabId, summary } : undefined;
+			}
+			if (message.type === "UNDO_LAST_FILL") {
+				return { ok: true, restoredCount: 1, totalCount: 1, canUndo: false };
+			}
+			return undefined;
+		};
+
+		await mountSidePanel();
+		expect(container.textContent).toContain("No Fields Found");
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_PROGRESS",
+				tabId: 101,
+				frameId: 42,
+				completed: 1,
+				total: 2,
+				currentLabel: "Full Name",
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).not.toBeNull();
+		expect(container.textContent).toContain("Filling 1 / 2 fields...");
+		expect(findButtonByText(container, "Cancel")).toBeDefined();
+
+		const filledChildField = makeField({
+			fieldId: "f-42-1",
+			frameId: 0,
+			label: "Full Name",
+			name: "full_name",
+			id: "full_name",
+			kind: "text",
+			required: true,
+			filled: true,
+			currentValue: "Jane Doe",
+			selector: "#full_name",
+		});
+		const missingChildField = makeField({
+			fieldId: "f-42-2",
+			frameId: 0,
+			label: "Why do you want to join Acme?",
+			name: "why_acme",
+			id: "why_acme",
+			kind: "textarea",
+			required: true,
+			filled: false,
+			selector: "#why_acme",
+		});
+		const childSummary = FrameScanSummarySchema.parse({
+			frameId: 0,
+			url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+			atsPlatform: "greenhouse",
+			company: "Greenhouse",
+			role: "Application",
+			jobKey: "",
+			fieldCount: 2,
+			requiredCount: 2,
+			hasFileInput: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+			fields: [filledChildField, missingChildField],
+		});
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "child-empty-top-1",
+				frameId: 42,
+				filledCount: 1,
+				totalCount: 2,
+				missingFields: [missingChildField],
+				summary: childSummary,
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+				canUndo: true,
+				undoableFieldCount: 1,
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
+		expect(container.textContent).toContain("Acme Corp");
+		expect(container.textContent).toContain("Staff Engineer");
+		expect(container.textContent).toContain("Why do you want to join Acme?");
+		expect(container.textContent).toContain("Autofill Paused");
+
+		const undoBtn = findButtonByText(container, "Undo Last Fill");
+		expect(undoBtn.disabled).toBe(false);
+		await act(async () => {
+			undoBtn.click();
+		});
+		await flushMicrotasks();
+
+		const undoMsg = sentMessages.find((m) => m.type === "UNDO_LAST_FILL");
+		expect(undoMsg).toBeDefined();
+		if (undoMsg && undoMsg.type === "UNDO_LAST_FILL") {
+			expect(undoMsg.frameId).toBe(42);
+		}
+	});
+
+	it("promotes child iframe FILL_PROGRESS and FILL_COMPLETE over a non-empty frame 0 scan, preserving top-frame gate and metadata", async () => {
+		const tabUrl = "https://careers.acme.com/jobs/202";
+		activeTab = { id: 101, url: tabUrl };
+		scanByTabId.set(
+			101,
+			FrameScanSummarySchema.parse({
+				frameId: 0,
+				url: tabUrl,
+				atsPlatform: "custom",
+				company: "Acme Corp",
+				role: "Principal Engineer",
+				jobKey: "acme:202",
+				fieldCount: 1,
+				requiredCount: 0,
+				hasFileInput: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				gateSeverity: "advisory",
+				gateReasons: ["turnstile"],
+				fields: [
+					makeField({
+						fieldId: "f-0-1",
+						frameId: 0,
+						label: "Newsletter Email",
+						name: "newsletter",
+						id: "newsletter",
+						kind: "text",
+						required: false,
+						filled: false,
+						selector: "#newsletter",
+					}),
+				],
+			}),
+		);
+
+		await mountSidePanel();
+		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_PROGRESS",
+				tabId: 101,
+				frameId: 42,
+				completed: 2,
+				total: 3,
+				currentLabel: "LinkedIn Profile",
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).not.toBeNull();
+		expect(container.textContent).toContain("Filling 2 / 3 fields...");
+
+		const childMissingField = makeField({
+			fieldId: "f-42-3",
+			frameId: 0,
+			label: "Describe a system you architected",
+			name: "system_design",
+			id: "system_design",
+			kind: "textarea",
+			required: true,
+			filled: false,
+			selector: "#system_design",
+		});
+		const childSummary = FrameScanSummarySchema.parse({
+			frameId: 0,
+			url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+			atsPlatform: "greenhouse",
+			company: "Greenhouse",
+			role: "Job Application",
+			jobKey: "",
+			fieldCount: 3,
+			requiredCount: 3,
+			hasFileInput: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+			fields: [
+				makeField({
+					fieldId: "f-42-1",
+					frameId: 0,
+					label: "Full Name",
+					kind: "text",
+					required: true,
+					filled: true,
+					currentValue: "Jane Doe",
+					selector: "#full_name",
+				}),
+				makeField({
+					fieldId: "f-42-2",
+					frameId: 0,
+					label: "Email",
+					kind: "text",
+					required: true,
+					filled: true,
+					currentValue: "jane@example.com",
+					selector: "#email",
+				}),
+				childMissingField,
+			],
+		});
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "child-nonempty-top-1",
+				frameId: 42,
+				filledCount: 2,
+				totalCount: 3,
+				missingFields: [childMissingField],
+				summary: childSummary,
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+				canUndo: true,
+				undoableFieldCount: 2,
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
+		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+		expect(findButtonByText(container, "Undo Last Fill")).toBeDefined();
+		expect(container.textContent).toContain("Acme Corp");
+		expect(container.textContent).toContain("Principal Engineer");
+		expect(container.textContent).toContain("Describe a system you architected");
+		expect(container.textContent).toContain("Passive Security Check Detected");
+	});
+
+	it("clears filling, updates canUndo, and stamps resolvedFrameId onto missingFields when child FILL_COMPLETE omits summary", async () => {
+		const tabUrl = "https://careers.acme.com/jobs/303";
+		activeTab = { id: 101, url: tabUrl };
+		scanByTabId.delete(101);
+
+		const sentMessages: PipoMessage[] = [];
+		customSendMessage = async (message) => {
+			sentMessages.push(message);
+			if (message.type === "SCAN_FRAME") {
+				const targetTabId = message.tabId ?? activeTab.id;
+				const summary = scanByTabId.get(targetTabId);
+				return summary ? { type: "SCAN_RESULT", tabId: targetTabId, summary } : undefined;
+			}
+			return undefined;
+		};
+
+		await mountSidePanel();
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_PROGRESS",
+				tabId: 101,
+				frameId: 42,
+				completed: 1,
+				total: 2,
+				currentLabel: "Email",
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).not.toBeNull();
+
+		const missingChildField = makeField({
+			fieldId: "f-42-missing",
+			frameId: 0,
+			label: "Portfolio Link",
+			name: "portfolio",
+			id: "portfolio",
+			kind: "text",
+			required: true,
+			filled: false,
+			selector: "#portfolio",
+		});
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "child-no-summary-1",
+				frameId: 42,
+				filledCount: 1,
+				totalCount: 2,
+				missingFields: [missingChildField],
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+				canUndo: true,
+				undoableFieldCount: 1,
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
+		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+		expect(findButtonByText(container, "Undo Last Fill")).toBeDefined();
+		expect(container.textContent).toContain("Portfolio Link");
+
+		const focusBtn = findButtonByText(container, "Jump to field");
+		await act(async () => {
+			focusBtn.click();
+		});
+		await flushMicrotasks();
+
+		const focusMsg = sentMessages.find((m) => m.type === "FOCUS_FIELD");
+		expect(focusMsg).toBeDefined();
+		if (focusMsg && focusMsg.type === "FOCUS_FIELD") {
+			expect(focusMsg.frameId).toBe(42);
+			expect(focusMsg.fieldId).toBe("f-42-missing");
+		}
+	});
+
+	it("exits filling and restores Fill Page without overwriting a valid scan on cancelled or errored child iframe fills", async () => {
+		const tabUrl = "https://careers.acme.com/jobs/404";
+		activeTab = { id: 101, url: tabUrl };
+		scanByTabId.set(
+			101,
+			makeSummary(tabUrl, "Acme Corp", "Staff Engineer", [
+				makeField({
+					fieldId: "f-0-1",
+					frameId: 0,
+					label: "Top Frame Question",
+					required: true,
+					filled: false,
+				}),
+			]),
+		);
+
+		await mountSidePanel();
+		expect(container.textContent).toContain("Top Frame Question");
+
+		// 1. Cancelled child iframe fill
+		await emitRuntimeMessage(
+			{
+				type: "FILL_PROGRESS",
+				tabId: 101,
+				frameId: 42,
+				completed: 1,
+				total: 3,
+				currentLabel: "Child Field",
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).not.toBeNull();
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "child-cancelled-1",
+				frameId: 42,
+				filledCount: 0,
+				totalCount: 3,
+				missingFields: [],
+				summary: FrameScanSummarySchema.parse({
+					frameId: 42,
+					url: "https://boards.greenhouse.io/embed/job_app",
+					atsPlatform: "greenhouse",
+					company: "Other Corp",
+					role: "Other Role",
+					jobKey: "",
+					fieldCount: 1,
+					requiredCount: 1,
+					hasFileInput: false,
+					hasCaptcha: false,
+					fields: [
+						makeField({
+							fieldId: "f-42-cancelled",
+							frameId: 42,
+							label: "Child Cancelled Question",
+							required: true,
+							filled: false,
+						}),
+					],
+				}),
+				cancelled: true,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
+		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+		expect(container.textContent).toContain("Top Frame Question");
+		expect(container.textContent).not.toContain("Child Cancelled Question");
+
+		// 2. Errored child iframe fill
+		await emitRuntimeMessage(
+			{
+				type: "FILL_PROGRESS",
+				tabId: 101,
+				frameId: 42,
+				completed: 1,
+				total: 3,
+				currentLabel: "Child Field",
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).not.toBeNull();
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "child-errored-1",
+				frameId: 42,
+				filledCount: 0,
+				totalCount: 3,
+				missingFields: [],
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+				error: "Embedded iframe detached",
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
+		expect(findButtonByText(container, "Fill Page")).toBeDefined();
+		expect(container.textContent).toContain("Top Frame Question");
+		expect(container.textContent).toContain("Embedded iframe detached");
+	});
+
+	it("isolates unrelated sibling iframes during and after a child iframe fill", async () => {
+		const tabUrl = "https://careers.acme.com/jobs/505";
+		activeTab = { id: 101, url: tabUrl };
+
+		await mountSidePanel();
+
+		// Child frame 42 starts filling
+		await emitRuntimeMessage(
+			{
+				type: "FILL_PROGRESS",
+				tabId: 101,
+				frameId: 42,
+				completed: 1,
+				total: 3,
+				currentLabel: "Child 42 Field",
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+		expect(container.textContent).toContain("Child 42 Field");
+
+		// Sibling frame 99 progress must be ignored while frame 42 is filling
+		await emitRuntimeMessage(
+			{
+				type: "FILL_PROGRESS",
+				tabId: 101,
+				frameId: 99,
+				completed: 2,
+				total: 2,
+				currentLabel: "Sibling 99 Field",
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 99 },
+		);
+		expect(container.textContent).toContain("Child 42 Field");
+		expect(container.textContent).not.toContain("Sibling 99 Field");
+
+		// Sibling frame 99 completion must be ignored while frame 42 is filling
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "sibling-99-during-42",
+				frameId: 99,
+				filledCount: 2,
+				totalCount: 2,
+				missingFields: [],
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 99 },
+		);
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).not.toBeNull();
+
+		// Child frame 42 completes and promotes scan to frame 42
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "child-42-complete",
+				frameId: 42,
+				filledCount: 2,
+				totalCount: 3,
+				missingFields: [],
+				summary: FrameScanSummarySchema.parse({
+					frameId: 42,
+					url: "https://boards.greenhouse.io/embed/job_app",
+					atsPlatform: "greenhouse",
+					company: "Greenhouse",
+					role: "Application",
+					jobKey: "",
+					fieldCount: 1,
+					requiredCount: 1,
+					hasFileInput: false,
+					hasCaptcha: false,
+					fields: [
+						makeField({
+							fieldId: "f-42-question",
+							frameId: 42,
+							label: "Frame 42 Question",
+							required: true,
+							filled: false,
+						}),
+					],
+				}),
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+		);
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
+		expect(container.textContent).toContain("Frame 42 Question");
+
+		// After promotion to frame 42, sibling frame 99 FILL_PROGRESS and FILL_COMPLETE must be ignored
+		await emitRuntimeMessage(
+			{
+				type: "FILL_PROGRESS",
+				tabId: 101,
+				frameId: 99,
+				completed: 1,
+				total: 1,
+				currentLabel: "Sibling 99 Later",
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 99 },
+		);
+		expect(
+			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
+		).toBeNull();
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "sibling-99-after-42",
+				frameId: 99,
+				filledCount: 1,
+				totalCount: 1,
+				missingFields: [],
+				summary: FrameScanSummarySchema.parse({
+					frameId: 99,
+					url: "https://other.example.com/embed",
+					atsPlatform: "custom",
+					company: "Other Co",
+					role: "Other Role",
+					jobKey: "",
+					fieldCount: 1,
+					requiredCount: 1,
+					hasFileInput: false,
+					hasCaptcha: false,
+					fields: [
+						makeField({
+							fieldId: "f-99-question",
+							frameId: 99,
+							label: "Sibling 99 Question",
+							required: true,
+							filled: false,
+						}),
+					],
+				}),
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+			},
+			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 99 },
+		);
+		expect(container.textContent).toContain("Frame 42 Question");
+		expect(container.textContent).not.toContain("Sibling 99 Question");
 	});
 });
 

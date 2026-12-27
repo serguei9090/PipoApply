@@ -297,7 +297,7 @@ export function FieldAssistantCard({
 					)
 				}
 				onClick={() => void handleAskClick(field)}
-				className="!h-7 !px-2.5 !text-[11px]"
+				className="h-7! px-2.5! text-[11px]!"
 			>
 				{isDrafting ? "Thinking..." : "Redraft"}
 			</Button>
@@ -389,7 +389,7 @@ export function FieldAssistantCard({
 										variant="secondary"
 										size="xs"
 										onClick={onOpenAiSettings}
-										className="!h-6 !px-2 !text-[11px]"
+										className="h-6! px-2! text-[11px]!"
 									>
 										Configure AI
 									</Button>
@@ -415,7 +415,7 @@ export function FieldAssistantCard({
 									variant="primary"
 									size="sm"
 									onClick={() => onConfirmField(field)}
-									className="!h-7 !px-2.5 !text-[11px]"
+									className="h-7! px-2.5! text-[11px]!"
 								>
 									Confirm
 								</Button>
@@ -425,7 +425,7 @@ export function FieldAssistantCard({
 								variant="secondary"
 								size="sm"
 								onClick={() => onFocusField(field)}
-								className="!h-7 !px-2.5 !text-[11px]"
+								className="h-7! px-2.5! text-[11px]!"
 							>
 								Edit
 							</Button>
@@ -445,7 +445,7 @@ export function FieldAssistantCard({
 										)
 									}
 									onClick={() => void handleAskClick(field)}
-									className="!h-7 !px-2.5 !text-[11px]"
+									className="h-7! px-2.5! text-[11px]!"
 								>
 									{isDrafting ? "Thinking..." : "Ask Pipo"}
 								</Button>
@@ -458,7 +458,7 @@ export function FieldAssistantCard({
 									variant="secondary"
 									size="sm"
 									onClick={() => onFocusField(field)}
-									className="!h-7 !px-2.5 !text-[11px]"
+									className="h-7! px-2.5! text-[11px]!"
 								>
 									Jump to field
 								</Button>
@@ -481,7 +481,7 @@ export function FieldAssistantCard({
 										)
 									}
 									onClick={() => void handleSaveClick(field, existsInDictionary)}
-									className="!h-7 !px-2.5 !text-[11px]"
+									className="h-7! px-2.5! text-[11px]!"
 								>
 									{isSaving
 										? existsInDictionary
