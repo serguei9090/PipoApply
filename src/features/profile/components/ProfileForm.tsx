@@ -221,6 +221,7 @@ export function ProfileForm({
 	const [hasExternalUpdate, setHasExternalUpdate] = useState(false);
 	const [countryInput, setCountryInput] = useState("");
 	const [skillInput, setSkillInput] = useState("");
+	const [undoResetToken, setUndoResetToken] = useState(0);
 
 	const containerRef = useRef<HTMLFormElement>(null);
 	const linkedInInputRef = useRef<HTMLInputElement>(null);
@@ -364,6 +365,7 @@ export function ProfileForm({
 		setFieldErrors({});
 		setCountryInput("");
 		setSkillInput("");
+		setUndoResetToken((prev) => prev + 1);
 		lastSyncedProfileRef.current = profile;
 		setHasExternalUpdate(false);
 	};
@@ -476,6 +478,7 @@ export function ProfileForm({
 			await localStore.setProfile(normalizedProfile);
 			setDraft(normalizedProfile);
 			setFieldErrors({});
+			setUndoResetToken((prev) => prev + 1);
 			lastSyncedProfileRef.current = normalizedProfile;
 			setHasExternalUpdate(false);
 			onSaved(normalizedProfile);
@@ -531,6 +534,7 @@ export function ProfileForm({
 			setFieldErrors({});
 			setCountryInput("");
 			setSkillInput("");
+			setUndoResetToken((prev) => prev + 1);
 			lastSyncedProfileRef.current = normalizedProfile;
 			setHasExternalUpdate(false);
 			onSaved(normalizedProfile);
@@ -1128,11 +1132,13 @@ export function ProfileForm({
 				<ExperienceList
 					items={draft.experience}
 					onChange={(experience) => setDraft((prev) => ({ ...prev, experience }))}
+					resetUndoToken={undoResetToken}
 				/>
 
 				<EducationList
 					items={draft.education}
 					onChange={(education) => setDraft((prev) => ({ ...prev, education }))}
+					resetUndoToken={undoResetToken}
 				/>
 			</div>
 

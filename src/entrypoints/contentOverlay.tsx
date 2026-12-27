@@ -251,6 +251,7 @@ function OverlayView({
 	onPauseSaveToastTimer,
 	onResumeSaveToastTimer,
 	onSaveToastFocusOrigin,
+	onOverlayFocusOrigin,
 }: {
 	state: OverlayState;
 	callbacks: OverlayCallbacks;
@@ -260,6 +261,7 @@ function OverlayView({
 	onPauseSaveToastTimer: (reason: string) => void;
 	onResumeSaveToastTimer: (reason: string) => void;
 	onSaveToastFocusOrigin: (element: HTMLElement) => void;
+	onOverlayFocusOrigin: (element: HTMLElement) => void;
 }) {
 	const [expanded, setExpanded] = useState(false);
 	const [attentionIndex, setAttentionIndex] = useState(0);
@@ -297,31 +299,6 @@ function OverlayView({
 			setDraftAnnouncement((prev) => (prev?.isError ? null : prev));
 		}
 	}, [state.aiConfigured, state.visible]);
-
-	useEffect(() => {
-		if ((!expanded && !draftError) || typeof document === "undefined") return;
-		const handleDocumentKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== "Escape") return;
-			event.preventDefault();
-			event.stopPropagation();
-			if (draftError) {
-				setDraftError(null);
-				setDraftAnnouncement((prev) => (prev?.isError ? null : prev));
-				if (askPipoButtonRef.current) {
-					askPipoButtonRef.current.focus();
-				} else {
-					toggleButtonRef.current?.focus();
-				}
-				return;
-			}
-			setExpanded(false);
-			toggleButtonRef.current?.focus();
-		};
-		document.addEventListener("keydown", handleDocumentKeyDown);
-		return () => {
-			document.removeEventListener("keydown", handleDocumentKeyDown);
-		};
-	}, [expanded, draftError]);
 
 	useEffect(() => {
 		return () => {
@@ -512,6 +489,16 @@ function OverlayView({
 		<section
 			className="pipo-pill-container"
 			aria-label="PipoApply status"
+			onFocus={(e) => {
+				if (
+					e.relatedTarget instanceof HTMLElement &&
+					e.relatedTarget.isConnected &&
+					!e.currentTarget.contains(e.relatedTarget) &&
+					e.relatedTarget !== document.body
+				) {
+					onOverlayFocusOrigin(e.relatedTarget);
+				}
+			}}
 			onKeyDown={(e) => {
 				if (e.key !== "Escape") return;
 				if (draftError) {
@@ -968,6 +955,7 @@ export class ContentOverlayController {
 	private saveToastPauseReasons = new Set<string>();
 	private saveToastVisibilityListener: (() => void) | null = null;
 	private saveToastPreviousFocus: HTMLElement | null = null;
+	private overlayPreviousFocus: HTMLElement | null = null;
 	private saveToastUndoHandler: (() => Promise<void> | void) | null = null;
 
 	constructor(callbacks: OverlayCallbacks) {
@@ -1261,6 +1249,19 @@ export class ContentOverlayController {
 		}
 	}
 
+	private focusHostFallback(): void {
+		if (typeof document === "undefined") return;
+		const fallback = document.querySelector<HTMLElement>(
+			"main, [role='main'], form, button, input, textarea, select, a[href]",
+		);
+		if (fallback && fallback !== document.body && fallback !== this.host) {
+			if (fallback.tabIndex < 0 && !fallback.hasAttribute("tabindex")) {
+				fallback.setAttribute("tabindex", "-1");
+			}
+			fallback.focus();
+		}
+	}
+
 	private restoreSaveToastFocus(): void {
 		const prev = this.saveToastPreviousFocus;
 		if (prev?.isConnected && prev !== document.body) {
@@ -1272,17 +1273,31 @@ export class ContentOverlayController {
 			pillStatus.focus();
 			return;
 		}
-		if (typeof document !== "undefined") {
-			const fallback = document.querySelector<HTMLElement>(
-				"main, [role='main'], form, button, input, textarea, select, a[href]",
-			);
-			if (fallback && fallback !== document.body && fallback !== this.host) {
-				if (fallback.tabIndex < 0 && !fallback.hasAttribute("tabindex")) {
-					fallback.setAttribute("tabindex", "-1");
-				}
-				fallback.focus();
+		this.focusHostFallback();
+	}
+
+	private restoreOverlayFocus(): void {
+		const prev = this.overlayPreviousFocus;
+		if (
+			prev?.isConnected &&
+			prev !== document.body &&
+			prev !== this.host &&
+			!this.shadow?.contains(prev)
+		) {
+			prev.focus();
+			return;
+		}
+		if (this.state.saveToast) {
+			const saveToastControl =
+				this.shadow?.querySelector<HTMLElement>(
+					'[data-testid="pipo-save-toast"] button:not(:disabled)',
+				) ?? this.shadow?.querySelector<HTMLElement>('[data-testid="pipo-save-toast"] button');
+			if (saveToastControl?.isConnected) {
+				saveToastControl.focus();
+				return;
 			}
 		}
+		this.focusHostFallback();
 	}
 
 	private pauseSaveToastTimer(reason: string): void {
@@ -1418,11 +1433,25 @@ export class ContentOverlayController {
 	}
 
 	dismiss(): void {
+		const saveToastEl =
+			this.shadow?.querySelector<HTMLElement>('[data-testid="pipo-save-toast"]') ?? null;
+		const pillContainerEl = this.shadow?.querySelector<HTMLElement>(".pipo-pill-container") ?? null;
+		const shadowActive = this.shadow?.activeElement ?? null;
+		const hadFocusInsidePill = Boolean(
+			shadowActive &&
+				pillContainerEl?.contains(shadowActive) &&
+				!saveToastEl?.contains(shadowActive),
+		);
+
 		this.dismissed = true;
 		this.state = { ...this.state, visible: false };
 		if (this.root) {
 			this.render();
 		}
+		if (hadFocusInsidePill) {
+			this.restoreOverlayFocus();
+		}
+		this.overlayPreviousFocus = null;
 		this.callbacks.onDismiss?.();
 	}
 
@@ -1442,6 +1471,7 @@ export class ContentOverlayController {
 		this.clearSaveToastTimer();
 		this.saveToastPauseReasons.clear();
 		this.saveToastPreviousFocus = null;
+		this.overlayPreviousFocus = null;
 		this.saveToastUndoHandler = null;
 		if (this.storageListener && typeof chrome !== "undefined" && chrome.storage?.onChanged) {
 			chrome.storage.onChanged.removeListener(this.storageListener);
@@ -1474,6 +1504,16 @@ export class ContentOverlayController {
 				onResumeSaveToastTimer={(reason) => this.resumeSaveToastTimer(reason)}
 				onSaveToastFocusOrigin={(element) => {
 					this.saveToastPreviousFocus = element;
+				}}
+				onOverlayFocusOrigin={(element) => {
+					if (
+						element.isConnected &&
+						element !== document.body &&
+						element !== this.host &&
+						!this.shadow?.contains(element)
+					) {
+						this.overlayPreviousFocus = element;
+					}
 				}}
 			/>,
 		);

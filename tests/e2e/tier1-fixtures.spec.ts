@@ -254,8 +254,10 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 	});
 }
 
-async function wireStaticComboboxes(page: import("@playwright/test").Page): Promise<void> {
-	await page.evaluate(() => {
+type AssertionTarget = import("@playwright/test").Page | import("@playwright/test").Frame;
+
+async function wireStaticComboboxes(target: AssertionTarget): Promise<void> {
+	await target.evaluate(() => {
 		const comboboxes = document.querySelectorAll<HTMLElement>(
 			'input[role="combobox"], button[role="combobox"]',
 		);
@@ -372,50 +374,50 @@ function isAllowedOfflineRequestUrl(url: string, localBaseUrl: string): boolean 
 }
 
 async function runDomAssertions(
-	page: import("@playwright/test").Page,
+	target: AssertionTarget,
 	assertions: readonly FixtureDomAssertion[],
 	ctx: FixtureProfileContext,
 ): Promise<void> {
 	for (const assertion of assertions) {
 		switch (assertion.kind) {
 			case "value":
-				await expect(page.locator(assertion.selector)).toHaveValue(
+				await expect(target.locator(assertion.selector)).toHaveValue(
 					resolveExpectedString(assertion.expected, ctx),
 				);
 				break;
 			case "checked":
-				await expect(page.locator(assertion.selector)).toBeChecked();
+				await expect(target.locator(assertion.selector)).toBeChecked();
 				break;
 			case "unchecked":
-				await expect(page.locator(assertion.selector)).not.toBeChecked();
+				await expect(target.locator(assertion.selector)).not.toBeChecked();
 				break;
 			case "disabled":
-				await expect(page.locator(assertion.selector)).toBeDisabled();
+				await expect(target.locator(assertion.selector)).toBeDisabled();
 				break;
 			case "file":
 				expect(
-					await page
+					await target
 						.locator(assertion.selector)
 						.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
 				).toBe(resolveExpectedString(assertion.expectedFileName, ctx));
 				break;
 			case "fileEmpty":
 				expect(
-					await page
+					await target
 						.locator(assertion.selector)
 						.evaluate((el) => (el as HTMLInputElement).files?.length ?? 0),
 				).toBe(0);
 				break;
 			case "text":
-				await expect(page.locator(assertion.selector)).toHaveText(
+				await expect(target.locator(assertion.selector)).toHaveText(
 					resolveExpectedString(assertion.expected, ctx),
 				);
 				break;
 			case "count":
-				await expect(page.locator(assertion.selector)).toHaveCount(assertion.expected);
+				await expect(target.locator(assertion.selector)).toHaveCount(assertion.expected);
 				break;
 			case "hidden":
-				await expect(page.locator(assertion.selector)).toBeHidden();
+				await expect(target.locator(assertion.selector)).toBeHidden();
 				break;
 		}
 	}
@@ -616,11 +618,23 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 
 					const guard = await attachNeverSubmitGuard(page, { strictLocalhost: true });
 					await page.goto(`${server.baseUrl}/${fixture.fileName}`, {
-						waitUntil: "domcontentloaded",
+						waitUntil: fixture.iframeSelector ? "load" : "domcontentloaded",
 					});
 
+					let assertionTarget: AssertionTarget = page;
+					let childFrame: import("@playwright/test").Frame | null = null;
+					if (fixture.iframeSelector) {
+						const iframeEl = await page.locator(fixture.iframeSelector).elementHandle();
+						childFrame = (await iframeEl?.contentFrame()) ?? null;
+						expect(childFrame, `${fixture.suite} child iframe`).not.toBeNull();
+						if (childFrame) {
+							await childFrame.waitForLoadState("domcontentloaded");
+							assertionTarget = childFrame;
+						}
+					}
+
 					if (fixture.wireComboboxes) {
-						await wireStaticComboboxes(page);
+						await wireStaticComboboxes(assertionTarget);
 					}
 
 					if (fixture.wireWorkdayButtonComboboxes) {
@@ -628,10 +642,17 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 					}
 
 					if (fixture.preFillAssertions && fixture.preFillAssertions.length > 0) {
-						await runDomAssertions(page, fixture.preFillAssertions, profileCtx);
+						await runDomAssertions(assertionTarget, fixture.preFillAssertions, profileCtx);
 					}
 
 					const result = await scanAndFillTab(context, extensionId, page, { extPage });
+
+					if (fixture.iframeSelector) {
+						expect(
+							result.scan.summary.frameId,
+							`${fixture.suite} elected child frameId`,
+						).toBeGreaterThan(0);
+					}
 
 					expect(result.scan.summary.atsPlatform, `${fixture.suite} atsPlatform`).toBe(
 						fixture.expectedPlatform,
@@ -687,7 +708,10 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						);
 					}
 
-					await runDomAssertions(page, fixture.assertions, profileCtx);
+					await runDomAssertions(assertionTarget, fixture.assertions, profileCtx);
+					if (fixture.topFrameAssertions && fixture.topFrameAssertions.length > 0) {
+						await runDomAssertions(page, fixture.topFrameAssertions, profileCtx);
+					}
 
 					if (fixture.expectedDetectedFields) {
 						for (const expectedField of fixture.expectedDetectedFields) {
@@ -814,6 +838,16 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 
 					expect(guard.submitAttempts, `${fixture.suite} guard.submitAttempts`).toHaveLength(0);
 					expect(await getSubmitAttempts(page), `${fixture.suite} submitAttempts`).toHaveLength(0);
+					if (childFrame) {
+						const childSubmitAttempts = await childFrame.evaluate(
+							() =>
+								(window as unknown as { __PIPO_E2E_SUBMIT_ATTEMPTS__?: string[] })
+									.__PIPO_E2E_SUBMIT_ATTEMPTS__ ?? [],
+						);
+						expect(childSubmitAttempts, `${fixture.suite} child frame submitAttempts`).toHaveLength(
+							0,
+						);
+					}
 					expect(guard.blockedRequests, `${fixture.suite} blockedRequests`).toHaveLength(0);
 					expect(externalRequests, `${fixture.suite} externalRequests`).toHaveLength(0);
 				} finally {

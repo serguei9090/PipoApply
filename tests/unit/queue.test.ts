@@ -3398,7 +3398,7 @@ describe("bidirectional queue status reconciliation", () => {
 		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/100"]);
 		const started = await orchestrator.startQueue();
 		const tabId = started.items[0]?.tabId ?? -1;
-		await engine.markTabNeedsUserCheck(tabId, "Missing required fields (1): Email");
+		await engine.markTabNeedsUserCheck(tabId, "Missing required fields (1): Email", "attention");
 		expect(badgeCounts.at(-1)).toBe(1);
 
 		const cleanFilledField = DetectedFieldSchema.parse({
@@ -3617,9 +3617,446 @@ describe("bidirectional queue status reconciliation", () => {
 		const afterStep3 = await orchestrator.getState();
 		expect(afterStep3.items[0]?.status).toBe("needs_user_check");
 		expect(afterStep3.items[0]?.reason).toBe("CAPTCHA detected");
+		expect(afterStep3.items[0]?.needsUserCheckKind).toBe("gate");
 		expect(badgeCounts.at(-1)).toBe(1);
 		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
 			cooldownAlarmsAfterStep1,
 		);
+	});
+
+	it("preserves non-attention needs_user_check holds (error, cancelled, warnings, zero-fill, mixed, legacy) across clean post-fill SCAN_RESULT", async () => {
+		const cleanField = DetectedFieldSchema.parse({
+			fieldId: "f-clean",
+			frameId: 0,
+			label: "Email",
+			name: "email",
+			id: "email",
+			kind: "email",
+			required: true,
+			filled: true,
+			selector: "#email",
+			fillSource: "profile",
+			matchTier: "exact",
+			matchConfidence: 1,
+			needsReview: false,
+			reviewStatus: "confirmed",
+		});
+
+		const missingField = DetectedFieldSchema.parse({
+			fieldId: "f-missing",
+			frameId: 0,
+			label: "Phone",
+			name: "phone",
+			id: "phone",
+			kind: "tel",
+			required: true,
+			filled: false,
+			selector: "#phone",
+		});
+
+		const holdCases: Array<{
+			name: string;
+			payload: Parameters<typeof makeFillComplete>[0];
+			expectedReasonSubstring: string;
+		}> = [
+			{
+				name: "error",
+				payload: {
+					fillRunId: "hold-error",
+					filledCount: 0,
+					totalCount: 2,
+					error: "Complete your profile before autofilling.",
+				},
+				expectedReasonSubstring: "Complete your profile",
+			},
+			{
+				name: "cancelled",
+				payload: {
+					fillRunId: "hold-cancelled",
+					filledCount: 1,
+					totalCount: 3,
+					cancelled: true,
+				},
+				expectedReasonSubstring: "Autofill cancelled",
+			},
+			{
+				name: "warnings",
+				payload: {
+					fillRunId: "hold-warnings",
+					filledCount: 2,
+					totalCount: 2,
+					warnings: ["Resume PDF not attached"],
+				},
+				expectedReasonSubstring: "Resume PDF not attached",
+			},
+			{
+				name: "filledCount === 0",
+				payload: {
+					fillRunId: "hold-zero-fill",
+					filledCount: 0,
+					totalCount: 2,
+				},
+				expectedReasonSubstring: "No fields filled",
+			},
+			{
+				name: "mixed attention + warnings",
+				payload: {
+					fillRunId: "hold-mixed-warning",
+					filledCount: 1,
+					totalCount: 2,
+					missingFields: [missingField],
+					warnings: ["Resume PDF not attached"],
+				},
+				expectedReasonSubstring: "Resume PDF not attached",
+			},
+			{
+				name: "mixed attention + filledCount === 0",
+				payload: {
+					fillRunId: "hold-mixed-zero-fill",
+					filledCount: 0,
+					totalCount: 2,
+					missingFields: [missingField],
+				},
+				expectedReasonSubstring: "Missing required fields (1): Phone",
+			},
+		];
+
+		for (const testCase of holdCases) {
+			const store = createLocalStore(createMemoryStorageBackend());
+			const mock = createMockChromeApi();
+			const badgeCounts: number[] = [];
+
+			const engine = createTabQueueEngine({
+				store,
+				chromeApi: mock.chromeApi,
+				onBadgeCountChange: (count) => {
+					badgeCounts.push(count);
+				},
+				now: () => 1_700_000_000_000,
+				random: () => 0.5,
+			});
+
+			const orchestrator = createBackgroundQueueOrchestrator({
+				engine,
+				alarms: mock.chromeApi.alarms,
+				scanTab: async (tabId) => ({ ...makeScanResult({ fieldCount: 2 }), tabId }),
+				forwardFillFrame: async () => ({ ok: true }),
+				scanRetryDelaysMs: [],
+			});
+
+			await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/300"]);
+			const started = await orchestrator.startQueue();
+			const tabId = started.items[0]?.tabId ?? -1;
+
+			await orchestrator.handleFillComplete(
+				makeFillComplete({ tabId, ...testCase.payload }),
+				tabId,
+			);
+
+			const afterFill = await orchestrator.getState();
+			expect(afterFill.items[0]?.status, testCase.name).toBe("needs_user_check");
+			expect(afterFill.items[0]?.needsUserCheckKind, testCase.name).toBe("other");
+			expect(afterFill.items[0]?.reason, testCase.name).toContain(testCase.expectedReasonSubstring);
+			expect(badgeCounts.at(-1), testCase.name).toBe(1);
+
+			// Post-fill clean elected-frame SCAN_RESULT must NOT overwrite non-attention holds
+			await orchestrator.handleScanResult(
+				makeScanResult({ frameId: 0, fieldCount: 1, fields: [cleanField] }),
+				tabId,
+				{ isElectedFrame: true },
+			);
+
+			const afterScan = await orchestrator.getState();
+			expect(afterScan.items[0]?.status, `${testCase.name} after scan`).toBe("needs_user_check");
+			expect(afterScan.items[0]?.needsUserCheckKind, `${testCase.name} after scan`).toBe("other");
+			expect(afterScan.items[0]?.reason, `${testCase.name} after scan`).toContain(
+				testCase.expectedReasonSubstring,
+			);
+			expect(badgeCounts.at(-1), `${testCase.name} badge after scan`).toBe(1);
+		}
+
+		// Legacy persisted needs_user_check item without needsUserCheckKind fails closed
+		const legacyStore = createLocalStore(createMemoryStorageBackend());
+		const legacyMock = createMockChromeApi();
+		const legacyEngine = createTabQueueEngine({
+			store: legacyStore,
+			chromeApi: legacyMock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+		const legacyOrchestrator = createBackgroundQueueOrchestrator({
+			engine: legacyEngine,
+			alarms: legacyMock.chromeApi.alarms,
+			scanTab: async (tabId) => ({ ...makeScanResult({ fieldCount: 1 }), tabId }),
+			forwardFillFrame: async () => ({ ok: true }),
+			scanRetryDelaysMs: [],
+		});
+		await legacyStore.setQueueState({
+			schemaVersion: 2,
+			groupId: null,
+			items: [
+				{
+					id: "legacy-1",
+					url: "https://boards.greenhouse.io/acme/jobs/301",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/301",
+					company: "Acme",
+					role: "Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 777,
+					status: "needs_user_check",
+					reason: "Legacy review reason",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+			activeIndex: 0,
+			status: "completed",
+			nextRunAt: null,
+		});
+		await legacyOrchestrator.handleScanResult(
+			makeScanResult({ frameId: 0, fieldCount: 1, fields: [cleanField] }),
+			777,
+			{ isElectedFrame: true },
+		);
+		const afterLegacyScan = await legacyOrchestrator.getState();
+		expect(afterLegacyScan.items[0]?.status).toBe("needs_user_check");
+		expect(afterLegacyScan.items[0]?.needsUserCheckKind).toBeUndefined();
+	});
+
+	it("downgrades filled tabs on non-gate elected-frame attentionCount > 0 and promotes attention/gate holds back to filled when cleared", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const badgeCounts: number[] = [];
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			onBadgeCountChange: (count) => {
+				badgeCounts.push(count);
+			},
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({ ...makeScanResult({ fieldCount: 3 }), tabId }),
+			forwardFillFrame: async () => ({ ok: true }),
+			scanRetryDelaysMs: [],
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/400",
+			"https://boards.greenhouse.io/acme/jobs/401",
+		]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+
+		await orchestrator.handleFillComplete(
+			makeFillComplete({ tabId, fillRunId: "fill-clean-1", filledCount: 3, totalCount: 3 }),
+			tabId,
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+		const cooldownCountAfterFill = mock.alarmsCreated.filter(
+			(alarm) => alarm.name === QUEUE_ALARM_NAME,
+		).length;
+
+		const missingEmail = DetectedFieldSchema.parse({
+			fieldId: "f-email",
+			frameId: 0,
+			label: "Email",
+			name: "email",
+			id: "email",
+			kind: "email",
+			required: true,
+			filled: false,
+			selector: "#email",
+		});
+		const manualCountry = DetectedFieldSchema.parse({
+			fieldId: "f-country",
+			frameId: 0,
+			label: "Country",
+			name: "country",
+			id: "country",
+			kind: "select",
+			required: false,
+			filled: false,
+			selector: "#country",
+			needsManual: true,
+		});
+		const uncertainSalary = DetectedFieldSchema.parse({
+			fieldId: "f-salary",
+			frameId: 0,
+			label: "Desired Salary",
+			name: "salary",
+			id: "salary",
+			kind: "text",
+			required: false,
+			filled: true,
+			selector: "#salary",
+			needsReview: true,
+			reviewStatus: "pending",
+		});
+		const cleanField = DetectedFieldSchema.parse({
+			fieldId: "f-email",
+			frameId: 0,
+			label: "Email",
+			name: "email",
+			id: "email",
+			kind: "email",
+			required: true,
+			filled: true,
+			selector: "#email",
+			needsReview: false,
+			reviewStatus: "confirmed",
+		});
+
+		// Non-elected iframe with attention issues must NOT downgrade filled tab
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 99, fieldCount: 1, fields: [missingEmail] }),
+			tabId,
+			{ isElectedFrame: false },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+
+		// Elected frame with non-gate attentionCount > 0 downgrades filled -> needs_user_check ("attention")
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 0,
+				fieldCount: 3,
+				fields: [missingEmail, manualCountry, uncertainSalary],
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		const afterDowngrade = await orchestrator.getState();
+		expect(afterDowngrade.items[0]?.status).toBe("needs_user_check");
+		expect(afterDowngrade.items[0]?.needsUserCheckKind).toBe("attention");
+		expect(afterDowngrade.items[0]?.reason).toBe(
+			"Missing required fields (1): Email; Needs manual entry (1): Country; Needs review (1): Desired Salary",
+		);
+		expect(badgeCounts.at(-1)).toBe(1);
+		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
+			cooldownCountAfterFill,
+		);
+
+		// Clean elected-frame scan resolves attention-based needs_user_check back to filled and clears kind
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 0, fieldCount: 1, fields: [cleanField] }),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		const afterResolved = await orchestrator.getState();
+		expect(afterResolved.items[0]?.status).toBe("filled");
+		expect(afterResolved.items[0]?.reason).toBe("");
+		expect(afterResolved.items[0]?.needsUserCheckKind).toBeUndefined();
+		expect(badgeCounts.at(-1)).toBe(0);
+
+		// Gate-based needs_user_check also promotes back to filled on clean scan
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				fillRunId: "fill-gate-1",
+				filledCount: 0,
+				totalCount: 0,
+				blockedByGate: true,
+				hasCaptcha: true,
+			}),
+			tabId,
+		);
+		expect((await orchestrator.getState()).items[0]?.needsUserCheckKind).toBe("gate");
+
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 0, fieldCount: 1, fields: [cleanField] }),
+			tabId,
+			{ isElectedFrame: true },
+		);
+		const afterGateResolved = await orchestrator.getState();
+		expect(afterGateResolved.items[0]?.status).toBe("filled");
+		expect(afterGateResolved.items[0]?.needsUserCheckKind).toBeUndefined();
+	});
+
+	it("clears needsUserCheckKind on filled, filling, failed, pending, skipped, and submitted transitions", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/501",
+			"https://boards.greenhouse.io/acme/jobs/502",
+			"https://boards.greenhouse.io/acme/jobs/503",
+			"https://boards.greenhouse.io/acme/jobs/504",
+		]);
+		const started = await engine.startQueue();
+		const item1 = started.items[0];
+		const item2 = started.items[1];
+		const item3 = started.items[2];
+		const item4 = started.items[3];
+		if (!item1 || !item2 || !item3 || !item4 || item1.tabId === null) {
+			throw new Error("Expected four queued items with first item opened");
+		}
+
+		// needs_user_check -> filled clears kind
+		await engine.markTabNeedsUserCheck(item1.tabId, "Missing Email", "attention");
+		expect((await engine.getState()).items[0]?.needsUserCheckKind).toBe("attention");
+		await engine.markTabFilled(item1.tabId);
+		expect((await engine.getState()).items[0]?.needsUserCheckKind).toBeUndefined();
+
+		// needs_user_check -> skipped clears kind
+		await engine.processNextAlarm();
+		const tab2 = (await engine.getState()).items[1]?.tabId ?? -1;
+		await engine.markTabNeedsUserCheck(tab2, "Warning", "other");
+		expect((await engine.getState()).items[1]?.needsUserCheckKind).toBe("other");
+		await engine.skipItem(item2.id);
+		expect((await engine.getState()).items[1]?.status).toBe("skipped");
+		expect((await engine.getState()).items[1]?.needsUserCheckKind).toBeUndefined();
+
+		// needs_user_check -> submitted clears kind
+		await engine.processNextAlarm();
+		const tab3 = (await engine.getState()).items[2]?.tabId ?? -1;
+		await engine.markTabNeedsUserCheck(tab3, "Missing Phone", "attention");
+		expect((await engine.getState()).items[2]?.needsUserCheckKind).toBe("attention");
+		await engine.markItemSubmitted(tab3);
+		expect((await engine.getState()).items[2]?.status).toBe("submitted");
+		expect((await engine.getState()).items[2]?.needsUserCheckKind).toBeUndefined();
+
+		// opening with stale kind in storage -> filling -> failed clears kind
+		await engine.processNextAlarm();
+		const stateBeforeFilling = await engine.getState();
+		const tab4 = stateBeforeFilling.items[3]?.tabId ?? -1;
+		await store.setQueueState({
+			...stateBeforeFilling,
+			items: stateBeforeFilling.items.map((entry, idx) =>
+				idx === 3 ? { ...entry, needsUserCheckKind: "other" } : entry,
+			),
+		});
+		await engine.markTabFilling(tab4);
+		expect((await engine.getState()).items[3]?.status).toBe("filling");
+		expect((await engine.getState()).items[3]?.needsUserCheckKind).toBeUndefined();
+
+		const stateBeforeFailed = await engine.getState();
+		await store.setQueueState({
+			...stateBeforeFailed,
+			items: stateBeforeFailed.items.map((entry, idx) =>
+				idx === 3 ? { ...entry, needsUserCheckKind: "gate" } : entry,
+			),
+		});
+		await engine.markTabFailed(tab4, "Scan failed");
+		expect((await engine.getState()).items[3]?.status).toBe("failed");
+		expect((await engine.getState()).items[3]?.needsUserCheckKind).toBeUndefined();
+
+		// needs_user_check -> pending (retryItem) clears kind
+		await engine.markTabNeedsUserCheck(item1.tabId, "CAPTCHA detected", "gate");
+		expect((await engine.getState()).items[0]?.needsUserCheckKind).toBe("gate");
+		await engine.retryItem(item1.id);
+		expect((await engine.getState()).items[0]?.status).toBe("pending");
+		expect((await engine.getState()).items[0]?.needsUserCheckKind).toBeUndefined();
 	});
 });
