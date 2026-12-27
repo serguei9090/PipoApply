@@ -879,6 +879,9 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 				<label for="start_date">Start Date</label>
 				<input id="start_date" name="start_date" type="date" />
 
+				<label for="start_month">Start Month</label>
+				<input id="start_month" name="start_month" type="month" />
+
 				<div class="select__container" id="country-wrap">
 					<div class="select__control" id="country-control">
 						<div class="select__single-value" id="country-val"></div>
@@ -1021,13 +1024,29 @@ describe("overlay Shadow DOM isolation and isTrusted event verification", () => 
 		dispatchTrustedMouseEvent(optCa, "click");
 		expect(countryControl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
 
-		// 3. FILL_SINGLE_FIELD verifies readback (rejects invalid date) and clears stale highlight on non-review synthetic fill
+		// 3. FILL_SINGLE_FIELD verifies readback (rejects invalid date, formats valid date/month) and clears stale highlight on non-review synthetic fill
 		const badDateResp = (await dispatchMessage({
 			type: "FILL_SINGLE_FIELD",
 			selector: "#start_date",
 			value: "2 weeks",
 		})) as { ok?: boolean };
 		expect(badDateResp.ok).toBe(false);
+
+		const goodDateResp = (await dispatchMessage({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#start_date",
+			value: "05/01/2026",
+		})) as { ok?: boolean };
+		expect(goodDateResp.ok).toBe(true);
+		expect((document.getElementById("start_date") as HTMLInputElement).value).toBe("2026-05-01");
+
+		const goodMonthResp = (await dispatchMessage({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#start_month",
+			value: "May 2021",
+		})) as { ok?: boolean };
+		expect(goodMonthResp.ok).toBe(true);
+		expect((document.getElementById("start_month") as HTMLInputElement).value).toBe("2021-05");
 
 		firstInput.setAttribute(FIELD_HIGHLIGHT_ATTR, "missing");
 		const goodManualResp = (await dispatchMessage({
