@@ -726,7 +726,7 @@ describe("Ask Pipo AI gating and inline error popover", () => {
 			expect(localPopover?.textContent).not.toContain("Configure AI");
 
 			await act(async () => {
-				document.dispatchEvent(
+				shadow?.querySelector(".pipo-pill-container")?.dispatchEvent(
 					new win.KeyboardEvent("keydown", {
 						key: "Escape",
 						bubbles: true,
