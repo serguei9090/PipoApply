@@ -1959,4 +1959,141 @@ describe("MyGreenhouse detection, metadata, phone country, and location rules", 
 			),
 		).toBeNull();
 	});
+
+	test("enforces shared work-authorization guards in validateCanonicalKeyForField for Workday and Rippling", () => {
+		const combinedWorkdayField = makeField({
+			automationId: "workAuthorization",
+			label:
+				"Are you legally authorized to work in the United States without requiring visa sponsorship?",
+			normalizedLabel:
+				"are you legally authorized to work in the united states without requiring visa sponsorship",
+			kind: "select",
+		});
+		const combinedRipplingAuthField = makeField({
+			name: "work_authorization",
+			label:
+				"Are you legally authorized to work in the United States without requiring visa sponsorship?",
+			normalizedLabel:
+				"are you legally authorized to work in the united states without requiring visa sponsorship",
+			kind: "select",
+		});
+		const combinedRipplingSponsorshipField = makeField({
+			name: "requires_sponsorship",
+			label:
+				"Are you legally authorized to work in the United States without requiring visa sponsorship?",
+			normalizedLabel:
+				"are you legally authorized to work in the united states without requiring visa sponsorship",
+			kind: "select",
+		});
+		const workdayStatusField = makeField({
+			automationId: "workAuthorization",
+			label: "Work Authorization Status",
+			normalizedLabel: "work authorization status",
+			kind: "select",
+		});
+		const ripplingStatusField = makeField({
+			name: "work_authorization",
+			label: "Work Authorization Status",
+			normalizedLabel: "work authorization status",
+			kind: "select",
+		});
+		const workdayPureSponsorshipField = makeField({
+			automationId: "workAuthorization",
+			label: "Will you now or in the future require sponsorship for employment visa status?",
+			normalizedLabel:
+				"will you now or in the future require sponsorship for employment visa status",
+			kind: "select",
+		});
+
+		// Direct validation rejects mis-mapped authorizedInUS and requiresSponsorship keys
+		expect(validateCanonicalKeyForField("authorizedInUS", combinedWorkdayField)).toBeNull();
+		expect(validateCanonicalKeyForField("authorizedInUS", combinedRipplingAuthField)).toBeNull();
+		expect(
+			validateCanonicalKeyForField("requiresSponsorship", combinedRipplingSponsorshipField),
+		).toBeNull();
+		expect(validateCanonicalKeyForField("authorizedInUS", workdayStatusField)).toBeNull();
+		expect(validateCanonicalKeyForField("authorizedInUS", ripplingStatusField)).toBeNull();
+		expect(validateCanonicalKeyForField("authorizedInUS", workdayPureSponsorshipField)).toBeNull();
+
+		// Workday and Rippling fall through to resolveGenericCanonicalKey identically to genericAdapter
+		expect(workdayAdapter.resolveCanonicalKey(combinedWorkdayField)).toBe(
+			genericAdapter.resolveCanonicalKey(combinedWorkdayField),
+		);
+		expect(workdayAdapter.resolveCanonicalKey(combinedWorkdayField)).toBe(
+			"authorizedWithoutSponsorship",
+		);
+		expect(ripplingAdapter.resolveCanonicalKey(combinedRipplingAuthField)).toBe(
+			genericAdapter.resolveCanonicalKey(combinedRipplingAuthField),
+		);
+		expect(ripplingAdapter.resolveCanonicalKey(combinedRipplingAuthField)).toBe(
+			"authorizedWithoutSponsorship",
+		);
+		expect(ripplingAdapter.resolveCanonicalKey(combinedRipplingSponsorshipField)).toBe(
+			genericAdapter.resolveCanonicalKey(combinedRipplingSponsorshipField),
+		);
+		expect(ripplingAdapter.resolveCanonicalKey(combinedRipplingSponsorshipField)).toBe(
+			"authorizedWithoutSponsorship",
+		);
+		expect(workdayAdapter.resolveCanonicalKey(workdayStatusField)).toBe(
+			genericAdapter.resolveCanonicalKey(workdayStatusField),
+		);
+		expect(workdayAdapter.resolveCanonicalKey(workdayStatusField)).toBe("visaStatus");
+		expect(ripplingAdapter.resolveCanonicalKey(ripplingStatusField)).toBe(
+			genericAdapter.resolveCanonicalKey(ripplingStatusField),
+		);
+		expect(ripplingAdapter.resolveCanonicalKey(ripplingStatusField)).toBe("visaStatus");
+		expect(workdayAdapter.resolveCanonicalKey(workdayPureSponsorshipField)).toBe(
+			genericAdapter.resolveCanonicalKey(workdayPureSponsorshipField),
+		);
+		expect(workdayAdapter.resolveCanonicalKey(workdayPureSponsorshipField)).toBe(
+			"requiresSponsorship",
+		);
+
+		// Unambiguous direct-map work-authorization and sponsorship fields remain intact
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({ automationId: "workAuthorization", label: "", kind: "select" }),
+			),
+		).toBe("authorizedInUS");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					automationId: "authorizedToWork",
+					label: "Are you legally authorized to work in the United States?",
+					normalizedLabel: "are you legally authorized to work in the united states",
+					kind: "select",
+				}),
+			),
+		).toBe("authorizedInUS");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({ automationId: "sponsorship", label: "", kind: "select" }),
+			),
+		).toBe("requiresSponsorship");
+		expect(
+			ripplingAdapter.resolveCanonicalKey(
+				makeField({
+					name: "work_authorization",
+					label: "Work Authorization",
+					normalizedLabel: "work authorization",
+					kind: "select",
+				}),
+			),
+		).toBe("authorizedInUS");
+		expect(
+			ripplingAdapter.resolveCanonicalKey(
+				makeField({
+					name: "requires_sponsorship",
+					label: "Will you require visa sponsorship?",
+					normalizedLabel: "will you require visa sponsorship",
+					kind: "select",
+				}),
+			),
+		).toBe("requiresSponsorship");
+		expect(
+			ripplingAdapter.resolveCanonicalKey(
+				makeField({ name: "sponsorship", label: "", kind: "select" }),
+			),
+		).toBe("requiresSponsorship");
+	});
 });

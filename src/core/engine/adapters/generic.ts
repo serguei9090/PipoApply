@@ -66,10 +66,15 @@ const CONTACT_MODIFIER_EXCLUSION_RE =
 
 const SCHOOL_MODIFIER_EXCLUSION_RE = /\bhigh[\s_-]*school\b/i;
 
-const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE =
+export const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE =
 	/\b(?:without\b[^.?!]*|(?:(?:do|will)\s+not|don['’]?t|won['’]?t|not)\s+(?:(?:now\s+or\s+in\s+the\s+future|currently)\s+)?(?:require|need)\b[^.?!]*|no\b[^.?!,]*)\b(sponsorship|visa)\b/i;
 
-const PURE_REQUIRE_SPONSORSHIP_RE = /\brequire(?:s|d|ing)?\b[^.?!]*\b(sponsorship|visa)\b/i;
+export const PURE_REQUIRE_SPONSORSHIP_RE = /\brequire(?:s|d|ing)?\b[^.?!]*\b(sponsorship|visa)\b/i;
+
+export const VISA_STATUS_LABEL_RE =
+	/\b(visa[\s_-]*status|immigration[\s_-]*status|(?:work[\s_-]*)?authorization[\s_-]*status)\b/i;
+
+export const VISA_STATUS_SPONSORSHIP_EXCLUDE_RE = /\bsponsorship\b/i;
 
 const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{ key: "resumeFile", pattern: /\b(resume|cv|curriculum\s+vitae)\b/i, kinds: ["file"] },
@@ -125,9 +130,8 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{ key: "websiteUrl", pattern: /\b(website|personal[\s_-]*site|homepage|other[\s_-]*url)\b/i },
 	{
 		key: "visaStatus",
-		pattern:
-			/\b(visa[\s_-]*status|immigration[\s_-]*status|(?:work[\s_-]*)?authorization[\s_-]*status)\b/i,
-		exclude: /\bsponsorship\b/i,
+		pattern: VISA_STATUS_LABEL_RE,
+		exclude: VISA_STATUS_SPONSORSHIP_EXCLUDE_RE,
 	},
 	{
 		key: "authorizedWithoutSponsorship",
