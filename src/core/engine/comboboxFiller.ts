@@ -1,10 +1,9 @@
-import { normalizeLabel, readComboboxRenderedValues, readComboboxValue } from "./domDistiller";
 import {
-	findElementByIdInRoot,
-	getWindow,
-	isElementVisible,
-	queryDeepSelectorAll,
-} from "./domUtils";
+	COMPOSITE_COMBOBOX_INPUT_SELECTOR,
+	createCompositeComboboxDescriptor,
+} from "./compositeCombobox";
+import { normalizeLabel, readComboboxRenderedValues, readComboboxValue } from "./domDistiller";
+import { getWindow, isElementVisible, queryDeepSelectorAll } from "./domUtils";
 import {
 	DEFAULT_OPTION_MATCH_THRESHOLD,
 	containsWholeWord,
@@ -35,8 +34,6 @@ export interface ComboboxFillResult {
 }
 
 const OPTION_SELECTOR = '[role="option"], .select__option, .ant-select-item-option';
-const SEARCH_INPUT_SELECTOR =
-	'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="image"])';
 const MAX_COMMIT_SETTLE_MS = 150;
 const COMBOBOX_OBSERVER_OPTIONS: MutationObserverInit = {
 	childList: true,
@@ -93,19 +90,7 @@ function isPlaceholderOrLoadingOption(opt: HTMLElement): boolean {
 }
 
 function isComboboxBusy(el: HTMLElement): boolean {
-	if (el.getAttribute("aria-busy")?.toLowerCase() === "true") return true;
-	const doc = el.ownerDocument;
-	const controlledIds = [
-		...(el.getAttribute("aria-controls")?.split(/\s+/) ?? []),
-		...(el.getAttribute("aria-owns")?.split(/\s+/) ?? []),
-	].filter(Boolean);
-	for (const id of controlledIds) {
-		const target = findElementByIdInRoot(el, id, doc);
-		if (target?.getAttribute("aria-busy")?.toLowerCase() === "true") {
-			return true;
-		}
-	}
-	return false;
+	return createCompositeComboboxDescriptor(el).isBusy(el.ownerDocument);
 }
 
 function isOptionSelected(opt: HTMLElement): boolean {
@@ -139,25 +124,7 @@ function collectOptionsFromElement(
 }
 
 function getComboboxLabelIds(el: HTMLElement, doc: Document): Set<string> {
-	const ids = new Set<string>();
-	const elId = el.getAttribute("id")?.trim();
-	if (elId) {
-		ids.add(elId);
-		const labels = Array.from(
-			doc.querySelectorAll<HTMLLabelElement>(`label[for="${elId.replace(/"/g, '\\"')}"]`),
-		);
-		for (const label of labels) {
-			const labelId = label.getAttribute("id")?.trim();
-			if (labelId) ids.add(labelId);
-		}
-	}
-	const labelledBy = el.getAttribute("aria-labelledby");
-	if (labelledBy) {
-		for (const id of labelledBy.split(/\s+/)) {
-			if (id) ids.add(id);
-		}
-	}
-	return ids;
+	return createCompositeComboboxDescriptor(el).getLabelIds(doc);
 }
 
 function queryComboboxOptions(
@@ -165,19 +132,13 @@ function queryComboboxOptions(
 	preExistingOptions?: ReadonlySet<HTMLElement>,
 ): HTMLElement[] {
 	const doc = el.ownerDocument;
-	const controlledIds = [
-		...(el.getAttribute("aria-controls")?.split(/\s+/) ?? []),
-		...(el.getAttribute("aria-owns")?.split(/\s+/) ?? []),
-	].filter(Boolean);
+	const controlledTargets = createCompositeComboboxDescriptor(el).getControlledElements(doc);
 
-	if (controlledIds.length > 0) {
+	if (controlledTargets.length > 0) {
 		const controlledOpts: HTMLElement[] = [];
 		const seen = new Set<HTMLElement>();
-		for (const id of controlledIds) {
-			const target = findElementByIdInRoot(el, id, doc);
-			if (target) {
-				collectOptionsFromElement(target as HTMLElement, seen, controlledOpts);
-			}
+		for (const target of controlledTargets) {
+			collectOptionsFromElement(target as HTMLElement, seen, controlledOpts);
 		}
 		if (controlledOpts.length > 0) return controlledOpts;
 	}
@@ -373,26 +334,26 @@ function findPortalSearchInput(
 	if (el.tagName.toLowerCase() === "input") {
 		return el as HTMLInputElement;
 	}
-	const inner = el.querySelector<HTMLInputElement>(SEARCH_INPUT_SELECTOR);
+	const descriptor = createCompositeComboboxDescriptor(el);
+	if (descriptor.innerInput && isElementVisible(descriptor.innerInput)) {
+		return descriptor.innerInput;
+	}
+	const inner = el.querySelector<HTMLInputElement>(COMPOSITE_COMBOBOX_INPUT_SELECTOR);
 	if (inner && isElementVisible(inner)) {
 		return inner;
 	}
 
 	const doc = el.ownerDocument;
-	const controlledIds = [
-		...(el.getAttribute("aria-controls")?.split(/\s+/) ?? []),
-		...(el.getAttribute("aria-owns")?.split(/\s+/) ?? []),
-	].filter(Boolean);
-	for (const id of controlledIds) {
-		const target = findElementByIdInRoot(el, id, doc);
-		if (!target) continue;
-		const inTarget = target.querySelector<HTMLInputElement>(SEARCH_INPUT_SELECTOR);
+	for (const target of descriptor.getControlledElements(doc)) {
+		const inTarget = target.querySelector<HTMLInputElement>(COMPOSITE_COMBOBOX_INPUT_SELECTOR);
 		if (inTarget && isElementVisible(inTarget)) {
 			return inTarget;
 		}
 		const parent = target.parentElement;
 		if (parent && parent !== doc.body && parent !== doc.documentElement) {
-			const siblingInput = parent.querySelector<HTMLInputElement>(SEARCH_INPUT_SELECTOR);
+			const siblingInput = parent.querySelector<HTMLInputElement>(
+				COMPOSITE_COMBOBOX_INPUT_SELECTOR,
+			);
 			if (siblingInput && siblingInput !== el && isElementVisible(siblingInput)) {
 				return siblingInput;
 			}
@@ -400,9 +361,10 @@ function findPortalSearchInput(
 	}
 
 	if (preExistingInputs) {
-		const newlyVisible = queryDeepSelectorAll<HTMLInputElement>(doc, SEARCH_INPUT_SELECTOR).find(
-			(inp) => isElementVisible(inp) && !preExistingInputs.has(inp),
-		);
+		const newlyVisible = queryDeepSelectorAll<HTMLInputElement>(
+			doc,
+			COMPOSITE_COMBOBOX_INPUT_SELECTOR,
+		).find((inp) => isElementVisible(inp) && !preExistingInputs.has(inp));
 		if (newlyVisible) {
 			return newlyVisible;
 		}
@@ -860,9 +822,10 @@ export async function fillCombobox(
 		),
 	);
 	const preExistingInputs = new Set(
-		queryDeepSelectorAll<HTMLInputElement>(element.ownerDocument, SEARCH_INPUT_SELECTOR).filter(
-			(inp) => isElementVisible(inp),
-		),
+		queryDeepSelectorAll<HTMLInputElement>(
+			element.ownerDocument,
+			COMPOSITE_COMBOBOX_INPUT_SELECTOR,
+		).filter((inp) => isElementVisible(inp)),
 	);
 	const preOpenInputEl = findPortalSearchInput(element);
 	const preOpenInputValue = preOpenInputEl ? preOpenInputEl.value : null;

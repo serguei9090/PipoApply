@@ -95,6 +95,12 @@ export {
 	fillCombobox,
 } from "./comboboxFiller";
 export {
+	COMPOSITE_COMBOBOX_INPUT_SELECTOR,
+	type CompositeComboboxDescriptor,
+	type CompositeComboboxRequiredOptions,
+	createCompositeComboboxDescriptor,
+} from "./compositeCombobox";
+export {
 	type ConfirmationSignal,
 	type ConfirmationWatcherCleanup,
 	detectConfirmation,
