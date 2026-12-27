@@ -1,16 +1,82 @@
-import { Plus, Trash2 } from "lucide-react";
-import { Button, Card, Input } from "../../../components/ui";
+import { ArrowDown, ArrowUp, Info, Plus, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Badge, Button, Card, Input, LiveStatus } from "../../../components/ui";
 import type { EducationEntry } from "../../../core/schema";
 
 export interface EducationListProps {
 	items: EducationEntry[];
 	onChange: (items: EducationEntry[]) => void;
+	resetUndoToken?: number;
 }
 
-export function EducationList({ items, onChange }: EducationListProps) {
+interface RemovedEducationState {
+	entry: EducationEntry;
+	index: number;
+}
+
+type PendingFocusTarget =
+	| { kind: "school"; id: string }
+	| { kind: "move"; id: string; direction: "up" | "down" };
+
+let educationIdSeq = 0;
+
+function getEducationActionLabel(
+	action: "Move up" | "Move down" | "Remove",
+	item: EducationEntry,
+	index: number,
+): string {
+	const school = item.school.trim();
+	const position = index + 1;
+	if (action === "Remove") {
+		return school ? `Remove education ${position}: ${school}` : `Remove education ${position}`;
+	}
+	const direction = action === "Move up" ? "up" : "down";
+	return school
+		? `Move education ${position} ${direction}: ${school}`
+		: `Move education ${position} ${direction}`;
+}
+
+export function EducationList({ items, onChange, resetUndoToken }: EducationListProps) {
+	const [removedEntry, setRemovedEntry] = useState<RemovedEducationState | null>(null);
+	const [liveMessage, setLiveMessage] = useState("");
+	const [pendingFocus, setPendingFocus] = useState<PendingFocusTarget | null>(null);
+	const lastResetTokenRef = useRef(resetUndoToken);
+	const schoolInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+	const moveButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+	useEffect(() => {
+		if (resetUndoToken !== lastResetTokenRef.current) {
+			lastResetTokenRef.current = resetUndoToken;
+			setRemovedEntry(null);
+			setLiveMessage("");
+		}
+	}, [resetUndoToken]);
+
+	useEffect(() => {
+		if (!pendingFocus) return;
+		if (!items.some((item) => item.id === pendingFocus.id)) return;
+		setPendingFocus(null);
+		if (pendingFocus.kind === "school") {
+			schoolInputRefs.current.get(pendingFocus.id)?.focus();
+			return;
+		}
+		const preferredKey = `${pendingFocus.id}:${pendingFocus.direction}`;
+		const fallbackKey = `${pendingFocus.id}:${pendingFocus.direction === "up" ? "down" : "up"}`;
+		const preferredBtn = moveButtonRefs.current.get(preferredKey);
+		if (preferredBtn && !preferredBtn.disabled) {
+			preferredBtn.focus();
+			return;
+		}
+		const fallbackBtn = moveButtonRefs.current.get(fallbackKey);
+		if (fallbackBtn && !fallbackBtn.disabled) {
+			fallbackBtn.focus();
+		}
+	}, [items, pendingFocus]);
+
 	const handleAdd = () => {
+		educationIdSeq += 1;
 		const next: EducationEntry = {
-			id: `edu-${Date.now()}`,
+			id: `edu-${Date.now()}-${educationIdSeq}`,
 			school: "",
 			degree: "",
 			fieldOfStudy: "",
@@ -18,28 +84,106 @@ export function EducationList({ items, onChange }: EducationListProps) {
 			endDate: "",
 			gpa: "",
 		};
-		onChange([...items, next]);
+		setPendingFocus({ kind: "school", id: next.id });
+		onChange([next, ...items]);
+		setLiveMessage("Added new education at position 1 (Primary for ATS).");
 	};
 
 	const handleUpdate = (id: string, patch: Partial<EducationEntry>) => {
 		onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
 	};
 
+	const handleMove = (index: number, direction: "up" | "down") => {
+		const targetIndex = direction === "up" ? index - 1 : index + 1;
+		if (targetIndex < 0 || targetIndex >= items.length) return;
+		const movingItem = items[index];
+		const swapItem = items[targetIndex];
+		if (!movingItem || !swapItem) return;
+
+		const next = [...items];
+		next[index] = swapItem;
+		next[targetIndex] = movingItem;
+
+		setPendingFocus({ kind: "move", id: movingItem.id, direction });
+		onChange(next);
+
+		const name = movingItem.school.trim() || `Education #${index + 1}`;
+		const primarySuffix = targetIndex === 0 ? " (Primary for ATS)" : "";
+		setLiveMessage(`Moved ${name} to position ${targetIndex + 1}${primarySuffix}.`);
+	};
+
 	const handleRemove = (id: string) => {
+		const index = items.findIndex((item) => item.id === id);
+		if (index === -1) return;
+		const target = items[index];
+		if (!target) return;
+
+		setRemovedEntry({ entry: { ...target }, index });
 		onChange(items.filter((item) => item.id !== id));
+
+		const name = target.school.trim() || `Education #${index + 1}`;
+		setLiveMessage(`Removed ${name}. Use Undo to restore.`);
+	};
+
+	const handleUndo = () => {
+		if (!removedEntry) return;
+		const clampedIndex = Math.max(0, Math.min(removedEntry.index, items.length));
+		const next = [...items];
+		next.splice(clampedIndex, 0, removedEntry.entry);
+		const name = removedEntry.entry.school.trim() || `Education #${clampedIndex + 1}`;
+		setRemovedEntry(null);
+		onChange(next);
+		setLiveMessage(`Restored ${name} to position ${clampedIndex + 1}.`);
+	};
+
+	const handleDismissUndo = () => {
+		setRemovedEntry(null);
+	};
+
+	const renderRemovedBannerLabel = (removed: RemovedEducationState) => {
+		const school = removed.entry.school.trim();
+		const degree = removed.entry.degree.trim();
+		if (degree && school) {
+			return (
+				<>
+					Removed <span className="font-semibold text-ink">{degree}</span> at{" "}
+					<span className="font-semibold text-ink">{school}</span>.
+				</>
+			);
+		}
+		if (school) {
+			return (
+				<>
+					Removed <span className="font-semibold text-ink">{school}</span>.
+				</>
+			);
+		}
+		if (degree) {
+			return (
+				<>
+					Removed <span className="font-semibold text-ink">{degree}</span>.
+				</>
+			);
+		}
+		return (
+			<>
+				Removed <span className="font-semibold text-ink">Education #{removed.index + 1}</span>.
+			</>
+		);
 	};
 
 	return (
 		<Card
 			header={
-				<div className="flex items-center justify-between">
-					<div>
+				<div className="flex items-center justify-between gap-2">
+					<div className="min-w-0">
 						<h2 className="text-sm font-semibold text-ink">Education</h2>
 						<p className="text-xs text-ink-muted">Degrees and academic credentials.</p>
 					</div>
 					<Button
 						variant="secondary"
 						size="sm"
+						className="shrink-0"
 						leftIcon={<Plus className="h-3.5 w-3.5" />}
 						onClick={handleAdd}
 					>
@@ -48,6 +192,40 @@ export function EducationList({ items, onChange }: EducationListProps) {
 				</div>
 			}
 		>
+			<LiveStatus message={liveMessage} politeness="polite" />
+
+			{removedEntry ? (
+				<div
+					data-undo-banner="education"
+					className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border bg-subtle/60 px-3 py-2 text-xs text-ink-secondary"
+				>
+					<div className="flex min-w-0 items-center gap-2">
+						<Info className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+						<p className="min-w-0">{renderRemovedBannerLabel(removedEntry)}</p>
+					</div>
+					<div className="flex shrink-0 items-center gap-1">
+						<Button
+							variant="ghost"
+							size="sm"
+							className="text-brand hover:text-brand-hover"
+							onClick={handleUndo}
+						>
+							Undo
+						</Button>
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label="Dismiss"
+							title="Dismiss"
+							className="min-w-8 px-1.5 text-ink-muted hover:text-ink"
+							onClick={handleDismissUndo}
+						>
+							<X className="h-3.5 w-3.5" aria-hidden="true" />
+						</Button>
+					</div>
+				</div>
+			) : null}
+
 			{items.length === 0 ? (
 				<p className="text-xs text-ink-muted">No education entries yet.</p>
 			) : (
@@ -57,26 +235,73 @@ export function EducationList({ items, onChange }: EducationListProps) {
 							key={item.id}
 							className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 space-y-3"
 						>
-							<div className="flex items-center justify-between">
-								<span className="text-xs font-semibold text-ink-secondary">
-									Education #{idx + 1}
-								</span>
-								<Button
-									variant="ghost"
-									size="sm"
-									aria-label={
-										item.school.trim()
-											? `Remove education ${idx + 1}: ${item.school.trim()}`
-											: `Remove education ${idx + 1}`
-									}
-									leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-									onClick={() => handleRemove(item.id)}
-								>
-									Remove
-								</Button>
+							<div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+								<div className="flex min-w-0 flex-wrap items-center gap-2">
+									<span className="text-xs font-semibold text-ink-secondary">
+										Education #{idx + 1}
+									</span>
+									{idx === 0 ? <Badge variant="primary">Primary for ATS</Badge> : null}
+								</div>
+								<div className="flex shrink-0 items-center gap-1">
+									<Button
+										ref={(el) => {
+											const key = `${item.id}:up`;
+											if (el) {
+												moveButtonRefs.current.set(key, el);
+											} else {
+												moveButtonRefs.current.delete(key);
+											}
+										}}
+										variant="ghost"
+										size="sm"
+										disabled={idx === 0}
+										aria-label={getEducationActionLabel("Move up", item, idx)}
+										title="Move Up"
+										className="min-w-8 px-1.5"
+										onClick={() => handleMove(idx, "up")}
+									>
+										<ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+									</Button>
+									<Button
+										ref={(el) => {
+											const key = `${item.id}:down`;
+											if (el) {
+												moveButtonRefs.current.set(key, el);
+											} else {
+												moveButtonRefs.current.delete(key);
+											}
+										}}
+										variant="ghost"
+										size="sm"
+										disabled={idx === items.length - 1}
+										aria-label={getEducationActionLabel("Move down", item, idx)}
+										title="Move Down"
+										className="min-w-8 px-1.5"
+										onClick={() => handleMove(idx, "down")}
+									>
+										<ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+									</Button>
+									<Button
+										variant="ghost"
+										size="sm"
+										aria-label={getEducationActionLabel("Remove", item, idx)}
+										leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+										className="whitespace-nowrap"
+										onClick={() => handleRemove(item.id)}
+									>
+										Remove
+									</Button>
+								</div>
 							</div>
 							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 								<Input
+									ref={(el) => {
+										if (el) {
+											schoolInputRefs.current.set(item.id, el);
+										} else {
+											schoolInputRefs.current.delete(item.id);
+										}
+									}}
 									label="School / University"
 									value={item.school}
 									onChange={(e) => handleUpdate(item.id, { school: e.target.value })}
