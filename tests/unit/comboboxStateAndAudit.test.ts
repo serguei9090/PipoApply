@@ -464,7 +464,7 @@ describe("Workday skills partial fill, pre-existing pill auditing, and combobox 
 		const dictionary: DictionaryEntry[] = [
 			{
 				id: "dict-referral",
-				normalizedLabel: "where did you learn about this engineering opportunity",
+				normalizedLabel: "where did you learn about this opportunity",
 				keywords: ["learn", "role", "opportunity"],
 				answerValue: "LinkedIn",
 				fieldType: "combobox",
