@@ -1306,16 +1306,25 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 	}
 
 	let frameIds = await discoverFrameIds(tabId);
-	let scanResults = (
-		await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
-	).filter((s): s is SingleFrameScanResult => s !== null);
+	const initialScanEntries = await Promise.all(
+		frameIds.map(async (frameId) => ({
+			frameId,
+			result: await scanSingleFrame(tabId, frameId),
+		})),
+	);
+	let scanResults = initialScanEntries
+		.map((entry) => entry.result)
+		.filter((s): s is SingleFrameScanResult => s !== null);
+	const unresponsiveFrameIds = initialScanEntries
+		.filter((entry) => entry.result === null)
+		.map((entry) => entry.frameId);
 
 	// If no frame responded or every responding frame reported zero fields
 	// (e.g. newly permitted custom domain or dynamically mounted child ATS iframe),
 	// inject content.js across all frames and re-scan once.
-	const needsFrameInjection =
+	const needsAllFramesInjection =
 		scanResults.length === 0 || scanResults.every((r) => r.summary.fieldCount === 0);
-	if (needsFrameInjection) {
+	if (needsAllFramesInjection) {
 		try {
 			await chrome.scripting.executeScript({
 				target: { tabId, allFrames: true },
@@ -1330,6 +1339,31 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 			}
 		} catch {
 			// Permission not granted or restricted URL (chrome://, etc.) — keep existing scanResults.
+		}
+	} else if (unresponsiveFrameIds.length > 0) {
+		// One or more frames responded with fields (e.g. top-frame search bar), while
+		// discovered child frames did not respond to SCAN_FRAME. Inject content.js
+		// selectively into unresponsive frames once and merge their scan results.
+		try {
+			await chrome.scripting.executeScript({
+				target: { tabId, frameIds: unresponsiveFrameIds },
+				files: ["content.js"],
+			});
+			const retryResults = (
+				await Promise.all(unresponsiveFrameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
+			).filter((s): s is SingleFrameScanResult => s !== null);
+			if (retryResults.length > 0) {
+				const mergedByFrameId = new Map<number, SingleFrameScanResult>();
+				for (const existing of scanResults) {
+					mergedByFrameId.set(existing.summary.frameId, existing);
+				}
+				for (const retried of retryResults) {
+					mergedByFrameId.set(retried.summary.frameId, retried);
+				}
+				scanResults = Array.from(mergedByFrameId.values());
+			}
+		} catch {
+			// Restricted or unreachable child frame — keep existing responsive scanResults.
 		}
 	}
 
