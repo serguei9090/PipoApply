@@ -3,8 +3,12 @@ import { ExtensionSettingsSchema, QueueStateSchema } from "../../src/core/schema
 import { localStore } from "../../src/core/storage";
 import {
 	CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES,
+	EXTENSION_ONLY_MESSAGE_TYPES,
 	handleBackgroundMessage,
+	handleSidePanelPortConnect,
 	handleTestAiConnection,
+	handleToggleSidePanelCommand,
+	isContentScriptSender,
 } from "../../src/entrypoints/background";
 
 const EXT_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -47,9 +51,12 @@ describe("background worker security guards", () => {
 	const origGetQueueState = localStore.getQueueState;
 	const origSetQueueState = localStore.setQueueState;
 	const origSetAggregatorCache = localStore.setAggregatorCache;
+	const origGetDictionary = localStore.getDictionary;
+	const origSetDictionary = localStore.setDictionary;
 
 	let fetchCalls: Array<{ url: string; headers: Record<string, string> }>;
 	let queueWrites: number;
+	let dictionaryWrites: number;
 	let scriptingCalls: number;
 	let storedSettings = ExtensionSettingsSchema.parse({
 		aiProvider: "openai-compat",
@@ -67,6 +74,7 @@ describe("background worker security guards", () => {
 	beforeEach(() => {
 		fetchCalls = [];
 		queueWrites = 0;
+		dictionaryWrites = 0;
 		scriptingCalls = 0;
 		storedSettings = ExtensionSettingsSchema.parse({
 			aiProvider: "openai-compat",
@@ -180,6 +188,10 @@ describe("background worker security guards", () => {
 		localStore.setAggregatorCache = async () => {
 			queueWrites += 1;
 		};
+		localStore.getDictionary = async () => ({ schemaVersion: 2, entries: [] });
+		localStore.setDictionary = async () => {
+			dictionaryWrites += 1;
+		};
 	});
 
 	afterEach(() => {
@@ -189,9 +201,11 @@ describe("background worker security guards", () => {
 		localStore.getQueueState = origGetQueueState;
 		localStore.setQueueState = origSetQueueState;
 		localStore.setAggregatorCache = origSetAggregatorCache;
+		localStore.getDictionary = origGetDictionary;
+		localStore.setDictionary = origSetDictionary;
 	});
 
-	test("CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES contains only the 12 legitimate content-script message types", () => {
+	test("CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES and EXTENSION_ONLY_MESSAGE_TYPES are explicit and disjoint", () => {
 		expect((Array.from(CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES) as string[]).sort()).toEqual(
 			[
 				"ASK_AI_DRAFT",
@@ -202,20 +216,71 @@ describe("background worker security guards", () => {
 				"LOG_APPLICATION",
 				"OPEN_DASHBOARD",
 				"SAVE_DICTIONARY_BATCH",
-				"SAVE_DICTIONARY_ENTRY",
 				"SCAN_RESULT",
 				"UNDO_DICTIONARY_BATCH",
 				"UPDATE_APPLICATION_STATUS",
 			].sort(),
 		);
+
+		expect((Array.from(EXTENSION_ONLY_MESSAGE_TYPES) as string[]).sort()).toEqual(
+			[
+				"AGGREGATOR_REFRESH",
+				"AGGREGATOR_RESCORE",
+				"ASK_AI_COVER_LETTER",
+				"ATTACH_GENERATED_FILE",
+				"CANCEL_FILL",
+				"CONFIRM_FIELD_REVIEW",
+				"FILL_FRAME",
+				"FILL_SINGLE_FIELD",
+				"FOCUS_FIELD",
+				"PARSE_RESUME_AI",
+				"QUEUE_ADD_URLS",
+				"QUEUE_CLEAR",
+				"QUEUE_GET_STATE",
+				"QUEUE_MARK_SUBMITTED",
+				"QUEUE_OPEN_ITEM_TAB",
+				"QUEUE_PAUSE",
+				"QUEUE_REMOVE_ITEM",
+				"QUEUE_RESUME",
+				"QUEUE_RETRY_ITEM",
+				"QUEUE_SKIP_ITEM",
+				"QUEUE_START",
+				"READ_FIELD_VALUE",
+				"REGISTER_CUSTOM_ORIGIN_SCRIPT",
+				"SAVE_DICTIONARY_ENTRY",
+				"SCAN_FRAME",
+				"SET_TAB_CATEGORY_OVERRIDES",
+				"TEST_AI_CONNECTION",
+				"UNDO_LAST_FILL",
+				"UNREGISTER_CUSTOM_ORIGIN_SCRIPT",
+			].sort(),
+		);
+
+		for (const type of EXTENSION_ONLY_MESSAGE_TYPES) {
+			expect(CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES.has(type)).toBe(false);
+		}
 	});
 
-	test("rejects all 18 privileged extension-UI-only message types plus SCAN_FRAME from content scripts with zero side effects", async () => {
+	test("isContentScriptSender classifies content scripts, extension pages, and empty senders accurately", () => {
+		expect(isContentScriptSender(CONTENT_SCRIPT_SENDER)).toBe(true);
+		expect(
+			isContentScriptSender({
+				id: EXT_ID,
+				tab: { id: 42 } as chrome.tabs.Tab,
+			} as chrome.runtime.MessageSender),
+		).toBe(true);
+		expect(isContentScriptSender(SIDEPANEL_SENDER)).toBe(false);
+		expect(isContentScriptSender(DASHBOARD_TAB_SENDER)).toBe(false);
+		expect(isContentScriptSender({} as chrome.runtime.MessageSender)).toBe(false);
+		expect(isContentScriptSender(undefined)).toBe(false);
+	});
+
+	test("rejects all 19 privileged extension-UI-only message types plus SCAN_FRAME from content scripts with zero side effects", async () => {
 		const privilegedMessages: Array<Record<string, unknown>> = [
 			// Control: previously guarded
 			{ type: "SCAN_FRAME", tabId: 42 },
 			{ type: "SET_TAB_CATEGORY_OVERRIDES", tabId: 42, overrides: { documents: false } },
-			// 18 privileged extension-UI-only handlers
+			// 19 privileged extension-UI-only handlers
 			{
 				type: "TEST_AI_CONNECTION",
 				provider: "openai-compat",
@@ -246,6 +311,12 @@ describe("background worker security guards", () => {
 			{ type: "UNREGISTER_CUSTOM_ORIGIN_SCRIPT", origin: "https://example.invalid" },
 			{ type: "AGGREGATOR_REFRESH", force: true },
 			{ type: "AGGREGATOR_RESCORE", force: true },
+			{
+				type: "SAVE_DICTIONARY_ENTRY",
+				label: "Favorite programming language?",
+				answerValue: "TypeScript",
+				fieldType: "text",
+			},
 		];
 
 		for (const msg of privilegedMessages) {
@@ -257,6 +328,7 @@ describe("background worker security guards", () => {
 
 		expect(fetchCalls).toHaveLength(0);
 		expect(queueWrites).toBe(0);
+		expect(dictionaryWrites).toBe(0);
 		expect(scriptingCalls).toBe(0);
 	});
 
@@ -327,6 +399,99 @@ describe("background worker security guards", () => {
 		expect(fetchCalls).toHaveLength(1);
 		expect(fetchCalls[0]?.url).toBe("https://saved-provider.example/v1/models");
 		expect(fetchCalls[0]?.headers.authorization).toBe(`Bearer ${CANARY_KEY_MARKER}`);
+
+		const sidePanelDictRes = await dispatchBackgroundMessage(
+			{
+				type: "SAVE_DICTIONARY_ENTRY",
+				label: "Favorite programming language?",
+				answerValue: "TypeScript",
+				fieldType: "text",
+			},
+			SIDEPANEL_SENDER,
+		);
+		expect(sidePanelDictRes.ok).toBe(true);
+		expect(dictionaryWrites).toBe(1);
+	});
+
+	test("handleSidePanelPortConnect rejects and disconnects content-script and foreign-extension ports", () => {
+		const makePort = (sender?: chrome.runtime.MessageSender) => {
+			let disconnected = false;
+			let messageListenerCount = 0;
+			let disconnectListenerCount = 0;
+			const messageListeners: Array<(msg: unknown) => void> = [];
+			const disconnectListeners: Array<() => void> = [];
+			const posted: unknown[] = [];
+			const port = {
+				name: "pipoapply-sidepanel",
+				sender,
+				disconnect: () => {
+					disconnected = true;
+				},
+				postMessage: (msg: unknown) => {
+					posted.push(msg);
+				},
+				onMessage: {
+					addListener: (fn: (msg: unknown) => void) => {
+						messageListenerCount += 1;
+						messageListeners.push(fn);
+					},
+				},
+				onDisconnect: {
+					addListener: (fn: () => void) => {
+						disconnectListenerCount += 1;
+						disconnectListeners.push(fn);
+					},
+				},
+			} as unknown as chrome.runtime.Port;
+
+			return {
+				port,
+				posted,
+				isDisconnected: () => disconnected,
+				getMessageListenerCount: () => messageListenerCount,
+				getDisconnectListenerCount: () => disconnectListenerCount,
+				emitMessage: (msg: unknown) => {
+					for (const fn of messageListeners) fn(msg);
+				},
+				emitDisconnect: () => {
+					for (const fn of disconnectListeners) fn();
+				},
+			};
+		};
+
+		// 1. Content-script sender must be rejected and disconnected before listener registration
+		const contentPort = makePort(CONTENT_SCRIPT_SENDER);
+		handleSidePanelPortConnect(contentPort.port);
+		expect(contentPort.isDisconnected()).toBe(true);
+		expect(contentPort.getMessageListenerCount()).toBe(0);
+		expect(contentPort.getDisconnectListenerCount()).toBe(0);
+
+		// 2. Foreign-extension sender must be rejected and disconnected
+		const foreignPort = makePort({
+			id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			url: `${EXT_ORIGIN}sidepanel.html`,
+		} as chrome.runtime.MessageSender);
+		handleSidePanelPortConnect(foreignPort.port);
+		expect(foreignPort.isDisconnected()).toBe(true);
+		expect(foreignPort.getMessageListenerCount()).toBe(0);
+		expect(foreignPort.getDisconnectListenerCount()).toBe(0);
+
+		// 3. Legitimate Side Panel extension page port is accepted and receives toggle commands
+		const sidePanelPort = makePort(SIDEPANEL_SENDER);
+		handleSidePanelPortConnect(sidePanelPort.port);
+		expect(sidePanelPort.isDisconnected()).toBe(false);
+		expect(sidePanelPort.getMessageListenerCount()).toBe(1);
+		expect(sidePanelPort.getDisconnectListenerCount()).toBe(1);
+
+		sidePanelPort.emitMessage({ type: "REGISTER_SIDEPANEL", windowId: 777 });
+		try {
+			handleToggleSidePanelCommand({ id: 1, windowId: 777 } as chrome.tabs.Tab);
+			expect(sidePanelPort.posted).toEqual([{ type: "CLOSE_SIDEPANEL" }]);
+			expect(contentPort.posted).toEqual([]);
+			expect(foreignPort.posted).toEqual([]);
+		} finally {
+			sidePanelPort.emitDisconnect();
+		}
 	});
 
 	test("allows allowlisted content-script messages from legitimate content scripts", async () => {
