@@ -269,7 +269,7 @@ export function QuickCopyProfileTab({
 					variant="ghost"
 					size="sm"
 					onClick={() => onOpenDashboard("profile")}
-					className="!px-2 !py-0.5 !text-[11px]"
+					className="px-2! py-0.5! text-[11px]!"
 				>
 					Edit Profile
 				</Button>
@@ -390,7 +390,7 @@ export function QuickCopyProfileTab({
 							size="sm"
 							aria-label="Copy all skills"
 							onClick={() => void handleCopy("skills.all", "All Skills", skills.join(", "))}
-							className="!px-2 !py-0.5 !text-[11px]"
+							className="px-2! py-0.5! text-[11px]!"
 						>
 							{copiedKey === "skills.all" ? "Copied" : "Copy All"}
 						</Button>
@@ -413,7 +413,7 @@ export function QuickCopyProfileTab({
 										)
 									}
 									onClick={() => void handleCopy(key, skill, skill)}
-									className="!rounded-[var(--radius-full)] !bg-subtle !border-border !shadow-none !font-normal hover:!border-brand hover:!text-brand"
+									className="rounded-[var(--radius-full)]! bg-subtle! border-border! shadow-none! font-normal! hover:border-brand! hover:text-brand!"
 								>
 									{skill}
 								</Button>

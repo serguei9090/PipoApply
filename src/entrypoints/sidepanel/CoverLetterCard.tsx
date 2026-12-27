@@ -303,7 +303,7 @@ export function CoverLetterCard({
 							variant="secondary"
 							size="xs"
 							onClick={onOpenAiSettings}
-							className="ml-auto shrink-0 !border-[var(--color-ai-border)] !bg-[var(--color-ai-soft)] !text-[var(--color-ai)] hover:!bg-[var(--color-ai)] hover:!text-[var(--color-ai-text)]"
+							className="ml-auto shrink-0 border-[var(--color-ai-border)]! bg-[var(--color-ai-soft)]! text-[var(--color-ai)]! hover:bg-[var(--color-ai)]! hover:text-[var(--color-ai-text)]!"
 						>
 							Configure AI
 						</Button>
@@ -392,7 +392,7 @@ export function CoverLetterCard({
 								variant="secondary"
 								size="xs"
 								onClick={onOpenAiSettings}
-								className="ml-auto shrink-0 !border-[var(--color-ai-border)] !text-[var(--color-ai)]"
+								className="ml-auto shrink-0 border-[var(--color-ai-border)]! text-[var(--color-ai)]!"
 							>
 								Configure AI
 							</Button>
@@ -415,7 +415,7 @@ export function CoverLetterCard({
 												variant="secondary"
 												size="xs"
 												onClick={onOpenAiSettings}
-												className="!h-6 !px-2 !text-[11px]"
+												className="h-6! px-2! text-[11px]!"
 											>
 												Configure AI
 											</Button>
@@ -477,7 +477,7 @@ export function CoverLetterCard({
 											variant="secondary"
 											size="xs"
 											onClick={handleUndoReplace}
-											className="!border-[var(--color-ai-border)] !text-[var(--color-ai)]"
+											className="border-[var(--color-ai-border)]! text-[var(--color-ai)]!"
 										>
 											Undo
 										</Button>
@@ -689,7 +689,7 @@ export function CoverLetterCard({
 										)
 									}
 									onClick={() => void handleGenerateClick()}
-									className="ml-auto !border-[var(--color-ai-border)] !bg-[var(--color-ai-soft)] !text-[var(--color-ai)] hover:!bg-[var(--color-ai)] hover:!text-[var(--color-ai-text)]"
+									className="ml-auto border-[var(--color-ai-border)]! bg-[var(--color-ai-soft)]! text-[var(--color-ai)]! hover:bg-[var(--color-ai)]! hover:text-[var(--color-ai-text)]!"
 								>
 									{generating ? "Generating..." : "Regenerate"}
 								</Button>
