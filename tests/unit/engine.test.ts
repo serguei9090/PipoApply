@@ -5008,7 +5008,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const exactTieEntries: DictionaryEntry[] = [
 			{
 				id: "kw-combobox",
-				normalizedLabel: "preferred regional office location",
+				normalizedLabel: "regional preferred office",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Seattle",
 				fieldType: "combobox",
@@ -5017,7 +5017,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 			{
 				id: "kw-select",
-				normalizedLabel: "preferred regional office city",
+				normalizedLabel: "office preferred regional",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Austin",
 				fieldType: "select",
@@ -5033,7 +5033,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const recencyTieEntries: DictionaryEntry[] = [
 			{
 				id: "kw-select-older",
-				normalizedLabel: "preferred regional office location",
+				normalizedLabel: "regional preferred office",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Seattle",
 				fieldType: "select",
@@ -5042,7 +5042,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 			{
 				id: "kw-select-newer",
-				normalizedLabel: "preferred regional office city",
+				normalizedLabel: "office preferred regional",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Denver",
 				fieldType: "select",
@@ -5089,8 +5089,8 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const boolTier3Entries: DictionaryEntry[] = [
 			{
 				id: "kw-bool-select",
-				normalizedLabel: "require future visa sponsorship",
-				keywords: ["require", "future", "visa", "sponsorship"],
+				normalizedLabel: "require visa sponsorship",
+				keywords: ["require", "visa", "sponsorship"],
 				answerValue: "No",
 				fieldType: "select",
 				createdAt: "2026-12-20T00:00:00Z",
@@ -5098,8 +5098,8 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 			{
 				id: "kw-bool-checkbox",
-				normalizedLabel: "require future visa sponsorship",
-				keywords: ["require", "future", "visa", "sponsorship"],
+				normalizedLabel: "require visa sponsorship",
+				keywords: ["require", "visa", "sponsorship"],
 				answerValue: "false",
 				fieldType: "checkbox",
 				createdAt: "2026-12-01T00:00:00Z",
