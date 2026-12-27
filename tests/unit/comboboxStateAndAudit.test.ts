@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
 import { Window } from "happy-dom";
-import { fillCombobox, fillForm, readComboboxValue } from "../../src/core/engine";
+import {
+	createCompositeComboboxDescriptor,
+	distillDom,
+	fillCombobox,
+	fillForm,
+	getAttentionSummary,
+	greenhouseAdapter,
+	readComboboxValue,
+} from "../../src/core/engine";
 import { readComboboxRenderedValues } from "../../src/core/engine/domDistiller";
 import { CandidateProfileSchema, type DictionaryEntry } from "../../src/core/schema";
 
@@ -1378,6 +1388,300 @@ describe("combobox framework sync, async loading, portal search, button keyboard
 		expect(res.status).toBe("needs_manual");
 		// Only typed query and cleanup restore; no redundant unfiltered clear retry
 		expect(inputValues).toEqual(["Texas", ""]);
+		await win.close();
+	});
+});
+
+describe("shared ARIA 1.1 composite combobox descriptor and accessor", () => {
+	test("distillDom emits complete inner-only metadata, Greenhouse canonical key, and required attention summary on a single field", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<div class="field">
+						<label id="loc-lbl" for="job_application_location">Location</label>
+						<div role="combobox" aria-expanded="false" aria-haspopup="listbox">
+							<input
+								id="job_application_location"
+								name="job_application[location]"
+								data-automation-id="locationCombo"
+								aria-label="Preferred Location"
+								placeholder="Search city..."
+								type="text"
+								required
+								aria-controls="loc-listbox"
+							/>
+						</div>
+						<div id="loc-listbox" role="listbox" style="display: none;">
+							<div role="option">Boston, MA</div>
+							<div role="option">Austin, TX</div>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, GREENHOUSE_URL);
+		expect(summary.fields).toHaveLength(1);
+		const field = summary.fields[0];
+		expect(field).toBeDefined();
+		if (!field) throw new Error("Expected composite combobox field to be emitted");
+		expect(field.kind).toBe("combobox");
+		expect(field.id).toBe("job_application_location");
+		expect(field.name).toBe("job_application[location]");
+		expect(field.automationId).toBe("locationCombo");
+		expect(field.ariaLabel).toBe("Preferred Location");
+		expect(field.placeholder).toBe("Search city...");
+		expect(field.required).toBe(true);
+		expect(field.options).toEqual(["Boston, MA", "Austin, TX"]);
+		// Selector must remain anchored on the outer [role="combobox"] container
+		const resolvedEl = doc.querySelector(field.selector);
+		expect(resolvedEl?.getAttribute("role")).toBe("combobox");
+		expect(resolvedEl?.tagName.toLowerCase()).toBe("div");
+
+		// Greenhouse adapter resolves canonical key from inner input ID
+		expect(greenhouseAdapter.resolveCanonicalKey(field)).toBe("location");
+
+		// Post-fill attention summary counts unfilled required composite combobox
+		const attention = getAttentionSummary(summary.fields);
+		expect(attention.missingRequiredFields).toHaveLength(1);
+		expect(attention.missingRequiredFields[0]?.id).toBe("job_application_location");
+		expect(attention.attentionCount).toBe(1);
+		await win.close();
+	});
+
+	test("preserves outer container precedence when both outer and inner define identity attributes", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div class="field">
+					<label id="outer-country-lbl" for="outer-country">Country</label>
+					<div
+						id="outer-country"
+						name="outer_country_name"
+						data-automation-id="outerAuto"
+						aria-label="Outer Country"
+						placeholder="Outer placeholder"
+						role="combobox"
+					>
+						<input
+							id="inner-country-input"
+							name="inner_country_name"
+							data-automation-id="innerAuto"
+							aria-label="Inner Country"
+							placeholder="Inner placeholder"
+							type="text"
+						/>
+					</div>
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const summary = distillDom(doc, GREENHOUSE_URL);
+		expect(summary.fields).toHaveLength(1);
+		const field = summary.fields[0];
+		expect(field?.id).toBe("outer-country");
+		expect(field?.name).toBe("outer_country_name");
+		expect(field?.automationId).toBe("outerAuto");
+		expect(field?.ariaLabel).toBe("Outer Country");
+		expect(field?.placeholder).toBe("Outer placeholder");
+		expect(field?.selector).toBe("#outer-country");
+		await win.close();
+	});
+
+	test("distillDom skips composite comboboxes when either outer or inner element is disabled or aria-disabled", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div role="combobox" aria-disabled="true">
+						<input id="outer-aria-disabled-in" type="text" />
+					</div>
+					<div role="combobox" disabled>
+						<input id="outer-attr-disabled-in" type="text" />
+					</div>
+					<div role="combobox">
+						<input id="inner-disabled-in" type="text" disabled />
+					</div>
+					<div role="combobox">
+						<input id="inner-aria-disabled-in" type="text" aria-disabled="true" />
+					</div>
+					<div role="combobox">
+						<label for="enabled-in">Active Field</label>
+						<input id="enabled-in" type="text" />
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const summary = distillDom(doc, GREENHOUSE_URL);
+		expect(summary.fields).toHaveLength(1);
+		expect(summary.fields[0]?.id).toBe("enabled-in");
+		await win.close();
+	});
+
+	test("does not match non-text nested inputs (checkbox, radio, button) as composite inner input", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div id="non-text-combo" role="combobox">
+					<input id="nested-cb" type="checkbox" name="cb_name" required />
+					<input id="nested-radio" type="radio" name="radio_name" />
+					<input id="nested-btn" type="button" value="Open" />
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const combo = doc.getElementById("non-text-combo") as HTMLElement;
+		const desc = createCompositeComboboxDescriptor(combo);
+		expect(desc.innerInput).toBeNull();
+		expect(desc.isComposite).toBe(false);
+		expect(desc.getName()).toBe("");
+		expect(desc.isRequired()).toBe(false);
+		await win.close();
+	});
+
+	test("detects required state from inner input aria-required and inner-linked required label indicator", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<label for="req-lbl-input">Department <span class="required">*</span></label>
+				<div role="combobox">
+					<input id="req-lbl-input" type="text" />
+				</div>
+				<div role="combobox">
+					<input id="aria-req-input" aria-label="Role" aria-required="true" type="text" />
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const summary = distillDom(doc, GREENHOUSE_URL);
+		expect(summary.fields).toHaveLength(2);
+		expect(summary.fields[0]?.id).toBe("req-lbl-input");
+		expect(summary.fields[0]?.required).toBe(true);
+		expect(summary.fields[1]?.id).toBe("aria-req-input");
+		expect(summary.fields[1]?.required).toBe(true);
+		await win.close();
+	});
+
+	test("fillCombobox discovers and selects options linked only by inner input aria-controls, aria-owns, or aria-labelledby", async () => {
+		for (const linkage of ["aria-controls", "aria-owns", "aria-labelledby"] as const) {
+			const win = new Window({ url: GREENHOUSE_URL });
+			const innerAttr =
+				linkage === "aria-labelledby" ? 'aria-labelledby="inner-lbl"' : `${linkage}="linked-lb"`;
+			const lbAttr = linkage === "aria-labelledby" ? 'aria-labelledby="inner-lbl"' : "";
+			win.document.write(`
+				<html><body>
+					<label id="inner-lbl" for="inner-combo-input">Location</label>
+					<div id="outer-combo" role="combobox" aria-expanded="false">
+						<input id="inner-combo-input" type="text" ${innerAttr} />
+					</div>
+					<div id="linked-lb" role="listbox" ${lbAttr}>
+						<div role="option" id="opt-bos">Boston, MA</div>
+						<div role="option" id="opt-nyc">New York, NY</div>
+					</div>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const outer = doc.getElementById("outer-combo") as HTMLElement;
+			const inner = doc.getElementById("inner-combo-input") as HTMLInputElement;
+			const lb = doc.getElementById("linked-lb") as HTMLElement;
+			const optBos = doc.getElementById("opt-bos") as HTMLElement;
+
+			optBos.addEventListener("click", () => {
+				inner.value = "Boston, MA";
+				outer.setAttribute("aria-expanded", "false");
+				lb.style.display = "none";
+			});
+
+			const res = await fillCombobox(outer, "Boston, MA", { timeoutMs: 200 });
+			expect(res.status).toBe("filled");
+			expect(res.matchedText).toBe("Boston, MA");
+			expect(inner.value).toBe("Boston, MA");
+			await win.close();
+		}
+	});
+
+	test("fillCombobox respects aria-busy on inner input and inner-controlled listbox in Shadow DOM", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write('<html><body><div id="shadow-host"></div></body></html>');
+		const doc = win.document as unknown as Document;
+		const host = doc.getElementById("shadow-host") as HTMLElement;
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = `
+			<div id="shadow-combo" role="combobox" aria-expanded="false">
+				<input id="shadow-combo-input" type="text" aria-controls="shadow-lb" aria-busy="true" />
+			</div>
+			<div id="shadow-lb" role="listbox" aria-busy="true">
+				<div role="option" id="shadow-opt-bos">Boston, MA</div>
+			</div>
+		`;
+		const outer = shadow.getElementById("shadow-combo") as HTMLElement;
+		const inner = shadow.getElementById("shadow-combo-input") as HTMLInputElement;
+		const lb = shadow.getElementById("shadow-lb") as HTMLElement;
+		const opt = shadow.getElementById("shadow-opt-bos") as HTMLElement;
+
+		expect(createCompositeComboboxDescriptor(outer).isBusy(doc)).toBe(true);
+
+		let clickedWhileBusy = false;
+		opt.addEventListener("click", () => {
+			if (inner.getAttribute("aria-busy") === "true" || lb.getAttribute("aria-busy") === "true") {
+				clickedWhileBusy = true;
+			}
+			inner.value = "Boston, MA";
+			lb.style.display = "none";
+		});
+
+		setTimeout(() => {
+			inner.setAttribute("aria-busy", "false");
+			lb.setAttribute("aria-busy", "false");
+		}, 20);
+
+		const res = await fillCombobox(outer, "Boston, MA", { timeoutMs: 250 });
+		expect(res.status).toBe("filled");
+		expect(clickedWhileBusy).toBe(false);
+		expect(inner.value).toBe("Boston, MA");
+		await win.close();
+	});
+
+	test("readComboboxValue falls through to fallbackToTextContent when innerInput.value is empty", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<div id="sibling-combo" role="combobox">
+					<span class="chosen-label">United States of America</span>
+					<input id="sibling-inner-input" type="text" value="" />
+				</div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const combo = doc.getElementById("sibling-combo") as HTMLElement;
+
+		expect(readComboboxValue(combo)).toBe("");
+		expect(readComboboxValue(combo, { fallbackToTextContent: true })).toBe(
+			"United States of America",
+		);
+		await win.close();
+	});
+
+	test("framework-sync.html strict composite combobox distills inner metadata on a single field", async () => {
+		const fixtureHtml = fs.readFileSync(
+			path.resolve(process.cwd(), "tests/fixtures/framework-sync.html"),
+			"utf-8",
+		);
+		const win = new Window({ url: "http://127.0.0.1/framework-sync.html" });
+		win.document.write(fixtureHtml);
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, "http://127.0.0.1/framework-sync.html");
+		const strictMatches = summary.fields.filter((f) => f.id === "strict-composite-location-input");
+		expect(strictMatches).toHaveLength(1);
+		expect(strictMatches[0]?.kind).toBe("combobox");
+		expect(strictMatches[0]?.name).toBe("location");
+		expect(strictMatches[0]?.required).toBe(true);
+		expect(strictMatches[0]?.placeholder).toBe("Select location...");
+		expect(strictMatches[0]?.options).toEqual(["Boston, MA", "New York, NY", "San Francisco, CA"]);
 		await win.close();
 	});
 });
