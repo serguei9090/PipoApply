@@ -50,6 +50,7 @@ export const FillFrameMessageSchema = z.object({
 export const FillProgressMessageSchema = z.object({
 	type: z.literal("FILL_PROGRESS"),
 	tabId: z.number().int().optional(),
+	frameId: z.number().int().optional(),
 	completed: z.number().int().nonnegative(),
 	total: z.number().int().nonnegative(),
 	currentLabel: z.string().default(""),

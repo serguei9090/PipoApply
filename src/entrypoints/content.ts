@@ -1445,6 +1445,7 @@ export function initContentScript(): void {
 					const progressMsg: FillProgressMessage = {
 						type: "FILL_PROGRESS",
 						tabId: message.tabId,
+						frameId,
 						completed: event.completed,
 						total: event.total,
 						currentLabel: event.currentLabel,
