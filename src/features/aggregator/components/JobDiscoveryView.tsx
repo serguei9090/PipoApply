@@ -12,7 +12,9 @@ import {
 	Trash2,
 } from "lucide-react";
 import {
+	type Dispatch,
 	type KeyboardEvent as ReactKeyboardEvent,
+	type SetStateAction,
 	useCallback,
 	useDeferredValue,
 	useEffect,
@@ -55,6 +57,7 @@ import {
 	HistoryStoreSchema,
 	type JobSourceId,
 	type PublicJobSourceId,
+	QueueItemSchema,
 	type QueueState,
 	QueueStateSchema,
 	type SavedSearchProfile,
@@ -75,6 +78,127 @@ import { JobDiscoverySkeleton } from "./JobDiscoverySkeleton";
 import { JobInspectorPane, type JobInspectorPaneProps } from "./JobInspectorPane";
 
 export const JOB_DISCOVERY_PAGE_SIZE = 40;
+
+export interface JobDiscoveryPaginationState {
+	filterKey: string;
+	visibleCount: number;
+}
+
+export interface JobDiscoveryTriageState {
+	searchText: string;
+	countryFilter: string;
+	sourceFilter: string;
+	remoteOnly: boolean;
+	hideApplied: boolean;
+	minScore: number;
+	showHidden: boolean;
+	selectedJobKey: string | null;
+	selectedJobKeys: Set<string>;
+	pagination: JobDiscoveryPaginationState;
+}
+
+export interface JobDiscoveryDataState {
+	aggregatorConfig: AggregatorConfig;
+	aggregatorCache: AggregatorCache;
+	queueState: QueueState;
+	hasLoaded: boolean;
+}
+
+export interface JobDiscoveryStore {
+	triage: JobDiscoveryTriageState;
+	setTriage: Dispatch<SetStateAction<JobDiscoveryTriageState>>;
+	data: JobDiscoveryDataState;
+	ensureLoaded: () => Promise<void>;
+	reloadData: () => Promise<void>;
+	saveConfig: (next: AggregatorConfig) => Promise<void>;
+	markUrlsQueued: (urls: string[]) => void;
+}
+
+export interface JobDiscoveryViewProps {
+	profile?: CandidateProfile | null;
+	history?: HistoryStore | null;
+	store?: JobDiscoveryStore;
+}
+
+export function createDefaultJobDiscoveryTriageState(): JobDiscoveryTriageState {
+	return {
+		searchText: "",
+		countryFilter: "",
+		sourceFilter: "all",
+		remoteOnly: false,
+		hideApplied: true,
+		minScore: 0,
+		showHidden: false,
+		selectedJobKey: null,
+		selectedJobKeys: new Set<string>(),
+		pagination: {
+			filterKey: "",
+			visibleCount: JOB_DISCOVERY_PAGE_SIZE,
+		},
+	};
+}
+
+export async function syncRescoreAggregatorCache(
+	cached: AggregatorCache,
+	currentProfile: CandidateProfile | null,
+): Promise<AggregatorCache> {
+	if (cached.jobs.length === 0) return cached;
+	const activeVariant =
+		currentProfile?.variants.find((v) => v.id === currentProfile.activeVariantId) ??
+		currentProfile?.variants[0] ??
+		null;
+	const resumeVariant = activeVariant
+		? {
+				rawText: activeVariant.rawText,
+				skills: activeVariant.skills,
+				summary: activeVariant.summary,
+			}
+		: null;
+	const expectedHash = computeResumeVariantHash(resumeVariant);
+	if (cached.scoredResumeHash === expectedHash) {
+		return cached;
+	}
+	if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+		try {
+			await chrome.runtime.sendMessage({ type: "AGGREGATOR_RESCORE", force: false });
+			return await localStore.getAggregatorCache();
+		} catch {
+			// Fall back to local rescore below when background worker is unavailable.
+		}
+	}
+	const rescored = rescoreCachedJobs(cached, resumeVariant);
+	if (rescored.rescored) {
+		await localStore.setAggregatorCache(rescored.cache);
+		return rescored.cache;
+	}
+	return cached;
+}
+
+function appendOptimisticQueueUrls(queue: QueueState, urls: string[]): QueueState {
+	const existing = deriveQueueUrlSet(queue);
+	const now = new Date().toISOString();
+	const additions = [];
+	for (const url of urls) {
+		const canonical = normalizeCanonicalUrl(url);
+		if (!existing.has(canonical)) {
+			existing.add(canonical);
+			additions.push(
+				QueueItemSchema.parse({
+					id: `optimistic:${canonical}`,
+					url,
+					canonicalUrl: canonical,
+					status: "pending",
+					updatedAt: now,
+				}),
+			);
+		}
+	}
+	if (additions.length === 0) return queue;
+	return {
+		...queue,
+		items: [...queue.items, ...additions],
+	};
+}
 
 const MATCH_SCORE_OPTIONS = [
 	{ value: "0", label: "Any Score" },
@@ -128,35 +252,146 @@ interface ToastState {
 	action?: ToastAction;
 }
 
-export function JobDiscoveryView() {
-	const [initialLoading, setInitialLoading] = useState(true);
-	const [config, setConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
-	const [cache, setCache] = useState<AggregatorCache>(DEFAULT_AGGREGATOR_CACHE);
-	const [profile, setProfile] = useState<CandidateProfile | null>(null);
-	const [savedUrls, setSavedUrls] = useState<Set<string>>(new Set());
-	const [appliedUrls, setAppliedUrls] = useState<Set<string>>(new Set());
-	const [queuedUrls, setQueuedUrls] = useState<Set<string>>(new Set());
+export function JobDiscoveryView({
+	profile: externalProfile,
+	history: externalHistory,
+	store,
+}: JobDiscoveryViewProps = {}) {
+	const isManaged = store !== undefined;
+	const [localInitialLoading, setLocalInitialLoading] = useState(true);
+	const [localConfig, setLocalConfig] = useState<AggregatorConfig>(DEFAULT_AGGREGATOR_CONFIG);
+	const [localCache, setLocalCache] = useState<AggregatorCache>(DEFAULT_AGGREGATOR_CACHE);
+	const [localProfile, setLocalProfile] = useState<CandidateProfile | null>(null);
+	const [localHistory, setLocalHistory] = useState<HistoryStore>(() =>
+		HistoryStoreSchema.parse({}),
+	);
+	const [localQueueState, setLocalQueueState] = useState<QueueState>(() =>
+		QueueStateSchema.parse({}),
+	);
+	const [localTriage, setLocalTriage] = useState<JobDiscoveryTriageState>(
+		createDefaultJobDiscoveryTriageState,
+	);
+	const [optimisticSavedUrls, setOptimisticSavedUrls] = useState<Set<string>>(() => new Set());
 	const [refreshing, setRefreshing] = useState(false);
 	const [toast, setToast] = useState<ToastState | null>(null);
 
-	// Split-pane selection & batch state
-	const [selectedJobKey, setSelectedJobKey] = useState<string | null>(null);
+	// Transient mobile inspector overlay (always resets on unmount)
 	const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
-	const [selectedJobKeys, setSelectedJobKeys] = useState<Set<string>>(new Set());
-	const [showHidden, setShowHidden] = useState(false);
 
-	// Live filter state
-	const [searchText, setSearchText] = useState("");
+	const initialLoading = store ? !store.data.hasLoaded : localInitialLoading;
+	const config = store ? store.data.aggregatorConfig : localConfig;
+	const cache = store ? store.data.aggregatorCache : localCache;
+	const queueState = store ? store.data.queueState : localQueueState;
+	const profile = externalProfile !== undefined ? externalProfile : localProfile;
+	const effectiveHistory = externalHistory ?? localHistory;
+	const triage = store ? store.triage : localTriage;
+	const setTriage = store ? store.setTriage : setLocalTriage;
+
+	const {
+		searchText,
+		countryFilter,
+		sourceFilter,
+		remoteOnly,
+		hideApplied,
+		minScore,
+		showHidden,
+		selectedJobKey,
+		selectedJobKeys,
+		pagination,
+	} = triage;
 	const deferredSearchText = useDeferredValue(searchText);
-	const [countryFilter, setCountryFilter] = useState("");
-	const [sourceFilter, setSourceFilter] = useState("all");
-	const [remoteOnly, setRemoteOnly] = useState(false);
-	const [hideApplied, setHideApplied] = useState(true);
-	const [minScore, setMinScore] = useState(0);
-	const [pagination, setPagination] = useState({
-		filterKey: "",
-		visibleCount: JOB_DISCOVERY_PAGE_SIZE,
-	});
+
+	const setSearchText = useCallback(
+		(value: string) => {
+			setTriage((prev) => (prev.searchText === value ? prev : { ...prev, searchText: value }));
+		},
+		[setTriage],
+	);
+	const setCountryFilter = useCallback(
+		(value: string) => {
+			setTriage((prev) =>
+				prev.countryFilter === value ? prev : { ...prev, countryFilter: value },
+			);
+		},
+		[setTriage],
+	);
+	const setSourceFilter = useCallback(
+		(value: string) => {
+			setTriage((prev) => (prev.sourceFilter === value ? prev : { ...prev, sourceFilter: value }));
+		},
+		[setTriage],
+	);
+	const setRemoteOnly = useCallback(
+		(value: boolean) => {
+			setTriage((prev) => (prev.remoteOnly === value ? prev : { ...prev, remoteOnly: value }));
+		},
+		[setTriage],
+	);
+	const setHideApplied = useCallback(
+		(value: boolean) => {
+			setTriage((prev) => (prev.hideApplied === value ? prev : { ...prev, hideApplied: value }));
+		},
+		[setTriage],
+	);
+	const setMinScore = useCallback(
+		(value: number) => {
+			setTriage((prev) => (prev.minScore === value ? prev : { ...prev, minScore: value }));
+		},
+		[setTriage],
+	);
+	const setShowHidden = useCallback(
+		(value: boolean) => {
+			setTriage((prev) => (prev.showHidden === value ? prev : { ...prev, showHidden: value }));
+		},
+		[setTriage],
+	);
+	const setSelectedJobKey = useCallback(
+		(value: string | null) => {
+			setTriage((prev) =>
+				prev.selectedJobKey === value ? prev : { ...prev, selectedJobKey: value },
+			);
+		},
+		[setTriage],
+	);
+	const setSelectedJobKeys = useCallback(
+		(updater: SetStateAction<Set<string>>) => {
+			setTriage((prev) => {
+				const next = typeof updater === "function" ? updater(prev.selectedJobKeys) : updater;
+				if (next === prev.selectedJobKeys) return prev;
+				return { ...prev, selectedJobKeys: next };
+			});
+		},
+		[setTriage],
+	);
+	const setPagination = useCallback(
+		(value: JobDiscoveryPaginationState) => {
+			setTriage((prev) => ({ ...prev, pagination: value }));
+		},
+		[setTriage],
+	);
+
+	// Reset optimistic saved URLs whenever authoritative history changes
+	const lastHistoryRef = useRef(effectiveHistory);
+	if (effectiveHistory !== lastHistoryRef.current) {
+		lastHistoryRef.current = effectiveHistory;
+		if (optimisticSavedUrls.size > 0) {
+			setOptimisticSavedUrls(new Set());
+		}
+	}
+
+	const { savedUrls, appliedUrls } = useMemo(() => {
+		const derived = deriveHistoryUrlSets(effectiveHistory);
+		if (optimisticSavedUrls.size > 0) {
+			for (const url of optimisticSavedUrls) {
+				if (!derived.appliedUrls.has(url)) {
+					derived.savedUrls.add(url);
+				}
+			}
+		}
+		return derived;
+	}, [effectiveHistory, optimisticSavedUrls]);
+
+	const queuedUrls = useMemo(() => deriveQueueUrlSet(queueState), [queueState]);
 
 	// Watchlist form state
 	const [showSourcesPanel, setShowSourcesPanel] = useState(false);
@@ -200,69 +435,53 @@ export function JobDiscoveryView() {
 
 	const syncRescoreIfNeeded = useCallback(
 		async (cached: AggregatorCache, currentProfile: CandidateProfile | null) => {
-			if (cached.jobs.length === 0) return cached;
-			const activeVariant =
-				currentProfile?.variants.find((v) => v.id === currentProfile.activeVariantId) ??
-				currentProfile?.variants[0] ??
-				null;
-			const resumeVariant = activeVariant
-				? {
-						rawText: activeVariant.rawText,
-						skills: activeVariant.skills,
-						summary: activeVariant.summary,
-					}
-				: null;
-			const expectedHash = computeResumeVariantHash(resumeVariant);
-			if (cached.scoredResumeHash === expectedHash) {
-				return cached;
+			const updated = await syncRescoreAggregatorCache(cached, currentProfile);
+			if (updated !== cached) {
+				setLocalCache(updated);
 			}
-			if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-				try {
-					await chrome.runtime.sendMessage({ type: "AGGREGATOR_RESCORE", force: false });
-					const updated = await localStore.getAggregatorCache();
-					setCache(updated);
-					return updated;
-				} catch {
-					// Fall back to local rescore below when background worker is unavailable.
-				}
-			}
-			const rescored = rescoreCachedJobs(cached, resumeVariant);
-			if (rescored.rescored) {
-				await localStore.setAggregatorCache(rescored.cache);
-				setCache(rescored.cache);
-				return rescored.cache;
-			}
-			return cached;
+			return updated;
 		},
 		[],
 	);
 
 	const loadData = useCallback(async () => {
 		try {
-			const [cfg, cached, history, queue, loadedProfile] = await Promise.all([
+			const [cfg, cached, loadedHistory, queue, loadedProfile] = await Promise.all([
 				localStore.getAggregatorConfig(),
 				localStore.getAggregatorCache(),
-				localStore.getHistory(),
+				externalHistory !== undefined ? Promise.resolve(externalHistory) : localStore.getHistory(),
 				localStore.getQueueState(),
-				localStore.getProfile(),
+				externalProfile !== undefined ? Promise.resolve(externalProfile) : localStore.getProfile(),
 			]);
 			configRef.current = cfg;
 			cacheRef.current = cached;
-			setConfig(cfg);
-			setCache(cached);
-			setProfile(loadedProfile);
-			const { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls } =
-				deriveHistoryUrlSets(history);
-			setSavedUrls(nextSavedUrls);
-			setAppliedUrls(nextAppliedUrls);
-			setQueuedUrls(deriveQueueUrlSet(queue));
+			setLocalConfig(cfg);
+			setLocalCache(cached);
+			if (externalProfile === undefined) {
+				setLocalProfile(loadedProfile);
+			}
+			if (externalHistory === undefined && loadedHistory) {
+				setLocalHistory(loadedHistory);
+			}
+			setLocalQueueState(queue);
 			await syncRescoreIfNeeded(cached, loadedProfile);
 		} finally {
-			setInitialLoading(false);
+			setLocalInitialLoading(false);
 		}
-	}, [syncRescoreIfNeeded]);
+	}, [externalHistory, externalProfile, syncRescoreIfNeeded]);
+
+	const ensureStoreLoaded = store?.ensureLoaded;
+	const storeHasLoaded = store?.data.hasLoaded ?? false;
 
 	useEffect(() => {
+		if (!isManaged) return;
+		if (!storeHasLoaded && ensureStoreLoaded) {
+			void ensureStoreLoaded();
+		}
+	}, [isManaged, storeHasLoaded, ensureStoreLoaded]);
+
+	useEffect(() => {
+		if (isManaged) return;
 		let active = true;
 		void loadData();
 		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
@@ -276,8 +495,8 @@ export function JobDiscoveryView() {
 				void Promise.all([localStore.getProfile(), localStore.getAggregatorCache()]).then(
 					async ([nextProfile, latestCache]) => {
 						if (!active) return;
-						setProfile(nextProfile);
-						setCache(latestCache);
+						setLocalProfile(nextProfile);
+						setLocalCache(latestCache);
 						await syncRescoreIfNeeded(latestCache, nextProfile);
 					},
 				);
@@ -287,15 +506,15 @@ export function JobDiscoveryView() {
 					if (cacheChange.newValue !== undefined) {
 						const parsed = AggregatorCacheSchema.safeParse(cacheChange.newValue);
 						if (parsed.success && active) {
-							setCache(parsed.data);
+							setLocalCache(parsed.data);
 						} else {
 							void localStore.getAggregatorCache().then((cached) => {
-								if (active) setCache(cached);
+								if (active) setLocalCache(cached);
 							});
 						}
 					} else {
 						void localStore.getAggregatorCache().then((cached) => {
-							if (active) setCache(cached);
+							if (active) setLocalCache(cached);
 						});
 					}
 				}
@@ -305,26 +524,23 @@ export function JobDiscoveryView() {
 				if (configChange.newValue !== undefined) {
 					const parsed = AggregatorConfigSchema.safeParse(configChange.newValue);
 					if (parsed.success && active) {
-						setConfig(parsed.data);
+						setLocalConfig(parsed.data);
 					} else {
 						void localStore.getAggregatorConfig().then((cfg) => {
-							if (active) setConfig(cfg);
+							if (active) setLocalConfig(cfg);
 						});
 					}
 				} else {
 					void localStore.getAggregatorConfig().then((cfg) => {
-						if (active) setConfig(cfg);
+						if (active) setLocalConfig(cfg);
 					});
 				}
 			}
 			const historyChange = changes[STORAGE_KEYS.history];
-			if (historyChange) {
-				const applyHistory = (history: HistoryStore) => {
+			if (historyChange && externalHistory === undefined) {
+				const applyHistory = (nextHistory: HistoryStore) => {
 					if (!active) return;
-					const { savedUrls: nextSavedUrls, appliedUrls: nextAppliedUrls } =
-						deriveHistoryUrlSets(history);
-					setSavedUrls(nextSavedUrls);
-					setAppliedUrls(nextAppliedUrls);
+					setLocalHistory(nextHistory);
 				};
 				if (historyChange.newValue !== undefined) {
 					const parsed = HistoryStoreSchema.safeParse(historyChange.newValue);
@@ -341,7 +557,7 @@ export function JobDiscoveryView() {
 			if (queueChange) {
 				const applyQueue = (queue: QueueState) => {
 					if (!active) return;
-					setQueuedUrls(deriveQueueUrlSet(queue));
+					setLocalQueueState(queue);
 				};
 				if (queueChange.newValue !== undefined) {
 					const parsed = QueueStateSchema.safeParse(queueChange.newValue);
@@ -360,13 +576,21 @@ export function JobDiscoveryView() {
 			active = false;
 			chrome.storage.onChanged.removeListener(listener);
 		};
-	}, [loadData, syncRescoreIfNeeded]);
+	}, [isManaged, externalHistory, loadData, syncRescoreIfNeeded]);
 
-	const saveConfig = useCallback(async (next: AggregatorConfig) => {
-		configRef.current = next;
-		setConfig(next);
-		await localStore.setAggregatorConfig(next);
-	}, []);
+	const storeSaveConfig = store?.saveConfig;
+	const saveConfig = useCallback(
+		async (next: AggregatorConfig) => {
+			configRef.current = next;
+			if (storeSaveConfig) {
+				await storeSaveConfig(next);
+				return;
+			}
+			setLocalConfig(next);
+			await localStore.setAggregatorConfig(next);
+		},
+		[storeSaveConfig],
+	);
 
 	const activeVariant = useMemo(
 		() =>
@@ -387,10 +611,11 @@ export function JobDiscoveryView() {
 	);
 
 	useEffect(() => {
+		if (initialLoading) return;
 		if (sourceFilter !== "all" && !sourceOptions.some((opt) => opt.value === sourceFilter)) {
 			setSourceFilter("all");
 		}
-	}, [sourceFilter, sourceOptions]);
+	}, [initialLoading, sourceFilter, sourceOptions, setSourceFilter]);
 
 	const dismissedSet = useMemo(() => new Set(config.dismissedJobKeys), [config.dismissedJobKeys]);
 
@@ -527,7 +752,18 @@ export function JobDiscoveryView() {
 			});
 		}
 		return pills;
-	}, [searchText, countryFilter, sourceFilter, minScore, remoteOnly]);
+	}, [
+		searchText,
+		countryFilter,
+		sourceFilter,
+		minScore,
+		remoteOnly,
+		setSearchText,
+		setCountryFilter,
+		setSourceFilter,
+		setMinScore,
+		setRemoteOnly,
+	]);
 
 	const hasActiveFilters = activeProfile !== null || liveFilterPills.length > 0;
 	const activeFilterCount =
@@ -560,6 +796,7 @@ export function JobDiscoveryView() {
 	);
 
 	useEffect(() => {
+		if (initialLoading) return;
 		setSelectedJobKeys((prev) => {
 			if (prev.size === 0) return prev;
 			const visibleKeySet = new Set(visibleJobs.map((job) => job.jobKey));
@@ -574,7 +811,7 @@ export function JobDiscoveryView() {
 			}
 			return changed ? next : prev;
 		});
-	}, [visibleJobs]);
+	}, [initialLoading, visibleJobs, setSelectedJobKeys]);
 
 	useEffect(() => {
 		if (pendingRestoreAllDismissed && config.dismissedJobKeys.length === 0) {
@@ -674,7 +911,11 @@ export function JobDiscoveryView() {
 					skippedSources?: number;
 					errors?: string[];
 				};
-				await loadData();
+				if (store) {
+					await store.reloadData();
+				} else {
+					await loadData();
+				}
 				const errCount = res?.errors?.length ?? 0;
 				const fetchedSources = res?.fetchedSources ?? 0;
 				const skippedSources = res?.skippedSources ?? 0;
@@ -851,7 +1092,11 @@ export function JobDiscoveryView() {
 				urls: [job.url],
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
-				setQueuedUrls((prev) => new Set([...prev, canonical]));
+				if (store) {
+					store.markUrlsQueued([job.url]);
+				} else {
+					setLocalQueueState((prev) => appendOptimisticQueueUrls(prev, [job.url]));
+				}
 				setToast({ message: `Sent "${job.title}" to Tab Queue.`, variant: "success" });
 				return;
 			}
@@ -884,15 +1129,11 @@ export function JobDiscoveryView() {
 				urls,
 			})) as { ok?: boolean; error?: string } | undefined;
 			if (response?.ok) {
-				setQueuedUrls((prev) => {
-					const next = new Set(prev);
-					for (const job of jobsToQueue) {
-						next.add(
-							jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url),
-						);
-					}
-					return next;
-				});
+				if (store) {
+					store.markUrlsQueued(urls);
+				} else {
+					setLocalQueueState((prev) => appendOptimisticQueueUrls(prev, urls));
+				}
 				setSelectedJobKeys(new Set());
 				setToast({
 					message: `Sent ${urls.length} job${urls.length === 1 ? "" : "s"} to Tab Queue.`,
@@ -940,7 +1181,7 @@ export function JobDiscoveryView() {
 			if (response?.ok) {
 				const canonical =
 					jobIndex.canonicalUrlByJobKey.get(job.jobKey) ?? normalizeCanonicalUrl(job.url);
-				setSavedUrls((prev) => new Set([...prev, canonical]));
+				setOptimisticSavedUrls((prev) => new Set([...prev, canonical]));
 				setToast({ message: `Saved "${job.title}" to History.`, variant: "success" });
 				return;
 			}
@@ -987,7 +1228,7 @@ export function JobDiscoveryView() {
 				});
 			}
 		},
-		[saveConfig],
+		[saveConfig, setSelectedJobKey, setSelectedJobKeys],
 	);
 
 	const handleRestoreDismissed = useCallback(async () => {
@@ -1037,7 +1278,7 @@ export function JobDiscoveryView() {
 				},
 			},
 		});
-	}, [saveConfig]);
+	}, [saveConfig, setSelectedJobKey]);
 
 	const handleDismissJobs = async (jobsToDismiss: DiscoveredJob[]) => {
 		const latest = configRef.current;
