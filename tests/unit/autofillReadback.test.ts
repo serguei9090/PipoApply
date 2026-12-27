@@ -1745,8 +1745,8 @@ describe("kind-aware canonical audit matching and unmount reconciliation", () =>
 		const dict: DictionaryEntry[] = [
 			{
 				id: "d-visa-note",
-				normalizedLabel: "immigration visa sponsorship note details",
-				keywords: ["visa", "details", "immigration", "sponsorship"],
+				normalizedLabel: "your visa application details",
+				keywords: ["visa", "details", "application"],
 				answerValue: "None needed",
 				fieldType: "text",
 				createdAt: "2026-12-15T00:00:00Z",

@@ -88,6 +88,7 @@ const NON_DISTINGUISHING_TOKENS = new Set([
 	"company",
 	"could",
 	"currently",
+	"details",
 	"did",
 	"does",
 	"had",
@@ -108,6 +109,8 @@ const NON_DISTINGUISHING_TOKENS = new Set([
 	"out",
 	"over",
 	"position",
+	"question",
+	"range",
 	"role",
 	"should",
 	"so",
@@ -132,6 +135,18 @@ const NON_DISTINGUISHING_TOKENS = new Set([
 	"why",
 	"would",
 ]);
+
+const FIRST_PERSON_US_PHRASE_RE = /\b(?:about|tell|join|contact|with|for|let)\s+us\b/gi;
+const STANDALONE_US_RE = /\bus\b/i;
+
+function isNonDistinguishingToken(token: string, normalizedText: string): boolean {
+	if (NON_DISTINGUISHING_TOKENS.has(token)) return true;
+	if (token === "us") {
+		const stripped = normalizedText.replace(FIRST_PERSON_US_PHRASE_RE, "");
+		return stripped !== normalizedText && !STANDALONE_US_RE.test(stripped);
+	}
+	return false;
+}
 
 const BOOLEAN_LIKE_VALUE_RE = /^(yes|no|true|false)$/i;
 
@@ -310,22 +325,30 @@ export function matchDictionaryEntryWithIndex(
 		}
 		if (overlap === 0) continue;
 
-		// Entity mismatch guard: reject cross-entity mismatches and short strict-subset entries
-		// when the longer field label carries unmatched distinguishing tokens (or any qualifier on a 1-token entry).
+		// Entity mismatch guard: reject cross-entity and asymmetric specific/generic mismatches
+		// in both directions, as well as 1-token strict-subset entries against longer labels.
 		const comparisonEntryTokens = entryLabelTokens.size > 0 ? entryLabelTokens : entryTokens;
 		let hasUnmatchedFieldEntity = false;
+		let isFieldEntitySubsetOfEntryLabel = true;
 		for (const tok of fieldTokens) {
-			if (!entryTokens.has(tok) && !NON_DISTINGUISHING_TOKENS.has(tok)) {
+			if (isNonDistinguishingToken(tok, fieldNorm)) continue;
+			if (!entryTokens.has(tok)) {
 				hasUnmatchedFieldEntity = true;
 				break;
 			}
+			if (!comparisonEntryTokens.has(tok)) {
+				isFieldEntitySubsetOfEntryLabel = false;
+			}
+		}
+		if (hasUnmatchedFieldEntity) {
+			continue;
 		}
 		let hasUnmatchedEntryToken = false;
 		let hasUnmatchedEntryEntity = false;
 		for (const tok of comparisonEntryTokens) {
 			if (!fieldTokens.has(tok)) {
 				hasUnmatchedEntryToken = true;
-				if (!NON_DISTINGUISHING_TOKENS.has(tok)) {
+				if (!isNonDistinguishingToken(tok, indexed.normalizedLabel)) {
 					hasUnmatchedEntryEntity = true;
 					break;
 				}
@@ -334,7 +357,7 @@ export function matchDictionaryEntryWithIndex(
 		const isEntryStrictSubsetOfField =
 			!hasUnmatchedEntryToken && comparisonEntryTokens.size < fieldTokens.size;
 		if (
-			(hasUnmatchedFieldEntity && (hasUnmatchedEntryEntity || isEntryStrictSubsetOfField)) ||
+			(hasUnmatchedEntryEntity && isFieldEntitySubsetOfEntryLabel) ||
 			(isEntryStrictSubsetOfField && comparisonEntryTokens.size === 1)
 		) {
 			continue;
