@@ -48,6 +48,7 @@ import {
 	hasScopedAttachmentChip,
 	isElementVisible,
 	queryDeepSelector,
+	queryDeepSelectorAll,
 	queryNamedRadios,
 	queryNamedRadiosForElement,
 	setCheckboxValue,
@@ -235,9 +236,9 @@ export function selectRadioOption(
 	if (
 		el &&
 		el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
-		!el.querySelector('input[type="radio"]')
+		queryDeepSelectorAll(el, 'input[type="radio"]').length === 0
 	) {
-		const ariaRadios = Array.from(el.querySelectorAll<HTMLElement>('[role="radio"]')).filter(
+		const ariaRadios = queryDeepSelectorAll<HTMLElement>(el, '[role="radio"]').filter(
 			(radio) => !isRadioControlDisabled(radio),
 		);
 		if (ariaRadios.length === 0) return null;

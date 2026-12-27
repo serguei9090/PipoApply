@@ -75,8 +75,83 @@ export function getParentOrHost(node: Node): Element | null {
 	return null;
 }
 
+/**
+ * Finds the nearest ancestor (including `el` itself) matching `selector`,
+ * crossing open `ShadowRoot` boundaries via `getParentOrHost` up to `maxDepth`.
+ */
+export function closestAcrossShadows<T extends Element = Element>(
+	el: Element | null,
+	selector: string,
+	maxDepth = MAX_SHADOW_DOM_DEPTH,
+): T | null {
+	if (!el) return null;
+	const trimmed = selector.trim();
+	if (!trimmed) return null;
+
+	let current: Element | null = el;
+	let shadowCrossings = 0;
+	const visited = new Set<Element>();
+
+	while (current && !visited.has(current)) {
+		visited.add(current);
+		if (typeof current.matches === "function") {
+			try {
+				if (current.matches(trimmed)) {
+					return current as T;
+				}
+			} catch {
+				return null;
+			}
+		}
+
+		if (current.parentElement) {
+			current = current.parentElement;
+			continue;
+		}
+
+		if (shadowCrossings >= maxDepth) {
+			break;
+		}
+		const host = getParentOrHost(current);
+		if (!host) {
+			break;
+		}
+		shadowCrossings += 1;
+		current = host;
+	}
+
+	return null;
+}
+
+function collectAncestorShadowRoots(el: Element, maxDepth = MAX_SHADOW_DOM_DEPTH): ShadowRoot[] {
+	const roots: ShadowRoot[] = [];
+	const visited = new Set<ShadowRoot>();
+	let current: Node | null = el;
+	let depth = 0;
+
+	while (current && depth < maxDepth) {
+		const rootNode: Node | null =
+			typeof current.getRootNode === "function" ? current.getRootNode() : null;
+		if (!isShadowRootNode(rootNode) || visited.has(rootNode)) {
+			break;
+		}
+		visited.add(rootNode);
+		roots.push(rootNode);
+		depth += 1;
+		current = rootNode.host ?? null;
+	}
+
+	return roots;
+}
+
 function collectDirectShadowRoots(root: ParentNode): ShadowRoot[] {
 	const found: ShadowRoot[] = [];
+	if ("nodeType" in root && root.nodeType === 1) {
+		const ownShadow = getOpenShadowRoot(root as Element);
+		if (ownShadow) {
+			found.push(ownShadow);
+		}
+	}
 	const stack: Element[] = [];
 	if ("children" in root && root.children) {
 		for (let i = root.children.length - 1; i >= 0; i -= 1) {
@@ -429,6 +504,7 @@ function buildLocalUniqueSelector(
 	}
 
 	const parts: string[] = [];
+	const nthChildParts: string[] = [];
 	const docElement = "documentElement" in root ? root.documentElement : null;
 	let current: Element | null = el;
 	while (current && current.nodeType === 1 && current !== docElement) {
@@ -436,33 +512,64 @@ function buildLocalUniqueSelector(
 		const parent: Element | null = current.parentElement;
 		if (!parent) {
 			if (current.parentNode === root) {
-				const topSiblings = Array.from(root.children).filter(
-					(child) => child.tagName === current?.tagName,
-				);
+				const topChildren = Array.from(root.children);
+				const topSiblings = topChildren.filter((child) => child.tagName === current?.tagName);
 				if (topSiblings.length > 1) {
 					const idx = topSiblings.indexOf(current) + 1;
 					parts.unshift(`${currTag}:nth-of-type(${idx})`);
 				} else {
 					parts.unshift(currTag);
 				}
+				const childIdx = topChildren.indexOf(current) + 1;
+				nthChildParts.unshift(childIdx > 0 ? `${currTag}:nth-child(${childIdx})` : currTag);
 			} else {
 				parts.unshift(currTag);
+				nthChildParts.unshift(currTag);
 			}
 			break;
 		}
-		const siblings = Array.from(parent.children).filter(
-			(child) => child.tagName === current?.tagName,
-		);
+		const parentChildren = Array.from(parent.children);
+		const siblings = parentChildren.filter((child) => child.tagName === current?.tagName);
 		if (siblings.length === 1) {
 			parts.unshift(currTag);
 		} else {
 			const idx = siblings.indexOf(current) + 1;
 			parts.unshift(`${currTag}:nth-of-type(${idx})`);
 		}
+		const childIdx = parentChildren.indexOf(current) + 1;
+		nthChildParts.unshift(childIdx > 0 ? `${currTag}:nth-child(${childIdx})` : currTag);
 		current = parent;
 	}
 
-	return parts.join(" > ");
+	const path = parts.join(" > ");
+	if (isShadowRootNode(root) && path) {
+		const matchesUniquely = (candidate: string): boolean => {
+			try {
+				const matches = root.querySelectorAll(candidate);
+				return matches.length === 1 && matches[0] === el;
+			} catch {
+				return false;
+			}
+		};
+
+		if (matchesUniquely(path)) {
+			return path;
+		}
+
+		const anchored = `:host > ${path}`;
+		if (matchesUniquely(anchored)) {
+			return anchored;
+		}
+
+		const anchoredNthChild = `:host > ${nthChildParts.join(" > ")}`;
+		if (matchesUniquely(anchoredNthChild)) {
+			return anchoredNthChild;
+		}
+
+		return anchored;
+	}
+
+	return path;
 }
 
 /**
@@ -495,41 +602,39 @@ export function buildDeepSelector(
 }
 
 /**
- * Looks up an element by ID within `el`'s local root (ShadowRoot or Document),
- * falling back to `doc.getElementById`.
+ * Looks up an element by ID within `el`'s owning ShadowRoot and every ancestor
+ * ShadowRoot (up to `MAX_SHADOW_DOM_DEPTH`), falling back to `doc.getElementById`.
  */
 export function findElementByIdInRoot(el: Element, id: string, doc: Document): Element | null {
 	if (!id) return null;
-	const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : doc;
-	if (isShadowRootNode(rootNode)) {
+	for (const shadowRoot of collectAncestorShadowRoots(el)) {
 		try {
 			const inShadow =
-				typeof rootNode.getElementById === "function"
-					? rootNode.getElementById(id)
-					: rootNode.querySelector(`#${escapeCssIdent(id)}`);
+				typeof shadowRoot.getElementById === "function"
+					? shadowRoot.getElementById(id)
+					: shadowRoot.querySelector(`#${escapeCssIdent(id)}`);
 			if (inShadow) return inShadow;
 		} catch {
-			// Fall through to document lookup
+			// Continue walking ancestor roots
 		}
 	}
 	return doc.getElementById(id);
 }
 
 /**
- * Looks up `label[for="..."]` within `el`'s local root (ShadowRoot) first,
- * falling back to `doc`.
+ * Looks up `label[for="..."]` within `el`'s owning ShadowRoot and every ancestor
+ * ShadowRoot (up to `MAX_SHADOW_DOM_DEPTH`), falling back to `doc`.
  */
 export function findLabelForInRoot(el: Element, id: string, doc: Document): Element | null {
 	if (!id) return null;
 	const escapedAttr = id.replace(/"/g, '\\"');
 	const selector = `label[for="${escapedAttr}"]`;
-	const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : doc;
-	if (isShadowRootNode(rootNode)) {
+	for (const shadowRoot of collectAncestorShadowRoots(el)) {
 		try {
-			const inShadow = rootNode.querySelector(selector);
+			const inShadow = shadowRoot.querySelector(selector);
 			if (inShadow) return inShadow;
 		} catch {
-			// Fall through
+			// Continue walking ancestor roots
 		}
 	}
 	try {

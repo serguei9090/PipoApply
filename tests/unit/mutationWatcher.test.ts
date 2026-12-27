@@ -344,4 +344,74 @@ describe("mutationWatcher shadowRoot performance & incremental observation", () 
 		expect(bareSig2.signature).toContain("input:text@3");
 		expect(bareSig2.signature).not.toBe(bareSig1.signature);
 	});
+
+	test("detects step changes when an already-mounted host calls attachShadow later without light-DOM mutations", async () => {
+		const { win, doc, container } = buildLargeDomWithShadows(10, 0);
+		const origAttachShadow = win.Element.prototype.attachShadow;
+		const events: StepChangeEvent[] = [];
+
+		const lazyHost = doc.createElement("div");
+		lazyHost.id = "lazy-step-host";
+		container.appendChild(lazyHost);
+
+		const watcher = createMutationWatcher(doc.body, (ev) => events.push(ev), 20);
+
+		// Verify Element.prototype.attachShadow was not monkey-patched
+		expect(win.Element.prototype.attachShadow).toBe(origAttachShadow);
+
+		// Call attachShadow after insertion with NO light-DOM mutation
+		const lateShadow = lazyHost.attachShadow({ mode: "open" });
+		lateShadow.innerHTML = `
+			<h2>Step 2: Experience</h2>
+			<input id="lazy-company" name="company" type="text" />
+		`;
+
+		await wait(140);
+		expect(events.length).toBeGreaterThanOrEqual(1);
+		expect(events[0]?.currentSignature).toContain("name:company");
+		expect(events[0]?.stepHeader).toBe("Step 2: Experience");
+
+		// Subsequent mutation inside the late-attached shadow root is now observed directly
+		const extra = doc.createElement("input");
+		extra.id = "lazy-title";
+		extra.name = "title";
+		lateShadow.appendChild(extra);
+
+		await wait(80);
+		expect(events.length).toBeGreaterThanOrEqual(2);
+		expect(events[events.length - 1]?.currentSignature).toContain("name:title");
+
+		watcher.disconnect();
+	});
+
+	test("detects step changes when an unupgraded custom element upgrades and calls attachShadow", async () => {
+		const { win, doc, container } = buildLargeDomWithShadows(5, 0);
+		const events: StepChangeEvent[] = [];
+
+		const customHost = doc.createElement("pipo-lazy-wizard-step");
+		container.appendChild(customHost);
+
+		const watcher = createMutationWatcher(doc.body, (ev) => events.push(ev), 20);
+
+		class PipoLazyWizardStep extends win.HTMLElement {
+			connectedCallback() {
+				if (!this.shadowRoot) {
+					const shadow = this.attachShadow({ mode: "open" });
+					shadow.innerHTML = `
+						<h2>Upgraded Step</h2>
+						<input id="upgraded-field" name="upgradedField" type="text" />
+					`;
+				}
+			}
+		}
+
+		win.customElements.define("pipo-lazy-wizard-step", PipoLazyWizardStep);
+
+		await wait(140);
+		expect(events.length).toBeGreaterThanOrEqual(1);
+		expect(events[0]?.currentSignature).toContain("name:upgradedField");
+		expect(events[0]?.stepHeader).toBe("Upgraded Step");
+
+		watcher.disconnect();
+	});
 });

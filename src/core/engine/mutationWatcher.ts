@@ -217,44 +217,148 @@ export function createMutationWatcher(
 		],
 	};
 
+	const MAX_IDLE_RECONCILE_CHECKS = 8;
+	const reconcileBaseDelayMs = Math.max(debounceMs, 50);
+	let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
+	let idleReconcileCount = 0;
+
+	const clearReconcileTimer = () => {
+		if (reconcileTimer !== null) {
+			clearTimeout(reconcileTimer);
+			reconcileTimer = null;
+		}
+	};
+
 	const observedRoots = new WeakSet<Node>();
-	const observeShadowRoot = (shadow: ShadowRoot) => {
-		if (observedRoots.has(shadow)) return;
+	const watchedCustomElements = new Set<string>();
+
+	const observeShadowRoot = (shadow: ShadowRoot): boolean => {
+		if (observedRoots.has(shadow)) return false;
 		observedRoots.add(shadow);
 		try {
 			observer.observe(shadow, observeOptions);
 		} catch {
 			// Ignore unobservable shadow roots
 		}
+		return true;
 	};
 
-	const observeShadowRoots = (shadows: readonly ShadowRoot[]) => {
+	const observeShadowRoots = (shadows: readonly ShadowRoot[]): boolean => {
+		let addedAny = false;
 		for (const shadow of shadows) {
-			observeShadowRoot(shadow);
+			if (observeShadowRoot(shadow)) {
+				addedAny = true;
+			}
+		}
+		return addedAny;
+	};
+
+	const watchCustomElementTag = (tagName: string) => {
+		if (!tagName.includes("-")) return;
+		const lowerTag = tagName.toLowerCase();
+		if (watchedCustomElements.has(lowerTag)) return;
+		const registry = ownerWindow.customElements;
+		if (
+			!registry ||
+			typeof registry.get !== "function" ||
+			typeof registry.whenDefined !== "function"
+		) {
+			return;
+		}
+		try {
+			if (registry.get(lowerTag) !== undefined) return;
+			watchedCustomElements.add(lowerTag);
+			void registry.whenDefined(lowerTag).then(() => {
+				if (disconnected) return;
+				if (options?.isPaused?.()) {
+					hasPendingEvaluation = true;
+					return;
+				}
+				idleReconcileCount = 0;
+				scheduleEvaluate();
+			});
+		} catch {
+			// Ignore invalid custom element names or unsupported registries
+		}
+	};
+
+	const scanUnupgradedCustomElements = (scope: ParentNode) => {
+		const registry = ownerWindow.customElements;
+		if (
+			!registry ||
+			typeof registry.get !== "function" ||
+			typeof registry.whenDefined !== "function"
+		) {
+			return;
+		}
+		if ("nodeType" in scope && scope.nodeType === 1) {
+			watchCustomElementTag((scope as Element).tagName);
+		}
+		if ("children" in scope && scope.children) {
+			const stack: Element[] = [];
+			for (let i = scope.children.length - 1; i >= 0; i -= 1) {
+				const child = scope.children[i];
+				if (child) stack.push(child);
+			}
+			while (stack.length > 0) {
+				const el = stack.pop();
+				if (!el) continue;
+				watchCustomElementTag(el.tagName);
+				for (let i = el.children.length - 1; i >= 0; i -= 1) {
+					const child = el.children[i];
+					if (child) stack.push(child);
+				}
+			}
 		}
 	};
 
 	const observeAddedElement = (el: Element) => {
+		watchCustomElementTag(el.tagName);
 		const ownShadow = getOpenShadowRoot(el);
 		if (ownShadow && !observedRoots.has(ownShadow)) {
 			observeShadowRoot(ownShadow);
 			observeShadowRoots(collectOpenShadowRoots(ownShadow, MAX_SHADOW_DOM_DEPTH - 1));
+			scanUnupgradedCustomElements(ownShadow);
 		}
 		observeShadowRoots(collectOpenShadowRoots(el));
+		scanUnupgradedCustomElements(el);
 	};
 
-	const evaluate = () => {
+	const scheduleReconcile = () => {
+		if (disconnected || idleReconcileCount >= MAX_IDLE_RECONCILE_CHECKS) return;
+		clearReconcileTimer();
+		const delay = Math.min(1000, reconcileBaseDelayMs * 2 ** Math.min(idleReconcileCount, 3));
+		reconcileTimer = setTimeout(() => {
+			reconcileTimer = null;
+			if (disconnected) return;
+			if (options?.isPaused?.()) {
+				hasPendingEvaluation = true;
+				return;
+			}
+			const discovered = evaluate();
+			if (discovered) {
+				idleReconcileCount = 0;
+			} else {
+				idleReconcileCount += 1;
+			}
+			scheduleReconcile();
+		}, delay);
+	};
+
+	const evaluate = (): boolean => {
 		timer = null;
-		if (disconnected) return;
+		if (disconnected) return false;
 		if (options?.isPaused?.()) {
 			hasPendingEvaluation = true;
-			return;
+			return false;
 		}
 		hasPendingEvaluation = false;
 
 		const { snapshot, shadowRoots } = computeFormStepSnapshotWithShadows(queryRoot);
-		observeShadowRoots(shadowRoots);
+		const attachedNewShadow = observeShadowRoots(shadowRoots);
+		let signatureChanged = false;
 		if (snapshot.signature !== lastSignature) {
+			signatureChanged = true;
 			const previousSignature = lastSignature;
 			lastSignature = snapshot.signature;
 			onStepChange({
@@ -264,6 +368,7 @@ export function createMutationWatcher(
 				fieldCount: snapshot.fieldCount,
 			});
 		}
+		return attachedNewShadow || signatureChanged;
 	};
 
 	const scheduleEvaluate = () => {
@@ -271,7 +376,11 @@ export function createMutationWatcher(
 		if (timer !== null) {
 			clearTimeout(timer);
 		}
-		timer = setTimeout(evaluate, debounceMs);
+		timer = setTimeout(() => {
+			evaluate();
+			idleReconcileCount = 0;
+			scheduleReconcile();
+		}, debounceMs);
 	};
 
 	const observer = new ObserverCtor((mutations) => {
@@ -290,12 +399,18 @@ export function createMutationWatcher(
 				}
 			}
 		}
+		idleReconcileCount = 0;
 		scheduleEvaluate();
 	});
 
 	observedRoots.add(root);
 	observer.observe(root, observeOptions);
 	observeShadowRoots(initial.shadowRoots);
+	scanUnupgradedCustomElements(queryRoot);
+	for (const shadow of initial.shadowRoots) {
+		scanUnupgradedCustomElements(shadow);
+	}
+	scheduleReconcile();
 
 	return {
 		disconnect() {
@@ -304,6 +419,7 @@ export function createMutationWatcher(
 				clearTimeout(timer);
 				timer = null;
 			}
+			clearReconcileTimer();
 			observer.disconnect();
 		},
 		getSignature() {
@@ -319,6 +435,8 @@ export function createMutationWatcher(
 			if (hasPendingEvaluation || timer === null) {
 				evaluate();
 			}
+			idleReconcileCount = 0;
+			scheduleReconcile();
 		},
 	};
 }

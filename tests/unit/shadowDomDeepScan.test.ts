@@ -10,19 +10,24 @@ import {
 	createDeepDomScanContext,
 	detectAdapter,
 	detectCaptchaOrLoginWall,
+	detectConfirmation,
 	distillDom,
 	extractCleanElementText,
+	fillCombobox,
 	fillForm,
+	getVisibleText,
 	greenhouseAdapter,
 	icimsAdapter,
 	leverAdapter,
 	querySelectorInRoots,
 	readRadioGroupValue,
+	resolveHighlightTarget,
 	ripplingAdapter,
 	selectRadioOption,
 	smartrecruitersAdapter,
 	taleoAdapter,
 	undoFillRun,
+	watchForConfirmation,
 	workableAdapter,
 	workdayAdapter,
 } from "../../src/core/engine";
@@ -564,5 +569,257 @@ describe("Unified deep-DOM scan context & root-scoped radio indexing", () => {
 			Object.assign(globalThis, prevGlobals);
 			await localStore.clear();
 		}
+	});
+});
+
+describe("Shadow-aware confirmationWatcher, domDistiller, comboboxFiller, and fieldHighlights", () => {
+	test("confirmationWatcher suppresses body false positives on Shadow-DOM-only forms, detects shadow confirmation headings, and observes shadow mutations", async () => {
+		const url = "https://careers.acme.example/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<p>After submitting, we will show: Thank you for applying to Acme.</p>
+				<div id="closed-host"></div>
+				<div id="shadow-app"></div>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		// Closed shadow root must be skipped safely without throwing
+		const closedHost = doc.getElementById("closed-host") as HTMLElement;
+		const closedShadow = closedHost.attachShadow({ mode: "closed" });
+		closedShadow.innerHTML = "<h1>Thank you for applying</h1>";
+
+		const appHost = doc.getElementById("shadow-app") as HTMLElement;
+		const appShadow = appHost.attachShadow({ mode: "open" });
+		appShadow.innerHTML = `
+			<div id="form-pane">
+				<label for="s-email">Email</label>
+				<input id="s-email" name="email" type="email" />
+			</div>
+			<div id="status-pane"></div>
+		`;
+
+		// Active shadow control suppresses light-DOM body confirmation match
+		expect(detectConfirmation(url, doc)).toEqual({
+			confirmed: false,
+			reason: "none",
+			matchedPattern: null,
+		});
+		expect(getVisibleText(doc.body)).toContain("Email");
+
+		// watchForConfirmation observes existing open ShadowRoots and preserves isPaused/flushPending
+		let paused = true;
+		const signals: Array<{ confirmed: boolean; reason: string }> = [];
+		const stop = watchForConfirmation(
+			doc,
+			() => url,
+			(signal) => signals.push(signal),
+			{ debounceMs: 15, isPaused: () => paused },
+		);
+
+		try {
+			const statusPane = appShadow.querySelector("#status-pane") as HTMLElement;
+			const bannerHost = doc.createElement("div");
+			const bannerShadow = bannerHost.attachShadow({ mode: "open" });
+			bannerShadow.innerHTML = "<h2>Thank you for applying!</h2>";
+			statusPane.appendChild(bannerHost);
+
+			// While paused, callback must not fire
+			await new Promise((r) => setTimeout(r, 40));
+			expect(signals).toHaveLength(0);
+
+			// Unpause and flushPending -> detects confirmation heading inside nested open ShadowRoot
+			paused = false;
+			stop.flushPending();
+			await new Promise((r) => setTimeout(r, 40));
+			expect(signals).toHaveLength(1);
+			expect(signals[0]?.confirmed).toBe(true);
+			expect(signals[0]?.reason).toBe("heading");
+		} finally {
+			stop();
+		}
+	});
+
+	test("domDistiller detects shadow host required/aria-required markers, light-DOM fieldset legends for shadow checkboxes, and nested Shadow DOM ARIA radios", () => {
+		const url = "https://careers.acme.example/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<spl-input id="req-attr-host" required label="First Name"></spl-input>
+					<spl-input id="aria-req-host" aria-required="true" label="Last Name"></spl-input>
+					<fieldset>
+						<legend>Work Authorization</legend>
+						<spl-checkbox id="shadow-cb-host"></spl-checkbox>
+					</fieldset>
+					<div id="nested-radiogroup" role="radiogroup" aria-label="Preferred Work Mode" aria-required="true">
+						<div id="radio-opt-host-1"></div>
+						<div id="radio-opt-host-2"></div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const reqHost = doc.getElementById("req-attr-host") as HTMLElement;
+		reqHost.attachShadow({ mode: "open" }).innerHTML = `<input id="inner-first" type="text" />`;
+
+		const ariaReqHost = doc.getElementById("aria-req-host") as HTMLElement;
+		ariaReqHost.attachShadow({ mode: "open" }).innerHTML = `<input id="inner-last" type="text" />`;
+
+		const cbHost = doc.getElementById("shadow-cb-host") as HTMLElement;
+		cbHost.attachShadow({
+			mode: "open",
+		}).innerHTML = `<label><input id="inner-cb" type="checkbox" /> Authorized in US</label>`;
+
+		const radioHost1 = doc.getElementById("radio-opt-host-1") as HTMLElement;
+		radioHost1.attachShadow({
+			mode: "open",
+		}).innerHTML = `<div role="radio" aria-checked="false">On-site</div>`;
+		const radioHost2 = doc.getElementById("radio-opt-host-2") as HTMLElement;
+		radioHost2.attachShadow({
+			mode: "open",
+		}).innerHTML = `<div role="radio" aria-checked="true">Remote</div>`;
+
+		const summary = distillDom(doc, url);
+
+		const firstField = summary.fields.find((f) => f.id === "inner-first");
+		const lastField = summary.fields.find((f) => f.id === "inner-last");
+		const cbField = summary.fields.find((f) => f.id === "inner-cb");
+		const radioField = summary.fields.find((f) => f.id === "nested-radiogroup");
+
+		expect(firstField?.required).toBe(true);
+		expect(lastField?.required).toBe(true);
+		expect(cbField?.label).toBe("Work Authorization: Authorized in US");
+		expect(radioField?.kind).toBe("radio");
+		expect(radioField?.options).toEqual(["On-site", "Remote"]);
+		expect(radioField?.currentValue).toBe("Remote");
+		expect(radioField?.required).toBe(true);
+		expect(readRadioGroupValue(doc.getElementById("nested-radiogroup") as Element, doc)).toBe(
+			"Remote",
+		);
+	});
+
+	test("fillCombobox discovers options inside nested and sibling ShadowRoots and resolves shadow-scoped label[for] IDs", async () => {
+		const url = "https://careers.acme.example/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<div id="combo-host"></div>
+				<div id="portal-sibling-host"></div>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const comboHost = doc.getElementById("combo-host") as HTMLElement;
+		const comboShadow = comboHost.attachShadow({ mode: "open" });
+		comboShadow.innerHTML = `
+			<label id="shadow-country-lbl" for="shadow-country-btn">Country</label>
+			<div id="inner-combo-host"></div>
+		`;
+
+		const innerComboHost = comboShadow.querySelector("#inner-combo-host") as HTMLElement;
+		const innerComboShadow = innerComboHost.attachShadow({ mode: "open" });
+		innerComboShadow.innerHTML = `
+			<button
+				id="shadow-country-btn"
+				type="button"
+				role="combobox"
+				aria-haspopup="listbox"
+				aria-expanded="false"
+			>Select country...</button>
+		`;
+
+		const portalHost = doc.getElementById("portal-sibling-host") as HTMLElement;
+		const portalShadow = portalHost.attachShadow({ mode: "open" });
+		portalShadow.innerHTML = `<div id="portal-mount"></div>`;
+
+		const comboBtn = innerComboShadow.querySelector("#shadow-country-btn") as HTMLButtonElement;
+		let selectedCountry = "";
+		comboBtn.addEventListener("click", () => {
+			comboBtn.setAttribute("aria-expanded", "true");
+			setTimeout(() => {
+				const mount = portalShadow.querySelector("#portal-mount") as HTMLElement;
+				mount.innerHTML = `<div id="sibling-lb" role="listbox" aria-labelledby="shadow-country-lbl"></div>`;
+				const lb = mount.querySelector("#sibling-lb") as HTMLElement;
+				const optHost1 = doc.createElement("div");
+				const optShadow1 = optHost1.attachShadow({ mode: "open" });
+				optShadow1.innerHTML = `<div role="option" data-value="CA">Canada</div>`;
+				const optHost2 = doc.createElement("div");
+				const optShadow2 = optHost2.attachShadow({ mode: "open" });
+				optShadow2.innerHTML = `<div role="option" data-value="US">United States</div>`;
+
+				for (const opt of [
+					optShadow1.querySelector('[role="option"]') as HTMLElement,
+					optShadow2.querySelector('[role="option"]') as HTMLElement,
+				]) {
+					opt.addEventListener("click", () => {
+						selectedCountry = opt.textContent?.trim() ?? "";
+						comboBtn.textContent = selectedCountry;
+						comboBtn.setAttribute("aria-expanded", "false");
+						mount.innerHTML = "";
+					});
+				}
+				lb.appendChild(optHost1);
+				lb.appendChild(optHost2);
+			}, 15);
+		});
+
+		const result = await fillCombobox(comboBtn, "United States", { timeoutMs: 400 });
+		expect(result.status).toBe("filled");
+		expect(result.matchedText).toBe("United States");
+		expect(selectedCountry).toBe("United States");
+	});
+
+	test("resolveHighlightTarget and clearFieldHighlightForElement cross shadow hosts for light-DOM wrappers", () => {
+		const url = "https://careers.acme.example/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<div id="combo-wrapper" class="select__control">
+					<div id="combo-shadow-host"></div>
+				</div>
+				<div id="file-wrapper" class="upload-field">
+					<div id="file-shadow-host"></div>
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const comboHost = doc.getElementById("combo-shadow-host") as HTMLElement;
+		const comboShadow = comboHost.attachShadow({ mode: "open" });
+		comboShadow.innerHTML = `<input id="shadow-cb-input" role="combobox" type="text" />`;
+		const comboInput = comboShadow.querySelector("#shadow-cb-input") as HTMLInputElement;
+
+		const fileHost = doc.getElementById("file-shadow-host") as HTMLElement;
+		const fileShadow = fileHost.attachShadow({ mode: "open" });
+		fileShadow.innerHTML = `<input id="shadow-file-input" type="file" style="display: none" />`;
+		const fileInput = fileShadow.querySelector("#shadow-file-input") as HTMLInputElement;
+
+		const comboWrapper = doc.getElementById("combo-wrapper") as HTMLElement;
+		const fileWrapper = doc.getElementById("file-wrapper") as HTMLElement;
+
+		expect(resolveHighlightTarget(comboInput)).toBe(comboWrapper);
+		expect(resolveHighlightTarget(fileInput)).toBe(fileWrapper);
+
+		// Highlight light-DOM wrapper and clear it when editing the shadow input
+		applyFieldHighlights(doc, {
+			filledSelectors: ["#combo-shadow-host >>> #shadow-cb-input"],
+			missingSelectors: ["#file-shadow-host >>> #shadow-file-input"],
+		});
+		expect(comboWrapper.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("filled");
+		expect(fileWrapper.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("missing");
+
+		clearFieldHighlightForElement(comboInput);
+		expect(comboWrapper.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+		expect(fileWrapper.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("missing");
+
+		clearFieldHighlightForElement(fileInput);
+		expect(fileWrapper.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
 	});
 });

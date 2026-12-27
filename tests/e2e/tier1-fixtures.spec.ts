@@ -801,6 +801,121 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 						expect(frameworkState.portalState).toEqual({ state: "Massachusetts" });
 					}
 
+					if (fixture.expectShadowDomLifecycle) {
+						// 1. Verify light-DOM wrapper highlight is applied for shadow combobox and cleared on shadow edit
+						const wrapperBefore = await page
+							.locator("#shadow-state-wrapper")
+							.getAttribute("data-pipoapply-highlight");
+						expect(wrapperBefore).toBe("filled");
+
+						const shadowStateInput = page.locator("#shadow-state-host >> #shadow-state-input");
+						await shadowStateInput.click();
+						await shadowStateInput.fill("California");
+
+						await expect
+							.poll(
+								() =>
+									page.locator("#shadow-state-wrapper").getAttribute("data-pipoapply-highlight"),
+								{ timeout: 3_000 },
+							)
+							.toBeNull();
+
+						// 2. Verify late attachShadow on an already-mounted host is discovered by mutationWatcher
+						await extPage.evaluate(() => {
+							const w = window as unknown as {
+								__lateScanFieldIds?: string[];
+								__lateScanListener?: (msg: {
+									type?: string;
+									summary?: { fields?: Array<{ id?: string }> };
+								}) => void;
+							};
+							w.__lateScanFieldIds = [];
+							w.__lateScanListener = (msg) => {
+								if (msg?.type === "SCAN_RESULT" && Array.isArray(msg.summary?.fields)) {
+									for (const f of msg.summary.fields) {
+										if (f.id) w.__lateScanFieldIds?.push(f.id);
+									}
+								}
+							};
+							chrome.runtime.onMessage.addListener(w.__lateScanListener);
+						});
+
+						await page.evaluate(() => {
+							(
+								window as unknown as {
+									__shadowDomFixture: { mountLateStep: () => void };
+								}
+							).__shadowDomFixture.mountLateStep();
+						});
+
+						await expect
+							.poll(
+								async () =>
+									extPage.evaluate(() => {
+										const w = window as unknown as { __lateScanFieldIds?: string[] };
+										return w.__lateScanFieldIds?.includes("late-shadow-city") ?? false;
+									}),
+								{ timeout: 4_000 },
+							)
+							.toBe(true);
+
+						await extPage.evaluate(() => {
+							const w = window as unknown as {
+								__lateScanListener?: (msg: unknown) => void;
+							};
+							if (w.__lateScanListener) {
+								chrome.runtime.onMessage.removeListener(w.__lateScanListener);
+							}
+						});
+
+						// 3. Verify confirmationWatcher suppresses light-DOM body confirmation text while
+						// active shadow controls exist, then upgrades history to "submitted" when a
+						// confirmation heading renders inside open Shadow DOM without a URL change.
+						const pageUrl = page.url();
+						const loggedEntryId = await extPage.evaluate(async (targetUrl) => {
+							const resp = (await chrome.runtime.sendMessage({
+								type: "LOG_APPLICATION",
+								url: targetUrl,
+								company: "Acme",
+								role: "Staff Web Components Engineer",
+								atsPlatform: "custom",
+								status: "filled",
+							})) as { ok?: boolean; entry?: { id?: string } };
+							return resp?.entry?.id ?? null;
+						}, pageUrl);
+						expect(loggedEntryId).not.toBeNull();
+
+						await page.waitForTimeout(350);
+						const statusBeforeConfirm = await extPage.evaluate(async (entryId) => {
+							const res = (await chrome.storage.local.get("history")) as {
+								history?: { entries?: Array<{ id?: string; status?: string }> };
+							};
+							return res.history?.entries?.find((e) => e.id === entryId)?.status ?? null;
+						}, loggedEntryId);
+						expect(statusBeforeConfirm).toBe("filled");
+
+						await page.evaluate(() => {
+							(
+								window as unknown as {
+									__shadowDomFixture: { showConfirmation: () => void };
+								}
+							).__shadowDomFixture.showConfirmation();
+						});
+
+						await expect
+							.poll(
+								async () =>
+									extPage.evaluate(async (entryId) => {
+										const res = (await chrome.storage.local.get("history")) as {
+											history?: { entries?: Array<{ id?: string; status?: string }> };
+										};
+										return res.history?.entries?.find((e) => e.id === entryId)?.status ?? null;
+									}, loggedEntryId),
+								{ timeout: 4_000 },
+							)
+							.toBe("submitted");
+					}
+
 					await captureE2eEvidence(page, fixture.suite, {
 						suite: fixture.suite,
 						fieldsDetected: result.fieldsDetected,

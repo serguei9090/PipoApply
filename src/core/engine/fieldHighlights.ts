@@ -1,5 +1,6 @@
 import {
 	YESNO_GROUP_SELECTOR,
+	closestAcrossShadows,
 	collectOpenShadowRoots,
 	queryDeepSelector,
 	queryDeepSelectorAll,
@@ -80,7 +81,8 @@ export function resolveHighlightTarget(el: Element): HTMLElement | null {
 			htmlEl.className.includes("sr-only") ||
 			htmlEl.className.includes("visually-hidden");
 		if (isHidden) {
-			const wrapper = htmlEl.closest<HTMLElement>(
+			const wrapper = closestAcrossShadows<HTMLElement>(
+				htmlEl,
 				'.field, [class*="file"], [class*="upload"], [class*="attachment"], label',
 			);
 			if (wrapper) return wrapper;
@@ -88,13 +90,14 @@ export function resolveHighlightTarget(el: Element): HTMLElement | null {
 	}
 
 	if (htmlEl.getAttribute("role") === "combobox") {
-		const wrapper = htmlEl.closest<HTMLElement>(
+		const wrapper = closestAcrossShadows<HTMLElement>(
+			htmlEl,
 			'.select__control, [class*="select__control"], .select-shell, .select__container, .ant-select-selector',
 		);
 		if (wrapper) return wrapper;
 	}
 
-	const yesnoGroup = htmlEl.closest<HTMLElement>(YESNO_GROUP_SELECTOR);
+	const yesnoGroup = closestAcrossShadows<HTMLElement>(htmlEl, YESNO_GROUP_SELECTOR);
 	if (yesnoGroup) {
 		return yesnoGroup;
 	}
@@ -183,9 +186,9 @@ export function applyFieldHighlights(doc: Document, options: ApplyFieldHighlight
 export function clearFieldHighlightForElement(el: EventTarget | null): void {
 	if (!el || typeof el !== "object" || !("nodeType" in el)) return;
 	const node = el as Element;
-	if (typeof node.closest !== "function") return;
+	if (node.nodeType !== 1) return;
 
-	const highlighted = node.closest(`[${FIELD_HIGHLIGHT_ATTR}]`);
+	const highlighted = closestAcrossShadows(node, `[${FIELD_HIGHLIGHT_ATTR}]`);
 	if (highlighted) {
 		highlighted.removeAttribute(FIELD_HIGHLIGHT_ATTR);
 	}

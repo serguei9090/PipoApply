@@ -28,6 +28,7 @@ import {
 	MAX_SHADOW_DOM_DEPTH,
 	YESNO_GROUP_SELECTOR,
 	buildDeepSelector,
+	closestAcrossShadows,
 	createDeepDomScanContext,
 	findElementByIdInRoot,
 	findLabelForInRoot,
@@ -36,6 +37,7 @@ import {
 	getWindow,
 	hasDocumentAttachmentChip,
 	isElementVisible,
+	queryDeepSelectorAll,
 	queryNamedRadiosForElement,
 	querySelectorAllInRoots,
 	querySelectorInRoots,
@@ -618,12 +620,42 @@ function elementHasRequiredMarker(labelEl: Element, checkComputedAfter: boolean)
 	return false;
 }
 
+function hasRequiredShadowHost(el: Element): boolean {
+	let current: Node | null = el;
+	let depth = 0;
+
+	while (current && depth < MAX_SHADOW_DOM_DEPTH) {
+		const rootNode: Node | null =
+			typeof current.getRootNode === "function" ? current.getRootNode() : null;
+		if (!rootNode || rootNode.nodeType !== 11 || !("host" in rootNode)) {
+			break;
+		}
+		const host: Element | undefined = (rootNode as ShadowRoot).host;
+		if (!host) break;
+		const hostRequiredAttr = host.getAttribute("required");
+		if (
+			(hostRequiredAttr !== null && hostRequiredAttr.toLowerCase() !== "false") ||
+			host.getAttribute("aria-required")?.toLowerCase() === "true"
+		) {
+			return true;
+		}
+		current = host;
+		depth += 1;
+	}
+
+	return false;
+}
+
 function hasRequiredLabelIndicator(
 	el: Element,
 	doc: Document,
 	index?: DomScanIndex,
 	kind?: FieldKind,
 ): boolean {
+	if (hasRequiredShadowHost(el)) {
+		return true;
+	}
+
 	const candidates = new Set<Element>();
 	const inShadow = isInsideShadowRoot(el);
 
@@ -634,7 +666,7 @@ function hasRequiredLabelIndicator(
 		if (labelFor) candidates.add(labelFor);
 	}
 
-	const wrappingLabel = el.closest("label");
+	const wrappingLabel = closestAcrossShadows(el, "label");
 	if (wrappingLabel) candidates.add(wrappingLabel);
 
 	const labelledBy = el.getAttribute("aria-labelledby");
@@ -645,12 +677,13 @@ function hasRequiredLabelIndicator(
 		}
 	}
 
-	const isIsolatedCheckbox = kind === "checkbox" && !el.closest(YESNO_GROUP_SELECTOR);
+	const isIsolatedCheckbox = kind === "checkbox" && !closestAcrossShadows(el, YESNO_GROUP_SELECTOR);
 	if (!isIsolatedCheckbox) {
-		const fieldsetLegend = el.closest("fieldset")?.querySelector("legend");
+		const fieldsetLegend = closestAcrossShadows(el, "fieldset")?.querySelector("legend");
 		if (fieldsetLegend) candidates.add(fieldsetLegend);
 
-		const wrapper = el.closest(
+		const wrapper = closestAcrossShadows(
+			el,
 			".field, .application-field, .application-question, .ashby-application-form-field-entry, .ant-form-item, fieldset, [class*='field']",
 		);
 		if (wrapper) {
@@ -676,7 +709,7 @@ function hasRequiredLabelIndicator(
 }
 
 function resolveCheckboxLabelWithLegend(el: Element, ownLabel: string): string {
-	const fieldset = el.closest("fieldset");
+	const fieldset = closestAcrossShadows(el, "fieldset");
 	if (!fieldset) return ownLabel;
 
 	const legendEl =
@@ -1348,9 +1381,9 @@ function readRadioGroupValueInternal(
 ): string {
 	if (
 		el.getAttribute("role")?.toLowerCase() === "radiogroup" &&
-		!el.querySelector('input[type="radio"]')
+		queryDeepSelectorAll(el, 'input[type="radio"]').length === 0
 	) {
-		const ariaRadios = Array.from(el.querySelectorAll('[role="radio"]'));
+		const ariaRadios = queryDeepSelectorAll(el, '[role="radio"]');
 		const checked = ariaRadios.find((r) => r.getAttribute("aria-checked") === "true");
 		return checked ? extractAriaRadioLabel(checked) : "";
 	}
@@ -1628,11 +1661,11 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			const isAriaRadioGroup = el.getAttribute("role")?.toLowerCase() === "radiogroup";
 			if (isAriaRadioGroup) {
 				// If the radiogroup wraps native radio inputs, let those inputs emit a single deduplicated field
-				if (el.querySelector('input[type="radio"]')) {
+				if (queryDeepSelectorAll(el, 'input[type="radio"]').length > 0) {
 					continue;
 				}
 
-				const ariaRadios = Array.from(el.querySelectorAll('[role="radio"]'));
+				const ariaRadios = queryDeepSelectorAll(el, '[role="radio"]');
 				const options = ariaRadios.map((r) => extractAriaRadioLabel(r)).filter(Boolean);
 				const currentValue = readRadioGroupValueInternal(el, doc, index);
 				const groupName = el.getAttribute("name") ?? "";
@@ -1640,7 +1673,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				const required =
 					el.getAttribute("aria-required") === "true" ||
 					ariaRadios.some((r) => r.getAttribute("aria-required") === "true") ||
-					groupLabel.includes("*");
+					hasRequiredShadowHost(el) ||
+					groupLabel.includes("*") ||
+					hasRequiredLabelIndicator(el, doc, index);
 
 				pushField({
 					el,

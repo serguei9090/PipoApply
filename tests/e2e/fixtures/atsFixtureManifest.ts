@@ -87,6 +87,7 @@ export interface AtsFixtureManifestEntry {
 	expectedOutcomeStatuses?: readonly FixtureOutcomeAssertion[];
 	expectDropzoneEvents?: boolean;
 	expectFrameworkSync?: boolean;
+	expectShadowDomLifecycle?: boolean;
 }
 
 export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
@@ -618,6 +619,65 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 				expected: "United States of America",
 			},
 			{ kind: "text", selector: "#portal-state-btn", expected: "Massachusetts" },
+		],
+	},
+	{
+		suite: "tier1-shadow-dom-fixture",
+		fileName: "shadow-dom.html",
+		expectedPlatform: "custom",
+		expectedGateStatus: "ready",
+		minFieldsDetected: 5,
+		minFilledCount: 5,
+		minFillRate: 80,
+		expectedMissingRequired: 0,
+		expectShadowDomLifecycle: true,
+		expectedDetectedFields: [
+			{
+				selector: "#shadow-app >>> #first-name-host >>> #shadow-first-name",
+				kind: "text",
+				required: true,
+			},
+			{
+				selector: "#shadow-app >>> #email-host >>> #shadow-email",
+				kind: "email",
+				required: true,
+			},
+			{
+				selector: "#shadow-auth-host >>> #shadow-auth-cb",
+				kind: "checkbox",
+				labelContains: ["Work Authorization"],
+			},
+			{
+				selector: "#shadow-app >>> #shadow-work-mode",
+				kind: "radio",
+				required: true,
+			},
+		],
+		assertions: [
+			{
+				kind: "value",
+				selector: "#shadow-app >> #first-name-host >> #shadow-first-name",
+				expected: (c) => c.firstName,
+			},
+			{
+				kind: "value",
+				selector: "#shadow-app >> #email-host >> #shadow-email",
+				expected: (c) => c.email,
+			},
+			{
+				kind: "checked",
+				selector: "#shadow-auth-host >> #shadow-auth-cb",
+			},
+			{
+				kind: "text",
+				selector: "#shadow-country-host >> #country-inner-host >> #shadow-country-btn",
+				expected: "United States",
+			},
+			{
+				kind: "value",
+				selector: "#shadow-state-host >> #shadow-state-input",
+				expected: "Massachusetts",
+			},
 		],
 	},
 ];
