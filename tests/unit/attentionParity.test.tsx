@@ -22,6 +22,7 @@ import {
 	type DetectedField,
 	DetectedFieldSchema,
 	type DictionaryEntry,
+	FrameScanSummarySchema,
 } from "../../src/core/schema";
 import {
 	FieldAssistantCard,
@@ -1200,5 +1201,192 @@ describe("tab-scoped toolbar badge updates", () => {
 		} finally {
 			(globalThis as { chrome?: unknown }).chrome = prevChrome;
 		}
+	});
+
+	test("keeps toolbar badge and Side Panel FieldAssistantCard at zero attention for category-skipped required fields across FILL_COMPLETE and SCAN_RESULT", async () => {
+		const { win, cleanup } = setupDomGlobals();
+		const badgeTextCalls: Array<{ tabId?: number; text: string }> = [];
+		const sessionStore: Record<string, unknown> = {};
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		(globalThis as { chrome?: unknown }).chrome = {
+			action: {
+				setBadgeText: async (details: { tabId?: number; text: string }) => {
+					badgeTextCalls.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			storage: {
+				session: {
+					get: async (keys?: string | string[] | null) => {
+						if (typeof keys === "string") {
+							return keys in sessionStore ? { [keys]: sessionStore[keys] } : {};
+						}
+						return { ...sessionStore };
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(sessionStore, items);
+					},
+					remove: async (keys: string | string[]) => {
+						for (const key of Array.isArray(keys) ? keys : [keys]) {
+							Reflect.deleteProperty(sessionStore, key);
+						}
+					},
+				},
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+				},
+			},
+			runtime: {
+				getURL: (p: string) => `chrome-extension://test/${p}`,
+				sendMessage: async () => undefined,
+			},
+			sidePanel: { setPanelBehavior: async () => {} },
+			tabs: {
+				sendMessage: async () => undefined,
+			},
+			alarms: {},
+		};
+		activeCleanup = async () => {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			await cleanup();
+		};
+
+		const fields: DetectedField[] = [
+			DetectedFieldSchema.parse({
+				fieldId: "f-name",
+				label: "Full Name",
+				kind: "text",
+				required: true,
+				filled: true,
+				currentValue: "Ada Lovelace",
+				fillSource: "profile",
+				selector: "#name",
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "f-resume",
+				label: "Resume",
+				kind: "file",
+				required: true,
+				filled: false,
+				selector: "#resume",
+				skippedByCategory: true,
+			}),
+			DetectedFieldSchema.parse({
+				fieldId: "f-gender",
+				label: "Gender",
+				kind: "select",
+				required: true,
+				filled: false,
+				isEeo: true,
+				selector: "#gender",
+				skippedByCategory: true,
+			}),
+		];
+
+		const summary = FrameScanSummarySchema.parse({
+			frameId: 0,
+			url: "https://boards.greenhouse.io/acme/jobs/777",
+			atsPlatform: "greenhouse",
+			company: "Acme",
+			role: "Engineer",
+			fieldCount: fields.length,
+			requiredCount: 3,
+			hasFileInput: true,
+			fields,
+		});
+
+		// 1. Side Panel FieldAssistantCard shows complete state with zero attention
+		const { createRoot } = await import("react-dom/client");
+		const container = win.document.createElement("div");
+		win.document.body.appendChild(container);
+		const root = createRoot(container as unknown as HTMLElement);
+		await act(async () => {
+			root.render(
+				<FieldAssistantCard
+					fields={summary.fields}
+					company="Acme"
+					aiConfigured={false}
+					onFocusField={() => {}}
+					onConfirmField={() => {}}
+					onAskPipo={async () => ({ ok: false })}
+					onSaveField={async () => ({ ok: true })}
+					onOpenAiSettings={() => {}}
+				/>,
+			);
+		});
+		const header = container.querySelector('[data-testid="field-assistant-header"]');
+		expect(header?.getAttribute("data-state")).not.toBe("attention");
+		expect(container.textContent).not.toContain("Needs Attention");
+		expect(container.textContent).not.toContain("Resume");
+		expect(getAttentionSummary(summary.fields).attentionCount).toBe(0);
+		await act(async () => {
+			root.unmount();
+		});
+
+		// 2. Background FILL_COMPLETE and subsequent SCAN_RESULT keep badge at 0 (no badge text inflated)
+		const { handleBackgroundMessage, updateTabAttentionBadge } = await import(
+			"../../src/entrypoints/background"
+		);
+		const sendBgMessage = (message: unknown, sender: chrome.runtime.MessageSender) =>
+			new Promise<unknown>((resolve) => {
+				handleBackgroundMessage(message, sender, (response) => resolve(response));
+			});
+
+		await updateTabAttentionBadge(88, 2);
+		expect(badgeTextCalls[badgeTextCalls.length - 1]).toEqual({ tabId: 88, text: "2" });
+
+		await sendBgMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 88,
+				frameId: 0,
+				filledCount: 1,
+				totalCount: 3,
+				missingFields: [],
+				outcomes: [
+					{
+						fieldId: "f-name",
+						selector: "#name",
+						label: "Full Name",
+						status: "filled",
+						source: "profile",
+					},
+					{
+						fieldId: "f-resume",
+						selector: "#resume",
+						label: "Resume",
+						status: "skipped",
+						source: "none",
+					},
+					{
+						fieldId: "f-gender",
+						selector: "#gender",
+						label: "Gender",
+						status: "skipped",
+						source: "none",
+					},
+				],
+				summary,
+				completionStatus: "complete",
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+			},
+			{ tab: { id: 88 } as chrome.tabs.Tab, frameId: 0 },
+		);
+		expect(badgeTextCalls[badgeTextCalls.length - 1]).toEqual({ tabId: 88, text: "" });
+
+		await sendBgMessage(
+			{
+				type: "SCAN_RESULT",
+				tabId: 88,
+				summary,
+			},
+			{ tab: { id: 88 } as chrome.tabs.Tab, frameId: 0 },
+		);
+		expect(badgeTextCalls[badgeTextCalls.length - 1]).toEqual({ tabId: 88, text: "" });
 	});
 });

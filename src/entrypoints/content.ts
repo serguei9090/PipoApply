@@ -612,7 +612,7 @@ export function initContentScript(): void {
 			fieldMetadataByKey.delete(fieldId);
 		}
 		for (const [metaKey, meta] of fieldMetadataByKey.entries()) {
-			if (meta.needsManual) {
+			if (meta.needsManual || meta.skippedByCategory) {
 				fieldMetadataByKey.delete(metaKey);
 			}
 		}
@@ -930,6 +930,7 @@ export function initContentScript(): void {
 						reviewStatus: "confirmed",
 						needsManual: false,
 						attentionReason: undefined,
+						skippedByCategory: undefined,
 					});
 					if (key !== editedField.fieldId) {
 						fieldMetadataByKey.delete(editedField.fieldId);
@@ -1336,6 +1337,12 @@ export function initContentScript(): void {
 				});
 			}
 
+			for (const [metaKey, meta] of fieldMetadataByKey.entries()) {
+				if (meta.skippedByCategory) {
+					fieldMetadataByKey.delete(metaKey);
+				}
+			}
+
 			const fieldKeyById = new Map<string, string>();
 			for (const field of preScan.fields) {
 				fieldKeyById.set(field.fieldId, getFieldMetadataKey(field));
@@ -1495,10 +1502,20 @@ export function initContentScript(): void {
 					if (outcome.fieldId && outcome.fieldId !== key) {
 						fieldMetadataByKey.delete(outcome.fieldId);
 					}
-				} else if (
-					outcome.status === "unmatched" ||
-					(outcome.status === "skipped" && outcome.source === "none")
-				) {
+				} else if (outcome.status === "skipped" && outcome.source === "none") {
+					fieldMetadataByKey.set(key, {
+						fillSource: "none",
+						matchTier: null,
+						matchConfidence: null,
+						needsReview: false,
+						reviewStatus: "none",
+						needsManual: false,
+						skippedByCategory: true,
+					});
+					if (outcome.fieldId && outcome.fieldId !== key) {
+						fieldMetadataByKey.delete(outcome.fieldId);
+					}
+				} else if (outcome.status === "unmatched") {
 					fieldMetadataByKey.delete(key);
 					if (outcome.fieldId && outcome.fieldId !== key) {
 						fieldMetadataByKey.delete(outcome.fieldId);
@@ -1581,19 +1598,6 @@ export function initContentScript(): void {
 				postSignature,
 			});
 
-			const skippedByCategoryKeys = new Set<string>();
-			for (const outcome of result.outcomes) {
-				if (outcome.status === "skipped" && outcome.source === "none") {
-					skippedByCategoryKeys.add(outcome.fieldId);
-					if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
-				}
-			}
-			const missingFieldsForComplete = requiredMissingFields.filter(
-				(field) =>
-					!skippedByCategoryKeys.has(field.fieldId) &&
-					(!field.selector || !skippedByCategoryKeys.has(field.selector)),
-			);
-
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
@@ -1601,7 +1605,7 @@ export function initContentScript(): void {
 				frameId,
 				filledCount: result.filledCount,
 				totalCount: result.totalCount,
-				missingFields: missingFieldsForComplete,
+				missingFields: requiredMissingFields,
 				outcomes: result.outcomes,
 				matchedDictionaryEntryIds: result.matchedDictionaryEntryIds,
 				summary: postScan,
@@ -1806,6 +1810,7 @@ export function initContentScript(): void {
 										valueApplied: single.value,
 										needsManual: false,
 										attentionReason: undefined,
+										skippedByCategory: undefined,
 									});
 									if (single.fieldId && single.fieldId !== key) {
 										fieldMetadataByKey.delete(single.fieldId);

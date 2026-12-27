@@ -25,11 +25,13 @@ import {
 } from "../../src/core/messaging/scanHelpers";
 import {
 	CandidateProfileSchema,
+	type DetectedField,
 	DetectedFieldSchema,
 	DictionaryEntrySchema,
 	DictionaryStoreSchema,
 	ExtensionSettingsSchema,
 	FieldFillOutcomeSchema,
+	type FrameScanSummary,
 } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
 
@@ -2020,5 +2022,316 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 		const remountedEmail = finalScan.summary.fields.find((f) => f.id === "email");
 		expect(remountedEmail?.needsManual).toBeUndefined();
 		expect(getAttentionSummary(finalScan.summary.fields).attentionCount).toBe(0);
+	});
+});
+
+describe("category-skipped field flag (skippedByCategory)", () => {
+	test("isMissingRequiredField excludes skippedByCategory fields while preserving needsManual and needsReview exclusivity", () => {
+		const skippedRequired = DetectedFieldSchema.parse({
+			fieldId: "f-resume",
+			label: "Resume",
+			kind: "file",
+			required: true,
+			filled: false,
+			skippedByCategory: true,
+		});
+		const unskippedRequired = DetectedFieldSchema.parse({
+			fieldId: "f-email",
+			label: "Email",
+			kind: "email",
+			required: true,
+			filled: false,
+		});
+		const enabledManualFailure = DetectedFieldSchema.parse({
+			fieldId: "f-loc",
+			label: "Location",
+			kind: "combobox",
+			required: true,
+			filled: false,
+			needsManual: true,
+			attentionReason: "needs_manual",
+		});
+		const enabledUncertain = DetectedFieldSchema.parse({
+			fieldId: "f-why",
+			label: "Why us",
+			kind: "textarea",
+			required: true,
+			filled: true,
+			fillSource: "dictionary",
+			matchTier: "keyword",
+			needsReview: true,
+			reviewStatus: "pending",
+		});
+
+		expect(isMissingRequiredField(skippedRequired)).toBe(false);
+		expect(isMissingRequiredField(unskippedRequired)).toBe(true);
+
+		const summary = getAttentionSummary([
+			skippedRequired,
+			unskippedRequired,
+			enabledManualFailure,
+			enabledUncertain,
+		]);
+		expect(summary.missingRequiredFields.map((f) => f.fieldId)).toEqual(["f-email"]);
+		expect(summary.manualFailureFields.map((f) => f.fieldId)).toEqual(["f-loc"]);
+		expect(summary.uncertainFields.map((f) => f.fieldId)).toEqual(["f-why"]);
+		expect(summary.attentionCount).toBe(3);
+	});
+
+	test("applyFieldMetadata preserves skippedByCategory on unfilled fields and clears it when filled or needsManual", () => {
+		const metadataByKey = new Map<string, FieldReviewMetadata>([
+			[
+				"#resume",
+				{
+					fillSource: "none",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: false,
+					reviewStatus: "none",
+					skippedByCategory: true,
+				},
+			],
+			[
+				"#gender",
+				{
+					fillSource: "none",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: false,
+					reviewStatus: "none",
+					skippedByCategory: true,
+				},
+			],
+			[
+				"#work_auth",
+				{
+					fillSource: "none",
+					matchTier: null,
+					matchConfidence: null,
+					needsReview: false,
+					reviewStatus: "none",
+					needsManual: true,
+					attentionReason: "needs_manual",
+					skippedByCategory: true,
+				},
+			],
+		]);
+
+		const unfilledSkipped = DetectedFieldSchema.parse({
+			fieldId: "f-resume",
+			selector: "#resume",
+			kind: "file",
+			required: true,
+			filled: false,
+		});
+		const nowFilledSkipped = DetectedFieldSchema.parse({
+			fieldId: "f-gender",
+			selector: "#gender",
+			kind: "select",
+			required: true,
+			filled: true,
+			currentValue: "Female",
+			skippedByCategory: true,
+		});
+		const manualOverride = DetectedFieldSchema.parse({
+			fieldId: "f-auth",
+			selector: "#work_auth",
+			kind: "select",
+			required: true,
+			filled: false,
+			skippedByCategory: true,
+		});
+
+		const enriched = applyFieldMetadata(
+			[unfilledSkipped, nowFilledSkipped, manualOverride],
+			metadataByKey,
+		);
+		const [resumeField, genderField, authField] = enriched;
+
+		expect(resumeField?.skippedByCategory).toBe(true);
+		expect(isMissingRequiredField(resumeField as DetectedField)).toBe(false);
+
+		expect(genderField?.skippedByCategory).toBeUndefined();
+		expect(authField?.skippedByCategory).toBeUndefined();
+		expect(authField?.needsManual).toBe(true);
+
+		const attention = getAttentionSummary(enriched);
+		expect(attention.missingRequiredFields).toHaveLength(0);
+		expect(attention.manualFailureFields.map((f) => f.fieldId)).toEqual(["f-auth"]);
+		expect(attention.attentionCount).toBe(1);
+	});
+
+	test("fillForm with documents and workAuthEeo disabled stamps skippedByCategory on postScan.fields and yields zero attention", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+				<label for="resume">Resume *</label>
+				<input id="resume" name="resume" type="file" required />
+				<label for="gender">Gender *</label>
+				<select id="gender" name="gender" required>
+					<option value="">Select...</option>
+					<option value="Female">Female</option>
+					<option value="Male">Male</option>
+				</select>
+			</form>
+		`);
+		activeCleanup = env.cleanup;
+
+		const result = await fillForm(env.doc, "https://boards.greenhouse.io/acme/jobs/101", {
+			profile: BASE_PROFILE,
+			dictionary: [],
+			enabledCategories: {
+				contactPersonal: true,
+				experienceEducation: true,
+				documents: false,
+				workAuthEeo: false,
+				customQa: true,
+			},
+		});
+
+		expect(result.completionStatus).toBe("complete");
+		expect(result.missingFields).toHaveLength(0);
+		expect(result.postScan).toBeDefined();
+
+		const postFields = result.postScan?.fields ?? [];
+		expect(postFields.find((f) => f.id === "resume")?.skippedByCategory).toBe(true);
+		expect(postFields.find((f) => f.id === "gender")?.skippedByCategory).toBe(true);
+		expect(postFields.find((f) => f.id === "first_name")?.skippedByCategory).toBeUndefined();
+		expect(postFields.find((f) => f.id === "email")?.skippedByCategory).toBeUndefined();
+
+		const attention = getAttentionSummary(postFields);
+		expect(attention.missingRequiredFields).toHaveLength(0);
+		expect(attention.attentionCount).toBe(0);
+	});
+
+	test("content script preserves skippedByCategory across rescans, excludes manual skips, and clears on undo, manual edit, and re-enabled fill", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" value="prefilled@example.com" required />
+				<label for="resume">Resume *</label>
+				<input id="resume" name="resume" type="file" required />
+				<label for="gender">Gender *</label>
+				<select id="gender" name="gender" required>
+					<option value="">Select...</option>
+					<option value="Female">Female</option>
+					<option value="Male">Male</option>
+				</select>
+			</form>
+		`);
+		const profileWithoutEeo = CandidateProfileSchema.parse({
+			...BASE_PROFILE,
+			eeo: {
+				gender: "",
+				raceEthnicity: "",
+				veteranStatus: "",
+				disabilityStatus: "",
+			},
+		});
+		const restoreStore = patchLocalStore({
+			profile: profileWithoutEeo,
+			autoLogOnFill: false,
+		});
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// 1. Fill with documents and workAuthEeo disabled
+		const run1 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 40,
+			frameId: 0,
+			overwriteExisting: false,
+			enabledCategories: {
+				contactPersonal: true,
+				experienceEducation: true,
+				documents: false,
+				workAuthEeo: false,
+				customQa: true,
+			},
+		});
+
+		expect(run1.completionStatus).toBe("complete");
+		expect(run1.missingFields).toHaveLength(0);
+		expect(run1.outcomes?.find((o) => o.selector === "#email")?.status).toBe("skipped");
+		expect(run1.outcomes?.find((o) => o.selector === "#email")?.source).toBe("manual");
+		expect(run1.summary?.fields.find((f) => f.id === "email")?.skippedByCategory).toBeUndefined();
+		expect(run1.summary?.fields.find((f) => f.id === "resume")?.skippedByCategory).toBe(true);
+		expect(run1.summary?.fields.find((f) => f.id === "gender")?.skippedByCategory).toBe(true);
+		expect(getAttentionSummary(run1.summary?.fields ?? []).attentionCount).toBe(0);
+
+		// 2. Subsequent DOM rescan (SCAN_FRAME) preserves skippedByCategory and zero attention
+		const rescan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 40,
+			frameId: 0,
+		});
+		expect(rescan.summary.fields.find((f) => f.id === "resume")?.skippedByCategory).toBe(true);
+		expect(rescan.summary.fields.find((f) => f.id === "gender")?.skippedByCategory).toBe(true);
+		expect(getAttentionSummary(rescan.summary.fields).attentionCount).toBe(0);
+
+		// 3. Undo clears skippedByCategory and restores missing required detection
+		const undoRes = await dispatchMessage<{ ok: boolean; summary?: FrameScanSummary }>({
+			type: "UNDO_LAST_FILL",
+			tabId: 40,
+			frameId: 0,
+		});
+		expect(undoRes.ok).toBe(true);
+		const afterUndoFields = undoRes.summary?.fields ?? [];
+		expect(afterUndoFields.find((f) => f.id === "resume")?.skippedByCategory).toBeUndefined();
+		expect(afterUndoFields.find((f) => f.id === "gender")?.skippedByCategory).toBeUndefined();
+		expect(
+			getAttentionSummary(afterUndoFields)
+				.missingRequiredFields.map((f) => f.id)
+				.sort(),
+		).toEqual(["first_name", "gender", "resume"]);
+
+		// 4. Re-run with disabled categories, then re-run with categories re-enabled
+		const run2Disabled = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 40,
+			frameId: 0,
+			overwriteExisting: false,
+			enabledCategories: {
+				contactPersonal: true,
+				experienceEducation: true,
+				documents: false,
+				workAuthEeo: false,
+				customQa: true,
+			},
+		});
+		expect(getAttentionSummary(run2Disabled.summary?.fields ?? []).attentionCount).toBe(0);
+
+		const run3Reenabled = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 40,
+			frameId: 0,
+			overwriteExisting: false,
+			enabledCategories: {
+				contactPersonal: true,
+				experienceEducation: true,
+				documents: true,
+				workAuthEeo: true,
+				customQa: true,
+			},
+		});
+		const run3Fields = run3Reenabled.summary?.fields ?? [];
+		expect(run3Fields.find((f) => f.id === "resume")?.skippedByCategory).toBeUndefined();
+		expect(run3Fields.find((f) => f.id === "gender")?.skippedByCategory).toBeUndefined();
+		expect(
+			getAttentionSummary(run3Fields)
+				.missingRequiredFields.map((f) => f.id)
+				.sort(),
+		).toEqual(["gender", "resume"]);
 	});
 });

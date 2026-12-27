@@ -474,21 +474,7 @@ export function SidePanelApp() {
 				});
 				if (merged) {
 					updateScan(merged);
-					const skippedByCategoryKeys = new Set<string>();
-					for (const outcome of message.outcomes ?? []) {
-						if (outcome.status === "skipped" && outcome.source === "none") {
-							skippedByCategoryKeys.add(outcome.fieldId);
-							if (outcome.selector) skippedByCategoryKeys.add(outcome.selector);
-						}
-					}
-					setMissingFields(
-						merged.fields.filter(
-							(field) =>
-								isMissingRequiredField(field) &&
-								!skippedByCategoryKeys.has(field.fieldId) &&
-								(!field.selector || !skippedByCategoryKeys.has(field.selector)),
-						),
-					);
+					setMissingFields(merged.fields.filter(isMissingRequiredField));
 				}
 			} else {
 				setMissingFields(

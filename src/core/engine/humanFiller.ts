@@ -2698,11 +2698,23 @@ export async function fillForm(
 		}
 	}
 
+	const annotatedPostScan: FrameScanSummary =
+		skippedByCategoryPostFieldIds.size > 0
+			? {
+					...postScan,
+					fields: postScan.fields.map((field) =>
+						skippedByCategoryPostFieldIds.has(field.fieldId)
+							? { ...field, skippedByCategory: true }
+							: field,
+					),
+				}
+			: postScan;
+
 	const auditedFilledCount = outcomes.filter((o) => o.status === "filled").length;
-	const auditedMissingFields = postScan.fields.filter(
+	const auditedMissingFields = annotatedPostScan.fields.filter(
 		(f) =>
 			f.required &&
-			!skippedByCategoryPostFieldIds.has(f.fieldId) &&
+			!f.skippedByCategory &&
 			(!f.filled || downgradedRequiredFieldIds.has(f.fieldId)),
 	);
 	const auditedFilledSelectors = outcomes
@@ -2717,10 +2729,10 @@ export async function fillForm(
 	return finalizeResult(false, {
 		filledCount: auditedFilledCount,
 		missingFields: auditedMissingFields,
-		hasCaptcha: postScan.hasCaptcha,
+		hasCaptcha: annotatedPostScan.hasCaptcha,
 		filledSelectors: auditedFilledSelectors,
 		reviewSelectors: auditedReviewSelectors,
 		manualFailureSelectors: auditedManualFailureSelectors,
-		postScan,
+		postScan: annotatedPostScan,
 	});
 }
