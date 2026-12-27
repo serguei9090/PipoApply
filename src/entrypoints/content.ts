@@ -243,6 +243,7 @@ export function initContentScript(): void {
 		document === boundDocument;
 
 	let activeAbortController: AbortController | null = null;
+	let activeFillGeneration = 0;
 	let lastScannedFields: DetectedField[] = [];
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
 	let isFilling = false;
@@ -1221,11 +1222,36 @@ export function initContentScript(): void {
 		}
 		const controller = new AbortController();
 		activeAbortController = controller;
+		const runGeneration = ++activeFillGeneration;
+		const isCurrentRun = (): boolean =>
+			activeFillGeneration === runGeneration && activeAbortController === controller;
 		isFilling = true;
 		const fillRunId =
 			typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 				? crypto.randomUUID()
 				: `fill-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+		const buildSupersededCompleteMessage = (
+			frameId = message.frameId ?? currentFrameId,
+			overrides?: Partial<FillCompleteMessage>,
+		): FillCompleteMessage => ({
+			type: "FILL_COMPLETE",
+			tabId: message.tabId,
+			fillRunId,
+			frameId,
+			filledCount: 0,
+			totalCount: 0,
+			missingFields: [],
+			outcomes: [],
+			truncatedFields: [],
+			completionStatus: "empty",
+			cancelled: true,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
+			canUndo: false,
+			undoableFieldCount: 0,
+			...overrides,
+		});
 		const preSignature = document.body ? computeFormStepSignature(document.body).signature : "";
 		overlayDismissed = false;
 		lastFillSnapshots = [];
@@ -1240,6 +1266,9 @@ export function initContentScript(): void {
 				localStore.getDictionary(),
 				localStore.getSettings(),
 			]);
+			if (!isCurrentRun()) {
+				return buildSupersededCompleteMessage();
+			}
 
 			showOverlayEnabled = settings.showOverlay;
 			autoSaveAnswersEnabled = settings.autoSaveAnswers;
@@ -1374,6 +1403,9 @@ export function initContentScript(): void {
 								} as GetResumeFileMessage)
 							: Promise.resolve(undefined),
 					])) as [ResumeFileResponse | undefined, ResumeFileResponse | undefined];
+					if (!isCurrentRun()) {
+						return buildSupersededCompleteMessage(frameId);
+					}
 
 					if (shouldLoadResume) {
 						if (fileRes?.found && fileRes.base64Chunks.length > 0) {
@@ -1422,6 +1454,9 @@ export function initContentScript(): void {
 					}
 				}
 			}
+			if (!isCurrentRun()) {
+				return buildSupersededCompleteMessage(frameId);
+			}
 
 			const result = await fillForm(document, window.location.href, {
 				profile,
@@ -1439,6 +1474,7 @@ export function initContentScript(): void {
 				scrollToFirstMissing: true,
 				initialSummary: preScan,
 				onProgress: (event) => {
+					if (!isCurrentRun()) return;
 					if (showOverlayEnabled) {
 						overlay.setFillProgress(event.completed, event.total, event.currentLabel);
 					}
@@ -1454,6 +1490,21 @@ export function initContentScript(): void {
 					});
 				},
 			});
+
+			if (!isCurrentRun()) {
+				return buildSupersededCompleteMessage(frameId, {
+					filledCount: result.filledCount,
+					totalCount: result.totalCount,
+					outcomes: result.outcomes,
+					matchedDictionaryEntryIds: result.matchedDictionaryEntryIds,
+					truncatedFields: result.truncatedFields,
+					completionStatus: result.completionStatus,
+					warnings: warnings.length > 0 ? warnings : undefined,
+					cancelled: true,
+					hasCaptcha: result.hasCaptcha,
+					...(message.ignoreGate ? { gateOverridden: true } : {}),
+				});
+			}
 
 			const rawPostScan = result.postScan ?? distillDom(document, window.location.href, frameId);
 			for (const field of rawPostScan.fields) {
@@ -1623,6 +1674,9 @@ export function initContentScript(): void {
 
 			return completeMsg;
 		} catch (err) {
+			if (!isCurrentRun()) {
+				return buildSupersededCompleteMessage();
+			}
 			const errorMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
 				tabId: message.tabId,
@@ -1653,14 +1707,14 @@ export function initContentScript(): void {
 			}
 			return errorMsg;
 		} finally {
-			isFilling = false;
-			overlay.setFilling(false);
-			if (activeAbortController === controller) {
+			if (isCurrentRun()) {
+				isFilling = false;
+				overlay.setFilling(false);
 				activeAbortController = null;
+				stopConfirmationWatcher?.flushPending();
+				pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId, completedPostScan);
+				mutationWatcher?.flushPending();
 			}
-			stopConfirmationWatcher?.flushPending();
-			pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId, completedPostScan);
-			mutationWatcher?.flushPending();
 		}
 	}
 
