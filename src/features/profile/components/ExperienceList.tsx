@@ -1,11 +1,24 @@
-import { Plus, Trash2 } from "lucide-react";
-import { Button, Card, Input, Switch, Textarea } from "../../../components/ui";
+import { ArrowDown, ArrowUp, Info, Plus, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Badge, Button, Card, Input, LiveStatus, Switch, Textarea } from "../../../components/ui";
 import type { ExperienceEntry } from "../../../core/schema";
 
 export interface ExperienceListProps {
 	items: ExperienceEntry[];
 	onChange: (items: ExperienceEntry[]) => void;
+	resetUndoToken?: number;
 }
+
+interface RemovedExperienceState {
+	entry: ExperienceEntry;
+	index: number;
+}
+
+type PendingFocusTarget =
+	| { kind: "title"; id: string }
+	| { kind: "move"; id: string; direction: "up" | "down" };
+
+let experienceIdSeq = 0;
 
 export function parseRawBullets(value: string): string[] {
 	if (value === "") return [];
@@ -21,10 +34,70 @@ function areBulletsEqual(a: string[], b: string[]): boolean {
 	return a.every((line, index) => line === b[index]);
 }
 
-export function ExperienceList({ items, onChange }: ExperienceListProps) {
+function formatExperienceSummary(item: ExperienceEntry): string {
+	const title = item.title.trim();
+	const company = item.company.trim();
+	if (title && company) return `${title} at ${company}`;
+	return title || company;
+}
+
+function getExperienceActionLabel(
+	action: "Move up" | "Move down" | "Remove",
+	item: ExperienceEntry,
+	index: number,
+): string {
+	const summary = formatExperienceSummary(item);
+	const position = index + 1;
+	if (action === "Remove") {
+		return summary ? `Remove role ${position}: ${summary}` : `Remove role ${position}`;
+	}
+	const direction = action === "Move up" ? "up" : "down";
+	return summary
+		? `Move role ${position} ${direction}: ${summary}`
+		: `Move role ${position} ${direction}`;
+}
+
+export function ExperienceList({ items, onChange, resetUndoToken }: ExperienceListProps) {
+	const [removedEntry, setRemovedEntry] = useState<RemovedExperienceState | null>(null);
+	const [liveMessage, setLiveMessage] = useState("");
+	const [pendingFocus, setPendingFocus] = useState<PendingFocusTarget | null>(null);
+	const lastResetTokenRef = useRef(resetUndoToken);
+	const titleInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+	const moveButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+	useEffect(() => {
+		if (resetUndoToken !== lastResetTokenRef.current) {
+			lastResetTokenRef.current = resetUndoToken;
+			setRemovedEntry(null);
+			setLiveMessage("");
+		}
+	}, [resetUndoToken]);
+
+	useEffect(() => {
+		if (!pendingFocus) return;
+		if (!items.some((item) => item.id === pendingFocus.id)) return;
+		setPendingFocus(null);
+		if (pendingFocus.kind === "title") {
+			titleInputRefs.current.get(pendingFocus.id)?.focus();
+			return;
+		}
+		const preferredKey = `${pendingFocus.id}:${pendingFocus.direction}`;
+		const fallbackKey = `${pendingFocus.id}:${pendingFocus.direction === "up" ? "down" : "up"}`;
+		const preferredBtn = moveButtonRefs.current.get(preferredKey);
+		if (preferredBtn && !preferredBtn.disabled) {
+			preferredBtn.focus();
+			return;
+		}
+		const fallbackBtn = moveButtonRefs.current.get(fallbackKey);
+		if (fallbackBtn && !fallbackBtn.disabled) {
+			fallbackBtn.focus();
+		}
+	}, [items, pendingFocus]);
+
 	const handleAdd = () => {
+		experienceIdSeq += 1;
 		const next: ExperienceEntry = {
-			id: `exp-${Date.now()}`,
+			id: `exp-${Date.now()}-${experienceIdSeq}`,
 			company: "",
 			title: "",
 			location: "",
@@ -34,22 +107,103 @@ export function ExperienceList({ items, onChange }: ExperienceListProps) {
 			summary: "",
 			bullets: [],
 		};
-		onChange([...items, next]);
+		setPendingFocus({ kind: "title", id: next.id });
+		onChange([next, ...items]);
+		setLiveMessage("Added new role at position 1 (Primary for ATS).");
 	};
 
 	const handleUpdate = (id: string, patch: Partial<ExperienceEntry>) => {
 		onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
 	};
 
+	const handleMove = (index: number, direction: "up" | "down") => {
+		const targetIndex = direction === "up" ? index - 1 : index + 1;
+		if (targetIndex < 0 || targetIndex >= items.length) return;
+		const movingItem = items[index];
+		const swapItem = items[targetIndex];
+		if (!movingItem || !swapItem) return;
+
+		const next = [...items];
+		next[index] = swapItem;
+		next[targetIndex] = movingItem;
+
+		setPendingFocus({ kind: "move", id: movingItem.id, direction });
+		onChange(next);
+
+		const name = formatExperienceSummary(movingItem) || `Role #${index + 1}`;
+		const primarySuffix = targetIndex === 0 ? " (Primary for ATS)" : "";
+		setLiveMessage(`Moved ${name} to position ${targetIndex + 1}${primarySuffix}.`);
+	};
+
 	const handleRemove = (id: string) => {
+		const index = items.findIndex((item) => item.id === id);
+		if (index === -1) return;
+		const target = items[index];
+		if (!target) return;
+
+		const snapshot: ExperienceEntry = {
+			...target,
+			bullets: [...target.bullets],
+		};
+		setRemovedEntry({ entry: snapshot, index });
 		onChange(items.filter((item) => item.id !== id));
+
+		const name = formatExperienceSummary(target) || `Role #${index + 1}`;
+		setLiveMessage(`Removed ${name}. Use Undo to restore.`);
+	};
+
+	const handleUndo = () => {
+		if (!removedEntry) return;
+		const clampedIndex = Math.max(0, Math.min(removedEntry.index, items.length));
+		const next = [...items];
+		next.splice(clampedIndex, 0, removedEntry.entry);
+		const name = formatExperienceSummary(removedEntry.entry) || `Role #${clampedIndex + 1}`;
+		setRemovedEntry(null);
+		onChange(next);
+		setLiveMessage(`Restored ${name} to position ${clampedIndex + 1}.`);
+	};
+
+	const handleDismissUndo = () => {
+		setRemovedEntry(null);
+	};
+
+	const renderRemovedBannerLabel = (removed: RemovedExperienceState) => {
+		const title = removed.entry.title.trim();
+		const company = removed.entry.company.trim();
+		if (title && company) {
+			return (
+				<>
+					Removed <span className="font-semibold text-ink">{title}</span> at{" "}
+					<span className="font-semibold text-ink">{company}</span>.
+				</>
+			);
+		}
+		if (title) {
+			return (
+				<>
+					Removed <span className="font-semibold text-ink">{title}</span>.
+				</>
+			);
+		}
+		if (company) {
+			return (
+				<>
+					Removed role at <span className="font-semibold text-ink">{company}</span>.
+				</>
+			);
+		}
+		return (
+			<>
+				Removed <span className="font-semibold text-ink">Role #{removed.index + 1}</span>.
+			</>
+		);
 	};
 
 	return (
 		<Card
 			header={
-				<div className="flex items-center justify-between">
-					<div>
+				<div className="flex items-center justify-between gap-2">
+					<div className="min-w-0">
 						<h2 className="text-sm font-semibold text-ink">Work Experience</h2>
 						<p className="text-xs text-ink-muted">
 							Used to populate work history sections on ATS forms.
@@ -58,6 +212,7 @@ export function ExperienceList({ items, onChange }: ExperienceListProps) {
 					<Button
 						variant="secondary"
 						size="sm"
+						className="shrink-0"
 						leftIcon={<Plus className="h-3.5 w-3.5" />}
 						onClick={handleAdd}
 					>
@@ -66,6 +221,40 @@ export function ExperienceList({ items, onChange }: ExperienceListProps) {
 				</div>
 			}
 		>
+			<LiveStatus message={liveMessage} politeness="polite" />
+
+			{removedEntry ? (
+				<div
+					data-undo-banner="experience"
+					className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border bg-subtle/60 px-3 py-2 text-xs text-ink-secondary"
+				>
+					<div className="flex min-w-0 items-center gap-2">
+						<Info className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+						<p className="min-w-0">{renderRemovedBannerLabel(removedEntry)}</p>
+					</div>
+					<div className="flex shrink-0 items-center gap-1">
+						<Button
+							variant="ghost"
+							size="sm"
+							className="text-brand hover:text-brand-hover"
+							onClick={handleUndo}
+						>
+							Undo
+						</Button>
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label="Dismiss"
+							title="Dismiss"
+							className="min-w-8 px-1.5 text-ink-muted hover:text-ink"
+							onClick={handleDismissUndo}
+						>
+							<X className="h-3.5 w-3.5" aria-hidden="true" />
+						</Button>
+					</div>
+				</div>
+			) : null}
+
 			{items.length === 0 ? (
 				<p className="text-xs text-ink-muted">
 					No experience entries yet. Add a role or upload a resume in Resume Vault.
@@ -77,20 +266,71 @@ export function ExperienceList({ items, onChange }: ExperienceListProps) {
 							key={item.id}
 							className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 space-y-3"
 						>
-							<div className="flex items-center justify-between">
-								<span className="text-xs font-semibold text-ink-secondary">Role #{idx + 1}</span>
-								<Button
-									variant="ghost"
-									size="sm"
-									aria-label={`Remove role ${idx + 1}`}
-									leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-									onClick={() => handleRemove(item.id)}
-								>
-									Remove
-								</Button>
+							<div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+								<div className="flex min-w-0 flex-wrap items-center gap-2">
+									<span className="text-xs font-semibold text-ink-secondary">Role #{idx + 1}</span>
+									{idx === 0 ? <Badge variant="primary">Primary for ATS</Badge> : null}
+								</div>
+								<div className="flex shrink-0 items-center gap-1">
+									<Button
+										ref={(el) => {
+											const key = `${item.id}:up`;
+											if (el) {
+												moveButtonRefs.current.set(key, el);
+											} else {
+												moveButtonRefs.current.delete(key);
+											}
+										}}
+										variant="ghost"
+										size="sm"
+										disabled={idx === 0}
+										aria-label={getExperienceActionLabel("Move up", item, idx)}
+										title="Move Up"
+										className="min-w-8 px-1.5"
+										onClick={() => handleMove(idx, "up")}
+									>
+										<ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+									</Button>
+									<Button
+										ref={(el) => {
+											const key = `${item.id}:down`;
+											if (el) {
+												moveButtonRefs.current.set(key, el);
+											} else {
+												moveButtonRefs.current.delete(key);
+											}
+										}}
+										variant="ghost"
+										size="sm"
+										disabled={idx === items.length - 1}
+										aria-label={getExperienceActionLabel("Move down", item, idx)}
+										title="Move Down"
+										className="min-w-8 px-1.5"
+										onClick={() => handleMove(idx, "down")}
+									>
+										<ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+									</Button>
+									<Button
+										variant="ghost"
+										size="sm"
+										aria-label={getExperienceActionLabel("Remove", item, idx)}
+										leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+										className="whitespace-nowrap"
+										onClick={() => handleRemove(item.id)}
+									>
+										Remove
+									</Button>
+								</div>
 							</div>
 							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 								<Input
+									ref={(el) => {
+										if (el) {
+											titleInputRefs.current.set(item.id, el);
+										} else {
+											titleInputRefs.current.delete(item.id);
+										}
+									}}
 									label="Job Title"
 									value={item.title}
 									onChange={(e) => handleUpdate(item.id, { title: e.target.value })}

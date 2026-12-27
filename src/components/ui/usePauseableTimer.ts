@@ -11,7 +11,6 @@ export interface UsePauseableTimerOptions {
 export interface UsePauseableTimerControls {
 	pause: (reason?: string) => void;
 	resume: (reason?: string) => void;
-	cancel: () => void;
 }
 
 export function usePauseableTimer({
@@ -34,11 +33,6 @@ export function usePauseableTimer({
 	const resume = useCallback((reason = "default") => {
 		activePauseReasonsRef.current.delete(reason);
 		timerRef.current?.resume(reason);
-	}, []);
-
-	const cancel = useCallback(() => {
-		timerRef.current?.cancel();
-		timerRef.current = null;
 	}, []);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: resetKey intentionally restarts the countdown when notification identity changes
@@ -91,5 +85,5 @@ export function usePauseableTimer({
 		};
 	}, [enabled, durationMs, resetKey]);
 
-	return { pause, resume, cancel };
+	return { pause, resume };
 }

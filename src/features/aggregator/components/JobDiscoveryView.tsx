@@ -623,10 +623,6 @@ export function JobDiscoveryView() {
 			mql.addEventListener("change", handleChange);
 			return () => mql.removeEventListener("change", handleChange);
 		}
-		if (typeof mql.addListener === "function") {
-			mql.addListener(handleChange);
-			return () => mql.removeListener(handleChange);
-		}
 		return undefined;
 	}, []);
 

@@ -1003,6 +1003,81 @@ async function readTabLifecycleSessionSnapshot(): Promise<TabLifecycleSessionSna
 	}
 }
 
+interface TabNavigationCleanupParams {
+	tabId: number;
+	tabKey: string;
+	hasSessionStorage: boolean;
+	snapshot: TabLifecycleSessionSnapshot;
+	sessionUpdates: Record<string, unknown>;
+	prevBaseUrl: string | undefined;
+	nextBaseUrl: string | undefined;
+	badgeResetMode: "clear" | "zero";
+}
+
+async function cleanupTabStateOnNavigation({
+	tabId,
+	tabKey,
+	hasSessionStorage,
+	snapshot,
+	sessionUpdates,
+	prevBaseUrl,
+	nextBaseUrl,
+	badgeResetMode,
+}: TabNavigationCleanupParams): Promise<number[]> {
+	const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
+	const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
+
+	if (tabKey in snapshot.electedMap) {
+		delete snapshot.electedMap[tabKey];
+		sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
+	}
+	if (tabKey in snapshot.registryMap) {
+		delete snapshot.registryMap[tabKey];
+		sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
+	}
+
+	const overrideRecord = snapshot.overridesMap[tabKey];
+	const overrideComparisonUrl =
+		prevBaseUrl ??
+		(overrideRecord && typeof overrideRecord === "object"
+			? overrideRecord.canonicalUrl
+			: undefined);
+	const isSameApp = Boolean(
+		overrideComparisonUrl &&
+			nextBaseUrl &&
+			isSameApplicationUrl(overrideComparisonUrl, nextBaseUrl),
+	);
+	let shouldSyncClearedCategoryOverrides = false;
+	if (!isSameApp && tabKey in snapshot.overridesMap) {
+		delete snapshot.overridesMap[tabKey];
+		sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
+		shouldSyncClearedCategoryOverrides = true;
+	}
+
+	if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
+		try {
+			await chrome.storage.session.set(sessionUpdates);
+		} catch {
+			// Ignore session storage write failures during tab navigation cleanup.
+		}
+	}
+
+	if (badgeResetMode === "clear") {
+		await badgeCoordinator.clearTab(tabId);
+	} else {
+		await updateTabAttentionBadge(tabId, 0);
+	}
+
+	if (shouldSyncClearedCategoryOverrides) {
+		await syncTabCategoryOverridesToFrames(tabId, null, undefined, [
+			...registeredFrameIds,
+			electedFrameId,
+		]);
+	}
+
+	return registeredFrameIds;
+}
+
 export async function handleTabUpdatedEvent(
 	tabId: number,
 	changeInfo: { status?: string; url?: string },
@@ -1029,51 +1104,16 @@ export async function handleTabUpdatedEvent(
 			}
 		}
 
-		const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
-		const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
-
-		if (tabKey in snapshot.electedMap) {
-			delete snapshot.electedMap[tabKey];
-			sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
-		}
-		if (tabKey in snapshot.registryMap) {
-			delete snapshot.registryMap[tabKey];
-			sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
-		}
-
-		const overrideRecord = snapshot.overridesMap[tabKey];
-		const overrideComparisonUrl =
-			prevBaseUrl ??
-			(overrideRecord && typeof overrideRecord === "object"
-				? overrideRecord.canonicalUrl
-				: undefined);
-		const isSameApp = Boolean(
-			overrideComparisonUrl &&
-				nextBaseUrl &&
-				isSameApplicationUrl(overrideComparisonUrl, nextBaseUrl),
-		);
-		let shouldSyncClearedCategoryOverrides = false;
-		if (!isSameApp && tabKey in snapshot.overridesMap) {
-			delete snapshot.overridesMap[tabKey];
-			sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
-			shouldSyncClearedCategoryOverrides = true;
-		}
-
-		if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
-			try {
-				await chrome.storage.session.set(sessionUpdates);
-			} catch {
-				// Ignore session storage write failures during tab navigation cleanup.
-			}
-		}
-
-		await badgeCoordinator.clearTab(tabId);
-		if (shouldSyncClearedCategoryOverrides) {
-			await syncTabCategoryOverridesToFrames(tabId, null, undefined, [
-				...registeredFrameIds,
-				electedFrameId,
-			]);
-		}
+		await cleanupTabStateOnNavigation({
+			tabId,
+			tabKey,
+			hasSessionStorage,
+			snapshot,
+			sessionUpdates,
+			prevBaseUrl,
+			nextBaseUrl,
+			badgeResetMode: "clear",
+		});
 	} else if (typeof changeInfo.url === "string") {
 		const snapshot = await readTabLifecycleSessionSnapshot();
 		const nextBaseUrl = stripUrlHash(changeInfo.url);
@@ -1096,49 +1136,16 @@ export async function handleTabUpdatedEvent(
 
 		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 		if (!isHashOnlyChange) {
-			const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
-			const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
-
-			if (tabKey in snapshot.electedMap) {
-				delete snapshot.electedMap[tabKey];
-				sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
-			}
-			if (tabKey in snapshot.registryMap) {
-				delete snapshot.registryMap[tabKey];
-				sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
-			}
-
-			const overrideRecord = snapshot.overridesMap[tabKey];
-			const overrideComparisonUrl =
-				prevBaseUrl ??
-				(overrideRecord && typeof overrideRecord === "object"
-					? overrideRecord.canonicalUrl
-					: undefined);
-			const isSameApp = Boolean(
-				overrideComparisonUrl && isSameApplicationUrl(overrideComparisonUrl, nextBaseUrl),
-			);
-			let shouldSyncClearedCategoryOverrides = false;
-			if (!isSameApp && tabKey in snapshot.overridesMap) {
-				delete snapshot.overridesMap[tabKey];
-				sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
-				shouldSyncClearedCategoryOverrides = true;
-			}
-
-			if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
-				try {
-					await chrome.storage.session.set(sessionUpdates);
-				} catch {
-					// Ignore session storage write failures during SPA route cleanup.
-				}
-			}
-
-			await updateTabAttentionBadge(tabId, 0);
-			if (shouldSyncClearedCategoryOverrides) {
-				await syncTabCategoryOverridesToFrames(tabId, null, undefined, [
-					...registeredFrameIds,
-					electedFrameId,
-				]);
-			}
+			const registeredFrameIds = await cleanupTabStateOnNavigation({
+				tabId,
+				tabKey,
+				hasSessionStorage,
+				snapshot,
+				sessionUpdates,
+				prevBaseUrl,
+				nextBaseUrl,
+				badgeResetMode: "zero",
+			});
 			await notifyTabRouteChanged(tabId, nextBaseUrl, registeredFrameIds);
 		} else if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
 			try {
