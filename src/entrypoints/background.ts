@@ -31,6 +31,7 @@ import {
 	type LogApplicationMessage,
 	type OpenDashboardMessage,
 	type ParseResumeAiMessage,
+	type PipoMessage,
 	PipoMessageSchema,
 	type ReadFieldValueMessage,
 	type ResumeFileResponse,
@@ -1787,7 +1788,20 @@ export async function handleUpdateApplicationStatus(
 	return { ok: true, entry: updated };
 }
 
-async function handleTestAiConnection(message: TestAiConnectionMessage): Promise<{
+function normalizeEndpointForComparison(raw: string | undefined): string {
+	const trimmed = (raw ?? "").trim().replace(/\/+$/u, "");
+	if (!trimmed) return "";
+	const normalizedPath = trimmed.endsWith("/v1") ? `${trimmed}/chat/completions` : trimmed;
+	try {
+		const parsed = new URL(normalizedPath);
+		parsed.pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
+		return parsed.toString().replace(/\/+$/u, "");
+	} catch {
+		return normalizedPath;
+	}
+}
+
+export async function handleTestAiConnection(message: TestAiConnectionMessage): Promise<{
 	ok: boolean;
 	message?: string;
 	error?: string;
@@ -1797,13 +1811,23 @@ async function handleTestAiConnection(message: TestAiConnectionMessage): Promise
 }> {
 	const stored = await localStore.getSettings();
 	const provider = message.provider ?? stored.aiProvider;
+	const hasEndpointOverride =
+		message.endpoint !== undefined &&
+		provider !== "none" &&
+		normalizeEndpointForComparison(message.endpoint) !==
+			normalizeEndpointForComparison(stored.endpoints[provider]);
+	const effectiveApiKeys =
+		provider !== "none"
+			? message.apiKey !== undefined
+				? { ...stored.apiKeys, [provider]: message.apiKey }
+				: hasEndpointOverride
+					? { ...stored.apiKeys, [provider]: "" }
+					: stored.apiKeys
+			: stored.apiKeys;
 	const effectiveSettings: ExtensionSettings = {
 		...stored,
 		aiProvider: provider,
-		apiKeys:
-			message.apiKey !== undefined && provider !== "none"
-				? { ...stored.apiKeys, [provider]: message.apiKey }
-				: stored.apiKeys,
+		apiKeys: effectiveApiKeys,
 		endpoints:
 			message.endpoint !== undefined && provider !== "none"
 				? { ...stored.endpoints, [provider]: message.endpoint }
@@ -2358,6 +2382,21 @@ if (typeof chrome !== "undefined") {
 	});
 }
 
+export const CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES: ReadonlySet<PipoMessage["type"]> = new Set([
+	"SCAN_RESULT",
+	"FILL_PROGRESS",
+	"FILL_COMPLETE",
+	"OPEN_DASHBOARD",
+	"GET_RESUME_FILE",
+	"SAVE_DICTIONARY_ENTRY",
+	"SAVE_DICTIONARY_BATCH",
+	"UNDO_DICTIONARY_BATCH",
+	"LOG_APPLICATION",
+	"UPDATE_APPLICATION_STATUS",
+	"ASK_AI_DRAFT",
+	"GET_TAB_CATEGORY_OVERRIDES",
+]);
+
 export function handleBackgroundMessage(
 	rawMessage: unknown,
 	sender: chrome.runtime.MessageSender,
@@ -2369,25 +2408,41 @@ export function handleBackgroundMessage(
 	}
 
 	const message = parsed.data;
+	const runtimeId =
+		typeof chrome !== "undefined" && typeof chrome.runtime?.id === "string"
+			? chrome.runtime.id
+			: "";
+	if (runtimeId && sender?.id !== runtimeId) {
+		sendResponse({
+			ok: false,
+			error: "Unauthorized message sender.",
+		});
+		return false;
+	}
+
 	const extensionOrigin =
 		typeof chrome !== "undefined" && typeof chrome.runtime?.getURL === "function"
 			? chrome.runtime.getURL("")
 			: "";
 	const isExtensionPage =
 		Boolean(extensionOrigin) &&
-		typeof sender.url === "string" &&
+		typeof sender?.url === "string" &&
 		sender.url.startsWith(extensionOrigin);
-	const isFromContentScript = Boolean(sender.tab) && !isExtensionPage;
+	const isFromContentScript = Boolean(sender?.tab) && !isExtensionPage;
+
+	if (isFromContentScript && !CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES.has(message.type)) {
+		sendResponse({
+			ok: false,
+			error: `${message.type} from content script is not allowed.`,
+		});
+		return false;
+	}
 
 	void (async () => {
 		try {
 			switch (message.type) {
 				case "SCAN_FRAME": {
-					if (!isFromContentScript) {
-						sendResponse(await handleScanTab(message));
-					} else {
-						sendResponse({ error: "SCAN_FRAME from content script is not supported." });
-					}
+					sendResponse(await handleScanTab(message));
 					break;
 				}
 				case "FILL_FRAME":
@@ -2398,11 +2453,7 @@ export function handleBackgroundMessage(
 				case "ATTACH_GENERATED_FILE":
 				case "READ_FIELD_VALUE":
 				case "CONFIRM_FIELD_REVIEW": {
-					if (!isFromContentScript) {
-						sendResponse(await forwardToElectedFrame(message));
-					} else {
-						sendResponse({ ok: false });
-					}
+					sendResponse(await forwardToElectedFrame(message));
 					break;
 				}
 				case "OPEN_DASHBOARD": {
@@ -2534,13 +2585,6 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "SET_TAB_CATEGORY_OVERRIDES": {
-					if (isFromContentScript) {
-						sendResponse({
-							ok: false,
-							error: "SET_TAB_CATEGORY_OVERRIDES from content script is not supported.",
-						});
-						break;
-					}
 					let resolvedUrl = message.url ?? (await getLastKnownTabUrl(message.tabId)) ?? "";
 					if (
 						!resolvedUrl &&

@@ -1770,6 +1770,7 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 							handleBackgroundMessage(
 								msg,
 								{
+									id: "test-ext",
 									tab: {
 										id: 88,
 										url: "https://careers.company.example/jobs/1",
@@ -2023,6 +2024,7 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 							handleBackgroundMessage(
 								msg,
 								{
+									id: "test-ext",
 									tab: {
 										id: 91,
 										url: win.location.href,
