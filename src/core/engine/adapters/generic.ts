@@ -4,11 +4,9 @@ import {
 	querySelectorInRoots,
 } from "../domUtils";
 import {
-	PDF_DOCUMENT_PROBE,
 	classifyFileField,
 	getDefaultCanonicalAliases,
 	hasExplicitNonUsCountryMention,
-	isFileAcceptCompatible,
 	isLegalOrConsentCheckboxField,
 	validateCanonicalKeyForField,
 } from "./adapterUtils";
@@ -300,10 +298,8 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 
 export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
 	if (field.kind === "file") {
-		if (
-			classifyFileField(field) === "resume" &&
-			isFileAcceptCompatible(field.accept, PDF_DOCUMENT_PROBE)
-		) {
+		const category = field.fileCategory ?? classifyFileField(field);
+		if (category === "resume") {
 			return validateCanonicalKeyForField("resumeFile", field);
 		}
 		return null;

@@ -2159,7 +2159,8 @@ export async function fillForm(
 				}
 				const canonicalKey = adapter.resolveCanonicalKey(field, el);
 				const isCoverLetter =
-					classifyFileField(field, { ancestorTokens: collectFileAncestorTokens(el) }) ===
+					(field.fileCategory ??
+						classifyFileField(field, { ancestorTokens: collectFileAncestorTokens(el) })) ===
 					"cover_letter";
 				const targetSection: "resume" | "coverLetter" | null =
 					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
