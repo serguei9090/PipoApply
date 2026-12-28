@@ -7,12 +7,17 @@ import {
 	classifyFileField,
 	distillDom,
 	fillForm,
+	greenhouseAdapter,
 	isCoverLetterFileField,
 	isFileAcceptCompatible,
 	resolveGenericCanonicalKey,
 	selectFileUploadTargetField,
 	workdayAdapter,
 } from "../../src/core/engine";
+import {
+	BASE_ATS_FIELD_MAP,
+	resolveMappedCanonicalKey,
+} from "../../src/core/engine/adapters/adapterUtils";
 import type { FieldIdentity } from "../../src/core/engine/adapters/types";
 import { isElementVisible } from "../../src/core/engine/domUtils";
 import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
@@ -534,5 +539,142 @@ describe("shared file-input classifier, accept validation, Workable & Workday ro
 		expect(summary.hasFileInput).toBe(true);
 		expect(summary.hasDocumentFileInput).toBe(false);
 		expect(summary.fields.find((f) => f.id === "avatar")?.accept).toBe("image/*");
+		expect(summary.fields.find((f) => f.id === "avatar")?.fileCategory).toBe("non_document");
+	});
+
+	test("isFileAcceptCompatible and classifyFileField support .md, .markdown, and text/markdown with extension/MIME cross-matching", () => {
+		const mdPayload = { fileName: "resume.md", mimeType: "text/markdown" };
+		const markdownPayload = { fileName: "resume.markdown", mimeType: "text/markdown" };
+
+		expect(isFileAcceptCompatible(".md", mdPayload)).toBe(true);
+		expect(isFileAcceptCompatible(".markdown", markdownPayload)).toBe(true);
+		expect(isFileAcceptCompatible("text/markdown", mdPayload)).toBe(true);
+		expect(isFileAcceptCompatible(".md,text/markdown", mdPayload)).toBe(true);
+		// Cross-matching extension <-> MIME
+		expect(isFileAcceptCompatible("text/markdown", { fileName: "resume.md" })).toBe(true);
+		expect(isFileAcceptCompatible("text/markdown", { fileName: "resume.markdown" })).toBe(true);
+		expect(isFileAcceptCompatible(".md", { mimeType: "text/markdown" })).toBe(true);
+		expect(isFileAcceptCompatible(".markdown", { mimeType: "text/markdown" })).toBe(true);
+		expect(isFileAcceptCompatible("text/*", { fileName: "resume.md" })).toBe(true);
+
+		expect(
+			classifyFileField(
+				makeFileField({ label: "Resume", id: "resume_md", accept: ".md,text/markdown" }),
+			),
+		).toBe("resume");
+		expect(
+			classifyFileField(makeFileField({ label: "Cover Letter", id: "cl_md", accept: ".markdown" })),
+		).toBe("cover_letter");
+		expect(
+			classifyFileField(makeFileField({ label: "Upload Document", id: "doc_md", accept: ".md" })),
+		).toBe("generic_document");
+	});
+
+	test("distillDom and ATS adapters accept non-PDF document resume inputs (.docx,.doc, .txt,.rtf, .md) while preserving runtime payload validation", async () => {
+		const win = new Window({ url: "https://boards.greenhouse.io/acme/jobs/777" });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="resume">Resume (DOCX/DOC)</label>
+					<input id="resume" name="resume" type="file" accept=".docx,.doc" />
+					<label for="resume_md">Resume (Markdown)</label>
+					<input id="resume_md" name="resume_md" type="file" accept=".md,text/markdown" />
+					<label for="resume_txt">Resume (Plain Text / RTF)</label>
+					<input id="resume_txt" name="resume_txt" type="file" accept=".txt,.rtf" />
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, "https://boards.greenhouse.io/acme/jobs/777");
+		expect(summary.hasFileInput).toBe(true);
+		expect(summary.hasDocumentFileInput).toBe(true);
+
+		const docxField = summary.fields.find((f) => f.id === "resume");
+		const mdField = summary.fields.find((f) => f.id === "resume_md");
+		const txtField = summary.fields.find((f) => f.id === "resume_txt");
+		expect(docxField?.fileCategory).toBe("resume");
+		expect(mdField?.fileCategory).toBe("resume");
+		expect(txtField?.fileCategory).toBe("resume");
+
+		if (!docxField || !mdField || !txtField) {
+			throw new Error("Expected non-PDF resume fields");
+		}
+		expect(resolveGenericCanonicalKey(docxField)).toBe("resumeFile");
+		expect(resolveGenericCanonicalKey(mdField)).toBe("resumeFile");
+		expect(resolveGenericCanonicalKey(txtField)).toBe("resumeFile");
+		expect(greenhouseAdapter.resolveCanonicalKey(docxField)).toBe("resumeFile");
+		expect(resolveMappedCanonicalKey(docxField, BASE_ATS_FIELD_MAP)).toBe("resumeFile");
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeFileField({
+					id: "wd-docx-resume",
+					automationId: "file-upload-input-ref",
+					label: "Resume",
+					accept: ".docx,.doc",
+				}),
+			),
+		).toBe("resumeFile");
+
+		// Runtime validation in replaceOrAttachFile still blocks mismatched payloads (e.g. PDF into .docx-only input)
+		const docxInput = doc.getElementById("resume") as HTMLInputElement;
+		const pdfAttachResult = await replaceOrAttachFile(docxInput, {
+			fileName: "resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [SAMPLE_PDF_BASE64],
+		});
+		expect(pdfAttachResult).toBe("failed");
+
+		const docxAttachResult = await replaceOrAttachFile(docxInput, {
+			fileName: "resume.docx",
+			mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+			base64Chunks: [btoa("PK\x03\x04docx-payload")],
+		});
+		expect(docxAttachResult).toBe("attached");
+	});
+
+	test("distillDom persists fileCategory for Workday coverLetterSection so selectFileUploadTargetField selects it without ancestor tokens", async () => {
+		const win = new Window({ url: "https://acme.myworkdayjobs.com/en-US/careers/job/456" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div data-automation-id="resumeSection">
+						<input id="wd-resume-input" data-automation-id="file-upload-input-ref" type="file" accept=".pdf,.doc,.docx" />
+					</div>
+					<div data-automation-id="coverLetterSection">
+						<input id="wd-cover-input" data-automation-id="file-upload-input-ref" type="file" accept=".pdf,.doc,.docx" />
+					</div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+		const url = "https://acme.myworkdayjobs.com/en-US/careers/job/456";
+
+		const summary = distillDom(doc, url);
+		const resumeField = summary.fields.find((f) => f.id === "wd-resume-input");
+		const coverField = summary.fields.find((f) => f.id === "wd-cover-input");
+
+		expect(summary.hasDocumentFileInput).toBe(true);
+		expect(resumeField?.fileCategory).toBe("resume");
+		expect(coverField?.fileCategory).toBe("cover_letter");
+
+		// selectFileUploadTargetField now resolves the Workday cover letter field using persisted fileCategory
+		const selectedCover = selectFileUploadTargetField(summary.fields, "cover_letter", {
+			fileName: "cover-letter.pdf",
+			mimeType: "application/pdf",
+		});
+		expect(selectedCover?.id).toBe("wd-cover-input");
+		if (!resumeField || !coverField) {
+			throw new Error("Expected Workday resume and cover letter fields");
+		}
+		expect(isCoverLetterFileField(coverField)).toBe(true);
+		expect(
+			workdayAdapter.resolveCanonicalKey(coverField, doc.getElementById("wd-cover-input")),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(resumeField, doc.getElementById("wd-resume-input")),
+		).toBe("resumeFile");
 	});
 });

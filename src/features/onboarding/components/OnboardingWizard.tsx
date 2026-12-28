@@ -9,6 +9,7 @@ import {
 	UserCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ZodError } from "zod";
 import { PageHeader } from "../../../components/common";
 import {
 	Badge,
@@ -26,7 +27,11 @@ import {
 	calculateProfileStrength,
 	isNonUsCountry,
 } from "../../../core/profile/profileStrength";
-import type { CandidateProfile, ExtensionSettings } from "../../../core/schema";
+import {
+	type CandidateProfile,
+	type ExtensionSettings,
+	validateProfileUrl,
+} from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { SUPPORTED_RESUME_FORMATS_TEXT } from "../../../core/ui";
 import { ProfileDiffView } from "../../vault/components/ProfileDiffModal";
@@ -55,6 +60,7 @@ type Step2FieldKey =
 	| "lastName"
 	| "email"
 	| "country"
+	| "linkedinUrl"
 	| "authorizedInUS"
 	| "requiresSponsorship";
 
@@ -65,6 +71,7 @@ const STEP2_FIELD_ORDER: Step2FieldKey[] = [
 	"lastName",
 	"email",
 	"country",
+	"linkedinUrl",
 	"authorizedInUS",
 	"requiresSponsorship",
 ];
@@ -106,6 +113,10 @@ function validateStep2(
 	if (!trimmedCountry) {
 		nextFieldErrors.country = "Country is required.";
 	}
+	const linkedinUrlError = validateProfileUrl(draft.personal.linkedinUrl);
+	if (linkedinUrlError) {
+		nextFieldErrors.linkedinUrl = linkedinUrlError;
+	}
 	if (requiresUsWorkAuth) {
 		if (draft.workAuthorization.authorizedInUS === null) {
 			nextFieldErrors.authorizedInUS = "Please select Yes or No to confirm US work authorization.";
@@ -124,6 +135,9 @@ function validateStep2(
 	if (nextFieldErrors.email === "Enter a valid email address.") {
 		reasons.push("Enter a valid email address.");
 	}
+	if (nextFieldErrors.linkedinUrl) {
+		reasons.push(nextFieldErrors.linkedinUrl);
+	}
 	const validationError =
 		reasons.length > 0
 			? reasons.join(" • ")
@@ -134,6 +148,35 @@ function validateStep2(
 		fieldErrors: nextFieldErrors,
 		validationError,
 	};
+}
+
+function mapZodErrorToStep2FieldErrors(error: ZodError): Step2FieldErrors {
+	const errors: Step2FieldErrors = {};
+	for (const issue of error.issues) {
+		const path = issue.path.map(String).join(".");
+		if (path === "personal.linkedinUrl" && !errors.linkedinUrl) {
+			errors.linkedinUrl =
+				issue.code === "custom" && issue.message.trim().length > 0
+					? issue.message
+					: "Enter a valid URL starting with http:// or https://.";
+		} else if (path === "personal.email" && !errors.email) {
+			errors.email =
+				issue.code === "custom" && issue.message.trim().length > 0
+					? issue.message
+					: "Enter a valid email address.";
+		}
+	}
+	return errors;
+}
+
+function formatSaveError(error: unknown): string {
+	if (error instanceof ZodError) {
+		return "Some profile fields are invalid. Please review the highlighted entries and try saving again.";
+	}
+	if (error instanceof Error && /quota/i.test(error.message)) {
+		return "Browser storage is full. Free up space and try saving your profile again.";
+	}
+	return "Couldn't save your profile. Your edits are still here — please try again.";
 }
 
 const STEPS: Array<{ step: WizardStep; title: string; subtitle: string }> = [
@@ -171,6 +214,7 @@ export function OnboardingWizard({
 	const lastNameInputRef = useRef<HTMLInputElement>(null);
 	const emailInputRef = useRef<HTMLInputElement>(null);
 	const countryInputRef = useRef<HTMLInputElement>(null);
+	const linkedinUrlInputRef = useRef<HTMLInputElement>(null);
 	const authorizedInUSGroupRef = useRef<HTMLDivElement>(null);
 	const requiresSponsorshipGroupRef = useRef<HTMLDivElement>(null);
 	const [pendingStep2Focus, setPendingStep2Focus] = useState<Step2FieldErrors | "banner" | null>(
@@ -228,6 +272,7 @@ export function OnboardingWizard({
 			lastName: lastNameInputRef.current,
 			email: emailInputRef.current,
 			country: countryInputRef.current,
+			linkedinUrl: linkedinUrlInputRef.current,
 		};
 		const groupRefs: Partial<Record<Step2FieldKey, HTMLDivElement | null>> = {
 			authorizedInUS: authorizedInUSGroupRef.current,
@@ -298,6 +343,7 @@ export function OnboardingWizard({
 				...(patch.lastName !== undefined ? { lastName: undefined } : {}),
 				...(patch.email !== undefined ? { email: undefined } : {}),
 				...(patch.country !== undefined ? { country: undefined } : {}),
+				...(patch.linkedinUrl !== undefined ? { linkedinUrl: undefined } : {}),
 				...(nextCountryNonUs ? { authorizedInUS: undefined, requiresSponsorship: undefined } : {}),
 			};
 		});
@@ -431,8 +477,15 @@ export function OnboardingWizard({
 			onProfileChange(draft);
 			goToStep(3);
 		} catch (err) {
+			if (err instanceof ZodError) {
+				const mappedErrors = mapZodErrorToStep2FieldErrors(err);
+				if (Object.keys(mappedErrors).length > 0) {
+					setFieldErrors((prev) => ({ ...prev, ...mappedErrors }));
+					focusFirstInvalidStep2Control(mappedErrors);
+				}
+			}
 			setToast({
-				message: err instanceof Error ? err.message : "Could not save profile details.",
+				message: formatSaveError(err),
 				variant: "danger",
 			});
 		} finally {
@@ -462,8 +515,14 @@ export function OnboardingWizard({
 				onProfileChange(draft);
 				goToStep(3);
 			} catch (err) {
+				if (err instanceof ZodError) {
+					const mappedErrors = mapZodErrorToStep2FieldErrors(err);
+					if (Object.keys(mappedErrors).length > 0) {
+						setFieldErrors((prev) => ({ ...prev, ...mappedErrors }));
+					}
+				}
 				setToast({
-					message: err instanceof Error ? err.message : "Could not save profile details.",
+					message: formatSaveError(err),
 					variant: "danger",
 				});
 			} finally {
@@ -489,8 +548,14 @@ export function OnboardingWizard({
 			onProfileChange(completedProfile);
 			onComplete(completedProfile, targetSection, sectionId);
 		} catch (err) {
+			if (err instanceof ZodError) {
+				const mappedErrors = mapZodErrorToStep2FieldErrors(err);
+				if (Object.keys(mappedErrors).length > 0) {
+					setFieldErrors((prev) => ({ ...prev, ...mappedErrors }));
+				}
+			}
 			setToast({
-				message: err instanceof Error ? err.message : "Could not complete onboarding.",
+				message: formatSaveError(err),
 				variant: "danger",
 			});
 		} finally {
@@ -741,9 +806,23 @@ export function OnboardingWizard({
 									placeholder="United States"
 								/>
 								<Input
+									ref={linkedinUrlInputRef}
 									label="LinkedIn URL (optional)"
+									type="url"
+									error={fieldErrors.linkedinUrl}
 									value={draft.personal.linkedinUrl}
 									onChange={(e) => updatePersonal({ linkedinUrl: e.target.value })}
+									onBlur={(e) => {
+										const linkedinUrlError = validateProfileUrl(e.target.value);
+										setFieldErrors((prev) => {
+											if (!linkedinUrlError) {
+												if (!prev.linkedinUrl) return prev;
+												return { ...prev, linkedinUrl: undefined };
+											}
+											if (prev.linkedinUrl === linkedinUrlError) return prev;
+											return { ...prev, linkedinUrl: linkedinUrlError };
+										});
+									}}
 									placeholder="https://linkedin.com/in/..."
 								/>
 							</div>

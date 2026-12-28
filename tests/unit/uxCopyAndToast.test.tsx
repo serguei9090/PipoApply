@@ -111,7 +111,15 @@ describe("plain-language dashboard copy, AllowedSites Workday parity, and Toast 
 		expect(text).toContain("PDFs are read on this device and saved privately in your browser");
 		assertNoJargon(text);
 
-		// Open delete confirmation dialog and ensure it avoids "PDF blob"
+		// Open overflow menu, then open delete confirmation dialog and ensure it avoids "PDF blob"
+		const moreBtn = container.querySelector(
+			'button[aria-label="More options for Backend Resume"]',
+		) as HTMLButtonElement | null;
+		expect(moreBtn).not.toBeNull();
+		await act(async () => {
+			moreBtn?.click();
+		});
+
 		const deleteBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
 			btn.textContent?.includes("Delete"),
 		);

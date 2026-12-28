@@ -166,15 +166,6 @@ function measureTextAfmUnits(text: string): number {
 }
 
 /**
- * Measures the rendered advance width (in points) of a single line of text in
- * 11pt Helvetica using Adobe Helvetica AFM glyph widths.
- */
-export function measureHelveticaTextWidthPt(text: string): number {
-	const normalized = normalizePdfText(text).replace(/\n/g, " ");
-	return (measureTextAfmUnits(normalized) * FONT_SIZE_PT) / 1000;
-}
-
-/**
  * Pre-flight inspection helper that returns all unique normalized characters
  * in `text` (in first-seen order) that cannot be encoded as WinAnsi bytes and
  * would otherwise be replaced with `?` in the generated PDF.
@@ -486,14 +477,6 @@ export function encodeCoverLetterPdfWithReport(text: string): CoverLetterPdfEnco
 }
 
 /**
- * Encodes plain-text cover letter content into a valid, self-contained single-page
- * or multi-page PDF 1.4 binary document using built-in Helvetica (WinAnsiEncoding).
- */
-export function encodeCoverLetterPdfBytes(text: string): Uint8Array {
-	return encodeCoverLetterPdfWithReport(text).bytes;
-}
-
-/**
  * Converts edited cover letter text into a `ResumeFilePayload` alongside the exact
  * count of non-WinAnsi characters replaced with `?`.
  */
@@ -514,15 +497,4 @@ export function buildCoverLetterPdfPayloadWithReport(
 		},
 		replacedCharCount,
 	};
-}
-
-/**
- * Converts edited cover letter text into a `ResumeFilePayload` ready for
- * `replaceOrAttachFile` or `ATTACH_GENERATED_FILE`.
- */
-export function buildCoverLetterPdfPayload(
-	text: string,
-	options: CoverLetterPdfOptions = {},
-): ResumeFilePayload {
-	return buildCoverLetterPdfPayloadWithReport(text, options).payload;
 }

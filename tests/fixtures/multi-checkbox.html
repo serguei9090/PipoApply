@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<title>Multi-Checkbox Group Application</title>
+	<style>
+		body { font-family: system-ui, sans-serif; margin: 24px; max-width: 720px; }
+		.field { margin-bottom: 16px; }
+		fieldset.field { border: 1px solid #d1d5db; border-radius: 6px; padding: 12px 16px; }
+		fieldset.field label { display: block; margin: 6px 0; }
+		.aria-group { border: 1px solid #d1d5db; border-radius: 6px; padding: 12px 16px; margin-bottom: 16px; }
+		.aria-checkbox {
+			display: inline-flex;
+			align-items: center;
+			gap: 8px;
+			margin-right: 12px;
+			padding: 6px 12px;
+			border: 1px solid #9ca3af;
+			border-radius: 4px;
+			background: #fff;
+			cursor: pointer;
+		}
+		.aria-checkbox[aria-checked="true"] {
+			background: #e0f2fe;
+			border-color: #0284c7;
+			font-weight: 600;
+		}
+	</style>
+</head>
+<body>
+	<main>
+		<h1>Senior Data Analyst</h1>
+		<form id="multi_checkbox_form" method="post" action="/submit">
+			<div class="field">
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+			</div>
+			<div class="field">
+				<label for="last_name">Last Name *</label>
+				<input id="last_name" name="last_name" type="text" required />
+			</div>
+			<div class="field">
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</div>
+
+			<fieldset class="field">
+				<legend>Skills</legend>
+				<label><input id="skill_sql" type="checkbox" value="SQL" /> SQL</label>
+				<label><input id="skill_python" type="checkbox" value="Python" /> Python</label>
+				<label><input id="skill_dbt" type="checkbox" value="dbt" /> dbt</label>
+				<label><input id="skill_java" type="checkbox" value="Java" /> Java</label>
+				<label><input id="skill_rust" type="checkbox" value="Rust" /> Rust</label>
+			</fieldset>
+
+			<div class="aria-group" role="group" aria-label="Additional Skills">
+				<p>Additional Skills</p>
+				<button
+					type="button"
+					id="aria_skill_snowflake"
+					class="aria-checkbox"
+					role="checkbox"
+					aria-checked="false"
+					aria-label="Skills: Snowflake"
+				>
+					Snowflake
+				</button>
+				<button
+					type="button"
+					id="aria_skill_go"
+					class="aria-checkbox"
+					role="checkbox"
+					aria-checked="false"
+					aria-label="Skills: Go"
+				>
+					Go
+				</button>
+			</div>
+
+			<fieldset class="field">
+				<legend>Gender</legend>
+				<label><input id="gender_man" type="checkbox" value="man" /> Man</label>
+				<label><input id="gender_woman" type="checkbox" value="woman" /> Woman</label>
+				<label><input id="gender_decline" type="checkbox" value="decline" /> Prefer not to say</label>
+			</fieldset>
+
+			<fieldset class="field">
+				<legend>Race / Ethnicity</legend>
+				<label><input id="race_african_american" type="checkbox" value="african_american" /> African American</label>
+				<label><input id="race_white" type="checkbox" value="white" /> White</label>
+				<label><input id="race_decline" type="checkbox" value="decline" /> Decline to self-identify</label>
+			</fieldset>
+
+			<button type="submit" id="submit_app">Submit application</button>
+		</form>
+	</main>
+	<script>
+		(() => {
+			for (const btn of document.querySelectorAll('[role="checkbox"]')) {
+				btn.addEventListener("click", () => {
+					const next = btn.getAttribute("aria-checked") === "true" ? "false" : "true";
+					btn.setAttribute("aria-checked", next);
+				});
+			}
+		})();
+	</script>
+</body>
+</html>
