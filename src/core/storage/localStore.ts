@@ -685,13 +685,33 @@ function sanitizeQuarantinedPayload(
 	rawPayload: unknown,
 	includeSecrets: boolean,
 ): unknown {
-	if (key !== "settings" || includeSecrets || !isPlainRecord(rawPayload)) {
+	if (includeSecrets || !isPlainRecord(rawPayload)) {
 		return rawPayload;
 	}
-	return {
-		...rawPayload,
-		apiKeys: {},
-	};
+	if (key === "settings") {
+		return {
+			...rawPayload,
+			apiKeys: {},
+		};
+	}
+	if (key === "aggregatorConfig") {
+		if (!isPlainRecord(rawPayload.apiKeys)) {
+			return {
+				...rawPayload,
+				apiKeys: {},
+			};
+		}
+		return {
+			...rawPayload,
+			apiKeys: {
+				...rawPayload.apiKeys,
+				adzunaAppId: "",
+				adzunaAppKey: "",
+				jsearchApiKey: "",
+			},
+		};
+	}
+	return rawPayload;
 }
 
 export function createMemoryStorageBackend(
