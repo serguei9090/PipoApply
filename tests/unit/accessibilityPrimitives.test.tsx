@@ -1110,9 +1110,10 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(uploadResumeAction?.className).toContain("min-w-6");
 		expect(uploadResumeAction?.className).toContain("focus-visible:outline-2");
 
-		const skillCopyBtn = container.querySelector<HTMLButtonElement>(
-			'button[aria-label="Copy skill TypeScript"]',
+		const skillCopyBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.startsWith("TypeScript"),
 		);
+		expect(skillCopyBtn).toBeDefined();
 		expect(skillCopyBtn?.className).toContain("min-h-6");
 		expect(skillCopyBtn?.className).toContain("min-w-6");
 		expect(skillCopyBtn?.className).toContain("focus-visible:outline-2");
@@ -1203,6 +1204,191 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 
 			expect(statusRegion?.textContent).toBe("Could not copy Email.");
 			expect(copyErrorCount).toBe(1);
+		} finally {
+			Object.defineProperty(navigator, "clipboard", {
+				configurable: true,
+				value: originalClipboard,
+			});
+		}
+	});
+
+	it("QuickCopyProfileTab separates copy row text from buttons, qualifies repeated entry labels, and aligns Skills Label in Name", async () => {
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Analytical Engines",
+					title: "Principal Programmer",
+					startDate: "2022",
+					endDate: "2024",
+					summary: "Designed algorithms\nfor analytical engines",
+				},
+				{
+					id: "exp-2",
+					company: "Analytical Engines",
+					title: "Principal Programmer",
+					startDate: "2020",
+					endDate: "2022",
+				},
+				{
+					id: "exp-3",
+					company: "Babbage Labs",
+					title: "Research Fellow",
+					startDate: "2018",
+					endDate: "2020",
+				},
+			],
+			education: [
+				{
+					id: "edu-1",
+					school: "University of London",
+					degree: "B.S.",
+					startDate: "2014",
+					endDate: "2018",
+				},
+				{
+					id: "edu-2",
+					school: "University of London",
+					degree: "M.S.",
+					startDate: "2018",
+					endDate: "2020",
+				},
+			],
+			skills: ["TypeScript", "Algorithms"],
+		});
+
+		const copiedTexts: string[] = [];
+		const originalClipboard = navigator.clipboard;
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: {
+				writeText: async (text: string) => {
+					copiedTexts.push(text);
+				},
+			},
+		});
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<QuickCopyProfileTab profile={profile} activeVariant={null} onOpenDashboard={() => {}} />,
+				);
+			});
+
+			// Copy row buttons must not wrap profile values; values must be readable sibling text in <li>
+			const copyFullNameBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Full Name"]',
+			);
+			expect(copyFullNameBtn).not.toBeNull();
+			expect(copyFullNameBtn?.textContent?.trim()).toBe("");
+			expect(copyFullNameBtn?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+			expect(copyFullNameBtn?.className).toContain("after:absolute");
+			expect(copyFullNameBtn?.className).toContain("after:inset-0");
+
+			const fullNameRow = copyFullNameBtn?.closest("li");
+			expect(fullNameRow).not.toBeNull();
+			expect(fullNameRow?.textContent).toContain("Full Name");
+			expect(fullNameRow?.textContent).toContain("Ada Lovelace");
+			expect(fullNameRow?.className).toContain("has-[button:focus-visible]");
+
+			// Section lists link to their h2 headings via aria-labelledby
+			const contactList = fullNameRow?.closest("ul");
+			expect(contactList).not.toBeNull();
+			const contactHeadingId = contactList?.getAttribute("aria-labelledby");
+			expect(contactHeadingId).toBeTruthy();
+			const contactHeading = contactHeadingId
+				? container.querySelector(`#${CSS.escape(contactHeadingId)}`)
+				: null;
+			expect(contactHeading?.tagName).toBe("H2");
+			expect(contactHeading?.textContent).toContain("Contact & Links");
+
+			// Experience and Education render h3 headings with aria-labelledby lists and unique context-qualified buttons
+			const h3Headings = Array.from(container.querySelectorAll("h3")).map((h) =>
+				h.textContent?.trim(),
+			);
+			expect(h3Headings).toEqual([
+				"Principal Programmer · Analytical Engines",
+				"Principal Programmer · Analytical Engines",
+				"Research Fellow · Babbage Labs",
+				"University of London",
+				"University of London",
+			]);
+
+			const exp1CompanyBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Company for Principal Programmer, Analytical Engines #1"]',
+			);
+			const exp2CompanyBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Company for Principal Programmer, Analytical Engines #2"]',
+			);
+			const exp3CompanyBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Company for Research Fellow, Babbage Labs"]',
+			);
+			expect(exp1CompanyBtn).not.toBeNull();
+			expect(exp2CompanyBtn).not.toBeNull();
+			expect(exp3CompanyBtn).not.toBeNull();
+
+			const edu1DatesBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Dates for University of London #1"]',
+			);
+			const edu2DatesBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Copy Dates for University of London #2"]',
+			);
+			expect(edu1DatesBtn).not.toBeNull();
+			expect(edu2DatesBtn).not.toBeNull();
+
+			// Entry lists link to their h3 headings via aria-labelledby
+			const exp3List = exp3CompanyBtn?.closest("ul");
+			const exp3HeadingId = exp3List?.getAttribute("aria-labelledby");
+			expect(exp3HeadingId).toBeTruthy();
+			const exp3Heading = exp3HeadingId
+				? container.querySelector(`#${CSS.escape(exp3HeadingId)}`)
+				: null;
+			expect(exp3Heading?.tagName).toBe("H3");
+			expect(exp3Heading?.textContent).toBe("Research Fellow · Babbage Labs");
+
+			// Skills Copy All button has no static aria-label and keeps visible label at start of accessible name
+			const copyAllSkillsBtn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((b) => b.textContent?.startsWith("Copy All"));
+			expect(copyAllSkillsBtn).toBeDefined();
+			expect(copyAllSkillsBtn?.hasAttribute("aria-label")).toBe(false);
+			expect(copyAllSkillsBtn?.textContent).toBe("Copy All skills");
+
+			await act(async () => {
+				copyAllSkillsBtn?.click();
+				await flushMicrotasks();
+			});
+
+			expect(copiedTexts).toEqual(["TypeScript, Algorithms"]);
+			expect(copyAllSkillsBtn?.hasAttribute("aria-label")).toBe(false);
+			expect(copyAllSkillsBtn?.textContent).toBe("Copied all skills");
+
+			// Individual skill buttons keep visible skill name at start of accessible name and hide decorative icons
+			const tsSkillBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+				(b) => b.textContent?.startsWith("TypeScript"),
+			);
+			expect(tsSkillBtn).toBeDefined();
+			expect(tsSkillBtn?.hasAttribute("aria-label")).toBe(false);
+			expect(tsSkillBtn?.textContent).toBe("TypeScript, copy skill");
+			expect(tsSkillBtn?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+
+			await act(async () => {
+				tsSkillBtn?.click();
+				await flushMicrotasks();
+			});
+
+			expect(tsSkillBtn?.textContent).toBe("TypeScript, copied");
+			expect(tsSkillBtn?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
 		} finally {
 			Object.defineProperty(navigator, "clipboard", {
 				configurable: true,
