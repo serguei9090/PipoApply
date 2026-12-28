@@ -128,7 +128,7 @@ function useQuarantineRecoveryActions({
 			const exported = await downloadQuarantineBackup(key);
 			if (exported) {
 				setDownloadedKeys((prev) => ({ ...prev, [key]: true }));
-				const note = key === "settings" ? " (API keys stripped)" : "";
+				const note = key === "settings" || key === "aggregatorConfig" ? " (API keys stripped)" : "";
 				onStatusMessage?.(`Downloaded ${STORAGE_KEY_LABELS[key]} backup copy${note}.`);
 			}
 		} catch (err) {
@@ -444,7 +444,7 @@ export function QuarantineRecoverySection({
 						<h2 className="text-sm font-semibold text-ink">Recovered Data Backups</h2>
 						<p className="text-xs text-ink-muted">
 							Backup copies saved automatically when a saved data issue was detected. Downloaded
-							Settings backups automatically strip API keys.
+							Settings and Job Discovery Config backups automatically strip API keys.
 						</p>
 					</div>
 				</div>
