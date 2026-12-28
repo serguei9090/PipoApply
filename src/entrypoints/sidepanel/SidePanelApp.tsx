@@ -1490,14 +1490,21 @@ export function SidePanelApp() {
 				value: aiRes.text,
 				fillSource: "ai",
 				needsReview: true,
-			})) as { ok?: boolean } | undefined;
+				...(aiRes.truncated ? { truncated: true, attentionReason: "truncated" as const } : {}),
+			})) as
+				| { ok?: boolean; truncated?: boolean; originalLength?: number; maxLength?: number }
+				| undefined;
 
 			if (fillRes?.ok) {
 				if (activeTabIdRef.current === targetTabId) {
 					const label = field.label || field.fieldId;
+					const wasTruncated = Boolean(aiRes.truncated || fillRes.truncated);
+					const effectiveMaxLength = fillRes.maxLength ?? aiRes.maxLength ?? field.maxLength;
 					setToast({
-						message: aiRes.truncated
-							? `Pipo drafted "${label}" (trimmed to ${aiRes.maxLength ?? field.maxLength} chars) — review before submitting.`
+						message: wasTruncated
+							? effectiveMaxLength
+								? `Pipo drafted "${label}" (trimmed to ${effectiveMaxLength} chars) — review before submitting.`
+								: `Pipo drafted "${label}" (trimmed to max length) — review before submitting.`
 							: `Pipo drafted "${label}" — review before submitting.`,
 						variant: "warning",
 					});
@@ -1667,16 +1674,32 @@ export function SidePanelApp() {
 				value: text,
 				fillSource: "ai",
 				needsReview: true,
-			})) as { ok?: boolean } | undefined;
+			})) as
+				| { ok?: boolean; truncated?: boolean; originalLength?: number; maxLength?: number }
+				| undefined;
 
 			if (fillRes?.ok) {
 				if (activeTabIdRef.current === targetTabId) {
-					setToast({
-						message: "Filled cover letter text box — review before submitting.",
-						variant: "success",
-					});
+					const effectiveMaxLength = fillRes.maxLength ?? field.maxLength;
+					setToast(
+						fillRes.truncated
+							? {
+									message: effectiveMaxLength
+										? `Filled cover letter text box (trimmed to ${effectiveMaxLength} chars) — review before submitting.`
+										: "Filled cover letter text box (trimmed to max length) — review before submitting.",
+									variant: "warning",
+								}
+							: {
+									message: "Filled cover letter text box — review before submitting.",
+									variant: "success",
+								},
+					);
 				}
-				return { ok: true };
+				return {
+					ok: true,
+					...(fillRes.truncated ? { truncated: true } : {}),
+					...(fillRes.maxLength !== undefined ? { maxLength: fillRes.maxLength } : {}),
+				};
 			}
 			const errMsg = "Could not fill cover letter text box on this page.";
 			return { ok: false, error: errMsg };

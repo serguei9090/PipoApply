@@ -44,6 +44,7 @@ import {
 	valuesMatchAfterFill,
 	watchForConfirmation,
 } from "../core/engine";
+import { SCALAR_MAX_LENGTH_FIELD_KINDS } from "../core/engine/domDistiller";
 import {
 	type AttachGeneratedFileMessage,
 	type ConfirmFieldReviewMessage,
@@ -67,6 +68,7 @@ import {
 import { type GateState, mergeGateStates, stripUrlHash } from "../core/messaging/scanHelpers";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
+	type AttentionReason,
 	type AutofillCategories,
 	AutofillCategoriesSchema,
 	type AutofillCategoryKey,
@@ -215,38 +217,54 @@ function focusElementBySelector(selector?: string): boolean {
 	}
 }
 
+interface SingleFieldFillResult {
+	ok: boolean;
+	valueApplied?: string;
+	truncated?: boolean;
+	originalLength?: number;
+	maxLength?: number;
+}
+
 /** Sets a single field's value from the Side Panel (text, textarea, select, radio group, combobox). */
-async function fillSingleField(selector: string, value: string): Promise<boolean> {
+async function fillSingleField(selector: string, value: string): Promise<SingleFieldFillResult> {
 	let el: HTMLElement | null = null;
 	try {
 		el = queryDeepSelector<HTMLElement>(document, selector);
 	} catch {
-		return false;
+		return { ok: false };
 	}
-	if (!el) return false;
+	if (!el) return { ok: false };
 
 	if (isComboboxElement(el)) {
 		const res = await fillCombobox(el, value, { preferFirstMatch: false });
-		return res.status === "filled";
+		return res.status === "filled" ? { ok: true, valueApplied: value } : { ok: false };
 	}
 	if (el instanceof HTMLSelectElement) {
-		return selectBestOption(el, value) !== null;
+		return selectBestOption(el, value) !== null ? { ok: true, valueApplied: value } : { ok: false };
 	}
 	const role = el.getAttribute("role")?.toLowerCase();
 	if (role === "radiogroup") {
-		return Boolean(selectRadioOption(document, el.getAttribute("name") ?? "", value, el));
+		return selectRadioOption(document, el.getAttribute("name") ?? "", value, el)
+			? { ok: true, valueApplied: value }
+			: { ok: false };
 	}
 	if (role === "radio") {
 		const group = el.closest('[role="radiogroup"]');
 		if (group) {
-			return Boolean(selectRadioOption(document, group.getAttribute("name") ?? "", value, group));
+			return selectRadioOption(document, group.getAttribute("name") ?? "", value, group)
+				? { ok: true, valueApplied: value }
+				: { ok: false };
 		}
 	}
 	if (role === "checkbox" || (el instanceof HTMLInputElement && el.type === "checkbox")) {
-		return fillCheckboxControl(el, value, { doc: document, matchLabelOrValue: true }).verified;
+		return fillCheckboxControl(el, value, { doc: document, matchLabelOrValue: true }).verified
+			? { ok: true, valueApplied: value }
+			: { ok: false };
 	}
 	if (el instanceof HTMLInputElement && el.type === "radio") {
-		return selectRadioOption(document, el.name, value, el) !== null;
+		return selectRadioOption(document, el.name, value, el) !== null
+			? { ok: true, valueApplied: value }
+			: { ok: false };
 	}
 	if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
 		const inputType =
@@ -267,16 +285,37 @@ async function fillSingleField(selector: string, value: string): Promise<boolean
 								: inputType === "email"
 									? "email"
 									: "text";
-		const valueToSet =
+		let valueToSet =
 			kind === "number"
 				? sanitizeNumericValue(value)
 				: kind === "date"
 					? (formatDateForField(value, null, kind, inputType) ?? value)
 					: value;
+		let truncated = false;
+		let originalLength: number | undefined;
+		let maxLength: number | undefined;
+		const liveMaxLength =
+			SCALAR_MAX_LENGTH_FIELD_KINDS.has(kind) &&
+			typeof el.maxLength === "number" &&
+			Number.isFinite(el.maxLength) &&
+			el.maxLength > 0
+				? el.maxLength
+				: null;
+		if (liveMaxLength !== null && valueToSet.length > liveMaxLength) {
+			originalLength = valueToSet.length;
+			maxLength = liveMaxLength;
+			valueToSet = valueToSet.slice(0, liveMaxLength);
+			truncated = true;
+		}
 		setNativeValue(el, valueToSet);
-		return valuesMatchAfterFill(valueToSet, el.value, kind);
+		const ok = valuesMatchAfterFill(valueToSet, el.value, kind);
+		return {
+			ok,
+			valueApplied: valueToSet,
+			...(truncated ? { truncated: true, originalLength, maxLength } : {}),
+		};
 	}
-	return false;
+	return { ok: false };
 }
 
 export function initContentScript(): void {
@@ -1041,7 +1080,17 @@ export function initContentScript(): void {
 				jobTitle: summary.role ?? "",
 				company: summary.company ?? "",
 				jobDescriptionSnippet: summary.jobDescription ?? "",
-			})) as { ok?: boolean; text?: string; error?: string; code?: string } | undefined;
+			})) as
+				| {
+						ok?: boolean;
+						text?: string;
+						truncated?: boolean;
+						originalLength?: number;
+						maxLength?: number;
+						error?: string;
+						code?: string;
+				  }
+				| undefined;
 
 			if (!res?.ok || !res.text) {
 				return {
@@ -1050,8 +1099,12 @@ export function initContentScript(): void {
 					...(res?.code ? { code: res.code } : {}),
 				};
 			}
-			const ok = await fillSingleField(field.selector, res.text);
-			if (ok) {
+			const fillRes = await fillSingleField(field.selector, res.text);
+			if (fillRes.ok) {
+				const isTruncated = Boolean(res.truncated || fillRes.truncated);
+				const effectiveMaxLength =
+					fillRes.maxLength ?? res.maxLength ?? field.maxLength ?? undefined;
+				const effectiveOriginalLength = res.originalLength ?? fillRes.originalLength;
 				const key = getFieldMetadataKey(field);
 				fieldMetadataByKey.set(
 					key,
@@ -1062,9 +1115,9 @@ export function initContentScript(): void {
 							matchConfidence: null,
 							needsReview: true,
 							reviewStatus: "pending",
-							valueApplied: res.text,
+							valueApplied: fillRes.valueApplied ?? res.text,
 							needsManual: false,
-							attentionReason: "uncertain",
+							attentionReason: isTruncated ? "truncated" : "uncertain",
 						},
 						{
 							field,
@@ -1074,7 +1127,16 @@ export function initContentScript(): void {
 				);
 				setFieldHighlight(document, field.selector, "review");
 				pushScanToSidePanel();
-				return { ok: true };
+				return {
+					ok: true,
+					...(isTruncated ? { truncated: true } : {}),
+					...(isTruncated && effectiveOriginalLength !== undefined
+						? { originalLength: effectiveOriginalLength }
+						: {}),
+					...(isTruncated && effectiveMaxLength !== undefined
+						? { maxLength: effectiveMaxLength }
+						: {}),
+				};
 			}
 			return { ok: false, error: "Could not insert drafted text." };
 		},
@@ -2197,8 +2259,12 @@ export function initContentScript(): void {
 			}
 			case "FILL_SINGLE_FIELD": {
 				const single = message as FillSingleFieldMessage;
-				void fillSingleField(single.selector, single.value).then((ok) => {
-					if (ok) {
+				void fillSingleField(single.selector, single.value).then((fillRes) => {
+					const isTruncated = Boolean(
+						single.truncated || single.attentionReason === "truncated" || fillRes.truncated,
+					);
+					const valueApplied = fillRes.valueApplied ?? single.value;
+					if (fillRes.ok) {
 						const findSingleTargetField = (): DetectedField | undefined =>
 							lastScannedFields.find(
 								(f) =>
@@ -2213,21 +2279,30 @@ export function initContentScript(): void {
 						const key =
 							single.selector ||
 							(targetField ? getFieldMetadataKey(targetField) : single.fieldId || "");
-						if (single.fillSource === "ai" || single.needsReview) {
-							const needsReview = single.needsReview ?? single.fillSource === "ai";
+						const effectiveNeedsReview = Boolean(
+							isTruncated || (single.needsReview ?? single.fillSource === "ai"),
+						);
+						const effectiveAttentionReason: AttentionReason | undefined = isTruncated
+							? "truncated"
+							: effectiveNeedsReview
+								? (single.attentionReason ?? "uncertain")
+								: undefined;
+						if (single.fillSource === "ai" || effectiveNeedsReview) {
 							if (key) {
 								fieldMetadataByKey.set(
 									key,
 									buildBoundMetadata(
 										{
-											fillSource: single.fillSource ?? "ai",
+											fillSource: single.fillSource ?? (single.needsReview ? "ai" : "manual"),
 											matchTier: null,
 											matchConfidence: null,
-											needsReview,
-											reviewStatus: needsReview ? "pending" : "none",
-											valueApplied: single.value,
+											needsReview: effectiveNeedsReview,
+											reviewStatus: effectiveNeedsReview ? "pending" : "none",
+											valueApplied,
 											needsManual: false,
-											...(needsReview ? { attentionReason: "uncertain" } : {}),
+											...(effectiveAttentionReason
+												? { attentionReason: effectiveAttentionReason }
+												: {}),
 										},
 										{
 											field: targetField,
@@ -2239,7 +2314,7 @@ export function initContentScript(): void {
 									fieldMetadataByKey.delete(single.fieldId);
 								}
 							}
-							if (needsReview) {
+							if (effectiveNeedsReview) {
 								setFieldHighlight(document, single.selector, "review");
 							} else {
 								clearFieldHighlightForElement(resolveFieldElement(single.selector));
@@ -2259,7 +2334,7 @@ export function initContentScript(): void {
 												matchConfidence: existing.matchConfidence,
 												needsReview: false,
 												reviewStatus: "confirmed",
-												valueApplied: single.value,
+												valueApplied,
 												needsManual: false,
 												attentionReason: undefined,
 												skippedByCategory: undefined,
@@ -2281,7 +2356,16 @@ export function initContentScript(): void {
 						}
 					}
 					pushScanToSidePanel();
-					sendResponse({ ok });
+					sendResponse({
+						ok: fillRes.ok,
+						...(fillRes.ok && isTruncated ? { truncated: true } : {}),
+						...(fillRes.ok && fillRes.originalLength !== undefined
+							? { originalLength: fillRes.originalLength }
+							: {}),
+						...(fillRes.ok && fillRes.maxLength !== undefined
+							? { maxLength: fillRes.maxLength }
+							: {}),
+					});
 				});
 				return true;
 			}
