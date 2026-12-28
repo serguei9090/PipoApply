@@ -11,6 +11,7 @@ Pure fetchers and local pipeline utilities for pulling job openings from public 
 
 ## Invariants
 
+- `boardFetchers.ts` skips any job item whose URL fails `isSafeHttpUrl` (`http:`/`https:` only), and `runAggregatorRefresh` / `mergeAndPruneJobs` drop non-HTTP(S) URLs before merging so malformed or stale cached entries cannot persist.
 - `shouldFetchSource` always enforces `PAID_API_COOLDOWN_MS` (12h) for paid APIs even when `force: true`.
 - `runAggregatorRefresh` pre-filters dismissed and duplicate raw jobs using the same precedence rules as `mergeAndPruneJobs` and builds a single `PreparedResumeIndex` per refresh before scoring via `toDiscoveredJob`.
 - `mergeAndPruneJobs` drops dismissed keys, prunes entries older than `JOB_RETENTION_TTL_MS` (14 days), and caps results at `MAX_CACHED_JOBS` (500).
