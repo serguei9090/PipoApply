@@ -2156,4 +2156,109 @@ describe("Conditional rescans, Workday availableStartDate, and bounded step cont
 			}),
 		).toBeNull();
 	});
+
+	test("fillForm writes No on combined Workday/Rippling work-auth prompts, H-1B on status dropdowns, and Yes on pure sponsorship prompts", async () => {
+		const sponsorshipProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Aarav",
+				lastName: "Patel",
+				fullName: "Aarav Patel",
+				email: "aarav@example.com",
+				phone: "+1-555-0142",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: true,
+				visaStatus: "H-1B",
+			},
+		});
+
+		const wdWin = new Window({ url: WORKDAY_URL });
+		try {
+			wdWin.document.write(`
+				<div data-automation-id="workdayApplication">
+					<label for="wd-combined">Are you legally authorized to work in the United States without requiring visa sponsorship?</label>
+					<select id="wd-combined" data-automation-id="workAuthorization">
+						<option value="">Select</option>
+						<option value="Yes">Yes</option>
+						<option value="No">No</option>
+					</select>
+
+					<label for="wd-status">Work Authorization Status</label>
+					<select id="wd-status" data-automation-id="workAuthorization">
+						<option value="">Select</option>
+						<option value="US Citizen">US Citizen</option>
+						<option value="Green Card">Green Card</option>
+						<option value="H-1B">H-1B</option>
+					</select>
+
+					<label for="wd-sponsor">Will you now or in the future require sponsorship for employment visa status?</label>
+					<select id="wd-sponsor" data-automation-id="workAuthorization">
+						<option value="">Select</option>
+						<option value="Yes">Yes</option>
+						<option value="No">No</option>
+					</select>
+				</div>
+			`);
+			const wdDoc = wdWin.document as unknown as Document;
+			const wdResult = await fillForm(wdDoc, WORKDAY_URL, {
+				profile: sponsorshipProfile,
+				delayRangeMs: [0, 0],
+			});
+
+			expect((wdDoc.getElementById("wd-combined") as HTMLSelectElement).value).toBe("No");
+			expect((wdDoc.getElementById("wd-status") as HTMLSelectElement).value).toBe("H-1B");
+			expect((wdDoc.getElementById("wd-sponsor") as HTMLSelectElement).value).toBe("Yes");
+			expect(wdResult.filledCount).toBe(3);
+			expect(wdResult.outcomes.every((o) => o.status === "filled")).toBe(true);
+		} finally {
+			await wdWin.close();
+		}
+
+		const ripplingUrl = "https://ats.rippling.com/acme/jobs/1234/apply";
+		const ripWin = new Window({ url: ripplingUrl });
+		try {
+			ripWin.document.write(`
+				<form data-testid="rippling-ats-form">
+					<label for="rip-combined">Are you legally authorized to work in the United States without requiring visa sponsorship?</label>
+					<select id="rip-combined" name="work_authorization">
+						<option value="">Select</option>
+						<option value="Yes">Yes</option>
+						<option value="No">No</option>
+					</select>
+
+					<label for="rip-combined-sponsorship">Are you authorized to work in the U.S. without sponsorship?</label>
+					<select id="rip-combined-sponsorship" name="requires_sponsorship">
+						<option value="">Select</option>
+						<option value="Yes">Yes</option>
+						<option value="No">No</option>
+					</select>
+
+					<label for="rip-status">Work Authorization Status</label>
+					<select id="rip-status" name="work_authorization">
+						<option value="">Select</option>
+						<option value="US Citizen">US Citizen</option>
+						<option value="Green Card">Green Card</option>
+						<option value="H-1B">H-1B</option>
+					</select>
+				</form>
+			`);
+			const ripDoc = ripWin.document as unknown as Document;
+			const ripResult = await fillForm(ripDoc, ripplingUrl, {
+				profile: sponsorshipProfile,
+				delayRangeMs: [0, 0],
+			});
+
+			expect((ripDoc.getElementById("rip-combined") as HTMLSelectElement).value).toBe("No");
+			expect((ripDoc.getElementById("rip-combined-sponsorship") as HTMLSelectElement).value).toBe(
+				"No",
+			);
+			expect((ripDoc.getElementById("rip-status") as HTMLSelectElement).value).toBe("H-1B");
+			expect(ripResult.filledCount).toBe(3);
+			expect(ripResult.outcomes.every((o) => o.status === "filled")).toBe(true);
+		} finally {
+			await ripWin.close();
+		}
+	});
 });

@@ -71,6 +71,18 @@ export type AggregatorConfig = z.infer<typeof AggregatorConfigSchema>;
 
 export const MAX_JOB_DESCRIPTION_LENGTH = 8_000;
 
+export function isSafeHttpUrl(rawUrl: string): boolean {
+	const trimmed = rawUrl.trim();
+	if (!trimmed) return false;
+
+	try {
+		const parsed = new URL(trimmed);
+		return parsed.protocol === "http:" || parsed.protocol === "https:";
+	} catch {
+		return false;
+	}
+}
+
 export const DiscoveredJobSchema = z.object({
 	jobKey: z.string().min(1),
 	source: JobSourceIdSchema,
@@ -78,7 +90,7 @@ export const DiscoveredJobSchema = z.object({
 	company: z.string().default(""),
 	location: z.string().default(""),
 	remote: z.boolean().default(false),
-	url: z.string().url(),
+	url: z.string().url().refine(isSafeHttpUrl, "Job URL must be a valid http:// or https:// URL"),
 	snippet: z.string().default(""),
 	description: z.string().max(MAX_JOB_DESCRIPTION_LENGTH).optional(),
 	postedAt: z.string().default(""),

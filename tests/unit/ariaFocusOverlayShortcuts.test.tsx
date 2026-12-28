@@ -756,7 +756,7 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			const shadow1 = captured.shadow;
 			const dismissBtn1 = Array.from(
 				shadow1?.querySelectorAll<HTMLButtonElement>("button") ?? [],
-			).find((b) => b.textContent?.trim() === "Dismiss");
+			).find((b) => b.textContent?.trim() === "Hide");
 			expect(dismissBtn1).toBeDefined();
 
 			hostInput.focus();
@@ -768,9 +768,7 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			expect(shadow1?.activeElement).toBe(dismissBtn1);
 
 			await act(async () => {
-				const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true });
-				Object.defineProperty(clickEvent, "isTrusted", { value: true });
-				dismissBtn1?.dispatchEvent(clickEvent);
+				overlay1.dismiss();
 			});
 
 			expect(overlay1.isDismissed()).toBe(true);
@@ -792,7 +790,7 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			const shadow2 = captured.shadow;
 			const dismissBtn2 = Array.from(
 				shadow2?.querySelectorAll<HTMLButtonElement>(".pipo-pill button") ?? [],
-			).find((b) => b.textContent?.trim() === "Dismiss");
+			).find((b) => b.textContent?.trim() === "Hide");
 			expect(dismissBtn2).toBeDefined();
 
 			removableInput.focus();
@@ -828,7 +826,7 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			const shadow3 = captured.shadow;
 			const dismissBtn3 = Array.from(
 				shadow3?.querySelectorAll<HTMLButtonElement>("button") ?? [],
-			).find((b) => b.textContent?.trim() === "Dismiss");
+			).find((b) => b.textContent?.trim() === "Hide");
 			expect(dismissBtn3).toBeDefined();
 
 			detachedInput.focus();

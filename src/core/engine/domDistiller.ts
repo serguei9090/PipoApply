@@ -5,12 +5,7 @@ import {
 	FrameScanSummarySchema,
 	type GateSeverity,
 } from "../schema";
-import {
-	PDF_DOCUMENT_PROBE,
-	classifyFileField,
-	collectFileAncestorTokens,
-	isFileAcceptCompatible,
-} from "./adapters/adapterUtils";
+import { classifyFileField, collectFileAncestorTokens } from "./adapters/adapterUtils";
 import { ashbyAdapter } from "./adapters/ashby";
 import { bamboohrAdapter } from "./adapters/bamboohr";
 import { genericAdapter } from "./adapters/generic";
@@ -23,6 +18,10 @@ import { taleoAdapter } from "./adapters/taleo";
 import type { AtsAdapter } from "./adapters/types";
 import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
+import {
+	COMPOSITE_COMBOBOX_INPUT_SELECTOR,
+	createCompositeComboboxDescriptor,
+} from "./compositeCombobox";
 import {
 	type DeepDomScanContext,
 	MAX_SHADOW_DOM_DEPTH,
@@ -657,23 +656,27 @@ function hasRequiredLabelIndicator(
 	}
 
 	const candidates = new Set<Element>();
-	const inShadow = isInsideShadowRoot(el);
+	const descriptor = createCompositeComboboxDescriptor(el);
 
-	const id = el.getAttribute("id");
-	if (id) {
-		const labelFor =
-			!inShadow && index ? index.labelForElement.get(id) : findLabelForInRoot(el, id, doc);
-		if (labelFor) candidates.add(labelFor);
-	}
+	for (const node of descriptor.getElements()) {
+		const inShadow = isInsideShadowRoot(node);
 
-	const wrappingLabel = closestAcrossShadows(el, "label");
-	if (wrappingLabel) candidates.add(wrappingLabel);
+		const id = node.getAttribute("id");
+		if (id) {
+			const labelFor =
+				!inShadow && index ? index.labelForElement.get(id) : findLabelForInRoot(node, id, doc);
+			if (labelFor) candidates.add(labelFor);
+		}
 
-	const labelledBy = el.getAttribute("aria-labelledby");
-	if (labelledBy) {
-		for (const refId of labelledBy.split(/\s+/)) {
-			const refEl = refId ? findElementByIdInRoot(el, refId, doc) : null;
-			if (refEl) candidates.add(refEl);
+		const wrappingLabel = closestAcrossShadows(node, "label");
+		if (wrappingLabel) candidates.add(wrappingLabel);
+
+		const labelledBy = node.getAttribute("aria-labelledby");
+		if (labelledBy) {
+			for (const refId of labelledBy.split(/\s+/)) {
+				const refEl = refId ? findElementByIdInRoot(node, refId, doc) : null;
+				if (refEl) candidates.add(refEl);
+			}
 		}
 	}
 
@@ -728,7 +731,7 @@ function resolveCheckboxLabelWithLegend(el: Element, ownLabel: string): string {
 	return legendText.endsWith(":") ? `${legendText} ${ownLabel}` : `${legendText}: ${ownLabel}`;
 }
 
-function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): string {
+function resolveExplicitFieldLabel(el: Element, doc: Document, index?: DomScanIndex): string {
 	const inShadow = isInsideShadowRoot(el);
 	const id = el.getAttribute("id");
 	if (id) {
@@ -793,23 +796,25 @@ function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): st
 		}
 	}
 
-	const placeholder = el.getAttribute("placeholder")?.trim();
-	if (placeholder) return placeholder;
+	return "";
+}
+
+function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): string {
+	const explicitLabel = resolveExplicitFieldLabel(el, doc, index);
+	if (explicitLabel) return explicitLabel;
 
 	// ARIA 1.1 composite combobox containers (e.g. <div role="combobox"><input ... /></div>)
 	// may delegate labelling to their inner text input.
-	if (
-		el.getAttribute("role")?.toLowerCase() === "combobox" &&
-		el.tagName.toLowerCase() !== "input"
-	) {
-		const innerInput = el.querySelector<HTMLInputElement>('input:not([type="hidden"])');
-		if (innerInput) {
-			const innerLabel = resolveFieldLabel(innerInput, doc, index);
-			if (innerLabel) return innerLabel;
-		}
+	const descriptor = createCompositeComboboxDescriptor(el);
+	if (descriptor.innerInput) {
+		const innerExplicitLabel = resolveExplicitFieldLabel(descriptor.innerInput, doc, index);
+		if (innerExplicitLabel) return innerExplicitLabel;
 	}
 
-	return el.getAttribute("name")?.trim() ?? id ?? "";
+	const placeholder = descriptor.getPlaceholder().trim();
+	if (placeholder) return placeholder;
+
+	return descriptor.getName().trim() || descriptor.getId().trim();
 }
 
 const NATIVE_RADIO_WRAPPER_SELECTOR =
@@ -1172,14 +1177,28 @@ function extractOptions(el: Element, kind: FieldKind, doc: Document): string[] {
 	}
 
 	if (kind === "combobox") {
-		const controlsId = el.getAttribute("aria-controls") ?? el.getAttribute("aria-owns");
-		if (controlsId) {
-			const listbox = findElementByIdInRoot(el, controlsId, doc);
-			if (listbox) {
-				return Array.from(listbox.querySelectorAll('[role="option"], .ant-select-item-option'))
-					.map((opt) => opt.textContent?.trim() ?? "")
-					.filter(Boolean);
+		const descriptor = createCompositeComboboxDescriptor(el);
+		const controlledTargets = descriptor.getControlledElements(doc);
+		if (controlledTargets.length > 0) {
+			const options: string[] = [];
+			const seen = new Set<Element>();
+			for (const target of controlledTargets) {
+				if (target.matches('[role="option"], .ant-select-item-option') && !seen.has(target)) {
+					seen.add(target);
+					const text = target.textContent?.trim() ?? "";
+					if (text) options.push(text);
+				}
+				for (const opt of Array.from(
+					target.querySelectorAll('[role="option"], .ant-select-item-option'),
+				)) {
+					if (!seen.has(opt)) {
+						seen.add(opt);
+						const text = opt.textContent?.trim() ?? "";
+						if (text) options.push(text);
+					}
+				}
 			}
+			return options;
 		}
 	}
 
@@ -1307,13 +1326,17 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 		return "";
 	}
 
-	const innerInput = combobox.querySelector<HTMLInputElement>('input:not([type="hidden"])');
+	const innerInput =
+		createCompositeComboboxDescriptor(combobox).innerInput ??
+		combobox.querySelector<HTMLInputElement>(COMPOSITE_COMBOBOX_INPUT_SELECTOR);
 	if (innerInput && typeof innerInput.value === "string") {
 		const val = innerInput.value.trim();
 		if (val && (!filterInputPlaceholder || !PLACEHOLDER_VALUE_REGEX.test(val))) {
 			return val;
 		}
-		return "";
+		if (!fallbackToTextContent) {
+			return "";
+		}
 	}
 
 	if (fallbackToTextContent) {
@@ -1590,6 +1613,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		el: Element;
 		kind: FieldKind;
 		name: string;
+		id?: string;
+		automationId?: string;
+		ariaLabel?: string;
 		label: string;
 		required: boolean;
 		options: string[];
@@ -1605,12 +1631,12 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			fieldId: `f-${frameId}-${counter}`,
 			frameId,
 			name: params.name,
-			id: params.el.getAttribute("id") ?? "",
-			automationId: params.el.getAttribute("data-automation-id") ?? "",
+			id: params.id ?? params.el.getAttribute("id") ?? "",
+			automationId: params.automationId ?? params.el.getAttribute("data-automation-id") ?? "",
 			label: params.label,
 			normalizedLabel: normalizeLabel(params.label),
 			placeholder: params.placeholder ?? "",
-			ariaLabel: params.el.getAttribute("aria-label") ?? "",
+			ariaLabel: params.ariaLabel ?? params.el.getAttribute("aria-label") ?? "",
 			...(params.kind === "file" ? { accept: params.accept ?? "" } : {}),
 			kind: params.kind,
 			required: params.required,
@@ -1623,14 +1649,15 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			filled: params.currentValue.length > 0,
 			fillSource: "none",
 		};
-		fields.push(field);
-		if (params.kind === "file" && !hasDocumentFileInput) {
+		if (params.kind === "file") {
 			const ancestorTokens = collectFileAncestorTokens(params.el);
-			const category = classifyFileField(field, { ancestorTokens });
-			if (category !== "non_document" && isFileAcceptCompatible(field.accept, PDF_DOCUMENT_PROBE)) {
+			const fileCategory = classifyFileField(field, { ancestorTokens });
+			field.fileCategory = fileCategory;
+			if (fileCategory !== "non_document") {
 				hasDocumentFileInput = true;
 			}
 		}
+		fields.push(field);
 	};
 
 	for (const el of rawControls) {
@@ -1640,9 +1667,12 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const kind = inferFieldKind(el, adapter);
 		if (!kind) continue;
 		if (!isControlVisible(el, kind === "file")) continue;
+		const compositeDescriptor = kind === "combobox" ? createCompositeComboboxDescriptor(el) : null;
 		if (
-			(el as HTMLInputElement).disabled ||
-			el.getAttribute("aria-disabled")?.toLowerCase() === "true"
+			compositeDescriptor
+				? compositeDescriptor.isDisabled()
+				: (el as HTMLInputElement).disabled ||
+					el.getAttribute("aria-disabled")?.toLowerCase() === "true"
 		) {
 			continue;
 		}
@@ -1735,15 +1765,29 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 
 		const ownLabel = resolveFieldLabel(el, doc, index);
 		const label = kind === "checkbox" ? resolveCheckboxLabelWithLegend(el, ownLabel) : ownLabel;
-		const name = el.getAttribute("name") ?? "";
-		const id = el.getAttribute("id") ?? "";
-		const placeholder = el.getAttribute("placeholder") ?? "";
+		const name = compositeDescriptor
+			? compositeDescriptor.getName()
+			: (el.getAttribute("name") ?? "");
+		const id = compositeDescriptor ? compositeDescriptor.getId() : (el.getAttribute("id") ?? "");
+		const automationId = compositeDescriptor
+			? compositeDescriptor.getAutomationId()
+			: (el.getAttribute("data-automation-id") ?? "");
+		const ariaLabel = compositeDescriptor
+			? compositeDescriptor.getAriaLabel()
+			: (el.getAttribute("aria-label") ?? "");
+		const placeholder = compositeDescriptor
+			? compositeDescriptor.getPlaceholder()
+			: (el.getAttribute("placeholder") ?? "");
 		const accept = kind === "file" ? (el.getAttribute("accept") ?? "").trim() : undefined;
-		const required =
-			(el as HTMLInputElement).required ||
-			el.getAttribute("aria-required") === "true" ||
-			(kind === "checkbox" ? ownLabel.includes("*") : label.includes("*")) ||
-			hasRequiredLabelIndicator(el, doc, index, kind);
+		const required = compositeDescriptor
+			? compositeDescriptor.isRequired({
+					label,
+					hasRequiredLabel: (target) => hasRequiredLabelIndicator(target, doc, index, kind),
+				})
+			: (el as HTMLInputElement).required ||
+				el.getAttribute("aria-required") === "true" ||
+				(kind === "checkbox" ? ownLabel.includes("*") : label.includes("*")) ||
+				hasRequiredLabelIndicator(el, doc, index, kind);
 
 		const maxLenAttr = SCALAR_MAX_LENGTH_FIELD_KINDS.has(kind)
 			? el.getAttribute("maxlength")
@@ -1761,6 +1805,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			el,
 			kind,
 			name,
+			id,
+			automationId,
+			ariaLabel,
 			label,
 			required,
 			options,

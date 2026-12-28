@@ -2005,6 +2005,230 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 		expect(pythonMatch?.entry.answerValue).toBe("6");
 	});
 
+	test("symmetrically rejects Tier 3 specific-to-generic and generic-to-specific entity mismatches", () => {
+		const specificEntries: DictionaryEntry[] = [
+			{
+				id: "spec-acme",
+				normalizedLabel: "have you ever worked at acme corp",
+				keywords: ["ever", "worked", "acme", "corp"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "spec-python",
+				normalizedLabel: "years of python experience",
+				keywords: ["years", "python", "experience"],
+				answerValue: "6",
+				fieldType: "number",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 2,
+			},
+			{
+				id: "spec-us-long",
+				normalizedLabel: "are you authorized to work in the united states",
+				keywords: ["authorized", "work", "united", "states"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 3,
+			},
+			{
+				id: "spec-us-short",
+				normalizedLabel: "are you authorized to work in the us",
+				keywords: ["authorized", "work", "us"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 3,
+			},
+			{
+				id: "spec-austin",
+				normalizedLabel: "are you willing to relocate to austin",
+				keywords: ["willing", "relocate", "austin"],
+				answerValue: "No",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		// Specific entry -> generic field must be rejected
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Have you ever worked here?",
+					normalizedLabel: "have you ever worked here",
+					kind: "select",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Years of experience",
+					normalizedLabel: "years of experience",
+					kind: "number",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Total years of experience",
+					normalizedLabel: "total years of experience",
+					kind: "number",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you authorized to work here?",
+					normalizedLabel: "are you authorized to work here",
+					kind: "select",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you willing to relocate?",
+					normalizedLabel: "are you willing to relocate",
+					kind: "select",
+				}),
+				specificEntries,
+			),
+		).toBeNull();
+
+		const genericEntries: DictionaryEntry[] = [
+			{
+				id: "gen-worked-here",
+				normalizedLabel: "have you ever worked here",
+				keywords: ["ever", "worked", "here"],
+				answerValue: "No",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "gen-exp",
+				normalizedLabel: "years of experience",
+				keywords: ["years", "experience"],
+				answerValue: "10",
+				fieldType: "number",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "gen-total-exp",
+				normalizedLabel: "total years of experience",
+				keywords: ["total", "years", "experience"],
+				answerValue: "10",
+				fieldType: "number",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "gen-auth-here",
+				normalizedLabel: "are you authorized to work here",
+				keywords: ["authorized", "work", "here"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "gen-relocate",
+				normalizedLabel: "are you willing to relocate",
+				keywords: ["willing", "relocate"],
+				answerValue: "Yes",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		// Generic entry -> specific field must also be rejected (including entries with "here")
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Have you ever worked at Acme Corp?",
+					normalizedLabel: "have you ever worked at acme corp",
+					kind: "select",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Years of Python experience",
+					normalizedLabel: "years of python experience",
+					kind: "number",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you authorized to work in the United States?",
+					normalizedLabel: "are you authorized to work in the united states",
+					kind: "select",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you authorized to work in the US?",
+					normalizedLabel: "are you authorized to work in the us",
+					kind: "select",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+		expect(
+			matchDictionaryEntry(
+				makeDetectedField({
+					label: "Are you willing to relocate to Austin?",
+					normalizedLabel: "are you willing to relocate to austin",
+					kind: "select",
+				}),
+				genericEntries,
+			),
+		).toBeNull();
+
+		// Contextual first-person pronoun "us" stays non-distinguishing while country "in the us" stays distinguishing
+		const hearAboutUsMatch = matchDictionaryEntry(
+			makeDetectedField({
+				label: "Where did you hear about this role?",
+				normalizedLabel: "where did you hear about this role",
+				kind: "select",
+			}),
+			[
+				{
+					id: "pronoun-us",
+					normalizedLabel: "how did you hear about us",
+					keywords: ["hear", "referral", "source"],
+					answerValue: "LinkedIn",
+					fieldType: "select",
+					createdAt: "2026-12-15T00:00:00Z",
+					usageCount: 2,
+				},
+			],
+		);
+		expect(hearAboutUsMatch?.tier).toBe("keyword");
+		expect(hearAboutUsMatch?.entry.id).toBe("pronoun-us");
+	});
+
 	test("matches saved boolean select/combobox/radio entries onto Ashby checkbox fields and vice versa", () => {
 		const entries: DictionaryEntry[] = [
 			{
@@ -4784,7 +5008,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const exactTieEntries: DictionaryEntry[] = [
 			{
 				id: "kw-combobox",
-				normalizedLabel: "preferred regional office location",
+				normalizedLabel: "regional preferred office",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Seattle",
 				fieldType: "combobox",
@@ -4793,7 +5017,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 			{
 				id: "kw-select",
-				normalizedLabel: "preferred regional office city",
+				normalizedLabel: "office preferred regional",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Austin",
 				fieldType: "select",
@@ -4809,7 +5033,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const recencyTieEntries: DictionaryEntry[] = [
 			{
 				id: "kw-select-older",
-				normalizedLabel: "preferred regional office location",
+				normalizedLabel: "regional preferred office",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Seattle",
 				fieldType: "select",
@@ -4818,7 +5042,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 			{
 				id: "kw-select-newer",
-				normalizedLabel: "preferred regional office city",
+				normalizedLabel: "office preferred regional",
 				keywords: ["preferred", "regional", "office"],
 				answerValue: "Denver",
 				fieldType: "select",
@@ -4865,8 +5089,8 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		const boolTier3Entries: DictionaryEntry[] = [
 			{
 				id: "kw-bool-select",
-				normalizedLabel: "require future visa sponsorship",
-				keywords: ["require", "future", "visa", "sponsorship"],
+				normalizedLabel: "require visa sponsorship",
+				keywords: ["require", "visa", "sponsorship"],
 				answerValue: "No",
 				fieldType: "select",
 				createdAt: "2026-12-20T00:00:00Z",
@@ -4874,8 +5098,8 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 			{
 				id: "kw-bool-checkbox",
-				normalizedLabel: "require future visa sponsorship",
-				keywords: ["require", "future", "visa", "sponsorship"],
+				normalizedLabel: "require visa sponsorship",
+				keywords: ["require", "visa", "sponsorship"],
 				answerValue: "false",
 				fieldType: "checkbox",
 				createdAt: "2026-12-01T00:00:00Z",

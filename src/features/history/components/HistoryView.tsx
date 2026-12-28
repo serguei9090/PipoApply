@@ -1,5 +1,15 @@
 import { ExternalLink, FileText, History, Plus, Trash2 } from "lucide-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import {
+	type Dispatch,
+	type Ref,
+	type SetStateAction,
+	useCallback,
+	useEffect,
+	useImperativeHandle,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import {
 	ConfirmDialog,
 	DataTable,
@@ -21,10 +31,36 @@ import { isSafeHttpUrl } from "../utils/historyDedup";
 import { AddJobModal } from "./AddJobModal";
 import { HistoryDetailDrawer, type HistoryDetailDrawerHandle } from "./HistoryDetailDrawer";
 
+export interface HistoryTriageState {
+	query: string;
+	statusFilter: string;
+	selectedEntryId: string | null;
+}
+
+export interface HistoryTriageStore {
+	state: HistoryTriageState;
+	setState: Dispatch<SetStateAction<HistoryTriageState>>;
+}
+
+export function createDefaultHistoryTriageState(): HistoryTriageState {
+	return {
+		query: "",
+		statusFilter: "all",
+		selectedEntryId: null,
+	};
+}
+
+export interface HistoryViewHandle {
+	save: () => Promise<boolean>;
+}
+
 export interface HistoryViewProps {
+	ref?: Ref<HistoryViewHandle>;
 	history: HistoryStore;
 	variants?: ResumeVariant[];
 	onHistoryChange: (next: HistoryStore) => void;
+	onDirtyChange?: (isDirty: boolean) => void;
+	triageStore?: HistoryTriageStore;
 }
 
 const STATUS_OPTIONS: Array<{ value: ApplicationStatus; label: string }> = [
@@ -50,16 +86,62 @@ const sortByPlatform = (row: ApplicationHistoryEntry) => getAtsPlatformLabel(row
 const sortByStatus = (row: ApplicationHistoryEntry) => row.status;
 const sortByDate = (row: ApplicationHistoryEntry) => row.updatedAt;
 
-export function HistoryView({ history, variants = [], onHistoryChange }: HistoryViewProps) {
-	const [query, setQuery] = useState("");
-	const [statusFilter, setStatusFilter] = useState<string>("all");
+export function HistoryView({
+	ref,
+	history,
+	variants = [],
+	onHistoryChange,
+	onDirtyChange,
+	triageStore,
+}: HistoryViewProps) {
+	const [localTriage, setLocalTriage] = useState<HistoryTriageState>(
+		createDefaultHistoryTriageState,
+	);
 	const [pendingDelete, setPendingDelete] = useState<ApplicationHistoryEntry | null>(null);
 	const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
-	const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
 	const [addModalOpen, setAddModalOpen] = useState(false);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const filterInputRef = useRef<HTMLInputElement>(null);
 	const drawerHandleRef = useRef<HistoryDetailDrawerHandle>(null);
+
+	useImperativeHandle(
+		ref,
+		() => ({
+			save: async () => (await drawerHandleRef.current?.saveNotes()) ?? false,
+		}),
+		[],
+	);
+
+	useEffect(() => {
+		return () => {
+			onDirtyChange?.(false);
+		};
+	}, [onDirtyChange]);
+
+	const triage = triageStore ? triageStore.state : localTriage;
+	const setTriage = triageStore ? triageStore.setState : setLocalTriage;
+	const { query, statusFilter, selectedEntryId } = triage;
+
+	const setQuery = useCallback(
+		(value: string) => {
+			setTriage((prev) => (prev.query === value ? prev : { ...prev, query: value }));
+		},
+		[setTriage],
+	);
+	const setStatusFilter = useCallback(
+		(value: string) => {
+			setTriage((prev) => (prev.statusFilter === value ? prev : { ...prev, statusFilter: value }));
+		},
+		[setTriage],
+	);
+	const setSelectedEntryId = useCallback(
+		(value: string | null) => {
+			setTriage((prev) =>
+				prev.selectedEntryId === value ? prev : { ...prev, selectedEntryId: value },
+			);
+		},
+		[setTriage],
+	);
 
 	const historyRef = useRef(history);
 	const lastHistoryPropRef = useRef(history);
@@ -86,18 +168,27 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 		[history.entries, selectedEntryId],
 	);
 
+	useEffect(() => {
+		if (selectedEntryId !== null && selectedEntry === null) {
+			setSelectedEntryId(null);
+		}
+	}, [selectedEntryId, selectedEntry, setSelectedEntryId]);
+
 	const hasActiveFilters = query.trim().length > 0 || statusFilter !== "all";
 
-	const executeNavigation = useCallback((action: PendingNavigation) => {
-		if (action.type === "close") {
-			setSelectedEntryId(null);
-			return;
-		}
-		setSelectedEntryId(action.entryId);
-		if (action.expandJd) {
-			drawerHandleRef.current?.expandJd();
-		}
-	}, []);
+	const executeNavigation = useCallback(
+		(action: PendingNavigation) => {
+			if (action.type === "close") {
+				setSelectedEntryId(null);
+				return;
+			}
+			setSelectedEntryId(action.entryId);
+			if (action.expandJd) {
+				drawerHandleRef.current?.expandJd();
+			}
+		},
+		[setSelectedEntryId],
+	);
 
 	const requestNavigation = useCallback(
 		(action: PendingNavigation) => {
@@ -473,7 +564,7 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 				}
 			/>
 		),
-		[history.entries.length, hasActiveFilters],
+		[history.entries.length, hasActiveFilters, setQuery, setStatusFilter],
 	);
 
 	return (
@@ -538,6 +629,7 @@ export function HistoryView({ history, variants = [], onHistoryChange }: History
 					onStatusChange={handleStatusChange}
 					onResumeVariantChange={handleResumeVariantChange}
 					onSaveNotes={handleSaveNotes}
+					onDirtyChange={onDirtyChange}
 					onToast={setToast}
 				/>
 			</div>
