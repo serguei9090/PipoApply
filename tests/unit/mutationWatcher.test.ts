@@ -369,7 +369,7 @@ describe("mutationWatcher shadowRoot performance & incremental observation", () 
 		await wait(140);
 		expect(events.length).toBeGreaterThanOrEqual(1);
 		expect(events[0]?.currentSignature).toContain("name:company");
-		expect(events[0]?.stepHeader).toBe("Step 2: Experience");
+		expect(events[0]?.currentSignature.startsWith("step 2: experience|")).toBe(true);
 
 		// Subsequent mutation inside the late-attached shadow root is now observed directly
 		const extra = doc.createElement("input");
@@ -410,7 +410,7 @@ describe("mutationWatcher shadowRoot performance & incremental observation", () 
 		await wait(140);
 		expect(events.length).toBeGreaterThanOrEqual(1);
 		expect(events[0]?.currentSignature).toContain("name:upgradedField");
-		expect(events[0]?.stepHeader).toBe("Upgraded Step");
+		expect(events[0]?.currentSignature.startsWith("upgraded step|")).toBe(true);
 
 		watcher.disconnect();
 	});

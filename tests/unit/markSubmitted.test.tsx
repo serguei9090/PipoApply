@@ -307,7 +307,13 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		expect(historyState.entries[0]?.resumeVariantId).toBe("var-primary");
 
 		expect(container.textContent).toContain("Submitted");
-		expect(findButtonByText(container, "Mark Submitted").disabled).toBe(true);
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(el) => el.textContent?.trim() === "Mark Submitted",
+			),
+		).toBeUndefined();
+		const submittedBadge = container.querySelector('[data-testid="footer-submitted-badge"]');
+		expect(submittedBadge?.textContent?.trim()).toBe("Submitted");
 		const toast = container.querySelector('[role="status"]');
 		expect(toast?.textContent).toContain("Marked application as Submitted.");
 	});
@@ -390,7 +396,13 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		expect(historyState.entries[0]?.status).toBe("submitted");
 
 		expect(container.textContent).toContain("Submitted");
-		expect(findButtonByText(container, "Mark Submitted").disabled).toBe(true);
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(el) => el.textContent?.trim() === "Mark Submitted",
+			),
+		).toBeUndefined();
+		const submittedBadge = container.querySelector('[data-testid="footer-submitted-badge"]');
+		expect(submittedBadge?.textContent?.trim()).toBe("Submitted");
 		const toast = container.querySelector('[role="status"]');
 		expect(toast?.textContent).toContain("Marked application as Submitted.");
 	});
@@ -522,17 +534,61 @@ describe("Mark Submitted on unlogged, logged, failed, and deleted pages", () => 
 		await flushMicrotasks();
 
 		expect(container.textContent).toContain("Submitted");
-		expect(findButtonByText(container, "Mark Submitted").disabled).toBe(true);
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(el) => el.textContent?.trim() === "Mark Submitted",
+			),
+		).toBeUndefined();
+		expect(
+			container.querySelector('[data-testid="footer-submitted-badge"]')?.textContent?.trim(),
+		).toBe("Submitted");
 	});
 
-	it("disables Mark Submitted on unsupported URLs like chrome://extensions", async () => {
+	it("hides the sticky footer on unsupported URLs like chrome://extensions", async () => {
 		activeTabUrl = "chrome://extensions";
 		activeScanSummary = null;
 
 		await mountSidePanel();
 
-		const button = findButtonByText(container, "Mark Submitted");
-		expect(button.disabled).toBe(true);
+		expect(container.querySelector("footer")).toBeNull();
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(el) => el.textContent?.trim() === "Mark Submitted",
+			),
+		).toBeUndefined();
+	});
+
+	it("hides the sticky footer on the Profile tab and when the profile is empty", async () => {
+		await mountSidePanel();
+		expect(container.querySelector("footer")).not.toBeNull();
+
+		// Switching to Profile tab hides the sticky footer
+		const profileTab = Array.from(container.querySelectorAll('[role="tab"]')).find(
+			(el) => el.textContent?.trim() === "Profile",
+		) as HTMLButtonElement | undefined;
+		expect(profileTab).toBeDefined();
+		await act(async () => {
+			profileTab?.click();
+		});
+		expect(container.querySelector("footer")).toBeNull();
+
+		// Switching back to Autofill restores the sticky footer
+		const autofillTab = Array.from(container.querySelectorAll('[role="tab"]')).find(
+			(el) => el.textContent?.trim() === "Autofill",
+		) as HTMLButtonElement | undefined;
+		await act(async () => {
+			autofillTab?.click();
+		});
+		expect(container.querySelector("footer")).not.toBeNull();
+
+		// Empty profile hides the sticky footer on Autofill tab
+		await act(async () => {
+			root?.unmount();
+			root = null;
+		});
+		localStore.getProfile = async () => CandidateProfileSchema.parse({});
+		await mountSidePanel();
+		expect(container.querySelector("footer")).toBeNull();
 	});
 
 	it("keeps UPDATE_APPLICATION_STATUS non-creating for passive confirmation on unlogged pages", async () => {

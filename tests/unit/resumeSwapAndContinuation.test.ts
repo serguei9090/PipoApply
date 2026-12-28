@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
+import { fillForm } from "../../src/core/engine";
 import type {
 	FillCompleteMessage,
 	GetResumeFileMessage,
@@ -337,7 +338,7 @@ describe("content script resume swap, text-only warning suppression, and step re
 			sentMessages.filter((m) => (m as { type?: string }).type === "GET_RESUME_FILE"),
 		).toHaveLength(0);
 
-		// Case 2: Text-only step with a blobKey whose vault fetch returns found: false -> still no warnings
+		// Case 2: Text-only step with vault blob keys -> zero GET_RESUME_FILE calls, no warnings
 		currentProfile = makeBaseProfile({
 			activeVariantId: "v-missing",
 			variants: [
@@ -366,7 +367,7 @@ describe("content script resume swap, text-only warning suppression, and step re
 				(m) => (m as { type?: string }).type === "GET_RESUME_FILE",
 			) as GetResumeFileMessage[]
 		).map((m) => m.kind);
-		expect(kinds).toEqual(["resume", "cover_letter"]);
+		expect(kinds).toEqual([]);
 	});
 
 	test("honors explicit variantId on Step 1 and resolves updated profile.activeVariantId on auto-continued Step 2", async () => {
@@ -429,7 +430,7 @@ describe("content script resume swap, text-only warning suppression, and step re
 		const { initContentScript } = await import("../../src/entrypoints/content");
 		initContentScript();
 
-		// Step 1: manual FILL_FRAME with explicit variantId "v1"
+		// Step 1: manual FILL_FRAME on text-only step -> zero GET_RESUME_FILE calls
 		await dispatchMessage<FillCompleteMessage>({
 			type: "FILL_FRAME",
 			tabId: 103,
@@ -437,7 +438,7 @@ describe("content script resume swap, text-only warning suppression, and step re
 			variantId: "v1",
 			overwriteExisting: false,
 		});
-		expect(requestedVariants).toEqual(["v1"]);
+		expect(requestedVariants).toEqual([]);
 
 		// User switches active variant to "v2" before advancing to Step 2
 		activeVariantId = "v2";
@@ -461,7 +462,7 @@ describe("content script resume swap, text-only warning suppression, and step re
 		}
 
 		expect(attachedName).toBe("Resume_V2.pdf");
-		expect(requestedVariants).toEqual(["v1", "v2"]);
+		expect(requestedVariants).toEqual(["v2"]);
 	});
 
 	test("preserves existing unmounted resume chip when overwriteExisting is false", async () => {
@@ -1176,6 +1177,8 @@ describe("content script resume swap, text-only warning suppression, and step re
 				<input id="email" name="email" type="email" required />
 				<label for="phone">Phone *</label>
 				<input id="phone" name="phone" type="tel" required />
+				<label for="resume_input">Resume</label>
+				<input id="resume_input" name="resume" type="file" />
 			</div>
 		`);
 
@@ -1394,5 +1397,211 @@ describe("content script resume swap, text-only warning suppression, and step re
 			sentMessages.filter((m) => (m as { type?: string }).type === "SCAN_RESULT").length,
 		).toBeGreaterThanOrEqual(1);
 		expect((env.doc.getElementById("location") as HTMLInputElement).value).toBe("");
+	});
+
+	test("text-only and photo-only forms with vault blobs send zero GET_RESUME_FILE calls and transfer zero base64 bytes", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+				<label for="avatar">Profile Photo</label>
+				<input id="avatar" name="avatar" type="file" accept="image/*" />
+			</form>
+		`);
+
+		const profile = makeBaseProfile({
+			activeVariantId: "v-large",
+			variants: [
+				{
+					id: "v-large",
+					name: "Large Vault Variant",
+					fileName: "Large_Resume.pdf",
+					blobKey: "blob-large-resume",
+					coverLetterFileName: "Large_Cover.pdf",
+					coverLetterBlobKey: "blob-large-cover",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		let transferredBase64Bytes = 0;
+		const { sentMessages, dispatchMessage } = installContentChromeMock((msg) => {
+			const m = msg as GetResumeFileMessage;
+			if (m.type === "GET_RESUME_FILE") {
+				const chunk = btoa("%PDF-1.4 ".padEnd(4096, "A"));
+				transferredBase64Bytes += chunk.length;
+				return {
+					type: "RESUME_FILE_RESPONSE",
+					found: true,
+					fileName: m.kind === "cover_letter" ? "Large_Cover.pdf" : "Large_Resume.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [chunk],
+				} satisfies ResumeFileResponse;
+			}
+			return { ok: true };
+		});
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 130,
+			frameId: 0,
+			variantId: "v-large",
+			overwriteExisting: false,
+		});
+
+		const documentFetches = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "GET_RESUME_FILE",
+		);
+		expect(documentFetches).toHaveLength(0);
+		expect(transferredBase64Bytes).toBe(0);
+		expect(fillRes.warnings).toBeUndefined();
+		expect((env.doc.getElementById("first_name") as HTMLInputElement).value).toBe("Ada");
+	});
+
+	test("text-only form with vault blobs performs zero pre-fill fetches and lazily fetches once when a conditional file input is revealed during rescan", async () => {
+		const env = setupDomGlobals(`
+			<form id="app-form">
+				<label for="work_auth">Are you legally authorized to work in the US? *</label>
+				<select id="work_auth" name="work_auth" required>
+					<option value="">Select...</option>
+					<option value="Yes">Yes</option>
+					<option value="No">No</option>
+				</select>
+				<div id="conditional-docs"></div>
+			</form>
+		`);
+
+		const profile = makeBaseProfile({
+			activeVariantId: "v-cond",
+			variants: [
+				{
+					id: "v-cond",
+					name: "Conditional Variant",
+					fileName: "Conditional_Resume.pdf",
+					blobKey: "blob-cond-resume",
+					coverLetterFileName: "Conditional_Cover.pdf",
+					coverLetterBlobKey: "blob-cond-cover",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		const restoreStore = patchLocalStore(() => profile);
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		let fetchesBeforeReveal = -1;
+		const { sentMessages, dispatchMessage } = installContentChromeMock((msg) => {
+			const m = msg as GetResumeFileMessage;
+			if (m.type === "GET_RESUME_FILE") {
+				return {
+					type: "RESUME_FILE_RESPONSE",
+					found: true,
+					fileName: m.kind === "cover_letter" ? "Conditional_Cover.pdf" : "Conditional_Resume.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [btoa(`%PDF-1.4 ${m.kind}`)],
+				} satisfies ResumeFileResponse;
+			}
+			return { ok: true };
+		});
+
+		const selectEl = env.doc.getElementById("work_auth") as HTMLSelectElement;
+		const docsContainer = env.doc.getElementById("conditional-docs") as HTMLDivElement;
+		selectEl.addEventListener("change", () => {
+			if (selectEl.value === "Yes" && !env.doc.getElementById("conditional_resume")) {
+				fetchesBeforeReveal = sentMessages.filter(
+					(m) => (m as { type?: string }).type === "GET_RESUME_FILE",
+				).length;
+				docsContainer.innerHTML = `
+					<label for="conditional_resume">Resume *</label>
+					<input id="conditional_resume" name="resume" type="file" required />
+				`;
+			}
+		});
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 131,
+			frameId: 0,
+			variantId: "v-cond",
+			overwriteExisting: false,
+		});
+
+		expect(fetchesBeforeReveal).toBe(0);
+		const fileFetches = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "GET_RESUME_FILE",
+		) as GetResumeFileMessage[];
+		expect(fileFetches.map((m) => m.kind)).toEqual(["resume"]);
+
+		const revealedInput = env.doc.getElementById("conditional_resume") as HTMLInputElement | null;
+		expect(revealedInput?.files?.[0]?.name).toBe("Conditional_Resume.pdf");
+		expect(fillRes.warnings).toBeUndefined();
+		expect(fillRes.missingFields).toHaveLength(0);
+	});
+
+	test("fillForm memoizes null lazy-load responses across multiple file inputs and stops immediately when aborted during loadDocumentFile", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="resume_a">Resume *</label>
+				<input id="resume_a" name="resume" type="file" required />
+				<label for="resume_b">CV</label>
+				<input id="resume_b" name="cv" type="file" />
+			</form>
+		`);
+		activeCleanup = async () => {
+			await env.cleanup();
+		};
+
+		const profile = makeBaseProfile();
+		const nullCalls: Array<"resume" | "cover_letter"> = [];
+		await fillForm(env.doc, "https://boards.greenhouse.io/acme/jobs/77", {
+			profile,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+			loadDocumentFile: async (kind) => {
+				nullCalls.push(kind);
+				return null;
+			},
+		});
+		expect(nullCalls).toEqual(["resume"]);
+
+		const abortController = new AbortController();
+		let abortedCalls = 0;
+		const abortedRes = await fillForm(env.doc, "https://boards.greenhouse.io/acme/jobs/77", {
+			profile,
+			delayRangeMs: [0, 0],
+			applyHighlights: false,
+			scrollToFirstMissing: false,
+			signal: abortController.signal,
+			loadDocumentFile: async () => {
+				abortedCalls += 1;
+				abortController.abort();
+				return {
+					fileName: "Aborted.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [btoa("%PDF-1.4 aborted")],
+				};
+			},
+		});
+		expect(abortedCalls).toBe(1);
+		expect(abortedRes.cancelled).toBe(true);
+		expect((env.doc.getElementById("resume_a") as HTMLInputElement).files?.length ?? 0).toBe(0);
 	});
 });

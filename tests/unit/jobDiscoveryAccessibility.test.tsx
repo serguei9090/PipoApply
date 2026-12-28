@@ -237,16 +237,22 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		const labelEl = document.getElementById(labelId);
 		expect(labelEl?.textContent).toBe("Country / Region");
 		expect(labeledTrigger.getAttribute("aria-expanded")).toBe("false");
-		expect(labeledTrigger.getAttribute("aria-controls")).toBeTruthy();
+		expect(labeledTrigger.getAttribute("aria-controls")).toBeNull();
 
-		// Unlabeled trigger falls back to aria-label
-		expect(unlabeledTrigger.getAttribute("aria-label")).toBe("Filter by country");
+		// Unlabeled trigger uses composite aria-labelledby referencing sr-only label + visible value
+		expect(unlabeledTrigger.getAttribute("aria-label")).toBeNull();
+		const unlabeledLabelledBy = unlabeledTrigger.getAttribute("aria-labelledby");
+		expect(unlabeledLabelledBy).toBeTruthy();
+		const [unlabeledLabelId, unlabeledValueId] = (unlabeledLabelledBy ?? "").split(" ");
+		expect(document.getElementById(unlabeledLabelId ?? "")?.textContent).toBe("Filter by country");
+		expect(document.getElementById(unlabeledValueId ?? "")?.textContent).toBe("Any Country");
 
 		// Open popup -> focuses search combobox input with visible focus ring (no focus:outline-none)
 		await act(async () => {
 			labeledTrigger.click();
 		});
 		expect(labeledTrigger.getAttribute("aria-expanded")).toBe("true");
+		expect(labeledTrigger.getAttribute("aria-controls")).toBeTruthy();
 
 		const searchInput = container.querySelector<HTMLInputElement>('input[role="combobox"]');
 		if (!searchInput) {

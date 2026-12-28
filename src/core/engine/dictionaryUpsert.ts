@@ -1,7 +1,6 @@
 import type { DictionaryBatchUndoItem } from "../messaging/protocol";
 import type { DictionaryEntry, DictionaryFieldType } from "../schema";
-import { tokenize } from "./dictionaryMatcher";
-import { normalizeLabel } from "./normalizeLabel";
+import { normalizeLabel, tokenize } from "./normalizeLabel";
 
 export interface DictionaryUpsertInput {
 	label: string;

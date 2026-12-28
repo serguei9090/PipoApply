@@ -11,9 +11,7 @@ import {
 } from "./domUtils";
 
 export interface StepChangeEvent {
-	previousSignature: string;
 	currentSignature: string;
-	stepHeader: string;
 	fieldCount: number;
 }
 
@@ -23,7 +21,6 @@ export interface MutationWatcherOptions {
 
 export interface MutationWatcherHandle {
 	disconnect: () => void;
-	getSignature: () => string;
 	flushPending: () => void;
 }
 
@@ -196,7 +193,6 @@ export function createMutationWatcher(
 	let lastSignature = initial.snapshot.signature;
 	let timer: ReturnType<typeof setTimeout> | null = null;
 	let disconnected = false;
-	let hasPendingEvaluation = false;
 
 	const ownerWindow = getWindow(root);
 	const ObserverCtor = ownerWindow.MutationObserver ?? MutationObserver;
@@ -270,10 +266,7 @@ export function createMutationWatcher(
 			watchedCustomElements.add(lowerTag);
 			void registry.whenDefined(lowerTag).then(() => {
 				if (disconnected) return;
-				if (options?.isPaused?.()) {
-					hasPendingEvaluation = true;
-					return;
-				}
+				if (options?.isPaused?.()) return;
 				idleReconcileCount = 0;
 				scheduleEvaluate();
 			});
@@ -331,10 +324,7 @@ export function createMutationWatcher(
 		reconcileTimer = setTimeout(() => {
 			reconcileTimer = null;
 			if (disconnected) return;
-			if (options?.isPaused?.()) {
-				hasPendingEvaluation = true;
-				return;
-			}
+			if (options?.isPaused?.()) return;
 			const discovered = evaluate();
 			if (discovered) {
 				idleReconcileCount = 0;
@@ -348,23 +338,16 @@ export function createMutationWatcher(
 	const evaluate = (): boolean => {
 		timer = null;
 		if (disconnected) return false;
-		if (options?.isPaused?.()) {
-			hasPendingEvaluation = true;
-			return false;
-		}
-		hasPendingEvaluation = false;
+		if (options?.isPaused?.()) return false;
 
 		const { snapshot, shadowRoots } = computeFormStepSnapshotWithShadows(queryRoot);
 		const attachedNewShadow = observeShadowRoots(shadowRoots);
 		let signatureChanged = false;
 		if (snapshot.signature !== lastSignature) {
 			signatureChanged = true;
-			const previousSignature = lastSignature;
 			lastSignature = snapshot.signature;
 			onStepChange({
-				previousSignature,
 				currentSignature: snapshot.signature,
-				stepHeader: snapshot.stepHeader,
 				fieldCount: snapshot.fieldCount,
 			});
 		}
@@ -385,10 +368,7 @@ export function createMutationWatcher(
 
 	const observer = new ObserverCtor((mutations) => {
 		if (disconnected) return;
-		if (options?.isPaused?.()) {
-			hasPendingEvaluation = true;
-			return;
-		}
+		if (options?.isPaused?.()) return;
 
 		for (const record of mutations) {
 			if (record.type !== "childList") continue;
@@ -422,9 +402,6 @@ export function createMutationWatcher(
 			clearReconcileTimer();
 			observer.disconnect();
 		},
-		getSignature() {
-			return lastSignature;
-		},
 		flushPending() {
 			if (disconnected || options?.isPaused?.()) return;
 			if (timer !== null) {
@@ -432,9 +409,7 @@ export function createMutationWatcher(
 				timer = null;
 			}
 			// Evaluate once (also attaches any deferred or late-attached shadow roots)
-			if (hasPendingEvaluation || timer === null) {
-				evaluate();
-			}
+			evaluate();
 			idleReconcileCount = 0;
 			scheduleReconcile();
 		},

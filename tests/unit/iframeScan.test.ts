@@ -893,6 +893,208 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 		}
 	});
 
+	for (const batchOrder of [
+		{
+			label: "[99, 42] (stale frame first)",
+			tabId: 81,
+			registeredFrames: {
+				"99": {
+					frameId: 99,
+					url: "https://stale.example.com/embed",
+					atsPlatform: "custom",
+					updatedAt: 1,
+				},
+			},
+			expectedInjectOrder: [99, 42],
+			expectedRemainingRegistryKeys: null as string[] | null,
+		},
+		{
+			label: "[42, 99] (valid frame first)",
+			tabId: 82,
+			registeredFrames: {
+				"42": {
+					frameId: 42,
+					url: "https://boards.greenhouse.io/embed/job_app?for=hostcorp",
+					atsPlatform: "greenhouse",
+					updatedAt: 1,
+				},
+				"99": {
+					frameId: 99,
+					url: "https://stale.example.com/embed",
+					atsPlatform: "custom",
+					updatedAt: 1,
+				},
+			},
+			expectedInjectOrder: [42, 99],
+			expectedRemainingRegistryKeys: ["42"] as string[] | null,
+		},
+	]) {
+		test(`handleScanTab injects unresponsive frames individually for mixed batch ${batchOrder.label}, elects frame 42, syncs top-frame gate, and prunes stale frame 99`, async () => {
+			const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+			const session = createMockSessionStorage();
+			const { handleScanTab, ELECTED_FRAMES_KEY, FRAME_REGISTRY_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+			session.store[FRAME_REGISTRY_KEY] = {
+				[String(batchOrder.tabId)]: { ...batchOrder.registeredFrames },
+			};
+
+			let frame42Injected = false;
+			const injectTargets: Array<{ tabId: number; allFrames?: boolean; frameIds?: number[] }> = [];
+			const scannedFrameIds: number[] = [];
+			const sentTabMessages: Array<{
+				tabId: number;
+				msg: Record<string, unknown>;
+				opts?: { frameId?: number };
+			}> = [];
+
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: { session: session.api },
+				action: {
+					setBadgeText: async () => {},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				scripting: {
+					executeScript: async (injection: {
+						target: { tabId: number; allFrames?: boolean; frameIds?: number[] };
+						files?: string[];
+						func?: () => boolean;
+					}) => {
+						if (injection.files?.includes("content.js")) {
+							injectTargets.push(injection.target);
+							if (injection.target.frameIds?.includes(99)) {
+								throw new Error("No frame with id 99 in tab");
+							}
+							if (injection.target.frameIds?.includes(42)) {
+								frame42Injected = true;
+							}
+							return [];
+						}
+						return [{ frameId: 0 }, { frameId: 42 }];
+					},
+				},
+				tabs: {
+					sendMessage: async (
+						tabId: number,
+						msg: Record<string, unknown>,
+						opts?: { frameId?: number },
+					) => {
+						sentTabMessages.push({ tabId, msg, opts });
+						if (msg.type === "SCAN_FRAME") {
+							if (typeof opts?.frameId === "number") {
+								scannedFrameIds.push(opts.frameId);
+							}
+							if (opts?.frameId === 0) {
+								return {
+									type: "SCAN_RESULT",
+									summary: makeSummary({
+										frameId: 0,
+										atsPlatform: "custom",
+										company: "Host Corp",
+										role: "Staff Engineer",
+										fieldCount: 1,
+										requiredCount: 0,
+										hasCaptcha: true,
+										gateSeverity: "blocking",
+										gateReasons: ["recaptcha"],
+									}),
+								};
+							}
+							if (opts?.frameId === 42) {
+								if (!frame42Injected) {
+									throw new Error("Could not establish connection. Receiving end does not exist.");
+								}
+								return {
+									type: "SCAN_RESULT",
+									summary: makeSummary({
+										frameId: 42,
+										atsPlatform: "greenhouse",
+										company: "Greenhouse",
+										role: "Job Application",
+										fieldCount: 3,
+										requiredCount: 2,
+										hasCaptcha: false,
+										hasLoginWall: false,
+										gateSeverity: "none",
+										gateReasons: [],
+									}),
+								};
+							}
+							throw new Error(`Frame ${String(opts?.frameId)} unresponsive`);
+						}
+						return { ok: true };
+					},
+					get: async () => ({
+						id: batchOrder.tabId,
+						url: "https://careers.hostcorp.com/jobs/staff-engineer",
+						title: "Staff Engineer - Host Corp",
+					}),
+				},
+				runtime: {
+					sendMessage: async () => ({ ok: true }),
+				},
+			};
+
+			try {
+				const result = await handleScanTab({ type: "SCAN_FRAME", tabId: batchOrder.tabId });
+
+				expect(injectTargets).toEqual(
+					batchOrder.expectedInjectOrder.map((frameId) => ({
+						tabId: batchOrder.tabId,
+						frameIds: [frameId],
+					})),
+				);
+				// Retry SCAN_FRAME must target only fulfilled frame 42 (not rejected frame 99).
+				expect(scannedFrameIds.filter((id) => id === 99)).toHaveLength(1);
+				expect(scannedFrameIds.filter((id) => id === 42)).toHaveLength(2);
+
+				expect(result.summary.frameId).toBe(42);
+				expect(result.summary.atsPlatform).toBe("greenhouse");
+				expect(result.summary.fieldCount).toBe(3);
+				expect(result.summary.company).toBe("Host Corp");
+				expect(result.summary.role).toBe("Staff Engineer");
+				expect(result.summary.hasCaptcha).toBe(true);
+				expect(result.summary.gateSeverity).toBe("blocking");
+				expect(result.summary.gateReasons).toEqual(["recaptcha"]);
+
+				const electedMap = session.store[ELECTED_FRAMES_KEY] as Record<
+					string,
+					{ frameId: number; company: string; role: string; hasCaptcha: boolean }
+				>;
+				expect(electedMap[String(batchOrder.tabId)]?.frameId).toBe(42);
+				expect(electedMap[String(batchOrder.tabId)]?.company).toBe("Host Corp");
+				expect(electedMap[String(batchOrder.tabId)]?.role).toBe("Staff Engineer");
+				expect(electedMap[String(batchOrder.tabId)]?.hasCaptcha).toBe(true);
+
+				const syncMsg = sentTabMessages.find(
+					(entry) => entry.msg.type === "SYNC_TAB_GATE_STATE" && entry.opts?.frameId === 42,
+				);
+				expect(syncMsg?.msg).toMatchObject({
+					type: "SYNC_TAB_GATE_STATE",
+					tabId: batchOrder.tabId,
+					hasCaptcha: true,
+					hasLoginWall: false,
+					gateSeverity: "blocking",
+					gateReasons: ["recaptcha"],
+				});
+
+				const registryMap = session.store[FRAME_REGISTRY_KEY] as Record<
+					string,
+					Record<string, unknown>
+				>;
+				const tabRegistry = registryMap[String(batchOrder.tabId)];
+				if (batchOrder.expectedRemainingRegistryKeys === null) {
+					expect(tabRegistry).toBeUndefined();
+				} else {
+					expect(Object.keys(tabRegistry ?? {})).toEqual(batchOrder.expectedRemainingRegistryKeys);
+				}
+			} finally {
+				(globalThis as { chrome?: unknown }).chrome = prevChrome;
+			}
+		});
+	}
+
 	test("background updates tab gate state on frame 0 and elected iframe SCAN_RESULT and blocks handleFillPageCommand when gated", async () => {
 		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
 		const session = createMockSessionStorage();

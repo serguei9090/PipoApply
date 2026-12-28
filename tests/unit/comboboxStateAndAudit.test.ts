@@ -1684,4 +1684,46 @@ describe("shared ARIA 1.1 composite combobox descriptor and accessor", () => {
 		expect(strictMatches[0]?.options).toEqual(["Boston, MA", "New York, NY", "San Francisco, CA"]);
 		await win.close();
 	});
+
+	test("createCompositeComboboxDescriptor.getLabelIds escapes crafted ids without matching unrelated labels or throwing", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<label id="inert-label" data-inert="yes">Inert Label</label>
+				<div id="crafted-combo" role="combobox"></div>
+				<label id="trailing-label">Trailing Backslash Label</label>
+				<div id="trailing-combo" role="combobox"></div>
+				<label id="newline-label">Newline Label</label>
+				<div id="newline-combo" role="combobox"></div>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const craftedId = 'x\\"], label[data-inert=yes] /*';
+		const craftedCombo = doc.getElementById("crafted-combo") as HTMLElement;
+		craftedCombo.setAttribute("id", craftedId);
+		const craftedLabelIds = createCompositeComboboxDescriptor(craftedCombo).getLabelIds(doc);
+		expect(craftedLabelIds.has(craftedId)).toBe(true);
+		expect(craftedLabelIds.has("inert-label")).toBe(false);
+
+		const trailingId = "combo\\";
+		const trailingLabel = doc.getElementById("trailing-label") as HTMLLabelElement;
+		const trailingCombo = doc.getElementById("trailing-combo") as HTMLElement;
+		trailingLabel.setAttribute("for", trailingId);
+		trailingCombo.setAttribute("id", trailingId);
+		const trailingLabelIds = createCompositeComboboxDescriptor(trailingCombo).getLabelIds(doc);
+		expect(trailingLabelIds.has(trailingId)).toBe(true);
+		expect(trailingLabelIds.has("trailing-label")).toBe(true);
+
+		const newlineId = "combo\nline2";
+		const newlineLabel = doc.getElementById("newline-label") as HTMLLabelElement;
+		const newlineCombo = doc.getElementById("newline-combo") as HTMLElement;
+		newlineLabel.setAttribute("for", newlineId);
+		newlineCombo.setAttribute("id", newlineId);
+		const newlineLabelIds = createCompositeComboboxDescriptor(newlineCombo).getLabelIds(doc);
+		expect(newlineLabelIds.has(newlineId)).toBe(true);
+		expect(newlineLabelIds.has("newline-label")).toBe(true);
+
+		await win.close();
+	});
 });

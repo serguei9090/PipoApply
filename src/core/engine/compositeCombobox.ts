@@ -1,5 +1,6 @@
 import {
 	MAX_SHADOW_DOM_DEPTH,
+	escapeCssAttrValue,
 	findElementByIdInRoot,
 	isElementVisible,
 	querySelectorAllInRoots,
@@ -177,7 +178,7 @@ export function createCompositeComboboxDescriptor(el: Element): CompositeCombobo
 			if (nodeId) {
 				ids.add(nodeId);
 				if (effectiveDoc) {
-					const escaped = nodeId.replace(/"/g, '\\"');
+					const escaped = escapeCssAttrValue(nodeId);
 					const selector = `label[for="${escaped}"]`;
 					const roots: ParentNode[] = [...collectAncestorShadowRootsForElement(node), effectiveDoc];
 					const labels = querySelectorAllInRoots<HTMLLabelElement>(roots, selector);

@@ -523,7 +523,7 @@ describe("ExperienceList and EducationList reorder, primary badge, and inline un
 		await flushMicrotasks();
 		expect(container.querySelector('[data-undo-banner="experience"]')).toBeNull();
 
-		// 4. Remove an education entry and click Reset -> pending undo banner clears
+		// 4. Remove an education entry, type a pending skill input, and click Reset -> opens ConfirmDialog
 		const removeEdu1 = container.querySelector<HTMLButtonElement>(
 			'button[aria-label="Remove education 1: Stanford"]',
 		);
@@ -532,11 +532,138 @@ describe("ExperienceList and EducationList reorder, primary badge, and inline un
 		});
 		expect(container.querySelector('[data-undo-banner="education"]')).not.toBeNull();
 
+		const skillInput = container.querySelector<HTMLInputElement>(
+			'input[placeholder*="TypeScript, Python, SQL"]',
+		);
+		expect(skillInput).not.toBeNull();
+		await act(async () => {
+			if (skillInput) {
+				setInputValue(skillInput, "Rust");
+			}
+		});
+		expect(skillInput?.value).toBe("Rust");
+
 		const resetBtn = findButtonByText(container, "Reset");
 		expect(resetBtn).toBeDefined();
 		await act(async () => {
 			resetBtn?.click();
 		});
+
+		// Dialog opens without immediately discarding edits, pending input, or undo banner
+		const dialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(dialog).not.toBeNull();
+		expect(dialog?.textContent).toContain("Discard unsaved profile changes?");
+		expect(container.querySelector('[data-undo-banner="education"]')).not.toBeNull();
+		expect(skillInput?.value).toBe("Rust");
+
+		// Clicking "Keep editing" closes the dialog and preserves edits and undo banner
+		const keepEditingBtn = dialog ? findButtonByText(dialog, "Keep editing") : undefined;
+		expect(keepEditingBtn).toBeDefined();
+		expect(document.activeElement).toBe(keepEditingBtn ?? null);
+		await act(async () => {
+			keepEditingBtn?.click();
+		});
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(container.querySelector('[data-undo-banner="education"]')).not.toBeNull();
+		expect(skillInput?.value).toBe("Rust");
+
+		// Clicking Reset again and confirming "Discard changes" clears edits, pending input, and undo banner
+		const resetBtnAgain = findButtonByText(container, "Reset");
+		expect(resetBtnAgain).toBeDefined();
+		await act(async () => {
+			resetBtnAgain?.click();
+		});
+		const confirmDialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(confirmDialog).not.toBeNull();
+		const discardBtn = confirmDialog
+			? findButtonByText(confirmDialog, "Discard changes")
+			: undefined;
+		expect(discardBtn).toBeDefined();
+		await act(async () => {
+			discardBtn?.click();
+		});
+		expect(container.querySelector("dialog")).toBeNull();
 		expect(container.querySelector('[data-undo-banner="education"]')).toBeNull();
+		expect(skillInput?.value).toBe("");
+		expect(dirtyStates.at(-1)).toBe(false);
+	});
+
+	it("disables Reset while saving and closes the Reset confirmation dialog when a save completes", async () => {
+		let resolveSave: (() => void) | null = null;
+		localStore.setProfile = () =>
+			new Promise<void>((resolve) => {
+				resolveSave = resolve;
+			});
+
+		const initialProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+				country: "United States",
+			},
+		});
+
+		const formRef = createRef<ProfileFormHandle>();
+
+		function ProfileHarness() {
+			const [profile, setProfile] = useState<CandidateProfile>(initialProfile);
+			return <ProfileForm ref={formRef} profile={profile} onSaved={setProfile} />;
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ProfileHarness />);
+		});
+
+		const firstNameInput = container.querySelector<HTMLInputElement>(
+			'input[data-field-path="personal.firstName"]',
+		);
+		expect(firstNameInput).not.toBeNull();
+		await act(async () => {
+			if (firstNameInput) {
+				setInputValue(firstNameInput, "Grace");
+			}
+		});
+
+		const resetBtn = findButtonByText(container, "Reset");
+		const saveBtn = findButtonByText(container, "Save Profile");
+		expect(resetBtn).toBeDefined();
+		expect(saveBtn).toBeDefined();
+		expect(resetBtn?.disabled).toBe(false);
+
+		// Open Reset confirmation dialog, then trigger imperative save while dialog is open
+		await act(async () => {
+			resetBtn?.click();
+		});
+		expect(container.querySelector("dialog")).not.toBeNull();
+
+		let savePromise: Promise<boolean> | undefined;
+		await act(async () => {
+			savePromise = formRef.current?.save();
+		});
+
+		// While save is in flight, Reset button and ConfirmDialog actions are disabled
+		expect(resetBtn?.disabled).toBe(true);
+		const activeDialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(activeDialog).not.toBeNull();
+		const keepEditingBtn = activeDialog
+			? findButtonByText(activeDialog, "Keep editing")
+			: undefined;
+		const discardBtn = activeDialog ? findButtonByText(activeDialog, "Discard changes") : undefined;
+		expect(keepEditingBtn?.disabled).toBe(true);
+		expect(discardBtn?.disabled).toBe(true);
+
+		// Completing the save clears isDirty and closes the stale ConfirmDialog
+		await act(async () => {
+			resolveSave?.();
+			await savePromise;
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(findButtonByText(container, "Reset")).toBeUndefined();
+		expect(firstNameInput?.value).toBe("Grace");
 	});
 });
