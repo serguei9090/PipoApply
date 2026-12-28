@@ -67,6 +67,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `profileParity.test.tsx` — EEO, visa, street address, pronouns, phone country code, international work authorization, and skills parity across `ProfileForm`, autofill, and `QuickCopyProfileTab`.
 - `quarantineUi.test.tsx` — Corrupted-storage quarantine recovery banner in `DashboardApp` and recovery/sanitized export controls in `SettingsView`.
 - `queue.test.ts` — Sequential tab-queue state machine (`tabQueueEngine`), randomized cooldown alarms, badge updates, and background orchestration.
+- `queuePreflightAndSidePanelStrip.test.tsx` — Queue start preflight gate across `evaluateQueueStartPreflight`, `TabQueueView`, and `background.ts` (`QUEUE_START`), plus Side Panel Queue Session Strip (`Next`, `Skip`, `Pause`/`Resume`) and `Mark Submitted & Next` advancement.
 - `resumeProfileDiffFlow.test.tsx` — shared `ProfileDiffPromptModal` copy/actions and `useResumeProfileDiffFlow` state transitions, added/updated flows, metadata/custom toasts, and sync/async error handling.
 - `resumeSwapAndContinuation.test.ts` — Unmounted resume swap loading, text-only step warning suppression, and active `variantId` resolution across auto-continued steps.
 - `resumeVaultLifecycle.test.tsx` — Resume Vault preview, download, object URL revocation, inline rename, and in-place file replacement.

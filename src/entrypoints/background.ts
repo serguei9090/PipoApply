@@ -67,6 +67,7 @@ import {
 	QUEUE_TIMEOUT_ALARM_NAME,
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
+	evaluateQueueStartPreflight,
 } from "../core/queue";
 import {
 	type ApplicationHistoryEntry,
@@ -2606,6 +2607,21 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_START": {
+					const [profile, settings] = await Promise.all([
+						localStore.getProfile(),
+						localStore.getSettings(),
+					]);
+					const preflight = evaluateQueueStartPreflight({ profile, settings });
+					if (!preflight.canStart) {
+						sendResponse({
+							ok: false,
+							blocked: true,
+							blocker: preflight.blocker,
+							error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
+							state: await queueOrchestrator.getState(),
+						});
+						break;
+					}
 					sendResponse({ ok: true, state: await queueOrchestrator.startQueue() });
 					break;
 				}
