@@ -525,7 +525,16 @@ export async function scanAndFillTab(
 
 		await targetPage.bringToFront();
 
-		const fieldsDetected = scan.summary.fieldCount > 0 ? scan.summary.fieldCount : fill.totalCount;
+		const postFillFieldCount =
+			typeof fill.summary?.fieldCount === "number" && fill.summary.fieldCount > 0
+				? fill.summary.fieldCount
+				: 0;
+		const fieldsDetected =
+			postFillFieldCount > 0
+				? Math.max(postFillFieldCount, fill.filledCount)
+				: fill.totalCount > 0
+					? fill.totalCount
+					: scan.summary.fieldCount;
 		const filledCount = fill.filledCount;
 		const missingRequired = Array.isArray(fill.missingFields) ? fill.missingFields.length : 0;
 		const fillRate = fieldsDetected > 0 ? Math.round((filledCount / fieldsDetected) * 100) : 0;
@@ -554,6 +563,131 @@ export async function scanAndFillTab(
 			await extPage.close();
 		}
 	}
+}
+
+export interface FillCompleteCaptureHandle {
+	waitForNext: (options?: { timeoutMs?: number }) => Promise<FillCompleteMessage>;
+	getCaptured: () => Promise<FillCompleteMessage[]>;
+	stop: () => Promise<void>;
+}
+
+export async function captureFillCompleteMessages(
+	extPage: Page,
+	options?: { tabId?: number },
+): Promise<FillCompleteCaptureHandle> {
+	const captureId = `pipo_fill_capture_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+	const targetTabId = typeof options?.tabId === "number" ? options.tabId : null;
+
+	await extPage.evaluate(
+		({ id, tabId }) => {
+			type CaptureEntry = {
+				queue: FillCompleteMessage[];
+				captured: FillCompleteMessage[];
+				waiters: Array<(msg: FillCompleteMessage) => void>;
+				listener: (message: unknown, sender: chrome.runtime.MessageSender) => undefined;
+			};
+			const win = window as unknown as {
+				__PIPO_E2E_FILL_CAPTURES__?: Record<string, CaptureEntry>;
+			};
+			win.__PIPO_E2E_FILL_CAPTURES__ ??= {};
+
+			const entry: CaptureEntry = {
+				queue: [],
+				captured: [],
+				waiters: [],
+				listener: (message, sender) => {
+					if (!message || typeof message !== "object") return undefined;
+					const candidate = message as FillCompleteMessage;
+					if (candidate.type !== "FILL_COMPLETE") return undefined;
+					const msgTabId = typeof sender.tab?.id === "number" ? sender.tab.id : candidate.tabId;
+					if (tabId !== null && msgTabId !== tabId) return undefined;
+
+					entry.captured.push(candidate);
+					const nextWaiter = entry.waiters.shift();
+					if (nextWaiter) {
+						nextWaiter(candidate);
+					} else {
+						entry.queue.push(candidate);
+					}
+					return undefined;
+				},
+			};
+
+			win.__PIPO_E2E_FILL_CAPTURES__[id] = entry;
+			chrome.runtime.onMessage.addListener(entry.listener);
+		},
+		{ id: captureId, tabId: targetTabId },
+	);
+
+	return {
+		waitForNext: async (waitOptions) => {
+			const timeoutMs = waitOptions?.timeoutMs ?? 15_000;
+			return extPage.evaluate(
+				({ id, timeout }) =>
+					new Promise<FillCompleteMessage>((resolve, reject) => {
+						const win = window as unknown as {
+							__PIPO_E2E_FILL_CAPTURES__?: Record<
+								string,
+								{
+									queue: FillCompleteMessage[];
+									waiters: Array<(msg: FillCompleteMessage) => void>;
+								}
+							>;
+						};
+						const entry = win.__PIPO_E2E_FILL_CAPTURES__?.[id];
+						if (!entry) {
+							reject(new Error(`FILL_COMPLETE capture "${id}" is not active.`));
+							return;
+						}
+						const queued = entry.queue.shift();
+						if (queued) {
+							resolve(queued);
+							return;
+						}
+						let settled = false;
+						const timer = window.setTimeout(() => {
+							if (settled) return;
+							settled = true;
+							const idx = entry.waiters.indexOf(onMessage);
+							if (idx >= 0) entry.waiters.splice(idx, 1);
+							reject(new Error(`Timed out after ${timeout}ms waiting for FILL_COMPLETE message.`));
+						}, timeout);
+						const onMessage = (msg: FillCompleteMessage) => {
+							if (settled) return;
+							settled = true;
+							window.clearTimeout(timer);
+							resolve(msg);
+						};
+						entry.waiters.push(onMessage);
+					}),
+				{ id: captureId, timeout: timeoutMs },
+			);
+		},
+		getCaptured: async () =>
+			extPage.evaluate((id) => {
+				const win = window as unknown as {
+					__PIPO_E2E_FILL_CAPTURES__?: Record<string, { captured: FillCompleteMessage[] }>;
+				};
+				return win.__PIPO_E2E_FILL_CAPTURES__?.[id]?.captured ?? [];
+			}, captureId),
+		stop: async () => {
+			await extPage.evaluate((id) => {
+				const win = window as unknown as {
+					__PIPO_E2E_FILL_CAPTURES__?: Record<
+						string,
+						{
+							listener: (message: unknown, sender: chrome.runtime.MessageSender) => undefined;
+						}
+					>;
+				};
+				const entry = win.__PIPO_E2E_FILL_CAPTURES__?.[id];
+				if (entry) {
+					chrome.runtime.onMessage.removeListener(entry.listener);
+					delete win.__PIPO_E2E_FILL_CAPTURES__?.[id];
+				}
+			}, captureId);
+		},
+	};
 }
 
 export async function getSubmitAttempts(page: Page): Promise<string[]> {
