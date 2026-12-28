@@ -567,4 +567,74 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			URL.revokeObjectURL = originalRevokeObjectURL;
 		}
 	});
+
+	it("notes API key stripping for quarantined aggregatorConfig exports and strips aggregator secrets from downloaded blob", async () => {
+		const aggregatorSnapshot: QuarantineSnapshot = {
+			key: "aggregatorConfig",
+			quarantinedAt: "2026-05-03T12:00:00.000Z",
+			schemaVersion: SCHEMA_VERSION,
+			rawPayload: {
+				schemaVersion: SCHEMA_VERSION,
+				autoRefreshHours: "invalid-value",
+				apiKeys: {
+					adzunaEnabled: true,
+					adzunaAppId: "INERT-ADZUNA-APP-ID-MARKER",
+					adzunaAppKey: "INERT-ADZUNA-APP-KEY-MARKER",
+					adzunaCountry: "us",
+					jsearchEnabled: true,
+					jsearchApiKey: "INERT-JSEARCH-API-KEY-MARKER",
+				},
+			},
+			issues: [{ path: "autoRefreshHours", message: "Expected number" }],
+		};
+
+		bindLocalStoreToMemory({
+			"quarantine:aggregatorConfig": aggregatorSnapshot,
+		});
+
+		const statusMessages: string[] = [];
+		let downloadedBlob: Blob | null = null;
+		const originalCreateObjectURL = URL.createObjectURL;
+		const originalRevokeObjectURL = URL.revokeObjectURL;
+		URL.createObjectURL = ((obj: Blob | MediaSource) => {
+			downloadedBlob = obj as Blob;
+			return "blob:quarantine-aggregator-test";
+		}) as typeof URL.createObjectURL;
+		URL.revokeObjectURL = () => {};
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<QuarantineRecoverySection
+						quarantines={[aggregatorSnapshot]}
+						onQuarantinesChanged={async () => {}}
+						onStatusMessage={(msg) => statusMessages.push(msg)}
+					/>,
+				);
+			});
+
+			expect(container.textContent).toContain(
+				"Downloaded Settings and Job Discovery Config backups automatically strip API keys.",
+			);
+
+			const exportBtn = findButtonByText(container, "Download Backup Copy");
+			await act(async () => {
+				exportBtn.click();
+			});
+			await flushMicrotasks();
+
+			expect(statusMessages).toEqual([
+				"Downloaded Job Discovery Config backup copy (API keys stripped).",
+			]);
+			expect(downloadedBlob).not.toBeNull();
+			const exportedText = await (downloadedBlob as unknown as Blob).text();
+			expect(exportedText).not.toContain("INERT-ADZUNA-APP-ID-MARKER");
+			expect(exportedText).not.toContain("INERT-ADZUNA-APP-KEY-MARKER");
+			expect(exportedText).not.toContain("INERT-JSEARCH-API-KEY-MARKER");
+		} finally {
+			URL.createObjectURL = originalCreateObjectURL;
+			URL.revokeObjectURL = originalRevokeObjectURL;
+		}
+	});
 });

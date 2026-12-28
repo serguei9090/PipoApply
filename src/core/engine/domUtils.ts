@@ -37,6 +37,31 @@ export function escapeCssIdent(value: string): string {
 	return value.replace(/([^a-zA-Z0-9_-])/g, "\\$1");
 }
 
+/**
+ * Escapes a string for safe interpolation inside a double-quoted CSS attribute
+ * selector literal (e.g. `[name="..."]` or `label[for="..."]`).
+ */
+export function escapeCssAttrValue(value: string): string {
+	return value.replace(/[\\"\0\n\r\f]/g, (ch) => {
+		switch (ch) {
+			case "\\":
+				return "\\\\";
+			case '"':
+				return '\\"';
+			case "\0":
+				return "\ufffd";
+			case "\n":
+				return "\\a ";
+			case "\r":
+				return "\\d ";
+			case "\f":
+				return "\\c ";
+			default:
+				return ch;
+		}
+	});
+}
+
 function isShadowRootNode(node: Node | null | undefined): node is ShadowRoot {
 	return Boolean(node && node.nodeType === 11 && "host" in node);
 }
@@ -461,10 +486,12 @@ function buildLocalUniqueSelector(
 		}
 	}
 
+	const shadowDelimiterToken = SHADOW_SELECTOR_DELIMITER.trim();
+
 	const name = el.getAttribute("name");
 	const tag = el.tagName.toLowerCase();
-	if (name) {
-		const candidate = `${tag}[name="${name.replace(/"/g, '\\"')}"]`;
+	if (name && !name.includes(shadowDelimiterToken)) {
+		const candidate = `${tag}[name="${escapeCssAttrValue(name)}"]`;
 		if (activeIndex) {
 			if (activeIndex.tagNameCounts.get(`${tag}\0${name}`) === 1) {
 				return candidate;
@@ -481,9 +508,9 @@ function buildLocalUniqueSelector(
 	}
 
 	const testId = el.getAttribute("data-testid") ?? el.getAttribute("data-qa");
-	if (testId) {
+	if (testId && !testId.includes(shadowDelimiterToken)) {
 		const attr = el.hasAttribute("data-testid") ? "data-testid" : "data-qa";
-		const candidate = `[${attr}="${testId.replace(/"/g, '\\"')}"]`;
+		const candidate = `[${attr}="${escapeCssAttrValue(testId)}"]`;
 		if (activeIndex) {
 			const count =
 				attr === "data-testid"
@@ -627,7 +654,7 @@ export function findElementByIdInRoot(el: Element, id: string, doc: Document): E
  */
 export function findLabelForInRoot(el: Element, id: string, doc: Document): Element | null {
 	if (!id) return null;
-	const escapedAttr = id.replace(/"/g, '\\"');
+	const escapedAttr = escapeCssAttrValue(id);
 	const selector = `label[for="${escapedAttr}"]`;
 	for (const shadowRoot of collectAncestorShadowRoots(el)) {
 		try {

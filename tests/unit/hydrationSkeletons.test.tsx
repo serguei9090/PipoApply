@@ -412,6 +412,20 @@ describe("View-specific hydration loading skeletons", () => {
 	});
 
 	it("TabQueueView renders 3-row skeleton and disables header actions while QUEUE_GET_STATE is pending, then shows queued items without re-triggering", async () => {
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					email: "ada@example.com",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+			});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
 		const queueDeferred = createDeferred<{
 			ok: boolean;
 			state: ReturnType<typeof QueueStateSchema.parse>;

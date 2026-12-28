@@ -32,7 +32,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:GetTabCategoryOverridesMessageSchema` / `GetTabCategoryOverridesMessage` (`GET_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:SetTabCategoryOverridesMessageSchema` / `SetTabCategoryOverridesMessage` (`SET_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:SyncTabCategoryOverridesMessageSchema` / `SyncTabCategoryOverridesMessage` (`SYNC_TAB_CATEGORY_OVERRIDES`)
-  - `protocol.ts:RouteChangedMessageSchema` / `RouteChangedMessage` (`ROUTE_CHANGED`)
+  - `protocol.ts:RouteChangedMessageSchema` / `RouteChangedMessage` (`ROUTE_CHANGED`) — includes optional `isSameApplication` boolean computed from top-frame navigation URLs for same-application vs cross-job route reset coordination across top-level and child iframes
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)
   - `protocol.ts:ResumeFileResponseSchema` / `ResumeFileResponse` (`RESUME_FILE_RESPONSE`)

@@ -465,6 +465,42 @@ describe("providerFactory", () => {
 		expect(result.models).toEqual(["claude-3-5-haiku-latest", "claude-sonnet-4-20250514"]);
 	});
 
+	it("sends Gemini API key via x-goog-api-key header without a key query parameter in fetchAvailableModels", async () => {
+		let capturedUrl = "";
+		let capturedMethod = "";
+		let capturedHeaders: Record<string, string> = {};
+
+		const mockFetch = async (input: string | URL | Request, init?: RequestInit) => {
+			capturedUrl = String(input);
+			capturedMethod = init?.method ?? "";
+			capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+			return new Response(
+				JSON.stringify({
+					models: [
+						{ name: "models/gemini-2.5-pro", supportedGenerationMethods: ["generateContent"] },
+						{ name: "models/embedding-001", supportedGenerationMethods: ["embedContent"] },
+						{ name: "models/gemini-2.5-flash", supportedGenerationMethods: ["generateContent"] },
+						{ name: "models/gemma-3-27b-it", supportedGenerationMethods: ["generateContent"] },
+					],
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		};
+
+		const settings = makeSettings({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "inert-gemini-key-marker" },
+		});
+
+		const result = await fetchAvailableModels(settings, mockFetch, 5000);
+		expect(result.ok).toBe(true);
+		expect(capturedUrl).toBe("https://generativelanguage.googleapis.com/v1beta/models");
+		expect(new URL(capturedUrl).searchParams.has("key")).toBe(false);
+		expect(capturedMethod).toBe("GET");
+		expect(capturedHeaders).toEqual({ "x-goog-api-key": "inert-gemini-key-marker" });
+		expect(result.models).toEqual(["gemini-2.5-flash", "gemini-2.5-pro", "gemma-3-27b-it"]);
+	});
+
 	it("truncates OpenRouter models to 150 entries before sorting in fetchAvailableModels", async () => {
 		const rawModels = Array.from({ length: 155 }, (_, index) => ({
 			id: `model-${String(155 - index).padStart(3, "0")}`,

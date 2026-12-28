@@ -1,3 +1,5 @@
+import { isSameApplicationUrl } from "../ats/applicationUrl";
+
 export interface StepContinuationFillCompleteInput<TRequest> {
 	userInitiated: boolean;
 	request: TRequest;
@@ -5,6 +7,7 @@ export interface StepContinuationFillCompleteInput<TRequest> {
 	hasCaptcha: boolean;
 	preSignature: string;
 	postSignature: string;
+	applicationUrl?: string;
 }
 
 export interface StepContinuationCheckInput {
@@ -12,10 +15,12 @@ export interface StepContinuationCheckInput {
 	fieldCount: number;
 	isFilling: boolean;
 	hasCaptcha: boolean;
+	currentUrl?: string;
 }
 
 export interface StepContinuationController<TRequest> {
 	isActive: () => boolean;
+	getApplicationUrl: () => string | null;
 	onFillComplete: (input: StepContinuationFillCompleteInput<TRequest>) => void;
 	shouldContinue: (input: StepContinuationCheckInput) => TRequest | null;
 	pause: () => void;
@@ -32,7 +37,9 @@ export interface StepContinuationControllerOptions<TRequest> {
 /**
  * Tracks active multi-step autofill state across SPA wizard flows.
  * Tracks only the most recent step's signatures so Back-then-Forward revisits can re-fill,
- * expires after an idle TTL, and pauses on CAPTCHA, cancellation, manual edits, or submission.
+ * anchors continuation to the application URL recorded on user-initiated fill completion,
+ * expires after an idle TTL, and pauses on cross-application navigation, CAPTCHA, cancellation,
+ * manual edits, or submission.
  */
 export function createStepContinuationController<TRequest>(
 	options?: StepContinuationControllerOptions<TRequest>,
@@ -43,6 +50,7 @@ export function createStepContinuationController<TRequest>(
 	let active = false;
 	let lastRequest: TRequest | null = null;
 	let lastActivityAt: number | null = null;
+	let anchoredApplicationUrl: string | null = null;
 	const lastStepSignatures = new Set<string>();
 
 	const replaceLastStepSignatures = (...signatures: string[]) => {
@@ -58,6 +66,7 @@ export function createStepContinuationController<TRequest>(
 		active = false;
 		lastRequest = null;
 		lastActivityAt = null;
+		anchoredApplicationUrl = null;
 		lastStepSignatures.clear();
 	};
 
@@ -74,7 +83,22 @@ export function createStepContinuationController<TRequest>(
 			return active;
 		},
 
-		onFillComplete({ userInitiated, request, cancelled, hasCaptcha, preSignature, postSignature }) {
+		getApplicationUrl: () => {
+			if (isExpired()) {
+				pause();
+			}
+			return anchoredApplicationUrl;
+		},
+
+		onFillComplete({
+			userInitiated,
+			request,
+			cancelled,
+			hasCaptcha,
+			preSignature,
+			postSignature,
+			applicationUrl,
+		}) {
 			if (cancelled || hasCaptcha) {
 				pause();
 				return;
@@ -86,17 +110,24 @@ export function createStepContinuationController<TRequest>(
 				active = true;
 				lastRequest = request;
 				lastActivityAt = now();
+				anchoredApplicationUrl = applicationUrl ?? null;
 			} else if (active) {
 				lastActivityAt = now();
 			}
 		},
 
-		shouldContinue({ currentSignature, fieldCount, isFilling, hasCaptcha }) {
+		shouldContinue({ currentSignature, fieldCount, isFilling, hasCaptcha, currentUrl }) {
 			if (isExpired()) {
 				pause();
 				return null;
 			}
 			if (!active || !lastRequest) return null;
+			if (anchoredApplicationUrl !== null) {
+				if (!currentUrl || !isSameApplicationUrl(anchoredApplicationUrl, currentUrl)) {
+					pause();
+					return null;
+				}
+			}
 			if (hasCaptcha) {
 				pause();
 				return null;

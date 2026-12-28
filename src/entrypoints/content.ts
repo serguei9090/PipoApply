@@ -1,3 +1,4 @@
+import { isSameApplicationUrl } from "../core/ats";
 import {
 	type FieldReviewMetadata,
 	type FieldUndoSnapshot,
@@ -69,6 +70,8 @@ import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profil
 import {
 	type AttentionReason,
 	type AutofillCategories,
+	AutofillCategoriesSchema,
+	type AutofillCategoryKey,
 	DEFAULT_AUTOFILL_CATEGORIES,
 	type DetectedField,
 	ExtensionSettingsSchema,
@@ -77,7 +80,7 @@ import {
 	OverlayCornerSchema,
 } from "../core/schema";
 import { localStore } from "../core/storage";
-import { ContentOverlayController } from "./contentOverlay";
+import { ContentOverlayController, OVERLAY_HOST_ID } from "./contentOverlay";
 
 declare global {
 	interface Window {
@@ -92,6 +95,45 @@ const DEFAULT_OVERLAY_CORNER = DEFAULT_SETTINGS.overlayCorner;
 const DEFAULT_AUTO_SAVE_ANSWERS = DEFAULT_SETTINGS.autoSaveAnswers;
 const ZERO_CATEGORIES_ACTIVE_NOTICE =
 	"Autofill paused: enable at least one category in the Side Panel or Settings.";
+const AUTOFILL_CATEGORY_KEYS = Object.keys(DEFAULT_AUTOFILL_CATEGORIES) as AutofillCategoryKey[];
+
+function normalizeAutofillCategories(raw: unknown): AutofillCategories {
+	const parsed = AutofillCategoriesSchema.safeParse(raw);
+	if (parsed.success) return parsed.data;
+	if (raw && typeof raw === "object") {
+		const rec = raw as Record<string, unknown>;
+		return {
+			contactPersonal:
+				typeof rec.contactPersonal === "boolean"
+					? rec.contactPersonal
+					: DEFAULT_AUTOFILL_CATEGORIES.contactPersonal,
+			experienceEducation:
+				typeof rec.experienceEducation === "boolean"
+					? rec.experienceEducation
+					: DEFAULT_AUTOFILL_CATEGORIES.experienceEducation,
+			documents:
+				typeof rec.documents === "boolean" ? rec.documents : DEFAULT_AUTOFILL_CATEGORIES.documents,
+			workAuthEeo:
+				typeof rec.workAuthEeo === "boolean"
+					? rec.workAuthEeo
+					: DEFAULT_AUTOFILL_CATEGORIES.workAuthEeo,
+			customQa:
+				typeof rec.customQa === "boolean" ? rec.customQa : DEFAULT_AUTOFILL_CATEGORIES.customQa,
+		};
+	}
+	return { ...DEFAULT_AUTOFILL_CATEGORIES };
+}
+
+function areAutofillCategoriesEqual(a: AutofillCategories, b: AutofillCategories): boolean {
+	return AUTOFILL_CATEGORY_KEYS.every((key) => a[key] === b[key]);
+}
+
+function areCategoryOverridesEqual(
+	a: Partial<AutofillCategories> | null,
+	b: Partial<AutofillCategories> | null,
+): boolean {
+	return AUTOFILL_CATEGORY_KEYS.every((key) => a?.[key] === b?.[key]);
+}
 
 export { shouldAutoLogApplication };
 
@@ -163,7 +205,7 @@ function focusElementBySelector(selector?: string): boolean {
 		const el = queryDeepSelector<HTMLElement>(document, selector);
 		if (!el) return false;
 		const target = resolveHighlightTarget(el) ?? el;
-		target.scrollIntoView({ behavior: "smooth", block: "center" });
+		target.scrollIntoView?.({ behavior: "smooth", block: "center" });
 		const isHiddenFileInput =
 			el.tagName.toLowerCase() === "input" &&
 			(el as HTMLInputElement).type === "file" &&
@@ -298,6 +340,7 @@ export function initContentScript(): void {
 	let lastScannedFields: DetectedField[] = [];
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
 	let isFilling = false;
+	let pendingRouteResetAfterFill = false;
 	let showOverlayEnabled = false;
 	let autoSaveAnswersEnabled = DEFAULT_AUTO_SAVE_ANSWERS;
 	let hasSettingsUpdateFromStorage = false;
@@ -313,18 +356,46 @@ export function initContentScript(): void {
 		gateSeverity: "none",
 		gateReasons: [],
 	};
+	let settingsAutofillCategories: AutofillCategories = { ...DEFAULT_AUTOFILL_CATEGORIES };
 	let syncedCategoryOverrides: Partial<AutofillCategories> | null = null;
+
+	const getEffectiveAutofillCategories = (): AutofillCategories => ({
+		...DEFAULT_AUTOFILL_CATEGORIES,
+		...settingsAutofillCategories,
+		...(syncedCategoryOverrides ?? {}),
+	});
 
 	const resolveOverlayEnabledCategories = async (): Promise<AutofillCategories> => {
 		const settings = await localStore.getSettings();
-		return {
-			...DEFAULT_AUTOFILL_CATEGORIES,
-			...settings.autofillCategories,
-			...(syncedCategoryOverrides ?? {}),
-		};
+		settingsAutofillCategories = normalizeAutofillCategories(settings.autofillCategories);
+		return getEffectiveAutofillCategories();
 	};
 	const pendingEditedFieldIds = new Set<string>();
 	const fieldMetadataByKey = new Map<string, FieldReviewMetadata>();
+
+	const reconcileSkippedCategoryMetadata = (
+		prevEffective: AutofillCategories,
+		nextEffective: AutofillCategories,
+	): { metadataChanged: boolean; effectiveChanged: boolean } => {
+		const effectiveChanged = !areAutofillCategoriesEqual(prevEffective, nextEffective);
+		const hasNewlyEnabledCategory = AUTOFILL_CATEGORY_KEYS.some(
+			(key) => !prevEffective[key] && nextEffective[key],
+		);
+		let metadataChanged = false;
+		for (const [metaKey, meta] of fieldMetadataByKey.entries()) {
+			if (!meta.skippedByCategory) continue;
+			if (meta.skippedCategory) {
+				if (nextEffective[meta.skippedCategory]) {
+					fieldMetadataByKey.delete(metaKey);
+					metadataChanged = true;
+				}
+			} else if (hasNewlyEnabledCategory) {
+				fieldMetadataByKey.delete(metaKey);
+				metadataChanged = true;
+			}
+		}
+		return { metadataChanged, effectiveChanged };
+	};
 	const sessionAnswerTracker = createSessionAnswerTracker();
 	const stepContinuation = createStepContinuationController<FillFrameMessage>({
 		prepareContinuationRequest: (request) => ({
@@ -437,6 +508,10 @@ export function initContentScript(): void {
 	};
 
 	const syncOverlayFromSummary = (summary: FrameScanSummary): void => {
+		if (trackedFocusedTextElement && !trackedFocusedTextElement.isConnected) {
+			trackedFocusedTextElement = null;
+			overlay.setFocusedTextField(null);
+		}
 		if (!showOverlayEnabled) {
 			overlay.setEnabled(false);
 			return;
@@ -639,6 +714,50 @@ export function initContentScript(): void {
 		}
 	};
 
+	let trackedFocusedTextElement: HTMLElement | null = null;
+
+	const isOverlayHostNode = (node: unknown): boolean => {
+		if (!(node instanceof HTMLElement)) return false;
+		return node.id === OVERLAY_HOST_ID || Boolean(node.closest(`#${OVERLAY_HOST_ID}`));
+	};
+
+	const isOverlayFocusEvent = (event: Event): boolean => {
+		if (isOverlayHostNode(event.target)) {
+			return true;
+		}
+		if (typeof event.composedPath === "function") {
+			for (const node of event.composedPath()) {
+				if (node instanceof HTMLElement && node.id === OVERLAY_HOST_ID) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+
+	const isHostFormControl = (el: EventTarget | null): boolean => {
+		if (!(el instanceof HTMLElement)) return false;
+		const tag = el.tagName.toLowerCase();
+		if (tag === "input" || tag === "select" || tag === "textarea" || tag === "button") {
+			return true;
+		}
+		const role = el.getAttribute("role")?.toLowerCase();
+		if (
+			role === "checkbox" ||
+			role === "radio" ||
+			role === "combobox" ||
+			role === "listbox" ||
+			role === "switch" ||
+			role === "slider" ||
+			role === "spinbutton" ||
+			role === "textbox" ||
+			role === "searchbox"
+		) {
+			return true;
+		}
+		return isSubmitButtonElement(el);
+	};
+
 	const isTextLikeField = (field: DetectedField): boolean =>
 		field.kind === "text" || field.kind === "textarea" || field.kind === "number";
 
@@ -819,7 +938,14 @@ export function initContentScript(): void {
 	const overlay = new ContentOverlayController({
 		onJumpToField: (field) => {
 			focusElementBySelector(field.selector);
-			overlay.setFocusedTextField(isTextLikeField(field) ? field : null);
+			if (isTextLikeField(field)) {
+				const resolved = resolveFieldElement(field.selector);
+				trackedFocusedTextElement = resolved instanceof HTMLElement ? resolved : null;
+				overlay.setFocusedTextField(field);
+			} else {
+				trackedFocusedTextElement = null;
+				overlay.setFocusedTextField(null);
+			}
 		},
 		onConfirmField: (field) => {
 			confirmFieldReview({
@@ -938,6 +1064,12 @@ export function initContentScript(): void {
 		onAskAiDraft: async (field) => {
 			if (typeof chrome === "undefined" || !chrome.runtime?.id) {
 				return { ok: false, error: "Extension reloaded — refresh tab." };
+			}
+			const targetEl = resolveFieldElement(field.selector);
+			if (!targetEl || !targetEl.isConnected) {
+				trackedFocusedTextElement = null;
+				overlay.setFocusedTextField(null);
+				return { ok: false, error: "Focused field is no longer available." };
 			}
 			const summary = distillDom(document, window.location.href, currentFrameId);
 			const res = (await chrome.runtime.sendMessage({
@@ -1084,6 +1216,7 @@ export function initContentScript(): void {
 								needsManual: false,
 								attentionReason: undefined,
 								skippedByCategory: undefined,
+								skippedCategory: undefined,
 							},
 							{
 								field: editedField,
@@ -1133,6 +1266,7 @@ export function initContentScript(): void {
 		overlay.setCanUndo(false);
 		pendingEditedFieldIds.clear();
 		lastScannedFields = [];
+		trackedFocusedTextElement = null;
 		overlay.setFocusedTextField(null);
 		clearFieldHighlights(document);
 		syncedTopFrameGate = {
@@ -1144,19 +1278,47 @@ export function initContentScript(): void {
 		schedulePushScan();
 	};
 
-	const handleRouteTransition = (nextRawUrl: string): boolean => {
+	const handleRouteTransition = (
+		nextRawUrl: string,
+		explicitIsSameApplication?: boolean,
+	): boolean => {
 		const nextBaseUrl = stripUrlHash(nextRawUrl);
-		if (!nextBaseUrl || nextBaseUrl === lastKnownRouteBaseUrl) {
+		if (!nextBaseUrl) {
 			return false;
 		}
-		if (isFilling || stepContinuation.isActive()) {
+		if (nextBaseUrl === lastKnownRouteBaseUrl && explicitIsSameApplication !== false) {
+			return false;
+		}
+
+		const comparisonUrl = stepContinuation.getApplicationUrl() ?? lastKnownRouteBaseUrl;
+		const sameApplication =
+			typeof explicitIsSameApplication === "boolean"
+				? explicitIsSameApplication
+				: Boolean(comparisonUrl && isSameApplicationUrl(comparisonUrl, nextBaseUrl));
+
+		if (isFilling) {
 			lastKnownRouteBaseUrl = nextBaseUrl;
-			if (!isFilling) {
-				fieldMetadataByKey.clear();
-				schedulePushScan();
+			if (!sameApplication) {
+				stepContinuation.pause();
+				pendingRouteResetAfterFill = true;
+				return true;
 			}
 			return false;
 		}
+
+		if (stepContinuation.isActive()) {
+			if (sameApplication) {
+				lastKnownRouteBaseUrl = nextBaseUrl;
+				fieldMetadataByKey.clear();
+				schedulePushScan();
+				return false;
+			}
+			stepContinuation.pause();
+			lastKnownRouteBaseUrl = nextBaseUrl;
+			resetRouteStateAndScheduleScan();
+			return true;
+		}
+
 		lastKnownRouteBaseUrl = nextBaseUrl;
 		resetRouteStateAndScheduleScan();
 		return true;
@@ -1284,6 +1446,7 @@ export function initContentScript(): void {
 						gate.hasLoginWall ||
 						syncedTopFrameGate.hasCaptcha ||
 						syncedTopFrameGate.hasLoginWall,
+					currentUrl: boundWindow.location?.href ?? "",
 				});
 				if (nextRequest) {
 					void handleFillFrame(nextRequest, false);
@@ -1307,8 +1470,31 @@ export function initContentScript(): void {
 		"focusin",
 		(event) => {
 			if (!event.isTrusted) return;
-			const field = findFieldForElement(getEventTarget(event));
-			overlay.setFocusedTextField(field && isTextLikeField(field) ? field : null);
+			if (isOverlayFocusEvent(event)) {
+				if (trackedFocusedTextElement && !trackedFocusedTextElement.isConnected) {
+					trackedFocusedTextElement = null;
+					overlay.setFocusedTextField(null);
+				}
+				return;
+			}
+			const target = getEventTarget(event);
+			const field = findFieldForElement(target);
+			if (field && isTextLikeField(field)) {
+				const resolved =
+					target instanceof HTMLElement ? target : resolveFieldElement(field.selector);
+				trackedFocusedTextElement = resolved instanceof HTMLElement ? resolved : null;
+				overlay.setFocusedTextField(field);
+				return;
+			}
+			if (field || isHostFormControl(target)) {
+				trackedFocusedTextElement = null;
+				overlay.setFocusedTextField(null);
+				return;
+			}
+			if (trackedFocusedTextElement && !trackedFocusedTextElement.isConnected) {
+				trackedFocusedTextElement = null;
+				overlay.setFocusedTextField(null);
+			}
 		},
 		true,
 	);
@@ -1377,6 +1563,8 @@ export function initContentScript(): void {
 		const isCurrentRun = (): boolean =>
 			activeFillGeneration === runGeneration && activeAbortController === controller;
 		isFilling = true;
+		pendingRouteResetAfterFill = false;
+		const fillStartUrl = boundWindow.location?.href ?? "";
 		const fillRunId =
 			typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 				? crypto.randomUUID()
@@ -1502,9 +1690,10 @@ export function initContentScript(): void {
 				});
 			}
 
+			settingsAutofillCategories = normalizeAutofillCategories(settings.autofillCategories);
 			const enabledCategories: AutofillCategories = {
 				...DEFAULT_AUTOFILL_CATEGORIES,
-				...settings.autofillCategories,
+				...settingsAutofillCategories,
 				...(message.enabledCategories ?? syncedCategoryOverrides ?? {}),
 			};
 			if (!Object.values(enabledCategories).some(Boolean)) {
@@ -1543,44 +1732,49 @@ export function initContentScript(): void {
 				profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
 			const hasDocumentFileInput = preScan.hasDocumentFileInput ?? preScan.hasFileInput;
 			const hasDocumentTarget = hasDocumentFileInput || preScan.hasAttachmentChip;
-			const shouldLoadResume =
-				enabledCategories.documents && (hasDocumentTarget || Boolean(targetVariant?.blobKey));
+			const shouldLoadResume = enabledCategories.documents && hasDocumentTarget;
 			const shouldLoadCoverLetter =
 				enabledCategories.documents &&
-				(hasDocumentFileInput || Boolean(targetVariant?.coverLetterBlobKey));
-			if (shouldLoadResume || shouldLoadCoverLetter) {
-				try {
-					const [fileRes, coverRes] = (await Promise.all([
-						shouldLoadResume
-							? chrome.runtime.sendMessage({
-									type: "GET_RESUME_FILE",
-									variantId: targetVariantId,
-									kind: "resume",
-								} as GetResumeFileMessage)
-							: Promise.resolve(undefined),
-						shouldLoadCoverLetter
-							? chrome.runtime.sendMessage({
-									type: "GET_RESUME_FILE",
-									variantId: targetVariantId,
-									kind: "cover_letter",
-								} as GetResumeFileMessage)
-							: Promise.resolve(undefined),
-					])) as [ResumeFileResponse | undefined, ResumeFileResponse | undefined];
-					if (!isCurrentRun()) {
-						return buildSupersededCompleteMessage(frameId);
+				hasDocumentTarget &&
+				Boolean(targetVariant?.coverLetterBlobKey);
+			const documentFilePromises = new Map<
+				"resume" | "cover_letter",
+				Promise<ResumeFilePayload | null>
+			>();
+			const loadDocumentFile = (
+				kind: "resume" | "cover_letter",
+			): Promise<ResumeFilePayload | null> => {
+				const cached = documentFilePromises.get(kind);
+				if (cached) {
+					return cached;
+				}
+				const promise = (async (): Promise<ResumeFilePayload | null> => {
+					if (!enabledCategories.documents) {
+						return null;
 					}
-
-					if (shouldLoadResume) {
-						if (fileRes?.found && fileRes.base64Chunks.length > 0) {
-							resumeFile = {
-								fileName: fileRes.fileName,
-								mimeType: fileRes.mimeType,
-								base64Chunks: fileRes.base64Chunks,
+					if (kind === "cover_letter" && !targetVariant?.coverLetterBlobKey) {
+						return null;
+					}
+					try {
+						const res = (await chrome.runtime.sendMessage({
+							type: "GET_RESUME_FILE",
+							variantId: targetVariantId,
+							kind,
+						} as GetResumeFileMessage)) as ResumeFileResponse | undefined;
+						if (!isCurrentRun()) {
+							return null;
+						}
+						if (res?.found && res.base64Chunks.length > 0) {
+							return {
+								fileName: res.fileName,
+								mimeType: res.mimeType,
+								base64Chunks: res.base64Chunks,
 							};
-						} else if (hasDocumentTarget) {
-							if (fileRes?.error) {
-								warnings.push(fileRes.error);
-							} else if (fileRes?.found && fileRes.base64Chunks.length === 0) {
+						}
+						if (kind === "resume") {
+							if (res?.error) {
+								warnings.push(res.error);
+							} else if (res?.found && res.base64Chunks.length === 0) {
 								warnings.push("Resume PDF file was empty and could not be attached.");
 							} else if (targetVariant?.blobKey) {
 								warnings.push("Resume PDF blob not found in local vault.");
@@ -1589,33 +1783,41 @@ export function initContentScript(): void {
 									"No resume PDF found to attach — attach manually or upload in Vault.",
 								);
 							}
+						} else if (res?.error) {
+							warnings.push(`Cover letter: ${res.error}`);
+						} else if (targetVariant?.coverLetterBlobKey) {
+							warnings.push("Cover letter file not found in local vault.");
 						}
+						return null;
+					} catch (err) {
+						if (!isCurrentRun()) {
+							return null;
+						}
+						if (kind === "resume") {
+							warnings.push(
+								err instanceof Error
+									? `Failed to load resume file: ${err.message}`
+									: "Failed to load resume file from local vault.",
+							);
+						} else {
+							warnings.push(
+								err instanceof Error
+									? `Failed to load cover letter file: ${err.message}`
+									: "Failed to load cover letter file from local vault.",
+							);
+						}
+						return null;
 					}
+				})();
+				documentFilePromises.set(kind, promise);
+				return promise;
+			};
 
-					if (shouldLoadCoverLetter) {
-						if (coverRes?.found && coverRes.base64Chunks.length > 0) {
-							coverLetterFile = {
-								fileName: coverRes.fileName,
-								mimeType: coverRes.mimeType,
-								base64Chunks: coverRes.base64Chunks,
-							};
-						} else if (hasDocumentTarget) {
-							if (coverRes?.error) {
-								warnings.push(`Cover letter: ${coverRes.error}`);
-							} else if (targetVariant?.coverLetterBlobKey) {
-								warnings.push("Cover letter file not found in local vault.");
-							}
-						}
-					}
-				} catch (err) {
-					if (hasDocumentTarget) {
-						warnings.push(
-							err instanceof Error
-								? `Failed to load resume file: ${err.message}`
-								: "Failed to load resume file from local vault.",
-						);
-					}
-				}
+			if (shouldLoadResume || shouldLoadCoverLetter) {
+				[resumeFile, coverLetterFile] = await Promise.all([
+					shouldLoadResume ? loadDocumentFile("resume") : Promise.resolve(null),
+					shouldLoadCoverLetter ? loadDocumentFile("cover_letter") : Promise.resolve(null),
+				]);
 			}
 			if (!isCurrentRun()) {
 				return buildSupersededCompleteMessage(frameId);
@@ -1626,6 +1828,7 @@ export function initContentScript(): void {
 				dictionary: dictionary.entries,
 				resumeFile,
 				coverLetterFile,
+				...(enabledCategories.documents ? { loadDocumentFile } : {}),
 				coverLetterText: targetVariant?.coverLetterText ?? null,
 				overwriteExisting: message.overwriteExisting,
 				replaceDocuments: Boolean(message.replaceDocuments),
@@ -1735,7 +1938,10 @@ export function initContentScript(): void {
 					if (outcome.fieldId && outcome.fieldId !== key) {
 						fieldMetadataByKey.delete(outcome.fieldId);
 					}
-				} else if (outcome.status === "skipped" && outcome.source === "none") {
+				} else if (
+					outcome.status === "skipped" &&
+					(outcome.source === "none" || matchedField?.skippedByCategory)
+				) {
 					fieldMetadataByKey.set(
 						key,
 						buildBoundMetadata(
@@ -1747,6 +1953,7 @@ export function initContentScript(): void {
 								reviewStatus: "none",
 								needsManual: false,
 								skippedByCategory: true,
+								...(outcome.skippedCategory ? { skippedCategory: outcome.skippedCategory } : {}),
 							},
 							{
 								field: matchedField,
@@ -1826,18 +2033,32 @@ export function initContentScript(): void {
 				: document.body
 					? computeFormStepSignature(document.body).signature
 					: preSignature;
-			stepContinuation.onFillComplete({
-				userInitiated,
-				request: message,
-				cancelled: result.cancelled,
-				hasCaptcha:
-					result.hasCaptcha ||
-					postScan.hasLoginWall ||
-					syncedTopFrameGate.hasCaptcha ||
-					syncedTopFrameGate.hasLoginWall,
-				preSignature,
-				postSignature,
-			});
+			const currentHrefAfterFill = boundWindow.location?.href ?? "";
+			const crossedApplicationDuringFill =
+				pendingRouteResetAfterFill ||
+				Boolean(
+					fillStartUrl &&
+						currentHrefAfterFill &&
+						!isSameApplicationUrl(fillStartUrl, currentHrefAfterFill),
+				);
+			if (crossedApplicationDuringFill) {
+				pendingRouteResetAfterFill = true;
+				stepContinuation.pause();
+			} else {
+				stepContinuation.onFillComplete({
+					userInitiated,
+					request: message,
+					cancelled: result.cancelled,
+					hasCaptcha:
+						result.hasCaptcha ||
+						postScan.hasLoginWall ||
+						syncedTopFrameGate.hasCaptcha ||
+						syncedTopFrameGate.hasLoginWall,
+					preSignature,
+					postSignature,
+					applicationUrl: fillStartUrl || currentHrefAfterFill,
+				});
+			}
 
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
@@ -1858,8 +2079,8 @@ export function initContentScript(): void {
 				hasLoginWall: postScan.hasLoginWall,
 				blockedByGate: false,
 				...(message.ignoreGate ? { gateOverridden: true } : {}),
-				canUndo: lastFillSnapshots.length > 0,
-				undoableFieldCount: lastFillSnapshots.length,
+				canUndo: crossedApplicationDuringFill ? false : lastFillSnapshots.length > 0,
+				undoableFieldCount: crossedApplicationDuringFill ? 0 : lastFillSnapshots.length,
 			};
 
 			void chrome.runtime.sendMessage(completeMsg).catch(() => {
@@ -1906,7 +2127,13 @@ export function initContentScript(): void {
 				overlay.setFilling(false);
 				activeAbortController = null;
 				stopConfirmationWatcher?.flushPending();
-				pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId, completedPostScan);
+				if (pendingRouteResetAfterFill) {
+					pendingRouteResetAfterFill = false;
+					stepContinuation.pause();
+					resetRouteStateAndScheduleScan();
+				} else {
+					pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId, completedPostScan);
+				}
 				mutationWatcher?.flushPending();
 			}
 		}
@@ -1924,8 +2151,13 @@ export function initContentScript(): void {
 							autoSaveAnswers?: boolean;
 							aiProvider?: string;
 							apiKeys?: Record<string, string | undefined>;
+							autofillCategories?: Partial<AutofillCategories>;
 					  }
 					| undefined;
+				const prevEffective = getEffectiveAutofillCategories();
+				settingsAutofillCategories = normalizeAutofillCategories(nextSettings?.autofillCategories);
+				const nextEffective = getEffectiveAutofillCategories();
+				const reconciled = reconcileSkippedCategoryMetadata(prevEffective, nextEffective);
 				const nextShowOverlay =
 					typeof nextSettings?.showOverlay === "boolean"
 						? nextSettings.showOverlay
@@ -1949,7 +2181,9 @@ export function initContentScript(): void {
 					}
 				}
 				overlay.setEnabled(showOverlayEnabled);
-				if (showOverlayEnabled && !overlayDismissed) {
+				if ((reconciled.metadataChanged || reconciled.effectiveChanged) && !isFilling) {
+					pushScanToSidePanel(currentFrameId);
+				} else if (showOverlayEnabled && !overlayDismissed) {
 					syncOverlayFromSummary(buildEnrichedScan(currentFrameId));
 				}
 			}
@@ -1970,6 +2204,7 @@ export function initContentScript(): void {
 			if (!hasSettingsUpdateFromStorage) {
 				showOverlayEnabled = settings.showOverlay;
 				autoSaveAnswersEnabled = settings.autoSaveAnswers;
+				settingsAutofillCategories = normalizeAutofillCategories(settings.autofillCategories);
 				overlay.setCorner(settings.overlayCorner);
 				overlay.setAiConfigured(isAiProviderConfigured(settings));
 				overlay.setEnabled(showOverlayEnabled);
@@ -2103,6 +2338,7 @@ export function initContentScript(): void {
 												needsManual: false,
 												attentionReason: undefined,
 												skippedByCategory: undefined,
+												skippedCategory: undefined,
 											},
 											{
 												field: targetField,
@@ -2315,15 +2551,24 @@ export function initContentScript(): void {
 				return false;
 			}
 			case "SYNC_TAB_CATEGORY_OVERRIDES": {
-				syncedCategoryOverrides =
+				const nextOverrides =
 					message.overrides && Object.keys(message.overrides).length > 0
 						? { ...message.overrides }
 						: null;
+				if (!areCategoryOverridesEqual(syncedCategoryOverrides, nextOverrides)) {
+					const prevEffective = getEffectiveAutofillCategories();
+					syncedCategoryOverrides = nextOverrides;
+					const nextEffective = getEffectiveAutofillCategories();
+					const reconciled = reconcileSkippedCategoryMetadata(prevEffective, nextEffective);
+					if ((reconciled.metadataChanged || reconciled.effectiveChanged) && !isFilling) {
+						pushScanToSidePanel(currentFrameId);
+					}
+				}
 				sendResponse({ ok: true });
 				return false;
 			}
 			case "ROUTE_CHANGED": {
-				const reset = handleRouteTransition(message.url);
+				const reset = handleRouteTransition(message.url, message.isSameApplication);
 				sendResponse({ ok: true, reset });
 				return false;
 			}

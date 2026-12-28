@@ -1,4 +1,5 @@
 import {
+	ArrowRight,
 	BookOpen,
 	ChevronDown,
 	ChevronRight,
@@ -11,6 +12,7 @@ import {
 	Moon,
 	Pause,
 	Play,
+	SkipForward,
 	Square,
 	Sun,
 	SunMoon,
@@ -74,6 +76,8 @@ import {
 	type ExtensionSettings,
 	type FrameScanSummary,
 	type HistoryStore,
+	type QueueState,
+	QueueStateSchema,
 } from "../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../core/storage";
 import { SUPPORTED_RESUME_FORMATS_TEXT } from "../../core/ui";
@@ -96,6 +100,7 @@ import {
 	getHttpsOriginPattern,
 	resolvePageEligibility,
 } from "./pageEligibility";
+import { findMatchingQueueItem, findNextQueueItem, isQueueSessionActive } from "./queueSession";
 import { buildDiagnosticReportText, buildDiagnosticReportUrl } from "./reportIssue";
 
 export function mergePushedScanResult(params: {
@@ -398,8 +403,11 @@ export function SidePanelApp() {
 	const [savingJob, setSavingJob] = useState(false);
 	const [swappingResume, setSwappingResume] = useState(false);
 	const [markingSubmitted, setMarkingSubmitted] = useState(false);
+	const [queueState, setQueueState] = useState<QueueState>(() => QueueStateSchema.parse({}));
+	const [queueActionBusy, setQueueActionBusy] = useState(false);
 	const swappingResumeRef = useRef(false);
 	const markingSubmittedRef = useRef(false);
+	const queueActionBusyRef = useRef(false);
 	const activeTabIdRef = useRef<number | null>(null);
 	const scanRef = useRef<FrameScanSummary | null>(null);
 	const topFrameGateRef = useRef<GateState | null>(null);
@@ -428,16 +436,18 @@ export function SidePanelApp() {
 
 	const loadStores = useCallback(async () => {
 		try {
-			const [p, d, h, s] = await Promise.all([
+			const [p, d, h, s, q] = await Promise.all([
 				localStore.getProfile(),
 				localStore.getDictionary(),
 				localStore.getHistory(),
 				localStore.getSettings(),
+				localStore.getQueueState(),
 			]);
 			setProfile(p);
 			setDictionaryEntries(d.entries);
 			setHistory(h);
 			setSettings(s);
+			setQueueState(q);
 			applyDocumentTheme(s.theme);
 		} finally {
 			setInitialLoading(false);
@@ -846,6 +856,18 @@ export function SidePanelApp() {
 					setSettings(s);
 					applyDocumentTheme(s.theme);
 				});
+			}
+			if (STORAGE_KEYS.queueState in changes) {
+				const queueChange = changes[STORAGE_KEYS.queueState];
+				const parsed =
+					queueChange?.newValue !== undefined
+						? QueueStateSchema.safeParse(queueChange.newValue)
+						: null;
+				if (parsed?.success) {
+					setQueueState(parsed.data);
+				} else {
+					void localStore.getQueueState().then(setQueueState);
+				}
 			}
 		};
 
@@ -1567,7 +1589,12 @@ export function SidePanelApp() {
 		payload: ResumeFilePayload,
 		targetField?: DetectedField | null,
 		replacedCharCount = 0,
-	): Promise<{ ok: boolean; error?: string }> => {
+	): Promise<{
+		ok: boolean;
+		status?: "attached" | "already_same";
+		info?: string;
+		error?: string;
+	}> => {
 		if (!tabId || typeof chrome === "undefined") {
 			return { ok: false, error: "No active tab." };
 		}
@@ -1607,11 +1634,14 @@ export function SidePanelApp() {
 								},
 					);
 				}
-				return { ok: true };
+				return { ok: true, status: "attached" };
 			}
 			if (res?.ok && res.status === "already_same") {
 				const infoMsg = `${res.fileName ?? payload.fileName} is already attached to the cover letter field.`;
-				return { ok: false, error: infoMsg };
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({ message: infoMsg, variant: "info" });
+				}
+				return { ok: true, status: "already_same", info: infoMsg };
 			}
 			const errMsg = res?.error ?? "No cover letter upload field detected on this page.";
 			return { ok: false, error: errMsg };
@@ -1800,6 +1830,83 @@ export function SidePanelApp() {
 		}
 	};
 
+	const isQueueActiveOrPaused = isQueueSessionActive(queueState);
+	const matchedQueueTab = useMemo(
+		() =>
+			isQueueActiveOrPaused
+				? findMatchingQueueItem(queueState, {
+						tabId,
+						url: tabUrl,
+						jobKey: scan?.jobKey,
+					})
+				: null,
+		[isQueueActiveOrPaused, queueState, tabId, tabUrl, scan?.jobKey],
+	);
+	const matchedQueueItem = matchedQueueTab?.item ?? null;
+	const nextQueueItem = useMemo(
+		() =>
+			isQueueActiveOrPaused ? findNextQueueItem(queueState, matchedQueueItem?.id ?? null) : null,
+		[isQueueActiveOrPaused, queueState, matchedQueueItem?.id],
+	);
+	const queueDisplayPosition = matchedQueueTab
+		? matchedQueueTab.index + 1
+		: Math.min(queueState.items.length, Math.max(1, queueState.activeIndex + 1));
+
+	const sendQueueAction = async (
+		message: PipoMessage,
+		fallbackError: string,
+	): Promise<QueueState | null> => {
+		if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) {
+			setToast({ message: fallbackError, variant: "danger" });
+			return null;
+		}
+		const response = (await chrome.runtime.sendMessage(message)) as
+			| { ok?: boolean; state?: unknown; error?: string }
+			| undefined;
+		if (response?.ok && response.state) {
+			const parsed = QueueStateSchema.safeParse(response.state);
+			if (parsed.success) {
+				setQueueState(parsed.data);
+				return parsed.data;
+			}
+		}
+		setToast({ message: response?.error ?? fallbackError, variant: "danger" });
+		return null;
+	};
+
+	const handleQueueStripAction = async (action: "next" | "skip" | "pause" | "resume") => {
+		if (queueActionBusyRef.current) return;
+		queueActionBusyRef.current = true;
+		setQueueActionBusy(true);
+		try {
+			if (action === "next") {
+				if (!nextQueueItem) return;
+				await sendQueueAction(
+					{ type: "QUEUE_OPEN_ITEM_TAB", itemId: nextQueueItem.id },
+					"Could not switch to the next queued job tab.",
+				);
+			} else if (action === "skip") {
+				if (!matchedQueueItem) return;
+				await sendQueueAction(
+					{ type: "QUEUE_SKIP_ITEM", itemId: matchedQueueItem.id },
+					"Could not skip this queued job.",
+				);
+			} else if (action === "pause") {
+				await sendQueueAction({ type: "QUEUE_PAUSE" }, "Could not pause the queue.");
+			} else {
+				await sendQueueAction({ type: "QUEUE_RESUME" }, "Could not resume the queue.");
+			}
+		} catch (err) {
+			setToast({
+				message: err instanceof Error ? err.message : "Could not update the queue.",
+				variant: "danger",
+			});
+		} finally {
+			queueActionBusyRef.current = false;
+			setQueueActionBusy(false);
+		}
+	};
+
 	const handleMarkSubmitted = async () => {
 		if (
 			markingSubmittedRef.current ||
@@ -1811,6 +1918,7 @@ export function SidePanelApp() {
 			return;
 		}
 		const targetTabId = tabId;
+		const activeQueuedItem = matchedQueueItem;
 		const existingEntryId = duplicate.matchedEntry?.id;
 		const message: PipoMessage = existingEntryId
 			? {
@@ -1843,9 +1951,44 @@ export function SidePanelApp() {
 				| { ok?: boolean; error?: string }
 				| undefined;
 			if (response?.ok) {
+				let openedNextQueuedTab = false;
+				if (isQueueActiveOrPaused && activeQueuedItem) {
+					let latestQueueState = await localStore.getQueueState();
+					const currentInStore = latestQueueState.items.find((i) => i.id === activeQueuedItem.id);
+					if (currentInStore && currentInStore.status !== "submitted") {
+						const reconciled = (await chrome.runtime.sendMessage({
+							type: "QUEUE_MARK_SUBMITTED",
+							itemId: activeQueuedItem.id,
+						})) as { ok?: boolean; state?: unknown } | undefined;
+						const parsed = reconciled?.state ? QueueStateSchema.safeParse(reconciled.state) : null;
+						if (parsed?.success) {
+							latestQueueState = parsed.data;
+							setQueueState(parsed.data);
+						}
+					}
+					const nextItem = findNextQueueItem(latestQueueState, activeQueuedItem.id);
+					if (nextItem) {
+						const opened = (await chrome.runtime.sendMessage({
+							type: "QUEUE_OPEN_ITEM_TAB",
+							itemId: nextItem.id,
+						})) as { ok?: boolean; state?: unknown } | undefined;
+						if (opened?.ok) {
+							openedNextQueuedTab = true;
+							const parsed = opened.state ? QueueStateSchema.safeParse(opened.state) : null;
+							if (parsed?.success) {
+								setQueueState(parsed.data);
+							}
+						}
+					}
+				}
 				await loadStores();
 				if (activeTabIdRef.current === targetTabId) {
-					setToast({ message: "Marked application as Submitted.", variant: "success" });
+					setToast({
+						message: openedNextQueuedTab
+							? "Marked submitted and moved to the next queued job."
+							: "Marked application as Submitted.",
+						variant: "success",
+					});
 				}
 				return;
 			}
@@ -1883,6 +2026,12 @@ export function SidePanelApp() {
 	});
 	const isPageReady = pageEligibility === "ready";
 	const pageDisabledHelper = getFillDisabledHelper(pageEligibility);
+	const showStickyFooter =
+		activeTab === "autofill" &&
+		Boolean(profile) &&
+		!emptyProfile &&
+		pageEligibility !== "unsupported_url" &&
+		pageEligibility !== "https_required";
 
 	const handleSwapResumeOnPage = async () => {
 		if (
@@ -2621,32 +2770,163 @@ export function SidePanelApp() {
 				</main>
 			</Tabs>
 
-			<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<div className="flex items-center gap-2">
-						<span className="text-xs text-ink-muted">Status:</span>
-						<StatusPill status={currentStatus} />
-					</div>
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={
-							markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl) || currentStatus === "submitted"
-						}
-						leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
-						onClick={handleMarkSubmitted}
-						className="ml-auto"
+			{isQueueActiveOrPaused ? (
+				<footer className="sticky bottom-0 border-t border-border bg-surface">
+					<div
+						data-testid="sidepanel-queue-strip"
+						className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--color-primary-soft)] px-3 py-2"
 					>
-						{markingSubmitted ? "Marking..." : "Mark Submitted"}
-					</Button>
-				</div>
-				<p className="text-[11px] text-ink-muted">
-					Toggle panel:{" "}
-					<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
-						Alt+Shift+P
-					</kbd>
-				</p>
-			</footer>
+						<div className="flex items-center gap-2">
+							<span className="text-xs font-semibold text-ink">
+								Queue {queueDisplayPosition} of {queueState.items.length}
+							</span>
+							<span
+								className={`inline-flex items-center gap-1 rounded-[var(--radius-full)] px-2 py-0.5 text-[11px] font-medium ${
+									queueState.status === "running"
+										? "bg-[var(--color-success-soft)] text-[var(--color-success)]"
+										: "bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
+								}`}
+							>
+								<span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
+								{queueState.status === "running" ? "Running" : "Paused"}
+							</span>
+						</div>
+						<div className="flex flex-wrap items-center gap-1.5">
+							{queueState.status === "running" ? (
+								<Button
+									type="button"
+									variant="secondary"
+									size="sm"
+									disabled={queueActionBusy}
+									leftIcon={<Pause className="h-3 w-3" />}
+									onClick={() => void handleQueueStripAction("pause")}
+								>
+									Pause
+								</Button>
+							) : (
+								<Button
+									type="button"
+									variant="secondary"
+									size="sm"
+									disabled={queueActionBusy}
+									leftIcon={<Play className="h-3 w-3" />}
+									onClick={() => void handleQueueStripAction("resume")}
+								>
+									Resume
+								</Button>
+							)}
+							<Button
+								type="button"
+								variant="secondary"
+								size="sm"
+								disabled={
+									queueActionBusy ||
+									!matchedQueueItem ||
+									matchedQueueItem.status === "submitted" ||
+									matchedQueueItem.status === "skipped"
+								}
+								leftIcon={<SkipForward className="h-3 w-3" />}
+								onClick={() => void handleQueueStripAction("skip")}
+							>
+								Skip
+							</Button>
+							<Button
+								type="button"
+								variant="secondary"
+								size="sm"
+								disabled={queueActionBusy || !nextQueueItem}
+								rightIcon={<ArrowRight className="h-3 w-3" />}
+								onClick={() => void handleQueueStripAction("next")}
+							>
+								Next
+							</Button>
+						</div>
+					</div>
+					<div className="space-y-1.5 px-3 py-2.5">
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<div className="flex items-center gap-2">
+								<span className="text-xs text-ink-muted">Status:</span>
+								<StatusPill status={currentStatus} />
+							</div>
+							{matchedQueueItem ? (
+								<Button
+									variant="primary"
+									size="sm"
+									disabled={
+										markingSubmitted ||
+										!tabUrl ||
+										!isSafeHttpUrl(tabUrl) ||
+										currentStatus === "submitted"
+									}
+									rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
+									onClick={handleMarkSubmitted}
+									className="ml-auto"
+								>
+									{markingSubmitted ? "Marking..." : "Mark Submitted & Next"}
+								</Button>
+							) : (
+								<Button
+									variant="secondary"
+									size="sm"
+									disabled={
+										markingSubmitted ||
+										!tabUrl ||
+										!isSafeHttpUrl(tabUrl) ||
+										currentStatus === "submitted"
+									}
+									leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
+									onClick={handleMarkSubmitted}
+									className="ml-auto"
+								>
+									{markingSubmitted ? "Marking..." : "Mark Submitted"}
+								</Button>
+							)}
+						</div>
+						<p className="text-[11px] text-ink-muted">
+							Toggle panel:{" "}
+							<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
+								Alt+Shift+P
+							</kbd>
+						</p>
+					</div>
+				</footer>
+			) : showStickyFooter ? (
+				<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<div className="flex items-center gap-2">
+							<span className="text-xs text-ink-muted">Status:</span>
+							<StatusPill status={currentStatus} />
+						</div>
+						{currentStatus === "submitted" ? (
+							<Badge
+								variant="success"
+								icon={<CircleCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+								className="ml-auto"
+								data-testid="footer-submitted-badge"
+							>
+								Submitted
+							</Badge>
+						) : (
+							<Button
+								variant="secondary"
+								size="sm"
+								disabled={markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl)}
+								leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
+								onClick={handleMarkSubmitted}
+								className="ml-auto"
+							>
+								{markingSubmitted ? "Marking..." : "Mark Submitted"}
+							</Button>
+						)}
+					</div>
+					<p className="text-[11px] text-ink-muted">
+						Toggle panel:{" "}
+						<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
+							Alt+Shift+P
+						</kbd>
+					</p>
+				</footer>
+			) : null}
 		</div>
 	);
 }

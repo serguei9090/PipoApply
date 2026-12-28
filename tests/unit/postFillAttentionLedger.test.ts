@@ -1901,7 +1901,7 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 				</form>
 			</div>
 		`,
-			"https://jobs.ashbyhq.com/acme/step-1",
+			"https://jobs.ashbyhq.com/acme/role-123/application/step-1",
 		);
 		const restoreStore = patchLocalStore({ autoLogOnFill: false });
 		activeCleanup = async () => {
@@ -1943,11 +1943,11 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 			</form>
 		`;
 
-		// ROUTE_CHANGED fires with new base URL while stepContinuation is active -> returns reset: false but clears fieldMetadataByKey
+		// ROUTE_CHANGED fires with same-application step URL while stepContinuation is active -> returns reset: false, preserves canUndo, and clears fieldMetadataByKey
 		const routeRes = await dispatchMessage<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 34,
-			url: "https://jobs.ashbyhq.com/acme/step-2",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
 		});
 		expect(routeRes).toEqual({ ok: true, reset: false });
 
@@ -1960,6 +1960,21 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 		expect(step2Field?.needsManual).toBeUndefined();
 		expect(step2Field?.needsReview).toBe(false);
 		expect(getAttentionSummary(step2Scan.summary.fields).attentionCount).toBe(0);
+
+		// Cross-job ROUTE_CHANGED during active stepContinuation pauses continuation and resets route state
+		const crossJobRes = await dispatchMessage<{ ok: boolean; reset: boolean }>({
+			type: "ROUTE_CHANGED",
+			tabId: 34,
+			url: "https://jobs.ashbyhq.com/acme/role-999/application/step-1",
+		});
+		expect(crossJobRes).toEqual({ ok: true, reset: true });
+		const crossJobScan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 34,
+			frameId: 0,
+		});
+		expect(crossJobScan.canUndo).toBe(false);
+		expect(crossJobScan.undoableFieldCount).toBe(0);
 	});
 
 	test("enrichScanSummary prunes unmounted keys so remounted controls do not inherit stale metadata", async () => {

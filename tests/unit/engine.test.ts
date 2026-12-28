@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,7 @@ import {
 	isLegalOrConsentCheckboxField,
 	validateCanonicalKeyForField,
 } from "../../src/core/engine/adapters/adapterUtils";
+import * as domDistiller from "../../src/core/engine/domDistiller";
 import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
 import { normalizeLabel as normalizeLabelFromLeaf } from "../../src/core/engine/normalizeLabel";
 import type { FillCompleteMessage } from "../../src/core/messaging/protocol";
@@ -5500,6 +5501,250 @@ describe("Fieldset legend asterisk detection for native and ARIA radio groups", 
 		expect(cbSpanish?.required).toBe(false);
 		expect(cbFrench?.required).toBe(false);
 
+		await win.close();
+	});
+});
+
+describe("MutationObserver conditional rescan wait", () => {
+	test("runs distillDom only once during an idle rescan pass when filling a select produces no DOM mutations", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/idle-rescan";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="idle-form">
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" />
+
+					<label for="work_auth">Are you authorized to work in the US?</label>
+					<select id="work_auth" name="work_auth">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const spy = spyOn(domDistiller, "distillDom");
+		try {
+			const result = await fillForm(doc, url, {
+				profile: makeSampleProfile(),
+				delayRangeMs: [0, 0],
+				rescanTimeoutMs: 350,
+			});
+
+			expect(result.cancelled).toBe(false);
+			expect((doc.getElementById("work_auth") as HTMLSelectElement).value).toBe("yes");
+			// 1 initial scan + 1 post-pass rescan check + 1 post-fill audit (no 25ms polling)
+			expect(spy).toHaveBeenCalledTimes(3);
+		} finally {
+			spy.mockRestore();
+			await win.close();
+		}
+	});
+
+	test("detects and fills async conditional fields revealed via attribute changes (hidden and disabled)", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/attr-unhide";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="attr-form">
+					<label for="work_auth">Are you authorized to work in the US?</label>
+					<select id="work_auth" name="work_auth">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+
+					<div id="hidden-block" hidden>
+						<label for="cond_email">Email Address</label>
+						<input id="cond_email" name="email" type="email" />
+					</div>
+
+					<label for="cond_phone">Phone Number</label>
+					<input id="cond_phone" name="phone" type="tel" disabled />
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+		const select = doc.getElementById("work_auth") as HTMLSelectElement;
+
+		select.addEventListener("change", () => {
+			if (select.value !== "yes") return;
+			setTimeout(() => {
+				doc.getElementById("hidden-block")?.removeAttribute("hidden");
+			}, 50);
+			setTimeout(() => {
+				doc.getElementById("cond_phone")?.removeAttribute("disabled");
+			}, 80);
+		});
+
+		const result = await fillForm(doc, url, {
+			profile: makeSampleProfile(),
+			delayRangeMs: [0, 0],
+			rescanTimeoutMs: 500,
+		});
+
+		expect(result.cancelled).toBe(false);
+		expect((doc.getElementById("cond_email") as HTMLInputElement).value).toBe(
+			"cinthya@example.com",
+		);
+		expect((doc.getElementById("cond_phone") as HTMLInputElement).value).toBe("+1-555-0199");
+		await win.close();
+	});
+
+	test("detects and fills async conditional fields revealed inside existing and newly added open Shadow DOM roots", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/shadow-rescan";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="shadow-form">
+					<label for="work_auth">Are you authorized to work in the US?</label>
+					<select id="work_auth" name="work_auth">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+					<div id="existing-shadow-host"></div>
+					<div id="dynamic-host-slot"></div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const existingHost = doc.getElementById("existing-shadow-host") as HTMLElement;
+		const existingShadow = existingHost.attachShadow({ mode: "open" });
+		const dynamicSlot = doc.getElementById("dynamic-host-slot") as HTMLElement;
+		const select = doc.getElementById("work_auth") as HTMLSelectElement;
+		let dynamicShadow: ShadowRoot | null = null;
+
+		select.addEventListener("change", () => {
+			if (select.value !== "yes") return;
+			setTimeout(() => {
+				const host = doc.createElement("div");
+				host.id = "dynamic-shadow-host";
+				dynamicShadow = host.attachShadow({ mode: "open" });
+				dynamicSlot.appendChild(host);
+			}, 30);
+			setTimeout(() => {
+				existingShadow.innerHTML = `
+					<label for="shadow_email">Email Address</label>
+					<input id="shadow_email" name="email" type="email" />
+				`;
+			}, 55);
+			setTimeout(() => {
+				if (dynamicShadow) {
+					dynamicShadow.innerHTML = `
+						<label for="shadow_phone">Phone Number</label>
+						<input id="shadow_phone" name="phone" type="tel" />
+					`;
+				}
+			}, 85);
+		});
+
+		const result = await fillForm(doc, url, {
+			profile: makeSampleProfile(),
+			delayRangeMs: [0, 0],
+			rescanTimeoutMs: 500,
+		});
+
+		expect(result.cancelled).toBe(false);
+		expect((existingShadow.getElementById("shadow_email") as HTMLInputElement | null)?.value).toBe(
+			"cinthya@example.com",
+		);
+		expect(
+			(
+				(dynamicShadow as ShadowRoot | null)?.getElementById(
+					"shadow_phone",
+				) as HTMLInputElement | null
+			)?.value,
+		).toBe("+1-555-0199");
+		await win.close();
+	});
+
+	test("aborts promptly during MutationObserver rescan wait when AbortSignal fires", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/abort-rescan";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="abort-form">
+					<label for="work_auth">Are you authorized to work in the US?</label>
+					<select id="work_auth" name="work_auth">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+					</select>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const controller = new AbortController();
+		const abortTimer = setTimeout(() => controller.abort(), 40);
+		const start = Date.now();
+		try {
+			const result = await fillForm(doc, url, {
+				profile: makeSampleProfile(),
+				delayRangeMs: [0, 0],
+				rescanTimeoutMs: 2000,
+				signal: controller.signal,
+			});
+
+			const elapsed = Date.now() - start;
+			expect(result.cancelled).toBe(true);
+			expect(elapsed).toBeLessThan(500);
+		} finally {
+			clearTimeout(abortTimer);
+			await win.close();
+		}
+	});
+
+	test("falls back to polling when MutationObserver is unavailable on window", async () => {
+		const url = "https://boards.greenhouse.io/acmegames/jobs/fallback-poll";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="fallback-form">
+					<label for="work_auth">Are you authorized to work in the US?</label>
+					<select id="work_auth" name="work_auth">
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+					</select>
+					<div id="fallback-slot"></div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		(win as unknown as { MutationObserver?: unknown }).MutationObserver = undefined;
+
+		const select = doc.getElementById("work_auth") as HTMLSelectElement;
+		const slot = doc.getElementById("fallback-slot") as HTMLElement;
+		select.addEventListener("change", () => {
+			if (select.value !== "yes") return;
+			setTimeout(() => {
+				slot.innerHTML = `
+					<label for="fallback_email">Email Address</label>
+					<input id="fallback_email" name="email" type="email" />
+				`;
+			}, 60);
+		});
+
+		const result = await fillForm(doc, url, {
+			profile: makeSampleProfile(),
+			delayRangeMs: [0, 0],
+			rescanTimeoutMs: 400,
+		});
+
+		expect(result.cancelled).toBe(false);
+		expect((doc.getElementById("fallback_email") as HTMLInputElement | null)?.value).toBe(
+			"cinthya@example.com",
+		);
 		await win.close();
 	});
 });

@@ -306,7 +306,7 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		);
 	}
 
-	it("renders Unsupported Page on chrome://settings and about:blank, disables Fill Page, and keeps Save Job / Mark Submitted disabled", async () => {
+	it("renders Unsupported Page on chrome://settings and about:blank, disables Fill Page, and hides the sticky footer", async () => {
 		for (const unsupportedUrl of ["chrome://settings", "about:blank"]) {
 			let scanCalls = 0;
 			(globalThis as Record<string, unknown>).chrome = {
@@ -341,7 +341,8 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 			expect(container.textContent).toContain("Autofill is unavailable on this browser page.");
 			expect(findButton("Save Job")).toBeUndefined();
 			expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
-			expect(findButton("Mark Submitted")?.disabled).toBe(true);
+			expect(container.querySelector("footer")).toBeNull();
+			expect(findButton("Mark Submitted")).toBeUndefined();
 
 			const openProfileBtn = findButton("Open Profile");
 			expect(openProfileBtn).toBeDefined();
@@ -396,6 +397,8 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		expect(container.textContent).not.toContain("No Fields Found");
 		expect(findButton("Save Job")).toBeUndefined();
 		expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
+		expect(container.querySelector("footer")).toBeNull();
+		expect(findButton("Mark Submitted")).toBeUndefined();
 		expect(findButton("Fill Page")?.disabled).toBe(true);
 		expect(container.textContent).toContain("Switch to an HTTPS page to enable Fill Page.");
 		expect(findButton("Open Profile")).toBeDefined();
@@ -459,6 +462,7 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		expect(permCard?.querySelector("h2")?.textContent?.trim()).toBe("Site Access Required");
 		expect(findButton("Save Job")).toBeDefined();
 		expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
+		expect(container.querySelector("footer")).not.toBeNull();
 		expect(findButton("Fill Page")?.disabled).toBe(true);
 		expect(container.textContent).toContain("Allow this site to enable Fill Page.");
 
@@ -553,6 +557,7 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		expect(noFieldsCard?.querySelector("h2")?.textContent?.trim()).toBe("No Fields Found");
 		expect(findButton("Save Job")).toBeDefined();
 		expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
+		expect(container.querySelector("footer")).not.toBeNull();
 		expect(findButton("Fill Page")?.disabled).toBe(true);
 		expect(container.textContent).toContain("No fillable fields detected on this page.");
 		expect(findButton("Open Profile")).toBeDefined();
