@@ -1351,14 +1351,38 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 	} else if (unresponsiveFrameIds.length > 0) {
 		// One or more frames responded with fields (e.g. top-frame search bar), while
 		// discovered child frames did not respond to SCAN_FRAME. Inject content.js
-		// selectively into unresponsive frames once and merge their scan results.
-		try {
-			await chrome.scripting.executeScript({
-				target: { tabId, frameIds: unresponsiveFrameIds },
-				files: ["content.js"],
-			});
+		// individually per unresponsive frame so a stale or restricted sibling cannot
+		// abort injection into valid ATS iframes, and prune rejected stale frame IDs.
+		const injectionResults = await Promise.allSettled(
+			unresponsiveFrameIds.map((frameId) =>
+				chrome.scripting.executeScript({
+					target: { tabId, frameIds: [frameId] },
+					files: ["content.js"],
+				}),
+			),
+		);
+		const injectedFrameIds: number[] = [];
+		const rejectedFrameIds: number[] = [];
+		for (let i = 0; i < unresponsiveFrameIds.length; i++) {
+			const frameId = unresponsiveFrameIds[i];
+			const result = injectionResults[i];
+			if (frameId === undefined || !result) continue;
+			if (result.status === "fulfilled") {
+				injectedFrameIds.push(frameId);
+			} else if (frameId !== 0) {
+				rejectedFrameIds.push(frameId);
+			}
+		}
+		for (const staleFrameId of rejectedFrameIds) {
+			try {
+				await removeRegisteredFrame(tabId, staleFrameId);
+			} catch {
+				// Best-effort pruning of stale frame registry entries.
+			}
+		}
+		if (injectedFrameIds.length > 0) {
 			const retryResults = (
-				await Promise.all(unresponsiveFrameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
+				await Promise.all(injectedFrameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
 			).filter((s): s is SingleFrameScanResult => s !== null);
 			if (retryResults.length > 0) {
 				const mergedByFrameId = new Map<number, SingleFrameScanResult>();
@@ -1370,8 +1394,6 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 				}
 				scanResults = Array.from(mergedByFrameId.values());
 			}
-		} catch {
-			// Restricted or unreachable child frame — keep existing responsive scanResults.
 		}
 	}
 
