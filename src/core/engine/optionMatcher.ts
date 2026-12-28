@@ -160,7 +160,7 @@ function matchesEeoSynonymPhrase(normText: string, phrase: string): boolean {
 	return containsWholeWord(normText, phrase);
 }
 
-function hasEeoSynonymMatch(normTarget: string, normCand: string): boolean {
+export function hasEeoSynonymMatch(normTarget: string, normCand: string): boolean {
 	for (const [groupA, groupB] of EEO_SYNONYM_PAIRS) {
 		const aToB =
 			groupA.some((phrase) => matchesEeoSynonymPhrase(normTarget, phrase)) &&

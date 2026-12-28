@@ -7,7 +7,14 @@ import {
 	queryDeepSelector,
 	querySelectorInRoots,
 } from "../domUtils";
-import { extractGenericMetadata, resolveGenericCanonicalKey } from "./generic";
+import {
+	COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE,
+	PURE_REQUIRE_SPONSORSHIP_RE,
+	VISA_STATUS_LABEL_RE,
+	VISA_STATUS_SPONSORSHIP_EXCLUDE_RE,
+	extractGenericMetadata,
+	resolveGenericCanonicalKey,
+} from "./generic";
 import {
 	CANONICAL_ALIASES,
 	CANONICAL_FIELD_CONTRACTS,
@@ -118,12 +125,29 @@ export function validateCanonicalKeyForField(
 		return null;
 	}
 	if (
-		(key === "authorizedInUS" ||
-			key === "authorizedWithoutSponsorship" ||
-			key === "requiresSponsorship") &&
-		hasExplicitNonUsCountryMention(identityText)
+		key === "authorizedInUS" ||
+		key === "authorizedWithoutSponsorship" ||
+		key === "requiresSponsorship"
 	) {
-		return null;
+		if (hasExplicitNonUsCountryMention(identityText)) {
+			return null;
+		}
+		const workAuthText = identityText.replace(/_/g, " ");
+		if (key === "authorizedInUS") {
+			if (
+				COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(workAuthText) ||
+				PURE_REQUIRE_SPONSORSHIP_RE.test(workAuthText) ||
+				(VISA_STATUS_LABEL_RE.test(workAuthText) &&
+					!VISA_STATUS_SPONSORSHIP_EXCLUDE_RE.test(workAuthText))
+			) {
+				return null;
+			}
+		} else if (
+			key === "requiresSponsorship" &&
+			COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE.test(workAuthText)
+		) {
+			return null;
+		}
 	}
 	return key;
 }
@@ -186,7 +210,7 @@ type ClassifiableFileField = Pick<
 	FieldIdentity,
 	"kind" | "normalizedLabel" | "label" | "name" | "id" | "ariaLabel"
 > &
-	Partial<Pick<FieldIdentity, "placeholder" | "automationId" | "accept">>;
+	Partial<Pick<FieldIdentity, "placeholder" | "automationId" | "accept" | "fileCategory">>;
 
 const RESUME_FILE_RE = /\b(resume|resumes|cv|curriculum)\b/i;
 const COVER_LETTER_FILE_RE = /\b(cover[\s-]*letter)\b/i;
@@ -201,6 +225,7 @@ const MIME_TO_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
 	"text/rtf": [".rtf"],
 	"application/vnd.oasis.opendocument.text": [".odt"],
 	"text/plain": [".txt"],
+	"text/markdown": [".md", ".markdown"],
 	"image/png": [".png"],
 	"image/jpeg": [".jpg", ".jpeg"],
 	"image/gif": [".gif"],
@@ -215,6 +240,8 @@ const EXTENSION_TO_MIMES: Readonly<Record<string, readonly string[]>> = {
 	".rtf": ["application/rtf", "text/rtf"],
 	".odt": ["application/vnd.oasis.opendocument.text"],
 	".txt": ["text/plain"],
+	".md": ["text/markdown"],
+	".markdown": ["text/markdown"],
 	".png": ["image/png"],
 	".jpg": ["image/jpeg"],
 	".jpeg": ["image/jpeg"],
@@ -233,6 +260,8 @@ const STANDARD_DOCUMENT_PROBES: readonly FilePayloadDescriptor[] = [
 	{ fileName: "resume.rtf", mimeType: "application/rtf" },
 	{ fileName: "resume.odt", mimeType: "application/vnd.oasis.opendocument.text" },
 	{ fileName: "resume.txt", mimeType: "text/plain" },
+	{ fileName: "resume.md", mimeType: "text/markdown" },
+	{ fileName: "resume.markdown", mimeType: "text/markdown" },
 ];
 
 export const PDF_DOCUMENT_PROBE: Readonly<FilePayloadDescriptor> = {
@@ -389,21 +418,21 @@ export function selectFileUploadTargetField<T extends ClassifiableFileField>(
 	);
 	if (compatible.length === 0) return undefined;
 
+	const getCategory = (f: T): FileFieldCategory => f.fileCategory ?? classifyFileField(f);
+
 	if (targetKind === "cover_letter") {
-		return compatible.find((f) => classifyFileField(f) === "cover_letter");
+		return compatible.find((f) => getCategory(f) === "cover_letter");
 	}
 
-	const explicitResume = compatible.find((f) => classifyFileField(f) === "resume");
+	const explicitResume = compatible.find((f) => getCategory(f) === "resume");
 	if (explicitResume) return explicitResume;
 
-	return compatible.find((f) => classifyFileField(f) === "generic_document");
+	return compatible.find((f) => getCategory(f) === "generic_document");
 }
 
-export function isCoverLetterFileField(
-	field: Pick<FieldIdentity, "kind" | "normalizedLabel" | "label" | "name" | "id" | "ariaLabel"> &
-		Partial<Pick<FieldIdentity, "placeholder" | "automationId" | "accept">>,
-): boolean {
-	return classifyFileField(field) === "cover_letter";
+export function isCoverLetterFileField(field: ClassifiableFileField): boolean {
+	if (field.kind !== "file") return false;
+	return (field.fileCategory ?? classifyFileField(field)) === "cover_letter";
 }
 
 function matchesCoverLetterFieldText(
@@ -432,12 +461,8 @@ export function resolveMappedCanonicalKey(
 	if (field.kind === "file") {
 		const genericFileKey = resolveGenericCanonicalKey(field);
 		if (genericFileKey) return genericFileKey;
-		const category = classifyFileField(field);
-		if (
-			category === "cover_letter" ||
-			category === "non_document" ||
-			!isFileAcceptCompatible(field.accept, PDF_DOCUMENT_PROBE)
-		) {
+		const category = field.fileCategory ?? classifyFileField(field);
+		if (category === "cover_letter" || category === "non_document") {
 			return null;
 		}
 	}
