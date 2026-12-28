@@ -1,20 +1,38 @@
-import { BookOpen, Plus, Search, TriangleAlert } from "lucide-react";
-import { type FormEvent, type KeyboardEvent, useMemo, useRef, useState } from "react";
+import { BookOpen, Plus, Search, TriangleAlert, X } from "lucide-react";
+import {
+	type FormEvent,
+	type KeyboardEvent,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
 import {
 	Button,
 	Card,
 	Input,
+	LiveStatus,
 	Select,
 	Textarea,
 	Toast,
 	type ToastVariant,
+	ToggleChip,
 } from "../../../components/ui";
 import { normalizeLabel, upsertDictionaryEntry } from "../../../core/engine";
 import type { DictionaryEntry, DictionaryFieldType, DictionaryStore } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { getFieldKindLabel } from "../../../core/ui";
 import { DICTIONARY_FIELD_TYPE_OPTIONS, DictionaryRow } from "./DictionaryRow";
+import {
+	DICTIONARY_SORT_OPTIONS,
+	type DictionaryFieldTypeFilter,
+	type DictionarySortOption,
+	filterAndSortDictionaryEntries,
+	formatDictionaryCountSummary,
+	getDictionaryTypeCounts,
+} from "./dictionaryQuery";
 
 export interface DictionaryViewProps {
 	dictionary: DictionaryStore;
@@ -31,6 +49,8 @@ function formatAnswerPreview(value: string): string {
 
 export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryViewProps) {
 	const [query, setQuery] = useState("");
+	const [selectedType, setSelectedType] = useState<DictionaryFieldTypeFilter>("all");
+	const [sortBy, setSortBy] = useState<DictionarySortOption>("recent");
 	const [newLabel, setNewLabel] = useState("");
 	const [newAnswer, setNewAnswer] = useState("");
 	const [newType, setNewType] = useState<DictionaryFieldType>("text");
@@ -39,8 +59,10 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 	const [isSaving, setIsSaving] = useState(false);
 	const [pendingDelete, setPendingDelete] = useState<DictionaryEntry | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const sortSelectId = useId();
 	const isSavingRef = useRef(false);
 	const replaceButtonRef = useRef<HTMLButtonElement | null>(null);
+	const searchInputRef = useRef<HTMLInputElement>(null);
 	const newLabelInputRef = useRef<HTMLInputElement>(null);
 	const newAnswerInputRef = useRef<HTMLInputElement>(null);
 	const newAnswerTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -61,16 +83,48 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		);
 	}, [dictionary.entries, normalizedNewLabel, newType]);
 
-	const filtered = useMemo(() => {
-		const q = query.trim().toLowerCase();
-		if (!q) return dictionary.entries;
-		return dictionary.entries.filter(
-			(e) =>
-				e.normalizedLabel.toLowerCase().includes(q) ||
-				e.answerValue.toLowerCase().includes(q) ||
-				e.keywords.some((k) => k.toLowerCase().includes(q)),
-		);
-	}, [dictionary.entries, query]);
+	const typeCounts = useMemo(
+		() => getDictionaryTypeCounts(dictionary.entries),
+		[dictionary.entries],
+	);
+
+	const activeTypeFilter: DictionaryFieldTypeFilter = useMemo(() => {
+		if (selectedType === "all") return "all";
+		return typeCounts.some((item) => item.fieldType === selectedType) ? selectedType : "all";
+	}, [selectedType, typeCounts]);
+
+	useEffect(() => {
+		if (selectedType !== "all" && activeTypeFilter === "all") {
+			setSelectedType("all");
+		}
+	}, [selectedType, activeTypeFilter]);
+
+	const filtered = useMemo(
+		() =>
+			filterAndSortDictionaryEntries(dictionary.entries, {
+				query,
+				fieldType: activeTypeFilter,
+				sortBy,
+			}),
+		[dictionary.entries, query, activeTypeFilter, sortBy],
+	);
+
+	const hasActiveFilters = query.trim().length > 0 || activeTypeFilter !== "all";
+	const countSummary = formatDictionaryCountSummary(
+		filtered.length,
+		dictionary.entries.length,
+		hasActiveFilters,
+	);
+
+	const handleClearSearch = () => {
+		setQuery("");
+		searchInputRef.current?.focus();
+	};
+
+	const handleClearFilters = () => {
+		setQuery("");
+		setSelectedType("all");
+	};
 
 	const persist = async (
 		entries: DictionaryEntry[],
@@ -318,19 +372,93 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 				</form>
 			</Card>
 
-			<div className="relative">
-				<Search
-					className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
-					aria-hidden="true"
-				/>
-				<Input
-					aria-label="Search saved questions or answers"
-					placeholder="Search saved questions or answers..."
-					value={query}
-					onChange={(e) => setQuery(e.target.value)}
-					className="pl-9"
-				/>
-			</div>
+			<section aria-label="Filter and sort saved answers" className="space-y-3">
+				<div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+					<div className="relative flex-1">
+						<Search
+							className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+							aria-hidden="true"
+						/>
+						<Input
+							ref={searchInputRef}
+							aria-label="Search saved questions or answers"
+							placeholder="Search saved questions or answers..."
+							value={query}
+							onChange={(e) => setQuery(e.target.value)}
+							className={query.length > 0 ? "pl-9 pr-9" : "pl-9"}
+						/>
+						{query.length > 0 ? (
+							<button
+								type="button"
+								aria-label="Clear search"
+								onClick={handleClearSearch}
+								className="absolute right-1.5 top-1/2 inline-flex min-h-6 min-w-6 -translate-y-1/2 items-center justify-center rounded text-ink-muted transition-colors hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+							>
+								<X className="h-3.5 w-3.5" aria-hidden="true" />
+							</button>
+						) : null}
+					</div>
+					<div className="flex items-center gap-2 shrink-0">
+						<label
+							htmlFor={sortSelectId}
+							className="shrink-0 text-xs font-medium text-ink-secondary"
+						>
+							Sort by
+						</label>
+						<Select
+							id={sortSelectId}
+							value={sortBy}
+							options={DICTIONARY_SORT_OPTIONS}
+							onChange={(e) => setSortBy(e.target.value as DictionarySortOption)}
+							className="w-full sm:w-44"
+						/>
+					</div>
+				</div>
+
+				{hasEntries ? (
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<fieldset
+							aria-label="Filter by field type"
+							className="m-0 flex flex-wrap items-center gap-1.5 border-0 p-0"
+						>
+							<ToggleChip
+								pressed={activeTypeFilter === "all"}
+								onClick={() => setSelectedType("all")}
+							>
+								All ({dictionary.entries.length})
+							</ToggleChip>
+							{typeCounts.map((item) => (
+								<ToggleChip
+									key={item.fieldType}
+									pressed={activeTypeFilter === item.fieldType}
+									onClick={() =>
+										setSelectedType((prev) => (prev === item.fieldType ? "all" : item.fieldType))
+									}
+								>
+									{item.label} ({item.count})
+								</ToggleChip>
+							))}
+						</fieldset>
+						<div className="flex items-center gap-3">
+							<LiveStatus
+								visuallyHidden={false}
+								politeness="polite"
+								message={countSummary}
+								className="text-xs text-ink-muted"
+							/>
+							{hasActiveFilters ? (
+								<button
+									type="button"
+									onClick={handleClearFilters}
+									className="rounded text-xs font-medium text-brand hover:underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+								>
+									Clear filters
+								</button>
+							) : null}
+						</div>
+					</div>
+				) : null}
+			</section>
 
 			{filtered.length === 0 ? (
 				<EmptyState
@@ -338,13 +466,13 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 					title={hasEntries ? "No matches found" : "No saved answers yet"}
 					description={
 						hasEntries
-							? "Try a different keyword or clear your search."
+							? "Try a different keyword or clear your filters."
 							: "Use the form above or click '+ Save' next to any filled field on a job portal."
 					}
 					action={
 						hasEntries ? (
-							<Button variant="secondary" size="sm" onClick={() => setQuery("")}>
-								Clear search
+							<Button variant="secondary" size="sm" onClick={handleClearFilters}>
+								Clear filters
 							</Button>
 						) : undefined
 					}

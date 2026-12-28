@@ -6,12 +6,10 @@ import {
 	querySelectorInRoots,
 } from "../domUtils";
 import {
-	PDF_DOCUMENT_PROBE,
 	classifyFileField,
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	hasNonApplicantModifier,
-	isFileAcceptCompatible,
 	matchesAtsPlatform,
 	slugifyCompany,
 	validateCanonicalKeyForField,
@@ -452,12 +450,9 @@ export const workdayAdapter: AtsAdapter = {
 		if (field.kind === "file") {
 			const accept = (field.accept ?? element?.getAttribute("accept") ?? "").trim();
 			const fileField: FieldIdentity = accept ? { ...field, accept } : field;
-			const category = classifyFileField(fileField, { ancestorTokens: ancestor.tokens });
-			if (
-				category === "cover_letter" ||
-				category === "non_document" ||
-				!isFileAcceptCompatible(accept, PDF_DOCUMENT_PROBE)
-			) {
+			const category =
+				field.fileCategory ?? classifyFileField(fileField, { ancestorTokens: ancestor.tokens });
+			if (category === "cover_letter" || category === "non_document") {
 				return null;
 			}
 		}

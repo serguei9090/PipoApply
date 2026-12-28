@@ -31,6 +31,13 @@ export const AttentionReasonSchema = z.enum([
 
 export const GateSeveritySchema = z.enum(["none", "advisory", "blocking"]);
 
+export const FileCategorySchema = z.enum([
+	"resume",
+	"cover_letter",
+	"non_document",
+	"generic_document",
+]);
+
 export const FieldFillOutcomeSchema = z.object({
 	fieldId: z.string(),
 	selector: z.string().optional(),
@@ -59,6 +66,7 @@ export const DetectedFieldSchema = z.object({
 	placeholder: z.string().default(""),
 	ariaLabel: z.string().default(""),
 	accept: z.string().optional(),
+	fileCategory: FileCategorySchema.optional(),
 	kind: FieldKindSchema,
 	required: z.boolean().default(false),
 	maxLength: z.number().int().positive().nullable().default(null),
@@ -103,5 +111,6 @@ export type MatchTier = z.infer<typeof MatchTierSchema>;
 export type ReviewStatus = z.infer<typeof ReviewStatusSchema>;
 export type AttentionReason = z.infer<typeof AttentionReasonSchema>;
 export type GateSeverity = z.infer<typeof GateSeveritySchema>;
+export type FileCategory = z.infer<typeof FileCategorySchema>;
 export type DetectedField = z.infer<typeof DetectedFieldSchema>;
 export type FrameScanSummary = z.infer<typeof FrameScanSummarySchema>;
