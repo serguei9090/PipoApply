@@ -4203,4 +4203,374 @@ describe("bidirectional queue status reconciliation", () => {
 		expect((await engine.getState()).items[0]?.status).toBe("pending");
 		expect((await engine.getState()).items[0]?.needsUserCheckKind).toBeUndefined();
 	});
+
+	it("reconciles attention and gate needs_user_check items in place on follow-up scans and suppresses no-op writes", async () => {
+		let currentTime = 1_700_000_000_000;
+		const baseStore = createLocalStore(createMemoryStorageBackend());
+		let setQueueStateCalls = 0;
+		const store: typeof baseStore = {
+			...baseStore,
+			setQueueState: async (nextState) => {
+				setQueueStateCalls += 1;
+				return baseStore.setQueueState(nextState);
+			},
+		};
+		const mock = createMockChromeApi();
+		const badgeCounts: number[] = [];
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			onBadgeCountChange: (count) => {
+				badgeCounts.push(count);
+			},
+			now: () => currentTime,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({ ...makeScanResult({ fieldCount: 3 }), tabId }),
+			forwardFillFrame: async () => ({ ok: true }),
+			scanRetryDelaysMs: [],
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/600",
+			"https://boards.greenhouse.io/acme/jobs/601",
+		]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+
+		const missingEmail = DetectedFieldSchema.parse({
+			fieldId: "f-email",
+			frameId: 0,
+			label: "Email",
+			name: "email",
+			id: "email",
+			kind: "email",
+			required: true,
+			filled: false,
+			selector: "#email",
+		});
+		const missingPhone = DetectedFieldSchema.parse({
+			fieldId: "f-phone",
+			frameId: 0,
+			label: "Phone",
+			name: "phone",
+			id: "phone",
+			kind: "tel",
+			required: true,
+			filled: false,
+			selector: "#phone",
+		});
+		const missingWorkAuth = DetectedFieldSchema.parse({
+			fieldId: "f-work-auth",
+			frameId: 0,
+			label: "Work Authorization",
+			name: "work_auth",
+			id: "work_auth",
+			kind: "select",
+			required: true,
+			filled: false,
+			selector: "#work_auth",
+		});
+		const filledEmail = DetectedFieldSchema.parse({
+			...missingEmail,
+			filled: true,
+		});
+		const filledPhone = DetectedFieldSchema.parse({
+			...missingPhone,
+			filled: true,
+		});
+		const filledWorkAuth = DetectedFieldSchema.parse({
+			...missingWorkAuth,
+			filled: true,
+		});
+
+		// Initial fill leaves 3 missing required fields -> needs_user_check ("attention")
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				fillRunId: "fill-partial-1",
+				filledCount: 1,
+				totalCount: 4,
+				missingFields: [missingEmail, missingPhone, missingWorkAuth],
+			}),
+			tabId,
+		);
+
+		const afterFill = await orchestrator.getState();
+		expect(afterFill.items[0]?.status).toBe("needs_user_check");
+		expect(afterFill.items[0]?.needsUserCheckKind).toBe("attention");
+		expect(afterFill.items[0]?.reason).toBe(
+			"Missing required fields (3): Email, Phone, Work Authorization",
+		);
+		const cooldownCountAfterFill = mock.alarmsCreated.filter(
+			(alarm) => alarm.name === QUEUE_ALARM_NAME,
+		).length;
+
+		// Non-elected frame without a blocking gate must NOT overwrite attention reason
+		currentTime += 1_000;
+		const writesBeforeNonElected = setQueueStateCalls;
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 99,
+				fieldCount: 1,
+				fields: [missingWorkAuth],
+			}),
+			tabId,
+			{ isElectedFrame: false },
+		);
+		expect(setQueueStateCalls).toBe(writesBeforeNonElected);
+		expect((await orchestrator.getState()).items[0]?.reason).toBe(
+			"Missing required fields (3): Email, Phone, Work Authorization",
+		);
+
+		// Partial fix: user fills 2 of 3 fields -> elected-frame scan updates reason in place
+		currentTime += 1_000;
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 0,
+				fieldCount: 3,
+				fields: [filledEmail, filledPhone, missingWorkAuth],
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		const afterPartialFix = await orchestrator.getState();
+		expect(afterPartialFix.items[0]?.status).toBe("needs_user_check");
+		expect(afterPartialFix.items[0]?.needsUserCheckKind).toBe("attention");
+		expect(afterPartialFix.items[0]?.reason).toBe(
+			"Missing required fields (1): Work Authorization",
+		);
+		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
+			cooldownCountAfterFill,
+		);
+
+		// Identical follow-up attention scan -> zero storage writes, no updatedAt change, no badge update
+		const partialFixUpdatedAt = afterPartialFix.items[0]?.updatedAt;
+		const writesAfterPartialFix = setQueueStateCalls;
+		const badgeUpdatesAfterPartialFix = badgeCounts.length;
+		currentTime += 5_000;
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 0,
+				fieldCount: 3,
+				fields: [filledEmail, filledPhone, missingWorkAuth],
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		const afterDuplicateAttention = await orchestrator.getState();
+		expect(setQueueStateCalls).toBe(writesAfterPartialFix);
+		expect(badgeCounts.length).toBe(badgeUpdatesAfterPartialFix);
+		expect(afterDuplicateAttention.items[0]?.updatedAt).toBe(partialFixUpdatedAt);
+
+		// Blocking gate scan (top-frame gate update on non-elected frame) escalates attention -> gate ("CAPTCHA detected")
+		currentTime += 1_000;
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 0,
+				fieldCount: 0,
+				hasCaptcha: true,
+			}),
+			tabId,
+			{ isElectedFrame: false, isTopFrameGateUpdate: true },
+		);
+
+		const afterCaptchaEscalation = await orchestrator.getState();
+		expect(afterCaptchaEscalation.items[0]?.status).toBe("needs_user_check");
+		expect(afterCaptchaEscalation.items[0]?.needsUserCheckKind).toBe("gate");
+		expect(afterCaptchaEscalation.items[0]?.reason).toBe("CAPTCHA detected");
+		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
+			cooldownCountAfterFill,
+		);
+
+		// Identical follow-up gate scan -> zero storage writes, no updatedAt change, no badge update
+		const captchaUpdatedAt = afterCaptchaEscalation.items[0]?.updatedAt;
+		const writesAfterCaptcha = setQueueStateCalls;
+		const badgeUpdatesAfterCaptcha = badgeCounts.length;
+		currentTime += 5_000;
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 0,
+				fieldCount: 0,
+				hasCaptcha: true,
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		const afterDuplicateGate = await orchestrator.getState();
+		expect(setQueueStateCalls).toBe(writesAfterCaptcha);
+		expect(badgeCounts.length).toBe(badgeUpdatesAfterCaptcha);
+		expect(afterDuplicateGate.items[0]?.updatedAt).toBe(captchaUpdatedAt);
+
+		// Gate switches from CAPTCHA detected -> Sign-in required
+		currentTime += 1_000;
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 0,
+				fieldCount: 0,
+				hasCaptcha: false,
+				hasLoginWall: true,
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		const afterLoginSwitch = await orchestrator.getState();
+		expect(afterLoginSwitch.items[0]?.status).toBe("needs_user_check");
+		expect(afterLoginSwitch.items[0]?.needsUserCheckKind).toBe("gate");
+		expect(afterLoginSwitch.items[0]?.reason).toBe("Sign-in required");
+		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
+			cooldownCountAfterFill,
+		);
+
+		// Gate clears onto a form with remaining field issues -> transitions gate -> attention
+		currentTime += 1_000;
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 0,
+				fieldCount: 3,
+				fields: [filledEmail, filledPhone, missingWorkAuth],
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		const afterGateToAttention = await orchestrator.getState();
+		expect(afterGateToAttention.items[0]?.status).toBe("needs_user_check");
+		expect(afterGateToAttention.items[0]?.needsUserCheckKind).toBe("attention");
+		expect(afterGateToAttention.items[0]?.reason).toBe(
+			"Missing required fields (1): Work Authorization",
+		);
+		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
+			cooldownCountAfterFill,
+		);
+
+		// User fixes final field -> promotes attention -> filled
+		currentTime += 1_000;
+		await orchestrator.handleScanResult(
+			makeScanResult({
+				frameId: 0,
+				fieldCount: 3,
+				fields: [filledEmail, filledPhone, filledWorkAuth],
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		const afterCleared = await orchestrator.getState();
+		expect(afterCleared.items[0]?.status).toBe("filled");
+		expect(afterCleared.items[0]?.reason).toBe("");
+		expect(afterCleared.items[0]?.needsUserCheckKind).toBeUndefined();
+		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
+			cooldownCountAfterFill,
+		);
+	});
+
+	it("keeps other and legacy undefined needs_user_check holds unchanged across attention and gate scans", async () => {
+		let currentTime = 1_700_000_000_000;
+		const baseStore = createLocalStore(createMemoryStorageBackend());
+		let setQueueStateCalls = 0;
+		const store: typeof baseStore = {
+			...baseStore,
+			setQueueState: async (nextState) => {
+				setQueueStateCalls += 1;
+				return baseStore.setQueueState(nextState);
+			},
+		};
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => currentTime,
+			random: () => 0.5,
+		});
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({ ...makeScanResult({ fieldCount: 1 }), tabId }),
+			forwardFillFrame: async () => ({ ok: true }),
+			scanRetryDelaysMs: [],
+		});
+
+		await baseStore.setQueueState({
+			schemaVersion: 2,
+			groupId: null,
+			items: [
+				{
+					id: "other-hold",
+					url: "https://boards.greenhouse.io/acme/jobs/701",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/701",
+					company: "Acme",
+					role: "Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 801,
+					status: "needs_user_check",
+					reason: "Resume PDF not attached",
+					needsUserCheckKind: "other",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "legacy-hold",
+					url: "https://boards.greenhouse.io/acme/jobs/702",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/702",
+					company: "Acme",
+					role: "Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 802,
+					status: "needs_user_check",
+					reason: "Legacy review hold",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+			activeIndex: 0,
+			status: "completed",
+			nextRunAt: null,
+		});
+
+		const missingPhone = DetectedFieldSchema.parse({
+			fieldId: "f-phone",
+			frameId: 0,
+			label: "Phone",
+			name: "phone",
+			id: "phone",
+			kind: "tel",
+			required: true,
+			filled: false,
+			selector: "#phone",
+		});
+
+		currentTime += 5_000;
+		for (const tabId of [801, 802]) {
+			await orchestrator.handleScanResult(
+				makeScanResult({ frameId: 0, fieldCount: 1, fields: [missingPhone] }),
+				tabId,
+				{ isElectedFrame: true },
+			);
+			await orchestrator.handleScanResult(
+				makeScanResult({ frameId: 0, fieldCount: 0, hasCaptcha: true }),
+				tabId,
+				{ isElectedFrame: true },
+			);
+		}
+
+		expect(setQueueStateCalls).toBe(0);
+		const afterScans = await orchestrator.getState();
+		expect(afterScans.items[0]?.status).toBe("needs_user_check");
+		expect(afterScans.items[0]?.needsUserCheckKind).toBe("other");
+		expect(afterScans.items[0]?.reason).toBe("Resume PDF not attached");
+		expect(afterScans.items[0]?.updatedAt).toBe("2026-01-01T00:00:00.000Z");
+
+		expect(afterScans.items[1]?.status).toBe("needs_user_check");
+		expect(afterScans.items[1]?.needsUserCheckKind).toBeUndefined();
+		expect(afterScans.items[1]?.reason).toBe("Legacy review hold");
+		expect(afterScans.items[1]?.updatedAt).toBe("2026-01-01T00:00:00.000Z");
+	});
 });

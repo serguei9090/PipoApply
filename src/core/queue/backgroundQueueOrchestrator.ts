@@ -562,29 +562,41 @@ export function createBackgroundQueueOrchestrator(
 			return;
 		}
 
-		if (hasBlockingGate && item.status === "filled") {
+		const isReconcilableNeedsCheck =
+			item.status === "needs_user_check" &&
+			(item.needsUserCheckKind === "attention" || item.needsUserCheckKind === "gate");
+		const canReconcileScanItem = item.status === "filled" || isReconcilableNeedsCheck;
+
+		const reconcileNeedsUserCheck = async (
+			nextReason: string,
+			nextKind: "attention" | "gate",
+		): Promise<void> => {
+			const trimmedReason = nextReason.trim();
+			if (
+				item.status === "needs_user_check" &&
+				item.needsUserCheckKind === nextKind &&
+				item.reason.trim() === trimmedReason
+			) {
+				return;
+			}
+			await engine.markTabNeedsUserCheck(tabId, trimmedReason, nextKind);
+		};
+
+		if (hasBlockingGate && canReconcileScanItem) {
 			const gateReason =
 				effectiveGate.hasLoginWall && !effectiveGate.hasCaptcha
 					? "Sign-in required"
 					: "CAPTCHA detected";
-			await engine.markTabNeedsUserCheck(tabId, gateReason, "gate");
+			await reconcileNeedsUserCheck(gateReason, "gate");
 			return;
 		}
 
-		if (hasAttentionIssues && item.status === "filled") {
-			await engine.markTabNeedsUserCheck(
-				tabId,
-				formatScanAttentionReason(attentionSummary),
-				"attention",
-			);
+		if (hasAttentionIssues && canReconcileScanItem) {
+			await reconcileNeedsUserCheck(formatScanAttentionReason(attentionSummary), "attention");
 			return;
 		}
 
-		if (
-			canResolveNeedsCheck &&
-			item.status === "needs_user_check" &&
-			(item.needsUserCheckKind === "attention" || item.needsUserCheckKind === "gate")
-		) {
+		if (canResolveNeedsCheck && isReconcilableNeedsCheck) {
 			await engine.markTabFilled(tabId);
 		}
 	}
