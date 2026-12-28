@@ -1382,7 +1382,10 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 			handleBackgroundMessage(
 				{ type: "SCAN_RESULT", summary: iframeSummary },
 				{
-					tab: { id: 60, url: "https://jobs.ashbyhq.com/acme/step-1" } as chrome.tabs.Tab,
+					tab: {
+						id: 60,
+						url: "https://jobs.ashbyhq.com/acme/role-123/application/step-1",
+					} as chrome.tabs.Tab,
 					frameId: 42,
 				},
 				() => resolve(),
@@ -1390,11 +1393,15 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 		});
 
 		// Hash-only change MUST NOT send ROUTE_CHANGED
-		await handleTabUpdatedEvent(60, { url: "https://jobs.ashbyhq.com/acme/step-1#summary" });
+		await handleTabUpdatedEvent(60, {
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-1#summary",
+		});
 		expect(sentRouteMessages).toHaveLength(0);
 
-		// Non-hash SPA URL change sends ROUTE_CHANGED to frame 0 and registered frame 42 without throwing
-		await handleTabUpdatedEvent(60, { url: "https://jobs.ashbyhq.com/acme/step-2#top" });
+		// Same-application SPA step change sends ROUTE_CHANGED with isSameApplication: true
+		await handleTabUpdatedEvent(60, {
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2#top",
+		});
 		expect(sentRouteMessages).toEqual([
 			{
 				tabId: 60,
@@ -1402,7 +1409,8 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 				msg: {
 					type: "ROUTE_CHANGED",
 					tabId: 60,
-					url: "https://jobs.ashbyhq.com/acme/step-2",
+					url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
+					isSameApplication: true,
 				},
 			},
 			{
@@ -1411,7 +1419,49 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 				msg: {
 					type: "ROUTE_CHANGED",
 					tabId: 60,
-					url: "https://jobs.ashbyhq.com/acme/step-2",
+					url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
+					isSameApplication: true,
+				},
+			},
+		]);
+
+		// Re-register child frame and verify cross-job navigation sends isSameApplication: false
+		sentRouteMessages.length = 0;
+		await new Promise<void>((resolve) => {
+			handleBackgroundMessage(
+				{ type: "SCAN_RESULT", summary: iframeSummary },
+				{
+					tab: {
+						id: 60,
+						url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
+					} as chrome.tabs.Tab,
+					frameId: 42,
+				},
+				() => resolve(),
+			);
+		});
+		await handleTabUpdatedEvent(60, {
+			url: "https://jobs.ashbyhq.com/acme/role-999/application/step-1",
+		});
+		expect(sentRouteMessages).toEqual([
+			{
+				tabId: 60,
+				frameId: 0,
+				msg: {
+					type: "ROUTE_CHANGED",
+					tabId: 60,
+					url: "https://jobs.ashbyhq.com/acme/role-999/application/step-1",
+					isSameApplication: false,
+				},
+			},
+			{
+				tabId: 60,
+				frameId: 42,
+				msg: {
+					type: "ROUTE_CHANGED",
+					tabId: 60,
+					url: "https://jobs.ashbyhq.com/acme/role-999/application/step-1",
+					isSameApplication: false,
 				},
 			},
 		]);
@@ -1939,7 +1989,7 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 	});
 
 	it("resets route metadata, undo snapshots, highlights, and syncedTopFrameGate on non-hash ROUTE_CHANGED, debounces bursts, preserves sessionAnswerTracker, and guards active stepContinuation", async () => {
-		const win = new Window({ url: "https://jobs.ashbyhq.com/acme/step-1" });
+		const win = new Window({ url: "https://jobs.ashbyhq.com/acme/role-123/application/step-1" });
 		win.document.write(`
 			<html><body>
 				<form id="wizard-form">
@@ -2120,12 +2170,12 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 			gateReasons: ["CAPTCHA detected"],
 		});
 
-		// Verify active stepContinuation guards against full route reset (preserving canUndo)
+		// Verify active stepContinuation guards against full route reset on same-application step (preserving canUndo)
 		// while clearing stale fieldMetadataByKey on a new base URL
 		const guardedRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 91,
-			url: "https://jobs.ashbyhq.com/acme/step-1b",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
 		});
 		expect(guardedRes).toEqual({ ok: true, reset: false });
 		const guardedScan = await dispatchToContent<ScanResultMessage>({
@@ -2150,7 +2200,7 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 		const hashRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 91,
-			url: "https://jobs.ashbyhq.com/acme/step-1b#section-2",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2#section-2",
 		});
 		expect(hashRes).toEqual({ ok: true, reset: false });
 
@@ -2181,12 +2231,12 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 		const resetRes1 = await dispatchToContent<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 91,
-			url: "https://jobs.ashbyhq.com/acme/step-2",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-3",
 		});
 		const resetRes2 = await dispatchToContent<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 91,
-			url: "https://jobs.ashbyhq.com/acme/step-3",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/review",
 		});
 		expect(resetRes1).toEqual({ ok: true, reset: true });
 		expect(resetRes2).toEqual({ ok: true, reset: true });
@@ -2229,6 +2279,377 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 
 		win.dispatchEvent(new win.Event("pagehide"));
 		await win.close();
+	});
+
+	it("pauses stepContinuation, resets route state, and prevents auto-fill on cross-job ROUTE_CHANGED, pushState race, popstate, child-iframe signal, and in-flight fill", async () => {
+		const setupContentWindow = async (initialUrl: string, initialHtml: string) => {
+			const win = new Window({ url: initialUrl });
+			win.document.write(initialHtml);
+			win.document.close();
+
+			const messageListeners: Array<
+				(
+					message: unknown,
+					sender: unknown,
+					sendResponse: (res?: unknown) => void,
+				) => boolean | undefined
+			> = [];
+			const sentMessages: PipoMessage[] = [];
+
+			Object.assign(globalThis, {
+				IS_REACT_ACT_ENVIRONMENT: true,
+				window: win,
+				document: win.document,
+				Element: win.Element,
+				HTMLElement: win.HTMLElement,
+				HTMLInputElement: win.HTMLInputElement,
+				HTMLTextAreaElement: win.HTMLTextAreaElement,
+				HTMLSelectElement: win.HTMLSelectElement,
+				HTMLFormElement: win.HTMLFormElement,
+				Node: win.Node,
+				Event: win.Event,
+				MouseEvent: win.MouseEvent,
+				FocusEvent: win.FocusEvent,
+				MutationObserver: win.MutationObserver,
+				CSS: win.CSS ?? { escape: (v: string) => v },
+				CSSStyleSheet: win.CSSStyleSheet,
+				matchMedia: () => ({
+					matches: false,
+					media: "",
+					addEventListener: () => {},
+					removeEventListener: () => {},
+				}),
+				chrome: {
+					storage: {
+						session: createMockSessionStorage().api,
+						local: { get: async () => ({}), set: async () => {} },
+						onChanged: { addListener: () => {} },
+					},
+					action: {
+						setBadgeText: async () => {},
+						setBadgeBackgroundColor: async () => {},
+						setTitle: async () => {},
+					},
+					runtime: {
+						id: "test-ext",
+						onMessage: {
+							addListener: (fn: (typeof messageListeners)[number]) => {
+								messageListeners.push(fn);
+							},
+						},
+						sendMessage: async (msg: PipoMessage) => {
+							sentMessages.push(msg);
+							return { ok: true, frameId: 0 };
+						},
+					},
+					sidePanel: { setPanelBehavior: async () => {} },
+					tabs: {},
+					alarms: {},
+				},
+			});
+
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					personal: {
+						firstName: "Ada",
+						lastName: "Lovelace",
+						email: "ada@example.com",
+						country: "United States",
+					},
+					workAuthorization: { authorizedInUS: true, requiresSponsorship: false },
+				});
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({ entries: [] });
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoLogOnFill: false,
+					autoSaveAnswers: false,
+				});
+
+			async function dispatchToContent<T = unknown>(msg: unknown): Promise<T> {
+				let result!: T;
+				await act(async () => {
+					result = await new Promise<T>((resolve) => {
+						for (const listener of messageListeners) {
+							listener(msg, {}, (res) => resolve(res as T));
+						}
+					});
+				});
+				return result;
+			}
+
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			await act(async () => {
+				initContentScript();
+				await new Promise((resolve) => setTimeout(resolve, 25));
+			});
+
+			return { win, sentMessages, dispatchToContent };
+		};
+
+		// 1. Cross-job ROUTE_CHANGED while stepContinuation is active resets state and blocks auto-fill
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			const fillRes = await dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 101,
+				frameId: 0,
+				variantId: null,
+				overwriteExisting: false,
+			});
+			expect(fillRes.filledCount).toBe(1);
+			expect(fillRes.canUndo).toBe(true);
+
+			await dispatchToContent({
+				type: "SYNC_TAB_GATE_STATE",
+				tabId: 101,
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["CAPTCHA detected"],
+			});
+
+			// Navigate to a different job on the same origin -> pauses continuation and resets
+			const routeRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+				type: "ROUTE_CHANGED",
+				tabId: 101,
+				url: "https://jobs.ashbyhq.com/acme/role-202/application/step-1",
+			});
+			expect(routeRes).toEqual({ ok: true, reset: true });
+			expect(win.document.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}]`).length).toBe(0);
+
+			// Mount new Job B form fields -> must NOT auto-fill
+			win.history.pushState({}, "", "/acme/role-202/application/step-1");
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			const jobBEmail = win.document.getElementById("email") as unknown as HTMLInputElement;
+			expect(jobBEmail.value).toBe("");
+			const postScan = await dispatchToContent<ScanResultMessage>({
+				type: "SCAN_FRAME",
+				tabId: 101,
+				frameId: 0,
+			});
+			expect(postScan.canUndo).toBe(false);
+			expect(postScan.summary.hasCaptcha).toBe(false);
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
+
+		// 2. Fast history.pushState cross-job race before ROUTE_CHANGED pauses inside shouldContinue
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			const fillRes = await dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 102,
+				frameId: 0,
+				variantId: null,
+				overwriteExisting: false,
+			});
+			expect(fillRes.filledCount).toBe(1);
+
+			// Push different job URL and mutate DOM WITHOUT sending ROUTE_CHANGED
+			win.history.pushState({}, "", "/acme/role-303/application/step-1");
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+
+			const jobCEmail = win.document.getElementById("email") as unknown as HTMLInputElement;
+			expect(jobCEmail.value).toBe("");
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
+
+		// 3. popstate preserves continuation on same-application step and resets on cross-job URL
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			await dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 103,
+				frameId: 0,
+				variantId: null,
+				overwriteExisting: false,
+			});
+
+			// Same-application popstate keeps canUndo true
+			win.history.pushState({}, "", "/acme/role-101/application/step-2");
+			win.dispatchEvent(new win.Event("popstate"));
+			const sameAppScan = await dispatchToContent<ScanResultMessage>({
+				type: "SCAN_FRAME",
+				tabId: 103,
+				frameId: 0,
+			});
+			expect(sameAppScan.canUndo).toBe(true);
+
+			// Cross-job popstate pauses continuation and clears canUndo
+			win.history.pushState({}, "", "/acme/role-404/application/step-1");
+			win.dispatchEvent(new win.Event("popstate"));
+			const crossJobScan = await dispatchToContent<ScanResultMessage>({
+				type: "SCAN_FRAME",
+				tabId: 103,
+				frameId: 0,
+			});
+			expect(crossJobScan.canUndo).toBe(false);
+
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			expect((win.document.getElementById("email") as unknown as HTMLInputElement).value).toBe("");
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
+
+		// 4. Child iframe receiving ROUTE_CHANGED with isSameApplication: false resets even when iframe URL is unchanged
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://boards.greenhouse.io/embed/job_app?for=acme&token=101",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			const fillRes = await dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 104,
+				frameId: 42,
+				variantId: null,
+				overwriteExisting: false,
+			});
+			expect(fillRes.canUndo).toBe(true);
+
+			// Top-level SPA navigated to another job while child iframe URL did not change
+			const iframeRouteRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+				type: "ROUTE_CHANGED",
+				tabId: 104,
+				url: "https://careers.acme.com/jobs/202",
+				isSameApplication: false,
+			});
+			expect(iframeRouteRes).toEqual({ ok: true, reset: true });
+			expect(win.document.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}]`).length).toBe(0);
+
+			const postIframeScan = await dispatchToContent<ScanResultMessage>({
+				type: "SCAN_FRAME",
+				tabId: 104,
+				frameId: 42,
+			});
+			expect(postIframeScan.canUndo).toBe(false);
+
+			// Mounting new fields inside the child iframe must NOT auto-fill
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			expect((win.document.getElementById("email") as unknown as HTMLInputElement).value).toBe("");
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
+
+		// 5. Cross-job ROUTE_CHANGED arriving while isFilling is true defers reset until fill settles
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			// Delay getProfile so ROUTE_CHANGED arrives while isFilling is true
+			let releaseProfile!: () => void;
+			const profileGate = new Promise<void>((resolve) => {
+				releaseProfile = resolve;
+			});
+			localStore.getProfile = async () => {
+				await profileGate;
+				return CandidateProfileSchema.parse({
+					personal: {
+						firstName: "Ada",
+						lastName: "Lovelace",
+						email: "ada@example.com",
+						country: "United States",
+					},
+					workAuthorization: { authorizedInUS: true, requiresSponsorship: false },
+				});
+			};
+
+			const fillPromise = dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 105,
+				frameId: 0,
+				variantId: null,
+				overwriteExisting: false,
+			});
+			await new Promise((resolve) => setTimeout(resolve, 15));
+
+			// Cross-job ROUTE_CHANGED arrives mid-fill
+			const midFillRouteRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+				type: "ROUTE_CHANGED",
+				tabId: 105,
+				url: "https://jobs.ashbyhq.com/acme/role-505/application/step-1",
+				isSameApplication: false,
+			});
+			expect(midFillRouteRes).toEqual({ ok: true, reset: true });
+
+			releaseProfile();
+			const settledFill = await fillPromise;
+			expect(settledFill.canUndo).toBe(false);
+			expect(settledFill.undoableFieldCount).toBe(0);
+			expect(win.document.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}]`).length).toBe(0);
+
+			// Subsequent DOM mutation on new job must NOT trigger stepContinuation
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			expect((win.document.getElementById("email") as unknown as HTMLInputElement).value).toBe("");
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
 	});
 });
 

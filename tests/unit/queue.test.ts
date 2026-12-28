@@ -962,7 +962,28 @@ describe("TabQueueView single-writer and storage.onChanged integration", () => {
 			return match as unknown as HTMLButtonElement;
 		};
 
+		const { localStore: singletonLocalStore } = await import("../../src/core/storage");
+		const origGetProfile = singletonLocalStore.getProfile;
+		const origGetSettings = singletonLocalStore.getSettings;
 		try {
+			const readyProfile = await store.getProfile();
+			const hydratedProfile = {
+				...readyProfile,
+				personal: {
+					...readyProfile.personal,
+					firstName: "Ada",
+					lastName: "Lovelace",
+					email: "ada@example.com",
+					country: "United States",
+				},
+				workAuthorization: {
+					...readyProfile.workAuthorization,
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+			};
+			singletonLocalStore.getProfile = async () => hydratedProfile;
+			singletonLocalStore.getSettings = async () => ExtensionSettingsSchema.parse({});
 			// Seed 2 URLs via background orchestrator before mount
 			await runAsBackground(() =>
 				orchestrator.addUrls([
@@ -1045,6 +1066,8 @@ describe("TabQueueView single-writer and storage.onChanged integration", () => {
 			// Verify single-writer invariant: TabQueueView never wrote directly to storage
 			expect(directUiWriteAttempted).toBe(false);
 		} finally {
+			singletonLocalStore.getProfile = origGetProfile;
+			singletonLocalStore.getSettings = origGetSettings;
 			await act(async () => {
 				root.unmount();
 			});

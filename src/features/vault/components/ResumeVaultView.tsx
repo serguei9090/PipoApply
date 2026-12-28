@@ -125,6 +125,9 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const {
 		pendingDiff,
+		saving: savingProfileDiff,
+		applyError: profileDiffError,
+		clearApplyError: clearProfileDiffError,
 		openPrompt: openProfileDiffPrompt,
 		startReview: startProfileDiffReview,
 		handleApplyProfileDiff,
@@ -735,16 +738,26 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	};
 
 	if (pendingDiff?.step === "review") {
+		const showOuterToast = toast && !(profileDiffError && toast.variant === "danger");
 		return (
 			<div className="space-y-4">
-				{toast ? (
+				{showOuterToast ? (
 					<Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
 				) : null}
 				<ProfileDiffView
 					variantName={pendingDiff.variantName}
 					diff={pendingDiff.diff}
 					mode={pendingDiff.action === "updated" ? "replace" : "add"}
-					onApply={(selection) => void handleApplyProfileDiff(selection)}
+					saving={savingProfileDiff}
+					error={profileDiffError}
+					onDismissError={() => {
+						clearProfileDiffError();
+						setToast((prev) => (prev?.variant === "danger" ? null : prev));
+					}}
+					onApply={(selection) => {
+						setToast((prev) => (prev?.variant === "danger" ? null : prev));
+						void handleApplyProfileDiff(selection);
+					}}
 					onKeepCurrent={handleKeepCurrentProfile}
 				/>
 			</div>

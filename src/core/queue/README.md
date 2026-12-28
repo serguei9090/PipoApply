@@ -18,14 +18,17 @@ Barrel re-exports in `index.ts` expose the public API from `tabQueueEngine.ts` a
   - `tabQueueEngine.ts:MIN_COOLDOWN_MS` (`3_000`) / `tabQueueEngine.ts:MAX_COOLDOWN_MS` (`8_000`)
   - `tabQueueEngine.ts:DEFAULT_TAB_TIMEOUT_MS` (`45_000`)
   - `backgroundQueueOrchestrator.ts:DEFAULT_SCAN_RETRY_DELAYS_MS` (`[500, 1_000, 2_000, 4_000, 4_000]`)
+  - `queuePreflight.ts:QUEUE_NO_CATEGORIES_NOTICE`
 - **Types**
   - `tabQueueEngine.ts:QueueTabGroupColor`, `QueueChromeTabsApi`, `QueueChromeTabGroupsApi`, `QueueChromeAlarmsApi`, `QueueChromeActionApi`, `QueueChromeApi` — Injectable Chrome API surface.
   - `tabQueueEngine.ts:QueueUrlInput`, `QueueTabMetadata`, `TabQueueEngineDeps`, `TabQueueEngine` — Queue input, tab metadata, dependency injection (including optional `onBadgeCountChange` for centralized badge coordination), and engine method contracts.
   - `backgroundQueueOrchestrator.ts:BackgroundQueueOrchestratorDeps`, `BackgroundQueueOrchestrator`, `HandleScanResultContext` — Dependency injection, background lifecycle orchestration contracts, and elected-frame/merged-gate scan reconciliation context.
+  - `queuePreflight.ts:QueuePreflightBlockerKind`, `QueueStartPreflightInput`, `QueueStartPreflightResult` — Shared preflight gate blocker types and result contract.
 - **Functions**
   - `tabQueueEngine.ts:computeCooldownMs(randomFn?): number` — Clamps `randomFn()` to `[0, 1]` and returns an integer delay in `[MIN_COOLDOWN_MS, MAX_COOLDOWN_MS]`.
   - `tabQueueEngine.ts:createTabQueueEngine(deps?): TabQueueEngine` — Factory returning `getState`, `addUrls`, `startQueue`, `pauseQueue`, `resumeQueue`, `clearQueue`, `removeItem`, `retryItem`, `skipItem`, `openItemTab`, `markItemSubmitted`, `markTabFilling`, `markTabNeedsUserCheck`, `markTabFailed`, `markTabFilled`, and `processNextAlarm`.
   - `backgroundQueueOrchestrator.ts:createBackgroundQueueOrchestrator(deps): BackgroundQueueOrchestrator` — Single-writer orchestrator factory wrapping `TabQueueEngine` and returning `getState`, `addUrls`, `startQueue`, `pauseQueue`, `resumeQueue`, `clearQueue`, `removeItem`, `retryItem`, `skipItem`, `openItemTab`, `markItemSubmitted`, `handleTabUpdated`, `handleTabRemoved`, `handleScanResult`, `handleFillComplete`, and `handleAlarm`.
+  - `queuePreflight.ts:evaluateQueueStartPreflight(input): QueueStartPreflightResult` — Evaluates profile readiness via `evaluateFillReadiness` and active autofill categories (`settings.autofillCategories`) to gate queue start with plain-language guidance and target Dashboard section (`"profile"` or `"settings"`).
 
 ## Invariants
 

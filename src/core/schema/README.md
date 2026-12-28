@@ -52,7 +52,7 @@ Barrel re-exports in `index.ts` expose all schemas and types from seven domain m
   - `settingsSchema.ts:ThemeModeSchema` / `ThemeMode`
   - `settingsSchema.ts:OverlayCornerSchema` / `OverlayCorner`
   - `settingsSchema.ts:AiProviderIdSchema` / `AiProviderId`
-  - `settingsSchema.ts:AutofillCategoriesSchema` / `AutofillCategories` / `AutofillCategoryKey` / `DEFAULT_AUTOFILL_CATEGORIES`
+  - `settingsSchema.ts:AutofillCategoryKeySchema` / `AutofillCategoriesSchema` / `AutofillCategories` / `AutofillCategoryKey` / `DEFAULT_AUTOFILL_CATEGORIES`
   - `settingsSchema.ts:EndpointUrlSchema` — Validates stored AI endpoint strings as either empty or valid `http://`/`https://` URLs
   - `settingsSchema.ts:ExtensionSettingsSchema` / `ExtensionSettings`
 
