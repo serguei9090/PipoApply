@@ -503,7 +503,7 @@ export function CoverLetterCard({
 										setPreviousDraft(null);
 									}
 								}}
-								className="w-full resize-y rounded-[var(--radius-sm)] border border-border-strong bg-surface p-2.5 text-xs leading-relaxed text-ink focus:border-brand focus:outline-none focus:ring-2 focus:ring-[var(--color-focus-ring)]/20"
+								className="w-full resize-y rounded-[var(--radius-sm)] border border-border-strong bg-surface p-2.5 text-xs leading-relaxed text-ink focus:border-brand focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)]"
 							/>
 
 							{/* Dismissible pre-flight warning when draft contains non-WinAnsi characters */}

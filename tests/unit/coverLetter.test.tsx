@@ -882,6 +882,10 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 			'textarea[aria-label="Cover letter editor"]',
 		);
 		expect(editor?.value).toBe(sampleDraft);
+		expect(editor?.className).not.toContain("outline-none");
+		expect(editor?.className).toContain("focus-visible:outline-2");
+		expect(editor?.className).toContain("focus-visible:outline-offset-0");
+		expect(editor?.className).toContain("focus-visible:outline-[var(--color-focus-ring)]");
 
 		// Word count is displayed
 		const wordCountEl = container.querySelector('[data-testid="cover-letter-words"]');
