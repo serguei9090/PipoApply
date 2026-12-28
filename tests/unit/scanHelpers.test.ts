@@ -8,7 +8,11 @@ import {
 	isGenericScanTitle,
 	resolveEffectiveGateSeverity,
 } from "../../src/core/messaging/scanHelpers";
+import { createBackgroundQueueOrchestrator } from "../../src/core/queue/backgroundQueueOrchestrator";
+import { type QueueChromeApi, createTabQueueEngine } from "../../src/core/queue/tabQueueEngine";
 import { DetectedFieldSchema, FrameScanSummarySchema } from "../../src/core/schema";
+import { createLocalStore, createMemoryStorageBackend } from "../../src/core/storage";
+import { buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
 
 describe("scanHelpers", () => {
 	describe("GENERIC_SCAN_TITLES and isGenericScanTitle", () => {
@@ -277,6 +281,169 @@ describe("scanHelpers", () => {
 				totalCount: 0,
 			});
 			expect(getFillCompleteReviewLabels(empty)).toEqual([]);
+		});
+
+		it("excludes truncated fields in both summary.fields and outcomes fallback paths", () => {
+			const withSummary = FillCompleteMessageSchema.parse({
+				type: "FILL_COMPLETE",
+				filledCount: 2,
+				totalCount: 2,
+				truncatedFields: [
+					{
+						fieldId: "f-trunc",
+						label: "First Name",
+						originalLength: 30,
+						maxLength: 10,
+					},
+				],
+				summary: FrameScanSummarySchema.parse({
+					url: "https://example.com/apply",
+					fields: [
+						DetectedFieldSchema.parse({
+							fieldId: "f-trunc",
+							label: "First Name",
+							kind: "text",
+							filled: true,
+							needsReview: true,
+							reviewStatus: "pending",
+							attentionReason: "truncated",
+						}),
+						DetectedFieldSchema.parse({
+							fieldId: "f-uncertain",
+							label: "Work Authorization",
+							kind: "select",
+							filled: true,
+							needsReview: true,
+							reviewStatus: "pending",
+							attentionReason: "uncertain",
+						}),
+					],
+				}),
+			});
+
+			expect(getFillCompleteReviewLabels(withSummary)).toEqual(["Work Authorization"]);
+
+			const withOutcomesOnly = FillCompleteMessageSchema.parse({
+				type: "FILL_COMPLETE",
+				filledCount: 2,
+				totalCount: 2,
+				truncatedFields: [
+					{
+						fieldId: "f-trunc",
+						label: "Bio",
+						originalLength: 300,
+						maxLength: 100,
+					},
+				],
+				outcomes: [
+					{
+						fieldId: "f-trunc",
+						label: "Bio",
+						status: "filled",
+						source: "profile",
+						needsReview: true,
+						truncated: true,
+						originalLength: 300,
+						maxLength: 100,
+						attentionReason: "truncated",
+					},
+					{
+						fieldId: "f-uncertain",
+						label: "Notice Period",
+						status: "filled",
+						source: "dictionary",
+						needsReview: true,
+					},
+				],
+			});
+
+			expect(getFillCompleteReviewLabels(withOutcomesOnly)).toEqual(["Notice Period"]);
+		});
+
+		it("reports a truncated field only once in buildFillCompleteToast and queue hold reasons", async () => {
+			const message = FillCompleteMessageSchema.parse({
+				type: "FILL_COMPLETE",
+				filledCount: 1,
+				totalCount: 1,
+				truncatedFields: [
+					{
+						fieldId: "f-first",
+						label: "First Name",
+						originalLength: 24,
+						maxLength: 10,
+					},
+				],
+				summary: FrameScanSummarySchema.parse({
+					url: "https://example.com/apply",
+					fields: [
+						DetectedFieldSchema.parse({
+							fieldId: "f-first",
+							label: "First Name",
+							kind: "text",
+							filled: true,
+							needsReview: true,
+							reviewStatus: "pending",
+							attentionReason: "truncated",
+						}),
+					],
+				}),
+				outcomes: [
+					{
+						fieldId: "f-first",
+						label: "First Name",
+						status: "filled",
+						source: "profile",
+						needsReview: true,
+						truncated: true,
+						originalLength: 24,
+						maxLength: 10,
+						attentionReason: "truncated",
+					},
+				],
+			});
+
+			const toast = buildFillCompleteToast(message);
+			expect(toast.variant).toBe("warning");
+			expect(toast.message).toContain("1 truncated (First Name)");
+			expect(toast.message).not.toContain("needs review");
+			expect(toast.message).not.toContain("need review");
+
+			const store = createLocalStore(createMemoryStorageBackend());
+			const chromeApi: QueueChromeApi = {
+				tabs: {
+					create: async () => ({ id: 77 }),
+					group: async () => 500,
+				},
+				tabGroups: { update: async () => {} },
+				alarms: { create: async () => {}, clear: async () => true },
+				action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+			};
+			const engine = createTabQueueEngine({ store, chromeApi });
+			const orchestrator = createBackgroundQueueOrchestrator({
+				engine,
+				alarms: chromeApi.alarms,
+				scanTab: async () => ({
+					type: "SCAN_RESULT",
+					summary: FrameScanSummarySchema.parse({
+						url: "https://example.com/apply",
+						fieldCount: 1,
+						fields: [],
+					}),
+				}),
+				forwardFillFrame: async () => ({ ok: true }),
+			});
+
+			await orchestrator.addUrls(["https://example.com/apply"]);
+			await orchestrator.startQueue();
+			await orchestrator.handleTabUpdated(77, { status: "complete" });
+			await orchestrator.handleFillComplete(message, 77);
+			const state = await engine.getState();
+			const held = state.items[0];
+			expect(held?.status).toBe("needs_user_check");
+			expect(held?.reason).toContain("Truncated fields (1): First Name");
+			expect(held?.reason).not.toContain("Needs review");
+			expect(held?.reason).not.toContain("needs review");
+			expect(held?.reason).not.toContain("need review");
 		});
 	});
 

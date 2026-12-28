@@ -89,7 +89,14 @@ export interface OverlayState {
 export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
 	onConfirmField?: (field: DetectedField) => Promise<void> | void;
-	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string; code?: string }>;
+	onAskAiDraft?: (field: DetectedField) => Promise<{
+		ok: boolean;
+		truncated?: boolean;
+		originalLength?: number;
+		maxLength?: number;
+		error?: string;
+		code?: string;
+	}>;
 	onOpenAiSettings?: () => void;
 	onFillPage?: () => Promise<void> | void;
 	onFillAnyway?: () => Promise<void> | void;
@@ -489,13 +496,23 @@ function OverlayView({
 		try {
 			const res = await callbacks.onAskAiDraft(state.focusedTextField);
 			if (res.ok) {
-				setDraftNote("Drafted!");
-				setDraftAnnouncement({ text: "Drafted!", isError: false });
-				draftTimerRef.current = window.setTimeout(() => {
-					setDraftNote(null);
-					setDraftAnnouncement(null);
-					draftTimerRef.current = null;
-				}, 1800);
+				const maxLen = res.maxLength ?? state.focusedTextField.maxLength ?? null;
+				const noteText = res.truncated ? "Drafted (trimmed)" : "Drafted!";
+				const announcementText = res.truncated
+					? maxLen
+						? `Drafted and trimmed to ${maxLen} characters.`
+						: "Drafted and trimmed to max length."
+					: "Drafted!";
+				setDraftNote(noteText);
+				setDraftAnnouncement({ text: announcementText, isError: false });
+				draftTimerRef.current = window.setTimeout(
+					() => {
+						setDraftNote(null);
+						setDraftAnnouncement(null);
+						draftTimerRef.current = null;
+					},
+					res.truncated ? 3000 : 1800,
+				);
 			} else {
 				const errText = res.error?.trim() || "AI drafting failed.";
 				setDraftError({

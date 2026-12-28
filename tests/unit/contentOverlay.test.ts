@@ -1720,3 +1720,174 @@ describe("Four-corner docking, collapsible edge tab, and Settings restore", () =
 		expect(css).toMatch(/\.pipo-edge-tab:focus-visible/s);
 	});
 });
+
+describe("overlay Ask Pipo truncation feedback and metadata propagation", () => {
+	test("ContentOverlayController displays Drafted (trimmed) and announces maxLength when onAskAiDraft returns truncated: true", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const focusedField = DetectedFieldSchema.parse({
+			fieldId: "summary_q",
+			label: "Short Bio",
+			kind: "textarea",
+			required: false,
+			filled: false,
+			maxLength: 120,
+			selector: "#summary_q",
+		});
+
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+			onAskAiDraft: async () => ({
+				ok: true,
+				truncated: true,
+				originalLength: 185,
+				maxLength: 120,
+			}),
+		});
+
+		await act(async () => {
+			overlay.setAiConfigured(true);
+			overlay.updateFillStatus(0, 1, []);
+			overlay.setFocusedTextField(focusedField);
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		const askBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>("button")).find((btn) =>
+			btn.textContent?.includes("Ask Pipo"),
+		);
+		expect(askBtn).toBeDefined();
+
+		await act(async () => {
+			if (askBtn) dispatchTrustedClick(askBtn);
+			await flushMicrotasks();
+		});
+
+		expect(askBtn?.textContent).toBe("Drafted (trimmed)");
+		const draftStatus = shadow.querySelector('[data-testid="pipo-draft-status"]');
+		expect(draftStatus?.textContent).toBe("Drafted and trimmed to 120 characters.");
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("initContentScript onAskAiDraft propagates ASK_AI_DRAFT truncated: true into attentionReason, truncatedCount, and overlay feedback", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="short_bio">Short Bio</label>
+				<textarea id="short_bio" name="short_bio" maxlength="30"></textarea>
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		await localStore.setSettings(
+			ExtensionSettingsSchema.parse({
+				showOverlay: true,
+				aiProvider: "gemini",
+				apiKeys: { gemini: "sk-test-123" },
+			}),
+		);
+
+		const sentMessages: unknown[] = [];
+		const messageListeners: RuntimeMessageListener[] = [];
+		const draftedTruncated = "A concise bio trimmed to 30 ch";
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async (msg: unknown) => {
+					sentMessages.push(msg);
+					if (
+						typeof msg === "object" &&
+						msg !== null &&
+						(msg as { type?: string }).type === "ASK_AI_DRAFT"
+					) {
+						return {
+							ok: true,
+							text: draftedTruncated,
+							truncated: true,
+							originalLength: 90,
+							maxLength: 30,
+						};
+					}
+					return { ok: true };
+				},
+				onMessage: {
+					addListener: (listener: RuntimeMessageListener) => {
+						messageListeners.push(listener);
+					},
+					removeListener: () => {},
+				},
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: {
+					addListener: () => {},
+					removeListener: () => {},
+				},
+			},
+		};
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+		const { formatAttentionReason, getAttentionSummary } = await import("../../src/core/engine");
+
+		await act(async () => {
+			initContentScript();
+			await flushMicrotasks(8);
+		});
+
+		const textarea = win.document.getElementById("short_bio") as unknown as HTMLTextAreaElement;
+		await act(async () => {
+			const focusEvent = new Event("focusin", { bubbles: true });
+			Object.defineProperty(focusEvent, "isTrusted", { value: true });
+			textarea.dispatchEvent(focusEvent);
+			await flushMicrotasks();
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		const askBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>("button")).find((btn) =>
+			btn.textContent?.includes("Ask Pipo"),
+		);
+		expect(askBtn).toBeDefined();
+
+		await act(async () => {
+			if (askBtn) dispatchTrustedClick(askBtn);
+			await flushMicrotasks(8);
+		});
+
+		expect(textarea.value).toBe(draftedTruncated);
+		expect(askBtn?.textContent).toBe("Drafted (trimmed)");
+		expect(shadow.querySelector('[data-testid="pipo-draft-status"]')?.textContent).toBe(
+			"Drafted and trimmed to 30 characters.",
+		);
+
+		const scanMessages = sentMessages.filter(
+			(
+				m,
+			): m is {
+				type: "SCAN_RESULT";
+				summary: { fields: Array<ReturnType<typeof DetectedFieldSchema.parse>> };
+			} => typeof m === "object" && m !== null && (m as { type?: string }).type === "SCAN_RESULT",
+		);
+		const latestScan = scanMessages[scanMessages.length - 1];
+		const bioField = latestScan?.summary.fields.find((f) => f.id === "short_bio");
+		expect(bioField?.attentionReason).toBe("truncated");
+		expect(bioField ? formatAttentionReason(bioField) : "").toBe("Truncated to max length");
+		expect(getAttentionSummary(latestScan?.summary.fields ?? []).truncatedCount).toBe(1);
+	});
+});

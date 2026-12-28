@@ -1510,3 +1510,112 @@ describe("shared humanFiller control helpers", () => {
 		expect(ashbyNoBtn.getAttribute("aria-pressed")).toBe("true");
 	});
 });
+
+describe("single-field maxLength enforcement on scalar vs non-scalar controls", () => {
+	test("slices scalar text inputs to live maxLength while leaving select and combobox controls untouched", async () => {
+		const { win, cleanup } = setupOverlaySecurityDom(`
+			<form>
+				<label for="short_headline">Headline</label>
+				<input id="short_headline" name="short_headline" type="text" maxlength="12" />
+
+				<label for="country_select">Country</label>
+				<select id="country_select" name="country_select">
+					<option value="">Select...</option>
+					<option value="United States of America">United States of America</option>
+				</select>
+
+				<label for="work_combo">Work Mode</label>
+				<input id="work_combo" role="combobox" aria-controls="mode_lb" type="text" maxlength="5" />
+				<ul id="mode_lb" role="listbox">
+					<li role="option">Remote Worldwide</li>
+				</ul>
+			</form>
+		`);
+		overlaySecurityCleanup = cleanup;
+
+		const combo = win.document.getElementById("work_combo") as unknown as HTMLInputElement;
+		const option = win.document.querySelector('[role="option"]');
+		option?.addEventListener("click", () => {
+			combo.value = "Remote Worldwide";
+			option.setAttribute("aria-selected", "true");
+		});
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: false }));
+		await localStore.setProfile(makeProfile());
+
+		let onMessageListener:
+			| ((msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean)
+			| null = null;
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: "test-extension-id",
+				sendMessage: async () => ({ ok: true }),
+				onMessage: {
+					addListener: (
+						fn: (msg: unknown, sender: unknown, sendResponse: (res: unknown) => void) => boolean,
+					) => {
+						onMessageListener = fn;
+					},
+					removeListener: () => {},
+				},
+			},
+			storage: {
+				local: {
+					get: async () => ({}),
+					set: async () => {},
+					remove: async () => {},
+					clear: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const dispatch = <T = unknown>(msg: unknown) =>
+			new Promise<T>((resolve) => {
+				onMessageListener?.(msg, {}, (res) => resolve(res as T));
+			});
+
+		const textRes = await dispatch<{
+			ok: boolean;
+			truncated?: boolean;
+			originalLength?: number;
+			maxLength?: number;
+		}>({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#short_headline",
+			value: "Principal Staff Software Engineer",
+			fillSource: "ai",
+			needsReview: true,
+		});
+		expect(textRes.ok).toBe(true);
+		expect(textRes.truncated).toBe(true);
+		expect(textRes.originalLength).toBe(33);
+		expect(textRes.maxLength).toBe(12);
+		expect(
+			(win.document.getElementById("short_headline") as unknown as HTMLInputElement).value,
+		).toBe("Principal St");
+
+		const selectRes = await dispatch<{ ok: boolean; truncated?: boolean }>({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#country_select",
+			value: "United States of America",
+		});
+		expect(selectRes.ok).toBe(true);
+		expect(selectRes.truncated).toBeUndefined();
+		expect(
+			(win.document.getElementById("country_select") as unknown as HTMLSelectElement).value,
+		).toBe("United States of America");
+
+		const comboRes = await dispatch<{ ok: boolean; truncated?: boolean }>({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#work_combo",
+			value: "Remote Worldwide",
+		});
+		expect(comboRes.ok).toBe(true);
+		expect(comboRes.truncated).toBeUndefined();
+		expect(combo.value).toBe("Remote Worldwide");
+	});
+});
