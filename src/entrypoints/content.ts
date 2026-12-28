@@ -1772,7 +1772,10 @@ export function initContentScript(): void {
 					if (outcome.fieldId && outcome.fieldId !== key) {
 						fieldMetadataByKey.delete(outcome.fieldId);
 					}
-				} else if (outcome.status === "skipped" && outcome.source === "none") {
+				} else if (
+					outcome.status === "skipped" &&
+					(outcome.source === "none" || matchedField?.skippedByCategory)
+				) {
 					fieldMetadataByKey.set(
 						key,
 						buildBoundMetadata(

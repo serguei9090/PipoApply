@@ -386,6 +386,138 @@ describe("fillForm multi-checkbox group sibling reconciliation", () => {
 		);
 	});
 
+	test("reconciles matched required and aria-required EEO checkbox groups with zero missing fields or highlights", async () => {
+		await withDomAsync(
+			`<!doctype html><html><body>
+				<form>
+					<fieldset>
+						<legend>Gender *</legend>
+						<label><input id="g_man" type="checkbox" value="man" required /> Man</label>
+						<label><input id="g_woman" type="checkbox" value="woman" required /> Woman</label>
+						<label><input id="g_decline" type="checkbox" value="decline" required /> Prefer not to say</label>
+					</fieldset>
+					<fieldset>
+						<legend>Race / Ethnicity *</legend>
+						<label><input id="r_aa" type="checkbox" value="aa" aria-required="true" /> African American</label>
+						<label><input id="r_white" type="checkbox" value="white" aria-required="true" /> White</label>
+					</fieldset>
+				</form>
+			</body></html>`,
+			"https://example.com/apply",
+			async (doc) => {
+				const result = await fillForm(doc, "https://example.com/apply", {
+					profile: makeProfile({ gender: "Male", raceEthnicity: "Black" }),
+					dictionary: [],
+					delayRangeMs: [0, 0],
+					applyHighlights: true,
+					scrollToFirstMissing: false,
+				});
+
+				expect((doc.getElementById("g_man") as HTMLInputElement).checked).toBe(true);
+				expect((doc.getElementById("g_woman") as HTMLInputElement).checked).toBe(false);
+				expect((doc.getElementById("g_decline") as HTMLInputElement).checked).toBe(false);
+				expect((doc.getElementById("r_aa") as HTMLInputElement).checked).toBe(true);
+				expect((doc.getElementById("r_white") as HTMLInputElement).checked).toBe(false);
+
+				const statusBySelector = new Map(result.outcomes.map((o) => [o.selector, o.status]));
+				expect(statusBySelector.get("#g_man")).toBe("filled");
+				expect(statusBySelector.get("#g_woman")).toBe("skipped");
+				expect(statusBySelector.get("#g_decline")).toBe("skipped");
+				expect(statusBySelector.get("#r_aa")).toBe("filled");
+				expect(statusBySelector.get("#r_white")).toBe("skipped");
+
+				expect(result.missingFields).toHaveLength(0);
+				expect(result.completionStatus).toBe("complete");
+
+				expect(doc.getElementById("g_woman")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+				expect(doc.getElementById("g_decline")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+				expect(doc.getElementById("r_white")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+			},
+		);
+	});
+
+	test("collapses unmatched required EEO checkbox group to one representative missing field", async () => {
+		await withDomAsync(
+			`<!doctype html><html><body>
+				<form>
+					<label for="first_name">First Name</label>
+					<input id="first_name" type="text" />
+					<fieldset>
+						<legend>Gender *</legend>
+						<label><input id="g_man" type="checkbox" value="man" required /> Man</label>
+						<label><input id="g_woman" type="checkbox" value="woman" required /> Woman</label>
+						<label><input id="g_decline" type="checkbox" value="decline" required /> Prefer not to say</label>
+					</fieldset>
+				</form>
+			</body></html>`,
+			"https://example.com/apply",
+			async (doc) => {
+				const result = await fillForm(doc, "https://example.com/apply", {
+					profile: makeProfile({ gender: "Non-binary" }),
+					dictionary: [],
+					delayRangeMs: [0, 0],
+					applyHighlights: true,
+					scrollToFirstMissing: false,
+				});
+
+				expect((doc.getElementById("g_man") as HTMLInputElement).checked).toBe(false);
+				expect((doc.getElementById("g_woman") as HTMLInputElement).checked).toBe(false);
+				expect((doc.getElementById("g_decline") as HTMLInputElement).checked).toBe(false);
+
+				const statusBySelector = new Map(result.outcomes.map((o) => [o.selector, o.status]));
+				expect(statusBySelector.get("#g_man")).toBe("skipped");
+				expect(statusBySelector.get("#g_woman")).toBe("skipped");
+				expect(statusBySelector.get("#g_decline")).toBe("skipped");
+
+				expect(result.missingFields).toHaveLength(1);
+				expect(result.missingFields[0]?.selector).toBe("#g_man");
+				expect(result.completionStatus).toBe("partial");
+
+				expect(doc.getElementById("g_man")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("missing");
+				expect(doc.getElementById("g_woman")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+				expect(doc.getElementById("g_decline")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+			},
+		);
+	});
+
+	test("keeps unmatched optional EEO checkbox groups complete with zero missing fields", async () => {
+		await withDomAsync(
+			`<!doctype html><html><body>
+				<form>
+					<label for="first_name">First Name</label>
+					<input id="first_name" type="text" />
+					<fieldset>
+						<legend>Gender</legend>
+						<label><input id="g_man" type="checkbox" value="man" /> Man</label>
+						<label><input id="g_woman" type="checkbox" value="woman" /> Woman</label>
+						<label><input id="g_decline" type="checkbox" value="decline" /> Prefer not to say</label>
+					</fieldset>
+				</form>
+			</body></html>`,
+			"https://example.com/apply",
+			async (doc) => {
+				const result = await fillForm(doc, "https://example.com/apply", {
+					profile: makeProfile({ gender: "Non-binary" }),
+					dictionary: [],
+					delayRangeMs: [0, 0],
+					applyHighlights: true,
+					scrollToFirstMissing: false,
+				});
+
+				const statusBySelector = new Map(result.outcomes.map((o) => [o.selector, o.status]));
+				expect(statusBySelector.get("#g_man")).toBe("skipped");
+				expect(statusBySelector.get("#g_woman")).toBe("skipped");
+				expect(statusBySelector.get("#g_decline")).toBe("skipped");
+
+				expect(result.missingFields).toHaveLength(0);
+				expect(result.completionStatus).toBe("complete");
+				expect(doc.getElementById("g_man")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+				expect(doc.getElementById("g_woman")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+				expect(doc.getElementById("g_decline")?.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+			},
+		);
+	});
+
 	test("flags unmatched multi-checkbox group once and keeps standalone required consent flagged", async () => {
 		await withDomAsync(
 			`<!doctype html><html><body>
