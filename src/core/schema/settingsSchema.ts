@@ -14,6 +14,14 @@ export const AiProviderIdSchema = z.enum([
 	"anthropic",
 ]);
 
+export const AutofillCategoryKeySchema = z.enum([
+	"contactPersonal",
+	"experienceEducation",
+	"documents",
+	"workAuthEeo",
+	"customQa",
+]);
+
 export const AutofillCategoriesSchema = z.object({
 	contactPersonal: z.boolean().default(true),
 	experienceEducation: z.boolean().default(true),

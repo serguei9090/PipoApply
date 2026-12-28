@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AtsPlatformSchema } from "./historySchema";
+import { AutofillCategoryKeySchema } from "./settingsSchema";
 
 export const FieldKindSchema = z.enum([
 	"text",
@@ -53,6 +54,7 @@ export const FieldFillOutcomeSchema = z.object({
 	originalLength: z.number().int().positive().optional(),
 	maxLength: z.number().int().positive().optional(),
 	attentionReason: AttentionReasonSchema.optional(),
+	skippedCategory: AutofillCategoryKeySchema.optional(),
 });
 
 export const DetectedFieldSchema = z.object({
