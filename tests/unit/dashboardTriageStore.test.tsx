@@ -85,6 +85,28 @@ function findSwitchByLabel(container: HTMLElement, labelText: string): HTMLButto
 	throw new Error(`Switch "${labelText}" not found`);
 }
 
+function findComboboxTriggerByLabel(
+	container: HTMLElement,
+	labelText: string,
+): HTMLButtonElement | null {
+	const triggers = Array.from(
+		container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="listbox"]'),
+	);
+	for (const trigger of triggers) {
+		const ariaLabel = trigger.getAttribute("aria-label") ?? "";
+		const labelledByIds = (trigger.getAttribute("aria-labelledby") ?? "")
+			.split(/\s+/)
+			.filter(Boolean);
+		const labelledText = labelledByIds
+			.map((id) => document.getElementById(id)?.textContent ?? "")
+			.join(" ");
+		if (`${ariaLabel} ${labelledText}`.includes(labelText)) {
+			return trigger;
+		}
+	}
+	return null;
+}
+
 describe("Dashboard lifted triage store", () => {
 	let happyWindow: Window;
 	let container: HTMLDivElement;
@@ -303,9 +325,7 @@ describe("Dashboard lifted triage store", () => {
 		await act(async () => {
 			if (searchInput) setNativeInputValue(searchInput, "Staff Engineer");
 		});
-		const countryTrigger = container.querySelector<HTMLButtonElement>(
-			'button[aria-label="Filter by country"]',
-		);
+		const countryTrigger = findComboboxTriggerByLabel(container, "Filter by country");
 		expect(countryTrigger).not.toBeNull();
 		await act(async () => {
 			countryTrigger?.click();
@@ -429,10 +449,9 @@ describe("Dashboard lifted triage store", () => {
 		expect(
 			container.querySelector<HTMLInputElement>('input[placeholder*="Filter titles"]')?.value,
 		).toBe("Staff Engineer");
-		expect(
-			container.querySelector<HTMLButtonElement>('button[aria-label="Filter by country"]')
-				?.textContent,
-		).toContain("United States");
+		expect(findComboboxTriggerByLabel(container, "Filter by country")?.textContent).toContain(
+			"United States",
+		);
 		expect(
 			container.querySelector<HTMLSelectElement>('select[aria-label="Filter by source"]')?.value,
 		).toBe("greenhouse");
