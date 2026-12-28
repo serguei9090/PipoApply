@@ -1,4 +1,5 @@
 import {
+	Check,
 	ChevronDown,
 	Compass,
 	FileText,
@@ -65,6 +66,7 @@ import {
 } from "../../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
+import { AggregatorKeysPanel } from "../../settings/components/AggregatorKeysPanel";
 import {
 	JOB_SOURCE_LABELS,
 	buildDiscoveredJobIndex,
@@ -118,6 +120,8 @@ export interface JobDiscoveryViewProps {
 	profile?: CandidateProfile | null;
 	history?: HistoryStore | null;
 	store?: JobDiscoveryStore;
+	onProfileChange?: (profile: CandidateProfile) => void;
+	onNavigate?: (section: "vault" | "settings") => void;
 }
 
 export function createDefaultJobDiscoveryTriageState(): JobDiscoveryTriageState {
@@ -158,20 +162,25 @@ export async function syncRescoreAggregatorCache(
 	if (cached.scoredResumeHash === expectedHash) {
 		return cached;
 	}
+	let candidateCache = cached;
 	if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
 		try {
 			await chrome.runtime.sendMessage({ type: "AGGREGATOR_RESCORE", force: false });
-			return await localStore.getAggregatorCache();
+			const updated = await localStore.getAggregatorCache();
+			candidateCache = updated;
+			if (updated.scoredResumeHash === expectedHash) {
+				return updated;
+			}
 		} catch {
 			// Fall back to local rescore below when background worker is unavailable.
 		}
 	}
-	const rescored = rescoreCachedJobs(cached, resumeVariant);
+	const rescored = rescoreCachedJobs(candidateCache, resumeVariant);
 	if (rescored.rescored) {
 		await localStore.setAggregatorCache(rescored.cache);
 		return rescored.cache;
 	}
-	return cached;
+	return candidateCache;
 }
 
 function appendOptimisticQueueUrls(queue: QueueState, urls: string[]): QueueState {
@@ -256,6 +265,8 @@ export function JobDiscoveryView({
 	profile: externalProfile,
 	history: externalHistory,
 	store,
+	onProfileChange,
+	onNavigate,
 }: JobDiscoveryViewProps = {}) {
 	const isManaged = store !== undefined;
 	const [localInitialLoading, setLocalInitialLoading] = useState(true);
@@ -395,6 +406,8 @@ export function JobDiscoveryView({
 
 	// Watchlist form state
 	const [showSourcesPanel, setShowSourcesPanel] = useState(false);
+	const [paidApiReloadTrigger, setPaidApiReloadTrigger] = useState(0);
+	const [showResumeMenu, setShowResumeMenu] = useState(false);
 	const [newPlatform, setNewPlatform] = useState<WatchlistPlatform>("greenhouse");
 	const [newSlug, setNewSlug] = useState("");
 	const [newCompanyLabel, setNewCompanyLabel] = useState("");
@@ -430,18 +443,30 @@ export function JobDiscoveryView({
 	configRef.current = config;
 	const cacheRef = useRef<AggregatorCache>(cache);
 	cacheRef.current = cache;
+	const profileRef = useRef<CandidateProfile | null>(profile);
+	profileRef.current = profile;
 
 	const dismissToast = useCallback(() => setToast(null), []);
+
+	const storeReloadData = store?.reloadData;
 
 	const syncRescoreIfNeeded = useCallback(
 		async (cached: AggregatorCache, currentProfile: CandidateProfile | null) => {
 			const updated = await syncRescoreAggregatorCache(cached, currentProfile);
 			if (updated !== cached) {
-				setLocalCache(updated);
+				cacheRef.current = updated;
+				if (!isManaged) {
+					setLocalCache(updated);
+				} else if (
+					storeReloadData &&
+					(typeof chrome === "undefined" || !chrome.storage?.onChanged)
+				) {
+					await storeReloadData();
+				}
 			}
 			return updated;
 		},
-		[],
+		[isManaged, storeReloadData],
 	);
 
 	const loadData = useCallback(async () => {
@@ -584,13 +609,37 @@ export function JobDiscoveryView({
 			configRef.current = next;
 			if (storeSaveConfig) {
 				await storeSaveConfig(next);
-				return;
+			} else {
+				setLocalConfig(next);
+				await localStore.setAggregatorConfig(next);
 			}
-			setLocalConfig(next);
-			await localStore.setAggregatorConfig(next);
+			if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+				setPaidApiReloadTrigger((v) => v + 1);
+			}
 		},
 		[storeSaveConfig],
 	);
+
+	const handlePaidApiConfigSaved = useCallback(
+		(next: AggregatorConfig) => {
+			configRef.current = next;
+			if (!isManaged) {
+				setLocalConfig(next);
+			} else if (storeReloadData && (typeof chrome === "undefined" || !chrome.storage?.onChanged)) {
+				void storeReloadData();
+			}
+		},
+		[isManaged, storeReloadData],
+	);
+
+	const handleOpenResumeVault = useCallback(() => {
+		setShowResumeMenu(false);
+		if (onNavigate) {
+			onNavigate("vault");
+		} else if (typeof window !== "undefined") {
+			window.location.hash = "#vault";
+		}
+	}, [onNavigate]);
 
 	const activeVariant = useMemo(
 		() =>
@@ -598,6 +647,46 @@ export function JobDiscoveryView({
 			profile?.variants[0] ??
 			null,
 		[profile],
+	);
+
+	const handleSelectResumeVariant = useCallback(
+		async (variantId: string) => {
+			setShowResumeMenu(false);
+			const currentProfile = profileRef.current;
+			if (!currentProfile) return;
+			const currentActiveId =
+				currentProfile.variants.find((v) => v.id === currentProfile.activeVariantId)?.id ??
+				currentProfile.variants[0]?.id ??
+				null;
+			if (variantId === currentActiveId) return;
+
+			const nextProfile: CandidateProfile = {
+				...currentProfile,
+				activeVariantId: variantId,
+			};
+			profileRef.current = nextProfile;
+			if (onProfileChange) {
+				onProfileChange(nextProfile);
+			} else if (externalProfile === undefined) {
+				setLocalProfile(nextProfile);
+			}
+			try {
+				await localStore.setProfile(nextProfile);
+				await syncRescoreIfNeeded(cacheRef.current, nextProfile);
+			} catch (err) {
+				profileRef.current = currentProfile;
+				if (onProfileChange) {
+					onProfileChange(currentProfile);
+				} else if (externalProfile === undefined) {
+					setLocalProfile(currentProfile);
+				}
+				setToast({
+					message: err instanceof Error ? err.message : "Failed to switch active resume variant.",
+					variant: "danger",
+				});
+			}
+		},
+		[externalProfile, onProfileChange, syncRescoreIfNeeded],
 	);
 
 	const activeProfile = useMemo(
@@ -1353,6 +1442,7 @@ export function JobDiscoveryView({
 				onSave: (job) => void handleSaveJob(job),
 				onDismiss: (job) => void handleDismissJob(job),
 				onRestore: (job) => void handleRestoreJobs([job.jobKey], job.title),
+				onOpenResumeVault: handleOpenResumeVault,
 			}
 		: null;
 
@@ -1544,6 +1634,12 @@ export function JobDiscoveryView({
 									</div>
 								) : null}
 							</div>
+
+							<AggregatorKeysPanel
+								embedded
+								reloadTrigger={paidApiReloadTrigger}
+								onConfigSaved={handlePaidApiConfigSaved}
+							/>
 						</div>
 					</Card>
 				</div>
@@ -1639,11 +1735,77 @@ export function JobDiscoveryView({
 					</div>
 
 					<div className="flex flex-wrap items-center gap-3">
-						{activeVariant ? (
-							<span className="inline-flex items-center gap-1.5 rounded-full border border-brand/25 bg-brand-soft px-2.5 py-0.5 text-xs font-medium text-brand">
-								<FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-								<span>Active Resume: {activeVariant.name}</span>
-							</span>
+						{activeVariant && profile ? (
+							<Popover
+								open={showResumeMenu}
+								onOpenChange={setShowResumeMenu}
+								align="end"
+								panelClassName="w-64 p-1.5"
+								trigger={(triggerProps) => (
+									<button
+										{...triggerProps}
+										type="button"
+										className="inline-flex min-h-7 items-center gap-1.5 rounded-full border border-brand/25 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand transition-colors hover:bg-brand/15 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+									>
+										<FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+										<span className="max-w-[220px] truncate">
+											Active Resume: {activeVariant.name}
+										</span>
+										<ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+									</button>
+								)}
+							>
+								<div className="space-y-1">
+									<p className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+										Switch Active Resume
+									</p>
+									<div className="max-h-56 space-y-0.5 overflow-y-auto">
+										{profile.variants.map((variant) => {
+											const isSelected = variant.id === activeVariant.id;
+											return (
+												<button
+													key={variant.id}
+													type="button"
+													aria-pressed={isSelected}
+													onClick={() => void handleSelectResumeVariant(variant.id)}
+													className={`flex w-full items-center justify-between gap-2 rounded-[var(--radius-md)] px-2 py-1.5 text-left text-xs transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
+														isSelected
+															? "bg-brand-soft font-medium text-brand"
+															: "text-ink hover:bg-subtle"
+													}`}
+												>
+													<span className="min-w-0 flex-1 truncate">{variant.name}</span>
+													{isSelected ? (
+														<Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+													) : null}
+												</button>
+											);
+										})}
+									</div>
+									<div className="border-t border-border pt-1.5">
+										<Button
+											type="button"
+											variant="ghost"
+											size="xs"
+											fullWidth
+											leftIcon={<FileText className="h-3.5 w-3.5" aria-hidden="true" />}
+											onClick={handleOpenResumeVault}
+										>
+											Manage in Resume Vault
+										</Button>
+									</div>
+								</div>
+							</Popover>
+						) : !initialLoading ? (
+							<Button
+								type="button"
+								variant="secondary"
+								size="xs"
+								leftIcon={<FileText className="h-3.5 w-3.5" aria-hidden="true" />}
+								onClick={handleOpenResumeVault}
+							>
+								Open Resume Vault
+							</Button>
 						) : null}
 						<Switch
 							label={`Show Hidden (${hiddenCount})`}
