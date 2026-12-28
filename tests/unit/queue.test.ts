@@ -3307,6 +3307,127 @@ describe("TabQueueView plain copy, error sanitization, scoped busy states, and u
 			(globalThis as { chrome?: unknown }).chrome = prevChrome;
 		}
 	});
+
+	it("guards handleTabRemoved with activeQueueTabIds while idle and marks opening/filling tabs needs_user_check including after cold worker wake", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const storageListeners: Array<(changes: Record<string, unknown>, areaName: string) => void> =
+			[];
+		let backendGetCalls = 0;
+
+		try {
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: {
+					onChanged: {
+						addListener: (
+							listener: (changes: Record<string, unknown>, areaName: string) => void,
+						) => {
+							storageListeners.push(listener);
+						},
+					},
+				},
+			};
+
+			const baseBackend = createMemoryStorageBackend();
+			const instrumentedBackend: StorageBackend = {
+				get: async (keys) => {
+					backendGetCalls += 1;
+					return baseBackend.get(keys);
+				},
+				set: (items) => baseBackend.set(items),
+				remove: (keys) => baseBackend.remove(keys),
+				clear: () => baseBackend.clear(),
+			};
+
+			const store = createLocalStore(instrumentedBackend);
+			const mock = createMockChromeApi();
+			const engine = createTabQueueEngine({
+				store,
+				chromeApi: mock.chromeApi,
+				now: () => 1_700_000_000_000,
+				random: () => 0.5,
+			});
+
+			const orchestrator = createBackgroundQueueOrchestrator({
+				engine,
+				alarms: mock.chromeApi.alarms,
+				scanTab: async (tabId) => ({
+					...makeScanResult({
+						url: "https://boards.greenhouse.io/acme/jobs/201",
+						jobKey: "greenhouse:acme/201",
+						fieldCount: 1,
+					}),
+					tabId,
+				}),
+				forwardFillFrame: async () => ({ ok: true }),
+				scanRetryDelaysMs: [],
+			});
+
+			// Cold handleTabRemoved hydrates activeQueueTabIds once
+			await orchestrator.handleTabRemoved(950);
+			expect(backendGetCalls).toBe(1);
+
+			// Subsequent untracked tab closes perform 0 chrome.storage.local reads
+			backendGetCalls = 0;
+			await orchestrator.handleTabRemoved(951);
+			await orchestrator.handleTabRemoved(952);
+			expect(backendGetCalls).toBe(0);
+
+			// External queueState mutation invalidates activeQueueTabIds cache
+			for (const listener of storageListeners) {
+				listener({ [STORAGE_KEYS.queueState]: { newValue: {} } }, "local");
+			}
+			await orchestrator.handleTabRemoved(953);
+			expect(backendGetCalls).toBe(1);
+
+			// Start queue with two items: closing an active opening tab still marks it needs_user_check
+			await orchestrator.addUrls([
+				"https://boards.greenhouse.io/acme/jobs/201",
+				"https://boards.greenhouse.io/acme/jobs/202",
+			]);
+			const started = await orchestrator.startQueue();
+			const openingTabId = started.items[0]?.tabId ?? -1;
+
+			// Closing an unrelated tab while queue has an active opening tab still skips storage reads
+			backendGetCalls = 0;
+			await orchestrator.handleTabRemoved(9999);
+			expect(backendGetCalls).toBe(0);
+
+			// Closing the tracked opening tab marks it needs_user_check
+			await orchestrator.handleTabRemoved(openingTabId);
+			const afterOpeningClose = await engine.getState();
+			expect(afterOpeningClose.items[0]?.status).toBe("needs_user_check");
+			expect(afterOpeningClose.items[0]?.reason).toBe("Tab closed before autofill completed");
+
+			// Simulate a cold service worker wake with a "filling" item persisted in storage
+			await engine.processNextAlarm();
+			const secondState = await engine.getState();
+			const fillingTabId = secondState.items[1]?.tabId ?? -1;
+			await engine.markTabFilling(fillingTabId, {
+				company: "Acme",
+				role: "Engineer",
+				atsPlatform: "greenhouse",
+			});
+
+			// Brand-new orchestrator instance has unhydrated (null) cache
+			const coldOrchestrator = createBackgroundQueueOrchestrator({
+				engine,
+				alarms: mock.chromeApi.alarms,
+				scanTab: async (tabId) => ({
+					...makeScanResult({ fieldCount: 1 }),
+					tabId,
+				}),
+				forwardFillFrame: async () => ({ ok: true }),
+				scanRetryDelaysMs: [],
+			});
+
+			await coldOrchestrator.handleTabRemoved(fillingTabId);
+			const afterColdFillingClose = await engine.getState();
+			expect(afterColdFillingClose.items[1]?.status).toBe("needs_user_check");
+			expect(afterColdFillingClose.items[1]?.reason).toBe("Tab closed before autofill completed");
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
 });
 
 describe("bidirectional queue status reconciliation", () => {

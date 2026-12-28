@@ -2231,3 +2231,445 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 		await win.close();
 	});
 });
+
+describe("batched session snapshots and per-tab session lock", () => {
+	const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+
+	afterEach(() => {
+		(globalThis as { chrome?: unknown }).chrome = originalChrome;
+	});
+
+	it("batches handleTabRemovedEvent into at most one session get/set and zero local reads when queue cache is warm and idle", async () => {
+		const session = createMockSessionStorage();
+		const localStoreData: Record<string, unknown> = {};
+		let sessionGetCalls = 0;
+		let sessionSetCalls = 0;
+		let localGetCalls = 0;
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: {
+				session: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						sessionGetCalls += 1;
+						return session.api.get(keys);
+					},
+					set: async (items: Record<string, unknown>) => {
+						sessionSetCalls += 1;
+						await session.api.set(items);
+					},
+				},
+				local: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						localGetCalls += 1;
+						if (typeof keys === "string") {
+							return { [keys]: localStoreData[keys] };
+						}
+						return { ...localStoreData };
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(localStoreData, items);
+					},
+					clear: async () => {
+						for (const key of Object.keys(localStoreData)) {
+							delete localStoreData[key];
+						}
+					},
+				},
+			},
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {},
+			runtime: {},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const {
+			handleTabUpdatedEvent,
+			handleTabRemovedEvent,
+			ELECTED_FRAMES_KEY,
+			FRAME_REGISTRY_KEY,
+			LAST_KNOWN_TAB_URLS_KEY,
+			TAB_CATEGORY_OVERRIDES_KEY,
+		} = await import("../../src/entrypoints/background");
+
+		// Warm badgeCoordinator hydration and queueOrchestrator activeQueueTabIds cache
+		await handleTabUpdatedEvent(700, { status: "loading", url: "https://example.com/idle" }, {
+			id: 700,
+			url: "https://example.com/idle",
+		} as chrome.tabs.Tab);
+		await handleTabUpdatedEvent(700, { status: "complete" }, {
+			id: 700,
+			url: "https://example.com/idle",
+		} as chrome.tabs.Tab);
+
+		// Seed all four session lifecycle keys for tab 701
+		session.store[LAST_KNOWN_TAB_URLS_KEY] = { "701": "https://careers.acme.com/jobs/701" };
+		session.store[ELECTED_FRAMES_KEY] = {
+			"701": {
+				frameId: 0,
+				url: "https://careers.acme.com/jobs/701",
+				company: "Acme",
+				role: "Engineer",
+				jobKey: "acme:701",
+				atsPlatform: "custom",
+				updatedAt: Date.now(),
+			},
+		};
+		session.store[FRAME_REGISTRY_KEY] = {
+			"701": {
+				"0": {
+					frameId: 0,
+					url: "https://careers.acme.com/jobs/701",
+					atsPlatform: "custom",
+					updatedAt: Date.now(),
+				},
+			},
+		};
+		session.store[TAB_CATEGORY_OVERRIDES_KEY] = {
+			"701": {
+				canonicalUrl: "https://careers.acme.com/jobs/701",
+				overrides: { documents: false },
+				updatedAt: Date.now(),
+			},
+		};
+
+		sessionGetCalls = 0;
+		sessionSetCalls = 0;
+		localGetCalls = 0;
+
+		await handleTabRemovedEvent(701);
+
+		expect(sessionGetCalls).toBe(1);
+		expect(sessionSetCalls).toBe(1);
+		expect(localGetCalls).toBe(0);
+		expect(
+			(session.store[LAST_KNOWN_TAB_URLS_KEY] as Record<string, unknown>)["701"],
+		).toBeUndefined();
+		expect((session.store[ELECTED_FRAMES_KEY] as Record<string, unknown>)["701"]).toBeUndefined();
+		expect((session.store[FRAME_REGISTRY_KEY] as Record<string, unknown>)["701"]).toBeUndefined();
+		expect(
+			(session.store[TAB_CATEGORY_OVERRIDES_KEY] as Record<string, unknown>)["701"],
+		).toBeUndefined();
+
+		// Closing an untracked idle tab performs 1 session read, 0 session writes, and 0 local reads
+		sessionGetCalls = 0;
+		sessionSetCalls = 0;
+		localGetCalls = 0;
+
+		await handleTabRemovedEvent(702);
+
+		expect(sessionGetCalls).toBe(1);
+		expect(sessionSetCalls).toBe(0);
+		expect(localGetCalls).toBe(0);
+	});
+
+	it("batches SCAN_RESULT into one session get and at most one session set across frame registration, URL tracking, election, and category override lookup", async () => {
+		const session = createMockSessionStorage();
+		let sessionGetCalls = 0;
+		let sessionSetCalls = 0;
+		const sentTabMessages: Array<{ tabId: number; message: unknown; frameId?: number }> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: {
+				session: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						sessionGetCalls += 1;
+						return session.api.get(keys);
+					},
+					set: async (items: Record<string, unknown>) => {
+						sessionSetCalls += 1;
+						await session.api.set(items);
+					},
+				},
+			},
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {
+				sendMessage: async (tabId: number, message: unknown, options?: { frameId?: number }) => {
+					sentTabMessages.push({ tabId, message, frameId: options?.frameId });
+					return { ok: true };
+				},
+			},
+			runtime: {
+				id: "test-ext-id",
+				getURL: (p: string) => `chrome-extension://test-ext-id/${p}`,
+				sendMessage: async () => ({ ok: true }),
+			},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const {
+			handleBackgroundMessage,
+			handleTabUpdatedEvent,
+			ELECTED_FRAMES_KEY,
+			FRAME_REGISTRY_KEY,
+			LAST_KNOWN_TAB_URLS_KEY,
+			TAB_CATEGORY_OVERRIDES_KEY,
+		} = await import("../../src/entrypoints/background");
+
+		// Warm badgeCoordinator hydration so untracked 0-attention badge update does not trigger extra session get
+		await handleTabUpdatedEvent(710, { status: "loading", url: "https://example.com/warmup" }, {
+			id: 710,
+			url: "https://example.com/warmup",
+		} as chrome.tabs.Tab);
+
+		session.store[TAB_CATEGORY_OVERRIDES_KEY] = {
+			"711": {
+				canonicalUrl: "https://boards.greenhouse.io/acme/jobs/711",
+				overrides: { documents: false },
+				updatedAt: Date.now(),
+			},
+		};
+
+		sessionGetCalls = 0;
+		sessionSetCalls = 0;
+		sentTabMessages.length = 0;
+
+		const summary = makeSummary({
+			frameId: 0,
+			url: "https://boards.greenhouse.io/acme/jobs/711",
+			atsPlatform: "greenhouse",
+			company: "Acme Corp",
+			role: "Staff Engineer",
+			jobKey: "greenhouse:acme/711",
+			fields: [makeField({ fieldId: "f-711", frameId: 0, required: false, filled: true })],
+		});
+
+		const response = await new Promise<unknown>((resolve) => {
+			handleBackgroundMessage(
+				{ type: "SCAN_RESULT", tabId: 711, summary },
+				{
+					id: "test-ext-id",
+					tab: { id: 711, url: "https://boards.greenhouse.io/acme/jobs/711#apply" },
+					frameId: 0,
+					url: "https://boards.greenhouse.io/acme/jobs/711#apply",
+				} as chrome.runtime.MessageSender,
+				resolve,
+			);
+		});
+
+		expect(response).toEqual({ ok: true, frameId: 0 });
+		expect(sessionGetCalls).toBe(1);
+		expect(sessionSetCalls).toBe(1);
+		expect(
+			(session.store[FRAME_REGISTRY_KEY] as Record<string, Record<string, unknown>>)["711"]?.["0"],
+		).toBeDefined();
+		expect((session.store[LAST_KNOWN_TAB_URLS_KEY] as Record<string, string>)["711"]).toBe(
+			"https://boards.greenhouse.io/acme/jobs/711",
+		);
+		expect(
+			(session.store[ELECTED_FRAMES_KEY] as Record<string, { frameId: number }>)["711"]?.frameId,
+		).toBe(0);
+		expect(
+			sentTabMessages.some(
+				(entry) =>
+					entry.tabId === 711 &&
+					entry.frameId === 0 &&
+					(entry.message as { type?: string }).type === "SYNC_TAB_CATEGORY_OVERRIDES",
+			),
+		).toBe(true);
+	});
+
+	it("serializes concurrent top-frame and child-frame SCAN_RESULT messages for the same tab without losing frame registrations or gate metadata", async () => {
+		const session = createMockSessionStorage();
+		const syncedGateMessages: Array<{ tabId: number; frameId?: number; message: unknown }> = [];
+
+		// Add async delay to session.get and session.set to reliably expose read-modify-write races if unlocked
+		const delayedSessionApi = {
+			get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+				await new Promise((resolve) => setTimeout(resolve, 15));
+				return session.api.get(keys);
+			},
+			set: async (items: Record<string, unknown>) => {
+				await new Promise((resolve) => setTimeout(resolve, 15));
+				await session.api.set(items);
+			},
+		};
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: delayedSessionApi },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {
+				sendMessage: async (tabId: number, message: unknown, options?: { frameId?: number }) => {
+					syncedGateMessages.push({ tabId, frameId: options?.frameId, message });
+					return { ok: true };
+				},
+			},
+			runtime: {
+				id: "test-ext-id",
+				getURL: (p: string) => `chrome-extension://test-ext-id/${p}`,
+				sendMessage: async () => ({ ok: true }),
+			},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const { handleBackgroundMessage, ELECTED_FRAMES_KEY, FRAME_REGISTRY_KEY } = await import(
+			"../../src/entrypoints/background"
+		);
+
+		const topFrameSummary = makeSummary({
+			frameId: 0,
+			url: "https://careers.acme.com/jobs/720",
+			atsPlatform: "custom",
+			company: "Acme Corp",
+			role: "Principal Engineer",
+			jobKey: "acme:720",
+			fields: [],
+			hasCaptcha: true,
+			gateSeverity: "blocking",
+			gateReasons: ["reCAPTCHA challenge"],
+		});
+
+		const childFrameSummary = makeSummary({
+			frameId: 42,
+			url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+			atsPlatform: "greenhouse",
+			company: "Job Application",
+			role: "Apply",
+			jobKey: "",
+			fields: [
+				makeField({ fieldId: "f-42-1", frameId: 42, required: true, filled: false }),
+				makeField({ fieldId: "f-42-2", frameId: 42, required: true, filled: false }),
+				makeField({ fieldId: "f-42-3", frameId: 42, required: false, filled: false }),
+			],
+		});
+
+		const dispatchScan = (frameId: number, summary: FrameScanSummary) =>
+			new Promise<unknown>((resolve) => {
+				handleBackgroundMessage(
+					{ type: "SCAN_RESULT", tabId: 720, summary },
+					{
+						id: "test-ext-id",
+						tab: { id: 720, url: "https://careers.acme.com/jobs/720" },
+						frameId,
+						url: summary.url,
+					} as chrome.runtime.MessageSender,
+					resolve,
+				);
+			});
+
+		// Dispatch top-frame and child-frame SCAN_RESULT in parallel
+		const [resTop, resChild] = await Promise.all([
+			dispatchScan(0, topFrameSummary),
+			dispatchScan(42, childFrameSummary),
+		]);
+
+		expect(resTop).toEqual({ ok: true, frameId: 0 });
+		expect(resChild).toEqual({ ok: true, frameId: 42 });
+
+		// Both frames MUST remain registered in FRAME_REGISTRY_KEY
+		const tabRegistry = (
+			session.store[FRAME_REGISTRY_KEY] as Record<string, Record<string, { frameId: number }>>
+		)["720"];
+		expect(tabRegistry?.["0"]?.frameId).toBe(0);
+		expect(tabRegistry?.["42"]?.frameId).toBe(42);
+
+		// Child iframe MUST be elected with top-frame CAPTCHA gate and top-frame metadata preserved
+		const elected = (
+			session.store[ELECTED_FRAMES_KEY] as Record<
+				string,
+				{
+					frameId: number;
+					hasCaptcha: boolean;
+					gateSeverity: string;
+					gateReasons: string[];
+					company: string;
+					role: string;
+					topFrameGate?: { hasCaptcha: boolean };
+				}
+			>
+		)["720"];
+		expect(elected?.frameId).toBe(42);
+		expect(elected?.hasCaptcha).toBe(true);
+		expect(elected?.gateSeverity).toBe("blocking");
+		expect(elected?.gateReasons).toContain("reCAPTCHA challenge");
+		expect(elected?.topFrameGate?.hasCaptcha).toBe(true);
+		expect(elected?.company).toBe("Acme Corp");
+		expect(elected?.role).toBe("Principal Engineer");
+		expect(
+			syncedGateMessages.some(
+				(entry) =>
+					entry.tabId === 720 &&
+					entry.frameId === 42 &&
+					(entry.message as { type?: string }).type === "SYNC_TAB_GATE_STATE",
+			),
+		).toBe(true);
+	});
+
+	it("reads session storage once in syncTabCategoryOverridesToFrames when preloadedFrameIds is omitted", async () => {
+		const session = createMockSessionStorage();
+		let sessionGetCalls = 0;
+		const sessionGetKeys: unknown[] = [];
+		const sentFrameIds: number[] = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: {
+				session: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						sessionGetCalls += 1;
+						sessionGetKeys.push(keys);
+						return session.api.get(keys);
+					},
+					set: async (items: Record<string, unknown>) => {
+						await session.api.set(items);
+					},
+				},
+			},
+			tabs: {
+				sendMessage: async (_tabId: number, _message: unknown, options?: { frameId?: number }) => {
+					if (typeof options?.frameId === "number") {
+						sentFrameIds.push(options.frameId);
+					}
+					return { ok: true };
+				},
+			},
+			runtime: {},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const { syncTabCategoryOverridesToFrames, FRAME_REGISTRY_KEY, ELECTED_FRAMES_KEY } =
+			await import("../../src/entrypoints/background");
+
+		session.store[FRAME_REGISTRY_KEY] = {
+			"730": {
+				"11": {
+					frameId: 11,
+					url: "https://boards.greenhouse.io/embed/a",
+					atsPlatform: "greenhouse",
+					updatedAt: Date.now(),
+				},
+			},
+		};
+		session.store[ELECTED_FRAMES_KEY] = {
+			"730": {
+				frameId: 22,
+				url: "https://boards.greenhouse.io/embed/b",
+				company: "Acme",
+				role: "Engineer",
+				jobKey: "acme:730",
+				atsPlatform: "greenhouse",
+				updatedAt: Date.now(),
+			},
+		};
+
+		await syncTabCategoryOverridesToFrames(730, { documents: false });
+
+		expect(sessionGetCalls).toBe(1);
+		expect(sessionGetKeys[0]).toEqual([FRAME_REGISTRY_KEY, ELECTED_FRAMES_KEY]);
+		expect(sentFrameIds.sort((a, b) => a - b)).toEqual([0, 11, 22]);
+	});
+});
