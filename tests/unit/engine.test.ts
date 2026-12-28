@@ -5370,3 +5370,136 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		expect(matchDictionaryEntry(emailField, bothInvalid)?.entry.id).toBe("invalid-first");
 	});
 });
+
+describe("Fieldset legend asterisk detection for native and ARIA radio groups", () => {
+	test("detects literal * in single-group fieldset legend for native and ARIA radio groups while preserving aria-label precedence", async () => {
+		const url = "https://apply.workable.com/example/j/12345/apply/";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset class="field" role="radiogroup" aria-label="I acknowledge the application statements">
+						<legend>I acknowledge that the facts contained in this application are true and complete. *</legend>
+						<label><input type="radio" name="acknowledge_statements" value="YES" /> YES</label>
+						<label><input type="radio" name="acknowledge_statements" value="NO" /> NO</label>
+					</fieldset>
+
+					<fieldset class="field" role="radiogroup" aria-label="Preferred contact method">
+						<legend>Preferred contact method</legend>
+						<label><input type="radio" name="contact_pref" value="Email" /> Email</label>
+						<label><input type="radio" name="contact_pref" value="Phone" /> Phone</label>
+					</fieldset>
+
+					<fieldset id="aria_req_fs" class="field" role="radiogroup" aria-label="Accept terms">
+						<legend>Accept terms <span aria-hidden="true">*</span></legend>
+						<div role="radio" aria-checked="false">Yes</div>
+						<div role="radio" aria-checked="false">No</div>
+					</fieldset>
+
+					<fieldset class="field">
+						<legend>Relocation willingness *</legend>
+						<div id="aria_nested_req" role="radiogroup" aria-label="Relocation willingness">
+							<div role="radio" aria-checked="false">Yes</div>
+							<div role="radio" aria-checked="false">No</div>
+						</div>
+					</fieldset>
+
+					<fieldset id="aria_opt_fs" class="field" role="radiogroup" aria-label="Newsletter frequency">
+						<legend>Newsletter frequency</legend>
+						<div role="radio" aria-checked="false">Weekly</div>
+						<div role="radio" aria-checked="false">Monthly</div>
+					</fieldset>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, url);
+		const nativeReq = summary.fields.find((f) => f.name === "acknowledge_statements");
+		const nativeOpt = summary.fields.find((f) => f.name === "contact_pref");
+		const ariaReq = summary.fields.find((f) => f.id === "aria_req_fs");
+		const ariaNestedReq = summary.fields.find((f) => f.id === "aria_nested_req");
+		const ariaOpt = summary.fields.find((f) => f.id === "aria_opt_fs");
+
+		expect(nativeReq?.kind).toBe("radio");
+		expect(nativeReq?.label).toBe("I acknowledge the application statements");
+		expect(nativeReq?.required).toBe(true);
+
+		expect(nativeOpt?.kind).toBe("radio");
+		expect(nativeOpt?.label).toBe("Preferred contact method");
+		expect(nativeOpt?.required).toBe(false);
+
+		expect(ariaReq?.kind).toBe("radio");
+		expect(ariaReq?.label).toBe("Accept terms");
+		expect(ariaReq?.required).toBe(true);
+
+		expect(ariaNestedReq?.kind).toBe("radio");
+		expect(ariaNestedReq?.label).toBe("Relocation willingness");
+		expect(ariaNestedReq?.required).toBe(true);
+
+		expect(ariaOpt?.kind).toBe("radio");
+		expect(ariaOpt?.label).toBe("Newsletter frequency");
+		expect(ariaOpt?.required).toBe(false);
+
+		await win.close();
+	});
+
+	test("does not bleed legend * from multi-control fieldsets, sibling wrapper labels, or onto isolated checkboxes", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset class="section">
+						<legend>Additional Details *</legend>
+						<div class="field">
+							<label for="req_note">Required note *</label>
+							<input id="req_note" name="req_note" type="text" required />
+						</div>
+						<div role="radiogroup" aria-label="Optional referral source">
+							<label><input type="radio" name="referral_source" value="Friend" /> Friend</label>
+							<label><input type="radio" name="referral_source" value="Board" /> Board</label>
+						</div>
+						<div id="aria_section_opt" role="radiogroup" aria-label="Optional shift preference">
+							<div role="radio" aria-checked="false">Day</div>
+							<div role="radio" aria-checked="false">Night</div>
+						</div>
+					</fieldset>
+
+					<div class="field">
+						<label for="sibling_req">Sibling required text *</label>
+						<input id="sibling_req" type="text" required />
+						<div role="radiogroup" aria-label="Optional newsletter">
+							<label><input type="radio" name="opt_news" value="Yes" /> Yes</label>
+							<label><input type="radio" name="opt_news" value="No" /> No</label>
+						</div>
+					</div>
+
+					<fieldset class="field">
+						<legend>Languages spoken *</legend>
+						<label><input id="cb_spanish" type="checkbox" value="Spanish" /> Spanish</label>
+						<label><input id="cb_french" type="checkbox" value="French" /> French</label>
+					</fieldset>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, url);
+		const referralRadio = summary.fields.find((f) => f.name === "referral_source");
+		const ariaSectionOpt = summary.fields.find((f) => f.id === "aria_section_opt");
+		const siblingOptRadio = summary.fields.find((f) => f.name === "opt_news");
+		const cbSpanish = summary.fields.find((f) => f.id === "cb_spanish");
+		const cbFrench = summary.fields.find((f) => f.id === "cb_french");
+
+		expect(referralRadio?.required).toBe(false);
+		expect(ariaSectionOpt?.required).toBe(false);
+		expect(siblingOptRadio?.required).toBe(false);
+		expect(cbSpanish?.required).toBe(false);
+		expect(cbFrench?.required).toBe(false);
+
+		await win.close();
+	});
+});
