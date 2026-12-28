@@ -97,6 +97,12 @@ export {
 	fillCombobox,
 } from "./comboboxFiller";
 export {
+	COMPOSITE_COMBOBOX_INPUT_SELECTOR,
+	type CompositeComboboxDescriptor,
+	type CompositeComboboxRequiredOptions,
+	createCompositeComboboxDescriptor,
+} from "./compositeCombobox";
+export {
 	type ConfirmationSignal,
 	type ConfirmationWatcherCleanup,
 	detectConfirmation,
@@ -175,12 +181,9 @@ export {
 	type CoverLetterPdfOptions,
 	type CoverLetterPdfPayloadReport,
 	buildCoverLetterFileName,
-	buildCoverLetterPdfPayload,
 	buildCoverLetterPdfPayloadWithReport,
-	encodeCoverLetterPdfBytes,
 	encodeCoverLetterPdfWithReport,
 	findUnsupportedPdfCharacters,
-	measureHelveticaTextWidthPt,
 } from "./coverLetterPdf";
 export {
 	type CheckboxFillResult,
