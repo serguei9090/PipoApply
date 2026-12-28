@@ -1,3 +1,4 @@
+export { isSameApplicationUrl, normalizeCanonicalUrl } from "./applicationUrl";
 export {
 	type ParsedAtsUrl,
 	detectAtsPlatformFromHostname,

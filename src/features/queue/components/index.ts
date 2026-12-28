@@ -1,1 +1,1 @@
-export { TabQueueView } from "./TabQueueView";
+export { TabQueueView, type TabQueueViewProps } from "./TabQueueView";

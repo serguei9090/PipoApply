@@ -2013,6 +2013,171 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(document.getElementById(panelId)).toBeNull();
 	});
 
+	it("Popover stays open on non-focusable inner clicks and null-relatedTarget focusout during inner pointer press while preserving interactive controls and dismissal", async () => {
+		let actionClicks = 0;
+
+		function PopoverInnerClickHarness() {
+			const [open, setOpen] = useState(false);
+			const [value, setValue] = useState("");
+			return (
+				<div>
+					<button type="button" id="inner-guard-outside">
+						Outside
+					</button>
+					<Popover
+						open={open}
+						onOpenChange={setOpen}
+						trigger={(triggerProps) => (
+							<button {...triggerProps} type="button" id="inner-guard-trigger">
+								Refresh options
+							</button>
+						)}
+					>
+						<p id="inner-guard-helper">Cached jobs are reused for 15 minutes.</p>
+						<hr id="inner-guard-divider" />
+						<input
+							id="inner-guard-input"
+							type="text"
+							value={value}
+							onChange={(e) => setValue(e.target.value)}
+						/>
+						<button
+							type="button"
+							id="inner-guard-action"
+							onClick={() => {
+								actionClicks += 1;
+							}}
+						>
+							Force Refresh
+						</button>
+					</Popover>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<PopoverInnerClickHarness />);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>("#inner-guard-trigger");
+		const outside = container.querySelector<HTMLButtonElement>("#inner-guard-outside");
+		expect(trigger).not.toBeNull();
+		const panelId = trigger?.getAttribute("aria-controls") ?? "";
+
+		// Open popover and focus inner action button
+		await act(async () => {
+			trigger?.click();
+		});
+		const panel = document.getElementById(panelId);
+		const helperText = panel?.querySelector<HTMLParagraphElement>("#inner-guard-helper");
+		const divider = panel?.querySelector<HTMLHRElement>("#inner-guard-divider");
+		const innerInput = panel?.querySelector<HTMLInputElement>("#inner-guard-input");
+		const innerButton = panel?.querySelector<HTMLButtonElement>("#inner-guard-action");
+		expect(panel).not.toBeNull();
+		expect(helperText).not.toBeNull();
+		expect(divider).not.toBeNull();
+		expect(innerInput).not.toBeNull();
+		expect(innerButton).not.toBeNull();
+
+		innerButton?.focus();
+		expect(document.activeElement).toBe(innerButton ?? null);
+
+		// Clicking non-focusable panel padding, <hr>, and <p> prevents default blur and keeps popover open
+		for (const target of [panel, divider, helperText]) {
+			const mouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+			await act(async () => {
+				target?.dispatchEvent(mouseDown);
+			});
+			expect(mouseDown.defaultPrevented).toBe(true);
+			expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+			expect(document.getElementById(panelId)).not.toBeNull();
+
+			// Even if a browser emits focusout with relatedTarget: null during the inner pointer press, popover stays open
+			await act(async () => {
+				innerButton?.dispatchEvent(
+					new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+				);
+			});
+			expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+			expect(document.getElementById(panelId)).not.toBeNull();
+
+			await act(async () => {
+				window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+			});
+		}
+
+		// Interactive <input> and <button> are NOT default-prevented on mousedown and remain usable
+		const inputMouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+		await act(async () => {
+			innerInput?.dispatchEvent(inputMouseDown);
+			innerInput?.focus();
+		});
+		expect(inputMouseDown.defaultPrevented).toBe(false);
+		expect(document.activeElement).toBe(innerInput ?? null);
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+		await act(async () => {
+			window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+		});
+
+		const buttonMouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+		await act(async () => {
+			innerButton?.dispatchEvent(buttonMouseDown);
+			innerButton?.dispatchEvent(
+				new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+			);
+			window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+			innerButton?.click();
+		});
+		expect(buttonMouseDown.defaultPrevented).toBe(false);
+		expect(actionClicks).toBe(1);
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+
+		// Releasing pointer via window blur clears the guard so subsequent focusout(null) closes the popover
+		await act(async () => {
+			helperText?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+			window.dispatchEvent(new FocusEvent("blur"));
+			innerButton?.dispatchEvent(
+				new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+			);
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.getElementById(panelId)).toBeNull();
+
+		// Reopen: Tab focusout to outside control closes popover
+		await act(async () => {
+			trigger?.click();
+		});
+		expect(document.getElementById(panelId)).not.toBeNull();
+		await act(async () => {
+			document
+				.getElementById("inner-guard-action")
+				?.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }));
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.getElementById(panelId)).toBeNull();
+
+		// Reopen: outside mousedown and Escape still dismiss
+		await act(async () => {
+			trigger?.click();
+		});
+		await act(async () => {
+			outside?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+
+		await act(async () => {
+			trigger?.click();
+		});
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.activeElement).toBe(trigger ?? null);
+	});
+
 	it("SideDrawer uses focus({ preventScroll: true }) on open, focusKey switch, and close, and renders sticky desktop + fixed mobile slide-over backdrop classes", async () => {
 		const focusCalls: Array<{ target: string; options: FocusOptions | undefined }> = [];
 		const originalFocus = happyWindow.HTMLElement.prototype.focus;
@@ -2246,6 +2411,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 									</button>
 								)}
 							>
+								<p id="nested-popover-helper">Modal popover helper text</p>
 								<button type="button" id="nested-popover-action">
 									Force Refresh
 								</button>
@@ -2281,6 +2447,20 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 				new FocusEvent("focusout", { bubbles: true, relatedTarget: forceRefreshBtn }),
 			);
 		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+
+		// Clicking non-focusable helper text inside a Modal-nested Popover still prevents default blur despite ancestor <dialog tabIndex={-1}>
+		const nestedHelper = container.querySelector<HTMLParagraphElement>("#nested-popover-helper");
+		expect(nestedHelper).not.toBeNull();
+		const nestedMouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+		await act(async () => {
+			nestedHelper?.dispatchEvent(nestedMouseDown);
+			forceRefreshBtn?.dispatchEvent(
+				new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+			);
+			window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+		});
+		expect(nestedMouseDown.defaultPrevented).toBe(true);
 		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
 
 		// Tabbing past Force Refresh to nextControl outside containerRef closes the popover

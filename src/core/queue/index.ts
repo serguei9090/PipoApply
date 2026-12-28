@@ -6,6 +6,13 @@ export {
 	type HandleScanResultContext,
 } from "./backgroundQueueOrchestrator";
 export {
+	evaluateQueueStartPreflight,
+	QUEUE_NO_CATEGORIES_NOTICE,
+	type QueuePreflightBlockerKind,
+	type QueueStartPreflightInput,
+	type QueueStartPreflightResult,
+} from "./queuePreflight";
+export {
 	computeCooldownMs,
 	createTabQueueEngine,
 	DEFAULT_TAB_TIMEOUT_MS,

@@ -381,6 +381,7 @@ export const RouteChangedMessageSchema = z.object({
 	type: z.literal("ROUTE_CHANGED"),
 	tabId: z.number().int().optional(),
 	url: z.string(),
+	isSameApplication: z.boolean().optional(),
 });
 
 export const PipoMessageSchema = z.discriminatedUnion("type", [
