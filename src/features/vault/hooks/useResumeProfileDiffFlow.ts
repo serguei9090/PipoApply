@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ToastVariant } from "../../../components/ui";
 import type { CandidateProfile } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
@@ -42,6 +42,9 @@ export interface UseResumeProfileDiffFlowOptions<TMeta = undefined> {
 
 export interface UseResumeProfileDiffFlowResult<TMeta = undefined> {
 	pendingDiff: PendingProfileDiff<TMeta> | null;
+	saving: boolean;
+	applyError: string | null;
+	clearApplyError: () => void;
 	openPrompt: (input: OpenProfileDiffPromptInput<TMeta>) => void;
 	startReview: () => void;
 	handleApplyProfileDiff: (selection: ProfileDiffSelection) => Promise<void>;
@@ -70,8 +73,16 @@ export function useResumeProfileDiffFlow<TMeta = undefined>({
 	applyErrorFallback = "Failed to apply profile updates.",
 }: UseResumeProfileDiffFlowOptions<TMeta>): UseResumeProfileDiffFlowResult<TMeta> {
 	const [pendingDiff, setPendingDiff] = useState<PendingProfileDiff<TMeta> | null>(null);
+	const [saving, setSaving] = useState(false);
+	const [applyError, setApplyError] = useState<string | null>(null);
+	const applyingRef = useRef(false);
+
+	const clearApplyError = () => {
+		setApplyError(null);
+	};
 
 	const openPrompt = (input: OpenProfileDiffPromptInput<TMeta>) => {
+		setApplyError(null);
 		setPendingDiff({
 			variantName: input.variantName,
 			action: input.action ?? "added",
@@ -87,8 +98,11 @@ export function useResumeProfileDiffFlow<TMeta = undefined>({
 	};
 
 	const handleApplyProfileDiff = async (selection: ProfileDiffSelection) => {
-		if (!pendingDiff) return;
+		if (!pendingDiff || applyingRef.current) return;
 		const currentPending = pendingDiff;
+		applyingRef.current = true;
+		setSaving(true);
+		setApplyError(null);
 		try {
 			const currentProfile = typeof profile === "function" ? profile() : profile;
 			const updated = applySelectedProfileDiff(
@@ -105,16 +119,22 @@ export function useResumeProfileDiffFlow<TMeta = undefined>({
 				variant: "success",
 			});
 		} catch (err) {
+			const message = err instanceof Error ? err.message : applyErrorFallback;
+			setApplyError(message);
 			onToast({
-				message: err instanceof Error ? err.message : applyErrorFallback,
+				message,
 				variant: "danger",
 			});
+		} finally {
+			applyingRef.current = false;
+			setSaving(false);
 		}
 	};
 
 	const handleKeepCurrentProfile = () => {
-		if (!pendingDiff) return;
+		if (!pendingDiff || applyingRef.current) return;
 		const currentPending = pendingDiff;
+		setApplyError(null);
 		setPendingDiff(null);
 		onToast({
 			message: formatKeepCurrentToast(currentPending),
@@ -124,6 +144,9 @@ export function useResumeProfileDiffFlow<TMeta = undefined>({
 
 	return {
 		pendingDiff,
+		saving,
+		applyError,
+		clearApplyError,
 		openPrompt,
 		startReview,
 		handleApplyProfileDiff,
