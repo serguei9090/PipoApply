@@ -1,6 +1,6 @@
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Badge, Button, Card } from "../../../components/ui";
+import { Badge, Button, Card, Checkbox } from "../../../components/ui";
 import type {
 	PersonalFieldKey,
 	ProfileDiffResult,
@@ -205,43 +205,44 @@ export function ProfileDiffView({
 						{diff.personalDiffs.map((item) => {
 							const checked = selectedPersonal.has(item.key);
 							return (
-								<label
+								<Checkbox
 									key={item.key}
-									className="flex cursor-pointer items-start gap-3 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 hover:bg-subtle/60"
-								>
-									<input
-										type="checkbox"
-										checked={checked}
-										onChange={() => togglePersonalKey(item.key)}
-										className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
-									/>
-									<div className="min-w-0 flex-1 space-y-2">
-										<div className="flex items-center justify-between gap-2">
-											<span className="text-sm font-semibold text-ink">{item.label}</span>
-											<Badge variant={item.kind === "added" ? "success" : "warning"}>
-												{item.kind === "added" ? "New" : "Changed"}
-											</Badge>
-										</div>
-										<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-											<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
-												<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-													Current Profile
-												</span>
-												<p className="mt-1 break-words text-sm text-ink-secondary">
-													{item.currentValue || "—"}
-												</p>
+									checked={checked}
+									onChange={() => togglePersonalKey(item.key)}
+									align="start"
+									accent="brand"
+									fullWidth
+									className="gap-3 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 hover:bg-subtle/60"
+									inputClassName="mt-1"
+									label={
+										<div className="min-w-0 flex-1 space-y-2">
+											<div className="flex items-center justify-between gap-2">
+												<span className="text-sm font-semibold text-ink">{item.label}</span>
+												<Badge variant={item.kind === "added" ? "success" : "warning"}>
+													{item.kind === "added" ? "New" : "Changed"}
+												</Badge>
 											</div>
-											<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
-												<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-													{incomingLabel}
-												</span>
-												<p className="mt-1 break-words text-sm font-medium text-ink">
-													{item.incomingValue}
-												</p>
+											<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+												<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
+													<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+														Current Profile
+													</span>
+													<p className="mt-1 break-words text-sm text-ink-secondary">
+														{item.currentValue || "—"}
+													</p>
+												</div>
+												<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
+													<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+														{incomingLabel}
+													</span>
+													<p className="mt-1 break-words text-sm font-medium text-ink">
+														{item.incomingValue}
+													</p>
+												</div>
 											</div>
 										</div>
-									</div>
-								</label>
+									}
+								/>
 							);
 						})}
 					</div>
@@ -260,17 +261,19 @@ export function ProfileDiffView({
 					}
 				>
 					<div className="space-y-3">
-						<label className="inline-flex cursor-pointer items-start gap-3">
-							<input
-								type="checkbox"
-								checked={replaceExperience}
-								onChange={(e) => setReplaceExperience(e.target.checked)}
-								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
-							/>
-							<span className="text-sm font-semibold text-ink">
-								Replace Master Profile Experience with parsed roles from {variantName}
-							</span>
-						</label>
+						<Checkbox
+							checked={replaceExperience}
+							onChange={(e) => setReplaceExperience(e.target.checked)}
+							align="start"
+							accent="brand"
+							className="gap-3"
+							inputClassName="mt-0.5"
+							label={
+								<span className="text-sm font-semibold text-ink">
+									Replace Master Profile Experience with parsed roles from {variantName}
+								</span>
+							}
+						/>
 						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 							<SectionPreviewColumn
 								heading={`Current Profile (${diff.experienceDiff.currentCount})`}
@@ -306,17 +309,19 @@ export function ProfileDiffView({
 					}
 				>
 					<div className="space-y-3">
-						<label className="inline-flex cursor-pointer items-start gap-3">
-							<input
-								type="checkbox"
-								checked={replaceEducation}
-								onChange={(e) => setReplaceEducation(e.target.checked)}
-								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
-							/>
-							<span className="text-sm font-semibold text-ink">
-								Replace Master Profile Education with parsed entries from {variantName}
-							</span>
-						</label>
+						<Checkbox
+							checked={replaceEducation}
+							onChange={(e) => setReplaceEducation(e.target.checked)}
+							align="start"
+							accent="brand"
+							className="gap-3"
+							inputClassName="mt-0.5"
+							label={
+								<span className="text-sm font-semibold text-ink">
+									Replace Master Profile Education with parsed entries from {variantName}
+								</span>
+							}
+						/>
 						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
 							<SectionPreviewColumn
 								heading={`Current Profile (${diff.educationDiff.currentCount})`}

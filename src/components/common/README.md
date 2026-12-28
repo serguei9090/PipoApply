@@ -21,7 +21,7 @@ Barrel re-exports in `index.ts`:
 ## Invariants
 - `DataTable.tsx:DataTable` is wrapped in `React.memo`, never mutates the input `rows` array, and memoizes `sortedRows` on `[rows, activeSortValue, sortDir]` (operating on a shallow copy `[...rows].sort(...)`, using numeric subtraction when both values are numbers and `String.prototype.localeCompare` otherwise).
 - `DataTable.tsx:DataTable` renders `empty` directly when `rows.length === 0 && empty` is truthy.
-- `DataTable.tsx:DataTable` sets `scope="col"` on all `<th>` column headers (wrapping `header` in `<span className="sr-only">` when `headerVisuallyHidden` is `true`), sets `aria-sort` (`"ascending"`, `"descending"`, or `"none"`) on sortable headers (`sortable && sortValue`), and never sets `tabIndex` or `aria-selected` on `<tr>` elements inside the semantic `<table>`.
+- `DataTable.tsx:DataTable` sets `scope="col"` on all `<th>` column headers (wrapping `header` in `<span className="sr-only">` when `headerVisuallyHidden` is `true`), sets `aria-sort` (`"ascending"`, `"descending"`, or `"none"`) on sortable headers (`sortable && sortValue`), enforces `min-h-6 min-w-6` (24x24px) minimum target sizing on sortable header buttons (including `headerVisuallyHidden` columns), and never sets `tabIndex` or `aria-selected` on `<tr>` elements inside the semantic `<table>`.
 - `StatusPill.tsx:StatusPill` exhaustively maps every `PillStatus` union member via `Record<PillStatus, { label: string; variant: BadgeVariant }>`.
 - `theme.ts:resolveEffectiveTheme`, `theme.ts:applyDocumentTheme`, and `theme.ts:subscribeToSystemTheme` guard against non-browser environments (`typeof window === "undefined"` / `typeof document === "undefined"` / missing `matchMedia` or `localStorage`).
 

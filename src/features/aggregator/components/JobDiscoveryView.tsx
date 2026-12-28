@@ -34,6 +34,7 @@ import {
 	Badge,
 	Button,
 	Card,
+	Checkbox,
 	ChipRemoveButton,
 	Input,
 	Modal,
@@ -2027,12 +2028,11 @@ export function JobDiscoveryView({
 										}`}
 									>
 										<div className="flex items-start gap-2.5">
-											<input
-												type="checkbox"
+											<Checkbox
 												aria-label={`Select ${job.title}`}
 												checked={isChecked}
 												onChange={() => handleToggleCheckbox(job.jobKey)}
-												className="relative z-10 mt-0.5 h-4 w-4 shrink-0 rounded border-border-strong accent-[var(--color-primary)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+												className="relative z-10 -mx-1 -mt-0.5 -mb-1"
 											/>
 											<div className="min-w-0 flex-1">
 												<div className="flex items-start justify-between gap-2">

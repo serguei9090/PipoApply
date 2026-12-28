@@ -724,14 +724,15 @@ export function AiProvidersView({
 										syncingCatalog || testing ? (
 											<span>Loading models...</span>
 										) : (
-											<button
-												type="button"
+											<Button
+												variant="ghost"
+												size="xs"
+												leftIcon={<RefreshCw className="h-3 w-3" aria-hidden="true" />}
 												onClick={() => void handleManualTest()}
-												className="inline-flex items-center gap-1 rounded font-medium text-[var(--color-ai)] hover:underline cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+												className="text-[var(--color-ai)] hover:text-[var(--color-ai)]"
 											>
-												<RefreshCw className="h-3 w-3" aria-hidden="true" />
 												Refresh models
-											</button>
+											</Button>
 										)
 									}
 									hint={

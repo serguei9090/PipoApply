@@ -2,12 +2,12 @@
 
 ## Overview
 Two-tier shared UI component library for PipoApply:
-- `./ui/README.md` — Domain-agnostic accessible primitives (`Badge`, `Button`, `Card`, `ChipRemoveButton`, `Combobox`, `Input`, `LiveStatus`, `Modal`, `NullableBooleanField`, `Popover`, `ProgressBar`, `Select`, `SideDrawer`, `Switch`, `Tabs`, `Textarea`, `Toast`, `ToggleChip`), the `createPauseableTimer` helper, and the `useNativeDialog` and `usePauseableTimer` hooks.
+- `./ui/README.md` — Domain-agnostic accessible primitives (`Badge`, `Button`, `Card`, `Checkbox`, `ChipRemoveButton`, `Combobox`, `Input`, `LiveStatus`, `Modal`, `NullableBooleanField`, `Popover`, `ProgressBar`, `Select`, `SideDrawer`, `Switch`, `Tabs`, `Textarea`, `Toast`, `ToggleChip`), the `createPauseableTimer` helper, and the `useNativeDialog` and `usePauseableTimer` hooks.
 - `./common/README.md` — Reusable cross-cutting composites (`ConfirmDialog`, `DataTable`, `EmptyState`, `PageHeader`, `PrivacyBadge`, `StatusPill`) and document theme utilities (`common/theme.ts`).
 
 ## Interface
 Subtree entry points:
-- `ui/index.ts` — Re-exports all 18 UI primitives, the `getFocusableElements` and `createPauseableTimer` helpers, the `useNativeDialog` and `usePauseableTimer` hooks, and their prop/variant/option/control types (`Badge`, `Button`, `Card`, `ChipRemoveButton`, `Combobox`, `Input`, `LiveStatus`, `Modal`, `getFocusableElements`, `NullableBooleanField`, `Popover`, `ProgressBar`, `Select`, `SideDrawer`, `Switch`, `Tabs`, `Textarea`, `Toast`, `createPauseableTimer`, `PauseableTimer`, `PauseableTimerOptions`, `ToggleChip`, `useNativeDialog`, `usePauseableTimer`, `UsePauseableTimerOptions`, `UsePauseableTimerControls`). See `./ui/README.md`.
+- `ui/index.ts` — Re-exports all 19 UI primitives, the `getFocusableElements` and `createPauseableTimer` helpers, the `useNativeDialog` and `usePauseableTimer` hooks, and their prop/variant/option/control types (`Badge`, `Button`, `Card`, `Checkbox`, `ChipRemoveButton`, `Combobox`, `Input`, `LiveStatus`, `Modal`, `getFocusableElements`, `NullableBooleanField`, `Popover`, `ProgressBar`, `Select`, `SideDrawer`, `Switch`, `Tabs`, `Textarea`, `Toast`, `createPauseableTimer`, `PauseableTimer`, `PauseableTimerOptions`, `ToggleChip`, `useNativeDialog`, `usePauseableTimer`, `UsePauseableTimerOptions`, `UsePauseableTimerControls`). See `./ui/README.md`.
 - `common/index.ts` — Re-exports all shared composites and theme helpers (`ConfirmDialog`, `DataTable`, `EmptyState`, `PageHeader`, `PrivacyBadge`, `StatusPill`, `getMatchBadgeVariant`, `THEME_CACHE_KEY`, `applyDocumentTheme`, `nextThemeMode`, `resolveEffectiveTheme`, `subscribeToSystemTheme`). See `./common/README.md`.
 
 ## Invariants
