@@ -835,7 +835,9 @@ export function DashboardApp() {
 					/>
 				);
 			case "queue":
-				return <TabQueueView onNavigate={handleSelectSection} />;
+				return (
+					<TabQueueView profile={profile} settings={settings} onNavigate={handleSelectSection} />
+				);
 		}
 	};
 

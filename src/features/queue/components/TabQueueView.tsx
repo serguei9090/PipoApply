@@ -224,14 +224,20 @@ async function sendQueueMessage(
 }
 
 export interface TabQueueViewProps {
+	profile?: CandidateProfile;
+	settings?: ExtensionSettings;
 	onNavigate?: (section: "profile" | "settings") => void;
 }
 
-export function TabQueueView({ onNavigate }: TabQueueViewProps = {}) {
+export function TabQueueView({
+	profile: profileProp,
+	settings: settingsProp,
+	onNavigate,
+}: TabQueueViewProps = {}) {
 	const [initialLoading, setInitialLoading] = useState(true);
 	const [state, setState] = useState<QueueState>(() => QueueStateSchema.parse({}));
-	const [profile, setProfile] = useState<CandidateProfile | null>(null);
-	const [settings, setSettings] = useState<ExtensionSettings | null>(null);
+	const [loadedProfile, setLoadedProfile] = useState<CandidateProfile | null>(null);
+	const [loadedSettings, setLoadedSettings] = useState<ExtensionSettings | null>(null);
 	const [urlInput, setUrlInput] = useState("");
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 	const [pendingQueueAction, setPendingQueueAction] = useState<QueuePendingAction>(null);
@@ -245,6 +251,10 @@ export function TabQueueView({ onNavigate }: TabQueueViewProps = {}) {
 	const isMountedRef = useRef(true);
 	const queueBusyRef = useRef(false);
 	const busyItemsRef = useRef<Set<string>>(new Set());
+	const hasExternalProfile = profileProp !== undefined;
+	const hasExternalSettings = settingsProp !== undefined;
+	const profile = profileProp ?? loadedProfile;
+	const settings = settingsProp ?? loadedSettings;
 
 	useEffect(() => {
 		isMountedRef.current = true;
@@ -263,13 +273,13 @@ export function TabQueueView({ onNavigate }: TabQueueViewProps = {}) {
 			if (active) setState(loaded);
 		};
 		const loadProfileAndSettings = async () => {
-			const [loadedProfile, loadedSettings] = await Promise.all([
-				localStore.getProfile(),
-				localStore.getSettings(),
+			const [nextProfile, nextSettings] = await Promise.all([
+				hasExternalProfile ? Promise.resolve(null) : localStore.getProfile(),
+				hasExternalSettings ? Promise.resolve(null) : localStore.getSettings(),
 			]);
 			if (active) {
-				setProfile(loadedProfile);
-				setSettings(loadedSettings);
+				if (!hasExternalProfile) setLoadedProfile(nextProfile);
+				if (!hasExternalSettings) setLoadedSettings(nextSettings);
 			}
 		};
 		const loadAll = async () => {
@@ -301,31 +311,31 @@ export function TabQueueView({ onNavigate }: TabQueueViewProps = {}) {
 					void loadQueueState();
 				}
 			}
-			const profileChange = changes[STORAGE_KEYS.profile];
+			const profileChange = hasExternalProfile ? undefined : changes[STORAGE_KEYS.profile];
 			if (profileChange) {
 				const parsed =
 					profileChange.newValue !== undefined
 						? CandidateProfileSchema.safeParse(profileChange.newValue)
 						: null;
 				if (parsed?.success && active) {
-					setProfile(parsed.data);
+					setLoadedProfile(parsed.data);
 				} else {
 					void localStore.getProfile().then((loaded) => {
-						if (active) setProfile(loaded);
+						if (active) setLoadedProfile(loaded);
 					});
 				}
 			}
-			const settingsChange = changes[STORAGE_KEYS.settings];
+			const settingsChange = hasExternalSettings ? undefined : changes[STORAGE_KEYS.settings];
 			if (settingsChange) {
 				const parsed =
 					settingsChange.newValue !== undefined
 						? ExtensionSettingsSchema.safeParse(settingsChange.newValue)
 						: null;
 				if (parsed?.success && active) {
-					setSettings(parsed.data);
+					setLoadedSettings(parsed.data);
 				} else {
 					void localStore.getSettings().then((loaded) => {
-						if (active) setSettings(loaded);
+						if (active) setLoadedSettings(loaded);
 					});
 				}
 			}
@@ -336,7 +346,7 @@ export function TabQueueView({ onNavigate }: TabQueueViewProps = {}) {
 			isMountedRef.current = false;
 			chrome.storage.onChanged.removeListener(listener);
 		};
-	}, []);
+	}, [hasExternalProfile, hasExternalSettings]);
 
 	const runQueueAction = async (
 		action: Exclude<QueuePendingAction, null>,
