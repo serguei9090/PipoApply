@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<title>Staff Web Components Engineer - Shadow DOM Fixture</title>
+	<style>
+		body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 16px; color: #1f2937; }
+		section { border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; margin-bottom: 16px; background: #fff; }
+		h1 { font-size: 20px; margin-bottom: 8px; }
+		.disclaimer { font-size: 13px; color: #4b5563; margin-bottom: 16px; }
+		.select__control { border: 1px solid #d1d5db; border-radius: 6px; padding: 8px; margin-bottom: 12px; background: #fff; }
+		fieldset { border: 1px solid #e5e7eb; border-radius: 6px; padding: 10px 12px; margin-bottom: 12px; }
+		legend { font-size: 13px; font-weight: 600; padding: 0 4px; }
+	</style>
+</head>
+<body>
+	<h1>Staff Web Components Engineer — Shadow DOM Application</h1>
+	<!-- Light-DOM disclaimer text intentionally contains a confirmation phrase to verify
+	     confirmationWatcher does not false-positive while active shadow controls exist. -->
+	<p class="disclaimer">
+		After completing all required sections below, you will see: Thank you for applying to Acme.
+	</p>
+
+	<section id="shadow-form-section">
+		<!-- Nested ShadowRoot form shell (no light-DOM inputs anywhere on page) -->
+		<shadow-app-shell id="shadow-app"></shadow-app-shell>
+
+		<!-- Light-DOM fieldset/legend wrapping a shadow checkbox -->
+		<fieldset id="shadow-auth-fieldset">
+			<legend>Work Authorization</legend>
+			<shadow-auth-checkbox id="shadow-auth-host"></shadow-auth-checkbox>
+		</fieldset>
+
+		<!-- Light-DOM .select__control wrapper around a shadow combobox whose options render in a sibling ShadowRoot -->
+		<div id="shadow-country-wrapper" class="select__control">
+			<shadow-country-select id="shadow-country-host"></shadow-country-select>
+		</div>
+
+		<!-- Light-DOM .select__control wrapper around an editable shadow combobox input for highlight-clearing verification -->
+		<div id="shadow-state-wrapper" class="select__control">
+			<shadow-state-combo id="shadow-state-host"></shadow-state-combo>
+		</div>
+
+		<!-- Mounted host with NO initial ShadowRoot for late attachShadow E2E verification -->
+		<div id="late-shadow-step-host"></div>
+	</section>
+
+	<!-- Sibling open ShadowRoot used as the option portal for the shadow combobox -->
+	<shadow-option-portal id="shadow-portal-host"></shadow-option-portal>
+
+	<!-- Shadow host where the post-submit confirmation heading will be rendered -->
+	<shadow-confirmation-banner id="shadow-confirmation-host"></shadow-confirmation-banner>
+
+	<script>
+		(() => {
+			const state = {
+				country: "",
+				stateValue: "",
+				remoteMode: "",
+				lateStepMounted: false,
+				confirmationShown: false,
+			};
+
+			// 1. Nested open ShadowRoots: shadow-app -> spl-input (required / aria-required) + nested ARIA radiogroup
+			const appHost = document.getElementById("shadow-app");
+			const appShadow = appHost.attachShadow({ mode: "open" });
+			appShadow.innerHTML = `
+				<style>
+					.field { margin-bottom: 12px; }
+					h2 { font-size: 15px; margin: 0 0 12px; }
+				</style>
+				<div id="app-step-1">
+					<h2>Step 1: Shadow Profile</h2>
+					<div class="field">
+						<shadow-text-input id="first-name-host" required label="First Name"></shadow-text-input>
+					</div>
+					<div class="field">
+						<shadow-text-input id="email-host" aria-required="true" label="Email Address"></shadow-text-input>
+					</div>
+					<div class="field">
+						<div id="shadow-work-mode" role="radiogroup" aria-label="Remote Preference" aria-required="true">
+							<shadow-radio-opt id="radio-opt-onsite"></shadow-radio-opt>
+							<shadow-radio-opt id="radio-opt-remote"></shadow-radio-opt>
+						</div>
+					</div>
+				</div>
+			`;
+
+			const firstHost = appShadow.getElementById("first-name-host");
+			const firstShadow = firstHost.attachShadow({ mode: "open" });
+			firstShadow.innerHTML = `
+				<label for="shadow-first-name">First Name</label>
+				<input id="shadow-first-name" name="first_name" type="text" />
+			`;
+
+			const emailHost = appShadow.getElementById("email-host");
+			const emailShadow = emailHost.attachShadow({ mode: "open" });
+			emailShadow.innerHTML = `
+				<label for="shadow-email">Email Address</label>
+				<input id="shadow-email" name="email" type="email" />
+			`;
+
+			// Nested Shadow DOM [role="radio"] options inside [role="radiogroup"]
+			const radioOnsiteShadow = appShadow
+				.getElementById("radio-opt-onsite")
+				.attachShadow({ mode: "open" });
+			radioOnsiteShadow.innerHTML = `<div role="radio" tabindex="0" aria-checked="false">On-site</div>`;
+			const radioRemoteShadow = appShadow
+				.getElementById("radio-opt-remote")
+				.attachShadow({ mode: "open" });
+			radioRemoteShadow.innerHTML = `<div role="radio" tabindex="0" aria-checked="false">Remote</div>`;
+
+			const onsiteOpt = radioOnsiteShadow.querySelector('[role="radio"]');
+			const remoteOpt = radioRemoteShadow.querySelector('[role="radio"]');
+			for (const opt of [onsiteOpt, remoteOpt]) {
+				opt.addEventListener("click", () => {
+					onsiteOpt.setAttribute("aria-checked", opt === onsiteOpt ? "true" : "false");
+					remoteOpt.setAttribute("aria-checked", opt === remoteOpt ? "true" : "false");
+					state.remoteMode = opt.textContent.trim();
+				});
+			}
+
+			// 2. Shadow checkbox inside light-DOM <fieldset><legend>Work Authorization</legend>
+			const authHost = document.getElementById("shadow-auth-host");
+			const authShadow = authHost.attachShadow({ mode: "open" });
+			authShadow.innerHTML = `
+				<label><input id="shadow-auth-cb" name="authorized_in_us" type="checkbox" /> Legally authorized to work in the US</label>
+			`;
+
+			// 3. Shadow combobox with shadow-scoped label[for] and sibling ShadowRoot option portal
+			const countryHost = document.getElementById("shadow-country-host");
+			const countryShadow = countryHost.attachShadow({ mode: "open" });
+			countryShadow.innerHTML = `
+				<label id="shadow-country-label" for="shadow-country-btn">Country *</label>
+				<div id="country-inner-host"></div>
+			`;
+			const countryInnerHost = countryShadow.getElementById("country-inner-host");
+			const countryInnerShadow = countryInnerHost.attachShadow({ mode: "open" });
+			countryInnerShadow.innerHTML = `
+				<button
+					id="shadow-country-btn"
+					type="button"
+					role="combobox"
+					aria-haspopup="listbox"
+					aria-expanded="false"
+					aria-required="true"
+				>Select...</button>
+			`;
+
+			const portalHost = document.getElementById("shadow-portal-host");
+			const portalShadow = portalHost.attachShadow({ mode: "open" });
+			portalShadow.innerHTML = `<div id="portal-mount"></div>`;
+
+			const countryBtn = countryInnerShadow.getElementById("shadow-country-btn");
+			countryBtn.addEventListener("click", () => {
+				countryBtn.setAttribute("aria-expanded", "true");
+				setTimeout(() => {
+					const mount = portalShadow.getElementById("portal-mount");
+					mount.innerHTML = `<div id="shadow-country-lb" role="listbox" aria-labelledby="shadow-country-label"></div>`;
+					const lb = mount.querySelector("#shadow-country-lb");
+					for (const optLabel of ["Canada", "United States", "United Kingdom"]) {
+						const optHost = document.createElement("div");
+						const optShadow = optHost.attachShadow({ mode: "open" });
+						optShadow.innerHTML = `<div role="option">${optLabel}</div>`;
+						const optEl = optShadow.querySelector('[role="option"]');
+						optEl.addEventListener("click", () => {
+							state.country = optLabel;
+							countryBtn.textContent = optLabel;
+							countryBtn.setAttribute("aria-expanded", "false");
+							mount.innerHTML = "";
+						});
+						lb.appendChild(optHost);
+					}
+				}, 25);
+			});
+
+			// 4. Shadow combobox input inside light-DOM .select__control wrapper for highlight clearing
+			const stateHost = document.getElementById("shadow-state-host");
+			const stateShadow = stateHost.attachShadow({ mode: "open" });
+			stateShadow.innerHTML = `
+				<label for="shadow-state-input">State</label>
+				<input
+					id="shadow-state-input"
+					role="combobox"
+					type="text"
+					aria-controls="shadow-state-lb"
+					aria-expanded="false"
+					placeholder="Select state..."
+				/>
+				<div id="shadow-state-lb" role="listbox" style="display: none;">
+					<div role="option" data-value="CA">California</div>
+					<div role="option" data-value="MA">Massachusetts</div>
+					<div role="option" data-value="NY">New York</div>
+				</div>
+			`;
+			const stateInput = stateShadow.getElementById("shadow-state-input");
+			const stateLb = stateShadow.getElementById("shadow-state-lb");
+			stateInput.addEventListener("click", () => {
+				stateInput.setAttribute("aria-expanded", "true");
+				stateLb.style.display = "block";
+			});
+			stateInput.addEventListener("input", () => {
+				state.stateValue = stateInput.value;
+			});
+			for (const opt of stateLb.querySelectorAll('[role="option"]')) {
+				opt.addEventListener("click", () => {
+					const label = opt.textContent.trim();
+					stateInput.value = label;
+					state.stateValue = label;
+					stateInput.setAttribute("aria-expanded", "false");
+					stateLb.style.display = "none";
+				});
+			}
+
+			// 5. Confirmation banner host (initially empty open ShadowRoot)
+			const confirmHost = document.getElementById("shadow-confirmation-host");
+			const confirmShadow = confirmHost.attachShadow({ mode: "open" });
+
+			window.__shadowDomFixture = {
+				state,
+				mountLateStep() {
+					const lateHost = document.getElementById("late-shadow-step-host");
+					if (!lateHost.shadowRoot) {
+						const lateShadow = lateHost.attachShadow({ mode: "open" });
+						lateShadow.innerHTML = `
+							<h2>Step 2: Late Shadow Details</h2>
+							<label for="late-shadow-city">City</label>
+							<input id="late-shadow-city" name="city" type="text" />
+						`;
+						state.lateStepMounted = true;
+					}
+				},
+				showConfirmation() {
+					// Hide all active shadow form controls and render a confirmation heading inside Shadow DOM
+					document.getElementById("shadow-form-section").hidden = true;
+					confirmShadow.innerHTML = `
+						<section>
+							<h2>Thank you for applying!</h2>
+							<p>Your application has been received.</p>
+						</section>
+					`;
+					state.confirmationShown = true;
+				},
+			};
+		})();
+	</script>
+</body>
+</html>

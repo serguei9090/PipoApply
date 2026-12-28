@@ -3,7 +3,14 @@ import {
 	createCompositeComboboxDescriptor,
 } from "./compositeCombobox";
 import { normalizeLabel, readComboboxRenderedValues, readComboboxValue } from "./domDistiller";
-import { getWindow, isElementVisible, queryDeepSelectorAll } from "./domUtils";
+import {
+	MAX_SHADOW_DOM_DEPTH,
+	closestAcrossShadows,
+	collectOpenShadowRoots,
+	getWindow,
+	isElementVisible,
+	queryDeepSelectorAll,
+} from "./domUtils";
 import {
 	DEFAULT_OPTION_MATCH_THRESHOLD,
 	containsWholeWord,
@@ -46,15 +53,58 @@ const LOADING_OPTION_RE =
 const NO_RESULTS_OPTION_RE =
 	/^no\s+(?:options|results|matches)(?:\s+found)?(?:\s*(?:\.{1,3}|\u2026))?$/i;
 
-function observeComboboxDom(observer: MutationObserver, el: HTMLElement): void {
+function collectAncestorShadowRootsForElement(el: Element): ShadowRoot[] {
+	const roots: ShadowRoot[] = [];
+	const visited = new Set<ShadowRoot>();
+	let current: Node | null = el;
+	let depth = 0;
+
+	while (current && depth < MAX_SHADOW_DOM_DEPTH) {
+		const rootNode: Node | null =
+			typeof current.getRootNode === "function" ? current.getRootNode() : null;
+		if (!rootNode || rootNode.nodeType !== 11 || !("host" in rootNode)) {
+			break;
+		}
+		const shadow = rootNode as ShadowRoot;
+		if (visited.has(shadow)) break;
+		visited.add(shadow);
+		roots.push(shadow);
+		depth += 1;
+		current = shadow.host ?? null;
+	}
+
+	return roots;
+}
+
+function observeComboboxNode(
+	observer: MutationObserver,
+	node: Node,
+	observedRoots: WeakSet<Node>,
+): void {
+	if (observedRoots.has(node)) return;
+	observedRoots.add(node);
+	try {
+		observer.observe(node, COMBOBOX_OBSERVER_OPTIONS);
+	} catch {
+		// Ignore unobservable roots
+	}
+}
+
+function observeComboboxDom(
+	observer: MutationObserver,
+	el: HTMLElement,
+	observedRoots: WeakSet<Node> = new WeakSet<Node>(),
+): void {
 	const doc = el.ownerDocument;
 	const observeRoot = doc.body ?? doc.documentElement;
 	if (observeRoot) {
-		observer.observe(observeRoot, COMBOBOX_OBSERVER_OPTIONS);
+		observeComboboxNode(observer, observeRoot, observedRoots);
+		for (const shadow of collectOpenShadowRoots(observeRoot, MAX_SHADOW_DOM_DEPTH)) {
+			observeComboboxNode(observer, shadow, observedRoots);
+		}
 	}
-	const rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : null;
-	if (rootNode && rootNode.nodeType === 11 && "host" in rootNode) {
-		observer.observe(rootNode, COMBOBOX_OBSERVER_OPTIONS);
+	for (const ancestorShadow of collectAncestorShadowRootsForElement(el)) {
+		observeComboboxNode(observer, ancestorShadow, observedRoots);
 	}
 }
 
@@ -115,7 +165,7 @@ function collectOptionsFromElement(
 		seen.add(root);
 		out.push(root);
 	}
-	for (const opt of Array.from(root.querySelectorAll<HTMLElement>(OPTION_SELECTOR))) {
+	for (const opt of queryDeepSelectorAll<HTMLElement>(root, OPTION_SELECTOR)) {
 		if (!seen.has(opt) && isElementVisible(opt)) {
 			seen.add(opt);
 			out.push(opt);
@@ -157,12 +207,13 @@ function queryComboboxOptions(
 		if (labelledOpts.length > 0) return labelledOpts;
 	}
 
-	const container = el.closest(
+	const container = closestAcrossShadows<HTMLElement>(
+		el,
 		".select__container, .select-shell, .select, .ant-select, [class*='select']",
 	);
 	if (container) {
-		const opts = Array.from(container.querySelectorAll<HTMLElement>(OPTION_SELECTOR)).filter(
-			(opt) => isElementVisible(opt),
+		const opts = queryDeepSelectorAll<HTMLElement>(container, OPTION_SELECTOR).filter((opt) =>
+			isElementVisible(opt),
 		);
 		if (opts.length > 0) return opts;
 	}
@@ -257,7 +308,19 @@ function waitForOptions(
 		const onAbort = () => finish([]);
 		signal?.addEventListener("abort", onAbort, { once: true });
 
-		const observer = new ObserverCtor(() => {
+		const observedRoots = new WeakSet<Node>();
+		const observer = new ObserverCtor((mutations) => {
+			for (const record of mutations) {
+				if (record.type !== "childList") continue;
+				for (let i = 0; i < record.addedNodes.length; i += 1) {
+					const node = record.addedNodes[i];
+					if (node && node.nodeType === 1) {
+						for (const shadow of collectOpenShadowRoots(node as Element, MAX_SHADOW_DOM_DEPTH)) {
+							observeComboboxNode(observer, shadow, observedRoots);
+						}
+					}
+				}
+			}
 			if (hasLoadingState()) {
 				return;
 			}
@@ -275,7 +338,7 @@ function waitForOptions(
 			finish(opts);
 		});
 
-		observeComboboxDom(observer, el);
+		observeComboboxDom(observer, el, observedRoots);
 
 		const timer = setTimeout(() => {
 			finish(hasLoadingState() ? [] : querySelectableComboboxOptions(el, preExistingOptions));

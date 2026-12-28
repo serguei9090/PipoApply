@@ -1,4 +1,9 @@
-import { findElementByIdInRoot, getTreeRoot, isElementVisible } from "./domUtils";
+import {
+	MAX_SHADOW_DOM_DEPTH,
+	findElementByIdInRoot,
+	isElementVisible,
+	querySelectorAllInRoots,
+} from "./domUtils";
 
 export const COMPOSITE_COMBOBOX_INPUT_SELECTOR =
 	'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not([type="image"])';
@@ -100,6 +105,29 @@ function collectDedupedAttributeTokens(
 	return ids;
 }
 
+function collectAncestorShadowRootsForElement(el: Element): ShadowRoot[] {
+	const roots: ShadowRoot[] = [];
+	const visited = new Set<ShadowRoot>();
+	let current: Node | null = el;
+	let depth = 0;
+
+	while (current && depth < MAX_SHADOW_DOM_DEPTH) {
+		const rootNode: Node | null =
+			typeof current.getRootNode === "function" ? current.getRootNode() : null;
+		if (!rootNode || rootNode.nodeType !== 11 || !("host" in rootNode)) {
+			break;
+		}
+		const shadow = rootNode as ShadowRoot;
+		if (visited.has(shadow)) break;
+		visited.add(shadow);
+		roots.push(shadow);
+		depth += 1;
+		current = shadow.host ?? null;
+	}
+
+	return roots;
+}
+
 export function createCompositeComboboxDescriptor(el: Element): CompositeComboboxDescriptor {
 	const innerInput = findCompositeInnerInput(el);
 	const elements: readonly Element[] = innerInput ? [el, innerInput] : [el];
@@ -151,20 +179,12 @@ export function createCompositeComboboxDescriptor(el: Element): CompositeCombobo
 				if (effectiveDoc) {
 					const escaped = nodeId.replace(/"/g, '\\"');
 					const selector = `label[for="${escaped}"]`;
-					const treeRoot = getTreeRoot(node, effectiveDoc);
-					const roots: ParentNode[] =
-						treeRoot !== effectiveDoc ? [treeRoot, effectiveDoc] : [effectiveDoc];
-					for (const root of roots) {
-						try {
-							const labels = Array.from(root.querySelectorAll<HTMLLabelElement>(selector));
-							for (const label of labels) {
-								const labelId = label.getAttribute("id")?.trim();
-								if (labelId) {
-									ids.add(labelId);
-								}
-							}
-						} catch {
-							// Ignore selector query errors
+					const roots: ParentNode[] = [...collectAncestorShadowRootsForElement(node), effectiveDoc];
+					const labels = querySelectorAllInRoots<HTMLLabelElement>(roots, selector);
+					for (const label of labels) {
+						const labelId = label.getAttribute("id")?.trim();
+						if (labelId) {
+							ids.add(labelId);
 						}
 					}
 				}

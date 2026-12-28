@@ -1,5 +1,13 @@
 import { FORM_CONTROL_SELECTOR } from "./domDistiller";
-import { getWindow, isElementVisible } from "./domUtils";
+import {
+	MAX_SHADOW_DOM_DEPTH,
+	collectOpenShadowRoots,
+	createDeepDomScanContext,
+	getOpenShadowRoot,
+	getWindow,
+	isElementVisible,
+	querySelectorAllInRoots,
+} from "./domUtils";
 
 export interface ConfirmationSignal {
 	confirmed: boolean;
@@ -37,21 +45,34 @@ const TEXT_CONFIRMATION_PATTERNS: readonly RegExp[] = [
 	/\byour\s+application\s+was\s+submitted\b/i,
 ];
 
-export function getVisibleText(root: Element | null): string {
+export function getVisibleText(root: Element | null, maxDepth = MAX_SHADOW_DOM_DEPTH): string {
 	if (!root) return "";
 	if (IGNORED_TEXT_TAGS.has(root.tagName.toUpperCase())) return "";
 	if (!isElementVisible(root)) return "";
 
 	const parts: string[] = [];
-	const stack: Node[] = [];
+	const stack: Array<{ node: Node; depth: number }> = [];
+	const visitedShadows = new Set<ShadowRoot>();
 
-	for (let child = root.lastChild; child !== null; child = child.previousSibling) {
-		stack.push(child);
+	const pushChildren = (parent: ParentNode, depth: number) => {
+		for (let child = parent.lastChild; child !== null; child = child.previousSibling) {
+			stack.push({ node: child, depth });
+		}
+	};
+
+	pushChildren(root, 0);
+	if (maxDepth > 0) {
+		const rootShadow = getOpenShadowRoot(root);
+		if (rootShadow && !visitedShadows.has(rootShadow)) {
+			visitedShadows.add(rootShadow);
+			pushChildren(rootShadow, 1);
+		}
 	}
 
 	while (stack.length > 0) {
-		const node = stack.pop();
-		if (!node) continue;
+		const entry = stack.pop();
+		if (!entry) continue;
+		const { node, depth } = entry;
 
 		if (node.nodeType === 3 || node.nodeType === 4) {
 			const value = node.nodeValue;
@@ -67,8 +88,13 @@ export function getVisibleText(root: Element | null): string {
 			if (!isElementVisible(el, { checkAncestors: false })) {
 				continue;
 			}
-			for (let child = node.lastChild; child !== null; child = child.previousSibling) {
-				stack.push(child);
+			pushChildren(el, depth);
+			if (depth < maxDepth) {
+				const shadow = getOpenShadowRoot(el);
+				if (shadow && !visitedShadows.has(shadow)) {
+					visitedShadows.add(shadow);
+					pushChildren(shadow, depth + 1);
+				}
 			}
 		}
 	}
@@ -88,8 +114,8 @@ function isVisibleEnabledControl(el: Element): boolean {
 	return isElementVisible(el, { checkDisabledFieldset: true });
 }
 
-function hasActiveForm(doc: Document): boolean {
-	const controls = doc.querySelectorAll(FORM_CONTROL_SELECTOR);
+function hasActiveForm(roots: readonly ParentNode[]): boolean {
+	const controls = querySelectorAllInRoots(roots, FORM_CONTROL_SELECTOR);
 	for (const control of controls) {
 		if (isVisibleEnabledControl(control)) {
 			return true;
@@ -109,8 +135,10 @@ export function detectConfirmation(url: string, doc: Document): ConfirmationSign
 		}
 	}
 
+	const { roots } = createDeepDomScanContext(doc, MAX_SHADOW_DOM_DEPTH);
+
 	// 2. Check prominent visible headings first (high precision)
-	const headings = Array.from(doc.querySelectorAll("h1, h2, h3, [role='alert'], [role='status']"));
+	const headings = querySelectorAllInRoots(roots, "h1, h2, h3, [role='alert'], [role='status']");
 	for (const heading of headings) {
 		if (!isElementVisible(heading)) continue;
 		const text = getVisibleText(heading);
@@ -123,7 +151,7 @@ export function detectConfirmation(url: string, doc: Document): ConfirmationSign
 	}
 
 	// 3. Check body text only when no active application form with visible enabled controls is present
-	if (!hasActiveForm(doc)) {
+	if (!hasActiveForm(roots)) {
 		const bodyText = getVisibleText(doc.body);
 		for (const pattern of TEXT_CONFIRMATION_PATTERNS) {
 			if (pattern.test(bodyText)) {
@@ -169,6 +197,29 @@ export function watchForConfirmation(
 		}
 	};
 
+	const observeOptions: MutationObserverInit = {
+		childList: true,
+		subtree: true,
+		characterData: true,
+	};
+	const observedRoots = new WeakSet<Node>();
+
+	const observeShadowRoot = (shadow: ShadowRoot) => {
+		if (observedRoots.has(shadow)) return;
+		observedRoots.add(shadow);
+		try {
+			observer.observe(shadow, observeOptions);
+		} catch {
+			// Ignore unobservable shadow roots
+		}
+	};
+
+	const observeShadowRoots = (shadows: readonly ShadowRoot[]) => {
+		for (const shadow of shadows) {
+			observeShadowRoot(shadow);
+		}
+	};
+
 	const evaluate = () => {
 		timer = null;
 		if (fired || stopped) return;
@@ -177,6 +228,10 @@ export function watchForConfirmation(
 			return;
 		}
 		pendingWhilePaused = false;
+		const observeTarget = doc.body ?? doc.documentElement;
+		if (observeTarget) {
+			observeShadowRoots(collectOpenShadowRoots(observeTarget, MAX_SHADOW_DOM_DEPTH));
+		}
 		const signal = detectConfirmation(getUrl(), doc);
 		if (signal.confirmed) {
 			fired = true;
@@ -197,17 +252,30 @@ export function watchForConfirmation(
 		timer = setTimeout(evaluate, debounceMs);
 	};
 
-	const observer = new ObserverCtor(() => {
+	const observer = new ObserverCtor((mutations) => {
+		if (fired || stopped) return;
+		if (isPaused?.()) {
+			pendingWhilePaused = true;
+			clearPendingTimer();
+			return;
+		}
+		for (const record of mutations ?? []) {
+			if (record.type !== "childList") continue;
+			for (let i = 0; i < record.addedNodes.length; i += 1) {
+				const node = record.addedNodes[i];
+				if (node && node.nodeType === 1) {
+					observeShadowRoots(collectOpenShadowRoots(node as Element, MAX_SHADOW_DOM_DEPTH));
+				}
+			}
+		}
 		scheduleEvaluate();
 	});
 
 	const target = doc.body ?? doc.documentElement;
 	if (target) {
-		observer.observe(target, {
-			childList: true,
-			subtree: true,
-			characterData: true,
-		});
+		observedRoots.add(target);
+		observer.observe(target, observeOptions);
+		observeShadowRoots(collectOpenShadowRoots(target, MAX_SHADOW_DOM_DEPTH));
 	}
 
 	const stop = () => {

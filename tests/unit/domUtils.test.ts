@@ -7,8 +7,11 @@ import {
 	type SelectorUniquenessIndex,
 	YESNO_GROUP_SELECTOR,
 	buildDeepSelector,
+	closestAcrossShadows,
 	collectOpenShadowRoots,
 	escapeCssIdent,
+	findElementByIdInRoot,
+	findLabelForInRoot,
 	getWindow,
 	isElementVisible,
 	queryDeepSelector,
@@ -809,5 +812,131 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		} finally {
 			document.querySelectorAll = origDocQsa;
 		}
+	});
+
+	test("closestAcrossShadows walks across single-level and nested ShadowRoots and enforces maxDepth", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<fieldset id="outer-fs" class="light-wrapper">
+					<div id="host-1"></div>
+				</fieldset>
+			</body></html>
+		`);
+
+		const host1 = document.getElementById("host-1") as HTMLElement;
+		const shadow1 = host1.attachShadow({ mode: "open" });
+		shadow1.innerHTML = `<div class="shadow1-wrapper"><div id="host-2"></div></div>`;
+
+		const host2 = shadow1.querySelector("#host-2") as HTMLElement;
+		const shadow2 = host2.attachShadow({ mode: "open" });
+		shadow2.innerHTML = `<div class="shadow2-inner"><input id="leaf-input" type="text" /></div>`;
+
+		const leafInput = shadow2.querySelector("#leaf-input") as HTMLInputElement;
+		expect(closestAcrossShadows(leafInput, ".shadow2-inner")).toBe(
+			shadow2.querySelector(".shadow2-inner"),
+		);
+		expect(closestAcrossShadows(leafInput, ".shadow1-wrapper")).toBe(
+			shadow1.querySelector(".shadow1-wrapper"),
+		);
+		expect(closestAcrossShadows(leafInput, "fieldset#outer-fs")).toBe(
+			document.getElementById("outer-fs"),
+		);
+
+		// Enforces maxDepth cap
+		expect(closestAcrossShadows(leafInput, "fieldset#outer-fs", 1)).toBeNull();
+		expect(closestAcrossShadows(leafInput, ".shadow1-wrapper", 1)).toBe(
+			shadow1.querySelector(".shadow1-wrapper"),
+		);
+		expect(closestAcrossShadows(leafInput, ".shadow1-wrapper", 0)).toBeNull();
+
+		// Handles null / invalid selectors safely
+		expect(closestAcrossShadows(null, "fieldset")).toBeNull();
+		expect(closestAcrossShadows(leafInput, "   ")).toBeNull();
+		expect(closestAcrossShadows(leafInput, "[[invalid")).toBeNull();
+	});
+
+	test("findElementByIdInRoot and findLabelForInRoot walk intermediate ancestor ShadowRoots at depth >= 2", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<span id="light-ref">Light Ref</span>
+				<label for="deep-control-light">Light Label</label>
+				<div id="level-1-host"></div>
+			</body></html>
+		`);
+
+		const host1 = document.getElementById("level-1-host") as HTMLElement;
+		const shadow1 = host1.attachShadow({ mode: "open" });
+		shadow1.innerHTML = `
+			<span id="mid-ref">Level 1 Ref</span>
+			<label for="deep-control-mid">Level 1 Label</label>
+			<div id="level-2-host"></div>
+		`;
+
+		const host2 = shadow1.querySelector("#level-2-host") as HTMLElement;
+		const shadow2 = host2.attachShadow({ mode: "open" });
+		shadow2.innerHTML = `<div id="level-3-host"></div>`;
+
+		const host3 = shadow2.querySelector("#level-3-host") as HTMLElement;
+		const shadow3 = host3.attachShadow({ mode: "open" });
+		shadow3.innerHTML = `
+			<span id="local-ref">Level 3 Ref</span>
+			<input id="deep-control-mid" type="text" />
+			<input id="deep-control-light" type="text" />
+		`;
+
+		const deepInput = shadow3.querySelector("#deep-control-mid") as HTMLInputElement;
+		expect(findElementByIdInRoot(deepInput, "local-ref", document)?.textContent).toBe(
+			"Level 3 Ref",
+		);
+		expect(findElementByIdInRoot(deepInput, "mid-ref", document)?.textContent).toBe("Level 1 Ref");
+		expect(findElementByIdInRoot(deepInput, "light-ref", document)?.textContent).toBe("Light Ref");
+
+		expect(findLabelForInRoot(deepInput, "deep-control-mid", document)?.textContent).toBe(
+			"Level 1 Label",
+		);
+		expect(findLabelForInRoot(deepInput, "deep-control-light", document)?.textContent).toBe(
+			"Light Label",
+		);
+	});
+
+	test("buildDeepSelector and queryDeepSelector anchor structural shadow paths without matching sibling branches", () => {
+		const { document } = createDoc(`<html><body><div id="outer-host"></div></body></html>`);
+		const outerHost = document.getElementById("outer-host") as HTMLElement;
+		const outerShadow = outerHost.attachShadow({ mode: "open" });
+		outerShadow.innerHTML = `
+			<section>
+				<span></span>
+				<div><input type="text" /></div>
+			</section>
+			<div><input type="text" /></div>
+			<article>
+				<div class="branch-host"></div>
+			</article>
+			<div class="branch-host"></div>
+		`;
+
+		const siblingNestedInput = outerShadow.querySelector(
+			"section > div > input",
+		) as HTMLInputElement;
+		const topLevelBranchInput = outerShadow.children[1]?.querySelector("input") as HTMLInputElement;
+
+		const topLevelSelector = buildDeepSelector(topLevelBranchInput, document);
+		expect(topLevelSelector).toContain(":host > ");
+		expect(queryDeepSelector(document, topLevelSelector)).toBe(topLevelBranchInput);
+		expect(queryDeepSelector(document, topLevelSelector)).not.toBe(siblingNestedInput);
+
+		// Multi-level nested ShadowRoots with identical unlabelled branch structures
+		const nestedHostA = outerShadow.querySelector("article > .branch-host") as HTMLElement;
+		const nestedShadowA = nestedHostA.attachShadow({ mode: "open" });
+		nestedShadowA.innerHTML = `<section><input type="text" /></section><input type="text" />`;
+
+		const nestedHostB = outerShadow.children[3] as HTMLElement;
+		const nestedShadowB = nestedHostB.attachShadow({ mode: "open" });
+		nestedShadowB.innerHTML = `<section><input type="text" /></section><input type="text" />`;
+
+		const deepTargetB = nestedShadowB.children[1] as HTMLInputElement;
+		const deepSelectorB = buildDeepSelector(deepTargetB, document);
+		expect(queryDeepSelector(document, deepSelectorB)).toBe(deepTargetB);
+		expect(queryDeepSelector(document, deepSelectorB)).not.toBe(nestedShadowA.children[1]);
 	});
 });
