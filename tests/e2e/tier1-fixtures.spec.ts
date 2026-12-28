@@ -12,6 +12,7 @@ import {
 	attachNeverSubmitGuard,
 	buildMockProfile,
 	captureE2eEvidence,
+	captureFillCompleteMessages,
 	getSubmitAttempts,
 	isAllowedAuthPostUrl,
 	launchExtensionContext,
@@ -1262,7 +1263,9 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			},
 		};
 		const server = await startLocalFixtureServer();
-		const { context, extensionId, cleanup } = await launchExtensionContext();
+		const { context, extensionId, cleanup } = await launchExtensionContext({
+			extensionDir: TIER1_EXTENSION_DIR,
+		});
 		try {
 			await seedMockProfile(context, extensionId, env.email);
 
@@ -1285,7 +1288,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 					}
 				});
 
-				const guard = await attachNeverSubmitGuard(workdayPage);
+				const guard = await attachNeverSubmitGuard(workdayPage, { strictLocalhost: true });
 				await workdayPage.goto(`${server.baseUrl}/workday.html`, {
 					waitUntil: "domcontentloaded",
 				});
@@ -1299,59 +1302,92 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 					seeded.personal.lastName,
 				);
 
-				// Advance #step-1 -> #step-2; stepContinuation should automatically fill all 7 #step-2 controls
-				await workdayPage.locator("#workday-next-step").click();
-				await expect(workdayPage.locator("#step-2")).toBeVisible();
-
-				await expect(workdayPage.locator("#workExperience-1--jobTitle")).toHaveValue(
-					seeded.experience[0]?.title ?? "",
-					{ timeout: 10_000 },
-				);
-				await expect(workdayPage.locator("#workExperience-1--companyName")).toHaveValue(
-					seeded.experience[0]?.company ?? "",
-					{ timeout: 10_000 },
-				);
-				await expect(workdayPage.locator("#availableStartDate")).toHaveValue("2026-06-01", {
-					timeout: 10_000,
+				// Capture live Step 2 FILL_COMPLETE emitted by stepContinuation before clicking Next
+				const step2Capture = await captureFillCompleteMessages(extPage, {
+					tabId: step1Result.tabId,
 				});
-				await expect(workdayPage.locator("#education-1--school")).toHaveValue(
-					seeded.education[0]?.school ?? "",
-					{ timeout: 10_000 },
-				);
-				await expect(workdayPage.locator("#education-1--degree")).toHaveText(
-					seeded.education[0]?.degree ?? "",
-					{ timeout: 10_000 },
-				);
-				await expect(workdayPage.locator("#linkedinQuestion")).toHaveValue(
-					seeded.personal.linkedinUrl,
-					{ timeout: 10_000 },
-				);
-				await expect
-					.poll(
-						async () =>
-							workdayPage
-								.locator("#file-upload-input-ref")
-								.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+				try {
+					// Advance #step-1 -> #step-2; stepContinuation should automatically fill all 7 #step-2 controls
+					await workdayPage.locator("#workday-next-step").click();
+					await expect(workdayPage.locator("#step-2")).toBeVisible();
+
+					const step2Fill = await step2Capture.waitForNext({ timeoutMs: 15_000 });
+
+					await expect(workdayPage.locator("#workExperience-1--jobTitle")).toHaveValue(
+						seeded.experience[0]?.title ?? "",
 						{ timeout: 10_000 },
-					)
-					.toBe("pipo_e2e_resume.pdf");
+					);
+					await expect(workdayPage.locator("#workExperience-1--companyName")).toHaveValue(
+						seeded.experience[0]?.company ?? "",
+						{ timeout: 10_000 },
+					);
+					await expect(workdayPage.locator("#availableStartDate")).toHaveValue("2026-06-01", {
+						timeout: 10_000,
+					});
+					await expect(workdayPage.locator("#education-1--school")).toHaveValue(
+						seeded.education[0]?.school ?? "",
+						{ timeout: 10_000 },
+					);
+					await expect(workdayPage.locator("#education-1--degree")).toHaveText(
+						seeded.education[0]?.degree ?? "",
+						{ timeout: 10_000 },
+					);
+					await expect(workdayPage.locator("#linkedinQuestion")).toHaveValue(
+						seeded.personal.linkedinUrl,
+						{ timeout: 10_000 },
+					);
+					await expect
+						.poll(
+							async () =>
+								workdayPage
+									.locator("#file-upload-input-ref")
+									.evaluate((el) => (el as HTMLInputElement).files?.[0]?.name ?? null),
+							{ timeout: 10_000 },
+						)
+						.toBe("pipo_e2e_resume.pdf");
 
-				// Wait for Step 2 fill + post-fill highlight pass to finish before navigating Back
-				await expect(workdayPage.locator("#linkedinQuestion")).toHaveAttribute(
-					"data-pipoapply-highlight",
-					"filled",
-					{ timeout: 10_000 },
-				);
+					// Wait for Step 2 fill + post-fill highlight pass to finish before navigating Back
+					await expect(workdayPage.locator("#linkedinQuestion")).toHaveAttribute(
+						"data-pipoapply-highlight",
+						"filled",
+						{ timeout: 10_000 },
+					);
 
-				await captureE2eEvidence(workdayPage, "tier1-workday-step2", {
-					suite: "tier1-workday-step2",
-					fieldsDetected: 7,
-					filledCount: 7,
-					missingRequired: 0,
-					fillRate: 100,
-					gateStatus: "ready",
-					blockedSubmits: guard.blockedRequests.length,
-				});
+					const step2PostFields =
+						typeof step2Fill.summary?.fieldCount === "number" && step2Fill.summary.fieldCount > 0
+							? Math.max(step2Fill.summary.fieldCount, step2Fill.filledCount)
+							: step2Fill.totalCount;
+					const step2MissingRequired = Array.isArray(step2Fill.missingFields)
+						? step2Fill.missingFields.length
+						: 0;
+					const step2FillRate =
+						step2PostFields > 0 ? Math.round((step2Fill.filledCount / step2PostFields) * 100) : 0;
+					const step2GateStatus = step2Fill.hasCaptcha
+						? "captcha_blocked"
+						: step2Fill.hasLoginWall
+							? "login_wall"
+							: step2Fill.blockedByGate
+								? "blocked"
+								: "ready";
+
+					expect(step2PostFields).toBe(7);
+					expect(step2Fill.filledCount).toBe(7);
+					expect(step2Fill.totalCount).toBe(7);
+					expect(step2MissingRequired).toBe(0);
+					expect(step2FillRate).toBe(100);
+
+					await captureE2eEvidence(workdayPage, "tier1-workday-step2", {
+						suite: "tier1-workday-step2",
+						fieldsDetected: step2PostFields,
+						filledCount: step2Fill.filledCount,
+						missingRequired: step2MissingRequired,
+						fillRate: step2FillRate,
+						gateStatus: step2GateStatus,
+						blockedSubmits: guard.blockedRequests.length,
+					});
+				} finally {
+					await step2Capture.stop();
+				}
 
 				// Back-then-Forward revisit: navigate Back to #step-1, wait for Step 1 revisit fill to settle,
 				// clear an unsubmitted #step-2 field programmatically, then navigate Forward to #step-2 and
@@ -1380,6 +1416,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				);
 
 				expect(await getSubmitAttempts(workdayPage)).toHaveLength(0);
+				expect(guard.submitAttempts).toHaveLength(0);
 				expect(guard.blockedRequests).toHaveLength(0);
 				expect(externalRequests).toHaveLength(0);
 			} finally {
@@ -1397,13 +1434,17 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 					}
 				});
 
-				const guard = await attachNeverSubmitGuard(condPage);
+				const guard = await attachNeverSubmitGuard(condPage, { strictLocalhost: true });
 				await condPage.goto(`${server.baseUrl}/conditional-rescan.html`, {
 					waitUntil: "domcontentloaded",
 				});
 
 				const condResult = await scanAndFillTab(context, extensionId, condPage, { extPage });
 				expect(condResult.missingRequired).toBe(0);
+				expect(condResult.fieldsDetected).toBe(7);
+				expect(condResult.filledCount).toBe(7);
+				expect(condResult.fill.totalCount).toBe(7);
+				expect(condResult.fillRate).toBe(100);
 
 				await expect(condPage.locator("#country")).toHaveValue("US");
 				await expect(condPage.locator("#state")).toHaveValue("MA");
@@ -1428,6 +1469,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 				});
 
 				expect(await getSubmitAttempts(condPage)).toHaveLength(0);
+				expect(guard.submitAttempts).toHaveLength(0);
 				expect(guard.blockedRequests).toHaveLength(0);
 				expect(externalRequests).toHaveLength(0);
 			} finally {

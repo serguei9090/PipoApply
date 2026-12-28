@@ -4,6 +4,7 @@ import {
 	CircleCheck,
 	ExternalLink,
 	EyeOff,
+	FileText,
 	RotateCcw,
 	Send,
 } from "lucide-react";
@@ -23,6 +24,7 @@ export interface JobInspectorPaneProps {
 	onSave: (job: DiscoveredJob) => void;
 	onDismiss: (job: DiscoveredJob) => void;
 	onRestore: (job: DiscoveredJob) => void;
+	onOpenResumeVault?: () => void;
 	onCloseMobile?: () => void;
 }
 
@@ -44,6 +46,7 @@ export function JobInspectorPane({
 	onSave,
 	onDismiss,
 	onRestore,
+	onOpenResumeVault,
 	onCloseMobile,
 }: JobInspectorPaneProps) {
 	const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -189,15 +192,28 @@ export function JobInspectorPane({
 				className="min-h-0 flex-auto space-y-5 overflow-y-auto p-3.5 sm:p-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus-ring)]"
 			>
 				<section aria-label="Match Breakdown" className="space-y-2.5">
-					<div className="flex flex-wrap items-baseline justify-between gap-2">
+					<div className="flex flex-wrap items-center justify-between gap-2">
 						<h3 className="text-sm font-semibold text-ink">Match Breakdown</h3>
-						<span className="text-xs text-ink-muted">
-							{totalSkills > 0
-								? `${matchedCount} of ${totalSkills} required skills matched${activeResumeName ? ` against ${activeResumeName}` : ""}`
-								: activeResumeName
-									? `No extractable keywords scored against ${activeResumeName}`
-									: "Add an active resume to score skills"}
-						</span>
+						<div className="flex flex-wrap items-center gap-2">
+							<span className="text-xs text-ink-muted">
+								{totalSkills > 0
+									? `${matchedCount} of ${totalSkills} required skills matched${activeResumeName ? ` against ${activeResumeName}` : ""}`
+									: activeResumeName
+										? `No extractable keywords scored against ${activeResumeName}`
+										: "Add an active resume to score skills"}
+							</span>
+							{!activeResumeName && onOpenResumeVault ? (
+								<Button
+									type="button"
+									variant="secondary"
+									size="xs"
+									leftIcon={<FileText className="h-3 w-3" aria-hidden="true" />}
+									onClick={onOpenResumeVault}
+								>
+									Open Resume Vault
+								</Button>
+							) : null}
+						</div>
 					</div>
 
 					<div className="space-y-2.5 rounded-[var(--radius-md)] border border-border bg-subtle/60 p-3.5">

@@ -29,6 +29,7 @@ export interface SettingsViewProps {
 	onDataReloaded: () => Promise<void>;
 	quarantines?: QuarantineSnapshot[];
 	onQuarantinesChanged?: () => Promise<void>;
+	onNavigate?: (section: "discovery") => void;
 }
 
 const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
@@ -83,6 +84,7 @@ export function SettingsView({
 	onDataReloaded,
 	quarantines: controlledQuarantines,
 	onQuarantinesChanged,
+	onNavigate,
 }: SettingsViewProps) {
 	const [confirmClear, setConfirmClear] = useState(false);
 	const [isClearing, setIsClearing] = useState(false);
@@ -380,7 +382,10 @@ export function SettingsView({
 				</div>
 			</Card>
 
-			<AggregatorKeysPanel reloadTrigger={aggregatorReloadKey} />
+			<AggregatorKeysPanel
+				reloadTrigger={aggregatorReloadKey}
+				onOpenJobDiscovery={onNavigate ? () => onNavigate("discovery") : undefined}
+			/>
 
 			<Card
 				header={<h2 className="text-sm font-semibold text-[var(--color-danger)]">Danger Zone</h2>}

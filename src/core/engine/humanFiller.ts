@@ -1847,6 +1847,13 @@ export async function fillForm(
 	const checkboxGroupsByKey = new Map<Element | string, Map<Element, CheckboxGroupMember>>();
 	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
 	const settledElements = new Set<Element>();
+	const seenElements = new Set<Element>();
+	for (const field of summary.fields) {
+		const el = field.selector ? queryDeepSelector(doc, field.selector) : null;
+		if (el) {
+			seenElements.add(el);
+		}
+	}
 	const attemptedUnfilled = new Map<
 		Element,
 		{ signature: string; status: "needs_manual" | "unmatched"; retried: boolean }
@@ -2018,6 +2025,7 @@ export async function fillForm(
 		cancelled: boolean,
 		overrides?: {
 			filledCount: number;
+			totalCount?: number;
 			missingFields: DetectedField[];
 			hasCaptcha: boolean;
 			filledSelectors: string[];
@@ -2027,6 +2035,12 @@ export async function fillForm(
 		},
 	): FillFormResult => {
 		const finalFilledCount = overrides ? overrides.filledCount : filledCount;
+		const finalTotalCount =
+			overrides?.totalCount !== undefined
+				? Math.max(overrides.totalCount, finalFilledCount)
+				: overrides?.postScan
+					? Math.max(overrides.postScan.fields.length, finalFilledCount)
+					: Math.max(total, finalFilledCount);
 		const finalMissingFields = overrides ? overrides.missingFields : missingFields;
 		const finalHasCaptcha = overrides ? overrides.hasCaptcha : summary.hasCaptcha;
 		const finalFilledSelectors = overrides ? overrides.filledSelectors : filledSelectors;
@@ -2101,7 +2115,7 @@ export async function fillForm(
 		);
 		return {
 			filledCount: finalFilledCount,
-			totalCount: total,
+			totalCount: finalTotalCount,
 			missingFields: finalMissingFields,
 			truncatedFields,
 			completionStatus,
@@ -2763,7 +2777,17 @@ export async function fillForm(
 			break;
 		}
 
+		let newlyDiscoveredCount = 0;
 		const nextPassFields = newlyRevealed.map((candidate) => {
+			const candidateEl = candidate.selector ? queryDeepSelector(doc, candidate.selector) : null;
+			if (candidateEl) {
+				if (!seenElements.has(candidateEl)) {
+					seenElements.add(candidateEl);
+					newlyDiscoveredCount += 1;
+				}
+			} else {
+				newlyDiscoveredCount += 1;
+			}
 			const effectiveField = fieldById.has(candidate.fieldId)
 				? { ...candidate, fieldId: `${candidate.fieldId}-p${pass + 1}` }
 				: candidate;
@@ -2771,7 +2795,7 @@ export async function fillForm(
 			return effectiveField;
 		});
 
-		total += nextPassFields.length;
+		total += newlyDiscoveredCount;
 		currentFields = nextPassFields;
 	}
 
@@ -2934,20 +2958,34 @@ export async function fillForm(
 			skippedByCategoryPostFieldIds.add(postField.fieldId);
 		}
 	}
+	const reconciledSkippedCheckboxPostFieldIds = new Set<string>();
 	for (const fieldId of reconciledSkippedCheckboxFieldIds) {
 		const origField = fieldById.get(fieldId);
 		if (!origField) continue;
 		const postField = findMatchingPostField(origField, postScan.fields);
 		if (postField) {
-			skippedByCategoryPostFieldIds.add(postField.fieldId);
+			reconciledSkippedCheckboxPostFieldIds.add(postField.fieldId);
 		}
 	}
 
+	const annotatedPostScan: FrameScanSummary =
+		skippedByCategoryPostFieldIds.size > 0
+			? {
+					...postScan,
+					fields: postScan.fields.map((field) =>
+						skippedByCategoryPostFieldIds.has(field.fieldId)
+							? { ...field, skippedByCategory: true }
+							: field,
+					),
+				}
+			: postScan;
+
 	const auditedFilledCount = outcomes.filter((o) => o.status === "filled").length;
-	const auditedMissingFields = postScan.fields.filter(
+	const auditedMissingFields = annotatedPostScan.fields.filter(
 		(f) =>
 			f.required &&
-			!skippedByCategoryPostFieldIds.has(f.fieldId) &&
+			!f.skippedByCategory &&
+			!reconciledSkippedCheckboxPostFieldIds.has(f.fieldId) &&
 			(!f.filled || downgradedRequiredFieldIds.has(f.fieldId)),
 	);
 	const auditedFilledSelectors = outcomes
@@ -2961,11 +2999,12 @@ export async function fillForm(
 
 	return finalizeResult(false, {
 		filledCount: auditedFilledCount,
+		totalCount: Math.max(postScan.fields.length, auditedFilledCount),
 		missingFields: auditedMissingFields,
-		hasCaptcha: postScan.hasCaptcha,
+		hasCaptcha: annotatedPostScan.hasCaptcha,
 		filledSelectors: auditedFilledSelectors,
 		reviewSelectors: auditedReviewSelectors,
 		manualFailureSelectors: auditedManualFailureSelectors,
-		postScan,
+		postScan: annotatedPostScan,
 	});
 }

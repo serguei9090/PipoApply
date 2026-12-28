@@ -12,6 +12,10 @@ import {
 	DEFAULT_AGGREGATOR_CONFIG,
 	DiscoveredJobSchema,
 	MAX_JOB_DESCRIPTION_LENGTH,
+	QueueStateSchema,
+	SCHEMA_VERSION,
+	VALID_ADZUNA_COUNTRY_CODES,
+	WatchlistCompanySchema,
 } from "../../src/core/schema";
 import {
 	STORAGE_KEYS,
@@ -19,6 +23,7 @@ import {
 	createMemoryStorageBackend,
 	exportBackupPayload,
 	localStore,
+	parseBackupJson,
 } from "../../src/core/storage";
 import { handleAggregatorRescore } from "../../src/entrypoints/background";
 import { JobDiscoveryView } from "../../src/features/aggregator/components/JobDiscoveryView";
@@ -1436,6 +1441,325 @@ describe("Aggregator refresh alarm synchronization and JobDiscoveryView live upd
 			root = null;
 			expect(harness.onStorageChangedListeners.size).toBe(0);
 		} finally {
+			if (root) {
+				await act(async () => {
+					root?.unmount();
+				});
+			}
+			container.remove();
+			happyWindow.close();
+			Object.assign(globalThis, originalGlobals, { chrome: originalChrome });
+		}
+	});
+});
+
+describe("Watchlist slug and Adzuna country allowlist validation", () => {
+	const invalidPathValues = [
+		".",
+		"..",
+		"../jobs",
+		"foo/bar",
+		"foo\\bar",
+		"foo.bar",
+		"-acme",
+		"_acme",
+	];
+
+	test("WatchlistCompanySchema and AggregatorConfigSchema reject dot segments and slash-bearing values while allowing valid inputs", () => {
+		for (const badSlug of invalidPathValues) {
+			const companyRes = WatchlistCompanySchema.safeParse({
+				id: "gh-1",
+				platform: "greenhouse",
+				slug: badSlug,
+				label: "Test",
+				enabled: true,
+			});
+			expect(companyRes.success).toBe(false);
+
+			const configRes = AggregatorConfigSchema.safeParse({
+				watchlist: [
+					{ id: "gh-1", platform: "greenhouse", slug: badSlug, label: "Test", enabled: true },
+				],
+			});
+			expect(configRes.success).toBe(false);
+		}
+
+		// Oversized slug (> 120 chars) is rejected
+		expect(
+			WatchlistCompanySchema.safeParse({
+				id: "gh-long",
+				platform: "greenhouse",
+				slug: "a".repeat(121),
+				label: "Long",
+				enabled: true,
+			}).success,
+		).toBe(false);
+
+		// Valid alphanumeric, hyphenated, and underscored slugs pass
+		for (const goodSlug of ["stripe", "acme-corp", "my_company_123", "A", "  linear  "]) {
+			const parsed = WatchlistCompanySchema.safeParse({
+				id: "gh-ok",
+				platform: "greenhouse",
+				slug: goodSlug,
+				label: "Valid",
+				enabled: true,
+			});
+			expect(parsed.success).toBe(true);
+		}
+
+		// Invalid Adzuna country codes are rejected
+		for (const badCountry of [".", "..", "us/..", "us\\..", "zz", ""]) {
+			const configRes = AggregatorConfigSchema.safeParse({
+				apiKeys: { adzunaCountry: badCountry },
+			});
+			expect(configRes.success).toBe(false);
+		}
+
+		// All 19 supported Adzuna country codes pass, including uppercase/whitespace normalization
+		for (const code of VALID_ADZUNA_COUNTRY_CODES) {
+			const parsed = AggregatorConfigSchema.safeParse({
+				apiKeys: { adzunaCountry: ` ${code.toUpperCase()} ` },
+			});
+			expect(parsed.success).toBe(true);
+			if (parsed.success) {
+				expect(parsed.data.apiKeys.adzunaCountry).toBe(code);
+			}
+		}
+	});
+
+	test("parseBackupJson rejects backups containing invalid watchlist slugs or Adzuna country codes", () => {
+		const baseBackup = {
+			schemaVersion: SCHEMA_VERSION,
+			exportedAt: "2026-12-27T00:00:00Z",
+			profile: {},
+			dictionary: {},
+			history: {},
+			settings: {},
+		};
+
+		for (const badSlug of [".", "..", "acme/jobs"]) {
+			const res = parseBackupJson(
+				JSON.stringify({
+					...baseBackup,
+					aggregatorConfig: {
+						watchlist: [
+							{ id: "gh-1", platform: "greenhouse", slug: badSlug, label: "Bad", enabled: true },
+						],
+					},
+				}),
+			);
+			expect(res.ok).toBe(false);
+		}
+
+		const badCountryRes = parseBackupJson(
+			JSON.stringify({
+				...baseBackup,
+				aggregatorConfig: {
+					apiKeys: { adzunaCountry: ".." },
+				},
+			}),
+		);
+		expect(badCountryRes.ok).toBe(false);
+
+		const validRes = parseBackupJson(
+			JSON.stringify({
+				...baseBackup,
+				aggregatorConfig: {
+					watchlist: [
+						{
+							id: "gh-1",
+							platform: "greenhouse",
+							slug: "acme-corp_1",
+							label: "Acme",
+							enabled: true,
+						},
+					],
+					apiKeys: { adzunaCountry: "GB" },
+				},
+			}),
+		);
+		expect(validRes.ok).toBe(true);
+		if (validRes.ok) {
+			expect(validRes.data.aggregatorConfig?.apiKeys.adzunaCountry).toBe("gb");
+		}
+	});
+
+	test("board fetchers reject dot segments and slash-bearing parameters before calling fetchFn", async () => {
+		let fetchCalls = 0;
+		const mockFetch = async () => {
+			fetchCalls += 1;
+			return mockJsonResponse({});
+		};
+
+		for (const badSlug of invalidPathValues) {
+			await expect(fetchGreenhouseBoard(badSlug, "Test", mockFetch)).rejects.toThrow(
+				/Invalid Greenhouse board slug/,
+			);
+			await expect(fetchLeverBoard(badSlug, "Test", mockFetch)).rejects.toThrow(
+				/Invalid Lever board slug/,
+			);
+			await expect(fetchAshbyBoard(badSlug, "Test", mockFetch)).rejects.toThrow(
+				/Invalid Ashby board slug/,
+			);
+		}
+
+		for (const badCountry of [".", "..", "us/..", "zz", ""]) {
+			await expect(
+				fetchAdzunaJobs(
+					{
+						appId: "inert-id",
+						appKey: "inert-key",
+						country: badCountry,
+						query: "engineer",
+					},
+					mockFetch,
+				),
+			).rejects.toThrow(/Invalid Adzuna country code/);
+		}
+
+		expect(fetchCalls).toBe(0);
+
+		// Valid uppercase country code is normalized and accepted
+		let requestedUrl = "";
+		await fetchAdzunaJobs(
+			{
+				appId: "inert-id",
+				appKey: "inert-key",
+				country: " GB ",
+				query: "engineer",
+			},
+			async (url) => {
+				requestedUrl = String(url);
+				return mockJsonResponse({ results: [] });
+			},
+		);
+		expect(requestedUrl).toContain("https://api.adzuna.com/v1/api/jobs/gb/search/1?");
+	});
+
+	test("JobDiscoveryView rejects invalid watchlist slugs in the UI without saving", async () => {
+		const originalGlobals = {
+			window: globalThis.window,
+			document: globalThis.document,
+			navigator: globalThis.navigator,
+			HTMLElement: globalThis.HTMLElement,
+			HTMLInputElement: globalThis.HTMLInputElement,
+			HTMLSelectElement: globalThis.HTMLSelectElement,
+			Node: globalThis.Node,
+			Event: globalThis.Event,
+			CustomEvent: globalThis.CustomEvent,
+			MouseEvent: globalThis.MouseEvent,
+			KeyboardEvent: globalThis.KeyboardEvent,
+			MutationObserver: globalThis.MutationObserver,
+			IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+		};
+		const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+		const happyWindow = new Window({ url: "http://localhost/dashboard.html" });
+		Object.assign(globalThis, {
+			window: happyWindow,
+			document: happyWindow.document,
+			navigator: happyWindow.navigator,
+			HTMLElement: happyWindow.HTMLElement,
+			HTMLInputElement: happyWindow.HTMLInputElement,
+			HTMLSelectElement: happyWindow.HTMLSelectElement,
+			Node: happyWindow.Node,
+			Event: happyWindow.Event,
+			CustomEvent: happyWindow.CustomEvent,
+			MouseEvent: happyWindow.MouseEvent,
+			KeyboardEvent: happyWindow.KeyboardEvent,
+			MutationObserver: happyWindow.MutationObserver,
+			IS_REACT_ACT_ENVIRONMENT: true,
+			chrome: {
+				runtime: { sendMessage: async () => ({ ok: true }) },
+				storage: {
+					onChanged: {
+						addListener: () => {},
+						removeListener: () => {},
+					},
+				},
+			},
+		});
+
+		const { createRoot } = await import("react-dom/client");
+		const container = document.createElement("div");
+		document.body.appendChild(container);
+		let root: Root | null = null;
+
+		const savedConfigs: Array<ReturnType<typeof AggregatorConfigSchema.parse>> = [];
+		const originalGetConfig = localStore.getAggregatorConfig;
+		const originalSetConfig = localStore.setAggregatorConfig;
+		const originalGetCache = localStore.getAggregatorCache;
+		const originalGetHistory = localStore.getHistory;
+		const originalGetQueue = localStore.getQueueState;
+		const originalGetProfile = localStore.getProfile;
+
+		try {
+			localStore.getAggregatorConfig = async () => structuredClone(DEFAULT_AGGREGATOR_CONFIG);
+			localStore.setAggregatorConfig = async (next) => {
+				savedConfigs.push(structuredClone(next));
+			};
+			localStore.getAggregatorCache = async () => structuredClone(DEFAULT_AGGREGATOR_CACHE);
+			localStore.getHistory = async () => ({ schemaVersion: SCHEMA_VERSION, entries: [] });
+			localStore.getQueueState = async () => QueueStateSchema.parse({});
+			localStore.getProfile = async () => CandidateProfileSchema.parse({});
+
+			const flushAsync = async () => {
+				for (let i = 0; i < 6; i += 1) {
+					await new Promise((resolve) => setTimeout(resolve, 0));
+				}
+			};
+
+			root = createRoot(container);
+			await act(async () => {
+				root?.render(createElement(JobDiscoveryView));
+				await flushAsync();
+			});
+
+			const sourcesBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+				btn.textContent?.includes("Sources"),
+			);
+			expect(sourcesBtn).toBeDefined();
+			await act(async () => {
+				sourcesBtn?.click();
+				await flushAsync();
+			});
+
+			const slugInput = container.querySelector<HTMLInputElement>(
+				'input[placeholder="e.g. stripe, linear"]',
+			);
+			const addBtn = Array.from(container.querySelectorAll("button")).find((btn) =>
+				btn.textContent?.includes("Add Company"),
+			);
+			expect(slugInput).not.toBeNull();
+			expect(addBtn).toBeDefined();
+
+			const nativeSetter = Object.getOwnPropertyDescriptor(
+				happyWindow.HTMLInputElement.prototype,
+				"value",
+			)?.set;
+			await act(async () => {
+				if (slugInput && nativeSetter) {
+					nativeSetter.call(slugInput, "..");
+					slugInput.dispatchEvent(new Event("input", { bubbles: true }));
+				}
+				await flushAsync();
+			});
+
+			await act(async () => {
+				addBtn?.click();
+				await flushAsync();
+			});
+
+			expect(savedConfigs).toHaveLength(0);
+			const alertEl = container.querySelector('[role="alert"]');
+			expect(alertEl?.textContent).toContain("Board slug must start with a letter or number");
+			expect(slugInput?.getAttribute("aria-invalid")).toBe("true");
+		} finally {
+			localStore.getAggregatorConfig = originalGetConfig;
+			localStore.setAggregatorConfig = originalSetConfig;
+			localStore.getAggregatorCache = originalGetCache;
+			localStore.getHistory = originalGetHistory;
+			localStore.getQueueState = originalGetQueue;
+			localStore.getProfile = originalGetProfile;
 			if (root) {
 				await act(async () => {
 					root?.unmount();

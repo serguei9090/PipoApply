@@ -2175,8 +2175,32 @@ async function notifyFillCommandError(
 	}
 }
 
+function isUnauthorizedRuntimeSender(sender?: chrome.runtime.MessageSender): boolean {
+	const runtimeId =
+		typeof chrome !== "undefined" && typeof chrome.runtime?.id === "string"
+			? chrome.runtime.id
+			: "";
+	return Boolean(runtimeId) && sender?.id !== runtimeId;
+}
+
+export function isContentScriptSender(sender?: chrome.runtime.MessageSender): boolean {
+	const extensionOrigin =
+		typeof chrome !== "undefined" && typeof chrome.runtime?.getURL === "function"
+			? chrome.runtime.getURL("")
+			: "";
+	const isExtensionPage =
+		Boolean(extensionOrigin) &&
+		typeof sender?.url === "string" &&
+		sender.url.startsWith(extensionOrigin);
+	return Boolean(sender?.tab) && !isExtensionPage;
+}
+
 export function handleSidePanelPortConnect(port: chrome.runtime.Port): void {
 	if (port.name !== SIDEPANEL_PORT_NAME) return;
+	if (isUnauthorizedRuntimeSender(port.sender) || isContentScriptSender(port.sender)) {
+		port.disconnect?.();
+		return;
+	}
 	openSidePanelPorts.set(port, null);
 	port.onMessage?.addListener((msg: unknown) => {
 		if (
@@ -2429,13 +2453,49 @@ export const CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES: ReadonlySet<PipoMessage["type
 	"FILL_COMPLETE",
 	"OPEN_DASHBOARD",
 	"GET_RESUME_FILE",
-	"SAVE_DICTIONARY_ENTRY",
 	"SAVE_DICTIONARY_BATCH",
 	"UNDO_DICTIONARY_BATCH",
 	"LOG_APPLICATION",
 	"UPDATE_APPLICATION_STATUS",
 	"ASK_AI_DRAFT",
 	"GET_TAB_CATEGORY_OVERRIDES",
+]);
+
+export const EXTENSION_ONLY_MESSAGE_TYPES: ReadonlySet<PipoMessage["type"]> = new Set([
+	// Frame control
+	"SCAN_FRAME",
+	"FILL_FRAME",
+	"CANCEL_FILL",
+	"UNDO_LAST_FILL",
+	"FOCUS_FIELD",
+	"FILL_SINGLE_FIELD",
+	"ATTACH_GENERATED_FILE",
+	"READ_FIELD_VALUE",
+	"CONFIRM_FIELD_REVIEW",
+	"SET_TAB_CATEGORY_OVERRIDES",
+	// AI and parsing
+	"TEST_AI_CONNECTION",
+	"PARSE_RESUME_AI",
+	"ASK_AI_COVER_LETTER",
+	// Queue orchestration
+	"QUEUE_ADD_URLS",
+	"QUEUE_START",
+	"QUEUE_PAUSE",
+	"QUEUE_RESUME",
+	"QUEUE_CLEAR",
+	"QUEUE_REMOVE_ITEM",
+	"QUEUE_RETRY_ITEM",
+	"QUEUE_SKIP_ITEM",
+	"QUEUE_MARK_SUBMITTED",
+	"QUEUE_OPEN_ITEM_TAB",
+	"QUEUE_GET_STATE",
+	// Dynamic scripting
+	"REGISTER_CUSTOM_ORIGIN_SCRIPT",
+	"UNREGISTER_CUSTOM_ORIGIN_SCRIPT",
+	// Aggregator and dictionary
+	"AGGREGATOR_REFRESH",
+	"AGGREGATOR_RESCORE",
+	"SAVE_DICTIONARY_ENTRY",
 ]);
 
 export function handleBackgroundMessage(
@@ -2449,11 +2509,7 @@ export function handleBackgroundMessage(
 	}
 
 	const message = parsed.data;
-	const runtimeId =
-		typeof chrome !== "undefined" && typeof chrome.runtime?.id === "string"
-			? chrome.runtime.id
-			: "";
-	if (runtimeId && sender?.id !== runtimeId) {
+	if (isUnauthorizedRuntimeSender(sender)) {
 		sendResponse({
 			ok: false,
 			error: "Unauthorized message sender.",
@@ -2461,17 +2517,13 @@ export function handleBackgroundMessage(
 		return false;
 	}
 
-	const extensionOrigin =
-		typeof chrome !== "undefined" && typeof chrome.runtime?.getURL === "function"
-			? chrome.runtime.getURL("")
-			: "";
-	const isExtensionPage =
-		Boolean(extensionOrigin) &&
-		typeof sender?.url === "string" &&
-		sender.url.startsWith(extensionOrigin);
-	const isFromContentScript = Boolean(sender?.tab) && !isExtensionPage;
+	const isFromContentScript = isContentScriptSender(sender);
 
-	if (isFromContentScript && !CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES.has(message.type)) {
+	if (
+		isFromContentScript &&
+		(EXTENSION_ONLY_MESSAGE_TYPES.has(message.type) ||
+			!CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES.has(message.type))
+	) {
 		sendResponse({
 			ok: false,
 			error: `${message.type} from content script is not allowed.`,

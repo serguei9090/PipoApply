@@ -37,11 +37,13 @@ import {
 } from "../../src/core/engine/adapters/adapterUtils";
 import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
 import { normalizeLabel as normalizeLabelFromLeaf } from "../../src/core/engine/normalizeLabel";
+import type { FillCompleteMessage } from "../../src/core/messaging/protocol";
 import {
 	type CandidateProfile,
 	CandidateProfileSchema,
 	type DictionaryEntry,
 } from "../../src/core/schema";
+import { buildFillCompleteToast } from "../../src/entrypoints/sidepanel/SidePanelApp";
 
 const FIXTURES_DIR = fileURLToPath(new URL("../fixtures", import.meta.url));
 
@@ -476,11 +478,182 @@ describe("humanFiller", () => {
 
 		// Pass 1 fills #step_select_1 -> reveals #2; Pass 2 fills #2 -> reveals #3; Pass 3 fills #3 -> reveals #4 (stopped at 3 passes)
 		expect(result.filledCount).toBe(3);
-		expect(result.totalCount).toBe(3);
+		expect(result.outcomes.length).toBe(3);
+		expect(result.totalCount).toBe(4);
+		expect(result.postScan?.fields.length).toBe(4);
 		expect((doc.getElementById("step_select_1") as HTMLSelectElement).value).toBe("yes");
 		expect((doc.getElementById("step_select_2") as HTMLSelectElement).value).toBe("yes");
 		expect((doc.getElementById("step_select_3") as HTMLSelectElement).value).toBe("yes");
 		expect((doc.getElementById("step_select_4") as HTMLSelectElement).value).toBe("");
+	});
+
+	test("deduplicates retried unfilled controls during conditional rescans, reconciles totalCount to postScan.fields.length, and renders accurate SidePanelApp toast", async () => {
+		const win = new Window({ url: "https://example.com/apply/conditional" });
+		win.document.write(`
+			<html><body>
+				<form id="cond-form">
+					<label for="state">State *</label>
+					<select id="state" name="state" required>
+						<option value="">Select state...</option>
+					</select>
+
+					<label for="country">Country *</label>
+					<select id="country" name="country" required>
+						<option value="">Select country...</option>
+						<option value="US">United States</option>
+						<option value="CA">Canada</option>
+					</select>
+
+					<label for="work_auth">Are you authorized to work in the United States? *</label>
+					<select id="work_auth" name="work_auth" required>
+						<option value="">Select...</option>
+						<option value="yes">Yes</option>
+						<option value="no">No</option>
+					</select>
+
+					<div id="followup-container"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const country = doc.getElementById("country") as HTMLSelectElement;
+		const state = doc.getElementById("state") as HTMLSelectElement;
+		const workAuth = doc.getElementById("work_auth") as HTMLSelectElement;
+		const followup = doc.getElementById("followup-container") as HTMLElement;
+
+		// Pass 1 fails #state (no options yet), fills #country -> populates #state options,
+		// and fills #work_auth -> reveals #city and #linkedin_url.
+		// Pass 2 retries #state (must NOT inflate totalCount) and fills #city + #linkedin_url.
+		country.addEventListener("change", () => {
+			if (country.value === "US") {
+				state.innerHTML = `
+					<option value="">Select state...</option>
+					<option value="FL">Florida</option>
+					<option value="MA">Massachusetts</option>
+				`;
+			}
+		});
+		workAuth.addEventListener("change", () => {
+			if (workAuth.value === "yes" && !doc.getElementById("city")) {
+				followup.innerHTML = `
+					<label for="city">City</label>
+					<input id="city" name="city" type="text" />
+					<label for="linkedin_url">LinkedIn Profile</label>
+					<input id="linkedin_url" name="linkedin_url" type="url" />
+				`;
+			}
+		});
+
+		const progressTotals: number[] = [];
+		const result = await fillForm(doc, "https://example.com/apply/conditional", {
+			profile: makeSampleProfile(),
+			delayRangeMs: [0, 0],
+			onProgress: (ev) => {
+				progressTotals.push(ev.total);
+			},
+		});
+
+		expect(result.cancelled).toBe(false);
+		expect(state.value).toBe("FL");
+		expect(country.value).toBe("US");
+		expect(workAuth.value).toBe("yes");
+		expect((doc.getElementById("city") as HTMLInputElement).value).toBe("Miami");
+		expect((doc.getElementById("linkedin_url") as HTMLInputElement).value).toBe(
+			"https://linkedin.com/in/cinthya",
+		);
+		expect(result.filledCount).toBe(5);
+		expect(result.postScan?.fields.length).toBe(5);
+		expect(result.totalCount).toBe(5);
+		expect(result.filledCount).toBeLessThanOrEqual(result.totalCount);
+		expect(Math.max(...progressTotals)).toBe(5);
+
+		const fillCompleteMsg: FillCompleteMessage = {
+			type: "FILL_COMPLETE",
+			tabId: 1,
+			frameId: 0,
+			filledCount: result.filledCount,
+			totalCount: result.totalCount,
+			missingFields: result.missingFields,
+			outcomes: result.outcomes,
+			matchedDictionaryEntryIds: result.matchedDictionaryEntryIds,
+			summary: result.postScan,
+			truncatedFields: result.truncatedFields,
+			completionStatus: result.completionStatus,
+			cancelled: result.cancelled,
+			hasCaptcha: result.hasCaptcha,
+			hasLoginWall: false,
+			blockedByGate: false,
+		};
+		const toast = buildFillCompleteToast(fillCompleteMsg);
+		expect(toast.variant).toBe("success");
+		expect(toast.message).toBe("Filled 5 of 5 fields.");
+	});
+
+	test("bounds reconciled totalCount below by auditedFilledCount when an uploaded file input unmounts into a chip", async () => {
+		const win = new Window({ url: "https://example.com/apply/file-chip" });
+		win.document.write(`
+			<html><body>
+				<form id="chip-form">
+					<label for="first_name">First Name</label>
+					<input id="first_name" name="first_name" type="text" />
+					<div id="resume-dropzone">
+						<label for="resume_file">Resume *</label>
+						<input id="resume_file" name="resume" type="file" required />
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const dropzone = doc.getElementById("resume-dropzone") as HTMLElement;
+		const fileInput = doc.getElementById("resume_file") as HTMLInputElement;
+
+		// Simulate ATS unmounting <input type="file"> into an attachment chip on change
+		fileInput.addEventListener("change", () => {
+			if ((fileInput.files?.length ?? 0) > 0) {
+				dropzone.innerHTML = `
+					<div class="attachment-chip" data-filename="resume.pdf">
+						<span>resume.pdf</span>
+						<button type="button" aria-label="Remove resume.pdf">Remove</button>
+					</div>
+				`;
+			}
+		});
+
+		const result = await fillForm(doc, "https://example.com/apply/file-chip", {
+			profile: makeSampleProfile(),
+			resumeFile: {
+				fileName: "resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [Buffer.from("%PDF-1.4\n%%EOF").toString("base64")],
+			},
+			delayRangeMs: [0, 0],
+		});
+
+		expect(result.cancelled).toBe(false);
+		expect(result.postScan?.fields.length).toBe(1);
+		expect(result.filledCount).toBe(2);
+		expect(result.totalCount).toBe(2);
+		expect(result.filledCount).toBeLessThanOrEqual(result.totalCount);
+
+		const toast = buildFillCompleteToast({
+			type: "FILL_COMPLETE",
+			tabId: 1,
+			frameId: 0,
+			filledCount: result.filledCount,
+			totalCount: result.totalCount,
+			missingFields: result.missingFields,
+			outcomes: result.outcomes,
+			matchedDictionaryEntryIds: result.matchedDictionaryEntryIds,
+			summary: result.postScan,
+			truncatedFields: result.truncatedFields,
+			completionStatus: result.completionStatus,
+			cancelled: result.cancelled,
+			hasCaptcha: result.hasCaptcha,
+			hasLoginWall: false,
+			blockedByGate: false,
+		});
+		expect(toast.variant).toBe("success");
+		expect(toast.message).toBe("Filled 2 of 2 fields.");
 	});
 });
 
@@ -5195,5 +5368,138 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			},
 		];
 		expect(matchDictionaryEntry(emailField, bothInvalid)?.entry.id).toBe("invalid-first");
+	});
+});
+
+describe("Fieldset legend asterisk detection for native and ARIA radio groups", () => {
+	test("detects literal * in single-group fieldset legend for native and ARIA radio groups while preserving aria-label precedence", async () => {
+		const url = "https://apply.workable.com/example/j/12345/apply/";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset class="field" role="radiogroup" aria-label="I acknowledge the application statements">
+						<legend>I acknowledge that the facts contained in this application are true and complete. *</legend>
+						<label><input type="radio" name="acknowledge_statements" value="YES" /> YES</label>
+						<label><input type="radio" name="acknowledge_statements" value="NO" /> NO</label>
+					</fieldset>
+
+					<fieldset class="field" role="radiogroup" aria-label="Preferred contact method">
+						<legend>Preferred contact method</legend>
+						<label><input type="radio" name="contact_pref" value="Email" /> Email</label>
+						<label><input type="radio" name="contact_pref" value="Phone" /> Phone</label>
+					</fieldset>
+
+					<fieldset id="aria_req_fs" class="field" role="radiogroup" aria-label="Accept terms">
+						<legend>Accept terms <span aria-hidden="true">*</span></legend>
+						<div role="radio" aria-checked="false">Yes</div>
+						<div role="radio" aria-checked="false">No</div>
+					</fieldset>
+
+					<fieldset class="field">
+						<legend>Relocation willingness *</legend>
+						<div id="aria_nested_req" role="radiogroup" aria-label="Relocation willingness">
+							<div role="radio" aria-checked="false">Yes</div>
+							<div role="radio" aria-checked="false">No</div>
+						</div>
+					</fieldset>
+
+					<fieldset id="aria_opt_fs" class="field" role="radiogroup" aria-label="Newsletter frequency">
+						<legend>Newsletter frequency</legend>
+						<div role="radio" aria-checked="false">Weekly</div>
+						<div role="radio" aria-checked="false">Monthly</div>
+					</fieldset>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, url);
+		const nativeReq = summary.fields.find((f) => f.name === "acknowledge_statements");
+		const nativeOpt = summary.fields.find((f) => f.name === "contact_pref");
+		const ariaReq = summary.fields.find((f) => f.id === "aria_req_fs");
+		const ariaNestedReq = summary.fields.find((f) => f.id === "aria_nested_req");
+		const ariaOpt = summary.fields.find((f) => f.id === "aria_opt_fs");
+
+		expect(nativeReq?.kind).toBe("radio");
+		expect(nativeReq?.label).toBe("I acknowledge the application statements");
+		expect(nativeReq?.required).toBe(true);
+
+		expect(nativeOpt?.kind).toBe("radio");
+		expect(nativeOpt?.label).toBe("Preferred contact method");
+		expect(nativeOpt?.required).toBe(false);
+
+		expect(ariaReq?.kind).toBe("radio");
+		expect(ariaReq?.label).toBe("Accept terms");
+		expect(ariaReq?.required).toBe(true);
+
+		expect(ariaNestedReq?.kind).toBe("radio");
+		expect(ariaNestedReq?.label).toBe("Relocation willingness");
+		expect(ariaNestedReq?.required).toBe(true);
+
+		expect(ariaOpt?.kind).toBe("radio");
+		expect(ariaOpt?.label).toBe("Newsletter frequency");
+		expect(ariaOpt?.required).toBe(false);
+
+		await win.close();
+	});
+
+	test("does not bleed legend * from multi-control fieldsets, sibling wrapper labels, or onto isolated checkboxes", async () => {
+		const url = "https://careers.example.com/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset class="section">
+						<legend>Additional Details *</legend>
+						<div class="field">
+							<label for="req_note">Required note *</label>
+							<input id="req_note" name="req_note" type="text" required />
+						</div>
+						<div role="radiogroup" aria-label="Optional referral source">
+							<label><input type="radio" name="referral_source" value="Friend" /> Friend</label>
+							<label><input type="radio" name="referral_source" value="Board" /> Board</label>
+						</div>
+						<div id="aria_section_opt" role="radiogroup" aria-label="Optional shift preference">
+							<div role="radio" aria-checked="false">Day</div>
+							<div role="radio" aria-checked="false">Night</div>
+						</div>
+					</fieldset>
+
+					<div class="field">
+						<label for="sibling_req">Sibling required text *</label>
+						<input id="sibling_req" type="text" required />
+						<div role="radiogroup" aria-label="Optional newsletter">
+							<label><input type="radio" name="opt_news" value="Yes" /> Yes</label>
+							<label><input type="radio" name="opt_news" value="No" /> No</label>
+						</div>
+					</div>
+
+					<fieldset class="field">
+						<legend>Languages spoken *</legend>
+						<label><input id="cb_spanish" type="checkbox" value="Spanish" /> Spanish</label>
+						<label><input id="cb_french" type="checkbox" value="French" /> French</label>
+					</fieldset>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const summary = distillDom(doc, url);
+		const referralRadio = summary.fields.find((f) => f.name === "referral_source");
+		const ariaSectionOpt = summary.fields.find((f) => f.id === "aria_section_opt");
+		const siblingOptRadio = summary.fields.find((f) => f.name === "opt_news");
+		const cbSpanish = summary.fields.find((f) => f.id === "cb_spanish");
+		const cbFrench = summary.fields.find((f) => f.id === "cb_french");
+
+		expect(referralRadio?.required).toBe(false);
+		expect(ariaSectionOpt?.required).toBe(false);
+		expect(siblingOptRadio?.required).toBe(false);
+		expect(cbSpanish?.required).toBe(false);
+		expect(cbFrench?.required).toBe(false);
+
+		await win.close();
 	});
 });
