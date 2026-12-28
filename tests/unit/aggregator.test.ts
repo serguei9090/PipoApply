@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import * as jdScorer from "../../src/core/engine/jdScorer";
 import {
 	AggregatorCacheSchema,
@@ -19,12 +20,14 @@ import {
 import {
 	STORAGE_KEYS,
 	createLocalStore,
+	createMemoryStorageBackend,
 	exportBackupPayload,
 	localStore,
 	parseBackupJson,
 } from "../../src/core/storage";
 import { handleAggregatorRescore } from "../../src/entrypoints/background";
 import { JobDiscoveryView } from "../../src/features/aggregator/components/JobDiscoveryView";
+import { JobInspectorPane } from "../../src/features/aggregator/components/JobInspectorPane";
 import {
 	fetchAdzunaJobs,
 	fetchArbeitnowJobs,
@@ -1765,6 +1768,328 @@ describe("Watchlist slug and Adzuna country allowlist validation", () => {
 			container.remove();
 			happyWindow.close();
 			Object.assign(globalThis, originalGlobals, { chrome: originalChrome });
+		}
+	});
+});
+
+describe("Job Discovery HTTP(S) URL validation", () => {
+	const UNSAFE_URLS = [
+		"data:text/plain,pipoapply-inert-url-marker",
+		"file:///etc/passwd",
+		"chrome-extension://abcdefghijklmnop/dashboard.html",
+		"blob:https://example.com/550e8400-e29b-41d4-a716-446655440000",
+		"javascript:alert(1)",
+		"custom-scheme://inert-marker/job",
+	] as const;
+
+	test("DiscoveredJobSchema accepts http(s) URLs and rejects non-HTTP(S) schemes", () => {
+		const baseJob = {
+			jobKey: "test-job",
+			source: "greenhouse" as const,
+			title: "Software Engineer",
+			company: "Acme",
+			location: "Remote",
+			remote: true,
+		};
+
+		expect(
+			DiscoveredJobSchema.safeParse({
+				...baseJob,
+				url: "https://boards.greenhouse.io/acme/jobs/1",
+			}).success,
+		).toBe(true);
+		expect(
+			DiscoveredJobSchema.safeParse({
+				...baseJob,
+				url: "http://careers.acme.test/jobs/2",
+			}).success,
+		).toBe(true);
+
+		for (const unsafeUrl of UNSAFE_URLS) {
+			const parsed = DiscoveredJobSchema.safeParse({
+				...baseJob,
+				url: unsafeUrl,
+			});
+			expect(parsed.success).toBe(false);
+		}
+	});
+
+	test("all eight board fetchers drop non-HTTP(S) URLs while keeping valid HTTP(S) jobs", async () => {
+		const ghJobs = await fetchGreenhouseBoard("acme", "Acme", async () =>
+			mockJsonResponse({
+				jobs: [
+					{ title: "Valid GH", absolute_url: "https://boards.greenhouse.io/acme/jobs/1" },
+					{ title: "Unsafe Data", absolute_url: UNSAFE_URLS[0] },
+					{ title: "Unsafe Custom", absolute_url: UNSAFE_URLS[5] },
+				],
+			}),
+		);
+		expect(ghJobs.map((j) => j.title)).toEqual(["Valid GH"]);
+
+		const leverJobs = await fetchLeverBoard("acme", "Acme", async () =>
+			mockJsonResponse([
+				{ text: "Valid Lever", hostedUrl: "https://jobs.lever.co/acme/1" },
+				{
+					text: "Fallback Lever",
+					hostedUrl: UNSAFE_URLS[0],
+					applyUrl: "https://jobs.lever.co/acme/2",
+				},
+				{ text: "Unsafe Lever", hostedUrl: UNSAFE_URLS[1], applyUrl: UNSAFE_URLS[2] },
+			]),
+		);
+		expect(leverJobs.map((j) => j.url)).toEqual([
+			"https://jobs.lever.co/acme/1",
+			"https://jobs.lever.co/acme/2",
+		]);
+
+		const ashbyJobs = await fetchAshbyBoard("acme", "Acme", async () =>
+			mockJsonResponse({
+				jobs: [
+					{ title: "Valid Ashby", jobUrl: "https://jobs.ashbyhq.com/acme/1" },
+					{ title: "Unsafe Ashby", jobUrl: UNSAFE_URLS[3], applyUrl: UNSAFE_URLS[4] },
+				],
+			}),
+		);
+		expect(ashbyJobs.map((j) => j.title)).toEqual(["Valid Ashby"]);
+
+		const remotiveJobs = await fetchRemotiveJobs("engineer", async () =>
+			mockJsonResponse({
+				jobs: [
+					{ title: "Valid Remotive", url: "https://remotive.com/remote-jobs/1" },
+					{ title: "Unsafe Remotive", url: UNSAFE_URLS[5] },
+				],
+			}),
+		);
+		expect(remotiveJobs.map((j) => j.title)).toEqual(["Valid Remotive"]);
+
+		const arbeitnowJobs = await fetchArbeitnowJobs(async () =>
+			mockJsonResponse({
+				data: [
+					{ title: "Valid Arbeitnow", url: "https://www.arbeitnow.com/jobs/1" },
+					{ title: "Unsafe Arbeitnow", url: UNSAFE_URLS[1] },
+				],
+			}),
+		);
+		expect(arbeitnowJobs.map((j) => j.title)).toEqual(["Valid Arbeitnow"]);
+
+		const museJobs = await fetchTheMuseJobs(async () =>
+			mockJsonResponse({
+				results: [
+					{ name: "Valid Muse", refs: { landing_page: "https://www.themuse.com/jobs/1" } },
+					{ name: "Unsafe Muse", refs: { landing_page: UNSAFE_URLS[2] } },
+				],
+			}),
+		);
+		expect(museJobs.map((j) => j.title)).toEqual(["Valid Muse"]);
+
+		const adzunaJobs = await fetchAdzunaJobs(
+			{ appId: "id", appKey: "key", query: "engineer" },
+			async () =>
+				mockJsonResponse({
+					results: [
+						{ title: "Valid Adzuna", redirect_url: "https://www.adzuna.com/land/ad/1" },
+						{ title: "Unsafe Adzuna", redirect_url: UNSAFE_URLS[3] },
+					],
+				}),
+		);
+		expect(adzunaJobs.map((j) => j.title)).toEqual(["Valid Adzuna"]);
+
+		const jsearchJobs = await fetchJSearchJobs({ apiKey: "key", query: "engineer" }, async () =>
+			mockJsonResponse({
+				data: [
+					{ job_title: "Valid JSearch", job_apply_link: "http://careers.example.com/apply/1" },
+					{ job_title: "Unsafe JSearch", job_apply_link: UNSAFE_URLS[4] },
+				],
+			}),
+		);
+		expect(jsearchJobs.map((j) => j.title)).toEqual(["Valid JSearch"]);
+	});
+
+	test("runAggregatorRefresh and mergeAndPruneJobs drop non-HTTP(S) URLs from feeds and stale cache", async () => {
+		const config = AggregatorConfigSchema.parse({
+			watchlist: [{ id: "w1", platform: "greenhouse", slug: "acme", label: "Acme", enabled: true }],
+			enabledPublicSources: ["remotive"],
+		});
+
+		const staleUnsafeJob = {
+			...DiscoveredJobSchema.parse({
+				jobKey: "stale-unsafe",
+				source: "greenhouse",
+				title: "Stale Unsafe Role",
+				company: "Legacy",
+				url: "https://example.com/placeholder",
+				fetchedAt: "2026-12-20T00:00:00.000Z",
+			}),
+			url: "custom-scheme://inert-marker/stale",
+		};
+		const validExistingJob = DiscoveredJobSchema.parse({
+			jobKey: "existing-safe",
+			source: "lever",
+			title: "Existing Safe Role",
+			company: "SafeCo",
+			url: "https://jobs.lever.co/safeco/1",
+			fetchedAt: "2026-12-20T00:00:00.000Z",
+		});
+
+		const merged = mergeAndPruneJobs(
+			[staleUnsafeJob, validExistingJob],
+			[
+				{
+					...validExistingJob,
+					jobKey: "incoming-unsafe",
+					title: "Incoming Unsafe Role",
+					company: "EvilCo",
+					url: "data:text/plain,pipoapply-inert-url-marker",
+				},
+			],
+			[],
+			Date.parse("2026-12-21T00:00:00.000Z"),
+		);
+		expect(merged.map((j) => j.jobKey)).toEqual(["existing-safe"]);
+
+		const mockFetch = async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url.includes("boards-api.greenhouse.io")) {
+				return mockJsonResponse({
+					jobs: [
+						{
+							title: "Safe Greenhouse Role",
+							absolute_url: "https://boards.greenhouse.io/acme/jobs/42",
+							location: { name: "Remote" },
+							content: "<p>TypeScript</p>",
+						},
+						{
+							title: "Unsafe Data Role",
+							absolute_url: "data:text/plain,pipoapply-inert-url-marker",
+							location: { name: "Remote" },
+							content: "<p>TypeScript</p>",
+						},
+					],
+				});
+			}
+			return mockJsonResponse({
+				jobs: [
+					{
+						title: "Unsafe Custom Scheme Role",
+						company_name: "CustomCo",
+						url: "custom-scheme://inert-marker/job",
+						description: "<p>TypeScript</p>",
+					},
+					{
+						title: "Safe Remotive Role",
+						company_name: "RemotiveCo",
+						url: "https://remotive.com/remote-jobs/42",
+						description: "<p>TypeScript</p>",
+					},
+				],
+			});
+		};
+
+		const refreshResult = await runAggregatorRefresh({
+			config,
+			cache: {
+				...DEFAULT_AGGREGATOR_CACHE,
+				jobs: [staleUnsafeJob, validExistingJob],
+			},
+			force: true,
+			nowMs: Date.parse("2026-12-21T00:00:00.000Z"),
+			fetchFn: mockFetch,
+		});
+
+		const unsafeJobs = refreshResult.cache.jobs.filter(
+			(j) => !j.url.startsWith("http://") && !j.url.startsWith("https://"),
+		);
+		expect(unsafeJobs).toHaveLength(0);
+		expect(refreshResult.cache.jobs.map((j) => j.title).sort()).toEqual([
+			"Existing Safe Role",
+			"Safe Greenhouse Role",
+			"Safe Remotive Role",
+		]);
+	});
+
+	test("localStore salvages legacy aggregatorCache by dropping non-HTTP(S) jobs while preserving valid jobs", async () => {
+		const backend = createMemoryStorageBackend({
+			[STORAGE_KEYS.aggregatorCache]: {
+				jobs: [
+					{
+						jobKey: "safe-job",
+						source: "greenhouse",
+						title: "Valid Cached Job",
+						company: "Acme",
+						url: "https://boards.greenhouse.io/acme/jobs/1",
+					},
+					{
+						jobKey: "legacy-unsafe-job",
+						source: "remotive",
+						title: "Legacy Unsafe Job",
+						company: "LegacyCo",
+						url: "data:text/plain,pipoapply-inert-url-marker",
+					},
+				],
+				sourceMeta: {
+					"public:remotive": {
+						lastFetchedAt: "2026-12-20T00:00:00.000Z",
+						lastError: null,
+						itemCount: 2,
+					},
+				},
+				updatedAt: "2026-12-20T00:00:00.000Z",
+				scoredResumeHash: "abc123",
+			},
+		});
+		const store = createLocalStore(backend);
+
+		const salvaged = await store.getAggregatorCache();
+		expect(salvaged.jobs).toHaveLength(1);
+		expect(salvaged.jobs[0]?.jobKey).toBe("safe-job");
+		expect(salvaged.jobs[0]?.url).toBe("https://boards.greenhouse.io/acme/jobs/1");
+		expect(salvaged.sourceMeta["public:remotive"]?.itemCount).toBe(2);
+		expect(salvaged.updatedAt).toBe("2026-12-20T00:00:00.000Z");
+		expect(salvaged.scoredResumeHash).toBe("abc123");
+	});
+
+	test("JobInspectorPane renders Open anchor for HTTP(S) URLs and omits it for non-HTTP(S) URLs", () => {
+		const baseJob = DiscoveredJobSchema.parse({
+			jobKey: "inspector-job",
+			source: "greenhouse",
+			title: "Security Engineer",
+			company: "Acme",
+			location: "Remote",
+			remote: true,
+			url: "https://boards.greenhouse.io/acme/jobs/999",
+		});
+
+		const safeHtml = renderToStaticMarkup(
+			createElement(JobInspectorPane, {
+				job: baseJob,
+				isQueued: false,
+				isApplied: false,
+				isSaved: false,
+				isDismissed: false,
+				onSendToQueue: () => {},
+				onSave: () => {},
+				onDismiss: () => {},
+				onRestore: () => {},
+			}),
+		);
+		expect(safeHtml).toContain('href="https://boards.greenhouse.io/acme/jobs/999"');
+
+		for (const unsafeUrl of UNSAFE_URLS) {
+			const unsafeHtml = renderToStaticMarkup(
+				createElement(JobInspectorPane, {
+					job: { ...baseJob, url: unsafeUrl },
+					isQueued: false,
+					isApplied: false,
+					isSaved: false,
+					isDismissed: false,
+					onSendToQueue: () => {},
+					onSave: () => {},
+					onDismiss: () => {},
+					onRestore: () => {},
+				}),
+			);
+			expect(unsafeHtml).not.toContain(`href="${unsafeUrl}"`);
+			expect(unsafeHtml).not.toContain("<a ");
 		}
 	});
 });

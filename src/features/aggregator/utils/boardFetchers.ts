@@ -3,6 +3,7 @@ import {
 	type JobSourceId,
 	WATCHLIST_SLUG_REGEX,
 	type WatchlistPlatform,
+	isSafeHttpUrl,
 	normalizeAdzunaCountryCode,
 } from "../../../core/schema";
 
@@ -92,7 +93,8 @@ export async function fetchGreenhouseBoard(
 	const company = companyLabel?.trim() || validSlug;
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of data.jobs ?? []) {
-		if (!item.title || !item.absolute_url) continue;
+		const url = item.absolute_url?.trim();
+		if (!item.title || !url || !isSafeHttpUrl(url)) continue;
 		const location = item.location?.name?.trim() ?? "";
 		jobs.push({
 			source: "greenhouse",
@@ -100,7 +102,7 @@ export async function fetchGreenhouseBoard(
 			company,
 			location,
 			remote: isRemoteText(`${location} ${item.title}`),
-			url: item.absolute_url.trim(),
+			url,
 			description: stripHtmlToText(item.content ?? ""),
 			postedAt: item.updated_at ?? "",
 			atsPlatform: "greenhouse",
@@ -132,7 +134,9 @@ export async function fetchLeverBoard(
 	const company = companyLabel?.trim() || validSlug;
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of Array.isArray(data) ? data : []) {
-		const url = item.hostedUrl || item.applyUrl;
+		const url = [item.hostedUrl, item.applyUrl]
+			.map((candidate) => candidate?.trim() ?? "")
+			.find(isSafeHttpUrl);
 		if (!item.text || !url) continue;
 		const location = item.categories?.location?.trim() ?? "";
 		const remote =
@@ -143,7 +147,7 @@ export async function fetchLeverBoard(
 			company,
 			location,
 			remote,
-			url: url.trim(),
+			url,
 			description: item.descriptionPlain?.trim() || stripHtmlToText(item.description ?? ""),
 			postedAt: item.createdAt ? new Date(item.createdAt).toISOString() : "",
 			atsPlatform: "lever",
@@ -175,7 +179,9 @@ export async function fetchAshbyBoard(
 	const company = companyLabel?.trim() || validSlug;
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of data.jobs ?? []) {
-		const url = item.jobUrl || item.applyUrl;
+		const url = [item.jobUrl, item.applyUrl]
+			.map((candidate) => candidate?.trim() ?? "")
+			.find(isSafeHttpUrl);
 		if (!item.title || !url) continue;
 		const location = item.location?.trim() ?? "";
 		jobs.push({
@@ -184,7 +190,7 @@ export async function fetchAshbyBoard(
 			company,
 			location,
 			remote: Boolean(item.isRemote) || isRemoteText(`${location} ${item.title}`),
-			url: url.trim(),
+			url,
 			description: item.descriptionPlain?.trim() || stripHtmlToText(item.descriptionHtml ?? ""),
 			postedAt: item.publishedAt ?? "",
 			atsPlatform: "ashby",
@@ -229,17 +235,18 @@ export async function fetchRemotiveJobs(
 
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of data.jobs ?? []) {
-		if (!item.title || !item.url) continue;
+		const url = item.url?.trim();
+		if (!item.title || !url || !isSafeHttpUrl(url)) continue;
 		jobs.push({
 			source: "remotive",
 			title: item.title.trim(),
 			company: item.company_name?.trim() ?? "",
 			location: item.candidate_required_location?.trim() || "Remote",
 			remote: true,
-			url: item.url.trim(),
+			url,
 			description: stripHtmlToText(item.description ?? ""),
 			postedAt: item.publication_date ?? "",
-			atsPlatform: detectAtsPlatformFromUrl(item.url),
+			atsPlatform: detectAtsPlatformFromUrl(url),
 		});
 	}
 	return jobs;
@@ -260,7 +267,8 @@ export async function fetchArbeitnowJobs(fetchFn: FetchLike = fetch): Promise<Ra
 
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of (data.data ?? []).slice(0, 60)) {
-		if (!item.title || !item.url) continue;
+		const url = item.url?.trim();
+		if (!item.title || !url || !isSafeHttpUrl(url)) continue;
 		const location = item.location?.trim() ?? "";
 		jobs.push({
 			source: "arbeitnow",
@@ -268,10 +276,10 @@ export async function fetchArbeitnowJobs(fetchFn: FetchLike = fetch): Promise<Ra
 			company: item.company_name?.trim() ?? "",
 			location,
 			remote: Boolean(item.remote) || isRemoteText(location),
-			url: item.url.trim(),
+			url,
 			description: stripHtmlToText(item.description ?? ""),
 			postedAt: item.created_at ? new Date(item.created_at * 1000).toISOString() : "",
-			atsPlatform: detectAtsPlatformFromUrl(item.url),
+			atsPlatform: detectAtsPlatformFromUrl(url),
 		});
 	}
 	return jobs;
@@ -291,8 +299,8 @@ export async function fetchTheMuseJobs(fetchFn: FetchLike = fetch): Promise<RawD
 
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of data.results ?? []) {
-		const url = item.refs?.landing_page;
-		if (!item.name || !url) continue;
+		const url = item.refs?.landing_page?.trim();
+		if (!item.name || !url || !isSafeHttpUrl(url)) continue;
 		const location = (item.locations ?? [])
 			.map((l) => l.name?.trim() ?? "")
 			.filter(Boolean)
@@ -303,7 +311,7 @@ export async function fetchTheMuseJobs(fetchFn: FetchLike = fetch): Promise<RawD
 			company: item.company?.name?.trim() ?? "",
 			location,
 			remote: isRemoteText(location),
-			url: url.trim(),
+			url,
 			description: stripHtmlToText(item.contents ?? ""),
 			postedAt: item.publication_date ?? "",
 			atsPlatform: detectAtsPlatformFromUrl(url),
@@ -350,7 +358,8 @@ export async function fetchAdzunaJobs(
 
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of data.results ?? []) {
-		if (!item.title || !item.redirect_url) continue;
+		const url = item.redirect_url?.trim();
+		if (!item.title || !url || !isSafeHttpUrl(url)) continue;
 		const location = item.location?.display_name?.trim() ?? "";
 		jobs.push({
 			source: "adzuna",
@@ -358,10 +367,10 @@ export async function fetchAdzunaJobs(
 			company: item.company?.display_name?.trim() ?? "",
 			location,
 			remote: isRemoteText(`${location} ${item.title}`),
-			url: item.redirect_url.trim(),
+			url,
 			description: stripHtmlToText(item.description ?? ""),
 			postedAt: item.created ?? "",
-			atsPlatform: detectAtsPlatformFromUrl(item.redirect_url),
+			atsPlatform: detectAtsPlatformFromUrl(url),
 		});
 	}
 	return jobs;
@@ -404,7 +413,8 @@ export async function fetchJSearchJobs(
 
 	const jobs: RawDiscoveredJob[] = [];
 	for (const item of data.data ?? []) {
-		if (!item.job_title || !item.job_apply_link) continue;
+		const url = item.job_apply_link?.trim();
+		if (!item.job_title || !url || !isSafeHttpUrl(url)) continue;
 		const location = [item.job_city, item.job_state, item.job_country].filter(Boolean).join(", ");
 		jobs.push({
 			source: "jsearch",
@@ -412,10 +422,10 @@ export async function fetchJSearchJobs(
 			company: item.employer_name?.trim() ?? "",
 			location,
 			remote: Boolean(item.job_is_remote) || isRemoteText(location),
-			url: item.job_apply_link.trim(),
+			url,
 			description: stripHtmlToText(item.job_description ?? ""),
 			postedAt: item.job_posted_at_datetime_utc ?? "",
-			atsPlatform: detectAtsPlatformFromUrl(item.job_apply_link),
+			atsPlatform: detectAtsPlatformFromUrl(url),
 		});
 	}
 	return jobs;

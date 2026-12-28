@@ -35,7 +35,7 @@ import { JobDiscoverySkeleton } from "../../features/aggregator/components/JobDi
 import { JobDiscoveryView } from "../../features/aggregator/components/JobDiscoveryView";
 import { AiProvidersView } from "../../features/ai/components";
 import { DictionaryView } from "../../features/dictionary/components/DictionaryView";
-import { HistoryView } from "../../features/history/components/HistoryView";
+import { HistoryView, type HistoryViewHandle } from "../../features/history/components/HistoryView";
 import { OnboardingWizard } from "../../features/onboarding/components/OnboardingWizard";
 import { ProfileStrengthCard } from "../../features/onboarding/components/ProfileStrengthCard";
 import { AllowedSitesView } from "../../features/permissions/components/AllowedSitesView";
@@ -57,6 +57,24 @@ type NavSection =
 	| "discovery"
 	| "queue"
 	| "settings";
+
+type GuardedSection = "profile" | "history";
+
+const UNSAVED_SECTION_COPY: Record<
+	GuardedSection,
+	{ title: string; body: string; stayLabel: string }
+> = {
+	profile: {
+		title: "Unsaved profile changes",
+		body: "You have unsaved changes to your candidate profile. Save them before switching sections, or discard them to continue.",
+		stayLabel: "Stay on Profile",
+	},
+	history: {
+		title: "Unsaved history notes",
+		body: "You have unsaved notes in Application History. Save them before switching sections, or discard them to continue.",
+		stayLabel: "Stay on History",
+	},
+};
 
 interface NavItem {
 	id: NavSection;
@@ -470,6 +488,7 @@ export function DashboardApp() {
 	const [quarantines, setQuarantines] = useState<QuarantineSnapshot[]>([]);
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [isProfileDirty, setIsProfileDirty] = useState(false);
+	const [isHistoryDirty, setIsHistoryDirty] = useState(false);
 	const [pendingSection, setPendingSection] = useState<NavSection | null>(null);
 	const [pendingProfileSectionId, setPendingProfileSectionId] =
 		useState<ProfileStrengthSectionId | null>(null);
@@ -477,15 +496,18 @@ export function DashboardApp() {
 	const triageStore = useDashboardTriageStore({ profile, history });
 
 	const profileFormRef = useRef<ProfileFormHandle>(null);
+	const historyViewRef = useRef<HistoryViewHandle>(null);
 	const settingsReloadSeqRef = useRef(0);
 	const activeSectionRef = useRef<NavSection>(activeSection);
 	const isProfileDirtyRef = useRef<boolean>(isProfileDirty);
+	const isHistoryDirtyRef = useRef<boolean>(isHistoryDirty);
 	const savingBeforeNavRef = useRef<boolean>(savingBeforeNav);
 	const initialHashWasEmptyRef = useRef<boolean>(hasEmptyHash());
 	const hasAppliedInitialOnboardingRouteRef = useRef<boolean>(false);
 
 	activeSectionRef.current = activeSection;
 	isProfileDirtyRef.current = isProfileDirty;
+	isHistoryDirtyRef.current = isHistoryDirty;
 	savingBeforeNavRef.current = savingBeforeNav;
 
 	const navigateToSection = useCallback(
@@ -592,9 +614,13 @@ export function DashboardApp() {
 		if (typeof window === "undefined") return;
 		const onHashChange = () => {
 			const target = getInitialSectionFromHash();
-			if (target === activeSectionRef.current) return;
-			if (activeSectionRef.current === "profile" && isProfileDirtyRef.current) {
-				syncLocationHash("profile", "replace");
+			const current = activeSectionRef.current;
+			if (target === current) return;
+			const currentIsDirty =
+				(current === "profile" && isProfileDirtyRef.current) ||
+				(current === "history" && isHistoryDirtyRef.current);
+			if (currentIsDirty) {
+				syncLocationHash(current, "replace");
 				if (!savingBeforeNavRef.current) {
 					setPendingSection(target);
 				}
@@ -607,16 +633,30 @@ export function DashboardApp() {
 		return () => window.removeEventListener("hashchange", onHashChange);
 	}, []);
 
+	const isActiveSectionDirty =
+		(activeSection === "profile" && isProfileDirty) ||
+		(activeSection === "history" && isHistoryDirty);
+
+	const clearDirtyForSection = (section: NavSection) => {
+		if (section === "profile") {
+			isProfileDirtyRef.current = false;
+			setIsProfileDirty(false);
+		} else if (section === "history") {
+			isHistoryDirtyRef.current = false;
+			setIsHistoryDirty(false);
+		}
+	};
+
 	const handleSelectSection = (nextSection: NavSection) => {
-		if (nextSection === activeSection) return;
-		if (activeSection === "profile" && isProfileDirty) {
+		if (nextSection === activeSection || savingBeforeNav) return;
+		if (isActiveSectionDirty) {
 			setPendingSection(nextSection);
 			return;
 		}
 		navigateToSection(nextSection, "push");
 	};
 
-	const handleStayOnProfile = () => {
+	const handleStayOnSection = () => {
 		if (savingBeforeNav) return;
 		setPendingSection(null);
 	};
@@ -625,22 +665,26 @@ export function DashboardApp() {
 		if (savingBeforeNav || !pendingSection) return;
 		const target = pendingSection;
 		setPendingSection(null);
-		isProfileDirtyRef.current = false;
-		setIsProfileDirty(false);
+		clearDirtyForSection(activeSection);
 		navigateToSection(target, "push");
 	};
 
 	const handleSaveAndSwitch = async () => {
 		if (savingBeforeNav || !pendingSection) return;
+		const sourceSection = activeSection;
 		const target = pendingSection;
 		savingBeforeNavRef.current = true;
 		setSavingBeforeNav(true);
 		try {
-			const saved = (await profileFormRef.current?.save()) ?? false;
+			const saved =
+				sourceSection === "profile"
+					? ((await profileFormRef.current?.save()) ?? false)
+					: sourceSection === "history"
+						? ((await historyViewRef.current?.save()) ?? false)
+						: false;
 			if (saved) {
 				setPendingSection(null);
-				isProfileDirtyRef.current = false;
-				setIsProfileDirty(false);
+				clearDirtyForSection(sourceSection);
 				navigateToSection(target, "push");
 			} else {
 				setPendingSection(null);
@@ -757,9 +801,11 @@ export function DashboardApp() {
 			case "history":
 				return (
 					<HistoryView
+						ref={historyViewRef}
 						history={history}
 						variants={profile.variants}
 						onHistoryChange={setHistory}
+						onDirtyChange={setIsHistoryDirty}
 						triageStore={triageStore.history}
 					/>
 				);
@@ -788,6 +834,8 @@ export function DashboardApp() {
 
 	const isOnboardingCompleted = profile?.onboardingCompleted === true;
 	const mainNavItems = isOnboardingCompleted ? CORE_NAV_ITEMS : NAV_ITEMS;
+	const unsavedModalCopy =
+		activeSection === "history" ? UNSAVED_SECTION_COPY.history : UNSAVED_SECTION_COPY.profile;
 
 	return (
 		<div className="flex min-h-screen flex-col bg-canvas text-ink md:flex-row">
@@ -879,17 +927,17 @@ export function DashboardApp() {
 
 			<Modal
 				open={pendingSection !== null}
-				title="Unsaved profile changes"
-				onClose={handleStayOnProfile}
+				title={unsavedModalCopy.title}
+				onClose={handleStayOnSection}
 				footer={
 					<>
 						<Button
 							variant="ghost"
 							size="sm"
 							disabled={savingBeforeNav}
-							onClick={handleStayOnProfile}
+							onClick={handleStayOnSection}
 						>
-							Stay on Profile
+							{unsavedModalCopy.stayLabel}
 						</Button>
 						<Button
 							variant="danger"
@@ -912,10 +960,7 @@ export function DashboardApp() {
 					</>
 				}
 			>
-				<p>
-					You have unsaved changes to your candidate profile. Save them before switching sections,
-					or discard them to continue.
-				</p>
+				<p>{unsavedModalCopy.body}</p>
 			</Modal>
 		</div>
 	);
