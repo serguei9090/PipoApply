@@ -11,7 +11,7 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader, StatusPill } from "../../../components/common";
 import {
 	Badge,
@@ -218,6 +218,7 @@ async function sendQueueMessage(
 }
 
 export function TabQueueView() {
+	const urlHelpId = useId();
 	const [initialLoading, setInitialLoading] = useState(true);
 	const [state, setState] = useState<QueueState>(() => QueueStateSchema.parse({}));
 	const [urlInput, setUrlInput] = useState("");
@@ -607,6 +608,7 @@ export function TabQueueView() {
 						label="Job links (one per line)"
 						className="font-mono"
 						rows={4}
+						aria-describedby={urlHelpId}
 						placeholder={
 							"https://job-boards.greenhouse.io/acme/jobs/12345\nhttps://jobs.lever.co/example/67890"
 						}
@@ -614,7 +616,7 @@ export function TabQueueView() {
 						onChange={(e) => setUrlInput(e.target.value)}
 					/>
 					<div className="flex flex-wrap items-center justify-between gap-2">
-						<span className="text-xs text-ink-muted">
+						<span id={urlHelpId} className="text-xs text-ink-muted">
 							Invalid lines and duplicate links are skipped automatically.
 						</span>
 						<Button

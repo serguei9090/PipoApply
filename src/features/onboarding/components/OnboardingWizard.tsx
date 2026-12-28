@@ -751,7 +751,8 @@ export function OnboardingWizard({
 							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 								<Input
 									ref={firstNameInputRef}
-									label="First Name *"
+									label="First Name"
+									autoComplete="given-name"
 									required
 									error={fieldErrors.firstName}
 									value={draft.personal.firstName}
@@ -760,7 +761,8 @@ export function OnboardingWizard({
 								/>
 								<Input
 									ref={lastNameInputRef}
-									label="Last Name *"
+									label="Last Name"
+									autoComplete="family-name"
 									required
 									error={fieldErrors.lastName}
 									value={draft.personal.lastName}
@@ -769,8 +771,9 @@ export function OnboardingWizard({
 								/>
 								<Input
 									ref={emailInputRef}
-									label="Email *"
+									label="Email"
 									type="email"
+									autoComplete="email"
 									required
 									error={fieldErrors.email}
 									value={draft.personal.email}
@@ -780,25 +783,29 @@ export function OnboardingWizard({
 								<Input
 									label="Phone"
 									type="tel"
+									autoComplete="tel"
 									value={draft.personal.phone}
 									onChange={(e) => updatePersonal({ phone: e.target.value })}
 									placeholder="(555) 123-4567"
 								/>
 								<Input
 									label="City"
+									autoComplete="address-level2"
 									value={draft.personal.city}
 									onChange={(e) => updatePersonal({ city: e.target.value })}
 									placeholder="San Francisco"
 								/>
 								<Input
 									label="State / Region"
+									autoComplete="address-level1"
 									value={draft.personal.state}
 									onChange={(e) => updatePersonal({ state: e.target.value })}
 									placeholder="CA"
 								/>
 								<Input
 									ref={countryInputRef}
-									label="Country *"
+									label="Country"
+									autoComplete="country-name"
 									required
 									error={fieldErrors.country}
 									value={draft.personal.country}
@@ -809,6 +816,7 @@ export function OnboardingWizard({
 									ref={linkedinUrlInputRef}
 									label="LinkedIn URL (optional)"
 									type="url"
+									autoComplete="url"
 									error={fieldErrors.linkedinUrl}
 									value={draft.personal.linkedinUrl}
 									onChange={(e) => updatePersonal({ linkedinUrl: e.target.value })}

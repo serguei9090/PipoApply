@@ -803,6 +803,7 @@ export function ProfileForm({
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<Input
 						label="First Name"
+						autoComplete="given-name"
 						required
 						data-field-path="personal.firstName"
 						value={draft.personal.firstName}
@@ -811,6 +812,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Last Name"
+						autoComplete="family-name"
 						required
 						data-field-path="personal.lastName"
 						value={draft.personal.lastName}
@@ -819,6 +821,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Preferred Name"
+						autoComplete="nickname"
 						data-field-path="personal.preferredName"
 						value={draft.personal.preferredName ?? ""}
 						error={fieldErrors["personal.preferredName"]}
@@ -836,6 +839,7 @@ export function ProfileForm({
 					<Input
 						label="Email"
 						type="email"
+						autoComplete="email"
 						required
 						data-field-path="personal.email"
 						value={draft.personal.email}
@@ -845,6 +849,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Phone Country Code"
+						autoComplete="tel-country-code"
 						data-field-path="personal.phoneCountryCode"
 						value={draft.personal.phoneCountryCode}
 						error={fieldErrors["personal.phoneCountryCode"]}
@@ -854,6 +859,7 @@ export function ProfileForm({
 					<Input
 						label="Phone"
 						type="tel"
+						autoComplete="tel-national"
 						data-field-path="personal.phone"
 						value={draft.personal.phone}
 						error={fieldErrors["personal.phone"]}
@@ -861,6 +867,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Street Address"
+						autoComplete="street-address"
 						data-field-path="personal.streetAddress"
 						value={draft.personal.streetAddress}
 						error={fieldErrors["personal.streetAddress"]}
@@ -869,6 +876,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="City"
+						autoComplete="address-level2"
 						data-field-path="personal.city"
 						value={draft.personal.city}
 						error={fieldErrors["personal.city"]}
@@ -876,6 +884,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="State / Region"
+						autoComplete="address-level1"
 						data-field-path="personal.state"
 						value={draft.personal.state}
 						error={fieldErrors["personal.state"]}
@@ -883,6 +892,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Country"
+						autoComplete="country-name"
 						required
 						data-field-path="personal.country"
 						value={draft.personal.country}
@@ -892,6 +902,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Postal Code"
+						autoComplete="postal-code"
 						data-field-path="personal.postalCode"
 						value={draft.personal.postalCode}
 						error={fieldErrors["personal.postalCode"]}
@@ -1044,6 +1055,7 @@ export function ProfileForm({
 							<Input
 								label="LinkedIn URL"
 								type="url"
+								autoComplete="url"
 								data-field-path="personal.linkedinUrl"
 								value={draft.personal.linkedinUrl}
 								error={fieldErrors["personal.linkedinUrl"]}
@@ -1054,6 +1066,7 @@ export function ProfileForm({
 							<Input
 								label="GitHub URL"
 								type="url"
+								autoComplete="url"
 								data-field-path="personal.githubUrl"
 								value={draft.personal.githubUrl}
 								error={fieldErrors["personal.githubUrl"]}
@@ -1064,6 +1077,7 @@ export function ProfileForm({
 							<Input
 								label="Portfolio URL"
 								type="url"
+								autoComplete="url"
 								data-field-path="personal.portfolioUrl"
 								value={draft.personal.portfolioUrl}
 								error={fieldErrors["personal.portfolioUrl"]}
@@ -1074,6 +1088,7 @@ export function ProfileForm({
 							<Input
 								label="Website URL"
 								type="url"
+								autoComplete="url"
 								data-field-path="personal.websiteUrl"
 								value={draft.personal.websiteUrl}
 								error={fieldErrors["personal.websiteUrl"]}
