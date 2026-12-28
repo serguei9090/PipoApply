@@ -101,6 +101,7 @@ export interface FieldFillOutcome {
 	originalLength?: number;
 	maxLength?: number;
 	attentionReason?: AttentionReason;
+	skippedCategory?: AutofillCategoryKey;
 }
 
 export interface TruncatedFieldInfo {
@@ -2032,7 +2033,11 @@ export async function fillForm(
 		outcomes.push(entry);
 	};
 
-	const recordCategorySkippedOutcome = (field: DetectedField, element?: Element | null): void => {
+	const recordCategorySkippedOutcome = (
+		field: DetectedField,
+		category: AutofillCategoryKey,
+		element?: Element | null,
+	): void => {
 		if (element) {
 			settledElements.add(element);
 			attemptedUnfilled.delete(element);
@@ -2043,6 +2048,7 @@ export async function fillForm(
 			{
 				status: "skipped",
 				source: "none",
+				skippedCategory: category,
 			},
 			element,
 		);
@@ -2298,7 +2304,7 @@ export async function fillForm(
 			// 1. File input handling (Resume PDF & paired Cover Letter — smart swap on variant change)
 			if (field.kind === "file") {
 				if (!effectiveCategories.documents) {
-					recordCategorySkippedOutcome(field, el);
+					recordCategorySkippedOutcome(field, "documents", el);
 					continue;
 				}
 				const canonicalKey = adapter.resolveCanonicalKey(field, el);
@@ -2402,11 +2408,14 @@ export async function fillForm(
 				: null;
 			const isCoverLetterText = canonicalKey === null && isCoverLetterTextField(field);
 
-			if (
-				(canonicalCategory && !effectiveCategories[canonicalCategory]) ||
-				(field.isEeo && !effectiveCategories.workAuthEeo)
-			) {
-				recordCategorySkippedOutcome(field, el);
+			const disabledCategory: AutofillCategoryKey | null =
+				canonicalCategory && !effectiveCategories[canonicalCategory]
+					? canonicalCategory
+					: field.isEeo && !effectiveCategories.workAuthEeo
+						? "workAuthEeo"
+						: null;
+			if (disabledCategory) {
+				recordCategorySkippedOutcome(field, disabledCategory, el);
 				continue;
 			}
 
@@ -2441,7 +2450,7 @@ export async function fillForm(
 							needsReview = false;
 						}
 					} else if (!dictMatch) {
-						recordCategorySkippedOutcome(field);
+						recordCategorySkippedOutcome(field, "documents", el);
 						continue;
 					}
 				}
@@ -2454,7 +2463,7 @@ export async function fillForm(
 						needsReview = isUncertainMatch(dictMatch.tier, dictMatch.confidence);
 						matchedDictionaryEntryId = dictMatch.entry.id;
 					} else {
-						recordCategorySkippedOutcome(field, el);
+						recordCategorySkippedOutcome(field, "customQa", el);
 						continue;
 					}
 				}
