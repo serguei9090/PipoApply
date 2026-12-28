@@ -12,6 +12,7 @@ import {
 	DictionaryEntrySchema,
 	type DictionaryStore,
 	DictionaryStoreSchema,
+	DiscoveredJobSchema,
 	EducationEntrySchema,
 	EeoInfoSchema,
 	EndpointUrlSchema,
@@ -26,6 +27,7 @@ import {
 	QueueStateSchema,
 	ResumeVariantSchema,
 	SCHEMA_VERSION,
+	SourceFetchMetaSchema,
 	WorkAuthorizationSchema,
 } from "../schema";
 
@@ -432,6 +434,12 @@ function salvageSettings(
 		"showOverlay",
 		issues,
 	);
+	const overlayCorner = salvageLeafField(
+		ExtensionSettingsSchema.shape.overlayCorner,
+		record.overlayCorner,
+		"overlayCorner",
+		issues,
+	);
 	const autoSaveAnswers = salvageLeafField(
 		ExtensionSettingsSchema.shape.autoSaveAnswers,
 		record.autoSaveAnswers,
@@ -454,6 +462,7 @@ function salvageSettings(
 		apiKeys,
 		autoLogOnFill,
 		showOverlay,
+		overlayCorner,
 		autoSaveAnswers,
 		autofillCategories,
 	});
@@ -498,6 +507,47 @@ function salvageQueueState(record: Record<string, unknown>, issues: MigrationIss
 	});
 }
 
+function salvageAggregatorCache(
+	record: Record<string, unknown>,
+	issues: MigrationIssue[],
+): AggregatorCache {
+	const jobs = salvageArrayItems(DiscoveredJobSchema, record.jobs, "jobs", issues);
+	const sourceMeta: AggregatorCache["sourceMeta"] = {};
+	if (record.sourceMeta !== undefined) {
+		if (!isPlainRecord(record.sourceMeta)) {
+			pushIssue(issues, "sourceMeta", "Expected object map of source fetch metadata");
+		} else {
+			for (const [sourceKey, metaValue] of Object.entries(record.sourceMeta)) {
+				const parsed = SourceFetchMetaSchema.safeParse(metaValue);
+				if (parsed.success) {
+					sourceMeta[sourceKey] = parsed.data;
+				} else {
+					appendZodIssues(issues, `sourceMeta.${sourceKey}`, parsed.error);
+				}
+			}
+		}
+	}
+	const updatedAt = salvageLeafField(
+		AggregatorCacheSchema.shape.updatedAt,
+		record.updatedAt,
+		"updatedAt",
+		issues,
+	);
+	const scoredResumeHash = salvageLeafField(
+		AggregatorCacheSchema.shape.scoredResumeHash,
+		record.scoredResumeHash,
+		"scoredResumeHash",
+		issues,
+	);
+
+	return AggregatorCacheSchema.parse({
+		jobs,
+		sourceMeta,
+		updatedAt,
+		scoredResumeHash,
+	});
+}
+
 function salvageByKey<K extends StorageKey>(
 	key: K,
 	record: Record<string, unknown>,
@@ -517,7 +567,7 @@ function salvageByKey<K extends StorageKey>(
 		case "aggregatorConfig":
 			return AggregatorConfigSchema.parse({}) as StorageSchemaMap[K];
 		case "aggregatorCache":
-			return AggregatorCacheSchema.parse({}) as StorageSchemaMap[K];
+			return salvageAggregatorCache(record, issues) as StorageSchemaMap[K];
 	}
 }
 

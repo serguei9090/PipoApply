@@ -10,7 +10,7 @@ import {
 import { useEffect, useRef } from "react";
 import { getMatchBadgeVariant } from "../../../components/common";
 import { Badge, Button, Card } from "../../../components/ui";
-import type { DiscoveredJob } from "../../../core/schema";
+import { type DiscoveredJob, isSafeHttpUrl } from "../../../core/schema";
 
 export interface JobInspectorPaneProps {
 	job: DiscoveredJob;
@@ -153,15 +153,17 @@ export function JobInspectorPane({
 								</Button>
 							</>
 						)}
-						<a
-							href={job.url}
-							target="_blank"
-							rel="noreferrer"
-							className="inline-flex h-8 items-center gap-1 rounded-[var(--radius-md)] border border-border bg-surface px-2.5 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-						>
-							<span>Open</span>
-							<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-						</a>
+						{isSafeHttpUrl(job.url) ? (
+							<a
+								href={job.url}
+								target="_blank"
+								rel="noreferrer"
+								className="inline-flex h-8 items-center gap-1 rounded-[var(--radius-md)] border border-border bg-surface px-2.5 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+							>
+								<span>Open</span>
+								<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+							</a>
+						) : null}
 						{!isDismissed ? (
 							<Button
 								variant="ghost"

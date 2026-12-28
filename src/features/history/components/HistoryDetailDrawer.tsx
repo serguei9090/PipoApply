@@ -23,6 +23,7 @@ import { isSafeHttpUrl } from "../utils/historyDedup";
 export interface HistoryDetailDrawerHandle {
 	hasUnsavedNotes: () => boolean;
 	expandJd: () => void;
+	saveNotes: () => Promise<boolean>;
 }
 
 export interface HistoryDetailDrawerProps {
@@ -35,6 +36,7 @@ export interface HistoryDetailDrawerProps {
 	onStatusChange: (id: string, status: ApplicationStatus) => Promise<void>;
 	onResumeVariantChange: (id: string, resumeVariantId: string) => Promise<void>;
 	onSaveNotes: (id: string, notes: string) => Promise<boolean>;
+	onDirtyChange?: (isDirty: boolean) => void;
 	onToast: (toast: { message: string; variant: ToastVariant }) => void;
 }
 
@@ -48,6 +50,7 @@ export function HistoryDetailDrawer({
 	onStatusChange,
 	onResumeVariantChange,
 	onSaveNotes,
+	onDirtyChange,
 	onToast,
 }: HistoryDetailDrawerProps) {
 	const [draftNotes, setDraftNotes] = useState("");
@@ -63,11 +66,60 @@ export function HistoryDetailDrawer({
 	const hasUnsavedNotesRef = useRef(hasUnsavedNotes);
 	hasUnsavedNotesRef.current = hasUnsavedNotes;
 
+	useEffect(() => {
+		onDirtyChange?.(hasUnsavedNotes);
+	}, [hasUnsavedNotes, onDirtyChange]);
+
+	useEffect(() => {
+		return () => {
+			onDirtyChange?.(false);
+		};
+	}, [onDirtyChange]);
+
+	useEffect(() => {
+		if (!hasUnsavedNotes) return;
+		const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+			event.preventDefault();
+		};
+		window.addEventListener("beforeunload", handleBeforeUnload);
+		return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+	}, [hasUnsavedNotes]);
+
+	const handleSaveNotes = useCallback(async (): Promise<boolean> => {
+		if (savingNotesRef.current) return false;
+		if (!selectedEntry || draftNotes === selectedEntry.notes) return true;
+		const entryId = selectedEntry.id;
+		const notesToSave = draftNotes;
+		savingNotesRef.current = true;
+		setSavingNotes(true);
+		justSavedNotesRef.current = { id: entryId, notes: notesToSave };
+		try {
+			const saved = await onSaveNotes(entryId, notesToSave);
+			if (saved) {
+				setNotesSavedInline(true);
+				hasUnsavedNotesRef.current = false;
+				return true;
+			}
+			justSavedNotesRef.current = null;
+			return false;
+		} catch {
+			justSavedNotesRef.current = null;
+			return false;
+		} finally {
+			savingNotesRef.current = false;
+			setSavingNotes(false);
+		}
+	}, [selectedEntry, draftNotes, onSaveNotes]);
+
+	const saveNotesRef = useRef(handleSaveNotes);
+	saveNotesRef.current = handleSaveNotes;
+
 	useImperativeHandle(
 		ref,
 		() => ({
 			hasUnsavedNotes: () => hasUnsavedNotesRef.current,
 			expandJd: () => setJdExpanded(true),
+			saveNotes: () => saveNotesRef.current(),
 		}),
 		[],
 	);
@@ -101,29 +153,6 @@ export function HistoryDetailDrawer({
 		setJdCopied(false);
 		hasUnsavedNotesRef.current = false;
 	}, [selectedEntry?.id, selectedEntry?.notes, clearJdCopyTimer]);
-
-	const handleSaveNotes = async () => {
-		if (savingNotesRef.current || !selectedEntry || draftNotes === selectedEntry.notes) return;
-		const entryId = selectedEntry.id;
-		const notesToSave = draftNotes;
-		savingNotesRef.current = true;
-		setSavingNotes(true);
-		justSavedNotesRef.current = { id: entryId, notes: notesToSave };
-		try {
-			const saved = await onSaveNotes(entryId, notesToSave);
-			if (saved) {
-				setNotesSavedInline(true);
-				hasUnsavedNotesRef.current = false;
-			} else {
-				justSavedNotesRef.current = null;
-			}
-		} catch {
-			justSavedNotesRef.current = null;
-		} finally {
-			savingNotesRef.current = false;
-			setSavingNotes(false);
-		}
-	};
 
 	const handleCopyJd = async () => {
 		if (!selectedEntry?.jobDescription) return;
