@@ -1209,6 +1209,144 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		);
 	});
 
+	it("JobDiscoveryView shows danger toasts and preserves selection and queue state when batch Send to Queue fails", async () => {
+		let nextBehavior: "error-response" | "undefined-response" | "reject" = "error-response";
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async () => {
+					if (nextBehavior === "error-response") {
+						return { ok: false, error: "Queue capacity exceeded." };
+					}
+					if (nextBehavior === "undefined-response") {
+						return undefined;
+					}
+					throw new Error("Extension context invalidated");
+				},
+			},
+		};
+
+		const jobOne = makeJob({
+			jobKey: "j-batch-1",
+			title: "Staff Backend Engineer",
+			company: "Acme",
+			url: "https://boards.greenhouse.io/acme/jobs/101",
+		});
+		const jobTwo = makeJob({
+			jobKey: "j-batch-2",
+			title: "Principal Platform Engineer",
+			company: "Beta",
+			url: "https://boards.greenhouse.io/beta/jobs/202",
+		});
+		await localStore.setAggregatorConfig(
+			AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				activeSearchId: null,
+			}),
+		);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [jobOne, jobTwo],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		const getCheckboxes = () =>
+			Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+		const getBatchQueueBtn = (count: number) =>
+			Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((btn) =>
+				btn.textContent?.includes(`Send ${count} to Queue`),
+			);
+		const getInspectorQueueBtn = () =>
+			Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+				(b) => b.textContent?.trim() === "Send to Queue" || b.textContent?.trim() === "Queued",
+			);
+		const getQueuedBadges = () =>
+			Array.from(container.querySelectorAll("span")).filter(
+				(el) => el.textContent?.trim() === "Queued",
+			);
+
+		for (const checkbox of getCheckboxes()) {
+			await act(async () => {
+				checkbox.click();
+			});
+		}
+		expect(container.textContent).toContain("2 selected");
+
+		const assertBatchStatePreserved = (expectedCount: number) => {
+			const checkedBoxes = getCheckboxes().filter((cb) => cb.checked);
+			expect(checkedBoxes).toHaveLength(expectedCount);
+			expect(container.textContent).toContain(`${expectedCount} selected`);
+			expect(getBatchQueueBtn(expectedCount)).toBeDefined();
+			expect(getQueuedBadges()).toHaveLength(0);
+			expect(getInspectorQueueBtn()?.textContent?.trim()).toBe("Send to Queue");
+			expect(getInspectorQueueBtn()?.disabled).toBe(false);
+		};
+
+		// 1. Batch receives { ok: false, error }
+		nextBehavior = "error-response";
+		await act(async () => {
+			getBatchQueueBtn(2)?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Queue capacity exceeded.",
+		);
+		assertBatchStatePreserved(2);
+
+		// 2. Batch receives undefined (dropped by background validator)
+		nextBehavior = "undefined-response";
+		await act(async () => {
+			getBatchQueueBtn(2)?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Failed to send 2 jobs to Tab Queue.",
+		);
+		assertBatchStatePreserved(2);
+
+		// 3. Batch sendMessage rejects
+		nextBehavior = "reject";
+		await act(async () => {
+			getBatchQueueBtn(2)?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Extension context invalidated",
+		);
+		assertBatchStatePreserved(2);
+
+		// 4. Missing chrome.runtime.sendMessage API (also checks singular pluralization for 1 job)
+		(globalThis as Record<string, unknown>).chrome = { runtime: {} };
+		await act(async () => {
+			getBatchQueueBtn(2)?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Failed to send 2 jobs to Tab Queue.",
+		);
+		assertBatchStatePreserved(2);
+
+		await act(async () => {
+			getCheckboxes()[1]?.click();
+		});
+		expect(container.textContent).toContain("1 selected");
+		await act(async () => {
+			getBatchQueueBtn(1)?.click();
+		});
+		await flushMicrotasks();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Failed to send 1 job to Tab Queue.",
+		);
+		assertBatchStatePreserved(1);
+	});
+
 	it("JobDiscoveryView restores a dismissed job via the persistent Undo toast at its prior index, preserves earlier dismissals, and focuses the restored heading", async () => {
 		const scheduledDelays: number[] = [];
 		const originalSetTimeout = happyWindow.setTimeout.bind(happyWindow);
