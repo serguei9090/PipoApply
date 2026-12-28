@@ -1050,6 +1050,126 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 		});
 	});
 
+	it("preserves Copied icon contrast, icon sizing, and grid vs fullWidth classes across delivery modes", async () => {
+		const win = setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		let copiedText = "";
+		Object.defineProperty(win.navigator, "clipboard", {
+			configurable: true,
+			value: {
+				writeText: async (text: string) => {
+					copiedText = text;
+				},
+			},
+		});
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const fileField = makeField({
+			fieldId: "cover-file-copy-test",
+			kind: "file",
+			selector: "#cover_file",
+			label: "Cover Letter",
+			normalizedLabel: "cover letter",
+		});
+
+		const baseProps = {
+			company: "Acme Corp",
+			role: "Senior Frontend Engineer",
+			candidateName: "Alex Chen",
+			aiConfigured: true,
+			hasActiveTab: true,
+			defaultExpanded: true,
+			onGenerate: async () => ({ ok: true, text: "Dear Hiring Team,\n\nCopy test draft." }),
+			onAttachPdf: async () => ({ ok: true }),
+			onFillTextBox: async () => ({ ok: true }),
+			onOpenAiSettings: () => {},
+		};
+
+		// 1. File-only mode: fullWidth Attach as PDF + compact secondary Copy/Download PDF
+		await act(async () => {
+			root.render(
+				React.createElement(CoverLetterCard, {
+					...baseProps,
+					coverLetterFileField: fileField,
+					coverLetterTextField: null,
+				}),
+			);
+		});
+		await act(async () => {
+			Array.from(container.querySelectorAll("button"))
+				.find((b) => b.textContent?.includes("Generate Cover Letter"))
+				?.click();
+		});
+
+		const attachBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+			b.textContent?.includes("Attach as PDF"),
+		);
+		expect(attachBtn?.className).toContain("w-full");
+		expect(attachBtn?.className).not.toContain("min-w-0");
+
+		const compactCopyBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Copy",
+		);
+		const compactDownloadBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Download PDF",
+		);
+		expect(compactCopyBtn).toBeDefined();
+		expect(compactCopyBtn?.className).toContain("min-h-6");
+		expect(compactCopyBtn?.className).not.toContain("min-w-0");
+		expect(compactDownloadBtn?.className).toContain("min-h-6");
+		expect(compactDownloadBtn?.className).not.toContain("min-w-0");
+
+		await act(async () => {
+			compactCopyBtn?.click();
+		});
+		expect(copiedText).toBe("Dear Hiring Team,\n\nCopy test draft.");
+
+		const compactCopiedBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Copied",
+		);
+		const compactCheckSvg = compactCopiedBtn?.querySelector("svg");
+		expect(compactCheckSvg?.getAttribute("class")).toContain("h-3 w-3");
+		expect(compactCheckSvg?.getAttribute("class")).toContain("text-[var(--color-success)]");
+
+		// 2. Fallback (no field) mode: primary Copy + secondary Download PDF in 2-col grid, no success color on Check
+		await act(async () => {
+			root.render(
+				React.createElement(CoverLetterCard, {
+					...baseProps,
+					coverLetterFileField: null,
+					coverLetterTextField: null,
+				}),
+			);
+		});
+
+		const primaryCopiedBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Copied",
+		);
+		const primaryDownloadBtn = Array.from(container.querySelectorAll("button")).find(
+			(b) => b.textContent?.trim() === "Download PDF",
+		);
+		expect(primaryCopiedBtn?.className).toContain("bg-brand");
+		expect(primaryCopiedBtn?.className).toContain("min-h-8");
+		expect(primaryCopiedBtn?.className).toContain("min-w-0 leading-tight");
+		expect(primaryDownloadBtn?.className).toContain("min-h-8");
+		expect(primaryDownloadBtn?.className).toContain("min-w-0 leading-tight");
+
+		const primaryCheckSvg = primaryCopiedBtn?.querySelector("svg");
+		expect(primaryCheckSvg?.getAttribute("class")).toContain("h-3.5 w-3.5");
+		expect(primaryCheckSvg?.getAttribute("class")).not.toContain("text-[var(--color-success)]");
+
+		await act(async () => {
+			root.unmount();
+		});
+	});
+
 	it("supports Undo after Regenerate overwrites manual edits, clears on edit/dismiss, and shows tone-change notice", async () => {
 		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
 
