@@ -4,11 +4,9 @@ import {
 	querySelectorInRoots,
 } from "../domUtils";
 import {
-	PDF_DOCUMENT_PROBE,
 	classifyFileField,
 	getDefaultCanonicalAliases,
 	hasExplicitNonUsCountryMention,
-	isFileAcceptCompatible,
 	isLegalOrConsentCheckboxField,
 	validateCanonicalKeyForField,
 } from "./adapterUtils";
@@ -68,10 +66,15 @@ const CONTACT_MODIFIER_EXCLUSION_RE =
 
 const SCHOOL_MODIFIER_EXCLUSION_RE = /\bhigh[\s_-]*school\b/i;
 
-const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE =
+export const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE =
 	/\b(?:without\b[^.?!]*|(?:(?:do|will)\s+not|don['’]?t|won['’]?t|not)\s+(?:(?:now\s+or\s+in\s+the\s+future|currently)\s+)?(?:require|need)\b[^.?!]*|no\b[^.?!,]*)\b(sponsorship|visa)\b/i;
 
-const PURE_REQUIRE_SPONSORSHIP_RE = /\brequire(?:s|d|ing)?\b[^.?!]*\b(sponsorship|visa)\b/i;
+export const PURE_REQUIRE_SPONSORSHIP_RE = /\brequire(?:s|d|ing)?\b[^.?!]*\b(sponsorship|visa)\b/i;
+
+export const VISA_STATUS_LABEL_RE =
+	/\b(visa[\s_-]*status|immigration[\s_-]*status|(?:work[\s_-]*)?authorization[\s_-]*status)\b/i;
+
+export const VISA_STATUS_SPONSORSHIP_EXCLUDE_RE = /\bsponsorship\b/i;
 
 const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{ key: "resumeFile", pattern: /\b(resume|cv|curriculum\s+vitae)\b/i, kinds: ["file"] },
@@ -127,9 +130,8 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{ key: "websiteUrl", pattern: /\b(website|personal[\s_-]*site|homepage|other[\s_-]*url)\b/i },
 	{
 		key: "visaStatus",
-		pattern:
-			/\b(visa[\s_-]*status|immigration[\s_-]*status|(?:work[\s_-]*)?authorization[\s_-]*status)\b/i,
-		exclude: /\bsponsorship\b/i,
+		pattern: VISA_STATUS_LABEL_RE,
+		exclude: VISA_STATUS_SPONSORSHIP_EXCLUDE_RE,
 	},
 	{
 		key: "authorizedWithoutSponsorship",
@@ -248,6 +250,13 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		exclude:
 			/\b(years|describe|explain|tell[\s_-]*us|rate|rating|proficiency|level|how[\s_-]*many)\b/i,
 	},
+	{
+		key: "skills",
+		pattern: /^(?:(?:technical|key|core|relevant|additional)[\s_-]*)?skills\b/i,
+		kinds: ["checkbox"],
+		exclude:
+			/\b(years|describe|explain|tell[\s_-]*us|rate|rating|proficiency|level|how[\s_-]*many)\b/i,
+	},
 	{ key: "gender", pattern: /\b(gender)\b/i },
 	{ key: "hispanicLatino", pattern: /\b(hispanic|latino)\b/i },
 	{
@@ -293,10 +302,8 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 
 export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalFieldKey | null {
 	if (field.kind === "file") {
-		if (
-			classifyFileField(field) === "resume" &&
-			isFileAcceptCompatible(field.accept, PDF_DOCUMENT_PROBE)
-		) {
+		const category = field.fileCategory ?? classifyFileField(field);
+		if (category === "resume") {
 			return validateCanonicalKeyForField("resumeFile", field);
 		}
 		return null;

@@ -3,13 +3,10 @@ import { buildCoverLetterMessages } from "@/core/ai";
 import {
 	type ResumeFilePayload,
 	buildCoverLetterFileName,
-	buildCoverLetterPdfPayload,
 	buildCoverLetterPdfPayloadWithReport,
-	encodeCoverLetterPdfBytes,
 	encodeCoverLetterPdfWithReport,
 	findUnsupportedPdfCharacters,
 	isAutoSaveEligibleField,
-	measureHelveticaTextWidthPt,
 } from "@/core/engine";
 import { PipoMessageSchema } from "@/core/messaging/protocol";
 import {
@@ -136,6 +133,31 @@ describe("buildCoverLetterMessages", () => {
 	});
 });
 
+// Adobe Helvetica AFM glyph advance widths (1/1000 em) for printable ASCII 0x20..0x7E
+const HELVETICA_ASCII_WIDTHS_AFM: readonly number[] = [
+	// 0x20-0x2F
+	278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+	// 0x30-0x3F
+	556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+	// 0x40-0x4F
+	1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+	// 0x50-0x5F
+	667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+	// 0x60-0x6F
+	333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+	// 0x70-0x7E
+	556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+];
+
+function measureHelvetica11PtWidth(text: string): number {
+	let afmUnits = 0;
+	for (const ch of text) {
+		const cp = ch.codePointAt(0) ?? 0x3f;
+		afmUnits += HELVETICA_ASCII_WIDTHS_AFM[cp - 0x20] ?? 556;
+	}
+	return (afmUnits * 11) / 1000;
+}
+
 describe("coverLetterPdf client-side PDF encoder", () => {
 	it("builds clean filenames from candidate and company names", () => {
 		expect(buildCoverLetterFileName("Alex Chen", "Acme Corp.")).toBe(
@@ -156,7 +178,7 @@ describe("coverLetterPdf client-side PDF encoder", () => {
 			"Thank you for your time and consideration.",
 		].join("\n");
 
-		const bytes = encodeCoverLetterPdfBytes(draft);
+		const bytes = encodeCoverLetterPdfWithReport(draft).bytes;
 		const text = new TextDecoder("latin1").decode(bytes);
 
 		expect(text.startsWith("%PDF-1.4\n")).toBe(true);
@@ -182,7 +204,7 @@ describe("coverLetterPdf client-side PDF encoder", () => {
 			"Over the past six years I have architected high-throughput web applications with React, TypeScript, and resilient state management.";
 		const longText = Array.from({ length: 30 }, () => longParagraph).join("\n\n");
 
-		const bytes = encodeCoverLetterPdfBytes(longText);
+		const bytes = encodeCoverLetterPdfWithReport(longText).bytes;
 		const text = new TextDecoder("latin1").decode(bytes);
 
 		expect(text).toContain("/Count 3");
@@ -190,10 +212,10 @@ describe("coverLetterPdf client-side PDF encoder", () => {
 	});
 
 	it("builds a ResumeFilePayload whose base64Chunks decode back to valid PDF bytes", () => {
-		const payload = buildCoverLetterPdfPayload("Dear Hiring Team,\n\nThank you.", {
+		const payload = buildCoverLetterPdfPayloadWithReport("Dear Hiring Team,\n\nThank you.", {
 			candidateName: "Alex Chen",
 			company: "Acme Corp",
-		});
+		}).payload;
 
 		expect(payload.fileName).toBe("Alex_Chen_Acme_Corp_Cover_Letter.pdf");
 		expect(payload.mimeType).toBe("application/pdf");
@@ -237,7 +259,7 @@ describe("coverLetterPdf client-side PDF encoder", () => {
 
 		const allWinAnsiLine = winAnsiEntries.map(([ch]) => ch).join("");
 		const nfdLine = "Jose\u0301 re\u0301sume\u0301 na\u0308ive fac\u0327ade";
-		const pdfBytes = encodeCoverLetterPdfBytes(`${allWinAnsiLine}\n\n${nfdLine}`);
+		const pdfBytes = encodeCoverLetterPdfWithReport(`${allWinAnsiLine}\n\n${nfdLine}`).bytes;
 		// Decode 1:1 byte-to-charCode (TextDecoder("latin1") aliases windows-1252 and remaps 0x80-0x9F)
 		const rawBinary = Array.from(pdfBytes, (b) => String.fromCharCode(b)).join("");
 
@@ -266,14 +288,16 @@ describe("coverLetterPdf client-side PDF encoder", () => {
 			"https://portfolio.example.com/engineering/projects/2026/distributed-systems-architecture-case-study-with-benchmarks-and-diagrams";
 		const narrowI = "i".repeat(120);
 
-		const pdfBytes = encodeCoverLetterPdfBytes(`${wideW}\n\n${wideM}\n\n${longUrl}\n\n${narrowI}`);
+		const pdfBytes = encodeCoverLetterPdfWithReport(
+			`${wideW}\n\n${wideM}\n\n${longUrl}\n\n${narrowI}`,
+		).bytes;
 		const latin1 = new TextDecoder("latin1").decode(pdfBytes);
 
 		const renderedLines = Array.from(latin1.matchAll(/\(([^)]*)\) Tj/g)).map((m) => m[1] ?? "");
 		// Every rendered line must stay within 468pt usable width
 		expect(renderedLines.length).toBeGreaterThanOrEqual(6);
 		for (const line of renderedLines) {
-			expect(measureHelveticaTextWidthPt(line)).toBeLessThanOrEqual(468);
+			expect(measureHelvetica11PtWidth(line)).toBeLessThanOrEqual(468);
 		}
 
 		// Wide 'W' (944 units => 10.384pt each) fits at most 45 per line, so 70 W's wrap to 2 lines
@@ -514,10 +538,10 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 		const { initContentScript } = await import("@/entrypoints/content");
 		initContentScript();
 
-		const payload = buildCoverLetterPdfPayload(
+		const payload = buildCoverLetterPdfPayloadWithReport(
 			"Dear Acme Corp Hiring Team,\n\nExcited to apply for the Senior Frontend Engineer role.",
 			{ candidateName: "Alex Chen", company: "Acme Corp" },
-		);
+		).payload;
 
 		const response = await new Promise<Record<string, unknown>>((resolve) => {
 			for (const listener of listeners) {
@@ -617,10 +641,10 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 				}
 			});
 
-		const firstPayload = buildCoverLetterPdfPayload(
+		const firstPayload = buildCoverLetterPdfPayloadWithReport(
 			"Dear Acme Corp Hiring Team,\n\nInitial draft paragraph for the role.",
 			{ candidateName: "Alex Chen", company: "Acme Corp" },
-		);
+		).payload;
 		const firstResponse = await sendAttach(firstPayload);
 		expect(firstResponse.ok).toBe(true);
 		expect(firstResponse.status).toBe("attached");
@@ -632,10 +656,10 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 		expect(firstBytes).toContain("Initial draft paragraph for the role.");
 
 		// Edit draft text and re-attach with the same deterministic filename
-		const editedPayload = buildCoverLetterPdfPayload(
+		const editedPayload = buildCoverLetterPdfPayloadWithReport(
 			"Dear Acme Corp Hiring Team,\n\nRevised draft highlighting TypeScript systems.",
 			{ candidateName: "Alex Chen", company: "Acme Corp" },
-		);
+		).payload;
 		expect(editedPayload.fileName).toBe(firstPayload.fileName);
 
 		const secondResponse = await sendAttach(editedPayload);
@@ -736,10 +760,10 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 		const { initContentScript } = await import("@/entrypoints/content");
 		initContentScript();
 
-		const payload = buildCoverLetterPdfPayload(
+		const payload = buildCoverLetterPdfPayloadWithReport(
 			"Dear Acme Corp Hiring Team,\n\nRemounted cover letter PDF content.",
 			{ candidateName: "Alex Chen", company: "Acme Corp" },
-		);
+		).payload;
 
 		const response = await new Promise<Record<string, unknown>>((resolve) => {
 			for (const listener of listeners) {
