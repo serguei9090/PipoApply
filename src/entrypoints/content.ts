@@ -1,3 +1,4 @@
+import { isSameApplicationUrl } from "../core/ats";
 import {
 	type FieldReviewMetadata,
 	type FieldUndoSnapshot,
@@ -259,6 +260,7 @@ export function initContentScript(): void {
 	let lastScannedFields: DetectedField[] = [];
 	let lastFillSnapshots: FieldUndoSnapshot[] = [];
 	let isFilling = false;
+	let pendingRouteResetAfterFill = false;
 	let showOverlayEnabled = false;
 	let autoSaveAnswersEnabled = DEFAULT_AUTO_SAVE_ANSWERS;
 	let hasSettingsUpdateFromStorage = false;
@@ -1082,19 +1084,47 @@ export function initContentScript(): void {
 		schedulePushScan();
 	};
 
-	const handleRouteTransition = (nextRawUrl: string): boolean => {
+	const handleRouteTransition = (
+		nextRawUrl: string,
+		explicitIsSameApplication?: boolean,
+	): boolean => {
 		const nextBaseUrl = stripUrlHash(nextRawUrl);
-		if (!nextBaseUrl || nextBaseUrl === lastKnownRouteBaseUrl) {
+		if (!nextBaseUrl) {
 			return false;
 		}
-		if (isFilling || stepContinuation.isActive()) {
+		if (nextBaseUrl === lastKnownRouteBaseUrl && explicitIsSameApplication !== false) {
+			return false;
+		}
+
+		const comparisonUrl = stepContinuation.getApplicationUrl() ?? lastKnownRouteBaseUrl;
+		const sameApplication =
+			typeof explicitIsSameApplication === "boolean"
+				? explicitIsSameApplication
+				: Boolean(comparisonUrl && isSameApplicationUrl(comparisonUrl, nextBaseUrl));
+
+		if (isFilling) {
 			lastKnownRouteBaseUrl = nextBaseUrl;
-			if (!isFilling) {
-				fieldMetadataByKey.clear();
-				schedulePushScan();
+			if (!sameApplication) {
+				stepContinuation.pause();
+				pendingRouteResetAfterFill = true;
+				return true;
 			}
 			return false;
 		}
+
+		if (stepContinuation.isActive()) {
+			if (sameApplication) {
+				lastKnownRouteBaseUrl = nextBaseUrl;
+				fieldMetadataByKey.clear();
+				schedulePushScan();
+				return false;
+			}
+			stepContinuation.pause();
+			lastKnownRouteBaseUrl = nextBaseUrl;
+			resetRouteStateAndScheduleScan();
+			return true;
+		}
+
 		lastKnownRouteBaseUrl = nextBaseUrl;
 		resetRouteStateAndScheduleScan();
 		return true;
@@ -1222,6 +1252,7 @@ export function initContentScript(): void {
 						gate.hasLoginWall ||
 						syncedTopFrameGate.hasCaptcha ||
 						syncedTopFrameGate.hasLoginWall,
+					currentUrl: boundWindow.location?.href ?? "",
 				});
 				if (nextRequest) {
 					void handleFillFrame(nextRequest, false);
@@ -1315,6 +1346,8 @@ export function initContentScript(): void {
 		const isCurrentRun = (): boolean =>
 			activeFillGeneration === runGeneration && activeAbortController === controller;
 		isFilling = true;
+		pendingRouteResetAfterFill = false;
+		const fillStartUrl = boundWindow.location?.href ?? "";
 		const fillRunId =
 			typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 				? crypto.randomUUID()
@@ -1764,18 +1797,32 @@ export function initContentScript(): void {
 				: document.body
 					? computeFormStepSignature(document.body).signature
 					: preSignature;
-			stepContinuation.onFillComplete({
-				userInitiated,
-				request: message,
-				cancelled: result.cancelled,
-				hasCaptcha:
-					result.hasCaptcha ||
-					postScan.hasLoginWall ||
-					syncedTopFrameGate.hasCaptcha ||
-					syncedTopFrameGate.hasLoginWall,
-				preSignature,
-				postSignature,
-			});
+			const currentHrefAfterFill = boundWindow.location?.href ?? "";
+			const crossedApplicationDuringFill =
+				pendingRouteResetAfterFill ||
+				Boolean(
+					fillStartUrl &&
+						currentHrefAfterFill &&
+						!isSameApplicationUrl(fillStartUrl, currentHrefAfterFill),
+				);
+			if (crossedApplicationDuringFill) {
+				pendingRouteResetAfterFill = true;
+				stepContinuation.pause();
+			} else {
+				stepContinuation.onFillComplete({
+					userInitiated,
+					request: message,
+					cancelled: result.cancelled,
+					hasCaptcha:
+						result.hasCaptcha ||
+						postScan.hasLoginWall ||
+						syncedTopFrameGate.hasCaptcha ||
+						syncedTopFrameGate.hasLoginWall,
+					preSignature,
+					postSignature,
+					applicationUrl: fillStartUrl || currentHrefAfterFill,
+				});
+			}
 
 			const completeMsg: FillCompleteMessage = {
 				type: "FILL_COMPLETE",
@@ -1796,8 +1843,8 @@ export function initContentScript(): void {
 				hasLoginWall: postScan.hasLoginWall,
 				blockedByGate: false,
 				...(message.ignoreGate ? { gateOverridden: true } : {}),
-				canUndo: lastFillSnapshots.length > 0,
-				undoableFieldCount: lastFillSnapshots.length,
+				canUndo: crossedApplicationDuringFill ? false : lastFillSnapshots.length > 0,
+				undoableFieldCount: crossedApplicationDuringFill ? 0 : lastFillSnapshots.length,
 			};
 
 			void chrome.runtime.sendMessage(completeMsg).catch(() => {
@@ -1844,7 +1891,13 @@ export function initContentScript(): void {
 				overlay.setFilling(false);
 				activeAbortController = null;
 				stopConfirmationWatcher?.flushPending();
-				pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId, completedPostScan);
+				if (pendingRouteResetAfterFill) {
+					pendingRouteResetAfterFill = false;
+					stepContinuation.pause();
+					resetRouteStateAndScheduleScan();
+				} else {
+					pushScanToSidePanel(message.frameId ?? currentFrameId, message.tabId, completedPostScan);
+				}
 				mutationWatcher?.flushPending();
 			}
 		}
@@ -2239,7 +2292,7 @@ export function initContentScript(): void {
 				return false;
 			}
 			case "ROUTE_CHANGED": {
-				const reset = handleRouteTransition(message.url);
+				const reset = handleRouteTransition(message.url, message.isSameApplication);
 				sendResponse({ ok: true, reset });
 				return false;
 			}
