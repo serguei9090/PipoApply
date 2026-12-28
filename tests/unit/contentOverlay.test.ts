@@ -838,7 +838,7 @@ describe("Ask Pipo AI gating and inline error popover", () => {
 });
 
 describe("Guided value-preview attention review in floating overlay", () => {
-	test("expanding via .pipo-pill-status jumps to active flagged field, displays value preview and queue progress, and auto-scrolls on Confirm", async () => {
+	test("expanding via .pipo-pill-status keeps focus in overlay without jumping, displays value preview and queue progress, and auto-scrolls on Confirm", async () => {
 		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
 		activeCleanup = cleanup;
 		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
@@ -906,14 +906,14 @@ describe("Guided value-preview attention review in floating overlay", () => {
 		expect(shadow).not.toBeNull();
 		if (!shadow) return;
 
-		// Clicking .pipo-pill-status expands the overlay and scrolls to the first flagged field
+		// Clicking .pipo-pill-status expands the overlay without stealing focus from the overlay
 		const statusBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
 		expect(statusBtn).not.toBeNull();
 		await act(async () => {
 			if (statusBtn) dispatchTrustedClick(statusBtn);
 		});
 
-		expect(jumpedIds).toEqual(["f-work-auth"]);
+		expect(jumpedIds).toEqual([]);
 
 		const card = shadow.querySelector('[data-testid="pipo-attention-card"]');
 		expect(card).not.toBeNull();
@@ -942,7 +942,7 @@ describe("Guided value-preview attention review in floating overlay", () => {
 			await flushMicrotasks();
 		});
 		expect(confirmedIds).toEqual(["f-work-auth"]);
-		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship"]);
+		expect(jumpedIds).toEqual(["f-sponsorship"]);
 
 		// Update overlay state to reflect 2 remaining flagged fields
 		await act(async () => {
@@ -967,7 +967,7 @@ describe("Guided value-preview attention review in floating overlay", () => {
 			await flushMicrotasks();
 		});
 		expect(confirmedIds).toEqual(["f-work-auth", "f-sponsorship"]);
-		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship", "f-portfolio"]);
+		expect(jumpedIds).toEqual(["f-sponsorship", "f-portfolio"]);
 
 		// Update overlay state to a single remaining manual-entry field
 		await act(async () => {
@@ -991,13 +991,13 @@ describe("Guided value-preview attention review in floating overlay", () => {
 		await act(async () => {
 			if (jumpBtn) dispatchTrustedClick(jumpBtn);
 		});
-		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship", "f-portfolio", "f-portfolio"]);
+		expect(jumpedIds).toEqual(["f-sponsorship", "f-portfolio", "f-portfolio"]);
 
 		// Collapsing via .pipo-pill-status does not trigger an extra jump
 		await act(async () => {
 			if (statusBtn) dispatchTrustedClick(statusBtn);
 		});
-		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship", "f-portfolio", "f-portfolio"]);
+		expect(jumpedIds).toEqual(["f-sponsorship", "f-portfolio", "f-portfolio"]);
 
 		await act(async () => {
 			overlay.unmount();
@@ -1273,7 +1273,7 @@ describe("Overlay pill expand chevron, hover state, and viewport clamping", () =
 		const statusBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
 		expect(statusBtn).not.toBeNull();
 		expect(statusBtn?.getAttribute("aria-expanded")).toBe("false");
-		expect(statusBtn?.getAttribute("aria-controls")).toBe("pipo-pill-actions");
+		expect(statusBtn?.getAttribute("aria-controls")).toBeNull();
 
 		const labelEl = statusBtn?.querySelector<HTMLSpanElement>(".pipo-pill-label");
 		expect(labelEl).not.toBeNull();
@@ -1289,12 +1289,14 @@ describe("Overlay pill expand chevron, hover state, and viewport clamping", () =
 			if (statusBtn) dispatchTrustedClick(statusBtn);
 		});
 		expect(statusBtn?.getAttribute("aria-expanded")).toBe("true");
+		expect(statusBtn?.getAttribute("aria-controls")).toBe("pipo-pill-actions");
 		expect(shadow.querySelector("#pipo-pill-actions")).not.toBeNull();
 
 		await act(async () => {
 			if (statusBtn) dispatchTrustedClick(statusBtn);
 		});
 		expect(statusBtn?.getAttribute("aria-expanded")).toBe("false");
+		expect(statusBtn?.getAttribute("aria-controls")).toBeNull();
 
 		await act(async () => {
 			overlay.unmount();
@@ -1702,21 +1704,305 @@ describe("Four-corner docking, collapsible edge tab, and Settings restore", () =
 		).text();
 
 		expect(css).toMatch(
-			/\.pipo-pill-container\[data-corner="bottom-right"\]\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*flex-end;/s,
+			/\.pipo-pill-container\[data-corner="bottom-right"\]\s*\{[^}]*flex-direction:\s*column-reverse;[^}]*align-items:\s*flex-end;/s,
 		);
 		expect(css).toMatch(
-			/\.pipo-pill-container\[data-corner="bottom-left"\]\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*flex-start;/s,
+			/\.pipo-pill-container\[data-corner="bottom-left"\]\s*\{[^}]*flex-direction:\s*column-reverse;[^}]*align-items:\s*flex-start;/s,
 		);
 		expect(css).toMatch(
-			/\.pipo-pill-container\[data-corner="top-left"\]\s*\{[^}]*flex-direction:\s*column-reverse;[^}]*align-items:\s*flex-start;/s,
+			/\.pipo-pill-container\[data-corner="top-left"\]\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*flex-start;/s,
 		);
 		expect(css).toMatch(
-			/\.pipo-pill-container\[data-corner="top-right"\]\s*\{[^}]*flex-direction:\s*column-reverse;[^}]*align-items:\s*flex-end;/s,
+			/\.pipo-pill-container\[data-corner="top-right"\]\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*flex-end;/s,
 		);
 		expect(css).toMatch(
 			/\.pipo-pill-container\[data-corner="bottom-left"\]\s+\.pipo-pill-actions,\s*\.pipo-pill-container\[data-corner="top-left"\]\s+\.pipo-pill-actions\s*\{[^}]*justify-content:\s*flex-start;/s,
 		);
 		expect(css).toMatch(/\.pipo-edge-tab\s*\{[^}]*width:\s*28px;/s);
 		expect(css).toMatch(/\.pipo-edge-tab:focus-visible/s);
+	});
+});
+
+describe("Keyboard accessibility: Ask Pipo focus preservation, DOM order, Escape dismissal, and conditional aria-controls", () => {
+	test("preserves focusedTextField across non-form links and overlay host focus, drafts into textarea and restores focus, and clears on non-text host controls or disconnect", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="why_acme">Why do you want to work at Acme? *</label>
+				<textarea id="why_acme" name="why_acme" required></textarea>
+				<a id="privacy_link" href="#privacy">Privacy Policy</a>
+				<label for="agree_terms"><input id="agree_terms" name="agree_terms" type="checkbox" /> I agree</label>
+				<button id="submit_app" type="submit">Submit Application</button>
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		await localStore.setSettings(
+			ExtensionSettingsSchema.parse({
+				showOverlay: true,
+				aiProvider: "gemini",
+				apiKeys: { gemini: "AIza-test-key" },
+			}),
+		);
+		const chromeMock = installChromeMock();
+		const origSendMessage = chrome.runtime.sendMessage;
+		chrome.runtime.sendMessage = (async (msg: unknown) => {
+			chromeMock.sentMessages.push(msg);
+			if (
+				typeof msg === "object" &&
+				msg !== null &&
+				(msg as { type?: string }).type === "ASK_AI_DRAFT"
+			) {
+				return {
+					ok: true,
+					fieldId: "why_acme",
+					text: "I admire Acme's engineering culture and mission.",
+				};
+			}
+			return { ok: true };
+		}) as typeof chrome.runtime.sendMessage;
+
+		const dispatchTrustedFocusin = (el: EventTarget) => {
+			const evt = new win.FocusEvent("focusin", { bubbles: true }) as unknown as Event;
+			Object.defineProperty(evt, "isTrusted", { value: true });
+			el.dispatchEvent(evt);
+		};
+
+		try {
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+			await act(async () => {
+				initContentScript();
+				await flushMicrotasks();
+			});
+
+			const host = document.getElementById(OVERLAY_HOST_ID);
+			expect(host).not.toBeNull();
+			const shadow = getClosedShadowRoot(host);
+			expect(shadow).not.toBeNull();
+
+			const textarea = document.getElementById("why_acme") as HTMLTextAreaElement;
+			const privacyLink = document.getElementById("privacy_link") as HTMLAnchorElement;
+			const checkbox = document.getElementById("agree_terms") as HTMLInputElement;
+			const submitBtn = document.getElementById("submit_app") as HTMLButtonElement;
+
+			// 1. Focus host textarea -> Ask Pipo mounts and toggle wires aria-controls
+			await act(async () => {
+				textarea.focus();
+				dispatchTrustedFocusin(textarea);
+			});
+			const statusBtn = shadow?.querySelector<HTMLButtonElement>(".pipo-pill-status");
+			expect(statusBtn?.getAttribute("aria-expanded")).toBe("false");
+			expect(statusBtn?.getAttribute("aria-controls")).toBe("pipo-pill-actions");
+			expect(shadow?.querySelector("#pipo-pill-actions")).not.toBeNull();
+
+			// 2. Tab across intermediate non-form link -> Ask Pipo stays mounted
+			await act(async () => {
+				privacyLink.focus();
+				dispatchTrustedFocusin(privacyLink);
+			});
+			expect(shadow?.querySelector("#pipo-pill-actions")).not.toBeNull();
+
+			// 3. Tab into overlay host -> Ask Pipo stays mounted and focusable
+			await act(async () => {
+				if (host) dispatchTrustedFocusin(host);
+			});
+			const askBtn = Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(b) => b.textContent?.includes("Ask Pipo"),
+			);
+			expect(askBtn).toBeDefined();
+			await act(async () => {
+				askBtn?.focus();
+			});
+			expect(shadow?.activeElement).toBe(askBtn);
+
+			// 4. Activate Ask Pipo via keyboard/click -> drafts into textarea and restores focus to textarea
+			await act(async () => {
+				if (askBtn) dispatchTrustedClick(askBtn);
+				await flushMicrotasks();
+			});
+			expect(textarea.value).toBe("I admire Acme's engineering culture and mission.");
+			expect(document.activeElement).toBe(textarea);
+
+			// 5. Moving focus to a checkbox clears focusedTextField and unmounts Ask Pipo
+			await act(async () => {
+				checkbox.focus();
+				dispatchTrustedFocusin(checkbox);
+			});
+			expect(shadow?.querySelector("#pipo-pill-actions")).toBeNull();
+			expect(statusBtn?.getAttribute("aria-controls")).toBeNull();
+
+			// 6. Focus textarea again, then move focus to submit button -> clears focusedTextField
+			await act(async () => {
+				textarea.focus();
+				dispatchTrustedFocusin(textarea);
+			});
+			expect(shadow?.querySelector("#pipo-pill-actions")).not.toBeNull();
+
+			await act(async () => {
+				submitBtn.focus();
+				dispatchTrustedFocusin(submitBtn);
+			});
+			expect(shadow?.querySelector("#pipo-pill-actions")).toBeNull();
+
+			// 7. Focus textarea again, remove it from DOM, then focus overlay -> clears stale tracked field
+			await act(async () => {
+				textarea.focus();
+				dispatchTrustedFocusin(textarea);
+			});
+			expect(shadow?.querySelector("#pipo-pill-actions")).not.toBeNull();
+
+			textarea.remove();
+			await act(async () => {
+				if (host) dispatchTrustedFocusin(host);
+			});
+			expect(shadow?.querySelector("#pipo-pill-actions")).toBeNull();
+		} finally {
+			chrome.runtime.sendMessage = origSendMessage;
+		}
+	});
+
+	test("renders .pipo-pill before #pipo-pill-actions, .pipo-draft-error, and .pipo-save-toast in DOM order, keeps focus on toggle when expanding with active attention field, and collapses on Escape", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="essay">Essay</label>
+				<textarea id="essay"></textarea>
+			</form>
+		`);
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		let jumpCount = 0;
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {
+				jumpCount += 1;
+				document.getElementById("essay")?.focus();
+			},
+			onAskAiDraft: async () => ({
+				ok: false,
+				error: "Missing API key",
+				code: "MISSING_API_KEY",
+			}),
+			onOpenAiSettings: () => {},
+			onFillPage: () => {},
+		});
+
+		const attentionField = DetectedFieldSchema.parse({
+			fieldId: "f-essay",
+			label: "Essay",
+			kind: "textarea",
+			required: true,
+			filled: false,
+			selector: "#essay",
+		});
+
+		try {
+			await act(async () => {
+				overlay.setAiConfigured(true);
+				overlay.updateFillStatus(0, 1, [attentionField], [attentionField]);
+				overlay.showSaveToast("Saved answer", { onUndo: () => {} });
+			});
+
+			const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+			expect(shadow).not.toBeNull();
+			if (!shadow) return;
+
+			const statusBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
+			expect(statusBtn).not.toBeNull();
+			expect(statusBtn?.getAttribute("aria-expanded")).toBe("false");
+			expect(statusBtn?.getAttribute("aria-controls")).toBeNull();
+
+			// Focus toggle button and expand -> focus stays on toggle button and onJumpToField is NOT called
+			await act(async () => {
+				statusBtn?.focus();
+				if (statusBtn) dispatchTrustedClick(statusBtn);
+			});
+			expect(jumpCount).toBe(0);
+			expect(statusBtn?.getAttribute("aria-expanded")).toBe("true");
+			expect(statusBtn?.getAttribute("aria-controls")).toBe("pipo-pill-actions");
+			expect(shadow.activeElement).toBe(statusBtn);
+
+			// Enable Ask Pipo and trigger draft error to verify full DOM order
+			await act(async () => {
+				overlay.setFocusedTextField(attentionField);
+			});
+			const askBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
+				b.textContent?.includes("Ask Pipo"),
+			);
+			expect(askBtn).toBeDefined();
+			await act(async () => {
+				if (askBtn) dispatchTrustedClick(askBtn);
+				await flushMicrotasks();
+			});
+
+			const pillEl = shadow.querySelector(".pipo-pill");
+			const actionsEl = shadow.querySelector("#pipo-pill-actions");
+			const errorEl = shadow.querySelector(".pipo-draft-error");
+			const toastEl = shadow.querySelector(".pipo-save-toast");
+			expect(pillEl).not.toBeNull();
+			expect(actionsEl).not.toBeNull();
+			expect(errorEl).not.toBeNull();
+			expect(toastEl).not.toBeNull();
+
+			// Verify sequential DOM order: .pipo-pill -> #pipo-pill-actions -> .pipo-draft-error -> .pipo-save-toast
+			expect(
+				Boolean(
+					pillEl &&
+						actionsEl &&
+						(pillEl.compareDocumentPosition(actionsEl) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+				),
+			).toBe(true);
+			expect(
+				Boolean(
+					actionsEl &&
+						errorEl &&
+						(actionsEl.compareDocumentPosition(errorEl) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+				),
+			).toBe(true);
+			expect(
+				Boolean(
+					errorEl &&
+						toastEl &&
+						(errorEl.compareDocumentPosition(toastEl) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+				),
+			).toBe(true);
+
+			// First Escape dismisses draftError, second Escape collapses #pipo-pill-actions and focuses .pipo-pill-status
+			await act(async () => {
+				overlay.setFocusedTextField(null);
+			});
+			await act(async () => {
+				statusBtn?.focus();
+				statusBtn?.dispatchEvent(
+					new win.KeyboardEvent("keydown", {
+						key: "Escape",
+						bubbles: true,
+						cancelable: true,
+					}) as unknown as Event,
+				);
+			});
+			expect(shadow.querySelector(".pipo-draft-error")).toBeNull();
+			expect(statusBtn?.getAttribute("aria-expanded")).toBe("true");
+
+			await act(async () => {
+				statusBtn?.dispatchEvent(
+					new win.KeyboardEvent("keydown", {
+						key: "Escape",
+						bubbles: true,
+						cancelable: true,
+					}) as unknown as Event,
+				);
+			});
+			expect(statusBtn?.getAttribute("aria-expanded")).toBe("false");
+			expect(statusBtn?.getAttribute("aria-controls")).toBeNull();
+			expect(shadow.querySelector("#pipo-pill-actions")).toBeNull();
+			expect(shadow.activeElement).toBe(statusBtn);
+		} finally {
+			await act(async () => {
+				overlay.unmount();
+			});
+		}
 	});
 });

@@ -532,9 +532,9 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			document.removeEventListener("keydown", pageListener);
 			expect(pageEscapeState.prevented).toBe(false);
 
-			// Expanding tray exposes #pipo-pill-actions wired to toggle button via aria-controls
+			// Expanding tray exposes #pipo-pill-actions wired to toggle button via conditional aria-controls
 			const toggleBtn = shadow?.querySelector<HTMLButtonElement>(".pipo-pill-status");
-			expect(toggleBtn?.getAttribute("aria-controls")).toBe("pipo-pill-actions");
+			expect(toggleBtn?.getAttribute("aria-controls")).toBeNull();
 			expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
 
 			await act(async () => {
@@ -543,9 +543,10 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				toggleBtn?.dispatchEvent(clickEvent);
 			});
 			expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+			expect(toggleBtn?.getAttribute("aria-controls")).toBe("pipo-pill-actions");
 			expect(shadow?.querySelector("#pipo-pill-actions")).not.toBeNull();
 
-			// Pressing Escape collapses tray and returns focus to toggle button
+			// Pressing Escape collapses tray, omits aria-controls, and returns focus to toggle button
 			await act(async () => {
 				const escEvent = new KeyboardEvent("keydown", {
 					key: "Escape",
@@ -556,6 +557,7 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				expect(escEvent.defaultPrevented).toBe(true);
 			});
 			expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+			expect(toggleBtn?.getAttribute("aria-controls")).toBeNull();
 			expect(shadow?.querySelector("#pipo-pill-actions")).toBeNull();
 			expect(shadow?.activeElement).toBe(toggleBtn);
 		} finally {

@@ -75,7 +75,7 @@ import {
 	OverlayCornerSchema,
 } from "../core/schema";
 import { localStore } from "../core/storage";
-import { ContentOverlayController } from "./contentOverlay";
+import { ContentOverlayController, OVERLAY_HOST_ID } from "./contentOverlay";
 
 declare global {
 	interface Window {
@@ -161,7 +161,7 @@ function focusElementBySelector(selector?: string): boolean {
 		const el = queryDeepSelector<HTMLElement>(document, selector);
 		if (!el) return false;
 		const target = resolveHighlightTarget(el) ?? el;
-		target.scrollIntoView({ behavior: "smooth", block: "center" });
+		target.scrollIntoView?.({ behavior: "smooth", block: "center" });
 		const isHiddenFileInput =
 			el.tagName.toLowerCase() === "input" &&
 			(el as HTMLInputElement).type === "file" &&
@@ -398,6 +398,10 @@ export function initContentScript(): void {
 	};
 
 	const syncOverlayFromSummary = (summary: FrameScanSummary): void => {
+		if (trackedFocusedTextElement && !trackedFocusedTextElement.isConnected) {
+			trackedFocusedTextElement = null;
+			overlay.setFocusedTextField(null);
+		}
 		if (!showOverlayEnabled) {
 			overlay.setEnabled(false);
 			return;
@@ -600,6 +604,50 @@ export function initContentScript(): void {
 		}
 	};
 
+	let trackedFocusedTextElement: HTMLElement | null = null;
+
+	const isOverlayHostNode = (node: unknown): boolean => {
+		if (!(node instanceof HTMLElement)) return false;
+		return node.id === OVERLAY_HOST_ID || Boolean(node.closest(`#${OVERLAY_HOST_ID}`));
+	};
+
+	const isOverlayFocusEvent = (event: Event): boolean => {
+		if (isOverlayHostNode(event.target)) {
+			return true;
+		}
+		if (typeof event.composedPath === "function") {
+			for (const node of event.composedPath()) {
+				if (node instanceof HTMLElement && node.id === OVERLAY_HOST_ID) {
+					return true;
+				}
+			}
+		}
+		return false;
+	};
+
+	const isHostFormControl = (el: EventTarget | null): boolean => {
+		if (!(el instanceof HTMLElement)) return false;
+		const tag = el.tagName.toLowerCase();
+		if (tag === "input" || tag === "select" || tag === "textarea" || tag === "button") {
+			return true;
+		}
+		const role = el.getAttribute("role")?.toLowerCase();
+		if (
+			role === "checkbox" ||
+			role === "radio" ||
+			role === "combobox" ||
+			role === "listbox" ||
+			role === "switch" ||
+			role === "slider" ||
+			role === "spinbutton" ||
+			role === "textbox" ||
+			role === "searchbox"
+		) {
+			return true;
+		}
+		return isSubmitButtonElement(el);
+	};
+
 	const isTextLikeField = (field: DetectedField): boolean =>
 		field.kind === "text" || field.kind === "textarea" || field.kind === "number";
 
@@ -780,7 +828,14 @@ export function initContentScript(): void {
 	const overlay = new ContentOverlayController({
 		onJumpToField: (field) => {
 			focusElementBySelector(field.selector);
-			overlay.setFocusedTextField(isTextLikeField(field) ? field : null);
+			if (isTextLikeField(field)) {
+				const resolved = resolveFieldElement(field.selector);
+				trackedFocusedTextElement = resolved instanceof HTMLElement ? resolved : null;
+				overlay.setFocusedTextField(field);
+			} else {
+				trackedFocusedTextElement = null;
+				overlay.setFocusedTextField(null);
+			}
 		},
 		onConfirmField: (field) => {
 			confirmFieldReview({
@@ -899,6 +954,12 @@ export function initContentScript(): void {
 		onAskAiDraft: async (field) => {
 			if (typeof chrome === "undefined" || !chrome.runtime?.id) {
 				return { ok: false, error: "Extension reloaded — refresh tab." };
+			}
+			const targetEl = resolveFieldElement(field.selector);
+			if (!targetEl || !targetEl.isConnected) {
+				trackedFocusedTextElement = null;
+				overlay.setFocusedTextField(null);
+				return { ok: false, error: "Focused field is no longer available." };
 			}
 			const summary = distillDom(document, window.location.href, currentFrameId);
 			const res = (await chrome.runtime.sendMessage({
@@ -1071,6 +1132,7 @@ export function initContentScript(): void {
 		overlay.setCanUndo(false);
 		pendingEditedFieldIds.clear();
 		lastScannedFields = [];
+		trackedFocusedTextElement = null;
 		overlay.setFocusedTextField(null);
 		clearFieldHighlights(document);
 		syncedTopFrameGate = {
@@ -1245,8 +1307,31 @@ export function initContentScript(): void {
 		"focusin",
 		(event) => {
 			if (!event.isTrusted) return;
-			const field = findFieldForElement(getEventTarget(event));
-			overlay.setFocusedTextField(field && isTextLikeField(field) ? field : null);
+			if (isOverlayFocusEvent(event)) {
+				if (trackedFocusedTextElement && !trackedFocusedTextElement.isConnected) {
+					trackedFocusedTextElement = null;
+					overlay.setFocusedTextField(null);
+				}
+				return;
+			}
+			const target = getEventTarget(event);
+			const field = findFieldForElement(target);
+			if (field && isTextLikeField(field)) {
+				const resolved =
+					target instanceof HTMLElement ? target : resolveFieldElement(field.selector);
+				trackedFocusedTextElement = resolved instanceof HTMLElement ? resolved : null;
+				overlay.setFocusedTextField(field);
+				return;
+			}
+			if (field || isHostFormControl(target)) {
+				trackedFocusedTextElement = null;
+				overlay.setFocusedTextField(null);
+				return;
+			}
+			if (trackedFocusedTextElement && !trackedFocusedTextElement.isConnected) {
+				trackedFocusedTextElement = null;
+				overlay.setFocusedTextField(null);
+			}
 		},
 		true,
 	);
