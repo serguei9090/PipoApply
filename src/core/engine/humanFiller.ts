@@ -115,6 +115,7 @@ export interface FillFormOptions {
 	dictionary?: readonly DictionaryEntry[];
 	resumeFile?: ResumeFilePayload | null;
 	coverLetterFile?: ResumeFilePayload | null;
+	loadDocumentFile?: (kind: "resume" | "cover_letter") => Promise<ResumeFilePayload | null>;
 	coverLetterText?: string | null;
 	overwriteExisting?: boolean;
 	replaceDocuments?: boolean;
@@ -1745,8 +1746,9 @@ export async function fillForm(
 	const {
 		profile,
 		dictionary = [],
-		resumeFile = null,
-		coverLetterFile = null,
+		resumeFile: initialResumeFile = null,
+		coverLetterFile: initialCoverLetterFile = null,
+		loadDocumentFile,
 		coverLetterText = null,
 		overwriteExisting = false,
 		replaceDocuments = false,
@@ -1766,6 +1768,9 @@ export async function fillForm(
 		...DEFAULT_AUTOFILL_CATEGORIES,
 		...enabledCategories,
 	};
+	let resumeFile = initialResumeFile;
+	let coverLetterFile = initialCoverLetterFile;
+	const lazyDocumentLoaded = new Set<"resume" | "cover_letter">();
 	const resolvedCoverLetterText =
 		resolveNonEmptyString(coverLetterText ?? "") ||
 		resolveNonEmptyString(resolveActiveVariant(profile)?.coverLetterText ?? "");
@@ -2179,12 +2184,29 @@ export async function fillForm(
 					"cover_letter";
 				const targetSection: "resume" | "coverLetter" | null =
 					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
-				const targetPayload =
+				let targetPayload =
 					targetSection === "resume"
 						? resumeFile
 						: targetSection === "coverLetter"
 							? coverLetterFile
 							: null;
+
+				if (!targetPayload && targetSection && loadDocumentFile) {
+					const documentKind = targetSection === "resume" ? "resume" : "cover_letter";
+					if (!lazyDocumentLoaded.has(documentKind)) {
+						lazyDocumentLoaded.add(documentKind);
+						const loaded = await loadDocumentFile(documentKind);
+						if (signal?.aborted) {
+							return finalizeResult(true);
+						}
+						if (documentKind === "resume") {
+							resumeFile = loaded;
+						} else {
+							coverLetterFile = loaded;
+						}
+						targetPayload = loaded;
+					}
+				}
 
 				if (targetPayload && targetSection) {
 					const snapshot = captureFieldSnapshot(doc, field, el);
