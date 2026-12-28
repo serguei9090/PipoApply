@@ -31,6 +31,7 @@ import {
 	type LogApplicationMessage,
 	type OpenDashboardMessage,
 	type ParseResumeAiMessage,
+	type PipoMessage,
 	PipoMessageSchema,
 	type ReadFieldValueMessage,
 	type ResumeFileResponse,
@@ -1313,16 +1314,25 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 	}
 
 	let frameIds = await discoverFrameIds(tabId);
-	let scanResults = (
-		await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
-	).filter((s): s is SingleFrameScanResult => s !== null);
+	const initialScanEntries = await Promise.all(
+		frameIds.map(async (frameId) => ({
+			frameId,
+			result: await scanSingleFrame(tabId, frameId),
+		})),
+	);
+	let scanResults = initialScanEntries
+		.map((entry) => entry.result)
+		.filter((s): s is SingleFrameScanResult => s !== null);
+	const unresponsiveFrameIds = initialScanEntries
+		.filter((entry) => entry.result === null)
+		.map((entry) => entry.frameId);
 
 	// If no frame responded or every responding frame reported zero fields
 	// (e.g. newly permitted custom domain or dynamically mounted child ATS iframe),
 	// inject content.js across all frames and re-scan once.
-	const needsFrameInjection =
+	const needsAllFramesInjection =
 		scanResults.length === 0 || scanResults.every((r) => r.summary.fieldCount === 0);
-	if (needsFrameInjection) {
+	if (needsAllFramesInjection) {
 		try {
 			await chrome.scripting.executeScript({
 				target: { tabId, allFrames: true },
@@ -1337,6 +1347,31 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 			}
 		} catch {
 			// Permission not granted or restricted URL (chrome://, etc.) — keep existing scanResults.
+		}
+	} else if (unresponsiveFrameIds.length > 0) {
+		// One or more frames responded with fields (e.g. top-frame search bar), while
+		// discovered child frames did not respond to SCAN_FRAME. Inject content.js
+		// selectively into unresponsive frames once and merge their scan results.
+		try {
+			await chrome.scripting.executeScript({
+				target: { tabId, frameIds: unresponsiveFrameIds },
+				files: ["content.js"],
+			});
+			const retryResults = (
+				await Promise.all(unresponsiveFrameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
+			).filter((s): s is SingleFrameScanResult => s !== null);
+			if (retryResults.length > 0) {
+				const mergedByFrameId = new Map<number, SingleFrameScanResult>();
+				for (const existing of scanResults) {
+					mergedByFrameId.set(existing.summary.frameId, existing);
+				}
+				for (const retried of retryResults) {
+					mergedByFrameId.set(retried.summary.frameId, retried);
+				}
+				scanResults = Array.from(mergedByFrameId.values());
+			}
+		} catch {
+			// Restricted or unreachable child frame — keep existing responsive scanResults.
 		}
 	}
 
@@ -1794,7 +1829,20 @@ export async function handleUpdateApplicationStatus(
 	return { ok: true, entry: updated };
 }
 
-async function handleTestAiConnection(message: TestAiConnectionMessage): Promise<{
+function normalizeEndpointForComparison(raw: string | undefined): string {
+	const trimmed = (raw ?? "").trim().replace(/\/+$/u, "");
+	if (!trimmed) return "";
+	const normalizedPath = trimmed.endsWith("/v1") ? `${trimmed}/chat/completions` : trimmed;
+	try {
+		const parsed = new URL(normalizedPath);
+		parsed.pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
+		return parsed.toString().replace(/\/+$/u, "");
+	} catch {
+		return normalizedPath;
+	}
+}
+
+export async function handleTestAiConnection(message: TestAiConnectionMessage): Promise<{
 	ok: boolean;
 	message?: string;
 	error?: string;
@@ -1804,13 +1852,23 @@ async function handleTestAiConnection(message: TestAiConnectionMessage): Promise
 }> {
 	const stored = await localStore.getSettings();
 	const provider = message.provider ?? stored.aiProvider;
+	const hasEndpointOverride =
+		message.endpoint !== undefined &&
+		provider !== "none" &&
+		normalizeEndpointForComparison(message.endpoint) !==
+			normalizeEndpointForComparison(stored.endpoints[provider]);
+	const effectiveApiKeys =
+		provider !== "none"
+			? message.apiKey !== undefined
+				? { ...stored.apiKeys, [provider]: message.apiKey }
+				: hasEndpointOverride
+					? { ...stored.apiKeys, [provider]: "" }
+					: stored.apiKeys
+			: stored.apiKeys;
 	const effectiveSettings: ExtensionSettings = {
 		...stored,
 		aiProvider: provider,
-		apiKeys:
-			message.apiKey !== undefined && provider !== "none"
-				? { ...stored.apiKeys, [provider]: message.apiKey }
-				: stored.apiKeys,
+		apiKeys: effectiveApiKeys,
 		endpoints:
 			message.endpoint !== undefined && provider !== "none"
 				? { ...stored.endpoints, [provider]: message.endpoint }
@@ -2365,6 +2423,21 @@ if (typeof chrome !== "undefined") {
 	});
 }
 
+export const CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES: ReadonlySet<PipoMessage["type"]> = new Set([
+	"SCAN_RESULT",
+	"FILL_PROGRESS",
+	"FILL_COMPLETE",
+	"OPEN_DASHBOARD",
+	"GET_RESUME_FILE",
+	"SAVE_DICTIONARY_ENTRY",
+	"SAVE_DICTIONARY_BATCH",
+	"UNDO_DICTIONARY_BATCH",
+	"LOG_APPLICATION",
+	"UPDATE_APPLICATION_STATUS",
+	"ASK_AI_DRAFT",
+	"GET_TAB_CATEGORY_OVERRIDES",
+]);
+
 export function handleBackgroundMessage(
 	rawMessage: unknown,
 	sender: chrome.runtime.MessageSender,
@@ -2376,25 +2449,41 @@ export function handleBackgroundMessage(
 	}
 
 	const message = parsed.data;
+	const runtimeId =
+		typeof chrome !== "undefined" && typeof chrome.runtime?.id === "string"
+			? chrome.runtime.id
+			: "";
+	if (runtimeId && sender?.id !== runtimeId) {
+		sendResponse({
+			ok: false,
+			error: "Unauthorized message sender.",
+		});
+		return false;
+	}
+
 	const extensionOrigin =
 		typeof chrome !== "undefined" && typeof chrome.runtime?.getURL === "function"
 			? chrome.runtime.getURL("")
 			: "";
 	const isExtensionPage =
 		Boolean(extensionOrigin) &&
-		typeof sender.url === "string" &&
+		typeof sender?.url === "string" &&
 		sender.url.startsWith(extensionOrigin);
-	const isFromContentScript = Boolean(sender.tab) && !isExtensionPage;
+	const isFromContentScript = Boolean(sender?.tab) && !isExtensionPage;
+
+	if (isFromContentScript && !CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES.has(message.type)) {
+		sendResponse({
+			ok: false,
+			error: `${message.type} from content script is not allowed.`,
+		});
+		return false;
+	}
 
 	void (async () => {
 		try {
 			switch (message.type) {
 				case "SCAN_FRAME": {
-					if (!isFromContentScript) {
-						sendResponse(await handleScanTab(message));
-					} else {
-						sendResponse({ error: "SCAN_FRAME from content script is not supported." });
-					}
+					sendResponse(await handleScanTab(message));
 					break;
 				}
 				case "FILL_FRAME":
@@ -2405,11 +2494,7 @@ export function handleBackgroundMessage(
 				case "ATTACH_GENERATED_FILE":
 				case "READ_FIELD_VALUE":
 				case "CONFIRM_FIELD_REVIEW": {
-					if (!isFromContentScript) {
-						sendResponse(await forwardToElectedFrame(message));
-					} else {
-						sendResponse({ ok: false });
-					}
+					sendResponse(await forwardToElectedFrame(message));
 					break;
 				}
 				case "OPEN_DASHBOARD": {
@@ -2541,13 +2626,6 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "SET_TAB_CATEGORY_OVERRIDES": {
-					if (isFromContentScript) {
-						sendResponse({
-							ok: false,
-							error: "SET_TAB_CATEGORY_OVERRIDES from content script is not supported.",
-						});
-						break;
-					}
 					let resolvedUrl = message.url ?? (await getLastKnownTabUrl(message.tabId)) ?? "";
 					if (
 						!resolvedUrl &&

@@ -9,6 +9,7 @@ import {
 	fillForm,
 	formatAttentionReason,
 	getAttentionSummary,
+	isFieldMetadataIdentityMatch,
 	isFieldNeedingReview,
 	isManualFailureField,
 	isMissingRequiredField,
@@ -2333,5 +2334,383 @@ describe("category-skipped field flag (skippedByCategory)", () => {
 				.missingRequiredFields.map((f) => f.id)
 				.sort(),
 		).toEqual(["gender", "resume"]);
+	});
+});
+
+describe("DOM-bound field metadata identity and mutation resilience", () => {
+	test("isFieldMetadataIdentityMatch and applyFieldMetadata validate element connection, live reference, and boundIdentity", () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="f1">Email *</label>
+				<input id="f1" name="email" type="email" value="ada@example.com" />
+				<input id="f2" name="email" type="email" value="other@example.com" />
+			</form>
+		`);
+		activeCleanup = () => env.cleanup();
+
+		const el1 = env.doc.getElementById("f1") as HTMLInputElement;
+		const el2 = env.doc.getElementById("f2") as HTMLInputElement;
+		const field = DetectedFieldSchema.parse({
+			fieldId: "field-1",
+			name: "email",
+			id: "f1",
+			label: "Email *",
+			normalizedLabel: "email",
+			kind: "email",
+			selector: "#f1",
+			filled: true,
+			currentValue: "ada@example.com",
+		});
+		const meta: FieldReviewMetadata = {
+			fillSource: "ai",
+			matchTier: null,
+			matchConfidence: null,
+			needsReview: true,
+			reviewStatus: "pending",
+			elementRef: new WeakRef(el1),
+			boundIdentity: { name: "email", label: "Email *", kind: "email" },
+		};
+
+		// Exact connected element + matching identity -> valid
+		expect(isFieldMetadataIdentityMatch(meta, field, el1)).toBe(true);
+		// Different live element at selector -> invalid
+		expect(isFieldMetadataIdentityMatch(meta, field, el2)).toBe(false);
+		expect(isFieldMetadataIdentityMatch(meta, field, null)).toBe(false);
+		// Changed name, label, or kind -> invalid
+		expect(isFieldMetadataIdentityMatch(meta, { ...field, name: "portfolio" }, el1)).toBe(false);
+		expect(isFieldMetadataIdentityMatch(meta, { ...field, label: "Portfolio URL" }, el1)).toBe(
+			false,
+		);
+		expect(isFieldMetadataIdentityMatch(meta, { ...field, kind: "url" }, el1)).toBe(false);
+
+		// applyFieldMetadata applies when connected + matching
+		const metaMap = new Map<string, FieldReviewMetadata>([["#f1", meta]]);
+		expect(applyFieldMetadata([field], metaMap)[0]?.needsReview).toBe(true);
+		// applyFieldMetadata drops when boundIdentity mismatches
+		expect(applyFieldMetadata([{ ...field, label: "Other" }], metaMap)[0]?.needsReview).toBe(false);
+		// applyFieldMetadata drops when bound element disconnects
+		el1.remove();
+		expect(isFieldMetadataIdentityMatch(meta, field)).toBe(false);
+		expect(applyFieldMetadata([field], metaMap)[0]?.needsReview).toBe(false);
+	});
+
+	test("mounting an optional conditional control or toggling disabled after FILL_FRAME preserves untouched needsManual and needsReview flags", async () => {
+		const env = setupDomGlobals(`
+			<form id="app_form">
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+				<label for="short_name">First Name</label>
+				<input id="short_name" name="first_name" type="text" maxlength="2" />
+				<label for="toggle_me">Optional Toggle</label>
+				<input id="toggle_me" name="toggle_me" type="text" />
+			</form>
+		`);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const emailEl = env.doc.getElementById("email") as HTMLInputElement;
+		emailEl.addEventListener("blur", () => {
+			if (emailEl.value === "ada@example.com") {
+				emailEl.value = "reverted@placeholder.org";
+			}
+		});
+
+		const { sentMessages, dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 41,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		const initialAttention = getAttentionSummary(fillRes.summary?.fields ?? []);
+		expect(initialAttention.manualFailureFields.map((f) => f.id)).toEqual(["email"]);
+		expect(initialAttention.uncertainFields.map((f) => f.id)).toEqual(["short_name"]);
+		expect(initialAttention.attentionCount).toBe(2);
+
+		// Mount an optional conditional control and toggle disabled on an unrelated field
+		const form = env.doc.getElementById("app_form") as HTMLFormElement;
+		const conditionalWrap = env.doc.createElement("div");
+		conditionalWrap.innerHTML = `
+			<label for="conditional_details">Additional Details</label>
+			<input id="conditional_details" name="conditional_details" type="text" />
+		`;
+		form.appendChild(conditionalWrap);
+		const toggleEl = env.doc.getElementById("toggle_me") as HTMLInputElement;
+		toggleEl.setAttribute("disabled", "true");
+
+		// Wait past mutationWatcher debounce (250ms) + scan push debounce (450ms)
+		await new Promise((r) => setTimeout(r, 800));
+
+		const scanAfterMutation = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 41,
+			frameId: 0,
+		});
+		const afterAttention = getAttentionSummary(scanAfterMutation.summary.fields);
+		expect(afterAttention.manualFailureFields.map((f) => f.id)).toEqual(["email"]);
+		expect(afterAttention.uncertainFields.map((f) => f.id)).toEqual(["short_name"]);
+		expect(afterAttention.attentionCount).toBe(2);
+
+		const pushedScans = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "SCAN_RESULT",
+		) as ScanResultMessage[];
+		const latestPushed = pushedScans[pushedScans.length - 1];
+		expect(latestPushed).toBeDefined();
+		expect(getAttentionSummary(latestPushed?.summary.fields ?? []).attentionCount).toBe(2);
+	});
+
+	test("mounting an unvisited field during fillForm preserves flagged metadata while stepContinuation fills the new field", async () => {
+		const env = setupDomGlobals(`
+			<form id="dynamic_form">
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+				<label for="first_name">First Name</label>
+				<input id="first_name" name="first_name" type="text" maxlength="2" />
+				<label for="last_name">Last Name</label>
+				<input id="last_name" name="last_name" type="text" />
+			</form>
+		`);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const emailEl = env.doc.getElementById("email") as HTMLInputElement;
+		emailEl.addEventListener("blur", () => {
+			if (emailEl.value === "ada@example.com") {
+				emailEl.value = "reverted@placeholder.org";
+			}
+		});
+
+		// Filling #last_name mounts an unvisited #phone control mid-fill
+		let mountedFollowUp = false;
+		const lastNameEl = env.doc.getElementById("last_name") as HTMLInputElement;
+		lastNameEl.addEventListener("change", () => {
+			if (mountedFollowUp) return;
+			mountedFollowUp = true;
+			const form = env.doc.getElementById("dynamic_form") as HTMLFormElement;
+			const wrap = env.doc.createElement("div");
+			wrap.innerHTML = `
+				<label for="phone">Phone</label>
+				<input id="phone" name="phone" type="tel" />
+			`;
+			form.appendChild(wrap);
+		});
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const run1 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 42,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		expect(getAttentionSummary(run1.summary?.fields ?? []).attentionCount).toBe(2);
+
+		// Allow stepContinuation triggered by flushPending() to fill the newly mounted #phone field
+		await new Promise((r) => setTimeout(r, 600));
+
+		const phoneEl = env.doc.getElementById("phone") as HTMLInputElement | null;
+		expect(phoneEl?.value).toBe("555-0100");
+
+		const postScan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 42,
+			frameId: 0,
+		});
+		const postAttention = getAttentionSummary(postScan.summary.fields);
+		expect(postAttention.manualFailureFields.map((f) => f.id)).toEqual(["email"]);
+		expect(postAttention.uncertainFields.map((f) => f.id)).toEqual(["first_name"]);
+		expect(postAttention.attentionCount).toBe(2);
+	});
+
+	test("mounting an unrelated control after pre-fill AI draft (FILL_SINGLE_FIELD) preserves needsReview state", async () => {
+		const env = setupDomGlobals(`
+			<form id="essay_form">
+				<label for="why_us">Why do you want to work here?</label>
+				<textarea id="why_us" name="why_us"></textarea>
+			</form>
+		`);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		// Draft an AI answer BEFORE any Fill Page runs
+		const draftRes = await dispatchMessage<{ ok: boolean }>({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#why_us",
+			value: "Excited about PipoApply's mission.",
+			fillSource: "ai",
+			needsReview: true,
+		});
+		expect(draftRes.ok).toBe(true);
+
+		// Mount an unrelated control on the page
+		const form = env.doc.getElementById("essay_form") as HTMLFormElement;
+		const extra = env.doc.createElement("div");
+		extra.innerHTML = `
+			<label for="referral_note">Referral Note</label>
+			<input id="referral_note" name="referral_note" type="text" />
+		`;
+		form.appendChild(extra);
+
+		// Wait past mutationWatcher debounce (250ms) + scan push debounce (450ms)
+		await new Promise((r) => setTimeout(r, 800));
+
+		const scanAfter = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 43,
+			frameId: 0,
+		});
+		const whyField = scanAfter.summary.fields.find((f) => f.id === "why_us");
+		expect(whyField?.fillSource).toBe("ai");
+		expect(whyField?.needsReview).toBe(true);
+		expect(getAttentionSummary(scanAfter.summary.fields).attentionCount).toBe(1);
+	});
+
+	test("reusing the exact same DOM node while changing name, label, or kind invalidates stale metadata", async () => {
+		const runMutationCase = async (
+			mutateInPlace: (doc: Document, input: HTMLInputElement) => void,
+		) => {
+			const env = setupDomGlobals(`
+				<form>
+					<label id="shared_label" for="shared_field">Email *</label>
+					<input id="shared_field" name="email" type="email" required />
+				</form>
+			`);
+			const restoreStore = patchLocalStore({ autoLogOnFill: false });
+			try {
+				const input = env.doc.getElementById("shared_field") as HTMLInputElement;
+				input.addEventListener("blur", () => {
+					if (input.value === "ada@example.com") {
+						input.value = "reverted@placeholder.org";
+					}
+				});
+
+				const { dispatchMessage } = installContentChromeMock();
+				const { initContentScript } = await import("../../src/entrypoints/content");
+				initContentScript();
+
+				const step1 = await dispatchMessage<FillCompleteMessage>({
+					type: "FILL_FRAME",
+					tabId: 44,
+					frameId: 0,
+					overwriteExisting: false,
+				});
+				expect(getAttentionSummary(step1.summary?.fields ?? []).attentionCount).toBe(1);
+
+				// Mutate the exact same connected DOM node in place
+				mutateInPlace(env.doc, input);
+
+				const step2Scan = await dispatchMessage<ScanResultMessage>({
+					type: "SCAN_FRAME",
+					tabId: 44,
+					frameId: 0,
+				});
+				const field = step2Scan.summary.fields.find((f) => f.selector === "#shared_field");
+				expect(field?.needsManual).toBeUndefined();
+				expect(field?.needsReview).toBe(false);
+				expect(getAttentionSummary(step2Scan.summary.fields).attentionCount).toBe(0);
+			} finally {
+				restoreStore();
+				await env.cleanup();
+			}
+		};
+
+		await runMutationCase((_doc, input) => {
+			input.setAttribute("name", "portfolio");
+		});
+		await runMutationCase((doc) => {
+			const lbl = doc.getElementById("shared_label");
+			if (lbl) lbl.textContent = "Portfolio URL";
+		});
+		await runMutationCase((_doc, input) => {
+			input.setAttribute("type", "url");
+		});
+	});
+
+	test("open Shadow DOM controls preserve metadata on unrelated mutations and prune when replaced", async () => {
+		const env = setupDomGlobals(`
+			<div id="page">
+				<div id="shadow_host"></div>
+			</div>
+		`);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const host = env.doc.getElementById("shadow_host") as HTMLElement;
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = `
+			<label for="shadow_email">Email *</label>
+			<input id="shadow_email" name="email" type="email" required />
+		`;
+		const shadowInput = shadow.getElementById("shadow_email") as HTMLInputElement;
+		shadowInput.addEventListener("blur", () => {
+			if (shadowInput.value === "ada@example.com") {
+				shadowInput.value = "reverted@placeholder.org";
+			}
+		});
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const run1 = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 45,
+			frameId: 0,
+			overwriteExisting: false,
+		});
+		const run1Attention = getAttentionSummary(run1.summary?.fields ?? []);
+		expect(run1Attention.manualFailureFields).toHaveLength(1);
+		expect(run1Attention.manualFailureFields[0]?.selector).toContain(">>>");
+
+		// Add unrelated light-DOM field and wait past mutationWatcher debounce
+		const page = env.doc.getElementById("page") as HTMLElement;
+		const unrelated = env.doc.createElement("div");
+		unrelated.innerHTML = `<label for="note">Note</label><input id="note" name="note" type="text" />`;
+		page.appendChild(unrelated);
+		await new Promise((r) => setTimeout(r, 350));
+
+		const scanAfterUnrelated = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 45,
+			frameId: 0,
+		});
+		expect(getAttentionSummary(scanAfterUnrelated.summary.fields).manualFailureFields).toHaveLength(
+			1,
+		);
+
+		// Replace the shadow control with a fresh node reusing #shadow_email
+		shadow.innerHTML = `
+			<label for="shadow_email">Email *</label>
+			<input id="shadow_email" name="email" type="email" value="step2@example.com" required />
+		`;
+		const scanAfterReplace = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 45,
+			frameId: 0,
+		});
+		const replacedField = scanAfterReplace.summary.fields.find((f) => f.id === "shadow_email");
+		expect(replacedField?.needsManual).toBeUndefined();
+		expect(getAttentionSummary(scanAfterReplace.summary.fields).attentionCount).toBe(0);
 	});
 });

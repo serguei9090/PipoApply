@@ -44,6 +44,7 @@ import {
 	findElementByIdInRoot,
 	findLabelForInRoot,
 	getParentOrHost,
+	getTreeRoot,
 	getWindow,
 	hasScopedAttachmentChip,
 	isElementVisible,
@@ -60,9 +61,13 @@ import {
 } from "./fieldHighlights";
 import { type FieldUndoSnapshot, captureFieldSnapshot } from "./fillUndo";
 import {
+	DEFAULT_OPTION_MATCH_THRESHOLD,
 	type SelectBestOptionMatchOptions,
+	classifyOptionPolarity,
 	getMonthAliases,
+	hasEeoSynonymMatch,
 	hasTextPolarityConflict,
+	scoreOptionMatch,
 	selectBestOptionMatch,
 } from "./optionMatcher";
 
@@ -961,16 +966,51 @@ export interface CheckboxFillResult {
 	isYesNoGroup: boolean;
 }
 
-function matchesCheckboxText(candidate: string | null | undefined, target: string): boolean {
-	if (!candidate) return false;
-	const trimmedTarget = target.trim();
-	if (!trimmedTarget) return false;
-	const normTarget = normalizeLabel(trimmedTarget);
-	const targetLower = trimmedTarget.toLowerCase();
-	return (
-		(normTarget !== "" && normalizeLabel(candidate) === normTarget) ||
-		candidate.trim().toLowerCase() === targetLower
-	);
+function splitCheckboxTargetTokens(target: string): string[] {
+	const trimmed = target.trim();
+	if (!trimmed) return [];
+	// Keep leading boolean-clause sentences like "Yes, I have a disability" or
+	// "No, I do not have a disability" intact instead of splitting off a bare "Yes"/"No" token.
+	if (/^(?:yes|no|true|false)\s*,/i.test(trimmed) && !/[;|]/.test(trimmed)) {
+		return [trimmed];
+	}
+	const tokens = trimmed
+		.split(/[,;|]+/)
+		.map((part) => part.trim())
+		.filter(Boolean);
+	return tokens.length > 0 ? tokens : [trimmed];
+}
+
+function matchesSingleCheckboxToken(
+	candidate: string,
+	token: string,
+	options?: { isEeoContext?: boolean },
+): boolean {
+	const trimmedCandidate = candidate.trim();
+	const trimmedToken = token.trim();
+	if (!trimmedCandidate || !trimmedToken) return false;
+	if (hasTextPolarityConflict(trimmedToken, trimmedCandidate)) return false;
+
+	const normToken = normalizeLabel(trimmedToken);
+	const normCandidate = normalizeLabel(trimmedCandidate);
+	if (
+		(normToken !== "" && normCandidate === normToken) ||
+		trimmedCandidate.toLowerCase() === trimmedToken.toLowerCase()
+	) {
+		return true;
+	}
+
+	const allowScoredMatch =
+		options?.isEeoContext === true ||
+		(normToken !== "" && normCandidate !== "" && hasEeoSynonymMatch(normToken, normCandidate)) ||
+		(classifyOptionPolarity(trimmedToken) === "decline" &&
+			classifyOptionPolarity(trimmedCandidate) === "decline");
+
+	if (!allowScoredMatch) {
+		return false;
+	}
+
+	return scoreOptionMatch(trimmedToken, trimmedCandidate) >= DEFAULT_OPTION_MATCH_THRESHOLD;
 }
 
 function getAccessibleLabelCandidates(doc: Document | null, el: Element): string[] {
@@ -1004,7 +1044,7 @@ function getAccessibleLabelCandidates(doc: Document | null, el: Element): string
 function resolveNativeCheckboxIntent(
 	checkbox: HTMLInputElement,
 	targetValue: string,
-	options?: { doc?: Document; matchLabelOrValue?: boolean },
+	options?: { doc?: Document; matchLabelOrValue?: boolean; isEeoContext?: boolean },
 ): boolean | null {
 	const trimmed = targetValue.trim();
 	const explicit = parseExplicitBoolean(trimmed);
@@ -1012,12 +1052,35 @@ function resolveNativeCheckboxIntent(
 	const matchLabelOrValue = options?.matchLabelOrValue ?? true;
 	if (!matchLabelOrValue || !trimmed) return null;
 	const doc = options?.doc ?? checkbox.ownerDocument;
+	const tokens = splitCheckboxTargetTokens(trimmed);
+	if (tokens.length === 0) return null;
+
+	const visibleLabels: string[] = [];
+	const accessibleCandidates = getAccessibleLabelCandidates(doc, checkbox);
 	const labelText = getInputLabelText(doc, checkbox);
-	if (matchesCheckboxText(labelText, trimmed) || matchesCheckboxText(checkbox.value, trimmed)) {
-		return true;
+	const hasExplicitValueAttr = checkbox.hasAttribute("value");
+	if (labelText && (accessibleCandidates.length > 0 || hasExplicitValueAttr)) {
+		visibleLabels.push(labelText);
 	}
-	for (const candidate of getAccessibleLabelCandidates(doc, checkbox)) {
-		if (matchesCheckboxText(candidate, trimmed)) return true;
+	for (const candidate of accessibleCandidates) {
+		if (candidate && !visibleLabels.includes(candidate)) {
+			visibleLabels.push(candidate);
+		}
+	}
+
+	const explicitValueAttr = hasExplicitValueAttr ? checkbox.value.trim() : "";
+	const matchOptions = { isEeoContext: options?.isEeoContext };
+
+	for (const token of tokens) {
+		if (visibleLabels.some((label) => hasTextPolarityConflict(token, label))) {
+			continue;
+		}
+		if (visibleLabels.some((label) => matchesSingleCheckboxToken(label, token, matchOptions))) {
+			return true;
+		}
+		if (explicitValueAttr && matchesSingleCheckboxToken(explicitValueAttr, token, matchOptions)) {
+			return true;
+		}
 	}
 	return null;
 }
@@ -1030,6 +1093,29 @@ const EEO_CANONICAL_KEYS: ReadonlySet<CanonicalFieldKey> = new Set([
 	"disabilityStatus",
 	"sexualOrientation",
 ]);
+
+function resolveCheckboxGroupKey(
+	el: Element,
+	field: DetectedField,
+	doc: Document,
+	rootIds: Map<Node, number>,
+): Element | string | null {
+	const container = el.closest('fieldset, [role="group"]');
+	if (container) {
+		return container;
+	}
+	const rawName = (el.getAttribute("name") ?? field.name ?? "").trim();
+	if (!rawName) {
+		return null;
+	}
+	const scopeNode: Node = el.closest("form") ?? getTreeRoot(el, doc);
+	let scopeId = rootIds.get(scopeNode);
+	if (scopeId === undefined) {
+		scopeId = rootIds.size + 1;
+		rootIds.set(scopeNode, scopeId);
+	}
+	return `name:${scopeId}:${rawName.toLowerCase()}`;
+}
 
 function isCheckboxElementDisabled(el: Element): boolean {
 	if (
@@ -1052,7 +1138,7 @@ function isCheckboxElementDisabled(el: Element): boolean {
 export function fillCheckboxControl(
 	el: Element,
 	targetValue: string,
-	options?: { doc?: Document; matchLabelOrValue?: boolean },
+	options?: { doc?: Document; matchLabelOrValue?: boolean; isEeoContext?: boolean },
 ): CheckboxFillResult {
 	const yesnoGroup = el.closest(YESNO_GROUP_SELECTOR);
 	if (isCheckboxElementDisabled(el)) {
@@ -1069,9 +1155,25 @@ export function fillCheckboxControl(
 		if (shouldCheck === null && matchLabelOrValue && trimmed) {
 			const candidates = getAccessibleLabelCandidates(doc, el);
 			const textContent = el.textContent?.trim();
-			if (textContent) candidates.push(textContent);
-			if (candidates.some((candidate) => matchesCheckboxText(candidate, trimmed))) {
-				shouldCheck = true;
+			if (textContent && !candidates.includes(textContent)) candidates.push(textContent);
+			const explicitValue =
+				el.getAttribute("data-value")?.trim() || el.getAttribute("value")?.trim() || "";
+			const tokens = splitCheckboxTargetTokens(trimmed);
+			const matchOptions = { isEeoContext: options?.isEeoContext };
+			for (const token of tokens) {
+				if (candidates.some((candidate) => hasTextPolarityConflict(token, candidate))) {
+					continue;
+				}
+				if (
+					candidates.some((candidate) => matchesSingleCheckboxToken(candidate, token, matchOptions))
+				) {
+					shouldCheck = true;
+					break;
+				}
+				if (explicitValue && matchesSingleCheckboxToken(explicitValue, token, matchOptions)) {
+					shouldCheck = true;
+					break;
+				}
 			}
 		}
 		if (shouldCheck === null) {
@@ -1117,6 +1219,7 @@ export function fillCheckboxControl(
 		const shouldCheck = resolveNativeCheckboxIntent(checkbox, targetValue, {
 			doc: doc ?? undefined,
 			matchLabelOrValue,
+			isEeoContext: options?.isEeoContext,
 		});
 		if (shouldCheck === null) {
 			return { verified: false, resolvedIntent: null, isYesNoGroup: false };
@@ -1730,6 +1833,17 @@ export async function fillForm(
 	const outcomes: FieldFillOutcome[] = [];
 	const missingFields: DetectedField[] = [];
 	const skippedByCategoryFieldIds = new Set<string>();
+	const reconciledSkippedCheckboxFieldIds = new Set<string>();
+	const checkboxGroupRootIds = new Map<Node, number>();
+	interface CheckboxGroupMember {
+		field: DetectedField;
+		element: Element;
+		source: FillSource;
+		resolvedIntent: boolean | null;
+		verified: boolean;
+		explicitBoolean: boolean;
+	}
+	const checkboxGroupsByKey = new Map<Element | string, Map<Element, CheckboxGroupMember>>();
 	const fieldById = new Map<string, DetectedField>(summary.fields.map((f) => [f.fieldId, f]));
 	const settledElements = new Set<Element>();
 	const attemptedUnfilled = new Map<
@@ -1845,6 +1959,58 @@ export async function fillForm(
 			},
 			element,
 		);
+	};
+
+	const reconcileCheckboxGroups = (): void => {
+		const downgradeSiblingToSkipped = (member: CheckboxGroupMember): void => {
+			const idx = outcomeIndexByElement.get(member.element);
+			if (idx === undefined) return;
+			const outcome = outcomes[idx];
+			if (!outcome || outcome.status !== "needs_manual") return;
+			outcome.status = "skipped";
+			outcome.source = member.source;
+			outcome.attentionReason = undefined;
+			attemptedUnfilled.delete(member.element);
+			settledElements.add(member.element);
+			reconciledSkippedCheckboxFieldIds.add(member.field.fieldId);
+			for (let i = missingFields.length - 1; i >= 0; i -= 1) {
+				if (missingFields[i]?.fieldId === member.field.fieldId) {
+					missingFields.splice(i, 1);
+				}
+			}
+		};
+
+		for (const membersMap of checkboxGroupsByKey.values()) {
+			const members = Array.from(membersMap.values());
+			if (members.length < 2) continue;
+
+			const hasVerifiedCheckedSibling = members.some(
+				(member) => member.verified && member.resolvedIntent === true,
+			);
+
+			if (hasVerifiedCheckedSibling) {
+				for (const member of members) {
+					if (member.resolvedIntent === null && !member.explicitBoolean) {
+						downgradeSiblingToSkipped(member);
+					}
+				}
+				continue;
+			}
+
+			// Unmatched multi-checkbox group: keep only the first needs_manual sibling
+			// flagged so the group is highlighted once instead of every sibling separately.
+			let keptRepresentative = false;
+			for (const member of members) {
+				if (member.resolvedIntent !== null || member.explicitBoolean) continue;
+				const idx = outcomeIndexByElement.get(member.element);
+				if (idx === undefined || outcomes[idx]?.status !== "needs_manual") continue;
+				if (!keptRepresentative) {
+					keptRepresentative = true;
+					continue;
+				}
+				downgradeSiblingToSkipped(member);
+			}
+		}
 	};
 
 	const finalizeResult = (
@@ -1993,7 +2159,8 @@ export async function fillForm(
 				}
 				const canonicalKey = adapter.resolveCanonicalKey(field, el);
 				const isCoverLetter =
-					classifyFileField(field, { ancestorTokens: collectFileAncestorTokens(el) }) ===
+					(field.fileCategory ??
+						classifyFileField(field, { ancestorTokens: collectFileAncestorTokens(el) })) ===
 					"cover_letter";
 				const targetSection: "resume" | "coverLetter" | null =
 					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
@@ -2421,12 +2588,34 @@ export async function fillForm(
 					recordNeedsManualOutcome(field, "needs_manual", el);
 				}
 			} else if (field.kind === "checkbox") {
+				const isEeoCheckbox = Boolean(
+					field.isEeo ||
+						(resolvedCanonicalKey !== null && EEO_CANONICAL_KEYS.has(resolvedCanonicalKey)),
+				);
 				const checkboxResult = fillCheckboxControl(el, valueToApply, {
 					doc,
 					matchLabelOrValue: true,
+					isEeoContext: isEeoCheckbox,
 				});
 				if (checkboxResult.isYesNoGroup) {
 					yesnoFieldIds.add(field.fieldId);
+				} else {
+					const groupKey = resolveCheckboxGroupKey(el, field, doc, checkboxGroupRootIds);
+					if (groupKey !== null) {
+						let members = checkboxGroupsByKey.get(groupKey);
+						if (!members) {
+							members = new Map<Element, CheckboxGroupMember>();
+							checkboxGroupsByKey.set(groupKey, members);
+						}
+						members.set(el, {
+							field,
+							element: el,
+							source,
+							resolvedIntent: checkboxResult.resolvedIntent,
+							verified: checkboxResult.verified,
+							explicitBoolean: parseExplicitBoolean(valueToApply) !== null,
+						});
+					}
 				}
 
 				if (checkboxResult.verified && checkboxResult.resolvedIntent !== null) {
@@ -2439,10 +2628,14 @@ export async function fillForm(
 					EEO_CANONICAL_KEYS.has(resolvedCanonicalKey) &&
 					parseExplicitBoolean(valueToApply) === null
 				) {
-					pushFieldOutcome(field, {
-						status: "skipped",
-						source,
-					});
+					pushFieldOutcome(
+						field,
+						{
+							status: "skipped",
+							source,
+						},
+						el,
+					);
 				} else {
 					recordNeedsManualOutcome(field, "needs_manual", el);
 				}
@@ -2471,6 +2664,8 @@ export async function fillForm(
 				await sleep(randomDelayMs(delayRangeMs), signal);
 			}
 		}
+
+		reconcileCheckboxGroups();
 
 		if (signal?.aborted) {
 			return finalizeResult(true);
@@ -2738,6 +2933,15 @@ export async function fillForm(
 			skippedByCategoryPostFieldIds.add(postField.fieldId);
 		}
 	}
+	const reconciledSkippedCheckboxPostFieldIds = new Set<string>();
+	for (const fieldId of reconciledSkippedCheckboxFieldIds) {
+		const origField = fieldById.get(fieldId);
+		if (!origField) continue;
+		const postField = findMatchingPostField(origField, postScan.fields);
+		if (postField) {
+			reconciledSkippedCheckboxPostFieldIds.add(postField.fieldId);
+		}
+	}
 
 	const annotatedPostScan: FrameScanSummary =
 		skippedByCategoryPostFieldIds.size > 0
@@ -2756,6 +2960,7 @@ export async function fillForm(
 		(f) =>
 			f.required &&
 			!f.skippedByCategory &&
+			!reconciledSkippedCheckboxPostFieldIds.has(f.fieldId) &&
 			(!f.filled || downgradedRequiredFieldIds.has(f.fieldId)),
 	);
 	const auditedFilledSelectors = outcomes

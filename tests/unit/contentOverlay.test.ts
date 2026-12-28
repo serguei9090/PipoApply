@@ -385,17 +385,18 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 		});
 		expect(shadow?.querySelector(".pipo-pill-container")).not.toBeNull();
 
-		// Clicking Dismiss with a trusted user click keeps the pill hidden across subsequent scans while SCAN_RESULT still fires
-		const dismissButton = Array.from(
-			shadow?.querySelectorAll<HTMLButtonElement>("button") ?? [],
-		).find((btn) => btn.textContent?.trim() === "Dismiss");
-		expect(dismissButton).toBeDefined();
+		// Clicking Hide with a trusted user click collapses the pill into the slim edge tab across subsequent scans while SCAN_RESULT still fires
+		const hideButton = Array.from(shadow?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+			(btn) => btn.textContent?.trim() === "Hide",
+		);
+		expect(hideButton).toBeDefined();
 
 		await act(async () => {
-			if (dismissButton) dispatchTrustedClick(dismissButton);
+			if (hideButton) dispatchTrustedClick(hideButton);
 			await flushMicrotasks();
 		});
-		expect(shadow?.querySelector(".pipo-pill-container")).toBeNull();
+		expect(shadow?.querySelector(".pipo-pill")).toBeNull();
+		expect(shadow?.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
 
 		const prevCount = chromeMock.sentMessages.length;
 		await act(async () => {
@@ -407,7 +408,8 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 			await flushMicrotasks();
 		});
 
-		expect(shadow?.querySelector(".pipo-pill-container")).toBeNull();
+		expect(shadow?.querySelector(".pipo-pill")).toBeNull();
+		expect(shadow?.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
 		const newScanMessages = chromeMock.sentMessages
 			.slice(prevCount)
 			.filter(
@@ -417,6 +419,16 @@ describe("initContentScript showOverlay setting and SCAN_RESULT sync", () => {
 					(msg as { type?: string }).type === "SCAN_RESULT",
 			);
 		expect(newScanMessages.length).toBeGreaterThanOrEqual(1);
+
+		// Clicking the edge tab restores the full pill in one click
+		const edgeTab = shadow?.querySelector<HTMLButtonElement>('[data-testid="pipo-edge-tab"]');
+		expect(edgeTab).not.toBeNull();
+		await act(async () => {
+			if (edgeTab) dispatchTrustedClick(edgeTab);
+			await flushMicrotasks();
+		});
+		expect(shadow?.querySelector(".pipo-pill")).not.toBeNull();
+		expect(shadow?.querySelector('[data-testid="pipo-edge-tab"]')).toBeNull();
 	});
 
 	test("defaults to hidden until initial settings resolve and falls back to showOverlay: true when settings are absent", async () => {
@@ -726,7 +738,7 @@ describe("Ask Pipo AI gating and inline error popover", () => {
 			expect(localPopover?.textContent).not.toContain("Configure AI");
 
 			await act(async () => {
-				document.dispatchEvent(
+				shadow?.querySelector(".pipo-pill-container")?.dispatchEvent(
 					new win.KeyboardEvent("keydown", {
 						key: "Escape",
 						bubbles: true,
@@ -1289,21 +1301,17 @@ describe("Overlay pill expand chevron, hover state, and viewport clamping", () =
 		});
 	});
 
-	test("preserves full title tooltip and keeps Review and Dismiss links intact with long status strings", async () => {
+	test("preserves full title tooltip and keeps Review and Hide links intact with long status strings", async () => {
 		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
 		activeCleanup = cleanup;
 		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
 			"../../src/entrypoints/contentOverlay"
 		);
 
-		let dismissed = false;
 		const jumpedIds: string[] = [];
 		const overlay = new ContentOverlayController({
 			onJumpToField: (field) => {
 				jumpedIds.push(field.fieldId);
-			},
-			onDismiss: () => {
-				dismissed = true;
 			},
 		});
 
@@ -1365,7 +1373,7 @@ describe("Overlay pill expand chevron, hover state, and viewport clamping", () =
 		const actionButtons = Array.from(
 			inlineActions?.querySelectorAll<HTMLButtonElement>("button.pipo-pill-link") ?? [],
 		);
-		expect(actionButtons.map((btn) => btn.textContent?.trim())).toEqual(["Review", "Dismiss"]);
+		expect(actionButtons.map((btn) => btn.textContent?.trim())).toEqual(["Review", "Hide"]);
 
 		// Clicking Review still jumps to the first flagged field
 		const reviewBtn = actionButtons[0];
@@ -1375,7 +1383,7 @@ describe("Overlay pill expand chevron, hover state, and viewport clamping", () =
 		});
 		expect(jumpedIds).toEqual(["f-1"]);
 
-		// Long status notice (87 chars) updates title tooltip while keeping Dismiss intact
+		// Long status notice (87 chars) updates title tooltip while keeping Hide intact
 		const zeroCatNotice =
 			"Autofill paused: enable at least one category in the Side Panel or Settings.";
 		await act(async () => {
@@ -1385,15 +1393,17 @@ describe("Overlay pill expand chevron, hover state, and viewport clamping", () =
 		expect(labelEl?.textContent).toBe(expectedNoticeLabel);
 		expect(labelEl?.getAttribute("title")).toBe(expectedNoticeLabel);
 
-		const dismissBtn = Array.from(
+		const hideBtn = Array.from(
 			shadow.querySelectorAll<HTMLButtonElement>(".pipo-pill-inline-actions button.pipo-pill-link"),
-		).find((btn) => btn.textContent?.trim() === "Dismiss");
-		expect(dismissBtn).toBeDefined();
+		).find((btn) => btn.textContent?.trim() === "Hide");
+		expect(hideBtn).toBeDefined();
 
 		await act(async () => {
-			if (dismissBtn) dispatchTrustedClick(dismissBtn);
+			if (hideBtn) dispatchTrustedClick(hideBtn);
 		});
-		expect(dismissed).toBe(true);
+		expect(overlay.isCollapsed()).toBe(true);
+		expect(overlay.isDismissed()).toBe(false);
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
 
 		await act(async () => {
 			overlay.unmount();
@@ -1419,5 +1429,294 @@ describe("Overlay pill expand chevron, hover state, and viewport clamping", () =
 		expect(css).toMatch(
 			/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.pipo-pill-chevron[^}]*transition:\s*none/s,
 		);
+	});
+});
+
+describe("Four-corner docking, collapsible edge tab, and Settings restore", () => {
+	test("cycles through all four corners on trusted clicks, rejects untrusted clicks, and invokes onChangeCorner", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals();
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const savedCorners: string[] = [];
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+			onChangeCorner: (corner) => {
+				savedCorners.push(corner);
+			},
+		});
+
+		await act(async () => {
+			overlay.updateFillStatus(2, 5, [makeField("f1")]);
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		const container = shadow.querySelector<HTMLElement>(".pipo-pill-container");
+		expect(container?.getAttribute("data-corner")).toBe("bottom-right");
+
+		const cornerBtn = shadow.querySelector<HTMLButtonElement>('[data-testid="pipo-corner-btn"]');
+		expect(cornerBtn).not.toBeNull();
+
+		// Untrusted click must be ignored
+		await act(async () => {
+			cornerBtn?.click();
+		});
+		expect(overlay.getCorner()).toBe("bottom-right");
+		expect(savedCorners).toEqual([]);
+
+		// Trusted clicks cycle bottom-right -> bottom-left -> top-left -> top-right -> bottom-right
+		for (const expectedCorner of [
+			"bottom-left",
+			"top-left",
+			"top-right",
+			"bottom-right",
+		] as const) {
+			await act(async () => {
+				if (cornerBtn) dispatchTrustedClick(cornerBtn);
+			});
+			expect(overlay.getCorner()).toBe(expectedCorner);
+			expect(
+				shadow.querySelector<HTMLElement>(".pipo-pill-container")?.getAttribute("data-corner"),
+			).toBe(expectedCorner);
+		}
+		expect(savedCorners).toEqual(["bottom-left", "top-left", "top-right", "bottom-right"]);
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("persists corner selection in localStore and syncs corner changes from chrome.storage.onChanged in initContentScript", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		await localStore.setSettings(
+			ExtensionSettingsSchema.parse({ showOverlay: true, overlayCorner: "top-right" }),
+		);
+		const chromeMock = installChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+		await act(async () => {
+			initContentScript();
+			await flushMicrotasks();
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		expect(
+			shadow.querySelector<HTMLElement>(".pipo-pill-container")?.getAttribute("data-corner"),
+		).toBe("top-right");
+
+		// Clicking corner-cycle button moves top-right -> bottom-right and persists in settings
+		const cornerBtn = shadow.querySelector<HTMLButtonElement>('[data-testid="pipo-corner-btn"]');
+		expect(cornerBtn).not.toBeNull();
+		await act(async () => {
+			if (cornerBtn) dispatchTrustedClick(cornerBtn);
+			await flushMicrotasks();
+		});
+
+		expect(
+			shadow.querySelector<HTMLElement>(".pipo-pill-container")?.getAttribute("data-corner"),
+		).toBe("bottom-right");
+		const persisted = await localStore.getSettings();
+		expect(persisted.overlayCorner).toBe("bottom-right");
+
+		// Updating overlayCorner via storage change moves the overlay immediately
+		await act(async () => {
+			chromeMock.emitStorageChange({
+				settings: {
+					oldValue: { showOverlay: true, overlayCorner: "bottom-right" },
+					newValue: { showOverlay: true, overlayCorner: "top-left" },
+				},
+			});
+			await flushMicrotasks();
+		});
+		expect(
+			shadow.querySelector<HTMLElement>(".pipo-pill-container")?.getAttribute("data-corner"),
+		).toBe("top-left");
+	});
+
+	test("Hide collapses to edge tab without clearing field highlights and edge tab restores full state on trusted click", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required data-pipo-highlight="filled" />
+				<label for="why">Why us? *</label>
+				<textarea id="why" name="why" required data-pipo-highlight="missing"></textarea>
+			</form>
+		`);
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+			onUndoLastFill: () => "Undid last fill",
+		});
+
+		const missingField = makeField("why");
+		await act(async () => {
+			overlay.setCanUndo(true);
+			overlay.updateFillStatus(1, 2, [missingField]);
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		const hideBtn = Array.from(
+			shadow.querySelectorAll<HTMLButtonElement>(".pipo-pill-inline-actions button.pipo-pill-link"),
+		).find((btn) => btn.textContent?.trim() === "Hide");
+		expect(hideBtn).toBeDefined();
+
+		// Untrusted click on Hide is ignored
+		await act(async () => {
+			hideBtn?.click();
+		});
+		expect(overlay.isCollapsed()).toBe(false);
+
+		// Trusted click on Hide collapses to edge tab and preserves page highlights
+		await act(async () => {
+			if (hideBtn) dispatchTrustedClick(hideBtn);
+		});
+		expect(overlay.isCollapsed()).toBe(true);
+		expect(overlay.isDismissed()).toBe(false);
+		expect(document.getElementById("first_name")?.getAttribute("data-pipo-highlight")).toBe(
+			"filled",
+		);
+		expect(document.getElementById("why")?.getAttribute("data-pipo-highlight")).toBe("missing");
+
+		const edgeTab = shadow.querySelector<HTMLButtonElement>('[data-testid="pipo-edge-tab"]');
+		expect(edgeTab).not.toBeNull();
+		expect(edgeTab?.getAttribute("aria-label")).toContain("Restore PipoApply assistant");
+
+		// Untrusted click on edge tab is ignored
+		await act(async () => {
+			edgeTab?.click();
+		});
+		expect(overlay.isCollapsed()).toBe(true);
+
+		// Trusted click on edge tab restores full pill with counts, attention items, and undo intact
+		await act(async () => {
+			if (edgeTab) dispatchTrustedClick(edgeTab);
+		});
+		expect(overlay.isCollapsed()).toBe(false);
+		expect(overlay.getState().filledCount).toBe(1);
+		expect(overlay.getState().totalCount).toBe(2);
+		expect(overlay.getState().attentionCount).toBe(1);
+		expect(overlay.getState().canUndo).toBe(true);
+		expect(shadow.querySelector(".pipo-pill-label")?.textContent).toBe(
+			"PipoApply: 1/2 filled (1 needs attention)",
+		);
+
+		// Expanding restored pill still shows Undo Last Fill
+		const statusBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		await act(async () => {
+			if (statusBtn) dispatchTrustedClick(statusBtn);
+		});
+		const undoBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>("button")).find(
+			(btn) => btn.textContent?.trim() === "Undo Last Fill",
+		);
+		expect(undoBtn).toBeDefined();
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("toggling showOverlay off and on in Settings restores a collapsed/hidden overlay without reload", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+			</form>
+		`);
+		activeCleanup = cleanup;
+
+		await localStore.setSettings(ExtensionSettingsSchema.parse({ showOverlay: true }));
+		const chromeMock = installChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		const { OVERLAY_HOST_ID } = await import("../../src/entrypoints/contentOverlay");
+
+		await act(async () => {
+			initContentScript();
+			await flushMicrotasks();
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		// Collapse to edge tab
+		const hideBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>("button")).find(
+			(btn) => btn.textContent?.trim() === "Hide",
+		);
+		await act(async () => {
+			if (hideBtn) dispatchTrustedClick(hideBtn);
+			await flushMicrotasks();
+		});
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
+
+		// Toggle showOverlay off then back on via storage change -> restores full pill immediately
+		await act(async () => {
+			chromeMock.emitStorageChange({
+				settings: {
+					oldValue: { showOverlay: true },
+					newValue: { showOverlay: false },
+				},
+			});
+			await flushMicrotasks();
+		});
+		expect(shadow.querySelector(".pipo-pill-container")).toBeNull();
+
+		await act(async () => {
+			chromeMock.emitStorageChange({
+				settings: {
+					oldValue: { showOverlay: false },
+					newValue: { showOverlay: true },
+				},
+			});
+			await flushMicrotasks();
+		});
+		expect(shadow.querySelector(".pipo-pill")).not.toBeNull();
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).toBeNull();
+	});
+
+	test("overlay.css defines four-corner positioning, top-corner downward tray expansion, left/right alignment, and narrow edge tab", async () => {
+		const css = await Bun.file(
+			new URL("../../src/entrypoints/overlay.css", import.meta.url),
+		).text();
+
+		expect(css).toMatch(
+			/\.pipo-pill-container\[data-corner="bottom-right"\]\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*flex-end;/s,
+		);
+		expect(css).toMatch(
+			/\.pipo-pill-container\[data-corner="bottom-left"\]\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*flex-start;/s,
+		);
+		expect(css).toMatch(
+			/\.pipo-pill-container\[data-corner="top-left"\]\s*\{[^}]*flex-direction:\s*column-reverse;[^}]*align-items:\s*flex-start;/s,
+		);
+		expect(css).toMatch(
+			/\.pipo-pill-container\[data-corner="top-right"\]\s*\{[^}]*flex-direction:\s*column-reverse;[^}]*align-items:\s*flex-end;/s,
+		);
+		expect(css).toMatch(
+			/\.pipo-pill-container\[data-corner="bottom-left"\]\s+\.pipo-pill-actions,\s*\.pipo-pill-container\[data-corner="top-left"\]\s+\.pipo-pill-actions\s*\{[^}]*justify-content:\s*flex-start;/s,
+		);
+		expect(css).toMatch(/\.pipo-edge-tab\s*\{[^}]*width:\s*28px;/s);
+		expect(css).toMatch(/\.pipo-edge-tab:focus-visible/s);
 	});
 });

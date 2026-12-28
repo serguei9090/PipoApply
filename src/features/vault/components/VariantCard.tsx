@@ -6,19 +6,29 @@ import {
 	FilePlus2,
 	FileText,
 	LoaderCircle,
+	MoreHorizontal,
 	Paperclip,
 	Pencil,
 	RefreshCw,
 	Trash2,
 	Upload,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
-import { Badge, Button, Card } from "../../../components/ui";
+import {
+	type KeyboardEvent as ReactKeyboardEvent,
+	type ReactNode,
+	type RefObject,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
+import { Badge, Button, Card, Popover } from "../../../components/ui";
 import type { ResumeVariant } from "../../../core/schema";
 
 export interface VariantCardProps {
 	variant: ResumeVariant;
 	isActive: boolean;
+	isBusy?: boolean;
 	isReplacing?: boolean;
 	onSetActive: (id: string) => void;
 	onDelete: (variant: ResumeVariant) => void;
@@ -30,6 +40,178 @@ export interface VariantCardProps {
 	onRemoveCoverLetter?: (variantId: string) => void;
 	onPreviewCoverLetter?: (variant: ResumeVariant) => void;
 	onDownloadCoverLetter?: (variant: ResumeVariant) => void;
+}
+
+interface OverflowMenuItem {
+	id: string;
+	label: string;
+	ariaLabel: string;
+	icon: ReactNode;
+	onSelect: () => void;
+	danger?: boolean;
+}
+
+interface CardOverflowMenuProps {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	triggerAriaLabel: string;
+	menuAriaLabel: string;
+	disabled: boolean;
+	showBusySpinner?: boolean;
+	triggerRefOut?: RefObject<HTMLButtonElement | null>;
+	items: OverflowMenuItem[];
+}
+
+function getEnabledMenuItems(menuEl: HTMLElement | null): HTMLButtonElement[] {
+	if (!menuEl) return [];
+	return Array.from(
+		menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])'),
+	);
+}
+
+function CardOverflowMenu({
+	open,
+	onOpenChange,
+	triggerAriaLabel,
+	menuAriaLabel,
+	disabled,
+	showBusySpinner = false,
+	triggerRefOut,
+	items,
+}: CardOverflowMenuProps) {
+	const menuRef = useRef<HTMLDivElement>(null);
+	const initialFocusTargetRef = useRef<"first" | "last" | null>(null);
+
+	useEffect(() => {
+		if (!open) {
+			initialFocusTargetRef.current = null;
+			return;
+		}
+		const menuItems = getEnabledMenuItems(menuRef.current);
+		if (menuItems.length === 0) return;
+		const target =
+			initialFocusTargetRef.current === "last" ? menuItems[menuItems.length - 1] : menuItems[0];
+		target?.focus();
+	}, [open]);
+
+	const routineItems = items.filter((item) => !item.danger);
+	const dangerItems = items.filter((item) => item.danger);
+
+	const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+		if (disabled) return;
+		if (event.key === "ArrowDown") {
+			event.preventDefault();
+			initialFocusTargetRef.current = "first";
+			onOpenChange(true);
+		} else if (event.key === "ArrowUp") {
+			event.preventDefault();
+			initialFocusTargetRef.current = "last";
+			onOpenChange(true);
+		}
+	};
+
+	const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+		const menuItems = getEnabledMenuItems(menuRef.current);
+		if (menuItems.length === 0) return;
+		const activeIndex = menuItems.findIndex((item) => item === document.activeElement);
+
+		if (event.key === "ArrowDown") {
+			event.preventDefault();
+			const nextIndex = activeIndex < 0 ? 0 : (activeIndex + 1) % menuItems.length;
+			menuItems[nextIndex]?.focus();
+		} else if (event.key === "ArrowUp") {
+			event.preventDefault();
+			const prevIndex =
+				activeIndex < 0
+					? menuItems.length - 1
+					: (activeIndex - 1 + menuItems.length) % menuItems.length;
+			menuItems[prevIndex]?.focus();
+		} else if (event.key === "Home") {
+			event.preventDefault();
+			menuItems[0]?.focus();
+		} else if (event.key === "End") {
+			event.preventDefault();
+			menuItems[menuItems.length - 1]?.focus();
+		}
+	};
+
+	const renderItem = (item: OverflowMenuItem) => (
+		<button
+			key={item.id}
+			type="button"
+			role="menuitem"
+			disabled={disabled}
+			aria-label={item.ariaLabel}
+			onClick={() => {
+				onOpenChange(false);
+				item.onSelect();
+			}}
+			className={`flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 py-1.5 text-left text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50 ${
+				item.danger
+					? "text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)]"
+					: "text-ink hover:bg-subtle"
+			}`}
+		>
+			<span
+				className={`shrink-0 ${item.danger ? "text-[var(--color-danger)]" : "text-ink-muted"}`}
+				aria-hidden="true"
+			>
+				{item.icon}
+			</span>
+			<span className="truncate">{item.label}</span>
+		</button>
+	);
+
+	return (
+		<Popover
+			open={open}
+			onOpenChange={(nextOpen) => {
+				if (nextOpen && disabled) return;
+				if (nextOpen && initialFocusTargetRef.current === null) {
+					initialFocusTargetRef.current = "first";
+				}
+				onOpenChange(nextOpen);
+			}}
+			align="end"
+			panelClassName="w-48 p-1.5!"
+			trigger={(triggerProps) => (
+				<Button
+					{...triggerProps}
+					ref={(node) => {
+						if (triggerRefOut) {
+							triggerRefOut.current = node;
+						}
+						if (typeof triggerProps.ref === "function") {
+							triggerProps.ref(node);
+						} else if (triggerProps.ref && "current" in triggerProps.ref) {
+							(triggerProps.ref as { current: HTMLButtonElement | null }).current = node;
+						}
+					}}
+					variant="ghost"
+					size="sm"
+					disabled={disabled}
+					aria-haspopup="menu"
+					aria-label={triggerAriaLabel}
+					onKeyDown={handleTriggerKeyDown}
+					className={`px-2 ${open ? "bg-subtle text-ink" : ""}`.trim()}
+				>
+					{showBusySpinner ? (
+						<LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+					) : (
+						<MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+					)}
+				</Button>
+			)}
+		>
+			<div ref={menuRef} role="menu" aria-label={menuAriaLabel} onKeyDown={handleMenuKeyDown}>
+				{routineItems.map(renderItem)}
+				{routineItems.length > 0 && dangerItems.length > 0 ? (
+					<hr className="my-1 border-0 border-t border-border" />
+				) : null}
+				{dangerItems.map(renderItem)}
+			</div>
+		</Popover>
+	);
 }
 
 function formatBytes(bytes: number): string {
@@ -59,6 +241,7 @@ export function getAttachmentBadgeLabel(variant: ResumeVariant): string {
 export function VariantCard({
 	variant,
 	isActive,
+	isBusy = false,
 	isReplacing = false,
 	onSetActive,
 	onDelete,
@@ -75,11 +258,15 @@ export function VariantCard({
 	const coverInputRef = useRef<HTMLInputElement>(null);
 	const replaceInputRef = useRef<HTMLInputElement>(null);
 	const renameInputRef = useRef<HTMLInputElement>(null);
-	const renameButtonRef = useRef<HTMLButtonElement>(null);
+	const moreButtonRef = useRef<HTMLButtonElement>(null);
 	const wasEditingRef = useRef(false);
 	const [isEditing, setIsEditing] = useState(false);
 	const [draftName, setDraftName] = useState(variant.name);
 	const [renameError, setRenameError] = useState<string | null>(null);
+	const [resumeMenuOpen, setResumeMenuOpen] = useState(false);
+	const [coverMenuOpen, setCoverMenuOpen] = useState(false);
+
+	const isActionDisabled = isBusy || isReplacing;
 
 	useEffect(() => {
 		if (isEditing) {
@@ -88,9 +275,16 @@ export function VariantCard({
 			renameInputRef.current?.select();
 		} else if (wasEditingRef.current) {
 			wasEditingRef.current = false;
-			renameButtonRef.current?.focus();
+			moreButtonRef.current?.focus();
 		}
 	}, [isEditing]);
+
+	useEffect(() => {
+		if (isActionDisabled) {
+			setResumeMenuOpen(false);
+			setCoverMenuOpen(false);
+		}
+	}, [isActionDisabled]);
 
 	const startRename = () => {
 		setDraftName(variant.name);
@@ -119,6 +313,71 @@ export function VariantCard({
 	};
 
 	const canPreview = Boolean(onPreview && (variant.blobKey || variant.rawText.trim().length > 0));
+
+	const resumeMenuItems: OverflowMenuItem[] = [];
+	if (onDownload && variant.blobKey) {
+		resumeMenuItems.push({
+			id: "download",
+			label: "Download",
+			ariaLabel: `Download ${variant.name}`,
+			icon: <Download className="h-3.5 w-3.5" />,
+			onSelect: () => onDownload(variant),
+		});
+	}
+	if (onRename && !isEditing) {
+		resumeMenuItems.push({
+			id: "rename",
+			label: "Rename",
+			ariaLabel: `Rename ${variant.name}`,
+			icon: <Pencil className="h-3.5 w-3.5" />,
+			onSelect: startRename,
+		});
+	}
+	if (onReplaceFile) {
+		resumeMenuItems.push({
+			id: "replace-file",
+			label: "Replace File",
+			ariaLabel: `Replace file for ${variant.name}`,
+			icon: <Upload className="h-3.5 w-3.5" />,
+			onSelect: () => replaceInputRef.current?.click(),
+		});
+	}
+	resumeMenuItems.push({
+		id: "delete",
+		label: "Delete",
+		ariaLabel: `Delete ${variant.name}`,
+		icon: <Trash2 className="h-3.5 w-3.5" />,
+		onSelect: () => onDelete(variant),
+		danger: true,
+	});
+
+	const coverLetterMenuItems: OverflowMenuItem[] = [];
+	if (onDownloadCoverLetter) {
+		coverLetterMenuItems.push({
+			id: "download-cover-letter",
+			label: "Download",
+			ariaLabel: `Download cover letter for ${variant.name}`,
+			icon: <Download className="h-3.5 w-3.5" />,
+			onSelect: () => onDownloadCoverLetter(variant),
+		});
+	}
+	coverLetterMenuItems.push({
+		id: "replace-cover-letter",
+		label: "Replace Cover Letter",
+		ariaLabel: `Replace cover letter for ${variant.name}`,
+		icon: <RefreshCw className="h-3.5 w-3.5" />,
+		onSelect: () => coverInputRef.current?.click(),
+	});
+	if (onRemoveCoverLetter) {
+		coverLetterMenuItems.push({
+			id: "remove-cover-letter",
+			label: "Remove",
+			ariaLabel: `Remove cover letter from ${variant.name}`,
+			icon: <Trash2 className="h-3.5 w-3.5" />,
+			onSelect: () => onRemoveCoverLetter(variant.id),
+			danger: true,
+		});
+	}
 
 	return (
 		<Card className={isActive ? "border-brand ring-1 ring-brand/30" : ""} padding="md">
@@ -179,7 +438,7 @@ export function VariantCard({
 									<h2 className="text-sm font-semibold text-ink truncate">
 										<button
 											type="button"
-											disabled={isReplacing}
+											disabled={isActionDisabled}
 											onClick={() => onPreview(variant)}
 											className="text-left hover:text-brand hover:underline cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
 										>
@@ -224,7 +483,7 @@ export function VariantCard({
 							type="file"
 							accept=".pdf,.docx,.md,.markdown,application/pdf,text/markdown"
 							aria-label={`Replace file input for ${variant.name}`}
-							disabled={isReplacing}
+							disabled={isActionDisabled}
 							className="hidden"
 							onChange={(e) => {
 								const file = e.target.files?.[0];
@@ -237,7 +496,7 @@ export function VariantCard({
 						<Button
 							variant="ghost"
 							size="sm"
-							disabled={isReplacing}
+							disabled={isActionDisabled}
 							aria-label={`Preview ${variant.name}`}
 							leftIcon={<Eye className="h-3.5 w-3.5" />}
 							onClick={() => onPreview(variant)}
@@ -245,70 +504,27 @@ export function VariantCard({
 							Preview
 						</Button>
 					) : null}
-					{onDownload && variant.blobKey ? (
-						<Button
-							variant="ghost"
-							size="sm"
-							disabled={isReplacing}
-							aria-label={`Download ${variant.name}`}
-							leftIcon={<Download className="h-3.5 w-3.5" />}
-							onClick={() => onDownload(variant)}
-						>
-							Download
-						</Button>
-					) : null}
-					{onRename && !isEditing ? (
-						<Button
-							ref={renameButtonRef}
-							variant="ghost"
-							size="sm"
-							disabled={isReplacing}
-							aria-label={`Rename ${variant.name}`}
-							leftIcon={<Pencil className="h-3.5 w-3.5" />}
-							onClick={startRename}
-						>
-							Rename
-						</Button>
-					) : null}
-					{onReplaceFile ? (
-						<Button
-							variant="ghost"
-							size="sm"
-							disabled={isReplacing}
-							aria-label={`Replace file for ${variant.name}`}
-							leftIcon={
-								isReplacing ? (
-									<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-								) : (
-									<Upload className="h-3.5 w-3.5" />
-								)
-							}
-							onClick={() => replaceInputRef.current?.click()}
-						>
-							{isReplacing ? "Replacing..." : "Replace File"}
-						</Button>
-					) : null}
 					{!isActive ? (
 						<Button
 							variant="secondary"
 							size="sm"
-							disabled={isReplacing}
+							disabled={isActionDisabled}
 							aria-label={`Set Active for ${variant.name}`}
 							onClick={() => onSetActive(variant.id)}
 						>
 							Set Active
 						</Button>
 					) : null}
-					<Button
-						variant="ghost"
-						size="sm"
-						disabled={isReplacing}
-						aria-label={`Delete ${variant.name}`}
-						leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-						onClick={() => onDelete(variant)}
-					>
-						Delete
-					</Button>
+					<CardOverflowMenu
+						open={resumeMenuOpen}
+						onOpenChange={setResumeMenuOpen}
+						triggerAriaLabel={`More options for ${variant.name}`}
+						menuAriaLabel={`Actions for ${variant.name}`}
+						disabled={isActionDisabled}
+						showBusySpinner={isActionDisabled}
+						triggerRefOut={moreButtonRef}
+						items={resumeMenuItems}
+					/>
 				</div>
 			</div>
 
@@ -319,7 +535,7 @@ export function VariantCard({
 						type="file"
 						accept=".pdf,.doc,.docx,.txt,.md,application/pdf,text/plain,text/markdown"
 						aria-label={`Cover letter file input for ${variant.name}`}
-						disabled={isReplacing}
+						disabled={isActionDisabled}
 						className="hidden"
 						onChange={(e) => {
 							const file = e.target.files?.[0];
@@ -343,7 +559,7 @@ export function VariantCard({
 									<Button
 										variant="ghost"
 										size="sm"
-										disabled={isReplacing}
+										disabled={isActionDisabled}
 										aria-label={`Preview cover letter for ${variant.name}`}
 										leftIcon={<Eye className="h-3.5 w-3.5" />}
 										onClick={() => onPreviewCoverLetter(variant)}
@@ -351,47 +567,21 @@ export function VariantCard({
 										Preview
 									</Button>
 								) : null}
-								{onDownloadCoverLetter ? (
-									<Button
-										variant="ghost"
-										size="sm"
-										disabled={isReplacing}
-										aria-label={`Download cover letter for ${variant.name}`}
-										leftIcon={<Download className="h-3.5 w-3.5" />}
-										onClick={() => onDownloadCoverLetter(variant)}
-									>
-										Download
-									</Button>
-								) : null}
-								<Button
-									variant="ghost"
-									size="sm"
-									disabled={isReplacing}
-									aria-label={`Replace cover letter for ${variant.name}`}
-									leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
-									onClick={() => coverInputRef.current?.click()}
-								>
-									Replace Cover Letter
-								</Button>
-								{onRemoveCoverLetter ? (
-									<Button
-										variant="ghost"
-										size="sm"
-										disabled={isReplacing}
-										aria-label={`Remove cover letter from ${variant.name}`}
-										leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-										onClick={() => onRemoveCoverLetter(variant.id)}
-									>
-										Remove
-									</Button>
-								) : null}
+								<CardOverflowMenu
+									open={coverMenuOpen}
+									onOpenChange={setCoverMenuOpen}
+									triggerAriaLabel={`More cover letter options for ${variant.name}`}
+									menuAriaLabel={`Cover letter actions for ${variant.name}`}
+									disabled={isActionDisabled}
+									items={coverLetterMenuItems}
+								/>
 							</div>
 						</>
 					) : (
 						<Button
 							variant="ghost"
 							size="sm"
-							disabled={isReplacing}
+							disabled={isActionDisabled}
 							aria-label={`Attach cover letter for ${variant.name}`}
 							leftIcon={<FilePlus2 className="h-3.5 w-3.5 text-brand" />}
 							onClick={() => coverInputRef.current?.click()}

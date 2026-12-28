@@ -13,6 +13,7 @@ import {
 	MAX_JOB_DESCRIPTION_LENGTH,
 	type SavedSearchProfile,
 	type SourceFetchMeta,
+	isSafeHttpUrl,
 } from "../../../core/schema";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
 import {
@@ -205,7 +206,7 @@ export function toDiscoveredJob(
 		company: raw.company,
 		location: raw.location,
 		remote: raw.remote,
-		url: raw.url,
+		url: raw.url.trim(),
 		snippet,
 		...(sanitizedDescription ? { description: sanitizedDescription } : {}),
 		postedAt: raw.postedAt,
@@ -228,6 +229,7 @@ export function mergeAndPruneJobs(
 	const byCompanyTitle = new Set<string>();
 
 	const addIfValid = (job: DiscoveredJob) => {
+		if (!isSafeHttpUrl(job.url)) return;
 		if (dismissed.has(job.jobKey)) return;
 		const fetchedMs = Date.parse(job.fetchedAt);
 		if (Number.isFinite(fetchedMs) && nowMs - fetchedMs > JOB_RETENTION_TTL_MS) return;
@@ -685,6 +687,7 @@ export async function runAggregatorRefresh(
 	const seenCompanyTitle = new Set<string>();
 
 	for (const raw of collectedRawJobs) {
+		if (!isSafeHttpUrl(raw.url)) continue;
 		const jobKey = buildJobDedupKey(raw);
 		if (dismissedSet.has(jobKey)) continue;
 
