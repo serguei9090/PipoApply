@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { ConfirmDialog } from "../../../components/common";
-import { Badge, Button, Card } from "../../../components/ui";
+import { Badge, Button, Card, LiveStatus } from "../../../components/ui";
 import { type QuarantineSnapshot, type StorageKey, localStore } from "../../../core/storage";
 import { triggerBlobDownload } from "../../../core/ui";
 
@@ -340,10 +340,10 @@ export function QuarantineBanner({
 
 	return (
 		<section
-			role="alert"
 			aria-label="Data recovery notice"
 			className="mb-5 rounded-[var(--radius-lg)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] p-4 text-ink shadow-[var(--shadow-sm)]"
 		>
+			<LiveStatus politeness="assertive" message="Data recovered from a saved data issue." />
 			<div className="flex flex-wrap items-start justify-between gap-3">
 				<div className="flex min-w-0 flex-1 items-start gap-2.5">
 					<TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-warning)]" />
@@ -365,9 +365,12 @@ export function QuarantineBanner({
 				) : null}
 			</div>
 
-			{error ? (
-				<p className="mt-2 text-xs font-medium text-[var(--color-danger)]">{error}</p>
-			) : null}
+			<LiveStatus
+				politeness="assertive"
+				visuallyHidden={!error}
+				message={error ?? ""}
+				className={error ? "mt-2 text-xs font-medium text-[var(--color-danger)]" : ""}
+			/>
 
 			<div className="mt-3 space-y-2">
 				{quarantines.map((snapshot) => (
@@ -450,8 +453,13 @@ export function QuarantineRecoverySection({
 				</div>
 			}
 		>
+			<LiveStatus
+				politeness="assertive"
+				visuallyHidden={!error}
+				message={error ?? ""}
+				className={error ? "mb-3 text-xs font-medium text-[var(--color-danger)]" : ""}
+			/>
 			<div className="space-y-3">
-				{error ? <p className="text-xs font-medium text-[var(--color-danger)]">{error}</p> : null}
 				{quarantines.map((snapshot) => {
 					const label = STORAGE_KEY_LABELS[snapshot.key];
 					return (

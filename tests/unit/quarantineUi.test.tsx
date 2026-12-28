@@ -143,13 +143,16 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 		});
 		await flushMicrotasks();
 
-		const banner = container.querySelector('[role="alert"]');
+		const banner = container.querySelector('section[aria-label="Data recovery notice"]');
 		expect(banner).not.toBeNull();
+		expect(banner?.getAttribute("role")).toBeNull();
 		expect(banner?.textContent).toContain("Data recovered from a saved data issue");
 		expect(banner?.textContent).toContain("Profile");
 		expect(banner?.textContent).toContain("preserved your valid data");
 		expect(banner?.textContent).toContain("delete the saved copy permanently");
 		expect(banner?.textContent).not.toContain("personal.email");
+		const noticeAlert = banner?.querySelector('[role="alert"]');
+		expect(noticeAlert?.textContent).toContain("Data recovered from a saved data issue.");
 
 		const showDetailsBtn = findButtonByText(container, "Show technical details");
 		await act(async () => {
@@ -198,6 +201,7 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 		});
 		await flushMicrotasks();
 
+		expect(container.querySelector('section[aria-label="Data recovery notice"]')).toBeNull();
 		expect(container.querySelector('[role="alert"]')).toBeNull();
 		expect(await memStore.listQuarantines()).toEqual([]);
 	});

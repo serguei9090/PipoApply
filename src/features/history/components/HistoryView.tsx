@@ -18,7 +18,15 @@ import {
 	PageHeader,
 	getMatchBadgeVariant,
 } from "../../../components/common";
-import { Badge, Button, Input, Select, Toast, type ToastVariant } from "../../../components/ui";
+import {
+	Badge,
+	Button,
+	Input,
+	LiveStatus,
+	Select,
+	Toast,
+	type ToastVariant,
+} from "../../../components/ui";
 import type {
 	ApplicationHistoryEntry,
 	ApplicationStatus,
@@ -74,6 +82,7 @@ const STATUS_OPTIONS: Array<{ value: ApplicationStatus; label: string }> = [
 ];
 
 const FILTER_OPTIONS = [{ value: "all", label: "All Statuses" }, ...STATUS_OPTIONS];
+const FILTER_ANNOUNCE_DEBOUNCE_MS = 300;
 
 type PendingNavigation =
 	| { type: "select"; entryId: string; expandJd?: boolean }
@@ -101,8 +110,10 @@ export function HistoryView({
 	const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
 	const [addModalOpen, setAddModalOpen] = useState(false);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const [filterStatusMessage, setFilterStatusMessage] = useState("");
 	const filterInputRef = useRef<HTMLInputElement>(null);
 	const drawerHandleRef = useRef<HistoryDetailDrawerHandle>(null);
+	const prevFilterRef = useRef<{ query: string; statusFilter: string } | null>(null);
 
 	useImperativeHandle(
 		ref,
@@ -567,6 +578,44 @@ export function HistoryView({
 		[history.entries.length, hasActiveFilters, setQuery, setStatusFilter],
 	);
 
+	useEffect(() => {
+		const prev = prevFilterRef.current;
+		if (!prev) {
+			prevFilterRef.current = { query, statusFilter };
+			return;
+		}
+		const queryChanged = prev.query !== query;
+		const statusChanged = prev.statusFilter !== statusFilter;
+		prevFilterRef.current = { query, statusFilter };
+
+		if (!queryChanged && !statusChanged && !hasActiveFilters) {
+			return;
+		}
+
+		const total = history.entries.length;
+		const matched = filtered.length;
+		const nextMessage =
+			matched === 0
+				? total === 0
+					? "No applications logged yet."
+					: `No matching applications. Showing 0 of ${total} application${total === 1 ? "" : "s"}.`
+				: hasActiveFilters
+					? `Showing ${matched} of ${total} application${total === 1 ? "" : "s"}.`
+					: `Showing all ${total} application${total === 1 ? "" : "s"}.`;
+
+		if (!queryChanged) {
+			setFilterStatusMessage(nextMessage);
+			return;
+		}
+
+		const timerId = window.setTimeout(() => {
+			setFilterStatusMessage(nextMessage);
+		}, FILTER_ANNOUNCE_DEBOUNCE_MS);
+		return () => {
+			window.clearTimeout(timerId);
+		};
+	}, [query, statusFilter, filtered.length, history.entries.length, hasActiveFilters]);
+
 	return (
 		<div className="space-y-5">
 			<PageHeader
@@ -605,6 +654,8 @@ export function HistoryView({
 					onChange={(e) => setStatusFilter(e.target.value)}
 				/>
 			</div>
+
+			<LiveStatus message={filterStatusMessage} politeness="polite" />
 
 			<div className="flex flex-col gap-4 lg:flex-row lg:items-start">
 				<div className="min-w-0 flex-1">
