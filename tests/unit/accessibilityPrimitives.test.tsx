@@ -9,7 +9,7 @@ import { DataTable, type DataTableColumn } from "../../src/components/common/Dat
 import { Button } from "../../src/components/ui/Button";
 import { Input } from "../../src/components/ui/Input";
 import { LiveStatus } from "../../src/components/ui/LiveStatus";
-import { Modal, getFocusableElements } from "../../src/components/ui/Modal";
+import { Modal, getFocusableElements, trapFocusOnTab } from "../../src/components/ui/Modal";
 import { Popover } from "../../src/components/ui/Popover";
 import { ProgressBar } from "../../src/components/ui/ProgressBar";
 import { Select } from "../../src/components/ui/Select";
@@ -2613,5 +2613,84 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 
 		expect(closeCalls).toBe(1);
 		expect(container.querySelector("dialog")).toBeNull();
+	});
+
+	it("trapFocusOnTab focuses an empty container with or without preventScroll options", async () => {
+		const emptyContainer = document.createElement("div");
+		emptyContainer.tabIndex = -1;
+		container.appendChild(emptyContainer);
+
+		const focusCalls: Array<Array<FocusOptions | undefined>> = [];
+		const origFocus = emptyContainer.focus.bind(emptyContainer);
+		emptyContainer.focus = ((...args: [FocusOptions?]) => {
+			focusCalls.push(args);
+			origFocus(...args);
+		}) as typeof emptyContainer.focus;
+
+		// Non-Tab key is ignored
+		const enterEvent = new KeyboardEvent("keydown", {
+			key: "Enter",
+			bubbles: true,
+			cancelable: true,
+		});
+		trapFocusOnTab(enterEvent, emptyContainer);
+		expect(enterEvent.defaultPrevented).toBe(false);
+		expect(focusCalls).toHaveLength(0);
+
+		// Without fallbackFocusOptions (Modal behavior): calls container.focus() with no arguments
+		const tabWithoutOptions = new KeyboardEvent("keydown", {
+			key: "Tab",
+			bubbles: true,
+			cancelable: true,
+		});
+		trapFocusOnTab(tabWithoutOptions, emptyContainer);
+		expect(tabWithoutOptions.defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(emptyContainer);
+		expect(focusCalls).toHaveLength(1);
+		expect(focusCalls[0]).toEqual([]);
+
+		// With { preventScroll: true } (SideDrawer behavior): forwards options to container.focus
+		const tabWithPreventScroll = new KeyboardEvent("keydown", {
+			key: "Tab",
+			shiftKey: true,
+			bubbles: true,
+			cancelable: true,
+		});
+		trapFocusOnTab(tabWithPreventScroll, emptyContainer, { preventScroll: true });
+		expect(tabWithPreventScroll.defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(emptyContainer);
+		expect(focusCalls).toHaveLength(2);
+		expect(focusCalls[1]).toEqual([{ preventScroll: true }]);
+
+		// Modal with hideHeader and no focusable children traps Tab on the dialog element without options
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<Modal open hideHeader ariaLabel="Empty modal" onClose={() => {}}>
+					<p>Read-only notice</p>
+				</Modal>,
+			);
+		});
+		const emptyDialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(emptyDialog).not.toBeNull();
+		const dialogFocusCalls: Array<Array<FocusOptions | undefined>> = [];
+		if (emptyDialog) {
+			const origDialogFocus = emptyDialog.focus.bind(emptyDialog);
+			emptyDialog.focus = ((...args: [FocusOptions?]) => {
+				dialogFocusCalls.push(args);
+				origDialogFocus(...args);
+			}) as typeof emptyDialog.focus;
+		}
+		const modalTabEvent = new KeyboardEvent("keydown", {
+			key: "Tab",
+			bubbles: true,
+			cancelable: true,
+		});
+		await act(async () => {
+			emptyDialog?.dispatchEvent(modalTabEvent);
+		});
+		expect(modalTabEvent.defaultPrevented).toBe(true);
+		expect(document.activeElement).toBe(emptyDialog);
+		expect(dialogFocusCalls).toEqual([[]]);
 	});
 });

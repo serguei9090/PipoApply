@@ -76,6 +76,36 @@ export function getFocusableElements(root: HTMLElement): HTMLElement[] {
 	);
 }
 
+export function trapFocusOnTab(
+	event: Pick<KeyboardEvent, "key" | "shiftKey" | "preventDefault">,
+	container: HTMLElement,
+	fallbackFocusOptions?: FocusOptions,
+): void {
+	if (event.key !== "Tab") return;
+	const focusable = getFocusableElements(container);
+	if (focusable.length === 0) {
+		event.preventDefault();
+		if (fallbackFocusOptions) {
+			container.focus(fallbackFocusOptions);
+		} else {
+			container.focus();
+		}
+		return;
+	}
+	const first = focusable[0];
+	const last = focusable[focusable.length - 1];
+	const active = document.activeElement;
+	if (event.shiftKey) {
+		if (active === first || active === container || !container.contains(active)) {
+			event.preventDefault();
+			last?.focus();
+		}
+	} else if (active === last || !container.contains(active)) {
+		event.preventDefault();
+		first?.focus();
+	}
+}
+
 export function Modal({
 	open,
 	title,
@@ -140,24 +170,7 @@ export function Modal({
 		if (event.key !== "Tab") return;
 		const dialog = dialogRef.current;
 		if (!dialog) return;
-		const focusable = getFocusableElements(dialog);
-		if (focusable.length === 0) {
-			event.preventDefault();
-			dialog.focus();
-			return;
-		}
-		const first = focusable[0];
-		const last = focusable[focusable.length - 1];
-		const active = document.activeElement;
-		if (event.shiftKey) {
-			if (active === first || active === dialog || !dialog.contains(active)) {
-				event.preventDefault();
-				last?.focus();
-			}
-		} else if (active === last || !dialog.contains(active)) {
-			event.preventDefault();
-			first?.focus();
-		}
+		trapFocusOnTab(event, dialog);
 	};
 
 	const isDrawer = variant === "drawer";
