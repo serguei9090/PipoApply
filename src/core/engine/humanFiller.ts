@@ -1974,7 +1974,7 @@ export async function fillForm(
 			const idx = outcomeIndexByElement.get(member.element);
 			if (idx === undefined) return;
 			const outcome = outcomes[idx];
-			if (!outcome || outcome.status !== "needs_manual") return;
+			if (!outcome || (outcome.status !== "needs_manual" && outcome.status !== "skipped")) return;
 			outcome.status = "skipped";
 			outcome.source = member.source;
 			outcome.attentionReason = undefined;
@@ -2005,13 +2005,17 @@ export async function fillForm(
 				continue;
 			}
 
-			// Unmatched multi-checkbox group: keep only the first needs_manual sibling
-			// flagged so the group is highlighted once instead of every sibling separately.
+			// Unmatched multi-checkbox group: keep only the first needs_manual or required skipped
+			// sibling flagged so the group is highlighted once instead of every sibling separately.
 			let keptRepresentative = false;
 			for (const member of members) {
 				if (member.resolvedIntent !== null || member.explicitBoolean) continue;
 				const idx = outcomeIndexByElement.get(member.element);
-				if (idx === undefined || outcomes[idx]?.status !== "needs_manual") continue;
+				if (idx === undefined) continue;
+				const status = outcomes[idx]?.status;
+				const isUnmatchedCandidate =
+					status === "needs_manual" || (status === "skipped" && member.field.required);
+				if (!isUnmatchedCandidate) continue;
 				if (!keptRepresentative) {
 					keptRepresentative = true;
 					continue;
@@ -2969,11 +2973,12 @@ export async function fillForm(
 	}
 
 	const annotatedPostScan: FrameScanSummary =
-		skippedByCategoryPostFieldIds.size > 0
+		skippedByCategoryPostFieldIds.size > 0 || reconciledSkippedCheckboxPostFieldIds.size > 0
 			? {
 					...postScan,
 					fields: postScan.fields.map((field) =>
-						skippedByCategoryPostFieldIds.has(field.fieldId)
+						skippedByCategoryPostFieldIds.has(field.fieldId) ||
+						reconciledSkippedCheckboxPostFieldIds.has(field.fieldId)
 							? { ...field, skippedByCategory: true }
 							: field,
 					),
