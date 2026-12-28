@@ -83,6 +83,7 @@ export const DetectedFieldSchema = z.object({
 	reviewStatus: ReviewStatusSchema.optional(),
 	needsManual: z.boolean().optional(),
 	attentionReason: AttentionReasonSchema.optional(),
+	skippedByCategory: z.boolean().optional(),
 });
 
 export const FrameScanSummarySchema = z.object({

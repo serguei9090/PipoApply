@@ -24,6 +24,7 @@ export interface FieldReviewMetadata {
 	valueApplied?: string;
 	needsManual?: boolean;
 	attentionReason?: AttentionReason;
+	skippedByCategory?: boolean;
 	elementRef?: WeakRef<Element>;
 	boundIdentity?: FieldMetadataIdentity;
 }
@@ -78,9 +79,11 @@ export function isFieldNeedingReview(field: DetectedField): boolean {
 
 /**
  * Returns true for required fields that are currently empty or flagged `needsManual`,
- * including required file inputs and framework-reverted non-empty fields.
+ * including required file inputs and framework-reverted non-empty fields,
+ * while excluding fields skipped by a disabled autofill category.
  */
 export function isMissingRequiredField(field: DetectedField): boolean {
+	if (field.skippedByCategory) return false;
 	return Boolean(field.required && (!field.filled || field.needsManual));
 }
 
@@ -251,7 +254,12 @@ export function applyFieldMetadata(
 			};
 		}
 
-		const { needsManual: _prevNeedsManual, attentionReason: _prevReason, ...baseField } = field;
+		const {
+			needsManual: _prevNeedsManual,
+			attentionReason: _prevReason,
+			skippedByCategory: _prevSkippedByCategory,
+			...baseField
+		} = field;
 
 		if (meta.needsManual) {
 			if (field.filled && meta.attentionReason !== "value_mismatch") {
@@ -287,6 +295,7 @@ export function applyFieldMetadata(
 				matchConfidence: null,
 				needsReview: false,
 				reviewStatus: "none",
+				...(meta.skippedByCategory ? { skippedByCategory: true } : {}),
 			};
 		}
 
