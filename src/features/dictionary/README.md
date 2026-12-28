@@ -9,6 +9,7 @@ Domain feature module for managing the user's Q&A Dictionary—persistent mappin
 - `components/DictionaryRow.tsx:DictionaryRow` — editable row component for a single `DictionaryEntry`.
 - `components/DictionaryRow.tsx:DictionaryRowProps` — props interface for `DictionaryRow`.
 - `components/DictionaryRow.tsx:DICTIONARY_FIELD_TYPE_OPTIONS` — shared field-type options list for dictionary selects.
+- `components/dictionaryQuery.ts:filterAndSortDictionaryEntries`, `getDictionaryTypeCounts`, `formatDictionaryCountSummary`, `DICTIONARY_SORT_OPTIONS` — pure filtering, sorting, type-count, and count-summary helpers for `DictionaryView`.
 
 ## Invariants
 - Question labels are normalized via `normalizeLabel` (lowercased, punctuation stripped, whitespace collapsed) before persistence; empty or punctuation-only labels and empty answers display inline `role="alert"` validation errors and focus the first invalid field instead of silently blocking submission.
