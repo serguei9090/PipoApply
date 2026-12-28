@@ -1,5 +1,6 @@
 import type {
 	AttentionReason,
+	AutofillCategoryKey,
 	DetectedField,
 	FieldKind,
 	FillSource,
@@ -25,6 +26,7 @@ export interface FieldReviewMetadata {
 	needsManual?: boolean;
 	attentionReason?: AttentionReason;
 	skippedByCategory?: boolean;
+	skippedCategory?: AutofillCategoryKey;
 	elementRef?: WeakRef<Element>;
 	boundIdentity?: FieldMetadataIdentity;
 }

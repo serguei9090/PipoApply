@@ -9,6 +9,7 @@ import {
 	structuredCompletion,
 	testConnection,
 } from "../core/ai";
+import { isSameApplicationUrl } from "../core/ats";
 import { MAX_JOB_DESCRIPTION_CHARS } from "../core/engine/adapters/types";
 import { getAttentionSummary } from "../core/engine/attention";
 import { LAST_AUTO_SAVE_UNDO_KEY } from "../core/engine/autoSaveConstants";
@@ -64,6 +65,7 @@ import {
 	QUEUE_TIMEOUT_ALARM_NAME,
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
+	evaluateQueueStartPreflight,
 } from "../core/queue";
 import {
 	type ApplicationHistoryEntry,
@@ -267,133 +269,15 @@ async function getTabCategoryOverridesMap(): Promise<Record<string, TabCategoryO
 	return {};
 }
 
-const STEP_QUERY_PARAMS = new Set([
-	"step",
-	"page",
-	"stage",
-	"section",
-	"tab",
-	"wizard",
-	"wizardstep",
-	"wizard_step",
-	"currentstep",
-	"current_step",
-	"stepindex",
-	"step_index",
-	"formstep",
-	"form_step",
-	"applicationstep",
-	"application_step",
-	"screen",
-	"view",
-]);
+export { isSameApplicationUrl };
 
-const WIZARD_STEP_SEGMENT_RE =
-	/^(?:step[-_]?\d+|page[-_]?\d+|stage[-_]?\d+|questions?|review|experience|education|documents?|resume|demographics?|eeo|voluntary|personal(?:-?info)?|contact(?:-?info)?|profile|summary|confirm|confirmation|submit|disclosure|work-?auth(?:orization)?|additional(?:-?info)?|my-?information|my-?experience|application-?questions|voluntary-?disclosures|self-?identify)$/i;
-
-const APPLICATION_TAIL_SEGMENT_RE =
-	/^(?:apply|application|applymanually|autofillwithresume|usemylastapplication|applywithlinkedin)$/i;
-
-const STEP_INDEX_PREFIX_RE = /^(?:step|page|stage)$/i;
-
-const GENERIC_JOB_LIST_SEGMENTS = new Set(["jobs", "careers", "positions", "openings"]);
-
-function normalizeApplicationScopePath(pathname: string): string[] {
-	const segments = pathname
-		.split("/")
-		.filter(Boolean)
-		.map((segment) => segment.toLowerCase());
-
-	while (segments.length > 1) {
-		const last = segments[segments.length - 1] ?? "";
-		const prev = segments[segments.length - 2] ?? "";
-
-		if (segments.length > 2 && /^\d+$/.test(last) && STEP_INDEX_PREFIX_RE.test(prev)) {
-			segments.pop();
-			segments.pop();
-			continue;
-		}
-		if (WIZARD_STEP_SEGMENT_RE.test(last)) {
-			segments.pop();
-			continue;
-		}
-		if (
-			APPLICATION_TAIL_SEGMENT_RE.test(last) &&
-			(segments.length > 2 || !GENERIC_JOB_LIST_SEGMENTS.has(prev))
-		) {
-			segments.pop();
-			continue;
-		}
-		break;
-	}
-
-	return segments;
-}
-
-function extractStableApplicationQuery(parsed: URL): string {
-	const kept: Array<[string, string]> = [];
-	for (const [key, value] of parsed.searchParams.entries()) {
-		if (!STEP_QUERY_PARAMS.has(key.toLowerCase())) {
-			kept.push([key, value]);
-		}
-	}
-	kept.sort(([aKey, aVal], [bKey, bVal]) => aKey.localeCompare(bKey) || aVal.localeCompare(bVal));
-	return kept.map(([k, v]) => `${k}=${v}`).join("&");
-}
-
-export function isSameApplicationUrl(urlA: string, urlB: string): boolean {
-	const canonicalA = normalizeCanonicalUrl(urlA);
-	const canonicalB = normalizeCanonicalUrl(urlB);
-	if (!canonicalA || !canonicalB) return false;
-	if (canonicalA === canonicalB) return true;
-
-	let parsedA: URL;
-	let parsedB: URL;
-	try {
-		parsedA = new URL(canonicalA);
-		parsedB = new URL(canonicalB);
-	} catch {
-		return false;
-	}
-
-	if (parsedA.origin !== parsedB.origin) {
-		return false;
-	}
-
-	const { jobKey: jobKeyA } = extractJobKey(canonicalA);
-	const { jobKey: jobKeyB } = extractJobKey(canonicalB);
-	if (jobKeyA || jobKeyB) {
-		return Boolean(jobKeyA && jobKeyB && jobKeyA === jobKeyB);
-	}
-
-	if (extractStableApplicationQuery(parsedA) !== extractStableApplicationQuery(parsedB)) {
-		return false;
-	}
-
-	const scopeA = normalizeApplicationScopePath(parsedA.pathname);
-	const scopeB = normalizeApplicationScopePath(parsedB.pathname);
-	if (scopeA.length === 0 || scopeA.length !== scopeB.length) {
-		return false;
-	}
-
-	return scopeA.every((segment, index) => segment === scopeB[index]);
-}
-
-async function getTabCategoryOverrideRecord(
-	tabId: number,
-): Promise<TabCategoryOverrideRecord | null> {
-	const map = await getTabCategoryOverridesMap();
-	const record = map[String(tabId)];
-	if (!record || typeof record !== "object") return null;
-	return record;
-}
-
-async function getTabCategoryOverrides(
+function resolveTabCategoryOverridesFromMap(
+	map: Record<string, TabCategoryOverrideRecord>,
 	tabId: number,
 	currentUrl?: string,
-): Promise<Partial<AutofillCategories> | null> {
-	const record = await getTabCategoryOverrideRecord(tabId);
-	if (!record) return null;
+): Partial<AutofillCategories> | null {
+	const record = map[String(tabId)];
+	if (!record || typeof record !== "object") return null;
 	if (currentUrl && record.canonicalUrl) {
 		if (!isSameApplicationUrl(currentUrl, record.canonicalUrl)) {
 			return null;
@@ -402,7 +286,32 @@ async function getTabCategoryOverrides(
 	return sanitizeCategoryOverrides(record.overrides);
 }
 
-async function syncTabCategoryOverridesToFrames(
+async function getTabCategoryOverrides(
+	tabId: number,
+	currentUrl?: string,
+): Promise<Partial<AutofillCategories> | null> {
+	const map = await getTabCategoryOverridesMap();
+	return resolveTabCategoryOverridesFromMap(map, tabId, currentUrl);
+}
+
+async function getTabBroadcastFrameIds(tabId: number): Promise<number[]> {
+	if (typeof chrome === "undefined" || !chrome.storage?.session) {
+		return [0];
+	}
+	try {
+		const data = await chrome.storage.session.get([FRAME_REGISTRY_KEY, ELECTED_FRAMES_KEY]);
+		const tabKey = String(tabId);
+		const registryMap = extractFrameRegistryMap(data[FRAME_REGISTRY_KEY]);
+		const electedMap = extractElectedFramesMap(data[ELECTED_FRAMES_KEY]);
+		const registeredFrameIds = extractRegisteredFrameIdsFromMap(registryMap, tabKey);
+		const electedFrameId = electedMap[tabKey]?.frameId ?? 0;
+		return Array.from(new Set<number>([...registeredFrameIds, electedFrameId, 0]));
+	} catch {
+		return [0];
+	}
+}
+
+export async function syncTabCategoryOverridesToFrames(
 	tabId: number,
 	overrides: Partial<AutofillCategories> | null,
 	specificFrameId?: number,
@@ -421,13 +330,7 @@ async function syncTabCategoryOverridesToFrames(
 			? [specificFrameId]
 			: preloadedFrameIds
 				? Array.from(new Set<number>([...preloadedFrameIds, 0]))
-				: Array.from(
-						new Set<number>([
-							...(await getRegisteredFrameIds(tabId)),
-							await getElectedFrameId(tabId),
-							0,
-						]),
-					);
+				: await getTabBroadcastFrameIds(tabId);
 	await Promise.allSettled(
 		targetFrameIds.map(async (frameId) => {
 			try {
@@ -465,29 +368,6 @@ async function setTabCategoryOverrides(
 	}
 	await syncTabCategoryOverridesToFrames(tabId, cleaned);
 	return cleaned;
-}
-
-async function clearTabCategoryOverrides(
-	tabId: number,
-	options?: { syncFrames?: boolean },
-): Promise<void> {
-	let hadOverrides = false;
-	if (typeof chrome !== "undefined" && chrome.storage?.session) {
-		try {
-			const map = await getTabCategoryOverridesMap();
-			const tabKey = String(tabId);
-			if (tabKey in map) {
-				hadOverrides = true;
-				delete map[tabKey];
-				await chrome.storage.session.set({ [TAB_CATEGORY_OVERRIDES_KEY]: map });
-			}
-		} catch {
-			// Ignore session storage write failures on cleanup.
-		}
-	}
-	if (hadOverrides && options?.syncFrames !== false) {
-		await syncTabCategoryOverridesToFrames(tabId, null);
-	}
 }
 
 async function resolveEffectiveCategoriesForTab(
@@ -577,15 +457,21 @@ interface PersistElectedFrameGateStateParams {
 	broadcastToSidePanel?: boolean;
 }
 
-async function persistElectedFrameGateState({
+interface ApplyElectedFrameGateStateParams {
+	tabId: number;
+	electedMap: Record<string, ElectedFrameRecord>;
+	record: ElectedFrameRecordBase;
+	topFrameGate: GateState;
+	frameGate?: GateState;
+}
+
+function applyElectedFrameGateState({
 	tabId,
 	electedMap,
 	record,
 	topFrameGate,
 	frameGate,
-	syncChildFrame = false,
-	broadcastToSidePanel = false,
-}: PersistElectedFrameGateStateParams): Promise<GateState> {
+}: ApplyElectedFrameGateStateParams): GateState {
 	const effectiveFrameGate = frameGate ?? record.frameGate ?? EMPTY_GATE_STATE;
 	const mergedGate =
 		record.frameId === 0 ? topFrameGate : mergeGateStates(effectiveFrameGate, topFrameGate);
@@ -599,6 +485,25 @@ async function persistElectedFrameGateState({
 		...(frameGate !== undefined ? { frameGate } : {}),
 		updatedAt: Date.now(),
 	};
+	return mergedGate;
+}
+
+async function persistElectedFrameGateState({
+	tabId,
+	electedMap,
+	record,
+	topFrameGate,
+	frameGate,
+	syncChildFrame = false,
+	broadcastToSidePanel = false,
+}: PersistElectedFrameGateStateParams): Promise<GateState> {
+	const mergedGate = applyElectedFrameGateState({
+		tabId,
+		electedMap,
+		record,
+		topFrameGate,
+		frameGate,
+	});
 	if (chrome.storage?.session) {
 		await chrome.storage.session.set({ [ELECTED_FRAMES_KEY]: electedMap });
 	}
@@ -811,26 +716,6 @@ function extractRegisteredFrameIdsFromMap(
 		.filter((id): id is number => typeof id === "number");
 }
 
-async function clearTabFrameState(tabId: number): Promise<void> {
-	if (!chrome.storage?.session) return;
-	const data = await chrome.storage.session.get([ELECTED_FRAMES_KEY, FRAME_REGISTRY_KEY]);
-	const electedMap = extractElectedFramesMap(data[ELECTED_FRAMES_KEY]);
-	const registryMap = extractFrameRegistryMap(data[FRAME_REGISTRY_KEY]);
-	const tabKey = String(tabId);
-	const updates: Record<string, unknown> = {};
-	if (tabKey in electedMap) {
-		delete electedMap[tabKey];
-		updates[ELECTED_FRAMES_KEY] = electedMap;
-	}
-	if (tabKey in registryMap) {
-		delete registryMap[tabKey];
-		updates[FRAME_REGISTRY_KEY] = registryMap;
-	}
-	if (Object.keys(updates).length > 0) {
-		await chrome.storage.session.set(updates);
-	}
-}
-
 export { stripUrlHash };
 
 const RESTRICTED_ROUTE_URL_RE = /^(chrome|chrome-extension|edge|about|devtools):/i;
@@ -839,6 +724,7 @@ async function notifyTabRouteChanged(
 	tabId: number,
 	url: string,
 	registeredFrameIds: number[],
+	isSameApplication?: boolean,
 ): Promise<void> {
 	if (
 		typeof chrome === "undefined" ||
@@ -852,6 +738,7 @@ async function notifyTabRouteChanged(
 		type: "ROUTE_CHANGED",
 		tabId,
 		url,
+		...(typeof isSameApplication === "boolean" ? { isSameApplication } : {}),
 	};
 	await Promise.all(
 		frameIds.map(async (frameId) => {
@@ -947,18 +834,25 @@ async function setLastKnownTabUrl(tabId: number, rawUrl: string): Promise<void> 
 	lastKnownTabUrls.set(tabId, baseUrl);
 }
 
-async function removeLastKnownTabUrl(tabId: number): Promise<void> {
-	syncLastKnownTabUrlsCacheRef();
-	lastKnownTabUrls.delete(tabId);
-	if (!chrome.storage?.session) return;
+const tabSessionLocks = new Map<number, Promise<void>>();
+
+async function withTabSessionLock<T>(tabId: number, fn: () => Promise<T>): Promise<T> {
+	const previous = tabSessionLocks.get(tabId) ?? Promise.resolve();
+	let release: () => void = () => {};
+	const current = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const chain = previous.then(() => current);
+	tabSessionLocks.set(tabId, chain);
+
+	await previous;
 	try {
-		const map = await getLastKnownTabUrlsMap();
-		if (String(tabId) in map) {
-			delete map[String(tabId)];
-			await chrome.storage.session.set({ [LAST_KNOWN_TAB_URLS_KEY]: map });
+		return await fn();
+	} finally {
+		release();
+		if (tabSessionLocks.get(tabId) === chain) {
+			tabSessionLocks.delete(tabId);
 		}
-	} catch {
-		// Ignore session storage write failures on tab cleanup.
 	}
 }
 
@@ -1001,27 +895,30 @@ async function readTabLifecycleSessionSnapshot(): Promise<TabLifecycleSessionSna
 	}
 }
 
-interface TabNavigationCleanupParams {
-	tabId: number;
+interface TabNavigationSessionMutationParams {
 	tabKey: string;
 	hasSessionStorage: boolean;
 	snapshot: TabLifecycleSessionSnapshot;
 	sessionUpdates: Record<string, unknown>;
 	prevBaseUrl: string | undefined;
 	nextBaseUrl: string | undefined;
-	badgeResetMode: "clear" | "zero";
 }
 
-async function cleanupTabStateOnNavigation({
-	tabId,
+interface TabNavigationCleanupResult {
+	registeredFrameIds: number[];
+	electedFrameId: number;
+	shouldSyncClearedCategoryOverrides: boolean;
+	isSameApplication: boolean;
+}
+
+async function persistTabNavigationSessionCleanup({
 	tabKey,
 	hasSessionStorage,
 	snapshot,
 	sessionUpdates,
 	prevBaseUrl,
 	nextBaseUrl,
-	badgeResetMode,
-}: TabNavigationCleanupParams): Promise<number[]> {
+}: TabNavigationSessionMutationParams): Promise<TabNavigationCleanupResult> {
 	const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
 	const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
 
@@ -1060,20 +957,31 @@ async function cleanupTabStateOnNavigation({
 		}
 	}
 
+	return {
+		registeredFrameIds,
+		electedFrameId,
+		shouldSyncClearedCategoryOverrides,
+		isSameApplication: isSameApp,
+	};
+}
+
+async function runTabNavigationSideEffects(
+	tabId: number,
+	badgeResetMode: "clear" | "zero",
+	cleanup: TabNavigationCleanupResult,
+): Promise<void> {
 	if (badgeResetMode === "clear") {
 		await badgeCoordinator.clearTab(tabId);
 	} else {
 		await updateTabAttentionBadge(tabId, 0);
 	}
 
-	if (shouldSyncClearedCategoryOverrides) {
+	if (cleanup.shouldSyncClearedCategoryOverrides) {
 		await syncTabCategoryOverridesToFrames(tabId, null, undefined, [
-			...registeredFrameIds,
-			electedFrameId,
+			...cleanup.registeredFrameIds,
+			cleanup.electedFrameId,
 		]);
 	}
-
-	return registeredFrameIds;
 }
 
 export async function handleTabUpdatedEvent(
@@ -1081,93 +989,140 @@ export async function handleTabUpdatedEvent(
 	changeInfo: { status?: string; url?: string },
 	tab?: chrome.tabs.Tab,
 ): Promise<void> {
-	syncLastKnownTabUrlsCacheRef();
 	const tabKey = String(tabId);
 	const hasSessionStorage = typeof chrome !== "undefined" && Boolean(chrome.storage?.session);
 
 	if (changeInfo.status === "loading") {
-		const snapshot = await readTabLifecycleSessionSnapshot();
-		const nextUrl = changeInfo.url ?? tab?.url;
-		const nextBaseUrl = typeof nextUrl === "string" && nextUrl ? stripUrlHash(nextUrl) : undefined;
-		const prevBaseUrl = hasSessionStorage
-			? snapshot.lastKnownMap[tabKey]
-			: lastKnownTabUrls.get(tabId);
-		const sessionUpdates: Record<string, unknown> = {};
+		const cleanup = await withTabSessionLock(tabId, async () => {
+			syncLastKnownTabUrlsCacheRef();
+			const snapshot = await readTabLifecycleSessionSnapshot();
+			const nextUrl = changeInfo.url ?? tab?.url;
+			const nextBaseUrl =
+				typeof nextUrl === "string" && nextUrl ? stripUrlHash(nextUrl) : undefined;
+			const prevBaseUrl = hasSessionStorage
+				? snapshot.lastKnownMap[tabKey]
+				: lastKnownTabUrls.get(tabId);
+			const sessionUpdates: Record<string, unknown> = {};
 
-		if (nextBaseUrl) {
-			lastKnownTabUrls.set(tabId, nextBaseUrl);
-			if (hasSessionStorage && prevBaseUrl !== nextBaseUrl) {
-				snapshot.lastKnownMap[tabKey] = nextBaseUrl;
-				sessionUpdates[LAST_KNOWN_TAB_URLS_KEY] = snapshot.lastKnownMap;
+			if (nextBaseUrl) {
+				lastKnownTabUrls.set(tabId, nextBaseUrl);
+				if (hasSessionStorage && prevBaseUrl !== nextBaseUrl) {
+					snapshot.lastKnownMap[tabKey] = nextBaseUrl;
+					sessionUpdates[LAST_KNOWN_TAB_URLS_KEY] = snapshot.lastKnownMap;
+				}
 			}
-		}
 
-		await cleanupTabStateOnNavigation({
-			tabId,
-			tabKey,
-			hasSessionStorage,
-			snapshot,
-			sessionUpdates,
-			prevBaseUrl,
-			nextBaseUrl,
-			badgeResetMode: "clear",
-		});
-	} else if (typeof changeInfo.url === "string") {
-		const snapshot = await readTabLifecycleSessionSnapshot();
-		const nextBaseUrl = stripUrlHash(changeInfo.url);
-		let prevBaseUrl = hasSessionStorage
-			? snapshot.lastKnownMap[tabKey]
-			: lastKnownTabUrls.get(tabId);
-		if (prevBaseUrl === undefined) {
-			const elected = snapshot.electedMap[tabKey];
-			if (elected && elected.frameId === 0 && elected.url) {
-				prevBaseUrl = stripUrlHash(elected.url);
-			}
-		}
-
-		const sessionUpdates: Record<string, unknown> = {};
-		lastKnownTabUrls.set(tabId, nextBaseUrl);
-		if (hasSessionStorage && snapshot.lastKnownMap[tabKey] !== nextBaseUrl) {
-			snapshot.lastKnownMap[tabKey] = nextBaseUrl;
-			sessionUpdates[LAST_KNOWN_TAB_URLS_KEY] = snapshot.lastKnownMap;
-		}
-
-		const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
-		if (!isHashOnlyChange) {
-			const registeredFrameIds = await cleanupTabStateOnNavigation({
-				tabId,
+			return persistTabNavigationSessionCleanup({
 				tabKey,
 				hasSessionStorage,
 				snapshot,
 				sessionUpdates,
 				prevBaseUrl,
 				nextBaseUrl,
-				badgeResetMode: "zero",
 			});
-			await notifyTabRouteChanged(tabId, nextBaseUrl, registeredFrameIds);
-		} else if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
-			try {
-				await chrome.storage.session.set(sessionUpdates);
-			} catch {
-				// Ignore session storage write failures on hash-only URL update.
+		});
+
+		await runTabNavigationSideEffects(tabId, "clear", cleanup);
+	} else if (typeof changeInfo.url === "string") {
+		const nextBaseUrl = stripUrlHash(changeInfo.url);
+		const cleanup = await withTabSessionLock(tabId, async () => {
+			syncLastKnownTabUrlsCacheRef();
+			const snapshot = await readTabLifecycleSessionSnapshot();
+			let prevBaseUrl = hasSessionStorage
+				? snapshot.lastKnownMap[tabKey]
+				: lastKnownTabUrls.get(tabId);
+			if (prevBaseUrl === undefined) {
+				const elected = snapshot.electedMap[tabKey];
+				if (elected && elected.frameId === 0 && elected.url) {
+					prevBaseUrl = stripUrlHash(elected.url);
+				}
 			}
+
+			const sessionUpdates: Record<string, unknown> = {};
+			lastKnownTabUrls.set(tabId, nextBaseUrl);
+			if (hasSessionStorage && snapshot.lastKnownMap[tabKey] !== nextBaseUrl) {
+				snapshot.lastKnownMap[tabKey] = nextBaseUrl;
+				sessionUpdates[LAST_KNOWN_TAB_URLS_KEY] = snapshot.lastKnownMap;
+			}
+
+			const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
+			if (!isHashOnlyChange) {
+				return persistTabNavigationSessionCleanup({
+					tabKey,
+					hasSessionStorage,
+					snapshot,
+					sessionUpdates,
+					prevBaseUrl,
+					nextBaseUrl,
+				});
+			}
+
+			if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
+				try {
+					await chrome.storage.session.set(sessionUpdates);
+				} catch {
+					// Ignore session storage write failures on hash-only URL update.
+				}
+			}
+			return null;
+		});
+
+		if (cleanup) {
+			await runTabNavigationSideEffects(tabId, "zero", cleanup);
+			await notifyTabRouteChanged(
+				tabId,
+				nextBaseUrl,
+				cleanup.registeredFrameIds,
+				cleanup.isSameApplication,
+			);
 		}
 	}
 
 	if (changeInfo.status === "complete") {
 		if (typeof tab?.url === "string" && tab.url) {
-			await setLastKnownTabUrl(tabId, tab.url);
+			const completeUrl = tab.url;
+			await withTabSessionLock(tabId, () => setLastKnownTabUrl(tabId, completeUrl));
 		}
 		await queueOrchestrator.handleTabUpdated(tabId, changeInfo);
 	}
 }
 
 export async function handleTabRemovedEvent(tabId: number): Promise<void> {
-	await removeLastKnownTabUrl(tabId);
-	await clearTabCategoryOverrides(tabId, { syncFrames: false });
+	await withTabSessionLock(tabId, async () => {
+		syncLastKnownTabUrlsCacheRef();
+		lastKnownTabUrls.delete(tabId);
+		if (typeof chrome === "undefined" || !chrome.storage?.session) {
+			return;
+		}
+		const snapshot = await readTabLifecycleSessionSnapshot();
+		const tabKey = String(tabId);
+		const sessionUpdates: Record<string, unknown> = {};
+		if (tabKey in snapshot.lastKnownMap) {
+			delete snapshot.lastKnownMap[tabKey];
+			sessionUpdates[LAST_KNOWN_TAB_URLS_KEY] = snapshot.lastKnownMap;
+		}
+		if (tabKey in snapshot.electedMap) {
+			delete snapshot.electedMap[tabKey];
+			sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
+		}
+		if (tabKey in snapshot.registryMap) {
+			delete snapshot.registryMap[tabKey];
+			sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
+		}
+		if (tabKey in snapshot.overridesMap) {
+			delete snapshot.overridesMap[tabKey];
+			sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
+		}
+		if (Object.keys(sessionUpdates).length > 0) {
+			try {
+				await chrome.storage.session.set(sessionUpdates);
+			} catch {
+				// Ignore session storage write failures on tab cleanup.
+			}
+		}
+	});
 	await badgeCoordinator.clearTab(tabId);
 	await queueOrchestrator.handleTabRemoved(tabId);
-	await clearTabFrameState(tabId);
 }
 
 if (typeof chrome !== "undefined") {
@@ -2625,6 +2580,21 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_START": {
+					const [profile, settings] = await Promise.all([
+						localStore.getProfile(),
+						localStore.getSettings(),
+					]);
+					const preflight = evaluateQueueStartPreflight({ profile, settings });
+					if (!preflight.canStart) {
+						sendResponse({
+							ok: false,
+							blocked: true,
+							blocker: preflight.blocker,
+							error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
+							state: await queueOrchestrator.getState(),
+						});
+						break;
+					}
 					sendResponse({ ok: true, state: await queueOrchestrator.startQueue() });
 					break;
 				}
@@ -2722,19 +2692,7 @@ export function handleBackgroundMessage(
 					const targetTabId = sender.tab?.id ?? message.tabId;
 					const resolvedFrameId =
 						typeof sender.frameId === "number" ? sender.frameId : message.summary.frameId;
-					if (typeof sender.tab?.id === "number" && typeof sender.frameId === "number") {
-						await registerTabFrame(sender.tab.id, sender.frameId, message.summary);
-						if (typeof sender.tab.url === "string" && sender.tab.url) {
-							await setLastKnownTabUrl(sender.tab.id, sender.tab.url);
-						}
-					}
 					if (typeof targetTabId === "number") {
-						const electedMap = await getElectedFramesMap();
-						const elected = electedMap[String(targetTabId)];
-						const isElectedFrame = elected !== undefined && elected.frameId === resolvedFrameId;
-						const isTopFrameWithChildElected =
-							elected !== undefined && resolvedFrameId === 0 && elected.frameId !== 0;
-
 						const incomingSummary: FrameScanSummary = {
 							...message.summary,
 							frameId: resolvedFrameId,
@@ -2743,163 +2701,310 @@ export function handleBackgroundMessage(
 								frameId: resolvedFrameId,
 							})),
 						};
-						let summaryForQueue: FrameScanSummary = incomingSummary;
-						let shouldUpdateBadge = false;
-						let scanContext: HandleScanResultContext = { isElectedFrame: false };
 
-						if (isTopFrameWithChildElected) {
-							const nextTopFrameGate = extractGateState(incomingSummary);
-							const nextTopFrameMetadata = extractTopFrameMetadata(incomingSummary);
-							const mergedGate = await persistElectedFrameGateState({
-								tabId: targetTabId,
-								electedMap,
-								record: {
-									...elected,
-									topFrameMetadata: {
-										company:
-											nextTopFrameMetadata.company || elected.topFrameMetadata?.company || "",
-										role: nextTopFrameMetadata.role || elected.topFrameMetadata?.role || "",
-										jobKey: nextTopFrameMetadata.jobKey || elected.topFrameMetadata?.jobKey || "",
-										jobDescription:
-											nextTopFrameMetadata.jobDescription ||
-											elected.topFrameMetadata?.jobDescription ||
-											"",
+						const scanUpdate = await withTabSessionLock(targetTabId, async () => {
+							syncLastKnownTabUrlsCacheRef();
+							const tabKey = String(targetTabId);
+							const hasSessionStorage =
+								typeof chrome !== "undefined" && Boolean(chrome.storage?.session);
+							const snapshot = await readTabLifecycleSessionSnapshot();
+							const sessionUpdates: Record<string, unknown> = {};
+
+							if (typeof sender.tab?.id === "number" && typeof sender.frameId === "number") {
+								const existingFrames = snapshot.registryMap[tabKey] ?? {};
+								snapshot.registryMap[tabKey] = {
+									...existingFrames,
+									[String(sender.frameId)]: {
+										frameId: sender.frameId,
+										url: message.summary.url,
+										atsPlatform: message.summary.atsPlatform,
+										updatedAt: Date.now(),
 									},
-								},
-								topFrameGate: nextTopFrameGate,
-								syncChildFrame: true,
-								broadcastToSidePanel: true,
-							});
-							scanContext = {
-								isElectedFrame: false,
-								isTopFrameGateUpdate: true,
-								mergedGate,
-							};
-						} else if (isElectedFrame) {
-							const nextFrameGate = extractGateState(incomingSummary);
-							const nextTopFrameGate =
-								resolvedFrameId === 0 ? nextFrameGate : (elected.topFrameGate ?? EMPTY_GATE_STATE);
-							const nextTopFrameMetadata =
-								resolvedFrameId === 0
-									? extractTopFrameMetadata(incomingSummary)
-									: resolveStoredTopFrameMetadata(elected);
-							const mergedElectedSummary =
-								resolvedFrameId !== 0
-									? mergeChildSummaryWithTopFrame(
-											incomingSummary,
-											nextTopFrameMetadata,
-											nextTopFrameGate,
-										)
-									: incomingSummary;
-							const mergedGate = await persistElectedFrameGateState({
-								tabId: targetTabId,
-								electedMap,
-								record: {
-									...elected,
-									url: mergedElectedSummary.url,
-									company: mergedElectedSummary.company,
-									role: mergedElectedSummary.role,
-									jobKey: mergedElectedSummary.jobKey,
-									jobDescription: mergedElectedSummary.jobDescription,
-									atsPlatform: mergedElectedSummary.atsPlatform,
-									fieldCount: mergedElectedSummary.fieldCount,
-									electionScore: scoreFrameSummary(incomingSummary),
-									...(nextTopFrameMetadata ? { topFrameMetadata: nextTopFrameMetadata } : {}),
-								},
-								topFrameGate: nextTopFrameGate,
-								frameGate: nextFrameGate,
-								syncChildFrame: true,
-								broadcastToSidePanel: true,
-							});
-							summaryForQueue = mergedElectedSummary;
-							shouldUpdateBadge = true;
-							scanContext = {
-								isElectedFrame: true,
-								mergedGate,
-							};
-						} else if (elected !== undefined && resolvedFrameId !== 0) {
-							const incomingScore = scoreFrameSummary(incomingSummary);
-							const electedScore = scoreElectedFrameRecord(elected);
-							if (incomingScore > electedScore) {
-								const topFrameGate =
-									elected.topFrameGate ??
-									(elected.frameId === 0
-										? {
-												hasCaptcha: elected.hasCaptcha,
-												hasLoginWall: elected.hasLoginWall,
-												gateSeverity: elected.gateSeverity,
-												gateReasons: [...elected.gateReasons],
-											}
-										: EMPTY_GATE_STATE);
-								const childFrameGate = extractGateState(incomingSummary);
-								const topFrameMetadata = resolveStoredTopFrameMetadata(elected);
-								const promotedSummary = mergeChildSummaryWithTopFrame(
-									incomingSummary,
-									topFrameMetadata,
-									topFrameGate,
-								);
-								const mergedGate = await persistElectedFrameGateState({
+								};
+								if (hasSessionStorage) {
+									sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
+								}
+								if (typeof sender.tab.url === "string" && sender.tab.url) {
+									const baseUrl = stripUrlHash(sender.tab.url);
+									lastKnownTabUrls.set(sender.tab.id, baseUrl);
+									if (hasSessionStorage && snapshot.lastKnownMap[tabKey] !== baseUrl) {
+										snapshot.lastKnownMap[tabKey] = baseUrl;
+										sessionUpdates[LAST_KNOWN_TAB_URLS_KEY] = snapshot.lastKnownMap;
+									}
+								}
+							}
+
+							const elected = snapshot.electedMap[tabKey];
+							const isElectedFrame = elected !== undefined && elected.frameId === resolvedFrameId;
+							const isTopFrameWithChildElected =
+								elected !== undefined && resolvedFrameId === 0 && elected.frameId !== 0;
+
+							let summaryForQueue: FrameScanSummary = incomingSummary;
+							let shouldUpdateBadge = false;
+							let scanContext: HandleScanResultContext = { isElectedFrame: false };
+							let pendingChildGateSync: { frameId: number; topFrameGate: GateState } | null = null;
+							let pendingSidePanelGateBroadcast: {
+								frameId: number;
+								mergedGate: GateState;
+								topFrameGate: GateState;
+							} | null = null;
+
+							if (isTopFrameWithChildElected) {
+								const nextTopFrameGate = extractGateState(incomingSummary);
+								const nextTopFrameMetadata = extractTopFrameMetadata(incomingSummary);
+								const mergedGate = applyElectedFrameGateState({
 									tabId: targetTabId,
-									electedMap,
+									electedMap: snapshot.electedMap,
 									record: {
-										frameId: resolvedFrameId,
-										url: promotedSummary.url,
-										company: promotedSummary.company,
-										role: promotedSummary.role,
-										jobKey: promotedSummary.jobKey,
-										jobDescription: promotedSummary.jobDescription,
-										atsPlatform: promotedSummary.atsPlatform,
-										fieldCount: promotedSummary.fieldCount,
-										electionScore: incomingScore,
-										...(topFrameMetadata ? { topFrameMetadata } : {}),
+										...elected,
+										topFrameMetadata: {
+											company:
+												nextTopFrameMetadata.company || elected.topFrameMetadata?.company || "",
+											role: nextTopFrameMetadata.role || elected.topFrameMetadata?.role || "",
+											jobKey: nextTopFrameMetadata.jobKey || elected.topFrameMetadata?.jobKey || "",
+											jobDescription:
+												nextTopFrameMetadata.jobDescription ||
+												elected.topFrameMetadata?.jobDescription ||
+												"",
+										},
 									},
-									topFrameGate,
-									frameGate: childFrameGate,
-									syncChildFrame: true,
-									broadcastToSidePanel: true,
+									topFrameGate: nextTopFrameGate,
 								});
-								summaryForQueue = promotedSummary;
+								if (hasSessionStorage) {
+									sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
+								}
+								pendingChildGateSync = {
+									frameId: elected.frameId,
+									topFrameGate: nextTopFrameGate,
+								};
+								pendingSidePanelGateBroadcast = {
+									frameId: elected.frameId,
+									mergedGate,
+									topFrameGate: nextTopFrameGate,
+								};
+								scanContext = {
+									isElectedFrame: false,
+									isTopFrameGateUpdate: true,
+									mergedGate,
+								};
+							} else if (isElectedFrame) {
+								const nextFrameGate = extractGateState(incomingSummary);
+								const nextTopFrameGate =
+									resolvedFrameId === 0
+										? nextFrameGate
+										: (elected.topFrameGate ?? EMPTY_GATE_STATE);
+								const nextTopFrameMetadata =
+									resolvedFrameId === 0
+										? extractTopFrameMetadata(incomingSummary)
+										: resolveStoredTopFrameMetadata(elected);
+								const mergedElectedSummary =
+									resolvedFrameId !== 0
+										? mergeChildSummaryWithTopFrame(
+												incomingSummary,
+												nextTopFrameMetadata,
+												nextTopFrameGate,
+											)
+										: incomingSummary;
+								const mergedGate = applyElectedFrameGateState({
+									tabId: targetTabId,
+									electedMap: snapshot.electedMap,
+									record: {
+										...elected,
+										url: mergedElectedSummary.url,
+										company: mergedElectedSummary.company,
+										role: mergedElectedSummary.role,
+										jobKey: mergedElectedSummary.jobKey,
+										jobDescription: mergedElectedSummary.jobDescription,
+										atsPlatform: mergedElectedSummary.atsPlatform,
+										fieldCount: mergedElectedSummary.fieldCount,
+										electionScore: scoreFrameSummary(incomingSummary),
+										...(nextTopFrameMetadata ? { topFrameMetadata: nextTopFrameMetadata } : {}),
+									},
+									topFrameGate: nextTopFrameGate,
+									frameGate: nextFrameGate,
+								});
+								if (hasSessionStorage) {
+									sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
+								}
+								if (elected.frameId !== 0) {
+									pendingChildGateSync = {
+										frameId: elected.frameId,
+										topFrameGate: nextTopFrameGate,
+									};
+								}
+								pendingSidePanelGateBroadcast = {
+									frameId: elected.frameId,
+									mergedGate,
+									topFrameGate: nextTopFrameGate,
+								};
+								summaryForQueue = mergedElectedSummary;
 								shouldUpdateBadge = true;
 								scanContext = {
 									isElectedFrame: true,
 									mergedGate,
 								};
+							} else if (elected !== undefined && resolvedFrameId !== 0) {
+								const incomingScore = scoreFrameSummary(incomingSummary);
+								const electedScore = scoreElectedFrameRecord(elected);
+								if (incomingScore > electedScore) {
+									const topFrameGate =
+										elected.topFrameGate ??
+										(elected.frameId === 0
+											? {
+													hasCaptcha: elected.hasCaptcha,
+													hasLoginWall: elected.hasLoginWall,
+													gateSeverity: elected.gateSeverity,
+													gateReasons: [...elected.gateReasons],
+												}
+											: EMPTY_GATE_STATE);
+									const childFrameGate = extractGateState(incomingSummary);
+									const topFrameMetadata = resolveStoredTopFrameMetadata(elected);
+									const promotedSummary = mergeChildSummaryWithTopFrame(
+										incomingSummary,
+										topFrameMetadata,
+										topFrameGate,
+									);
+									const mergedGate = applyElectedFrameGateState({
+										tabId: targetTabId,
+										electedMap: snapshot.electedMap,
+										record: {
+											frameId: resolvedFrameId,
+											url: promotedSummary.url,
+											company: promotedSummary.company,
+											role: promotedSummary.role,
+											jobKey: promotedSummary.jobKey,
+											jobDescription: promotedSummary.jobDescription,
+											atsPlatform: promotedSummary.atsPlatform,
+											fieldCount: promotedSummary.fieldCount,
+											electionScore: incomingScore,
+											...(topFrameMetadata ? { topFrameMetadata } : {}),
+										},
+										topFrameGate,
+										frameGate: childFrameGate,
+									});
+									if (hasSessionStorage) {
+										sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
+									}
+									pendingChildGateSync = {
+										frameId: resolvedFrameId,
+										topFrameGate,
+									};
+									pendingSidePanelGateBroadcast = {
+										frameId: resolvedFrameId,
+										mergedGate,
+										topFrameGate,
+									};
+									summaryForQueue = promotedSummary;
+									shouldUpdateBadge = true;
+									scanContext = {
+										isElectedFrame: true,
+										mergedGate,
+									};
+								}
+							} else if (elected === undefined) {
+								const hasActiveForm =
+									incomingSummary.fieldCount > 0 ||
+									incomingSummary.hasCaptcha ||
+									incomingSummary.hasLoginWall;
+								if (hasActiveForm) {
+									const summaryGate = extractGateState(incomingSummary);
+									const topFrameGate =
+										incomingSummary.frameId === 0 ? summaryGate : EMPTY_GATE_STATE;
+									const topFrameMetadata =
+										incomingSummary.frameId === 0
+											? extractTopFrameMetadata(incomingSummary)
+											: undefined;
+									const mergedGate = applyElectedFrameGateState({
+										tabId: targetTabId,
+										electedMap: snapshot.electedMap,
+										record: {
+											frameId: incomingSummary.frameId,
+											url: incomingSummary.url,
+											company: incomingSummary.company,
+											role: incomingSummary.role,
+											jobKey: incomingSummary.jobKey,
+											jobDescription: incomingSummary.jobDescription,
+											atsPlatform: incomingSummary.atsPlatform,
+											fieldCount: incomingSummary.fieldCount,
+											electionScore: scoreFrameSummary(incomingSummary),
+											...(topFrameMetadata ? { topFrameMetadata } : {}),
+										},
+										topFrameGate,
+										frameGate: summaryGate,
+									});
+									if (hasSessionStorage) {
+										sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
+									}
+									shouldUpdateBadge = true;
+									scanContext = {
+										isElectedFrame: true,
+										mergedGate,
+									};
+								}
 							}
-						} else if (elected === undefined) {
-							const hasActiveForm =
-								incomingSummary.fieldCount > 0 ||
-								incomingSummary.hasCaptcha ||
-								incomingSummary.hasLoginWall;
-							if (hasActiveForm) {
-								const mergedGate = await setElectedFrame(targetTabId, incomingSummary);
-								shouldUpdateBadge = true;
-								scanContext = {
-									isElectedFrame: true,
-									mergedGate,
-								};
+
+							const overrideComparisonUrl =
+								sender.tab?.url ||
+								(hasSessionStorage
+									? snapshot.lastKnownMap[tabKey]
+									: lastKnownTabUrls.get(targetTabId)) ||
+								message.summary.url;
+							const activeOverrides = resolveTabCategoryOverridesFromMap(
+								snapshot.overridesMap,
+								targetTabId,
+								overrideComparisonUrl,
+							);
+
+							if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
+								await chrome.storage.session.set(sessionUpdates);
 							}
+
+							return {
+								summaryForQueue,
+								shouldUpdateBadge,
+								scanContext,
+								pendingChildGateSync,
+								pendingSidePanelGateBroadcast,
+								activeOverrides,
+							};
+						});
+
+						if (scanUpdate.pendingChildGateSync) {
+							await syncTabGateStateToChildFrame(
+								targetTabId,
+								scanUpdate.pendingChildGateSync.frameId,
+								scanUpdate.pendingChildGateSync.topFrameGate,
+							);
+						}
+						if (scanUpdate.pendingSidePanelGateBroadcast) {
+							broadcastTabGateStateToSidePanel(
+								targetTabId,
+								scanUpdate.pendingSidePanelGateBroadcast.frameId,
+								scanUpdate.pendingSidePanelGateBroadcast.mergedGate,
+								scanUpdate.pendingSidePanelGateBroadcast.topFrameGate,
+							);
 						}
 						await queueOrchestrator.handleScanResult(
 							{
 								...message,
 								tabId: targetTabId,
-								summary: summaryForQueue,
+								summary: scanUpdate.summaryForQueue,
 							},
 							targetTabId,
-							scanContext,
+							scanUpdate.scanContext,
 						);
-						if (shouldUpdateBadge) {
+						if (scanUpdate.shouldUpdateBadge) {
 							await updateTabAttentionBadge(
 								targetTabId,
-								getAttentionSummary(summaryForQueue.fields).attentionCount,
+								getAttentionSummary(scanUpdate.summaryForQueue.fields).attentionCount,
 							);
 						}
-						const activeOverrides = await getTabCategoryOverrides(
-							targetTabId,
-							sender.tab?.url || (await getLastKnownTabUrl(targetTabId)) || message.summary.url,
-						);
-						if (activeOverrides) {
-							await syncTabCategoryOverridesToFrames(targetTabId, activeOverrides, resolvedFrameId);
+						if (scanUpdate.activeOverrides) {
+							await syncTabCategoryOverridesToFrames(
+								targetTabId,
+								scanUpdate.activeOverrides,
+								resolvedFrameId,
+							);
 						}
 					}
 					sendResponse({
