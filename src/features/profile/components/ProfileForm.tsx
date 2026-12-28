@@ -18,7 +18,7 @@ import {
 	useState,
 } from "react";
 import { ZodError } from "zod";
-import { PageHeader } from "../../../components/common";
+import { ConfirmDialog, PageHeader } from "../../../components/common";
 import {
 	Button,
 	Card,
@@ -222,6 +222,7 @@ export function ProfileForm({
 	const [countryInput, setCountryInput] = useState("");
 	const [skillInput, setSkillInput] = useState("");
 	const [undoResetToken, setUndoResetToken] = useState(0);
+	const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
 	const containerRef = useRef<HTMLFormElement>(null);
 	const linkedInInputRef = useRef<HTMLInputElement>(null);
@@ -272,6 +273,12 @@ export function ProfileForm({
 	useEffect(() => {
 		onDirtyChange?.(isDirty);
 	}, [isDirty, onDirtyChange]);
+
+	useEffect(() => {
+		if (!isDirty) {
+			setConfirmResetOpen(false);
+		}
+	}, [isDirty]);
 
 	useEffect(() => {
 		return () => {
@@ -1205,8 +1212,9 @@ export function ProfileForm({
 						<Button
 							variant="secondary"
 							size="sm"
+							disabled={saving}
 							leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
-							onClick={handleReloadExternalProfile}
+							onClick={() => setConfirmResetOpen(true)}
 						>
 							Reset
 						</Button>
@@ -1224,6 +1232,21 @@ export function ProfileForm({
 					</div>
 				</output>
 			) : null}
+
+			<ConfirmDialog
+				open={confirmResetOpen}
+				title="Discard unsaved profile changes?"
+				message="Resetting discards all unsaved edits across every profile section, pending skill or country inputs, and any active section undo banners. This cannot be undone."
+				cancelLabel="Keep editing"
+				confirmLabel="Discard changes"
+				danger={true}
+				busy={saving}
+				onCancel={() => setConfirmResetOpen(false)}
+				onConfirm={() => {
+					setConfirmResetOpen(false);
+					handleReloadExternalProfile();
+				}}
+			/>
 		</form>
 	);
 }
