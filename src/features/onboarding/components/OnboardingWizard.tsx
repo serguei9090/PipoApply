@@ -223,6 +223,9 @@ export function OnboardingWizard({
 
 	const {
 		pendingDiff,
+		saving: savingProfileDiff,
+		applyError: profileDiffError,
+		clearApplyError: clearProfileDiffError,
 		openPrompt: openProfileDiffPrompt,
 		startReview: startProfileDiffReview,
 		handleApplyProfileDiff,
@@ -569,6 +572,9 @@ export function OnboardingWizard({
 				variantName={pendingDiff.variantName}
 				diff={pendingDiff.diff}
 				backLabel="Back to Setup Wizard"
+				saving={savingProfileDiff}
+				error={profileDiffError}
+				onDismissError={clearProfileDiffError}
 				onApply={(selection) => {
 					clearValidationErrors();
 					void handleApplyProfileDiff(selection);

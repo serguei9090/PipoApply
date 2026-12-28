@@ -2,21 +2,24 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
-import { fillForm, getCanonicalFieldCategory } from "../../src/core/engine";
+import { fillForm, getAttentionSummary, getCanonicalFieldCategory } from "../../src/core/engine";
 import {
 	type FillCompleteMessage,
 	FillFrameMessageSchema,
 	GetTabCategoryOverridesMessageSchema,
 	type PipoMessage,
+	type ScanResultMessage,
 	SetTabCategoryOverridesMessageSchema,
 	SyncTabCategoryOverridesMessageSchema,
 } from "../../src/core/messaging/protocol";
 import {
 	CandidateProfileSchema,
 	DEFAULT_AUTOFILL_CATEGORIES,
+	DictionaryEntrySchema,
 	DictionaryStoreSchema,
 	type ExtensionSettings,
 	ExtensionSettingsSchema,
+	FieldFillOutcomeSchema,
 	FrameScanSummarySchema,
 	HistoryStoreSchema,
 	SCHEMA_VERSION,
@@ -1832,6 +1835,518 @@ describe("Per-category autofill settings, salvage, engine gating, and UI toggles
 			expect(
 				(await getOverridesForUrl("https://careers.acme.com/apply?jobId=999&step=1")).overrides,
 			).toBeNull();
+		});
+	});
+
+	describe("Skipped category key tracking and selective reconciliation on override/settings updates", () => {
+		it("records skippedCategory on category-skipped fillForm outcomes and validates optional schema field", async () => {
+			document.body.innerHTML = `
+				<form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+					<label for="resume">Resume *</label>
+					<input id="resume" name="resume" type="file" accept=".pdf" required />
+					<label for="cover_letter_text">Cover Letter</label>
+					<textarea id="cover_letter_text" name="cover_letter_text"></textarea>
+					<label for="gender">Gender *</label>
+					<select id="gender" name="gender" required>
+						<option value="">Select...</option>
+						<option value="Female">Female</option>
+						<option value="Male">Male</option>
+					</select>
+					<label for="favorite_language">Favorite Programming Language *</label>
+					<input id="favorite_language" name="favorite_language" type="text" required />
+				</form>
+			`;
+
+			const profile = CandidateProfileSchema.parse({
+				onboardingCompleted: true,
+				personal: {
+					firstName: "Jane",
+					lastName: "Doe",
+					email: "jane@example.com",
+					phone: "555-1234",
+					country: "United States",
+				},
+				eeo: {
+					gender: "Female",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+			});
+			const dictEntry = DictionaryEntrySchema.parse({
+				id: "dict-fav-lang",
+				questionLabel: "Favorite Programming Language",
+				normalizedLabel: "favorite programming language",
+				keywords: ["favorite", "programming", "language"],
+				answerValue: "TypeScript",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			});
+
+			const result = await fillForm(document, "https://boards.greenhouse.io/acme/jobs/123", {
+				profile,
+				dictionary: [dictEntry],
+				coverLetterText: "Dear Hiring Team...",
+				enabledCategories: {
+					contactPersonal: false,
+					experienceEducation: true,
+					documents: false,
+					workAuthEeo: false,
+					customQa: false,
+				},
+				delayRangeMs: [0, 0],
+				applyHighlights: false,
+				scrollToFirstMissing: false,
+			});
+
+			const outcomeBySelector = new Map(result.outcomes.map((o) => [o.selector, o]));
+			expect(outcomeBySelector.get("#first_name")?.skippedCategory).toBe("contactPersonal");
+			expect(outcomeBySelector.get("#resume")?.skippedCategory).toBe("documents");
+			expect(outcomeBySelector.get("#cover_letter_text")?.skippedCategory).toBe("documents");
+			expect(outcomeBySelector.get("#gender")?.skippedCategory).toBe("workAuthEeo");
+			expect(outcomeBySelector.get("#favorite_language")?.skippedCategory).toBe("customQa");
+
+			for (const outcome of result.outcomes) {
+				expect(FieldFillOutcomeSchema.parse(outcome)).toEqual(outcome);
+			}
+			// Legacy outcomes without skippedCategory remain valid
+			expect(
+				FieldFillOutcomeSchema.parse({
+					fieldId: "legacy-1",
+					label: "Resume",
+					status: "skipped",
+					source: "none",
+				}).skippedCategory,
+			).toBeUndefined();
+		});
+
+		it("selectively restores newly re-enabled categories, resets overrides, and prevents duplicate SCAN_RESULT loops", async () => {
+			document.body.innerHTML = `
+				<form id="app-form">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+					<label for="resume">Resume *</label>
+					<input id="resume" name="resume" type="file" accept=".pdf" required />
+					<label for="gender">Gender *</label>
+					<select id="gender" name="gender" required>
+						<option value="">Select...</option>
+						<option value="Female">Female</option>
+						<option value="Male">Male</option>
+					</select>
+				</form>
+			`;
+
+			let contentOnMessage:
+				| ((
+						msg: PipoMessage,
+						sender: chrome.runtime.MessageSender,
+						sendResponse: (res?: unknown) => void,
+				  ) => boolean | undefined)
+				| null = null;
+			const sentMessages: PipoMessage[] = [];
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					id: "test-ext",
+					onMessage: {
+						addListener: (fn: typeof contentOnMessage) => {
+							contentOnMessage = fn;
+						},
+						removeListener: () => {},
+					},
+					sendMessage: async (msg: PipoMessage) => {
+						sentMessages.push(msg);
+						return { ok: true, frameId: 0 };
+					},
+				},
+				storage: {
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+			};
+
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					onboardingCompleted: true,
+					personal: {
+						firstName: "Jane",
+						lastName: "Doe",
+						email: "jane@example.com",
+						phone: "555-1234",
+						country: "United States",
+					},
+					eeo: {
+						gender: "Female",
+					},
+					workAuthorization: {
+						authorizedInUS: true,
+						requiresSponsorship: false,
+					},
+				});
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoLogOnFill: false,
+				});
+
+			(window as unknown as Record<string, unknown>).__PIPOAPPLY_CONTENT_INITIALIZED__ = undefined;
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			initContentScript();
+			await flushMicrotasks();
+
+			function sendToContent<T = unknown>(msg: PipoMessage): Promise<T> {
+				return new Promise<T>((resolve) => {
+					contentOnMessage?.(msg, {}, (res) => resolve(res as T));
+				});
+			}
+
+			try {
+				// 1. Disable both documents and workAuthEeo via per-tab overrides, then run Fill Page
+				await sendToContent({
+					type: "SYNC_TAB_CATEGORY_OVERRIDES",
+					tabId: 77,
+					overrides: { documents: false, workAuthEeo: false },
+				});
+
+				const fillRes = await sendToContent<FillCompleteMessage>({
+					type: "FILL_FRAME",
+					tabId: 77,
+					frameId: 0,
+					variantId: null,
+					overwriteExisting: false,
+					replaceDocuments: false,
+				});
+				expect(fillRes.filledCount).toBe(1);
+				expect((document.getElementById("first_name") as HTMLInputElement).value).toBe("Jane");
+				expect(getAttentionSummary(fillRes.summary?.fields ?? []).attentionCount).toBe(0);
+
+				// 2. Re-enable only documents while keeping workAuthEeo disabled
+				sentMessages.length = 0;
+				await sendToContent({
+					type: "SYNC_TAB_CATEGORY_OVERRIDES",
+					tabId: 77,
+					overrides: { workAuthEeo: false },
+				});
+
+				const scanAfterPartial = sentMessages.filter(
+					(m): m is ScanResultMessage => m.type === "SCAN_RESULT",
+				);
+				expect(scanAfterPartial).toHaveLength(1);
+				const partialFields = scanAfterPartial[0]?.summary.fields ?? [];
+				const partialAttention = getAttentionSummary(partialFields);
+				expect(partialAttention.attentionCount).toBe(1);
+				expect(partialAttention.missingRequiredFields.map((f) => f.id)).toEqual(["resume"]);
+				expect(partialFields.find((f) => f.id === "resume")?.skippedByCategory).toBeUndefined();
+				expect(partialFields.find((f) => f.id === "gender")?.skippedByCategory).toBe(true);
+				// Re-enabling must not trigger automatic autofill
+				expect((document.getElementById("gender") as HTMLSelectElement).value).toBe("");
+
+				// 3. Background echoes identical SYNC_TAB_CATEGORY_OVERRIDES after SCAN_RESULT -> no-op
+				sentMessages.length = 0;
+				await sendToContent({
+					type: "SYNC_TAB_CATEGORY_OVERRIDES",
+					tabId: 77,
+					overrides: { workAuthEeo: false },
+				});
+				expect(sentMessages.filter((m) => m.type === "SCAN_RESULT")).toHaveLength(0);
+
+				// Verify workAuthEeo is still hidden on explicit scan
+				const scanAfterEcho = await sendToContent<ScanResultMessage>({
+					type: "SCAN_FRAME",
+					tabId: 77,
+					frameId: 0,
+				});
+				expect(getAttentionSummary(scanAfterEcho.summary.fields).attentionCount).toBe(1);
+				expect(scanAfterEcho.summary.fields.find((f) => f.id === "gender")?.skippedByCategory).toBe(
+					true,
+				);
+
+				// 4. Reset overrides to defaults (null) -> restores remaining workAuthEeo field
+				sentMessages.length = 0;
+				await sendToContent({
+					type: "SYNC_TAB_CATEGORY_OVERRIDES",
+					tabId: 77,
+					overrides: null,
+				});
+				const scanAfterReset = sentMessages.filter(
+					(m): m is ScanResultMessage => m.type === "SCAN_RESULT",
+				);
+				expect(scanAfterReset).toHaveLength(1);
+				const resetAttention = getAttentionSummary(scanAfterReset[0]?.summary.fields ?? []);
+				expect(resetAttention.attentionCount).toBe(2);
+				expect(resetAttention.missingRequiredFields.map((f) => f.id).sort()).toEqual([
+					"gender",
+					"resume",
+				]);
+
+				// Duplicate null reset is also idempotent
+				sentMessages.length = 0;
+				await sendToContent({
+					type: "SYNC_TAB_CATEGORY_OVERRIDES",
+					tabId: 77,
+					overrides: null,
+				});
+				expect(sentMessages.filter((m) => m.type === "SCAN_RESULT")).toHaveLength(0);
+			} finally {
+				window.dispatchEvent(new window.Event("pagehide"));
+			}
+		});
+
+		it("restores skipped required fields when global Settings re-enables a category via chrome.storage.onChanged", async () => {
+			document.body.innerHTML = `
+				<form id="settings-reconcile-form">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+					<label for="gender">Gender *</label>
+					<select id="gender" name="gender" required>
+						<option value="">Select...</option>
+						<option value="Female">Female</option>
+					</select>
+				</form>
+			`;
+
+			let contentOnMessage:
+				| ((
+						msg: PipoMessage,
+						sender: chrome.runtime.MessageSender,
+						sendResponse: (res?: unknown) => void,
+				  ) => boolean | undefined)
+				| null = null;
+			const storageOnChangedListeners: Array<
+				(
+					changes: Record<string, { oldValue?: unknown; newValue?: unknown }>,
+					areaName: string,
+				) => void
+			> = [];
+			const sentMessages: PipoMessage[] = [];
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					id: "test-ext",
+					onMessage: {
+						addListener: (fn: typeof contentOnMessage) => {
+							contentOnMessage = fn;
+						},
+						removeListener: () => {},
+					},
+					sendMessage: async (msg: PipoMessage) => {
+						sentMessages.push(msg);
+						return { ok: true, frameId: 0 };
+					},
+				},
+				storage: {
+					onChanged: {
+						addListener: (fn: (typeof storageOnChangedListeners)[number]) => {
+							storageOnChangedListeners.push(fn);
+						},
+						removeListener: () => {},
+					},
+				},
+			};
+
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					onboardingCompleted: true,
+					personal: {
+						firstName: "Jane",
+						lastName: "Doe",
+						email: "jane@example.com",
+						phone: "555-1234",
+						country: "United States",
+					},
+					eeo: { gender: "Female" },
+					workAuthorization: {
+						authorizedInUS: true,
+						requiresSponsorship: false,
+					},
+				});
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoLogOnFill: false,
+					autofillCategories: {
+						...DEFAULT_AUTOFILL_CATEGORIES,
+						workAuthEeo: false,
+					},
+				});
+
+			(window as unknown as Record<string, unknown>).__PIPOAPPLY_CONTENT_INITIALIZED__ = undefined;
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			initContentScript();
+			await flushMicrotasks();
+
+			try {
+				const fillRes = await new Promise<FillCompleteMessage>((resolve) => {
+					contentOnMessage?.(
+						{
+							type: "FILL_FRAME",
+							tabId: 78,
+							frameId: 0,
+							variantId: null,
+							overwriteExisting: false,
+							replaceDocuments: false,
+						},
+						{},
+						(res) => resolve(res as FillCompleteMessage),
+					);
+				});
+				expect(fillRes.filledCount).toBe(1);
+				expect(getAttentionSummary(fillRes.summary?.fields ?? []).attentionCount).toBe(0);
+
+				// Global Settings re-enables workAuthEeo in another tab
+				sentMessages.length = 0;
+				for (const listener of storageOnChangedListeners) {
+					listener(
+						{
+							settings: {
+								newValue: ExtensionSettingsSchema.parse({
+									showOverlay: false,
+									autoLogOnFill: false,
+									autofillCategories: {
+										...DEFAULT_AUTOFILL_CATEGORIES,
+										workAuthEeo: true,
+									},
+								}),
+							},
+						},
+						"local",
+					);
+				}
+
+				const scanAfterSettings = sentMessages.filter(
+					(m): m is ScanResultMessage => m.type === "SCAN_RESULT",
+				);
+				expect(scanAfterSettings).toHaveLength(1);
+				const attention = getAttentionSummary(scanAfterSettings[0]?.summary.fields ?? []);
+				expect(attention.attentionCount).toBe(1);
+				expect(attention.missingRequiredFields.map((f) => f.id)).toEqual(["gender"]);
+			} finally {
+				window.dispatchEvent(new window.Event("pagehide"));
+			}
+		});
+
+		it("skips rescanning on SYNC_TAB_CATEGORY_OVERRIDES while a fill run is actively in progress", async () => {
+			document.body.innerHTML = `
+				<form id="in-flight-form">
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form>
+			`;
+
+			let contentOnMessage:
+				| ((
+						msg: PipoMessage,
+						sender: chrome.runtime.MessageSender,
+						sendResponse: (res?: unknown) => void,
+				  ) => boolean | undefined)
+				| null = null;
+			const sentMessages: PipoMessage[] = [];
+			const releaseProfileLoaders: Array<() => void> = [];
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					id: "test-ext",
+					onMessage: {
+						addListener: (fn: typeof contentOnMessage) => {
+							contentOnMessage = fn;
+						},
+						removeListener: () => {},
+					},
+					sendMessage: async (msg: PipoMessage) => {
+						sentMessages.push(msg);
+						return { ok: true, frameId: 0 };
+					},
+				},
+				storage: {
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+			};
+
+			const profile = CandidateProfileSchema.parse({
+				onboardingCompleted: true,
+				personal: {
+					firstName: "Jane",
+					lastName: "Doe",
+					email: "jane@example.com",
+					phone: "555-1234",
+					country: "United States",
+				},
+				workAuthorization: {
+					authorizedInUS: true,
+					requiresSponsorship: false,
+				},
+			});
+			let profileCallCount = 0;
+			localStore.getProfile = async () => {
+				profileCallCount += 1;
+				if (profileCallCount > 1) {
+					await new Promise<void>((resolve) => {
+						releaseProfileLoaders.push(resolve);
+					});
+				}
+				return profile;
+			};
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoLogOnFill: false,
+				});
+
+			(window as unknown as Record<string, unknown>).__PIPOAPPLY_CONTENT_INITIALIZED__ = undefined;
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			initContentScript();
+			await flushMicrotasks();
+
+			try {
+				sentMessages.length = 0;
+				const fillPromise = new Promise<FillCompleteMessage>((resolve) => {
+					contentOnMessage?.(
+						{
+							type: "FILL_FRAME",
+							tabId: 79,
+							frameId: 0,
+							variantId: null,
+							overwriteExisting: false,
+							replaceDocuments: false,
+						},
+						{},
+						(res) => resolve(res as FillCompleteMessage),
+					);
+				});
+				await flushMicrotasks();
+
+				// Override update arrives while fill is in flight -> must not emit SCAN_RESULT during fill
+				await new Promise<void>((resolve) => {
+					contentOnMessage?.(
+						{
+							type: "SYNC_TAB_CATEGORY_OVERRIDES",
+							tabId: 79,
+							overrides: { documents: false },
+						},
+						{},
+						() => resolve(),
+					);
+				});
+				expect(sentMessages.filter((m) => m.type === "SCAN_RESULT")).toHaveLength(0);
+
+				// Release the active fill run and verify it completes cleanly
+				for (const release of releaseProfileLoaders.splice(0)) {
+					release();
+				}
+				const fillRes = await fillPromise;
+				expect(fillRes.filledCount).toBe(1);
+			} finally {
+				for (const release of releaseProfileLoaders.splice(0)) {
+					release();
+				}
+				window.dispatchEvent(new window.Event("pagehide"));
+			}
 		});
 	});
 });

@@ -9,9 +9,10 @@ import {
 	RotateCw,
 	SkipForward,
 	Trash2,
+	TriangleAlert,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader, StatusPill } from "../../../components/common";
 import {
 	Badge,
@@ -23,7 +24,12 @@ import {
 	type ToastAction,
 	type ToastVariant,
 } from "../../../components/ui";
+import { evaluateQueueStartPreflight } from "../../../core/queue";
 import {
+	type CandidateProfile,
+	CandidateProfileSchema,
+	type ExtensionSettings,
+	ExtensionSettingsSchema,
 	type QueueItem,
 	type QueueItemStatus,
 	type QueueState,
@@ -217,10 +223,22 @@ async function sendQueueMessage(
 	}
 }
 
-export function TabQueueView() {
+export interface TabQueueViewProps {
+	profile?: CandidateProfile;
+	settings?: ExtensionSettings;
+	onNavigate?: (section: "profile" | "settings") => void;
+}
+
+export function TabQueueView({
+	profile: profileProp,
+	settings: settingsProp,
+	onNavigate,
+}: TabQueueViewProps = {}) {
 	const urlHelpId = useId();
 	const [initialLoading, setInitialLoading] = useState(true);
 	const [state, setState] = useState<QueueState>(() => QueueStateSchema.parse({}));
+	const [loadedProfile, setLoadedProfile] = useState<CandidateProfile | null>(null);
+	const [loadedSettings, setLoadedSettings] = useState<ExtensionSettings | null>(null);
 	const [urlInput, setUrlInput] = useState("");
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
 	const [pendingQueueAction, setPendingQueueAction] = useState<QueuePendingAction>(null);
@@ -234,28 +252,45 @@ export function TabQueueView() {
 	const isMountedRef = useRef(true);
 	const queueBusyRef = useRef(false);
 	const busyItemsRef = useRef<Set<string>>(new Set());
+	const hasExternalProfile = profileProp !== undefined;
+	const hasExternalSettings = settingsProp !== undefined;
+	const profile = profileProp ?? loadedProfile;
+	const settings = settingsProp ?? loadedSettings;
 
 	useEffect(() => {
 		isMountedRef.current = true;
 		let active = true;
-		const loadState = async () => {
+		const loadQueueState = async () => {
+			const fromBg = await sendQueueMessage(
+				"QUEUE_GET_STATE",
+				undefined,
+				"Could not load the tab queue from PipoApply.",
+			);
+			if (fromBg.ok && fromBg.state) {
+				if (active) setState(fromBg.state);
+				return;
+			}
+			const loaded = await localStore.getQueueState();
+			if (active) setState(loaded);
+		};
+		const loadProfileAndSettings = async () => {
+			const [nextProfile, nextSettings] = await Promise.all([
+				hasExternalProfile ? Promise.resolve(null) : localStore.getProfile(),
+				hasExternalSettings ? Promise.resolve(null) : localStore.getSettings(),
+			]);
+			if (active) {
+				if (!hasExternalProfile) setLoadedProfile(nextProfile);
+				if (!hasExternalSettings) setLoadedSettings(nextSettings);
+			}
+		};
+		const loadAll = async () => {
 			try {
-				const fromBg = await sendQueueMessage(
-					"QUEUE_GET_STATE",
-					undefined,
-					"Could not load the tab queue from PipoApply.",
-				);
-				if (fromBg.ok && fromBg.state) {
-					if (active) setState(fromBg.state);
-					return;
-				}
-				const loaded = await localStore.getQueueState();
-				if (active) setState(loaded);
+				await Promise.all([loadQueueState(), loadProfileAndSettings()]);
 			} finally {
 				if (active) setInitialLoading(false);
 			}
 		};
-		void loadState();
+		void loadAll();
 		if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
 			return () => {
 				active = false;
@@ -264,16 +299,47 @@ export function TabQueueView() {
 		}
 		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
 			if (areaName && areaName !== "local") return;
-			const change = changes[STORAGE_KEYS.queueState];
-			if (!change) return;
-			if (change.newValue !== undefined) {
-				const parsed = QueueStateSchema.safeParse(change.newValue);
-				if (parsed.success && active) {
-					setState(parsed.data);
-					return;
+			const queueChange = changes[STORAGE_KEYS.queueState];
+			if (queueChange) {
+				if (queueChange.newValue !== undefined) {
+					const parsed = QueueStateSchema.safeParse(queueChange.newValue);
+					if (parsed.success && active) {
+						setState(parsed.data);
+					} else {
+						void loadQueueState();
+					}
+				} else {
+					void loadQueueState();
 				}
 			}
-			void loadState();
+			const profileChange = hasExternalProfile ? undefined : changes[STORAGE_KEYS.profile];
+			if (profileChange) {
+				const parsed =
+					profileChange.newValue !== undefined
+						? CandidateProfileSchema.safeParse(profileChange.newValue)
+						: null;
+				if (parsed?.success && active) {
+					setLoadedProfile(parsed.data);
+				} else {
+					void localStore.getProfile().then((loaded) => {
+						if (active) setLoadedProfile(loaded);
+					});
+				}
+			}
+			const settingsChange = hasExternalSettings ? undefined : changes[STORAGE_KEYS.settings];
+			if (settingsChange) {
+				const parsed =
+					settingsChange.newValue !== undefined
+						? ExtensionSettingsSchema.safeParse(settingsChange.newValue)
+						: null;
+				if (parsed?.success && active) {
+					setLoadedSettings(parsed.data);
+				} else {
+					void localStore.getSettings().then((loaded) => {
+						if (active) setLoadedSettings(loaded);
+					});
+				}
+			}
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => {
@@ -281,7 +347,7 @@ export function TabQueueView() {
 			isMountedRef.current = false;
 			chrome.storage.onChanged.removeListener(listener);
 		};
-	}, []);
+	}, [hasExternalProfile, hasExternalSettings]);
 
 	const runQueueAction = async (
 		action: Exclude<QueuePendingAction, null>,
@@ -382,7 +448,25 @@ export function TabQueueView() {
 		);
 	};
 
+	const preflight = useMemo(
+		() => evaluateQueueStartPreflight({ profile, settings }),
+		[profile, settings],
+	);
+
+	const handlePreflightNavigate = (section: "profile" | "settings") => {
+		if (onNavigate) {
+			onNavigate(section);
+			return;
+		}
+		if (typeof window !== "undefined") {
+			window.location.hash = `#${section}`;
+		}
+	};
+
 	const handleStart = async () => {
+		if (!preflight.canStart) {
+			return;
+		}
 		await runQueueAction("start", () =>
 			dispatchQueueMutation({
 				type: "QUEUE_START",
@@ -633,6 +717,33 @@ export function TabQueueView() {
 				</div>
 			</Card>
 
+			{!initialLoading && !preflight.canStart && preflight.message && preflight.targetSection ? (
+				<output
+					data-testid="queue-preflight-banner"
+					className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-4 py-3 text-xs text-[var(--color-warning)]"
+				>
+					<div className="flex min-w-0 flex-1 items-center gap-2.5">
+						<TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+						<p className="min-w-0 flex-1 break-words font-medium">{preflight.message}</p>
+					</div>
+					{preflight.actionLabel ? (
+						<Button
+							type="button"
+							variant="secondary"
+							size="sm"
+							onClick={() => {
+								if (preflight.targetSection) {
+									handlePreflightNavigate(preflight.targetSection);
+								}
+							}}
+							className="shrink-0"
+						>
+							{preflight.actionLabel}
+						</Button>
+					) : null}
+				</output>
+			) : null}
+
 			<Card
 				header={
 					<div className="flex flex-wrap items-center justify-between gap-2">
@@ -669,7 +780,9 @@ export function TabQueueView() {
 									type="button"
 									variant="primary"
 									size="sm"
-									disabled={initialLoading || isQueueBusy || pendingCount === 0}
+									disabled={
+										initialLoading || isQueueBusy || pendingCount === 0 || !preflight.canStart
+									}
 									leftIcon={<Play className="h-3.5 w-3.5" />}
 									onClick={() => void handleStart()}
 								>

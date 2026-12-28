@@ -1,6 +1,6 @@
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Badge, Button, Card } from "../../../components/ui";
+import { Badge, Button, Card, Toast } from "../../../components/ui";
 import type {
 	PersonalFieldKey,
 	ProfileDiffResult,
@@ -17,6 +17,9 @@ export interface ProfileDiffViewProps {
 	incomingLabel?: string;
 	keepCurrentLabel?: string;
 	mode?: "add" | "replace";
+	saving?: boolean;
+	error?: string | null;
+	onDismissError?: () => void;
 }
 
 const DEFAULT_PREVIEW_LIMIT = 3;
@@ -88,6 +91,9 @@ export function ProfileDiffView({
 	incomingLabel = "New Resume",
 	keepCurrentLabel,
 	mode = "add",
+	saving = false,
+	error = null,
+	onDismissError,
 }: ProfileDiffViewProps) {
 	const resolvedKeepCurrentLabel =
 		keepCurrentLabel ??
@@ -116,6 +122,7 @@ export function ProfileDiffView({
 	};
 
 	const togglePersonalKey = (key: PersonalFieldKey) => {
+		if (saving) return;
 		setSelectedPersonal((prev) => {
 			const next = new Set(prev);
 			if (next.has(key)) {
@@ -136,6 +143,7 @@ export function ProfileDiffView({
 		selectedPersonal.size + (replaceExperience ? 1 : 0) + (replaceEducation ? 1 : 0);
 
 	const handleToggleAll = () => {
+		if (saving) return;
 		if (selectedCount === totalSelectable) {
 			setSelectedPersonal(new Set());
 			setReplaceExperience(false);
@@ -147,13 +155,26 @@ export function ProfileDiffView({
 		}
 	};
 
+	const handleKeepCurrent = () => {
+		if (saving) return;
+		onKeepCurrent();
+	};
+
 	const handleApply = () => {
+		if (saving || selectedCount === 0) return;
 		onApply({
 			personalKeys: Array.from(selectedPersonal),
 			replaceExperience,
 			replaceEducation,
 		});
 	};
+
+	const applyLabel = saving
+		? "Saving..."
+		: `Apply Selected Updates${selectedCount > 0 ? ` (${selectedCount})` : ""}`;
+	const applySpinner = saving ? (
+		<Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+	) : undefined;
 
 	return (
 		<div className="space-y-5">
@@ -163,7 +184,8 @@ export function ProfileDiffView({
 						variant="ghost"
 						size="xs"
 						leftIcon={<ArrowLeft className="h-3.5 w-3.5" />}
-						onClick={onKeepCurrent}
+						disabled={saving}
+						onClick={handleKeepCurrent}
 						className="-ml-2 text-xs"
 					>
 						{backLabel}
@@ -180,17 +202,26 @@ export function ProfileDiffView({
 					</p>
 				</div>
 				<div className="flex flex-wrap items-center gap-2">
-					<Button variant="ghost" size="sm" onClick={handleToggleAll}>
+					<Button variant="ghost" size="sm" disabled={saving} onClick={handleToggleAll}>
 						{selectedCount === totalSelectable ? "Deselect All" : "Select All"}
 					</Button>
-					<Button variant="secondary" size="sm" onClick={onKeepCurrent}>
+					<Button variant="secondary" size="sm" disabled={saving} onClick={handleKeepCurrent}>
 						Keep Current Profile
 					</Button>
-					<Button variant="primary" size="sm" disabled={selectedCount === 0} onClick={handleApply}>
-						Apply Selected Updates{selectedCount > 0 ? ` (${selectedCount})` : ""}
+					<Button
+						variant="primary"
+						size="sm"
+						leftIcon={applySpinner}
+						aria-busy={saving || undefined}
+						disabled={saving || selectedCount === 0}
+						onClick={handleApply}
+					>
+						{applyLabel}
 					</Button>
 				</div>
 			</div>
+
+			{error ? <Toast message={error} variant="danger" onDismiss={onDismissError} /> : null}
 
 			{diff.personalDiffs.length > 0 ? (
 				<Card
@@ -209,13 +240,16 @@ export function ProfileDiffView({
 								return (
 									<label
 										key={item.key}
-										className="flex cursor-pointer items-start gap-3 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 hover:bg-subtle/60"
+										className={`flex items-start gap-3 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 ${
+											saving ? "cursor-not-allowed opacity-75" : "cursor-pointer hover:bg-subtle/60"
+										}`}
 									>
 										<input
 											type="checkbox"
 											checked={checked}
+											disabled={saving}
 											onChange={() => togglePersonalKey(item.key)}
-											className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
+											className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)] disabled:cursor-not-allowed disabled:opacity-60"
 										/>
 										<div className="min-w-0 flex-1 space-y-2">
 											<div className="flex items-center justify-between gap-2">
@@ -263,12 +297,19 @@ export function ProfileDiffView({
 					}
 				>
 					<div className="space-y-3">
-						<label className="inline-flex cursor-pointer items-start gap-3">
+						<label
+							className={`inline-flex items-start gap-3 ${
+								saving ? "cursor-not-allowed opacity-75" : "cursor-pointer"
+							}`}
+						>
 							<input
 								type="checkbox"
 								checked={replaceExperience}
-								onChange={(e) => setReplaceExperience(e.target.checked)}
-								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
+								disabled={saving}
+								onChange={(e) => {
+									if (!saving) setReplaceExperience(e.target.checked);
+								}}
+								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)] disabled:cursor-not-allowed disabled:opacity-60"
 							/>
 							<span className="text-sm font-semibold text-ink">
 								Replace Master Profile Experience with parsed roles from {variantName}
@@ -309,12 +350,19 @@ export function ProfileDiffView({
 					}
 				>
 					<div className="space-y-3">
-						<label className="inline-flex cursor-pointer items-start gap-3">
+						<label
+							className={`inline-flex items-start gap-3 ${
+								saving ? "cursor-not-allowed opacity-75" : "cursor-pointer"
+							}`}
+						>
 							<input
 								type="checkbox"
 								checked={replaceEducation}
-								onChange={(e) => setReplaceEducation(e.target.checked)}
-								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)]"
+								disabled={saving}
+								onChange={(e) => {
+									if (!saving) setReplaceEducation(e.target.checked);
+								}}
+								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)] disabled:cursor-not-allowed disabled:opacity-60"
 							/>
 							<span className="text-sm font-semibold text-ink">
 								Replace Master Profile Education with parsed entries from {variantName}
@@ -344,11 +392,18 @@ export function ProfileDiffView({
 			) : null}
 
 			<div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
-				<Button variant="secondary" size="md" onClick={onKeepCurrent}>
+				<Button variant="secondary" size="md" disabled={saving} onClick={handleKeepCurrent}>
 					{resolvedKeepCurrentLabel}
 				</Button>
-				<Button variant="primary" size="md" disabled={selectedCount === 0} onClick={handleApply}>
-					Apply Selected Updates{selectedCount > 0 ? ` (${selectedCount})` : ""}
+				<Button
+					variant="primary"
+					size="md"
+					leftIcon={applySpinner}
+					aria-busy={saving || undefined}
+					disabled={saving || selectedCount === 0}
+					onClick={handleApply}
+				>
+					{applyLabel}
 				</Button>
 			</div>
 		</div>

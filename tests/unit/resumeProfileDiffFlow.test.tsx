@@ -5,6 +5,7 @@ import type * as ReactDomClient from "react-dom/client";
 import type { ToastVariant } from "../../src/components/ui";
 import { type CandidateProfile, CandidateProfileSchema } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
+import { ProfileDiffView } from "../../src/features/vault/components/ProfileDiffModal";
 import { ProfileDiffPromptModal } from "../../src/features/vault/components/ProfileDiffPromptModal";
 import {
 	type PendingProfileDiff,
@@ -426,10 +427,263 @@ describe("ProfileDiffPromptModal & useResumeProfileDiffFlow", () => {
 			});
 
 			expect(harness.getCurrent().pendingDiff).not.toBeNull();
+			expect(harness.getCurrent().applyError).toBe("Synchronous diff failure");
 			expect(toasts[1]).toEqual({
 				message: "Synchronous diff failure",
 				variant: "danger",
 			});
+		});
+
+		it("tracks in-flight saving state, blocks duplicate applies and keep-current while saving, and clears applyError on retry or keep-current", async () => {
+			const baseProfile = makeBaseProfile();
+			const toasts: Array<{ message: string; variant: ToastVariant }> = [];
+			let resolveSave: (() => void) | null = null;
+			let saveCalls = 0;
+
+			localStore.setProfile = async () => {
+				saveCalls += 1;
+				await new Promise<void>((resolve) => {
+					resolveSave = resolve;
+				});
+			};
+
+			const harness = mountHook({
+				profile: baseProfile,
+				onProfileChange: () => {},
+				onToast: (toast) => {
+					toasts.push(toast);
+				},
+			});
+			await harness.render();
+
+			const patch: ProfilePatch = {
+				personal: { email: "busy@example.com" },
+			};
+			const diff = computeProfileDiff(baseProfile, patch);
+
+			await act(async () => {
+				harness.getCurrent().openPrompt({
+					variantName: "Busy Resume",
+					profilePatch: patch,
+					diff,
+				});
+			});
+			await act(async () => {
+				harness.getCurrent().startReview();
+			});
+
+			expect(harness.getCurrent().saving).toBe(false);
+			expect(harness.getCurrent().applyError).toBeNull();
+
+			let firstApplyPromise: Promise<void> | undefined;
+			await act(async () => {
+				firstApplyPromise = harness.getCurrent().handleApplyProfileDiff({
+					personalKeys: ["email"],
+					replaceExperience: false,
+					replaceEducation: false,
+				});
+			});
+
+			expect(harness.getCurrent().saving).toBe(true);
+			expect(saveCalls).toBe(1);
+
+			// Duplicate apply and keep-current while in flight are ignored
+			await act(async () => {
+				await harness.getCurrent().handleApplyProfileDiff({
+					personalKeys: ["email"],
+					replaceExperience: false,
+					replaceEducation: false,
+				});
+				harness.getCurrent().handleKeepCurrentProfile();
+			});
+			expect(saveCalls).toBe(1);
+			expect(harness.getCurrent().pendingDiff).not.toBeNull();
+			expect(harness.getCurrent().saving).toBe(true);
+
+			// Finish save
+			await act(async () => {
+				resolveSave?.();
+				await firstApplyPromise;
+			});
+
+			expect(harness.getCurrent().saving).toBe(false);
+			expect(harness.getCurrent().pendingDiff).toBeNull();
+			expect(harness.getCurrent().applyError).toBeNull();
+			expect(toasts).toHaveLength(1);
+			expect(toasts[0]?.variant).toBe("success");
+
+			// Error persistence, clearApplyError, and clearing on keep-current / openPrompt
+			localStore.setProfile = async () => {
+				throw new Error("Quota exceeded");
+			};
+
+			await act(async () => {
+				harness.getCurrent().openPrompt({
+					variantName: "Failing Resume",
+					profilePatch: patch,
+					diff,
+				});
+			});
+			await act(async () => {
+				await harness.getCurrent().handleApplyProfileDiff({
+					personalKeys: ["email"],
+					replaceExperience: false,
+					replaceEducation: false,
+				});
+			});
+			expect(harness.getCurrent().saving).toBe(false);
+			expect(harness.getCurrent().applyError).toBe("Quota exceeded");
+
+			await act(async () => {
+				harness.getCurrent().clearApplyError();
+			});
+			expect(harness.getCurrent().applyError).toBeNull();
+
+			// Trigger error again and verify handleKeepCurrentProfile clears it
+			await act(async () => {
+				await harness.getCurrent().handleApplyProfileDiff({
+					personalKeys: ["email"],
+					replaceExperience: false,
+					replaceEducation: false,
+				});
+			});
+			expect(harness.getCurrent().applyError).toBe("Quota exceeded");
+
+			await act(async () => {
+				harness.getCurrent().handleKeepCurrentProfile();
+			});
+			expect(harness.getCurrent().pendingDiff).toBeNull();
+			expect(harness.getCurrent().applyError).toBeNull();
+		});
+	});
+
+	describe("ProfileDiffView inline error alert and busy state", () => {
+		function makeRichDiff() {
+			const baseProfile = makeBaseProfile({ location: "" });
+			const patch: ProfilePatch = {
+				personal: {
+					email: "grace.hopper@invalid",
+					location: "San Francisco, CA",
+				},
+				experience: [
+					{
+						id: "exp-1",
+						company: "U.S. Navy",
+						title: "Principal Systems Architect",
+						location: "",
+						startDate: "2019",
+						endDate: "Present",
+						current: true,
+						summary: "",
+						bullets: [],
+					},
+				],
+				education: [
+					{
+						id: "edu-1",
+						school: "Yale University",
+						degree: "Ph.D.",
+						fieldOfStudy: "Mathematics",
+						startDate: "1930",
+						endDate: "1934",
+						gpa: "",
+					},
+				],
+			};
+			return computeProfileDiff(baseProfile, patch);
+		}
+
+		it("renders an inline danger alert with role=alert and aria-live=assertive and invokes onDismissError", async () => {
+			let dismissedCount = 0;
+			const diff = makeRichDiff();
+			root = createRootFn(container);
+
+			await act(async () => {
+				root?.render(
+					<ProfileDiffView
+						variantName="LinkedIn Profile PDF"
+						diff={diff}
+						error="Could not save profile updates: Enter a valid email address."
+						onDismissError={() => {
+							dismissedCount += 1;
+						}}
+						onApply={() => {}}
+						onKeepCurrent={() => {}}
+					/>,
+				);
+			});
+
+			const alert = container.querySelector('[role="alert"]');
+			expect(alert).not.toBeNull();
+			expect(alert?.getAttribute("aria-live")).toBe("assertive");
+			expect(alert?.textContent).toContain(
+				"Could not save profile updates: Enter a valid email address.",
+			);
+
+			const dismissBtn = alert?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss notification"]',
+			);
+			expect(dismissBtn).not.toBeNull();
+			await act(async () => {
+				dismissBtn?.click();
+			});
+			expect(dismissedCount).toBe(1);
+		});
+
+		it("disables header/footer actions and checkboxes, shows Saving... spinners, and blocks re-entry while saving", async () => {
+			let applyCalls = 0;
+			let keepCalls = 0;
+			const diff = makeRichDiff();
+			root = createRootFn(container);
+
+			await act(async () => {
+				root?.render(
+					<ProfileDiffView
+						variantName="LinkedIn Profile PDF"
+						diff={diff}
+						keepCurrentLabel="Cancel Import"
+						saving
+						onApply={() => {
+							applyCalls += 1;
+						}}
+						onKeepCurrent={() => {
+							keepCalls += 1;
+						}}
+					/>,
+				);
+			});
+
+			const savingButtons = Array.from(container.querySelectorAll("button")).filter(
+				(btn) => btn.textContent?.trim() === "Saving...",
+			);
+			expect(savingButtons).toHaveLength(2);
+			for (const btn of savingButtons) {
+				expect(btn.disabled).toBe(true);
+				expect(btn.getAttribute("aria-busy")).toBe("true");
+				expect(btn.querySelector("svg.animate-spin")).not.toBeNull();
+			}
+
+			expect(findButtonByText(container, "Back to Resume Vault").disabled).toBe(true);
+			expect(findButtonByText(container, "Select All").disabled).toBe(true);
+			expect(findButtonByText(container, "Keep Current Profile").disabled).toBe(true);
+			expect(findButtonByText(container, "Cancel Import").disabled).toBe(true);
+
+			const checkboxes = Array.from(
+				container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+			);
+			expect(checkboxes.length).toBeGreaterThanOrEqual(4);
+			for (const checkbox of checkboxes) {
+				expect(checkbox.disabled).toBe(true);
+			}
+
+			await act(async () => {
+				for (const btn of savingButtons) {
+					btn.click();
+				}
+				findButtonByText(container, "Cancel Import").click();
+			});
+			expect(applyCalls).toBe(0);
+			expect(keepCalls).toBe(0);
 		});
 	});
 });
