@@ -9,13 +9,10 @@ import {
 	structuredCompletion,
 	testConnection,
 } from "../core/ai";
-import {
-	LAST_AUTO_SAVE_UNDO_KEY,
-	MAX_JOB_DESCRIPTION_CHARS,
-	getAttentionSummary,
-	upsertDictionaryBatch,
-	upsertDictionaryEntry,
-} from "../core/engine";
+import { MAX_JOB_DESCRIPTION_CHARS } from "../core/engine/adapters/types";
+import { getAttentionSummary } from "../core/engine/attention";
+import { LAST_AUTO_SAVE_UNDO_KEY } from "../core/engine/autoSaveConstants";
+import { upsertDictionaryBatch, upsertDictionaryEntry } from "../core/engine/dictionaryUpsert";
 import {
 	type AskAiCoverLetterMessage,
 	type AskAiDraftMessage,

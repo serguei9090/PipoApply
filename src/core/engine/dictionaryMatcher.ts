@@ -10,8 +10,9 @@ import {
 	validateCanonicalKeyForField,
 } from "./adapters/adapterUtils";
 import { type AtsAdapter, CANONICAL_ALIASES } from "./adapters/types";
-import { normalizeLabel } from "./domDistiller";
+import { normalizeLabel, tokenize } from "./normalizeLabel";
 
+export { tokenize };
 export type { MatchTier };
 
 export interface DictionaryMatchResult {
@@ -38,44 +39,6 @@ export interface DictionaryIndex {
 	readonly size: number;
 	/** @internal */
 	readonly byKind: ReadonlyMap<FieldKind, DictionaryKindBucket>;
-}
-
-const STOP_WORDS = new Set([
-	"a",
-	"an",
-	"and",
-	"are",
-	"as",
-	"at",
-	"be",
-	"by",
-	"do",
-	"for",
-	"from",
-	"have",
-	"in",
-	"is",
-	"it",
-	"of",
-	"on",
-	"or",
-	"please",
-	"the",
-	"this",
-	"to",
-	"what",
-	"will",
-	"with",
-	"you",
-	"your",
-]);
-
-export function tokenize(text: string): string[] {
-	const normalized = normalizeLabel(text);
-	if (!normalized) return [];
-	return Array.from(
-		new Set(normalized.split(/\s+/).filter((tok) => tok.length >= 2 && !STOP_WORDS.has(tok))),
-	);
 }
 
 const NON_DISTINGUISHING_TOKENS = new Set([
