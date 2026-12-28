@@ -4203,4 +4203,160 @@ describe("bidirectional queue status reconciliation", () => {
 		expect((await engine.getState()).items[0]?.status).toBe("pending");
 		expect((await engine.getState()).items[0]?.needsUserCheckKind).toBeUndefined();
 	});
+
+	it("ignores non-elected FILL_COMPLETE without recording fillRunId, honors top-frame blocking gates, and preserves mergedGate on clean elected fills", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const badgeCounts: number[] = [];
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			onBadgeCountChange: (count) => {
+				badgeCounts.push(count);
+			},
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({ ...makeScanResult({ frameId: 42, fieldCount: 3 }), tabId }),
+			forwardFillFrame: async () => ({ ok: true }),
+			scanRetryDelaysMs: [],
+		});
+
+		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/300"]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+
+		// 1. Elected child iframe finishes cleanly -> filled
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 42,
+				fillRunId: "run-elected-1",
+				filledCount: 3,
+				totalCount: 3,
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+
+		// 2. Non-elected zero-field top wrapper frame sends FILL_COMPLETE with shared fillRunId -> ignored, does NOT overwrite filled and does NOT record fillRunId
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 0,
+				fillRunId: "shared-run-id",
+				filledCount: 0,
+				totalCount: 0,
+			}),
+			tabId,
+			{ isElectedFrame: false },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+
+		// 3. Elected frame sends FILL_COMPLETE using that same fillRunId with a real warning -> processed (proving fillRunId was NOT recorded when non-elected frame was ignored)
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 42,
+				fillRunId: "shared-run-id",
+				filledCount: 2,
+				totalCount: 3,
+				warnings: ["Resume upload failed"],
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+		const afterElectedWarning = await orchestrator.getState();
+		expect(afterElectedWarning.items[0]?.status).toBe("needs_user_check");
+		expect(afterElectedWarning.items[0]?.reason).toContain("Resume upload failed");
+
+		// 4. Non-elected frame sends clean FILL_COMPLETE -> MUST NOT clear needs_user_check
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 0,
+				fillRunId: "run-wrapper-clean",
+				filledCount: 3,
+				totalCount: 3,
+			}),
+			tabId,
+			{ isElectedFrame: false },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+
+		// 5. Elected frame clears warning -> back to filled
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 42,
+				fillRunId: "run-elected-clean",
+				filledCount: 3,
+				totalCount: 3,
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+		expect(badgeCounts.at(-1)).toBe(0);
+
+		// 6. Non-elected top frame reports blocking login wall -> transitions to needs_user_check with kind "gate"
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 0,
+				fillRunId: "run-top-gate",
+				filledCount: 0,
+				totalCount: 0,
+				hasLoginWall: true,
+				blockedByGate: true,
+			}),
+			tabId,
+			{
+				isElectedFrame: false,
+				isTopFrameGateUpdate: true,
+				mergedGate: {
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["Sign in to apply"],
+				},
+			},
+		);
+		const afterTopGate = await orchestrator.getState();
+		expect(afterTopGate.items[0]?.status).toBe("needs_user_check");
+		expect(afterTopGate.items[0]?.reason).toBe("Sign-in required");
+		expect(afterTopGate.items[0]?.needsUserCheckKind).toBe("gate");
+		expect(badgeCounts.at(-1)).toBe(1);
+
+		// 7. Elected child iframe finishes cleanly while mergedGate still reports active top-frame login wall -> stays needs_user_check ("gate")
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 42,
+				fillRunId: "run-child-clean-while-gated",
+				filledCount: 3,
+				totalCount: 3,
+			}),
+			tabId,
+			{
+				isElectedFrame: true,
+				mergedGate: {
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["Sign in to apply"],
+				},
+			},
+		);
+		const afterChildWhileGated = await orchestrator.getState();
+		expect(afterChildWhileGated.items[0]?.status).toBe("needs_user_check");
+		expect(afterChildWhileGated.items[0]?.reason).toBe("Sign-in required");
+		expect(afterChildWhileGated.items[0]?.needsUserCheckKind).toBe("gate");
+	});
 });
