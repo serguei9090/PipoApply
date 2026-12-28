@@ -20,6 +20,7 @@ import { Textarea } from "../../src/components/ui/Textarea";
 import { Toast } from "../../src/components/ui/Toast";
 import { useNativeDialog } from "../../src/components/ui/useNativeDialog";
 import {
+	ApplicationHistoryEntrySchema,
 	CandidateProfileSchema,
 	DetectedFieldSchema,
 	DictionaryStoreSchema,
@@ -3058,5 +3059,82 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(modalTabEvent.defaultPrevented).toBe(true);
 		expect(document.activeElement).toBe(emptyDialog);
 		expect(dialogFocusCalls).toEqual([[]]);
+	});
+
+	it("AddJobModal announces live duplicates via role=alert while preserving initial Company focus", async () => {
+		const setInputValue = (el: HTMLInputElement, value: string) => {
+			const setter = Object.getOwnPropertyDescriptor(
+				happyWindow.HTMLInputElement.prototype,
+				"value",
+			)?.set;
+			if (setter) {
+				setter.call(el, value);
+			} else {
+				el.value = value;
+			}
+			el.dispatchEvent(new Event("input", { bubbles: true }));
+			el.dispatchEvent(new Event("change", { bubbles: true }));
+		};
+
+		const existingEntries = [
+			ApplicationHistoryEntrySchema.parse({
+				id: "dup-saved-1",
+				canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/999",
+				rawUrl: "https://boards.greenhouse.io/stripe/jobs/999",
+				jobKey: "greenhouse:stripe:999",
+				roleFingerprint: "stripe::frontend engineer",
+				company: "Stripe",
+				role: "Frontend Engineer",
+				atsPlatform: "greenhouse",
+				status: "saved",
+				createdAt: "2026-12-10T00:00:00.000Z",
+				updatedAt: "2026-12-10T00:00:00.000Z",
+			}),
+		];
+
+		const openedIds: string[] = [];
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<AddJobModal
+					open
+					statusOptions={[{ value: "saved", label: "Saved" }]}
+					resumeOptions={[{ value: "", label: "No linked resume" }]}
+					existingEntries={existingEntries}
+					onClose={() => {}}
+					onCreateJob={async () => true}
+					onOpenExisting={(entryId) => {
+						openedIds.push(entryId);
+					}}
+					onMergeExisting={async () => true}
+				/>,
+			);
+		});
+
+		const dialog = container.querySelector<HTMLDialogElement>("dialog") as HTMLDialogElement;
+		const inputs = Array.from(dialog.querySelectorAll<HTMLInputElement>("input"));
+		const companyInput = inputs[0] as HTMLInputElement;
+		const urlInput = inputs[2] as HTMLInputElement;
+
+		// Initial focus lands on Company input and no alert is shown before matching input
+		expect(document.activeElement).toBe(companyInput);
+		expect(dialog.querySelector('[role="alert"]')).toBeNull();
+
+		// Typing matching URL renders role="alert" banner with Open Existing and Merge & Update
+		await act(async () => {
+			setInputValue(urlInput, "https://boards.greenhouse.io/stripe/jobs/999");
+		});
+		const alertEl = dialog.querySelector('[role="alert"]');
+		expect(alertEl).not.toBeNull();
+		expect(alertEl?.textContent).toContain("Duplicate Application Detected");
+
+		const openExistingBtn = Array.from(
+			alertEl?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+		).find((b) => b.textContent?.trim() === "Open Existing");
+		expect(openExistingBtn).toBeDefined();
+		await act(async () => {
+			openExistingBtn?.click();
+		});
+		expect(openedIds).toEqual(["dup-saved-1"]);
 	});
 });

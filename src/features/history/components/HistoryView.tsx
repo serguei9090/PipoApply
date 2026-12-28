@@ -27,7 +27,11 @@ import type {
 } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { getAtsPlatformLabel } from "../../../core/ui";
-import { isSafeHttpUrl } from "../utils/historyDedup";
+import {
+	findDuplicateApplication,
+	isSafeHttpUrl,
+	mergeManualHistoryEntry,
+} from "../utils/historyDedup";
 import { AddJobModal } from "./AddJobModal";
 import { HistoryDetailDrawer, type HistoryDetailDrawerHandle } from "./HistoryDetailDrawer";
 
@@ -375,20 +379,111 @@ export function HistoryView({
 	}, []);
 
 	const handleCreateManualJob = useCallback(
-		(newEntry: ApplicationHistoryEntry): Promise<boolean> =>
-			enqueueHistoryWrite(
-				(currentHistory) => ({
-					...currentHistory,
-					entries: [newEntry, ...currentHistory.entries],
-				}),
+		(newEntry: ApplicationHistoryEntry): Promise<boolean> => {
+			let mergedExisting = false;
+			return enqueueHistoryWrite(
+				(currentHistory) => {
+					const dup = findDuplicateApplication(
+						{
+							url: newEntry.rawUrl || newEntry.canonicalUrl,
+							company: newEntry.company,
+							role: newEntry.role,
+						},
+						currentHistory.entries,
+					);
+					if (dup.matchType === "exact" && dup.matchedEntry) {
+						mergedExisting = true;
+						const matchedId = dup.matchedEntry.id;
+						return {
+							...currentHistory,
+							entries: currentHistory.entries.map((entry) =>
+								entry.id === matchedId ? mergeManualHistoryEntry(entry, newEntry) : entry,
+							),
+						};
+					}
+					mergedExisting = false;
+					return {
+						...currentHistory,
+						entries: [newEntry, ...currentHistory.entries],
+					};
+				},
 				{
 					onSuccess: () => {
-						setToast({ message: "Job added to Application History.", variant: "success" });
+						setToast({
+							message: mergedExisting
+								? "Existing application updated in Application History."
+								: "Job added to Application History.",
+							variant: "success",
+						});
 					},
 					errorMessage: "Could not add job to Application History.",
 				},
-			),
+			);
+		},
 		[enqueueHistoryWrite],
+	);
+
+	const handleMergeManualJob = useCallback(
+		(existingId: string, incoming: ApplicationHistoryEntry): Promise<boolean> => {
+			let mergedExisting = false;
+			return enqueueHistoryWrite(
+				(currentHistory) => {
+					const target = currentHistory.entries.find((entry) => entry.id === existingId);
+					if (target) {
+						mergedExisting = true;
+						return {
+							...currentHistory,
+							entries: currentHistory.entries.map((entry) =>
+								entry.id === existingId ? mergeManualHistoryEntry(entry, incoming) : entry,
+							),
+						};
+					}
+					const dup = findDuplicateApplication(
+						{
+							url: incoming.rawUrl || incoming.canonicalUrl,
+							company: incoming.company,
+							role: incoming.role,
+						},
+						currentHistory.entries,
+					);
+					if (dup.matchType === "exact" && dup.matchedEntry) {
+						mergedExisting = true;
+						const matchedId = dup.matchedEntry.id;
+						return {
+							...currentHistory,
+							entries: currentHistory.entries.map((entry) =>
+								entry.id === matchedId ? mergeManualHistoryEntry(entry, incoming) : entry,
+							),
+						};
+					}
+					mergedExisting = false;
+					return {
+						...currentHistory,
+						entries: [incoming, ...currentHistory.entries],
+					};
+				},
+				{
+					onSuccess: () => {
+						setToast({
+							message: mergedExisting
+								? "Existing application updated in Application History."
+								: "Job added to Application History.",
+							variant: "success",
+						});
+					},
+					errorMessage: "Could not update application in Application History.",
+				},
+			);
+		},
+		[enqueueHistoryWrite],
+	);
+
+	const handleOpenExistingFromModal = useCallback(
+		(entryId: string) => {
+			setAddModalOpen(false);
+			requestNavigation({ type: "select", entryId });
+		},
+		[requestNavigation],
 	);
 
 	const baseResumeOptions = useMemo(
@@ -658,8 +753,11 @@ export function HistoryView({
 				open={addModalOpen}
 				statusOptions={STATUS_OPTIONS}
 				resumeOptions={baseResumeOptions}
+				existingEntries={history.entries}
 				onClose={handleCloseAddModal}
 				onCreateJob={handleCreateManualJob}
+				onOpenExisting={handleOpenExistingFromModal}
+				onMergeExisting={handleMergeManualJob}
 			/>
 		</div>
 	);
