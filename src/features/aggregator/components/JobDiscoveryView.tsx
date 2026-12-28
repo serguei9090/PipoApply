@@ -62,6 +62,7 @@ import {
 	type QueueState,
 	QueueStateSchema,
 	type SavedSearchProfile,
+	WATCHLIST_SLUG_REGEX,
 	type WatchlistPlatform,
 } from "../../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../../core/storage";
@@ -411,6 +412,7 @@ export function JobDiscoveryView({
 	const [newPlatform, setNewPlatform] = useState<WatchlistPlatform>("greenhouse");
 	const [newSlug, setNewSlug] = useState("");
 	const [newCompanyLabel, setNewCompanyLabel] = useState("");
+	const [watchlistSlugError, setWatchlistSlugError] = useState("");
 
 	// Saved search form state
 	const [showNewSearch, setShowNewSearch] = useState(false);
@@ -1039,6 +1041,13 @@ export function JobDiscoveryView({
 	const handleAddWatchlist = async () => {
 		const slug = newSlug.trim();
 		if (!slug) return;
+		if (!WATCHLIST_SLUG_REGEX.test(slug)) {
+			setWatchlistSlugError(
+				"Board slug must start with a letter or number and contain only letters, numbers, hyphens, or underscores.",
+			);
+			return;
+		}
+		setWatchlistSlugError("");
 		const next: AggregatorConfig = {
 			...config,
 			watchlist: [
@@ -1577,7 +1586,7 @@ export function JobDiscoveryView({
 								<p className="mb-2 text-xs font-medium text-ink-secondary">
 									ATS Company Watchlist (Direct Autofill-Ready Links)
 								</p>
-								<div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+								<div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-4">
 									<Select
 										label="ATS Platform"
 										value={newPlatform}
@@ -1592,7 +1601,11 @@ export function JobDiscoveryView({
 										label="Board Slug"
 										placeholder="e.g. stripe, linear"
 										value={newSlug}
-										onChange={(e) => setNewSlug(e.target.value)}
+										error={watchlistSlugError || undefined}
+										onChange={(e) => {
+											setNewSlug(e.target.value);
+											if (watchlistSlugError) setWatchlistSlugError("");
+										}}
 									/>
 									<Input
 										label="Company Name (Optional)"
@@ -1600,7 +1613,7 @@ export function JobDiscoveryView({
 										value={newCompanyLabel}
 										onChange={(e) => setNewCompanyLabel(e.target.value)}
 									/>
-									<div className="flex items-end">
+									<div className="flex items-end sm:mt-5">
 										<Button
 											variant="primary"
 											size="sm"

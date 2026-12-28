@@ -15,6 +15,7 @@ import {
 	type AggregatorConfig,
 	AggregatorConfigSchema,
 	DEFAULT_AGGREGATOR_CONFIG,
+	VALID_ADZUNA_COUNTRY_CODE_SET,
 } from "../../../core/schema";
 import { STORAGE_KEYS, localStore } from "../../../core/storage";
 
@@ -46,7 +47,7 @@ const ADZUNA_COUNTRY_OPTIONS: SelectOption[] = [
 	{ value: "za", label: "South Africa (za)" },
 ];
 
-const VALID_ADZUNA_COUNTRIES = new Set(ADZUNA_COUNTRY_OPTIONS.map((opt) => opt.value));
+const VALID_ADZUNA_COUNTRIES = VALID_ADZUNA_COUNTRY_CODE_SET;
 
 type ProviderKey = "adzuna" | "jsearch";
 type ProviderSaveState = "idle" | "saving" | "error";
