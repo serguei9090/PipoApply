@@ -200,6 +200,17 @@ function formatSaveError(error: unknown): string {
 	return "Couldn't save your profile. Your edits are still here — please try again.";
 }
 
+function formatLinkedInDiffSaveError(error: unknown): string {
+	if (error instanceof ZodError) {
+		const mapped = mapZodErrorToFieldErrors(error);
+		const firstMessage = Object.values(mapped)[0];
+		if (firstMessage) {
+			return `Could not save profile updates: ${firstMessage}`;
+		}
+	}
+	return formatSaveError(error);
+}
+
 export function ProfileForm({
 	profile,
 	onSaved,
@@ -216,6 +227,7 @@ export function ProfileForm({
 		profilePatch: ProfilePatch;
 		diff: ProfileDiffResult;
 	} | null>(null);
+	const [linkedInDiffError, setLinkedInDiffError] = useState<string | null>(null);
 	const [toast, setToast] = useState<ToastState | null>(null);
 	const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 	const [hasExternalUpdate, setHasExternalUpdate] = useState(false);
@@ -226,6 +238,7 @@ export function ProfileForm({
 
 	const containerRef = useRef<HTMLFormElement>(null);
 	const linkedInInputRef = useRef<HTMLInputElement>(null);
+	const applyingLinkedInDiffRef = useRef(false);
 	const isMountedRef = useRef(true);
 	const draftRef = useRef<CandidateProfile>(draft);
 	draftRef.current = draft;
@@ -448,6 +461,7 @@ export function ProfileForm({
 				});
 				return;
 			}
+			setLinkedInDiffError(null);
 			setPendingLinkedInDiff({
 				sourceLabel: imported.sourceLabel,
 				profilePatch: imported.profilePatch,
@@ -467,21 +481,24 @@ export function ProfileForm({
 	};
 
 	const handleApplyLinkedInDiff = async (selection: ProfileDiffSelection) => {
-		if (!pendingLinkedInDiff) return;
-		const merged = applySelectedProfileDiff(
-			draftRef.current,
-			pendingLinkedInDiff.profilePatch,
-			selection,
-		);
-		const normalizedProfile: CandidateProfile = {
-			...merged,
-			experience: merged.experience.map((entry) => ({
-				...entry,
-				bullets: normalizeBullets(entry.bullets),
-			})),
-		};
+		if (!pendingLinkedInDiff || applyingLinkedInDiffRef.current) return;
+		const currentPending = pendingLinkedInDiff;
+		applyingLinkedInDiffRef.current = true;
 		setSaving(true);
+		setLinkedInDiffError(null);
 		try {
+			const merged = applySelectedProfileDiff(
+				draftRef.current,
+				currentPending.profilePatch,
+				selection,
+			);
+			const normalizedProfile: CandidateProfile = {
+				...merged,
+				experience: merged.experience.map((entry) => ({
+					...entry,
+					bullets: normalizeBullets(entry.bullets),
+				})),
+			};
 			await localStore.setProfile(normalizedProfile);
 			setDraft(normalizedProfile);
 			setFieldErrors({});
@@ -490,18 +507,15 @@ export function ProfileForm({
 			setHasExternalUpdate(false);
 			onSaved(normalizedProfile);
 			setPendingLinkedInDiff(null);
+			setLinkedInDiffError(null);
 			setToast({
 				message: "Imported selected LinkedIn updates into your profile.",
 				variant: "success",
 			});
 		} catch (error) {
-			if (error instanceof ZodError) {
-				const mapped = mapZodErrorToFieldErrors(error);
-				setFieldErrors(mapped);
-				focusFirstInvalidField(mapped);
-			}
-			setToast({ message: formatSaveError(error), variant: "danger" });
+			setLinkedInDiffError(formatLinkedInDiffSaveError(error));
 		} finally {
+			applyingLinkedInDiffRef.current = false;
 			setSaving(false);
 		}
 	};
@@ -609,10 +623,17 @@ export function ProfileForm({
 				incomingLabel="LinkedIn Import"
 				keepCurrentLabel="Cancel Import"
 				subtitle={`Review fields extracted from ${pendingLinkedInDiff.sourceLabel} and choose which updates to apply to your Master Profile.`}
+				saving={saving}
+				error={linkedInDiffError}
+				onDismissError={() => setLinkedInDiffError(null)}
 				onApply={(selection) => {
 					void handleApplyLinkedInDiff(selection);
 				}}
-				onKeepCurrent={() => setPendingLinkedInDiff(null)}
+				onKeepCurrent={() => {
+					if (applyingLinkedInDiffRef.current) return;
+					setLinkedInDiffError(null);
+					setPendingLinkedInDiff(null);
+				}}
 			/>
 		);
 	}
