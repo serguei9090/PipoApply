@@ -1481,44 +1481,49 @@ export function initContentScript(): void {
 				profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
 			const hasDocumentFileInput = preScan.hasDocumentFileInput ?? preScan.hasFileInput;
 			const hasDocumentTarget = hasDocumentFileInput || preScan.hasAttachmentChip;
-			const shouldLoadResume =
-				enabledCategories.documents && (hasDocumentTarget || Boolean(targetVariant?.blobKey));
+			const shouldLoadResume = enabledCategories.documents && hasDocumentTarget;
 			const shouldLoadCoverLetter =
 				enabledCategories.documents &&
-				(hasDocumentFileInput || Boolean(targetVariant?.coverLetterBlobKey));
-			if (shouldLoadResume || shouldLoadCoverLetter) {
-				try {
-					const [fileRes, coverRes] = (await Promise.all([
-						shouldLoadResume
-							? chrome.runtime.sendMessage({
-									type: "GET_RESUME_FILE",
-									variantId: targetVariantId,
-									kind: "resume",
-								} as GetResumeFileMessage)
-							: Promise.resolve(undefined),
-						shouldLoadCoverLetter
-							? chrome.runtime.sendMessage({
-									type: "GET_RESUME_FILE",
-									variantId: targetVariantId,
-									kind: "cover_letter",
-								} as GetResumeFileMessage)
-							: Promise.resolve(undefined),
-					])) as [ResumeFileResponse | undefined, ResumeFileResponse | undefined];
-					if (!isCurrentRun()) {
-						return buildSupersededCompleteMessage(frameId);
+				hasDocumentTarget &&
+				Boolean(targetVariant?.coverLetterBlobKey);
+			const documentFilePromises = new Map<
+				"resume" | "cover_letter",
+				Promise<ResumeFilePayload | null>
+			>();
+			const loadDocumentFile = (
+				kind: "resume" | "cover_letter",
+			): Promise<ResumeFilePayload | null> => {
+				const cached = documentFilePromises.get(kind);
+				if (cached) {
+					return cached;
+				}
+				const promise = (async (): Promise<ResumeFilePayload | null> => {
+					if (!enabledCategories.documents) {
+						return null;
 					}
-
-					if (shouldLoadResume) {
-						if (fileRes?.found && fileRes.base64Chunks.length > 0) {
-							resumeFile = {
-								fileName: fileRes.fileName,
-								mimeType: fileRes.mimeType,
-								base64Chunks: fileRes.base64Chunks,
+					if (kind === "cover_letter" && !targetVariant?.coverLetterBlobKey) {
+						return null;
+					}
+					try {
+						const res = (await chrome.runtime.sendMessage({
+							type: "GET_RESUME_FILE",
+							variantId: targetVariantId,
+							kind,
+						} as GetResumeFileMessage)) as ResumeFileResponse | undefined;
+						if (!isCurrentRun()) {
+							return null;
+						}
+						if (res?.found && res.base64Chunks.length > 0) {
+							return {
+								fileName: res.fileName,
+								mimeType: res.mimeType,
+								base64Chunks: res.base64Chunks,
 							};
-						} else if (hasDocumentTarget) {
-							if (fileRes?.error) {
-								warnings.push(fileRes.error);
-							} else if (fileRes?.found && fileRes.base64Chunks.length === 0) {
+						}
+						if (kind === "resume") {
+							if (res?.error) {
+								warnings.push(res.error);
+							} else if (res?.found && res.base64Chunks.length === 0) {
 								warnings.push("Resume PDF file was empty and could not be attached.");
 							} else if (targetVariant?.blobKey) {
 								warnings.push("Resume PDF blob not found in local vault.");
@@ -1527,33 +1532,41 @@ export function initContentScript(): void {
 									"No resume PDF found to attach — attach manually or upload in Vault.",
 								);
 							}
+						} else if (res?.error) {
+							warnings.push(`Cover letter: ${res.error}`);
+						} else if (targetVariant?.coverLetterBlobKey) {
+							warnings.push("Cover letter file not found in local vault.");
 						}
+						return null;
+					} catch (err) {
+						if (!isCurrentRun()) {
+							return null;
+						}
+						if (kind === "resume") {
+							warnings.push(
+								err instanceof Error
+									? `Failed to load resume file: ${err.message}`
+									: "Failed to load resume file from local vault.",
+							);
+						} else {
+							warnings.push(
+								err instanceof Error
+									? `Failed to load cover letter file: ${err.message}`
+									: "Failed to load cover letter file from local vault.",
+							);
+						}
+						return null;
 					}
+				})();
+				documentFilePromises.set(kind, promise);
+				return promise;
+			};
 
-					if (shouldLoadCoverLetter) {
-						if (coverRes?.found && coverRes.base64Chunks.length > 0) {
-							coverLetterFile = {
-								fileName: coverRes.fileName,
-								mimeType: coverRes.mimeType,
-								base64Chunks: coverRes.base64Chunks,
-							};
-						} else if (hasDocumentTarget) {
-							if (coverRes?.error) {
-								warnings.push(`Cover letter: ${coverRes.error}`);
-							} else if (targetVariant?.coverLetterBlobKey) {
-								warnings.push("Cover letter file not found in local vault.");
-							}
-						}
-					}
-				} catch (err) {
-					if (hasDocumentTarget) {
-						warnings.push(
-							err instanceof Error
-								? `Failed to load resume file: ${err.message}`
-								: "Failed to load resume file from local vault.",
-						);
-					}
-				}
+			if (shouldLoadResume || shouldLoadCoverLetter) {
+				[resumeFile, coverLetterFile] = await Promise.all([
+					shouldLoadResume ? loadDocumentFile("resume") : Promise.resolve(null),
+					shouldLoadCoverLetter ? loadDocumentFile("cover_letter") : Promise.resolve(null),
+				]);
 			}
 			if (!isCurrentRun()) {
 				return buildSupersededCompleteMessage(frameId);
@@ -1564,6 +1577,7 @@ export function initContentScript(): void {
 				dictionary: dictionary.entries,
 				resumeFile,
 				coverLetterFile,
+				...(enabledCategories.documents ? { loadDocumentFile } : {}),
 				coverLetterText: targetVariant?.coverLetterText ?? null,
 				overwriteExisting: message.overwriteExisting,
 				replaceDocuments: Boolean(message.replaceDocuments),
