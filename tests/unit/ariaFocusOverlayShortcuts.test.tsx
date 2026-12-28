@@ -754,16 +754,18 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				overlay1.updateFillStatus(0, 2, []);
 			});
 			const shadow1 = captured.shadow;
-			const pillBtn1 = shadow1?.querySelector<HTMLButtonElement>(".pipo-pill-status");
-			expect(pillBtn1).not.toBeNull();
+			const dismissBtn1 = Array.from(
+				shadow1?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Hide");
+			expect(dismissBtn1).toBeDefined();
 
 			hostInput.focus();
 			expect(document.activeElement).toBe(hostInput);
 
 			await act(async () => {
-				pillBtn1?.focus();
+				dismissBtn1?.focus();
 			});
-			expect(shadow1?.activeElement).toBe(pillBtn1);
+			expect(shadow1?.activeElement).toBe(dismissBtn1);
 
 			await act(async () => {
 				overlay1.dismiss();
@@ -786,12 +788,14 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				overlay2.showSaveToast("Saved answer", { onUndo: () => {} });
 			});
 			const shadow2 = captured.shadow;
-			const pillBtn2 = shadow2?.querySelector<HTMLButtonElement>(".pipo-pill-status");
-			expect(pillBtn2).not.toBeNull();
+			const dismissBtn2 = Array.from(
+				shadow2?.querySelectorAll<HTMLButtonElement>(".pipo-pill button") ?? [],
+			).find((b) => b.textContent?.trim() === "Hide");
+			expect(dismissBtn2).toBeDefined();
 
 			removableInput.focus();
 			await act(async () => {
-				pillBtn2?.focus();
+				dismissBtn2?.focus();
 			});
 			removableInput.remove();
 
@@ -820,12 +824,14 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				overlay3.updateFillStatus(0, 2, []);
 			});
 			const shadow3 = captured.shadow;
-			const pillBtn3 = shadow3?.querySelector<HTMLButtonElement>(".pipo-pill-status");
-			expect(pillBtn3).not.toBeNull();
+			const dismissBtn3 = Array.from(
+				shadow3?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Hide");
+			expect(dismissBtn3).toBeDefined();
 
 			detachedInput.focus();
 			await act(async () => {
-				pillBtn3?.focus();
+				dismissBtn3?.focus();
 			});
 			detachedInput.remove();
 
