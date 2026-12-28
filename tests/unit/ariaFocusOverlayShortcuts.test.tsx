@@ -747,25 +747,25 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 
 		const { ContentOverlayController } = await import("../../src/entrypoints/contentOverlay");
 
-		// 1. Dismissing while focus is inside the pill restores focus to the prior connected host element
+		// 1. Dismissing from inside the pill restores focus to the prior connected host element
 		const overlay1 = new ContentOverlayController({ onJumpToField: () => {} });
 		try {
 			await act(async () => {
 				overlay1.updateFillStatus(0, 2, []);
 			});
 			const shadow1 = captured.shadow;
-			const hideBtn1 = Array.from(
-				shadow1?.querySelectorAll<HTMLButtonElement>(".pipo-pill button") ?? [],
+			const dismissBtn1 = Array.from(
+				shadow1?.querySelectorAll<HTMLButtonElement>("button") ?? [],
 			).find((b) => b.textContent?.trim() === "Hide");
-			expect(hideBtn1).toBeDefined();
+			expect(dismissBtn1).toBeDefined();
 
 			hostInput.focus();
 			expect(document.activeElement).toBe(hostInput);
 
 			await act(async () => {
-				hideBtn1?.focus();
+				dismissBtn1?.focus();
 			});
-			expect(shadow1?.activeElement).toBe(hideBtn1);
+			expect(shadow1?.activeElement).toBe(dismissBtn1);
 
 			await act(async () => {
 				overlay1.dismiss();
@@ -780,7 +780,7 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			});
 		}
 
-		// 2. Dismissing while focus is inside the pill when prior host element was removed falls back to visible save toast, or to host landmark/control
+		// 2. Dismissing from inside the pill when prior host element was removed falls back to visible save toast, or to host landmark/control
 		const overlay2 = new ContentOverlayController({ onJumpToField: () => {} });
 		try {
 			await act(async () => {
@@ -788,14 +788,14 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				overlay2.showSaveToast("Saved answer", { onUndo: () => {} });
 			});
 			const shadow2 = captured.shadow;
-			const hideBtn2 = Array.from(
+			const dismissBtn2 = Array.from(
 				shadow2?.querySelectorAll<HTMLButtonElement>(".pipo-pill button") ?? [],
 			).find((b) => b.textContent?.trim() === "Hide");
-			expect(hideBtn2).toBeDefined();
+			expect(dismissBtn2).toBeDefined();
 
 			removableInput.focus();
 			await act(async () => {
-				hideBtn2?.focus();
+				dismissBtn2?.focus();
 			});
 			removableInput.remove();
 
@@ -814,7 +814,7 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 			});
 		}
 
-		// 3. Dismissing while focus is inside the pill with detached prior host element and no save toast falls back to host landmark
+		// 3. Dismissing from inside the pill with detached prior host element and no save toast falls back to host landmark
 		const detachedInput = document.createElement("input");
 		detachedInput.id = "host-detached";
 		mainEl.appendChild(detachedInput);
@@ -824,14 +824,14 @@ describe("ARIA wiring, focus rings, overlay noise, and global shortcuts", () => 
 				overlay3.updateFillStatus(0, 2, []);
 			});
 			const shadow3 = captured.shadow;
-			const hideBtn3 = Array.from(
-				shadow3?.querySelectorAll<HTMLButtonElement>(".pipo-pill button") ?? [],
+			const dismissBtn3 = Array.from(
+				shadow3?.querySelectorAll<HTMLButtonElement>("button") ?? [],
 			).find((b) => b.textContent?.trim() === "Hide");
-			expect(hideBtn3).toBeDefined();
+			expect(dismissBtn3).toBeDefined();
 
 			detachedInput.focus();
 			await act(async () => {
-				hideBtn3?.focus();
+				dismissBtn3?.focus();
 			});
 			detachedInput.remove();
 

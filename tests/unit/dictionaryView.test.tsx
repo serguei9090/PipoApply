@@ -11,6 +11,11 @@ import {
 import { localStore } from "../../src/core/storage";
 import { DictionaryRow } from "../../src/features/dictionary/components/DictionaryRow";
 import { DictionaryView } from "../../src/features/dictionary/components/DictionaryView";
+import {
+	filterAndSortDictionaryEntries,
+	formatDictionaryCountSummary,
+	getDictionaryTypeCounts,
+} from "../../src/features/dictionary/components/dictionaryQuery";
 
 async function flushMicrotasks() {
 	await act(async () => {
@@ -1005,7 +1010,7 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		expect(findButtonByText(container, "Show more").getAttribute("aria-expanded")).toBe("false");
 	});
 
-	it("renders search-specific empty state with Clear search button that restores the full list", async () => {
+	it("renders filter-specific empty state with Clear filters button that restores the full list", async () => {
 		const store = DictionaryStoreSchema.parse({
 			entries: [
 				makeEntry({ id: "dict-1", normalizedLabel: "work authorization", answerValue: "Yes" }),
@@ -1027,9 +1032,9 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 		});
 
 		expect(container.textContent).toContain("No matches found");
-		expect(container.textContent).toContain("Try a different keyword or clear your search.");
+		expect(container.textContent).toContain("Try a different keyword or clear your filters.");
 
-		const clearButton = findButtonByText(container, "Clear search");
+		const clearButton = findButtonByText(container, "Clear filters");
 		await act(async () => {
 			clearButton.click();
 		});
@@ -1280,5 +1285,318 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 			editBtn?.click();
 		});
 		expect(container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+	});
+
+	it("shows inline search clear button when query is non-empty, clears query, and restores focus to search input", async () => {
+		const store = DictionaryStoreSchema.parse({
+			entries: [
+				makeEntry({ id: "dict-1", normalizedLabel: "work authorization", answerValue: "Yes" }),
+				makeEntry({ id: "dict-2", normalizedLabel: "desired salary", answerValue: "150000" }),
+			],
+		});
+
+		await act(async () => {
+			root?.render(<DictionaryView dictionary={store} onDictionaryChange={() => {}} />);
+		});
+
+		const searchInput = container.querySelector<HTMLInputElement>(
+			'input[aria-label="Search saved questions or answers"]',
+		);
+		expect(searchInput).not.toBeNull();
+		expect(container.querySelector('button[aria-label="Clear search"]')).toBeNull();
+
+		await act(async () => {
+			if (searchInput) setInputValue(searchInput, "work");
+		});
+
+		const clearSearchBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Clear search"]',
+		);
+		expect(clearSearchBtn).not.toBeNull();
+		expect(container.textContent).toContain("Showing 1 of 2 saved answers");
+
+		await act(async () => {
+			clearSearchBtn?.click();
+		});
+
+		expect(searchInput?.value).toBe("");
+		expect(document.activeElement).toBe(searchInput);
+		expect(container.querySelector('button[aria-label="Clear search"]')).toBeNull();
+		expect(container.textContent).toContain("2 saved answers");
+	});
+
+	it("filters by field-type ToggleChips with counts, hides zero-count types, sorts accurately with missing updatedAt, and resets combined filters", async () => {
+		const store = DictionaryStoreSchema.parse({
+			entries: [
+				makeEntry({
+					id: "dict-select-old",
+					normalizedLabel: "work authorization",
+					answerValue: "US Citizen",
+					fieldType: "select",
+					usageCount: 14,
+					createdAt: "2026-01-01T00:00:00.000Z",
+					// Legacy entry without updatedAt
+				}),
+				makeEntry({
+					id: "dict-select-updated",
+					normalizedLabel: "require sponsorship",
+					answerValue: "No",
+					fieldType: "select",
+					usageCount: 4,
+					createdAt: "2026-01-05T00:00:00.000Z",
+					updatedAt: "2026-12-20T12:00:00.000Z",
+				}),
+				makeEntry({
+					id: "dict-text-newest",
+					normalizedLabel: "how did you hear about us",
+					answerValue: "LinkedIn",
+					fieldType: "text",
+					usageCount: 2,
+					createdAt: "2026-12-15T00:00:00.000Z",
+				}),
+				makeEntry({
+					id: "dict-number",
+					normalizedLabel: "desired salary",
+					answerValue: "150000",
+					fieldType: "number",
+					usageCount: 9,
+					createdAt: "2026-06-01T00:00:00.000Z",
+					updatedAt: "2026-12-10T00:00:00.000Z",
+				}),
+			],
+		});
+
+		await act(async () => {
+			root?.render(<DictionaryView dictionary={store} onDictionaryChange={() => {}} />);
+		});
+
+		const getRenderedRowLabels = () =>
+			Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-label^="Edit "]')).map(
+				(btn) => btn.getAttribute("aria-label")?.replace(/^Edit /, "") ?? "",
+			);
+
+		// Default sort is Recently updated: updatedAt ?? createdAt descending
+		const sortSelect = findSelectByLabel(container, "Sort by");
+		expect(sortSelect.value).toBe("recent");
+		expect(getRenderedRowLabels()).toEqual([
+			"require sponsorship",
+			"how did you hear about us",
+			"desired salary",
+			"work authorization",
+		]);
+
+		// Field-type chips show All + non-zero types only
+		const chipGroup = container.querySelector('fieldset[aria-label="Filter by field type"]');
+		expect(chipGroup).not.toBeNull();
+		const chipLabels = Array.from(chipGroup?.querySelectorAll("button") ?? []).map((b) =>
+			b.textContent?.trim(),
+		);
+		expect(chipLabels).toEqual(["All (4)", "Short text (1)", "Dropdown (2)", "Number (1)"]);
+		expect(chipLabels.some((label) => label?.startsWith("Checkbox"))).toBe(false);
+
+		// LiveStatus announces unfiltered count
+		const liveStatus = container.querySelector('[role="status"][aria-live="polite"]');
+		expect(liveStatus?.textContent).toBe("4 saved answers");
+
+		// Switch sort to Most used
+		await act(async () => {
+			setInputValue(sortSelect, "most_used");
+		});
+		expect(getRenderedRowLabels()).toEqual([
+			"work authorization",
+			"desired salary",
+			"require sponsorship",
+			"how did you hear about us",
+		]);
+
+		// Switch sort to Question A to Z
+		await act(async () => {
+			setInputValue(sortSelect, "alphabetical");
+		});
+		expect(getRenderedRowLabels()).toEqual([
+			"desired salary",
+			"how did you hear about us",
+			"require sponsorship",
+			"work authorization",
+		]);
+
+		// Switch sort to Newest added
+		await act(async () => {
+			setInputValue(sortSelect, "newest");
+		});
+		expect(getRenderedRowLabels()).toEqual([
+			"how did you hear about us",
+			"desired salary",
+			"require sponsorship",
+			"work authorization",
+		]);
+
+		// Click Dropdown chip -> filters to select entries and updates LiveStatus
+		const dropdownChip = findButtonByText(container, "Dropdown (2)");
+		await act(async () => {
+			dropdownChip.click();
+		});
+		expect(dropdownChip.getAttribute("aria-pressed")).toBe("true");
+		expect(findButtonByText(container, "All (4)").getAttribute("aria-pressed")).toBe("false");
+		expect(getRenderedRowLabels()).toEqual(["require sponsorship", "work authorization"]);
+		expect(liveStatus?.textContent).toBe("Showing 2 of 4 saved answers");
+
+		// Combine with search query that yields zero matches -> EmptyState Clear filters resets both
+		const searchInput = container.querySelector<HTMLInputElement>(
+			'input[aria-label="Search saved questions or answers"]',
+		);
+		await act(async () => {
+			if (searchInput) setInputValue(searchInput, "salary");
+		});
+		expect(container.textContent).toContain("No matches found");
+		expect(liveStatus?.textContent).toBe("Showing 0 of 4 saved answers");
+
+		const clearButtons = Array.from(container.querySelectorAll("button")).filter(
+			(b) => b.textContent?.trim() === "Clear filters",
+		);
+		// One in toolbar and one in EmptyState
+		expect(clearButtons).toHaveLength(2);
+		const emptyStateClearBtn = clearButtons[1];
+		await act(async () => {
+			emptyStateClearBtn?.click();
+		});
+
+		expect(searchInput?.value).toBe("");
+		expect(findButtonByText(container, "All (4)").getAttribute("aria-pressed")).toBe("true");
+		expect(liveStatus?.textContent).toBe("4 saved answers");
+		expect(getRenderedRowLabels()).toHaveLength(4);
+	});
+
+	it("resets active type filter to All automatically when deleting the last entry of that type", async () => {
+		localStore.setDictionary = async () => {};
+
+		let store = DictionaryStoreSchema.parse({
+			entries: [
+				makeEntry({
+					id: "dict-num",
+					normalizedLabel: "desired salary",
+					answerValue: "150000",
+					fieldType: "number",
+				}),
+				makeEntry({
+					id: "dict-txt",
+					normalizedLabel: "work authorization",
+					answerValue: "Yes",
+					fieldType: "text",
+				}),
+			],
+		});
+
+		const renderView = async () => {
+			await act(async () => {
+				root?.render(
+					<DictionaryView
+						dictionary={store}
+						onDictionaryChange={(next) => {
+							store = next;
+						}}
+					/>,
+				);
+			});
+		};
+
+		await renderView();
+
+		// Filter to Number (1)
+		await act(async () => {
+			findButtonByText(container, "Number (1)").click();
+		});
+		expect(container.textContent).toContain("Showing 1 of 2 saved answers");
+		expect(container.textContent).toContain("desired salary");
+		expect(container.textContent).not.toContain("work authorization");
+
+		// Delete the only Number entry
+		const deleteBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Delete desired salary"]',
+		);
+		await act(async () => {
+			deleteBtn?.click();
+		});
+		const confirmDeleteBtn = Array.from(container.querySelectorAll("dialog button")).find(
+			(b) => b.textContent?.trim() === "Delete",
+		) as HTMLButtonElement | undefined;
+		await act(async () => {
+			confirmDeleteBtn?.click();
+		});
+		await flushMicrotasks();
+
+		// Re-render with updated store (simulating parent state update)
+		await renderView();
+
+		// Number chip disappears, All (1) is pressed, and remaining Short text entry is visible
+		expect(container.textContent).not.toContain("Number (");
+		expect(findButtonByText(container, "All (1)").getAttribute("aria-pressed")).toBe("true");
+		expect(container.textContent).toContain("1 saved answer");
+		expect(container.textContent).toContain("work authorization");
+		expect(container.textContent).not.toContain("No matches found");
+	});
+});
+
+describe("dictionaryQuery pure helpers", () => {
+	it("computes non-zero type counts in canonical order with plain-language labels", () => {
+		const entries = [
+			makeEntry({ id: "1", fieldType: "textarea" }),
+			makeEntry({ id: "2", fieldType: "select" }),
+			makeEntry({ id: "3", fieldType: "select" }),
+			makeEntry({ id: "4", fieldType: "text" }),
+		];
+
+		expect(getDictionaryTypeCounts(entries)).toEqual([
+			{ fieldType: "text", label: "Short text", count: 1 },
+			{ fieldType: "select", label: "Dropdown", count: 2 },
+			{ fieldType: "textarea", label: "Long text", count: 1 },
+		]);
+		expect(getDictionaryTypeCounts([])).toEqual([]);
+	});
+
+	it("sorts deterministically by normalizedLabel and id on ties and handles missing or invalid updatedAt", () => {
+		const entries = [
+			makeEntry({
+				id: "b-id",
+				normalizedLabel: "same label",
+				createdAt: "2026-05-01T00:00:00.000Z",
+				updatedAt: undefined,
+				usageCount: 5,
+			}),
+			makeEntry({
+				id: "a-id",
+				normalizedLabel: "same label",
+				createdAt: "2026-05-01T00:00:00.000Z",
+				updatedAt: "not-a-date",
+				usageCount: 5,
+			}),
+			makeEntry({
+				id: "c-id",
+				normalizedLabel: "alpha label",
+				createdAt: "2026-05-01T00:00:00.000Z",
+				usageCount: 5,
+			}),
+		];
+
+		const byRecent = filterAndSortDictionaryEntries(entries, {
+			query: "",
+			fieldType: "all",
+			sortBy: "recent",
+		});
+		expect(byRecent.map((e) => e.id)).toEqual(["c-id", "a-id", "b-id"]);
+
+		const byUsage = filterAndSortDictionaryEntries(entries, {
+			query: "",
+			fieldType: "all",
+			sortBy: "most_used",
+		});
+		expect(byUsage.map((e) => e.id)).toEqual(["c-id", "a-id", "b-id"]);
+	});
+
+	it("formats count summaries for filtered, unfiltered, singular, and plural totals", () => {
+		expect(formatDictionaryCountSummary(1, 1, false)).toBe("1 saved answer");
+		expect(formatDictionaryCountSummary(18, 18, false)).toBe("18 saved answers");
+		expect(formatDictionaryCountSummary(0, 1, true)).toBe("Showing 0 of 1 saved answer");
+		expect(formatDictionaryCountSummary(5, 18, true)).toBe("Showing 5 of 18 saved answers");
 	});
 });
