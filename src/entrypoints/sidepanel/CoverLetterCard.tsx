@@ -53,7 +53,12 @@ export interface CoverLetterCardProps {
 		payload: ResumeFilePayload,
 		targetField?: DetectedField | null,
 		replacedCharCount?: number,
-	) => Promise<{ ok: boolean; error?: string }>;
+	) => Promise<{
+		ok: boolean;
+		status?: "attached" | "already_same";
+		info?: string;
+		error?: string;
+	}>;
 	onFillTextBox: (
 		text: string,
 		targetField?: DetectedField | null,
@@ -101,6 +106,7 @@ export function CoverLetterCard({
 	const [copied, setCopied] = useState(false);
 	const [needsAiConfig, setNeedsAiConfig] = useState(false);
 	const [errorMessage, setErrorMessage] = useState<string | null>(null);
+	const [infoMessage, setInfoMessage] = useState<string | null>(null);
 	const [dismissedPdfWarningKey, setDismissedPdfWarningKey] = useState<string | null>(null);
 	const copyTimerRef = useRef<number | null>(null);
 
@@ -152,6 +158,7 @@ export function CoverLetterCard({
 		setExpanded(true);
 		setGenerating(true);
 		setErrorMessage(null);
+		setInfoMessage(null);
 		setNeedsAiConfig(false);
 		const priorDraft = draft;
 		const priorTone = draftTone;
@@ -187,6 +194,7 @@ export function CoverLetterCard({
 		if (!hasDraft) return;
 		setAttaching(true);
 		setErrorMessage(null);
+		setInfoMessage(null);
 		try {
 			const { payload, replacedCharCount } = buildCoverLetterPdfPayloadWithReport(draft, {
 				candidateName,
@@ -195,6 +203,8 @@ export function CoverLetterCard({
 			const res = await onAttachPdf(payload, coverLetterFileField, replacedCharCount);
 			if (!res.ok) {
 				setErrorMessage(res.error ?? "Could not attach PDF.");
+			} else if (res.info) {
+				setInfoMessage(res.info);
 			}
 		} catch (err) {
 			setErrorMessage(err instanceof Error ? err.message : "Could not attach PDF.");
@@ -207,6 +217,7 @@ export function CoverLetterCard({
 		if (!hasDraft) return;
 		setFillingText(true);
 		setErrorMessage(null);
+		setInfoMessage(null);
 		try {
 			const res = await onFillTextBox(draft, coverLetterTextField);
 			if (!res.ok) {
@@ -240,6 +251,7 @@ export function CoverLetterCard({
 	const handleDownloadPdfClick = () => {
 		if (!hasDraft) return;
 		setErrorMessage(null);
+		setInfoMessage(null);
 		try {
 			const fileName = buildCoverLetterFileName(candidateName, company);
 			const { bytes: pdfBytes, replacedCharCount } = encodeCoverLetterPdfWithReport(draft);
@@ -274,6 +286,7 @@ export function CoverLetterCard({
 		setDraft(previousDraft.text);
 		setDraftTone(previousDraft.tone);
 		setPreviousDraft(null);
+		setInfoMessage(null);
 	};
 
 	return (
@@ -437,6 +450,30 @@ export function CoverLetterCard({
 						</div>
 					) : null}
 
+					{/* Dismissible neutral informational notice (e.g., cover letter PDF already attached) */}
+					{infoMessage ? (
+						/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" informational notice for assistive technologies */
+						<div
+							role="status"
+							aria-live="polite"
+							data-testid="cover-letter-info-notice"
+							className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] border border-border bg-subtle/60 px-2.5 py-2 text-[11px] text-ink"
+						>
+							<div className="flex min-w-0 flex-1 items-start gap-1.5">
+								<Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+								<p className="min-w-0 flex-1 leading-relaxed">{infoMessage}</p>
+							</div>
+							<button
+								type="button"
+								aria-label="Dismiss notice"
+								onClick={() => setInfoMessage(null)}
+								className="shrink-0 rounded p-0.5 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus-ring)]"
+							>
+								<X className="h-3.5 w-3.5" aria-hidden="true" />
+							</button>
+						</div>
+					) : null}
+
 					{/* Pre-generation CTA or Editable Draft */}
 					{!hasDraft ? (
 						<div className="space-y-2 rounded-[var(--radius-sm)] border border-border bg-subtle/30 p-2.5">
@@ -501,6 +538,9 @@ export function CoverLetterCard({
 									setDraft(e.target.value);
 									if (previousDraft !== null) {
 										setPreviousDraft(null);
+									}
+									if (infoMessage !== null) {
+										setInfoMessage(null);
 									}
 								}}
 								className="w-full resize-y rounded-[var(--radius-sm)] border border-border-strong bg-surface p-2.5 text-xs leading-relaxed text-ink focus:border-brand focus:outline-none focus:ring-2 focus:ring-[var(--color-focus-ring)]/20"

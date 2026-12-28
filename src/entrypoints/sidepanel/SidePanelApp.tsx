@@ -1560,7 +1560,12 @@ export function SidePanelApp() {
 		payload: ResumeFilePayload,
 		targetField?: DetectedField | null,
 		replacedCharCount = 0,
-	): Promise<{ ok: boolean; error?: string }> => {
+	): Promise<{
+		ok: boolean;
+		status?: "attached" | "already_same";
+		info?: string;
+		error?: string;
+	}> => {
 		if (!tabId || typeof chrome === "undefined") {
 			return { ok: false, error: "No active tab." };
 		}
@@ -1600,11 +1605,14 @@ export function SidePanelApp() {
 								},
 					);
 				}
-				return { ok: true };
+				return { ok: true, status: "attached" };
 			}
 			if (res?.ok && res.status === "already_same") {
 				const infoMsg = `${res.fileName ?? payload.fileName} is already attached to the cover letter field.`;
-				return { ok: false, error: infoMsg };
+				if (activeTabIdRef.current === targetTabId) {
+					setToast({ message: infoMsg, variant: "info" });
+				}
+				return { ok: true, status: "already_same", info: infoMsg };
 			}
 			const errMsg = res?.error ?? "No cover letter upload field detected on this page.";
 			return { ok: false, error: errMsg };
@@ -1860,6 +1868,12 @@ export function SidePanelApp() {
 	});
 	const isPageReady = pageEligibility === "ready";
 	const pageDisabledHelper = getFillDisabledHelper(pageEligibility);
+	const showStickyFooter =
+		activeTab === "autofill" &&
+		Boolean(profile) &&
+		!emptyProfile &&
+		pageEligibility !== "unsupported_url" &&
+		pageEligibility !== "https_required";
 
 	const handleSwapResumeOnPage = async () => {
 		if (
@@ -2598,32 +2612,43 @@ export function SidePanelApp() {
 				</main>
 			</Tabs>
 
-			<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<div className="flex items-center gap-2">
-						<span className="text-xs text-ink-muted">Status:</span>
-						<StatusPill status={currentStatus} />
+			{showStickyFooter ? (
+				<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<div className="flex items-center gap-2">
+							<span className="text-xs text-ink-muted">Status:</span>
+							<StatusPill status={currentStatus} />
+						</div>
+						{currentStatus === "submitted" ? (
+							<Badge
+								variant="success"
+								icon={<CircleCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+								className="ml-auto"
+								data-testid="footer-submitted-badge"
+							>
+								Submitted
+							</Badge>
+						) : (
+							<Button
+								variant="secondary"
+								size="sm"
+								disabled={markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl)}
+								leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
+								onClick={handleMarkSubmitted}
+								className="ml-auto"
+							>
+								{markingSubmitted ? "Marking..." : "Mark Submitted"}
+							</Button>
+						)}
 					</div>
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={
-							markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl) || currentStatus === "submitted"
-						}
-						leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
-						onClick={handleMarkSubmitted}
-						className="ml-auto"
-					>
-						{markingSubmitted ? "Marking..." : "Mark Submitted"}
-					</Button>
-				</div>
-				<p className="text-[11px] text-ink-muted">
-					Toggle panel:{" "}
-					<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
-						Alt+Shift+P
-					</kbd>
-				</p>
-			</footer>
+					<p className="text-[11px] text-ink-muted">
+						Toggle panel:{" "}
+						<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
+							Alt+Shift+P
+						</kbd>
+					</p>
+				</footer>
+			) : null}
 		</div>
 	);
 }

@@ -2131,4 +2131,270 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 			localStore.getSettings = origGetSettings;
 		}
 	});
+
+	it("renders a dismissible neutral role='status' info notice for already_same in CoverLetterCard and clears it on edit or new action", async () => {
+		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { CoverLetterCard } = await import("@/entrypoints/sidepanel/CoverLetterCard");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		const fileField = makeField({
+			fieldId: "cl-file-dup",
+			kind: "file",
+			selector: "#cl_file",
+			label: "Cover Letter",
+		});
+		const infoText =
+			"Alex_Chen_Acme_Corp_Cover_Letter.pdf is already attached to the cover letter field.";
+
+		try {
+			await act(async () => {
+				root.render(
+					React.createElement(CoverLetterCard, {
+						company: "Acme Corp",
+						role: "Senior Frontend Engineer",
+						candidateName: "Alex Chen",
+						aiConfigured: true,
+						hasActiveTab: true,
+						coverLetterFileField: fileField,
+						defaultExpanded: true,
+						onGenerate: async () => ({
+							ok: true,
+							text: "Dear Hiring Team,\n\nExcited to join Acme Corp.",
+						}),
+						onAttachPdf: async () => ({
+							ok: true,
+							status: "already_same" as const,
+							info: infoText,
+						}),
+						onFillTextBox: async () => ({ ok: true }),
+						onOpenAiSettings: () => {},
+					}),
+				);
+			});
+
+			// Generate a draft
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+			});
+
+			// Click Attach as PDF -> already_same renders neutral role="status" notice, NOT role="alert"
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Attach as PDF"))
+					?.click();
+			});
+
+			const infoNotice = container.querySelector('[data-testid="cover-letter-info-notice"]');
+			expect(infoNotice).not.toBeNull();
+			expect(infoNotice?.getAttribute("role")).toBe("status");
+			expect(infoNotice?.textContent).toContain(infoText);
+			expect(container.querySelector('[role="alert"]')).toBeNull();
+
+			// Dismissing notice removes it
+			await act(async () => {
+				container.querySelector<HTMLButtonElement>('button[aria-label="Dismiss notice"]')?.click();
+			});
+			expect(container.querySelector('[data-testid="cover-letter-info-notice"]')).toBeNull();
+
+			// Trigger again, then edit draft -> clears info notice
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Attach as PDF"))
+					?.click();
+			});
+			expect(container.querySelector('[data-testid="cover-letter-info-notice"]')).not.toBeNull();
+
+			const editor = container.querySelector<HTMLTextAreaElement>(
+				'textarea[aria-label="Cover letter editor"]',
+			);
+			const setter = Object.getOwnPropertyDescriptor(
+				window.HTMLTextAreaElement.prototype,
+				"value",
+			)?.set;
+			await act(async () => {
+				setter?.call(editor, "Updated cover letter draft.");
+				editor?.dispatchEvent(new Event("input", { bubbles: true }));
+			});
+			expect(container.querySelector('[data-testid="cover-letter-info-notice"]')).toBeNull();
+
+			// Trigger again, then click Regenerate -> clears info notice
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Attach as PDF"))
+					?.click();
+			});
+			expect(container.querySelector('[data-testid="cover-letter-info-notice"]')).not.toBeNull();
+
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Regenerate"))
+					?.click();
+			});
+			expect(container.querySelector('[data-testid="cover-letter-info-notice"]')).toBeNull();
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+		}
+	});
+
+	it("shows a neutral role='status' info notice and info toast without danger alert when ATTACH_GENERATED_FILE returns already_same in SidePanelApp", async () => {
+		setupDom(`<!doctype html><html><body><div id="root"></div></body></html>`);
+
+		const profile = makeProfile();
+		const settings = ExtensionSettingsSchema.parse({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "AIza-test-key" },
+		});
+		const fileField = makeField({
+			fieldId: "cl-file-already-same",
+			kind: "file",
+			selector: "#cl_file",
+			label: "Cover Letter",
+			normalizedLabel: "cover letter",
+		});
+
+		const storageData: Record<string, unknown> = {};
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				id: "test-ext-id",
+				getURL: (path: string) => `chrome-extension://test-ext-id/${path}`,
+				connect: () => ({
+					onMessage: { addListener: () => {} },
+					onDisconnect: { addListener: () => {} },
+					disconnect: () => {},
+				}),
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (msg: { type?: string; fileName?: string }) => {
+					if (msg.type === "SCAN_FRAME") {
+						return {
+							type: "SCAN_RESULT",
+							summary: {
+								frameId: 0,
+								url: "https://boards.greenhouse.io/acme/jobs/789",
+								atsPlatform: "greenhouse",
+								company: "Acme Corp",
+								role: "Senior Frontend Engineer",
+								jobKey: "greenhouse:789",
+								jobDescription: "Build React UIs.",
+								fieldCount: 1,
+								requiredCount: 0,
+								fields: [fileField],
+								hasFileInput: true,
+								hasCaptcha: false,
+								hasLoginWall: false,
+								gateSeverity: "none",
+								canUndo: false,
+								undoableFieldCount: 0,
+							},
+						};
+					}
+					if (msg.type === "ASK_AI_COVER_LETTER") {
+						return { ok: true, text: "Dear Hiring Team,\n\nExcited to join Acme Corp." };
+					}
+					if (msg.type === "ATTACH_GENERATED_FILE") {
+						return {
+							ok: true,
+							status: "already_same",
+							fileName: msg.fileName ?? "Alex_Chen_Acme_Corp_Cover_Letter.pdf",
+						};
+					}
+					return { ok: true };
+				},
+			},
+			tabs: {
+				query: async () => [
+					{ id: 88, url: "https://boards.greenhouse.io/acme/jobs/789", active: true },
+				],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+				create: async () => ({}),
+			},
+			permissions: { contains: async () => true, request: async () => true },
+			storage: {
+				local: {
+					get: async (keys: string | string[]) => {
+						if (typeof keys === "string") return { [keys]: storageData[keys] };
+						const out: Record<string, unknown> = {};
+						for (const k of keys) out[k] = storageData[k];
+						return out;
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(storageData, items);
+					},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const origGetProfile = localStore.getProfile;
+		const origGetDictionary = localStore.getDictionary;
+		const origGetHistory = localStore.getHistory;
+		const origGetSettings = localStore.getSettings;
+
+		localStore.getProfile = async () => profile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => settings;
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { SidePanelApp } = await import("@/entrypoints/sidepanel/SidePanelApp");
+
+		const container = document.getElementById("root") as HTMLElement;
+		const root = createRoot(container);
+
+		try {
+			await act(async () => {
+				root.render(React.createElement(SidePanelApp));
+				await new Promise((resolve) => setTimeout(resolve, 60));
+			});
+
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Attach as PDF"))
+					?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+
+			const expectedMessage =
+				"Alex_Chen_Acme_Corp_Cover_Letter.pdf is already attached to the cover letter field.";
+			expect(container.querySelector('[role="alert"]')).toBeNull();
+
+			const inlineNotice = container.querySelector('[data-testid="cover-letter-info-notice"]');
+			expect(inlineNotice).not.toBeNull();
+			expect(inlineNotice?.getAttribute("role")).toBe("status");
+			expect(inlineNotice?.textContent).toContain(expectedMessage);
+
+			const statusElements = Array.from(container.querySelectorAll('[role="status"]')).filter(
+				(el) => el.textContent?.includes(expectedMessage),
+			);
+			// Both the top-level info toast and the inline CoverLetterCard status notice render
+			expect(statusElements.length).toBe(2);
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+			localStore.getProfile = origGetProfile;
+			localStore.getDictionary = origGetDictionary;
+			localStore.getHistory = origGetHistory;
+			localStore.getSettings = origGetSettings;
+		}
+	});
 });
