@@ -662,8 +662,17 @@ export async function fetchAvailableModels(
 		const config = resolveProviderConfig(settings);
 
 		if (provider === "gemini") {
-			const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(config.apiKey)}`;
-			const res = await fetchWithTimeout(fetchFn, url, { method: "GET" }, timeoutMs, provider);
+			const url = "https://generativelanguage.googleapis.com/v1beta/models";
+			const res = await fetchWithTimeout(
+				fetchFn,
+				url,
+				{
+					method: "GET",
+					headers: { "x-goog-api-key": config.apiKey },
+				},
+				timeoutMs,
+				provider,
+			);
 			await assertOkResponse(res, provider);
 			const payload = (await res.json()) as {
 				models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;

@@ -79,16 +79,16 @@
 
 			<fieldset class="field">
 				<legend>Gender</legend>
-				<label><input id="gender_man" type="checkbox" value="man" /> Man</label>
-				<label><input id="gender_woman" type="checkbox" value="woman" /> Woman</label>
-				<label><input id="gender_decline" type="checkbox" value="decline" /> Prefer not to say</label>
+				<label><input id="gender_man" type="checkbox" value="man" required /> Man</label>
+				<label><input id="gender_woman" type="checkbox" value="woman" required /> Woman</label>
+				<label><input id="gender_decline" type="checkbox" value="decline" required /> Prefer not to say</label>
 			</fieldset>
 
 			<fieldset class="field">
 				<legend>Race / Ethnicity</legend>
-				<label><input id="race_african_american" type="checkbox" value="african_american" /> African American</label>
-				<label><input id="race_white" type="checkbox" value="white" /> White</label>
-				<label><input id="race_decline" type="checkbox" value="decline" /> Decline to self-identify</label>
+				<label><input id="race_african_american" type="checkbox" value="african_american" aria-required="true" /> African American</label>
+				<label><input id="race_white" type="checkbox" value="white" aria-required="true" /> White</label>
+				<label><input id="race_decline" type="checkbox" value="decline" aria-required="true" /> Decline to self-identify</label>
 			</fieldset>
 
 			<button type="submit" id="submit_app">Submit application</button>

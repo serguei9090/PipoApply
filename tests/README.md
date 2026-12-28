@@ -52,6 +52,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `markSubmitted.test.tsx` — Manual and detected application submission marking flows (`LOG_APPLICATION` and `UPDATE_APPLICATION_STATUS`) with error handling.
 - `multiCheckboxMatching.test.ts` — Delimited multi-value checkbox tokenization, EEO synonym matching, polarity conflict guards, and `fillForm` multi-checkbox sibling reconciliation across native `<fieldset>`, ARIA `role="group"`, and shared-`name` groups.
 - `mutationWatcher.test.ts` — Incremental Shadow DOM observation, `isPaused`/`flushPending` gating, and single-walk `computeFormStepSignature` regressions.
+- `mv3BundleHealth.test.ts` — MV3 esbuild production minification (`minify: true`, `NODE_ENV="production"`), local debug opt-in, bundle size ceilings (`<= 640 KB` `content.js`, `<= 220 KB` `background.js`), React development module exclusion, and pure `background.js` DOM-module isolation checks.
 - `onboarding.test.tsx` — Safe cold-start defaults, schema v1-to-v2 migration, and first-run install/onboarding flows (including empty-profile initialization, populated-profile preservation on install, and silent update migration).
 - `optionMatcherAndPolarity.test.ts` — Polarity classification, decline-to-answer isolation, polarity-conflict rejection, Jaccard/token-length tie-breaking, disabled/placeholder filtering, combobox commit polarity verification, and end-to-end `fillForm` post-fill polarity audit downgrades across select, radio, and combobox controls.
 - `overlayAndUndo.test.ts` — Field highlight states, end-of-fill scrolling, and transient fill undo snapshots (including non-undoable file inputs).
@@ -67,6 +68,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `profileParity.test.tsx` — EEO, visa, street address, pronouns, phone country code, international work authorization, and skills parity across `ProfileForm`, autofill, and `QuickCopyProfileTab`.
 - `quarantineUi.test.tsx` — Corrupted-storage quarantine recovery banner in `DashboardApp` and recovery/sanitized export controls in `SettingsView`.
 - `queue.test.ts` — Sequential tab-queue state machine (`tabQueueEngine`), randomized cooldown alarms, badge updates, and background orchestration.
+- `queuePreflightAndSidePanelStrip.test.tsx` — Queue start preflight gate across `evaluateQueueStartPreflight`, `TabQueueView`, and `background.ts` (`QUEUE_START`), plus Side Panel Queue Session Strip (`Next`, `Skip`, `Pause`/`Resume`) and `Mark Submitted & Next` advancement.
 - `resumeProfileDiffFlow.test.tsx` — shared `ProfileDiffPromptModal` copy/actions and `useResumeProfileDiffFlow` state transitions, added/updated flows, metadata/custom toasts, and sync/async error handling.
 - `resumeSwapAndContinuation.test.ts` — Unmounted resume swap loading, text-only step warning suppression, and active `variantId` resolution across auto-continued steps.
 - `resumeVaultLifecycle.test.tsx` — Resume Vault preview, download, object URL revocation, inline rename, and in-place file replacement.

@@ -6,7 +6,7 @@ import { readFieldValue } from "./domDistiller";
 import { YESNO_GROUP_SELECTOR, queryDeepSelector } from "./domUtils";
 import { normalizeLabel } from "./normalizeLabel";
 
-export const LAST_AUTO_SAVE_UNDO_KEY = "pipoapply_last_auto_save_undo";
+export { LAST_AUTO_SAVE_UNDO_KEY } from "./autoSaveConstants";
 
 export const STANDARD_PROFILE_LABEL_RE =
 	/(?:^search(?:\s+for\s+.*)?\b|^(?:(?:current|previous|most\s+recent|highest)\s+)?(?:company|employer|organization|school(?:\s+or\s+university)?|university|college|institution|degree|major|discipline|gpa)(?:\s*\((?:required|optional)\))?$|\b(?:first\s*name|last\s*name|middle\s*name|full\s*name|legal\s*name|preferred\s*name|given\s*name|family\s*name|surname|email|e-mail|phone|mobile|telephone|country\s*code|selected\s*country|location|city|address|zip(?:\s*code)?|postal\s*code|resume|cv|cover\s*letter|linkedin|github|portfolio|website|job\s*title|current\s*title|current\s*company|current\s*employer|company\s*name|role\s*description|job\s*description|work\s*description|(?:i\s+)?currently\s+work\s+here|field\s*of\s*study|grade\s*point\s*average|overall\s*result(?:\s*\(?gpa\)?)?|first\s*year\s*attended|last\s*year\s*attended)\b)/i;

@@ -424,10 +424,16 @@ describe("EEO, visa, address, international work auth, and skills parity", () =>
 			);
 		});
 
-		const skillButtons = Array.from(
-			container.querySelectorAll('button[aria-label^="Copy skill "]'),
-		).map((btn) => btn.getAttribute("aria-label"));
-		expect(skillButtons).toEqual(["Copy skill TypeScript", "Copy skill SQL", "Copy skill Rust"]);
+		const skillsHeading = Array.from(container.querySelectorAll("h2")).find(
+			(h) => h.textContent?.trim() === "Skills",
+		);
+		const skillsList = skillsHeading?.id
+			? container.querySelector(`ul[aria-labelledby="${skillsHeading.id}"]`)
+			: null;
+		const skillButtons = Array.from(skillsList?.querySelectorAll("button") ?? []).map(
+			(btn) => btn.textContent,
+		);
+		expect(skillButtons).toEqual(["TypeScript, copy skill", "SQL, copy skill", "Rust, copy skill"]);
 
 		await act(() => {
 			root.unmount();

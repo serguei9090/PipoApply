@@ -9,6 +9,7 @@ import {
 	buildDeepSelector,
 	closestAcrossShadows,
 	collectOpenShadowRoots,
+	escapeCssAttrValue,
 	escapeCssIdent,
 	findElementByIdInRoot,
 	findLabelForInRoot,
@@ -938,5 +939,189 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		const deepSelectorB = buildDeepSelector(deepTargetB, document);
 		expect(queryDeepSelector(document, deepSelectorB)).toBe(deepTargetB);
 		expect(queryDeepSelector(document, deepSelectorB)).not.toBe(nestedShadowA.children[1]);
+	});
+});
+
+describe("domUtils.escapeCssAttrValue", () => {
+	test("escapes backslashes, double quotes, null bytes, and CSS newlines while preserving normal characters", () => {
+		expect(escapeCssAttrValue("simple-name_1:foo.bar[0]")).toBe("simple-name_1:foo.bar[0]");
+		expect(escapeCssAttrValue('a\\b"c')).toBe('a\\\\b\\"c');
+		expect(escapeCssAttrValue('x\\"], label[data-inert=yes] /*')).toBe(
+			'x\\\\\\"], label[data-inert=yes] /*',
+		);
+		expect(escapeCssAttrValue("trailing\\")).toBe("trailing\\\\");
+		expect(escapeCssAttrValue("line1\nline2\rline3\fline4")).toBe(
+			"line1\\a line2\\d line3\\c line4",
+		);
+		expect(escapeCssAttrValue("null\0byte")).toBe("null\ufffdbyte");
+	});
+});
+
+describe("domUtils CSS attribute selector injection regression tests", () => {
+	test("findLabelForInRoot does not break out of attribute literal on crafted ids and matches legitimate special-char ids", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<label data-inert="yes">Inert Label</label>
+				<input id="probe" type="text" />
+				<label id="trailing-label">Trailing Backslash Label</label>
+				<input id="trailing-probe" type="text" />
+				<label id="newline-label">Newline Label</label>
+				<input id="newline-probe" type="text" />
+				<label id="normal-label" for="form:user.name[0]">Normal Special Label</label>
+				<input id="form:user.name[0]" type="text" />
+			</body></html>
+		`);
+
+		const craftedId = 'x\\"], label[data-inert=yes] /*';
+		const probe = document.getElementById("probe") as HTMLInputElement;
+		probe.setAttribute("id", craftedId);
+		expect(findLabelForInRoot(probe, craftedId, document)).toBeNull();
+
+		const trailingId = "field\\";
+		const trailingLabel = document.getElementById("trailing-label") as HTMLLabelElement;
+		const trailingProbe = document.getElementById("trailing-probe") as HTMLInputElement;
+		trailingLabel.setAttribute("for", trailingId);
+		trailingProbe.setAttribute("id", trailingId);
+		expect(findLabelForInRoot(trailingProbe, trailingId, document)).toBe(trailingLabel);
+
+		const newlineId = "field\nline2";
+		const newlineLabel = document.getElementById("newline-label") as HTMLLabelElement;
+		const newlineProbe = document.getElementById("newline-probe") as HTMLInputElement;
+		newlineLabel.setAttribute("for", newlineId);
+		newlineProbe.setAttribute("id", newlineId);
+		expect(findLabelForInRoot(newlineProbe, newlineId, document)).toBe(newlineLabel);
+
+		const normalInput = document.getElementById("form:user.name[0]") as HTMLInputElement;
+		expect(findLabelForInRoot(normalInput, "form:user.name[0]", document)).toBe(
+			document.getElementById("normal-label"),
+		);
+	});
+
+	test("buildDeepSelector + queryDeepSelector safely round-trip crafted name, data-testid, data-qa, trailing backslash, newlines, and >>>", () => {
+		const { document } = createDoc(`
+			<html><body>
+				<form>
+					<input data-inert="target" type="text" />
+					<input type="text" />
+					<input type="text" />
+					<input type="text" />
+					<input type="text" />
+					<input type="text" />
+					<input type="text" />
+					<input type="text" />
+				</form>
+			</body></html>
+		`);
+
+		const inputs = Array.from(document.querySelectorAll("input"));
+		const inertTarget = inputs[0] as HTMLInputElement;
+		const nameProbe = inputs[1] as HTMLInputElement;
+		const testIdProbe = inputs[2] as HTMLInputElement;
+		const qaProbe = inputs[3] as HTMLInputElement;
+		const trailingProbe = inputs[4] as HTMLInputElement;
+		const newlineProbe = inputs[5] as HTMLInputElement;
+		const shadowDelimNameProbe = inputs[6] as HTMLInputElement;
+		const shadowDelimTestIdProbe = inputs[7] as HTMLInputElement;
+
+		const craftedName = 'x\\"], input[data-inert=target] /*';
+		const craftedTestId = 'y\\"], input[data-inert=target] /*';
+		const craftedQa = 'z\\"], input[data-inert=target] /*';
+		const trailingName = "trailing\\";
+		const newlineName = "line1\nline2\rline3\f";
+		const delimName = "step1 >>> step2";
+		const delimTestId = "a>>>b";
+
+		nameProbe.setAttribute("name", craftedName);
+		testIdProbe.setAttribute("data-testid", craftedTestId);
+		qaProbe.setAttribute("data-qa", craftedQa);
+		trailingProbe.setAttribute("name", trailingName);
+		newlineProbe.setAttribute("name", newlineName);
+		shadowDelimNameProbe.setAttribute("name", delimName);
+		shadowDelimTestIdProbe.setAttribute("data-testid", delimTestId);
+
+		const docIndex: SelectorUniquenessIndex = {
+			idCounts: new Map(),
+			tagNameCounts: new Map([
+				[`input\0${craftedName}`, 1],
+				[`input\0${trailingName}`, 1],
+				[`input\0${newlineName}`, 1],
+				[`input\0${delimName}`, 1],
+			]),
+			testIdCounts: new Map([
+				[craftedTestId, 1],
+				[delimTestId, 1],
+			]),
+			qaCounts: new Map([[craftedQa, 1]]),
+		};
+
+		for (const indexArg of [undefined, docIndex]) {
+			const nameSelector = buildDeepSelector(nameProbe, document, MAX_SHADOW_DOM_DEPTH, indexArg);
+			const resolvedName = queryDeepSelector(document, nameSelector);
+			expect(resolvedName).not.toBe(inertTarget);
+			if (indexArg) {
+				expect(nameSelector).toBe(`input[name="${escapeCssAttrValue(craftedName)}"]`);
+			} else {
+				expect(resolvedName).toBe(nameProbe);
+			}
+
+			const testIdSelector = buildDeepSelector(
+				testIdProbe,
+				document,
+				MAX_SHADOW_DOM_DEPTH,
+				indexArg,
+			);
+			const resolvedTestId = queryDeepSelector(document, testIdSelector);
+			expect(resolvedTestId).not.toBe(inertTarget);
+			if (indexArg) {
+				expect(testIdSelector).toBe(`[data-testid="${escapeCssAttrValue(craftedTestId)}"]`);
+			} else {
+				expect(resolvedTestId).toBe(testIdProbe);
+			}
+
+			const qaSelector = buildDeepSelector(qaProbe, document, MAX_SHADOW_DOM_DEPTH, indexArg);
+			const resolvedQa = queryDeepSelector(document, qaSelector);
+			expect(resolvedQa).not.toBe(inertTarget);
+			if (indexArg) {
+				expect(qaSelector).toBe(`[data-qa="${escapeCssAttrValue(craftedQa)}"]`);
+			} else {
+				expect(resolvedQa).toBe(qaProbe);
+			}
+
+			const trailingSelector = buildDeepSelector(
+				trailingProbe,
+				document,
+				MAX_SHADOW_DOM_DEPTH,
+				indexArg,
+			);
+			expect(queryDeepSelector(document, trailingSelector)).toBe(trailingProbe);
+
+			const newlineSelector = buildDeepSelector(
+				newlineProbe,
+				document,
+				MAX_SHADOW_DOM_DEPTH,
+				indexArg,
+			);
+			expect(queryDeepSelector(document, newlineSelector)).toBe(newlineProbe);
+
+			const delimNameSelector = buildDeepSelector(
+				shadowDelimNameProbe,
+				document,
+				MAX_SHADOW_DOM_DEPTH,
+				indexArg,
+			);
+			expect(delimNameSelector).not.toContain(">>>");
+			expect(delimNameSelector).toContain(":nth-of-type(");
+			expect(queryDeepSelector(document, delimNameSelector)).toBe(shadowDelimNameProbe);
+
+			const delimTestIdSelector = buildDeepSelector(
+				shadowDelimTestIdProbe,
+				document,
+				MAX_SHADOW_DOM_DEPTH,
+				indexArg,
+			);
+			expect(delimTestIdSelector).not.toContain(">>>");
+			expect(delimTestIdSelector).toContain(":nth-of-type(");
+			expect(queryDeepSelector(document, delimTestIdSelector)).toBe(shadowDelimTestIdProbe);
+		}
 	});
 });

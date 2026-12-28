@@ -841,4 +841,163 @@ describe("AiProvidersView model preservation, custom Combobox, and 100% Local mo
 		});
 		expect(countryTrigger?.getAttribute("aria-expanded")).toBe("false");
 	});
+
+	it("exposes composite accessible naming on unlabeled CountrySelect, conditional aria-controls, and compliant border classes", async () => {
+		function Harness() {
+			const [country, setCountry] = useState("");
+			return <CountrySelect value={country} onChange={setCountry} />;
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+		expect(trigger).not.toBeNull();
+
+		// Trigger must not override visible selected text with aria-label
+		expect(trigger?.getAttribute("aria-label")).toBeNull();
+
+		// Composite aria-labelledby references sr-only "Filter by country" + visible value span
+		const labelledBy = trigger?.getAttribute("aria-labelledby") ?? "";
+		const [labelId, valueId] = labelledBy.split(" ");
+		expect(labelId).toBeTruthy();
+		expect(valueId).toBeTruthy();
+
+		const hiddenLabel = labelId ? document.getElementById(labelId) : null;
+		const valueSpan = valueId ? document.getElementById(valueId) : null;
+		expect(hiddenLabel?.classList.contains("sr-only")).toBe(true);
+		expect(hiddenLabel?.textContent?.trim()).toBe("Filter by country");
+		expect(valueSpan?.textContent?.trim()).toBe("Any Country");
+
+		// Closed trigger omits aria-controls and listbox is unmounted
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(trigger?.getAttribute("aria-controls")).toBeNull();
+		expect(container.querySelector('[role="listbox"]')).toBeNull();
+
+		// Trigger container uses border-border-strong for SC 1.4.11 contrast
+		const triggerWrapper = trigger?.parentElement;
+		expect(triggerWrapper?.classList.contains("border-border-strong")).toBe(true);
+		expect(triggerWrapper?.classList.contains("border-border")).toBe(false);
+
+		// Open trigger binds aria-controls to mounted listboxId
+		await act(async () => {
+			trigger?.click();
+		});
+		const listbox = container.querySelector<HTMLElement>('[role="listbox"]');
+		expect(listbox).not.toBeNull();
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+		expect(trigger?.getAttribute("aria-controls")).toBe(listbox?.id ?? null);
+
+		// Search input also uses border-border-strong
+		const searchInput = container.querySelector<HTMLInputElement>('input[role="combobox"]');
+		expect(searchInput?.classList.contains("border-border-strong")).toBe(true);
+		expect(searchInput?.classList.contains("border-border")).toBe(false);
+
+		// Selecting a country updates the visible value span and removes aria-controls on close
+		await act(async () => {
+			if (searchInput) setInputValue(happyWindow, searchInput, "USA");
+		});
+		const usOption = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+		).find((opt) => opt.textContent?.includes("United States"));
+		expect(usOption).toBeDefined();
+		await act(async () => {
+			usOption?.click();
+		});
+		expect(valueSpan?.textContent?.trim()).toBe("United States");
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(trigger?.getAttribute("aria-controls")).toBeNull();
+	});
+
+	it("keeps custom role=option buttons as direct listbox children, announces match counts via role=status, and uses compliant selected-option classes", async () => {
+		const catalog = buildOpenRouterCatalog();
+		const initial = ExtensionSettingsSchema.parse({
+			aiProvider: "openrouter",
+			apiKeys: { openrouter: "sk-or-test" },
+			models: { openrouter: "google/gemini-2.5-flash" },
+		});
+		setCachedModelCatalog("openrouter", "", catalog);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<AiProvidersView
+					settings={initial}
+					onSettingsChange={() => {}}
+					onTestConnection={async () => ({ ok: true, models: catalog })}
+				/>,
+			);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+		expect(trigger).not.toBeNull();
+		expect(trigger?.getAttribute("aria-controls")).toBeNull();
+
+		await act(async () => {
+			trigger?.click();
+		});
+
+		const listbox = container.querySelector<HTMLElement>('[role="listbox"]');
+		expect(listbox).not.toBeNull();
+		expect(trigger?.getAttribute("aria-controls")).toBe(listbox?.id ?? null);
+
+		// Selected option contrast: active selected uses bg-brand/20 + text-brand-hover, resting selected uses bg-brand-soft + text-brand
+		const initialOptions = Array.from(
+			listbox?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [],
+		);
+		const selectedOption = initialOptions.find(
+			(opt) => opt.getAttribute("aria-selected") === "true",
+		);
+		expect(selectedOption).toBeDefined();
+		expect(selectedOption?.className ?? "").toContain("bg-brand/20");
+		expect(selectedOption?.className ?? "").toContain("text-brand-hover");
+
+		const searchInput = container.querySelector<HTMLInputElement>('input[role="combobox"]');
+		expect(searchInput).not.toBeNull();
+		await act(async () => {
+			if (searchInput) dispatchKey(searchInput, "ArrowDown");
+		});
+		expect(selectedOption?.className ?? "").toContain("bg-brand-soft");
+		expect(selectedOption?.className ?? "").toContain("text-brand");
+		expect(selectedOption?.className ?? "").not.toContain("bg-brand/15");
+
+		// Match count indicator is a polite atomic status live region
+		const matchStatus = Array.from(container.querySelectorAll<HTMLElement>('[role="status"]')).find(
+			(el) => el.textContent?.includes("of 150 models"),
+		);
+		expect(matchStatus).toBeDefined();
+		expect(matchStatus?.getAttribute("aria-live")).toBe("polite");
+		expect(matchStatus?.getAttribute("aria-atomic")).toBe("true");
+		expect(matchStatus?.textContent?.trim()).toBe("150 of 150 models");
+
+		// Enter a query with both catalog matches and custom option: every child of listbox is role="option" or role="none"
+		await act(async () => {
+			if (searchInput) setInputValue(happyWindow, searchInput, "claude-sonnet");
+		});
+		expect(matchStatus?.textContent?.trim()).toBe("3 of 150 models");
+		const childrenWithMatches = Array.from(listbox?.children ?? []);
+		expect(childrenWithMatches.length).toBe(5); // 3 options + 1 role="none" divider + 1 custom option
+		for (const child of childrenWithMatches) {
+			const role = child.getAttribute("role");
+			expect(role === "option" || role === "none").toBe(true);
+		}
+		const customOptionWithMatches = childrenWithMatches[childrenWithMatches.length - 1];
+		expect(customOptionWithMatches?.getAttribute("role")).toBe("option");
+		expect(customOptionWithMatches?.parentElement).toBe(listbox);
+		expect(customOptionWithMatches?.textContent ?? "").toContain(
+			'Use custom model "claude-sonnet"',
+		);
+
+		// Enter a non-matching custom query: no divider needed, custom option is the sole direct child
+		await act(async () => {
+			if (searchInput) setInputValue(happyWindow, searchInput, "custom/unlisted-model-v9");
+		});
+		expect(matchStatus?.textContent?.trim()).toBe("0 of 150 models");
+		const childrenWithoutMatches = Array.from(listbox?.children ?? []);
+		expect(childrenWithoutMatches.length).toBe(1);
+		expect(childrenWithoutMatches[0]?.getAttribute("role")).toBe("option");
+		expect(childrenWithoutMatches[0]?.parentElement).toBe(listbox);
+	});
 });

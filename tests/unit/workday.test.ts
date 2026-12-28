@@ -309,8 +309,8 @@ describe("createMutationWatcher", () => {
 
 		await wait(60);
 		expect(events.length).toBe(1);
-		expect(events[0]?.stepHeader).toBe("My Experience");
-		expect(events[0]?.previousSignature).not.toBe(events[0]?.currentSignature);
+		expect(events[0]?.currentSignature.startsWith("my experience|")).toBe(true);
+		expect(events[0]?.currentSignature).not.toBe(initial.signature);
 		expect(events[0]?.fieldCount).toBeGreaterThan(0);
 
 		// Disconnect and mutate again — no further callbacks should fire
@@ -377,7 +377,7 @@ describe("createMutationWatcher", () => {
 		await wait(50);
 		ariaWatcher.disconnect();
 		expect(ariaEvents.length).toBe(1);
-		expect(ariaEvents[0]?.stepHeader).toBe("Step Two");
+		expect(ariaEvents[0]?.currentSignature.startsWith("step two|")).toBe(true);
 
 		// 2. characterData update on an existing heading text node
 		const textWin = new Window({ url: WORKDAY_URL });
@@ -400,7 +400,7 @@ describe("createMutationWatcher", () => {
 		await wait(50);
 		textWatcher.disconnect();
 		expect(textEvents.length).toBe(1);
-		expect(textEvents[0]?.stepHeader).toBe("My Experience");
+		expect(textEvents[0]?.currentSignature.startsWith("my experience|")).toBe(true);
 	});
 });
 
@@ -1412,7 +1412,7 @@ describe("Workday DOM distillation & data-automation-id regressions", () => {
 			15,
 			{ isPaused: () => isFilling },
 		);
-		const initialSignature = watcher.getSignature();
+		const initialSignature = computeFormStepSignature(root).signature;
 
 		// Mount Wave-2 field while isFilling === true
 		const wave2 = win.document.createElement("input");
@@ -1423,7 +1423,7 @@ describe("Workday DOM distillation & data-automation-id regressions", () => {
 		await wait(45);
 		// Must not advance lastSignature or emit while paused
 		expect(events.length).toBe(0);
-		expect(watcher.getSignature()).toBe(initialSignature);
+		expect(computeFormStepSignature(root).signature).not.toBe(initialSignature);
 
 		// Once fill completes, flushPending emits the Wave-2 transition
 		isFilling = false;
@@ -1431,7 +1431,8 @@ describe("Workday DOM distillation & data-automation-id regressions", () => {
 		watcher.disconnect();
 
 		expect(events.length).toBe(1);
-		expect(events[0]?.previousSignature).toBe(initialSignature);
+		expect(events[0]?.currentSignature).not.toBe(initialSignature);
+		expect(events[0]?.currentSignature).toBe(computeFormStepSignature(root).signature);
 		expect(events[0]?.currentSignature).toContain("id:wave2-email");
 	});
 

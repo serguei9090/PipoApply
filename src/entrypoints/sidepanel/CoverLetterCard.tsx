@@ -16,7 +16,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Card } from "../../components/ui";
+import { Button, type ButtonVariant, Card } from "../../components/ui";
 import { type CoverLetterTone, isActionableAiError } from "../../core/ai";
 import {
 	type ResumeFilePayload,
@@ -53,7 +53,12 @@ export interface CoverLetterCardProps {
 		payload: ResumeFilePayload,
 		targetField?: DetectedField | null,
 		replacedCharCount?: number,
-	) => Promise<{ ok: boolean; error?: string }>;
+	) => Promise<{
+		ok: boolean;
+		status?: "attached" | "already_same";
+		info?: string;
+		error?: string;
+	}>;
 	onFillTextBox: (
 		text: string,
 		targetField?: DetectedField | null,
@@ -101,6 +106,7 @@ export function CoverLetterCard({
 	const [copied, setCopied] = useState(false);
 	const [needsAiConfig, setNeedsAiConfig] = useState(false);
 	const [errorMessage, setErrorMessage] = useState<string | null>(null);
+	const [infoMessage, setInfoMessage] = useState<string | null>(null);
 	const [dismissedPdfWarningKey, setDismissedPdfWarningKey] = useState<string | null>(null);
 	const copyTimerRef = useRef<number | null>(null);
 
@@ -152,6 +158,7 @@ export function CoverLetterCard({
 		setExpanded(true);
 		setGenerating(true);
 		setErrorMessage(null);
+		setInfoMessage(null);
 		setNeedsAiConfig(false);
 		const priorDraft = draft;
 		const priorTone = draftTone;
@@ -187,6 +194,7 @@ export function CoverLetterCard({
 		if (!hasDraft) return;
 		setAttaching(true);
 		setErrorMessage(null);
+		setInfoMessage(null);
 		try {
 			const { payload, replacedCharCount } = buildCoverLetterPdfPayloadWithReport(draft, {
 				candidateName,
@@ -195,6 +203,8 @@ export function CoverLetterCard({
 			const res = await onAttachPdf(payload, coverLetterFileField, replacedCharCount);
 			if (!res.ok) {
 				setErrorMessage(res.error ?? "Could not attach PDF.");
+			} else if (res.info) {
+				setInfoMessage(res.info);
 			}
 		} catch (err) {
 			setErrorMessage(err instanceof Error ? err.message : "Could not attach PDF.");
@@ -207,6 +217,7 @@ export function CoverLetterCard({
 		if (!hasDraft) return;
 		setFillingText(true);
 		setErrorMessage(null);
+		setInfoMessage(null);
 		try {
 			const res = await onFillTextBox(draft, coverLetterTextField);
 			if (!res.ok) {
@@ -240,6 +251,7 @@ export function CoverLetterCard({
 	const handleDownloadPdfClick = () => {
 		if (!hasDraft) return;
 		setErrorMessage(null);
+		setInfoMessage(null);
 		try {
 			const fileName = buildCoverLetterFileName(candidateName, company);
 			const { bytes: pdfBytes, replacedCharCount } = encodeCoverLetterPdfWithReport(draft);
@@ -274,6 +286,95 @@ export function CoverLetterCard({
 		setDraft(previousDraft.text);
 		setDraftTone(previousDraft.tone);
 		setPreviousDraft(null);
+		setInfoMessage(null);
+	};
+
+	const renderAttachPdfButton = (options: {
+		variant?: ButtonVariant;
+		fullWidth?: boolean;
+		className?: string;
+	}) => (
+		<Button
+			variant={options.variant ?? "primary"}
+			size="sm"
+			fullWidth={options.fullWidth}
+			disabled={!hasDraft || !hasActiveTab || attaching}
+			leftIcon={
+				attaching ? (
+					<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+				) : (
+					<Paperclip className="h-3.5 w-3.5" />
+				)
+			}
+			onClick={() => void handleAttachPdfClick()}
+			className={options.className}
+		>
+			{attaching ? "Attaching..." : "Attach as PDF"}
+		</Button>
+	);
+
+	const renderFillTextBoxButton = (options: {
+		variant: ButtonVariant;
+		fullWidth?: boolean;
+		className?: string;
+	}) => (
+		<Button
+			variant={options.variant}
+			size="sm"
+			fullWidth={options.fullWidth}
+			disabled={!hasDraft || !hasActiveTab || fillingText}
+			leftIcon={
+				fillingText ? (
+					<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+				) : (
+					<FilePenLine className="h-3.5 w-3.5" />
+				)
+			}
+			onClick={() => void handleFillTextBoxClick()}
+			className={options.className}
+		>
+			{fillingText ? "Filling..." : "Fill Text Box"}
+		</Button>
+	);
+
+	const renderCopyDownloadButtons = (mode: "primary" | "compact") => {
+		const isPrimary = mode === "primary";
+		const size = isPrimary ? "sm" : "xs";
+		const iconClass = isPrimary ? "h-3.5 w-3.5" : "h-3 w-3";
+		const gridClassName = isPrimary ? "min-w-0 leading-tight" : undefined;
+
+		return (
+			<>
+				<Button
+					variant={isPrimary ? "primary" : "secondary"}
+					size={size}
+					disabled={!hasDraft}
+					leftIcon={
+						copied ? (
+							<Check
+								className={isPrimary ? iconClass : `${iconClass} text-[var(--color-success)]`}
+							/>
+						) : (
+							<Copy className={iconClass} />
+						)
+					}
+					onClick={() => void handleCopyClick()}
+					className={gridClassName}
+				>
+					{copied ? "Copied" : "Copy"}
+				</Button>
+				<Button
+					variant="secondary"
+					size={size}
+					disabled={!hasDraft}
+					leftIcon={<Download className={iconClass} />}
+					onClick={handleDownloadPdfClick}
+					className={gridClassName}
+				>
+					Download PDF
+				</Button>
+			</>
+		);
 	};
 
 	return (
@@ -437,6 +538,30 @@ export function CoverLetterCard({
 						</div>
 					) : null}
 
+					{/* Dismissible neutral informational notice (e.g., cover letter PDF already attached) */}
+					{infoMessage ? (
+						/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" informational notice for assistive technologies */
+						<div
+							role="status"
+							aria-live="polite"
+							data-testid="cover-letter-info-notice"
+							className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] border border-border bg-subtle/60 px-2.5 py-2 text-[11px] text-ink"
+						>
+							<div className="flex min-w-0 flex-1 items-start gap-1.5">
+								<Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+								<p className="min-w-0 flex-1 leading-relaxed">{infoMessage}</p>
+							</div>
+							<button
+								type="button"
+								aria-label="Dismiss notice"
+								onClick={() => setInfoMessage(null)}
+								className="shrink-0 rounded p-0.5 text-ink-muted hover:bg-subtle hover:text-ink cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus-ring)]"
+							>
+								<X className="h-3.5 w-3.5" aria-hidden="true" />
+							</button>
+						</div>
+					) : null}
+
 					{/* Pre-generation CTA or Editable Draft */}
 					{!hasDraft ? (
 						<div className="space-y-2 rounded-[var(--radius-sm)] border border-border bg-subtle/30 p-2.5">
@@ -502,8 +627,11 @@ export function CoverLetterCard({
 									if (previousDraft !== null) {
 										setPreviousDraft(null);
 									}
+									if (infoMessage !== null) {
+										setInfoMessage(null);
+									}
 								}}
-								className="w-full resize-y rounded-[var(--radius-sm)] border border-border-strong bg-surface p-2.5 text-xs leading-relaxed text-ink focus:border-brand focus:outline-none focus:ring-2 focus:ring-[var(--color-focus-ring)]/20"
+								className="w-full resize-y rounded-[var(--radius-sm)] border border-border-strong bg-surface p-2.5 text-xs leading-relaxed text-ink focus:border-brand focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)]"
 							/>
 
 							{/* Dismissible pre-flight warning when draft contains non-WinAnsi characters */}
@@ -540,105 +668,26 @@ export function CoverLetterCard({
 							{/* Context-aware primary delivery actions */}
 							{hasFileField && hasTextField ? (
 								<div className="grid grid-cols-2 gap-2">
-									<Button
-										variant="primary"
-										size="sm"
-										disabled={!hasDraft || !hasActiveTab || attaching}
-										leftIcon={
-											attaching ? (
-												<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-											) : (
-												<Paperclip className="h-3.5 w-3.5" />
-											)
-										}
-										onClick={() => void handleAttachPdfClick()}
-										className="min-w-0 leading-tight"
-									>
-										{attaching ? "Attaching..." : "Attach as PDF"}
-									</Button>
-									<Button
-										variant="secondary"
-										size="sm"
-										disabled={!hasDraft || !hasActiveTab || fillingText}
-										leftIcon={
-											fillingText ? (
-												<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-											) : (
-												<FilePenLine className="h-3.5 w-3.5" />
-											)
-										}
-										onClick={() => void handleFillTextBoxClick()}
-										className="min-w-0 leading-tight"
-									>
-										{fillingText ? "Filling..." : "Fill Text Box"}
-									</Button>
+									{renderAttachPdfButton({
+										variant: "primary",
+										className: "min-w-0 leading-tight",
+									})}
+									{renderFillTextBoxButton({
+										variant: "secondary",
+										className: "min-w-0 leading-tight",
+									})}
 								</div>
 							) : hasFileField ? (
-								<Button
-									variant="primary"
-									size="sm"
-									fullWidth
-									disabled={!hasDraft || !hasActiveTab || attaching}
-									leftIcon={
-										attaching ? (
-											<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-										) : (
-											<Paperclip className="h-3.5 w-3.5" />
-										)
-									}
-									onClick={() => void handleAttachPdfClick()}
-								>
-									{attaching ? "Attaching..." : "Attach as PDF"}
-								</Button>
+								renderAttachPdfButton({ variant: "primary", fullWidth: true })
 							) : hasTextField ? (
-								<Button
-									variant="primary"
-									size="sm"
-									fullWidth
-									disabled={!hasDraft || !hasActiveTab || fillingText}
-									leftIcon={
-										fillingText ? (
-											<LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-										) : (
-											<FilePenLine className="h-3.5 w-3.5" />
-										)
-									}
-									onClick={() => void handleFillTextBoxClick()}
-								>
-									{fillingText ? "Filling..." : "Fill Text Box"}
-								</Button>
+								renderFillTextBoxButton({ variant: "primary", fullWidth: true })
 							) : (
 								<div className="space-y-1.5">
 									<p className="text-[11px] text-ink-muted">
 										No cover letter field detected on this page.
 									</p>
 									<div className="grid grid-cols-2 gap-2">
-										<Button
-											variant="primary"
-											size="sm"
-											disabled={!hasDraft}
-											leftIcon={
-												copied ? (
-													<Check className="h-3.5 w-3.5" />
-												) : (
-													<Copy className="h-3.5 w-3.5" />
-												)
-											}
-											onClick={() => void handleCopyClick()}
-											className="min-w-0 leading-tight"
-										>
-											{copied ? "Copied" : "Copy"}
-										</Button>
-										<Button
-											variant="secondary"
-											size="sm"
-											disabled={!hasDraft}
-											leftIcon={<Download className="h-3.5 w-3.5" />}
-											onClick={handleDownloadPdfClick}
-											className="min-w-0 leading-tight"
-										>
-											Download PDF
-										</Button>
+										{renderCopyDownloadButtons("primary")}
 									</div>
 								</div>
 							)}
@@ -651,30 +700,7 @@ export function CoverLetterCard({
 							>
 								{hasDetectedCoverField ? (
 									<div className="flex flex-wrap items-center gap-1.5">
-										<Button
-											variant="secondary"
-											size="xs"
-											disabled={!hasDraft}
-											leftIcon={
-												copied ? (
-													<Check className="h-3 w-3 text-[var(--color-success)]" />
-												) : (
-													<Copy className="h-3 w-3" />
-												)
-											}
-											onClick={() => void handleCopyClick()}
-										>
-											{copied ? "Copied" : "Copy"}
-										</Button>
-										<Button
-											variant="secondary"
-											size="xs"
-											disabled={!hasDraft}
-											leftIcon={<Download className="h-3 w-3" />}
-											onClick={handleDownloadPdfClick}
-										>
-											Download PDF
-										</Button>
+										{renderCopyDownloadButtons("compact")}
 									</div>
 								) : null}
 								<Button

@@ -39,8 +39,10 @@ import {
 	resolveInputLabelText,
 } from "./domDistiller";
 import {
+	MAX_SHADOW_DOM_DEPTH,
 	YESNO_GROUP_SELECTOR,
 	clearScopedAttachmentChip,
+	collectOpenShadowRoots,
 	findElementByIdInRoot,
 	findLabelForInRoot,
 	getParentOrHost,
@@ -115,6 +117,7 @@ export interface FillFormOptions {
 	dictionary?: readonly DictionaryEntry[];
 	resumeFile?: ResumeFilePayload | null;
 	coverLetterFile?: ResumeFilePayload | null;
+	loadDocumentFile?: (kind: "resume" | "cover_letter") => Promise<ResumeFilePayload | null>;
 	coverLetterText?: string | null;
 	overwriteExisting?: boolean;
 	replaceDocuments?: boolean;
@@ -1259,6 +1262,124 @@ const CONDITIONAL_FIELD_KINDS = new Set<FieldKind>([
 	"file",
 ]);
 
+const RESCAN_OBSERVER_OPTIONS: MutationObserverInit = {
+	childList: true,
+	subtree: true,
+	attributes: true,
+	attributeFilter: ["hidden", "aria-hidden", "style", "class", "disabled"],
+};
+
+interface DomMutationWaiter {
+	waitForMutation: (timeoutMs: number, signal?: AbortSignal) => Promise<boolean>;
+	disconnect: () => void;
+}
+
+function createDomMutationWaiter(doc: Document): DomMutationWaiter | null {
+	const ownerWindow = getWindow(doc);
+	const ObserverCtor =
+		typeof ownerWindow.MutationObserver === "function" ? ownerWindow.MutationObserver : null;
+	const observeRoot = doc.body ?? doc.documentElement;
+	if (!ObserverCtor || !observeRoot) {
+		return null;
+	}
+
+	const observedRoots = new WeakSet<Node>();
+	let disconnected = false;
+	let hasPendingMutation = false;
+	let pendingResolve: ((mutated: boolean) => void) | null = null;
+
+	const observeShadowRoot = (shadow: ShadowRoot) => {
+		if (observedRoots.has(shadow)) return;
+		observedRoots.add(shadow);
+		try {
+			observer.observe(shadow, RESCAN_OBSERVER_OPTIONS);
+		} catch {
+			// Ignore unobservable shadow roots
+		}
+	};
+
+	const observeShadowRoots = (shadows: readonly ShadowRoot[]) => {
+		for (const shadow of shadows) {
+			observeShadowRoot(shadow);
+		}
+	};
+
+	const observer = new ObserverCtor((mutations) => {
+		if (disconnected) return;
+
+		for (const record of mutations) {
+			if (record.type !== "childList") continue;
+			for (let i = 0; i < record.addedNodes.length; i += 1) {
+				const node = record.addedNodes[i];
+				if (node && node.nodeType === 1) {
+					observeShadowRoots(collectOpenShadowRoots(node as Element, MAX_SHADOW_DOM_DEPTH));
+				}
+			}
+		}
+
+		if (pendingResolve) {
+			const resolve = pendingResolve;
+			pendingResolve = null;
+			resolve(true);
+		} else {
+			hasPendingMutation = true;
+		}
+	});
+
+	try {
+		observedRoots.add(observeRoot);
+		observer.observe(observeRoot, RESCAN_OBSERVER_OPTIONS);
+	} catch {
+		observer.disconnect();
+		return null;
+	}
+	observeShadowRoots(collectOpenShadowRoots(observeRoot, MAX_SHADOW_DOM_DEPTH));
+
+	return {
+		waitForMutation(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+			if (disconnected || signal?.aborted) {
+				return Promise.resolve(false);
+			}
+			if (hasPendingMutation) {
+				hasPendingMutation = false;
+				return Promise.resolve(true);
+			}
+			if (timeoutMs <= 0) {
+				return Promise.resolve(false);
+			}
+
+			return new Promise<boolean>((resolve) => {
+				let settled = false;
+				const finish = (mutated: boolean) => {
+					if (settled) return;
+					settled = true;
+					clearTimeout(timer);
+					signal?.removeEventListener("abort", onAbort);
+					if (pendingResolve === onMutation) {
+						pendingResolve = null;
+					}
+					resolve(mutated);
+				};
+				const onMutation = (mutated: boolean) => finish(mutated);
+				const onAbort = () => finish(false);
+				pendingResolve = onMutation;
+				const timer = setTimeout(() => finish(false), timeoutMs);
+				signal?.addEventListener("abort", onAbort, { once: true });
+			});
+		},
+		disconnect() {
+			if (disconnected) return;
+			disconnected = true;
+			observer.disconnect();
+			if (pendingResolve) {
+				const resolve = pendingResolve;
+				pendingResolve = null;
+				resolve(false);
+			}
+		},
+	};
+}
+
 function getElementRetrySignature(el: Element): string {
 	const tag = el.tagName.toLowerCase();
 	if (tag === "select") {
@@ -1745,8 +1866,9 @@ export async function fillForm(
 	const {
 		profile,
 		dictionary = [],
-		resumeFile = null,
-		coverLetterFile = null,
+		resumeFile: initialResumeFile = null,
+		coverLetterFile: initialCoverLetterFile = null,
+		loadDocumentFile,
 		coverLetterText = null,
 		overwriteExisting = false,
 		replaceDocuments = false,
@@ -1766,6 +1888,9 @@ export async function fillForm(
 		...DEFAULT_AUTOFILL_CATEGORIES,
 		...enabledCategories,
 	};
+	let resumeFile = initialResumeFile;
+	let coverLetterFile = initialCoverLetterFile;
+	const lazyDocumentLoaded = new Set<"resume" | "cover_letter">();
 	const resolvedCoverLetterText =
 		resolveNonEmptyString(coverLetterText ?? "") ||
 		resolveNonEmptyString(resolveActiveVariant(profile)?.coverLetterText ?? "");
@@ -1974,7 +2099,7 @@ export async function fillForm(
 			const idx = outcomeIndexByElement.get(member.element);
 			if (idx === undefined) return;
 			const outcome = outcomes[idx];
-			if (!outcome || outcome.status !== "needs_manual") return;
+			if (!outcome || (outcome.status !== "needs_manual" && outcome.status !== "skipped")) return;
 			outcome.status = "skipped";
 			outcome.source = member.source;
 			outcome.attentionReason = undefined;
@@ -2005,13 +2130,17 @@ export async function fillForm(
 				continue;
 			}
 
-			// Unmatched multi-checkbox group: keep only the first needs_manual sibling
-			// flagged so the group is highlighted once instead of every sibling separately.
+			// Unmatched multi-checkbox group: keep only the first needs_manual or required skipped
+			// sibling flagged so the group is highlighted once instead of every sibling separately.
 			let keptRepresentative = false;
 			for (const member of members) {
 				if (member.resolvedIntent !== null || member.explicitBoolean) continue;
 				const idx = outcomeIndexByElement.get(member.element);
-				if (idx === undefined || outcomes[idx]?.status !== "needs_manual") continue;
+				if (idx === undefined) continue;
+				const status = outcomes[idx]?.status;
+				const isUnmatchedCandidate =
+					status === "needs_manual" || (status === "skipped" && member.field.required);
+				if (!isUnmatchedCandidate) continue;
 				if (!keptRepresentative) {
 					keptRepresentative = true;
 					continue;
@@ -2179,12 +2308,29 @@ export async function fillForm(
 					"cover_letter";
 				const targetSection: "resume" | "coverLetter" | null =
 					canonicalKey === "resumeFile" ? "resume" : isCoverLetter ? "coverLetter" : null;
-				const targetPayload =
+				let targetPayload =
 					targetSection === "resume"
 						? resumeFile
 						: targetSection === "coverLetter"
 							? coverLetterFile
 							: null;
+
+				if (!targetPayload && targetSection && loadDocumentFile) {
+					const documentKind = targetSection === "resume" ? "resume" : "cover_letter";
+					if (!lazyDocumentLoaded.has(documentKind)) {
+						lazyDocumentLoaded.add(documentKind);
+						const loaded = await loadDocumentFile(documentKind);
+						if (signal?.aborted) {
+							return finalizeResult(true);
+						}
+						if (documentKind === "resume") {
+							resumeFile = loaded;
+						} else {
+							coverLetterFile = loaded;
+						}
+						targetPayload = loaded;
+					}
+				}
 
 				if (targetPayload && targetSection) {
 					const snapshot = captureFieldSnapshot(doc, field, el);
@@ -2732,30 +2878,46 @@ export async function fillForm(
 		let lastCandidateCount = newlyRevealed.length;
 		let lastChangeAt = newlyRevealed.length > 0 ? Date.now() : 0;
 
-		while (!signal?.aborted) {
-			const now = Date.now();
-			const remaining = rescanDeadline - now;
-			if (newlyRevealed.length > 0) {
-				const quietElapsed = now - lastChangeAt;
-				if (quietElapsed >= quietWindowMs || remaining <= 0) {
-					break;
+		const mutationWaiter = rescanTimeoutMs > 0 ? createDomMutationWaiter(doc) : null;
+		try {
+			while (!signal?.aborted) {
+				const now = Date.now();
+				const remaining = rescanDeadline - now;
+				let waitMs: number;
+				if (newlyRevealed.length > 0) {
+					const quietElapsed = now - lastChangeAt;
+					if (quietElapsed >= quietWindowMs || remaining <= 0) {
+						break;
+					}
+					waitMs = Math.min(remaining, quietWindowMs - quietElapsed);
+				} else {
+					if (remaining <= 0) break;
+					waitMs = remaining;
 				}
-				await sleep(
-					Math.min(DOM_POLL_INTERVAL_MS, remaining, quietWindowMs - quietElapsed),
-					signal,
-				);
-			} else {
-				if (remaining <= 0) break;
-				await sleep(Math.min(DOM_POLL_INTERVAL_MS, remaining), signal);
+
+				if (mutationWaiter) {
+					const mutated = await mutationWaiter.waitForMutation(waitMs, signal);
+					if (signal?.aborted) {
+						return finalizeResult(true);
+					}
+					if (!mutated) {
+						break;
+					}
+				} else {
+					await sleep(Math.min(DOM_POLL_INTERVAL_MS, waitMs), signal);
+					if (signal?.aborted) {
+						return finalizeResult(true);
+					}
+				}
+
+				newlyRevealed = collectRescanCandidates(false);
+				if (newlyRevealed.length !== lastCandidateCount) {
+					lastCandidateCount = newlyRevealed.length;
+					lastChangeAt = newlyRevealed.length > 0 ? Date.now() : 0;
+				}
 			}
-			if (signal?.aborted) {
-				return finalizeResult(true);
-			}
-			newlyRevealed = collectRescanCandidates(false);
-			if (newlyRevealed.length !== lastCandidateCount) {
-				lastCandidateCount = newlyRevealed.length;
-				lastChangeAt = newlyRevealed.length > 0 ? Date.now() : 0;
-			}
+		} finally {
+			mutationWaiter?.disconnect();
 		}
 
 		if (adapter.platform === "workday" && effectiveCategories.experienceEducation) {
@@ -2969,11 +3131,12 @@ export async function fillForm(
 	}
 
 	const annotatedPostScan: FrameScanSummary =
-		skippedByCategoryPostFieldIds.size > 0
+		skippedByCategoryPostFieldIds.size > 0 || reconciledSkippedCheckboxPostFieldIds.size > 0
 			? {
 					...postScan,
 					fields: postScan.fields.map((field) =>
-						skippedByCategoryPostFieldIds.has(field.fieldId)
+						skippedByCategoryPostFieldIds.has(field.fieldId) ||
+						reconciledSkippedCheckboxPostFieldIds.has(field.fieldId)
 							? { ...field, skippedByCategory: true }
 							: field,
 					),

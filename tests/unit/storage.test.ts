@@ -1165,6 +1165,117 @@ describe("schema salvage and quarantine", () => {
 		expect(await store.listQuarantines()).toEqual([]);
 	});
 
+	it("exports quarantined aggregatorConfig with API keys stripped by default and preserves them with includeSecrets", async () => {
+		const backend = createMemoryStorageBackend({
+			aggregatorConfig: {
+				schemaVersion: 1,
+				autoRefreshHours: "invalid-value",
+				apiKeys: {
+					adzunaEnabled: true,
+					adzunaAppId: "INERT-ADZUNA-APP-ID-MARKER",
+					adzunaAppKey: "INERT-ADZUNA-APP-KEY-MARKER",
+					adzunaCountry: "us",
+					jsearchEnabled: true,
+					jsearchApiKey: "INERT-JSEARCH-API-KEY-MARKER",
+				},
+			},
+		});
+		const store = createLocalStore(backend);
+
+		await store.getAggregatorConfig();
+
+		const sanitizedJson = await store.exportQuarantineJson("aggregatorConfig");
+		expect(sanitizedJson).not.toBeNull();
+		expect(sanitizedJson).not.toContain("INERT-ADZUNA-APP-ID-MARKER");
+		expect(sanitizedJson).not.toContain("INERT-ADZUNA-APP-KEY-MARKER");
+		expect(sanitizedJson).not.toContain("INERT-JSEARCH-API-KEY-MARKER");
+
+		const parsedSanitized = JSON.parse(sanitizedJson ?? "{}") as {
+			rawPayload: {
+				autoRefreshHours: string;
+				apiKeys: {
+					adzunaEnabled: boolean;
+					adzunaAppId: string;
+					adzunaAppKey: string;
+					adzunaCountry: string;
+					jsearchEnabled: boolean;
+					jsearchApiKey: string;
+				};
+			};
+		};
+		expect(parsedSanitized.rawPayload.autoRefreshHours).toBe("invalid-value");
+		expect(parsedSanitized.rawPayload.apiKeys).toEqual({
+			adzunaEnabled: true,
+			adzunaAppId: "",
+			adzunaAppKey: "",
+			adzunaCountry: "us",
+			jsearchEnabled: true,
+			jsearchApiKey: "",
+		});
+
+		// Stored quarantine snapshot must not be mutated by export
+		const storedSnapshot = await store.getQuarantine("aggregatorConfig");
+		expect(
+			(storedSnapshot?.rawPayload as { apiKeys?: { adzunaAppKey?: string } })?.apiKeys
+				?.adzunaAppKey,
+		).toBe("INERT-ADZUNA-APP-KEY-MARKER");
+
+		// Explicit opt-in preserves secrets
+		const rawWithSecrets = await store.exportQuarantineJson("aggregatorConfig", {
+			includeSecrets: true,
+		});
+		expect(rawWithSecrets).toContain("INERT-ADZUNA-APP-ID-MARKER");
+		expect(rawWithSecrets).toContain("INERT-ADZUNA-APP-KEY-MARKER");
+		expect(rawWithSecrets).toContain("INERT-JSEARCH-API-KEY-MARKER");
+	});
+
+	it("replaces malformed or missing aggregatorConfig.apiKeys with {} during default quarantine export", async () => {
+		const malformedCases: Array<{ label: string; rawConfig: Record<string, unknown> }> = [
+			{
+				label: "string apiKeys",
+				rawConfig: {
+					schemaVersion: SCHEMA_VERSION,
+					autoRefreshHours: "invalid",
+					apiKeys: "INERT-RAW-SECRET-STRING",
+				},
+			},
+			{
+				label: "array apiKeys",
+				rawConfig: {
+					schemaVersion: SCHEMA_VERSION,
+					autoRefreshHours: "invalid",
+					apiKeys: ["INERT-ARRAY-SECRET-1", "INERT-ARRAY-SECRET-2"],
+				},
+			},
+			{
+				label: "missing apiKeys",
+				rawConfig: {
+					schemaVersion: SCHEMA_VERSION,
+					autoRefreshHours: "invalid",
+				},
+			},
+		];
+
+		for (const testCase of malformedCases) {
+			const backend = createMemoryStorageBackend({
+				aggregatorConfig: testCase.rawConfig,
+			});
+			const store = createLocalStore(backend);
+			await store.getAggregatorConfig();
+
+			const sanitizedJson = await store.exportQuarantineJson("aggregatorConfig");
+			expect(sanitizedJson).not.toBeNull();
+			expect(sanitizedJson).not.toContain("INERT-RAW-SECRET-STRING");
+			expect(sanitizedJson).not.toContain("INERT-ARRAY-SECRET-1");
+			expect(sanitizedJson).not.toContain("INERT-ARRAY-SECRET-2");
+
+			const parsed = JSON.parse(sanitizedJson ?? "{}") as {
+				rawPayload: { apiKeys: Record<string, unknown> };
+			};
+			expect(parsed.rawPayload.apiKeys).toEqual({});
+		}
+	});
+
 	it("falls back to memory backend when chrome.storage.local is partial or removed after store creation", async () => {
 		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
 		try {
