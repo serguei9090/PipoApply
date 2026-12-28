@@ -682,7 +682,7 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		expect(savedProfile.workAuthorization.requiresSponsorship).toBe(false);
 	});
 
-	it("shows single setup card in SidePanel when profile is empty and routes Upload Resume and manual setup CTAs", async () => {
+	it("shows single setup card in SidePanel when profile is empty and routes Start Guided Setup and Open Profile CTAs", async () => {
 		const openedUrls: string[] = [];
 		Object.assign(globalThis, {
 			chrome: {
@@ -729,16 +729,25 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		const dashboardBtn = findButtonByText(container, "Dashboard");
 		expect(dashboardBtn.getAttribute("aria-label")).toBe("Open Dashboard");
 
-		// Clicking Upload Resume opens dashboard.html#vault
+		// Clicking Start Guided Setup opens dashboard.html#onboarding
 		await act(async () => {
-			findButtonByText(container, "Upload Resume").click();
+			findButtonByText(container, "Start Guided Setup").click();
 		});
-		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#vault");
+		await flushMicrotasks();
+		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#onboarding");
 
-		// Clicking Enter profile manually opens dashboard.html#profile
+		// Clicking Open Profile in the setup card opens dashboard.html#profile
+		const setupHeading = Array.from(container.querySelectorAll("h2")).find((h) =>
+			h.textContent?.includes("Set up autofill in one step"),
+		);
+		const setupCard = setupHeading?.closest("div")?.parentElement?.parentElement;
+		expect(setupCard).not.toBeNull();
 		await act(async () => {
-			findButtonByText(container, "Enter profile manually").click();
+			if (setupCard) {
+				findButtonByText(setupCard, "Open Profile").click();
+			}
 		});
+		await flushMicrotasks();
 		expect(openedUrls).toContain("chrome-extension://id/dashboard.html#profile");
 	});
 

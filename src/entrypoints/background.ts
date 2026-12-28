@@ -52,6 +52,7 @@ import {
 	resolveEffectiveGateSeverity,
 	stripUrlHash,
 } from "../core/messaging/scanHelpers";
+import { openOrFocusDashboard } from "../core/navigation";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
 	registerCustomOriginScript,
@@ -2525,14 +2526,15 @@ export function handleBackgroundMessage(
 				}
 				case "OPEN_DASHBOARD": {
 					const openMsg = message as OpenDashboardMessage;
-					const safeSection = openMsg.section?.replace(/[^a-z0-9_-]/gi, "") ?? "";
-					const hash = safeSection ? `#${safeSection}` : "";
-					if (typeof chrome !== "undefined" && chrome.tabs?.create && chrome.runtime?.getURL) {
-						await chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
-						sendResponse({ ok: true });
-					} else {
-						sendResponse({ ok: false, error: "Tabs API unavailable." });
-					}
+					const result = await openOrFocusDashboard({
+						section: openMsg.section,
+						sectionId: openMsg.sectionId,
+					});
+					sendResponse(
+						result.ok
+							? { ok: true, reused: result.reused }
+							: { ok: false, error: result.error ?? "Tabs API unavailable." },
+					);
 					break;
 				}
 				case "GET_RESUME_FILE": {
