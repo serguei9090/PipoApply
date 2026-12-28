@@ -819,13 +819,20 @@ export function DashboardApp() {
 						onDataReloaded={handleDataReloaded}
 						quarantines={quarantines}
 						onQuarantinesChanged={loadQuarantines}
+						onNavigate={handleSelectSection}
 					/>
 				);
 			case "ai":
 				return <AiProvidersView settings={settings} onSettingsChange={setSettings} />;
 			case "discovery":
 				return (
-					<JobDiscoveryView profile={profile} history={history} store={triageStore.discovery} />
+					<JobDiscoveryView
+						profile={profile}
+						history={history}
+						store={triageStore.discovery}
+						onProfileChange={setProfile}
+						onNavigate={handleSelectSection}
+					/>
 				);
 			case "queue":
 				return <TabQueueView />;

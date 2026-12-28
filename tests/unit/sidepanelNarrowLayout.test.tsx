@@ -265,6 +265,112 @@ describe("Side Panel narrow-viewport wrapping rows and fluid button heights", ()
 		}
 	});
 
+	it("PageStatusCard preserves fallback header classes, footer layouts, Open Profile variants, and null-scan fallthrough", async () => {
+		const baseProps = {
+			scan: null,
+			scanning: false,
+			savingJob: false,
+			canSaveJob: true,
+			isJobBookmarked: false,
+			isJobTracked: false,
+			matchedStatusLabel: null,
+			permissionState: "idle" as const,
+			permissionError: null,
+			canAllowSite: true,
+			onSaveJob: () => {},
+			onRescan: () => {},
+			onAllowSite: () => {},
+			onOpenProfile: () => {},
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<div id="fallback-unsupported">
+						<PageStatusCard {...baseProps} eligibility="unsupported_url" tabUrl="" />
+					</div>
+					<div id="fallback-https">
+						<PageStatusCard
+							{...baseProps}
+							eligibility="https_required"
+							tabUrl="http://careers.acme.example/jobs/42"
+						/>
+					</div>
+					<div id="fallback-permission">
+						<PageStatusCard
+							{...baseProps}
+							eligibility="needs_permission"
+							tabUrl="https://careers.acme.example/jobs/42"
+						/>
+					</div>
+					<div id="fallback-no-fields">
+						<PageStatusCard
+							{...baseProps}
+							eligibility="no_fields"
+							tabUrl="https://boards.greenhouse.io/acme/jobs/123"
+						/>
+					</div>
+					<div id="fallback-ready-null-scan">
+						<PageStatusCard {...baseProps} eligibility="ready" tabUrl="" scan={null} />
+					</div>
+				</div>,
+			);
+		});
+
+		const findOpenProfile = (scope: Element | null) =>
+			Array.from(scope?.querySelectorAll("button") ?? []).find((btn) =>
+				btn.textContent?.includes("Open Profile"),
+			);
+
+		const getFallbackContainer = (id: string, eligibility: string) => {
+			const card = container.querySelector(`#${id} [data-page-eligibility='${eligibility}']`);
+			expect(card).not.toBeNull();
+			const inner = card?.firstElementChild?.firstElementChild ?? null;
+			expect(inner?.className).toBe("space-y-2.5");
+			return inner;
+		};
+
+		// unsupported_url: non-wrapping header without headerAction, omitted empty subtitle, single footer, secondary Open Profile
+		const unsupportedCard = getFallbackContainer("fallback-unsupported", "unsupported_url");
+		expect(unsupportedCard?.children[0]?.className).toBe("flex items-center justify-between gap-2");
+		expect(unsupportedCard?.children[1]?.querySelectorAll("p").length).toBe(0);
+		expect(unsupportedCard?.children[3]?.className).toBe("pt-0.5");
+		expect(findOpenProfile(unsupportedCard)?.className).toContain("bg-surface");
+
+		// https_required: non-wrapping header without headerAction, subtitle present, single footer, secondary Open Profile
+		const httpsCard = getFallbackContainer("fallback-https", "https_required");
+		expect(httpsCard?.children[0]?.className).toBe("flex items-center justify-between gap-2");
+		expect(httpsCard?.children[1]?.querySelector("p")?.textContent).toBe(
+			"careers.acme.example/jobs/42",
+		);
+		expect(httpsCard?.children[3]?.className).toBe("pt-0.5");
+		expect(findOpenProfile(httpsCard)?.className).toContain("bg-surface");
+
+		// needs_permission: wrapping header with ml-auto Save Job, stacked footer, ghost Open Profile
+		const permissionCard = getFallbackContainer("fallback-permission", "needs_permission");
+		expect(permissionCard?.children[0]?.className).toBe(
+			"flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
+		);
+		expect(permissionCard?.children[0]?.children[1]?.className).toContain("ml-auto");
+		expect(permissionCard?.children[3]?.className).toBe("space-y-1.5 pt-0.5");
+		expect(findOpenProfile(permissionCard)?.className).toContain("bg-transparent");
+
+		// no_fields: wrapping header with ml-auto Save Job, 2-column grid footer, ghost Open Profile
+		const noFieldsCard = getFallbackContainer("fallback-no-fields", "no_fields");
+		expect(noFieldsCard?.children[0]?.className).toBe(
+			"flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
+		);
+		expect(noFieldsCard?.children[0]?.children[1]?.className).toContain("ml-auto");
+		expect(noFieldsCard?.children[3]?.className).toBe("grid grid-cols-2 gap-1.5 pt-0.5");
+		expect(findOpenProfile(noFieldsCard)?.className).toContain("bg-transparent");
+
+		// ready with null scan falls through to no_fields and omits empty subtitle
+		const nullScanCard = getFallbackContainer("fallback-ready-null-scan", "no_fields");
+		expect(nullScanCard?.querySelector("h2")?.textContent?.trim()).toBe("No Fields Found");
+		expect(nullScanCard?.children[1]?.querySelectorAll("p").length).toBe(0);
+	});
+
 	it("CoverLetterCard wraps collapsed header, adapts 2-column primary grids, and wraps secondary actions", async () => {
 		const fileField = DetectedFieldSchema.parse({
 			fieldId: "cl-file",

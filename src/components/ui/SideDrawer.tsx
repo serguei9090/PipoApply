@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
-import { getFocusableElements } from "./Modal";
+import { trapFocusOnTab } from "./Modal";
 
 const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
 
@@ -89,28 +89,7 @@ export function SideDrawer({
 			}
 			if (event.key === "Tab" && !isDesktopRef.current) {
 				if (hasOtherModal()) return;
-				const focusable = getFocusableElements(drawer);
-				if (focusable.length === 0) {
-					event.preventDefault();
-					drawer.focus({ preventScroll: true });
-					return;
-				}
-				const first = focusable[0];
-				const last = focusable[focusable.length - 1];
-				const currentActive = document.activeElement;
-				if (event.shiftKey) {
-					if (
-						currentActive === first ||
-						currentActive === drawer ||
-						!drawer.contains(currentActive)
-					) {
-						event.preventDefault();
-						last?.focus();
-					}
-				} else if (currentActive === last || !drawer.contains(currentActive)) {
-					event.preventDefault();
-					first?.focus();
-				}
+				trapFocusOnTab(event, drawer, { preventScroll: true });
 			}
 		};
 

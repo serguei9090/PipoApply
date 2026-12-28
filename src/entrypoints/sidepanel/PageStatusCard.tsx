@@ -11,7 +11,8 @@ import {
 	TriangleAlert,
 	User,
 } from "lucide-react";
-import { Badge, Button, Card } from "../../components/ui";
+import type { ReactNode } from "react";
+import { Badge, type BadgeVariant, Button, Card } from "../../components/ui";
 import type { FrameScanSummary } from "../../core/schema";
 import { getAtsPlatformLabel } from "../../core/ui";
 import {
@@ -19,6 +20,88 @@ import {
 	type PermissionRequestState,
 	formatDisplayUrl,
 } from "./pageEligibility";
+
+type FallbackEligibility = Exclude<PageEligibilityState, "scanning" | "ready">;
+type FallbackActionLayout = "single" | "stack" | "grid";
+
+const FALLBACK_ACTION_LAYOUT_CLASSES: Record<FallbackActionLayout, string> = {
+	single: "pt-0.5",
+	stack: "space-y-1.5 pt-0.5",
+	grid: "grid grid-cols-2 gap-1.5 pt-0.5",
+};
+
+interface EligibilityFallbackCardProps {
+	eligibility: FallbackEligibility;
+	badgeVariant: BadgeVariant;
+	badgeIcon: ReactNode;
+	badgeLabel: string;
+	title: string;
+	subtitle?: string;
+	body: ReactNode;
+	headerAction?: ReactNode;
+	primaryAction?: ReactNode;
+	actionLayout: FallbackActionLayout;
+	onOpenProfile: () => void;
+}
+
+function EligibilityFallbackCard({
+	eligibility,
+	badgeVariant,
+	badgeIcon,
+	badgeLabel,
+	title,
+	subtitle,
+	body,
+	headerAction,
+	primaryAction,
+	actionLayout,
+	onOpenProfile,
+}: EligibilityFallbackCardProps) {
+	return (
+		<Card padding="sm" data-page-eligibility={eligibility}>
+			<div className="space-y-2.5">
+				<div
+					className={
+						headerAction
+							? "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5"
+							: "flex items-center justify-between gap-2"
+					}
+				>
+					<Badge variant={badgeVariant} icon={badgeIcon}>
+						{badgeLabel}
+					</Badge>
+					{headerAction ? (
+						<div className="ml-auto flex shrink-0 items-center gap-1">{headerAction}</div>
+					) : null}
+				</div>
+
+				<div className="min-w-0 space-y-0.5">
+					<h2 className="text-sm font-semibold leading-snug text-ink">{title}</h2>
+					{subtitle ? <p className="text-xs text-ink-secondary truncate">{subtitle}</p> : null}
+				</div>
+
+				{typeof body === "string" ? (
+					<p className="text-xs leading-relaxed text-ink-secondary">{body}</p>
+				) : (
+					body
+				)}
+
+				<div className={FALLBACK_ACTION_LAYOUT_CLASSES[actionLayout]}>
+					{primaryAction}
+					<Button
+						variant={primaryAction ? "ghost" : "secondary"}
+						size="sm"
+						fullWidth
+						leftIcon={<User className="h-3.5 w-3.5" />}
+						onClick={onOpenProfile}
+					>
+						Open Profile
+					</Button>
+				</div>
+			</div>
+		</Card>
+	);
+}
 
 export interface PageStatusCardProps {
 	eligibility: PageEligibilityState;
@@ -176,196 +259,114 @@ export function PageStatusCard({
 
 	if (eligibility === "unsupported_url") {
 		return (
-			<Card padding="sm" data-page-eligibility="unsupported_url">
-				<div className="space-y-2.5">
-					<div className="flex items-center justify-between gap-2">
-						<Badge variant="neutral" icon={<CircleAlert className="h-3 w-3" />}>
-							Unavailable
-						</Badge>
-					</div>
-
-					<div className="min-w-0 space-y-0.5">
-						<h2 className="text-sm font-semibold leading-snug text-ink">Unsupported Page</h2>
-						{displayUrl ? (
-							<p className="text-xs text-ink-secondary truncate">{displayUrl}</p>
-						) : null}
-					</div>
-
-					<p className="text-xs leading-relaxed text-ink-secondary">
-						PipoApply cannot autofill browser or extension pages. Copy your details from Profile
-						instead.
-					</p>
-
-					<div className="pt-0.5">
-						<Button
-							variant="secondary"
-							size="sm"
-							fullWidth
-							leftIcon={<User className="h-3.5 w-3.5" />}
-							onClick={onOpenProfile}
-						>
-							Open Profile
-						</Button>
-					</div>
-				</div>
-			</Card>
+			<EligibilityFallbackCard
+				eligibility="unsupported_url"
+				badgeVariant="neutral"
+				badgeIcon={<CircleAlert className="h-3 w-3" />}
+				badgeLabel="Unavailable"
+				title="Unsupported Page"
+				subtitle={displayUrl}
+				body="PipoApply cannot autofill browser or extension pages. Copy your details from Profile instead."
+				actionLayout="single"
+				onOpenProfile={onOpenProfile}
+			/>
 		);
 	}
 
 	if (eligibility === "https_required") {
 		return (
-			<Card padding="sm" data-page-eligibility="https_required">
-				<div className="space-y-2.5">
-					<div className="flex items-center justify-between gap-2">
-						<Badge variant="warning" icon={<ShieldAlert className="h-3 w-3" />}>
-							Insecure HTTP
-						</Badge>
-					</div>
-
-					<div className="min-w-0 space-y-0.5">
-						<h2 className="text-sm font-semibold leading-snug text-ink">HTTPS Required</h2>
-						{displayUrl ? (
-							<p className="text-xs text-ink-secondary truncate">{displayUrl}</p>
-						) : null}
-					</div>
-
-					<p className="text-xs leading-relaxed text-ink-secondary">
-						Autofill requires a secure HTTPS connection. Switch to the HTTPS version of this page or
-						copy your details from Profile.
-					</p>
-
-					<div className="pt-0.5">
-						<Button
-							variant="secondary"
-							size="sm"
-							fullWidth
-							leftIcon={<User className="h-3.5 w-3.5" />}
-							onClick={onOpenProfile}
-						>
-							Open Profile
-						</Button>
-					</div>
-				</div>
-			</Card>
+			<EligibilityFallbackCard
+				eligibility="https_required"
+				badgeVariant="warning"
+				badgeIcon={<ShieldAlert className="h-3 w-3" />}
+				badgeLabel="Insecure HTTP"
+				title="HTTPS Required"
+				subtitle={displayUrl}
+				body="Autofill requires a secure HTTPS connection. Switch to the HTTPS version of this page or copy your details from Profile."
+				actionLayout="single"
+				onOpenProfile={onOpenProfile}
+			/>
 		);
 	}
 
 	if (eligibility === "needs_permission") {
-		return (
-			<Card padding="sm" data-page-eligibility="needs_permission">
-				<div className="space-y-2.5">
-					<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-						<Badge variant="warning" icon={<TriangleAlert className="h-3 w-3" />}>
-							Permission Needed
-						</Badge>
-						<div className="ml-auto flex shrink-0 items-center gap-1">{saveJobButton}</div>
-					</div>
-
-					<div className="min-w-0 space-y-0.5">
-						<h2 className="text-sm font-semibold leading-snug text-ink">Site Access Required</h2>
-						{displayUrl ? (
-							<p className="text-xs text-ink-secondary truncate">{displayUrl}</p>
-						) : null}
-					</div>
-
-					{permissionState === "denied" ? (
-						<output className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] border-l-4 border-l-[var(--color-warning)] bg-[var(--color-warning-soft)] p-2.5 text-xs text-[var(--color-warning)]">
-							<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-							<span>
-								Permission was not granted. Click below to retry or copy fields from Profile.
-							</span>
-						</output>
-					) : permissionState === "error" ? (
-						<div
-							role="alert"
-							className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] border-l-4 border-l-[var(--color-danger)] bg-[var(--color-danger-soft)] p-2.5 text-xs text-[var(--color-danger)]"
-						>
-							<CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-							<span>
-								{permissionError ||
-									"Could not request site access. Try again or copy fields from Profile."}
-							</span>
-						</div>
-					) : (
-						<p className="text-xs leading-relaxed text-ink-secondary">
-							{isRequestingPermission
-								? "Waiting for Chrome site access confirmation..."
-								: "Grant access to this site so PipoApply can scan and autofill fields on this page."}
-						</p>
-					)}
-
-					<div className="space-y-1.5 pt-0.5">
-						<Button
-							variant="secondary"
-							size="sm"
-							fullWidth
-							disabled={isRequestingPermission || !canAllowSite}
-							leftIcon={<Globe className="h-3.5 w-3.5" />}
-							onClick={onAllowSite}
-							className="border-brand! text-brand! hover:bg-brand-soft!"
-						>
-							{isRequestingPermission ? "Requesting Access..." : "Allow This Site & Scan"}
-						</Button>
-						<Button
-							variant="ghost"
-							size="sm"
-							fullWidth
-							leftIcon={<User className="h-3.5 w-3.5" />}
-							onClick={onOpenProfile}
-						>
-							Open Profile
-						</Button>
-					</div>
+		const permissionBody =
+			permissionState === "denied" ? (
+				<output className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] border-l-4 border-l-[var(--color-warning)] bg-[var(--color-warning-soft)] p-2.5 text-xs text-[var(--color-warning)]">
+					<Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+					<span>Permission was not granted. Click below to retry or copy fields from Profile.</span>
+				</output>
+			) : permissionState === "error" ? (
+				<div
+					role="alert"
+					className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] border-l-4 border-l-[var(--color-danger)] bg-[var(--color-danger-soft)] p-2.5 text-xs text-[var(--color-danger)]"
+				>
+					<CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+					<span>
+						{permissionError ||
+							"Could not request site access. Try again or copy fields from Profile."}
+					</span>
 				</div>
-			</Card>
+			) : isRequestingPermission ? (
+				"Waiting for Chrome site access confirmation..."
+			) : (
+				"Grant access to this site so PipoApply can scan and autofill fields on this page."
+			);
+
+		return (
+			<EligibilityFallbackCard
+				eligibility="needs_permission"
+				badgeVariant="warning"
+				badgeIcon={<TriangleAlert className="h-3 w-3" />}
+				badgeLabel="Permission Needed"
+				title="Site Access Required"
+				subtitle={displayUrl}
+				body={permissionBody}
+				headerAction={saveJobButton}
+				primaryAction={
+					<Button
+						variant="secondary"
+						size="sm"
+						fullWidth
+						disabled={isRequestingPermission || !canAllowSite}
+						leftIcon={<Globe className="h-3.5 w-3.5" />}
+						onClick={onAllowSite}
+						className="border-brand! text-brand! hover:bg-brand-soft!"
+					>
+						{isRequestingPermission ? "Requesting Access..." : "Allow This Site & Scan"}
+					</Button>
+				}
+				actionLayout="stack"
+				onOpenProfile={onOpenProfile}
+			/>
 		);
 	}
 
 	// eligibility === "no_fields"
 	return (
-		<Card padding="sm" data-page-eligibility="no_fields">
-			<div className="space-y-2.5">
-				<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
-					<Badge variant="neutral" icon={<FileSearch className="h-3 w-3" />}>
-						0 Fields
-					</Badge>
-					<div className="ml-auto flex shrink-0 items-center gap-1">{saveJobButton}</div>
-				</div>
-
-				<div className="min-w-0 space-y-0.5">
-					<h2 className="text-sm font-semibold leading-snug text-ink">No Fields Found</h2>
-					{scan?.company || displayUrl ? (
-						<p className="text-xs text-ink-secondary truncate">{scan?.company || displayUrl}</p>
-					) : null}
-				</div>
-
-				<p className="text-xs leading-relaxed text-ink-secondary">
-					No fillable application fields were detected on this page yet. Rescan after the form loads
-					or copy your details from Profile.
-				</p>
-
-				<div className="grid grid-cols-2 gap-1.5 pt-0.5">
-					<Button
-						variant="secondary"
-						size="sm"
-						fullWidth
-						disabled={scanning}
-						leftIcon={<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />}
-						onClick={onRescan}
-					>
-						Rescan
-					</Button>
-					<Button
-						variant="ghost"
-						size="sm"
-						fullWidth
-						leftIcon={<User className="h-3.5 w-3.5" />}
-						onClick={onOpenProfile}
-					>
-						Open Profile
-					</Button>
-				</div>
-			</div>
-		</Card>
+		<EligibilityFallbackCard
+			eligibility="no_fields"
+			badgeVariant="neutral"
+			badgeIcon={<FileSearch className="h-3 w-3" />}
+			badgeLabel="0 Fields"
+			title="No Fields Found"
+			subtitle={scan?.company || displayUrl}
+			body="No fillable application fields were detected on this page yet. Rescan after the form loads or copy your details from Profile."
+			headerAction={saveJobButton}
+			primaryAction={
+				<Button
+					variant="secondary"
+					size="sm"
+					fullWidth
+					disabled={scanning}
+					leftIcon={<RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />}
+					onClick={onRescan}
+				>
+					Rescan
+				</Button>
+			}
+			actionLayout="grid"
+			onOpenProfile={onOpenProfile}
+		/>
 	);
 }

@@ -622,6 +622,7 @@ function hasRequiredLabelIndicator(
 	doc: Document,
 	index?: DomScanIndex,
 	kind?: FieldKind,
+	groupElements?: readonly Element[],
 ): boolean {
 	const candidates = new Set<Element>();
 	const descriptor = createCompositeComboboxDescriptor(el);
@@ -650,8 +651,23 @@ function hasRequiredLabelIndicator(
 
 	const isIsolatedCheckbox = kind === "checkbox" && !el.closest(YESNO_GROUP_SELECTOR);
 	if (!isIsolatedCheckbox) {
-		const fieldsetLegend = el.closest("fieldset")?.querySelector("legend");
-		if (fieldsetLegend) candidates.add(fieldsetLegend);
+		const fieldset = el.closest("fieldset");
+		const directLegend = fieldset
+			? Array.from(fieldset.children).find((child) => child.tagName.toLowerCase() === "legend")
+			: undefined;
+		const fieldsetLegend = directLegend ?? fieldset?.querySelector("legend") ?? null;
+		if (fieldsetLegend) {
+			const allowedElements = groupElements && groupElements.length > 0 ? groupElements : [el];
+			if (
+				kind === "radio" &&
+				fieldset &&
+				!hasUnrelatedFormControls(fieldset, allowedElements) &&
+				(fieldsetLegend.textContent?.includes("*") ?? false)
+			) {
+				return true;
+			}
+			candidates.add(fieldsetLegend);
+		}
 
 		const wrapper = el.closest(
 			".field, .application-field, .application-question, .ashby-application-form-field-entry, .ant-form-item, fieldset, [class*='field']",
@@ -1671,7 +1687,14 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				const required =
 					el.getAttribute("aria-required") === "true" ||
 					ariaRadios.some((r) => r.getAttribute("aria-required") === "true") ||
-					groupLabel.includes("*");
+					groupLabel.includes("*") ||
+					hasRequiredLabelIndicator(
+						el,
+						doc,
+						index,
+						"radio",
+						ariaRadios.length > 0 ? ariaRadios : [el],
+					);
 
 				pushField({
 					el,
@@ -1713,7 +1736,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			const required =
 				radios.some((r) => r.required || r.getAttribute("aria-required") === "true") ||
 				groupLabel.includes("*") ||
-				hasRequiredLabelIndicator(el, doc, index);
+				hasRequiredLabelIndicator(el, doc, index, "radio", radios);
 
 			pushField({
 				el,
