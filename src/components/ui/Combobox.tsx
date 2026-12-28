@@ -286,6 +286,7 @@ export function Combobox({
 		}
 	};
 
+	const hasAccessibleLabel = Boolean(label || ariaLabel);
 	const selectedLabel = options.find((opt) => opt.value === value)?.label ?? (value || placeholder);
 	const activeOptionId =
 		open && activeIndex >= 0 && activeIndex < totalSelectable
@@ -316,16 +317,20 @@ export function Combobox({
 					) : null}
 				</div>
 			) : null}
-			<div className="flex w-full min-w-[165px] items-center rounded-[var(--radius-md)] border border-border bg-surface text-xs text-ink hover:border-brand/60">
+			{!label && ariaLabel ? (
+				<span id={labelId} className="sr-only">
+					{ariaLabel}
+				</span>
+			) : null}
+			<div className="flex w-full min-w-[165px] items-center rounded-[var(--radius-md)] border border-border-strong bg-surface text-xs text-ink hover:border-brand/60">
 				<button
 					ref={triggerRef}
 					id={triggerId}
 					type="button"
 					aria-haspopup="listbox"
 					aria-expanded={open}
-					aria-controls={listboxId}
-					aria-labelledby={label ? `${labelId} ${valueId}` : undefined}
-					aria-label={label ? undefined : (ariaLabel ?? placeholder)}
+					aria-controls={open ? listboxId : undefined}
+					aria-labelledby={hasAccessibleLabel ? `${labelId} ${valueId}` : undefined}
 					onClick={() => (open ? closePopover() : openPopover())}
 					onKeyDown={handleTriggerKeyDown}
 					className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
@@ -380,11 +385,17 @@ export function Combobox({
 								onChange={(e) => handleQueryChange(e.target.value)}
 								onKeyDown={handleInputKeyDown}
 								placeholder={searchPlaceholder}
-								className={`w-full rounded-[var(--radius-sm)] border border-border bg-canvas py-1.5 pl-7 pr-2 text-xs text-ink focus:border-brand focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] ${monospace ? "font-mono" : ""}`}
+								className={`w-full rounded-[var(--radius-sm)] border border-border-strong bg-canvas py-1.5 pl-7 pr-2 text-xs text-ink focus:border-brand focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] ${monospace ? "font-mono" : ""}`}
 							/>
 						</div>
 						{resolvedMatchCount ? (
-							<span className="shrink-0 pr-1 text-[11px] font-medium text-ink-muted">
+							// biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for combobox match counts
+							<span
+								role="status"
+								aria-live="polite"
+								aria-atomic="true"
+								className="shrink-0 pr-1 text-[11px] font-medium text-ink-muted"
+							>
 								{resolvedMatchCount}
 							</span>
 						) : null}
@@ -394,8 +405,8 @@ export function Combobox({
 						// biome-ignore lint/a11y/useSemanticElements: WAI-ARIA 1.2 combobox popup requires role="listbox"
 						role="listbox"
 						tabIndex={-1}
-						aria-labelledby={label ? labelId : undefined}
-						aria-label={label ? undefined : (ariaLabel ?? "Options")}
+						aria-labelledby={hasAccessibleLabel ? labelId : undefined}
+						aria-label={hasAccessibleLabel ? undefined : "Options"}
 						className="max-h-56 overflow-y-auto space-y-0.5"
 					>
 						{filtered.map((opt, index) => {
@@ -424,8 +435,8 @@ export function Combobox({
 									} ${
 										isSelected
 											? isActive
-												? "bg-brand/20 font-semibold text-brand"
-												: "bg-brand/15 font-semibold text-brand"
+												? "bg-brand/20 font-semibold text-brand-hover"
+												: "bg-brand-soft font-semibold text-brand"
 											: isActive
 												? "bg-subtle text-ink"
 												: "text-ink hover:bg-subtle"
@@ -436,7 +447,11 @@ export function Combobox({
 							);
 						})}
 						{showCustomOption ? (
-							<div className={filtered.length > 0 ? "mt-1 border-t border-border pt-1" : undefined}>
+							<>
+								{filtered.length > 0 ? (
+									// biome-ignore lint/a11y/useValidAriaRole: WAI-ARIA 1.2 role="none" decorative divider inside role="listbox"
+									<div role="none" aria-hidden="true" className="my-1 border-t border-border" />
+								) : null}
 								<button
 									ref={(el) => {
 										if (el) {
@@ -462,7 +477,7 @@ export function Combobox({
 									<Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 									<span className="truncate">{customValueLabel(trimmedQuery)}</span>
 								</button>
-							</div>
+							</>
 						) : null}
 					</div>
 					{filtered.length === 0 && !showCustomOption ? (
