@@ -19,6 +19,8 @@ import {
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
 	type QueueChromeAlarmsApi,
+	type QueueRetryItemOptions,
+	type QueueRetryItemResult,
 	type QueueUrlInput,
 	type TabQueueEngine,
 } from "./tabQueueEngine";
@@ -53,7 +55,7 @@ export interface BackgroundQueueOrchestrator {
 	resumeQueue(): Promise<QueueState>;
 	clearQueue(): Promise<QueueState>;
 	removeItem(itemId: string): Promise<QueueState>;
-	retryItem(itemId: string): Promise<QueueState>;
+	retryItem(itemId: string, options?: QueueRetryItemOptions): Promise<QueueRetryItemResult>;
 	skipItem(itemId: string): Promise<QueueState>;
 	openItemTab(itemId: string): Promise<QueueState>;
 	markItemSubmitted(
@@ -949,12 +951,19 @@ export function createBackgroundQueueOrchestrator(
 		return nextState;
 	}
 
-	async function retryItem(itemId: string): Promise<QueueState> {
+	async function retryItem(
+		itemId: string,
+		options?: QueueRetryItemOptions,
+	): Promise<QueueRetryItemResult> {
 		cancelReadinessWaitByItemId(itemId);
 		invalidateTabCaches();
-		const nextState = await engine.retryItem(itemId);
-		await syncTimeoutAlarmForState(nextState);
-		return nextState;
+		const result = await engine.retryItem(itemId, options);
+		await syncTimeoutAlarmForState(result.state);
+		if (result.outcome === "started") {
+			const scannedState = await maybeScanAlreadyLoadedTab(result.state);
+			return { state: scannedState, outcome: result.outcome };
+		}
+		return result;
 	}
 
 	async function skipItem(itemId: string): Promise<QueueState> {

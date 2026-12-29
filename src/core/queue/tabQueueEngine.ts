@@ -77,6 +77,21 @@ export interface QueueTabMetadata {
 	atsPlatform?: AtsPlatform;
 }
 
+export type QueueRetryOutcome =
+	| "started"
+	| "queued_running"
+	| "requeued_paused"
+	| "requeued_blocked";
+
+export interface QueueRetryItemOptions {
+	canStart?: boolean;
+}
+
+export interface QueueRetryItemResult {
+	state: QueueState;
+	outcome: QueueRetryOutcome;
+}
+
 export interface TabQueueEngineDeps {
 	store?: LocalStore;
 	chromeApi?: QueueChromeApi;
@@ -94,7 +109,7 @@ export interface TabQueueEngine {
 	resumeQueue(): Promise<QueueState>;
 	clearQueue(): Promise<QueueState>;
 	removeItem(itemId: string): Promise<QueueState>;
-	retryItem(itemId: string): Promise<QueueState>;
+	retryItem(itemId: string, options?: QueueRetryItemOptions): Promise<QueueRetryItemResult>;
 	skipItem(itemId: string): Promise<QueueState>;
 	openItemTab(itemId: string): Promise<QueueState>;
 	markItemSubmitted(
@@ -633,24 +648,107 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		});
 	}
 
-	async function retryItem(itemId: string): Promise<QueueState> {
-		return transitionQueueItem({
-			resolveIndex: (items) => items.findIndex((item) => item.id === itemId),
-			updateItem: (item, timestamp) => ({
-				...clearNeedsUserCheckKind(item),
-				tabId: null,
-				status: "pending",
-				reason: "",
-				updatedAt: timestamp,
-			}),
-			nextQueueStatus: (state) => (state.status === "completed" ? "idle" : state.status),
-			shouldScheduleNext: ({ updatedState }) => {
+	async function retryItem(
+		itemId: string,
+		options?: QueueRetryItemOptions,
+	): Promise<QueueRetryItemResult> {
+		const canStart = options?.canStart === true;
+		const pausedBlocked = options?.canStart === false;
+		type RetryPhase1Result =
+			| { done: true; state: QueueState; outcome: QueueRetryOutcome }
+			| { done: false; tabId: number | null; existingGroupId: number | null };
+
+		const phase1 = await enqueueMutation(async (): Promise<RetryPhase1Result> => {
+			const state = await store.getQueueState();
+			const idx = state.items.findIndex((item) => item.id === itemId);
+			if (idx === -1) {
+				const fallbackOutcome: QueueRetryOutcome =
+					state.status === "running"
+						? "queued_running"
+						: state.status === "paused"
+							? pausedBlocked
+								? "requeued_blocked"
+								: "requeued_paused"
+							: "requeued_blocked";
+				return { done: true, state, outcome: fallbackOutcome };
+			}
+
+			const timestamp = new Date(now()).toISOString();
+			const updatedItems = state.items.map((item, i) =>
+				i === idx
+					? {
+							...clearNeedsUserCheckKind(item),
+							tabId: null,
+							status: "pending" as const,
+							reason: "",
+							updatedAt: timestamp,
+						}
+					: item,
+			);
+
+			if (state.status === "running") {
+				const updatedState: QueueState = {
+					...state,
+					items: updatedItems,
+				};
 				const hasOtherInFlight = updatedState.items.some((item) => isInFlightStatus(item.status));
-				return (
-					updatedState.status === "running" && !hasOtherInFlight && updatedState.nextRunAt === null
-				);
-			},
+				if (!hasOtherInFlight && updatedState.nextRunAt === null) {
+					const scheduledState = await scheduleNextPending(updatedState);
+					return { done: true, state: scheduledState, outcome: "queued_running" };
+				}
+				await store.setQueueState(updatedState);
+				await syncBadge(updatedState);
+				return { done: true, state: updatedState, outcome: "queued_running" };
+			}
+
+			if (state.status === "paused") {
+				const updatedState: QueueState = {
+					...state,
+					items: updatedItems,
+				};
+				await store.setQueueState(updatedState);
+				await syncBadge(updatedState);
+				return {
+					done: true,
+					state: updatedState,
+					outcome: pausedBlocked ? "requeued_blocked" : "requeued_paused",
+				};
+			}
+
+			// Queue was "completed" or "idle"
+			if (!canStart) {
+				const idleState: QueueState = {
+					...state,
+					items: updatedItems,
+					status: "idle",
+				};
+				await store.setQueueState(idleState);
+				await syncBadge(idleState);
+				return { done: true, state: idleState, outcome: "requeued_blocked" };
+			}
+
+			const runningState: QueueState = {
+				...state,
+				items: updatedItems,
+				status: "running",
+			};
+			await store.setQueueState(runningState);
+			const opened = await openNextPendingItemPhase1(runningState);
+			if (opened.done) {
+				return { done: true, state: opened.state, outcome: "started" };
+			}
+			return {
+				done: false,
+				tabId: opened.tabId,
+				existingGroupId: opened.existingGroupId,
+			};
 		});
+
+		if (phase1.done) {
+			return { state: phase1.state, outcome: phase1.outcome };
+		}
+		const groupedState = await finalizeOpenedTabGrouping(phase1.tabId, phase1.existingGroupId);
+		return { state: groupedState, outcome: "started" };
 	}
 
 	async function skipItem(itemId: string): Promise<QueueState> {

@@ -16,6 +16,7 @@ import {
 	Square,
 	Sun,
 	SunMoon,
+	TriangleAlert,
 	Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -65,6 +66,7 @@ import {
 } from "../../core/messaging/scanHelpers";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
+import { evaluateQueueStartPreflight } from "../../core/queue";
 import {
 	type AutofillCategories,
 	type AutofillCategoryKey,
@@ -1831,6 +1833,10 @@ export function SidePanelApp() {
 	};
 
 	const isQueueActiveOrPaused = isQueueSessionActive(queueState);
+	const queuePreflight = useMemo(
+		() => evaluateQueueStartPreflight({ profile, settings }),
+		[profile, settings],
+	);
 	const matchedQueueTab = useMemo(
 		() =>
 			isQueueActiveOrPaused
@@ -1894,6 +1900,7 @@ export function SidePanelApp() {
 			} else if (action === "pause") {
 				await sendQueueAction({ type: "QUEUE_PAUSE" }, "Could not pause the queue.");
 			} else {
+				if (!queuePreflight.canStart) return;
 				await sendQueueAction({ type: "QUEUE_RESUME" }, "Could not resume the queue.");
 			}
 		} catch (err) {
@@ -2808,7 +2815,7 @@ export function SidePanelApp() {
 									type="button"
 									variant="secondary"
 									size="sm"
-									disabled={queueActionBusy}
+									disabled={queueActionBusy || !queuePreflight.canStart}
 									leftIcon={<Play className="h-3 w-3" />}
 									onClick={() => void handleQueueStripAction("resume")}
 								>
@@ -2842,6 +2849,34 @@ export function SidePanelApp() {
 							</Button>
 						</div>
 					</div>
+					{!queuePreflight.canStart && queuePreflight.targetSection ? (
+						<div
+							data-testid="sidepanel-queue-preflight-warning"
+							className="flex items-center justify-between gap-2 border-t border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-[var(--color-warning)]"
+						>
+							<div className="flex min-w-0 items-center gap-1.5">
+								<TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+								<span className="min-w-0 truncate font-medium">
+									{queuePreflight.blocker === "profile_incomplete"
+										? "Profile incomplete"
+										: "Autofill blocked"}
+								</span>
+							</div>
+							<button
+								type="button"
+								onClick={() => {
+									if (queuePreflight.targetSection) {
+										handleOpenDashboard(queuePreflight.targetSection);
+									}
+								}}
+								className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+							>
+								{queuePreflight.blocker === "profile_incomplete"
+									? "Complete Profile"
+									: "Open Settings"}
+							</button>
+						</div>
+					) : null}
 					<div className="space-y-1.5 px-3 py-2.5">
 						<div className="flex flex-wrap items-center justify-between gap-2">
 							<div className="flex items-center gap-2">

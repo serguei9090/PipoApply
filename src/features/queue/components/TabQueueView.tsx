@@ -24,7 +24,11 @@ import {
 	type ToastAction,
 	type ToastVariant,
 } from "../../../components/ui";
-import { evaluateQueueStartPreflight } from "../../../core/queue";
+import {
+	type QueuePreflightBlockerKind,
+	type QueueRetryOutcome,
+	evaluateQueueStartPreflight,
+} from "../../../core/queue";
 import {
 	type CandidateProfile,
 	CandidateProfileSchema,
@@ -86,7 +90,7 @@ type QueueMutationOptions = {
 	retry: () => Promise<void>;
 } & (
 	| { successToast: QueueToastState; onSuccess?: never }
-	| { onSuccess: (nextState: QueueState) => void; successToast?: never }
+	| { onSuccess: (nextState: QueueState, result: QueueMessageResult) => void; successToast?: never }
 );
 
 function QueueStatusBadge({ status }: { status: QueueItemStatus }) {
@@ -107,6 +111,9 @@ interface ParsedUrlBatch {
 interface QueueMessageResult {
 	ok: boolean;
 	state: QueueState | null;
+	outcome?: QueueRetryOutcome;
+	blocked?: boolean;
+	blocker?: QueuePreflightBlockerKind | null;
 	error?: string;
 }
 
@@ -165,7 +172,7 @@ function formatAddUrlsSummary(
 function sanitizeQueueError(rawError: unknown, fallback: string): string {
 	if (typeof rawError !== "string") return fallback;
 	const firstLine = rawError.split(/\r?\n/)[0]?.trim() ?? "";
-	if (!firstLine || firstLine.length > 160) return fallback;
+	if (!firstLine || firstLine.length > 240) return fallback;
 	if (UNSAFE_ERROR_PATTERN.test(firstLine)) {
 		return fallback;
 	}
@@ -200,12 +207,26 @@ async function sendQueueMessage(
 	}
 	try {
 		const response = (await chrome.runtime.sendMessage({ type, ...payload })) as
-			| { ok?: boolean; state?: unknown; error?: string }
+			| {
+					ok?: boolean;
+					state?: unknown;
+					outcome?: QueueRetryOutcome;
+					blocked?: boolean;
+					blocker?: QueuePreflightBlockerKind | null;
+					error?: string;
+			  }
 			| undefined;
 		if (response?.ok && response.state) {
 			const parsed = QueueStateSchema.safeParse(response.state);
 			if (parsed.success) {
-				return { ok: true, state: parsed.data };
+				return {
+					ok: true,
+					state: parsed.data,
+					...(response.outcome ? { outcome: response.outcome } : {}),
+					...(response.blocked ? { blocked: response.blocked } : {}),
+					...(response.blocker !== undefined ? { blocker: response.blocker } : {}),
+					...(response.error ? { error: response.error } : {}),
+				};
 			}
 			return { ok: false, state: null, error: fallbackError };
 		}
@@ -395,7 +416,7 @@ export function TabQueueView({
 			setErrorBanner(null);
 			setState(result.state);
 			if (options.onSuccess) {
-				options.onSuccess(result.state);
+				options.onSuccess(result.state, result);
 			} else {
 				setToast(options.successToast);
 			}
@@ -488,6 +509,9 @@ export function TabQueueView({
 	};
 
 	const handleResume = async () => {
+		if (!preflight.canStart) {
+			return;
+		}
 		await runQueueAction("resume", () =>
 			dispatchQueueMutation({
 				type: "QUEUE_RESUME",
@@ -537,7 +561,61 @@ export function TabQueueView({
 				payload: { itemId: item.id },
 				fallbackError: "Could not reach PipoApply to retry this job.",
 				retry: () => handleRetryItem(item),
-				successToast: { message: `Retrying ${label}.`, variant: "success" },
+				onSuccess: (nextState, result) => {
+					const outcome: QueueRetryOutcome =
+						result.outcome ??
+						(nextState.status === "paused"
+							? preflight.canStart
+								? "requeued_paused"
+								: "requeued_blocked"
+							: nextState.status === "running"
+								? "queued_running"
+								: preflight.canStart
+									? "started"
+									: "requeued_blocked");
+
+					if (outcome === "started" || outcome === "queued_running") {
+						setToast({ message: `Retrying ${label}.`, variant: "success" });
+						return;
+					}
+					if (outcome === "requeued_paused") {
+						setToast({
+							message: `Re-queued ${label}. Queue is paused.`,
+							variant: "info",
+							...(preflight.canStart
+								? {
+										action: {
+											label: "Resume",
+											onClick: () => {
+												void handleResume();
+											},
+										},
+									}
+								: {}),
+						});
+						return;
+					}
+					const blockerReason = sanitizeQueueError(
+						result.error ?? preflight.message,
+						"Complete your profile or enable an autofill category before starting the queue.",
+					);
+					setToast({
+						message: `Re-queued ${label}. ${blockerReason}`,
+						variant: "warning",
+						...(preflight.actionLabel && preflight.targetSection
+							? {
+									action: {
+										label: preflight.actionLabel,
+										onClick: () => {
+											if (preflight.targetSection) {
+												handlePreflightNavigate(preflight.targetSection);
+											}
+										},
+									},
+								}
+							: {}),
+					});
+				},
 			}),
 		);
 	};
@@ -767,7 +845,7 @@ export function TabQueueView({
 									type="button"
 									variant="primary"
 									size="sm"
-									disabled={initialLoading || isQueueBusy}
+									disabled={initialLoading || isQueueBusy || !preflight.canStart}
 									leftIcon={<RotateCw className="h-3.5 w-3.5" />}
 									onClick={() => void handleResume()}
 								>
