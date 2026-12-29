@@ -105,6 +105,7 @@ export interface LastAutoSaveUndoRecord {
 	undoItems: DictionaryBatchUndoItem[];
 	savedCount: number;
 	savedAt: number;
+	tabId?: number;
 }
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
 const openSidePanelPorts = new Map<chrome.runtime.Port, number | null>();
@@ -1504,6 +1505,7 @@ export interface SaveDictionaryBatchResult {
 
 export async function handleSaveDictionaryBatch(
 	message: SaveDictionaryBatchMessage,
+	sender?: chrome.runtime.MessageSender,
 ): Promise<SaveDictionaryBatchResult> {
 	if (message.items.length === 0) {
 		return { ok: true, createdCount: 0, updatedCount: 0, savedCount: 0, undoItems: [] };
@@ -1526,6 +1528,7 @@ export async function handleSaveDictionaryBatch(
 				undoItems: result.undoItems,
 				savedCount: result.savedCount,
 				savedAt: Date.now(),
+				...(typeof sender?.tab?.id === "number" ? { tabId: sender.tab.id } : {}),
 			};
 			await chrome.storage.session.set({ [LAST_AUTO_SAVE_UNDO_KEY]: undoRecord });
 		}
@@ -1541,17 +1544,38 @@ export async function handleSaveDictionaryBatch(
 }
 
 export async function handleUndoDictionaryBatch(
-	message: UndoDictionaryBatchMessage,
+	_message: UndoDictionaryBatchMessage,
+	sender?: chrome.runtime.MessageSender,
 ): Promise<{ ok: boolean; revertedCount: number }> {
-	if (message.undoItems.length === 0) {
-		return { ok: true, revertedCount: 0 };
+	if (typeof chrome === "undefined" || !chrome.storage?.session?.get) {
+		return { ok: false, revertedCount: 0 };
+	}
+
+	const sessionResult = await chrome.storage.session.get(LAST_AUTO_SAVE_UNDO_KEY);
+	const undoRecord = sessionResult?.[LAST_AUTO_SAVE_UNDO_KEY] as
+		| Partial<LastAutoSaveUndoRecord>
+		| undefined;
+	const recordedUndoItems = Array.isArray(undoRecord?.undoItems) ? undoRecord.undoItems : [];
+	if (recordedUndoItems.length === 0) {
+		return { ok: false, revertedCount: 0 };
+	}
+
+	if (isContentScriptSender(sender)) {
+		const senderTabId = sender?.tab?.id;
+		if (
+			typeof senderTabId !== "number" ||
+			typeof undoRecord?.tabId !== "number" ||
+			undoRecord.tabId !== senderTabId
+		) {
+			return { ok: false, revertedCount: 0 };
+		}
 	}
 
 	const store = await localStore.getDictionary();
 	const createdIdsToRemove = new Set<string>();
 	const restoredById = new Map<string, DictionaryEntry>();
 
-	for (const undo of message.undoItems) {
+	for (const undo of recordedUndoItems) {
 		if (undo.action === "created") {
 			createdIdsToRemove.add(undo.entryId);
 		} else if (undo.action === "updated" && undo.previousEntry) {
@@ -1580,9 +1604,10 @@ export async function handleUndoDictionaryBatch(
 			...store,
 			entries: nextEntries,
 		});
-		if (typeof chrome !== "undefined" && chrome.storage?.session?.remove) {
-			await chrome.storage.session.remove(LAST_AUTO_SAVE_UNDO_KEY);
-		}
+	}
+
+	if (chrome.storage.session.remove) {
+		await chrome.storage.session.remove(LAST_AUTO_SAVE_UNDO_KEY);
 	}
 
 	return { ok: true, revertedCount };
@@ -2544,11 +2569,11 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "SAVE_DICTIONARY_BATCH": {
-					sendResponse(await handleSaveDictionaryBatch(message));
+					sendResponse(await handleSaveDictionaryBatch(message, sender));
 					break;
 				}
 				case "UNDO_DICTIONARY_BATCH": {
-					sendResponse(await handleUndoDictionaryBatch(message));
+					sendResponse(await handleUndoDictionaryBatch(message, sender));
 					break;
 				}
 				case "LOG_APPLICATION": {
