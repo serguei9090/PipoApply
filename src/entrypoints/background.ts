@@ -47,11 +47,13 @@ import {
 } from "../core/messaging/protocol";
 import {
 	type GateState,
+	isBlockingGate,
 	isGenericScanTitle,
 	mergeGateStates,
 	resolveEffectiveGateSeverity,
 	stripUrlHash,
 } from "../core/messaging/scanHelpers";
+import { openOrFocusDashboard } from "../core/navigation";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
 	registerCustomOriginScript,
@@ -60,6 +62,7 @@ import {
 } from "../core/permissions/dynamicScripts";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
+	type HandleFillCompleteContext,
 	type HandleScanResultContext,
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
@@ -168,6 +171,18 @@ function extractGateState(summary: FrameScanSummary): GateState {
 		gateSeverity: resolveEffectiveGateSeverity(summary),
 		gateReasons: [...summary.gateReasons],
 	};
+}
+
+function extractFillCompleteGateState(message: FillCompleteMessage): GateState {
+	const summaryGate = message.summary ? extractGateState(message.summary) : EMPTY_GATE_STATE;
+	const messageGate: GateState = {
+		hasCaptcha: Boolean(message.hasCaptcha),
+		hasLoginWall: Boolean(message.hasLoginWall),
+		gateSeverity:
+			message.blockedByGate || message.hasCaptcha || message.hasLoginWall ? "blocking" : "none",
+		gateReasons: [],
+	};
+	return mergeGateStates(summaryGate, messageGate);
 }
 
 async function syncTabGateStateToChildFrame(
@@ -2525,14 +2540,15 @@ export function handleBackgroundMessage(
 				}
 				case "OPEN_DASHBOARD": {
 					const openMsg = message as OpenDashboardMessage;
-					const safeSection = openMsg.section?.replace(/[^a-z0-9_-]/gi, "") ?? "";
-					const hash = safeSection ? `#${safeSection}` : "";
-					if (typeof chrome !== "undefined" && chrome.tabs?.create && chrome.runtime?.getURL) {
-						await chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
-						sendResponse({ ok: true });
-					} else {
-						sendResponse({ ok: false, error: "Tabs API unavailable." });
-					}
+					const result = await openOrFocusDashboard({
+						section: openMsg.section,
+						sectionId: openMsg.sectionId,
+					});
+					sendResponse(
+						result.ok
+							? { ok: true, reused: result.reused }
+							: { ok: false, error: result.error ?? "Tabs API unavailable." },
+					);
 					break;
 				}
 				case "GET_RESUME_FILE": {
@@ -3030,30 +3046,59 @@ export function handleBackgroundMessage(
 					}
 					await handleIncrementDictionaryUsage(message.matchedDictionaryEntryIds);
 					let shouldUpdateBadge = false;
+					let fillContext: HandleFillCompleteContext = { isElectedFrame: false };
 					if (typeof targetTabId === "number") {
 						const electedMap = await getElectedFramesMap();
 						const elected = electedMap[String(targetTabId)];
-						const isNonElectedFrame =
-							elected !== undefined &&
-							typeof sender.frameId === "number" &&
-							elected.frameId !== sender.frameId;
-						if (!isNonElectedFrame) {
-							const hasActiveForm =
-								(message.summary !== undefined &&
-									(message.summary.fieldCount > 0 ||
-										message.summary.hasCaptcha ||
-										message.summary.hasLoginWall)) ||
-								message.totalCount > 0;
-							if (elected === undefined && message.summary && hasActiveForm) {
-								await setElectedFrame(targetTabId, {
-									...message.summary,
-									frameId: resolvedFrameId,
-								});
+						const fillGate = extractFillCompleteGateState(message);
+						const isNonElectedFrame = elected !== undefined && elected.frameId !== resolvedFrameId;
+						const isTopFrameWithChildElected =
+							elected !== undefined && resolvedFrameId === 0 && elected.frameId !== 0;
+
+						if (isTopFrameWithChildElected && isBlockingGate(fillGate)) {
+							const mergedGate = await persistElectedFrameGateState({
+								tabId: targetTabId,
+								electedMap,
+								record: elected,
+								topFrameGate: fillGate,
+								syncChildFrame: true,
+								broadcastToSidePanel: true,
+							});
+							fillContext = {
+								isElectedFrame: false,
+								isTopFrameGateUpdate: true,
+								mergedGate,
+							};
+						} else if (!isNonElectedFrame) {
+							let mergedGate = fillGate;
+							if (elected !== undefined) {
+								const storedTopFrameGate =
+									resolvedFrameId === 0 ? fillGate : (elected.topFrameGate ?? EMPTY_GATE_STATE);
+								mergedGate =
+									resolvedFrameId === 0 ? fillGate : mergeGateStates(fillGate, storedTopFrameGate);
+							} else {
+								const hasActiveForm =
+									(message.summary !== undefined &&
+										(message.summary.fieldCount > 0 ||
+											message.summary.hasCaptcha ||
+											message.summary.hasLoginWall)) ||
+									message.totalCount > 0;
+								if (message.summary && hasActiveForm) {
+									const electedGate = await setElectedFrame(targetTabId, {
+										...message.summary,
+										frameId: resolvedFrameId,
+									});
+									mergedGate = mergeGateStates(electedGate, fillGate);
+								}
 							}
+							fillContext = {
+								isElectedFrame: true,
+								mergedGate,
+							};
 							shouldUpdateBadge = true;
 						}
 					}
-					await queueOrchestrator.handleFillComplete(message, sender.tab?.id);
+					await queueOrchestrator.handleFillComplete(message, targetTabId, fillContext);
 					if (typeof targetTabId === "number" && shouldUpdateBadge) {
 						await updateTabAttentionBadge(targetTabId, computeFillCompleteAttentionCount(message));
 					}

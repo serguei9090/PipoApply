@@ -7,6 +7,7 @@ import {
 	RotateCcw,
 	Save,
 	TriangleAlert,
+	X,
 } from "lucide-react";
 import {
 	type Ref,
@@ -30,6 +31,10 @@ import {
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
+import {
+	type ProfileFocusSectionId,
+	sanitizeProfileFocusSectionId,
+} from "../../../core/navigation";
 import {
 	formatProfileSaveError,
 	mapZodErrorToProfileFieldErrors,
@@ -79,7 +84,16 @@ interface ToastState {
 	variant: ToastVariant;
 }
 
-const PROFILE_SECTION_ANCHORS: Partial<Record<ProfileStrengthSectionId, string>> = {
+export const PROFILE_SECTION_HIGHLIGHT_DURATION_MS = 6000;
+
+const PROFILE_LINK_KEYS: ReadonlySet<string> = new Set([
+	"linkedinUrl",
+	"githubUrl",
+	"portfolioUrl",
+	"websiteUrl",
+]);
+
+const PROFILE_SECTION_ANCHORS: Record<ProfileFocusSectionId, string> = {
 	contact: "profile-section-contact",
 	workAuthorization: "profile-section-work-authorization",
 	linksDefaults: "profile-section-links-defaults",
@@ -203,6 +217,8 @@ export function ProfileForm({
 	const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
 	const containerRef = useRef<HTMLFormElement>(null);
+	const [highlightedSection, setHighlightedSection] = useState<ProfileFocusSectionId | null>(null);
+	const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const linkedInInputRef = useRef<HTMLInputElement>(null);
 	const applyingLinkedInDiffRef = useRef(false);
 	const isMountedRef = useRef(true);
@@ -214,10 +230,33 @@ export function ProfileForm({
 	skillInputRef.current = skillInput;
 	const lastSyncedProfileRef = useRef<CandidateProfile>(profile);
 
+	const clearSectionHighlight = useCallback(() => {
+		if (highlightTimerRef.current !== null) {
+			clearTimeout(highlightTimerRef.current);
+			highlightTimerRef.current = null;
+		}
+		setHighlightedSection(null);
+	}, []);
+
+	const clearSectionHighlightIf = useCallback((sectionId: ProfileFocusSectionId) => {
+		setHighlightedSection((prev) => {
+			if (prev !== sectionId) return prev;
+			if (highlightTimerRef.current !== null) {
+				clearTimeout(highlightTimerRef.current);
+				highlightTimerRef.current = null;
+			}
+			return null;
+		});
+	}, []);
+
 	useEffect(() => {
 		isMountedRef.current = true;
 		return () => {
 			isMountedRef.current = false;
+			if (highlightTimerRef.current !== null) {
+				clearTimeout(highlightTimerRef.current);
+				highlightTimerRef.current = null;
+			}
 		};
 	}, []);
 
@@ -320,7 +359,14 @@ export function ProfileForm({
 	}, []);
 
 	const updatePersonal = (patch: Partial<PersonalInfo>) => {
-		clearFieldErrors(Object.keys(patch).map((key) => `personal.${key}`));
+		const keys = Object.keys(patch);
+		clearFieldErrors(keys.map((key) => `personal.${key}`));
+		if (keys.some((key) => PROFILE_LINK_KEYS.has(key))) {
+			clearSectionHighlightIf("linksDefaults");
+		}
+		if (keys.some((key) => !PROFILE_LINK_KEYS.has(key))) {
+			clearSectionHighlightIf("contact");
+		}
 		setDraft((prev) => {
 			const nextPersonal = { ...prev.personal, ...patch };
 			if (patch.firstName !== undefined || patch.lastName !== undefined) {
@@ -332,6 +378,7 @@ export function ProfileForm({
 
 	const updateWorkAuth = (patch: Partial<WorkAuthorization>) => {
 		clearFieldErrors(Object.keys(patch).map((key) => `workAuthorization.${key}`));
+		clearSectionHighlightIf("workAuthorization");
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: { ...prev.workAuthorization, ...patch },
@@ -340,6 +387,7 @@ export function ProfileForm({
 
 	const updateAppDefaults = (patch: Partial<ApplicationDefaults>) => {
 		clearFieldErrors(Object.keys(patch).map((key) => `applicationDefaults.${key}`));
+		clearSectionHighlightIf("linksDefaults");
 		setDraft((prev) => ({
 			...prev,
 			applicationDefaults: { ...prev.applicationDefaults, ...patch },
@@ -359,6 +407,7 @@ export function ProfileForm({
 	const commitCountryInput = () => {
 		const raw = countryInputRef.current;
 		if (!raw.trim()) return;
+		clearSectionHighlightIf("workAuthorization");
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: {
@@ -370,6 +419,7 @@ export function ProfileForm({
 	};
 
 	const removeAuthorizedCountry = (countryToRemove: string) => {
+		clearSectionHighlightIf("workAuthorization");
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: {
@@ -548,10 +598,21 @@ export function ProfileForm({
 	}, [focusFirstInvalidField, onSaved]);
 
 	const focusSection = useCallback((sectionId: ProfileStrengthSectionId) => {
-		const anchorId = PROFILE_SECTION_ANCHORS[sectionId];
-		if (!anchorId || !containerRef.current) return;
+		const safeSectionId = sanitizeProfileFocusSectionId(sectionId);
+		if (!safeSectionId || !containerRef.current) return;
+		const anchorId = PROFILE_SECTION_ANCHORS[safeSectionId];
 		const target = containerRef.current.querySelector<HTMLElement>(`#${anchorId}`);
 		if (!target) return;
+
+		if (highlightTimerRef.current !== null) {
+			clearTimeout(highlightTimerRef.current);
+			highlightTimerRef.current = null;
+		}
+		setHighlightedSection(safeSectionId);
+		highlightTimerRef.current = setTimeout(() => {
+			highlightTimerRef.current = null;
+			setHighlightedSection((prev) => (prev === safeSectionId ? null : prev));
+		}, PROFILE_SECTION_HIGHLIGHT_DURATION_MS);
 
 		const prefersReducedMotion =
 			typeof window !== "undefined" &&
@@ -566,7 +627,7 @@ export function ProfileForm({
 		}
 
 		const focusable = target.querySelector<HTMLElement>(
-			'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+			'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]):not([data-arrival-dismiss]), [tabindex]:not([tabindex="-1"])',
 		);
 		focusable?.focus();
 	}, []);
@@ -579,6 +640,41 @@ export function ProfileForm({
 		}),
 		[handleSave, focusSection],
 	);
+
+	const getHighlightCardProps = (sectionId: ProfileFocusSectionId) => {
+		const isHighlighted = highlightedSection === sectionId;
+		return {
+			"data-highlighted": isHighlighted ? "true" : undefined,
+			className: isHighlighted
+				? "scroll-mt-4 overflow-hidden border-2! border-brand! transition-colors duration-200 motion-reduce:transition-none"
+				: "scroll-mt-4 transition-colors duration-200 motion-reduce:transition-none",
+			headerClassName: isHighlighted
+				? "bg-brand-soft border-brand/25 transition-colors duration-200 motion-reduce:transition-none"
+				: "",
+		};
+	};
+
+	const renderArrivalCue = (sectionId: ProfileFocusSectionId) => {
+		if (highlightedSection !== sectionId) return null;
+		return (
+			<div
+				data-testid="profile-section-arrival-cue"
+				data-section={sectionId}
+				className="inline-flex items-center gap-1.5 rounded-[var(--radius-full)] border border-brand/30 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand"
+			>
+				<span>Jumped from checklist</span>
+				<button
+					type="button"
+					data-arrival-dismiss="true"
+					aria-label="Dismiss arrival cue"
+					onClick={clearSectionHighlight}
+					className="inline-flex h-4 w-4 items-center justify-center rounded-[var(--radius-full)] text-brand hover:bg-brand/15 transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+				>
+					<X className="h-3 w-3" aria-hidden="true" />
+				</button>
+			</div>
+		);
+	};
 
 	if (pendingLinkedInDiff) {
 		return (
@@ -784,12 +880,18 @@ export function ProfileForm({
 
 			<Card
 				id="profile-section-contact"
-				className="scroll-mt-4"
-				header={<h2 className="text-sm font-semibold text-ink">Personal Information</h2>}
+				{...getHighlightCardProps("contact")}
+				header={
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<h2 className="text-sm font-semibold text-ink">Personal Information</h2>
+						{renderArrivalCue("contact")}
+					</div>
+				}
 			>
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<Input
 						label="First Name"
+						autoComplete="given-name"
 						required
 						data-field-path="personal.firstName"
 						value={draft.personal.firstName}
@@ -798,6 +900,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Last Name"
+						autoComplete="family-name"
 						required
 						data-field-path="personal.lastName"
 						value={draft.personal.lastName}
@@ -806,6 +909,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Preferred Name"
+						autoComplete="nickname"
 						data-field-path="personal.preferredName"
 						value={draft.personal.preferredName ?? ""}
 						error={fieldErrors["personal.preferredName"]}
@@ -823,6 +927,7 @@ export function ProfileForm({
 					<Input
 						label="Email"
 						type="email"
+						autoComplete="email"
 						required
 						data-field-path="personal.email"
 						value={draft.personal.email}
@@ -832,6 +937,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Phone Country Code"
+						autoComplete="tel-country-code"
 						data-field-path="personal.phoneCountryCode"
 						value={draft.personal.phoneCountryCode}
 						error={fieldErrors["personal.phoneCountryCode"]}
@@ -841,6 +947,7 @@ export function ProfileForm({
 					<Input
 						label="Phone"
 						type="tel"
+						autoComplete="tel-national"
 						data-field-path="personal.phone"
 						value={draft.personal.phone}
 						error={fieldErrors["personal.phone"]}
@@ -848,6 +955,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Street Address"
+						autoComplete="street-address"
 						data-field-path="personal.streetAddress"
 						value={draft.personal.streetAddress}
 						error={fieldErrors["personal.streetAddress"]}
@@ -856,6 +964,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="City"
+						autoComplete="address-level2"
 						data-field-path="personal.city"
 						value={draft.personal.city}
 						error={fieldErrors["personal.city"]}
@@ -863,6 +972,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="State / Region"
+						autoComplete="address-level1"
 						data-field-path="personal.state"
 						value={draft.personal.state}
 						error={fieldErrors["personal.state"]}
@@ -870,6 +980,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Country"
+						autoComplete="country-name"
 						required
 						data-field-path="personal.country"
 						value={draft.personal.country}
@@ -879,6 +990,7 @@ export function ProfileForm({
 					/>
 					<Input
 						label="Postal Code"
+						autoComplete="postal-code"
 						data-field-path="personal.postalCode"
 						value={draft.personal.postalCode}
 						error={fieldErrors["personal.postalCode"]}
@@ -889,15 +1001,18 @@ export function ProfileForm({
 
 			<Card
 				id="profile-section-work-authorization"
-				className="scroll-mt-4"
+				{...getHighlightCardProps("workAuthorization")}
 				header={
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<h2 className="text-sm font-semibold text-ink">Work Authorization & Preferences</h2>
-						{isNonUsCountry(draft.personal.country) ? (
-							<span className="text-xs font-medium text-ink-muted">
-								US fields optional for {draft.personal.country.trim()}
-							</span>
-						) : null}
+						<div className="flex flex-wrap items-center gap-2">
+							{isNonUsCountry(draft.personal.country) ? (
+								<span className="text-xs font-medium text-ink-muted">
+									US fields optional for {draft.personal.country.trim()}
+								</span>
+							) : null}
+							{renderArrivalCue("workAuthorization")}
+						</div>
 					</div>
 				}
 			>
@@ -978,7 +1093,10 @@ export function ProfileForm({
 								<Input
 									label="Authorized Work Countries"
 									value={countryInput}
-									onChange={(e) => setCountryInput(e.target.value)}
+									onChange={(e) => {
+										clearSectionHighlightIf("workAuthorization");
+										setCountryInput(e.target.value);
+									}}
 									onBlur={commitCountryInput}
 									onKeyDown={(e) => {
 										if (e.key === "Enter") {
@@ -1021,8 +1139,13 @@ export function ProfileForm({
 
 			<Card
 				id="profile-section-links-defaults"
-				className="scroll-mt-4"
-				header={<h2 className="text-sm font-semibold text-ink">Links & Application Defaults</h2>}
+				{...getHighlightCardProps("linksDefaults")}
+				header={
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<h2 className="text-sm font-semibold text-ink">Links & Application Defaults</h2>
+						{renderArrivalCue("linksDefaults")}
+					</div>
+				}
 			>
 				<div className="space-y-4">
 					<div className="space-y-3 rounded-[var(--radius-md)] border border-brand/30 bg-brand-soft/20 p-3.5">
@@ -1031,6 +1154,7 @@ export function ProfileForm({
 							<Input
 								label="LinkedIn URL"
 								type="url"
+								autoComplete="url"
 								data-field-path="personal.linkedinUrl"
 								value={draft.personal.linkedinUrl}
 								error={fieldErrors["personal.linkedinUrl"]}
@@ -1041,6 +1165,7 @@ export function ProfileForm({
 							<Input
 								label="GitHub URL"
 								type="url"
+								autoComplete="url"
 								data-field-path="personal.githubUrl"
 								value={draft.personal.githubUrl}
 								error={fieldErrors["personal.githubUrl"]}
@@ -1051,6 +1176,7 @@ export function ProfileForm({
 							<Input
 								label="Portfolio URL"
 								type="url"
+								autoComplete="url"
 								data-field-path="personal.portfolioUrl"
 								value={draft.personal.portfolioUrl}
 								error={fieldErrors["personal.portfolioUrl"]}
@@ -1061,6 +1187,7 @@ export function ProfileForm({
 							<Input
 								label="Website URL"
 								type="url"
+								autoComplete="url"
 								data-field-path="personal.websiteUrl"
 								value={draft.personal.websiteUrl}
 								error={fieldErrors["personal.websiteUrl"]}
@@ -1122,16 +1249,36 @@ export function ProfileForm({
 				</div>
 			</Card>
 
-			<div id="profile-section-experience-education" className="scroll-mt-4 space-y-5">
+			<div
+				id="profile-section-experience-education"
+				data-highlighted={highlightedSection === "experienceEducation" ? "true" : undefined}
+				className={
+					highlightedSection === "experienceEducation"
+						? "scroll-mt-4 space-y-4 overflow-hidden rounded-[var(--radius-lg)] border-2 border-brand bg-brand-soft/20 p-3 transition-colors duration-200 motion-reduce:transition-none"
+						: "scroll-mt-4 space-y-5 transition-colors duration-200 motion-reduce:transition-none"
+				}
+			>
+				{highlightedSection === "experienceEducation" ? (
+					<div className="-mx-3 -mt-3 mb-1 flex flex-wrap items-center justify-between gap-2 border-b border-brand/25 bg-brand-soft px-4 py-2.5">
+						<span className="text-xs font-semibold text-ink">Experience &amp; Education</span>
+						{renderArrivalCue("experienceEducation")}
+					</div>
+				) : null}
 				<ExperienceList
 					items={draft.experience}
-					onChange={(experience) => setDraft((prev) => ({ ...prev, experience }))}
+					onChange={(experience) => {
+						clearSectionHighlightIf("experienceEducation");
+						setDraft((prev) => ({ ...prev, experience }));
+					}}
 					resetUndoToken={undoResetToken}
 				/>
 
 				<EducationList
 					items={draft.education}
-					onChange={(education) => setDraft((prev) => ({ ...prev, education }))}
+					onChange={(education) => {
+						clearSectionHighlightIf("experienceEducation");
+						setDraft((prev) => ({ ...prev, education }));
+					}}
 					resetUndoToken={undoResetToken}
 				/>
 			</div>

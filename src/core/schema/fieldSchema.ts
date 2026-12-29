@@ -114,6 +114,5 @@ export type MatchTier = z.infer<typeof MatchTierSchema>;
 export type ReviewStatus = z.infer<typeof ReviewStatusSchema>;
 export type AttentionReason = z.infer<typeof AttentionReasonSchema>;
 export type GateSeverity = z.infer<typeof GateSeveritySchema>;
-export type FileCategory = z.infer<typeof FileCategorySchema>;
 export type DetectedField = z.infer<typeof DetectedFieldSchema>;
 export type FrameScanSummary = z.infer<typeof FrameScanSummarySchema>;
