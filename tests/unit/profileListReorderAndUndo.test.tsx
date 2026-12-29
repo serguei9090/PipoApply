@@ -372,6 +372,50 @@ describe("ExperienceList and EducationList reorder, primary badge, and inline un
 		expect(latestItems.map((i) => i.id)).toEqual(["exp-3"]);
 	});
 
+	it("deep-clones ExperienceList bullets on remove so mutating the original array does not affect undo restoration", async () => {
+		let latestItems: ExperienceEntry[] = [];
+		const originalBullets = ["Architected platform", "Led team of 6"];
+		const initial = [
+			makeExperience("exp-1", {
+				title: "Staff Engineer",
+				company: "Acme Corp",
+				bullets: originalBullets,
+			}),
+		];
+
+		function Harness() {
+			const [items, setItems] = useState<ExperienceEntry[]>(initial);
+			latestItems = items;
+			return <ExperienceList items={items} onChange={setItems} />;
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+
+		const removeBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Remove role 1: Staff Engineer at Acme Corp"]',
+		);
+		await act(async () => {
+			removeBtn?.click();
+		});
+		expect(latestItems).toHaveLength(0);
+
+		// Mutate the original bullets array after removal
+		originalBullets.push("Mutated after remove");
+
+		const banner = container.querySelector<HTMLElement>('[data-undo-banner="experience"]');
+		const undoBtn = banner ? findButtonByText(banner, "Undo") : undefined;
+		await act(async () => {
+			undoBtn?.click();
+		});
+
+		expect(latestItems).toHaveLength(1);
+		expect(latestItems[0]?.bullets).toEqual(["Architected platform", "Led team of 6"]);
+		expect(latestItems[0]?.bullets).not.toBe(originalBullets);
+	});
+
 	it("supports EducationList reorder, accessible labels, and single-item undo restoration", async () => {
 		let latestItems: EducationEntry[] = [];
 		const initial = [
