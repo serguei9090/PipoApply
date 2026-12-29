@@ -5,6 +5,7 @@ import {
 	ChevronRight,
 	ChevronUp,
 	CircleCheck,
+	Compass,
 	ExternalLink,
 	FileText,
 	FileUp,
@@ -63,8 +64,10 @@ import {
 	mergeGateStates,
 	resolveEffectiveGateSeverity,
 } from "../../core/messaging/scanHelpers";
+import { openOrFocusDashboard } from "../../core/navigation";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
+import type { ProfileStrengthSectionId } from "../../core/profile/profileStrength";
 import {
 	type AutofillCategories,
 	type AutofillCategoryKey,
@@ -1083,11 +1086,8 @@ export function SidePanelApp() {
 		applyDocumentTheme(nextTheme);
 	};
 
-	const handleOpenDashboard = (section?: string) => {
-		if (typeof chrome !== "undefined" && chrome.tabs?.create && chrome.runtime?.getURL) {
-			const hash = section ? `#${section}` : "";
-			void chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
-		}
+	const handleOpenDashboard = (section?: string, sectionId?: ProfileStrengthSectionId) => {
+		void openOrFocusDashboard({ section, sectionId });
 	};
 
 	const handleReportIssue = async () => {
@@ -2252,7 +2252,8 @@ export function SidePanelApp() {
 									<div className="space-y-1">
 										<h2 className="text-sm font-semibold text-ink">Set up autofill in one step</h2>
 										<p className="text-xs leading-relaxed text-ink-muted">
-											Upload a {SUPPORTED_RESUME_FORMATS_TEXT} resume to auto-populate your profile.
+											Upload a {SUPPORTED_RESUME_FORMATS_TEXT} resume and confirm work authorization
+											in one guided flow.
 										</p>
 									</div>
 									<div className="space-y-2.5">
@@ -2260,10 +2261,10 @@ export function SidePanelApp() {
 											variant="primary"
 											size="md"
 											fullWidth
-											leftIcon={<FileUp className="h-4 w-4" />}
-											onClick={() => handleOpenDashboard("vault")}
+											leftIcon={<Compass className="h-4 w-4" />}
+											onClick={() => handleOpenDashboard("onboarding")}
 										>
-											Upload Resume
+											Start Guided Setup
 										</Button>
 										<div className="text-center">
 											<button
@@ -2271,7 +2272,7 @@ export function SidePanelApp() {
 												onClick={() => handleOpenDashboard("profile")}
 												className="text-xs font-medium text-ink-muted underline underline-offset-2 hover:text-brand transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
 											>
-												Enter profile manually
+												Open Profile
 											</button>
 										</div>
 									</div>
@@ -2283,7 +2284,7 @@ export function SidePanelApp() {
 									profile={profile}
 									compact
 									strengthOverride={profileStrength}
-									onNavigate={(section) => handleOpenDashboard(section)}
+									onNavigate={(section, sectionId) => handleOpenDashboard(section, sectionId)}
 								/>
 							) : null
 						) : (
@@ -2708,7 +2709,7 @@ export function SidePanelApp() {
 										profile={profile}
 										compact
 										strengthOverride={profileStrength}
-										onNavigate={(section) => handleOpenDashboard(section)}
+										onNavigate={(section, sectionId) => handleOpenDashboard(section, sectionId)}
 									/>
 								) : null}
 

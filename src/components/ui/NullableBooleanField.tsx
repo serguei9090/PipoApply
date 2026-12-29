@@ -25,8 +25,12 @@ export function NullableBooleanField({
 }: NullableBooleanFieldProps) {
 	const autoId = useId();
 	const groupId = id ?? autoId;
-	const labelId = `${groupId}-label`;
+	const descriptionId = `${groupId}-description`;
 	const errorId = `${groupId}-error`;
+	const describedBy =
+		[description ? descriptionId : undefined, error ? errorId : undefined]
+			.filter(Boolean)
+			.join(" ") || undefined;
 
 	const options: Array<{ key: string; label: string; optionValue: boolean | null }> = [
 		...(allowUnset ? [{ key: "unset", label: "Not set", optionValue: null }] : []),
@@ -47,7 +51,7 @@ export function NullableBooleanField({
 			} ${disabled ? "opacity-60" : ""}`}
 		>
 			<div className="min-w-0 flex-1">
-				<div id={labelId} className="flex items-center gap-1.5 text-sm font-medium text-ink">
+				<div className="flex items-center gap-1.5 text-sm font-medium text-ink">
 					<span>{label}</span>
 					{required && value === null ? (
 						<span
@@ -59,7 +63,11 @@ export function NullableBooleanField({
 						</span>
 					) : null}
 				</div>
-				{description ? <p className="mt-0.5 text-xs text-ink-muted">{description}</p> : null}
+				{description ? (
+					<p id={descriptionId} className="mt-0.5 text-xs text-ink-muted">
+						{description}
+					</p>
+				) : null}
 				{error ? (
 					<p
 						id={errorId}
@@ -73,32 +81,33 @@ export function NullableBooleanField({
 
 			<fieldset
 				id={groupId}
-				aria-labelledby={labelId}
-				aria-invalid={error ? true : undefined}
-				aria-describedby={error ? errorId : undefined}
-				className="inline-flex shrink-0 items-center rounded-[var(--radius-md)] border border-border-strong bg-surface p-0.5"
+				aria-describedby={describedBy}
+				className="m-0 min-w-0 shrink-0 rounded-[var(--radius-md)] border border-border-strong bg-surface p-0.5"
 			>
-				{options.map((opt) => {
-					const selected = value === opt.optionValue;
-					return (
-						<button
-							key={opt.key}
-							type="button"
-							aria-pressed={selected}
-							disabled={disabled}
-							onClick={() => onChange(opt.optionValue)}
-							className={`rounded-[calc(var(--radius-md)-2px)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed ${
-								selected
-									? opt.optionValue === null
-										? "bg-subtle text-ink"
-										: "bg-brand text-[var(--color-primary-text)]"
-									: "text-ink-secondary hover:bg-subtle hover:text-ink"
-							}`}
-						>
-							{opt.label}
-						</button>
-					);
-				})}
+				<legend className="sr-only">{label}</legend>
+				<div className="inline-flex items-center">
+					{options.map((opt) => {
+						const selected = value === opt.optionValue;
+						return (
+							<button
+								key={opt.key}
+								type="button"
+								aria-pressed={selected}
+								disabled={disabled}
+								onClick={() => onChange(opt.optionValue)}
+								className={`rounded-[calc(var(--radius-md)-2px)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed ${
+									selected
+										? opt.optionValue === null
+											? "bg-subtle text-ink"
+											: "bg-brand text-[var(--color-primary-text)]"
+										: "text-ink-secondary hover:bg-subtle hover:text-ink"
+								}`}
+							>
+								{opt.label}
+							</button>
+						);
+					})}
+				</div>
 			</fieldset>
 		</div>
 	);
