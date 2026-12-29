@@ -1976,6 +1976,7 @@ export function JobDiscoveryView({
 			) : (
 				<div className="flex flex-col items-start gap-4 lg:flex-row">
 					<div className="relative flex w-full flex-col gap-2.5 lg:w-[42%]">
+						<h2 className="sr-only">Matching Jobs</h2>
 						<div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
 							{/* biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for filtered job count */}
 							<p

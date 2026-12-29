@@ -833,6 +833,7 @@ export function TabQueueView({
 						icon={<ListChecks className="h-5 w-5" />}
 						title="No jobs queued yet"
 						description="Paste one or more job application links above to start filling them one by one."
+						headingLevel="h3"
 					/>
 				) : (
 					<ul className="divide-y divide-border" aria-live="polite">
