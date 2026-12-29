@@ -73,3 +73,53 @@ export function findDuplicateApplication(
 
 	return { matchType: "none", matchedBy: null, matchedEntry: null };
 }
+
+function mergeNotes(existingNotesRaw: string, incomingNotesRaw: string): string {
+	const incomingNotes = incomingNotesRaw.trim();
+	if (!incomingNotes) return existingNotesRaw;
+	const existingNotes = existingNotesRaw.trim();
+	if (!existingNotes) return incomingNotes;
+	if (
+		existingNotes === incomingNotes ||
+		existingNotes.split(/\r?\n/).some((line) => line.trim() === incomingNotes)
+	) {
+		return existingNotesRaw;
+	}
+	return `${existingNotes}\n${incomingNotes}`;
+}
+
+export function mergeManualHistoryEntry(
+	existing: ApplicationHistoryEntry,
+	incoming: ApplicationHistoryEntry,
+	now = new Date().toISOString(),
+): ApplicationHistoryEntry {
+	const company = incoming.company.trim() || existing.company;
+	const role = incoming.role.trim() || existing.role;
+	const rawUrl = incoming.rawUrl.trim() || existing.rawUrl;
+	const canonicalUrl = incoming.canonicalUrl.trim() || existing.canonicalUrl;
+	const jobKey = incoming.jobKey || existing.jobKey;
+	const roleFingerprint =
+		buildRoleFingerprint(company, role) || incoming.roleFingerprint || existing.roleFingerprint;
+	const atsPlatform =
+		incoming.atsPlatform !== "custom" ? incoming.atsPlatform : existing.atsPlatform;
+	const resumeVariantId = incoming.resumeVariantId || existing.resumeVariantId;
+
+	return {
+		...existing,
+		id: existing.id,
+		createdAt: existing.createdAt,
+		jobDescription: incoming.jobDescription || existing.jobDescription,
+		matchScore: incoming.matchScore !== null ? incoming.matchScore : existing.matchScore,
+		company,
+		role,
+		rawUrl,
+		canonicalUrl,
+		jobKey,
+		roleFingerprint,
+		atsPlatform,
+		resumeVariantId,
+		status: incoming.status,
+		notes: mergeNotes(existing.notes, incoming.notes),
+		updatedAt: now,
+	};
+}

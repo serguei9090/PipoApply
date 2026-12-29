@@ -2,11 +2,15 @@
 
 ## Overview
 
-Local-first persistence layer for PipoApply: schema-validated `chrome.storage.local` access with versioned migration (`localStore.ts`), IndexedDB binary resume storage with MV3 base64 chunking (`blobVault.ts`), and secret-stripped portable JSON backup/restore (`backupJson.ts`).
+Local-first persistence layer for PipoApply: schema-validated `chrome.storage.local` access with versioned migration (`localStore.ts`), live `chrome.storage.onChanged` schema-sync helper (`syncStorageChange.ts`), IndexedDB binary resume storage with MV3 base64 chunking (`blobVault.ts`), and secret-stripped portable JSON backup/restore (`backupJson.ts`).
 
 ## Interface
 
-Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `blobVault.ts`, and `backupJson.ts`:
+Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `syncStorageChange.ts`, `blobVault.ts`, and `backupJson.ts`:
+
+- **Storage Change Sync Helper (`syncStorageChange.ts`)**
+  - `syncStorageChange.ts:StorageValueSchema`, `SyncStorageChangeBaseOptions`, `SyncStorageChangeLoaderOptions`, `SyncStorageChangeActionOptions`, `SyncStorageChangeOptions` — Strict TypeScript contracts for Zod-compatible schemas and loader/action fallback options.
+  - `syncStorageChange.ts:syncStorageChange<T>(options)` — Guards against missing `change` records or inactive/unmounted callers, parses `change.newValue` via `schema.safeParse`, and invokes either `loadFallback` (applying the resolved value only while active) or `onFallback` when `newValue` is undefined or fails validation.
 
 - **Structured Local Store (`localStore.ts`)**
   - `localStore.ts:STORAGE_KEYS`, `ALL_STORAGE_KEYS`, `QUARANTINE_KEY_PREFIX`, `getQuarantineStorageKey`, `StorageKey`, `StorageSchemaMap`, `StorageBackend`, `LocalStore` — Key constants, quarantine key helpers, and typed store contracts for `profile`, `dictionary`, `history`, `settings`, `queueState`, `aggregatorConfig`, and `aggregatorCache`.

@@ -11,60 +11,69 @@
 			<h1 class="job-title" data-test="job-title">Senior BI Developer</h1>
 		</header>
 
-		<form
-			id="sr_application_form"
-			class="sr-application-form"
-			data-test="application-form"
-			action="/submit"
-			method="post"
-		>
-			<div class="field">
-				<label for="input-first-name">First Name *</label>
-				<input id="input-first-name" name="first-name" type="text" required />
-			</div>
-
-			<div class="field">
-				<label for="input-last-name">Last Name *</label>
-				<input id="input-last-name" name="last-name" type="text" required />
-			</div>
-
-			<div class="field">
-				<label for="input-email">Email *</label>
-				<input id="input-email" name="email" type="email" required />
-			</div>
-
-			<div class="field">
-				<label for="input-phone-number">Phone Number *</label>
-				<input id="input-phone-number" name="phone-number" type="tel" required />
-			</div>
-
-			<div class="field">
-				<label for="input-location">Location</label>
-				<input id="input-location" name="location" type="text" />
-			</div>
-
-			<div class="field">
-				<label for="input-linkedinUrl">LinkedIn</label>
-				<input id="input-linkedinUrl" name="linkedinUrl" type="url" />
-			</div>
-
-			<div class="field">
-				<label for="input-company">Current Company</label>
-				<input id="input-company" name="company" type="text" />
-			</div>
-
-			<div class="field">
-				<label for="input-title">Current Title</label>
-				<input id="input-title" name="title" type="text" />
-			</div>
-
-			<div class="field">
-				<label for="resume-upload">Resume *</label>
-				<input id="resume-upload" name="resume-upload" type="file" accept=".pdf,.doc,.docx" required />
-			</div>
-
-			<button type="submit">Submit Application</button>
-		</form>
+		<oc-application-form id="sr-application-form" data-test="application-form"></oc-application-form>
 	</main>
+
+	<script>
+		(() => {
+			const formHost = document.getElementById("sr-application-form");
+			const formShadow = formHost.attachShadow({ mode: "open" });
+			formShadow.innerHTML = `
+				<form id="sr_application_form" class="sr-application-form" action="/submit" method="post">
+					<div class="field">
+						<spl-input id="spl-first-name" label="First Name" required></spl-input>
+					</div>
+					<div class="field">
+						<spl-input id="spl-last-name" label="Last Name" required></spl-input>
+					</div>
+					<div class="field">
+						<spl-input id="spl-email" label="Email" required></spl-input>
+					</div>
+					<div class="field">
+						<spl-input id="spl-phone-number" label="Phone Number" required></spl-input>
+					</div>
+					<div class="field">
+						<spl-input id="spl-location" label="Location"></spl-input>
+					</div>
+					<div class="field">
+						<spl-input id="spl-linkedinUrl" label="LinkedIn"></spl-input>
+					</div>
+					<div class="field">
+						<spl-input id="spl-company" label="Current Company"></spl-input>
+					</div>
+					<div class="field">
+						<spl-input id="spl-title" label="Current Title"></spl-input>
+					</div>
+					<div class="field">
+						<label for="resume-upload">Resume *</label>
+						<input id="resume-upload" name="resume-upload" type="file" accept=".pdf,.doc,.docx" required />
+					</div>
+					<button type="submit">Submit Application</button>
+				</form>
+			`;
+
+			const controls = [
+				{ hostId: "spl-first-name", id: "input-first-name", name: "first-name", type: "text", required: true },
+				{ hostId: "spl-last-name", id: "input-last-name", name: "last-name", type: "text", required: true },
+				{ hostId: "spl-email", id: "input-email", name: "email", type: "email", required: true },
+				{ hostId: "spl-phone-number", id: "input-phone-number", name: "phone-number", type: "tel", required: true },
+				{ hostId: "spl-location", id: "input-location", name: "location", type: "text", required: false },
+				{ hostId: "spl-linkedinUrl", id: "input-linkedinUrl", name: "linkedinUrl", type: "url", required: false },
+				{ hostId: "spl-company", id: "input-company", name: "company", type: "text", required: false },
+				{ hostId: "spl-title", id: "input-title", name: "title", type: "text", required: false },
+			];
+
+			for (const ctrl of controls) {
+				const host = formShadow.getElementById(ctrl.hostId);
+				const shadow = host.attachShadow({ mode: "open" });
+				const input = document.createElement("input");
+				input.id = ctrl.id;
+				input.name = ctrl.name;
+				input.type = ctrl.type;
+				if (ctrl.required) input.required = true;
+				shadow.appendChild(input);
+			}
+		})();
+	</script>
 </body>
 </html>
