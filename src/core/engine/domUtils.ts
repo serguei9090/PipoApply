@@ -148,7 +148,13 @@ export function closestAcrossShadows<T extends Element = Element>(
 	return null;
 }
 
-function collectAncestorShadowRoots(el: Element, maxDepth = MAX_SHADOW_DOM_DEPTH): ShadowRoot[] {
+/**
+ * Collects enclosing ancestor ShadowRoots for `el` (innermost to outermost) up to `maxDepth`.
+ */
+export function collectAncestorShadowRoots(
+	el: Element,
+	maxDepth = MAX_SHADOW_DOM_DEPTH,
+): ShadowRoot[] {
 	const roots: ShadowRoot[] = [];
 	const visited = new Set<ShadowRoot>();
 	let current: Node | null = el;
@@ -223,6 +229,46 @@ export function collectOpenShadowRoots(
 
 	visit(root, 0);
 	return roots;
+}
+
+/**
+ * Registers `observer` on `shadow` if not already tracked in `observedRoots`.
+ * Adds `shadow` to `observedRoots` before calling `observer.observe` and returns
+ * `true` when `shadow` was newly registered (even if `observer.observe` throws).
+ */
+export function observeShadowRoot(
+	observer: MutationObserver,
+	shadow: ShadowRoot,
+	observedRoots: WeakSet<Node>,
+	options: MutationObserverInit,
+): boolean {
+	if (observedRoots.has(shadow)) return false;
+	observedRoots.add(shadow);
+	try {
+		observer.observe(shadow, options);
+	} catch {
+		// Ignore unobservable shadow roots
+	}
+	return true;
+}
+
+/**
+ * Registers `observer` on each untracked ShadowRoot in `shadows`.
+ * Returns `true` if at least one new shadow root was registered.
+ */
+export function observeShadowRoots(
+	observer: MutationObserver,
+	shadows: readonly ShadowRoot[],
+	observedRoots: WeakSet<Node>,
+	options: MutationObserverInit,
+): boolean {
+	let addedAny = false;
+	for (const shadow of shadows) {
+		if (observeShadowRoot(observer, shadow, observedRoots, options)) {
+			addedAny = true;
+		}
+	}
+	return addedAny;
 }
 
 function resolvePiercingSelectorAll<T extends Element = Element>(

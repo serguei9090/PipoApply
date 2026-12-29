@@ -6,6 +6,7 @@ import {
 	getOpenShadowRoot,
 	getWindow,
 	isElementVisible,
+	observeShadowRoots,
 	querySelectorAllInRoots,
 } from "./domUtils";
 
@@ -204,22 +205,6 @@ export function watchForConfirmation(
 	};
 	const observedRoots = new WeakSet<Node>();
 
-	const observeShadowRoot = (shadow: ShadowRoot) => {
-		if (observedRoots.has(shadow)) return;
-		observedRoots.add(shadow);
-		try {
-			observer.observe(shadow, observeOptions);
-		} catch {
-			// Ignore unobservable shadow roots
-		}
-	};
-
-	const observeShadowRoots = (shadows: readonly ShadowRoot[]) => {
-		for (const shadow of shadows) {
-			observeShadowRoot(shadow);
-		}
-	};
-
 	const evaluate = () => {
 		timer = null;
 		if (fired || stopped) return;
@@ -230,7 +215,12 @@ export function watchForConfirmation(
 		pendingWhilePaused = false;
 		const observeTarget = doc.body ?? doc.documentElement;
 		if (observeTarget) {
-			observeShadowRoots(collectOpenShadowRoots(observeTarget, MAX_SHADOW_DOM_DEPTH));
+			observeShadowRoots(
+				observer,
+				collectOpenShadowRoots(observeTarget, MAX_SHADOW_DOM_DEPTH),
+				observedRoots,
+				observeOptions,
+			);
 		}
 		const signal = detectConfirmation(getUrl(), doc);
 		if (signal.confirmed) {
@@ -264,7 +254,12 @@ export function watchForConfirmation(
 			for (let i = 0; i < record.addedNodes.length; i += 1) {
 				const node = record.addedNodes[i];
 				if (node && node.nodeType === 1) {
-					observeShadowRoots(collectOpenShadowRoots(node as Element, MAX_SHADOW_DOM_DEPTH));
+					observeShadowRoots(
+						observer,
+						collectOpenShadowRoots(node as Element, MAX_SHADOW_DOM_DEPTH),
+						observedRoots,
+						observeOptions,
+					);
 				}
 			}
 		}
@@ -275,7 +270,12 @@ export function watchForConfirmation(
 	if (target) {
 		observedRoots.add(target);
 		observer.observe(target, observeOptions);
-		observeShadowRoots(collectOpenShadowRoots(target, MAX_SHADOW_DOM_DEPTH));
+		observeShadowRoots(
+			observer,
+			collectOpenShadowRoots(target, MAX_SHADOW_DOM_DEPTH),
+			observedRoots,
+			observeOptions,
+		);
 	}
 
 	const stop = () => {
