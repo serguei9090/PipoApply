@@ -637,4 +637,106 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			URL.revokeObjectURL = originalRevokeObjectURL;
 		}
 	});
+
+	it("keeps removal ConfirmDialog open with Removing... spinner, blocks Escape/Cancel while busy, shows inline error on failure, and closes on retry success", async () => {
+		const profileSnapshot: QuarantineSnapshot = {
+			key: "profile",
+			quarantinedAt: "2026-05-01T12:00:00.000Z",
+			schemaVersion: SCHEMA_VERSION,
+			rawPayload: { personal: { email: 12345 } },
+			issues: [{ path: "personal.email", message: "Expected string" }],
+		};
+
+		let dismissAttempt = 0;
+		let rejectFirstDismiss: ((err: Error) => void) | null = null;
+		let resolveRetryDismiss: (() => void) | null = null;
+		let changedCalls = 0;
+
+		localStore.dismissQuarantine = () => {
+			dismissAttempt += 1;
+			if (dismissAttempt === 1) {
+				return new Promise<void>((_resolve, reject) => {
+					rejectFirstDismiss = reject;
+				});
+			}
+			return new Promise<void>((resolve) => {
+				resolveRetryDismiss = resolve;
+			});
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<QuarantineRecoverySection
+					quarantines={[profileSnapshot]}
+					onQuarantinesChanged={async () => {
+						changedCalls += 1;
+					}}
+				/>,
+			);
+		});
+
+		await act(async () => {
+			findButtonByText(container, "Remove Backup").click();
+		});
+		await flushMicrotasks();
+
+		const dialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(dialog).not.toBeNull();
+
+		// Confirm removal -> dialog stays open with Removing... spinner and locked dismissal
+		await act(async () => {
+			findButtonByText(dialog as HTMLElement, "Remove Backup").click();
+		});
+
+		const busyDialog = container.querySelector<HTMLDialogElement>("dialog");
+		expect(busyDialog).not.toBeNull();
+		const removingBtn = findButtonByText(busyDialog as HTMLElement, "Removing...");
+		const cancelBtn = findButtonByText(busyDialog as HTMLElement, "Cancel");
+		const closeBtn = busyDialog?.querySelector<HTMLButtonElement>(
+			'button[aria-label="Close dialog"]',
+		);
+		expect(removingBtn.disabled).toBe(true);
+		expect(removingBtn.getAttribute("aria-busy")).toBe("true");
+		expect(removingBtn.querySelector(".animate-spin")).not.toBeNull();
+		expect(cancelBtn.disabled).toBe(true);
+		expect(closeBtn?.disabled).toBe(true);
+
+		// Escape and Cancel are blocked while removing
+		await act(async () => {
+			busyDialog?.dispatchEvent(
+				new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+			cancelBtn.click();
+		});
+		expect(container.querySelector("dialog")).not.toBeNull();
+
+		// Failure keeps dialog open with inline role="alert"
+		await act(async () => {
+			rejectFirstDismiss?.(new Error("Storage write locked."));
+		});
+		await flushMicrotasks();
+
+		const dialogAfterError = container.querySelector<HTMLDialogElement>("dialog");
+		expect(dialogAfterError).not.toBeNull();
+		const alertEl = dialogAfterError?.querySelector('[role="alert"]');
+		expect(alertEl).not.toBeNull();
+		expect(alertEl?.textContent).toContain("Storage write locked.");
+		expect(changedCalls).toBe(0);
+		expect(findButtonByText(dialogAfterError as HTMLElement, "Cancel").disabled).toBe(false);
+
+		// Retry succeeds and closes dialog
+		await act(async () => {
+			findButtonByText(dialogAfterError as HTMLElement, "Remove Backup").click();
+		});
+		expect(container.querySelector('dialog [role="alert"]')).toBeNull();
+
+		await act(async () => {
+			resolveRetryDismiss?.();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(changedCalls).toBe(1);
+	});
 });

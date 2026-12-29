@@ -1,12 +1,13 @@
 import {
 	ChevronDown,
 	ChevronRight,
+	CircleAlert,
 	Download,
 	LoaderCircle,
 	Trash2,
 	TriangleAlert,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "../../../components/common";
 import { Badge, Button, Card } from "../../../components/ui";
 import { type QuarantineSnapshot, type StorageKey, localStore } from "../../../core/storage";
@@ -102,14 +103,25 @@ function useQuarantineRecoveryActions({
 	onStatusMessage,
 	removeErrorFallback,
 }: UseQuarantineRecoveryActionsOptions) {
+	const isMountedRef = useRef(true);
 	const [busyAction, setBusyAction] = useState<{
 		key: StorageKey;
 		action: RowBusyAction;
 	} | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [removalError, setRemovalError] = useState<string | null>(null);
 	const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
 	const [downloadedKeys, setDownloadedKeys] = useState<Record<string, boolean>>({});
 	const [pendingRemovalKey, setPendingRemovalKey] = useState<StorageKey | null>(null);
+
+	useEffect(() => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+		};
+	}, []);
+
+	const isRemoving = busyAction?.action === "remove";
 
 	const pendingRemovalSnapshot =
 		pendingRemovalKey !== null
@@ -141,33 +153,46 @@ function useQuarantineRecoveryActions({
 	const requestRemoval = (key: StorageKey) => {
 		if (busyAction !== null) return;
 		setError(null);
+		setRemovalError(null);
 		setPendingRemovalKey(key);
 	};
 
 	const cancelRemoval = () => {
+		if (busyAction?.action === "remove") return;
+		setRemovalError(null);
 		setPendingRemovalKey(null);
 	};
 
 	const confirmRemoval = async () => {
 		if (!pendingRemovalSnapshot || busyAction !== null) return;
 		const key = pendingRemovalSnapshot.key;
-		setPendingRemovalKey(null);
 		setBusyAction({ key, action: "remove" });
 		setError(null);
+		setRemovalError(null);
 		try {
 			await localStore.dismissQuarantine(key);
 			await onQuarantinesChanged();
+			if (isMountedRef.current) {
+				setPendingRemovalKey(null);
+				setRemovalError(null);
+			}
 			onStatusMessage?.(`Removed ${STORAGE_KEY_LABELS[key]} backup copy.`);
 		} catch (err) {
-			setError(err instanceof Error ? err.message : removeErrorFallback);
+			if (isMountedRef.current) {
+				setRemovalError(err instanceof Error ? err.message : removeErrorFallback);
+			}
 		} finally {
-			setBusyAction(null);
+			if (isMountedRef.current) {
+				setBusyAction(null);
+			}
 		}
 	};
 
 	return {
 		busyAction,
+		isRemoving,
 		error,
+		removalError,
 		expandedKeys,
 		downloadedKeys,
 		pendingRemovalSnapshot,
@@ -182,11 +207,15 @@ function useQuarantineRecoveryActions({
 function QuarantineRemoveConfirmDialog({
 	snapshot,
 	downloadedInSession,
+	busy,
+	error,
 	onConfirm,
 	onCancel,
 }: {
 	snapshot: QuarantineSnapshot | null;
 	downloadedInSession: boolean;
+	busy: boolean;
+	error: string | null;
 	onConfirm: () => void;
 	onCancel: () => void;
 }) {
@@ -214,10 +243,21 @@ function QuarantineRemoveConfirmDialog({
 								copy first if you may need to inspect the original data.
 							</p>
 						)}
+						{error ? (
+							<div
+								role="alert"
+								className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]"
+							>
+								<CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+								<p className="min-w-0 flex-1 break-words leading-relaxed">{error}</p>
+							</div>
+						) : null}
 					</div>
 				) : null
 			}
 			confirmLabel="Remove Backup"
+			busy={busy}
+			busyLabel="Removing..."
 			onConfirm={onConfirm}
 			onCancel={onCancel}
 		/>
@@ -319,7 +359,9 @@ export function QuarantineBanner({
 }: QuarantineBannerProps) {
 	const {
 		busyAction,
+		isRemoving,
 		error,
+		removalError,
 		expandedKeys,
 		downloadedKeys,
 		pendingRemovalSnapshot,
@@ -395,6 +437,8 @@ export function QuarantineBanner({
 				downloadedInSession={
 					pendingRemovalSnapshot ? Boolean(downloadedKeys[pendingRemovalSnapshot.key]) : false
 				}
+				busy={isRemoving}
+				error={removalError}
 				onConfirm={() => void confirmRemoval()}
 				onCancel={cancelRemoval}
 			/>
@@ -415,7 +459,9 @@ export function QuarantineRecoverySection({
 }: QuarantineRecoverySectionProps) {
 	const {
 		busyAction,
+		isRemoving,
 		error,
+		removalError,
 		expandedKeys,
 		downloadedKeys,
 		pendingRemovalSnapshot,
@@ -481,6 +527,8 @@ export function QuarantineRecoverySection({
 				downloadedInSession={
 					pendingRemovalSnapshot ? Boolean(downloadedKeys[pendingRemovalSnapshot.key]) : false
 				}
+				busy={isRemoving}
+				error={removalError}
 				onConfirm={() => void confirmRemoval()}
 				onCancel={cancelRemoval}
 			/>

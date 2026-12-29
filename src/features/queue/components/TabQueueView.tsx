@@ -240,6 +240,7 @@ export function TabQueueView({
 	const [loadedSettings, setLoadedSettings] = useState<ExtensionSettings | null>(null);
 	const [urlInput, setUrlInput] = useState("");
 	const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+	const [clearError, setClearError] = useState<string | null>(null);
 	const [pendingQueueAction, setPendingQueueAction] = useState<QueuePendingAction>(null);
 	const [busyItems, setBusyItems] = useState<Record<string, RowPendingAction>>({});
 	const [toast, setToast] = useState<QueueToastState | null>(null);
@@ -348,27 +349,27 @@ export function TabQueueView({
 		};
 	}, [hasExternalProfile, hasExternalSettings]);
 
-	const runQueueAction = async (
+	async function runQueueAction<T = void>(
 		action: Exclude<QueuePendingAction, null>,
-		work: () => Promise<void>,
-	) => {
-		if (queueBusyRef.current) return;
+		work: () => Promise<T>,
+	): Promise<T | undefined> {
+		if (queueBusyRef.current) return undefined;
 		queueBusyRef.current = true;
 		setPendingQueueAction(action);
 		try {
-			await work();
+			return await work();
 		} finally {
 			queueBusyRef.current = false;
 			if (isMountedRef.current) {
 				setPendingQueueAction(null);
 			}
 		}
-	};
+	}
 
 	const runItemAction = async (
 		itemId: string,
 		action: RowPendingAction,
-		work: () => Promise<void>,
+		work: () => Promise<unknown>,
 	) => {
 		if (busyItemsRef.current.has(itemId)) return;
 		busyItemsRef.current.add(itemId);
@@ -388,9 +389,16 @@ export function TabQueueView({
 		}
 	};
 
-	const dispatchQueueMutation = async (options: QueueMutationOptions) => {
+	const dispatchQueueMutation = async (
+		options: QueueMutationOptions,
+	): Promise<{ ok: true; state: QueueState } | { ok: false; error: string }> => {
 		const result = await sendQueueMessage(options.type, options.payload, options.fallbackError);
-		if (!isMountedRef.current) return;
+		const errorMessage = result.error ?? options.fallbackError;
+		if (!isMountedRef.current) {
+			return result.ok && result.state
+				? { ok: true, state: result.state }
+				: { ok: false, error: errorMessage };
+		}
 		if (result.ok && result.state) {
 			setErrorBanner(null);
 			setState(result.state);
@@ -399,12 +407,13 @@ export function TabQueueView({
 			} else {
 				setToast(options.successToast);
 			}
-			return;
+			return { ok: true, state: result.state };
 		}
 		setErrorBanner({
-			message: result.error ?? options.fallbackError,
+			message: errorMessage,
 			retry: options.retry,
 		});
+		return { ok: false, error: errorMessage };
 	};
 
 	const handleAddUrls = async () => {
@@ -499,11 +508,13 @@ export function TabQueueView({
 	};
 
 	const handleClear = async () => {
-		await runQueueAction("clear", () =>
+		return runQueueAction("clear", () =>
 			dispatchQueueMutation({
 				type: "QUEUE_CLEAR",
 				fallbackError: "Could not reach PipoApply to clear the queue.",
-				retry: handleClear,
+				retry: async () => {
+					await handleClear();
+				},
 				successToast: { message: "Queue cleared.", variant: "success" },
 			}),
 		);
@@ -569,8 +580,16 @@ export function TabQueueView({
 	};
 
 	const handleConfirmClear = async () => {
-		setConfirmClearOpen(false);
-		await handleClear();
+		if (queueBusyRef.current) return;
+		setClearError(null);
+		const result = await handleClear();
+		if (!isMountedRef.current || !result) return;
+		if (result.ok) {
+			setConfirmClearOpen(false);
+			setClearError(null);
+		} else {
+			setClearError(result.error);
+		}
 	};
 
 	const handleRemoveItem = async (item: QueueItem) => {
@@ -793,7 +812,10 @@ export function TabQueueView({
 								size="sm"
 								disabled={initialLoading || isQueueBusy || !hasItems}
 								leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-								onClick={() => setConfirmClearOpen(true)}
+								onClick={() => {
+									setClearError(null);
+									setConfirmClearOpen(true);
+								}}
 							>
 								{pendingQueueAction === "clear" ? "Clearing..." : "Clear"}
 							</Button>
@@ -949,10 +971,32 @@ export function TabQueueView({
 			<ConfirmDialog
 				open={confirmClearOpen && hasItems}
 				title="Clear Tab Queue?"
-				message={`Remove all ${state.items.length} queued ${state.items.length === 1 ? "item" : "items"} from the Tab Queue? This action cannot be undone.`}
+				message={
+					<div className="space-y-3">
+						<p className="text-sm text-ink-secondary">
+							{`Remove all ${state.items.length} queued ${state.items.length === 1 ? "item" : "items"} from the Tab Queue? This action cannot be undone.`}
+						</p>
+						{clearError ? (
+							<div
+								role="alert"
+								className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]"
+							>
+								<CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+								<p className="min-w-0 flex-1 break-words leading-relaxed">{clearError}</p>
+							</div>
+						) : null}
+					</div>
+				}
 				confirmLabel="Clear Queue"
+				busy={pendingQueueAction === "clear"}
+				busyLabel="Clearing..."
 				onConfirm={() => void handleConfirmClear()}
-				onCancel={() => setConfirmClearOpen(false)}
+				onCancel={() => {
+					if (pendingQueueAction !== "clear" && !queueBusyRef.current) {
+						setClearError(null);
+						setConfirmClearOpen(false);
+					}
+				}}
 			/>
 		</div>
 	);
