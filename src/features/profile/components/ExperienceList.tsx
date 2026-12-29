@@ -262,137 +262,142 @@ export function ExperienceList({ items, onChange, resetUndoToken }: ExperienceLi
 			) : (
 				<div className="space-y-4">
 					{items.map((item, idx) => (
-						<div
+						<fieldset
 							key={item.id}
-							className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 space-y-3"
+							className="m-0 min-w-0 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3"
 						>
-							<div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
-								<div className="flex min-w-0 flex-wrap items-center gap-2">
-									<span className="text-xs font-semibold text-ink-secondary">Role #{idx + 1}</span>
-									{idx === 0 ? <Badge variant="primary">Primary for ATS</Badge> : null}
+							<legend className="sr-only">Role #{idx + 1}</legend>
+							<div className="space-y-3">
+								<div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+									<div className="flex min-w-0 flex-wrap items-center gap-2">
+										<span aria-hidden="true" className="text-xs font-semibold text-ink-secondary">
+											Role #{idx + 1}
+										</span>
+										{idx === 0 ? <Badge variant="primary">Primary for ATS</Badge> : null}
+									</div>
+									<div className="flex shrink-0 items-center gap-1">
+										<Button
+											ref={(el) => {
+												const key = `${item.id}:up`;
+												if (el) {
+													moveButtonRefs.current.set(key, el);
+												} else {
+													moveButtonRefs.current.delete(key);
+												}
+											}}
+											variant="ghost"
+											size="sm"
+											disabled={idx === 0}
+											aria-label={getExperienceActionLabel("Move up", item, idx)}
+											title="Move Up"
+											className="min-w-8 px-1.5"
+											onClick={() => handleMove(idx, "up")}
+										>
+											<ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+										</Button>
+										<Button
+											ref={(el) => {
+												const key = `${item.id}:down`;
+												if (el) {
+													moveButtonRefs.current.set(key, el);
+												} else {
+													moveButtonRefs.current.delete(key);
+												}
+											}}
+											variant="ghost"
+											size="sm"
+											disabled={idx === items.length - 1}
+											aria-label={getExperienceActionLabel("Move down", item, idx)}
+											title="Move Down"
+											className="min-w-8 px-1.5"
+											onClick={() => handleMove(idx, "down")}
+										>
+											<ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+										</Button>
+										<Button
+											variant="ghost"
+											size="sm"
+											aria-label={getExperienceActionLabel("Remove", item, idx)}
+											leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+											className="whitespace-nowrap"
+											onClick={() => handleRemove(item.id)}
+										>
+											Remove
+										</Button>
+									</div>
 								</div>
-								<div className="flex shrink-0 items-center gap-1">
-									<Button
+								<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+									<Input
 										ref={(el) => {
-											const key = `${item.id}:up`;
 											if (el) {
-												moveButtonRefs.current.set(key, el);
+												titleInputRefs.current.set(item.id, el);
 											} else {
-												moveButtonRefs.current.delete(key);
+												titleInputRefs.current.delete(item.id);
 											}
 										}}
-										variant="ghost"
-										size="sm"
-										disabled={idx === 0}
-										aria-label={getExperienceActionLabel("Move up", item, idx)}
-										title="Move Up"
-										className="min-w-8 px-1.5"
-										onClick={() => handleMove(idx, "up")}
-									>
-										<ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-									</Button>
-									<Button
-										ref={(el) => {
-											const key = `${item.id}:down`;
-											if (el) {
-												moveButtonRefs.current.set(key, el);
-											} else {
-												moveButtonRefs.current.delete(key);
-											}
-										}}
-										variant="ghost"
-										size="sm"
-										disabled={idx === items.length - 1}
-										aria-label={getExperienceActionLabel("Move down", item, idx)}
-										title="Move Down"
-										className="min-w-8 px-1.5"
-										onClick={() => handleMove(idx, "down")}
-									>
-										<ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-									</Button>
-									<Button
-										variant="ghost"
-										size="sm"
-										aria-label={getExperienceActionLabel("Remove", item, idx)}
-										leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-										className="whitespace-nowrap"
-										onClick={() => handleRemove(item.id)}
-									>
-										Remove
-									</Button>
+										label="Job Title"
+										value={item.title}
+										onChange={(e) => handleUpdate(item.id, { title: e.target.value })}
+										placeholder="Senior Data Analyst"
+									/>
+									<Input
+										label="Company"
+										value={item.company}
+										onChange={(e) => handleUpdate(item.id, { company: e.target.value })}
+										placeholder="Acme Corp"
+									/>
+									<Input
+										label="Location"
+										value={item.location}
+										onChange={(e) => handleUpdate(item.id, { location: e.target.value })}
+										placeholder="Remote, US"
+									/>
+									<div className="grid grid-cols-2 gap-2">
+										<Input
+											label="Start Date"
+											value={item.startDate}
+											onChange={(e) => handleUpdate(item.id, { startDate: e.target.value })}
+											placeholder="Jan 2022"
+										/>
+										<Input
+											label="End Date"
+											value={item.endDate}
+											disabled={item.current}
+											onChange={(e) => handleUpdate(item.id, { endDate: e.target.value })}
+											placeholder="Present"
+										/>
+									</div>
 								</div>
-							</div>
-							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-								<Input
-									ref={(el) => {
-										if (el) {
-											titleInputRefs.current.set(item.id, el);
-										} else {
-											titleInputRefs.current.delete(item.id);
+								<Switch
+									variant="inline"
+									label="Currently working here"
+									checked={item.current}
+									onChange={(checked) =>
+										handleUpdate(item.id, {
+											current: checked,
+											endDate: checked ? "Present" : item.endDate === "Present" ? "" : item.endDate,
+										})
+									}
+								/>
+								<Textarea
+									label="Summary / Key Highlights (one bullet per line)"
+									rows={3}
+									value={item.bullets.join("\n")}
+									onChange={(e) =>
+										handleUpdate(item.id, {
+											bullets: parseRawBullets(e.target.value),
+										})
+									}
+									onBlur={() => {
+										const normalized = normalizeBullets(item.bullets);
+										if (!areBulletsEqual(item.bullets, normalized)) {
+											handleUpdate(item.id, { bullets: normalized });
 										}
 									}}
-									label="Job Title"
-									value={item.title}
-									onChange={(e) => handleUpdate(item.id, { title: e.target.value })}
-									placeholder="Senior Data Analyst"
+									placeholder="Led analytics pipelines..."
 								/>
-								<Input
-									label="Company"
-									value={item.company}
-									onChange={(e) => handleUpdate(item.id, { company: e.target.value })}
-									placeholder="Acme Corp"
-								/>
-								<Input
-									label="Location"
-									value={item.location}
-									onChange={(e) => handleUpdate(item.id, { location: e.target.value })}
-									placeholder="Remote, US"
-								/>
-								<div className="grid grid-cols-2 gap-2">
-									<Input
-										label="Start Date"
-										value={item.startDate}
-										onChange={(e) => handleUpdate(item.id, { startDate: e.target.value })}
-										placeholder="Jan 2022"
-									/>
-									<Input
-										label="End Date"
-										value={item.endDate}
-										disabled={item.current}
-										onChange={(e) => handleUpdate(item.id, { endDate: e.target.value })}
-										placeholder="Present"
-									/>
-								</div>
 							</div>
-							<Switch
-								variant="inline"
-								label="Currently working here"
-								checked={item.current}
-								onChange={(checked) =>
-									handleUpdate(item.id, {
-										current: checked,
-										endDate: checked ? "Present" : item.endDate === "Present" ? "" : item.endDate,
-									})
-								}
-							/>
-							<Textarea
-								label="Summary / Key Highlights (one bullet per line)"
-								rows={3}
-								value={item.bullets.join("\n")}
-								onChange={(e) =>
-									handleUpdate(item.id, {
-										bullets: parseRawBullets(e.target.value),
-									})
-								}
-								onBlur={() => {
-									const normalized = normalizeBullets(item.bullets);
-									if (!areBulletsEqual(item.bullets, normalized)) {
-										handleUpdate(item.id, { bullets: normalized });
-									}
-								}}
-								placeholder="Led analytics pipelines..."
-							/>
-						</div>
+						</fieldset>
 					))}
 				</div>
 			)}

@@ -327,8 +327,8 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 			});
 
 			expect(result.ok).toBe(true);
-			expect(result.entry.status).toBe(stage);
-			expect(result.entry.jobDescription).toBe("Newly extracted job description text.");
+			expect(result.entry?.status).toBe(stage);
+			expect(result.entry?.jobDescription).toBe("Newly extracted job description text.");
 		}
 	});
 

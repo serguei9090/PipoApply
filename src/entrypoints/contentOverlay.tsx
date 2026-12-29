@@ -313,6 +313,23 @@ function EdgeTabChevronIcon({ side }: { side: "left" | "right" }) {
 	);
 }
 
+function AttentionNavChevronIcon({ direction }: { direction: "prev" | "next" }) {
+	return (
+		<svg
+			className="pipo-attention-nav-icon"
+			viewBox="0 0 24 24"
+			fill="none"
+			stroke="currentColor"
+			strokeWidth="2"
+			strokeLinecap="round"
+			strokeLinejoin="round"
+			aria-hidden="true"
+		>
+			{direction === "prev" ? <path d="m15 18-6-6 6-6" /> : <path d="m9 18 6-6-6-6" />}
+		</svg>
+	);
+}
+
 function OverlayView({
 	state,
 	callbacks,
@@ -359,6 +376,7 @@ function OverlayView({
 	const edgeTabRef = useRef<HTMLButtonElement | null>(null);
 	const pendingFocusTargetRef = useRef<"pill" | "edge-tab" | null>(null);
 	const askPipoButtonRef = useRef<HTMLButtonElement | null>(null);
+	const jumpedFieldIdRef = useRef<string | null>(null);
 
 	useEffect(() => {
 		if (state.collapsed) {
@@ -427,8 +445,36 @@ function OverlayView({
 		attentionList.length === 1
 			? "1 flagged field"
 			: `Flagged field ${activeAttentionIndex + 1} of ${attentionList.length}`;
-	const secondaryAttentionActionLabel =
-		attentionList.length === 1 ? "Jump to field" : "Review Next";
+	const activeAttentionFieldId = activeAttentionField?.fieldId ?? null;
+
+	useEffect(() => {
+		if (state.filling) {
+			jumpedFieldIdRef.current = null;
+			return;
+		}
+		if (activeAttentionFieldId !== jumpedFieldIdRef.current) {
+			jumpedFieldIdRef.current = null;
+		}
+	}, [state.filling, activeAttentionFieldId]);
+
+	const handleJumpToActiveField = () => {
+		if (!activeAttentionField) return;
+		callbacks.onJumpToField(activeAttentionField);
+		jumpedFieldIdRef.current = activeAttentionField.fieldId;
+	};
+
+	const handleReviewPrevious = () => {
+		const targets = hasAttention ? attentionList : state.missingFields;
+		if (targets.length === 0) return;
+		const prevIndex =
+			targets.length > 1 ? (activeAttentionIndex - 1 + targets.length) % targets.length : 0;
+		const target = targets[prevIndex];
+		if (target) {
+			jumpedFieldIdRef.current = target.fieldId;
+			callbacks.onJumpToField(target);
+			setAttentionIndex(prevIndex);
+		}
+	};
 
 	const handleReviewNext = () => {
 		const targets = hasAttention ? attentionList : state.missingFields;
@@ -436,6 +482,7 @@ function OverlayView({
 		const nextIndex = targets.length > 1 ? (activeAttentionIndex + 1) % targets.length : 0;
 		const target = targets[nextIndex];
 		if (target) {
+			jumpedFieldIdRef.current = target.fieldId;
 			callbacks.onJumpToField(target);
 			setAttentionIndex(nextIndex);
 		}
@@ -448,12 +495,18 @@ function OverlayView({
 	const handlePillReview = () => {
 		const targets = hasAttention ? attentionList : state.missingFields;
 		if (targets.length === 0) return;
+		const currentTarget = targets[activeAttentionIndex];
 		if (!expanded) {
-			const target = targets[activeAttentionIndex];
-			if (target) {
-				callbacks.onJumpToField(target);
+			if (currentTarget) {
+				jumpedFieldIdRef.current = currentTarget.fieldId;
+				callbacks.onJumpToField(currentTarget);
 			}
 			setExpanded(true);
+			return;
+		}
+		if (currentTarget && jumpedFieldIdRef.current !== currentTarget.fieldId) {
+			jumpedFieldIdRef.current = currentTarget.fieldId;
+			callbacks.onJumpToField(currentTarget);
 			return;
 		}
 		handleReviewNext();
@@ -471,8 +524,11 @@ function OverlayView({
 				const nextField = remainingTargets[nextIndex];
 				setAttentionIndex(nextIndex);
 				if (nextField) {
+					jumpedFieldIdRef.current = nextField.fieldId;
 					callbacks.onJumpToField(nextField);
 				}
+			} else {
+				jumpedFieldIdRef.current = null;
 			}
 		} finally {
 			setConfirming(false);
@@ -770,6 +826,36 @@ function OverlayView({
 														activeAttentionField.fieldId}
 												</span>
 											</div>
+											{attentionList.length > 1 ? (
+												<div className="pipo-attention-nav">
+													<button
+														type="button"
+														className="pipo-attention-nav-btn"
+														data-testid="pipo-attention-prev"
+														aria-label="Previous flagged field"
+														title="Previous flagged field"
+														onClick={(e) => {
+															if (!isTrustedInteraction(e)) return;
+															handleReviewPrevious();
+														}}
+													>
+														<AttentionNavChevronIcon direction="prev" />
+													</button>
+													<button
+														type="button"
+														className="pipo-attention-nav-btn"
+														data-testid="pipo-attention-next"
+														aria-label="Next flagged field"
+														title="Next flagged field"
+														onClick={(e) => {
+															if (!isTrustedInteraction(e)) return;
+															handleReviewNext();
+														}}
+													>
+														<AttentionNavChevronIcon direction="next" />
+													</button>
+												</div>
+											) : null}
 										</div>
 										<div className="pipo-attention-reason-row">
 											<span className="pipo-attention-reason" title={activeAttentionReason}>
@@ -808,10 +894,10 @@ function OverlayView({
 												className="pipo-btn pipo-attention-btn"
 												onClick={(e) => {
 													if (!isTrustedInteraction(e)) return;
-													handleReviewNext();
+													handleJumpToActiveField();
 												}}
 											>
-												{secondaryAttentionActionLabel}
+												Jump to field
 											</button>
 										</div>
 									</div>
@@ -1284,7 +1370,7 @@ export class ContentOverlayController {
 		if (filling && this.state.totalCount > 0) {
 			this.dismissed = false;
 			if (this.enabled) {
-				this.state = { ...this.state, visible: true };
+				this.state = { ...this.state, visible: true, collapsed: false };
 				this.mount();
 			}
 		}
@@ -1331,6 +1417,7 @@ export class ContentOverlayController {
 			...this.state,
 			statusNotice: message,
 			visible: shouldShowForNotice || shouldStayVisible,
+			collapsed: shouldShowForNotice ? false : this.state.collapsed,
 		};
 		if (shouldShowForNotice) {
 			this.mount();

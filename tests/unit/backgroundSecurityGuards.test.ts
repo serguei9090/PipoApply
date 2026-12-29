@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { ExtensionSettingsSchema, QueueStateSchema } from "../../src/core/schema";
+import {
+	ApplicationHistoryEntrySchema,
+	ExtensionSettingsSchema,
+	HistoryStoreSchema,
+	QueueStateSchema,
+} from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
 import {
 	CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES,
@@ -585,5 +590,341 @@ describe("background worker security guards", () => {
 		expect(fetchCalls).toHaveLength(1);
 		expect(fetchCalls[0]?.url).toBe("https://other-provider.example/v1/models");
 		expect(fetchCalls[0]?.headers.authorization).toBe("Bearer explicit-test-key");
+	});
+
+	describe("content-script application message tab and URL binding", () => {
+		const origGetHistory = localStore.getHistory;
+		const origSetHistory = localStore.setHistory;
+
+		const ALPHA_URL = "https://boards.greenhouse.io/alpha/jobs/1";
+		const BETA_URL = "https://jobs.lever.co/beta/2";
+		const ALPHA_SENDER = {
+			id: EXT_ID,
+			tab: { id: 101, url: ALPHA_URL } as chrome.tabs.Tab,
+			url: ALPHA_URL,
+			frameId: 0,
+		} as chrome.runtime.MessageSender;
+
+		let historyState = HistoryStoreSchema.parse({ entries: [] });
+		let queueState = QueueStateSchema.parse({});
+		let historyWrites = 0;
+
+		beforeEach(() => {
+			historyWrites = 0;
+			historyState = HistoryStoreSchema.parse({
+				entries: [
+					ApplicationHistoryEntrySchema.parse({
+						id: "entry-alpha",
+						canonicalUrl: ALPHA_URL,
+						rawUrl: ALPHA_URL,
+						jobKey: "greenhouse:alpha/1",
+						company: "Alpha",
+						role: "Staff Engineer",
+						atsPlatform: "greenhouse",
+						status: "filled",
+						notes: "original-alpha-note",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					}),
+					ApplicationHistoryEntrySchema.parse({
+						id: "entry-beta",
+						canonicalUrl: BETA_URL,
+						rawUrl: BETA_URL,
+						jobKey: "lever:beta/2",
+						company: "Beta",
+						role: "Principal Engineer",
+						atsPlatform: "lever",
+						status: "filled",
+						notes: "original-beta-note",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					}),
+				],
+			});
+			queueState = QueueStateSchema.parse({
+				status: "paused",
+				items: [
+					{
+						id: "q-alpha",
+						url: ALPHA_URL,
+						canonicalUrl: ALPHA_URL,
+						company: "Alpha",
+						role: "Staff Engineer",
+						atsPlatform: "greenhouse",
+						tabId: 101,
+						status: "filled",
+						reason: "",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					},
+					{
+						id: "q-beta",
+						url: BETA_URL,
+						canonicalUrl: BETA_URL,
+						company: "Beta",
+						role: "Principal Engineer",
+						atsPlatform: "lever",
+						tabId: 202,
+						status: "filled",
+						reason: "",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+					},
+				],
+			});
+
+			localStore.getHistory = async () => structuredClone(historyState);
+			localStore.setHistory = async (next) => {
+				historyWrites += 1;
+				historyState = structuredClone(next);
+			};
+			localStore.getQueueState = async () => structuredClone(queueState);
+			localStore.setQueueState = async (next) => {
+				queueWrites += 1;
+				queueState = structuredClone(next);
+			};
+		});
+
+		afterEach(() => {
+			localStore.getHistory = origGetHistory;
+			localStore.setHistory = origSetHistory;
+		});
+
+		test("rejects cross-tab UPDATE_APPLICATION_STATUS and non-HTTP LOG_APPLICATION from content scripts", async () => {
+			const updateResp = await dispatchBackgroundMessage(
+				{
+					type: "UPDATE_APPLICATION_STATUS",
+					tabId: 202,
+					url: BETA_URL,
+					status: "submitted",
+					notes: "SPOOFED_CROSS_TAB_MARKER",
+				},
+				ALPHA_SENDER,
+			);
+			expect(updateResp.ok).toBe(false);
+			expect(historyWrites).toBe(0);
+			expect(queueWrites).toBe(0);
+			expect(historyState.entries.find((e) => e.id === "entry-beta")?.status).toBe("filled");
+			expect(historyState.entries.find((e) => e.id === "entry-beta")?.notes).toBe(
+				"original-beta-note",
+			);
+			expect(queueState.items.find((i) => i.id === "q-beta")?.status).toBe("filled");
+
+			const logResp = await dispatchBackgroundMessage(
+				{
+					type: "LOG_APPLICATION",
+					tabId: 202,
+					url: "data:text/plain,INERT_NON_HTTP_MARKER",
+					company: "Marker Co",
+					role: "Marker Role",
+					status: "saved",
+				},
+				ALPHA_SENDER,
+			);
+			expect(logResp).toEqual({ ok: false, error: "Invalid application URL." });
+			expect(historyWrites).toBe(0);
+			expect(historyState.entries).toHaveLength(2);
+		});
+
+		test("rejects entryId targeting, non-submitted status, same-origin other-job URL, and missing URL from content scripts", async () => {
+			const byEntryId = await dispatchBackgroundMessage(
+				{
+					type: "UPDATE_APPLICATION_STATUS",
+					entryId: "entry-beta",
+					url: ALPHA_URL,
+					status: "submitted",
+				},
+				ALPHA_SENDER,
+			);
+			expect(byEntryId.ok).toBe(false);
+
+			const nonSubmitted = await dispatchBackgroundMessage(
+				{
+					type: "UPDATE_APPLICATION_STATUS",
+					url: ALPHA_URL,
+					status: "rejected",
+				},
+				ALPHA_SENDER,
+			);
+			expect(nonSubmitted.ok).toBe(false);
+
+			const missingUrl = await dispatchBackgroundMessage(
+				{
+					type: "UPDATE_APPLICATION_STATUS",
+					status: "submitted",
+				},
+				ALPHA_SENDER,
+			);
+			expect(missingUrl.ok).toBe(false);
+
+			const sameOriginOtherJob = await dispatchBackgroundMessage(
+				{
+					type: "LOG_APPLICATION",
+					url: "https://boards.greenhouse.io/alpha/jobs/2",
+					company: "Alpha",
+					role: "Other Role",
+					status: "filled",
+				},
+				ALPHA_SENDER,
+			);
+			expect(sameOriginOtherJob.ok).toBe(false);
+
+			const jsUrl = await dispatchBackgroundMessage(
+				{
+					type: "LOG_APPLICATION",
+					url: "javascript:alert(1)",
+					company: "XSS",
+					role: "XSS",
+					status: "saved",
+				},
+				ALPHA_SENDER,
+			);
+			expect(jsUrl).toEqual({ ok: false, error: "Invalid application URL." });
+
+			expect(historyWrites).toBe(0);
+			expect(queueWrites).toBe(0);
+		});
+
+		test("scopes legitimate content-script UPDATE_APPLICATION_STATUS and LOG_APPLICATION to sender tab and ignores spoofed tabId, notes, and jobKey", async () => {
+			const updateResp = await dispatchBackgroundMessage(
+				{
+					type: "UPDATE_APPLICATION_STATUS",
+					tabId: 202,
+					url: `${ALPHA_URL}?utm_source=test#confirm`,
+					status: "submitted",
+					notes: "SHOULD_BE_IGNORED",
+				},
+				ALPHA_SENDER,
+			);
+			expect(updateResp.ok).toBe(true);
+			expect(historyState.entries.find((e) => e.id === "entry-alpha")?.status).toBe("submitted");
+			expect(historyState.entries.find((e) => e.id === "entry-alpha")?.notes).toBe(
+				"original-alpha-note",
+			);
+			expect(queueState.items.find((i) => i.id === "q-alpha")?.status).toBe("submitted");
+			expect(queueState.items.find((i) => i.id === "q-beta")?.status).toBe("filled");
+
+			// Spoofed tabId and jobKey on LOG_APPLICATION must not touch tab 202's queue item
+			const logResp = await dispatchBackgroundMessage(
+				{
+					type: "LOG_APPLICATION",
+					tabId: 202,
+					url: ALPHA_URL,
+					jobKey: "lever:beta/2",
+					company: "Alpha",
+					role: "Staff Engineer",
+					status: "submitted",
+				},
+				ALPHA_SENDER,
+			);
+			expect(logResp.ok).toBe(true);
+			expect(queueState.items.find((i) => i.id === "q-beta")?.status).toBe("filled");
+		});
+
+		test("allows embedded ATS iframe content scripts to log and update sender.url while blocking unrelated URLs", async () => {
+			const iframeUrl = "https://boards.greenhouse.io/embed/job_app?for=acme&token=98765";
+			const iframeSender = {
+				id: EXT_ID,
+				tab: { id: 303, url: "https://acme.example/careers/staff-eng" } as chrome.tabs.Tab,
+				url: iframeUrl,
+				frameId: 5,
+			} as chrome.runtime.MessageSender;
+
+			const logRes = await dispatchBackgroundMessage(
+				{
+					type: "LOG_APPLICATION",
+					tabId: 202,
+					url: iframeUrl,
+					company: "Acme",
+					role: "Staff Engineer",
+					atsPlatform: "greenhouse",
+					status: "filled",
+				},
+				iframeSender,
+			);
+			expect(logRes.ok).toBe(true);
+			expect(historyState.entries.some((e) => e.rawUrl === iframeUrl)).toBe(true);
+
+			const updateRes = await dispatchBackgroundMessage(
+				{
+					type: "UPDATE_APPLICATION_STATUS",
+					tabId: 202,
+					url: iframeUrl,
+					status: "submitted",
+				},
+				iframeSender,
+			);
+			expect(updateRes.ok).toBe(true);
+			expect(historyState.entries.find((e) => e.rawUrl === iframeUrl)?.status).toBe("submitted");
+			expect(queueState.items.find((i) => i.id === "q-beta")?.status).toBe("filled");
+
+			const unrelatedRes = await dispatchBackgroundMessage(
+				{
+					type: "LOG_APPLICATION",
+					url: BETA_URL,
+					company: "Beta",
+					role: "Principal Engineer",
+					status: "saved",
+				},
+				iframeSender,
+			);
+			expect(unrelatedRes.ok).toBe(false);
+		});
+
+		test("preserves full LOG_APPLICATION and UPDATE_APPLICATION_STATUS capabilities for extension pages while rejecting non-HTTP URLs", async () => {
+			const sidePanelUpdate = await dispatchBackgroundMessage(
+				{
+					type: "UPDATE_APPLICATION_STATUS",
+					tabId: 202,
+					entryId: "entry-beta",
+					url: BETA_URL,
+					status: "interview",
+					notes: "Phone screen scheduled",
+				},
+				SIDEPANEL_SENDER,
+			);
+			expect(sidePanelUpdate.ok).toBe(true);
+			expect(historyState.entries.find((e) => e.id === "entry-beta")?.status).toBe("interview");
+			expect(historyState.entries.find((e) => e.id === "entry-beta")?.notes).toBe(
+				"Phone screen scheduled",
+			);
+
+			const dashboardLog = await dispatchBackgroundMessage(
+				{
+					type: "LOG_APPLICATION",
+					tabId: 202,
+					url: "https://jobs.ashbyhq.com/gamma/job-3",
+					company: "Gamma",
+					role: "Backend Engineer",
+					status: "saved",
+				},
+				DASHBOARD_TAB_SENDER,
+			);
+			expect(dashboardLog.ok).toBe(true);
+			expect(
+				historyState.entries.some((e) => e.rawUrl === "https://jobs.ashbyhq.com/gamma/job-3"),
+			).toBe(true);
+
+			const nonHttpFromSidePanel = await dispatchBackgroundMessage(
+				{
+					type: "LOG_APPLICATION",
+					url: "javascript:void(0)",
+					company: "Bad",
+					role: "Bad",
+					status: "saved",
+				},
+				SIDEPANEL_SENDER,
+			);
+			expect(nonHttpFromSidePanel).toEqual({ ok: false, error: "Invalid application URL." });
+
+			const nonHttpUpdateFromDashboard = await dispatchBackgroundMessage(
+				{
+					type: "UPDATE_APPLICATION_STATUS",
+					entryId: "entry-beta",
+					url: "data:text/html,hi",
+					status: "submitted",
+				},
+				DASHBOARD_TAB_SENDER,
+			);
+			expect(nonHttpUpdateFromDashboard).toEqual({ ok: false, error: "Invalid application URL." });
+		});
 	});
 });

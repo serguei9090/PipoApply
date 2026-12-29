@@ -1118,7 +1118,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 		};
 
 		const uploadInput = container.querySelector(
-			'input[type="file"]:not([aria-label])',
+			'input[type="file"][aria-label="Upload resume file"]',
 		) as HTMLInputElement | null;
 		expect(uploadInput).not.toBeNull();
 		const diffMd = "# New Person\nnew.person@example.com\n\n## Skills\nTypeScript";
@@ -1269,7 +1269,7 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 
 		// 1. Add flow on empty profile auto-merges personal, experience, and education
 		const uploadInput = container.querySelector(
-			'input[type="file"]:not([aria-label])',
+			'input[type="file"][aria-label="Upload resume file"]',
 		) as HTMLInputElement | null;
 		expect(uploadInput).not.toBeNull();
 		const addMd = [
@@ -1432,7 +1432,9 @@ describe("Resume Vault lifecycle: preview, download, inline rename, and in-place
 
 		// 1. Add flow on populated profile prompts with "added" wording
 		const uploadInput = () =>
-			container.querySelector('input[type="file"]:not([aria-label])') as HTMLInputElement | null;
+			container.querySelector(
+				'input[type="file"][aria-label="Upload resume file"]',
+			) as HTMLInputElement | null;
 		const diffFile = new File(["# Morgan Chen\nmorgan@example.com"], "morgan.md", {
 			type: "text/markdown",
 		});
