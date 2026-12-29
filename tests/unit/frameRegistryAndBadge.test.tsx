@@ -1257,6 +1257,185 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 		}
 	});
 
+	it("passes frame election and merged-gate context on FILL_COMPLETE so non-elected frames cannot flip queue status while top-frame blocking gates are enforced", async () => {
+		const session = createMockSessionStorage();
+		const badgeCalls: Array<{ tabId?: number; text: string }> = [];
+		const sentTabMessages: Array<{ tabId: number; message: unknown; options?: unknown }> = [];
+		const origGetQueueState = localStore.getQueueState;
+		const origSetQueueState = localStore.setQueueState;
+
+		let persistedQueue = QueueStateSchema.parse({
+			status: "completed",
+			items: [
+				{
+					id: "q-205",
+					url: "https://careers.acme.com/jobs/205",
+					canonicalUrl: "https://careers.acme.com/jobs/205",
+					tabId: 205,
+					status: "filling",
+					reason: "",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		try {
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: { session: session.api },
+				action: {
+					setBadgeText: async (details: { tabId?: number; text: string }) => {
+						badgeCalls.push(details);
+					},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				runtime: {
+					sendMessage: async () => ({ ok: true }),
+				},
+				sidePanel: { setPanelBehavior: async () => {} },
+				tabs: {
+					sendMessage: async (tabId: number, message: unknown, options?: unknown) => {
+						sentTabMessages.push({ tabId, message, options });
+						return { ok: true };
+					},
+				},
+				alarms: {
+					create: async () => {},
+					clear: async () => true,
+				},
+			};
+			localStore.getQueueState = async () => persistedQueue;
+			localStore.setQueueState = async (next) => {
+				persistedQueue = next;
+			};
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.setDictionary = async () => {};
+
+			const { handleBackgroundMessage, ELECTED_FRAMES_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+			const sendMsg = (msg: PipoMessage, sender: chrome.runtime.MessageSender) =>
+				new Promise<void>((resolve) => {
+					handleBackgroundMessage(msg, sender, () => resolve());
+				});
+
+			const childField = makeField({
+				fieldId: "f-205-email",
+				frameId: 42,
+				label: "Email",
+				required: true,
+				filled: true,
+			});
+
+			// 1. Elect child iframe 42 via SCAN_RESULT
+			await sendMsg(
+				{
+					type: "SCAN_RESULT",
+					tabId: 205,
+					summary: makeSummary({ frameId: 42, fields: [childField] }),
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 42 },
+			);
+
+			// 2. Elected child iframe 42 finishes cleanly -> queue item becomes filled
+			await sendMsg(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 205,
+					frameId: 42,
+					fillRunId: "bg-frame-205-child-1",
+					filledCount: 1,
+					totalCount: 1,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					cancelled: false,
+					blockedByGate: false,
+					missingFields: [],
+					summary: makeSummary({ frameId: 42, fields: [childField] }),
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 42 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("filled");
+
+			// 3. Non-elected top wrapper frame (frameId 0) sends zero-field FILL_COMPLETE -> MUST NOT flip to needs_user_check or alter badge
+			const badgeCountBeforeWrapper = badgeCalls.length;
+			await sendMsg(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 205,
+					frameId: 0,
+					fillRunId: "bg-frame-205-wrapper-0",
+					filledCount: 0,
+					totalCount: 0,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					cancelled: false,
+					blockedByGate: false,
+					missingFields: [],
+					summary: makeSummary({ frameId: 0, fields: [] }),
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 0 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("filled");
+			expect(badgeCalls.length).toBe(badgeCountBeforeWrapper);
+
+			// 4. Non-elected top frame (frameId 0) reports a blocking login wall on FILL_COMPLETE -> updates stored topFrameGate and marks queue needs_user_check ("gate")
+			await sendMsg(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 205,
+					frameId: 0,
+					fillRunId: "bg-frame-205-top-gate",
+					filledCount: 0,
+					totalCount: 0,
+					hasCaptcha: false,
+					hasLoginWall: true,
+					cancelled: false,
+					blockedByGate: true,
+					missingFields: [],
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 0 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("needs_user_check");
+			expect(persistedQueue.items[0]?.reason).toBe("Sign-in required");
+			expect(persistedQueue.items[0]?.needsUserCheckKind).toBe("gate");
+			const electedAfterGate = (
+				session.store[ELECTED_FRAMES_KEY] as Record<
+					string,
+					{ frameId: number; hasLoginWall: boolean; topFrameGate?: { hasLoginWall: boolean } }
+				>
+			)["205"];
+			expect(electedAfterGate?.frameId).toBe(42);
+			expect(electedAfterGate?.hasLoginWall).toBe(true);
+			expect(electedAfterGate?.topFrameGate?.hasLoginWall).toBe(true);
+
+			// 5. Elected child iframe 42 finishes cleanly while top-frame login wall remains active -> mergedGate keeps needs_user_check ("gate")
+			await sendMsg(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 205,
+					frameId: 42,
+					fillRunId: "bg-frame-205-child-while-gated",
+					filledCount: 1,
+					totalCount: 1,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					cancelled: false,
+					blockedByGate: false,
+					missingFields: [],
+					summary: makeSummary({ frameId: 42, fields: [childField] }),
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 42 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("needs_user_check");
+			expect(persistedQueue.items[0]?.reason).toBe("Sign-in required");
+			expect(persistedQueue.items[0]?.needsUserCheckKind).toBe("gate");
+		} finally {
+			localStore.getQueueState = origGetQueueState;
+			localStore.setQueueState = origSetQueueState;
+		}
+	});
+
 	it("recovers from dead frame targets on handleFillPageCommand by clearing stale election, re-scanning, and retrying once", async () => {
 		const session = createMockSessionStorage();
 		const fillTargets: number[] = [];

@@ -190,6 +190,10 @@ function isInFlightStatus(status: QueueItem["status"] | undefined): boolean {
 	return status === "opening" || status === "filling";
 }
 
+function hasInFlightItem(items: QueueItem[]): boolean {
+	return items.some((item) => isInFlightStatus(item.status));
+}
+
 function canReconcileTabStatus(status: QueueItem["status"]): boolean {
 	return (
 		isInFlightStatus(status) ||
@@ -245,6 +249,16 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 
 	async function completeEmptyPendingQueue(state: QueueState): Promise<QueueState> {
 		await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+		if (hasInFlightItem(state.items)) {
+			const runningState: QueueState = {
+				...state,
+				status: state.status === "paused" ? "paused" : "running",
+				nextRunAt: null,
+			};
+			await store.setQueueState(runningState);
+			await syncBadge(runningState);
+			return runningState;
+		}
 		const completedState: QueueState = {
 			...state,
 			status: state.items.length > 0 ? "completed" : "idle",
@@ -274,6 +288,20 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 	}
 
 	async function scheduleNextPending(state: QueueState): Promise<QueueState> {
+		if (hasInFlightItem(state.items)) {
+			if (state.nextRunAt !== null) {
+				await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+			}
+			const runningState: QueueState = {
+				...state,
+				status: state.status === "paused" ? "paused" : "running",
+				nextRunAt: null,
+			};
+			await store.setQueueState(runningState);
+			await syncBadge(runningState);
+			return runningState;
+		}
+
 		const nextPendingIdx = state.items.findIndex((item) => item.status === "pending");
 		if (nextPendingIdx === -1) {
 			return completeEmptyPendingQueue(state);
@@ -300,6 +328,10 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		| { done: false; tabId: number | null; existingGroupId: number | null };
 
 	async function openNextPendingItemPhase1(state: QueueState): Promise<OpenNextPhase1Result> {
+		if (hasInFlightItem(state.items)) {
+			return { done: true, state };
+		}
+
 		const nextPendingIdx = state.items.findIndex((item) => item.status === "pending");
 		if (nextPendingIdx === -1) {
 			return { done: true, state: await completeEmptyPendingQueue(state) };
@@ -447,21 +479,31 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 	async function startQueue(): Promise<QueueState> {
 		const phase1 = await enqueueMutation(async (): Promise<OpenNextPhase1Result> => {
 			const state = await store.getQueueState();
-			const hasPending = state.items.some((item) => item.status === "pending");
-			if (!hasPending) {
-				const finalState: QueueState = {
+			if (hasInFlightItem(state.items)) {
+				if (state.nextRunAt !== null) {
+					await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
+				}
+				const runningState: QueueState = {
 					...state,
-					status: state.items.length > 0 ? "completed" : "idle",
+					status: "running",
 					nextRunAt: null,
 				};
-				await store.setQueueState(finalState);
-				await syncBadge(finalState);
-				return { done: true, state: finalState };
+				if (state.status !== "running" || state.nextRunAt !== null) {
+					await store.setQueueState(runningState);
+				}
+				return { done: true, state: runningState };
 			}
 
+			const hasPending = state.items.some((item) => item.status === "pending");
+			if (!hasPending) {
+				return { done: true, state: await completeEmptyPendingQueue(state) };
+			}
+
+			await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
 			const runningState: QueueState = {
 				...state,
 				status: "running",
+				nextRunAt: null,
 			};
 			await store.setQueueState(runningState);
 			return openNextPendingItemPhase1(runningState);
@@ -494,8 +536,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				return state;
 			}
 
-			const hasInFlight = state.items.some((item) => isInFlightStatus(item.status));
-			if (hasInFlight) {
+			if (hasInFlightItem(state.items)) {
 				const runningState: QueueState = {
 					...state,
 					status: "running",
@@ -691,7 +732,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 					...state,
 					items: updatedItems,
 				};
-				const hasOtherInFlight = updatedState.items.some((item) => isInFlightStatus(item.status));
+				const hasOtherInFlight = hasInFlightItem(updatedState.items);
 				if (!hasOtherInFlight && updatedState.nextRunAt === null) {
 					const scheduledState = await scheduleNextPending(updatedState);
 					return { done: true, state: scheduledState, outcome: "queued_running" };
@@ -727,10 +768,12 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				return { done: true, state: idleState, outcome: "requeued_blocked" };
 			}
 
+			await chromeApi.alarms.clear(QUEUE_ALARM_NAME);
 			const runningState: QueueState = {
 				...state,
 				items: updatedItems,
 				status: "running",
+				nextRunAt: null,
 			};
 			await store.setQueueState(runningState);
 			const opened = await openNextPendingItemPhase1(runningState);
@@ -762,7 +805,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 			}),
 			shouldScheduleNext: ({ target, updatedState }) => {
 				const wasInFlight = isInFlightStatus(target.status);
-				const hasOtherInFlight = updatedState.items.some((item) => isInFlightStatus(item.status));
+				const hasOtherInFlight = hasInFlightItem(updatedState.items);
 				return (
 					updatedState.status === "running" &&
 					(wasInFlight || (!hasOtherInFlight && updatedState.nextRunAt === null))
@@ -882,7 +925,10 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				reason: reason.trim() || "Could not process job tab.",
 				updatedAt: timestamp,
 			}),
-			shouldScheduleNext: ({ updatedState }) => updatedState.status === "running",
+			shouldScheduleNext: ({ target, updatedState }) =>
+				updatedState.status === "running" &&
+				isInFlightStatus(target.status) &&
+				!hasInFlightItem(updatedState.items),
 		});
 	}
 
@@ -904,7 +950,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 	async function processNextAlarm(): Promise<QueueState> {
 		const phase1 = await enqueueMutation(async (): Promise<OpenNextPhase1Result> => {
 			const state = await store.getQueueState();
-			if (state.status !== "running") {
+			if (state.status !== "running" || hasInFlightItem(state.items)) {
 				return { done: true, state };
 			}
 			return openNextPendingItemPhase1(state);

@@ -2,11 +2,15 @@
 
 ## Overview
 
-Local-first persistence layer for PipoApply: schema-validated `chrome.storage.local` access with versioned migration (`localStore.ts`), IndexedDB binary resume storage with MV3 base64 chunking (`blobVault.ts`), and secret-stripped portable JSON backup/restore (`backupJson.ts`).
+Local-first persistence layer for PipoApply: schema-validated `chrome.storage.local` access with versioned migration (`localStore.ts`), live `chrome.storage.onChanged` schema-sync helper (`syncStorageChange.ts`), IndexedDB binary resume storage with MV3 base64 chunking (`blobVault.ts`), and secret-stripped portable JSON backup/restore (`backupJson.ts`).
 
 ## Interface
 
-Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `blobVault.ts`, and `backupJson.ts`:
+Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `syncStorageChange.ts`, `blobVault.ts`, and `backupJson.ts`:
+
+- **Storage Change Sync Helper (`syncStorageChange.ts`)**
+  - `syncStorageChange.ts:StorageValueSchema`, `SyncStorageChangeBaseOptions`, `SyncStorageChangeLoaderOptions`, `SyncStorageChangeActionOptions`, `SyncStorageChangeOptions` — Strict TypeScript contracts for Zod-compatible schemas and loader/action fallback options.
+  - `syncStorageChange.ts:syncStorageChange<T>(options)` — Guards against missing `change` records or inactive/unmounted callers, parses `change.newValue` via `schema.safeParse`, and invokes either `loadFallback` (applying the resolved value only while active) or `onFallback` when `newValue` is undefined or fails validation.
 
 - **Structured Local Store (`localStore.ts`)**
   - `localStore.ts:STORAGE_KEYS`, `ALL_STORAGE_KEYS`, `QUARANTINE_KEY_PREFIX`, `getQuarantineStorageKey`, `StorageKey`, `StorageSchemaMap`, `StorageBackend`, `LocalStore` — Key constants, quarantine key helpers, and typed store contracts for `profile`, `dictionary`, `history`, `settings`, `queueState`, `aggregatorConfig`, and `aggregatorCache`.
@@ -29,7 +33,7 @@ Barrel re-exports in `index.ts` expose all symbols from `localStore.ts`, `blobVa
 
 ## Invariants
 
-- **Secret & Endpoint Protection:** `backupJson.ts` strips `settings.apiKeys` and `settings.endpoints` on both export and parse, and `importBackupJson` preserves the local store's existing `apiKeys` and `endpoints` (and refuses to switch `aiProvider` to an unverified custom-endpoint provider) so portable backups never leak credentials or redirect local API keys to untrusted hosts. Likewise, `localStore.ts:exportQuarantineJson` strips `settings.apiKeys` and `aggregatorConfig.apiKeys` (`adzunaAppId`, `adzunaAppKey`, `jsearchApiKey`) by default via `sanitizeQuarantinedPayload` unless `options.includeSecrets === true`.
+- **Secret & Endpoint Protection:** `backupJson.ts` strips `settings.apiKeys` and `settings.endpoints` on both export and parse, and `importBackupJson` preserves the local store's existing `apiKeys` and `endpoints` (and refuses to switch `aiProvider` to an unverified custom-endpoint provider) so portable backups never leak credentials or redirect local API keys to untrusted hosts. Likewise, `localStore.ts:exportQuarantineJson` strips `settings.apiKeys` and `settings.endpoints`, and allowlists only non-secret `aggregatorConfig.apiKeys` fields (`adzunaEnabled`, `adzunaCountry`, `jsearchEnabled`) while blanking known credential keys (`adzunaAppId`, `adzunaAppKey`, `jsearchApiKey`) and dropping unknown keys, by default via `sanitizeQuarantinedPayload` unless `options.includeSecrets === true`.
 - **15 MB Resume Ceiling:** `blobVault.ts` enforces `MAX_RESUME_BLOB_BYTES` on `put`, `encodeBytesToBase64Chunks`, and `decodeBase64ChunksToBytes`. Chunks are aligned to multiples of 3 bytes so each base64 chunk is independently valid.
 - **Schema Safety, Partial Salvage & Quarantine:** `localStore.ts:get` runs sequential schema migrators (including `migrateProfileV1ToV2`) up to `SCHEMA_VERSION`, performs per-field partial salvage across all five core root stores (`profile`, `dictionary`, `history`, `settings`, `queueState`) plus `aggregatorCache` on validation failure, writes an immutable `quarantine:<key>` (`QuarantineSnapshot`) snapshot before persisting any salvaged value (preserving an existing snapshot if one is already stored), and persists upgraded or salvaged values back to storage; `localStore.ts:set` validates via Zod before writing.
 

@@ -47,11 +47,13 @@ import {
 } from "../core/messaging/protocol";
 import {
 	type GateState,
+	isBlockingGate,
 	isGenericScanTitle,
 	mergeGateStates,
 	resolveEffectiveGateSeverity,
 	stripUrlHash,
 } from "../core/messaging/scanHelpers";
+import { openOrFocusDashboard } from "../core/navigation";
 import { handleExtensionInstalled } from "../core/onboarding/installHandler";
 import {
 	registerCustomOriginScript,
@@ -60,6 +62,7 @@ import {
 } from "../core/permissions/dynamicScripts";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../core/profile/fillReadiness";
 import {
+	type HandleFillCompleteContext,
 	type HandleScanResultContext,
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
@@ -170,6 +173,18 @@ function extractGateState(summary: FrameScanSummary): GateState {
 		gateSeverity: resolveEffectiveGateSeverity(summary),
 		gateReasons: [...summary.gateReasons],
 	};
+}
+
+function extractFillCompleteGateState(message: FillCompleteMessage): GateState {
+	const summaryGate = message.summary ? extractGateState(message.summary) : EMPTY_GATE_STATE;
+	const messageGate: GateState = {
+		hasCaptcha: Boolean(message.hasCaptcha),
+		hasLoginWall: Boolean(message.hasLoginWall),
+		gateSeverity:
+			message.blockedByGate || message.hasCaptcha || message.hasLoginWall ? "blocking" : "none",
+		gateReasons: [],
+	};
+	return mergeGateStates(summaryGate, messageGate);
 }
 
 async function syncTabGateStateToChildFrame(
@@ -1653,10 +1668,50 @@ async function reconcileSubmittedQueueItem(
 	}
 }
 
+interface ApplicationMessageSenderContext {
+	isFromContentScript?: boolean;
+	senderTabUrl?: string;
+	senderFrameUrl?: string;
+}
+
+function matchesContentScriptSenderUrl(
+	messageUrl: string,
+	senderContext?: ApplicationMessageSenderContext,
+): boolean {
+	if (!isSafeHttpUrl(messageUrl)) {
+		return false;
+	}
+	const candidates = [senderContext?.senderTabUrl, senderContext?.senderFrameUrl].filter(
+		(candidate): candidate is string =>
+			typeof candidate === "string" && candidate.trim().length > 0 && isSafeHttpUrl(candidate),
+	);
+	if (candidates.length === 0) {
+		return false;
+	}
+	const messageCanonical = normalizeCanonicalUrl(messageUrl);
+	return candidates.some((candidate) => {
+		const candidateCanonical = normalizeCanonicalUrl(candidate);
+		return (
+			(Boolean(messageCanonical) && messageCanonical === candidateCanonical) ||
+			isSameApplicationUrl(messageUrl, candidate)
+		);
+	});
+}
+
 export async function handleLogApplication(
 	message: LogApplicationMessage,
 	senderTabId?: number,
-): Promise<{ ok: boolean; entry: ApplicationHistoryEntry }> {
+	senderContext?: ApplicationMessageSenderContext,
+): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
+	if (!isSafeHttpUrl(message.url)) {
+		return { ok: false, error: "Invalid application URL." };
+	}
+
+	const isFromContentScript = Boolean(senderContext?.isFromContentScript);
+	if (isFromContentScript && !matchesContentScriptSenderUrl(message.url, senderContext)) {
+		return { ok: false, error: "Application URL does not match sender tab." };
+	}
+
 	const history = await localStore.getHistory();
 	const canonicalUrl = normalizeCanonicalUrl(message.url);
 	const extracted = extractJobKey(message.url);
@@ -1665,7 +1720,7 @@ export async function handleLogApplication(
 		message.atsPlatform !== "custom" ? message.atsPlatform : extracted.atsPlatform;
 	const roleFingerprint = buildRoleFingerprint(message.company, message.role);
 	const now = new Date().toISOString();
-	const targetTabId = message.tabId ?? senderTabId;
+	const targetTabId = isFromContentScript ? senderTabId : (message.tabId ?? senderTabId);
 
 	const incomingJobDescription = (message.jobDescription ?? "")
 		.trim()
@@ -1716,7 +1771,7 @@ export async function handleLogApplication(
 					await reconcileSubmittedQueueItem(
 						targetTabId,
 						updated.rawUrl || updated.canonicalUrl || message.url,
-						updated.jobKey || jobKey,
+						isFromContentScript ? extracted.jobKey || undefined : updated.jobKey || jobKey,
 					);
 				}
 				return { ok: true, entry: updated };
@@ -1748,7 +1803,7 @@ export async function handleLogApplication(
 		await reconcileSubmittedQueueItem(
 			targetTabId,
 			entry.rawUrl || entry.canonicalUrl || message.url,
-			entry.jobKey || jobKey,
+			isFromContentScript ? extracted.jobKey || undefined : entry.jobKey || jobKey,
 		);
 	}
 	return { ok: true, entry };
@@ -1757,13 +1812,35 @@ export async function handleLogApplication(
 export async function handleUpdateApplicationStatus(
 	message: UpdateApplicationStatusMessage,
 	senderTabId?: number,
+	senderContext?: ApplicationMessageSenderContext,
 ): Promise<{ ok: boolean; entry?: ApplicationHistoryEntry; error?: string }> {
+	const isFromContentScript = Boolean(senderContext?.isFromContentScript);
+
+	if (message.url !== undefined && !isSafeHttpUrl(message.url)) {
+		return { ok: false, error: "Invalid application URL." };
+	}
+
+	if (isFromContentScript) {
+		if (message.entryId !== undefined) {
+			return { ok: false, error: "Content scripts cannot target application entries by entryId." };
+		}
+		if (message.status !== "submitted") {
+			return { ok: false, error: "Content scripts can only mark applications as submitted." };
+		}
+		if (!message.url) {
+			return { ok: false, error: "Invalid application URL." };
+		}
+		if (!matchesContentScriptSenderUrl(message.url, senderContext)) {
+			return { ok: false, error: "Application URL does not match sender tab." };
+		}
+	}
+
 	const history = await localStore.getHistory();
 	const now = new Date().toISOString();
-	const targetTabId = message.tabId ?? senderTabId;
+	const targetTabId = isFromContentScript ? senderTabId : (message.tabId ?? senderTabId);
 
 	let idx = -1;
-	if (message.entryId) {
+	if (!isFromContentScript && message.entryId) {
 		idx = history.entries.findIndex((e) => e.id === message.entryId);
 	} else if (message.url) {
 		const canonical = normalizeCanonicalUrl(message.url);
@@ -1789,7 +1866,7 @@ export async function handleUpdateApplicationStatus(
 	const updated: ApplicationHistoryEntry = {
 		...existing,
 		status: message.status,
-		notes: message.notes !== undefined ? message.notes : existing.notes,
+		notes: !isFromContentScript && message.notes !== undefined ? message.notes : existing.notes,
 		updatedAt: now,
 	};
 	history.entries[idx] = updated;
@@ -2555,14 +2632,15 @@ export function handleBackgroundMessage(
 				}
 				case "OPEN_DASHBOARD": {
 					const openMsg = message as OpenDashboardMessage;
-					const safeSection = openMsg.section?.replace(/[^a-z0-9_-]/gi, "") ?? "";
-					const hash = safeSection ? `#${safeSection}` : "";
-					if (typeof chrome !== "undefined" && chrome.tabs?.create && chrome.runtime?.getURL) {
-						await chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
-						sendResponse({ ok: true });
-					} else {
-						sendResponse({ ok: false, error: "Tabs API unavailable." });
-					}
+					const result = await openOrFocusDashboard({
+						section: openMsg.section,
+						sectionId: openMsg.sectionId,
+					});
+					sendResponse(
+						result.ok
+							? { ok: true, reused: result.reused }
+							: { ok: false, error: result.error ?? "Tabs API unavailable." },
+					);
 					break;
 				}
 				case "GET_RESUME_FILE": {
@@ -2582,11 +2660,23 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "LOG_APPLICATION": {
-					sendResponse(await handleLogApplication(message, sender.tab?.id));
+					sendResponse(
+						await handleLogApplication(message, sender.tab?.id, {
+							isFromContentScript,
+							senderTabUrl: sender.tab?.url,
+							senderFrameUrl: sender.url,
+						}),
+					);
 					break;
 				}
 				case "UPDATE_APPLICATION_STATUS": {
-					sendResponse(await handleUpdateApplicationStatus(message, sender.tab?.id));
+					sendResponse(
+						await handleUpdateApplicationStatus(message, sender.tab?.id, {
+							isFromContentScript,
+							senderTabUrl: sender.tab?.url,
+							senderFrameUrl: sender.url,
+						}),
+					);
 					break;
 				}
 				case "TEST_AI_CONNECTION": {
@@ -3090,30 +3180,59 @@ export function handleBackgroundMessage(
 					}
 					await handleIncrementDictionaryUsage(message.matchedDictionaryEntryIds);
 					let shouldUpdateBadge = false;
+					let fillContext: HandleFillCompleteContext = { isElectedFrame: false };
 					if (typeof targetTabId === "number") {
 						const electedMap = await getElectedFramesMap();
 						const elected = electedMap[String(targetTabId)];
-						const isNonElectedFrame =
-							elected !== undefined &&
-							typeof sender.frameId === "number" &&
-							elected.frameId !== sender.frameId;
-						if (!isNonElectedFrame) {
-							const hasActiveForm =
-								(message.summary !== undefined &&
-									(message.summary.fieldCount > 0 ||
-										message.summary.hasCaptcha ||
-										message.summary.hasLoginWall)) ||
-								message.totalCount > 0;
-							if (elected === undefined && message.summary && hasActiveForm) {
-								await setElectedFrame(targetTabId, {
-									...message.summary,
-									frameId: resolvedFrameId,
-								});
+						const fillGate = extractFillCompleteGateState(message);
+						const isNonElectedFrame = elected !== undefined && elected.frameId !== resolvedFrameId;
+						const isTopFrameWithChildElected =
+							elected !== undefined && resolvedFrameId === 0 && elected.frameId !== 0;
+
+						if (isTopFrameWithChildElected && isBlockingGate(fillGate)) {
+							const mergedGate = await persistElectedFrameGateState({
+								tabId: targetTabId,
+								electedMap,
+								record: elected,
+								topFrameGate: fillGate,
+								syncChildFrame: true,
+								broadcastToSidePanel: true,
+							});
+							fillContext = {
+								isElectedFrame: false,
+								isTopFrameGateUpdate: true,
+								mergedGate,
+							};
+						} else if (!isNonElectedFrame) {
+							let mergedGate = fillGate;
+							if (elected !== undefined) {
+								const storedTopFrameGate =
+									resolvedFrameId === 0 ? fillGate : (elected.topFrameGate ?? EMPTY_GATE_STATE);
+								mergedGate =
+									resolvedFrameId === 0 ? fillGate : mergeGateStates(fillGate, storedTopFrameGate);
+							} else {
+								const hasActiveForm =
+									(message.summary !== undefined &&
+										(message.summary.fieldCount > 0 ||
+											message.summary.hasCaptcha ||
+											message.summary.hasLoginWall)) ||
+									message.totalCount > 0;
+								if (message.summary && hasActiveForm) {
+									const electedGate = await setElectedFrame(targetTabId, {
+										...message.summary,
+										frameId: resolvedFrameId,
+									});
+									mergedGate = mergeGateStates(electedGate, fillGate);
+								}
 							}
+							fillContext = {
+								isElectedFrame: true,
+								mergedGate,
+							};
 							shouldUpdateBadge = true;
 						}
 					}
-					await queueOrchestrator.handleFillComplete(message, sender.tab?.id);
+					await queueOrchestrator.handleFillComplete(message, targetTabId, fillContext);
 					if (typeof targetTabId === "number" && shouldUpdateBadge) {
 						await updateTabAttentionBadge(targetTabId, computeFillCompleteAttentionCount(message));
 					}

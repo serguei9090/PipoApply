@@ -1121,7 +1121,9 @@ describe("ContentOverlayController unified count and dismissal persistence", () 
 		expect(card?.textContent).toContain("LinkedIn Profile Summary");
 		expect(card?.textContent).toContain("Truncated to max length");
 		expect(card?.textContent).toContain("Confirm");
-		expect(card?.textContent).toContain("Review Next");
+		expect(card?.textContent).toContain("Jump to field");
+		expect(card?.querySelector('[data-testid="pipo-attention-prev"]')).not.toBeNull();
+		expect(card?.querySelector('[data-testid="pipo-attention-next"]')).not.toBeNull();
 
 		// Untrusted click on Confirm must be ignored
 		const findBtn = (label: string) =>
@@ -1153,14 +1155,17 @@ describe("ContentOverlayController unified count and dismissal persistence", () 
 		expect(card?.textContent).toContain("Why do you want to work here?");
 		expect(card?.textContent).toContain("AI draft");
 
-		// Trusted click on Review Next advances to the optional manual failure field (no Confirm button)
+		// Trusted click on Next flagged field stepper advances to the optional manual failure field (no Confirm button)
 		await act(async () => {
-			findBtn("Review Next")?.dispatchEvent(trustedClick());
+			card
+				?.querySelector<HTMLButtonElement>('[data-testid="pipo-attention-next"]')
+				?.dispatchEvent(trustedClick());
 		});
 		expect(jumpedIds).toContain("f-auth");
 		expect(card?.textContent).toContain("Work Authorization (Optional)");
 		expect(card?.textContent).toContain("Value did not stick");
 		expect(findBtn("Confirm")).toBeUndefined();
+		expect(findBtn("Jump to field")).toBeDefined();
 
 		win.HTMLElement.prototype.attachShadow = origAttachShadow;
 		await act(async () => {

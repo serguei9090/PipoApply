@@ -5,6 +5,7 @@ import {
 	ChevronRight,
 	ChevronUp,
 	CircleCheck,
+	Compass,
 	ExternalLink,
 	FileText,
 	FileUp,
@@ -64,8 +65,10 @@ import {
 	mergeGateStates,
 	resolveEffectiveGateSeverity,
 } from "../../core/messaging/scanHelpers";
+import { openOrFocusDashboard } from "../../core/navigation";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
+import type { ProfileStrengthSectionId } from "../../core/profile/profileStrength";
 import { evaluateQueueStartPreflight } from "../../core/queue";
 import {
 	type AutofillCategories,
@@ -1085,11 +1088,8 @@ export function SidePanelApp() {
 		applyDocumentTheme(nextTheme);
 	};
 
-	const handleOpenDashboard = (section?: string) => {
-		if (typeof chrome !== "undefined" && chrome.tabs?.create && chrome.runtime?.getURL) {
-			const hash = section ? `#${section}` : "";
-			void chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html${hash}`) });
-		}
+	const handleOpenDashboard = (section?: string, sectionId?: ProfileStrengthSectionId) => {
+		void openOrFocusDashboard({ section, sectionId });
 	};
 
 	const handleReportIssue = async () => {
@@ -2259,7 +2259,8 @@ export function SidePanelApp() {
 									<div className="space-y-1">
 										<h2 className="text-sm font-semibold text-ink">Set up autofill in one step</h2>
 										<p className="text-xs leading-relaxed text-ink-muted">
-											Upload a {SUPPORTED_RESUME_FORMATS_TEXT} resume to auto-populate your profile.
+											Upload a {SUPPORTED_RESUME_FORMATS_TEXT} resume and confirm work authorization
+											in one guided flow.
 										</p>
 									</div>
 									<div className="space-y-2.5">
@@ -2267,10 +2268,10 @@ export function SidePanelApp() {
 											variant="primary"
 											size="md"
 											fullWidth
-											leftIcon={<FileUp className="h-4 w-4" />}
-											onClick={() => handleOpenDashboard("vault")}
+											leftIcon={<Compass className="h-4 w-4" />}
+											onClick={() => handleOpenDashboard("onboarding")}
 										>
-											Upload Resume
+											Start Guided Setup
 										</Button>
 										<div className="text-center">
 											<button
@@ -2278,7 +2279,7 @@ export function SidePanelApp() {
 												onClick={() => handleOpenDashboard("profile")}
 												className="text-xs font-medium text-ink-muted underline underline-offset-2 hover:text-brand transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] rounded"
 											>
-												Enter profile manually
+												Open Profile
 											</button>
 										</div>
 									</div>
@@ -2290,7 +2291,7 @@ export function SidePanelApp() {
 									profile={profile}
 									compact
 									strengthOverride={profileStrength}
-									onNavigate={(section) => handleOpenDashboard(section)}
+									onNavigate={(section, sectionId) => handleOpenDashboard(section, sectionId)}
 								/>
 							) : null
 						) : (
@@ -2715,7 +2716,7 @@ export function SidePanelApp() {
 										profile={profile}
 										compact
 										strengthOverride={profileStrength}
-										onNavigate={(section) => handleOpenDashboard(section)}
+										onNavigate={(section, sectionId) => handleOpenDashboard(section, sectionId)}
 									/>
 								) : null}
 
@@ -2777,189 +2778,167 @@ export function SidePanelApp() {
 				</main>
 			</Tabs>
 
-			{isQueueActiveOrPaused ? (
+			{isQueueActiveOrPaused || showStickyFooter ? (
 				<footer className="sticky bottom-0 border-t border-border bg-surface">
-					<div
-						data-testid="sidepanel-queue-strip"
-						className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--color-primary-soft)] px-3 py-2"
-					>
-						<div className="flex items-center gap-2">
-							<span className="text-xs font-semibold text-ink">
-								Queue {queueDisplayPosition} of {queueState.items.length}
-							</span>
-							<span
-								className={`inline-flex items-center gap-1 rounded-[var(--radius-full)] px-2 py-0.5 text-[11px] font-medium ${
-									queueState.status === "running"
-										? "bg-[var(--color-success-soft)] text-[var(--color-success)]"
-										: "bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
+					{isQueueActiveOrPaused ? (
+						<>
+							<div
+								data-testid="sidepanel-queue-strip"
+								className={`flex flex-wrap items-center justify-between gap-2 bg-[var(--color-primary-soft)] px-3 py-2${
+									showStickyFooter ? " border-b border-border" : ""
 								}`}
 							>
-								<span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
-								{queueState.status === "running" ? "Running" : "Paused"}
-							</span>
-						</div>
-						<div className="flex flex-wrap items-center gap-1.5">
-							{queueState.status === "running" ? (
-								<Button
-									type="button"
-									variant="secondary"
-									size="sm"
-									disabled={queueActionBusy}
-									leftIcon={<Pause className="h-3 w-3" />}
-									onClick={() => void handleQueueStripAction("pause")}
-								>
-									Pause
-								</Button>
-							) : (
-								<Button
-									type="button"
-									variant="secondary"
-									size="sm"
-									disabled={queueActionBusy || !queuePreflight.canStart}
-									leftIcon={<Play className="h-3 w-3" />}
-									onClick={() => void handleQueueStripAction("resume")}
-								>
-									Resume
-								</Button>
-							)}
-							<Button
-								type="button"
-								variant="secondary"
-								size="sm"
-								disabled={
-									queueActionBusy ||
-									!matchedQueueItem ||
-									matchedQueueItem.status === "submitted" ||
-									matchedQueueItem.status === "skipped"
-								}
-								leftIcon={<SkipForward className="h-3 w-3" />}
-								onClick={() => void handleQueueStripAction("skip")}
-							>
-								Skip
-							</Button>
-							<Button
-								type="button"
-								variant="secondary"
-								size="sm"
-								disabled={queueActionBusy || !nextQueueItem}
-								rightIcon={<ArrowRight className="h-3 w-3" />}
-								onClick={() => void handleQueueStripAction("next")}
-							>
-								Next
-							</Button>
-						</div>
-					</div>
-					{!queuePreflight.canStart && queuePreflight.targetSection ? (
-						<div
-							data-testid="sidepanel-queue-preflight-warning"
-							className="flex items-center justify-between gap-2 border-t border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-[var(--color-warning)]"
-						>
-							<div className="flex min-w-0 items-center gap-1.5">
-								<TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-								<span className="min-w-0 truncate font-medium">
-									{queuePreflight.blocker === "profile_incomplete"
-										? "Profile incomplete"
-										: "Autofill blocked"}
-								</span>
+								<div className="flex items-center gap-2">
+									<span className="text-xs font-semibold text-ink">
+										Queue {queueDisplayPosition} of {queueState.items.length}
+									</span>
+									<span
+										className={`inline-flex items-center gap-1 rounded-[var(--radius-full)] px-2 py-0.5 text-[11px] font-medium ${
+											queueState.status === "running"
+												? "bg-[var(--color-success-soft)] text-[var(--color-success)]"
+												: "bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
+										}`}
+									>
+										<span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
+										{queueState.status === "running" ? "Running" : "Paused"}
+									</span>
+								</div>
+								<div className="flex flex-wrap items-center gap-1.5">
+									{queueState.status === "running" ? (
+										<Button
+											type="button"
+											variant="secondary"
+											size="sm"
+											disabled={queueActionBusy}
+											leftIcon={<Pause className="h-3 w-3" />}
+											onClick={() => void handleQueueStripAction("pause")}
+										>
+											Pause
+										</Button>
+									) : (
+										<Button
+											type="button"
+											variant="secondary"
+											size="sm"
+											disabled={queueActionBusy || !queuePreflight.canStart}
+											leftIcon={<Play className="h-3 w-3" />}
+											onClick={() => void handleQueueStripAction("resume")}
+										>
+											Resume
+										</Button>
+									)}
+									<Button
+										type="button"
+										variant="secondary"
+										size="sm"
+										disabled={
+											queueActionBusy ||
+											!matchedQueueItem ||
+											matchedQueueItem.status === "submitted" ||
+											matchedQueueItem.status === "skipped"
+										}
+										leftIcon={<SkipForward className="h-3 w-3" />}
+										onClick={() => void handleQueueStripAction("skip")}
+									>
+										Skip
+									</Button>
+									<Button
+										type="button"
+										variant="secondary"
+										size="sm"
+										disabled={queueActionBusy || !nextQueueItem}
+										rightIcon={<ArrowRight className="h-3 w-3" />}
+										onClick={() => void handleQueueStripAction("next")}
+									>
+										Next
+									</Button>
+								</div>
 							</div>
-							<button
-								type="button"
-								onClick={() => {
-									if (queuePreflight.targetSection) {
-										handleOpenDashboard(queuePreflight.targetSection);
-									}
-								}}
-								className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
-							>
-								{queuePreflight.blocker === "profile_incomplete"
-									? "Complete Profile"
-									: "Open Settings"}
-							</button>
+							{!queuePreflight.canStart && queuePreflight.targetSection ? (
+								<div
+									data-testid="sidepanel-queue-preflight-warning"
+									className={`flex items-center justify-between gap-2 border-t border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-[var(--color-warning)]${
+										showStickyFooter ? " border-b border-border" : ""
+									}`}
+								>
+									<div className="flex min-w-0 items-center gap-1.5">
+										<TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+										<span className="min-w-0 truncate font-medium">
+											{queuePreflight.blocker === "profile_incomplete"
+												? "Profile incomplete"
+												: "Autofill blocked"}
+										</span>
+									</div>
+									<button
+										type="button"
+										onClick={() => {
+											if (queuePreflight.targetSection) {
+												handleOpenDashboard(queuePreflight.targetSection);
+											}
+										}}
+										className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+									>
+										{queuePreflight.blocker === "profile_incomplete"
+											? "Complete Profile"
+											: "Open Settings"}
+									</button>
+								</div>
+							) : null}
+						</>
+					) : null}
+					{showStickyFooter ? (
+						<div className="space-y-1.5 px-3 py-2.5">
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<div className="flex items-center gap-2">
+									<span className="text-xs text-ink-muted">Status:</span>
+									<StatusPill status={currentStatus} />
+								</div>
+								{currentStatus === "submitted" ? (
+									<Badge
+										variant="success"
+										icon={<CircleCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+										className="ml-auto"
+										data-testid="footer-submitted-badge"
+									>
+										Submitted
+									</Badge>
+								) : isQueueActiveOrPaused && matchedQueueItem ? (
+									<Button
+										variant="primary"
+										size="sm"
+										disabled={markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl)}
+										leftIcon={nextQueueItem ? undefined : <CircleCheck className="h-3.5 w-3.5" />}
+										rightIcon={nextQueueItem ? <ArrowRight className="h-3.5 w-3.5" /> : undefined}
+										onClick={handleMarkSubmitted}
+										className="ml-auto"
+									>
+										{markingSubmitted
+											? "Marking..."
+											: nextQueueItem
+												? "Mark Submitted & Next"
+												: "Mark Submitted"}
+									</Button>
+								) : (
+									<Button
+										variant="secondary"
+										size="sm"
+										disabled={markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl)}
+										leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
+										onClick={handleMarkSubmitted}
+										className="ml-auto"
+									>
+										{markingSubmitted ? "Marking..." : "Mark Submitted"}
+									</Button>
+								)}
+							</div>
+							<p className="text-[11px] text-ink-muted">
+								Toggle panel:{" "}
+								<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
+									Alt+Shift+P
+								</kbd>
+							</p>
 						</div>
 					) : null}
-					<div className="space-y-1.5 px-3 py-2.5">
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<div className="flex items-center gap-2">
-								<span className="text-xs text-ink-muted">Status:</span>
-								<StatusPill status={currentStatus} />
-							</div>
-							{matchedQueueItem ? (
-								<Button
-									variant="primary"
-									size="sm"
-									disabled={
-										markingSubmitted ||
-										!tabUrl ||
-										!isSafeHttpUrl(tabUrl) ||
-										currentStatus === "submitted"
-									}
-									rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
-									onClick={handleMarkSubmitted}
-									className="ml-auto"
-								>
-									{markingSubmitted ? "Marking..." : "Mark Submitted & Next"}
-								</Button>
-							) : (
-								<Button
-									variant="secondary"
-									size="sm"
-									disabled={
-										markingSubmitted ||
-										!tabUrl ||
-										!isSafeHttpUrl(tabUrl) ||
-										currentStatus === "submitted"
-									}
-									leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
-									onClick={handleMarkSubmitted}
-									className="ml-auto"
-								>
-									{markingSubmitted ? "Marking..." : "Mark Submitted"}
-								</Button>
-							)}
-						</div>
-						<p className="text-[11px] text-ink-muted">
-							Toggle panel:{" "}
-							<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
-								Alt+Shift+P
-							</kbd>
-						</p>
-					</div>
-				</footer>
-			) : showStickyFooter ? (
-				<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<div className="flex items-center gap-2">
-							<span className="text-xs text-ink-muted">Status:</span>
-							<StatusPill status={currentStatus} />
-						</div>
-						{currentStatus === "submitted" ? (
-							<Badge
-								variant="success"
-								icon={<CircleCheck className="h-3.5 w-3.5" aria-hidden="true" />}
-								className="ml-auto"
-								data-testid="footer-submitted-badge"
-							>
-								Submitted
-							</Badge>
-						) : (
-							<Button
-								variant="secondary"
-								size="sm"
-								disabled={markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl)}
-								leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
-								onClick={handleMarkSubmitted}
-								className="ml-auto"
-							>
-								{markingSubmitted ? "Marking..." : "Mark Submitted"}
-							</Button>
-						)}
-					</div>
-					<p className="text-[11px] text-ink-muted">
-						Toggle panel:{" "}
-						<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
-							Alt+Shift+P
-						</kbd>
-					</p>
 				</footer>
 			) : null}
 		</div>

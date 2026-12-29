@@ -14,15 +14,15 @@ See also [../README.md](../README.md), [../../../core/messaging/README.md](../..
 - Only valid `http:` and `https:` URLs are accepted from the pasted textarea; invalid lines and duplicates (both within the paste and against existing queue items) are skipped automatically and reported with exact counts in the confirmation toast.
 - Contextual inline row actions are rendered by item status (`Retry`, `Skip`, and `Mark Done` for `needs_user_check` and `failed`; `Mark Done` for `filled`; `Retry` for `skipped`), alongside `Open Tab` and `Remove`.
 - Adding new URLs to a `"completed"` queue resets queue `status` to `"idle"`.
-- `Pause`, `Resume`, `Start`, `Add to Queue`, and `Clear` are disabled while `initialLoading` or a queue-level action is in flight; after hydration, `Start` is disabled when no items have `status === "pending"` and `Clear` is disabled when the queue is empty. Row actions (`Retry`, `Skip`, `Mark Done`, `Open Tab`, `Remove`) lock only the active row while in flight.
+- `Pause`, `Resume`, `Start`, `Add to Queue`, and `Clear` are disabled while `initialLoading` or a queue-level action is in flight; after hydration, `Start` is disabled when no items have `status === "pending"` or `!preflight.canStart` (`pendingCount === 0 || !preflight.canStart`), and `Clear` is disabled when the queue is empty. Row actions (`Retry`, `Skip`, `Mark Done`, `Open Tab`, `Remove`) lock only the active row while in flight.
 - Queue header statuses render as plain title-case labels (`Ready`, `Running`, `Paused`, `Finished`), rows without company or role metadata render a single clean host/path line without repeating the raw URL underneath, and error banners/row reasons sanitize raw browser IPC or runtime errors into plain PipoApply guidance.
 - Single-item removal shows a persistent non-blocking `Undo` toast (`TabQueueView.tsx` omits `durationMs`, so `Toast` defaults actionable toasts to `0` ms until dismissed) that restores the removed job (`url`, `company`, `role`, `atsPlatform`) via `QUEUE_ADD_URLS`, while bulk `Clear` retains `ConfirmDialog`.
 - Opening an item tab delegates to the background worker via `QUEUE_OPEN_ITEM_TAB` so existing tabs are focused and closed tabs are recreated with an atomically rebound `item.tabId`, falling back to `window.open` when outside the extension runtime.
 
 ## Side Effects
-- Hydrates `QueueState` via `QUEUE_GET_STATE` with read-only `localStore.getQueueState` fallback, and subscribes to `chrome.storage.onChanged` (`local` area, `STORAGE_KEYS.queueState`) for live updates.
+- Hydrates `QueueState` via `QUEUE_GET_STATE` with read-only `localStore.getQueueState` fallback (plus fallback `localStore.getProfile` and `localStore.getSettings` reads when parent `profile` / `settings` props are omitted), and subscribes to `chrome.storage.onChanged` (`local` area) for live `STORAGE_KEYS.queueState`, `STORAGE_KEYS.profile`, and `STORAGE_KEYS.settings` updates.
 - Dispatches `QUEUE_GET_STATE`, `QUEUE_ADD_URLS`, `QUEUE_START`, `QUEUE_PAUSE`, `QUEUE_RESUME`, `QUEUE_CLEAR`, `QUEUE_REMOVE_ITEM`, `QUEUE_RETRY_ITEM`, `QUEUE_SKIP_ITEM`, `QUEUE_MARK_SUBMITTED`, and `QUEUE_OPEN_ITEM_TAB` messages via `chrome.runtime.sendMessage`.
-- Falls back to `window.open` when outside the Chrome extension runtime.
+- Falls back to `window.open` when outside the Chrome extension runtime, and updates `window.location.hash` (`#profile` / `#settings`) for preflight navigation when `onNavigate` is omitted.
 
 ## Verification
 ```bash

@@ -4240,4 +4240,383 @@ describe("bidirectional queue status reconciliation", () => {
 		expect((await engine.getState()).items[0]?.status).toBe("pending");
 		expect((await engine.getState()).items[0]?.needsUserCheckKind).toBeUndefined();
 	});
+
+	it("ignores non-elected FILL_COMPLETE without recording fillRunId, honors top-frame blocking gates, and preserves mergedGate on clean elected fills", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const badgeCounts: number[] = [];
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			onBadgeCountChange: (count) => {
+				badgeCounts.push(count);
+			},
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({ ...makeScanResult({ frameId: 42, fieldCount: 3 }), tabId }),
+			forwardFillFrame: async () => ({ ok: true }),
+			scanRetryDelaysMs: [],
+		});
+
+		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/300"]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+
+		// 1. Elected child iframe finishes cleanly -> filled
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 42,
+				fillRunId: "run-elected-1",
+				filledCount: 3,
+				totalCount: 3,
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+
+		// 2. Non-elected zero-field top wrapper frame sends FILL_COMPLETE with shared fillRunId -> ignored, does NOT overwrite filled and does NOT record fillRunId
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 0,
+				fillRunId: "shared-run-id",
+				filledCount: 0,
+				totalCount: 0,
+			}),
+			tabId,
+			{ isElectedFrame: false },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+
+		// 3. Elected frame sends FILL_COMPLETE using that same fillRunId with a real warning -> processed (proving fillRunId was NOT recorded when non-elected frame was ignored)
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 42,
+				fillRunId: "shared-run-id",
+				filledCount: 2,
+				totalCount: 3,
+				warnings: ["Resume upload failed"],
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+		const afterElectedWarning = await orchestrator.getState();
+		expect(afterElectedWarning.items[0]?.status).toBe("needs_user_check");
+		expect(afterElectedWarning.items[0]?.reason).toContain("Resume upload failed");
+
+		// 4. Non-elected frame sends clean FILL_COMPLETE -> MUST NOT clear needs_user_check
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 0,
+				fillRunId: "run-wrapper-clean",
+				filledCount: 3,
+				totalCount: 3,
+			}),
+			tabId,
+			{ isElectedFrame: false },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("needs_user_check");
+
+		// 5. Elected frame clears warning -> back to filled
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 42,
+				fillRunId: "run-elected-clean",
+				filledCount: 3,
+				totalCount: 3,
+			}),
+			tabId,
+			{ isElectedFrame: true },
+		);
+		expect((await orchestrator.getState()).items[0]?.status).toBe("filled");
+		expect(badgeCounts.at(-1)).toBe(0);
+
+		// 6. Non-elected top frame reports blocking login wall -> transitions to needs_user_check with kind "gate"
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 0,
+				fillRunId: "run-top-gate",
+				filledCount: 0,
+				totalCount: 0,
+				hasLoginWall: true,
+				blockedByGate: true,
+			}),
+			tabId,
+			{
+				isElectedFrame: false,
+				isTopFrameGateUpdate: true,
+				mergedGate: {
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["Sign in to apply"],
+				},
+			},
+		);
+		const afterTopGate = await orchestrator.getState();
+		expect(afterTopGate.items[0]?.status).toBe("needs_user_check");
+		expect(afterTopGate.items[0]?.reason).toBe("Sign-in required");
+		expect(afterTopGate.items[0]?.needsUserCheckKind).toBe("gate");
+		expect(badgeCounts.at(-1)).toBe(1);
+
+		// 7. Elected child iframe finishes cleanly while mergedGate still reports active top-frame login wall -> stays needs_user_check ("gate")
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId,
+				frameId: 42,
+				fillRunId: "run-child-clean-while-gated",
+				filledCount: 3,
+				totalCount: 3,
+			}),
+			tabId,
+			{
+				isElectedFrame: true,
+				mergedGate: {
+					hasCaptcha: false,
+					hasLoginWall: true,
+					gateSeverity: "blocking",
+					gateReasons: ["Sign in to apply"],
+				},
+			},
+		);
+		const afterChildWhileGated = await orchestrator.getState();
+		expect(afterChildWhileGated.items[0]?.status).toBe("needs_user_check");
+		expect(afterChildWhileGated.items[0]?.reason).toBe("Sign-in required");
+		expect(afterChildWhileGated.items[0]?.needsUserCheckKind).toBe("gate");
+	});
+});
+
+describe("single-in-flight queue transition guards", () => {
+	it("opens only one tab when startQueue is called twice sequentially or concurrently with two pending items", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+
+		// Concurrent double-click startQueue
+		const [concurrentFirst, concurrentSecond] = await Promise.all([
+			engine.startQueue(),
+			engine.startQueue(),
+		]);
+		expect(concurrentFirst.status).toBe("running");
+		expect(concurrentSecond.status).toBe("running");
+		expect(mock.createdTabs).toHaveLength(1);
+
+		// Sequential duplicate startQueue while first item is still opening
+		const duplicateStart = await engine.startQueue();
+		expect(duplicateStart.status).toBe("running");
+		expect(duplicateStart.activeIndex).toBe(0);
+		expect(duplicateStart.items[0]?.status).toBe("opening");
+		expect(duplicateStart.items[1]?.status).toBe("pending");
+		expect(mock.createdTabs).toHaveLength(1);
+	});
+
+	it("keeps status running when startQueue is called with one opening or filling item and zero pending items", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls(["https://boards.greenhouse.io/acme/jobs/1"]);
+
+		const started = await engine.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+		expect(started.status).toBe("running");
+		expect(started.items[0]?.status).toBe("opening");
+
+		// Duplicate startQueue while the only item is opening
+		const whileOpening = await engine.startQueue();
+		expect(whileOpening.status).toBe("running");
+		expect(whileOpening.activeIndex).toBe(0);
+		expect(whileOpening.items[0]?.status).toBe("opening");
+		expect(mock.createdTabs).toHaveLength(1);
+
+		// Duplicate startQueue while the only item is filling
+		await engine.markTabFilling(tabId);
+		const whileFilling = await engine.startQueue();
+		expect(whileFilling.status).toBe("running");
+		expect(whileFilling.activeIndex).toBe(0);
+		expect(whileFilling.items[0]?.status).toBe("filling");
+		expect(mock.createdTabs).toHaveLength(1);
+
+		// Calling startQueue while paused with an in-flight item restores running without opening a tab
+		await engine.pauseQueue();
+		const resumedViaStart = await engine.startQueue();
+		expect(resumedViaStart.status).toBe("running");
+		expect(resumedViaStart.activeIndex).toBe(0);
+		expect(resumedViaStart.items[0]?.status).toBe("filling");
+		expect(mock.createdTabs).toHaveLength(1);
+	});
+
+	it("clears any pending QUEUE_ALARM_NAME when startQueue opens a pending item immediately", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+
+		const started = await engine.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+		const afterFilled = await engine.markTabFilled(tab1);
+		expect(afterFilled.nextRunAt).not.toBeNull();
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
+
+		const clearedCountBefore = mock.alarmsCleared.filter(
+			(name) => name === QUEUE_ALARM_NAME,
+		).length;
+		const immediateStart = await engine.startQueue();
+		expect(immediateStart.status).toBe("running");
+		expect(immediateStart.nextRunAt).toBeNull();
+		expect(immediateStart.items[1]?.status).toBe("opening");
+		expect(mock.createdTabs).toHaveLength(2);
+		expect(mock.alarmsCleared.filter((name) => name === QUEUE_ALARM_NAME).length).toBe(
+			clearedCountBefore + 1,
+		);
+	});
+
+	it("returns state unchanged when processNextAlarm fires while an item is opening or filling", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+
+		const started = await engine.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+
+		// Stale alarm while item 0 is opening
+		const afterAlarmOpening = await engine.processNextAlarm();
+		expect(afterAlarmOpening.status).toBe("running");
+		expect(afterAlarmOpening.activeIndex).toBe(0);
+		expect(afterAlarmOpening.items).toEqual(started.items);
+		expect(mock.createdTabs).toHaveLength(1);
+
+		// Stale alarm while item 0 is filling
+		const filling = await engine.markTabFilling(tab1);
+		const afterAlarmFilling = await engine.processNextAlarm();
+		expect(afterAlarmFilling.status).toBe("running");
+		expect(afterAlarmFilling.activeIndex).toBe(0);
+		expect(afterAlarmFilling.items).toEqual(filling.items);
+		expect(mock.createdTabs).toHaveLength(1);
+	});
+
+	it("does not schedule an alarm or complete the queue when markTabFailed fails a pending item while another item is in flight", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+
+		const started = await engine.startQueue();
+		const item1 = started.items[0];
+		const item2 = started.items[1];
+		if (!item1 || !item2 || item1.tabId === null) {
+			throw new Error("Expected two items with first item opened");
+		}
+
+		// Fail pending item 2 while item 1 is opening (and no other pending items remain)
+		const afterPendingFail = await engine.markTabFailed(item2.id, "Blocked URL");
+		expect(afterPendingFail.items[0]?.status).toBe("opening");
+		expect(afterPendingFail.items[1]?.status).toBe("failed");
+		expect(afterPendingFail.items[1]?.reason).toBe("Blocked URL");
+		expect(afterPendingFail.status).toBe("running");
+		expect(afterPendingFail.nextRunAt).toBeNull();
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(0);
+
+		// Transition item 1 to filling, add a third pending item, and fail that pending item too
+		await engine.markTabFilling(item1.tabId);
+		const withThird = await engine.addUrls(["https://boards.greenhouse.io/gamma/jobs/3"]);
+		const item3 = withThird.items[2];
+		if (!item3) {
+			throw new Error("Expected third item");
+		}
+		const afterThirdFail = await engine.markTabFailed(item3.id, "Invalid job");
+		expect(afterThirdFail.items[0]?.status).toBe("filling");
+		expect(afterThirdFail.items[2]?.status).toBe("failed");
+		expect(afterThirdFail.status).toBe("running");
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(0);
+	});
+
+	it("still schedules the next pending item or completes the queue when markTabFailed fails an in-flight item", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		await engine.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/1",
+			"https://jobs.lever.co/beta/2",
+		]);
+
+		// Fail opening item 1 -> schedules next pending item 2
+		const started = await engine.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+		const afterOpeningFail = await engine.markTabFailed(tab1, "Tab load failed");
+		expect(afterOpeningFail.items[0]?.status).toBe("failed");
+		expect(afterOpeningFail.status).toBe("running");
+		expect(afterOpeningFail.nextRunAt).not.toBeNull();
+		expect(mock.alarmsCreated.filter((a) => a.name === QUEUE_ALARM_NAME)).toHaveLength(1);
+
+		// Alarm opens item 2, transition to filling, then fail -> completes queue
+		const openedSecond = await engine.processNextAlarm();
+		const tab2 = openedSecond.items[1]?.tabId ?? -1;
+		await engine.markTabFilling(tab2);
+		const afterFillingFail = await engine.markTabFailed(tab2, "Autofill crashed");
+		expect(afterFillingFail.items[1]?.status).toBe("failed");
+		expect(afterFillingFail.status).toBe("completed");
+		expect(afterFillingFail.nextRunAt).toBeNull();
+	});
 });
