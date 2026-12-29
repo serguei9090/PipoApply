@@ -342,10 +342,12 @@ describe("content script FILL_FRAME gate blocking", () => {
 	const originalGlobals = {
 		window: globalThis.window,
 		document: globalThis.document,
+		Element: globalThis.Element,
 		HTMLElement: globalThis.HTMLElement,
 		HTMLInputElement: globalThis.HTMLInputElement,
 		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
 		HTMLSelectElement: globalThis.HTMLSelectElement,
+		Event: globalThis.Event,
 		MutationObserver: globalThis.MutationObserver,
 		CSS: globalThis.CSS,
 		chrome: (globalThis as Record<string, unknown>).chrome,
@@ -358,15 +360,14 @@ describe("content script FILL_FRAME gate blocking", () => {
 	};
 
 	afterEach(() => {
-		globalThis.window = originalGlobals.window;
-		globalThis.document = originalGlobals.document;
-		globalThis.HTMLElement = originalGlobals.HTMLElement;
-		globalThis.HTMLInputElement = originalGlobals.HTMLInputElement;
-		globalThis.HTMLTextAreaElement = originalGlobals.HTMLTextAreaElement;
-		globalThis.HTMLSelectElement = originalGlobals.HTMLSelectElement;
-		globalThis.MutationObserver = originalGlobals.MutationObserver;
-		globalThis.CSS = originalGlobals.CSS;
-		(globalThis as Record<string, unknown>).chrome = originalGlobals.chrome;
+		const g = globalThis as Record<string, unknown>;
+		for (const [key, value] of Object.entries(originalGlobals)) {
+			if (value === undefined) {
+				Reflect.deleteProperty(g, key);
+			} else {
+				g[key] = value;
+			}
+		}
 		localStore.getProfile = originalLocalStore.getProfile;
 		localStore.getDictionary = originalLocalStore.getDictionary;
 		localStore.getSettings = originalLocalStore.getSettings;

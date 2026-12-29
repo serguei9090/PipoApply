@@ -59,6 +59,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		window: globalThis.window,
 		document: globalThis.document,
 		navigator: globalThis.navigator,
+		Element: globalThis.Element,
 		HTMLElement: globalThis.HTMLElement,
 		HTMLInputElement: globalThis.HTMLInputElement,
 		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
@@ -83,6 +84,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			window: happyWindow,
 			document: happyWindow.document,
 			navigator: happyWindow.navigator,
+			Element: happyWindow.Element,
 			HTMLElement: happyWindow.HTMLElement,
 			HTMLInputElement: happyWindow.HTMLInputElement,
 			HTMLTextAreaElement: happyWindow.HTMLTextAreaElement,
@@ -120,7 +122,15 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		container.remove();
 		await localStore.clear();
 		await happyWindow.close();
-		Object.assign(globalThis, originalGlobals);
+
+		const g = globalThis as Record<string, unknown>;
+		for (const [key, value] of Object.entries(originalGlobals)) {
+			if (value === undefined) {
+				Reflect.deleteProperty(g, key);
+			} else {
+				g[key] = value;
+			}
+		}
 	});
 
 	it("Modal uses native showModal/close, handles cancel and backdrop clicks, removes outline-none, and restores focus", async () => {
