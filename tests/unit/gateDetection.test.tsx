@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
 import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -305,6 +307,139 @@ describe("distillDom split gate detection (hasCaptcha, hasLoginWall, gateReasons
 		expect(ssoSummary.hasCaptcha).toBe(false);
 		expect(ssoSummary.gateSeverity).toBe("blocking");
 		expect(ssoSummary.gateReasons).toEqual(["passwordless_login_wall"]);
+	});
+
+	it("skips full-body gate text walks on standard ATS forms with visible fields or file inputs and short-circuits OTP inputs", () => {
+		const formWin = new Window({ url: "https://boards.greenhouse.io/acme/jobs/123" });
+		formWin.document.write(`
+			<html>
+				<head><style>body { color: #111; }</style></head>
+				<body>
+					<section id="non-form-copy">
+						${Array.from({ length: 40 }, (_, i) => `<p class="jd-line">Job description paragraph ${i}</p>`).join("")}
+					</section>
+					<form id="application-form">
+						<label for="first_name">First Name</label>
+						<input id="first_name" name="first_name" type="text" />
+						<label for="resume">Resume</label>
+						<input id="resume" name="resume" type="file" />
+					</form>
+				</body>
+			</html>
+		`);
+
+		const queriedElements = new Set<Element>();
+		const origFormStyle = formWin.getComputedStyle.bind(formWin);
+		formWin.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+			if (!pseudo) queriedElements.add(el);
+			return origFormStyle(el as unknown as Parameters<typeof origFormStyle>[0]);
+		}) as unknown as typeof formWin.getComputedStyle;
+
+		const formSummary = distillDom(
+			formWin.document as unknown as Document,
+			"https://boards.greenhouse.io/acme/jobs/123",
+		);
+		expect(formSummary.hasLoginWall).toBe(false);
+		expect(formSummary.fieldCount).toBe(2);
+		// None of the 40 unrelated JD paragraphs should be style-queried by extractVisibleGateText
+		for (const p of Array.from(formWin.document.querySelectorAll("p.jd-line"))) {
+			expect(queriedElements.has(p as unknown as Element)).toBe(false);
+		}
+
+		// Passwordless OTP input short-circuits before walking body copy for gate text
+		const otpWin = new Window({ url: "https://company.wd5.myworkdayjobs.com/verify" });
+		otpWin.document.write(`
+			<html>
+				<head><style>body { color: #111; }</style></head>
+				<body>
+					<section id="filler">
+						${Array.from({ length: 30 }, (_, i) => `<p class="otp-filler">Info block ${i}</p>`).join("")}
+					</section>
+					<form>
+						<input id="otp" name="otp_code" autocomplete="one-time-code" type="text" />
+					</form>
+				</body>
+			</html>
+		`);
+		const otpQueried = new Set<Element>();
+		const origOtpStyle = otpWin.getComputedStyle.bind(otpWin);
+		otpWin.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+			if (!pseudo) otpQueried.add(el);
+			return origOtpStyle(el as unknown as Parameters<typeof origOtpStyle>[0]);
+		}) as unknown as typeof otpWin.getComputedStyle;
+
+		const otpSummary = distillDom(
+			otpWin.document as unknown as Document,
+			"https://company.wd5.myworkdayjobs.com/verify",
+		);
+		expect(otpSummary.hasLoginWall).toBe(true);
+		expect(otpSummary.gateReasons).toEqual(["passwordless_login_wall"]);
+		for (const p of Array.from(otpWin.document.querySelectorAll("p.otp-filler"))) {
+			expect(otpQueried.has(p as unknown as Element)).toBe(false);
+		}
+	});
+
+	it("keeps total getComputedStyle calls across the 14 ATS fixtures below budget and ratios below 1.0", () => {
+		const fixturesDir = path.resolve(import.meta.dir, "../fixtures");
+		const fixtureFiles = [
+			"ashby.html",
+			"bamboohr.html",
+			"dropzone-uploads.html",
+			"framework-sync.html",
+			"greenhouse.html",
+			"icims.html",
+			"lever.html",
+			"mygreenhouse.html",
+			"rippling.html",
+			"shadow-dom.html",
+			"smartrecruiters.html",
+			"taleo.html",
+			"workable.html",
+			"workday.html",
+		];
+
+		let totalNormalCalls = 0;
+		let totalAllCalls = 0;
+		const ratios = new Map<string, number>();
+
+		for (const file of fixtureFiles) {
+			const html = fs.readFileSync(path.join(fixturesDir, file), "utf8");
+			const win = new Window({ url: `https://example.com/${file}` });
+			win.document.write(html);
+			const elCount = Math.max(1, win.document.querySelectorAll("*").length);
+			if (win.document.styleSheets.length === 0) {
+				const style = win.document.createElement("style");
+				style.textContent = "body {}";
+				win.document.head.appendChild(style);
+			}
+
+			let fixtureCalls = 0;
+			let fixtureNormalCalls = 0;
+			const orig = win.getComputedStyle.bind(win);
+			win.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+				fixtureCalls += 1;
+				if (!pseudo) {
+					fixtureNormalCalls += 1;
+				}
+				return orig(el as unknown as Parameters<typeof orig>[0]);
+			}) as unknown as typeof win.getComputedStyle;
+
+			const summary = distillDom(
+				win.document as unknown as Document,
+				`https://example.com/${file}`,
+			);
+			expect(summary.gateSeverity).toBe("none");
+			totalNormalCalls += fixtureNormalCalls;
+			totalAllCalls += fixtureCalls;
+			ratios.set(file, fixtureCalls / elCount);
+			win.close();
+		}
+
+		// >= 75% reduction from 1,644 baseline (<= 411 total, < 350 normal visibility style calls)
+		expect(totalNormalCalls).toBeLessThan(350);
+		expect(totalAllCalls).toBeLessThanOrEqual(411);
+		expect(ratios.get("workable.html") ?? 99).toBeLessThan(1.0);
+		expect(ratios.get("mygreenhouse.html") ?? 99).toBeLessThan(1.0);
 	});
 });
 

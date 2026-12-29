@@ -3,6 +3,7 @@ import {
 	AiProviderIdSchema,
 	ApplicationStatusSchema,
 	AtsPlatformSchema,
+	AttentionReasonSchema,
 	AutofillCategoriesSchema,
 	DetectedFieldSchema,
 	DictionaryEntrySchema,
@@ -293,6 +294,8 @@ export const FillSingleFieldMessageSchema = z.object({
 	value: z.string(),
 	fillSource: FillSourceSchema.optional(),
 	needsReview: z.boolean().optional(),
+	truncated: z.boolean().optional(),
+	attentionReason: AttentionReasonSchema.optional(),
 });
 
 export const ReadFieldValueMessageSchema = z.object({

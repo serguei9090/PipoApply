@@ -91,12 +91,18 @@ export function stripUrlHash(rawUrl: string): string {
 
 export function getFillCompleteReviewLabels(message: FillCompleteMessage): string[] {
 	if (message.summary && message.summary.fields.length > 0) {
-		return getAttentionSummary(message.summary.fields).uncertainFields.map(
-			(field) => field.label || field.name || field.id,
-		);
+		return getAttentionSummary(message.summary.fields)
+			.uncertainFields.filter((field) => field.attentionReason !== "truncated")
+			.map((field) => field.label || field.name || field.id);
 	}
 	return (message.outcomes ?? [])
-		.filter((outcome) => outcome.status === "filled" && Boolean(outcome.needsReview))
+		.filter(
+			(outcome) =>
+				outcome.status === "filled" &&
+				Boolean(outcome.needsReview) &&
+				!outcome.truncated &&
+				outcome.attentionReason !== "truncated",
+		)
 		.map((outcome) => outcome.label || outcome.fieldId);
 }
 

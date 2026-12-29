@@ -89,7 +89,14 @@ export interface OverlayState {
 export interface OverlayCallbacks {
 	onJumpToField: (field: DetectedField) => void;
 	onConfirmField?: (field: DetectedField) => Promise<void> | void;
-	onAskAiDraft?: (field: DetectedField) => Promise<{ ok: boolean; error?: string; code?: string }>;
+	onAskAiDraft?: (field: DetectedField) => Promise<{
+		ok: boolean;
+		truncated?: boolean;
+		originalLength?: number;
+		maxLength?: number;
+		error?: string;
+		code?: string;
+	}>;
 	onOpenAiSettings?: () => void;
 	onFillPage?: () => Promise<void> | void;
 	onFillAnyway?: () => Promise<void> | void;
@@ -486,14 +493,24 @@ function OverlayView({
 		try {
 			const res = await callbacks.onAskAiDraft(targetField);
 			if (res.ok) {
-				setDraftNote("Drafted!");
-				setDraftAnnouncement({ text: "Drafted!", isError: false });
+				const maxLen = res.maxLength ?? targetField.maxLength ?? null;
+				const noteText = res.truncated ? "Drafted (trimmed)" : "Drafted!";
+				const announcementText = res.truncated
+					? maxLen
+						? `Drafted and trimmed to ${maxLen} characters.`
+						: "Drafted and trimmed to max length."
+					: "Drafted!";
+				setDraftNote(noteText);
+				setDraftAnnouncement({ text: announcementText, isError: false });
 				callbacks.onJumpToField(targetField);
-				draftTimerRef.current = window.setTimeout(() => {
-					setDraftNote(null);
-					setDraftAnnouncement(null);
-					draftTimerRef.current = null;
-				}, 1800);
+				draftTimerRef.current = window.setTimeout(
+					() => {
+						setDraftNote(null);
+						setDraftAnnouncement(null);
+						draftTimerRef.current = null;
+					},
+					res.truncated ? 3000 : 1800,
+				);
 			} else {
 				const errText = res.error?.trim() || "AI drafting failed.";
 				setDraftError({
@@ -1267,7 +1284,7 @@ export class ContentOverlayController {
 		if (filling && this.state.totalCount > 0) {
 			this.dismissed = false;
 			if (this.enabled) {
-				this.state = { ...this.state, visible: true };
+				this.state = { ...this.state, visible: true, collapsed: false };
 				this.mount();
 			}
 		}
@@ -1314,6 +1331,7 @@ export class ContentOverlayController {
 			...this.state,
 			statusNotice: message,
 			visible: shouldShowForNotice || shouldStayVisible,
+			collapsed: shouldShowForNotice ? false : this.state.collapsed,
 		};
 		if (shouldShowForNotice) {
 			this.mount();

@@ -642,10 +642,10 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 
 		// Fill core contact fields + work authorization
 		await act(async () => {
-			setInputValue(findInputByLabel(container, "First Name *"), "Jane");
-			setInputValue(findInputByLabel(container, "Last Name *"), "Doe");
-			setInputValue(findInputByLabel(container, "Email *"), "jane@example.com");
-			setInputValue(findInputByLabel(container, "Country *"), "United States");
+			setInputValue(findInputByLabel(container, "First Name"), "Jane");
+			setInputValue(findInputByLabel(container, "Last Name"), "Doe");
+			setInputValue(findInputByLabel(container, "Email"), "jane@example.com");
+			setInputValue(findInputByLabel(container, "Country"), "United States");
 		});
 
 		const fieldsets = Array.from(container.querySelectorAll("fieldset"));
@@ -1058,10 +1058,10 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 		});
 
 		await act(async () => {
-			setInputValue(findInputByLabel(container, "First Name *"), "Lukas");
-			setInputValue(findInputByLabel(container, "Last Name *"), "Weber");
-			setInputValue(findInputByLabel(container, "Email *"), "lukas.weber@example.de");
-			setInputValue(findInputByLabel(container, "Country *"), "Germany");
+			setInputValue(findInputByLabel(container, "First Name"), "Lukas");
+			setInputValue(findInputByLabel(container, "Last Name"), "Weber");
+			setInputValue(findInputByLabel(container, "Email"), "lukas.weber@example.de");
+			setInputValue(findInputByLabel(container, "Country"), "Germany");
 		});
 
 		expect(container.textContent).toContain("US Work Authorization (Optional)");
@@ -1279,17 +1279,28 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 
 		const errorCard = container.querySelector("#with-error > div");
 		const errorFieldset = container.querySelector("#with-error fieldset");
+		const errorLegend = errorFieldset?.firstElementChild;
+		const errorDescription = container.querySelector("#us-auth-description");
 		const errorAlert = container.querySelector('#with-error p[role="alert"]');
 		expect(errorCard?.className).toContain("border-[var(--color-danger-border)]");
 		expect(errorCard?.className).toContain("bg-[var(--color-danger-soft)]");
-		expect(errorFieldset?.getAttribute("aria-invalid")).toBe("true");
-		expect(errorFieldset?.getAttribute("aria-describedby")).toBe("us-auth-error");
+		expect(errorLegend?.tagName).toBe("LEGEND");
+		expect(errorLegend?.textContent).toBe("Authorized to work in the United States");
+		expect(errorFieldset?.getAttribute("aria-invalid")).toBeNull();
+		expect(errorFieldset?.getAttribute("aria-describedby")).toBe(
+			"us-auth-description us-auth-error",
+		);
+		expect(errorDescription?.textContent).toBe(
+			"Used for legal work-authorization questions on job forms.",
+		);
 		expect(errorAlert?.id).toBe("us-auth-error");
 		expect(errorAlert?.textContent).toBe(
 			"Please select Yes or No to confirm US work authorization.",
 		);
 
 		const neutralFieldset = container.querySelector("#without-error fieldset");
+		expect(neutralFieldset?.firstElementChild?.tagName).toBe("LEGEND");
+		expect(neutralFieldset?.firstElementChild?.textContent).toBe("Willing to relocate (optional)");
 		expect(neutralFieldset?.getAttribute("aria-invalid")).toBeNull();
 		expect(neutralFieldset?.getAttribute("aria-describedby")).toBeNull();
 		expect(container.querySelector('#without-error [role="alert"]')).toBeNull();
@@ -1340,10 +1351,10 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 
 			// Fill First Name, Last Name, Country, and an invalid email; leave US work auth unset
 			await act(async () => {
-				setInputValue(findInputByLabel(container, "First Name *"), "Jane");
-				setInputValue(findInputByLabel(container, "Last Name *"), "Doe");
-				setInputValue(findInputByLabel(container, "Email *"), "jane.doe@");
-				setInputValue(findInputByLabel(container, "Country *"), "United States");
+				setInputValue(findInputByLabel(container, "First Name"), "Jane");
+				setInputValue(findInputByLabel(container, "Last Name"), "Doe");
+				setInputValue(findInputByLabel(container, "Email"), "jane.doe@");
+				setInputValue(findInputByLabel(container, "Country"), "United States");
 			});
 
 			scrolled.length = 0;
@@ -1351,7 +1362,7 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 				form?.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
 			});
 
-			const emailInput = findInputByLabel(container, "Email *");
+			const emailInput = findInputByLabel(container, "Email");
 			expect(emailInput.getAttribute("aria-invalid")).toBe("true");
 			expect(document.activeElement).toBe(emailInput);
 			expect(scrolled[0]?.behavior).toBe("smooth");
@@ -1375,8 +1386,10 @@ describe("OnboardingWizard & SidePanelApp UI flows", () => {
 
 			expect(scrolled[0]?.behavior).toBe("auto");
 			const fieldsets = Array.from(container.querySelectorAll("fieldset"));
-			expect(fieldsets[0]?.getAttribute("aria-invalid")).toBe("true");
-			expect(fieldsets[1]?.getAttribute("aria-invalid")).toBe("true");
+			expect(fieldsets[0]?.getAttribute("aria-invalid")).toBeNull();
+			expect(fieldsets[1]?.getAttribute("aria-invalid")).toBeNull();
+			expect(fieldsets[0]?.getAttribute("aria-describedby")).toContain("-error");
+			expect(fieldsets[1]?.getAttribute("aria-describedby")).toContain("-error");
 			expect(fieldsets[0]?.contains(document.activeElement)).toBe(true);
 		} finally {
 			happyWindow.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
