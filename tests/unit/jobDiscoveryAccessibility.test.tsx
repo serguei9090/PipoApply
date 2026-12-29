@@ -3157,4 +3157,218 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(slugInput?.getAttribute("aria-invalid")).toBeNull();
 		expect(document.getElementById(describedBy)).toBeNull();
 	});
+
+	it("keeps Delete saved search and Restore all dismissed ConfirmDialogs open with busy spinners, blocks dismissal while saving, shows inline errors on failure, and closes on retry success", async () => {
+		const initialConfig = AggregatorConfigSchema.parse({
+			...DEFAULT_AGGREGATOR_CONFIG,
+			savedSearches: [
+				{
+					id: "s-busy-1",
+					name: "Remote Rust",
+					keywords: ["rust"],
+					location: "",
+					remoteOnly: true,
+					excludedTerms: [],
+					minMatchScore: 0,
+				},
+			],
+			activeSearchId: "s-busy-1",
+			dismissedJobKeys: ["j-dismissed-1"],
+		});
+		const initialCache = AggregatorCacheSchema.parse({
+			jobs: [
+				makeJob({
+					jobKey: "j-dismissed-1",
+					title: "Staff Rust Engineer",
+					snippet: "Rust systems engineering",
+				}),
+				makeJob({
+					jobKey: "j-visible-1",
+					title: "Senior Rust Engineer",
+					snippet: "Rust backend services",
+				}),
+			],
+			lastRefreshedAt: "2026-12-20T00:00:00.000Z",
+		});
+
+		await localStore.setAggregatorConfig(initialConfig);
+		await localStore.setAggregatorCache(initialCache);
+
+		const originalSetConfig = localStore.setAggregatorConfig;
+		let saveAttempt = 0;
+		let rejectPendingSave: ((err: Error) => void) | null = null;
+		let resolvePendingSave: (() => void) | null = null;
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<JobDiscoveryView />);
+			});
+			await flushMicrotasks();
+
+			localStore.setAggregatorConfig = (next) => {
+				saveAttempt += 1;
+				if (saveAttempt === 1 || saveAttempt === 3) {
+					return new Promise<void>((_resolve, reject) => {
+						rejectPendingSave = reject;
+					});
+				}
+				return new Promise<void>((resolve) => {
+					resolvePendingSave = () => {
+						void originalSetConfig.call(localStore, next).then(resolve);
+					};
+				});
+			};
+
+			// 1. Delete saved search dialog lifecycle
+			const deleteTrigger = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Delete saved search Remote Rust"]',
+			);
+			expect(deleteTrigger).not.toBeNull();
+			await act(async () => {
+				deleteTrigger?.click();
+			});
+			await flushMicrotasks();
+
+			const deleteDialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(deleteDialog).not.toBeNull();
+			const confirmDeleteBtn = Array.from(
+				deleteDialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Delete");
+			await act(async () => {
+				confirmDeleteBtn?.click();
+			});
+
+			const busyDeleteDialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(busyDeleteDialog).not.toBeNull();
+			const deletingBtn = Array.from(
+				busyDeleteDialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Deleting...");
+			const deleteCancelBtn = Array.from(
+				busyDeleteDialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Cancel");
+			const deleteCloseBtn = busyDeleteDialog?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Close dialog"]',
+			);
+			expect(deletingBtn?.disabled).toBe(true);
+			expect(deletingBtn?.getAttribute("aria-busy")).toBe("true");
+			expect(deletingBtn?.querySelector(".animate-spin")).not.toBeNull();
+			expect(deleteCancelBtn?.disabled).toBe(true);
+			expect(deleteCloseBtn?.disabled).toBe(true);
+
+			// Escape and Cancel blocked while deleting
+			await act(async () => {
+				if (busyDeleteDialog) dispatchKey(busyDeleteDialog, "Escape");
+				deleteCancelBtn?.click();
+			});
+			expect(container.querySelector("dialog")).not.toBeNull();
+
+			// Fail delete -> stays open with inline role="alert"
+			await act(async () => {
+				rejectPendingSave?.(new Error("Quota exceeded deleting search."));
+			});
+			await flushMicrotasks();
+
+			const deleteDialogAfterError = container.querySelector<HTMLDialogElement>("dialog");
+			expect(deleteDialogAfterError).not.toBeNull();
+			const deleteAlert = deleteDialogAfterError?.querySelector('[role="alert"]');
+			expect(deleteAlert?.textContent).toContain("Quota exceeded deleting search.");
+			expect(
+				container.querySelector('button[aria-label="Delete saved search Remote Rust"]'),
+			).not.toBeNull();
+
+			// Retry delete -> succeeds and closes dialog
+			const retryDeleteBtn = Array.from(
+				deleteDialogAfterError?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Delete");
+			await act(async () => {
+				retryDeleteBtn?.click();
+			});
+			expect(container.querySelector('dialog [role="alert"]')).toBeNull();
+
+			await act(async () => {
+				resolvePendingSave?.();
+			});
+			await flushMicrotasks();
+
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(
+				container.querySelector('button[aria-label="Delete saved search Remote Rust"]'),
+			).toBeNull();
+
+			// 2. Restore all dismissed jobs dialog lifecycle
+			const restoreTrigger = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((b) => b.textContent?.includes("Restore dismissed (1)"));
+			expect(restoreTrigger).toBeDefined();
+			await act(async () => {
+				restoreTrigger?.click();
+			});
+			await flushMicrotasks();
+
+			const restoreDialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(restoreDialog).not.toBeNull();
+			const confirmRestoreBtn = Array.from(
+				restoreDialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Restore all");
+			await act(async () => {
+				confirmRestoreBtn?.click();
+			});
+
+			const busyRestoreDialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(busyRestoreDialog).not.toBeNull();
+			const restoringBtn = Array.from(
+				busyRestoreDialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Restoring...");
+			const restoreCancelBtn = Array.from(
+				busyRestoreDialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Cancel");
+			const restoreCloseBtn = busyRestoreDialog?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Close dialog"]',
+			);
+			expect(restoringBtn?.disabled).toBe(true);
+			expect(restoringBtn?.getAttribute("aria-busy")).toBe("true");
+			expect(restoringBtn?.querySelector(".animate-spin")).not.toBeNull();
+			expect(restoreCancelBtn?.disabled).toBe(true);
+			expect(restoreCloseBtn?.disabled).toBe(true);
+
+			// Escape and Cancel blocked while restoring
+			await act(async () => {
+				if (busyRestoreDialog) dispatchKey(busyRestoreDialog, "Escape");
+				restoreCancelBtn?.click();
+			});
+			expect(container.querySelector("dialog")).not.toBeNull();
+
+			// Fail restore -> stays open with inline role="alert" and dismissed job still hidden
+			await act(async () => {
+				rejectPendingSave?.(new Error("Quota exceeded restoring jobs."));
+			});
+			await flushMicrotasks();
+
+			const restoreDialogAfterError = container.querySelector<HTMLDialogElement>("dialog");
+			expect(restoreDialogAfterError).not.toBeNull();
+			const restoreAlert = restoreDialogAfterError?.querySelector('[role="alert"]');
+			expect(restoreAlert?.textContent).toContain("Quota exceeded restoring jobs.");
+
+			// Retry restore -> succeeds, closes dialog, restores job
+			const retryRestoreBtn = Array.from(
+				restoreDialogAfterError?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Restore all");
+			await act(async () => {
+				retryRestoreBtn?.click();
+			});
+			expect(container.querySelector('dialog [role="alert"]')).toBeNull();
+
+			await act(async () => {
+				resolvePendingSave?.();
+			});
+			await flushMicrotasks();
+
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(container.textContent).toContain("Staff Rust Engineer");
+			expect(container.textContent).toContain("Restored 1 dismissed job.");
+		} finally {
+			localStore.setAggregatorConfig = originalSetConfig;
+		}
+	});
 });

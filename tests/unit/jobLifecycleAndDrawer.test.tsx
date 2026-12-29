@@ -20,7 +20,10 @@ import { localStore } from "../../src/core/storage";
 import type * as BackgroundModule from "../../src/entrypoints/background";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { HistoryView } from "../../src/features/history/components/HistoryView";
-import { isSafeHttpUrl } from "../../src/features/history/utils/historyDedup";
+import {
+	isSafeHttpUrl,
+	mergeManualHistoryEntry,
+} from "../../src/features/history/utils/historyDedup";
 
 async function flushMicrotasks(): Promise<void> {
 	for (let i = 0; i < 6; i += 1) {
@@ -327,8 +330,8 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 			});
 
 			expect(result.ok).toBe(true);
-			expect(result.entry.status).toBe(stage);
-			expect(result.entry.jobDescription).toBe("Newly extracted job description text.");
+			expect(result.entry?.status).toBe(stage);
+			expect(result.entry?.jobDescription).toBe("Newly extracted job description text.");
 		}
 	});
 
@@ -1783,5 +1786,341 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 		expect(historyState.entries[0]?.status).toBe("offer");
 		expect(historyState.entries[0]?.resumeVariantId).toBe("var-ds");
 		expect(historyState.entries[0]?.notes).toBe("Combined queued note.");
+	});
+
+	it("detects exact URL/jobKey duplicates in AddJobModal and merges in place while preserving JD, matchScore, and existing notes", async () => {
+		const existing = ApplicationHistoryEntrySchema.parse({
+			id: "entry-stripe-exact",
+			canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/5920412",
+			rawUrl: "https://boards.greenhouse.io/stripe/jobs/5920412",
+			jobKey: "greenhouse:stripe:5920412",
+			roleFingerprint: "stripe::senior frontend engineer",
+			company: "Stripe",
+			role: "Senior Frontend Engineer",
+			atsPlatform: "greenhouse",
+			resumeVariantId: "var-fe",
+			status: "submitted",
+			matchScore: 88,
+			notes: "Applied via referral link.",
+			jobDescription: "Archived Stripe JD text.",
+			createdAt: "2026-12-18T10:00:00.000Z",
+			updatedAt: "2026-12-18T10:00:00.000Z",
+		});
+		historyState = HistoryStoreSchema.parse({ entries: [existing] });
+
+		function Harness() {
+			const [store, setStore] = useState<HistoryStore>(historyState);
+			return (
+				<HistoryView
+					history={store}
+					variants={sampleVariants}
+					onHistoryChange={(next) => {
+						historyState = next;
+						setStore(next);
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+		await flushMicrotasks();
+
+		await act(async () => {
+			findButtonByText(container, "Add Job").click();
+		});
+
+		const dialog = container.querySelector<HTMLDialogElement>("dialog") as HTMLDialogElement;
+		expect(dialog).toBeTruthy();
+
+		const inputs = Array.from(dialog.querySelectorAll<HTMLInputElement>("input"));
+		const companyInput = inputs[0] as HTMLInputElement;
+		const roleInput = inputs[1] as HTMLInputElement;
+		const urlInput = inputs[2] as HTMLInputElement;
+		const selects = Array.from(dialog.querySelectorAll<HTMLSelectElement>("select"));
+		const statusSelect = selects[1] as HTMLSelectElement;
+		const notesTextarea = dialog.querySelector("textarea") as HTMLTextAreaElement;
+
+		await act(async () => {
+			setReactInputValue(companyInput, "Stripe", happyWindow);
+			setReactInputValue(roleInput, "Senior Frontend Engineer", happyWindow);
+			setReactInputValue(
+				urlInput,
+				"https://boards.greenhouse.io/stripe/jobs/5920412?utm_source=linkedin",
+				happyWindow,
+			);
+			setReactSelectValue(statusSelect, "interview", happyWindow);
+			setReactInputValue(
+				notesTextarea,
+				"Recruiter reached out for technical screen next Tuesday.",
+				happyWindow,
+			);
+		});
+
+		const alertBanner = dialog.querySelector('[role="alert"]');
+		expect(alertBanner).not.toBeNull();
+		expect(alertBanner?.textContent).toContain("Duplicate Application Detected");
+		expect(alertBanner?.textContent).toContain("Already submitted on 2026-12-18");
+		expect(alertBanner?.textContent).toContain("Stripe (Senior Frontend Engineer)");
+
+		const submitBtn = dialog.querySelector<HTMLButtonElement>(
+			'button[type="submit"][form="add-job-form"]',
+		) as HTMLButtonElement;
+		expect(submitBtn.textContent?.trim()).toBe("Merge & Update");
+
+		await act(async () => {
+			submitBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("dialog")).toBeNull();
+		expect(historyState.entries).toHaveLength(1);
+		const merged = historyState.entries[0];
+		expect(merged?.id).toBe("entry-stripe-exact");
+		expect(merged?.createdAt).toBe("2026-12-18T10:00:00.000Z");
+		expect(merged?.updatedAt).not.toBe("2026-12-18T10:00:00.000Z");
+		expect(merged?.status).toBe("interview");
+		expect(merged?.matchScore).toBe(88);
+		expect(merged?.jobDescription).toBe("Archived Stripe JD text.");
+		expect(merged?.resumeVariantId).toBe("var-fe");
+		expect(merged?.notes).toBe(
+			"Applied via referral link.\nRecruiter reached out for technical screen next Tuesday.",
+		);
+		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			"Existing application updated in Application History.",
+		);
+	});
+
+	it("handles soft company/role duplicates in AddJobModal with Merge & Update and Save as Separate Job", async () => {
+		const existing = ApplicationHistoryEntrySchema.parse({
+			id: "entry-linear-soft",
+			canonicalUrl: "https://jobs.ashbyhq.com/linear/req-100",
+			rawUrl: "https://jobs.ashbyhq.com/linear/req-100",
+			jobKey: "ashby:linear:req-100",
+			roleFingerprint: "linear::staff product engineer",
+			company: "Linear",
+			role: "Staff Product Engineer",
+			atsPlatform: "ashby",
+			resumeVariantId: "var-fe",
+			status: "submitted",
+			matchScore: 91,
+			notes: "Initial submission.",
+			jobDescription: "Linear JD.",
+			createdAt: "2026-12-16T09:00:00.000Z",
+			updatedAt: "2026-12-16T09:00:00.000Z",
+		});
+		historyState = HistoryStoreSchema.parse({ entries: [existing] });
+
+		function Harness() {
+			const [store, setStore] = useState<HistoryStore>(historyState);
+			return (
+				<HistoryView
+					history={store}
+					variants={sampleVariants}
+					onHistoryChange={(next) => {
+						historyState = next;
+						setStore(next);
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+		await flushMicrotasks();
+
+		// 1. Save as Separate Job for a different requisition URL
+		await act(async () => {
+			findButtonByText(container, "Add Job").click();
+		});
+		let dialog = container.querySelector<HTMLDialogElement>("dialog") as HTMLDialogElement;
+		let inputs = Array.from(dialog.querySelectorAll<HTMLInputElement>("input"));
+		await act(async () => {
+			setReactInputValue(inputs[0] as HTMLInputElement, "Linear", happyWindow);
+			setReactInputValue(inputs[1] as HTMLInputElement, "Staff Product Engineer", happyWindow);
+			setReactInputValue(
+				inputs[2] as HTMLInputElement,
+				"https://jobs.ashbyhq.com/linear/req-200",
+				happyWindow,
+			);
+		});
+
+		const alertBanner = dialog.querySelector('[role="alert"]');
+		expect(alertBanner?.textContent).toContain("Possible Duplicate Application");
+		expect(alertBanner?.textContent).toContain("Matched by company & role.");
+		expect(findButtonByText(alertBanner as HTMLElement, "Open Existing")).toBeTruthy();
+		expect(findButtonByText(alertBanner as HTMLElement, "Merge & Update")).toBeTruthy();
+
+		const submitBtn = dialog.querySelector<HTMLButtonElement>(
+			'button[type="submit"][form="add-job-form"]',
+		) as HTMLButtonElement;
+		expect(submitBtn.textContent?.trim()).toBe("Save as Separate Job");
+
+		await act(async () => {
+			submitBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(historyState.entries).toHaveLength(2);
+		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			"Job added to Application History.",
+		);
+
+		// 2. Soft match -> click inline Merge & Update button
+		await act(async () => {
+			findButtonByText(container, "Add Job").click();
+		});
+		dialog = container.querySelector<HTMLDialogElement>("dialog") as HTMLDialogElement;
+		inputs = Array.from(dialog.querySelectorAll<HTMLInputElement>("input"));
+		const notesTextarea = dialog.querySelector("textarea") as HTMLTextAreaElement;
+		await act(async () => {
+			setReactInputValue(inputs[0] as HTMLInputElement, "Linear", happyWindow);
+			setReactInputValue(inputs[1] as HTMLInputElement, "Staff Product Engineer", happyWindow);
+			setReactInputValue(notesTextarea, "Followed up with hiring manager.", happyWindow);
+		});
+
+		const mergeBtn = findButtonByText(
+			dialog.querySelector('[role="alert"]') as HTMLElement,
+			"Merge & Update",
+		);
+		await act(async () => {
+			mergeBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(historyState.entries).toHaveLength(2);
+		expect(
+			historyState.entries.some((entry) =>
+				entry.notes.includes("Followed up with hiring manager."),
+			),
+		).toBe(true);
+		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			"Existing application updated in Application History.",
+		);
+	});
+
+	it("surfaces saved status duplicates in AddJobModal and opens the matched entry in HistoryDetailDrawer via Open Existing", async () => {
+		const savedEntry = ApplicationHistoryEntrySchema.parse({
+			id: "entry-saved-vercel",
+			canonicalUrl: "https://boards.greenhouse.io/vercel/jobs/8812",
+			rawUrl: "https://boards.greenhouse.io/vercel/jobs/8812",
+			jobKey: "greenhouse:vercel:8812",
+			roleFingerprint: "vercel::senior design engineer",
+			company: "Vercel",
+			role: "Senior Design Engineer",
+			atsPlatform: "greenhouse",
+			resumeVariantId: null,
+			status: "saved",
+			matchScore: 85,
+			notes: "Bookmarked to review later.",
+			jobDescription: "Vercel Design Engineer JD.",
+			createdAt: "2026-12-14T08:00:00.000Z",
+			updatedAt: "2026-12-14T08:00:00.000Z",
+		});
+		historyState = HistoryStoreSchema.parse({ entries: [savedEntry] });
+
+		function Harness() {
+			const [store, setStore] = useState<HistoryStore>(historyState);
+			return (
+				<HistoryView
+					history={store}
+					variants={sampleVariants}
+					onHistoryChange={(next) => {
+						historyState = next;
+						setStore(next);
+					}}
+				/>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+		await flushMicrotasks();
+
+		await act(async () => {
+			findButtonByText(container, "Add Job").click();
+		});
+		const dialog = container.querySelector<HTMLDialogElement>("dialog") as HTMLDialogElement;
+		const inputs = Array.from(dialog.querySelectorAll<HTMLInputElement>("input"));
+		await act(async () => {
+			setReactInputValue(
+				inputs[2] as HTMLInputElement,
+				"https://boards.greenhouse.io/vercel/jobs/8812",
+				happyWindow,
+			);
+		});
+
+		const alertBanner = dialog.querySelector('[role="alert"]');
+		expect(alertBanner).not.toBeNull();
+		expect(alertBanner?.textContent).toContain("Duplicate Application Detected");
+		expect(alertBanner?.textContent).toContain("Already saved on 2026-12-14");
+		expect(alertBanner?.textContent).toContain("Vercel (Senior Design Engineer)");
+
+		const openExistingBtn = findButtonByText(alertBanner as HTMLElement, "Open Existing");
+		await act(async () => {
+			openExistingBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector("dialog")).toBeNull();
+		const drawer = container.querySelector<HTMLElement>("aside[aria-labelledby]");
+		expect(drawer).not.toBeNull();
+		expect(drawer?.textContent).toContain("Senior Design Engineer");
+		expect(drawer?.textContent).toContain("Bookmarked to review later.");
+	});
+
+	it("mergeManualHistoryEntry preserves immutable fields and avoids duplicating identical notes", () => {
+		const existing = ApplicationHistoryEntrySchema.parse({
+			id: "entry-1",
+			canonicalUrl: "https://boards.greenhouse.io/acme/jobs/42",
+			rawUrl: "https://boards.greenhouse.io/acme/jobs/42",
+			jobKey: "greenhouse:acme:42",
+			roleFingerprint: "acme::engineer",
+			company: "Acme",
+			role: "Engineer",
+			atsPlatform: "greenhouse",
+			resumeVariantId: "var-fe",
+			status: "submitted",
+			matchScore: 90,
+			notes: "Line one.",
+			jobDescription: "Original JD",
+			createdAt: "2026-01-01T00:00:00.000Z",
+			updatedAt: "2026-01-01T00:00:00.000Z",
+		});
+
+		const incomingSameNote = ApplicationHistoryEntrySchema.parse({
+			id: "entry-new",
+			canonicalUrl: "",
+			rawUrl: "",
+			jobKey: "",
+			roleFingerprint: "acme::engineer",
+			company: "Acme",
+			role: "Engineer",
+			atsPlatform: "custom",
+			resumeVariantId: null,
+			status: "interview",
+			matchScore: null,
+			notes: "Line one.",
+			jobDescription: "",
+			createdAt: "2026-02-01T00:00:00.000Z",
+			updatedAt: "2026-02-01T00:00:00.000Z",
+		});
+
+		const merged = mergeManualHistoryEntry(existing, incomingSameNote, "2026-02-01T12:00:00.000Z");
+		expect(merged.id).toBe("entry-1");
+		expect(merged.createdAt).toBe("2026-01-01T00:00:00.000Z");
+		expect(merged.updatedAt).toBe("2026-02-01T12:00:00.000Z");
+		expect(merged.atsPlatform).toBe("greenhouse");
+		expect(merged.resumeVariantId).toBe("var-fe");
+		expect(merged.jobDescription).toBe("Original JD");
+		expect(merged.matchScore).toBe(90);
+		expect(merged.status).toBe("interview");
+		expect(merged.notes).toBe("Line one.");
 	});
 });

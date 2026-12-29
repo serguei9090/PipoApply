@@ -25,6 +25,7 @@ import {
 	Card,
 	ChipRemoveButton,
 	Input,
+	LiveStatus,
 	Modal,
 	NullableBooleanField,
 	Select,
@@ -247,6 +248,9 @@ export function ProfileForm({
 	const [hasExternalUpdate, setHasExternalUpdate] = useState(false);
 	const [countryInput, setCountryInput] = useState("");
 	const [skillInput, setSkillInput] = useState("");
+	const [chipLiveMessage, setChipLiveMessage] = useState("");
+	const chipLiveMessageRef = useRef("");
+	const chipLiveTimerRef = useRef<number | null>(null);
 	const [undoResetToken, setUndoResetToken] = useState(0);
 	const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
@@ -438,10 +442,41 @@ export function ProfileForm({
 		setHasExternalUpdate(false);
 	};
 
+	useEffect(() => {
+		return () => {
+			if (chipLiveTimerRef.current !== null) {
+				window.clearTimeout(chipLiveTimerRef.current);
+			}
+		};
+	}, []);
+
+	const announceChipStatus = (message: string) => {
+		if (chipLiveTimerRef.current !== null) {
+			window.clearTimeout(chipLiveTimerRef.current);
+			chipLiveTimerRef.current = null;
+		}
+		if (chipLiveMessageRef.current === message) {
+			chipLiveMessageRef.current = "";
+			setChipLiveMessage("");
+			chipLiveTimerRef.current = window.setTimeout(() => {
+				chipLiveMessageRef.current = message;
+				setChipLiveMessage(message);
+				chipLiveTimerRef.current = null;
+			}, 0);
+			return;
+		}
+		chipLiveMessageRef.current = message;
+		setChipLiveMessage(message);
+	};
+
 	const commitCountryInput = () => {
 		const raw = countryInputRef.current;
 		if (!raw.trim()) return;
 		clearSectionHighlightIf("workAuthorization");
+		const existing = draftRef.current.workAuthorization.authorizedCountries;
+		const existingKeys = new Set(existing.map((item) => item.trim().toLowerCase()));
+		const nextCountries = mergeUniqueTokens(existing, raw);
+		const added = nextCountries.filter((item) => !existingKeys.has(item.toLowerCase()));
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: {
@@ -450,6 +485,11 @@ export function ProfileForm({
 			},
 		}));
 		setCountryInput("");
+		if (added.length > 0) {
+			announceChipStatus(
+				`Added authorized ${added.length === 1 ? "country" : "countries"}: ${added.join(", ")}.`,
+			);
+		}
 	};
 
 	const removeAuthorizedCountry = (countryToRemove: string) => {
@@ -463,16 +503,24 @@ export function ProfileForm({
 				),
 			},
 		}));
+		announceChipStatus(`Removed authorized country: ${countryToRemove}.`);
 	};
 
 	const commitSkillInput = () => {
 		const raw = skillInputRef.current;
 		if (!raw.trim()) return;
+		const existing = draftRef.current.skills;
+		const existingKeys = new Set(existing.map((item) => item.trim().toLowerCase()));
+		const nextSkills = mergeUniqueTokens(existing, raw);
+		const added = nextSkills.filter((item) => !existingKeys.has(item.toLowerCase()));
 		setDraft((prev) => ({
 			...prev,
 			skills: mergeUniqueTokens(prev.skills, raw),
 		}));
 		setSkillInput("");
+		if (added.length > 0) {
+			announceChipStatus(`Added ${added.length === 1 ? "skill" : "skills"}: ${added.join(", ")}.`);
+		}
 	};
 
 	const removeSkill = (skillToRemove: string) => {
@@ -480,6 +528,7 @@ export function ProfileForm({
 			...prev,
 			skills: prev.skills.filter((skill) => skill !== skillToRemove),
 		}));
+		announceChipStatus(`Removed skill: ${skillToRemove}.`);
 	};
 
 	const handleKeepEditing = () => {
@@ -857,9 +906,23 @@ export function ProfileForm({
 				/>
 			) : null}
 
+			<LiveStatus
+				message={
+					hasExternalUpdate
+						? "Profile data was updated in the background. Your unsaved edits are still intact."
+						: ""
+				}
+				politeness="polite"
+			/>
+			<LiveStatus message={chipLiveMessage} politeness="polite" />
+			<LiveStatus
+				message={isDirty ? "You have unsaved profile changes." : ""}
+				politeness="polite"
+			/>
+
 			{hasExternalUpdate ? (
-				<output
-					aria-live="polite"
+				<section
+					aria-label="Profile updated in background"
 					className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3.5 py-2.5 text-xs text-[var(--color-warning)]"
 				>
 					<div className="flex items-center gap-2 min-w-0">
@@ -881,7 +944,7 @@ export function ProfileForm({
 							Keep editing
 						</Button>
 					</div>
-				</output>
+				</section>
 			) : null}
 
 			{profile.variants.length === 0 ? (
@@ -1371,10 +1434,7 @@ export function ProfileForm({
 			<EeoSection eeo={draft.eeo} onChange={(eeo) => setDraft((prev) => ({ ...prev, eeo }))} />
 
 			{isDirty ? (
-				<output
-					aria-live="polite"
-					className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-brand/40 bg-surface px-4 py-3 shadow-[var(--shadow-overlay)]"
-				>
+				<div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-brand/40 bg-surface px-4 py-3 shadow-[var(--shadow-overlay)]">
 					<span className="text-sm font-medium text-ink">You have unsaved profile changes.</span>
 					<div className="flex items-center gap-2">
 						<Button
@@ -1398,7 +1458,7 @@ export function ProfileForm({
 							{saving ? "Saving..." : "Save Profile"}
 						</Button>
 					</div>
-				</output>
+				</div>
 			) : null}
 
 			<ConfirmDialog

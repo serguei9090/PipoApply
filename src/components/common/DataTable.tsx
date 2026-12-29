@@ -103,7 +103,7 @@ function DataTableInner<T>({
 												)
 											) : (
 												<ArrowUpDown
-													className="h-3 w-3 shrink-0 text-ink-muted/70 transition-colors group-hover:text-ink group-focus-visible:text-ink"
+													className="h-3 w-3 shrink-0 text-ink-muted transition-colors group-hover:text-ink group-focus-visible:text-ink"
 													aria-hidden="true"
 												/>
 											)}
