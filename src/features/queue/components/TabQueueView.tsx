@@ -731,7 +731,7 @@ export function TabQueueView({
 				>
 					<div className="flex min-w-0 flex-1 items-center gap-2.5">
 						<CircleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-						<p className="min-w-0 flex-1 break-words font-medium">{errorBanner.message}</p>
+						<p className="min-w-0 flex-1 wrap-break-word font-medium">{errorBanner.message}</p>
 					</div>
 					<div className="flex shrink-0 items-center gap-2">
 						<Button
@@ -802,7 +802,7 @@ export function TabQueueView({
 				>
 					<div className="flex min-w-0 flex-1 items-center gap-2.5">
 						<TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-						<p className="min-w-0 flex-1 break-words font-medium">{preflight.message}</p>
+						<p className="min-w-0 flex-1 wrap-break-word font-medium">{preflight.message}</p>
 					</div>
 					{preflight.actionLabel ? (
 						<Button

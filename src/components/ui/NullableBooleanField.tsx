@@ -95,7 +95,7 @@ export function NullableBooleanField({
 								aria-pressed={selected}
 								disabled={disabled}
 								onClick={() => onChange(opt.optionValue)}
-								className={`rounded-[calc(var(--radius-md)-2px)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed ${
+								className={`rounded-[calc(var(--radius-md)-2px)] px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] disabled:cursor-not-allowed ${
 									selected
 										? opt.optionValue === null
 											? "bg-subtle text-ink"

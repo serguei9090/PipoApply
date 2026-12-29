@@ -1,6 +1,6 @@
 import { Check, Copy, TriangleAlert } from "lucide-react";
-import { useState } from "react";
-import { Badge, Button, Card } from "../../../components/ui";
+import { useEffect, useRef, useState } from "react";
+import { Badge, Button, Card, LiveStatus } from "../../../components/ui";
 
 export const OLLAMA_CORS_ENV = "OLLAMA_ORIGINS=chrome-extension://*";
 
@@ -10,16 +10,65 @@ export interface OllamaCorsHelperProps {
 
 export function OllamaCorsHelper({ errorDetail }: OllamaCorsHelperProps) {
 	const [copied, setCopied] = useState(false);
+	const [copyStatus, setCopyStatus] = useState("");
+	const copyStatusRef = useRef("");
+	const copyResetTimerRef = useRef<number | null>(null);
+	const reannounceTimerRef = useRef<number | null>(null);
+
+	useEffect(() => {
+		return () => {
+			if (copyResetTimerRef.current !== null) {
+				window.clearTimeout(copyResetTimerRef.current);
+			}
+			if (reannounceTimerRef.current !== null) {
+				window.clearTimeout(reannounceTimerRef.current);
+			}
+		};
+	}, []);
+
+	const announceCopyStatus = (message: string) => {
+		if (reannounceTimerRef.current !== null) {
+			window.clearTimeout(reannounceTimerRef.current);
+			reannounceTimerRef.current = null;
+		}
+		if (copyStatusRef.current === message) {
+			copyStatusRef.current = "";
+			setCopyStatus("");
+			reannounceTimerRef.current = window.setTimeout(() => {
+				copyStatusRef.current = message;
+				setCopyStatus(message);
+				reannounceTimerRef.current = null;
+			}, 0);
+			return;
+		}
+		copyStatusRef.current = message;
+		setCopyStatus(message);
+	};
 
 	const handleCopy = async () => {
+		if (copyResetTimerRef.current !== null) {
+			window.clearTimeout(copyResetTimerRef.current);
+			copyResetTimerRef.current = null;
+		}
 		try {
 			await navigator.clipboard.writeText(OLLAMA_CORS_ENV);
 			setCopied(true);
-			window.setTimeout(() => setCopied(false), 2000);
+			announceCopyStatus("Copied OLLAMA_ORIGINS command to clipboard.");
+			copyResetTimerRef.current = window.setTimeout(() => {
+				setCopied(false);
+				copyStatusRef.current = "";
+				setCopyStatus("");
+				copyResetTimerRef.current = null;
+			}, 2000);
 		} catch {
 			setCopied(false);
+			announceCopyStatus("Could not copy OLLAMA_ORIGINS command to clipboard.");
 		}
 	};
+
+	const corsAlertMessage = errorDetail
+		? `Ollama blocked extension origin (HTTP 403): ${errorDetail}`
+		: "Ollama blocked extension origin (HTTP 403). CORS configuration is required.";
 
 	return (
 		<Card
@@ -36,7 +85,9 @@ export function OllamaCorsHelper({ errorDetail }: OllamaCorsHelperProps) {
 				</div>
 			}
 		>
-			<div role="alert" className="space-y-3 text-xs text-ink-secondary">
+			<LiveStatus politeness="assertive" message={corsAlertMessage} />
+			<LiveStatus politeness="polite" message={copyStatus} />
+			<div className="space-y-3 text-xs text-ink-secondary">
 				<p>
 					Local Ollama rejects requests from Chrome extensions by default. Allow extension origins
 					by setting the environment variable below and restarting Ollama:

@@ -16,7 +16,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, type ButtonVariant, Card } from "../../components/ui";
+import { Button, type ButtonVariant, Card, LiveStatus } from "../../components/ui";
 import { type CoverLetterTone, isActionableAiError } from "../../core/ai";
 import {
 	type ResumeFilePayload,
@@ -107,8 +107,11 @@ export function CoverLetterCard({
 	const [needsAiConfig, setNeedsAiConfig] = useState(false);
 	const [errorMessage, setErrorMessage] = useState<string | null>(null);
 	const [infoMessage, setInfoMessage] = useState<string | null>(null);
+	const [politeStatusMessage, setPoliteStatusMessage] = useState("");
 	const [dismissedPdfWarningKey, setDismissedPdfWarningKey] = useState<string | null>(null);
 	const copyTimerRef = useRef<number | null>(null);
+	const politeStatusRef = useRef("");
+	const politeStatusTimerRef = useRef<number | null>(null);
 
 	useEffect(() => {
 		if (hasDetectedCoverField) {
@@ -127,8 +130,39 @@ export function CoverLetterCard({
 			if (copyTimerRef.current !== null) {
 				window.clearTimeout(copyTimerRef.current);
 			}
+			if (politeStatusTimerRef.current !== null) {
+				window.clearTimeout(politeStatusTimerRef.current);
+			}
 		};
 	}, []);
+
+	const clearPoliteStatus = () => {
+		if (politeStatusTimerRef.current !== null) {
+			window.clearTimeout(politeStatusTimerRef.current);
+			politeStatusTimerRef.current = null;
+		}
+		politeStatusRef.current = "";
+		setPoliteStatusMessage("");
+	};
+
+	const announcePoliteStatus = (message: string) => {
+		if (politeStatusTimerRef.current !== null) {
+			window.clearTimeout(politeStatusTimerRef.current);
+			politeStatusTimerRef.current = null;
+		}
+		if (politeStatusRef.current === message) {
+			politeStatusRef.current = "";
+			setPoliteStatusMessage("");
+			politeStatusTimerRef.current = window.setTimeout(() => {
+				politeStatusRef.current = message;
+				setPoliteStatusMessage(message);
+				politeStatusTimerRef.current = null;
+			}, 0);
+			return;
+		}
+		politeStatusRef.current = message;
+		setPoliteStatusMessage(message);
+	};
 
 	const wordCount = useMemo(() => countCoverLetterWords(draft), [draft]);
 	const hasDraft = draft.trim().length > 0;
@@ -167,6 +201,7 @@ export function CoverLetterCard({
 			if (res.ok && res.text) {
 				if (priorDraft.trim().length > 0) {
 					setPreviousDraft({ text: priorDraft, tone: priorTone });
+					announcePoliteStatus("Draft replaced. Use Undo to restore the previous draft.");
 				} else {
 					setPreviousDraft(null);
 				}
@@ -281,12 +316,23 @@ export function CoverLetterCard({
 		: `Draft a tailored 3-paragraph cover letter using ${contextSources}.`;
 	const hasPendingToneChange = hasDraft && draftTone !== null && tone !== draftTone;
 
+	const handleToneSelect = (option: CoverLetterTone) => {
+		setTone(option);
+		if (hasDraft && draftTone !== null && option !== draftTone) {
+			const toneLabel = option === "balanced" ? "Balanced" : "Concise";
+			announcePoliteStatus(`Tone switched to ${toneLabel} — click Regenerate to apply.`);
+		} else if (hasPendingToneChange && option === draftTone) {
+			clearPoliteStatus();
+		}
+	};
+
 	const handleUndoReplace = () => {
 		if (!previousDraft) return;
 		setDraft(previousDraft.text);
 		setDraftTone(previousDraft.tone);
 		setPreviousDraft(null);
 		setInfoMessage(null);
+		announcePoliteStatus("Previous draft restored.");
 	};
 
 	const renderAttachPdfButton = (options: {
@@ -444,7 +490,7 @@ export function CoverLetterCard({
 										key={option}
 										type="button"
 										aria-pressed={active}
-										onClick={() => setTone(option)}
+										onClick={() => handleToneSelect(option)}
 										className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus-ring)] ${
 											active
 												? "bg-surface text-ink border border-border-strong/70 shadow-[var(--shadow-sm)]"
@@ -609,7 +655,10 @@ export function CoverLetterCard({
 										<button
 											type="button"
 											aria-label="Dismiss undo notice"
-											onClick={() => setPreviousDraft(null)}
+											onClick={() => {
+												setPreviousDraft(null);
+												clearPoliteStatus();
+											}}
 											className="rounded p-0.5 text-[var(--color-ai)] hover:bg-[var(--color-ai)]/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--color-focus-ring)]"
 										>
 											<X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -626,6 +675,7 @@ export function CoverLetterCard({
 									setDraft(e.target.value);
 									if (previousDraft !== null) {
 										setPreviousDraft(null);
+										clearPoliteStatus();
 									}
 									if (infoMessage !== null) {
 										setInfoMessage(null);
@@ -724,6 +774,7 @@ export function CoverLetterCard({
 					)}
 				</div>
 			) : null}
+			<LiveStatus message={politeStatusMessage} politeness="polite" />
 		</Card>
 	);
 }

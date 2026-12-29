@@ -164,7 +164,7 @@ export function Toast({ message, variant = "info", action, onDismiss, durationMs
 		>
 			<div className="flex items-start gap-2.5 min-w-0 flex-1">
 				<Icon className="mt-0.5 h-4 w-4 shrink-0" />
-				<span className="min-w-0 flex-1 break-words leading-relaxed">{message}</span>
+				<span className="min-w-0 flex-1 wrap-break-word leading-relaxed">{message}</span>
 			</div>
 			{action || onDismiss ? (
 				<div className="flex shrink-0 items-center gap-1.5">
@@ -172,7 +172,7 @@ export function Toast({ message, variant = "info", action, onDismiss, durationMs
 						<button
 							type="button"
 							onClick={action.onClick}
-							className="inline-flex min-h-6 shrink-0 items-center justify-center rounded border border-current/25 px-2 py-0.5 text-xs font-semibold hover:bg-current/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+							className="inline-flex min-h-6 shrink-0 items-center justify-center rounded border border-current/80 px-2 py-0.5 text-xs font-semibold hover:bg-current/10 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 						>
 							{action.label}
 						</button>

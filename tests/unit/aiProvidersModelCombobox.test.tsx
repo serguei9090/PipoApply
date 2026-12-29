@@ -202,7 +202,13 @@ describe("AiProvidersView model preservation, custom Combobox, and 100% Local mo
 		expect(persistedSnapshots[0]?.models.openrouter).toBe("google/gemini-2.5-flash");
 		const storedAfterSwitch = await localStore.getSettings();
 		expect(storedAfterSwitch.models.openrouter).toBe("google/gemini-2.5-flash");
-		expect(container.querySelector('[role="status"]')).toBeNull();
+		expect(container.textContent).not.toContain("was not found in the fetched catalog");
+		const remainingStatuses = Array.from(container.querySelectorAll('[role="status"]'));
+		expect(
+			remainingStatuses.some((el) =>
+				(el.textContent ?? "").includes("was not found in the fetched catalog"),
+			),
+		).toBe(false);
 	});
 
 	it("filters 150 OpenRouter models in the searchable Combobox and commits custom model IDs via click or Enter", async () => {
