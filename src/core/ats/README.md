@@ -6,6 +6,8 @@ Pure, DOM-free ATS hostname detection, URL parsing, and canonical `jobKey` forma
 
 ## Interface
 
+- `applicationUrl.ts:normalizeCanonicalUrl(rawUrl: string): string` — Strips tracking query parameters (`utm_*`, `rx_*`, `mc_*`, `gh_src`, `lever-*`, `ref`, `source`, `ashby_jid`, etc.), fragments, and trailing slashes while sorting remaining query parameters for canonical URL comparison.
+- `applicationUrl.ts:isSameApplicationUrl(urlA: string, urlB: string): boolean` — Shared same-application boundary predicate used by `src/entrypoints/background.ts`, `src/entrypoints/content.ts`, and `src/core/engine/stepContinuation.ts`. Compares parsed URL origin, canonical ATS `jobKey` when present, non-step query parameters, and normalized wizard-step application path scope; fails safe (`false`) on empty or unparseable URLs.
 - `urlParser.ts:ParsedAtsUrl` — Structured URL parse result `{ atsPlatform, tenantOrOrg, jobId, jobKey }`.
 - `urlParser.ts:detectAtsPlatformFromHostname(hostname: string): AtsPlatform` — Matches all ten built-in ATS platforms via `BUILTIN_ATS_PORTALS` plus regional Rippling ATS hosts (`ats.<region>.rippling.com`), returning `"custom"` for unrecognized or non-ATS hosts (such as `app.rippling.com`).
 - `urlParser.ts:detectAtsPlatformFromUrl(rawUrl: string): AtsPlatform` — Safely parses `rawUrl` without throwing, detects `?gh_jid=<digits>` on custom career domains as `"greenhouse"`, and delegates hostname matching to `detectAtsPlatformFromHostname`.

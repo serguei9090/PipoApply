@@ -2158,6 +2158,104 @@ describe("Conditional rescans, Workday availableStartDate, and bounded step cont
 		).toBeNull();
 	});
 
+	test("createStepContinuationController anchors to applicationUrl, continues same-application steps, and pauses on cross-job or unparseable URLs", () => {
+		const controller = createStepContinuationController<{ tabId: number; frameId: number }>();
+		const req = { tabId: 42, frameId: 0 };
+
+		// Anchor to Ashby Job A step 1
+		controller.onFillComplete({
+			userInitiated: true,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "step-1|email",
+			postSignature: "step-1|email",
+			applicationUrl: "https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+		});
+		expect(controller.isActive()).toBe(true);
+		expect(controller.getApplicationUrl()).toBe(
+			"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+		);
+
+		// Same-application step 2 continues and preserves the original anchored URL
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-2|experience",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+				currentUrl: "https://jobs.ashbyhq.com/acme/role-101/application/step-2",
+			}),
+		).toEqual(req);
+		controller.onFillComplete({
+			userInitiated: false,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "step-2|experience",
+			postSignature: "step-2|experience",
+			applicationUrl: "https://jobs.ashbyhq.com/acme/role-101/application/step-2",
+		});
+		expect(controller.getApplicationUrl()).toBe(
+			"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+		);
+
+		// Fast pushState cross-job navigation to Job B immediately pauses and returns null
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-1|job-b-email",
+				fieldCount: 2,
+				isFilling: false,
+				hasCaptcha: false,
+				currentUrl: "https://jobs.ashbyhq.com/acme/role-202/application/step-1",
+			}),
+		).toBeNull();
+		expect(controller.isActive()).toBe(false);
+		expect(controller.getApplicationUrl()).toBeNull();
+
+		// Re-arm and verify unparseable / missing currentUrl fails safe by pausing
+		controller.onFillComplete({
+			userInitiated: true,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "step-1|email",
+			postSignature: "step-1|email",
+			applicationUrl: "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Remote/SWE_JR123/apply",
+		});
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-2|questions",
+				fieldCount: 1,
+				isFilling: false,
+				hasCaptcha: false,
+				currentUrl: "not-a-valid-url",
+			}),
+		).toBeNull();
+		expect(controller.isActive()).toBe(false);
+
+		// Unparseable applicationUrl also fails safe even if currentUrl matches the same invalid string
+		controller.onFillComplete({
+			userInitiated: true,
+			request: req,
+			cancelled: false,
+			hasCaptcha: false,
+			preSignature: "step-1|email",
+			postSignature: "step-1|email",
+			applicationUrl: "not-a-valid-url",
+		});
+		expect(
+			controller.shouldContinue({
+				currentSignature: "step-2|questions",
+				fieldCount: 1,
+				isFilling: false,
+				hasCaptcha: false,
+				currentUrl: "not-a-valid-url",
+			}),
+		).toBeNull();
+		expect(controller.isActive()).toBe(false);
+	});
+
 	test("fillForm writes No on combined Workday/Rippling work-auth prompts, H-1B on status dropdowns, and Yes on pure sponsorship prompts", async () => {
 		const sponsorshipProfile = CandidateProfileSchema.parse({
 			personal: {

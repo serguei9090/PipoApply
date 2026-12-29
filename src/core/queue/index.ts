@@ -3,8 +3,16 @@ export {
 	DEFAULT_SCAN_RETRY_DELAYS_MS,
 	type BackgroundQueueOrchestrator,
 	type BackgroundQueueOrchestratorDeps,
+	type HandleFillCompleteContext,
 	type HandleScanResultContext,
 } from "./backgroundQueueOrchestrator";
+export {
+	evaluateQueueStartPreflight,
+	QUEUE_NO_CATEGORIES_NOTICE,
+	type QueuePreflightBlockerKind,
+	type QueueStartPreflightInput,
+	type QueueStartPreflightResult,
+} from "./queuePreflight";
 export {
 	computeCooldownMs,
 	createTabQueueEngine,

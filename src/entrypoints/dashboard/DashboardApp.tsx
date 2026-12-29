@@ -16,9 +16,12 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { applyDocumentTheme, subscribeToSystemTheme } from "../../components/common";
 import { Button, Modal } from "../../components/ui";
 import {
-	type ProfileStrengthSectionId,
-	calculateProfileStrength,
-} from "../../core/profile/profileStrength";
+	type DashboardNavSection,
+	type ProfileFocusSectionId,
+	parseDashboardHash,
+	sanitizeProfileFocusSectionId,
+} from "../../core/navigation";
+import { calculateProfileStrength } from "../../core/profile/profileStrength";
 import type {
 	CandidateProfile,
 	DictionaryStore,
@@ -46,17 +49,7 @@ import { SettingsView } from "../../features/settings/components/SettingsView";
 import { ResumeVaultView } from "../../features/vault/components/ResumeVaultView";
 import { useDashboardTriageStore } from "./dashboardTriageStore";
 
-type NavSection =
-	| "onboarding"
-	| "profile"
-	| "vault"
-	| "dictionary"
-	| "history"
-	| "permissions"
-	| "ai"
-	| "discovery"
-	| "queue"
-	| "settings";
+type NavSection = DashboardNavSection;
 
 type GuardedSection = "profile" | "history";
 
@@ -102,15 +95,12 @@ const CORE_NAV_ITEMS: NavItem[] = [
 
 const NAV_ITEMS: NavItem[] = [ONBOARDING_NAV_ITEM, ...CORE_NAV_ITEMS];
 
-function hasEmptyHash(): boolean {
-	if (typeof window === "undefined") return true;
-	return window.location.hash.replace(/^#/, "").trim() === "";
+function getInitialRouteFromHash() {
+	return parseDashboardHash(typeof window === "undefined" ? "" : window.location.hash);
 }
 
-function getInitialSectionFromHash(): NavSection {
-	if (typeof window === "undefined") return "profile";
-	const hash = window.location.hash.replace(/^#/, "").trim() as NavSection;
-	return NAV_ITEMS.some((item) => item.id === hash) ? hash : "profile";
+function hasEmptyHash(): boolean {
+	return getInitialRouteFromHash().isEmpty;
 }
 
 function syncLocationHash(section: NavSection, mode: "push" | "replace" = "push"): void {
@@ -480,7 +470,9 @@ function DashboardSectionSkeleton({ section }: { section: NavSection }) {
 }
 
 export function DashboardApp() {
-	const [activeSection, setActiveSection] = useState<NavSection>(getInitialSectionFromHash);
+	const [activeSection, setActiveSection] = useState<NavSection>(
+		() => getInitialRouteFromHash().section,
+	);
 	const [profile, setProfile] = useState<CandidateProfile | null>(null);
 	const [dictionary, setDictionary] = useState<DictionaryStore | null>(null);
 	const [history, setHistory] = useState<HistoryStore | null>(null);
@@ -491,12 +483,13 @@ export function DashboardApp() {
 	const [isHistoryDirty, setIsHistoryDirty] = useState(false);
 	const [pendingSection, setPendingSection] = useState<NavSection | null>(null);
 	const [pendingProfileSectionId, setPendingProfileSectionId] =
-		useState<ProfileStrengthSectionId | null>(null);
+		useState<ProfileFocusSectionId | null>(() => getInitialRouteFromHash().focusSectionId);
 	const [savingBeforeNav, setSavingBeforeNav] = useState(false);
 	const triageStore = useDashboardTriageStore({ profile, history });
 
 	const profileFormRef = useRef<ProfileFormHandle>(null);
 	const historyViewRef = useRef<HistoryViewHandle>(null);
+	const pendingFocusAfterNavRef = useRef<ProfileFocusSectionId | null>(null);
 	const settingsReloadSeqRef = useRef(0);
 	const activeSectionRef = useRef<NavSection>(activeSection);
 	const isProfileDirtyRef = useRef<boolean>(isProfileDirty);
@@ -608,26 +601,37 @@ export function DashboardApp() {
 		const targetSectionId = pendingProfileSectionId;
 		setPendingProfileSectionId(null);
 		profileFormRef.current?.focusSection(targetSectionId);
+		if (typeof window !== "undefined" && parseDashboardHash(window.location.hash).focusSectionId) {
+			syncLocationHash("profile", "replace");
+		}
 	}, [activeSection, pendingProfileSectionId, profile, dictionary, history, settings]);
 
 	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const onHashChange = () => {
-			const target = getInitialSectionFromHash();
+			const { section: target, focusSectionId } = getInitialRouteFromHash();
 			const current = activeSectionRef.current;
-			if (target === current) return;
+			if (target === current) {
+				if (target === "profile" && focusSectionId) {
+					setPendingProfileSectionId(focusSectionId);
+				}
+				return;
+			}
 			const currentIsDirty =
 				(current === "profile" && isProfileDirtyRef.current) ||
 				(current === "history" && isHistoryDirtyRef.current);
 			if (currentIsDirty) {
 				syncLocationHash(current, "replace");
 				if (!savingBeforeNavRef.current) {
+					pendingFocusAfterNavRef.current = target === "profile" ? focusSectionId : null;
 					setPendingSection(target);
 				}
 				return;
 			}
+			pendingFocusAfterNavRef.current = null;
 			activeSectionRef.current = target;
 			setActiveSection(target);
+			setPendingProfileSectionId(target === "profile" ? focusSectionId : null);
 		};
 		window.addEventListener("hashchange", onHashChange);
 		return () => window.removeEventListener("hashchange", onHashChange);
@@ -658,14 +662,20 @@ export function DashboardApp() {
 
 	const handleStayOnSection = () => {
 		if (savingBeforeNav) return;
+		pendingFocusAfterNavRef.current = null;
 		setPendingSection(null);
 	};
 
 	const handleDiscardAndSwitch = () => {
 		if (savingBeforeNav || !pendingSection) return;
 		const target = pendingSection;
+		const deferredFocus = pendingFocusAfterNavRef.current;
+		pendingFocusAfterNavRef.current = null;
 		setPendingSection(null);
 		clearDirtyForSection(activeSection);
+		if (target === "profile" && deferredFocus) {
+			setPendingProfileSectionId(deferredFocus);
+		}
 		navigateToSection(target, "push");
 	};
 
@@ -673,6 +683,7 @@ export function DashboardApp() {
 		if (savingBeforeNav || !pendingSection) return;
 		const sourceSection = activeSection;
 		const target = pendingSection;
+		const deferredFocus = pendingFocusAfterNavRef.current;
 		savingBeforeNavRef.current = true;
 		setSavingBeforeNav(true);
 		try {
@@ -683,10 +694,15 @@ export function DashboardApp() {
 						? ((await historyViewRef.current?.save()) ?? false)
 						: false;
 			if (saved) {
+				pendingFocusAfterNavRef.current = null;
 				setPendingSection(null);
 				clearDirtyForSection(sourceSection);
+				if (target === "profile" && deferredFocus) {
+					setPendingProfileSectionId(deferredFocus);
+				}
 				navigateToSection(target, "push");
 			} else {
+				pendingFocusAfterNavRef.current = null;
 				setPendingSection(null);
 			}
 		} finally {
@@ -758,11 +774,9 @@ export function DashboardApp() {
 						onComplete={(updated, target, sectionId) => {
 							const nextTarget = target ?? "profile";
 							setProfile(updated);
-							if (nextTarget === "profile" && sectionId) {
-								setPendingProfileSectionId(sectionId);
-							} else {
-								setPendingProfileSectionId(null);
-							}
+							const safeFocus =
+								nextTarget === "profile" ? sanitizeProfileFocusSectionId(sectionId) : null;
+							setPendingProfileSectionId(safeFocus);
 							navigateToSection(nextTarget, "push");
 						}}
 					/>
@@ -776,7 +790,10 @@ export function DashboardApp() {
 								strengthOverride={profileStrength}
 								onNavigate={(section, sectionId) => {
 									if (section === "profile" && sectionId) {
-										profileFormRef.current?.focusSection(sectionId);
+										const safeFocus = sanitizeProfileFocusSectionId(sectionId);
+										if (safeFocus) {
+											profileFormRef.current?.focusSection(safeFocus);
+										}
 										return;
 									}
 									handleSelectSection(section);
@@ -835,7 +852,9 @@ export function DashboardApp() {
 					/>
 				);
 			case "queue":
-				return <TabQueueView />;
+				return (
+					<TabQueueView profile={profile} settings={settings} onNavigate={handleSelectSection} />
+				);
 		}
 	};
 

@@ -20,9 +20,10 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes gate flags (`hasCaptcha`, `hasLoginWall`, `blockedByGate`, defaulting to `false`) and optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
   - `protocol.ts:CancelFillMessageSchema` / `CancelFillMessage` (`CANCEL_FILL`)
   - `protocol.ts:UndoLastFillMessageSchema` / `UndoLastFillMessage` (`UNDO_LAST_FILL`)
-  - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`)
+  - `protocol.ts:ProfileStrengthSectionIdSchema` — Enum schema for `ProfileStrengthSectionId` (`"contact" | "resume" | "workAuthorization" | "experienceEducation" | "linksDefaults"`)
+  - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`) — accepts optional `section` and optional `sectionId` (`ProfileStrengthSectionIdSchema`) for Dashboard tab reuse and `#profile?focus=<sectionId>` deep-linking
   - `protocol.ts:FocusFieldMessageSchema` / `FocusFieldMessage` (`FOCUS_FIELD`)
-  - `protocol.ts:FillSingleFieldMessageSchema` / `FillSingleFieldMessage` (`FILL_SINGLE_FIELD`)
+  - `protocol.ts:FillSingleFieldMessageSchema` / `FillSingleFieldMessage` (`FILL_SINGLE_FIELD`) — includes optional `truncated` and `attentionReason` metadata for single-field truncation propagation
   - `protocol.ts:ReadFieldValueMessageSchema` / `ReadFieldValueMessage` (`READ_FIELD_VALUE`)
   - `protocol.ts:ConfirmFieldReviewMessageSchema` / `ConfirmFieldReviewMessage` (`CONFIRM_FIELD_REVIEW`)
   - `protocol.ts:AggregatorRefreshMessageSchema` (`AGGREGATOR_REFRESH`)
@@ -32,7 +33,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:GetTabCategoryOverridesMessageSchema` / `GetTabCategoryOverridesMessage` (`GET_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:SetTabCategoryOverridesMessageSchema` / `SetTabCategoryOverridesMessage` (`SET_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:SyncTabCategoryOverridesMessageSchema` / `SyncTabCategoryOverridesMessage` (`SYNC_TAB_CATEGORY_OVERRIDES`)
-  - `protocol.ts:RouteChangedMessageSchema` / `RouteChangedMessage` (`ROUTE_CHANGED`)
+  - `protocol.ts:RouteChangedMessageSchema` / `RouteChangedMessage` (`ROUTE_CHANGED`) — includes optional `isSameApplication` boolean computed from top-frame navigation URLs for same-application vs cross-job route reset coordination across top-level and child iframes
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)
   - `protocol.ts:ResumeFileResponseSchema` / `ResumeFileResponse` (`RESUME_FILE_RESPONSE`)
@@ -74,7 +75,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `scanHelpers.ts:isBlockingGate` — Convenience predicate (`resolveEffectiveGateSeverity(gate) === "blocking"`).
   - `scanHelpers.ts:mergeGateStates` — Merges two partial `GateState` values (OR-ing blocking flags, taking the higher `gateSeverity`, and deduplicating `gateReasons`).
   - `scanHelpers.ts:stripUrlHash` — Strips the `#hash` fragment from a URL for hash-only navigation detection across background and content scripts.
-  - `scanHelpers.ts:getFillCompleteReviewLabels` — Extracts review-needed field labels from `FillCompleteMessage` via `getAttentionSummary` when `summary.fields` is non-empty, with `outcomes` fallback otherwise.
+  - `scanHelpers.ts:getFillCompleteReviewLabels` — Extracts review-needed field labels from `FillCompleteMessage` via `getAttentionSummary` when `summary.fields` is non-empty (excluding `attentionReason === "truncated"`), with `outcomes` fallback (excluding `truncated: true` or `attentionReason === "truncated"`) otherwise.
   - `scanHelpers.ts:getFillCompleteManualFailureLabels` — Extracts optional manual-failure field labels from `FillCompleteMessage` via `getAttentionSummary(message.summary.fields).manualFailureFields` (or `outcomes` where `status === "needs_manual"` fallback), excluding fields already present in `message.missingFields` by `fieldId` or `selector`.
 
 ## Invariants

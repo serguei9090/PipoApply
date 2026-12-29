@@ -16,6 +16,7 @@ import {
 	DetectedFieldSchema,
 	DictionaryStoreSchema,
 	ExtensionSettingsSchema,
+	FrameScanSummarySchema,
 	HistoryStoreSchema,
 } from "@/core/schema";
 import { decodeBase64ChunksToBytes, localStore } from "@/core/storage";
@@ -2511,6 +2512,186 @@ describe("content script ATTACH_GENERATED_FILE & CoverLetterCard UI", () => {
 			);
 			// Both the top-level info toast and the inline CoverLetterCard status notice render
 			expect(statusElements.length).toBe(2);
+		} finally {
+			await act(async () => {
+				root.unmount();
+			});
+			localStore.getProfile = origGetProfile;
+			localStore.getDictionary = origGetDictionary;
+			localStore.getHistory = origGetHistory;
+			localStore.getSettings = origGetSettings;
+		}
+	});
+
+	it("forwards truncated metadata on Ask Pipo FILL_SINGLE_FIELD and shows warning toast when cover letter text box fill is truncated", async () => {
+		const happyWin = setupDom("<!doctype html><html><body><div id='root'></div></body></html>");
+		const profile = makeProfile();
+		const settings = ExtensionSettingsSchema.parse({
+			aiProvider: "gemini",
+			apiKeys: { gemini: "sk-test-key" },
+		});
+
+		const scanSummary = FrameScanSummarySchema.parse({
+			frameId: 0,
+			url: "https://boards.greenhouse.io/acme/jobs/123",
+			atsPlatform: "greenhouse",
+			company: "Acme Corp",
+			role: "Staff Engineer",
+			fieldCount: 2,
+			requiredCount: 1,
+			fields: [
+				makeField({
+					fieldId: "cl-text",
+					kind: "textarea",
+					label: "Cover Letter",
+					normalizedLabel: "cover letter",
+					selector: "#cover_letter",
+					maxLength: 200,
+					required: false,
+				}),
+				makeField({
+					fieldId: "why-acme",
+					kind: "textarea",
+					label: "Why Acme?",
+					normalizedLabel: "why acme",
+					selector: "#why_acme",
+					maxLength: 80,
+					required: true,
+				}),
+			],
+		});
+
+		const sentMessages: Array<Record<string, unknown>> = [];
+		const storageData: Record<string, unknown> = {};
+		(globalThis as Record<string, unknown>).chrome = {
+			tabs: {
+				query: async () => [{ id: 101, url: scanSummary.url, windowId: 1 }],
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+			},
+			permissions: {
+				contains: async () => true,
+			},
+			runtime: {
+				id: "test-ext-id",
+				connect: () => ({
+					postMessage: () => {},
+					disconnect: () => {},
+					onMessage: { addListener: () => {}, removeListener: () => {} },
+					onDisconnect: { addListener: () => {}, removeListener: () => {} },
+				}),
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (msg: Record<string, unknown>) => {
+					sentMessages.push(msg);
+					if (msg.type === "SCAN_FRAME") {
+						return { type: "SCAN_RESULT", tabId: 101, summary: scanSummary };
+					}
+					if (msg.type === "GET_TAB_CATEGORY_OVERRIDES") {
+						return { ok: true, overrides: null };
+					}
+					if (msg.type === "ASK_AI_COVER_LETTER") {
+						return {
+							ok: true,
+							text: "Dear Acme Hiring Team, this is a very long generated cover letter exceeding the textarea maxLength limit.",
+						};
+					}
+					if (msg.type === "ASK_AI_DRAFT") {
+						return {
+							ok: true,
+							text: "Trimmed AI answer for Why Acme.",
+							truncated: true,
+							originalLength: 140,
+							maxLength: 80,
+						};
+					}
+					if (msg.type === "FILL_SINGLE_FIELD") {
+						if (msg.selector === "#cover_letter") {
+							return { ok: true, truncated: true, originalLength: 320, maxLength: 200 };
+						}
+						return { ok: true, truncated: Boolean(msg.truncated) };
+					}
+					return { ok: true };
+				},
+			},
+			storage: {
+				local: {
+					get: async (keys: string | string[]) => {
+						if (typeof keys === "string") return { [keys]: storageData[keys] };
+						const out: Record<string, unknown> = {};
+						for (const k of keys) out[k] = storageData[k];
+						return out;
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(storageData, items);
+					},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+		};
+
+		const origGetProfile = localStore.getProfile;
+		const origGetDictionary = localStore.getDictionary;
+		const origGetHistory = localStore.getHistory;
+		const origGetSettings = localStore.getSettings;
+
+		localStore.getProfile = async () => profile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => settings;
+
+		const React = await import("react");
+		const { act } = React;
+		const { createRoot } = await import("react-dom/client");
+		const { SidePanelApp } = await import("@/entrypoints/sidepanel/SidePanelApp");
+
+		const container = happyWin.document.getElementById("root") as unknown as HTMLElement;
+		const root = createRoot(container);
+
+		try {
+			await act(async () => {
+				root.render(React.createElement(SidePanelApp));
+				await new Promise((resolve) => setTimeout(resolve, 60));
+			});
+
+			// 1. Generate cover letter and click Fill Text Box -> shows warning toast with maxLength
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Generate Cover Letter"))
+					?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+
+			await act(async () => {
+				Array.from(container.querySelectorAll("button"))
+					.find((b) => b.textContent?.includes("Fill Text Box"))
+					?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+
+			expect(container.textContent).toContain(
+				"Filled cover letter text box (trimmed to 200 chars) — review before submitting.",
+			);
+
+			// 2. Click Ask Pipo on "Why Acme?" -> FILL_SINGLE_FIELD carries truncated: true and attentionReason: "truncated"
+			const askPipoButtons = Array.from(container.querySelectorAll("button")).filter((b) =>
+				b.textContent?.includes("Ask Pipo"),
+			);
+			expect(askPipoButtons.length).toBeGreaterThanOrEqual(1);
+
+			await act(async () => {
+				askPipoButtons[0]?.click();
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			});
+
+			const aiFillMsg = sentMessages.find(
+				(m) => m.type === "FILL_SINGLE_FIELD" && m.selector === "#why_acme",
+			);
+			expect(aiFillMsg).toBeDefined();
+			expect(aiFillMsg?.truncated).toBe(true);
+			expect(aiFillMsg?.attentionReason).toBe("truncated");
+			expect(container.textContent).toContain(
+				'Pipo drafted "Why Acme?" (trimmed to 80 chars) — review before submitting.',
+			);
 		} finally {
 			await act(async () => {
 				root.unmount();

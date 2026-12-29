@@ -1901,7 +1901,7 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 				</form>
 			</div>
 		`,
-			"https://jobs.ashbyhq.com/acme/step-1",
+			"https://jobs.ashbyhq.com/acme/role-123/application/step-1",
 		);
 		const restoreStore = patchLocalStore({ autoLogOnFill: false });
 		activeCleanup = async () => {
@@ -1943,11 +1943,11 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 			</form>
 		`;
 
-		// ROUTE_CHANGED fires with new base URL while stepContinuation is active -> returns reset: false but clears fieldMetadataByKey
+		// ROUTE_CHANGED fires with same-application step URL while stepContinuation is active -> returns reset: false, preserves canUndo, and clears fieldMetadataByKey
 		const routeRes = await dispatchMessage<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 34,
-			url: "https://jobs.ashbyhq.com/acme/step-2",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
 		});
 		expect(routeRes).toEqual({ ok: true, reset: false });
 
@@ -1960,6 +1960,21 @@ describe("fill outcome reconciliation, stale metadata pruning, and applyFieldMet
 		expect(step2Field?.needsManual).toBeUndefined();
 		expect(step2Field?.needsReview).toBe(false);
 		expect(getAttentionSummary(step2Scan.summary.fields).attentionCount).toBe(0);
+
+		// Cross-job ROUTE_CHANGED during active stepContinuation pauses continuation and resets route state
+		const crossJobRes = await dispatchMessage<{ ok: boolean; reset: boolean }>({
+			type: "ROUTE_CHANGED",
+			tabId: 34,
+			url: "https://jobs.ashbyhq.com/acme/role-999/application/step-1",
+		});
+		expect(crossJobRes).toEqual({ ok: true, reset: true });
+		const crossJobScan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 34,
+			frameId: 0,
+		});
+		expect(crossJobScan.canUndo).toBe(false);
+		expect(crossJobScan.undoableFieldCount).toBe(0);
 	});
 
 	test("enrichScanSummary prunes unmounted keys so remounted controls do not inherit stale metadata", async () => {
@@ -2712,5 +2727,119 @@ describe("DOM-bound field metadata identity and mutation resilience", () => {
 		const replacedField = scanAfterReplace.summary.fields.find((f) => f.id === "shadow_email");
 		expect(replacedField?.needsManual).toBeUndefined();
 		expect(getAttentionSummary(scanAfterReplace.summary.fields).attentionCount).toBe(0);
+	});
+});
+
+describe("single-field truncation propagation and controlled textarea maxLength slicing", () => {
+	test("FILL_SINGLE_FIELD preserves upstream truncated AI draft metadata, increments truncatedCount, and formats Truncated to max length", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="why_acme">Why do you want to join Acme?</label>
+				<textarea id="why_acme" name="why_acme" maxlength="40"></textarea>
+			</form>
+		`);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const trimmedDraft = "Excited to build reliable ATS tooling!!";
+		const fillRes = await dispatchMessage<{
+			ok: boolean;
+			truncated?: boolean;
+			originalLength?: number;
+			maxLength?: number;
+		}>({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#why_acme",
+			value: trimmedDraft,
+			fillSource: "ai",
+			needsReview: true,
+			truncated: true,
+			attentionReason: "truncated",
+		});
+
+		expect(fillRes.ok).toBe(true);
+		expect(fillRes.truncated).toBe(true);
+		expect((env.doc.getElementById("why_acme") as HTMLTextAreaElement).value).toBe(trimmedDraft);
+
+		const scan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 50,
+			frameId: 0,
+		});
+		const field = scan.summary.fields.find((f) => f.id === "why_acme");
+		expect(field?.needsReview).toBe(true);
+		expect(field?.reviewStatus).toBe("pending");
+		expect(field?.attentionReason).toBe("truncated");
+		expect(field ? formatAttentionReason(field) : "").toBe("Truncated to max length");
+
+		const attention = getAttentionSummary(scan.summary.fields);
+		expect(attention.truncatedCount).toBe(1);
+		expect(attention.uncertainFields.map((f) => f.id)).toEqual(["why_acme"]);
+	});
+
+	test("FILL_SINGLE_FIELD slices cover letter text to controlled textarea maxLength, avoids readback failure, and marks truncated", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label for="cover_letter">Cover Letter</label>
+				<textarea id="cover_letter" name="cover_letter" maxlength="50"></textarea>
+			</form>
+		`);
+		const restoreStore = patchLocalStore({ autoLogOnFill: false });
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		// Simulate a controlled React/ATS textarea that clips any input longer than 50 chars
+		const textarea = env.doc.getElementById("cover_letter") as HTMLTextAreaElement;
+		textarea.addEventListener("input", () => {
+			if (textarea.value.length > 50) {
+				textarea.value = textarea.value.slice(0, 50);
+			}
+		});
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const longCoverLetter =
+			"Dear Hiring Team, I am thrilled to apply for this engineering role and bring deep browser extension experience.";
+		const fillRes = await dispatchMessage<{
+			ok: boolean;
+			truncated?: boolean;
+			originalLength?: number;
+			maxLength?: number;
+		}>({
+			type: "FILL_SINGLE_FIELD",
+			selector: "#cover_letter",
+			value: longCoverLetter,
+			fillSource: "ai",
+			needsReview: true,
+		});
+
+		expect(fillRes.ok).toBe(true);
+		expect(fillRes.truncated).toBe(true);
+		expect(fillRes.originalLength).toBe(longCoverLetter.length);
+		expect(fillRes.maxLength).toBe(50);
+		expect(textarea.value).toBe(longCoverLetter.slice(0, 50));
+
+		const scan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 51,
+			frameId: 0,
+		});
+		const field = scan.summary.fields.find((f) => f.id === "cover_letter");
+		expect(field?.needsReview).toBe(true);
+		expect(field?.reviewStatus).toBe("pending");
+		expect(field?.attentionReason).toBe("truncated");
+		expect(field ? formatAttentionReason(field) : "").toBe("Truncated to max length");
+		expect(getAttentionSummary(scan.summary.fields).truncatedCount).toBe(1);
 	});
 });

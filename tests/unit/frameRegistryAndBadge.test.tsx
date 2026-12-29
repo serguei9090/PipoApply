@@ -1257,6 +1257,185 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 		}
 	});
 
+	it("passes frame election and merged-gate context on FILL_COMPLETE so non-elected frames cannot flip queue status while top-frame blocking gates are enforced", async () => {
+		const session = createMockSessionStorage();
+		const badgeCalls: Array<{ tabId?: number; text: string }> = [];
+		const sentTabMessages: Array<{ tabId: number; message: unknown; options?: unknown }> = [];
+		const origGetQueueState = localStore.getQueueState;
+		const origSetQueueState = localStore.setQueueState;
+
+		let persistedQueue = QueueStateSchema.parse({
+			status: "completed",
+			items: [
+				{
+					id: "q-205",
+					url: "https://careers.acme.com/jobs/205",
+					canonicalUrl: "https://careers.acme.com/jobs/205",
+					tabId: 205,
+					status: "filling",
+					reason: "",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		try {
+			(globalThis as { chrome?: unknown }).chrome = {
+				storage: { session: session.api },
+				action: {
+					setBadgeText: async (details: { tabId?: number; text: string }) => {
+						badgeCalls.push(details);
+					},
+					setBadgeBackgroundColor: async () => {},
+					setTitle: async () => {},
+				},
+				runtime: {
+					sendMessage: async () => ({ ok: true }),
+				},
+				sidePanel: { setPanelBehavior: async () => {} },
+				tabs: {
+					sendMessage: async (tabId: number, message: unknown, options?: unknown) => {
+						sentTabMessages.push({ tabId, message, options });
+						return { ok: true };
+					},
+				},
+				alarms: {
+					create: async () => {},
+					clear: async () => true,
+				},
+			};
+			localStore.getQueueState = async () => persistedQueue;
+			localStore.setQueueState = async (next) => {
+				persistedQueue = next;
+			};
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+			localStore.setDictionary = async () => {};
+
+			const { handleBackgroundMessage, ELECTED_FRAMES_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+			const sendMsg = (msg: PipoMessage, sender: chrome.runtime.MessageSender) =>
+				new Promise<void>((resolve) => {
+					handleBackgroundMessage(msg, sender, () => resolve());
+				});
+
+			const childField = makeField({
+				fieldId: "f-205-email",
+				frameId: 42,
+				label: "Email",
+				required: true,
+				filled: true,
+			});
+
+			// 1. Elect child iframe 42 via SCAN_RESULT
+			await sendMsg(
+				{
+					type: "SCAN_RESULT",
+					tabId: 205,
+					summary: makeSummary({ frameId: 42, fields: [childField] }),
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 42 },
+			);
+
+			// 2. Elected child iframe 42 finishes cleanly -> queue item becomes filled
+			await sendMsg(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 205,
+					frameId: 42,
+					fillRunId: "bg-frame-205-child-1",
+					filledCount: 1,
+					totalCount: 1,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					cancelled: false,
+					blockedByGate: false,
+					missingFields: [],
+					summary: makeSummary({ frameId: 42, fields: [childField] }),
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 42 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("filled");
+
+			// 3. Non-elected top wrapper frame (frameId 0) sends zero-field FILL_COMPLETE -> MUST NOT flip to needs_user_check or alter badge
+			const badgeCountBeforeWrapper = badgeCalls.length;
+			await sendMsg(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 205,
+					frameId: 0,
+					fillRunId: "bg-frame-205-wrapper-0",
+					filledCount: 0,
+					totalCount: 0,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					cancelled: false,
+					blockedByGate: false,
+					missingFields: [],
+					summary: makeSummary({ frameId: 0, fields: [] }),
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 0 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("filled");
+			expect(badgeCalls.length).toBe(badgeCountBeforeWrapper);
+
+			// 4. Non-elected top frame (frameId 0) reports a blocking login wall on FILL_COMPLETE -> updates stored topFrameGate and marks queue needs_user_check ("gate")
+			await sendMsg(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 205,
+					frameId: 0,
+					fillRunId: "bg-frame-205-top-gate",
+					filledCount: 0,
+					totalCount: 0,
+					hasCaptcha: false,
+					hasLoginWall: true,
+					cancelled: false,
+					blockedByGate: true,
+					missingFields: [],
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 0 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("needs_user_check");
+			expect(persistedQueue.items[0]?.reason).toBe("Sign-in required");
+			expect(persistedQueue.items[0]?.needsUserCheckKind).toBe("gate");
+			const electedAfterGate = (
+				session.store[ELECTED_FRAMES_KEY] as Record<
+					string,
+					{ frameId: number; hasLoginWall: boolean; topFrameGate?: { hasLoginWall: boolean } }
+				>
+			)["205"];
+			expect(electedAfterGate?.frameId).toBe(42);
+			expect(electedAfterGate?.hasLoginWall).toBe(true);
+			expect(electedAfterGate?.topFrameGate?.hasLoginWall).toBe(true);
+
+			// 5. Elected child iframe 42 finishes cleanly while top-frame login wall remains active -> mergedGate keeps needs_user_check ("gate")
+			await sendMsg(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 205,
+					frameId: 42,
+					fillRunId: "bg-frame-205-child-while-gated",
+					filledCount: 1,
+					totalCount: 1,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					cancelled: false,
+					blockedByGate: false,
+					missingFields: [],
+					summary: makeSummary({ frameId: 42, fields: [childField] }),
+				},
+				{ tab: { id: 205 } as chrome.tabs.Tab, frameId: 42 },
+			);
+			expect(persistedQueue.items[0]?.status).toBe("needs_user_check");
+			expect(persistedQueue.items[0]?.reason).toBe("Sign-in required");
+			expect(persistedQueue.items[0]?.needsUserCheckKind).toBe("gate");
+		} finally {
+			localStore.getQueueState = origGetQueueState;
+			localStore.setQueueState = origSetQueueState;
+		}
+	});
+
 	it("recovers from dead frame targets on handleFillPageCommand by clearing stale election, re-scanning, and retrying once", async () => {
 		const session = createMockSessionStorage();
 		const fillTargets: number[] = [];
@@ -1382,7 +1561,10 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 			handleBackgroundMessage(
 				{ type: "SCAN_RESULT", summary: iframeSummary },
 				{
-					tab: { id: 60, url: "https://jobs.ashbyhq.com/acme/step-1" } as chrome.tabs.Tab,
+					tab: {
+						id: 60,
+						url: "https://jobs.ashbyhq.com/acme/role-123/application/step-1",
+					} as chrome.tabs.Tab,
 					frameId: 42,
 				},
 				() => resolve(),
@@ -1390,11 +1572,15 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 		});
 
 		// Hash-only change MUST NOT send ROUTE_CHANGED
-		await handleTabUpdatedEvent(60, { url: "https://jobs.ashbyhq.com/acme/step-1#summary" });
+		await handleTabUpdatedEvent(60, {
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-1#summary",
+		});
 		expect(sentRouteMessages).toHaveLength(0);
 
-		// Non-hash SPA URL change sends ROUTE_CHANGED to frame 0 and registered frame 42 without throwing
-		await handleTabUpdatedEvent(60, { url: "https://jobs.ashbyhq.com/acme/step-2#top" });
+		// Same-application SPA step change sends ROUTE_CHANGED with isSameApplication: true
+		await handleTabUpdatedEvent(60, {
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2#top",
+		});
 		expect(sentRouteMessages).toEqual([
 			{
 				tabId: 60,
@@ -1402,7 +1588,8 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 				msg: {
 					type: "ROUTE_CHANGED",
 					tabId: 60,
-					url: "https://jobs.ashbyhq.com/acme/step-2",
+					url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
+					isSameApplication: true,
 				},
 			},
 			{
@@ -1411,7 +1598,49 @@ describe("background push-based frame registry, lifecycle cleanup, FILL_COMPLETE
 				msg: {
 					type: "ROUTE_CHANGED",
 					tabId: 60,
-					url: "https://jobs.ashbyhq.com/acme/step-2",
+					url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
+					isSameApplication: true,
+				},
+			},
+		]);
+
+		// Re-register child frame and verify cross-job navigation sends isSameApplication: false
+		sentRouteMessages.length = 0;
+		await new Promise<void>((resolve) => {
+			handleBackgroundMessage(
+				{ type: "SCAN_RESULT", summary: iframeSummary },
+				{
+					tab: {
+						id: 60,
+						url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
+					} as chrome.tabs.Tab,
+					frameId: 42,
+				},
+				() => resolve(),
+			);
+		});
+		await handleTabUpdatedEvent(60, {
+			url: "https://jobs.ashbyhq.com/acme/role-999/application/step-1",
+		});
+		expect(sentRouteMessages).toEqual([
+			{
+				tabId: 60,
+				frameId: 0,
+				msg: {
+					type: "ROUTE_CHANGED",
+					tabId: 60,
+					url: "https://jobs.ashbyhq.com/acme/role-999/application/step-1",
+					isSameApplication: false,
+				},
+			},
+			{
+				tabId: 60,
+				frameId: 42,
+				msg: {
+					type: "ROUTE_CHANGED",
+					tabId: 60,
+					url: "https://jobs.ashbyhq.com/acme/role-999/application/step-1",
+					isSameApplication: false,
 				},
 			},
 		]);
@@ -1939,7 +2168,7 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 	});
 
 	it("resets route metadata, undo snapshots, highlights, and syncedTopFrameGate on non-hash ROUTE_CHANGED, debounces bursts, preserves sessionAnswerTracker, and guards active stepContinuation", async () => {
-		const win = new Window({ url: "https://jobs.ashbyhq.com/acme/step-1" });
+		const win = new Window({ url: "https://jobs.ashbyhq.com/acme/role-123/application/step-1" });
 		win.document.write(`
 			<html><body>
 				<form id="wizard-form">
@@ -2120,12 +2349,12 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 			gateReasons: ["CAPTCHA detected"],
 		});
 
-		// Verify active stepContinuation guards against full route reset (preserving canUndo)
+		// Verify active stepContinuation guards against full route reset on same-application step (preserving canUndo)
 		// while clearing stale fieldMetadataByKey on a new base URL
 		const guardedRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 91,
-			url: "https://jobs.ashbyhq.com/acme/step-1b",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2",
 		});
 		expect(guardedRes).toEqual({ ok: true, reset: false });
 		const guardedScan = await dispatchToContent<ScanResultMessage>({
@@ -2150,7 +2379,7 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 		const hashRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 91,
-			url: "https://jobs.ashbyhq.com/acme/step-1b#section-2",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-2#section-2",
 		});
 		expect(hashRes).toEqual({ ok: true, reset: false });
 
@@ -2181,12 +2410,12 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 		const resetRes1 = await dispatchToContent<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 91,
-			url: "https://jobs.ashbyhq.com/acme/step-2",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/step-3",
 		});
 		const resetRes2 = await dispatchToContent<{ ok: boolean; reset: boolean }>({
 			type: "ROUTE_CHANGED",
 			tabId: 91,
-			url: "https://jobs.ashbyhq.com/acme/step-3",
+			url: "https://jobs.ashbyhq.com/acme/role-123/application/review",
 		});
 		expect(resetRes1).toEqual({ ok: true, reset: true });
 		expect(resetRes2).toEqual({ ok: true, reset: true });
@@ -2229,5 +2458,818 @@ describe("content.ts initial load SCAN_RESULT push and frameId ack sync", () => 
 
 		win.dispatchEvent(new win.Event("pagehide"));
 		await win.close();
+	});
+
+	it("pauses stepContinuation, resets route state, and prevents auto-fill on cross-job ROUTE_CHANGED, pushState race, popstate, child-iframe signal, and in-flight fill", async () => {
+		const setupContentWindow = async (initialUrl: string, initialHtml: string) => {
+			const win = new Window({ url: initialUrl });
+			win.document.write(initialHtml);
+			win.document.close();
+
+			const messageListeners: Array<
+				(
+					message: unknown,
+					sender: unknown,
+					sendResponse: (res?: unknown) => void,
+				) => boolean | undefined
+			> = [];
+			const sentMessages: PipoMessage[] = [];
+
+			Object.assign(globalThis, {
+				IS_REACT_ACT_ENVIRONMENT: true,
+				window: win,
+				document: win.document,
+				Element: win.Element,
+				HTMLElement: win.HTMLElement,
+				HTMLInputElement: win.HTMLInputElement,
+				HTMLTextAreaElement: win.HTMLTextAreaElement,
+				HTMLSelectElement: win.HTMLSelectElement,
+				HTMLFormElement: win.HTMLFormElement,
+				Node: win.Node,
+				Event: win.Event,
+				MouseEvent: win.MouseEvent,
+				FocusEvent: win.FocusEvent,
+				MutationObserver: win.MutationObserver,
+				CSS: win.CSS ?? { escape: (v: string) => v },
+				CSSStyleSheet: win.CSSStyleSheet,
+				matchMedia: () => ({
+					matches: false,
+					media: "",
+					addEventListener: () => {},
+					removeEventListener: () => {},
+				}),
+				chrome: {
+					storage: {
+						session: createMockSessionStorage().api,
+						local: { get: async () => ({}), set: async () => {} },
+						onChanged: { addListener: () => {} },
+					},
+					action: {
+						setBadgeText: async () => {},
+						setBadgeBackgroundColor: async () => {},
+						setTitle: async () => {},
+					},
+					runtime: {
+						id: "test-ext",
+						onMessage: {
+							addListener: (fn: (typeof messageListeners)[number]) => {
+								messageListeners.push(fn);
+							},
+						},
+						sendMessage: async (msg: PipoMessage) => {
+							sentMessages.push(msg);
+							return { ok: true, frameId: 0 };
+						},
+					},
+					sidePanel: { setPanelBehavior: async () => {} },
+					tabs: {},
+					alarms: {},
+				},
+			});
+
+			localStore.getProfile = async () =>
+				CandidateProfileSchema.parse({
+					personal: {
+						firstName: "Ada",
+						lastName: "Lovelace",
+						email: "ada@example.com",
+						country: "United States",
+					},
+					workAuthorization: { authorizedInUS: true, requiresSponsorship: false },
+				});
+			localStore.getDictionary = async () => DictionaryStoreSchema.parse({ entries: [] });
+			localStore.getSettings = async () =>
+				ExtensionSettingsSchema.parse({
+					showOverlay: false,
+					autoLogOnFill: false,
+					autoSaveAnswers: false,
+				});
+
+			async function dispatchToContent<T = unknown>(msg: unknown): Promise<T> {
+				let result!: T;
+				await act(async () => {
+					result = await new Promise<T>((resolve) => {
+						for (const listener of messageListeners) {
+							listener(msg, {}, (res) => resolve(res as T));
+						}
+					});
+				});
+				return result;
+			}
+
+			const { initContentScript } = await import("../../src/entrypoints/content");
+			await act(async () => {
+				initContentScript();
+				await new Promise((resolve) => setTimeout(resolve, 25));
+			});
+
+			return { win, sentMessages, dispatchToContent };
+		};
+
+		// 1. Cross-job ROUTE_CHANGED while stepContinuation is active resets state and blocks auto-fill
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			const fillRes = await dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 101,
+				frameId: 0,
+				variantId: null,
+				overwriteExisting: false,
+			});
+			expect(fillRes.filledCount).toBe(1);
+			expect(fillRes.canUndo).toBe(true);
+
+			await dispatchToContent({
+				type: "SYNC_TAB_GATE_STATE",
+				tabId: 101,
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["CAPTCHA detected"],
+			});
+
+			// Navigate to a different job on the same origin -> pauses continuation and resets
+			const routeRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+				type: "ROUTE_CHANGED",
+				tabId: 101,
+				url: "https://jobs.ashbyhq.com/acme/role-202/application/step-1",
+			});
+			expect(routeRes).toEqual({ ok: true, reset: true });
+			expect(win.document.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}]`).length).toBe(0);
+
+			// Mount new Job B form fields -> must NOT auto-fill
+			win.history.pushState({}, "", "/acme/role-202/application/step-1");
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			const jobBEmail = win.document.getElementById("email") as unknown as HTMLInputElement;
+			expect(jobBEmail.value).toBe("");
+			const postScan = await dispatchToContent<ScanResultMessage>({
+				type: "SCAN_FRAME",
+				tabId: 101,
+				frameId: 0,
+			});
+			expect(postScan.canUndo).toBe(false);
+			expect(postScan.summary.hasCaptcha).toBe(false);
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
+
+		// 2. Fast history.pushState cross-job race before ROUTE_CHANGED pauses inside shouldContinue
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			const fillRes = await dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 102,
+				frameId: 0,
+				variantId: null,
+				overwriteExisting: false,
+			});
+			expect(fillRes.filledCount).toBe(1);
+
+			// Push different job URL and mutate DOM WITHOUT sending ROUTE_CHANGED
+			win.history.pushState({}, "", "/acme/role-303/application/step-1");
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+
+			const jobCEmail = win.document.getElementById("email") as unknown as HTMLInputElement;
+			expect(jobCEmail.value).toBe("");
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
+
+		// 3. popstate preserves continuation on same-application step and resets on cross-job URL
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			await dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 103,
+				frameId: 0,
+				variantId: null,
+				overwriteExisting: false,
+			});
+
+			// Same-application popstate keeps canUndo true
+			win.history.pushState({}, "", "/acme/role-101/application/step-2");
+			win.dispatchEvent(new win.Event("popstate"));
+			const sameAppScan = await dispatchToContent<ScanResultMessage>({
+				type: "SCAN_FRAME",
+				tabId: 103,
+				frameId: 0,
+			});
+			expect(sameAppScan.canUndo).toBe(true);
+
+			// Cross-job popstate pauses continuation and clears canUndo
+			win.history.pushState({}, "", "/acme/role-404/application/step-1");
+			win.dispatchEvent(new win.Event("popstate"));
+			const crossJobScan = await dispatchToContent<ScanResultMessage>({
+				type: "SCAN_FRAME",
+				tabId: 103,
+				frameId: 0,
+			});
+			expect(crossJobScan.canUndo).toBe(false);
+
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			expect((win.document.getElementById("email") as unknown as HTMLInputElement).value).toBe("");
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
+
+		// 4. Child iframe receiving ROUTE_CHANGED with isSameApplication: false resets even when iframe URL is unchanged
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://boards.greenhouse.io/embed/job_app?for=acme&token=101",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			const fillRes = await dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 104,
+				frameId: 42,
+				variantId: null,
+				overwriteExisting: false,
+			});
+			expect(fillRes.canUndo).toBe(true);
+
+			// Top-level SPA navigated to another job while child iframe URL did not change
+			const iframeRouteRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+				type: "ROUTE_CHANGED",
+				tabId: 104,
+				url: "https://careers.acme.com/jobs/202",
+				isSameApplication: false,
+			});
+			expect(iframeRouteRes).toEqual({ ok: true, reset: true });
+			expect(win.document.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}]`).length).toBe(0);
+
+			const postIframeScan = await dispatchToContent<ScanResultMessage>({
+				type: "SCAN_FRAME",
+				tabId: 104,
+				frameId: 42,
+			});
+			expect(postIframeScan.canUndo).toBe(false);
+
+			// Mounting new fields inside the child iframe must NOT auto-fill
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			expect((win.document.getElementById("email") as unknown as HTMLInputElement).value).toBe("");
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
+
+		// 5. Cross-job ROUTE_CHANGED arriving while isFilling is true defers reset until fill settles
+		{
+			const { win, dispatchToContent } = await setupContentWindow(
+				"https://jobs.ashbyhq.com/acme/role-101/application/step-1",
+				`<html><body><form>
+					<label for="first_name">First Name *</label>
+					<input id="first_name" name="first_name" type="text" required />
+				</form></body></html>`,
+			);
+
+			// Delay getProfile so ROUTE_CHANGED arrives while isFilling is true
+			let releaseProfile!: () => void;
+			const profileGate = new Promise<void>((resolve) => {
+				releaseProfile = resolve;
+			});
+			localStore.getProfile = async () => {
+				await profileGate;
+				return CandidateProfileSchema.parse({
+					personal: {
+						firstName: "Ada",
+						lastName: "Lovelace",
+						email: "ada@example.com",
+						country: "United States",
+					},
+					workAuthorization: { authorizedInUS: true, requiresSponsorship: false },
+				});
+			};
+
+			const fillPromise = dispatchToContent<FillCompleteMessage>({
+				type: "FILL_FRAME",
+				tabId: 105,
+				frameId: 0,
+				variantId: null,
+				overwriteExisting: false,
+			});
+			await new Promise((resolve) => setTimeout(resolve, 15));
+
+			// Cross-job ROUTE_CHANGED arrives mid-fill
+			const midFillRouteRes = await dispatchToContent<{ ok: boolean; reset: boolean }>({
+				type: "ROUTE_CHANGED",
+				tabId: 105,
+				url: "https://jobs.ashbyhq.com/acme/role-505/application/step-1",
+				isSameApplication: false,
+			});
+			expect(midFillRouteRes).toEqual({ ok: true, reset: true });
+
+			releaseProfile();
+			const settledFill = await fillPromise;
+			expect(settledFill.canUndo).toBe(false);
+			expect(settledFill.undoableFieldCount).toBe(0);
+			expect(win.document.querySelectorAll(`[${FIELD_HIGHLIGHT_ATTR}]`).length).toBe(0);
+
+			// Subsequent DOM mutation on new job must NOT trigger stepContinuation
+			win.document.body.innerHTML = `<form>
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</form>`;
+			await act(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 350));
+			});
+			expect((win.document.getElementById("email") as unknown as HTMLInputElement).value).toBe("");
+
+			win.dispatchEvent(new win.Event("pagehide"));
+			await win.close();
+		}
+	});
+});
+
+describe("batched session snapshots and per-tab session lock", () => {
+	const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+
+	afterEach(() => {
+		(globalThis as { chrome?: unknown }).chrome = originalChrome;
+	});
+
+	it("batches handleTabRemovedEvent into at most one session get/set and zero local reads when queue cache is warm and idle", async () => {
+		const session = createMockSessionStorage();
+		const localStoreData: Record<string, unknown> = {};
+		let sessionGetCalls = 0;
+		let sessionSetCalls = 0;
+		let localGetCalls = 0;
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: {
+				session: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						sessionGetCalls += 1;
+						return session.api.get(keys);
+					},
+					set: async (items: Record<string, unknown>) => {
+						sessionSetCalls += 1;
+						await session.api.set(items);
+					},
+				},
+				local: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						localGetCalls += 1;
+						if (typeof keys === "string") {
+							return { [keys]: localStoreData[keys] };
+						}
+						return { ...localStoreData };
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(localStoreData, items);
+					},
+					clear: async () => {
+						for (const key of Object.keys(localStoreData)) {
+							delete localStoreData[key];
+						}
+					},
+				},
+			},
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {},
+			runtime: {},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const {
+			handleTabUpdatedEvent,
+			handleTabRemovedEvent,
+			ELECTED_FRAMES_KEY,
+			FRAME_REGISTRY_KEY,
+			LAST_KNOWN_TAB_URLS_KEY,
+			TAB_CATEGORY_OVERRIDES_KEY,
+		} = await import("../../src/entrypoints/background");
+
+		// Warm badgeCoordinator hydration and queueOrchestrator activeQueueTabIds cache
+		await handleTabUpdatedEvent(700, { status: "loading", url: "https://example.com/idle" }, {
+			id: 700,
+			url: "https://example.com/idle",
+		} as chrome.tabs.Tab);
+		await handleTabUpdatedEvent(700, { status: "complete" }, {
+			id: 700,
+			url: "https://example.com/idle",
+		} as chrome.tabs.Tab);
+
+		// Seed all four session lifecycle keys for tab 701
+		session.store[LAST_KNOWN_TAB_URLS_KEY] = { "701": "https://careers.acme.com/jobs/701" };
+		session.store[ELECTED_FRAMES_KEY] = {
+			"701": {
+				frameId: 0,
+				url: "https://careers.acme.com/jobs/701",
+				company: "Acme",
+				role: "Engineer",
+				jobKey: "acme:701",
+				atsPlatform: "custom",
+				updatedAt: Date.now(),
+			},
+		};
+		session.store[FRAME_REGISTRY_KEY] = {
+			"701": {
+				"0": {
+					frameId: 0,
+					url: "https://careers.acme.com/jobs/701",
+					atsPlatform: "custom",
+					updatedAt: Date.now(),
+				},
+			},
+		};
+		session.store[TAB_CATEGORY_OVERRIDES_KEY] = {
+			"701": {
+				canonicalUrl: "https://careers.acme.com/jobs/701",
+				overrides: { documents: false },
+				updatedAt: Date.now(),
+			},
+		};
+
+		sessionGetCalls = 0;
+		sessionSetCalls = 0;
+		localGetCalls = 0;
+
+		await handleTabRemovedEvent(701);
+
+		expect(sessionGetCalls).toBe(1);
+		expect(sessionSetCalls).toBe(1);
+		expect(localGetCalls).toBe(0);
+		expect(
+			(session.store[LAST_KNOWN_TAB_URLS_KEY] as Record<string, unknown>)["701"],
+		).toBeUndefined();
+		expect((session.store[ELECTED_FRAMES_KEY] as Record<string, unknown>)["701"]).toBeUndefined();
+		expect((session.store[FRAME_REGISTRY_KEY] as Record<string, unknown>)["701"]).toBeUndefined();
+		expect(
+			(session.store[TAB_CATEGORY_OVERRIDES_KEY] as Record<string, unknown>)["701"],
+		).toBeUndefined();
+
+		// Closing an untracked idle tab performs 1 session read, 0 session writes, and 0 local reads
+		sessionGetCalls = 0;
+		sessionSetCalls = 0;
+		localGetCalls = 0;
+
+		await handleTabRemovedEvent(702);
+
+		expect(sessionGetCalls).toBe(1);
+		expect(sessionSetCalls).toBe(0);
+		expect(localGetCalls).toBe(0);
+	});
+
+	it("batches SCAN_RESULT into one session get and at most one session set across frame registration, URL tracking, election, and category override lookup", async () => {
+		const session = createMockSessionStorage();
+		let sessionGetCalls = 0;
+		let sessionSetCalls = 0;
+		const sentTabMessages: Array<{ tabId: number; message: unknown; frameId?: number }> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: {
+				session: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						sessionGetCalls += 1;
+						return session.api.get(keys);
+					},
+					set: async (items: Record<string, unknown>) => {
+						sessionSetCalls += 1;
+						await session.api.set(items);
+					},
+				},
+			},
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {
+				sendMessage: async (tabId: number, message: unknown, options?: { frameId?: number }) => {
+					sentTabMessages.push({ tabId, message, frameId: options?.frameId });
+					return { ok: true };
+				},
+			},
+			runtime: {
+				id: "test-ext-id",
+				getURL: (p: string) => `chrome-extension://test-ext-id/${p}`,
+				sendMessage: async () => ({ ok: true }),
+			},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const {
+			handleBackgroundMessage,
+			handleTabUpdatedEvent,
+			ELECTED_FRAMES_KEY,
+			FRAME_REGISTRY_KEY,
+			LAST_KNOWN_TAB_URLS_KEY,
+			TAB_CATEGORY_OVERRIDES_KEY,
+		} = await import("../../src/entrypoints/background");
+
+		// Warm badgeCoordinator hydration so untracked 0-attention badge update does not trigger extra session get
+		await handleTabUpdatedEvent(710, { status: "loading", url: "https://example.com/warmup" }, {
+			id: 710,
+			url: "https://example.com/warmup",
+		} as chrome.tabs.Tab);
+
+		session.store[TAB_CATEGORY_OVERRIDES_KEY] = {
+			"711": {
+				canonicalUrl: "https://boards.greenhouse.io/acme/jobs/711",
+				overrides: { documents: false },
+				updatedAt: Date.now(),
+			},
+		};
+
+		sessionGetCalls = 0;
+		sessionSetCalls = 0;
+		sentTabMessages.length = 0;
+
+		const summary = makeSummary({
+			frameId: 0,
+			url: "https://boards.greenhouse.io/acme/jobs/711",
+			atsPlatform: "greenhouse",
+			company: "Acme Corp",
+			role: "Staff Engineer",
+			jobKey: "greenhouse:acme/711",
+			fields: [makeField({ fieldId: "f-711", frameId: 0, required: false, filled: true })],
+		});
+
+		const response = await new Promise<unknown>((resolve) => {
+			handleBackgroundMessage(
+				{ type: "SCAN_RESULT", tabId: 711, summary },
+				{
+					id: "test-ext-id",
+					tab: { id: 711, url: "https://boards.greenhouse.io/acme/jobs/711#apply" },
+					frameId: 0,
+					url: "https://boards.greenhouse.io/acme/jobs/711#apply",
+				} as chrome.runtime.MessageSender,
+				resolve,
+			);
+		});
+
+		expect(response).toEqual({ ok: true, frameId: 0 });
+		expect(sessionGetCalls).toBe(1);
+		expect(sessionSetCalls).toBe(1);
+		expect(
+			(session.store[FRAME_REGISTRY_KEY] as Record<string, Record<string, unknown>>)["711"]?.["0"],
+		).toBeDefined();
+		expect((session.store[LAST_KNOWN_TAB_URLS_KEY] as Record<string, string>)["711"]).toBe(
+			"https://boards.greenhouse.io/acme/jobs/711",
+		);
+		expect(
+			(session.store[ELECTED_FRAMES_KEY] as Record<string, { frameId: number }>)["711"]?.frameId,
+		).toBe(0);
+		expect(
+			sentTabMessages.some(
+				(entry) =>
+					entry.tabId === 711 &&
+					entry.frameId === 0 &&
+					(entry.message as { type?: string }).type === "SYNC_TAB_CATEGORY_OVERRIDES",
+			),
+		).toBe(true);
+	});
+
+	it("serializes concurrent top-frame and child-frame SCAN_RESULT messages for the same tab without losing frame registrations or gate metadata", async () => {
+		const session = createMockSessionStorage();
+		const syncedGateMessages: Array<{ tabId: number; frameId?: number; message: unknown }> = [];
+
+		// Add async delay to session.get and session.set to reliably expose read-modify-write races if unlocked
+		const delayedSessionApi = {
+			get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+				await new Promise((resolve) => setTimeout(resolve, 15));
+				return session.api.get(keys);
+			},
+			set: async (items: Record<string, unknown>) => {
+				await new Promise((resolve) => setTimeout(resolve, 15));
+				await session.api.set(items);
+			},
+		};
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: delayedSessionApi },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			tabs: {
+				sendMessage: async (tabId: number, message: unknown, options?: { frameId?: number }) => {
+					syncedGateMessages.push({ tabId, frameId: options?.frameId, message });
+					return { ok: true };
+				},
+			},
+			runtime: {
+				id: "test-ext-id",
+				getURL: (p: string) => `chrome-extension://test-ext-id/${p}`,
+				sendMessage: async () => ({ ok: true }),
+			},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const { handleBackgroundMessage, ELECTED_FRAMES_KEY, FRAME_REGISTRY_KEY } = await import(
+			"../../src/entrypoints/background"
+		);
+
+		const topFrameSummary = makeSummary({
+			frameId: 0,
+			url: "https://careers.acme.com/jobs/720",
+			atsPlatform: "custom",
+			company: "Acme Corp",
+			role: "Principal Engineer",
+			jobKey: "acme:720",
+			fields: [],
+			hasCaptcha: true,
+			gateSeverity: "blocking",
+			gateReasons: ["reCAPTCHA challenge"],
+		});
+
+		const childFrameSummary = makeSummary({
+			frameId: 42,
+			url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+			atsPlatform: "greenhouse",
+			company: "Job Application",
+			role: "Apply",
+			jobKey: "",
+			fields: [
+				makeField({ fieldId: "f-42-1", frameId: 42, required: true, filled: false }),
+				makeField({ fieldId: "f-42-2", frameId: 42, required: true, filled: false }),
+				makeField({ fieldId: "f-42-3", frameId: 42, required: false, filled: false }),
+			],
+		});
+
+		const dispatchScan = (frameId: number, summary: FrameScanSummary) =>
+			new Promise<unknown>((resolve) => {
+				handleBackgroundMessage(
+					{ type: "SCAN_RESULT", tabId: 720, summary },
+					{
+						id: "test-ext-id",
+						tab: { id: 720, url: "https://careers.acme.com/jobs/720" },
+						frameId,
+						url: summary.url,
+					} as chrome.runtime.MessageSender,
+					resolve,
+				);
+			});
+
+		// Dispatch top-frame and child-frame SCAN_RESULT in parallel
+		const [resTop, resChild] = await Promise.all([
+			dispatchScan(0, topFrameSummary),
+			dispatchScan(42, childFrameSummary),
+		]);
+
+		expect(resTop).toEqual({ ok: true, frameId: 0 });
+		expect(resChild).toEqual({ ok: true, frameId: 42 });
+
+		// Both frames MUST remain registered in FRAME_REGISTRY_KEY
+		const tabRegistry = (
+			session.store[FRAME_REGISTRY_KEY] as Record<string, Record<string, { frameId: number }>>
+		)["720"];
+		expect(tabRegistry?.["0"]?.frameId).toBe(0);
+		expect(tabRegistry?.["42"]?.frameId).toBe(42);
+
+		// Child iframe MUST be elected with top-frame CAPTCHA gate and top-frame metadata preserved
+		const elected = (
+			session.store[ELECTED_FRAMES_KEY] as Record<
+				string,
+				{
+					frameId: number;
+					hasCaptcha: boolean;
+					gateSeverity: string;
+					gateReasons: string[];
+					company: string;
+					role: string;
+					topFrameGate?: { hasCaptcha: boolean };
+				}
+			>
+		)["720"];
+		expect(elected?.frameId).toBe(42);
+		expect(elected?.hasCaptcha).toBe(true);
+		expect(elected?.gateSeverity).toBe("blocking");
+		expect(elected?.gateReasons).toContain("reCAPTCHA challenge");
+		expect(elected?.topFrameGate?.hasCaptcha).toBe(true);
+		expect(elected?.company).toBe("Acme Corp");
+		expect(elected?.role).toBe("Principal Engineer");
+		expect(
+			syncedGateMessages.some(
+				(entry) =>
+					entry.tabId === 720 &&
+					entry.frameId === 42 &&
+					(entry.message as { type?: string }).type === "SYNC_TAB_GATE_STATE",
+			),
+		).toBe(true);
+	});
+
+	it("reads session storage once in syncTabCategoryOverridesToFrames when preloadedFrameIds is omitted", async () => {
+		const session = createMockSessionStorage();
+		let sessionGetCalls = 0;
+		const sessionGetKeys: unknown[] = [];
+		const sentFrameIds: number[] = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: {
+				session: {
+					get: async (keys?: string | string[] | Record<string, unknown> | null) => {
+						sessionGetCalls += 1;
+						sessionGetKeys.push(keys);
+						return session.api.get(keys);
+					},
+					set: async (items: Record<string, unknown>) => {
+						await session.api.set(items);
+					},
+				},
+			},
+			tabs: {
+				sendMessage: async (_tabId: number, _message: unknown, options?: { frameId?: number }) => {
+					if (typeof options?.frameId === "number") {
+						sentFrameIds.push(options.frameId);
+					}
+					return { ok: true };
+				},
+			},
+			runtime: {},
+			sidePanel: { setPanelBehavior: async () => {} },
+			alarms: {},
+		};
+
+		const { syncTabCategoryOverridesToFrames, FRAME_REGISTRY_KEY, ELECTED_FRAMES_KEY } =
+			await import("../../src/entrypoints/background");
+
+		session.store[FRAME_REGISTRY_KEY] = {
+			"730": {
+				"11": {
+					frameId: 11,
+					url: "https://boards.greenhouse.io/embed/a",
+					atsPlatform: "greenhouse",
+					updatedAt: Date.now(),
+				},
+			},
+		};
+		session.store[ELECTED_FRAMES_KEY] = {
+			"730": {
+				frameId: 22,
+				url: "https://boards.greenhouse.io/embed/b",
+				company: "Acme",
+				role: "Engineer",
+				jobKey: "acme:730",
+				atsPlatform: "greenhouse",
+				updatedAt: Date.now(),
+			},
+		};
+
+		await syncTabCategoryOverridesToFrames(730, { documents: false });
+
+		expect(sessionGetCalls).toBe(1);
+		expect(sessionGetKeys[0]).toEqual([FRAME_REGISTRY_KEY, ELECTED_FRAMES_KEY]);
+		expect(sentFrameIds.sort((a, b) => a - b)).toEqual([0, 11, 22]);
 	});
 });

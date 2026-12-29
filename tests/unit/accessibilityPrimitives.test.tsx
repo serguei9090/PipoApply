@@ -10,6 +10,7 @@ import { Button } from "../../src/components/ui/Button";
 import { Input } from "../../src/components/ui/Input";
 import { LiveStatus } from "../../src/components/ui/LiveStatus";
 import { Modal, getFocusableElements, trapFocusOnTab } from "../../src/components/ui/Modal";
+import { NullableBooleanField } from "../../src/components/ui/NullableBooleanField";
 import { Popover } from "../../src/components/ui/Popover";
 import { ProgressBar } from "../../src/components/ui/ProgressBar";
 import { Select } from "../../src/components/ui/Select";
@@ -39,8 +40,11 @@ import { OnboardingWizard } from "../../src/features/onboarding/components/Onboa
 import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
 import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
 import { EducationList } from "../../src/features/profile/components/EducationList";
+import { ExperienceList } from "../../src/features/profile/components/ExperienceList";
 import { ProfileForm } from "../../src/features/profile/components/ProfileForm";
+import { TabQueueView } from "../../src/features/queue/components/TabQueueView";
 import { ProfileDiffView } from "../../src/features/vault/components/ProfileDiffModal";
+import { ResumeUploadDropzone } from "../../src/features/vault/components/ResumeUploadDropzone";
 
 async function flushMicrotasks() {
 	await act(async () => {
@@ -59,6 +63,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		window: globalThis.window,
 		document: globalThis.document,
 		navigator: globalThis.navigator,
+		Element: globalThis.Element,
 		HTMLElement: globalThis.HTMLElement,
 		HTMLInputElement: globalThis.HTMLInputElement,
 		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
@@ -83,6 +88,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			window: happyWindow,
 			document: happyWindow.document,
 			navigator: happyWindow.navigator,
+			Element: happyWindow.Element,
 			HTMLElement: happyWindow.HTMLElement,
 			HTMLInputElement: happyWindow.HTMLInputElement,
 			HTMLTextAreaElement: happyWindow.HTMLTextAreaElement,
@@ -1443,7 +1449,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			return id ? container.querySelector<HTMLInputElement>(`#${id}`) : null;
 		};
 
-		const requiredLabels = ["First Name *", "Last Name *", "Email *", "Country *"];
+		const requiredLabels = ["First Name", "Last Name", "Email", "Country"];
 		for (const labelText of requiredLabels) {
 			const input = getInputByLabel(labelText);
 			expect(input).not.toBeNull();
@@ -2013,6 +2019,171 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(document.getElementById(panelId)).toBeNull();
 	});
 
+	it("Popover stays open on non-focusable inner clicks and null-relatedTarget focusout during inner pointer press while preserving interactive controls and dismissal", async () => {
+		let actionClicks = 0;
+
+		function PopoverInnerClickHarness() {
+			const [open, setOpen] = useState(false);
+			const [value, setValue] = useState("");
+			return (
+				<div>
+					<button type="button" id="inner-guard-outside">
+						Outside
+					</button>
+					<Popover
+						open={open}
+						onOpenChange={setOpen}
+						trigger={(triggerProps) => (
+							<button {...triggerProps} type="button" id="inner-guard-trigger">
+								Refresh options
+							</button>
+						)}
+					>
+						<p id="inner-guard-helper">Cached jobs are reused for 15 minutes.</p>
+						<hr id="inner-guard-divider" />
+						<input
+							id="inner-guard-input"
+							type="text"
+							value={value}
+							onChange={(e) => setValue(e.target.value)}
+						/>
+						<button
+							type="button"
+							id="inner-guard-action"
+							onClick={() => {
+								actionClicks += 1;
+							}}
+						>
+							Force Refresh
+						</button>
+					</Popover>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<PopoverInnerClickHarness />);
+		});
+
+		const trigger = container.querySelector<HTMLButtonElement>("#inner-guard-trigger");
+		const outside = container.querySelector<HTMLButtonElement>("#inner-guard-outside");
+		expect(trigger).not.toBeNull();
+		const panelId = trigger?.getAttribute("aria-controls") ?? "";
+
+		// Open popover and focus inner action button
+		await act(async () => {
+			trigger?.click();
+		});
+		const panel = document.getElementById(panelId);
+		const helperText = panel?.querySelector<HTMLParagraphElement>("#inner-guard-helper");
+		const divider = panel?.querySelector<HTMLHRElement>("#inner-guard-divider");
+		const innerInput = panel?.querySelector<HTMLInputElement>("#inner-guard-input");
+		const innerButton = panel?.querySelector<HTMLButtonElement>("#inner-guard-action");
+		expect(panel).not.toBeNull();
+		expect(helperText).not.toBeNull();
+		expect(divider).not.toBeNull();
+		expect(innerInput).not.toBeNull();
+		expect(innerButton).not.toBeNull();
+
+		innerButton?.focus();
+		expect(document.activeElement).toBe(innerButton ?? null);
+
+		// Clicking non-focusable panel padding, <hr>, and <p> prevents default blur and keeps popover open
+		for (const target of [panel, divider, helperText]) {
+			const mouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+			await act(async () => {
+				target?.dispatchEvent(mouseDown);
+			});
+			expect(mouseDown.defaultPrevented).toBe(true);
+			expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+			expect(document.getElementById(panelId)).not.toBeNull();
+
+			// Even if a browser emits focusout with relatedTarget: null during the inner pointer press, popover stays open
+			await act(async () => {
+				innerButton?.dispatchEvent(
+					new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+				);
+			});
+			expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+			expect(document.getElementById(panelId)).not.toBeNull();
+
+			await act(async () => {
+				window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+			});
+		}
+
+		// Interactive <input> and <button> are NOT default-prevented on mousedown and remain usable
+		const inputMouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+		await act(async () => {
+			innerInput?.dispatchEvent(inputMouseDown);
+			innerInput?.focus();
+		});
+		expect(inputMouseDown.defaultPrevented).toBe(false);
+		expect(document.activeElement).toBe(innerInput ?? null);
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+		await act(async () => {
+			window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+		});
+
+		const buttonMouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+		await act(async () => {
+			innerButton?.dispatchEvent(buttonMouseDown);
+			innerButton?.dispatchEvent(
+				new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+			);
+			window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+			innerButton?.click();
+		});
+		expect(buttonMouseDown.defaultPrevented).toBe(false);
+		expect(actionClicks).toBe(1);
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+
+		// Releasing pointer via window blur clears the guard so subsequent focusout(null) closes the popover
+		await act(async () => {
+			helperText?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+			window.dispatchEvent(new FocusEvent("blur"));
+			innerButton?.dispatchEvent(
+				new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+			);
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.getElementById(panelId)).toBeNull();
+
+		// Reopen: Tab focusout to outside control closes popover
+		await act(async () => {
+			trigger?.click();
+		});
+		expect(document.getElementById(panelId)).not.toBeNull();
+		await act(async () => {
+			document
+				.getElementById("inner-guard-action")
+				?.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }));
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.getElementById(panelId)).toBeNull();
+
+		// Reopen: outside mousedown and Escape still dismiss
+		await act(async () => {
+			trigger?.click();
+		});
+		await act(async () => {
+			outside?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+
+		await act(async () => {
+			trigger?.click();
+		});
+		await act(async () => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+			);
+		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.activeElement).toBe(trigger ?? null);
+	});
+
 	it("SideDrawer uses focus({ preventScroll: true }) on open, focusKey switch, and close, and renders sticky desktop + fixed mobile slide-over backdrop classes", async () => {
 		const focusCalls: Array<{ target: string; options: FocusOptions | undefined }> = [];
 		const originalFocus = happyWindow.HTMLElement.prototype.focus;
@@ -2246,6 +2417,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 									</button>
 								)}
 							>
+								<p id="nested-popover-helper">Modal popover helper text</p>
 								<button type="button" id="nested-popover-action">
 									Force Refresh
 								</button>
@@ -2281,6 +2453,20 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 				new FocusEvent("focusout", { bubbles: true, relatedTarget: forceRefreshBtn }),
 			);
 		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+
+		// Clicking non-focusable helper text inside a Modal-nested Popover still prevents default blur despite ancestor <dialog tabIndex={-1}>
+		const nestedHelper = container.querySelector<HTMLParagraphElement>("#nested-popover-helper");
+		expect(nestedHelper).not.toBeNull();
+		const nestedMouseDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+		await act(async () => {
+			nestedHelper?.dispatchEvent(nestedMouseDown);
+			forceRefreshBtn?.dispatchEvent(
+				new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
+			);
+			window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+		});
+		expect(nestedMouseDown.defaultPrevented).toBe(true);
 		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
 
 		// Tabbing past Force Refresh to nextControl outside containerRef closes the popover
@@ -2878,5 +3064,290 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(modalTabEvent.defaultPrevented).toBe(true);
 		expect(document.activeElement).toBe(emptyDialog);
 		expect(dialogFocusCalls).toEqual([[]]);
+	});
+
+	it("OnboardingWizard and ProfileForm expose WCAG 1.3.5 autoComplete tokens and omit unexplained asterisks", async () => {
+		const emptyProfile = CandidateProfileSchema.parse({});
+		const getInputByLabel = (labelText: string) => {
+			const label = Array.from(container.querySelectorAll("label")).find(
+				(l) => l.textContent?.trim() === labelText,
+			);
+			const id = label?.getAttribute("for");
+			return id ? container.querySelector<HTMLInputElement>(`#${CSS.escape(id)}`) : null;
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard
+					profile={emptyProfile}
+					onProfileChange={() => {}}
+					onComplete={() => {}}
+				/>,
+			);
+		});
+
+		const step2Button = container.querySelectorAll<HTMLButtonElement>(
+			'nav[aria-label="Onboarding steps"] button',
+		)[1];
+		await act(async () => {
+			step2Button?.click();
+		});
+
+		const wizardExpectedTokens: Record<string, string> = {
+			"First Name": "given-name",
+			"Last Name": "family-name",
+			Email: "email",
+			Phone: "tel",
+			City: "address-level2",
+			"State / Region": "address-level1",
+			Country: "country-name",
+			"LinkedIn URL (optional)": "url",
+		};
+		for (const [labelText, token] of Object.entries(wizardExpectedTokens)) {
+			const input = getInputByLabel(labelText);
+			expect(input).not.toBeNull();
+			expect(input?.getAttribute("autocomplete")).toBe(token);
+		}
+		for (const label of Array.from(container.querySelectorAll("label"))) {
+			expect(label.textContent?.trim().endsWith("*")).toBe(false);
+		}
+		const requiredBadges = Array.from(container.querySelectorAll("span")).filter(
+			(s) => s.textContent?.trim() === "Required",
+		);
+		expect(requiredBadges.length).toBeGreaterThanOrEqual(4);
+
+		await act(async () => {
+			root?.render(<ProfileForm profile={emptyProfile} onSaved={() => {}} />);
+		});
+
+		const profileExpectedTokens: Record<string, string> = {
+			"First Name": "given-name",
+			"Last Name": "family-name",
+			"Preferred Name": "nickname",
+			Email: "email",
+			"Phone Country Code": "tel-country-code",
+			Phone: "tel-national",
+			"Street Address": "street-address",
+			City: "address-level2",
+			"State / Region": "address-level1",
+			Country: "country-name",
+			"Postal Code": "postal-code",
+			"LinkedIn URL": "url",
+			"GitHub URL": "url",
+			"Portfolio URL": "url",
+			"Website URL": "url",
+		};
+		for (const [labelText, token] of Object.entries(profileExpectedTokens)) {
+			const input = getInputByLabel(labelText);
+			expect(input).not.toBeNull();
+			expect(input?.getAttribute("autocomplete")).toBe(token);
+		}
+		expect(getInputByLabel("Pronouns")?.getAttribute("autocomplete")).toBeNull();
+		expect(getInputByLabel("Referral Source")?.getAttribute("autocomplete")).toBeNull();
+	});
+
+	it("ExperienceList, EducationList, ProfileDiffView, NullableBooleanField, ResumeUploadDropzone, and TabQueueView expose semantic fieldsets, legends, and linked instructions", async () => {
+		root = createRootFn(container);
+
+		// 1. ExperienceList & EducationList fieldsets with first-child legends
+		await act(async () => {
+			root?.render(
+				<div>
+					<ExperienceList
+						items={[
+							{
+								id: "exp-1",
+								title: "Engineer",
+								company: "Acme",
+								location: "Remote",
+								startDate: "2022",
+								endDate: "Present",
+								current: true,
+								summary: "",
+								bullets: [],
+							},
+							{
+								id: "exp-2",
+								title: "Analyst",
+								company: "Beta",
+								location: "NYC",
+								startDate: "2020",
+								endDate: "2022",
+								current: false,
+								summary: "",
+								bullets: [],
+							},
+						]}
+						onChange={() => {}}
+					/>
+					<EducationList
+						items={[
+							{
+								id: "edu-1",
+								school: "MIT",
+								degree: "BS",
+								fieldOfStudy: "CS",
+								startDate: "2016",
+								endDate: "2020",
+								gpa: "3.9",
+							},
+							{
+								id: "edu-2",
+								school: "Stanford",
+								degree: "MS",
+								fieldOfStudy: "AI",
+								startDate: "2020",
+								endDate: "2022",
+								gpa: "4.0",
+							},
+						]}
+						onChange={() => {}}
+					/>
+				</div>,
+			);
+		});
+
+		const listFieldsets = Array.from(container.querySelectorAll("fieldset"));
+		expect(listFieldsets).toHaveLength(4);
+		expect(listFieldsets.map((fs) => fs.firstElementChild?.tagName)).toEqual([
+			"LEGEND",
+			"LEGEND",
+			"LEGEND",
+			"LEGEND",
+		]);
+		expect(listFieldsets.map((fs) => fs.firstElementChild?.textContent?.trim())).toEqual([
+			"Role #1",
+			"Role #2",
+			"Education #1",
+			"Education #2",
+		]);
+
+		// 2. ProfileDiffView personal diff checkboxes fieldset + legend
+		await act(async () => {
+			root?.render(
+				<ProfileDiffView
+					variantName="Resume.pdf"
+					diff={{
+						isPopulatedProfile: true,
+						hasChanges: true,
+						personalDiffs: [
+							{
+								key: "email",
+								label: "Email",
+								currentValue: "old@example.com",
+								incomingValue: "new@example.com",
+								kind: "changed",
+							},
+						],
+						experienceDiff: {
+							hasChanges: false,
+							currentCount: 0,
+							incomingCount: 0,
+							currentPreview: [],
+							incomingPreview: [],
+						},
+						educationDiff: {
+							hasChanges: false,
+							currentCount: 0,
+							incomingCount: 0,
+							currentPreview: [],
+							incomingPreview: [],
+						},
+					}}
+					onApply={() => {}}
+					onKeepCurrent={() => {}}
+				/>,
+			);
+		});
+
+		const diffFieldset = container.querySelector("fieldset");
+		expect(diffFieldset).not.toBeNull();
+		expect(diffFieldset?.firstElementChild?.tagName).toBe("LEGEND");
+		expect(diffFieldset?.firstElementChild?.textContent?.trim()).toBe(
+			"Personal Information differences",
+		);
+		expect(diffFieldset?.querySelectorAll('input[type="checkbox"]').length).toBe(1);
+
+		// 3. NullableBooleanField legend, no aria-invalid on fieldset, and description/error aria-describedby
+		await act(async () => {
+			root?.render(
+				<div>
+					<div id="desc-only">
+						<NullableBooleanField
+							id="nbf-desc"
+							label="Relocate"
+							description="Optional relocation preference."
+							value={null}
+							onChange={() => {}}
+						/>
+					</div>
+					<div id="desc-and-error">
+						<NullableBooleanField
+							id="nbf-both"
+							label="Authorized"
+							description="Legal work authorization."
+							error="Required selection."
+							value={null}
+							onChange={() => {}}
+						/>
+					</div>
+				</div>,
+			);
+		});
+
+		const descOnlyFs = container.querySelector("#desc-only fieldset");
+		expect(descOnlyFs?.firstElementChild?.tagName).toBe("LEGEND");
+		expect(descOnlyFs?.firstElementChild?.textContent?.trim()).toBe("Relocate");
+		expect(descOnlyFs?.getAttribute("aria-invalid")).toBeNull();
+		expect(descOnlyFs?.getAttribute("aria-describedby")).toBe("nbf-desc-description");
+		expect(container.querySelector("#nbf-desc-description")?.textContent).toBe(
+			"Optional relocation preference.",
+		);
+
+		const bothFs = container.querySelector("#desc-and-error fieldset");
+		expect(bothFs?.firstElementChild?.tagName).toBe("LEGEND");
+		expect(bothFs?.getAttribute("aria-invalid")).toBeNull();
+		expect(bothFs?.getAttribute("aria-describedby")).toBe("nbf-both-description nbf-both-error");
+
+		// 4. ResumeUploadDropzone linked format & 15 MB instructions + file input aria-label
+		await act(async () => {
+			root?.render(<ResumeUploadDropzone onFileSelected={() => {}} />);
+		});
+
+		const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+		const chooseFileBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.trim() === "Choose File",
+		);
+		expect(fileInput?.getAttribute("aria-label")).toBe("Upload resume file");
+		const inputDescribedBy = fileInput?.getAttribute("aria-describedby");
+		const buttonDescribedBy = chooseFileBtn?.getAttribute("aria-describedby");
+		expect(inputDescribedBy).toBeTruthy();
+		expect(buttonDescribedBy).toBe(inputDescribedBy);
+		const dropzoneIds = (inputDescribedBy ?? "").split(/\s+/).filter(Boolean);
+		expect(dropzoneIds).toHaveLength(2);
+		const dropzoneTexts = dropzoneIds.map(
+			(id) => container.querySelector(`#${CSS.escape(id)}`)?.textContent ?? "",
+		);
+		expect(dropzoneTexts[0]).toContain(".pdf, .docx, or .md");
+		expect(dropzoneTexts[1]).toContain("15");
+
+		// 5. TabQueueView Job links textarea linked to helper span
+		await act(async () => {
+			root?.render(<TabQueueView />);
+		});
+		await flushMicrotasks();
+
+		const queueTextarea = container.querySelector<HTMLTextAreaElement>("textarea");
+		expect(queueTextarea).not.toBeNull();
+		const queueDescribedBy = queueTextarea?.getAttribute("aria-describedby");
+		expect(queueDescribedBy).toBeTruthy();
+		const queueHelper = queueDescribedBy
+			? container.querySelector(`#${CSS.escape(queueDescribedBy)}`)
+			: null;
+		expect(queueHelper?.tagName).toBe("SPAN");
+		expect(queueHelper?.textContent?.trim()).toBe(
+			"Invalid lines and duplicate links are skipped automatically.",
+		);
 	});
 });
