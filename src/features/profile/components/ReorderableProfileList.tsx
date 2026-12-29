@@ -1,0 +1,316 @@
+import { ArrowDown, ArrowUp, Info, Plus, Trash2, X } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Badge, Button, Card, LiveStatus } from "../../../components/ui";
+
+export interface ReorderableProfileListFieldRenderProps<T> {
+	item: T;
+	onUpdate: (patch: Partial<T>) => void;
+	registerPrimaryInputRef: (el: HTMLInputElement | null) => void;
+}
+
+export interface ReorderableProfileListProps<T extends { id: string }> {
+	items: T[];
+	onChange: (items: T[]) => void;
+	resetUndoToken?: number;
+	title: string;
+	description: string;
+	addLabel: string;
+	emptyMessage: string;
+	undoBannerKey: string;
+	itemLabelPrefix: string;
+	itemNoun: string;
+	createItem: () => T;
+	cloneItem?: (item: T) => T;
+	getItemSummary: (item: T) => string;
+	renderRemovedLabel: (entry: T, index: number) => ReactNode;
+	renderFields: (props: ReorderableProfileListFieldRenderProps<T>) => ReactNode;
+}
+
+interface RemovedItemState<T> {
+	entry: T;
+	index: number;
+}
+
+type PendingFocusTarget =
+	| { kind: "primary"; id: string }
+	| { kind: "move"; id: string; direction: "up" | "down" };
+
+function getActionLabel(
+	action: "Move up" | "Move down" | "Remove",
+	itemNoun: string,
+	summary: string,
+	index: number,
+): string {
+	const trimmedSummary = summary.trim();
+	const position = index + 1;
+	if (action === "Remove") {
+		return trimmedSummary
+			? `Remove ${itemNoun} ${position}: ${trimmedSummary}`
+			: `Remove ${itemNoun} ${position}`;
+	}
+	const direction = action === "Move up" ? "up" : "down";
+	return trimmedSummary
+		? `Move ${itemNoun} ${position} ${direction}: ${trimmedSummary}`
+		: `Move ${itemNoun} ${position} ${direction}`;
+}
+
+export function ReorderableProfileList<T extends { id: string }>({
+	items,
+	onChange,
+	resetUndoToken,
+	title,
+	description,
+	addLabel,
+	emptyMessage,
+	undoBannerKey,
+	itemLabelPrefix,
+	itemNoun,
+	createItem,
+	cloneItem,
+	getItemSummary,
+	renderRemovedLabel,
+	renderFields,
+}: ReorderableProfileListProps<T>) {
+	const [removedEntry, setRemovedEntry] = useState<RemovedItemState<T> | null>(null);
+	const [liveMessage, setLiveMessage] = useState("");
+	const [pendingFocus, setPendingFocus] = useState<PendingFocusTarget | null>(null);
+	const lastResetTokenRef = useRef(resetUndoToken);
+	const primaryInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+	const moveButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+	useEffect(() => {
+		if (resetUndoToken !== lastResetTokenRef.current) {
+			lastResetTokenRef.current = resetUndoToken;
+			setRemovedEntry(null);
+			setLiveMessage("");
+		}
+	}, [resetUndoToken]);
+
+	useEffect(() => {
+		if (!pendingFocus) return;
+		if (!items.some((item) => item.id === pendingFocus.id)) return;
+		setPendingFocus(null);
+		if (pendingFocus.kind === "primary") {
+			primaryInputRefs.current.get(pendingFocus.id)?.focus();
+			return;
+		}
+		const preferredKey = `${pendingFocus.id}:${pendingFocus.direction}`;
+		const fallbackKey = `${pendingFocus.id}:${pendingFocus.direction === "up" ? "down" : "up"}`;
+		const preferredBtn = moveButtonRefs.current.get(preferredKey);
+		if (preferredBtn && !preferredBtn.disabled) {
+			preferredBtn.focus();
+			return;
+		}
+		const fallbackBtn = moveButtonRefs.current.get(fallbackKey);
+		if (fallbackBtn && !fallbackBtn.disabled) {
+			fallbackBtn.focus();
+		}
+	}, [items, pendingFocus]);
+
+	const handleAdd = () => {
+		const next = createItem();
+		setPendingFocus({ kind: "primary", id: next.id });
+		onChange([next, ...items]);
+		setLiveMessage(`Added new ${itemNoun} at position 1 (Primary for ATS).`);
+	};
+
+	const handleUpdate = (id: string, patch: Partial<T>) => {
+		onChange(items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+	};
+
+	const handleMove = (index: number, direction: "up" | "down") => {
+		const targetIndex = direction === "up" ? index - 1 : index + 1;
+		if (targetIndex < 0 || targetIndex >= items.length) return;
+		const movingItem = items[index];
+		const swapItem = items[targetIndex];
+		if (!movingItem || !swapItem) return;
+
+		const next = [...items];
+		next[index] = swapItem;
+		next[targetIndex] = movingItem;
+
+		setPendingFocus({ kind: "move", id: movingItem.id, direction });
+		onChange(next);
+
+		const name = getItemSummary(movingItem).trim() || `${itemLabelPrefix} #${index + 1}`;
+		const primarySuffix = targetIndex === 0 ? " (Primary for ATS)" : "";
+		setLiveMessage(`Moved ${name} to position ${targetIndex + 1}${primarySuffix}.`);
+	};
+
+	const handleRemove = (id: string) => {
+		const index = items.findIndex((item) => item.id === id);
+		if (index === -1) return;
+		const target = items[index];
+		if (!target) return;
+
+		const snapshot = cloneItem ? cloneItem(target) : { ...target };
+		setRemovedEntry({ entry: snapshot, index });
+		onChange(items.filter((item) => item.id !== id));
+
+		const name = getItemSummary(target).trim() || `${itemLabelPrefix} #${index + 1}`;
+		setLiveMessage(`Removed ${name}. Use Undo to restore.`);
+	};
+
+	const handleUndo = () => {
+		if (!removedEntry) return;
+		const clampedIndex = Math.max(0, Math.min(removedEntry.index, items.length));
+		const next = [...items];
+		next.splice(clampedIndex, 0, removedEntry.entry);
+		const name =
+			getItemSummary(removedEntry.entry).trim() || `${itemLabelPrefix} #${clampedIndex + 1}`;
+		setRemovedEntry(null);
+		onChange(next);
+		setLiveMessage(`Restored ${name} to position ${clampedIndex + 1}.`);
+	};
+
+	const handleDismissUndo = () => {
+		setRemovedEntry(null);
+	};
+
+	return (
+		<Card
+			header={
+				<div className="flex items-center justify-between gap-2">
+					<div className="min-w-0">
+						<h2 className="text-sm font-semibold text-ink">{title}</h2>
+						<p className="text-xs text-ink-muted">{description}</p>
+					</div>
+					<Button
+						variant="secondary"
+						size="sm"
+						className="shrink-0"
+						leftIcon={<Plus className="h-3.5 w-3.5" />}
+						onClick={handleAdd}
+					>
+						{addLabel}
+					</Button>
+				</div>
+			}
+		>
+			<LiveStatus message={liveMessage} politeness="polite" />
+
+			{removedEntry ? (
+				<div
+					data-undo-banner={undoBannerKey}
+					className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border bg-subtle/60 px-3 py-2 text-xs text-ink-secondary"
+				>
+					<div className="flex min-w-0 items-center gap-2">
+						<Info className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+						<p className="min-w-0">{renderRemovedLabel(removedEntry.entry, removedEntry.index)}</p>
+					</div>
+					<div className="flex shrink-0 items-center gap-1">
+						<Button
+							variant="ghost"
+							size="sm"
+							className="text-brand hover:text-brand-hover"
+							onClick={handleUndo}
+						>
+							Undo
+						</Button>
+						<Button
+							variant="ghost"
+							size="sm"
+							aria-label="Dismiss"
+							title="Dismiss"
+							className="min-w-8 px-1.5 text-ink-muted hover:text-ink"
+							onClick={handleDismissUndo}
+						>
+							<X className="h-3.5 w-3.5" aria-hidden="true" />
+						</Button>
+					</div>
+				</div>
+			) : null}
+
+			{items.length === 0 ? (
+				<p className="text-xs text-ink-muted">{emptyMessage}</p>
+			) : (
+				<div className="space-y-4">
+					{items.map((item, idx) => {
+						const summary = getItemSummary(item);
+						return (
+							<fieldset
+								key={item.id}
+								className="m-0 min-w-0 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3"
+							>
+								<legend className="sr-only">
+									{itemLabelPrefix} #{idx + 1}
+								</legend>
+								<div className="space-y-3">
+									<div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+										<div className="flex min-w-0 flex-wrap items-center gap-2">
+											<span aria-hidden="true" className="text-xs font-semibold text-ink-secondary">
+												{itemLabelPrefix} #{idx + 1}
+											</span>
+											{idx === 0 ? <Badge variant="primary">Primary for ATS</Badge> : null}
+										</div>
+										<div className="flex shrink-0 items-center gap-1">
+											<Button
+												ref={(el) => {
+													const key = `${item.id}:up`;
+													if (el) {
+														moveButtonRefs.current.set(key, el);
+													} else {
+														moveButtonRefs.current.delete(key);
+													}
+												}}
+												variant="ghost"
+												size="sm"
+												disabled={idx === 0}
+												aria-label={getActionLabel("Move up", itemNoun, summary, idx)}
+												title="Move Up"
+												className="min-w-8 px-1.5"
+												onClick={() => handleMove(idx, "up")}
+											>
+												<ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+											</Button>
+											<Button
+												ref={(el) => {
+													const key = `${item.id}:down`;
+													if (el) {
+														moveButtonRefs.current.set(key, el);
+													} else {
+														moveButtonRefs.current.delete(key);
+													}
+												}}
+												variant="ghost"
+												size="sm"
+												disabled={idx === items.length - 1}
+												aria-label={getActionLabel("Move down", itemNoun, summary, idx)}
+												title="Move Down"
+												className="min-w-8 px-1.5"
+												onClick={() => handleMove(idx, "down")}
+											>
+												<ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+											</Button>
+											<Button
+												variant="ghost"
+												size="sm"
+												aria-label={getActionLabel("Remove", itemNoun, summary, idx)}
+												leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+												className="whitespace-nowrap"
+												onClick={() => handleRemove(item.id)}
+											>
+												Remove
+											</Button>
+										</div>
+									</div>
+									{renderFields({
+										item,
+										onUpdate: (patch) => handleUpdate(item.id, patch),
+										registerPrimaryInputRef: (el) => {
+											if (el) {
+												primaryInputRefs.current.set(item.id, el);
+											} else {
+												primaryInputRefs.current.delete(item.id);
+											}
+										},
+									})}
+								</div>
+							</fieldset>
+						);
+					})}
+				</div>
+			)}
+		</Card>
+	);
+}

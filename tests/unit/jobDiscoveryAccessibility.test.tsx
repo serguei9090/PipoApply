@@ -3158,6 +3158,333 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		expect(document.getElementById(describedBy)).toBeNull();
 	});
 
+	it("shows a persistent Undo toast when removing a watchlist company, restores exact entry at original index without duplicates, preserves concurrent config edits, and clears stale banner when no other edits remain", async () => {
+		const initialConfig = AggregatorConfigSchema.parse({
+			enabledPublicSources: ["remotive", "arbeitnow"],
+			autoRefreshEnabled: true,
+			watchlist: [
+				{
+					id: "greenhouse:stripe:1",
+					platform: "greenhouse",
+					slug: "stripe",
+					label: "Stripe",
+					enabled: true,
+				},
+				{
+					id: "ashby:linear:2",
+					platform: "ashby",
+					slug: "linear",
+					label: "Linear",
+					enabled: true,
+				},
+				{
+					id: "lever:vercel:3",
+					platform: "lever",
+					slug: "vercel",
+					label: "Vercel",
+					enabled: true,
+				},
+			],
+		});
+		await localStore.setAggregatorConfig(initialConfig);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [makeJob({ jobKey: "j-wl-1", title: "Frontend Engineer", company: "Stripe" })],
+				lastFullRefreshAt: new Date().toISOString(),
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		// Open Sources panel
+		const sourcesToggle = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.includes("Sources (3 watchlist)"),
+		);
+		expect(sourcesToggle).toBeDefined();
+		await act(async () => {
+			sourcesToggle?.click();
+		});
+		await flushMicrotasks();
+
+		// Remove Linear via ChipRemoveButton
+		const removeLinearBtn = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Remove Linear"]',
+		);
+		expect(removeLinearBtn).not.toBeNull();
+		await act(async () => {
+			removeLinearBtn?.click();
+		});
+		await flushMicrotasks();
+
+		// Chip removed, persistent Undo toast and stale-source banner appear
+		expect(container.querySelector('button[aria-label="Remove Linear"]')).toBeNull();
+		expect(container.textContent).toContain('Removed "Linear" from watchlist.');
+		expect(container.textContent).toContain(
+			"Sources changed. Refresh jobs to update your feed (free boards use a 6-hour cache).",
+		);
+
+		// Concurrent config edit (toggle Auto-refresh) before clicking Undo
+		const autoRefreshSwitch = Array.from(
+			container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+		).find((btn) => btn.closest("label, div")?.textContent?.includes("Auto-refresh every 12h"));
+		expect(autoRefreshSwitch).toBeDefined();
+		await act(async () => {
+			autoRefreshSwitch?.click();
+		});
+		await flushMicrotasks();
+
+		// Click Undo on toast
+		const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.trim() === "Undo",
+		);
+		expect(undoBtn).toBeDefined();
+		await act(async () => {
+			undoBtn?.click();
+		});
+		await flushMicrotasks();
+
+		// Exact item restored at index 1 without duplicates, concurrent autoRefreshEnabled preserved, stale banner cleared
+		const restoredConfig = await localStore.getAggregatorConfig();
+		expect(restoredConfig.autoRefreshEnabled).toBe(false);
+		expect(restoredConfig.watchlist.map((w) => `${w.platform}:${w.slug}:${w.label}`)).toEqual([
+			"greenhouse:stripe:Stripe",
+			"ashby:linear:Linear",
+			"lever:vercel:Vercel",
+		]);
+		expect(container.querySelector('button[aria-label="Remove Linear"]')).not.toBeNull();
+		expect(container.textContent).not.toContain('Removed "Linear" from watchlist.');
+		expect(container.textContent).not.toContain("Sources changed.");
+	});
+
+	it("shows stale-source banner on public board toggles and watchlist edits without auto-fetching, keeps it visible when Sources is collapsed, clears on Refresh Jobs, and retains it when Undo leaves other source edits", async () => {
+		const initialConfig = AggregatorConfigSchema.parse({
+			enabledPublicSources: ["remotive", "arbeitnow"],
+			watchlist: [
+				{
+					id: "greenhouse:stripe:1",
+					platform: "greenhouse",
+					slug: "stripe",
+					label: "Stripe",
+					enabled: true,
+				},
+			],
+		});
+		await localStore.setAggregatorConfig(initialConfig);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [makeJob({ jobKey: "j-stale-1", title: "UI Engineer", company: "Stripe" })],
+				lastFullRefreshAt: new Date().toISOString(),
+			}),
+		);
+
+		const sentMessages: unknown[] = [];
+		const originalChrome = (globalThis as Record<string, unknown>).chrome;
+		(globalThis as Record<string, unknown>).chrome = {
+			runtime: {
+				sendMessage: async (msg: unknown) => {
+					sentMessages.push(msg);
+					return {
+						ok: true,
+						jobCount: 1,
+						fetchedSources: 1,
+						skippedSources: 0,
+						errors: [],
+					};
+				},
+			},
+		};
+
+		try {
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<JobDiscoveryView />);
+			});
+			await flushMicrotasks();
+
+			expect(container.textContent).not.toContain("Sources changed.");
+
+			// Expand Sources panel
+			const sourcesToggle = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((b) => b.textContent?.includes("Sources (1 watchlist)"));
+			await act(async () => {
+				sourcesToggle?.click();
+			});
+			await flushMicrotasks();
+
+			// Toggle "The Muse" public board -> banner appears, no automatic network call
+			const theMuseChip = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+			).find((b) => b.textContent?.trim() === "The Muse");
+			expect(theMuseChip).toBeDefined();
+			await act(async () => {
+				theMuseChip?.click();
+			});
+			await flushMicrotasks();
+
+			expect(sentMessages).toEqual([]);
+			const findBanner = () =>
+				Array.from(container.querySelectorAll<HTMLElement>('[role="status"]')).find((el) =>
+					el.textContent?.includes("Sources changed."),
+				);
+			expect(findBanner()).toBeDefined();
+			expect(findBanner()?.textContent).toContain("6-hour cache");
+
+			// Collapse Sources panel -> stale-source banner must remain visible
+			const hideSourcesBtn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((b) => b.textContent?.trim() === "Hide Sources");
+			expect(hideSourcesBtn).toBeDefined();
+			await act(async () => {
+				hideSourcesBtn?.click();
+			});
+			await flushMicrotasks();
+
+			const collapsedBanner = findBanner();
+			expect(collapsedBanner).toBeDefined();
+
+			// Click Refresh Jobs inside the banner -> calls handleRefresh(false) and hides banner
+			const bannerRefreshBtn = Array.from(
+				collapsedBanner?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Refresh Jobs");
+			expect(bannerRefreshBtn).toBeDefined();
+			await act(async () => {
+				bannerRefreshBtn?.click();
+			});
+			await flushMicrotasks();
+
+			expect(sentMessages).toEqual([{ type: "AGGREGATOR_REFRESH", force: false }]);
+			expect(findBanner()).toBeUndefined();
+
+			// Expand Sources again, add a watchlist company, then remove Stripe and click Undo:
+			// banner must stay visible because the added company edit still remains
+			const reopenSourcesBtn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((b) => b.textContent?.includes("Sources (1 watchlist)"));
+			await act(async () => {
+				reopenSourcesBtn?.click();
+			});
+			await flushMicrotasks();
+
+			const slugInput = container.querySelector<HTMLInputElement>(
+				'input[placeholder="e.g. stripe, linear"]',
+			);
+			const companyInput = container.querySelector<HTMLInputElement>(
+				'input[placeholder="e.g. Stripe"]',
+			);
+			expect(slugInput).not.toBeNull();
+			expect(companyInput).not.toBeNull();
+			await act(async () => {
+				setNativeInputValue(slugInput as HTMLInputElement, "figma");
+				setNativeInputValue(companyInput as HTMLInputElement, "Figma");
+			});
+			const addCompanyBtn = Array.from(
+				container.querySelectorAll<HTMLButtonElement>("button"),
+			).find((b) => b.textContent?.trim() === "Add Company");
+			await act(async () => {
+				addCompanyBtn?.click();
+			});
+			await flushMicrotasks();
+
+			expect(findBanner()).toBeDefined();
+			expect(sentMessages.length).toBe(1);
+
+			const removeStripeBtn = container.querySelector<HTMLButtonElement>(
+				'button[aria-label="Remove Stripe"]',
+			);
+			await act(async () => {
+				removeStripeBtn?.click();
+			});
+			await flushMicrotasks();
+
+			const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+				(b) => b.textContent?.trim() === "Undo",
+			);
+			await act(async () => {
+				undoBtn?.click();
+			});
+			await flushMicrotasks();
+
+			// Stripe restored, Figma still present -> banner remains visible
+			expect(container.querySelector('button[aria-label="Remove Stripe"]')).not.toBeNull();
+			expect(container.querySelector('button[aria-label="Remove Figma"]')).not.toBeNull();
+			expect(findBanner()).toBeDefined();
+		} finally {
+			(globalThis as Record<string, unknown>).chrome = originalChrome;
+		}
+	});
+
+	it("renders a removable Hide Applied pill and Clear All Filters footer whenever Hide Applied is active alone", async () => {
+		await localStore.setAggregatorConfig(
+			AggregatorConfigSchema.parse({
+				enabledPublicSources: ["remotive"],
+				watchlist: [],
+			}),
+		);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [makeJob({ jobKey: "j-hide-1", title: "Design Systems Engineer", company: "Acme" })],
+				lastFullRefreshAt: new Date().toISOString(),
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		const findHideAppliedSwitch = () =>
+			Array.from(container.querySelectorAll<HTMLButtonElement>('button[role="switch"]')).find(
+				(btn) => btn.closest("label, div")?.textContent?.includes("Hide Applied"),
+			);
+		const findClearAllBtn = () =>
+			Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+				(b) => b.textContent?.trim() === "Clear All Filters",
+			);
+		const findHideAppliedPillRemove = () =>
+			container.querySelector<HTMLButtonElement>('button[aria-label="Clear hide applied filter"]');
+
+		// Hide Applied defaults to true -> pill and Clear All Filters footer are visible
+		expect(findHideAppliedSwitch()?.getAttribute("aria-checked")).toBe("true");
+		expect(findHideAppliedPillRemove()).not.toBeNull();
+		expect(findClearAllBtn()).toBeDefined();
+
+		// Clicking the Hide Applied pill remove button turns Hide Applied off and hides footer
+		await act(async () => {
+			findHideAppliedPillRemove()?.click();
+		});
+		await flushMicrotasks();
+
+		expect(findHideAppliedSwitch()?.getAttribute("aria-checked")).toBe("false");
+		expect(findHideAppliedPillRemove()).toBeNull();
+		expect(findClearAllBtn()).toBeUndefined();
+
+		// Enabling only Hide Applied brings back the pill and Clear All Filters footer
+		await act(async () => {
+			findHideAppliedSwitch()?.click();
+		});
+		await flushMicrotasks();
+
+		expect(findHideAppliedSwitch()?.getAttribute("aria-checked")).toBe("true");
+		expect(findHideAppliedPillRemove()).not.toBeNull();
+		expect(findClearAllBtn()).toBeDefined();
+
+		// Clicking Clear All Filters resets hideApplied to false and hides the footer
+		await act(async () => {
+			findClearAllBtn()?.click();
+		});
+		await flushMicrotasks();
+
+		expect(findHideAppliedSwitch()?.getAttribute("aria-checked")).toBe("false");
+		expect(findHideAppliedPillRemove()).toBeNull();
+		expect(findClearAllBtn()).toBeUndefined();
+	});
+
 	it("keeps Delete saved search and Restore all dismissed ConfirmDialogs open with busy spinners, blocks dismissal while saving, shows inline errors on failure, and closes on retry success", async () => {
 		const initialConfig = AggregatorConfigSchema.parse({
 			...DEFAULT_AGGREGATOR_CONFIG,

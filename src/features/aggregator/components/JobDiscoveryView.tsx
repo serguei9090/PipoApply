@@ -226,6 +226,21 @@ function parseCsvTerms(raw: string): string[] {
 		.filter(Boolean);
 }
 
+function getSourcesSignature(cfg: AggregatorConfig): string {
+	const publicSources = [...cfg.enabledPublicSources].sort();
+	const watchlist = cfg.watchlist
+		.map((item) => ({
+			platform: item.platform,
+			slug: item.slug.toLowerCase(),
+			label: item.label,
+			enabled: item.enabled,
+		}))
+		.sort((a, b) =>
+			`${a.platform}:${a.slug}:${a.label}`.localeCompare(`${b.platform}:${b.slug}:${b.label}`),
+		);
+	return JSON.stringify({ publicSources, watchlist });
+}
+
 const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
 
 function isDesktopViewport(): boolean {
@@ -408,6 +423,7 @@ export function JobDiscoveryView({
 
 	// Watchlist form state
 	const [showSourcesPanel, setShowSourcesPanel] = useState(false);
+	const [sourcesDirty, setSourcesDirty] = useState(false);
 	const [paidApiReloadTrigger, setPaidApiReloadTrigger] = useState(0);
 	const [showResumeMenu, setShowResumeMenu] = useState(false);
 	const [newPlatform, setNewPlatform] = useState<WatchlistPlatform>("greenhouse");
@@ -460,6 +476,7 @@ export function JobDiscoveryView({
 	);
 	const configRef = useRef<AggregatorConfig>(config);
 	configRef.current = config;
+	const sourcesBaselineRef = useRef<string | null>(null);
 	const cacheRef = useRef<AggregatorCache>(cache);
 	cacheRef.current = cache;
 	const profileRef = useRef<CandidateProfile | null>(profile);
@@ -823,6 +840,14 @@ export function JobDiscoveryView({
 				onRemove: () => setRemoteOnly(false),
 			});
 		}
+		if (hideApplied) {
+			pills.push({
+				key: "live-hide-applied",
+				label: "Hide Applied",
+				removeLabel: "Clear hide applied filter",
+				onRemove: () => setHideApplied(false),
+			});
+		}
 		return pills;
 	}, [
 		searchText,
@@ -830,11 +855,13 @@ export function JobDiscoveryView({
 		sourceFilter,
 		minScore,
 		remoteOnly,
+		hideApplied,
 		setSearchText,
 		setCountryFilter,
 		setSourceFilter,
 		setMinScore,
 		setRemoteOnly,
+		setHideApplied,
 	]);
 
 	const hasActiveFilters = activeProfile !== null || liveFilterPills.length > 0;
@@ -1018,6 +1045,13 @@ export function JobDiscoveryView({
 						variant: "success",
 					});
 				}
+				if (res?.ok !== false) {
+					sourcesBaselineRef.current = null;
+					setSourcesDirty(false);
+				}
+			} else {
+				sourcesBaselineRef.current = null;
+				setSourcesDirty(false);
 			}
 		} catch (err) {
 			setToast({
@@ -1028,6 +1062,20 @@ export function JobDiscoveryView({
 			setRefreshing(false);
 		}
 	};
+
+	const updateSourcesDirty = useCallback(
+		(beforeConfig: AggregatorConfig, nextConfig: AggregatorConfig) => {
+			if (sourcesBaselineRef.current === null) {
+				sourcesBaselineRef.current = getSourcesSignature(beforeConfig);
+			}
+			const isDirty = getSourcesSignature(nextConfig) !== sourcesBaselineRef.current;
+			setSourcesDirty(isDirty);
+			if (!isDirty) {
+				sourcesBaselineRef.current = null;
+			}
+		},
+		[],
+	);
 
 	const handleAddWatchlist = async () => {
 		const slug = newSlug.trim();
@@ -1044,10 +1092,11 @@ export function JobDiscoveryView({
 			return;
 		}
 		setWatchlistSlugError("");
+		const latest = configRef.current;
 		const next: AggregatorConfig = {
-			...config,
+			...latest,
 			watchlist: [
-				...config.watchlist,
+				...latest.watchlist,
 				{
 					id: `${newPlatform}:${slug.toLowerCase()}:${Date.now()}`,
 					platform: newPlatform,
@@ -1058,6 +1107,7 @@ export function JobDiscoveryView({
 			],
 		};
 		await saveConfig(next);
+		updateSourcesDirty(latest, next);
 		setNewSlug("");
 		setNewCompanyLabel("");
 		setToast({
@@ -1067,18 +1117,68 @@ export function JobDiscoveryView({
 	};
 
 	const handleRemoveWatchlist = async (id: string) => {
-		await saveConfig({
-			...config,
-			watchlist: config.watchlist.filter((c) => c.id !== id),
+		const latest = configRef.current;
+		const removedIndex = latest.watchlist.findIndex((c) => c.id === id);
+		if (removedIndex < 0) return;
+		const removedItem = latest.watchlist[removedIndex];
+		if (!removedItem) return;
+
+		const next: AggregatorConfig = {
+			...latest,
+			watchlist: latest.watchlist.filter((c) => c.id !== id),
+		};
+		await saveConfig(next);
+		updateSourcesDirty(latest, next);
+
+		const displayName = removedItem.label || removedItem.slug;
+		setToast({
+			message: `Removed "${displayName}" from watchlist.`,
+			variant: "info",
+			action: {
+				label: "Undo",
+				onClick: () => {
+					void (async () => {
+						const currentConfig = configRef.current;
+						const alreadyExists = currentConfig.watchlist.some(
+							(c) =>
+								c.id === removedItem.id ||
+								(c.platform === removedItem.platform &&
+									c.slug.toLowerCase() === removedItem.slug.toLowerCase()),
+						);
+						let nextConfig = currentConfig;
+						if (!alreadyExists) {
+							const restoredWatchlist = [...currentConfig.watchlist];
+							const insertAt = Math.min(removedIndex, restoredWatchlist.length);
+							restoredWatchlist.splice(insertAt, 0, removedItem);
+							nextConfig = {
+								...currentConfig,
+								watchlist: restoredWatchlist,
+							};
+							await saveConfig(nextConfig);
+						}
+						if (sourcesBaselineRef.current !== null) {
+							const stillDirty = getSourcesSignature(nextConfig) !== sourcesBaselineRef.current;
+							setSourcesDirty(stillDirty);
+							if (!stillDirty) {
+								sourcesBaselineRef.current = null;
+							}
+						}
+						setToast(null);
+					})();
+				},
+			},
 		});
 	};
 
 	const handleTogglePublicSource = async (source: PublicJobSourceId) => {
-		const exists = config.enabledPublicSources.includes(source);
+		const latest = configRef.current;
+		const exists = latest.enabledPublicSources.includes(source);
 		const nextSources = exists
-			? config.enabledPublicSources.filter((s) => s !== source)
-			: [...config.enabledPublicSources, source];
-		await saveConfig({ ...config, enabledPublicSources: nextSources });
+			? latest.enabledPublicSources.filter((s) => s !== source)
+			: [...latest.enabledPublicSources, source];
+		const next: AggregatorConfig = { ...latest, enabledPublicSources: nextSources };
+		await saveConfig(next);
+		updateSourcesDirty(latest, next);
 	};
 
 	const resetSearchForm = () => {
@@ -1500,6 +1600,31 @@ export function JobDiscoveryView({
 			}
 		: null;
 
+	const staleSourcesBanner = sourcesDirty ? (
+		// biome-ignore lint/a11y/useSemanticElements: explicit role="status" live region for stale source notification
+		<div
+			role="status"
+			aria-live="polite"
+			className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3.5 py-2.5 text-xs text-[var(--color-warning)] sm:flex-row sm:items-center sm:justify-between"
+		>
+			<div className="flex items-start gap-2.5 sm:items-center">
+				<Info className="mt-0.5 h-4 w-4 shrink-0 sm:mt-0" aria-hidden="true" />
+				<p className="font-medium leading-relaxed">
+					Sources changed. Refresh jobs to update your feed (free boards use a 6-hour cache).
+				</p>
+			</div>
+			<Button
+				variant="primary"
+				size="sm"
+				disabled={refreshing}
+				className="shrink-0"
+				onClick={() => void handleRefresh(false)}
+			>
+				{refreshing ? "Refreshing..." : "Refresh Jobs"}
+			</Button>
+		</div>
+	) : null;
+
 	return (
 		<div className="space-y-4">
 			<PageHeader
@@ -1700,10 +1825,14 @@ export function JobDiscoveryView({
 								reloadTrigger={paidApiReloadTrigger}
 								onConfigSaved={handlePaidApiConfigSaved}
 							/>
+
+							{staleSourcesBanner}
 						</div>
 					</Card>
 				</div>
-			) : null}
+			) : (
+				staleSourcesBanner
+			)}
 
 			<Card
 				padding="sm"
