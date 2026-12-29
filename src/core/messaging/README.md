@@ -20,7 +20,8 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes gate flags (`hasCaptcha`, `hasLoginWall`, `blockedByGate`, defaulting to `false`) and optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
   - `protocol.ts:CancelFillMessageSchema` / `CancelFillMessage` (`CANCEL_FILL`)
   - `protocol.ts:UndoLastFillMessageSchema` / `UndoLastFillMessage` (`UNDO_LAST_FILL`)
-  - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`)
+  - `protocol.ts:ProfileStrengthSectionIdSchema` — Enum schema for `ProfileStrengthSectionId` (`"contact" | "resume" | "workAuthorization" | "experienceEducation" | "linksDefaults"`)
+  - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`) — accepts optional `section` and optional `sectionId` (`ProfileStrengthSectionIdSchema`) for Dashboard tab reuse and `#profile?focus=<sectionId>` deep-linking
   - `protocol.ts:FocusFieldMessageSchema` / `FocusFieldMessage` (`FOCUS_FIELD`)
   - `protocol.ts:FillSingleFieldMessageSchema` / `FillSingleFieldMessage` (`FILL_SINGLE_FIELD`) — includes optional `truncated` and `attentionReason` metadata for single-field truncation propagation
   - `protocol.ts:ReadFieldValueMessageSchema` / `ReadFieldValueMessage` (`READ_FIELD_VALUE`)

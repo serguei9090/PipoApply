@@ -11,6 +11,7 @@ import { Checkbox } from "../../src/components/ui/Checkbox";
 import { Input } from "../../src/components/ui/Input";
 import { LiveStatus } from "../../src/components/ui/LiveStatus";
 import { Modal, getFocusableElements, trapFocusOnTab } from "../../src/components/ui/Modal";
+import { NullableBooleanField } from "../../src/components/ui/NullableBooleanField";
 import { Popover } from "../../src/components/ui/Popover";
 import { ProgressBar } from "../../src/components/ui/ProgressBar";
 import { Select } from "../../src/components/ui/Select";
@@ -40,8 +41,11 @@ import { OnboardingWizard } from "../../src/features/onboarding/components/Onboa
 import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
 import { AllowedSitesView } from "../../src/features/permissions/components/AllowedSitesView";
 import { EducationList } from "../../src/features/profile/components/EducationList";
+import { ExperienceList } from "../../src/features/profile/components/ExperienceList";
 import { ProfileForm } from "../../src/features/profile/components/ProfileForm";
+import { TabQueueView } from "../../src/features/queue/components/TabQueueView";
 import { ProfileDiffView } from "../../src/features/vault/components/ProfileDiffModal";
+import { ResumeUploadDropzone } from "../../src/features/vault/components/ResumeUploadDropzone";
 
 async function flushMicrotasks() {
 	await act(async () => {
@@ -60,6 +64,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		window: globalThis.window,
 		document: globalThis.document,
 		navigator: globalThis.navigator,
+		Element: globalThis.Element,
 		HTMLElement: globalThis.HTMLElement,
 		HTMLInputElement: globalThis.HTMLInputElement,
 		HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
@@ -84,6 +89,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			window: happyWindow,
 			document: happyWindow.document,
 			navigator: happyWindow.navigator,
+			Element: happyWindow.Element,
 			HTMLElement: happyWindow.HTMLElement,
 			HTMLInputElement: happyWindow.HTMLInputElement,
 			HTMLTextAreaElement: happyWindow.HTMLTextAreaElement,
@@ -1444,7 +1450,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			return id ? container.querySelector<HTMLInputElement>(`#${id}`) : null;
 		};
 
-		const requiredLabels = ["First Name *", "Last Name *", "Email *", "Country *"];
+		const requiredLabels = ["First Name", "Last Name", "Email", "Country"];
 		for (const labelText of requiredLabels) {
 			const input = getInputByLabel(labelText);
 			expect(input).not.toBeNull();
@@ -3211,5 +3217,290 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			expect(btn.className).toContain("py-1");
 		}
 		expect(sortButtons[1]?.querySelector(".sr-only")?.textContent).toBe("Rank");
+	});
+
+	it("OnboardingWizard and ProfileForm expose WCAG 1.3.5 autoComplete tokens and omit unexplained asterisks", async () => {
+		const emptyProfile = CandidateProfileSchema.parse({});
+		const getInputByLabel = (labelText: string) => {
+			const label = Array.from(container.querySelectorAll("label")).find(
+				(l) => l.textContent?.trim() === labelText,
+			);
+			const id = label?.getAttribute("for");
+			return id ? container.querySelector<HTMLInputElement>(`#${CSS.escape(id)}`) : null;
+		};
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<OnboardingWizard
+					profile={emptyProfile}
+					onProfileChange={() => {}}
+					onComplete={() => {}}
+				/>,
+			);
+		});
+
+		const step2Button = container.querySelectorAll<HTMLButtonElement>(
+			'nav[aria-label="Onboarding steps"] button',
+		)[1];
+		await act(async () => {
+			step2Button?.click();
+		});
+
+		const wizardExpectedTokens: Record<string, string> = {
+			"First Name": "given-name",
+			"Last Name": "family-name",
+			Email: "email",
+			Phone: "tel",
+			City: "address-level2",
+			"State / Region": "address-level1",
+			Country: "country-name",
+			"LinkedIn URL (optional)": "url",
+		};
+		for (const [labelText, token] of Object.entries(wizardExpectedTokens)) {
+			const input = getInputByLabel(labelText);
+			expect(input).not.toBeNull();
+			expect(input?.getAttribute("autocomplete")).toBe(token);
+		}
+		for (const label of Array.from(container.querySelectorAll("label"))) {
+			expect(label.textContent?.trim().endsWith("*")).toBe(false);
+		}
+		const requiredBadges = Array.from(container.querySelectorAll("span")).filter(
+			(s) => s.textContent?.trim() === "Required",
+		);
+		expect(requiredBadges.length).toBeGreaterThanOrEqual(4);
+
+		await act(async () => {
+			root?.render(<ProfileForm profile={emptyProfile} onSaved={() => {}} />);
+		});
+
+		const profileExpectedTokens: Record<string, string> = {
+			"First Name": "given-name",
+			"Last Name": "family-name",
+			"Preferred Name": "nickname",
+			Email: "email",
+			"Phone Country Code": "tel-country-code",
+			Phone: "tel-national",
+			"Street Address": "street-address",
+			City: "address-level2",
+			"State / Region": "address-level1",
+			Country: "country-name",
+			"Postal Code": "postal-code",
+			"LinkedIn URL": "url",
+			"GitHub URL": "url",
+			"Portfolio URL": "url",
+			"Website URL": "url",
+		};
+		for (const [labelText, token] of Object.entries(profileExpectedTokens)) {
+			const input = getInputByLabel(labelText);
+			expect(input).not.toBeNull();
+			expect(input?.getAttribute("autocomplete")).toBe(token);
+		}
+		expect(getInputByLabel("Pronouns")?.getAttribute("autocomplete")).toBeNull();
+		expect(getInputByLabel("Referral Source")?.getAttribute("autocomplete")).toBeNull();
+	});
+
+	it("ExperienceList, EducationList, ProfileDiffView, NullableBooleanField, ResumeUploadDropzone, and TabQueueView expose semantic fieldsets, legends, and linked instructions", async () => {
+		root = createRootFn(container);
+
+		// 1. ExperienceList & EducationList fieldsets with first-child legends
+		await act(async () => {
+			root?.render(
+				<div>
+					<ExperienceList
+						items={[
+							{
+								id: "exp-1",
+								title: "Engineer",
+								company: "Acme",
+								location: "Remote",
+								startDate: "2022",
+								endDate: "Present",
+								current: true,
+								summary: "",
+								bullets: [],
+							},
+							{
+								id: "exp-2",
+								title: "Analyst",
+								company: "Beta",
+								location: "NYC",
+								startDate: "2020",
+								endDate: "2022",
+								current: false,
+								summary: "",
+								bullets: [],
+							},
+						]}
+						onChange={() => {}}
+					/>
+					<EducationList
+						items={[
+							{
+								id: "edu-1",
+								school: "MIT",
+								degree: "BS",
+								fieldOfStudy: "CS",
+								startDate: "2016",
+								endDate: "2020",
+								gpa: "3.9",
+							},
+							{
+								id: "edu-2",
+								school: "Stanford",
+								degree: "MS",
+								fieldOfStudy: "AI",
+								startDate: "2020",
+								endDate: "2022",
+								gpa: "4.0",
+							},
+						]}
+						onChange={() => {}}
+					/>
+				</div>,
+			);
+		});
+
+		const listFieldsets = Array.from(container.querySelectorAll("fieldset"));
+		expect(listFieldsets).toHaveLength(4);
+		expect(listFieldsets.map((fs) => fs.firstElementChild?.tagName)).toEqual([
+			"LEGEND",
+			"LEGEND",
+			"LEGEND",
+			"LEGEND",
+		]);
+		expect(listFieldsets.map((fs) => fs.firstElementChild?.textContent?.trim())).toEqual([
+			"Role #1",
+			"Role #2",
+			"Education #1",
+			"Education #2",
+		]);
+
+		// 2. ProfileDiffView personal diff checkboxes fieldset + legend
+		await act(async () => {
+			root?.render(
+				<ProfileDiffView
+					variantName="Resume.pdf"
+					diff={{
+						isPopulatedProfile: true,
+						hasChanges: true,
+						personalDiffs: [
+							{
+								key: "email",
+								label: "Email",
+								currentValue: "old@example.com",
+								incomingValue: "new@example.com",
+								kind: "changed",
+							},
+						],
+						experienceDiff: {
+							hasChanges: false,
+							currentCount: 0,
+							incomingCount: 0,
+							currentPreview: [],
+							incomingPreview: [],
+						},
+						educationDiff: {
+							hasChanges: false,
+							currentCount: 0,
+							incomingCount: 0,
+							currentPreview: [],
+							incomingPreview: [],
+						},
+					}}
+					onApply={() => {}}
+					onKeepCurrent={() => {}}
+				/>,
+			);
+		});
+
+		const diffFieldset = container.querySelector("fieldset");
+		expect(diffFieldset).not.toBeNull();
+		expect(diffFieldset?.firstElementChild?.tagName).toBe("LEGEND");
+		expect(diffFieldset?.firstElementChild?.textContent?.trim()).toBe(
+			"Personal Information differences",
+		);
+		expect(diffFieldset?.querySelectorAll('input[type="checkbox"]').length).toBe(1);
+
+		// 3. NullableBooleanField legend, no aria-invalid on fieldset, and description/error aria-describedby
+		await act(async () => {
+			root?.render(
+				<div>
+					<div id="desc-only">
+						<NullableBooleanField
+							id="nbf-desc"
+							label="Relocate"
+							description="Optional relocation preference."
+							value={null}
+							onChange={() => {}}
+						/>
+					</div>
+					<div id="desc-and-error">
+						<NullableBooleanField
+							id="nbf-both"
+							label="Authorized"
+							description="Legal work authorization."
+							error="Required selection."
+							value={null}
+							onChange={() => {}}
+						/>
+					</div>
+				</div>,
+			);
+		});
+
+		const descOnlyFs = container.querySelector("#desc-only fieldset");
+		expect(descOnlyFs?.firstElementChild?.tagName).toBe("LEGEND");
+		expect(descOnlyFs?.firstElementChild?.textContent?.trim()).toBe("Relocate");
+		expect(descOnlyFs?.getAttribute("aria-invalid")).toBeNull();
+		expect(descOnlyFs?.getAttribute("aria-describedby")).toBe("nbf-desc-description");
+		expect(container.querySelector("#nbf-desc-description")?.textContent).toBe(
+			"Optional relocation preference.",
+		);
+
+		const bothFs = container.querySelector("#desc-and-error fieldset");
+		expect(bothFs?.firstElementChild?.tagName).toBe("LEGEND");
+		expect(bothFs?.getAttribute("aria-invalid")).toBeNull();
+		expect(bothFs?.getAttribute("aria-describedby")).toBe("nbf-both-description nbf-both-error");
+
+		// 4. ResumeUploadDropzone linked format & 15 MB instructions + file input aria-label
+		await act(async () => {
+			root?.render(<ResumeUploadDropzone onFileSelected={() => {}} />);
+		});
+
+		const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+		const chooseFileBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.trim() === "Choose File",
+		);
+		expect(fileInput?.getAttribute("aria-label")).toBe("Upload resume file");
+		const inputDescribedBy = fileInput?.getAttribute("aria-describedby");
+		const buttonDescribedBy = chooseFileBtn?.getAttribute("aria-describedby");
+		expect(inputDescribedBy).toBeTruthy();
+		expect(buttonDescribedBy).toBe(inputDescribedBy);
+		const dropzoneIds = (inputDescribedBy ?? "").split(/\s+/).filter(Boolean);
+		expect(dropzoneIds).toHaveLength(2);
+		const dropzoneTexts = dropzoneIds.map(
+			(id) => container.querySelector(`#${CSS.escape(id)}`)?.textContent ?? "",
+		);
+		expect(dropzoneTexts[0]).toContain(".pdf, .docx, or .md");
+		expect(dropzoneTexts[1]).toContain("15");
+
+		// 5. TabQueueView Job links textarea linked to helper span
+		await act(async () => {
+			root?.render(<TabQueueView />);
+		});
+		await flushMicrotasks();
+
+		const queueTextarea = container.querySelector<HTMLTextAreaElement>("textarea");
+		expect(queueTextarea).not.toBeNull();
+		const queueDescribedBy = queueTextarea?.getAttribute("aria-describedby");
+		expect(queueDescribedBy).toBeTruthy();
+		const queueHelper = queueDescribedBy
+			? container.querySelector(`#${CSS.escape(queueDescribedBy)}`)
+			: null;
+		expect(queueHelper?.tagName).toBe("SPAN");
+		expect(queueHelper?.textContent?.trim()).toBe(
+			"Invalid lines and duplicate links are skipped automatically.",
+		);
 	});
 });

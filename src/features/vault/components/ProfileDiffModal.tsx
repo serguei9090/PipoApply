@@ -232,54 +232,57 @@ export function ProfileDiffView({
 						</div>
 					}
 				>
-					<div className="space-y-3">
-						{diff.personalDiffs.map((item) => {
-							const checked = selectedPersonal.has(item.key);
-							return (
-								<Checkbox
-									key={item.key}
-									checked={checked}
-									disabled={saving}
-									onChange={() => togglePersonalKey(item.key)}
-									align="start"
-									accent="brand"
-									fullWidth
-									className={`gap-3 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 ${
-										saving ? "" : "hover:bg-subtle/60"
-									}`}
-									inputClassName="mt-1"
-									label={
-										<div className="min-w-0 flex-1 space-y-2">
-											<div className="flex items-center justify-between gap-2">
-												<span className="text-sm font-semibold text-ink">{item.label}</span>
-												<Badge variant={item.kind === "added" ? "success" : "warning"}>
-													{item.kind === "added" ? "New" : "Changed"}
-												</Badge>
-											</div>
-											<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-												<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
-													<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-														Current Profile
-													</span>
-													<p className="mt-1 break-words text-sm text-ink-secondary">
-														{item.currentValue || "—"}
-													</p>
+					<fieldset className="m-0 min-w-0 border-0 p-0">
+						<legend className="sr-only">Personal Information differences</legend>
+						<div className="space-y-3">
+							{diff.personalDiffs.map((item) => {
+								const checked = selectedPersonal.has(item.key);
+								return (
+									<Checkbox
+										key={item.key}
+										checked={checked}
+										disabled={saving}
+										onChange={() => togglePersonalKey(item.key)}
+										align="start"
+										accent="brand"
+										fullWidth
+										className={`gap-3 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 ${
+											saving ? "" : "hover:bg-subtle/60"
+										}`}
+										inputClassName="mt-1"
+										label={
+											<div className="min-w-0 flex-1 space-y-2">
+												<div className="flex items-center justify-between gap-2">
+													<span className="text-sm font-semibold text-ink">{item.label}</span>
+													<Badge variant={item.kind === "added" ? "success" : "warning"}>
+														{item.kind === "added" ? "New" : "Changed"}
+													</Badge>
 												</div>
-												<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
-													<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-														{incomingLabel}
-													</span>
-													<p className="mt-1 break-words text-sm font-medium text-ink">
-														{item.incomingValue}
-													</p>
+												<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+													<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
+														<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+															Current Profile
+														</span>
+														<p className="mt-1 break-words text-sm text-ink-secondary">
+															{item.currentValue || "—"}
+														</p>
+													</div>
+													<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
+														<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+															{incomingLabel}
+														</span>
+														<p className="mt-1 break-words text-sm font-medium text-ink">
+															{item.incomingValue}
+														</p>
+													</div>
 												</div>
 											</div>
-										</div>
-									}
-								/>
-							);
-						})}
-					</div>
+										}
+									/>
+								);
+							})}
+						</div>
+					</fieldset>
 				</Card>
 			) : null}
 

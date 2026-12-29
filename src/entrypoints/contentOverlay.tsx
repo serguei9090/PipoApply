@@ -1284,7 +1284,7 @@ export class ContentOverlayController {
 		if (filling && this.state.totalCount > 0) {
 			this.dismissed = false;
 			if (this.enabled) {
-				this.state = { ...this.state, visible: true };
+				this.state = { ...this.state, visible: true, collapsed: false };
 				this.mount();
 			}
 		}
@@ -1331,6 +1331,7 @@ export class ContentOverlayController {
 			...this.state,
 			statusNotice: message,
 			visible: shouldShowForNotice || shouldStayVisible,
+			collapsed: shouldShowForNotice ? false : this.state.collapsed,
 		};
 		if (shouldShowForNotice) {
 			this.mount();
