@@ -419,12 +419,12 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		expect(container.textContent).toContain("Set up autofill in one step");
 		expect(
 			Array.from(container.querySelectorAll("button")).find(
-				(b) => b.textContent?.trim() === "Upload Resume",
+				(b) => b.textContent?.trim() === "Start Guided Setup",
 			),
 		).toBeDefined();
 		expect(
 			Array.from(container.querySelectorAll("button")).find(
-				(b) => b.textContent?.trim() === "Enter profile manually",
+				(b) => b.textContent?.trim() === "Open Profile",
 			),
 		).toBeDefined();
 
