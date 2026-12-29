@@ -262,116 +262,119 @@ export function EducationList({ items, onChange, resetUndoToken }: EducationList
 			) : (
 				<div className="space-y-4">
 					{items.map((item, idx) => (
-						<div
+						<fieldset
 							key={item.id}
-							className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 space-y-3"
+							className="m-0 min-w-0 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3"
 						>
-							<div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
-								<div className="flex min-w-0 flex-wrap items-center gap-2">
-									<span className="text-xs font-semibold text-ink-secondary">
-										Education #{idx + 1}
-									</span>
-									{idx === 0 ? <Badge variant="primary">Primary for ATS</Badge> : null}
+							<legend className="sr-only">Education #{idx + 1}</legend>
+							<div className="space-y-3">
+								<div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+									<div className="flex min-w-0 flex-wrap items-center gap-2">
+										<span aria-hidden="true" className="text-xs font-semibold text-ink-secondary">
+											Education #{idx + 1}
+										</span>
+										{idx === 0 ? <Badge variant="primary">Primary for ATS</Badge> : null}
+									</div>
+									<div className="flex shrink-0 items-center gap-1">
+										<Button
+											ref={(el) => {
+												const key = `${item.id}:up`;
+												if (el) {
+													moveButtonRefs.current.set(key, el);
+												} else {
+													moveButtonRefs.current.delete(key);
+												}
+											}}
+											variant="ghost"
+											size="sm"
+											disabled={idx === 0}
+											aria-label={getEducationActionLabel("Move up", item, idx)}
+											title="Move Up"
+											className="min-w-8 px-1.5"
+											onClick={() => handleMove(idx, "up")}
+										>
+											<ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+										</Button>
+										<Button
+											ref={(el) => {
+												const key = `${item.id}:down`;
+												if (el) {
+													moveButtonRefs.current.set(key, el);
+												} else {
+													moveButtonRefs.current.delete(key);
+												}
+											}}
+											variant="ghost"
+											size="sm"
+											disabled={idx === items.length - 1}
+											aria-label={getEducationActionLabel("Move down", item, idx)}
+											title="Move Down"
+											className="min-w-8 px-1.5"
+											onClick={() => handleMove(idx, "down")}
+										>
+											<ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+										</Button>
+										<Button
+											variant="ghost"
+											size="sm"
+											aria-label={getEducationActionLabel("Remove", item, idx)}
+											leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+											className="whitespace-nowrap"
+											onClick={() => handleRemove(item.id)}
+										>
+											Remove
+										</Button>
+									</div>
 								</div>
-								<div className="flex shrink-0 items-center gap-1">
-									<Button
+								<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+									<Input
 										ref={(el) => {
-											const key = `${item.id}:up`;
 											if (el) {
-												moveButtonRefs.current.set(key, el);
+												schoolInputRefs.current.set(item.id, el);
 											} else {
-												moveButtonRefs.current.delete(key);
+												schoolInputRefs.current.delete(item.id);
 											}
 										}}
-										variant="ghost"
-										size="sm"
-										disabled={idx === 0}
-										aria-label={getEducationActionLabel("Move up", item, idx)}
-										title="Move Up"
-										className="min-w-8 px-1.5"
-										onClick={() => handleMove(idx, "up")}
-									>
-										<ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-									</Button>
-									<Button
-										ref={(el) => {
-											const key = `${item.id}:down`;
-											if (el) {
-												moveButtonRefs.current.set(key, el);
-											} else {
-												moveButtonRefs.current.delete(key);
-											}
-										}}
-										variant="ghost"
-										size="sm"
-										disabled={idx === items.length - 1}
-										aria-label={getEducationActionLabel("Move down", item, idx)}
-										title="Move Down"
-										className="min-w-8 px-1.5"
-										onClick={() => handleMove(idx, "down")}
-									>
-										<ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-									</Button>
-									<Button
-										variant="ghost"
-										size="sm"
-										aria-label={getEducationActionLabel("Remove", item, idx)}
-										leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-										className="whitespace-nowrap"
-										onClick={() => handleRemove(item.id)}
-									>
-										Remove
-									</Button>
+										label="School / University"
+										value={item.school}
+										onChange={(e) => handleUpdate(item.id, { school: e.target.value })}
+										placeholder="State University"
+									/>
+									<Input
+										label="Degree"
+										value={item.degree}
+										onChange={(e) => handleUpdate(item.id, { degree: e.target.value })}
+										placeholder="PhD / MS / BS"
+									/>
+									<Input
+										label="Field of Study"
+										value={item.fieldOfStudy}
+										onChange={(e) => handleUpdate(item.id, { fieldOfStudy: e.target.value })}
+										placeholder="Data Science"
+									/>
+									<div className="grid grid-cols-3 gap-2">
+										<Input
+											label="Start"
+											value={item.startDate}
+											onChange={(e) => handleUpdate(item.id, { startDate: e.target.value })}
+											placeholder="2018"
+										/>
+										<Input
+											label="End"
+											value={item.endDate}
+											onChange={(e) => handleUpdate(item.id, { endDate: e.target.value })}
+											placeholder="2022"
+										/>
+										<Input
+											label="GPA"
+											value={item.gpa}
+											onChange={(e) => handleUpdate(item.id, { gpa: e.target.value })}
+											placeholder="3.9"
+										/>
+									</div>
 								</div>
 							</div>
-							<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-								<Input
-									ref={(el) => {
-										if (el) {
-											schoolInputRefs.current.set(item.id, el);
-										} else {
-											schoolInputRefs.current.delete(item.id);
-										}
-									}}
-									label="School / University"
-									value={item.school}
-									onChange={(e) => handleUpdate(item.id, { school: e.target.value })}
-									placeholder="State University"
-								/>
-								<Input
-									label="Degree"
-									value={item.degree}
-									onChange={(e) => handleUpdate(item.id, { degree: e.target.value })}
-									placeholder="PhD / MS / BS"
-								/>
-								<Input
-									label="Field of Study"
-									value={item.fieldOfStudy}
-									onChange={(e) => handleUpdate(item.id, { fieldOfStudy: e.target.value })}
-									placeholder="Data Science"
-								/>
-								<div className="grid grid-cols-3 gap-2">
-									<Input
-										label="Start"
-										value={item.startDate}
-										onChange={(e) => handleUpdate(item.id, { startDate: e.target.value })}
-										placeholder="2018"
-									/>
-									<Input
-										label="End"
-										value={item.endDate}
-										onChange={(e) => handleUpdate(item.id, { endDate: e.target.value })}
-										placeholder="2022"
-									/>
-									<Input
-										label="GPA"
-										value={item.gpa}
-										onChange={(e) => handleUpdate(item.id, { gpa: e.target.value })}
-										placeholder="3.9"
-									/>
-								</div>
-							</div>
-						</div>
+						</fieldset>
 					))}
 				</div>
 			)}

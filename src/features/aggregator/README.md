@@ -15,11 +15,11 @@ Local-first, zero-key job discovery feature (Phase 4) combining direct ATS compa
 ## Invariants
 
 - Job discovery is strictly read-only and never auto-submits applications.
-- Optional paid APIs (`adzuna`, `jsearch`) enforce a strict 12-hour cooldown and are disabled until the user supplies keys in Settings.
+- Optional paid APIs (`adzuna`, `jsearch`) enforce a strict 12-hour cooldown and are disabled until the user supplies keys in Settings or directly inside Job Discovery via the embedded `AggregatorKeysPanel`.
 
 ## Side Effects
 
-- Performs HTTPS GET requests to configured public job APIs and persists compact job caches and configuration to `localStore` (`aggregatorCache`, `localStore.setAggregatorConfig`).
+- Performs HTTPS GET requests to configured public job APIs and persists compact job caches, configuration, and active resume variant updates to `localStore` (`aggregatorCache`, `localStore.setAggregatorConfig`, `localStore.setProfile`).
 - Subscribes to `chrome.storage.onChanged` for live local storage updates and dispatches background runtime messages (`AGGREGATOR_REFRESH`, `AGGREGATOR_RESCORE`, `QUEUE_ADD_URLS`, `LOG_APPLICATION`).
 
 ## Verification

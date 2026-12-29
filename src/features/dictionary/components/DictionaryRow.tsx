@@ -298,7 +298,7 @@ export function DictionaryRow({
 					<p
 						ref={answerRef}
 						className={`text-xs text-ink-secondary ${
-							expanded ? "whitespace-pre-wrap break-words leading-relaxed" : "truncate"
+							expanded ? "whitespace-pre-wrap wrap-break-word leading-relaxed" : "truncate"
 						}`}
 					>
 						{entry.answerValue}

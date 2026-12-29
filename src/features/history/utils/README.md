@@ -10,6 +10,7 @@ Pure URL normalization, ATS job-key extraction, role fingerprinting, and 3-tier 
 - `historyDedup.ts:ExtractedJobIdentity` — return type `{ atsPlatform, jobKey }`.
 - `historyDedup.ts:buildRoleFingerprint` — normalizes `company` and `role` into `"<company>::<role>"`, or `""` if either is empty.
 - `historyDedup.ts:findDuplicateApplication` — checks `entries` in priority order: (1) exact `jobKey`, (2) exact `canonicalUrl`, (3) soft `roleFingerprint`.
+- `historyDedup.ts:mergeManualHistoryEntry` — merges a manual job submission into an existing `ApplicationHistoryEntry`, preserving `id`, `createdAt`, `jobDescription`, and `matchScore`, applying non-empty manual fields, appending distinct notes with a newline, and refreshing `updatedAt`.
 - `historyDedup.ts:DuplicateLookupCandidate` — input `{ url, company?, role? }`.
 - `historyDedup.ts:DuplicateLookupResult` — output `{ matchType: "exact" | "soft" | "none", matchedBy, matchedEntry }`.
 

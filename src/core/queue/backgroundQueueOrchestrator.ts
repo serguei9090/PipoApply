@@ -45,6 +45,12 @@ export interface HandleScanResultContext {
 	mergedGate?: GateState;
 }
 
+export interface HandleFillCompleteContext {
+	isElectedFrame?: boolean;
+	isTopFrameGateUpdate?: boolean;
+	mergedGate?: GateState;
+}
+
 export interface BackgroundQueueOrchestrator {
 	getState(): Promise<QueueState>;
 	addUrls(inputs: Array<string | QueueUrlInput>): Promise<QueueState>;
@@ -68,7 +74,11 @@ export interface BackgroundQueueOrchestrator {
 		senderTabId?: number,
 		context?: HandleScanResultContext,
 	): Promise<void>;
-	handleFillComplete(message: FillCompleteMessage, senderTabId?: number): Promise<void>;
+	handleFillComplete(
+		message: FillCompleteMessage,
+		senderTabId?: number,
+		context?: HandleFillCompleteContext,
+	): Promise<void>;
 	handleAlarm(alarmName: string): Promise<void>;
 }
 
@@ -562,29 +572,41 @@ export function createBackgroundQueueOrchestrator(
 			return;
 		}
 
-		if (hasBlockingGate && item.status === "filled") {
+		const isReconcilableNeedsCheck =
+			item.status === "needs_user_check" &&
+			(item.needsUserCheckKind === "attention" || item.needsUserCheckKind === "gate");
+		const canReconcileScanItem = item.status === "filled" || isReconcilableNeedsCheck;
+
+		const reconcileNeedsUserCheck = async (
+			nextReason: string,
+			nextKind: "attention" | "gate",
+		): Promise<void> => {
+			const trimmedReason = nextReason.trim();
+			if (
+				item.status === "needs_user_check" &&
+				item.needsUserCheckKind === nextKind &&
+				item.reason.trim() === trimmedReason
+			) {
+				return;
+			}
+			await engine.markTabNeedsUserCheck(tabId, trimmedReason, nextKind);
+		};
+
+		if (hasBlockingGate && canReconcileScanItem) {
 			const gateReason =
 				effectiveGate.hasLoginWall && !effectiveGate.hasCaptcha
 					? "Sign-in required"
 					: "CAPTCHA detected";
-			await engine.markTabNeedsUserCheck(tabId, gateReason, "gate");
+			await reconcileNeedsUserCheck(gateReason, "gate");
 			return;
 		}
 
-		if (hasAttentionIssues && item.status === "filled") {
-			await engine.markTabNeedsUserCheck(
-				tabId,
-				formatScanAttentionReason(attentionSummary),
-				"attention",
-			);
+		if (hasAttentionIssues && canReconcileScanItem) {
+			await reconcileNeedsUserCheck(formatScanAttentionReason(attentionSummary), "attention");
 			return;
 		}
 
-		if (
-			canResolveNeedsCheck &&
-			item.status === "needs_user_check" &&
-			(item.needsUserCheckKind === "attention" || item.needsUserCheckKind === "gate")
-		) {
+		if (canResolveNeedsCheck && isReconcilableNeedsCheck) {
 			await engine.markTabFilled(tabId);
 		}
 	}
@@ -592,6 +614,7 @@ export function createBackgroundQueueOrchestrator(
 	async function handleFillComplete(
 		message: FillCompleteMessage,
 		senderTabId?: number,
+		context?: HandleFillCompleteContext,
 	): Promise<void> {
 		const tabId =
 			typeof message.tabId === "number"
@@ -600,6 +623,24 @@ export function createBackgroundQueueOrchestrator(
 					? senderTabId
 					: null;
 		if (tabId === null) {
+			return;
+		}
+
+		const isElectedFrame = context?.isElectedFrame ?? true;
+		const isTopFrameGateUpdate = context?.isTopFrameGateUpdate ?? false;
+		const messageGate: GateState = {
+			hasCaptcha: Boolean(message.hasCaptcha),
+			hasLoginWall: Boolean(message.hasLoginWall),
+			gateSeverity:
+				message.blockedByGate || message.hasCaptcha || message.hasLoginWall ? "blocking" : "none",
+			gateReasons: [],
+		};
+		const effectiveGate = context?.mergedGate
+			? mergeGateStates(messageGate, context.mergedGate)
+			: messageGate;
+		const hasUnoverriddenBlockingGate = !message.gateOverridden && isBlockingGate(effectiveGate);
+
+		if (!isElectedFrame && (!isTopFrameGateUpdate || !hasUnoverriddenBlockingGate)) {
 			return;
 		}
 
@@ -632,15 +673,22 @@ export function createBackgroundQueueOrchestrator(
 		}
 
 		let nextState: QueueState;
-		if (message.error) {
-			nextState = await engine.markTabNeedsUserCheck(tabId, message.error, "other");
-		} else if (
-			!message.gateOverridden &&
-			(message.blockedByGate || message.hasCaptcha || message.hasLoginWall)
-		) {
+		if (!isElectedFrame) {
 			nextState = await engine.markTabNeedsUserCheck(
 				tabId,
-				message.hasLoginWall && !message.hasCaptcha ? "Sign-in required" : "CAPTCHA detected",
+				effectiveGate.hasLoginWall && !effectiveGate.hasCaptcha
+					? "Sign-in required"
+					: "CAPTCHA detected",
+				"gate",
+			);
+		} else if (message.error) {
+			nextState = await engine.markTabNeedsUserCheck(tabId, message.error, "other");
+		} else if (hasUnoverriddenBlockingGate) {
+			nextState = await engine.markTabNeedsUserCheck(
+				tabId,
+				effectiveGate.hasLoginWall && !effectiveGate.hasCaptcha
+					? "Sign-in required"
+					: "CAPTCHA detected",
 				"gate",
 			);
 		} else if (message.cancelled) {
@@ -802,7 +850,7 @@ export function createBackgroundQueueOrchestrator(
 				const response = await forwardFillFrame(fillMessage);
 				const parsedComplete = FillCompleteMessageSchema.safeParse(response);
 				if (parsedComplete.success) {
-					await handleFillComplete(parsedComplete.data, tabId);
+					await handleFillComplete(parsedComplete.data, tabId, { isElectedFrame: true });
 					return;
 				}
 				const responseError = extractResponseError(response);

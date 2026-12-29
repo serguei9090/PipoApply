@@ -9,7 +9,7 @@ export interface ToggleChipProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
 
 const VARIANT_CLASSES: Record<ToggleChipVariant, { pressed: string; unpressed: string }> = {
 	outline: {
-		pressed: "border border-brand bg-brand/10 text-brand",
+		pressed: "border border-brand bg-brand-soft text-brand",
 		unpressed: "border border-border-strong bg-subtle text-ink-muted hover:text-ink",
 	},
 	solid: {

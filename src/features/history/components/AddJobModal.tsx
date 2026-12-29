@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { TriangleAlert } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, Modal, Select, Textarea } from "../../../components/ui";
 import {
 	type ApplicationHistoryEntry,
@@ -10,6 +11,7 @@ import { getAtsPlatformLabel } from "../../../core/ui";
 import {
 	buildRoleFingerprint,
 	extractJobKey,
+	findDuplicateApplication,
 	isSafeHttpUrl,
 	normalizeCanonicalUrl,
 } from "../utils/historyDedup";
@@ -44,16 +46,22 @@ export interface AddJobModalProps {
 	open: boolean;
 	statusOptions: Array<{ value: ApplicationStatus; label: string }>;
 	resumeOptions: Array<{ value: string; label: string }>;
+	existingEntries?: ApplicationHistoryEntry[];
 	onClose: () => void;
 	onCreateJob: (entry: ApplicationHistoryEntry) => Promise<boolean>;
+	onOpenExisting?: (entryId: string) => void;
+	onMergeExisting?: (existingId: string, incoming: ApplicationHistoryEntry) => Promise<boolean>;
 }
 
 export function AddJobModal({
 	open,
 	statusOptions,
 	resumeOptions,
+	existingEntries = [],
 	onClose,
 	onCreateJob,
+	onOpenExisting,
+	onMergeExisting,
 }: AddJobModalProps) {
 	const companyInputRef = useRef<HTMLInputElement>(null);
 	const roleInputRef = useRef<HTMLInputElement>(null);
@@ -72,10 +80,32 @@ export function AddJobModal({
 		}
 	}, [open]);
 
-	const handleSubmit = async () => {
+	const duplicateMatch = useMemo(
+		() =>
+			findDuplicateApplication(
+				{
+					url: addForm.url.trim(),
+					company: addForm.company.trim(),
+					role: addForm.role.trim(),
+				},
+				existingEntries,
+			),
+		[addForm.company, addForm.role, addForm.url, existingEntries],
+	);
+
+	const matchedEntry = duplicateMatch.matchType !== "none" ? duplicateMatch.matchedEntry : null;
+	const isExactDuplicate = duplicateMatch.matchType === "exact" && matchedEntry !== null;
+	const isSoftDuplicate = duplicateMatch.matchType === "soft" && matchedEntry !== null;
+
+	const handleSubmit = async (mode: "default" | "merge" = "default") => {
 		if (submittingRef.current) return;
-		const company = addForm.company.trim();
-		const role = addForm.role.trim();
+		const shouldMerge =
+			matchedEntry !== null && (mode === "merge" || (mode === "default" && isExactDuplicate));
+
+		const company =
+			addForm.company.trim() || (shouldMerge && matchedEntry ? matchedEntry.company.trim() : "");
+		const role =
+			addForm.role.trim() || (shouldMerge && matchedEntry ? matchedEntry.role.trim() : "");
 		const rawUrl = addForm.url.trim();
 		const nextErrors: { company?: string; role?: string; url?: string } = {};
 		if (!company) {
@@ -128,8 +158,11 @@ export function AddJobModal({
 		submittingRef.current = true;
 		setSubmitting(true);
 		try {
-			const created = await onCreateJob(newEntry);
-			if (created) {
+			const saved =
+				shouldMerge && matchedEntry && onMergeExisting
+					? await onMergeExisting(matchedEntry.id, newEntry)
+					: await onCreateJob(newEntry);
+			if (saved) {
 				setAddForm(INITIAL_ADD_JOB_FORM);
 				setAddErrors({});
 				onClose();
@@ -141,6 +174,23 @@ export function AddJobModal({
 			setSubmitting(false);
 		}
 	};
+
+	const submitLabel = submitting
+		? "Saving..."
+		: isExactDuplicate
+			? "Merge & Update"
+			: isSoftDuplicate
+				? "Save as Separate Job"
+				: "Save Job";
+
+	const matchedDateLabel = matchedEntry ? matchedEntry.createdAt.slice(0, 10) : "";
+	const matchedStatusLabel = matchedEntry
+		? matchedEntry.status.charAt(0).toUpperCase() + matchedEntry.status.slice(1)
+		: "";
+	const matchReasonLabel =
+		duplicateMatch.matchedBy === "roleFingerprint"
+			? "Matched by company & role."
+			: "Matched by job URL.";
 
 	return (
 		<Modal
@@ -162,7 +212,7 @@ export function AddJobModal({
 						disabled={submitting}
 						aria-busy={submitting || undefined}
 					>
-						{submitting ? "Saving..." : "Save Job"}
+						{submitLabel}
 					</Button>
 				</>
 			}
@@ -173,7 +223,7 @@ export function AddJobModal({
 				className="space-y-3"
 				onSubmit={(e) => {
 					e.preventDefault();
-					void handleSubmit();
+					void handleSubmit("default");
 				}}
 			>
 				<Input
@@ -217,6 +267,51 @@ export function AddJobModal({
 						}
 					}}
 				/>
+				{matchedEntry ? (
+					<div
+						role="alert"
+						className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3 py-2.5 text-xs text-[var(--color-warning)]"
+					>
+						<TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+						<div className="min-w-0 flex-1 space-y-2">
+							<div>
+								<p className="font-semibold">
+									{isSoftDuplicate
+										? "Possible Duplicate Application"
+										: "Duplicate Application Detected"}
+								</p>
+								<p className="mt-0.5 opacity-90">
+									Already {matchedStatusLabel.toLowerCase()} on {matchedDateLabel}
+									{matchedEntry.company ? ` — ${matchedEntry.company}` : ""}
+									{matchedEntry.role ? ` (${matchedEntry.role})` : ""}. {matchReasonLabel}
+								</p>
+							</div>
+							<div className="flex flex-wrap items-center gap-2">
+								{onOpenExisting ? (
+									<Button
+										variant="secondary"
+										size="xs"
+										disabled={submitting}
+										onClick={() => onOpenExisting(matchedEntry.id)}
+									>
+										Open Existing
+									</Button>
+								) : null}
+								<Button
+									variant="secondary"
+									size="xs"
+									disabled={submitting}
+									className="!border-[var(--color-warning-border)] !bg-[var(--color-warning-border)]/45 !text-[var(--color-warning)] hover:!bg-[var(--color-warning-border)]/75"
+									onClick={() => {
+										void handleSubmit("merge");
+									}}
+								>
+									Merge &amp; Update
+								</Button>
+							</div>
+						</div>
+					</div>
+				) : null}
 				<div className="grid grid-cols-2 gap-3">
 					<Select
 						label="Platform"
