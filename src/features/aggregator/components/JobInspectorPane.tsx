@@ -260,7 +260,7 @@ export function JobInspectorPane({
 				<section aria-label="Job Description" className="space-y-2.5">
 					<h3 className="text-sm font-semibold text-ink">Job Description</h3>
 					{paragraphs.length > 0 ? (
-						<div className="space-y-3 text-xs leading-relaxed text-ink-secondary whitespace-pre-line break-words">
+						<div className="space-y-3 text-xs leading-relaxed text-ink-secondary whitespace-pre-line wrap-break-word">
 							{paragraphs.map((paragraph, index) => (
 								<p key={`${job.jobKey}-p-${index}`}>{paragraph}</p>
 							))}

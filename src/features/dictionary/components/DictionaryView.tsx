@@ -349,7 +349,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 						>
 							<div className="flex min-w-0 flex-1 items-start gap-2">
 								<TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-								<span className="min-w-0 break-words leading-relaxed">
+								<span className="min-w-0 wrap-break-word leading-relaxed">
 									An entry for &ldquo;{normalizedNewLabel}&rdquo; ({getFieldKindLabel(newType)})
 									already exists. Current answer:{" "}
 									<span className="font-medium">
