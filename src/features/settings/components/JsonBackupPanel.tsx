@@ -1,5 +1,5 @@
-import { Download, FileText, LoaderCircle, Upload } from "lucide-react";
-import { useRef, useState } from "react";
+import { CircleAlert, Download, FileText, LoaderCircle, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "../../../components/common";
 import { Button, Card, Toast, type ToastVariant } from "../../../components/ui";
 import {
@@ -65,13 +65,22 @@ function formatBackupContentsSummary(payload: BackupPayload): string {
 
 export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 	const fileInputRef = useRef<HTMLInputElement>(null);
+	const isMountedRef = useRef(true);
 	const [operation, setOperation] = useState<BackupOperation>(null);
 	const [pendingImport, setPendingImport] = useState<{
 		fileName: string;
 		rawJson: string;
 		payload: BackupPayload;
 	} | null>(null);
+	const [importError, setImportError] = useState<string | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+
+	useEffect(() => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+		};
+	}, []);
 
 	const busy = operation !== null;
 
@@ -104,6 +113,7 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 				setToast({ message: parsed.error, variant: "danger" });
 				return;
 			}
+			setImportError(null);
 			setPendingImport({ fileName: file.name, rawJson: text, payload: parsed.data });
 		} catch (err) {
 			setToast({
@@ -118,15 +128,19 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 	const handleConfirmImport = async () => {
 		if (!pendingImport || busy) return;
 		const { rawJson } = pendingImport;
-		setPendingImport(null);
 		setOperation("import");
+		setImportError(null);
 		try {
 			const result = await importBackupJson(rawJson);
+			if (!isMountedRef.current) return;
 			if (!result.ok) {
-				setToast({ message: result.error, variant: "danger" });
+				setImportError(result.error);
 				return;
 			}
 			await onImported();
+			if (!isMountedRef.current) return;
+			setPendingImport(null);
+			setImportError(null);
 			if (result.warnings && result.warnings.length > 0) {
 				setToast({
 					message: `Backup imported with warnings: ${result.warnings.join(" ")}`,
@@ -136,12 +150,13 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 				setToast({ message: "Backup imported and validated successfully.", variant: "success" });
 			}
 		} catch (err) {
-			setToast({
-				message: err instanceof Error ? err.message : "Import failed.",
-				variant: "danger",
-			});
+			if (isMountedRef.current) {
+				setImportError(err instanceof Error ? err.message : "Import failed.");
+			}
 		} finally {
-			setOperation(null);
+			if (isMountedRef.current) {
+				setOperation(null);
+			}
 		}
 	};
 
@@ -244,6 +259,15 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 									</dd>
 								</div>
 							</dl>
+							{importError ? (
+								<div
+									role="alert"
+									className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]"
+								>
+									<CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+									<p className="min-w-0 flex-1 break-words leading-relaxed">{importError}</p>
+								</div>
+							) : null}
 							<p className="text-xs leading-relaxed text-ink-secondary">
 								This replaces your current Master Profile, Resume Vault files, Q&amp;A Dictionary,
 								Application History, Job Discovery settings, and non-secret Settings. Local AI and
@@ -253,8 +277,15 @@ export function JsonBackupPanel({ onImported }: JsonBackupPanelProps) {
 					) : null
 				}
 				confirmLabel="Replace Local Data"
+				busy={operation === "import"}
+				busyLabel="Importing..."
 				onConfirm={() => void handleConfirmImport()}
-				onCancel={() => setPendingImport(null)}
+				onCancel={() => {
+					if (operation !== "import") {
+						setImportError(null);
+						setPendingImport(null);
+					}
+				}}
 			/>
 		</Card>
 	);

@@ -680,6 +680,12 @@ const QuarantineSnapshotSchema = z.object({
 		.default([]),
 });
 
+const AGGREGATOR_NON_SECRET_API_KEY_FIELDS = [
+	"adzunaEnabled",
+	"adzunaCountry",
+	"jsearchEnabled",
+] as const;
+
 function sanitizeQuarantinedPayload(
 	key: StorageKey,
 	rawPayload: unknown,
@@ -692,6 +698,7 @@ function sanitizeQuarantinedPayload(
 		return {
 			...rawPayload,
 			apiKeys: {},
+			endpoints: {},
 		};
 	}
 	if (key === "aggregatorConfig") {
@@ -701,14 +708,19 @@ function sanitizeQuarantinedPayload(
 				apiKeys: {},
 			};
 		}
+		const sanitizedApiKeys: Record<string, unknown> = {
+			adzunaAppId: "",
+			adzunaAppKey: "",
+			jsearchApiKey: "",
+		};
+		for (const field of AGGREGATOR_NON_SECRET_API_KEY_FIELDS) {
+			if (Object.hasOwn(rawPayload.apiKeys, field)) {
+				sanitizedApiKeys[field] = rawPayload.apiKeys[field];
+			}
+		}
 		return {
 			...rawPayload,
-			apiKeys: {
-				...rawPayload.apiKeys,
-				adzunaAppId: "",
-				adzunaAppKey: "",
-				jsearchApiKey: "",
-			},
+			apiKeys: sanitizedApiKeys,
 		};
 	}
 	return rawPayload;

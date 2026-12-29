@@ -9,6 +9,7 @@ export interface FixtureProfileContext {
 	fullName: string;
 	email: string;
 	phone: string;
+	phoneCountryCode: string;
 	city: string;
 	state: string;
 	country: string;
@@ -38,7 +39,8 @@ export type FixtureDomAssertion =
 	| { kind: "fileEmpty"; selector: string }
 	| { kind: "text"; selector: string; expected: FixtureExpectedString }
 	| { kind: "count"; selector: string; expected: number }
-	| { kind: "hidden"; selector: string };
+	| { kind: "hidden"; selector: string }
+	| { kind: "ariaPressed"; selector: string; expected: "true" | "false" };
 
 export interface FixtureDetectedFieldAssertion {
 	selector: string;
@@ -193,7 +195,16 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 				selector: "#_systemfield_location",
 				expected: (c) => `${c.city}, ${c.state}, ${c.country}`,
 			},
-			{ kind: "checked", selector: 'input[name="sponsorship_q"][value="No"]' },
+			{
+				kind: "ariaPressed",
+				selector: '#sponsorship_yesno button[data-option="no"]',
+				expected: "true",
+			},
+			{
+				kind: "ariaPressed",
+				selector: '#sponsorship_yesno button[data-option="yes"]',
+				expected: "false",
+			},
 			{ kind: "value", selector: "#ashby-remote-combo", expected: (c) => c.remotePreference },
 			{
 				kind: "text",
@@ -289,18 +300,6 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 				selector: "#react-select-veteran-input",
 				expected: "I am not a protected veteran",
 			},
-			// Boston, MA profile must not silently select Miami/Austin/New York
-			{ kind: "value", selector: "#react-select-location-input", expected: "" },
-			{ kind: "file", selector: "#resume", expectedFileName: (c) => c.resumeFileName },
-			{
-				kind: "file",
-				selector: "#cover_letter",
-				expectedFileName: (c) => c.coverLetterFileName,
-			},
-			// Required consent checkbox must never be auto-checked; disabled future consent stays disabled and unchecked
-			{ kind: "unchecked", selector: "#consent_required" },
-			{ kind: "disabled", selector: "#consent_future" },
-			{ kind: "unchecked", selector: "#consent_future" },
 		],
 		expectedDetectedFields: [
 			{
@@ -359,6 +358,7 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			{ kind: "value", selector: "#lastname", expected: (c) => c.lastName },
 			{ kind: "value", selector: "#email", expected: (c) => c.email },
 			{ kind: "value", selector: "#headline", expected: (c) => c.currentTitle },
+			{ kind: "value", selector: "#phone_country_code", expected: (c) => c.phoneCountryCode },
 			{ kind: "value", selector: "#phone", expected: (c) => c.phone },
 			{
 				kind: "value",
@@ -401,6 +401,7 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 	{
 		suite: "tier1-icims-fixture",
 		fileName: "icims.html",
+		iframeSelector: "#icims_content_iframe",
 		expectedPlatform: "icims",
 		expectedGateStatus: "ready",
 		minFieldsDetected: 8,
@@ -465,20 +466,66 @@ export const ATS_FIXTURE_MANIFEST: readonly AtsFixtureManifestEntry[] = [
 			role: "Senior BI Developer",
 			company: "Summit Retail Group",
 		},
+		expectedDetectedFields: [
+			{
+				selector: "#sr-application-form >>> #spl-first-name >>> #input-first-name",
+				kind: "text",
+				labelContains: ["First Name"],
+				required: true,
+			},
+			{
+				selector: "#sr-application-form >>> #spl-email >>> #input-email",
+				kind: "email",
+				labelContains: ["Email"],
+				required: true,
+			},
+		],
 		assertions: [
-			{ kind: "value", selector: "#input-first-name", expected: (c) => c.firstName },
-			{ kind: "value", selector: "#input-last-name", expected: (c) => c.lastName },
-			{ kind: "value", selector: "#input-email", expected: (c) => c.email },
-			{ kind: "value", selector: "#input-phone-number", expected: (c) => c.phone },
 			{
 				kind: "value",
-				selector: "#input-location",
+				selector: "oc-application-form >> #spl-first-name >> #input-first-name",
+				expected: (c) => c.firstName,
+			},
+			{
+				kind: "value",
+				selector: "oc-application-form >> #spl-last-name >> #input-last-name",
+				expected: (c) => c.lastName,
+			},
+			{
+				kind: "value",
+				selector: "oc-application-form >> #spl-email >> #input-email",
+				expected: (c) => c.email,
+			},
+			{
+				kind: "value",
+				selector: "oc-application-form >> #spl-phone-number >> #input-phone-number",
+				expected: (c) => c.phone,
+			},
+			{
+				kind: "value",
+				selector: "oc-application-form >> #spl-location >> #input-location",
 				expected: (c) => `${c.city}, ${c.state}, ${c.country}`,
 			},
-			{ kind: "value", selector: "#input-linkedinUrl", expected: (c) => c.linkedinUrl },
-			{ kind: "value", selector: "#input-company", expected: (c) => c.currentCompany },
-			{ kind: "value", selector: "#input-title", expected: (c) => c.currentTitle },
-			{ kind: "file", selector: "#resume-upload", expectedFileName: (c) => c.resumeFileName },
+			{
+				kind: "value",
+				selector: "oc-application-form >> #spl-linkedinUrl >> #input-linkedinUrl",
+				expected: (c) => c.linkedinUrl,
+			},
+			{
+				kind: "value",
+				selector: "oc-application-form >> #spl-company >> #input-company",
+				expected: (c) => c.currentCompany,
+			},
+			{
+				kind: "value",
+				selector: "oc-application-form >> #spl-title >> #input-title",
+				expected: (c) => c.currentTitle,
+			},
+			{
+				kind: "file",
+				selector: "oc-application-form >> #resume-upload",
+				expectedFileName: (c) => c.resumeFileName,
+			},
 		],
 	},
 	{

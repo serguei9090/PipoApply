@@ -18,6 +18,7 @@ import {
 	Combobox,
 	type ComboboxOption,
 	Input,
+	LiveStatus,
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
@@ -208,6 +209,8 @@ export function AiProvidersView({
 	});
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const [apiKeyError, setApiKeyError] = useState<string | null>(null);
+	const [modelStatusMessage, setModelStatusMessage] = useState("");
+	const wasLoadingModelsRef = useRef(false);
 
 	const apiKeyInputRef = useRef<HTMLInputElement>(null);
 	const autoPingTimerRef = useRef<number | null>(null);
@@ -544,6 +547,29 @@ export function AiProvidersView({
 	};
 
 	const fetchedModels = activeProvider !== "none" ? (availableModels[activeProvider] ?? []) : [];
+	const isLoadingModels = syncingCatalog || testing;
+
+	useEffect(() => {
+		if (isLoadingModels) {
+			wasLoadingModelsRef.current = true;
+			setModelStatusMessage(
+				fetchedModels.length > 0
+					? "Syncing model catalog..."
+					: "Loading available models from your provider...",
+			);
+			return;
+		}
+		if (wasLoadingModelsRef.current) {
+			wasLoadingModelsRef.current = false;
+			if (fetchedModels.length > 0) {
+				setModelStatusMessage(
+					`Loaded ${fetchedModels.length} available model${fetchedModels.length === 1 ? "" : "s"}.`,
+				);
+			} else {
+				setModelStatusMessage("");
+			}
+		}
+	}, [isLoadingModels, fetchedModels.length]);
 	const modelOptions = useMemo(
 		() => fetchedModels.map((m) => ({ value: m, label: m })),
 		[fetchedModels],
@@ -781,6 +807,7 @@ export function AiProvidersView({
 									</div>
 								</div>
 							) : null}
+							<LiveStatus message={modelStatusMessage} politeness="polite" />
 						</div>
 
 						<div className="flex flex-wrap items-center gap-3">

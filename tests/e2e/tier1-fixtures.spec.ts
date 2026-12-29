@@ -231,6 +231,126 @@ function startLocalFixtureServer(): Promise<{ baseUrl: string; close: () => Prom
 			return;
 		}
 
+		if (reqPath === "/icims-form.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<title>Business Intelligence Analyst - Northstar Logistics - iCIMS</title>
+</head>
+<body>
+	<div class="iCIMS_MainWrapper">
+		<header class="iCIMS_JobHeaderTag">
+			<span class="iCIMS_CompanyName">Northstar Logistics</span>
+			<h1 class="iCIMS_Header">Business Intelligence Analyst</h1>
+		</header>
+
+		<form id="icims_application_form" action="/submit" method="post">
+			<div class="field">
+				<label for="rcf100_firstName">First Name *</label>
+				<input id="rcf100_firstName" name="personProfileFields.firstName" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="rcf101_lastName">Last Name *</label>
+				<input id="rcf101_lastName" name="personProfileFields.lastName" type="text" required />
+			</div>
+
+			<div class="field">
+				<label for="icims_emailAddress">Email Address *</label>
+				<input id="icims_emailAddress" name="personProfileFields.email" type="email" required />
+			</div>
+
+			<div class="field">
+				<label for="icims_phoneNumber">Phone Number *</label>
+				<input id="icims_phoneNumber" name="personProfileFields.phones[0].number" type="tel" required />
+			</div>
+
+			<div class="field">
+				<label for="icims_city">City</label>
+				<input id="icims_city" name="personProfileFields.addresses[0].city" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="icims_state">State</label>
+				<input id="icims_state" name="personProfileFields.addresses[0].state" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="icims_zip">Postal Code</label>
+				<input id="icims_zip" name="personProfileFields.addresses[0].zip" type="text" />
+			</div>
+
+			<div class="field">
+				<label for="icims_linkedinUrl">LinkedIn URL</label>
+				<input id="icims_linkedinUrl" name="linkedinUrl" type="url" />
+			</div>
+
+			<div class="field">
+				<label for="icims_resumeUpload">Resume *</label>
+				<input id="icims_resumeUpload" name="personProfileFields.resume" type="file" accept=".pdf,.doc,.docx" required />
+			</div>
+
+			<button type="submit">Submit Profile</button>
+		</form>
+	</div>
+</body>
+</html>`);
+			return;
+		}
+
+		if (reqPath === "/lifecycle-autosave.html") {
+			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+			res.end(`<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8" />
+	<title>Analytics Engineer - Orbit Labs</title>
+</head>
+<body>
+	<main>
+		<h1>Analytics Engineer</h1>
+		<form id="autosave_form" method="post" action="/submit">
+			<div class="field">
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+			</div>
+			<div class="field">
+				<label for="email">Email *</label>
+				<input id="email" name="email" type="email" required />
+			</div>
+			<div class="field">
+				<label for="favorite_analytics_tool">What is your preferred analytics stack?</label>
+				<input id="favorite_analytics_tool" name="favorite_analytics_tool" type="text" />
+			</div>
+			<div class="field">
+				<label for="ssn_field">Social Security Number</label>
+				<input id="ssn_field" name="ssn" type="text" />
+			</div>
+			<div class="field">
+				<label for="dob_field">Date of Birth</label>
+				<input id="dob_field" name="dob" type="date" autocomplete="bday" />
+			</div>
+			<button type="submit">Submit Application</button>
+		</form>
+		<div id="confirmation_slot"></div>
+	</main>
+	<script>
+		window.__triggerConfirmation = () => {
+			const form = document.getElementById("autosave_form");
+			if (form) form.remove();
+			const slot = document.getElementById("confirmation_slot");
+			if (slot) {
+				slot.innerHTML = "<h2>Application Received — Thank you for applying!</h2>";
+			}
+		};
+	</script>
+</body>
+</html>`);
+			return;
+		}
+
 		const safeName = path.basename(reqPath === "/" ? "greenhouse.html" : reqPath);
 		const filePath = path.join(fixturesDir, safeName);
 		if (!fs.existsSync(filePath)) {
@@ -419,6 +539,12 @@ async function runDomAssertions(
 			case "hidden":
 				await expect(target.locator(assertion.selector)).toBeHidden();
 				break;
+			case "ariaPressed":
+				await expect(target.locator(assertion.selector)).toHaveAttribute(
+					"aria-pressed",
+					assertion.expected,
+				);
+				break;
 		}
 	}
 }
@@ -532,6 +658,7 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			fullName: `${seeded.personal.firstName} ${seeded.personal.lastName}`,
 			email: seeded.personal.email,
 			phone: seeded.personal.phone,
+			phoneCountryCode: seeded.personal.phoneCountryCode,
 			city: seeded.personal.city,
 			state: seeded.personal.state,
 			country: seeded.personal.country,
@@ -1584,6 +1711,180 @@ test.describe("Tier 1 E2E — Compiled MV3 Extension, Dashboard & Local ATS Fixt
 			).toBe(true);
 
 			await page.close();
+		} finally {
+			await cleanup();
+			await server.close();
+		}
+	});
+
+	test("Post-fill lifecycle: UNDO_LAST_FILL restores pre-fill state and autoSaveAnswers persists eligible answers while excluding standard and sensitive fields", async () => {
+		const env = loadE2eEnv();
+		const seeded = buildMockProfile(env.email);
+		const server = await startLocalFixtureServer();
+		const { context, extensionId, cleanup } = await launchExtensionContext({
+			extensionDir: TIER1_EXTENSION_DIR,
+		});
+		try {
+			await seedMockProfile(context, extensionId, env.email);
+
+			const extPage = await context.newPage();
+			await extPage.goto(`chrome-extension://${extensionId}/dashboard.html`, {
+				waitUntil: "domcontentloaded",
+			});
+
+			// 1. UNDO_LAST_FILL restores filled controls to their pre-fill state
+			const undoPage = await context.newPage();
+			try {
+				const externalRequests: string[] = [];
+				undoPage.on("request", (req) => {
+					const reqUrl = req.url();
+					if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+						externalRequests.push(`${req.method()} ${reqUrl}`);
+					}
+				});
+
+				const guard = await attachNeverSubmitGuard(undoPage, { strictLocalhost: true });
+				await undoPage.goto(`${server.baseUrl}/greenhouse.html`, {
+					waitUntil: "domcontentloaded",
+				});
+				await wireStaticComboboxes(undoPage);
+
+				const fillResult = await scanAndFillTab(context, extensionId, undoPage, { extPage });
+				expect(fillResult.filledCount).toBeGreaterThanOrEqual(9);
+				await expect(undoPage.locator("#first_name")).toHaveValue(seeded.personal.firstName);
+				await expect(undoPage.locator("#last_name")).toHaveValue(seeded.personal.lastName);
+				await expect(undoPage.locator("#email")).toHaveValue(seeded.personal.email);
+				await expect(undoPage.locator("#phone")).toHaveValue(seeded.personal.phone);
+				await expect(undoPage.locator("#linkedin_url")).toHaveValue(seeded.personal.linkedinUrl);
+				await expect(undoPage.locator("#work_auth")).toHaveValue("1");
+				await expect(undoPage.locator("#job_application_gender")).toHaveValue("decline");
+
+				const undoResp = (await extPage.evaluate(async (tabId) => {
+					return chrome.runtime.sendMessage({
+						type: "UNDO_LAST_FILL",
+						tabId,
+					});
+				}, fillResult.tabId)) as {
+					ok?: boolean;
+					restoredCount?: number;
+					skippedCount?: number;
+				};
+
+				expect(undoResp?.ok).toBe(true);
+				expect(undoResp?.restoredCount ?? 0).toBeGreaterThanOrEqual(7);
+				expect(undoResp?.skippedCount ?? 0).toBeGreaterThanOrEqual(1);
+
+				await expect(undoPage.locator("#first_name")).toHaveValue("");
+				await expect(undoPage.locator("#last_name")).toHaveValue("");
+				await expect(undoPage.locator("#email")).toHaveValue("");
+				await expect(undoPage.locator("#phone")).toHaveValue("");
+				await expect(undoPage.locator("#linkedin_url")).toHaveValue("");
+				await expect(undoPage.locator("#work_auth")).toHaveValue("");
+				await expect(undoPage.locator("#job_application_gender")).toHaveValue("");
+
+				expect(guard.submitAttempts).toHaveLength(0);
+				expect(await getSubmitAttempts(undoPage)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				expect(externalRequests).toHaveLength(0);
+			} finally {
+				await undoPage.close();
+			}
+
+			// 2. autoSaveAnswers captures eligible custom edits while excluding standard profile & sensitive fields
+			const originalSettings = await extPage.evaluate(async () => {
+				const res = await chrome.storage.local.get("settings");
+				return res.settings as Record<string, unknown> | undefined;
+			});
+
+			const autoSavePage = await context.newPage();
+			try {
+				await extPage.evaluate(async (prev) => {
+					await chrome.storage.local.set({
+						settings: {
+							...(prev ?? {}),
+							autoSaveAnswers: true,
+						},
+					});
+				}, originalSettings);
+
+				const externalRequests: string[] = [];
+				autoSavePage.on("request", (req) => {
+					const reqUrl = req.url();
+					if (!isAllowedOfflineRequestUrl(reqUrl, server.baseUrl)) {
+						externalRequests.push(`${req.method()} ${reqUrl}`);
+					}
+				});
+
+				const guard = await attachNeverSubmitGuard(autoSavePage, { strictLocalhost: true });
+				await autoSavePage.goto(`${server.baseUrl}/lifecycle-autosave.html`, {
+					waitUntil: "domcontentloaded",
+				});
+
+				await scanAndFillTab(context, extensionId, autoSavePage, { extPage });
+
+				// Trusted user edits: eligible custom question + excluded standard profile & sensitive fields
+				await autoSavePage.locator("#favorite_analytics_tool").fill("SQL, dbt, and Snowflake");
+				await autoSavePage.locator("#first_name").fill("Pipo Edited");
+				await autoSavePage.locator("#ssn_field").fill("123-45-6789");
+				await autoSavePage.locator("#dob_field").fill("1995-04-12");
+
+				// Trigger passive confirmation detection to flush auto-save without submitting the form
+				await autoSavePage.evaluate(() => {
+					(window as unknown as { __triggerConfirmation?: () => void }).__triggerConfirmation?.();
+				});
+
+				await expect
+					.poll(
+						async () =>
+							extPage.evaluate(async () => {
+								const res = (await chrome.storage.local.get("dictionary")) as {
+									dictionary?: {
+										entries?: Array<{ normalizedLabel?: string; answerValue?: string }>;
+									};
+								};
+								return res.dictionary?.entries ?? [];
+							}),
+						{ timeout: 5_000 },
+					)
+					.toEqual(
+						expect.arrayContaining([
+							expect.objectContaining({
+								normalizedLabel: "what is your preferred analytics stack",
+								answerValue: "SQL, dbt, and Snowflake",
+							}),
+						]),
+					);
+
+				const savedEntries = await extPage.evaluate(async () => {
+					const res = (await chrome.storage.local.get("dictionary")) as {
+						dictionary?: {
+							entries?: Array<{ normalizedLabel?: string; answerValue?: string }>;
+						};
+					};
+					return res.dictionary?.entries ?? [];
+				});
+
+				expect(savedEntries.some((e) => e.normalizedLabel?.includes("first name"))).toBe(false);
+				expect(savedEntries.some((e) => e.normalizedLabel?.includes("social security"))).toBe(
+					false,
+				);
+				expect(savedEntries.some((e) => e.normalizedLabel?.includes("date of birth"))).toBe(false);
+				expect(savedEntries.some((e) => e.answerValue === "123-45-6789")).toBe(false);
+
+				expect(guard.submitAttempts).toHaveLength(0);
+				expect(await getSubmitAttempts(autoSavePage)).toHaveLength(0);
+				expect(guard.blockedRequests).toHaveLength(0);
+				expect(externalRequests).toHaveLength(0);
+			} finally {
+				await autoSavePage.close();
+				if (originalSettings) {
+					await extPage.evaluate(async (prev) => {
+						await chrome.storage.local.set({ settings: prev });
+					}, originalSettings);
+				}
+			}
+
+			await extPage.close();
 		} finally {
 			await cleanup();
 			await server.close();

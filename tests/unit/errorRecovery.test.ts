@@ -242,6 +242,72 @@ describe("diagnostic report URL and text builder", () => {
 		expect(text).toContain("**ATS Platform:** unknown");
 		expect(text).toContain("**Detected Fields:** 0");
 	});
+
+	test("sanitizeUrlForReport strips HTTP Basic Auth credentials while preserving @ in paths", () => {
+		expect(
+			sanitizeUrlForReport(
+				"https://applicant:INERT_PASS_MARKER@careers.example.test/jobs/42?token=INERT_TOKEN_MARKER#apply",
+			),
+		).toBe("https://careers.example.test/jobs/42");
+		expect(sanitizeUrlForReport("https://user@careers.example.test/jobs/42")).toBe(
+			"https://careers.example.test/jobs/42",
+		);
+		expect(sanitizeUrlForReport("https://:secret@careers.example.test/jobs/42")).toBe(
+			"https://careers.example.test/jobs/42",
+		);
+		expect(sanitizeUrlForReport("https://careers.example.test/@company/jobs/42")).toBe(
+			"https://careers.example.test/@company/jobs/42",
+		);
+		expect(sanitizeUrlForReport("https://user:pass@careers.example.test/@company/jobs/42")).toBe(
+			"https://careers.example.test/@company/jobs/42",
+		);
+	});
+
+	test("sanitizeUrlForReport strips userinfo from malformed URLs in the fallback path", () => {
+		expect(
+			sanitizeUrlForReport(
+				"https://user:pass@careers.example.test:notaport/jobs/42?token=secret#frag",
+			),
+		).toBe("https://careers.example.test:notaport/jobs/42");
+		expect(
+			sanitizeUrlForReport("https://user:p@ss@careers.example.test:notaport/@company/jobs"),
+		).toBe("https://careers.example.test:notaport/@company/jobs");
+		expect(sanitizeUrlForReport("user:pass@careers.example.test/jobs/42?token=secret")).toBe(
+			"careers.example.test/jobs/42",
+		);
+		expect(sanitizeUrlForReport("https://user:pass@/jobs/42")).toBe("N/A");
+		expect(sanitizeUrlForReport("https://user:pass@")).toBe("N/A");
+	});
+
+	test("buildDiagnosticReportUrl and buildDiagnosticReportText never leak embedded Basic Auth credentials", () => {
+		const inputUrl =
+			"https://applicant:INERT_PASS_MARKER@careers.example.test/jobs/42?token=INERT_TOKEN_MARKER#apply";
+		const reportText = buildDiagnosticReportText({
+			tabUrl: inputUrl,
+			atsPlatform: "custom",
+			fieldCount: 3,
+		});
+		const reportUrl = buildDiagnosticReportUrl({
+			tabUrl: inputUrl,
+			atsPlatform: "custom",
+			fieldCount: 3,
+		});
+
+		expect(reportText).toContain("https://careers.example.test/jobs/42");
+		expect(reportText).not.toContain("applicant");
+		expect(reportText).not.toContain("INERT_PASS_MARKER");
+		expect(reportText).not.toContain("INERT_TOKEN_MARKER");
+
+		expect(reportUrl).not.toContain("applicant");
+		expect(reportUrl).not.toContain("INERT_PASS_MARKER");
+		expect(reportUrl).not.toContain("INERT_TOKEN_MARKER");
+
+		const parsed = new URL(reportUrl);
+		expect(parsed.searchParams.get("title")).toBe(
+			"Broken form report: CUSTOM (careers.example.test)",
+		);
+		expect(parsed.searchParams.get("body")).toContain("https://careers.example.test/jobs/42");
+	});
 });
 
 describe("FieldAssistantCard and SidePanelApp AI error recovery", () => {

@@ -1,6 +1,6 @@
 import { FileUp, LoaderCircle, Sparkles } from "lucide-react";
-import { type DragEvent, useId, useRef, useState } from "react";
-import { Button, Checkbox } from "../../../components/ui";
+import { type DragEvent, useEffect, useId, useRef, useState } from "react";
+import { Button, Checkbox, LiveStatus } from "../../../components/ui";
 
 export interface ResumeUploadDropzoneProps {
 	loading?: boolean;
@@ -22,7 +22,23 @@ export function ResumeUploadDropzone({
 	const limitsId = `${idPrefix}-limits`;
 	const describedBy = `${formatsId} ${limitsId}`;
 	const inputRef = useRef<HTMLInputElement>(null);
+	const wasLoadingRef = useRef(loading);
 	const [dragging, setDragging] = useState(false);
+	const [statusMessage, setStatusMessage] = useState("");
+
+	useEffect(() => {
+		if (loading) {
+			wasLoadingRef.current = true;
+			setStatusMessage(
+				enhanceWithAi ? "Parsing & enhancing resume with AI..." : "Parsing resume...",
+			);
+			return;
+		}
+		if (wasLoadingRef.current) {
+			wasLoadingRef.current = false;
+			setStatusMessage("Resume parsing complete.");
+		}
+	}, [loading, enhanceWithAi]);
 
 	const handleDrop = (event: DragEvent<HTMLDivElement>) => {
 		event.preventDefault();
@@ -46,6 +62,7 @@ export function ResumeUploadDropzone({
 					: "border-border-strong bg-surface hover:border-brand/60"
 			}`}
 		>
+			<LiveStatus message={statusMessage} politeness="polite" />
 			<div
 				className={`mb-2 flex h-10 w-10 items-center justify-center rounded-[var(--radius-full)] ${
 					loading && enhanceWithAi
