@@ -13,10 +13,11 @@ Single-source styling layer for the PipoApply Chrome Manifest V3 extension. Hold
     - Deep Teal brand primary (`--color-primary`, `--color-primary-hover`, `--color-primary-soft`, `--color-primary-text`).
     - Semantic states: Emerald success (`--color-success*`), Amber warning (`--color-warning*`), Rose danger (`--color-danger*`), and Indigo AI-only accent (`--color-ai*`).
     - Focus, elevation, typography, radii, and layering (`--color-focus-ring`, `--shadow-sm`, `--shadow-md`, `--shadow-overlay`, `--font-sans`, `--font-mono`, `--radius-sm`, `--radius-md`, `--radius-lg`, `--radius-full`, `--z-overlay`).
+    - Scroll-safe offsets (`--scroll-offset-top`, `--scroll-offset-bottom`, `--scroll-offset-buffer`) for WCAG 2.2 SC 2.4.11 Focus Not Obscured (`scroll-padding-top` / `scroll-padding-bottom` applied on `:root` and `.scroll-safe-container` per Technique C43).
   - `[data-theme="dark"], :host([data-theme="dark"])` — Dark theme overrides (`color-scheme: dark`) for all neutral, brand, semantic, focus, and shadow tokens.
   - `@media (prefers-color-scheme: dark)` (`:root:not([data-theme])`) — Pre-paint dark fallback applying `color-scheme: dark` and dark tokens before `data-theme` is initialized.
   - `@theme` — Tailwind v4 bridge mapping CSS custom properties to utility tokens (`--color-canvas`, `--color-surface`, `--color-subtle`, `--color-overlay`, `--color-border`, `--color-border-strong`, `--color-border-overlay`, `--color-ink`, `--color-ink-secondary`, `--color-ink-muted`, `--color-brand`, `--color-brand-hover`, `--color-brand-soft`, `--color-ok`, `--color-warn`, `--color-err`, `--color-ai-accent`, `--font-sans`, `--font-mono`).
-  - Global browser polish — `::selection` highlight, `input`/`textarea`/`select` `caret-color`, and `@media (prefers-reduced-motion: reduce)` motion reduction rules.
+  - Global browser polish & scroll-safe utilities — `::selection` highlight, `input`/`textarea`/`select` `caret-color`, `.scroll-safe-container`, `.sidepanel-shell` (`100vh` fallback before `100dvh`), `.sticky-action-bar`, `@media (max-height: 480px)` short-viewport un-sticking rules (Technique C34), and `@media (prefers-reduced-motion: reduce)` motion reduction rules.
 
 Consumers:
 - `src/entrypoints/sidepanel/main.tsx` (direct CSS import)

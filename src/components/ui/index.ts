@@ -32,6 +32,12 @@ export {
 } from "./ProgressBar";
 export { Select, type SelectOption, type SelectProps } from "./Select";
 export { SideDrawer, type SideDrawerProps } from "./SideDrawer";
+export {
+	STICKY_ACTION_BAR_SHORT_VIEWPORT_QUERY,
+	StickyActionBar,
+	type StickyActionBarElement,
+	type StickyActionBarProps,
+} from "./StickyActionBar";
 export { Switch, type SwitchProps } from "./Switch";
 export {
 	Tab,
