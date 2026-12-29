@@ -228,80 +228,85 @@ export function ReorderableProfileList<T extends { id: string }>({
 					{items.map((item, idx) => {
 						const summary = getItemSummary(item);
 						return (
-							<div
+							<fieldset
 								key={item.id}
-								className="rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 space-y-3"
+								className="m-0 min-w-0 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3"
 							>
-								<div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
-									<div className="flex min-w-0 flex-wrap items-center gap-2">
-										<span className="text-xs font-semibold text-ink-secondary">
-											{itemLabelPrefix} #{idx + 1}
-										</span>
-										{idx === 0 ? <Badge variant="primary">Primary for ATS</Badge> : null}
+								<legend className="sr-only">
+									{itemLabelPrefix} #{idx + 1}
+								</legend>
+								<div className="space-y-3">
+									<div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2">
+										<div className="flex min-w-0 flex-wrap items-center gap-2">
+											<span aria-hidden="true" className="text-xs font-semibold text-ink-secondary">
+												{itemLabelPrefix} #{idx + 1}
+											</span>
+											{idx === 0 ? <Badge variant="primary">Primary for ATS</Badge> : null}
+										</div>
+										<div className="flex shrink-0 items-center gap-1">
+											<Button
+												ref={(el) => {
+													const key = `${item.id}:up`;
+													if (el) {
+														moveButtonRefs.current.set(key, el);
+													} else {
+														moveButtonRefs.current.delete(key);
+													}
+												}}
+												variant="ghost"
+												size="sm"
+												disabled={idx === 0}
+												aria-label={getActionLabel("Move up", itemNoun, summary, idx)}
+												title="Move Up"
+												className="min-w-8 px-1.5"
+												onClick={() => handleMove(idx, "up")}
+											>
+												<ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+											</Button>
+											<Button
+												ref={(el) => {
+													const key = `${item.id}:down`;
+													if (el) {
+														moveButtonRefs.current.set(key, el);
+													} else {
+														moveButtonRefs.current.delete(key);
+													}
+												}}
+												variant="ghost"
+												size="sm"
+												disabled={idx === items.length - 1}
+												aria-label={getActionLabel("Move down", itemNoun, summary, idx)}
+												title="Move Down"
+												className="min-w-8 px-1.5"
+												onClick={() => handleMove(idx, "down")}
+											>
+												<ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+											</Button>
+											<Button
+												variant="ghost"
+												size="sm"
+												aria-label={getActionLabel("Remove", itemNoun, summary, idx)}
+												leftIcon={<Trash2 className="h-3.5 w-3.5" />}
+												className="whitespace-nowrap"
+												onClick={() => handleRemove(item.id)}
+											>
+												Remove
+											</Button>
+										</div>
 									</div>
-									<div className="flex shrink-0 items-center gap-1">
-										<Button
-											ref={(el) => {
-												const key = `${item.id}:up`;
-												if (el) {
-													moveButtonRefs.current.set(key, el);
-												} else {
-													moveButtonRefs.current.delete(key);
-												}
-											}}
-											variant="ghost"
-											size="sm"
-											disabled={idx === 0}
-											aria-label={getActionLabel("Move up", itemNoun, summary, idx)}
-											title="Move Up"
-											className="min-w-8 px-1.5"
-											onClick={() => handleMove(idx, "up")}
-										>
-											<ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-										</Button>
-										<Button
-											ref={(el) => {
-												const key = `${item.id}:down`;
-												if (el) {
-													moveButtonRefs.current.set(key, el);
-												} else {
-													moveButtonRefs.current.delete(key);
-												}
-											}}
-											variant="ghost"
-											size="sm"
-											disabled={idx === items.length - 1}
-											aria-label={getActionLabel("Move down", itemNoun, summary, idx)}
-											title="Move Down"
-											className="min-w-8 px-1.5"
-											onClick={() => handleMove(idx, "down")}
-										>
-											<ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-										</Button>
-										<Button
-											variant="ghost"
-											size="sm"
-											aria-label={getActionLabel("Remove", itemNoun, summary, idx)}
-											leftIcon={<Trash2 className="h-3.5 w-3.5" />}
-											className="whitespace-nowrap"
-											onClick={() => handleRemove(item.id)}
-										>
-											Remove
-										</Button>
-									</div>
+									{renderFields({
+										item,
+										onUpdate: (patch) => handleUpdate(item.id, patch),
+										registerPrimaryInputRef: (el) => {
+											if (el) {
+												primaryInputRefs.current.set(item.id, el);
+											} else {
+												primaryInputRefs.current.delete(item.id);
+											}
+										},
+									})}
 								</div>
-								{renderFields({
-									item,
-									onUpdate: (patch) => handleUpdate(item.id, patch),
-									registerPrimaryInputRef: (el) => {
-										if (el) {
-											primaryInputRefs.current.set(item.id, el);
-										} else {
-											primaryInputRefs.current.delete(item.id);
-										}
-									},
-								})}
-							</div>
+							</fieldset>
 						);
 					})}
 				</div>
