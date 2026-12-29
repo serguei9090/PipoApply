@@ -128,7 +128,12 @@ function useQuarantineRecoveryActions({
 			const exported = await downloadQuarantineBackup(key);
 			if (exported) {
 				setDownloadedKeys((prev) => ({ ...prev, [key]: true }));
-				const note = key === "settings" || key === "aggregatorConfig" ? " (API keys stripped)" : "";
+				const note =
+					key === "settings"
+						? " (API keys and custom endpoints stripped)"
+						: key === "aggregatorConfig"
+							? " (API keys stripped)"
+							: "";
 				onStatusMessage?.(`Downloaded ${STORAGE_KEY_LABELS[key]} backup copy${note}.`);
 			}
 		} catch (err) {

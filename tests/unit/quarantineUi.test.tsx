@@ -428,7 +428,7 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			await flushMicrotasks();
 			expect(statusMessages).toEqual(["Downloaded Profile backup copy."]);
 
-			// Successful settings export -> status message with API keys stripped note
+			// Successful settings export -> status message with API keys and custom endpoints stripped note
 			localStore.exportQuarantineJson = async () => JSON.stringify(settingsSnapshot);
 			await act(async () => {
 				exportButtons[1]?.click();
@@ -436,7 +436,7 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			await flushMicrotasks();
 			expect(statusMessages).toEqual([
 				"Downloaded Profile backup copy.",
-				"Downloaded Settings backup copy (API keys stripped).",
+				"Downloaded Settings backup copy (API keys and custom endpoints stripped).",
 			]);
 
 			// Successful removal -> status message emitted after confirming dialog
@@ -451,7 +451,7 @@ describe("quarantine recovery UI (DashboardApp & SettingsView)", () => {
 			await flushMicrotasks();
 			expect(statusMessages).toEqual([
 				"Downloaded Profile backup copy.",
-				"Downloaded Settings backup copy (API keys stripped).",
+				"Downloaded Settings backup copy (API keys and custom endpoints stripped).",
 				"Removed Profile backup copy.",
 			]);
 
