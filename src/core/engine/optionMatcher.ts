@@ -4,13 +4,10 @@ export const DEFAULT_OPTION_MATCH_THRESHOLD = 0.6;
 
 export type OptionPolarity = "affirmative" | "negative" | "decline" | "neutral";
 
-export interface OptionMatchScore {
+interface OptionMatchScore {
 	score: number;
 	jaccard: number;
 	tokenLengthDiff: number;
-	targetPolarity: OptionPolarity;
-	candidatePolarity: OptionPolarity;
-	polarityConflict: boolean;
 }
 
 export interface OptionCandidate<T> {
@@ -434,7 +431,7 @@ export function matchesWholeWord(a: string, b: string): boolean {
 	return containsWholeWord(a, b) || containsWholeWord(b, a);
 }
 
-export function scoreOptionMatchDetailed(
+function scoreOptionMatchDetailed(
 	target: string,
 	candidate: string,
 	options?: ScoreOptionMatchOptions,
@@ -450,9 +447,6 @@ export function scoreOptionMatchDetailed(
 			score: 0,
 			jaccard: 0,
 			tokenLengthDiff: Number.POSITIVE_INFINITY,
-			targetPolarity,
-			candidatePolarity,
-			polarityConflict,
 		};
 	}
 
@@ -473,9 +467,6 @@ export function scoreOptionMatchDetailed(
 			score: 1.0,
 			jaccard: 1,
 			tokenLengthDiff: 0,
-			targetPolarity,
-			candidatePolarity,
-			polarityConflict: false,
 		};
 	}
 
@@ -489,18 +480,12 @@ export function scoreOptionMatchDetailed(
 						score: 0.95,
 						jaccard: 0.95,
 						tokenLengthDiff: 0,
-						targetPolarity,
-						candidatePolarity,
-						polarityConflict: false,
 					};
 				}
 				return {
 					score: 0,
 					jaccard: 0,
 					tokenLengthDiff,
-					targetPolarity,
-					candidatePolarity,
-					polarityConflict: false,
 				};
 			}
 
@@ -520,9 +505,6 @@ export function scoreOptionMatchDetailed(
 					score: 0.9,
 					jaccard: Math.max(jaccard, 1 / Math.max(1, candTokens.size)),
 					tokenLengthDiff,
-					targetPolarity,
-					candidatePolarity,
-					polarityConflict: false,
 				};
 			}
 		}
@@ -533,9 +515,6 @@ export function scoreOptionMatchDetailed(
 			score: 0.9,
 			jaccard,
 			tokenLengthDiff,
-			targetPolarity,
-			candidatePolarity,
-			polarityConflict: false,
 		};
 	}
 
@@ -544,9 +523,6 @@ export function scoreOptionMatchDetailed(
 			score: 0.8,
 			jaccard,
 			tokenLengthDiff,
-			targetPolarity,
-			candidatePolarity,
-			polarityConflict: false,
 		};
 	}
 
@@ -558,9 +534,6 @@ export function scoreOptionMatchDetailed(
 			score: Math.max(jaccard, 0.75),
 			jaccard,
 			tokenLengthDiff,
-			targetPolarity,
-			candidatePolarity,
-			polarityConflict: false,
 		};
 	}
 
@@ -569,9 +542,6 @@ export function scoreOptionMatchDetailed(
 			score: 0,
 			jaccard: 0,
 			tokenLengthDiff,
-			targetPolarity,
-			candidatePolarity,
-			polarityConflict: false,
 		};
 	}
 
@@ -583,9 +553,6 @@ export function scoreOptionMatchDetailed(
 		score,
 		jaccard,
 		tokenLengthDiff,
-		targetPolarity,
-		candidatePolarity,
-		polarityConflict: false,
 	};
 }
 
