@@ -5,6 +5,7 @@ export type BadgeVariant = "neutral" | "primary" | "success" | "warning" | "dang
 export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 	variant?: BadgeVariant;
 	icon?: ReactNode;
+	wrap?: boolean;
 }
 
 const VARIANT_CLASSES: Record<BadgeVariant, string> = {
@@ -22,14 +23,18 @@ const VARIANT_CLASSES: Record<BadgeVariant, string> = {
 export function Badge({
 	variant = "neutral",
 	icon,
+	wrap = false,
 	className = "",
 	children,
 	...props
 }: BadgeProps) {
 	if (!icon) {
+		const textFlowClass = wrap
+			? "whitespace-normal break-words [overflow-wrap:anywhere] text-left"
+			: "truncate";
 		return (
 			<span
-				className={`inline-block max-w-full shrink-0 truncate align-middle rounded-[var(--radius-full)] border px-2 py-0.5 text-xs font-medium ${VARIANT_CLASSES[variant]} ${className}`}
+				className={`inline-block max-w-full shrink-0 ${textFlowClass} align-middle rounded-[var(--radius-full)] border px-2 py-0.5 text-xs font-medium ${VARIANT_CLASSES[variant]} ${className}`}
 				{...props}
 			>
 				{children}
@@ -39,11 +44,13 @@ export function Badge({
 
 	return (
 		<span
-			className={`inline-flex max-w-full shrink-0 items-center gap-1 rounded-[var(--radius-full)] border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${VARIANT_CLASSES[variant]} ${className}`}
+			className={`inline-flex max-w-full shrink-0 items-center gap-1 rounded-[var(--radius-full)] border px-2 py-0.5 text-xs font-medium ${wrap ? "whitespace-normal text-left" : "whitespace-nowrap"} ${VARIANT_CLASSES[variant]} ${className}`}
 			{...props}
 		>
 			<span className="shrink-0">{icon}</span>
-			<span className="min-w-0 truncate">{children}</span>
+			<span className={`min-w-0 ${wrap ? "break-words [overflow-wrap:anywhere]" : "truncate"}`}>
+				{children}
+			</span>
 		</span>
 	);
 }

@@ -22,6 +22,8 @@ import overlayCss from "./overlay.css";
 
 export const OVERLAY_HOST_ID = "pipoapply-overlay-host";
 const OVERLAY_ACTIONS_ID = "pipo-pill-actions";
+const OVERLAY_ATTENTION_DETAIL_ID = "pipo-attention-detail";
+const OVERLAY_DETAIL_OVERFLOW_THRESHOLD_CHARS = 80;
 
 export const OVERLAY_CORNER_CYCLE: readonly OverlayCorner[] = [
 	"bottom-right",
@@ -446,6 +448,57 @@ function OverlayView({
 			? "1 flagged field"
 			: `Flagged field ${activeAttentionIndex + 1} of ${attentionList.length}`;
 	const activeAttentionFieldId = activeAttentionField?.fieldId ?? null;
+	const activeAttentionDetailText = activeAttentionPreview ?? activeAttentionManualGuidance ?? "";
+	const attentionDetailKey = `${activeAttentionFieldId ?? ""}:${activeAttentionDetailText}`;
+	const attentionDetailRef = useRef<HTMLParagraphElement>(null);
+	const prevAttentionDetailKeyRef = useRef(attentionDetailKey);
+	const [attentionDetailExpanded, setAttentionDetailExpanded] = useState(false);
+	const [attentionDetailOverflow, setAttentionDetailOverflow] = useState(false);
+
+	if (prevAttentionDetailKeyRef.current !== attentionDetailKey) {
+		prevAttentionDetailKeyRef.current = attentionDetailKey;
+		if (attentionDetailExpanded) {
+			setAttentionDetailExpanded(false);
+		}
+	}
+
+	useEffect(() => {
+		if (!expanded || !activeAttentionDetailText || attentionDetailExpanded) {
+			if (!activeAttentionDetailText) {
+				setAttentionDetailOverflow(false);
+			}
+			return;
+		}
+		const el = attentionDetailRef.current;
+		if (!el) return;
+
+		const measureOverflow = () => {
+			if (!attentionDetailRef.current) return;
+			const { clientHeight, scrollHeight } = attentionDetailRef.current;
+			if (clientHeight > 0) {
+				setAttentionDetailOverflow(scrollHeight > clientHeight + 1);
+			} else {
+				setAttentionDetailOverflow(
+					activeAttentionDetailText.trim().length > OVERLAY_DETAIL_OVERFLOW_THRESHOLD_CHARS ||
+						activeAttentionDetailText.includes("\n"),
+				);
+			}
+		};
+
+		measureOverflow();
+
+		if (typeof ResizeObserver === "undefined") {
+			return;
+		}
+
+		const observer = new ResizeObserver(() => {
+			measureOverflow();
+		});
+		observer.observe(el);
+		return () => {
+			observer.disconnect();
+		};
+	}, [expanded, activeAttentionDetailText, attentionDetailExpanded]);
 
 	useEffect(() => {
 		if (state.filling) {
@@ -858,22 +911,64 @@ function OverlayView({
 											) : null}
 										</div>
 										<div className="pipo-attention-reason-row">
-											<span className="pipo-attention-reason" title={activeAttentionReason}>
-												{activeAttentionReason}
-											</span>
+											<span className="pipo-attention-reason">{activeAttentionReason}</span>
 										</div>
 										{activeAttentionPreview ? (
-											<p
-												className="pipo-attention-preview"
-												data-testid="pipo-attention-preview"
-												title={activeAttentionPreview}
-											>
-												{activeAttentionPreview}
-											</p>
+											<div className="pipo-attention-text-group">
+												<p
+													ref={attentionDetailRef}
+													id={OVERLAY_ATTENTION_DETAIL_ID}
+													className={`pipo-attention-preview${
+														attentionDetailExpanded ? " pipo-attention-preview--expanded" : ""
+													}`}
+													data-testid="pipo-attention-preview"
+												>
+													{activeAttentionPreview}
+												</p>
+												{attentionDetailOverflow || attentionDetailExpanded ? (
+													<button
+														type="button"
+														className="pipo-attention-toggle"
+														data-testid="pipo-attention-toggle"
+														aria-expanded={attentionDetailExpanded}
+														aria-controls={OVERLAY_ATTENTION_DETAIL_ID}
+														onClick={(e) => {
+															if (!isTrustedInteraction(e)) return;
+															setAttentionDetailExpanded((prev) => !prev);
+														}}
+													>
+														{attentionDetailExpanded ? "Show less" : "Show more"}
+													</button>
+												) : null}
+											</div>
 										) : activeAttentionManualGuidance ? (
-											<p className="pipo-attention-guidance" data-testid="pipo-attention-guidance">
-												{activeAttentionManualGuidance}
-											</p>
+											<div className="pipo-attention-text-group">
+												<p
+													ref={attentionDetailRef}
+													id={OVERLAY_ATTENTION_DETAIL_ID}
+													className={`pipo-attention-guidance${
+														attentionDetailExpanded ? " pipo-attention-guidance--expanded" : ""
+													}`}
+													data-testid="pipo-attention-guidance"
+												>
+													{activeAttentionManualGuidance}
+												</p>
+												{attentionDetailOverflow || attentionDetailExpanded ? (
+													<button
+														type="button"
+														className="pipo-attention-toggle"
+														data-testid="pipo-attention-toggle"
+														aria-expanded={attentionDetailExpanded}
+														aria-controls={OVERLAY_ATTENTION_DETAIL_ID}
+														onClick={(e) => {
+															if (!isTrustedInteraction(e)) return;
+															setAttentionDetailExpanded((prev) => !prev);
+														}}
+													>
+														{attentionDetailExpanded ? "Show less" : "Show more"}
+													</button>
+												) : null}
+											</div>
 										) : null}
 										<div className="pipo-attention-actions">
 											{canConfirmActiveField ? (
