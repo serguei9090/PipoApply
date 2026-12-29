@@ -223,7 +223,6 @@ export {
 	DEFAULT_OPTION_MATCH_THRESHOLD,
 	type OptionCandidate,
 	type OptionMatchResult,
-	type OptionMatchScore,
 	type OptionPolarity,
 	type ScoreOptionMatchOptions,
 	type SelectBestOptionMatchOptions,
@@ -236,7 +235,6 @@ export {
 	matchesWholeWord,
 	resolveMonthNumber,
 	scoreOptionMatch,
-	scoreOptionMatchDetailed,
 	selectBestOptionMatch,
 	startsWithWholeWord,
 } from "./optionMatcher";

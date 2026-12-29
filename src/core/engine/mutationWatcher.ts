@@ -8,7 +8,6 @@ import {
 	getWindow,
 	isElementVisible,
 	observeShadowRoot,
-	observeShadowRoots,
 	querySelectorAllInRoots,
 } from "./domUtils";
 
@@ -158,11 +157,10 @@ function getControlToken(
 	return domIndex >= 0 ? `${base}@${domIndex}` : base;
 }
 
-function computeFormStepSnapshotWithShadows(root: ParentNode): {
-	snapshot: StepSnapshot;
-	shadowRoots: ShadowRoot[];
-} {
-	const shadowRoots = collectOpenShadowRoots(root);
+function computeFormStepSnapshotForRoots(
+	root: ParentNode,
+	shadowRoots: readonly ShadowRoot[],
+): StepSnapshot {
 	const roots: ParentNode[] = [root, ...shadowRoots];
 	const stepHeader = extractStepHeader(roots);
 	const controls = querySelectorAllInRoots(roots, FORM_CONTROL_SELECTOR).filter(isVisibleControl);
@@ -171,11 +169,19 @@ function computeFormStepSnapshotWithShadows(root: ParentNode): {
 	const signature = `${stepHeader.toLowerCase()}|${tokens.join(",")}`;
 
 	return {
-		snapshot: {
-			signature,
-			stepHeader,
-			fieldCount: controls.length,
-		},
+		signature,
+		stepHeader,
+		fieldCount: controls.length,
+	};
+}
+
+function computeFormStepSnapshotWithShadows(root: ParentNode): {
+	snapshot: StepSnapshot;
+	shadowRoots: ShadowRoot[];
+} {
+	const shadowRoots = collectOpenShadowRoots(root);
+	return {
+		snapshot: computeFormStepSnapshotForRoots(root, shadowRoots),
 		shadowRoots,
 	};
 }
@@ -215,10 +221,11 @@ export function createMutationWatcher(
 		],
 	};
 
-	const MAX_IDLE_RECONCILE_CHECKS = 8;
+	const MAX_IDLE_RECONCILE_CHECKS = 2;
 	const reconcileBaseDelayMs = Math.max(debounceMs, 50);
 	let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
 	let idleReconcileCount = 0;
+	let pendingReconcileAfterEvaluate = false;
 
 	const clearReconcileTimer = () => {
 		if (reconcileTimer !== null) {
@@ -248,7 +255,7 @@ export function createMutationWatcher(
 			void registry.whenDefined(lowerTag).then(() => {
 				if (disconnected) return;
 				if (options?.isPaused?.()) return;
-				idleReconcileCount = 0;
+				pendingReconcileAfterEvaluate = true;
 				scheduleEvaluate();
 			});
 		} catch {
@@ -286,33 +293,77 @@ export function createMutationWatcher(
 		}
 	};
 
-	const observeAddedElement = (el: Element) => {
-		watchCustomElementTag(el.tagName);
-		const ownShadow = getOpenShadowRoot(el);
-		if (ownShadow && !observedRoots.has(ownShadow)) {
-			observeShadowRoot(observer, ownShadow, observedRoots, observeOptions);
-			observeShadowRoots(
-				observer,
-				collectOpenShadowRoots(ownShadow, MAX_SHADOW_DOM_DEPTH - 1),
-				observedRoots,
-				observeOptions,
-			);
-			scanUnupgradedCustomElements(ownShadow);
+	const observeAndScanShadowRoots = (shadows: readonly ShadowRoot[]): boolean => {
+		let addedAny = false;
+		for (const shadow of shadows) {
+			if (observeShadowRoot(observer, shadow, observedRoots, observeOptions)) {
+				addedAny = true;
+				scanUnupgradedCustomElements(shadow);
+			}
 		}
-		observeShadowRoots(observer, collectOpenShadowRoots(el), observedRoots, observeOptions);
-		scanUnupgradedCustomElements(el);
+		return addedAny;
+	};
+
+	const observeAddedElement = (rootEl: Element): boolean => {
+		let hasShadowOrCustomSignal = false;
+		const stack: Array<{ el: Element; depth: number }> = [{ el: rootEl, depth: 0 }];
+
+		while (stack.length > 0) {
+			const current = stack.pop();
+			if (!current) continue;
+			const { el, depth } = current;
+
+			if (el.tagName.includes("-")) {
+				hasShadowOrCustomSignal = true;
+				watchCustomElementTag(el.tagName);
+			}
+
+			if (depth < MAX_SHADOW_DOM_DEPTH) {
+				const shadow = getOpenShadowRoot(el);
+				if (shadow) {
+					hasShadowOrCustomSignal = true;
+					if (observeShadowRoot(observer, shadow, observedRoots, observeOptions)) {
+						const shadowChildren = shadow.children;
+						for (let i = shadowChildren.length - 1; i >= 0; i -= 1) {
+							const child = shadowChildren[i];
+							if (child) {
+								stack.push({ el: child, depth: depth + 1 });
+							}
+						}
+					}
+				}
+			}
+
+			const children = el.children;
+			for (let i = children.length - 1; i >= 0; i -= 1) {
+				const child = children[i];
+				if (child) {
+					stack.push({ el: child, depth });
+				}
+			}
+		}
+
+		return hasShadowOrCustomSignal;
+	};
+
+	const armReconcile = () => {
+		if (disconnected) return;
+		idleReconcileCount = 0;
+		scheduleReconcile();
 	};
 
 	const scheduleReconcile = () => {
 		if (disconnected || idleReconcileCount >= MAX_IDLE_RECONCILE_CHECKS) return;
 		clearReconcileTimer();
-		const delay = Math.min(1000, reconcileBaseDelayMs * 2 ** Math.min(idleReconcileCount, 3));
+		const delay = Math.min(1000, reconcileBaseDelayMs * 2 ** idleReconcileCount);
 		reconcileTimer = setTimeout(() => {
 			reconcileTimer = null;
 			if (disconnected) return;
 			if (options?.isPaused?.()) return;
-			const discovered = evaluate();
-			if (discovered) {
+			const shadowRoots = collectOpenShadowRoots(queryRoot);
+			const discoveredNewShadow = observeAndScanShadowRoots(shadowRoots);
+			if (discoveredNewShadow) {
+				evaluate(shadowRoots);
 				idleReconcileCount = 0;
 			} else {
 				idleReconcileCount += 1;
@@ -321,18 +372,13 @@ export function createMutationWatcher(
 		}, delay);
 	};
 
-	const evaluate = (): boolean => {
-		timer = null;
+	const evaluate = (preCollectedShadowRoots?: ShadowRoot[]): boolean => {
 		if (disconnected) return false;
 		if (options?.isPaused?.()) return false;
 
-		const { snapshot, shadowRoots } = computeFormStepSnapshotWithShadows(queryRoot);
-		const attachedNewShadow = observeShadowRoots(
-			observer,
-			shadowRoots,
-			observedRoots,
-			observeOptions,
-		);
+		const shadowRoots = preCollectedShadowRoots ?? collectOpenShadowRoots(queryRoot);
+		const snapshot = computeFormStepSnapshotForRoots(queryRoot, shadowRoots);
+		const attachedNewShadow = observeAndScanShadowRoots(shadowRoots);
 		let signatureChanged = false;
 		if (snapshot.signature !== lastSignature) {
 			signatureChanged = true;
@@ -351,9 +397,12 @@ export function createMutationWatcher(
 			clearTimeout(timer);
 		}
 		timer = setTimeout(() => {
+			timer = null;
 			evaluate();
-			idleReconcileCount = 0;
-			scheduleReconcile();
+			if (pendingReconcileAfterEvaluate) {
+				pendingReconcileAfterEvaluate = false;
+				armReconcile();
+			}
 		}, debounceMs);
 	};
 
@@ -366,21 +415,19 @@ export function createMutationWatcher(
 			for (let i = 0; i < record.addedNodes.length; i += 1) {
 				const node = record.addedNodes[i];
 				if (node && node.nodeType === 1) {
-					observeAddedElement(node as Element);
+					if (observeAddedElement(node as Element)) {
+						pendingReconcileAfterEvaluate = true;
+					}
 				}
 			}
 		}
-		idleReconcileCount = 0;
 		scheduleEvaluate();
 	});
 
 	observedRoots.add(root);
 	observer.observe(root, observeOptions);
-	observeShadowRoots(observer, initial.shadowRoots, observedRoots, observeOptions);
+	observeAndScanShadowRoots(initial.shadowRoots);
 	scanUnupgradedCustomElements(queryRoot);
-	for (const shadow of initial.shadowRoots) {
-		scanUnupgradedCustomElements(shadow);
-	}
 	scheduleReconcile();
 
 	return {
@@ -399,10 +446,9 @@ export function createMutationWatcher(
 				clearTimeout(timer);
 				timer = null;
 			}
+			pendingReconcileAfterEvaluate = false;
 			// Evaluate once (also attaches any deferred or late-attached shadow roots)
 			evaluate();
-			idleReconcileCount = 0;
-			scheduleReconcile();
 		},
 	};
 }

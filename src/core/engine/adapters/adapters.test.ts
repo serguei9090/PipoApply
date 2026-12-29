@@ -2097,3 +2097,213 @@ describe("MyGreenhouse detection, metadata, phone country, and location rules", 
 		).toBe("requiresSponsorship");
 	});
 });
+
+describe("Workday split date ancestor guard and date segment hints", () => {
+	test("blocks noticePeriod on month, day, and year split date sub-inputs inside formField-availableStartDate", () => {
+		const doc = createDoc(
+			"https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Engineer/apply",
+			`
+			<div data-automation-id="workdayApplication">
+				<div data-automation-id="formField-availableStartDate">
+					<input id="avail-month" data-automation-id="dateSectionMonth-input" role="spinbutton" aria-label="Month" placeholder="MM" type="text" />
+					<input id="avail-day" data-automation-id="dateSectionDay-input" role="spinbutton" aria-label="Day" placeholder="DD" type="text" />
+					<input id="avail-year" data-automation-id="dateSectionYear-input" role="spinbutton" aria-label="Year" placeholder="YYYY" type="text" />
+					<input id="avail-native-date" type="date" />
+				</div>
+				<div data-automation-id="workExperienceSection">
+					<div data-automation-id="workExperience-1">
+						<div data-automation-id="formField-startDate">
+							<input id="exp-month" data-automation-id="dateSectionMonth-input" role="spinbutton" aria-label="Month" placeholder="MM" type="text" />
+						</div>
+					</div>
+				</div>
+				<div data-automation-id="educationSection">
+					<div data-automation-id="education-1">
+						<div data-automation-id="formField-endDate">
+							<input id="edu-year" data-automation-id="dateSectionYear-input" role="spinbutton" aria-label="Year" placeholder="YYYY" type="text" />
+						</div>
+					</div>
+				</div>
+			</div>
+			`,
+		);
+
+		const splitInputs = [
+			{
+				id: "avail-month",
+				automationId: "dateSectionMonth-input",
+				ariaLabel: "Month",
+				placeholder: "MM",
+			},
+			{
+				id: "avail-day",
+				automationId: "dateSectionDay-input",
+				ariaLabel: "Day",
+				placeholder: "DD",
+			},
+			{
+				id: "avail-year",
+				automationId: "dateSectionYear-input",
+				ariaLabel: "Year",
+				placeholder: "YYYY",
+			},
+		] as const;
+
+		for (const sub of splitInputs) {
+			const el = doc.getElementById(sub.id);
+			expect(el).not.toBeNull();
+			for (const kind of ["text", "number"] as const) {
+				expect(
+					workdayAdapter.resolveCanonicalKey(
+						makeField({
+							id: sub.id,
+							name: sub.automationId,
+							automationId: sub.automationId,
+							ariaLabel: sub.ariaLabel,
+							placeholder: sub.placeholder,
+							kind,
+						}),
+						el,
+					),
+				).toBeNull();
+			}
+		}
+
+		// Non-split availableStartDate text field and native date input still resolve to noticePeriod
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					id: "availableStartDate",
+					name: "availableStartDate",
+					automationId: "availableStartDate",
+					label: "Available Start Date",
+					normalizedLabel: "available start date",
+					kind: "text",
+				}),
+			),
+		).toBe("noticePeriod");
+
+		const nativeDateEl = doc.getElementById("avail-native-date");
+		expect(nativeDateEl).not.toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					id: "avail-native-date",
+					label: "Available Start Date",
+					normalizedLabel: "available start date",
+					kind: "date",
+				}),
+				nativeDateEl,
+			),
+		).toBe("noticePeriod");
+
+		// Repeater split date inputs for workExperience and education remain intact
+		const expMonthEl = doc.getElementById("exp-month");
+		expect(expMonthEl).not.toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					id: "exp-month",
+					name: "dateSectionMonth-input",
+					automationId: "dateSectionMonth-input",
+					ariaLabel: "Month",
+					placeholder: "MM",
+					kind: "text",
+				}),
+				expMonthEl,
+			),
+		).toBe("experienceStartDate");
+
+		const eduYearEl = doc.getElementById("edu-year");
+		expect(eduYearEl).not.toBeNull();
+		expect(
+			workdayAdapter.resolveCanonicalKey(
+				makeField({
+					id: "edu-year",
+					name: "dateSectionYear-input",
+					automationId: "dateSectionYear-input",
+					ariaLabel: "Year",
+					placeholder: "YYYY",
+					kind: "text",
+				}),
+				eduYearEl,
+			),
+		).toBe("educationEndDate");
+	});
+
+	test("resolves date segments on spinbuttons with both aria-label and placeholder, single attribute, and rejects conflicting hints", () => {
+		const doc = createDoc(
+			"https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Engineer/apply",
+			`
+			<div>
+				<input id="spin-month" role="spinbutton" type="text" />
+				<input id="spin-day" role="spinbutton" type="text" />
+				<input id="spin-year" role="spinbutton" type="text" />
+			</div>
+			`,
+		);
+		const spinMonth = doc.getElementById("spin-month");
+		const spinDay = doc.getElementById("spin-day");
+		const spinYear = doc.getElementById("spin-year");
+
+		// Both aria-label and placeholder set and consistent
+		expect(
+			workdayAdapter.resolveDateSegment?.(
+				makeField({ ariaLabel: "Month", placeholder: "MM", kind: "text" }),
+				spinMonth,
+			),
+		).toBe("month");
+		expect(
+			workdayAdapter.resolveDateSegment?.(
+				makeField({ ariaLabel: "Day", placeholder: "DD", kind: "text" }),
+				spinDay,
+			),
+		).toBe("day");
+		expect(
+			workdayAdapter.resolveDateSegment?.(
+				makeField({ ariaLabel: "Year", placeholder: "YYYY", kind: "text" }),
+				spinYear,
+			),
+		).toBe("year");
+
+		// Only one attribute set
+		expect(
+			workdayAdapter.resolveDateSegment?.(
+				makeField({ ariaLabel: "Month", placeholder: "", kind: "text" }),
+				spinMonth,
+			),
+		).toBe("month");
+		expect(
+			workdayAdapter.resolveDateSegment?.(
+				makeField({ ariaLabel: "", placeholder: "DD", kind: "text" }),
+				spinDay,
+			),
+		).toBe("day");
+		expect(
+			workdayAdapter.resolveDateSegment?.(
+				makeField({ ariaLabel: "Year", placeholder: "", kind: "text" }),
+				spinYear,
+			),
+		).toBe("year");
+
+		// Conflicting aria-label and placeholder return null
+		expect(
+			workdayAdapter.resolveDateSegment?.(
+				makeField({ ariaLabel: "Month", placeholder: "DD", kind: "text" }),
+				spinMonth,
+			),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveDateSegment?.(
+				makeField({ ariaLabel: "Day", placeholder: "YYYY", kind: "text" }),
+				spinDay,
+			),
+		).toBeNull();
+		expect(
+			workdayAdapter.resolveDateSegment?.(
+				makeField({ ariaLabel: "Year", placeholder: "MM", kind: "text" }),
+				spinYear,
+			),
+		).toBeNull();
+	});
+});
