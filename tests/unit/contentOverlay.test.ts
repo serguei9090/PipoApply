@@ -1432,6 +1432,18 @@ describe("Overlay pill expand chevron, hover state, and viewport clamping", () =
 			/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.pipo-pill-chevron[^}]*transition:\s*none/s,
 		);
 	});
+
+	test("overlay.css uses standard clip-path and overflow-wrap instead of deprecated declarations", async () => {
+		const css = await Bun.file(
+			new URL("../../src/entrypoints/overlay.css", import.meta.url),
+		).text();
+
+		expect(css).toMatch(/\.pipo-sr-only\s*\{[^}]*clip-path:\s*inset\(50%\)/s);
+		expect(css).toMatch(/\.pipo-draft-error-msg\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+		expect(css).toMatch(/\.pipo-attention-label\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+		expect(css).not.toMatch(/(?<![\w-])clip\s*:/i);
+		expect(css).not.toMatch(/word-break\s*:\s*break-word/i);
+	});
 });
 
 describe("Four-corner docking, collapsible edge tab, and Settings restore", () => {
