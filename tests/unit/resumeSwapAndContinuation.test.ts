@@ -11,8 +11,9 @@ import {
 	CandidateProfileSchema,
 	DictionaryStoreSchema,
 	ExtensionSettingsSchema,
+	HistoryStoreSchema,
 } from "../../src/core/schema";
-import { localStore } from "../../src/core/storage";
+import { blobVault, localStore } from "../../src/core/storage";
 
 let activeCleanup: (() => Promise<void>) | null = null;
 
@@ -1603,5 +1604,458 @@ describe("content script resume swap, text-only warning suppression, and step re
 		expect(abortedCalls).toBe(1);
 		expect(abortedRes.cancelled).toBe(true);
 		expect((env.doc.getElementById("resume_a") as HTMLInputElement).files?.length ?? 0).toBe(0);
+	});
+});
+
+describe("ATTACH_VAULT_RESUME background handler and Side Panel swap", () => {
+	const EXT_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+	const SIDEPANEL_SENDER = {
+		id: EXT_ID,
+		url: `chrome-extension://${EXT_ID}/sidepanel.html`,
+	} as chrome.runtime.MessageSender;
+
+	function installBackgroundChromeMock(
+		onTabsSendMessage: (
+			tabId: number,
+			message: unknown,
+			options?: unknown,
+		) => unknown | Promise<unknown>,
+	) {
+		const tabsSendCalls: Array<{ tabId: number; message: unknown; options?: unknown }> = [];
+		const sessionData: Record<string, unknown> = {};
+		const origChrome = (globalThis as { chrome?: unknown }).chrome;
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			runtime: {
+				id: EXT_ID,
+				getURL: (path: string) => `chrome-extension://${EXT_ID}/${path}`,
+				sendMessage: async () => undefined,
+				onMessage: { addListener: () => {} },
+				onInstalled: { addListener: () => {} },
+				onStartup: { addListener: () => {} },
+				onConnect: { addListener: () => {} },
+			},
+			tabs: {
+				query: async () => [
+					{ id: 77, active: true, url: "https://boards.greenhouse.io/acme/jobs/77" },
+				],
+				get: async (id: number) => ({ id, url: "https://boards.greenhouse.io/acme/jobs/77" }),
+				sendMessage: async (tabId: number, message: unknown, options?: unknown) => {
+					tabsSendCalls.push({ tabId, message, options });
+					return await onTabsSendMessage(tabId, message, options);
+				},
+				onUpdated: { addListener: () => {} },
+				onRemoved: { addListener: () => {} },
+			},
+			storage: {
+				session: {
+					get: async (keys: string | string[]) => {
+						if (Array.isArray(keys)) {
+							return Object.fromEntries(keys.map((k) => [k, sessionData[k]]));
+						}
+						return { [keys]: sessionData[keys] };
+					},
+					set: async (items: Record<string, unknown>) => {
+						Object.assign(sessionData, items);
+					},
+				},
+				onChanged: { addListener: () => {} },
+			},
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			alarms: {
+				create: async () => {},
+				clear: async () => true,
+				onAlarm: { addListener: () => {} },
+			},
+			permissions: {
+				contains: async () => true,
+				getAll: async () => ({ origins: [] }),
+			},
+		};
+
+		return {
+			tabsSendCalls,
+			restoreChrome: () => {
+				(globalThis as { chrome?: unknown }).chrome = origChrome;
+			},
+		};
+	}
+
+	test("ATTACH_VAULT_RESUME loads blobVault once and forwards ATTACH_GENERATED_FILE once for attached and already_same", async () => {
+		const origGetProfile = localStore.getProfile;
+		const origGetFilePayload = blobVault.getFilePayload;
+		let nextTabResponse: Record<string, unknown> = {
+			ok: true,
+			status: "attached",
+			fileName: "Staff_Resume.pdf",
+		};
+		const { tabsSendCalls, restoreChrome } = installBackgroundChromeMock(() => nextTabResponse);
+
+		let vaultCalls = 0;
+		const profile = makeBaseProfile({
+			activeVariantId: "v-staff",
+			variants: [
+				{
+					id: "v-staff",
+					name: "Staff Engineer",
+					fileName: "Staff_Resume.pdf",
+					blobKey: "blob-staff",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		localStore.getProfile = async () => profile;
+		blobVault.getFilePayload = async (key: string) => {
+			vaultCalls += 1;
+			if (key !== "blob-staff") return null;
+			return {
+				fileName: "Staff_Resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [btoa("%PDF-1.4 staff")],
+			};
+		};
+
+		activeCleanup = async () => {
+			localStore.getProfile = origGetProfile;
+			blobVault.getFilePayload = origGetFilePayload;
+			restoreChrome();
+		};
+
+		const { handleBackgroundMessage } = await import("../../src/entrypoints/background");
+		const dispatch = (msg: unknown) =>
+			new Promise<Record<string, unknown>>((resolve) => {
+				handleBackgroundMessage(msg, SIDEPANEL_SENDER, (res) => {
+					resolve((res ?? {}) as Record<string, unknown>);
+				});
+			});
+
+		// 1. attached
+		const attachedRes = await dispatch({
+			type: "ATTACH_VAULT_RESUME",
+			tabId: 77,
+			frameId: 3,
+			variantId: "v-staff",
+			kind: "resume",
+		});
+		expect(attachedRes).toEqual({
+			ok: true,
+			status: "attached",
+			fileName: "Staff_Resume.pdf",
+		});
+		expect(vaultCalls).toBe(1);
+		expect(tabsSendCalls).toHaveLength(1);
+		expect(tabsSendCalls[0]).toEqual({
+			tabId: 77,
+			options: { frameId: 3 },
+			message: {
+				type: "ATTACH_GENERATED_FILE",
+				tabId: 77,
+				frameId: 3,
+				targetKind: "resume",
+				fileName: "Staff_Resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [btoa("%PDF-1.4 staff")],
+			},
+		});
+
+		// 2. already_same
+		nextTabResponse = {
+			ok: true,
+			status: "already_same",
+			fileName: "Staff_Resume.pdf",
+		};
+		const sameRes = await dispatch({
+			type: "ATTACH_VAULT_RESUME",
+			tabId: 77,
+			frameId: 3,
+			variantId: "v-staff",
+			kind: "resume",
+		});
+		expect(sameRes).toEqual({
+			ok: true,
+			status: "already_same",
+			fileName: "Staff_Resume.pdf",
+		});
+		expect(vaultCalls).toBe(2);
+		expect(tabsSendCalls).toHaveLength(2);
+	});
+
+	test("ATTACH_VAULT_RESUME returns clear error without forwarding when vault blob or variant is missing", async () => {
+		const origGetProfile = localStore.getProfile;
+		const origGetFilePayload = blobVault.getFilePayload;
+		const { tabsSendCalls, restoreChrome } = installBackgroundChromeMock(() => ({
+			ok: true,
+			status: "attached",
+		}));
+
+		let currentProfile = makeBaseProfile({
+			activeVariantId: "v-missing",
+			variants: [
+				{
+					id: "v-missing",
+					name: "Missing Blob",
+					fileName: "Missing.pdf",
+					blobKey: "blob-missing",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		let vaultCalls = 0;
+		localStore.getProfile = async () => currentProfile;
+		blobVault.getFilePayload = async () => {
+			vaultCalls += 1;
+			return null;
+		};
+
+		activeCleanup = async () => {
+			localStore.getProfile = origGetProfile;
+			blobVault.getFilePayload = origGetFilePayload;
+			restoreChrome();
+		};
+
+		const { handleAttachVaultResume } = await import("../../src/entrypoints/background");
+
+		// Missing blob in vault
+		const missingBlobRes = (await handleAttachVaultResume({
+			type: "ATTACH_VAULT_RESUME",
+			tabId: 77,
+			frameId: 0,
+			variantId: "v-missing",
+			kind: "resume",
+		})) as Record<string, unknown>;
+		expect(missingBlobRes).toEqual({
+			ok: false,
+			error: "Resume PDF blob not found in local vault.",
+		});
+		expect(vaultCalls).toBe(1);
+		expect(tabsSendCalls).toHaveLength(0);
+
+		// Missing variant / blobKey
+		currentProfile = makeBaseProfile({ variants: [] });
+		const missingVariantRes = (await handleAttachVaultResume({
+			type: "ATTACH_VAULT_RESUME",
+			tabId: 77,
+			frameId: 0,
+			variantId: null,
+			kind: "resume",
+		})) as Record<string, unknown>;
+		expect(missingVariantRes).toEqual({
+			ok: false,
+			error: "Active resume file not found in local vault.",
+		});
+		expect(vaultCalls).toBe(1);
+		expect(tabsSendCalls).toHaveLength(0);
+	});
+
+	test("Side Panel Swap on Page sends one ATTACH_VAULT_RESUME without GET_RESUME_FILE or base64Chunks and handles attached, already_same, and missing blob", async () => {
+		const env = setupDomGlobals(
+			'<div id="root"></div>',
+			"https://boards.greenhouse.io/acme/jobs/77",
+		);
+		const prevActEnv = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: unknown })
+			.IS_REACT_ACT_ENVIRONMENT;
+		(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+		const origGetProfile = localStore.getProfile;
+		const origGetDictionary = localStore.getDictionary;
+		const origGetHistory = localStore.getHistory;
+		const origGetSettings = localStore.getSettings;
+		const origGetFilePayload = blobVault.getFilePayload;
+
+		const profile = makeBaseProfile({
+			activeVariantId: "v-swap",
+			variants: [
+				{
+					id: "v-swap",
+					name: "Staff Engineer",
+					fileName: "Staff_Resume.pdf",
+					blobKey: "blob-swap",
+					createdAt: "2026-01-01T00:00:00Z",
+					updatedAt: "2026-01-01T00:00:00Z",
+				},
+			],
+		});
+
+		let blobPresent = true;
+		let vaultCalls = 0;
+		let nextTabResponse: Record<string, unknown> = {
+			ok: true,
+			status: "attached",
+			fileName: "Staff_Resume.pdf",
+		};
+
+		localStore.getProfile = async () => profile;
+		localStore.getDictionary = async () => DictionaryStoreSchema.parse({});
+		localStore.getHistory = async () => HistoryStoreSchema.parse({});
+		localStore.getSettings = async () => ExtensionSettingsSchema.parse({ theme: "dark" });
+		blobVault.getFilePayload = async () => {
+			vaultCalls += 1;
+			if (!blobPresent) return null;
+			return {
+				fileName: "Staff_Resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [btoa("%PDF-1.4 staff")],
+			};
+		};
+
+		const sentRuntimeMessages: Array<Record<string, unknown>> = [];
+		const tabsSendCalls: Array<{ tabId: number; message: unknown; options?: unknown }> = [];
+		const activeUrl = "https://boards.greenhouse.io/acme/jobs/77";
+		const { handleBackgroundMessage } = await import("../../src/entrypoints/background");
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			tabs: {
+				query: async () => [{ id: 88, active: true, url: activeUrl }],
+				get: async (id: number) => ({ id, url: activeUrl }),
+				sendMessage: async (tabId: number, message: unknown, options?: unknown) => {
+					tabsSendCalls.push({ tabId, message, options });
+					return nextTabResponse;
+				},
+				onActivated: { addListener: () => {}, removeListener: () => {} },
+				onUpdated: { addListener: () => {}, removeListener: () => {} },
+				onRemoved: { addListener: () => {}, removeListener: () => {} },
+			},
+			storage: {
+				session: {
+					get: async () => ({}),
+					set: async () => {},
+				},
+				onChanged: { addListener: () => {}, removeListener: () => {} },
+			},
+			runtime: {
+				id: EXT_ID,
+				getURL: (path: string) => `chrome-extension://${EXT_ID}/${path}`,
+				onMessage: { addListener: () => {}, removeListener: () => {} },
+				sendMessage: async (msg: Record<string, unknown>) => {
+					sentRuntimeMessages.push(msg);
+					if (msg.type === "SCAN_FRAME") {
+						return {
+							type: "SCAN_RESULT",
+							tabId: 88,
+							summary: {
+								frameId: 0,
+								url: activeUrl,
+								atsPlatform: "greenhouse",
+								company: "Acme",
+								role: "Staff Engineer",
+								jobKey: "greenhouse:acme/77",
+								jobDescription: "",
+								fieldCount: 2,
+								requiredCount: 1,
+								hasFileInput: true,
+								hasDocumentFileInput: true,
+								hasAttachmentChip: false,
+								hasCaptcha: false,
+								hasLoginWall: false,
+								gateSeverity: "none",
+								gateReasons: [],
+								fields: [],
+							},
+						};
+					}
+					if (msg.type === "ATTACH_VAULT_RESUME") {
+						return await new Promise<unknown>((resolve) => {
+							handleBackgroundMessage(msg, SIDEPANEL_SENDER, resolve);
+						});
+					}
+					return undefined;
+				},
+			},
+		};
+
+		const React = await import("react");
+		const { createRoot } = await import("react-dom/client");
+		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
+
+		const container = env.doc.getElementById("root") as HTMLDivElement;
+		const root = createRoot(container);
+
+		activeCleanup = async () => {
+			await React.act(async () => {
+				root.unmount();
+			});
+			localStore.getProfile = origGetProfile;
+			localStore.getDictionary = origGetDictionary;
+			localStore.getHistory = origGetHistory;
+			localStore.getSettings = origGetSettings;
+			blobVault.getFilePayload = origGetFilePayload;
+			(globalThis as { IS_REACT_ACT_ENVIRONMENT?: unknown }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+			await env.cleanup();
+		};
+
+		const flush = async () => {
+			for (let i = 0; i < 6; i += 1) {
+				await React.act(async () => {
+					await Promise.resolve();
+				});
+			}
+		};
+
+		await React.act(async () => {
+			root.render(React.createElement(SidePanelApp));
+		});
+		await flush();
+
+		const findSwapBtn = () =>
+			Array.from(container.querySelectorAll("button")).find(
+				(b) => b.textContent?.trim() === "Swap on Page",
+			);
+
+		// 1. Attached
+		await React.act(async () => {
+			findSwapBtn()?.click();
+		});
+		await flush();
+
+		expect(sentRuntimeMessages.filter((m) => m.type === "GET_RESUME_FILE")).toHaveLength(0);
+		expect(sentRuntimeMessages.filter((m) => m.type === "ATTACH_GENERATED_FILE")).toHaveLength(0);
+		const swapCalls = sentRuntimeMessages.filter((m) => m.type === "ATTACH_VAULT_RESUME");
+		expect(swapCalls).toHaveLength(1);
+		expect(swapCalls[0]).toEqual({
+			type: "ATTACH_VAULT_RESUME",
+			tabId: 88,
+			frameId: 0,
+			variantId: "v-swap",
+			kind: "resume",
+		});
+		expect("base64Chunks" in (swapCalls[0] ?? {})).toBe(false);
+		expect(vaultCalls).toBe(1);
+		expect(tabsSendCalls).toHaveLength(1);
+		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			"Attached Staff_Resume.pdf to the resume field.",
+		);
+
+		// 2. already_same
+		nextTabResponse = { ok: true, status: "already_same", fileName: "Staff_Resume.pdf" };
+		await React.act(async () => {
+			findSwapBtn()?.click();
+		});
+		await flush();
+		expect(container.querySelector('[role="status"]')?.textContent).toContain(
+			"Staff_Resume.pdf is already attached to the resume field.",
+		);
+		expect(vaultCalls).toBe(2);
+		expect(tabsSendCalls).toHaveLength(2);
+
+		// 3. Missing vault blob
+		blobPresent = false;
+		await React.act(async () => {
+			findSwapBtn()?.click();
+		});
+		await flush();
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			"Resume PDF blob not found in local vault.",
+		);
+		expect(vaultCalls).toBe(3);
+		expect(tabsSendCalls).toHaveLength(2);
+		expect(sentRuntimeMessages.filter((m) => m.type === "GET_RESUME_FILE")).toHaveLength(0);
 	});
 });

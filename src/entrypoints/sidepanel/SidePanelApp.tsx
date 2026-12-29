@@ -52,7 +52,6 @@ import {
 import type {
 	FillCompleteMessage,
 	PipoMessage,
-	ResumeFileResponse,
 	SyncTabGateStateMessage,
 } from "../../core/messaging/protocol";
 import {
@@ -2046,39 +2045,16 @@ export function SidePanelApp() {
 			return;
 		}
 		const targetTabId = tabId;
+		const fallbackFileName = activeVariant?.fileName || "resume.pdf";
 		swappingResumeRef.current = true;
 		setSwappingResume(true);
 		try {
-			const resumeRes = (await chrome.runtime.sendMessage({
-				type: "GET_RESUME_FILE",
-				variantId: activeVariant?.id ?? null,
-				kind: "resume",
-			})) as ResumeFileResponse | undefined;
-
-			if (!resumeRes?.found || !resumeRes.base64Chunks?.length) {
-				if (activeTabIdRef.current === targetTabId) {
-					setToast({
-						message: resumeRes?.error ?? "Active resume file not found in local vault.",
-						variant: "danger",
-					});
-				}
-				return;
-			}
-
-			if (activeTabIdRef.current !== targetTabId) {
-				return;
-			}
-
-			const fileName = resumeRes.fileName || activeVariant?.fileName || "resume.pdf";
-			const mimeType = resumeRes.mimeType || activeVariant?.mimeType || "application/pdf";
 			const attachRes = (await chrome.runtime.sendMessage({
-				type: "ATTACH_GENERATED_FILE",
+				type: "ATTACH_VAULT_RESUME",
 				tabId: targetTabId,
 				...(typeof scan?.frameId === "number" ? { frameId: scan.frameId } : {}),
-				targetKind: "resume",
-				fileName,
-				mimeType,
-				base64Chunks: resumeRes.base64Chunks,
+				variantId: activeVariant?.id ?? null,
+				kind: "resume",
 			})) as
 				| {
 						ok?: boolean;
@@ -2094,14 +2070,14 @@ export function SidePanelApp() {
 
 			if (attachRes?.ok && attachRes.status === "attached") {
 				setToast({
-					message: `Attached ${attachRes.fileName ?? fileName} to the resume field.`,
+					message: `Attached ${attachRes.fileName ?? fallbackFileName} to the resume field.`,
 					variant: "success",
 				});
 				return;
 			}
 			if (attachRes?.ok && attachRes.status === "already_same") {
 				setToast({
-					message: `${attachRes.fileName ?? fileName} is already attached to the resume field.`,
+					message: `${attachRes.fileName ?? fallbackFileName} is already attached to the resume field.`,
 					variant: "info",
 				});
 				return;

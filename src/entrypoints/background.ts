@@ -18,6 +18,7 @@ import {
 	type AskAiCoverLetterMessage,
 	type AskAiDraftMessage,
 	type AttachGeneratedFileMessage,
+	type AttachVaultResumeMessage,
 	type CancelFillMessage,
 	type ConfirmFieldReviewMessage,
 	type DictionaryBatchUndoItem,
@@ -1472,6 +1473,66 @@ async function handleGetResumeFile(message: GetResumeFileMessage): Promise<Resum
 	}
 }
 
+export async function handleAttachVaultResume(message: AttachVaultResumeMessage): Promise<unknown> {
+	const profile = await localStore.getProfile();
+	const targetVariantId = message.variantId ?? profile.activeVariantId;
+	const variant =
+		profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+
+	const isCoverLetter = message.kind === "cover_letter";
+	const targetBlobKey = isCoverLetter ? variant?.coverLetterBlobKey : variant?.blobKey;
+
+	if (!variant || !targetBlobKey) {
+		return {
+			ok: false,
+			error: isCoverLetter
+				? "Active cover letter file not found in local vault."
+				: "Active resume file not found in local vault.",
+		};
+	}
+
+	try {
+		const payload = await blobVault.getFilePayload(targetBlobKey);
+		if (!payload || !payload.base64Chunks.length) {
+			return {
+				ok: false,
+				error: isCoverLetter
+					? "Cover letter PDF blob not found in local vault."
+					: "Resume PDF blob not found in local vault.",
+			};
+		}
+
+		const fileName =
+			payload.fileName ||
+			message.fileName ||
+			(isCoverLetter ? variant.coverLetterFileName : variant.fileName) ||
+			(isCoverLetter ? "cover-letter.pdf" : "resume.pdf");
+		const mimeType =
+			payload.mimeType ||
+			(isCoverLetter ? "application/pdf" : variant.mimeType) ||
+			"application/pdf";
+
+		const attachMessage: AttachGeneratedFileMessage = {
+			type: "ATTACH_GENERATED_FILE",
+			...(typeof message.tabId === "number" ? { tabId: message.tabId } : {}),
+			...(typeof message.frameId === "number" ? { frameId: message.frameId } : {}),
+			...(message.fieldId ? { fieldId: message.fieldId } : {}),
+			...(message.selector ? { selector: message.selector } : {}),
+			targetKind: message.kind,
+			fileName,
+			mimeType,
+			base64Chunks: payload.base64Chunks,
+		};
+
+		return forwardToElectedFrame(attachMessage);
+	} catch (err) {
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : "Failed to read resume PDF.",
+		};
+	}
+}
+
 async function handleSaveDictionaryEntry(
 	message: SaveDictionaryEntryMessage,
 ): Promise<{ ok: boolean; entry?: DictionaryEntry }> {
@@ -2444,6 +2505,7 @@ export const EXTENSION_ONLY_MESSAGE_TYPES: ReadonlySet<PipoMessage["type"]> = ne
 	"FOCUS_FIELD",
 	"FILL_SINGLE_FIELD",
 	"ATTACH_GENERATED_FILE",
+	"ATTACH_VAULT_RESUME",
 	"READ_FIELD_VALUE",
 	"CONFIRM_FIELD_REVIEW",
 	"SET_TAB_CATEGORY_OVERRIDES",
@@ -2521,6 +2583,10 @@ export function handleBackgroundMessage(
 				case "READ_FIELD_VALUE":
 				case "CONFIRM_FIELD_REVIEW": {
 					sendResponse(await forwardToElectedFrame(message));
+					break;
+				}
+				case "ATTACH_VAULT_RESUME": {
+					sendResponse(await handleAttachVaultResume(message));
 					break;
 				}
 				case "OPEN_DASHBOARD": {

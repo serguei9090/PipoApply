@@ -585,13 +585,7 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		const activeUrl = "https://boards.greenhouse.io/acme/jobs/123";
 		const sentMessages: Array<Record<string, unknown>> = [];
 		let attachDeferred = createDeferred<Record<string, unknown>>();
-		let resumeResponse: Record<string, unknown> = {
-			type: "RESUME_FILE_RESPONSE",
-			found: true,
-			fileName: "ada-resume.pdf",
-			mimeType: "application/pdf",
-			base64Chunks: ["JVBERi0xLjQK"],
-		};
+		let attachImmediateResponse: Record<string, unknown> | null = null;
 
 		(globalThis as Record<string, unknown>).chrome = {
 			tabs: {
@@ -611,11 +605,8 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 							summary: makeScan({ fieldCount: 1, hasFileInput: true }),
 						};
 					}
-					if (msg.type === "GET_RESUME_FILE") {
-						return resumeResponse;
-					}
-					if (msg.type === "ATTACH_GENERATED_FILE") {
-						return attachDeferred.promise;
+					if (msg.type === "ATTACH_VAULT_RESUME") {
+						return attachImmediateResponse ?? attachDeferred.promise;
 					}
 					return undefined;
 				},
@@ -633,7 +624,7 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		expect(readyCard?.textContent).toContain("1 field");
 		expect(readyCard?.textContent).not.toContain("1 fields");
 
-		// 1. Click Swap on Page -> pending "Swapping..." state, GET_RESUME_FILE + ATTACH_GENERATED_FILE (no FILL_FRAME)
+		// 1. Click Swap on Page -> pending "Swapping..." state, single ATTACH_VAULT_RESUME (no GET_RESUME_FILE, ATTACH_GENERATED_FILE, or FILL_FRAME)
 		const swapBtn = findButton("Swap on Page");
 		expect(swapBtn).toBeDefined();
 		expect(swapBtn?.disabled).toBe(false);
@@ -646,20 +637,18 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		const swappingBtn = findButton("Swapping...");
 		expect(swappingBtn?.disabled).toBe(true);
 		expect(sentMessages.some((m) => m.type === "FILL_FRAME")).toBe(false);
-		expect(sentMessages.find((m) => m.type === "GET_RESUME_FILE")).toEqual({
-			type: "GET_RESUME_FILE",
+		expect(sentMessages.some((m) => m.type === "GET_RESUME_FILE")).toBe(false);
+		expect(sentMessages.some((m) => m.type === "ATTACH_GENERATED_FILE")).toBe(false);
+		const swapMessages = sentMessages.filter((m) => m.type === "ATTACH_VAULT_RESUME");
+		expect(swapMessages).toHaveLength(1);
+		expect(swapMessages[0]).toEqual({
+			type: "ATTACH_VAULT_RESUME",
+			tabId: 35,
+			frameId: 0,
 			variantId: "var-primary",
 			kind: "resume",
 		});
-		expect(sentMessages.find((m) => m.type === "ATTACH_GENERATED_FILE")).toEqual({
-			type: "ATTACH_GENERATED_FILE",
-			tabId: 35,
-			frameId: 0,
-			targetKind: "resume",
-			fileName: "ada-resume.pdf",
-			mimeType: "application/pdf",
-			base64Chunks: ["JVBERi0xLjQK"],
-		});
+		expect("base64Chunks" in (swapMessages[0] ?? {})).toBe(false);
 
 		attachDeferred.resolve({ ok: true, status: "attached", fileName: "ada-resume.pdf" });
 		await flushMicrotasks();
@@ -682,12 +671,8 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 		);
 
 		// 3. Missing resume blob shows danger toast and resets pending state
-		resumeResponse = {
-			type: "RESUME_FILE_RESPONSE",
-			found: false,
-			fileName: "ada-resume.pdf",
-			mimeType: "application/pdf",
-			base64Chunks: [],
+		attachImmediateResponse = {
+			ok: false,
 			error: "Resume PDF blob not found in local vault.",
 		};
 		await act(async () => {
@@ -699,5 +684,6 @@ describe("SidePanelApp unified page-eligibility states and permission feedback",
 			"Resume PDF blob not found in local vault.",
 		);
 		expect(sentMessages.some((m) => m.type === "FILL_FRAME")).toBe(false);
+		expect(sentMessages.some((m) => m.type === "GET_RESUME_FILE")).toBe(false);
 	});
 });

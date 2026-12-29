@@ -212,6 +212,17 @@ export const AttachGeneratedFileMessageSchema = z.object({
 	base64Chunks: z.array(z.string()).min(1),
 });
 
+export const AttachVaultResumeMessageSchema = z.object({
+	type: z.literal("ATTACH_VAULT_RESUME"),
+	tabId: z.number().int().nonnegative().optional(),
+	frameId: z.number().int().nonnegative().optional(),
+	variantId: z.string().nullable().default(null),
+	kind: z.enum(["resume", "cover_letter"]).default("resume"),
+	fieldId: z.string().optional(),
+	selector: z.string().min(1).optional(),
+	fileName: z.string().min(1).optional(),
+});
+
 export const TestAiConnectionMessageSchema = z.object({
 	type: z.literal("TEST_AI_CONNECTION"),
 	provider: AiProviderIdSchema.optional(),
@@ -405,6 +416,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	AskAiDraftMessageSchema,
 	AskAiCoverLetterMessageSchema,
 	AttachGeneratedFileMessageSchema,
+	AttachVaultResumeMessageSchema,
 	TestAiConnectionMessageSchema,
 	ParseResumeAiMessageSchema,
 	QueueAddUrlsMessageSchema,
@@ -455,6 +467,7 @@ export type UpdateApplicationStatusMessage = z.infer<typeof UpdateApplicationSta
 export type AskAiDraftMessage = z.infer<typeof AskAiDraftMessageSchema>;
 export type AskAiCoverLetterMessage = z.infer<typeof AskAiCoverLetterMessageSchema>;
 export type AttachGeneratedFileMessage = z.infer<typeof AttachGeneratedFileMessageSchema>;
+export type AttachVaultResumeMessage = z.infer<typeof AttachVaultResumeMessageSchema>;
 export type TestAiConnectionMessage = z.infer<typeof TestAiConnectionMessageSchema>;
 export type ParseResumeAiMessage = z.infer<typeof ParseResumeAiMessageSchema>;
 export type FillSingleFieldMessage = z.infer<typeof FillSingleFieldMessageSchema>;
