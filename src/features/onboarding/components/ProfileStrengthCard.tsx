@@ -185,7 +185,7 @@ export function ProfileStrengthCard({
 						<div className="min-w-0 space-y-0.5">
 							<p className="font-medium">Autofill paused until core details are confirmed</p>
 							{strength.missingCoreReasons.map((reason) => (
-								<p key={reason} className="text-[11px] opacity-90">
+								<p key={reason} className="text-[11px]">
 									{reason}
 								</p>
 							))}
@@ -236,7 +236,7 @@ export function ProfileStrengthCard({
 													isNotApplicable
 														? "text-ink-muted"
 														: section.complete
-															? "line-through opacity-75"
+															? "line-through"
 															: "font-medium"
 												}
 											>

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, mock } from "bun:test";
+import { z } from "zod";
 import { AI_PROVIDER_DEFAULTS, chatCompletion, resolveProviderConfig } from "../../src/core/ai";
 import { ExtensionSettingsSchema, SCHEMA_VERSION } from "../../src/core/schema";
 import {
@@ -17,6 +18,7 @@ import {
 	migrateStorageValue,
 	migrateStorageValueWithMetadata,
 	parseBackupJson,
+	syncStorageChange,
 } from "../../src/core/storage";
 
 describe("localStore", () => {
@@ -1379,5 +1381,172 @@ describe("schema salvage and quarantine", () => {
 				(globalThis as { chrome?: unknown }).chrome = prevChrome;
 			}
 		}
+	});
+});
+
+describe("syncStorageChange", () => {
+	const PayloadSchema = z.object({
+		count: z.number(),
+		label: z.string().default("default"),
+	});
+
+	it("applies parsed value immediately when change.newValue is valid and active", () => {
+		const onValue = mock(() => undefined);
+		const loadFallback = mock(async () => ({ count: 99, label: "fallback" }));
+
+		syncStorageChange({
+			change: { newValue: { count: 7 } },
+			schema: PayloadSchema,
+			isActive: () => true,
+			onValue,
+			loadFallback,
+		});
+
+		expect(onValue).toHaveBeenCalledTimes(1);
+		expect(onValue).toHaveBeenCalledWith({ count: 7, label: "default" });
+		expect(loadFallback).not.toHaveBeenCalled();
+	});
+
+	it("invokes loadFallback and applies resolved value when safeParse fails", async () => {
+		const onValue = mock(() => undefined);
+		const loadFallback = mock(async () => ({ count: 42, label: "recovered" }));
+
+		syncStorageChange({
+			change: { newValue: { count: "not-a-number" } },
+			schema: PayloadSchema,
+			isActive: () => true,
+			onValue,
+			loadFallback,
+		});
+
+		expect(onValue).not.toHaveBeenCalled();
+		expect(loadFallback).toHaveBeenCalledTimes(1);
+
+		await Promise.resolve();
+		expect(onValue).toHaveBeenCalledTimes(1);
+		expect(onValue).toHaveBeenCalledWith({ count: 42, label: "recovered" });
+	});
+
+	it("invokes loadFallback without running safeParse when change.newValue is undefined", async () => {
+		const safeParse = mock((data: unknown) => PayloadSchema.safeParse(data));
+		const onValue = mock(() => undefined);
+		const loadFallback = mock(async () => ({ count: 0, label: "removed" }));
+
+		syncStorageChange({
+			change: { oldValue: { count: 1, label: "old" } },
+			schema: { safeParse },
+			isActive: () => true,
+			onValue,
+			loadFallback,
+		});
+
+		expect(safeParse).not.toHaveBeenCalled();
+		expect(loadFallback).toHaveBeenCalledTimes(1);
+
+		await Promise.resolve();
+		expect(onValue).toHaveBeenCalledTimes(1);
+		expect(onValue).toHaveBeenCalledWith({ count: 0, label: "removed" });
+	});
+
+	it("invokes onFallback action on invalid or undefined newValue without calling onValue", () => {
+		const onValue = mock(() => undefined);
+		const onFallback = mock(async () => undefined);
+
+		syncStorageChange({
+			change: { newValue: "corrupt" },
+			schema: PayloadSchema,
+			isActive: () => true,
+			onValue,
+			onFallback,
+		});
+
+		syncStorageChange({
+			change: { oldValue: { count: 1, label: "old" } },
+			schema: PayloadSchema,
+			isActive: () => true,
+			onValue,
+			onFallback,
+		});
+
+		expect(onValue).not.toHaveBeenCalled();
+		expect(onFallback).toHaveBeenCalledTimes(2);
+	});
+
+	it("is a no-op when change is missing", () => {
+		const safeParse = mock((data: unknown) => PayloadSchema.safeParse(data));
+		const isActive = mock(() => true);
+		const onValue = mock(() => undefined);
+		const loadFallback = mock(async () => ({ count: 1, label: "fallback" }));
+
+		syncStorageChange({
+			change: undefined,
+			schema: { safeParse },
+			isActive,
+			onValue,
+			loadFallback,
+		});
+
+		expect(isActive).not.toHaveBeenCalled();
+		expect(safeParse).not.toHaveBeenCalled();
+		expect(onValue).not.toHaveBeenCalled();
+		expect(loadFallback).not.toHaveBeenCalled();
+	});
+
+	it("suppresses safeParse, onValue, and fallback when mount guard is false initially", () => {
+		const safeParse = mock((data: unknown) => PayloadSchema.safeParse(data));
+		const onValue = mock(() => undefined);
+		const loadFallback = mock(async () => ({ count: 1, label: "fallback" }));
+		const onFallback = mock(async () => undefined);
+
+		syncStorageChange({
+			change: { newValue: { count: 5 } },
+			schema: { safeParse },
+			isActive: () => false,
+			onValue,
+			loadFallback,
+		});
+
+		syncStorageChange({
+			change: { newValue: undefined },
+			schema: { safeParse },
+			isActive: () => false,
+			onValue,
+			onFallback,
+		});
+
+		expect(safeParse).not.toHaveBeenCalled();
+		expect(onValue).not.toHaveBeenCalled();
+		expect(loadFallback).not.toHaveBeenCalled();
+		expect(onFallback).not.toHaveBeenCalled();
+	});
+
+	it("suppresses applying loadFallback result if mount guard becomes false before resolution", async () => {
+		let active = true;
+		const deferred: { resolve: ((value: { count: number; label: string }) => void) | null } = {
+			resolve: null,
+		};
+		const onValue = mock(() => undefined);
+		const loadFallback = mock(
+			() =>
+				new Promise<{ count: number; label: string }>((resolve) => {
+					deferred.resolve = resolve;
+				}),
+		);
+
+		syncStorageChange({
+			change: { newValue: "invalid" },
+			schema: PayloadSchema,
+			isActive: () => active,
+			onValue,
+			loadFallback,
+		});
+
+		expect(loadFallback).toHaveBeenCalledTimes(1);
+		active = false;
+		deferred.resolve?.({ count: 10, label: "late" });
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(onValue).not.toHaveBeenCalled();
 	});
 });

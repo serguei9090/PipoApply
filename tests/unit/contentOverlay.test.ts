@@ -933,7 +933,10 @@ describe("Guided value-preview attention review in floating overlay", () => {
 				(b) => b.textContent?.trim() === label,
 			);
 		expect(findBtn("Confirm")).toBeDefined();
-		expect(findBtn("Review Next")).toBeDefined();
+		expect(findBtn("Jump to field")).toBeDefined();
+		expect(findBtn("Review Next")).toBeUndefined();
+		expect(card?.querySelector('[data-testid="pipo-attention-prev"]')).not.toBeNull();
+		expect(card?.querySelector('[data-testid="pipo-attention-next"]')).not.toBeNull();
 
 		// Confirming item 1 of 3 auto-scrolls to item 2 (f-sponsorship)
 		await act(async () => {
@@ -985,6 +988,8 @@ describe("Guided value-preview attention review in floating overlay", () => {
 		expect(guidanceEl?.textContent).not.toContain("Needs manual entry");
 		expect(findBtn("Confirm")).toBeUndefined();
 		expect(findBtn("Review Next")).toBeUndefined();
+		expect(card?.querySelector('[data-testid="pipo-attention-prev"]')).toBeNull();
+		expect(card?.querySelector('[data-testid="pipo-attention-next"]')).toBeNull();
 		const jumpBtn = findBtn("Jump to field");
 		expect(jumpBtn).toBeDefined();
 
@@ -998,6 +1003,201 @@ describe("Guided value-preview attention review in floating overlay", () => {
 			if (statusBtn) dispatchTrustedClick(statusBtn);
 		});
 		expect(jumpedIds).toEqual(["f-sponsorship", "f-portfolio", "f-portfolio"]);
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("Jump to field focuses field 1 of 3 without advancing, Previous/Next cycle with wrap-around, pill Review focuses field 1 before advancing, and untrusted clicks are ignored", async () => {
+		const { win, cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<input id="work-auth" type="text" />
+				<input id="sponsorship" type="text" />
+				<input id="portfolio" type="url" />
+			</form>
+		`);
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const jumpedIds: string[] = [];
+		const overlay = new ContentOverlayController({
+			onJumpToField: (field) => jumpedIds.push(field.fieldId),
+			onConfirmField: async () => {},
+		});
+
+		const field1 = DetectedFieldSchema.parse({
+			fieldId: "f-work-auth",
+			label: "Work Authorization",
+			kind: "text",
+			required: true,
+			filled: true,
+			currentValue: "Yes — Authorized without sponsorship",
+			attentionReason: "truncated",
+			needsReview: true,
+			reviewStatus: "pending",
+			selector: "#work-auth",
+		});
+		const field2 = DetectedFieldSchema.parse({
+			fieldId: "f-sponsorship",
+			label: "Visa Sponsorship",
+			kind: "text",
+			required: true,
+			filled: true,
+			currentValue: "No",
+			fillSource: "dictionary",
+			matchTier: "keyword",
+			needsReview: true,
+			reviewStatus: "pending",
+			selector: "#sponsorship",
+		});
+		const field3 = DetectedFieldSchema.parse({
+			fieldId: "f-portfolio",
+			label: "Portfolio URL",
+			kind: "url",
+			required: false,
+			filled: false,
+			needsManual: true,
+			attentionReason: "needs_manual",
+			selector: "#portfolio",
+		});
+
+		await act(async () => {
+			overlay.updateFillStatus(9, 12, [], [field1, field2], {
+				truncatedCount: 1,
+				manualFailureFields: [field3],
+			});
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		// Expand via .pipo-pill-status without stealing focus
+		const statusBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		await act(async () => {
+			if (statusBtn) dispatchTrustedClick(statusBtn);
+		});
+		expect(jumpedIds).toEqual([]);
+
+		const card = shadow.querySelector('[data-testid="pipo-attention-card"]');
+		expect(card).not.toBeNull();
+		const getEyebrow = () =>
+			shadow.querySelector('[data-testid="pipo-attention-card"] .pipo-attention-eyebrow')
+				?.textContent;
+		const getPrevBtn = () =>
+			card?.querySelector<HTMLButtonElement>('[data-testid="pipo-attention-prev"]');
+		const getNextBtn = () =>
+			card?.querySelector<HTMLButtonElement>('[data-testid="pipo-attention-next"]');
+		const getJumpBtn = () =>
+			Array.from(card?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+				(b) => b.textContent?.trim() === "Jump to field",
+			);
+		const getPillReviewBtn = () =>
+			Array.from(
+				shadow.querySelectorAll<HTMLButtonElement>(".pipo-pill-inline-actions button"),
+			).find((b) => b.textContent?.trim() === "Review");
+
+		expect(getEyebrow()).toBe("Flagged field 1 of 3");
+		expect(getPrevBtn()?.getAttribute("aria-label")).toBe("Previous flagged field");
+		expect(getNextBtn()?.getAttribute("aria-label")).toBe("Next flagged field");
+
+		// Untrusted clicks on Jump to field, Previous, and Next are ignored
+		await act(async () => {
+			getJumpBtn()?.dispatchEvent(
+				new win.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event,
+			);
+			getPrevBtn()?.dispatchEvent(
+				new win.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event,
+			);
+			getNextBtn()?.dispatchEvent(
+				new win.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event,
+			);
+		});
+		expect(jumpedIds).toEqual([]);
+		expect(getEyebrow()).toBe("Flagged field 1 of 3");
+
+		// Trusted click on pill Review while already expanded focuses field 1 first instead of skipping to field 2
+		await act(async () => {
+			const reviewBtn = getPillReviewBtn();
+			if (reviewBtn) dispatchTrustedClick(reviewBtn);
+		});
+		expect(jumpedIds).toEqual(["f-work-auth"]);
+		expect(getEyebrow()).toBe("Flagged field 1 of 3");
+
+		// Second trusted click on pill Review advances to field 2
+		await act(async () => {
+			const reviewBtn = getPillReviewBtn();
+			if (reviewBtn) dispatchTrustedClick(reviewBtn);
+		});
+		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship"]);
+		expect(getEyebrow()).toBe("Flagged field 2 of 3");
+
+		// Previous returns to field 1, and Previous again wraps around to field 3
+		await act(async () => {
+			const prevBtn = getPrevBtn();
+			if (prevBtn) dispatchTrustedClick(prevBtn);
+		});
+		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship", "f-work-auth"]);
+		expect(getEyebrow()).toBe("Flagged field 1 of 3");
+
+		await act(async () => {
+			const prevBtn = getPrevBtn();
+			if (prevBtn) dispatchTrustedClick(prevBtn);
+		});
+		expect(jumpedIds).toEqual(["f-work-auth", "f-sponsorship", "f-work-auth", "f-portfolio"]);
+		expect(getEyebrow()).toBe("Flagged field 3 of 3");
+
+		// Next from field 3 wraps around to field 1
+		await act(async () => {
+			const nextBtn = getNextBtn();
+			if (nextBtn) dispatchTrustedClick(nextBtn);
+		});
+		expect(jumpedIds).toEqual([
+			"f-work-auth",
+			"f-sponsorship",
+			"f-work-auth",
+			"f-portfolio",
+			"f-work-auth",
+		]);
+		expect(getEyebrow()).toBe("Flagged field 1 of 3");
+
+		// Trusted click on Jump to field focuses field 1 without changing index
+		await act(async () => {
+			const jumpBtn = getJumpBtn();
+			if (jumpBtn) dispatchTrustedClick(jumpBtn);
+		});
+		expect(jumpedIds[jumpedIds.length - 1]).toBe("f-work-auth");
+		expect(getEyebrow()).toBe("Flagged field 1 of 3");
+
+		// When a new fill starts and completes while expanded, pill Review focuses field 1 again before advancing
+		await act(async () => {
+			overlay.setFilling(true, 12);
+		});
+		await act(async () => {
+			overlay.setFilling(false);
+			overlay.updateFillStatus(9, 12, [], [field1, field2], {
+				truncatedCount: 1,
+				manualFailureFields: [field3],
+			});
+		});
+
+		const countBeforeReview = jumpedIds.length;
+		await act(async () => {
+			const reviewBtn = getPillReviewBtn();
+			if (reviewBtn) dispatchTrustedClick(reviewBtn);
+		});
+		expect(jumpedIds.slice(countBeforeReview)).toEqual(["f-work-auth"]);
+		expect(getEyebrow()).toBe("Flagged field 1 of 3");
+
+		await act(async () => {
+			const reviewBtn = getPillReviewBtn();
+			if (reviewBtn) dispatchTrustedClick(reviewBtn);
+		});
+		expect(jumpedIds.slice(countBeforeReview)).toEqual(["f-work-auth", "f-sponsorship"]);
+		expect(getEyebrow()).toBe("Flagged field 2 of 3");
 
 		await act(async () => {
 			overlay.unmount();
@@ -1428,9 +1628,31 @@ describe("Overlay pill expand chevron, hover state, and viewport clamping", () =
 			/\.pipo-pill-status\[aria-expanded="true"\]\s+\.pipo-pill-chevron\s*\{[^}]*transform:\s*rotate\(180deg\)/s,
 		);
 		expect(css).toMatch(/\.pipo-pill-inline-actions\s*\{[^}]*flex-shrink:\s*0/s);
+		expect(css).toMatch(/\.pipo-attention-nav\s*\{[^}]*display:\s*inline-flex/s);
+		expect(css).toMatch(
+			/\.pipo-attention-nav-btn\s*\{[^}]*border:\s*1px solid var\(--border-default\)/s,
+		);
+		expect(css).toMatch(
+			/\.pipo-attention-nav-btn:focus-visible[^{]*\{[^}]*outline:\s*2px solid var\(--color-focus-ring\)/s,
+		);
+		expect(css).toMatch(
+			/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.pipo-attention-nav-btn[^}]*transition:\s*none/s,
+		);
 		expect(css).toMatch(
 			/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.pipo-pill-chevron[^}]*transition:\s*none/s,
 		);
+	});
+
+	test("overlay.css uses standard clip-path and overflow-wrap instead of deprecated declarations", async () => {
+		const css = await Bun.file(
+			new URL("../../src/entrypoints/overlay.css", import.meta.url),
+		).text();
+
+		expect(css).toMatch(/\.pipo-sr-only\s*\{[^}]*clip-path:\s*inset\(50%\)/s);
+		expect(css).toMatch(/\.pipo-draft-error-msg\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+		expect(css).toMatch(/\.pipo-attention-label\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+		expect(css).not.toMatch(/(?<![\w-])clip\s*:/i);
+		expect(css).not.toMatch(/word-break\s*:\s*break-word/i);
 	});
 });
 

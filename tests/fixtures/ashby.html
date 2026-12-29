@@ -34,11 +34,14 @@
 			<input id="_systemfield_resume" name="_systemfield_resume" type="file" accept=".pdf" required />
 		</div>
 
-		<fieldset>
-			<legend>Will you now or in the future require sponsorship? *</legend>
-			<label><input type="radio" name="sponsorship_q" value="Yes" required /> Yes</label>
-			<label><input type="radio" name="sponsorship_q" value="No" required /> No</label>
-		</fieldset>
+		<div class="ashby-application-form-field-entry">
+			<label for="sponsorship_q">Will you now or in the future require sponsorship? *</label>
+			<div class="ashby-application-form-input-yesno" id="sponsorship_yesno">
+				<input id="sponsorship_q" name="sponsorship_q" type="checkbox" required style="display:none" />
+				<button type="button" id="sponsorship_yes" data-option="yes" aria-pressed="false">Yes</button>
+				<button type="button" id="sponsorship_no" data-option="no" aria-pressed="false">No</button>
+			</div>
+		</div>
 
 		<div class="ashby-application-form-field-entry">
 			<label for="ashby-remote-combo">Work Preference</label>
@@ -57,5 +60,22 @@
 
 		<button type="submit">Submit Application</button>
 	</form>
+
+	<script>
+		(() => {
+			const group = document.getElementById("sponsorship_yesno");
+			const checkbox = document.getElementById("sponsorship_q");
+			const buttons = Array.from(group.querySelectorAll("button[data-option]"));
+			for (const btn of buttons) {
+				btn.addEventListener("click", () => {
+					const opt = btn.getAttribute("data-option");
+					for (const sibling of buttons) {
+						sibling.setAttribute("aria-pressed", sibling === btn ? "true" : "false");
+					}
+					checkbox.checked = opt === "yes";
+				});
+			}
+		})();
+	</script>
 </body>
 </html>

@@ -5,6 +5,7 @@ import { Window } from "happy-dom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import {
+	DataTable,
 	PrivacyBadge,
 	THEME_CACHE_KEY,
 	applyDocumentTheme,
@@ -16,6 +17,7 @@ import {
 	Modal,
 	NullableBooleanField,
 	Switch,
+	Toast,
 	ToggleChip,
 } from "../../src/components/ui";
 import {
@@ -28,9 +30,11 @@ import {
 import { localStore } from "../../src/core/storage";
 import { DashboardApp } from "../../src/entrypoints/dashboard/DashboardApp";
 import { FieldAssistantCard } from "../../src/entrypoints/sidepanel/FieldAssistantCard";
+import { GateAlertBanner } from "../../src/entrypoints/sidepanel/GateAlertBanner";
 import { QuickCopyProfileTab } from "../../src/entrypoints/sidepanel/QuickCopyProfileTab";
 import { SidePanelApp } from "../../src/entrypoints/sidepanel/SidePanelApp";
 import { OnboardingWizard } from "../../src/features/onboarding/components/OnboardingWizard";
+import { ProfileStrengthCard } from "../../src/features/onboarding/components/ProfileStrengthCard";
 import { SettingsView } from "../../src/features/settings/components/SettingsView";
 import { ResumeUploadDropzone } from "../../src/features/vault/components/ResumeUploadDropzone";
 
@@ -75,14 +79,29 @@ function contrastRatio(hexA: string, hexB: string): number {
 	return contrastRatioRgb(parseHexToRgb(hexA), parseHexToRgb(hexB));
 }
 
+function compositeRgb(
+	fg: [number, number, number],
+	alpha: number,
+	bg: [number, number, number],
+): [number, number, number] {
+	return [
+		fg[0] * alpha + bg[0] * (1 - alpha),
+		fg[1] * alpha + bg[1] * (1 - alpha),
+		fg[2] * alpha + bg[2] * (1 - alpha),
+	];
+}
+
 function compositeRgbaOverHex(fgRgba: string, bgHex: string): [number, number, number] {
 	const [fr, fg, fb, alpha] = parseRgba(fgRgba);
-	const [br, bg, bb] = parseHexToRgb(bgHex);
-	return [
-		fr * alpha + br * (1 - alpha),
-		fg * alpha + bg * (1 - alpha),
-		fb * alpha + bb * (1 - alpha),
-	];
+	return compositeRgb([fr, fg, fb], alpha, parseHexToRgb(bgHex));
+}
+
+function resolveSurfaceRgb(surfaceToken: string, underHex: string): [number, number, number] {
+	const trimmed = surfaceToken.trim();
+	if (trimmed.startsWith("#")) {
+		return parseHexToRgb(trimmed);
+	}
+	return compositeRgbaOverHex(trimmed, underHex);
 }
 
 function extractCssVars(cssBlock: string): Record<string, string> {
@@ -209,6 +228,92 @@ describe("Design tokens WCAG AA contrast & overlay CSS parity", () => {
 			expect(
 				contrastRatio(requireToken(lightVars, "--text-primary"), requireToken(lightVars, bg)),
 			).toBeGreaterThanOrEqual(4.5);
+		}
+	});
+
+	it("meets WCAG 2.2 SC 1.4.3 (>= 4.5:1) for all semantic soft-surface text and completed label pairs across themes", () => {
+		const softPairs: Array<[string, string]> = [
+			["--color-primary", "--color-primary-soft"],
+			["--color-success", "--color-success-soft"],
+			["--color-warning", "--color-warning-soft"],
+			["--color-danger", "--color-danger-soft"],
+			["--color-ai", "--color-ai-soft"],
+		];
+		const baseSurfaces = ["--bg-canvas", "--bg-surface", "--bg-subtle"] as const;
+
+		for (const vars of [lightVars, darkVars]) {
+			// Filled AI hover button ink contrast
+			expect(
+				contrastRatio(requireToken(vars, "--color-ai-text"), requireToken(vars, "--color-ai")),
+			).toBeGreaterThanOrEqual(4.5);
+			expect(
+				contrastRatio(
+					requireToken(vars, "--color-ai-text"),
+					requireToken(vars, "--color-ai-hover"),
+				),
+			).toBeGreaterThanOrEqual(4.5);
+
+			for (const bg of baseSurfaces) {
+				const bgHex = requireToken(vars, bg);
+				expect(contrastRatio(requireToken(vars, "--color-warning"), bgHex)).toBeGreaterThanOrEqual(
+					4.5,
+				);
+
+				for (const [fgToken, softBgToken] of softPairs) {
+					const fgRgb = parseHexToRgb(requireToken(vars, fgToken));
+					const surfaceRgb = resolveSurfaceRgb(requireToken(vars, softBgToken), bgHex);
+					expect(contrastRatioRgb(fgRgb, surfaceRgb)).toBeGreaterThanOrEqual(4.5);
+				}
+			}
+
+			// ProfileStrengthCard completed section label: --text-secondary over bg-subtle/20 on --bg-surface
+			const completedRowBg = compositeRgb(
+				parseHexToRgb(requireToken(vars, "--bg-subtle")),
+				0.2,
+				parseHexToRgb(requireToken(vars, "--bg-surface")),
+			);
+			expect(
+				contrastRatioRgb(parseHexToRgb(requireToken(vars, "--text-secondary")), completedRowBg),
+			).toBeGreaterThanOrEqual(4.5);
+		}
+	});
+
+	it("meets WCAG 2.2 SC 1.4.11 & SC 2.4.7 (>= 3.0:1) for unsorted DataTable icons, Toast action borders, and offset focus rings across themes", () => {
+		const toastVariants: Array<{ fg: string; bg: string }> = [
+			{ fg: "--text-primary", bg: "--bg-surface" },
+			{ fg: "--color-success", bg: "--color-success-soft" },
+			{ fg: "--color-warning", bg: "--color-warning-soft" },
+			{ fg: "--color-danger", bg: "--color-danger-soft" },
+		];
+
+		for (const vars of [lightVars, darkVars]) {
+			const surfaceHex = requireToken(vars, "--bg-surface");
+			const surfaceRgb = parseHexToRgb(surfaceHex);
+
+			// DataTable unsorted ArrowUpDown icon (--text-muted over bg-subtle/60 on --bg-surface)
+			const tableHeaderBg = compositeRgb(
+				parseHexToRgb(requireToken(vars, "--bg-subtle")),
+				0.6,
+				surfaceRgb,
+			);
+			expect(
+				contrastRatioRgb(parseHexToRgb(requireToken(vars, "--text-muted")), tableHeaderBg),
+			).toBeGreaterThanOrEqual(3.0);
+
+			// Toast action button border (border-current/80) across all four variants
+			for (const variant of toastVariants) {
+				const fgRgb = parseHexToRgb(requireToken(vars, variant.fg));
+				const toastBgRgb = resolveSurfaceRgb(requireToken(vars, variant.bg), surfaceHex);
+				const borderRgb = compositeRgb(fgRgb, 0.8, toastBgRgb);
+				expect(contrastRatioRgb(borderRgb, toastBgRgb)).toBeGreaterThanOrEqual(3.0);
+			}
+
+			// Offset focus ring (--color-focus-ring) against surface, canvas, and subtle backgrounds
+			for (const bg of ["--bg-canvas", "--bg-surface", "--bg-subtle"]) {
+				expect(
+					contrastRatio(requireToken(vars, "--color-focus-ring"), requireToken(vars, bg)),
+				).toBeGreaterThanOrEqual(3.0);
+			}
 		}
 	});
 
@@ -1071,5 +1176,123 @@ describe("UI component dark-mode & AI parity", () => {
 		expect(body?.className).toContain("flex-1");
 		expect(body?.className).toContain("overflow-y-auto");
 		expect(footer?.className).toContain("shrink-0");
+	});
+
+	it("enforces WCAG 2.2 contrast classes on ProfileStrengthCard, GateAlertBanner, ToggleChip, NullableBooleanField, DataTable, and Toast", async () => {
+		const partialProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Jane",
+				lastName: "Doe",
+				email: "jane@example.com",
+				country: "United States",
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Acme",
+					title: "Engineer",
+					location: "Remote",
+					startDate: "2022-01",
+					endDate: "",
+					current: true,
+					description: "Built apps",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<div id="strength-host">
+						<ProfileStrengthCard profile={partialProfile} onNavigate={() => {}} />
+					</div>
+					<div id="gate-advisory-host">
+						<GateAlertBanner
+							hasCaptcha={true}
+							hasLoginWall={false}
+							gateSeverity="advisory"
+							onRescan={() => {}}
+						/>
+					</div>
+					<div id="gate-blocking-host">
+						<GateAlertBanner
+							hasCaptcha={true}
+							hasLoginWall={false}
+							gateSeverity="blocking"
+							onRescan={() => {}}
+							onFillAnyway={() => {}}
+						/>
+					</div>
+					<div id="chip-host">
+						<ToggleChip pressed={true} variant="outline">
+							Remote
+						</ToggleChip>
+					</div>
+					<div id="bool-host">
+						<NullableBooleanField label="Work Auth" value={true} onChange={() => {}} />
+					</div>
+					<div id="table-host">
+						<DataTable
+							rows={[{ id: "1", company: "Acme" }]}
+							getRowKey={(row) => row.id}
+							columns={[
+								{
+									key: "company",
+									header: "Company",
+									sortable: true,
+									sortValue: (row) => row.company,
+									render: (row) => row.company,
+								},
+							]}
+						/>
+					</div>
+					<div id="toast-host">
+						<Toast
+							message="Saved changes"
+							variant="warning"
+							action={{ label: "Undo", onClick: () => {} }}
+						/>
+					</div>
+				</div>,
+			);
+		});
+
+		// ProfileStrengthCard: no opacity-90 on warning paragraphs, no opacity-75 on completed labels
+		const strengthHost = container.querySelector("#strength-host");
+		expect(strengthHost?.querySelectorAll(".opacity-90").length).toBe(0);
+		expect(strengthHost?.querySelectorAll(".opacity-75").length).toBe(0);
+		const completedLabel = strengthHost?.querySelector("span.line-through");
+		expect(completedLabel).not.toBeNull();
+		expect(completedLabel?.className).not.toContain("opacity-75");
+
+		// GateAlertBanner: no opacity-90 on advisory or blocking descriptions
+		expect(container.querySelectorAll("#gate-advisory-host .opacity-90").length).toBe(0);
+		expect(container.querySelectorAll("#gate-blocking-host .opacity-90").length).toBe(0);
+
+		// ToggleChip: pressed outline uses bg-brand-soft instead of bg-brand/10
+		const pressedOutlineChip = container.querySelector('#chip-host button[aria-pressed="true"]');
+		expect(pressedOutlineChip?.className).toContain("bg-brand-soft");
+		expect(pressedOutlineChip?.className).not.toContain("bg-brand/10");
+
+		// NullableBooleanField: all buttons include focus-visible:outline-offset-2
+		const boolButtons = Array.from(container.querySelectorAll("#bool-host button"));
+		expect(boolButtons.length).toBe(3);
+		for (const btn of boolButtons) {
+			expect(btn.className).toContain("focus-visible:outline-offset-2");
+		}
+
+		// DataTable: unsorted ArrowUpDown icon uses text-ink-muted instead of text-ink-muted/70
+		const sortIcon = container.querySelector("#table-host th button svg");
+		expect(sortIcon?.getAttribute("class")).toContain("text-ink-muted");
+		expect(sortIcon?.getAttribute("class")).not.toContain("text-ink-muted/70");
+
+		// Toast: action button uses border-current/80 instead of border-current/25
+		const toastActionBtn = Array.from(container.querySelectorAll("#toast-host button")).find(
+			(btn) => btn.textContent?.trim() === "Undo",
+		);
+		expect(toastActionBtn).toBeDefined();
+		expect(toastActionBtn?.className).toContain("border-current/80");
+		expect(toastActionBtn?.className).not.toContain("border-current/25");
 	});
 });
