@@ -319,9 +319,18 @@ export const UndoLastFillMessageSchema = z.object({
 	frameId: z.number().int().nonnegative().optional(),
 });
 
+export const ProfileStrengthSectionIdSchema = z.enum([
+	"contact",
+	"resume",
+	"workAuthorization",
+	"experienceEducation",
+	"linksDefaults",
+]);
+
 export const OpenDashboardMessageSchema = z.object({
 	type: z.literal("OPEN_DASHBOARD"),
 	section: z.string().optional(),
+	sectionId: ProfileStrengthSectionIdSchema.optional(),
 });
 
 export const RegisterCustomOriginScriptMessageSchema = z.object({
