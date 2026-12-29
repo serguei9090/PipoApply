@@ -1698,6 +1698,210 @@ describe("Four-corner docking, collapsible edge tab, and Settings restore", () =
 		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).toBeNull();
 	});
 
+	test("setFilling(true) expands a collapsed overlay to show live progress and Cancel while respecting mid-fill Hide", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+			</form>
+		`);
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		let cancelClicks = 0;
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+			onCancelFill: () => {
+				cancelClicks += 1;
+			},
+		});
+
+		await act(async () => {
+			overlay.updateFillStatus(0, 3, [makeField("first_name")]);
+			overlay.collapse();
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		expect(overlay.isCollapsed()).toBe(true);
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
+		expect(shadow.querySelector(".pipo-pill")).toBeNull();
+
+		// Starting a fill expands the collapsed overlay and renders live progress
+		await act(async () => {
+			overlay.setFilling(true, 3);
+		});
+		expect(overlay.isCollapsed()).toBe(false);
+		expect(overlay.getState().visible).toBe(true);
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).toBeNull();
+		expect(shadow.querySelector(".pipo-pill-label")?.textContent).toBe("Filling 0/3...");
+
+		await act(async () => {
+			overlay.setFillProgress(1, 3, "First Name");
+		});
+		expect(shadow.querySelector(".pipo-pill-label")?.textContent).toBe("Filling 1/3 · First Name");
+
+		// Expanding the pill tray exposes the Cancel button
+		const statusBtn = shadow.querySelector<HTMLButtonElement>(".pipo-pill-status");
+		expect(statusBtn).not.toBeNull();
+		await act(async () => {
+			if (statusBtn) dispatchTrustedClick(statusBtn);
+		});
+		const cancelBtn = Array.from(shadow.querySelectorAll<HTMLButtonElement>("button")).find(
+			(btn) => btn.textContent?.trim() === "Cancel",
+		);
+		expect(cancelBtn).toBeDefined();
+		await act(async () => {
+			if (cancelBtn) dispatchTrustedClick(cancelBtn);
+		});
+		expect(cancelClicks).toBe(1);
+
+		// Clicking Hide mid-fill keeps the overlay collapsed across subsequent progress updates and fill completion
+		const hideBtn = Array.from(
+			shadow.querySelectorAll<HTMLButtonElement>(".pipo-pill-inline-actions button.pipo-pill-link"),
+		).find((btn) => btn.textContent?.trim() === "Hide");
+		expect(hideBtn).toBeDefined();
+		await act(async () => {
+			if (hideBtn) dispatchTrustedClick(hideBtn);
+		});
+		expect(overlay.isCollapsed()).toBe(true);
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
+
+		await act(async () => {
+			overlay.setFillProgress(2, 3, "Email");
+		});
+		expect(overlay.isCollapsed()).toBe(true);
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
+
+		await act(async () => {
+			overlay.setFilling(false);
+		});
+		expect(overlay.isCollapsed()).toBe(true);
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("setStatusNotice expands a collapsed overlay before auto-clear, while null/empty notices, passive scans, and Hide preserve collapsed", async () => {
+		const { cleanup, getClosedShadowRoot } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+			</form>
+		`);
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+		});
+
+		await act(async () => {
+			overlay.updateFillStatus(0, 1, [makeField("first_name")]);
+			overlay.collapse();
+		});
+
+		const shadow = getClosedShadowRoot(document.getElementById(OVERLAY_HOST_ID));
+		expect(shadow).not.toBeNull();
+		if (!shadow) return;
+
+		expect(overlay.isCollapsed()).toBe(true);
+
+		// Null notice, empty notice, and passive updateFillStatus preserve collapsed: true
+		await act(async () => {
+			overlay.setStatusNotice(null);
+			overlay.setStatusNotice("");
+			overlay.updateFillStatus(0, 1, [makeField("first_name")]);
+		});
+		expect(overlay.isCollapsed()).toBe(true);
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
+
+		// Non-empty status notice expands the pill and shows the notice before auto-clear
+		await act(async () => {
+			overlay.setStatusNotice("Complete your profile before autofilling.", 40);
+		});
+		expect(overlay.isCollapsed()).toBe(false);
+		expect(overlay.getState().visible).toBe(true);
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).toBeNull();
+		expect(shadow.querySelector(".pipo-pill-label")?.textContent).toBe(
+			"PipoApply: Complete your profile before autofilling.",
+		);
+
+		// Wait for auto-clear timer to fire -> notice clears and pill stays expanded
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 60));
+		});
+		expect(overlay.getState().statusNotice).toBeNull();
+		expect(overlay.isCollapsed()).toBe(false);
+
+		// If user hides while a notice is displayed, expiry timer preserves collapsed: true
+		await act(async () => {
+			overlay.setStatusNotice("No autofill categories enabled.", 40);
+		});
+		expect(overlay.isCollapsed()).toBe(false);
+
+		const hideBtn = Array.from(
+			shadow.querySelectorAll<HTMLButtonElement>(".pipo-pill-inline-actions button.pipo-pill-link"),
+		).find((btn) => btn.textContent?.trim() === "Hide");
+		expect(hideBtn).toBeDefined();
+		await act(async () => {
+			if (hideBtn) dispatchTrustedClick(hideBtn);
+		});
+		expect(overlay.isCollapsed()).toBe(true);
+
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 60));
+		});
+		expect(overlay.getState().statusNotice).toBeNull();
+		expect(overlay.isCollapsed()).toBe(true);
+		expect(shadow.querySelector('[data-testid="pipo-edge-tab"]')).not.toBeNull();
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
+	test("setEnabled(false) keeps the overlay hidden when setFilling or setStatusNotice is called while collapsed", async () => {
+		const { cleanup } = setupDomGlobals(`
+			<form>
+				<label for="first_name">First Name *</label>
+				<input id="first_name" name="first_name" type="text" required />
+			</form>
+		`);
+		activeCleanup = cleanup;
+		const { ContentOverlayController, OVERLAY_HOST_ID } = await import(
+			"../../src/entrypoints/contentOverlay"
+		);
+
+		const overlay = new ContentOverlayController({
+			onJumpToField: () => {},
+		});
+
+		await act(async () => {
+			overlay.setEnabled(false);
+			overlay.collapse();
+			overlay.setFilling(true, 2);
+			overlay.setStatusNotice("Profile incomplete", 50);
+		});
+
+		expect(overlay.isEnabled()).toBe(false);
+		expect(overlay.getState().visible).toBe(false);
+		expect(overlay.isCollapsed()).toBe(true);
+		expect(document.getElementById(OVERLAY_HOST_ID)).toBeNull();
+
+		await act(async () => {
+			overlay.unmount();
+		});
+	});
+
 	test("overlay.css defines four-corner positioning, top-corner downward tray expansion, left/right alignment, and narrow edge tab", async () => {
 		const css = await Bun.file(
 			new URL("../../src/entrypoints/overlay.css", import.meta.url),
