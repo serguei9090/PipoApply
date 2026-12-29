@@ -1,4 +1,4 @@
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, Toast } from "../../../components/ui";
 import type {
@@ -173,7 +173,7 @@ export function ProfileDiffView({
 		? "Saving..."
 		: `Apply Selected Updates${selectedCount > 0 ? ` (${selectedCount})` : ""}`;
 	const applySpinner = saving ? (
-		<Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+		<LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
 	) : undefined;
 
 	return (
