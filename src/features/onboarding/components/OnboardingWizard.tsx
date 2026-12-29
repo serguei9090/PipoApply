@@ -21,6 +21,10 @@ import {
 	type ToastVariant,
 } from "../../../components/ui";
 import {
+	formatProfileSaveError,
+	mapZodErrorToProfileFieldErrors,
+} from "../../../core/profile/profileSaveErrors";
+import {
 	type ProfileStrengthResult,
 	type ProfileStrengthSectionId,
 	type ProfileStrengthTargetSection,
@@ -151,32 +155,15 @@ function validateStep2(
 }
 
 function mapZodErrorToStep2FieldErrors(error: ZodError): Step2FieldErrors {
+	const mapped = mapZodErrorToProfileFieldErrors(error);
 	const errors: Step2FieldErrors = {};
-	for (const issue of error.issues) {
-		const path = issue.path.map(String).join(".");
-		if (path === "personal.linkedinUrl" && !errors.linkedinUrl) {
-			errors.linkedinUrl =
-				issue.code === "custom" && issue.message.trim().length > 0
-					? issue.message
-					: "Enter a valid URL starting with http:// or https://.";
-		} else if (path === "personal.email" && !errors.email) {
-			errors.email =
-				issue.code === "custom" && issue.message.trim().length > 0
-					? issue.message
-					: "Enter a valid email address.";
-		}
+	if (mapped["personal.linkedinUrl"]) {
+		errors.linkedinUrl = mapped["personal.linkedinUrl"];
+	}
+	if (mapped["personal.email"]) {
+		errors.email = mapped["personal.email"];
 	}
 	return errors;
-}
-
-function formatSaveError(error: unknown): string {
-	if (error instanceof ZodError) {
-		return "Some profile fields are invalid. Please review the highlighted entries and try saving again.";
-	}
-	if (error instanceof Error && /quota/i.test(error.message)) {
-		return "Browser storage is full. Free up space and try saving your profile again.";
-	}
-	return "Couldn't save your profile. Your edits are still here — please try again.";
 }
 
 const STEPS: Array<{ step: WizardStep; title: string; subtitle: string }> = [
@@ -488,7 +475,7 @@ export function OnboardingWizard({
 				}
 			}
 			setToast({
-				message: formatSaveError(err),
+				message: formatProfileSaveError(err),
 				variant: "danger",
 			});
 		} finally {
@@ -525,7 +512,7 @@ export function OnboardingWizard({
 					}
 				}
 				setToast({
-					message: formatSaveError(err),
+					message: formatProfileSaveError(err),
 					variant: "danger",
 				});
 			} finally {
@@ -558,7 +545,7 @@ export function OnboardingWizard({
 				}
 			}
 			setToast({
-				message: formatSaveError(err),
+				message: formatProfileSaveError(err),
 				variant: "danger",
 			});
 		} finally {
