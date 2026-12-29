@@ -325,9 +325,9 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		// Compact PrivacyBadge in header
 		const header = container.querySelector("header");
 		expect(header?.className).toContain("flex-nowrap");
-		expect(header?.textContent).toContain("AI: OpenAI");
-		const badge = header?.querySelector('[aria-label="AI Active: OpenAI-Compat"]');
-		expect(badge).not.toBeNull();
+		expect(header?.querySelector('span[aria-hidden="true"]')?.textContent).toBe("AI: OpenAI");
+		expect(header?.querySelector("span.sr-only")?.textContent).toBe("AI Active: OpenAI-Compat");
+		expect(header?.querySelector('[aria-label="AI Active: OpenAI-Compat"]')).toBeNull();
 
 		// Fill Page appears BEFORE Profile Strength in DOM order
 		const fillBtn = Array.from(container.querySelectorAll("button")).find(

@@ -121,16 +121,22 @@ function DataTableInner<T>({
 				<tbody className="divide-y divide-border">
 					{sortedRows.map((row) => {
 						const rowKey = getRowKey(row);
-						const isSelected = selectedRowKey !== null && selectedRowKey === rowKey;
+						const isSelected = selectedRowKey != null && selectedRowKey === rowKey;
 						return (
 							<tr
 								key={rowKey}
+								aria-current={isSelected ? "true" : undefined}
 								className={`transition-colors ${
-									isSelected ? "bg-brand-soft/45 hover:bg-brand-soft/60" : "hover:bg-subtle/40"
+									isSelected
+										? "border-l-2 border-l-brand bg-brand-soft/45 hover:bg-brand-soft/60"
+										: "border-l-2 border-l-transparent hover:bg-subtle/40"
 								}`}
 							>
-								{columns.map((col) => (
+								{columns.map((col, colIndex) => (
 									<td key={col.key} className={`px-3 py-2.5 align-middle ${col.className ?? ""}`}>
+										{isSelected && colIndex === 0 ? (
+											<span className="sr-only">Selected</span>
+										) : null}
 										{col.render(row)}
 									</td>
 								))}

@@ -29,12 +29,17 @@ export function PrivacyBadge({ aiProvider = "none", compact = false }: PrivacyBa
 		return (
 			<Badge
 				variant="success"
-				icon={<ShieldCheck className="h-3 w-3" />}
-				title={fullLabel}
-				aria-label={compact ? fullLabel : undefined}
+				icon={<ShieldCheck className="h-3 w-3" aria-hidden="true" />}
 				className={compact ? "px-1.5 py-0.5 text-[11px]" : ""}
 			>
-				{compact ? "Local" : fullLabel}
+				{compact ? (
+					<>
+						<span aria-hidden="true">Local</span>
+						<span className="sr-only">{fullLabel}</span>
+					</>
+				) : (
+					fullLabel
+				)}
 			</Badge>
 		);
 	}
@@ -43,13 +48,16 @@ export function PrivacyBadge({ aiProvider = "none", compact = false }: PrivacyBa
 	return (
 		<Badge
 			variant="ai"
-			icon={<Sparkles className="h-3 w-3" />}
-			title={fullLabel}
-			aria-label={compact ? fullLabel : undefined}
+			icon={<Sparkles className="h-3 w-3" aria-hidden="true" />}
 			className={compact ? "px-1.5 py-0.5 text-[11px] min-w-0 max-w-full" : ""}
 		>
 			{compact ? (
-				<span className="truncate">{COMPACT_PROVIDER_LABELS[aiProvider]}</span>
+				<>
+					<span aria-hidden="true" className="truncate">
+						{COMPACT_PROVIDER_LABELS[aiProvider]}
+					</span>
+					<span className="sr-only">{fullLabel}</span>
+				</>
 			) : (
 				fullLabel
 			)}

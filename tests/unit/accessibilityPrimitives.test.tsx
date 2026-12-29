@@ -1974,15 +1974,15 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(trigger).not.toBeNull();
 		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
 		expect(trigger?.getAttribute("aria-haspopup")).toBeNull();
-		const panelId = trigger?.getAttribute("aria-controls") ?? "";
-		expect(panelId.length).toBeGreaterThan(0);
-		expect(document.getElementById(panelId)).toBeNull();
+		expect(trigger?.getAttribute("aria-controls")).toBeNull();
 
 		// Open popover
 		await act(async () => {
 			trigger?.click();
 		});
 		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+		const panelId = trigger?.getAttribute("aria-controls") ?? "";
+		expect(panelId.length).toBeGreaterThan(0);
 		const panel = document.getElementById(panelId);
 		expect(panel).not.toBeNull();
 		expect(panel?.className).toContain("left-0");
@@ -1998,6 +1998,7 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			);
 		});
 		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(trigger?.getAttribute("aria-controls")).toBeNull();
 		expect(document.getElementById(panelId)).toBeNull();
 		expect(document.activeElement).toBe(trigger ?? null);
 
@@ -2005,11 +2006,13 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		await act(async () => {
 			trigger?.click();
 		});
+		expect(trigger?.getAttribute("aria-controls")).toBe(panelId);
 		expect(document.getElementById(panelId)).not.toBeNull();
 		await act(async () => {
 			outside?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
 		});
 		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(trigger?.getAttribute("aria-controls")).toBeNull();
 		expect(document.getElementById(panelId)).toBeNull();
 	});
 
@@ -2063,12 +2066,14 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		const trigger = container.querySelector<HTMLButtonElement>("#inner-guard-trigger");
 		const outside = container.querySelector<HTMLButtonElement>("#inner-guard-outside");
 		expect(trigger).not.toBeNull();
-		const panelId = trigger?.getAttribute("aria-controls") ?? "";
+		expect(trigger?.getAttribute("aria-controls")).toBeNull();
 
 		// Open popover and focus inner action button
 		await act(async () => {
 			trigger?.click();
 		});
+		const panelId = trigger?.getAttribute("aria-controls") ?? "";
+		expect(panelId.length).toBeGreaterThan(0);
 		const panel = document.getElementById(panelId);
 		const helperText = panel?.querySelector<HTMLParagraphElement>("#inner-guard-helper");
 		const divider = panel?.querySelector<HTMLHRElement>("#inner-guard-divider");
@@ -2133,28 +2138,23 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(actionClicks).toBe(1);
 		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
 
-		// Releasing pointer via window blur clears the guard so subsequent focusout(null) closes the popover
+		// focusout with relatedTarget: null stays open unconditionally; outside clicks dismiss via mousedown
 		await act(async () => {
-			helperText?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-			window.dispatchEvent(new FocusEvent("blur"));
 			innerButton?.dispatchEvent(
 				new FocusEvent("focusout", { bubbles: true, relatedTarget: null }),
 			);
 		});
-		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
-		expect(document.getElementById(panelId)).toBeNull();
-
-		// Reopen: Tab focusout to outside control closes popover
-		await act(async () => {
-			trigger?.click();
-		});
+		expect(trigger?.getAttribute("aria-expanded")).toBe("true");
 		expect(document.getElementById(panelId)).not.toBeNull();
+
+		// Tab focusout to outside control closes popover
 		await act(async () => {
 			document
 				.getElementById("inner-guard-action")
 				?.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }));
 		});
 		expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+		expect(trigger?.getAttribute("aria-controls")).toBeNull();
 		expect(document.getElementById(panelId)).toBeNull();
 
 		// Reopen: outside mousedown and Escape still dismiss
@@ -2249,19 +2249,13 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			});
 
 			const aside = container.querySelector<HTMLElement>("aside[aria-labelledby]");
-			const backdrop = container.querySelector<HTMLElement>('[data-testid="side-drawer-backdrop"]');
 			expect(aside).not.toBeNull();
-			expect(backdrop).not.toBeNull();
+			expect(container.querySelector("dialog")).toBeNull();
 
-			// Mobile fixed overlay + backdrop & desktop sticky + internal scroll classes
-			expect(backdrop?.className).toContain("fixed");
-			expect(backdrop?.className).toContain("inset-0");
-			expect(backdrop?.className).toContain("lg:hidden");
-			expect(aside?.className).toContain("fixed");
-			expect(aside?.className).toContain("right-0");
-			expect(aside?.className).toContain("lg:sticky");
-			expect(aside?.className).toContain("lg:top-6");
-			expect(aside?.className).toContain("lg:max-h-[calc(100dvh-3rem)]");
+			// Desktop sticky + internal scroll classes
+			expect(aside?.className).toContain("sticky");
+			expect(aside?.className).toContain("top-6");
+			expect(aside?.className).toContain("max-h-[calc(100dvh-3rem)]");
 			const body = aside?.lastElementChild as HTMLElement | null;
 			expect(body?.className).toContain("overflow-y-auto");
 			expect(
@@ -2278,10 +2272,11 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 				focusCalls.some((c) => c.target === "aside" && c.options?.preventScroll === true),
 			).toBe(true);
 
-			// Clicking mobile backdrop calls onClose and restores focus with preventScroll
+			// Closing desktop drawer via Close button calls onClose and restores focus with preventScroll
 			focusCalls.length = 0;
+			const closeBtn = aside?.querySelector<HTMLButtonElement>('button[aria-label="Close drawer"]');
 			await act(async () => {
-				backdrop?.click();
+				closeBtn?.click();
 			});
 			expect(container.querySelector("aside")).toBeNull();
 			expect(
@@ -2653,10 +2648,24 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(document.activeElement).toBe(cancelBtn ?? null);
 	});
 
-	it("SideDrawer applies modal dialog semantics and Tab focus trap below lg, yields to nested modals, and updates on resize across lg", async () => {
+	it("SideDrawer renders native showModal <dialog> below lg, traps Tab, yields to nested modals, and transitions cleanly across lg", async () => {
 		let matchesDesktop = false;
+		let showModalCalls = 0;
+		let closeCalls = 0;
 		const changeListeners = new Set<(event: MediaQueryListEvent) => void>();
 		const originalMatchMedia = happyWindow.matchMedia;
+		const origShowModal = happyWindow.HTMLDialogElement.prototype.showModal;
+		const origClose = happyWindow.HTMLDialogElement.prototype.close;
+
+		happyWindow.HTMLDialogElement.prototype.showModal = function () {
+			showModalCalls += 1;
+			return origShowModal.call(this);
+		};
+		happyWindow.HTMLDialogElement.prototype.close = function () {
+			closeCalls += 1;
+			return origClose.call(this);
+		};
+
 		const mockMatchMedia = (query: string) =>
 			({
 				matches: query === "(min-width: 1024px)" ? matchesDesktop : false,
@@ -2677,15 +2686,20 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		function MobileDrawerHarness() {
 			const [open, setOpen] = useState(false);
 			const [nestedOpen, setNestedOpen] = useState(false);
+			const [focusKey, setFocusKey] = useState<string>("row-1");
 			return (
 				<div>
 					<button type="button" id="outside-opener" onClick={() => setOpen(true)}>
 						Open Drawer
 					</button>
+					<button type="button" id="switch-focus-key" onClick={() => setFocusKey("row-2")}>
+						Switch Focus Key
+					</button>
 					<SideDrawer
 						open={open}
 						title="Mobile Details"
 						closeLabel="Close mobile drawer"
+						focusKey={focusKey}
 						onClose={() => setOpen(false)}
 					>
 						<button type="button" id="drawer-first-body" onClick={() => setNestedOpen(true)}>
@@ -2716,15 +2730,18 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 				opener?.click();
 			});
 
-			const aside = container.querySelector<HTMLElement>("aside[aria-labelledby]");
-			expect(aside).not.toBeNull();
-			expect(aside?.getAttribute("role")).toBe("dialog");
-			expect(aside?.getAttribute("aria-modal")).toBe("true");
+			const mobileDialog = container.querySelector<HTMLDialogElement>("dialog[aria-labelledby]");
+			expect(mobileDialog).not.toBeNull();
+			expect(container.querySelector("aside")).toBeNull();
+			expect(showModalCalls).toBe(1);
+			expect(mobileDialog?.open).toBe(true);
+			expect(mobileDialog?.getAttribute("aria-modal")).toBe("true");
+			expect(mobileDialog?.contains(document.activeElement)).toBe(true);
 
-			const closeBtn = aside?.querySelector<HTMLButtonElement>(
+			const closeBtn = mobileDialog?.querySelector<HTMLButtonElement>(
 				'button[aria-label="Close mobile drawer"]',
 			);
-			const lastBtn = aside?.querySelector<HTMLButtonElement>("#drawer-last-body");
+			const lastBtn = mobileDialog?.querySelector<HTMLButtonElement>("#drawer-last-body");
 			expect(closeBtn).not.toBeNull();
 			expect(lastBtn).not.toBeNull();
 
@@ -2755,11 +2772,12 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			expect(document.activeElement).toBe(lastBtn ?? null);
 
 			// Open nested Modal -> SideDrawer yields Tab and Escape handling
-			const openNestedBtn = aside?.querySelector<HTMLButtonElement>("#drawer-first-body");
+			const openNestedBtn = mobileDialog?.querySelector<HTMLButtonElement>("#drawer-first-body");
 			await act(async () => {
 				openNestedBtn?.click();
 			});
-			expect(container.querySelector("dialog[open]")).not.toBeNull();
+			const openDialogs = Array.from(container.querySelectorAll<HTMLDialogElement>("dialog[open]"));
+			expect(openDialogs.length).toBe(2);
 
 			const nestedEsc = new KeyboardEvent("keydown", {
 				key: "Escape",
@@ -2769,26 +2787,31 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			await act(async () => {
 				document.dispatchEvent(nestedEsc);
 			});
-			expect(container.querySelector("aside")).not.toBeNull();
+			expect(container.querySelectorAll("dialog[open]").length).toBe(2);
 
-			// Close nested modal
-			const nestedDialog = container.querySelector<HTMLDialogElement>("dialog");
+			// Close nested modal via cancel
+			const nestedDialog = openDialogs.find((d) => d !== mobileDialog);
 			await act(async () => {
 				nestedDialog?.dispatchEvent(new Event("cancel", { cancelable: true }));
 			});
-			expect(container.querySelector("dialog")).toBeNull();
+			expect(container.querySelectorAll("dialog[open]").length).toBe(1);
 
-			// Resize viewport across lg (>= 1024px) while drawer is open -> non-modal & no Tab trap
+			// Resize viewport across lg (>= 1024px) while drawer is open -> closes native dialog & renders non-modal <aside>
 			matchesDesktop = true;
 			await act(async () => {
 				for (const listener of changeListeners) {
 					listener({ matches: true, media: "(min-width: 1024px)" } as MediaQueryListEvent);
 				}
 			});
-			expect(aside?.getAttribute("role")).toBeNull();
-			expect(aside?.getAttribute("aria-modal")).toBeNull();
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(closeCalls).toBeGreaterThanOrEqual(2);
+			const desktopAside = container.querySelector<HTMLElement>("aside[aria-labelledby]");
+			expect(desktopAside).not.toBeNull();
+			expect(desktopAside?.getAttribute("role")).toBeNull();
+			expect(desktopAside?.getAttribute("aria-modal")).toBeNull();
 
-			lastBtn?.focus();
+			const desktopLastBtn = desktopAside?.querySelector<HTMLButtonElement>("#drawer-last-body");
+			desktopLastBtn?.focus();
 			const desktopTab = new KeyboardEvent("keydown", {
 				key: "Tab",
 				bubbles: true,
@@ -2799,26 +2822,113 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 			});
 			expect(desktopTab.defaultPrevented).toBe(false);
 
-			// Resize back below lg -> modal semantics return and Escape closes drawer itself
+			// Resize back below lg -> native <dialog> reopens with showModal() and backdrop mousedown closes drawer & restores focus to opener
 			matchesDesktop = false;
 			await act(async () => {
 				for (const listener of changeListeners) {
 					listener({ matches: false, media: "(min-width: 1024px)" } as MediaQueryListEvent);
 				}
 			});
-			expect(aside?.getAttribute("role")).toBe("dialog");
-			expect(aside?.getAttribute("aria-modal")).toBe("true");
+			const reopenedDialog = container.querySelector<HTMLDialogElement>("dialog[aria-labelledby]");
+			expect(reopenedDialog).not.toBeNull();
+			expect(reopenedDialog?.open).toBe(true);
+			expect(container.querySelector("aside")).toBeNull();
 
 			await act(async () => {
-				document.dispatchEvent(
-					new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
-				);
+				reopenedDialog?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
 			});
-			expect(container.querySelector("aside")).toBeNull();
+			expect(container.querySelector("dialog")).toBeNull();
 			expect(document.activeElement).toBe(opener);
 		} finally {
 			happyWindow.matchMedia = originalMatchMedia;
+			happyWindow.HTMLDialogElement.prototype.showModal = origShowModal;
+			happyWindow.HTMLDialogElement.prototype.close = origClose;
 		}
+	});
+
+	it("DataTable sets aria-current='true', non-color left border cue, and sr-only Selected label on selected rows without aria-selected", async () => {
+		interface Row {
+			id: string;
+			company: string;
+			role: string;
+		}
+		const columns: DataTableColumn<Row>[] = [
+			{ key: "company", header: "Company", render: (r) => r.company },
+			{ key: "role", header: "Role", render: (r) => r.role },
+		];
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<DataTable
+					rows={[
+						{ id: "r1", company: "Stripe", role: "Frontend Engineer" },
+						{ id: "r2", company: "Linear", role: "Product Engineer" },
+					]}
+					columns={columns}
+					getRowKey={(r) => r.id}
+					selectedRowKey="r1"
+				/>,
+			);
+		});
+
+		const bodyRows = Array.from(container.querySelectorAll("tbody tr"));
+		expect(bodyRows.length).toBe(2);
+
+		// Selected row: aria-current="true", non-color border accent, sr-only Selected cue in first cell, no aria-selected
+		expect(bodyRows[0]?.getAttribute("aria-current")).toBe("true");
+		expect(bodyRows[0]?.getAttribute("aria-selected")).toBeNull();
+		expect(bodyRows[0]?.className).toContain("border-l-2");
+		expect(bodyRows[0]?.className).toContain("border-l-brand");
+		const selectedFirstCell = bodyRows[0]?.querySelector("td");
+		expect(selectedFirstCell?.querySelector("span.sr-only")?.textContent).toBe("Selected");
+
+		// Unselected row: no aria-current, no aria-selected, no sr-only Selected cue
+		expect(bodyRows[1]?.getAttribute("aria-current")).toBeNull();
+		expect(bodyRows[1]?.getAttribute("aria-selected")).toBeNull();
+		expect(bodyRows[1]?.querySelector("span.sr-only")).toBeNull();
+	});
+
+	it("ProfileStrengthCard marks status icons aria-hidden and exposes sr-only Completed text for completed items", async () => {
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Ada",
+				lastName: "Lovelace",
+				fullName: "Ada Lovelace",
+				email: "ada@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			skills: ["TypeScript", "React"],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<ProfileStrengthCard profile={profile} onNavigate={() => {}} />);
+		});
+
+		const items = Array.from(container.querySelectorAll("ul li"));
+		expect(items.length).toBeGreaterThan(0);
+
+		let completedCount = 0;
+		let incompleteCount = 0;
+		for (const item of items) {
+			const icon = item.querySelector("svg");
+			expect(icon?.getAttribute("aria-hidden")).toBe("true");
+			const srStatus = item.querySelector("span.sr-only");
+			if (item.querySelector("span.line-through")) {
+				completedCount += 1;
+				expect(srStatus?.textContent).toBe(", Completed");
+			} else {
+				incompleteCount += 1;
+				expect(srStatus).toBeNull();
+			}
+		}
+		expect(completedCount).toBeGreaterThan(0);
+		expect(incompleteCount).toBeGreaterThan(0);
 	});
 
 	it("AddJobModal marks required fields, focuses first invalid field, and prevents duplicate submission while saving", async () => {
