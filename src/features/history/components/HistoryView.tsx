@@ -18,7 +18,15 @@ import {
 	PageHeader,
 	getMatchBadgeVariant,
 } from "../../../components/common";
-import { Badge, Button, Input, Select, Toast, type ToastVariant } from "../../../components/ui";
+import {
+	Badge,
+	Button,
+	Input,
+	LiveStatus,
+	Select,
+	Toast,
+	type ToastVariant,
+} from "../../../components/ui";
 import type {
 	ApplicationHistoryEntry,
 	ApplicationStatus,
@@ -27,7 +35,11 @@ import type {
 } from "../../../core/schema";
 import { localStore } from "../../../core/storage";
 import { getAtsPlatformLabel } from "../../../core/ui";
-import { isSafeHttpUrl } from "../utils/historyDedup";
+import {
+	findDuplicateApplication,
+	isSafeHttpUrl,
+	mergeManualHistoryEntry,
+} from "../utils/historyDedup";
 import { AddJobModal } from "./AddJobModal";
 import { HistoryDetailDrawer, type HistoryDetailDrawerHandle } from "./HistoryDetailDrawer";
 
@@ -74,6 +86,7 @@ const STATUS_OPTIONS: Array<{ value: ApplicationStatus; label: string }> = [
 ];
 
 const FILTER_OPTIONS = [{ value: "all", label: "All Statuses" }, ...STATUS_OPTIONS];
+const FILTER_ANNOUNCE_DEBOUNCE_MS = 300;
 
 type PendingNavigation =
 	| { type: "select"; entryId: string; expandJd?: boolean }
@@ -101,8 +114,10 @@ export function HistoryView({
 	const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
 	const [addModalOpen, setAddModalOpen] = useState(false);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
+	const [filterStatusMessage, setFilterStatusMessage] = useState("");
 	const filterInputRef = useRef<HTMLInputElement>(null);
 	const drawerHandleRef = useRef<HistoryDetailDrawerHandle>(null);
+	const prevFilterRef = useRef<{ query: string; statusFilter: string } | null>(null);
 
 	useImperativeHandle(
 		ref,
@@ -375,20 +390,111 @@ export function HistoryView({
 	}, []);
 
 	const handleCreateManualJob = useCallback(
-		(newEntry: ApplicationHistoryEntry): Promise<boolean> =>
-			enqueueHistoryWrite(
-				(currentHistory) => ({
-					...currentHistory,
-					entries: [newEntry, ...currentHistory.entries],
-				}),
+		(newEntry: ApplicationHistoryEntry): Promise<boolean> => {
+			let mergedExisting = false;
+			return enqueueHistoryWrite(
+				(currentHistory) => {
+					const dup = findDuplicateApplication(
+						{
+							url: newEntry.rawUrl || newEntry.canonicalUrl,
+							company: newEntry.company,
+							role: newEntry.role,
+						},
+						currentHistory.entries,
+					);
+					if (dup.matchType === "exact" && dup.matchedEntry) {
+						mergedExisting = true;
+						const matchedId = dup.matchedEntry.id;
+						return {
+							...currentHistory,
+							entries: currentHistory.entries.map((entry) =>
+								entry.id === matchedId ? mergeManualHistoryEntry(entry, newEntry) : entry,
+							),
+						};
+					}
+					mergedExisting = false;
+					return {
+						...currentHistory,
+						entries: [newEntry, ...currentHistory.entries],
+					};
+				},
 				{
 					onSuccess: () => {
-						setToast({ message: "Job added to Application History.", variant: "success" });
+						setToast({
+							message: mergedExisting
+								? "Existing application updated in Application History."
+								: "Job added to Application History.",
+							variant: "success",
+						});
 					},
 					errorMessage: "Could not add job to Application History.",
 				},
-			),
+			);
+		},
 		[enqueueHistoryWrite],
+	);
+
+	const handleMergeManualJob = useCallback(
+		(existingId: string, incoming: ApplicationHistoryEntry): Promise<boolean> => {
+			let mergedExisting = false;
+			return enqueueHistoryWrite(
+				(currentHistory) => {
+					const target = currentHistory.entries.find((entry) => entry.id === existingId);
+					if (target) {
+						mergedExisting = true;
+						return {
+							...currentHistory,
+							entries: currentHistory.entries.map((entry) =>
+								entry.id === existingId ? mergeManualHistoryEntry(entry, incoming) : entry,
+							),
+						};
+					}
+					const dup = findDuplicateApplication(
+						{
+							url: incoming.rawUrl || incoming.canonicalUrl,
+							company: incoming.company,
+							role: incoming.role,
+						},
+						currentHistory.entries,
+					);
+					if (dup.matchType === "exact" && dup.matchedEntry) {
+						mergedExisting = true;
+						const matchedId = dup.matchedEntry.id;
+						return {
+							...currentHistory,
+							entries: currentHistory.entries.map((entry) =>
+								entry.id === matchedId ? mergeManualHistoryEntry(entry, incoming) : entry,
+							),
+						};
+					}
+					mergedExisting = false;
+					return {
+						...currentHistory,
+						entries: [incoming, ...currentHistory.entries],
+					};
+				},
+				{
+					onSuccess: () => {
+						setToast({
+							message: mergedExisting
+								? "Existing application updated in Application History."
+								: "Job added to Application History.",
+							variant: "success",
+						});
+					},
+					errorMessage: "Could not update application in Application History.",
+				},
+			);
+		},
+		[enqueueHistoryWrite],
+	);
+
+	const handleOpenExistingFromModal = useCallback(
+		(entryId: string) => {
+			setAddModalOpen(false);
+			requestNavigation({ type: "select", entryId });
+		},
+		[requestNavigation],
 	);
 
 	const baseResumeOptions = useMemo(
@@ -567,6 +673,44 @@ export function HistoryView({
 		[history.entries.length, hasActiveFilters, setQuery, setStatusFilter],
 	);
 
+	useEffect(() => {
+		const prev = prevFilterRef.current;
+		if (!prev) {
+			prevFilterRef.current = { query, statusFilter };
+			return;
+		}
+		const queryChanged = prev.query !== query;
+		const statusChanged = prev.statusFilter !== statusFilter;
+		prevFilterRef.current = { query, statusFilter };
+
+		if (!queryChanged && !statusChanged && !hasActiveFilters) {
+			return;
+		}
+
+		const total = history.entries.length;
+		const matched = filtered.length;
+		const nextMessage =
+			matched === 0
+				? total === 0
+					? "No applications logged yet."
+					: `No matching applications. Showing 0 of ${total} application${total === 1 ? "" : "s"}.`
+				: hasActiveFilters
+					? `Showing ${matched} of ${total} application${total === 1 ? "" : "s"}.`
+					: `Showing all ${total} application${total === 1 ? "" : "s"}.`;
+
+		if (!queryChanged) {
+			setFilterStatusMessage(nextMessage);
+			return;
+		}
+
+		const timerId = window.setTimeout(() => {
+			setFilterStatusMessage(nextMessage);
+		}, FILTER_ANNOUNCE_DEBOUNCE_MS);
+		return () => {
+			window.clearTimeout(timerId);
+		};
+	}, [query, statusFilter, filtered.length, history.entries.length, hasActiveFilters]);
+
 	return (
 		<div className="space-y-5">
 			<PageHeader
@@ -605,6 +749,8 @@ export function HistoryView({
 					onChange={(e) => setStatusFilter(e.target.value)}
 				/>
 			</div>
+
+			<LiveStatus message={filterStatusMessage} politeness="polite" />
 
 			<div className="flex flex-col gap-4 lg:flex-row lg:items-start">
 				<div className="min-w-0 flex-1">
@@ -658,8 +804,11 @@ export function HistoryView({
 				open={addModalOpen}
 				statusOptions={STATUS_OPTIONS}
 				resumeOptions={baseResumeOptions}
+				existingEntries={history.entries}
 				onClose={handleCloseAddModal}
 				onCreateJob={handleCreateManualJob}
+				onOpenExisting={handleOpenExistingFromModal}
+				onMergeExisting={handleMergeManualJob}
 			/>
 		</div>
 	);

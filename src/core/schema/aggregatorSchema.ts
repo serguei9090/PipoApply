@@ -65,7 +65,6 @@ export const WatchlistCompanySchema = z.object({
 	label: z.string().trim().default(""),
 	enabled: z.boolean().default(true),
 });
-export type WatchlistCompany = z.infer<typeof WatchlistCompanySchema>;
 
 export const SavedSearchProfileSchema = z.object({
 	id: z.string().min(1),
@@ -93,7 +92,6 @@ export const AggregatorApiKeysSchema = z.object({
 	jsearchEnabled: z.boolean().default(false),
 	jsearchApiKey: z.string().default(""),
 });
-export type AggregatorApiKeys = z.infer<typeof AggregatorApiKeysSchema>;
 
 export const DEFAULT_PUBLIC_JOB_SOURCES: PublicJobSourceId[] = ["remotive", "arbeitnow", "themuse"];
 

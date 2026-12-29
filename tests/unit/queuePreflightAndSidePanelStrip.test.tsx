@@ -674,4 +674,255 @@ describe("TabQueueView preflight gate, background QUEUE_START gate, and SidePane
 		expect(sentMessages).toContainEqual({ type: "QUEUE_SKIP_ITEM", itemId: "q-1" });
 		expect(queueState.items[0]?.status).toBe("skipped");
 	});
+
+	it("shows only sidepanel-queue-strip on the Profile tab and unsupported URLs during an active queue", async () => {
+		queueState = QueueStateSchema.parse({
+			status: "running",
+			activeIndex: 0,
+			items: [
+				{
+					id: "q-1",
+					url: activeTabUrl,
+					canonicalUrl: activeTabUrl,
+					tabId: 42,
+					status: "filled",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "q-2",
+					url: "https://boards.greenhouse.io/acme/jobs/303",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/303",
+					tabId: 43,
+					status: "pending",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const initialFooter = container.querySelector("footer");
+		const initialStrip = container.querySelector('[data-testid="sidepanel-queue-strip"]');
+		expect(initialStrip).not.toBeNull();
+		expect(initialStrip?.className).toContain("border-b");
+		expect(initialFooter?.textContent).toContain("Status:");
+		expect(initialFooter?.textContent).toContain("Alt+Shift+P");
+
+		// Switch to Profile tab -> queue strip remains without bottom border, submission row hides
+		const profileTab = Array.from(container.querySelectorAll('[role="tab"]')).find(
+			(el) => el.textContent?.trim() === "Profile",
+		) as HTMLButtonElement | undefined;
+		expect(profileTab).toBeDefined();
+		await act(async () => {
+			profileTab?.click();
+		});
+		await flushMicrotasks();
+
+		const profileFooter = container.querySelector("footer");
+		const profileStrip = container.querySelector('[data-testid="sidepanel-queue-strip"]');
+		expect(profileStrip).not.toBeNull();
+		expect(profileStrip?.className).not.toContain("border-b");
+		expect(profileFooter?.textContent).not.toContain("Status:");
+		expect(profileFooter?.textContent).not.toContain("Alt+Shift+P");
+		expect(
+			Array.from(profileFooter?.querySelectorAll("button") ?? []).some((btn) =>
+				btn.textContent?.includes("Mark Submitted"),
+			),
+		).toBe(false);
+		expect(findButtonByText(container, "Pause")).not.toBeNull();
+
+		// Remount on an unsupported chrome:// URL -> queue strip remains without submission row
+		await act(async () => {
+			root?.unmount();
+			root = null;
+		});
+		activeTabUrl = "chrome://extensions";
+		activeScanSummary = null;
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const unsupportedFooter = container.querySelector("footer");
+		const unsupportedStrip = container.querySelector('[data-testid="sidepanel-queue-strip"]');
+		expect(unsupportedStrip).not.toBeNull();
+		expect(unsupportedStrip?.className).not.toContain("border-b");
+		expect(unsupportedFooter?.textContent).not.toContain("Status:");
+		expect(unsupportedFooter?.textContent).not.toContain("Alt+Shift+P");
+		expect(
+			Array.from(unsupportedFooter?.querySelectorAll("button") ?? []).some((btn) =>
+				btn.textContent?.includes("Mark Submitted"),
+			),
+		).toBe(false);
+	});
+
+	it("renders Mark Submitted on the final queued job and swaps to footer-submitted-badge after submission", async () => {
+		queueState = QueueStateSchema.parse({
+			status: "running",
+			activeIndex: 3,
+			items: [
+				{
+					id: "q-1",
+					url: "https://boards.greenhouse.io/acme/jobs/101",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/101",
+					tabId: 41,
+					status: "submitted",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "q-2",
+					url: "https://boards.greenhouse.io/acme/jobs/102",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/102",
+					tabId: 44,
+					status: "submitted",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "q-3",
+					url: "https://boards.greenhouse.io/acme/jobs/103",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/103",
+					tabId: 45,
+					status: "skipped",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "q-4",
+					url: activeTabUrl,
+					canonicalUrl: activeTabUrl,
+					company: "Acme Corp",
+					role: "Senior Frontend Engineer",
+					tabId: 42,
+					status: "filled",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		const strip = container.querySelector('[data-testid="sidepanel-queue-strip"]');
+		expect(strip?.textContent).toContain("Queue 4 of 4");
+		expect(findButtonByText(container, "Next").disabled).toBe(true);
+		expect(
+			Array.from(container.querySelectorAll("button")).find(
+				(el) => el.textContent?.trim() === "Mark Submitted & Next",
+			),
+		).toBeUndefined();
+
+		const submitBtn = findButtonByText(container, "Mark Submitted");
+		expect(submitBtn.disabled).toBe(false);
+		expect(container.querySelector('[data-testid="footer-submitted-badge"]')).toBeNull();
+
+		await act(async () => {
+			submitBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(historyState.entries).toHaveLength(1);
+		expect(historyState.entries[0]?.status).toBe("submitted");
+		expect(queueState.items[3]?.status).toBe("submitted");
+		expect(updatedTabs).toHaveLength(0);
+		expect(
+			Array.from(container.querySelectorAll("button")).find((el) =>
+				el.textContent?.includes("Mark Submitted"),
+			),
+		).toBeUndefined();
+		const submittedBadge = container.querySelector('[data-testid="footer-submitted-badge"]');
+		expect(submittedBadge?.textContent?.trim()).toBe("Submitted");
+	});
+
+	it("renders footer-submitted-badge for already submitted queued and unqueued tabs during an active queue", async () => {
+		queueState = QueueStateSchema.parse({
+			status: "running",
+			activeIndex: 0,
+			items: [
+				{
+					id: "q-1",
+					url: "https://boards.greenhouse.io/acme/jobs/999",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/999",
+					tabId: 99,
+					status: "filled",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		// Unqueued HTTPS job tab during an active queue -> secondary Mark Submitted swaps to Submitted badge
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[data-testid="sidepanel-queue-strip"]')).not.toBeNull();
+		const unqueuedSubmitBtn = findButtonByText(container, "Mark Submitted");
+		expect(unqueuedSubmitBtn.disabled).toBe(false);
+
+		await act(async () => {
+			unqueuedSubmitBtn.click();
+		});
+		await flushMicrotasks();
+
+		expect(
+			container.querySelector('[data-testid="footer-submitted-badge"]')?.textContent?.trim(),
+		).toBe("Submitted");
+		expect(
+			Array.from(container.querySelectorAll("button")).find((el) =>
+				el.textContent?.includes("Mark Submitted"),
+			),
+		).toBeUndefined();
+
+		// Already-submitted matched queued tab -> renders footer-submitted-badge directly
+		await act(async () => {
+			root?.unmount();
+			root = null;
+		});
+		queueState = QueueStateSchema.parse({
+			status: "running",
+			activeIndex: 0,
+			items: [
+				{
+					id: "q-matched",
+					url: activeTabUrl,
+					canonicalUrl: activeTabUrl,
+					tabId: 42,
+					status: "submitted",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "q-next",
+					url: "https://boards.greenhouse.io/acme/jobs/303",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/303",
+					tabId: 43,
+					status: "pending",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[data-testid="sidepanel-queue-strip"]')).not.toBeNull();
+		expect(
+			container.querySelector('[data-testid="footer-submitted-badge"]')?.textContent?.trim(),
+		).toBe("Submitted");
+		expect(
+			Array.from(container.querySelectorAll("button")).find((el) =>
+				el.textContent?.includes("Mark Submitted"),
+			),
+		).toBeUndefined();
+	});
 });
