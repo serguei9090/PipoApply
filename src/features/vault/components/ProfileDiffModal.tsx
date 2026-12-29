@@ -58,7 +58,7 @@ function SectionPreviewColumn({
 						{visibleItems.map((line, i) => (
 							<li
 								key={`${keyPrefix}-${i}-${line}`}
-								className="rounded border border-border/60 bg-surface px-2.5 py-1.5 break-words"
+								className="rounded border border-border/60 bg-surface px-2.5 py-1.5 wrap-break-word"
 							>
 								{line}
 							</li>
@@ -351,7 +351,7 @@ export function ProfileDiffView({
 													<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
 														Current Profile
 													</span>
-													<p className="mt-1 break-words text-sm text-ink-secondary">
+													<p className="mt-1 wrap-break-word text-sm text-ink-secondary">
 														{item.currentValue || "—"}
 													</p>
 												</div>
@@ -359,7 +359,7 @@ export function ProfileDiffView({
 													<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
 														{incomingLabel}
 													</span>
-													<p className="mt-1 break-words text-sm font-medium text-ink">
+													<p className="mt-1 wrap-break-word text-sm font-medium text-ink">
 														{item.incomingValue}
 													</p>
 												</div>

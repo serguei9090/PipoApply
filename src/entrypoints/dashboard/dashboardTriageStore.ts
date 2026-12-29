@@ -12,7 +12,7 @@ import {
 	type QueueState,
 	QueueStateSchema,
 } from "../../core/schema";
-import { STORAGE_KEYS, localStore } from "../../core/storage";
+import { STORAGE_KEYS, localStore, syncStorageChange } from "../../core/storage";
 import {
 	type JobDiscoveryDataState,
 	type JobDiscoveryStore,
@@ -303,60 +303,38 @@ export function useDashboardTriageStore({
 		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
 			if (areaName !== "local") return;
 
-			const cacheChange = changes[STORAGE_KEYS.aggregatorCache];
-			if (cacheChange) {
-				const applyCache = (nextCache: AggregatorCache) => {
-					if (!active) return;
+			const isActive = () => active;
+
+			syncStorageChange({
+				change: changes[STORAGE_KEYS.aggregatorCache],
+				schema: AggregatorCacheSchema,
+				isActive,
+				onValue: (nextCache) => {
 					cacheRef.current = nextCache;
 					setDiscoveryData((prev) => ({ ...prev, aggregatorCache: nextCache }));
-				};
-				if (cacheChange.newValue !== undefined) {
-					const parsed = AggregatorCacheSchema.safeParse(cacheChange.newValue);
-					if (parsed.success) {
-						applyCache(parsed.data);
-					} else {
-						void localStore.getAggregatorCache().then(applyCache);
-					}
-				} else {
-					void localStore.getAggregatorCache().then(applyCache);
-				}
-			}
+				},
+				loadFallback: () => localStore.getAggregatorCache(),
+			});
 
-			const configChange = changes[STORAGE_KEYS.aggregatorConfig];
-			if (configChange) {
-				const applyConfig = (nextConfig: AggregatorConfig) => {
-					if (!active) return;
+			syncStorageChange({
+				change: changes[STORAGE_KEYS.aggregatorConfig],
+				schema: AggregatorConfigSchema,
+				isActive,
+				onValue: (nextConfig) => {
 					setDiscoveryData((prev) => ({ ...prev, aggregatorConfig: nextConfig }));
-				};
-				if (configChange.newValue !== undefined) {
-					const parsed = AggregatorConfigSchema.safeParse(configChange.newValue);
-					if (parsed.success) {
-						applyConfig(parsed.data);
-					} else {
-						void localStore.getAggregatorConfig().then(applyConfig);
-					}
-				} else {
-					void localStore.getAggregatorConfig().then(applyConfig);
-				}
-			}
+				},
+				loadFallback: () => localStore.getAggregatorConfig(),
+			});
 
-			const queueChange = changes[STORAGE_KEYS.queueState];
-			if (queueChange) {
-				const applyQueue = (nextQueue: QueueState) => {
-					if (!active) return;
+			syncStorageChange({
+				change: changes[STORAGE_KEYS.queueState],
+				schema: QueueStateSchema,
+				isActive,
+				onValue: (nextQueue) => {
 					setDiscoveryData((prev) => ({ ...prev, queueState: nextQueue }));
-				};
-				if (queueChange.newValue !== undefined) {
-					const parsed = QueueStateSchema.safeParse(queueChange.newValue);
-					if (parsed.success) {
-						applyQueue(parsed.data);
-					} else {
-						void localStore.getQueueState().then(applyQueue);
-					}
-				} else {
-					void localStore.getQueueState().then(applyQueue);
-				}
-			}
+				},
+				loadFallback: () => localStore.getQueueState(),
+			});
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => {

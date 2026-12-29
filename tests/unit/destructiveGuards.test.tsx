@@ -490,6 +490,127 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 				URL.revokeObjectURL = originalRevokeObjectURL;
 			}
 		});
+
+		it("keeps ConfirmDialog open with Importing... spinner, blocks Escape/Cancel while busy, preserves preview on inline error, and closes on retry success", async () => {
+			let resolveFirstWrite: (() => void) | null = null;
+			let rejectFirstWrite: ((err: Error) => void) | null = null;
+			let resolveRetryWrite: (() => void) | null = null;
+			let writeAttempt = 0;
+			let importedCallbackCalls = 0;
+
+			localStore.getSettings = async () => ExtensionSettingsSchema.parse({});
+			localStore.setDictionary = async () => {};
+			localStore.setHistory = async () => {};
+			localStore.setSettings = async () => {};
+			localStore.setAggregatorConfig = async () => {};
+			blobVault.put = async (key, _data, meta) => ({
+				key,
+				fileName: meta.fileName,
+				mimeType: meta.mimeType ?? "application/octet-stream",
+				sizeBytes: 0,
+				data: new ArrayBuffer(0),
+				updatedAt: "2026-12-10T00:00:00.000Z",
+			});
+			localStore.setProfile = () => {
+				writeAttempt += 1;
+				if (writeAttempt === 1) {
+					return new Promise<void>((resolve, reject) => {
+						resolveFirstWrite = resolve;
+						rejectFirstWrite = reject;
+					});
+				}
+				return new Promise<void>((resolve) => {
+					resolveRetryWrite = resolve;
+				});
+			};
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(
+					<JsonBackupPanel
+						onImported={async () => {
+							importedCallbackCalls += 1;
+						}}
+					/>,
+				);
+			});
+
+			const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+			const validFile = new File(
+				[buildValidBackupJson("Ada", "ada@example.com")],
+				"pipoapply-backup-2026-12-20.json",
+				{ type: "application/json" },
+			);
+			await act(async () => {
+				if (fileInput) selectFileOnInput(fileInput, validFile);
+			});
+			await flushMicrotasks();
+
+			const dialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialog).not.toBeNull();
+
+			// Start import -> dialog stays open with Importing... spinner and locked dismissal
+			await act(async () => {
+				findButtonByText(dialog as HTMLElement, "Replace Local Data").click();
+			});
+
+			const activeDialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(activeDialog).not.toBeNull();
+			const dialogImportingBtn = findButtonByText(activeDialog as HTMLElement, "Importing...");
+			const dialogCancelBtn = findButtonByText(activeDialog as HTMLElement, "Cancel");
+			const dialogCloseBtn = activeDialog?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Close dialog"]',
+			);
+			expect(dialogImportingBtn.disabled).toBe(true);
+			expect(dialogImportingBtn.getAttribute("aria-busy")).toBe("true");
+			expect(dialogImportingBtn.querySelector(".animate-spin")).not.toBeNull();
+			expect(dialogCancelBtn.disabled).toBe(true);
+			expect(dialogCloseBtn?.disabled).toBe(true);
+
+			// Attempt Escape and Cancel while busy -> dialog remains open
+			await act(async () => {
+				activeDialog?.dispatchEvent(
+					new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+				);
+				dialogCancelBtn.click();
+			});
+			expect(container.querySelector("dialog")).not.toBeNull();
+
+			// Fail first import -> dialog stays open, staged preview preserved, inline role="alert" rendered
+			await act(async () => {
+				rejectFirstWrite?.(new Error("Local storage quota exceeded."));
+			});
+			await flushMicrotasks();
+
+			const dialogAfterError = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialogAfterError).not.toBeNull();
+			expect(dialogAfterError?.textContent).toContain("pipoapply-backup-2026-12-20.json");
+			expect(dialogAfterError?.textContent).toContain("Ada Restored (ada@example.com)");
+			const alertEl = dialogAfterError?.querySelector('[role="alert"]');
+			expect(alertEl).not.toBeNull();
+			expect(alertEl?.textContent).toContain("Local storage quota exceeded.");
+			expect(importedCallbackCalls).toBe(0);
+			expect(findButtonByText(dialogAfterError as HTMLElement, "Cancel").disabled).toBe(false);
+
+			// Retry import -> clears inline error, succeeds, closes dialog
+			await act(async () => {
+				findButtonByText(dialogAfterError as HTMLElement, "Replace Local Data").click();
+			});
+			expect(container.querySelector('dialog [role="alert"]')).toBeNull();
+			expect(
+				findButtonByText(container.querySelector("dialog") as HTMLElement, "Importing...").disabled,
+			).toBe(true);
+
+			await act(async () => {
+				resolveRetryWrite?.();
+			});
+			await flushMicrotasks();
+
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(importedCallbackCalls).toBe(1);
+			expect(container.textContent).toContain("Backup imported and validated successfully.");
+			void resolveFirstWrite;
+		});
 	});
 
 	describe("OnboardingWizard safe profile merge", () => {
@@ -852,6 +973,107 @@ describe("Destructive action confirmation dialogs & safe profile merge", () => {
 			expect(sentMessages.some((m) => m.type === "QUEUE_ADD_URLS")).toBe(true);
 			expect(container.textContent).toContain("Restored Acme 1 — Engineer 1 to queue.");
 			expect(container.textContent).toContain("Queue (2 items)");
+		});
+
+		it("keeps Clear ConfirmDialog open with Clearing... spinner, blocks dismissal while busy, shows inline error on failure, and closes on retry success", async () => {
+			const state = makeQueueState(2);
+			let clearAttempt = 0;
+			let resolveFirstClear: ((res: Record<string, unknown>) => void) | null = null;
+			let resolveRetryClear: ((res: Record<string, unknown>) => void) | null = null;
+
+			(globalThis as Record<string, unknown>).chrome = {
+				runtime: {
+					sendMessage: (msg: Record<string, unknown>) => {
+						if (msg.type === "QUEUE_GET_STATE") {
+							return Promise.resolve({ ok: true, state });
+						}
+						if (msg.type === "QUEUE_CLEAR") {
+							clearAttempt += 1;
+							if (clearAttempt === 1) {
+								return new Promise<Record<string, unknown>>((resolve) => {
+									resolveFirstClear = resolve;
+								});
+							}
+							return new Promise<Record<string, unknown>>((resolve) => {
+								resolveRetryClear = resolve;
+							});
+						}
+						return Promise.resolve({ ok: false });
+					},
+				},
+				storage: {
+					onChanged: {
+						addListener: () => {},
+						removeListener: () => {},
+					},
+				},
+			};
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<TabQueueView />);
+			});
+			await flushMicrotasks();
+
+			await act(async () => {
+				findButtonByText(container, "Clear").click();
+			});
+
+			const dialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialog).not.toBeNull();
+
+			await act(async () => {
+				findButtonByText(dialog as HTMLElement, "Clear Queue").click();
+			});
+
+			const busyDialog = container.querySelector<HTMLDialogElement>("dialog");
+			expect(busyDialog).not.toBeNull();
+			const clearingBtn = findButtonByText(busyDialog as HTMLElement, "Clearing...");
+			const cancelBtn = findButtonByText(busyDialog as HTMLElement, "Cancel");
+			const closeBtn = busyDialog?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Close dialog"]',
+			);
+			expect(clearingBtn.disabled).toBe(true);
+			expect(clearingBtn.getAttribute("aria-busy")).toBe("true");
+			expect(clearingBtn.querySelector(".animate-spin")).not.toBeNull();
+			expect(cancelBtn.disabled).toBe(true);
+			expect(closeBtn?.disabled).toBe(true);
+
+			// Escape and Cancel are blocked while clearing
+			await act(async () => {
+				busyDialog?.dispatchEvent(
+					new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+				);
+				cancelBtn.click();
+			});
+			expect(container.querySelector("dialog")).not.toBeNull();
+
+			// Fail first clear -> dialog stays open with inline role="alert"
+			await act(async () => {
+				resolveFirstClear?.({ ok: false, error: "Queue worker unavailable." });
+			});
+			await flushMicrotasks();
+
+			const dialogAfterError = container.querySelector<HTMLDialogElement>("dialog");
+			expect(dialogAfterError).not.toBeNull();
+			const alertEl = dialogAfterError?.querySelector('[role="alert"]');
+			expect(alertEl).not.toBeNull();
+			expect(alertEl?.textContent).toContain("Queue worker unavailable.");
+			expect(findButtonByText(dialogAfterError as HTMLElement, "Cancel").disabled).toBe(false);
+
+			// Retry clear -> succeeds and closes dialog
+			await act(async () => {
+				findButtonByText(dialogAfterError as HTMLElement, "Clear Queue").click();
+			});
+			expect(container.querySelector('dialog [role="alert"]')).toBeNull();
+
+			await act(async () => {
+				resolveRetryClear?.({ ok: true, state: QueueStateSchema.parse({}) });
+			});
+			await flushMicrotasks();
+
+			expect(container.querySelector("dialog")).toBeNull();
+			expect(container.textContent).toContain("Queue cleared.");
 		});
 	});
 });

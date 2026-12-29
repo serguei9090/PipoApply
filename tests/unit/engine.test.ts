@@ -130,7 +130,7 @@ describe("domDistiller & ATS adapters", () => {
 		expect(summary.fields.some((f) => f.name === "urls[LinkedIn]")).toBe(true);
 	});
 
-	test("distills Ashby fixture with deduplicated radio group and ARIA combobox", () => {
+	test("distills Ashby fixture with aria-pressed Yes/No toggle group and ARIA combobox", () => {
 		const url = "https://jobs.ashbyhq.com/novalabs/uuid-999/application";
 		const { document } = loadFixture("ashby.html", url);
 
@@ -139,9 +139,9 @@ describe("domDistiller & ATS adapters", () => {
 		expect(summary.role).toBe("Analytics Engineer");
 		expect(summary.jobKey).toBe("ashby:novalabs/uuid-999");
 
-		const radioFields = summary.fields.filter((f) => f.kind === "radio");
-		expect(radioFields.length).toBe(1);
-		expect(radioFields[0]?.options).toEqual(["Yes", "No"]);
+		const sponsorshipField = summary.fields.find((f) => f.id === "sponsorship_q");
+		expect(sponsorshipField?.kind).toBe("checkbox");
+		expect(sponsorshipField?.required).toBe(true);
 
 		const combo = summary.fields.find((f) => f.kind === "combobox");
 		expect(combo?.options).toEqual(["Remote", "Hybrid", "Onsite"]);

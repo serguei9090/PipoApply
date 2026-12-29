@@ -1,6 +1,7 @@
 import {
 	Check,
 	ChevronDown,
+	CircleAlert,
 	Compass,
 	FileText,
 	Info,
@@ -65,7 +66,7 @@ import {
 	WATCHLIST_SLUG_REGEX,
 	type WatchlistPlatform,
 } from "../../../core/schema";
-import { STORAGE_KEYS, localStore } from "../../../core/storage";
+import { STORAGE_KEYS, localStore, syncStorageChange } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
 import { AggregatorKeysPanel } from "../../settings/components/AggregatorKeysPanel";
 import {
@@ -425,8 +426,23 @@ export function JobDiscoveryView({
 	const [newSearchMinScore, setNewSearchMinScore] = useState(0);
 	const [searchFormError, setSearchFormError] = useState("");
 	const [pendingDeleteSearch, setPendingDeleteSearch] = useState<SavedSearchProfile | null>(null);
+	const [isDeletingSearch, setIsDeletingSearch] = useState(false);
+	const [deleteSearchError, setDeleteSearchError] = useState<string | null>(null);
 	const [pendingRestoreAllDismissed, setPendingRestoreAllDismissed] = useState(false);
+	const [isRestoringDismissed, setIsRestoringDismissed] = useState(false);
+	const [restoreDismissedError, setRestoreDismissedError] = useState<string | null>(null);
 	const [showRefreshMenu, setShowRefreshMenu] = useState(false);
+
+	const isMountedRef = useRef(true);
+	const isDeletingSearchRef = useRef(false);
+	const isRestoringDismissedRef = useRef(false);
+
+	useEffect(() => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+		};
+	}, []);
 
 	const idPrefix = useId();
 	const sourcesPanelId = `${idPrefix}-sources-panel`;
@@ -518,6 +534,7 @@ export function JobDiscoveryView({
 		}
 		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
 			if (areaName !== "local") return;
+			const isActive = () => active;
 			if (STORAGE_KEYS.profile in changes) {
 				void Promise.all([localStore.getProfile(), localStore.getAggregatorCache()]).then(
 					async ([nextProfile, latestCache]) => {
@@ -528,75 +545,35 @@ export function JobDiscoveryView({
 					},
 				);
 			} else {
-				const cacheChange = changes[STORAGE_KEYS.aggregatorCache];
-				if (cacheChange) {
-					if (cacheChange.newValue !== undefined) {
-						const parsed = AggregatorCacheSchema.safeParse(cacheChange.newValue);
-						if (parsed.success && active) {
-							setLocalCache(parsed.data);
-						} else {
-							void localStore.getAggregatorCache().then((cached) => {
-								if (active) setLocalCache(cached);
-							});
-						}
-					} else {
-						void localStore.getAggregatorCache().then((cached) => {
-							if (active) setLocalCache(cached);
-						});
-					}
-				}
+				syncStorageChange({
+					change: changes[STORAGE_KEYS.aggregatorCache],
+					schema: AggregatorCacheSchema,
+					isActive,
+					onValue: setLocalCache,
+					loadFallback: () => localStore.getAggregatorCache(),
+				});
 			}
-			const configChange = changes[STORAGE_KEYS.aggregatorConfig];
-			if (configChange) {
-				if (configChange.newValue !== undefined) {
-					const parsed = AggregatorConfigSchema.safeParse(configChange.newValue);
-					if (parsed.success && active) {
-						setLocalConfig(parsed.data);
-					} else {
-						void localStore.getAggregatorConfig().then((cfg) => {
-							if (active) setLocalConfig(cfg);
-						});
-					}
-				} else {
-					void localStore.getAggregatorConfig().then((cfg) => {
-						if (active) setLocalConfig(cfg);
-					});
-				}
-			}
-			const historyChange = changes[STORAGE_KEYS.history];
-			if (historyChange && externalHistory === undefined) {
-				const applyHistory = (nextHistory: HistoryStore) => {
-					if (!active) return;
-					setLocalHistory(nextHistory);
-				};
-				if (historyChange.newValue !== undefined) {
-					const parsed = HistoryStoreSchema.safeParse(historyChange.newValue);
-					if (parsed.success) {
-						applyHistory(parsed.data);
-					} else {
-						void localStore.getHistory().then(applyHistory);
-					}
-				} else {
-					void localStore.getHistory().then(applyHistory);
-				}
-			}
-			const queueChange = changes[STORAGE_KEYS.queueState];
-			if (queueChange) {
-				const applyQueue = (queue: QueueState) => {
-					if (!active) return;
-					setLocalQueueState(queue);
-				};
-				if (queueChange.newValue !== undefined) {
-					const parsed = QueueStateSchema.safeParse(queueChange.newValue);
-					if (parsed.success) {
-						applyQueue(parsed.data);
-					} else {
-						void localStore.getQueueState().then(applyQueue);
-					}
-				} else {
-					void localStore.getQueueState().then(applyQueue);
-				}
-			}
+			syncStorageChange({
+				change: changes[STORAGE_KEYS.aggregatorConfig],
+				schema: AggregatorConfigSchema,
+				isActive,
+				onValue: setLocalConfig,
+				loadFallback: () => localStore.getAggregatorConfig(),
+			});
+			syncStorageChange({
+				change: externalHistory === undefined ? changes[STORAGE_KEYS.history] : undefined,
+				schema: HistoryStoreSchema,
+				isActive,
+				onValue: setLocalHistory,
+				loadFallback: () => localStore.getHistory(),
+			});
+			syncStorageChange({
+				change: changes[STORAGE_KEYS.queueState],
+				schema: QueueStateSchema,
+				isActive,
+				onValue: setLocalQueueState,
+				loadFallback: () => localStore.getQueueState(),
+			});
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => {
@@ -608,14 +585,17 @@ export function JobDiscoveryView({
 	const storeSaveConfig = store?.saveConfig;
 	const saveConfig = useCallback(
 		async (next: AggregatorConfig) => {
-			configRef.current = next;
 			if (storeSaveConfig) {
 				await storeSaveConfig(next);
+				configRef.current = next;
 			} else {
-				setLocalConfig(next);
 				await localStore.setAggregatorConfig(next);
+				configRef.current = next;
+				if (isMountedRef.current) {
+					setLocalConfig(next);
+				}
 			}
-			if (typeof chrome === "undefined" || !chrome.storage?.onChanged) {
+			if (isMountedRef.current && (typeof chrome === "undefined" || !chrome.storage?.onChanged)) {
 				setPaidApiReloadTrigger((v) => v + 1);
 			}
 		},
@@ -905,10 +885,20 @@ export function JobDiscoveryView({
 	}, [initialLoading, visibleJobs, setSelectedJobKeys]);
 
 	useEffect(() => {
-		if (pendingRestoreAllDismissed && config.dismissedJobKeys.length === 0) {
+		if (
+			pendingRestoreAllDismissed &&
+			!isRestoringDismissed &&
+			!restoreDismissedError &&
+			config.dismissedJobKeys.length === 0
+		) {
 			setPendingRestoreAllDismissed(false);
 		}
-	}, [pendingRestoreAllDismissed, config.dismissedJobKeys.length]);
+	}, [
+		pendingRestoreAllDismissed,
+		isRestoringDismissed,
+		restoreDismissedError,
+		config.dismissedJobKeys.length,
+	]);
 
 	const selectedHiddenJobs = useMemo(
 		() => selectedVisibleJobs.filter((j) => dismissedSet.has(j.jobKey)),
@@ -1155,18 +1145,41 @@ export function JobDiscoveryView({
 		setShowNewSearch(false);
 	};
 
-	const handleDeleteSearch = async (id: string) => {
-		if (editingSearchId === id) {
-			resetSearchForm();
-			setShowNewSearch(false);
+	const handleDeleteSearch = async (target: SavedSearchProfile) => {
+		if (isDeletingSearchRef.current) return;
+		const latestConfig = configRef.current;
+		const remaining = latestConfig.savedSearches.filter((s) => s.id !== target.id);
+		isDeletingSearchRef.current = true;
+		setIsDeletingSearch(true);
+		setDeleteSearchError(null);
+		try {
+			await saveConfig({
+				...latestConfig,
+				savedSearches: remaining,
+				activeSearchId:
+					latestConfig.activeSearchId === target.id
+						? (remaining[0]?.id ?? null)
+						: latestConfig.activeSearchId,
+			});
+			if (!isMountedRef.current) return;
+			if (editingSearchId === target.id) {
+				resetSearchForm();
+				setShowNewSearch(false);
+			}
+			setPendingDeleteSearch(null);
+			setDeleteSearchError(null);
+		} catch (err) {
+			if (isMountedRef.current) {
+				setDeleteSearchError(
+					err instanceof Error ? err.message : `Failed to delete "${target.name}".`,
+				);
+			}
+		} finally {
+			isDeletingSearchRef.current = false;
+			if (isMountedRef.current) {
+				setIsDeletingSearch(false);
+			}
 		}
-		const remaining = config.savedSearches.filter((s) => s.id !== id);
-		await saveConfig({
-			...config,
-			savedSearches: remaining,
-			activeSearchId:
-				config.activeSearchId === id ? (remaining[0]?.id ?? null) : config.activeSearchId,
-		});
 	};
 
 	const dispatchQueueAddUrls = async (
@@ -1309,52 +1322,77 @@ export function JobDiscoveryView({
 	);
 
 	const handleRestoreDismissed = useCallback(async () => {
+		if (isRestoringDismissedRef.current) return;
 		const latestConfig = configRef.current;
 		const latestCache = cacheRef.current;
 		const previousDismissedJobKeys = [...latestConfig.dismissedJobKeys];
 		const totalCleared = previousDismissedJobKeys.length;
-		if (totalCleared === 0) return;
-
-		const dismissedKeySet = new Set(previousDismissedJobKeys);
-		const restoredJobs = latestCache.jobs.filter((job) => dismissedKeySet.has(job.jobKey));
-		const restoredCount = restoredJobs.length;
-		const olderCount = totalCleared - restoredCount;
-
-		const firstRestoredJob = restoredJobs[0] ?? null;
-		if (firstRestoredJob) {
-			pendingFocusTargetRef.current = { type: "job", jobKey: firstRestoredJob.jobKey };
-			setSelectedJobKey(firstRestoredJob.jobKey);
-		} else if (latestCache.jobs.length === 0) {
-			pendingFocusTargetRef.current = { type: "empty" };
+		if (totalCleared === 0) {
+			setPendingRestoreAllDismissed(false);
+			setRestoreDismissedError(null);
+			return;
 		}
 
-		await saveConfig({ ...latestConfig, dismissedJobKeys: [] });
+		isRestoringDismissedRef.current = true;
+		setIsRestoringDismissed(true);
+		setRestoreDismissedError(null);
+		try {
+			await saveConfig({ ...latestConfig, dismissedJobKeys: [] });
+			if (!isMountedRef.current) return;
 
-		const message =
-			restoredCount > 0 && olderCount > 0
-				? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. ${olderCount} older dismissed job${olderCount === 1 ? "" : "s"} will return on the next refresh.`
-				: restoredCount > 0
-					? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. Any older dismissed jobs will return on the next refresh.`
-					: `Cleared ${totalCleared} dismissed job${totalCleared === 1 ? "" : "s"}. Older dismissed jobs will return on the next refresh.`;
+			const dismissedKeySet = new Set(previousDismissedJobKeys);
+			const restoredJobs = latestCache.jobs.filter((job) => dismissedKeySet.has(job.jobKey));
+			const restoredCount = restoredJobs.length;
+			const olderCount = totalCleared - restoredCount;
 
-		setToast({
-			message,
-			variant: "success",
-			durationMs: 6000,
-			action: {
-				label: "Undo",
-				onClick: () => {
-					void (async () => {
-						const currentConfig = configRef.current;
-						const mergedDismissedJobKeys = Array.from(
-							new Set([...previousDismissedJobKeys, ...currentConfig.dismissedJobKeys]),
-						);
-						await saveConfig({ ...currentConfig, dismissedJobKeys: mergedDismissedJobKeys });
-						setToast(null);
-					})();
+			const firstRestoredJob = restoredJobs[0] ?? null;
+			if (firstRestoredJob) {
+				pendingFocusTargetRef.current = { type: "job", jobKey: firstRestoredJob.jobKey };
+				setSelectedJobKey(firstRestoredJob.jobKey);
+			} else if (latestCache.jobs.length === 0) {
+				pendingFocusTargetRef.current = { type: "empty" };
+			}
+
+			setPendingRestoreAllDismissed(false);
+			setRestoreDismissedError(null);
+
+			const message =
+				restoredCount > 0 && olderCount > 0
+					? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. ${olderCount} older dismissed job${olderCount === 1 ? "" : "s"} will return on the next refresh.`
+					: restoredCount > 0
+						? `Restored ${restoredCount} dismissed job${restoredCount === 1 ? "" : "s"}. Any older dismissed jobs will return on the next refresh.`
+						: `Cleared ${totalCleared} dismissed job${totalCleared === 1 ? "" : "s"}. Older dismissed jobs will return on the next refresh.`;
+
+			setToast({
+				message,
+				variant: "success",
+				durationMs: 6000,
+				action: {
+					label: "Undo",
+					onClick: () => {
+						void (async () => {
+							const currentConfig = configRef.current;
+							const mergedDismissedJobKeys = Array.from(
+								new Set([...previousDismissedJobKeys, ...currentConfig.dismissedJobKeys]),
+							);
+							await saveConfig({ ...currentConfig, dismissedJobKeys: mergedDismissedJobKeys });
+							setToast(null);
+						})();
+					},
 				},
-			},
-		});
+			});
+		} catch (err) {
+			if (isMountedRef.current) {
+				setRestoreDismissedError(
+					err instanceof Error ? err.message : "Failed to restore dismissed jobs.",
+				);
+			}
+		} finally {
+			isRestoringDismissedRef.current = false;
+			if (isMountedRef.current) {
+				setIsRestoringDismissed(false);
+			}
+		}
 	}, [saveConfig, setSelectedJobKey]);
 
 	const handleDismissJobs = async (jobsToDismiss: DiscoveredJob[]) => {
@@ -1411,8 +1449,9 @@ export function JobDiscoveryView({
 		await handleDismissJobs([job]);
 	};
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: focus transfer runs when filteredJobs updates after dismissal
+	// biome-ignore lint/correctness/useExhaustiveDependencies: focus transfer runs when filteredJobs updates after dismissal or restore dialog closes
 	useEffect(() => {
+		if (pendingRestoreAllDismissed) return;
 		const target = pendingFocusTargetRef.current;
 		if (!target) return;
 		pendingFocusTargetRef.current = null;
@@ -1421,7 +1460,7 @@ export function JobDiscoveryView({
 		} else {
 			emptyStateHeadingRef.current?.focus();
 		}
-	}, [filteredJobs]);
+	}, [filteredJobs, pendingRestoreAllDismissed]);
 
 	const emptyTitle =
 		cache.jobs.length === 0
@@ -1731,7 +1770,10 @@ export function JobDiscoveryView({
 									aria-label={`Delete saved search ${s.name}`}
 									tone="danger"
 									icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
-									onClick={() => setPendingDeleteSearch(s)}
+									onClick={() => {
+										setDeleteSearchError(null);
+										setPendingDeleteSearch(s);
+									}}
 								/>
 							</span>
 						))}
@@ -1965,7 +2007,10 @@ export function JobDiscoveryView({
 									variant="secondary"
 									size="sm"
 									leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
-									onClick={() => setPendingRestoreAllDismissed(true)}
+									onClick={() => {
+										setRestoreDismissedError(null);
+										setPendingRestoreAllDismissed(true);
+									}}
 								>
 									Restore dismissed ({config.dismissedJobKeys.length})
 								</Button>
@@ -1995,7 +2040,10 @@ export function JobDiscoveryView({
 										variant="ghost"
 										size="xs"
 										leftIcon={<RotateCcw className="h-3 w-3" aria-hidden="true" />}
-										onClick={() => setPendingRestoreAllDismissed(true)}
+										onClick={() => {
+											setRestoreDismissedError(null);
+											setPendingRestoreAllDismissed(true);
+										}}
 									>
 										Restore dismissed ({config.dismissedJobKeys.length})
 									</Button>
@@ -2230,39 +2278,86 @@ export function JobDiscoveryView({
 				open={pendingDeleteSearch !== null}
 				title="Delete saved search"
 				message={
-					pendingDeleteSearch ? `Delete "${pendingDeleteSearch.name}"? This cannot be undone.` : ""
+					pendingDeleteSearch ? (
+						<div className="space-y-3">
+							<p className="text-sm text-ink-secondary">
+								{`Delete "${pendingDeleteSearch.name}"? This cannot be undone.`}
+							</p>
+							{deleteSearchError ? (
+								<div
+									role="alert"
+									className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]"
+								>
+									<CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+									<p className="min-w-0 flex-1 break-words leading-relaxed">{deleteSearchError}</p>
+								</div>
+							) : null}
+						</div>
+					) : null
 				}
 				confirmLabel="Delete"
 				cancelLabel="Cancel"
 				danger
-				onCancel={() => setPendingDeleteSearch(null)}
+				busy={isDeletingSearch}
+				busyLabel="Deleting..."
+				onCancel={() => {
+					if (!isDeletingSearchRef.current) {
+						setDeleteSearchError(null);
+						setPendingDeleteSearch(null);
+					}
+				}}
 				onConfirm={() => {
-					if (!pendingDeleteSearch) return;
-					const target = pendingDeleteSearch;
-					setPendingDeleteSearch(null);
-					void handleDeleteSearch(target.id);
+					if (!pendingDeleteSearch || isDeletingSearchRef.current) return;
+					void handleDeleteSearch(pendingDeleteSearch);
 				}}
 			/>
 
 			<ConfirmDialog
-				open={pendingRestoreAllDismissed && config.dismissedJobKeys.length > 0}
+				open={
+					pendingRestoreAllDismissed &&
+					(isRestoringDismissed ||
+						restoreDismissedError !== null ||
+						config.dismissedJobKeys.length > 0)
+				}
 				title="Restore all dismissed jobs?"
 				message={(() => {
 					const olderCount = Math.max(0, config.dismissedJobKeys.length - hiddenCount);
-					if (hiddenCount > 0 && olderCount > 0) {
-						return `This restores ${hiddenCount} cached dismissed ${hiddenCount === 1 ? "job" : "jobs"} now and allows ${olderCount} older dismissed ${olderCount === 1 ? "job" : "jobs"} to return on the next refresh. You can undo right after restoring.`;
-					}
-					if (hiddenCount > 0) {
-						return `This restores ${hiddenCount} cached dismissed ${hiddenCount === 1 ? "job" : "jobs"} now. You can undo right after restoring.`;
-					}
-					return `This clears ${olderCount} older dismissed ${olderCount === 1 ? "job" : "jobs"} so ${olderCount === 1 ? "it" : "they"} can return on the next refresh. You can undo right after restoring.`;
+					const copy =
+						hiddenCount > 0 && olderCount > 0
+							? `This restores ${hiddenCount} cached dismissed ${hiddenCount === 1 ? "job" : "jobs"} now and allows ${olderCount} older dismissed ${olderCount === 1 ? "job" : "jobs"} to return on the next refresh. You can undo right after restoring.`
+							: hiddenCount > 0
+								? `This restores ${hiddenCount} cached dismissed ${hiddenCount === 1 ? "job" : "jobs"} now. You can undo right after restoring.`
+								: `This clears ${olderCount} older dismissed ${olderCount === 1 ? "job" : "jobs"} so ${olderCount === 1 ? "it" : "they"} can return on the next refresh. You can undo right after restoring.`;
+					return (
+						<div className="space-y-3">
+							<p className="text-sm text-ink-secondary">{copy}</p>
+							{restoreDismissedError ? (
+								<div
+									role="alert"
+									className="flex items-start gap-2 rounded-[var(--radius-md)] border border-[var(--color-danger-border)] bg-[var(--color-danger-soft)] px-3 py-2 text-xs text-[var(--color-danger)]"
+								>
+									<CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+									<p className="min-w-0 flex-1 break-words leading-relaxed">
+										{restoreDismissedError}
+									</p>
+								</div>
+							) : null}
+						</div>
+					);
 				})()}
 				confirmLabel="Restore all"
 				cancelLabel="Cancel"
 				danger
-				onCancel={() => setPendingRestoreAllDismissed(false)}
+				busy={isRestoringDismissed}
+				busyLabel="Restoring..."
+				onCancel={() => {
+					if (!isRestoringDismissedRef.current) {
+						setRestoreDismissedError(null);
+						setPendingRestoreAllDismissed(false);
+					}
+				}}
 				onConfirm={() => {
-					setPendingRestoreAllDismissed(false);
+					if (isRestoringDismissedRef.current) return;
 					void handleRestoreDismissed();
 				}}
 			/>

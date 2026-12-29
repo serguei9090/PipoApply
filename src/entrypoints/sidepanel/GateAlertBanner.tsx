@@ -42,7 +42,7 @@ export function GateAlertBanner({
 						<p className="text-xs font-bold leading-tight">
 							{gate.gateLabel ?? "Passive Security Check Detected"}
 						</p>
-						<p className="mt-1 text-xs leading-snug opacity-90">
+						<p className="mt-1 text-xs leading-snug">
 							This page uses an invisible background CAPTCHA. Autofill remains available—complete
 							any prompt if one appears when submitting.
 						</p>
@@ -71,7 +71,7 @@ export function GateAlertBanner({
 				<Icon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
 				<div className="min-w-0 flex-1">
 					<p className="text-xs font-bold leading-tight">{heading}</p>
-					<p className="mt-1 text-xs leading-snug opacity-90">{description}</p>
+					<p className="mt-1 text-xs leading-snug">{description}</p>
 					<div className="mt-3 flex items-center gap-2">
 						<button
 							type="button"

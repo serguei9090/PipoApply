@@ -414,4 +414,249 @@ describe("mutationWatcher shadowRoot performance & incremental observation", () 
 
 		watcher.disconnect();
 	});
+
+	test("does not schedule idle reconcile timers after non-structural class, style, or characterData mutations", async () => {
+		const { doc, target } = buildLargeDomWithShadows(30, 0);
+		const origSetTimeout = globalThis.setTimeout;
+		const origClearTimeout = globalThis.clearTimeout;
+		const timers: Array<{ id: number; fn: () => void; delay: number; cancelled: boolean }> = [];
+		let nextId = 1;
+
+		globalThis.setTimeout = ((fn: () => void, delay = 0) => {
+			const entry = { id: nextId++, fn, delay, cancelled: false };
+			timers.push(entry);
+			return entry.id as unknown as ReturnType<typeof setTimeout>;
+		}) as typeof setTimeout;
+		globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+			const found = timers.find((t) => t.id === (id as unknown as number));
+			if (found) found.cancelled = true;
+		}) as typeof clearTimeout;
+
+		const drainTimers = () => {
+			const executedDelays: number[] = [];
+			while (executedDelays.length < 20) {
+				const next = timers.find((t) => !t.cancelled);
+				if (!next) break;
+				next.cancelled = true;
+				executedDelays.push(next.delay);
+				next.fn();
+			}
+			return executedDelays;
+		};
+
+		try {
+			const watcher = createMutationWatcher(doc.body, () => {}, 250);
+			const mountDelays = drainTimers();
+			expect(mountDelays).toEqual([250, 500]);
+
+			// 1. class attribute mutation -> 1 debounced evaluate, 0 idle reconcile timers
+			timers.length = 0;
+			target.setAttribute("class", "hover-state");
+			await Promise.resolve();
+			expect(drainTimers()).toEqual([250]);
+
+			// 2. style attribute mutation -> 1 debounced evaluate, 0 idle reconcile timers
+			timers.length = 0;
+			target.setAttribute("style", "opacity: 0.9");
+			await Promise.resolve();
+			expect(drainTimers()).toEqual([250]);
+
+			// 3. characterData mutation -> 1 debounced evaluate, 0 idle reconcile timers
+			timers.length = 0;
+			if (target.firstChild) {
+				target.firstChild.nodeValue = "updated text";
+			}
+			await Promise.resolve();
+			expect(drainTimers()).toEqual([250]);
+
+			watcher.disconnect();
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+			globalThis.clearTimeout = origClearTimeout;
+		}
+	});
+
+	test("mount idle reconcile probes execute zero getComputedStyle calls when no new shadow root appears", () => {
+		const { doc, container } = buildLargeDomWithShadows(40, 0);
+		const style = doc.createElement("style");
+		style.textContent = ".hidden { display: none; }";
+		doc.head.appendChild(style);
+		const input = doc.createElement("input");
+		input.id = "styled-field";
+		input.setAttribute("type", "text");
+		container.appendChild(input);
+
+		const view = doc.defaultView;
+		if (!view) throw new Error("Expected doc.defaultView");
+		const origGetComputedStyle = view.getComputedStyle.bind(view);
+		let styleCalls = 0;
+		view.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+			styleCalls += 1;
+			return origGetComputedStyle(el as never, pseudo as never);
+		}) as typeof view.getComputedStyle;
+
+		const origSetTimeout = globalThis.setTimeout;
+		const origClearTimeout = globalThis.clearTimeout;
+		const timers: Array<{ id: number; fn: () => void; delay: number; cancelled: boolean }> = [];
+		let nextId = 1;
+		globalThis.setTimeout = ((fn: () => void, delay = 0) => {
+			const entry = { id: nextId++, fn, delay, cancelled: false };
+			timers.push(entry);
+			return entry.id as unknown as ReturnType<typeof setTimeout>;
+		}) as typeof setTimeout;
+		globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+			const found = timers.find((t) => t.id === (id as unknown as number));
+			if (found) found.cancelled = true;
+		}) as typeof clearTimeout;
+
+		try {
+			const watcher = createMutationWatcher(doc.body, () => {}, 250);
+			// Reset after initial mount snapshot
+			styleCalls = 0;
+
+			let executed = 0;
+			while (executed < 20) {
+				const next = timers.find((t) => !t.cancelled);
+				if (!next) break;
+				next.cancelled = true;
+				executed += 1;
+				next.fn();
+			}
+
+			expect(executed).toBe(2);
+			expect(styleCalls).toBe(0);
+			watcher.disconnect();
+		} finally {
+			view.getComputedStyle = origGetComputedStyle;
+			globalThis.setTimeout = origSetTimeout;
+			globalThis.clearTimeout = origClearTimeout;
+		}
+	});
+
+	test("observeAddedElement visits an appended shadow host with 100 shadow nodes and 100 light nodes at most once", async () => {
+		const { win, doc, container } = buildLargeDomWithShadows(20, 0);
+		const counter = instrumentShadowRootReads(win);
+
+		try {
+			const watcher = createMutationWatcher(doc.body, () => {}, 250);
+			const host = doc.createElement("div");
+			host.id = "bulk-shadow-host";
+			const shadow = host.attachShadow({ mode: "open" });
+			for (let i = 0; i < 100; i += 1) {
+				shadow.appendChild(doc.createElement("span"));
+				host.appendChild(doc.createElement("span"));
+			}
+
+			counter.reset();
+			container.appendChild(host);
+			await Promise.resolve();
+
+			// 1 host + 100 shadow descendants + 100 light descendants = 201 reads (down from 302)
+			expect(counter.getCount()).toBeLessThanOrEqual(201);
+
+			watcher.disconnect();
+		} finally {
+			counter.restore();
+		}
+	});
+
+	test("flushPending evaluates synchronously without scheduling follow-up idle reconcile timers", () => {
+		const { doc } = buildLargeDomWithShadows(20, 0);
+		const origSetTimeout = globalThis.setTimeout;
+		const origClearTimeout = globalThis.clearTimeout;
+		const timers: Array<{ id: number; fn: () => void; delay: number; cancelled: boolean }> = [];
+		let nextId = 1;
+
+		globalThis.setTimeout = ((fn: () => void, delay = 0) => {
+			const entry = { id: nextId++, fn, delay, cancelled: false };
+			timers.push(entry);
+			return entry.id as unknown as ReturnType<typeof setTimeout>;
+		}) as typeof setTimeout;
+		globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+			const found = timers.find((t) => t.id === (id as unknown as number));
+			if (found) found.cancelled = true;
+		}) as typeof clearTimeout;
+
+		try {
+			const watcher = createMutationWatcher(doc.body, () => {}, 250);
+			// Drain initial mount bootstrap timers
+			while (true) {
+				const next = timers.find((t) => !t.cancelled);
+				if (!next) break;
+				next.cancelled = true;
+				next.fn();
+			}
+
+			timers.length = 0;
+			watcher.flushPending();
+
+			const pendingAfterFlush = timers.filter((t) => !t.cancelled);
+			expect(pendingAfterFlush).toHaveLength(0);
+
+			watcher.disconnect();
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+			globalThis.clearTimeout = origClearTimeout;
+		}
+	});
+
+	test("post-mount childList adding a hyphenated custom element re-arms bounded shadow-only probes", async () => {
+		const { doc, container } = buildLargeDomWithShadows(10, 0);
+		const events: StepChangeEvent[] = [];
+		const origSetTimeout = globalThis.setTimeout;
+		const origClearTimeout = globalThis.clearTimeout;
+		const timers: Array<{ id: number; fn: () => void; delay: number; cancelled: boolean }> = [];
+		let nextId = 1;
+
+		globalThis.setTimeout = ((fn: () => void, delay = 0) => {
+			const entry = { id: nextId++, fn, delay, cancelled: false };
+			timers.push(entry);
+			return entry.id as unknown as ReturnType<typeof setTimeout>;
+		}) as typeof setTimeout;
+		globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+			const found = timers.find((t) => t.id === (id as unknown as number));
+			if (found) found.cancelled = true;
+		}) as typeof clearTimeout;
+
+		const runNextTimer = (): number | null => {
+			const next = timers.find((t) => !t.cancelled);
+			if (!next) return null;
+			next.cancelled = true;
+			next.fn();
+			return next.delay;
+		};
+
+		try {
+			const watcher = createMutationWatcher(doc.body, (ev) => events.push(ev), 250);
+			// Exhaust initial mount probes
+			while (runNextTimer() !== null) {}
+
+			// Append a hyphenated custom element after mount
+			timers.length = 0;
+			const customEl = doc.createElement("pipo-dynamic-step");
+			container.appendChild(customEl);
+			await Promise.resolve();
+
+			// Run debounced evaluate(); this should re-arm a bounded shadow-only probe
+			expect(runNextTimer()).toBe(250);
+			expect(timers.filter((t) => !t.cancelled)).toHaveLength(1);
+
+			// Attach shadow root right before the re-armed probe executes
+			const shadow = customEl.attachShadow({ mode: "open" });
+			shadow.innerHTML = `
+				<h2>Dynamic Shadow Step</h2>
+				<input id="dyn-field" name="dynField" type="text" />
+			`;
+
+			expect(runNextTimer()).toBe(250);
+			expect(events).toHaveLength(1);
+			expect(events[0]?.currentSignature).toContain("name:dynField");
+			expect(events[0]?.currentSignature.startsWith("dynamic shadow step|")).toBe(true);
+
+			watcher.disconnect();
+		} finally {
+			globalThis.setTimeout = origSetTimeout;
+			globalThis.clearTimeout = origClearTimeout;
+		}
+	});
 });
