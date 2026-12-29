@@ -8,7 +8,7 @@ import {
 	applyFieldMetadata,
 	ashbyAdapter,
 	attachPdfFromBase64,
-	buildUniqueSelector,
+	buildDeepSelector,
 	createDictionaryIndex,
 	detectConfirmation,
 	distillDom,
@@ -20,7 +20,6 @@ import {
 	greenhouseAdapter,
 	icimsAdapter,
 	isComboboxElement,
-	matchDictionaryEntry,
 	matchDictionaryEntryWithIndex,
 	normalizeLabel,
 	readComboboxValue,
@@ -54,6 +53,15 @@ function loadFixture(fileName: string, url: string): { window: Window; document:
 	win.document.write(html);
 	win.document.close();
 	return { window: win, document: win.document as unknown as Document };
+}
+
+function matchDictionaryEntries(
+	field: Parameters<typeof matchDictionaryEntryWithIndex>[0],
+	entries: readonly DictionaryEntry[],
+	adapter?: Parameters<typeof matchDictionaryEntryWithIndex>[2],
+	element?: Parameters<typeof matchDictionaryEntryWithIndex>[3],
+) {
+	return matchDictionaryEntryWithIndex(field, createDictionaryIndex(entries), adapter, element);
 }
 
 function makeSampleProfile(): CandidateProfile {
@@ -200,7 +208,7 @@ describe("dictionaryMatcher (3-tier precedence)", () => {
 		const salaryField = summary.fields.find((f) => f.id === "lever-salary");
 		if (!salaryField) throw new Error("Expected salaryField");
 
-		const match = matchDictionaryEntry(salaryField, entries);
+		const match = matchDictionaryEntries(salaryField, entries);
 		expect(match?.tier).toBe("exact");
 		expect(match?.entry.answerValue).toBe("$125,000");
 	});
@@ -212,7 +220,7 @@ describe("dictionaryMatcher (3-tier precedence)", () => {
 		const linkedinField = summary.fields.find((f) => f.id === "linkedin_url");
 		if (!linkedinField) throw new Error("Expected linkedinField");
 
-		const match = matchDictionaryEntry(linkedinField, entries, greenhouseAdapter);
+		const match = matchDictionaryEntries(linkedinField, entries, greenhouseAdapter);
 		expect(match?.tier).toBe("alias");
 		expect(match?.entry.answerValue).toBe("https://linkedin.com/in/custom-dict");
 	});
@@ -240,13 +248,13 @@ describe("dictionaryMatcher (3-tier precedence)", () => {
 			fillSource: "none" as const,
 		};
 
-		const match = matchDictionaryEntry(compatibleField, entries);
+		const match = matchDictionaryEntries(compatibleField, entries);
 		expect(match?.tier).toBe("keyword");
 		expect(match?.entry.id).toBe("d-3");
 
 		// Incompatible fieldType (checkbox should not match select entry)
 		const incompatible = { ...compatibleField, kind: "checkbox" as const };
-		expect(matchDictionaryEntry(incompatible, entries)).toBeNull();
+		expect(matchDictionaryEntries(incompatible, entries)).toBeNull();
 	});
 });
 
@@ -2088,8 +2096,8 @@ describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visib
 
 describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility", () => {
 	function makeDetectedField(
-		overrides: Partial<Parameters<typeof matchDictionaryEntry>[0]>,
-	): Parameters<typeof matchDictionaryEntry>[0] {
+		overrides: Partial<Parameters<typeof matchDictionaryEntryWithIndex>[0]>,
+	): Parameters<typeof matchDictionaryEntryWithIndex>[0] {
 		return {
 			fieldId: "f-test",
 			frameId: 0,
@@ -2151,7 +2159,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			normalizedLabel: "years of java experience",
 			kind: "number",
 		});
-		expect(matchDictionaryEntry(javaField, entries)).toBeNull();
+		expect(matchDictionaryEntries(javaField, entries)).toBeNull();
 
 		// Cross-country: US vs UK must not match
 		const ukShortField = makeDetectedField({
@@ -2159,14 +2167,14 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			normalizedLabel: "are you authorized to work in the uk",
 			kind: "select",
 		});
-		expect(matchDictionaryEntry(ukShortField, entries)).toBeNull();
+		expect(matchDictionaryEntries(ukShortField, entries)).toBeNull();
 
 		const ukLongField = makeDetectedField({
 			label: "Are you authorized to work in the United Kingdom?",
 			normalizedLabel: "are you authorized to work in the united kingdom",
 			kind: "select",
 		});
-		expect(matchDictionaryEntry(ukLongField, entries)).toBeNull();
+		expect(matchDictionaryEntries(ukLongField, entries)).toBeNull();
 
 		// Same-entity exact match still works
 		const pythonField = makeDetectedField({
@@ -2174,7 +2182,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			normalizedLabel: "years of python experience",
 			kind: "number",
 		});
-		const pythonMatch = matchDictionaryEntry(pythonField, entries);
+		const pythonMatch = matchDictionaryEntries(pythonField, entries);
 		expect(pythonMatch?.tier).toBe("exact");
 		expect(pythonMatch?.entry.answerValue).toBe("6");
 	});
@@ -2230,7 +2238,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 
 		// Specific entry -> generic field must be rejected
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Have you ever worked here?",
 					normalizedLabel: "have you ever worked here",
@@ -2240,7 +2248,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Years of experience",
 					normalizedLabel: "years of experience",
@@ -2250,7 +2258,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Total years of experience",
 					normalizedLabel: "total years of experience",
@@ -2260,7 +2268,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Are you authorized to work here?",
 					normalizedLabel: "are you authorized to work here",
@@ -2270,7 +2278,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Are you willing to relocate?",
 					normalizedLabel: "are you willing to relocate",
@@ -2330,7 +2338,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 
 		// Generic entry -> specific field must also be rejected (including entries with "here")
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Have you ever worked at Acme Corp?",
 					normalizedLabel: "have you ever worked at acme corp",
@@ -2340,7 +2348,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Years of Python experience",
 					normalizedLabel: "years of python experience",
@@ -2350,7 +2358,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Are you authorized to work in the United States?",
 					normalizedLabel: "are you authorized to work in the united states",
@@ -2360,7 +2368,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Are you authorized to work in the US?",
 					normalizedLabel: "are you authorized to work in the us",
@@ -2370,7 +2378,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Are you willing to relocate to Austin?",
 					normalizedLabel: "are you willing to relocate to austin",
@@ -2381,7 +2389,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 		).toBeNull();
 
 		// Contextual first-person pronoun "us" stays non-distinguishing while country "in the us" stays distinguishing
-		const hearAboutUsMatch = matchDictionaryEntry(
+		const hearAboutUsMatch = matchDictionaryEntries(
 			makeDetectedField({
 				label: "Where did you hear about this role?",
 				normalizedLabel: "where did you hear about this role",
@@ -2458,11 +2466,11 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 			normalizedLabel: "are you over 18 years old",
 			kind: "checkbox",
 		});
-		const exactMatch = matchDictionaryEntry(ashbyYesNoField, entries);
+		const exactMatch = matchDictionaryEntries(ashbyYesNoField, entries);
 		expect(exactMatch?.tier).toBe("exact");
 		expect(exactMatch?.entry.id).toBe("d-sel-yes");
 
-		const radioToCheckbox = matchDictionaryEntry(
+		const radioToCheckbox = matchDictionaryEntries(
 			makeDetectedField({
 				label: "Do you require relocation assistance?",
 				normalizedLabel: "do you require relocation assistance",
@@ -2473,7 +2481,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 		expect(radioToCheckbox?.tier).toBe("exact");
 		expect(radioToCheckbox?.entry.id).toBe("d-radio-no");
 
-		const comboToCheckbox = matchDictionaryEntry(
+		const comboToCheckbox = matchDictionaryEntries(
 			makeDetectedField({
 				label: "Can you pass a background check?",
 				normalizedLabel: "can you pass a background check",
@@ -2486,7 +2494,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 
 		// checkbox entries match select, combobox, and radio choice fields
 		for (const choiceKind of ["select", "combobox", "radio"] as const) {
-			const cbToChoice = matchDictionaryEntry(
+			const cbToChoice = matchDictionaryEntries(
 				makeDetectedField({
 					label: "Are you willing to travel?",
 					normalizedLabel: "are you willing to travel",
@@ -2500,7 +2508,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 
 		// Non-boolean select entry must NOT match checkbox
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Favorite programming language",
 					normalizedLabel: "favorite programming language",
@@ -2512,7 +2520,7 @@ describe("dictionaryMatcher entity mismatch guard & Ashby checkbox compatibility
 
 		// File fields remain excluded
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeDetectedField({
 					label: "Are you over 18 years old?",
 					normalizedLabel: "are you over 18 years old",
@@ -2876,12 +2884,12 @@ describe("domDistiller single-pass DOM index parity and scaling", () => {
 		const summary = distillDom(doc, url, 0);
 		expect(cloneCalls).toBe(0);
 
-		// Verify selector parity against standalone buildUniqueSelector for every distilled field
+		// Verify selector parity against standalone buildDeepSelector for every distilled field
 		for (const field of summary.fields) {
 			const matched = doc.querySelector(field.selector);
 			expect(matched).not.toBeNull();
 			if (matched) {
-				expect(field.selector).toBe(buildUniqueSelector(matched, doc));
+				expect(field.selector).toBe(buildDeepSelector(matched, doc));
 			}
 		}
 
@@ -3161,8 +3169,8 @@ describe("select placeholder detection and file helper-text isolation", () => {
 
 describe("dictionaryMatcher pre-indexed parity & lazy token caching", () => {
 	function makeField(
-		overrides: Partial<Parameters<typeof matchDictionaryEntry>[0]>,
-	): Parameters<typeof matchDictionaryEntry>[0] {
+		overrides: Partial<Parameters<typeof matchDictionaryEntryWithIndex>[0]>,
+	): Parameters<typeof matchDictionaryEntryWithIndex>[0] {
 		return {
 			fieldId: "f-idx",
 			frameId: 0,
@@ -3187,7 +3195,7 @@ describe("dictionaryMatcher pre-indexed parity & lazy token caching", () => {
 		};
 	}
 
-	test("produces identical results to matchDictionaryEntry across Tier 1, Tier 2, Tier 3, tie-breaking, duplicate labels, and file/textarea fields", () => {
+	test("matches expected entries across Tier 1, Tier 2, Tier 3, tie-breaking, duplicate labels, and file/textarea fields", () => {
 		const entries: DictionaryEntry[] = [
 			// Duplicate normalizedLabel with different fieldType values
 			{
@@ -3273,7 +3281,7 @@ describe("dictionaryMatcher pre-indexed parity & lazy token caching", () => {
 
 		const testCases: Array<{
 			name: string;
-			field: Parameters<typeof matchDictionaryEntry>[0];
+			field: Parameters<typeof matchDictionaryEntryWithIndex>[0];
 			adapter?: typeof greenhouseAdapter;
 			expectedId: string | null;
 			expectedTier?: "exact" | "alias" | "keyword";
@@ -3362,9 +3370,7 @@ describe("dictionaryMatcher pre-indexed parity & lazy token caching", () => {
 		];
 
 		for (const tc of testCases) {
-			const unindexed = matchDictionaryEntry(tc.field, entries, tc.adapter);
 			const indexed = matchDictionaryEntryWithIndex(tc.field, index, tc.adapter);
-			expect(indexed).toEqual(unindexed);
 			expect(matchDictionaryEntryWithIndex(tc.field, emptyIndex, tc.adapter)).toBeNull();
 			expect(indexed?.entry.id ?? null).toBe(tc.expectedId);
 			if (tc.expectedTier) {
@@ -3685,7 +3691,7 @@ describe("canonical field classification contract in distillDom, dictionaryMatch
 				usageCount: 1,
 			},
 		];
-		expect(matchDictionaryEntry(whyOrgField, aliasOnlyEntries, unvalidatedAdapter)).toBeNull();
+		expect(matchDictionaryEntries(whyOrgField, aliasOnlyEntries, unvalidatedAdapter)).toBeNull();
 
 		// Tier 1 exact normalized-label match on textarea remains supported
 		const exactEntries: DictionaryEntry[] = [
@@ -3700,7 +3706,7 @@ describe("canonical field classification contract in distillDom, dictionaryMatch
 				usageCount: 2,
 			},
 		];
-		const exactMatch = matchDictionaryEntry(whyOrgField, exactEntries, unvalidatedAdapter);
+		const exactMatch = matchDictionaryEntries(whyOrgField, exactEntries, unvalidatedAdapter);
 		expect(exactMatch?.tier).toBe("exact");
 		expect(exactMatch?.entry.id).toBe("d-essay-exact");
 	});
@@ -4129,8 +4135,8 @@ describe("canonical field classification contract in distillDom, dictionaryMatch
 
 describe("canonical profile precedence and hardened Tier-3 dictionary guards", () => {
 	function makeField(
-		overrides: Partial<Parameters<typeof matchDictionaryEntry>[0]>,
-	): Parameters<typeof matchDictionaryEntry>[0] {
+		overrides: Partial<Parameters<typeof matchDictionaryEntryWithIndex>[0]>,
+	): Parameters<typeof matchDictionaryEntryWithIndex>[0] {
 		return {
 			fieldId: "f-guard",
 			frameId: 0,
@@ -4263,7 +4269,7 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 
 		// Tier-3 keyword matches from plain text entries must be blocked for email/tel/url/number/date
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeField({
 					label: "Contact email",
 					normalizedLabel: "contact email",
@@ -4273,7 +4279,7 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeField({
 					label: "Contact phone",
 					normalizedLabel: "contact phone",
@@ -4283,7 +4289,7 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeField({
 					label: "Personal website",
 					normalizedLabel: "personal website",
@@ -4293,7 +4299,7 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeField({
 					label: "Expected bonus",
 					normalizedLabel: "expected bonus",
@@ -4303,7 +4309,7 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 			),
 		).toBeNull();
 		expect(
-			matchDictionaryEntry(
+			matchDictionaryEntries(
 				makeField({
 					label: "Available join",
 					normalizedLabel: "available join",
@@ -4314,7 +4320,7 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 		).toBeNull();
 
 		// Tier-1 exact match still works for text entry on structured kind
-		const exactEmail = matchDictionaryEntry(
+		const exactEmail = matchDictionaryEntries(
 			makeField({
 				label: "Contact Email Info",
 				normalizedLabel: "contact email info",
@@ -4326,7 +4332,7 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 		expect(exactEmail?.entry.id).toBe("txt-email");
 
 		// Tier-2 alias match still works for text entry on url kind
-		const aliasUrl = matchDictionaryEntry(
+		const aliasUrl = matchDictionaryEntries(
 			makeField({
 				id: "linkedin_url",
 				name: "linkedin_url",
@@ -4358,7 +4364,7 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 				normalizedLabel: label.toLowerCase(),
 				kind: "text",
 			});
-			expect(matchDictionaryEntry(field, genericEntries)).toBeNull();
+			expect(matchDictionaryEntries(field, genericEntries)).toBeNull();
 		}
 
 		// Paraphrased non-canonical custom question whose extra tokens are stop words / NON_DISTINGUISHING_TOKENS still matches
@@ -4374,7 +4380,7 @@ describe("canonical profile precedence and hardened Tier-3 dictionary guards", (
 				usageCount: 2,
 			},
 		];
-		const paraphrasedMatch = matchDictionaryEntry(
+		const paraphrasedMatch = matchDictionaryEntries(
 			makeField({
 				label: "Where did you hear about this role?",
 				normalizedLabel: "where did you hear about this role",
@@ -4803,8 +4809,8 @@ describe("Checkbox legend context, required isolation, disabled guards, consent 
 			},
 		];
 
-		expect(matchDictionaryEntry(consentWorkAuthField, entries, genericAdapter)).toBeNull();
-		expect(matchDictionaryEntry(privacyConsentField, entries, genericAdapter)).toBeNull();
+		expect(matchDictionaryEntries(consentWorkAuthField, entries, genericAdapter)).toBeNull();
+		expect(matchDictionaryEntries(privacyConsentField, entries, genericAdapter)).toBeNull();
 	});
 
 	test("records skipped instead of needs_manual for unselected canonical EEO checkbox options in fillForm", async () => {
@@ -4862,8 +4868,8 @@ describe("Checkbox legend context, required isolation, disabled guards, consent 
 
 describe("dictionaryMatcher exact fieldType and recency preference across Tiers 1-3", () => {
 	function makeField(
-		overrides: Partial<Parameters<typeof matchDictionaryEntry>[0]>,
-	): Parameters<typeof matchDictionaryEntry>[0] {
+		overrides: Partial<Parameters<typeof matchDictionaryEntryWithIndex>[0]>,
+	): Parameters<typeof matchDictionaryEntryWithIndex>[0] {
 		return {
 			fieldId: "f-pref",
 			frameId: 0,
@@ -4938,7 +4944,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 		});
 
 		expect(matchDictionaryEntryWithIndex(selectField, choiceIndex)?.entry.id).toBe("choice-select");
-		expect(matchDictionaryEntry(selectField, choiceEntries)?.entry.id).toBe("choice-select");
+		expect(matchDictionaryEntries(selectField, choiceEntries)?.entry.id).toBe("choice-select");
 		expect(matchDictionaryEntryWithIndex(comboboxField, choiceIndex)?.entry.id).toBe(
 			"choice-combobox",
 		);
@@ -4946,7 +4952,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 
 		// When no exact radio entry exists, cross-type fallback breaks ties by recency
 		const noRadioEntries = choiceEntries.slice(0, 2);
-		expect(matchDictionaryEntry(radioField, noRadioEntries)?.entry.id).toBe("choice-combobox");
+		expect(matchDictionaryEntries(radioField, noRadioEntries)?.entry.id).toBe("choice-combobox");
 
 		// text <-> textarea pair: exact type wins regardless of array order or newer cross-type entry
 		const textEntries: DictionaryEntry[] = [
@@ -5063,7 +5069,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			normalizedLabel: "preferred office",
 			kind: "select",
 		});
-		const match = matchDictionaryEntry(selectField, entries);
+		const match = matchDictionaryEntries(selectField, entries);
 		expect(match?.tier).toBe("exact");
 		expect(match?.entry.fieldType).toBe("select");
 		expect(match?.entry.answerValue).toBe("Austin");
@@ -5133,7 +5139,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			normalizedLabel: "work preference",
 			kind: "select",
 		});
-		const remoteMatch = matchDictionaryEntry(remoteField, remoteEntries, ashbyAdapter);
+		const remoteMatch = matchDictionaryEntries(remoteField, remoteEntries, ashbyAdapter);
 		expect(remoteMatch?.tier).toBe("alias");
 		expect(remoteMatch?.entry.id).toBe("remote-select");
 
@@ -5166,7 +5172,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			normalizedLabel: "linkedin profile url",
 			kind: "url",
 		});
-		const urlMatch = matchDictionaryEntry(linkedinField, urlEntries, greenhouseAdapter);
+		const urlMatch = matchDictionaryEntries(linkedinField, urlEntries, greenhouseAdapter);
 		expect(urlMatch?.tier).toBe("alias");
 		expect(urlMatch?.entry.id).toBe("linkedin-newer");
 	});
@@ -5199,7 +5205,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 				usageCount: 1,
 			},
 		];
-		const exactTieMatch = matchDictionaryEntry(field, exactTieEntries);
+		const exactTieMatch = matchDictionaryEntries(field, exactTieEntries);
 		expect(exactTieMatch?.tier).toBe("keyword");
 		expect(exactTieMatch?.entry.id).toBe("kw-select");
 
@@ -5225,7 +5231,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 				usageCount: 1,
 			},
 		];
-		const recencyTieMatch = matchDictionaryEntry(field, recencyTieEntries);
+		const recencyTieMatch = matchDictionaryEntries(field, recencyTieEntries);
 		expect(recencyTieMatch?.tier).toBe("keyword");
 		expect(recencyTieMatch?.entry.id).toBe("kw-select-newer");
 
@@ -5255,7 +5261,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			normalizedLabel: "preferred regional office hub",
 			kind: "select",
 		});
-		const higherScoreMatch = matchDictionaryEntry(nonExactLabelField, scoreBeatsTypeEntries);
+		const higherScoreMatch = matchDictionaryEntries(nonExactLabelField, scoreBeatsTypeEntries);
 		expect(higherScoreMatch?.tier).toBe("keyword");
 		expect(higherScoreMatch?.entry.id).toBe("kw-combobox-higher-score");
 
@@ -5285,7 +5291,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 			normalizedLabel: "will you require visa sponsorship",
 			kind: "checkbox",
 		});
-		const boolTier3Match = matchDictionaryEntry(checkboxTier3Field, boolTier3Entries);
+		const boolTier3Match = matchDictionaryEntries(checkboxTier3Field, boolTier3Entries);
 		expect(boolTier3Match?.tier).toBe("keyword");
 		expect(boolTier3Match?.entry.id).toBe("kw-bool-checkbox");
 	});
@@ -5319,7 +5325,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 				usageCount: 1,
 			},
 		];
-		expect(matchDictionaryEntry(emailField, invalidVsValid)?.entry.id).toBe("valid-ts");
+		expect(matchDictionaryEntries(emailField, invalidVsValid)?.entry.id).toBe("valid-ts");
 
 		// Invalid updatedAt falls back to valid createdAt
 		const fallbackToCreatedAt: DictionaryEntry[] = [
@@ -5343,7 +5349,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 				usageCount: 1,
 			},
 		];
-		expect(matchDictionaryEntry(emailField, fallbackToCreatedAt)?.entry.id).toBe(
+		expect(matchDictionaryEntries(emailField, fallbackToCreatedAt)?.entry.id).toBe(
 			"newer-created-invalid-updated",
 		);
 
@@ -5368,7 +5374,7 @@ describe("dictionaryMatcher exact fieldType and recency preference across Tiers 
 				usageCount: 1,
 			},
 		];
-		expect(matchDictionaryEntry(emailField, bothInvalid)?.entry.id).toBe("invalid-first");
+		expect(matchDictionaryEntries(emailField, bothInvalid)?.entry.id).toBe("invalid-first");
 	});
 });
 

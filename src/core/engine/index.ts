@@ -53,7 +53,6 @@ export {
 	type ClassifyFileFieldOptions,
 	type FileFieldCategory,
 	type FilePayloadDescriptor,
-	PDF_DOCUMENT_PROBE,
 	classifyFileField,
 	collectFileAncestorTokens,
 	hasNonApplicantModifier,
@@ -115,7 +114,6 @@ export {
 	type DictionaryMatchResult,
 	createDictionaryIndex,
 	type MatchTier,
-	matchDictionaryEntry,
 	matchDictionaryEntryWithIndex,
 	tokenize,
 } from "./dictionaryMatcher";
@@ -131,7 +129,6 @@ export {
 export {
 	FORM_CONTROL_SELECTOR,
 	REGISTERED_ATS_PLATFORMS,
-	buildUniqueSelector,
 	detectAdapter,
 	detectCaptchaOrLoginWall,
 	distillDom,

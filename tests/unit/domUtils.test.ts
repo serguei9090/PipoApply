@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { Window as HappyWindow } from "happy-dom";
-import { buildUniqueSelector } from "../../src/core/engine/domDistiller";
 import {
 	MAX_SHADOW_DOM_DEPTH,
 	SHADOW_SELECTOR_DELIMITER,
@@ -675,7 +674,7 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		}
 	});
 
-	test("buildUniqueSelector catches malformed attribute selector errors and falls back to nth-of-type", () => {
+	test("buildDeepSelector catches malformed attribute selector errors and falls back to nth-of-type", () => {
 		const { document } = createDoc(`
 			<html><body>
 				<form>
@@ -691,7 +690,7 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		target.setAttribute("name", "bad\\\nvalue");
 		target.setAttribute("data-testid", "broken\\\nvalue");
 
-		const selectorFromMalformedAttrs = buildUniqueSelector(target, document);
+		const selectorFromMalformedAttrs = buildDeepSelector(target, document);
 		expect(selectorFromMalformedAttrs.length).toBeGreaterThan(0);
 		expect(document.querySelector(selectorFromMalformedAttrs)).toBe(target);
 
@@ -702,13 +701,13 @@ describe("domUtils deep-DOM shadow helpers", () => {
 			throw new SyntaxError("invalid selector");
 		};
 		try {
-			const fallbackWithTestId = buildUniqueSelector(target, document);
+			const fallbackWithTestId = buildDeepSelector(target, document);
 			expect(fallbackWithTestId).toBe("body > form > input:nth-of-type(2)");
 			expect(origQsa(fallbackWithTestId)[0]).toBe(target);
 
 			target.removeAttribute("data-testid");
 			target.setAttribute("data-qa", "throws-qa");
-			const fallbackWithQa = buildUniqueSelector(target, document);
+			const fallbackWithQa = buildDeepSelector(target, document);
 			expect(fallbackWithQa).toBe("body > form > input:nth-of-type(2)");
 			expect(origQsa(fallbackWithQa)[0]).toBe(target);
 		} finally {
@@ -716,7 +715,7 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		}
 	});
 
-	test("buildUniqueSelector disambiguates top-level sibling elements under document and shadow roots", () => {
+	test("buildDeepSelector disambiguates top-level sibling elements under document and shadow roots", () => {
 		const { document } = createDoc(`<html><body><div id="host"></div></body></html>`);
 
 		// ShadowRoot top-level siblings (parentElement === null, parentNode === shadowRoot)
@@ -727,9 +726,9 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		const firstShadowInput = shadowInputs[0] as HTMLInputElement;
 		const secondShadowInput = shadowInputs[1] as HTMLInputElement;
 
-		expect(buildUniqueSelector(firstShadowInput, document)).toBe("#host >>> input:nth-of-type(1)");
-		expect(buildUniqueSelector(secondShadowInput, document)).toBe("#host >>> input:nth-of-type(2)");
-		expect(queryDeepSelector(document, buildUniqueSelector(secondShadowInput, document))).toBe(
+		expect(buildDeepSelector(firstShadowInput, document)).toBe("#host >>> input:nth-of-type(1)");
+		expect(buildDeepSelector(secondShadowInput, document)).toBe("#host >>> input:nth-of-type(2)");
+		expect(queryDeepSelector(document, buildDeepSelector(secondShadowInput, document))).toBe(
 			secondShadowInput,
 		);
 
@@ -747,8 +746,8 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		Object.defineProperty(firstTop, "getRootNode", { value: () => mockDoc, configurable: true });
 		Object.defineProperty(secondTop, "getRootNode", { value: () => mockDoc, configurable: true });
 
-		expect(buildUniqueSelector(firstTop, mockDoc)).toBe("input:nth-of-type(1)");
-		expect(buildUniqueSelector(secondTop, mockDoc)).toBe("input:nth-of-type(2)");
+		expect(buildDeepSelector(firstTop, mockDoc)).toBe("input:nth-of-type(1)");
+		expect(buildDeepSelector(secondTop, mockDoc)).toBe("input:nth-of-type(2)");
 	});
 
 	test("buildDeepSelector uses SelectorUniquenessIndex for O(1) light-DOM and shadow host lookups without querying document", () => {
@@ -782,11 +781,11 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		const tidInput = document.querySelector('[data-testid="unique-tid"]') as HTMLInputElement;
 		const qaInput = document.querySelector('[data-qa="unique-qa"]') as HTMLInputElement;
 
-		const expectedId = buildUniqueSelector(idInput, document);
-		const expectedName = buildUniqueSelector(nameInput, document);
-		const expectedTid = buildUniqueSelector(tidInput, document);
-		const expectedQa = buildUniqueSelector(qaInput, document);
-		const expectedShadow = buildUniqueSelector(shadowInput, document);
+		const expectedId = buildDeepSelector(idInput, document);
+		const expectedName = buildDeepSelector(nameInput, document);
+		const expectedTid = buildDeepSelector(tidInput, document);
+		const expectedQa = buildDeepSelector(qaInput, document);
+		const expectedShadow = buildDeepSelector(shadowInput, document);
 
 		let docQueryCount = 0;
 		const origDocQsa = document.querySelectorAll.bind(document);

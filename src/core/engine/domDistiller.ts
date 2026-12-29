@@ -537,10 +537,6 @@ function isInsideShadowRoot(el: Element): boolean {
 	return Boolean(root && root.nodeType === 11 && "host" in root);
 }
 
-export function buildUniqueSelector(el: Element, doc: Document): string {
-	return buildDeepSelector(el, doc);
-}
-
 function isControlVisible(el: Element, isFileInput: boolean): boolean {
 	// File inputs are frequently visually hidden behind custom upload buttons or dropzone wrappers
 	// on ATS forms, so allow hidden dropzone wrappers when a visible upload container or trigger

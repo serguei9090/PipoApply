@@ -8,7 +8,6 @@ import {
 	distillDom,
 	fillForm,
 	formatDateForField,
-	matchDictionaryEntry,
 	matchDictionaryEntryWithIndex,
 	parseProfileDate,
 	readComboboxValue,
@@ -1605,24 +1604,17 @@ describe("Workday repeater-aware dictionary lookup & fill precedence", () => {
 		if (personalField && workField && eduField) {
 			// Standalone location resolves to top-level `location` -> "Current Location"
 			expect(
-				matchDictionaryEntry(personalField, entries, workdayAdapter, personalEl)?.entry.id,
-			).toBe("dict-current-loc");
-			expect(
 				matchDictionaryEntryWithIndex(personalField, index, workdayAdapter, personalEl)?.entry.id,
 			).toBe("dict-current-loc");
 
 			// Work experience location resolves to `experienceLocation` -> "Work Location"
 			expect(workdayAdapter.resolveCanonicalKey(workField, workEl)).toBe("experienceLocation");
-			const workMatch = matchDictionaryEntry(workField, entries, workdayAdapter, workEl);
+			const workMatch = matchDictionaryEntryWithIndex(workField, index, workdayAdapter, workEl);
 			expect(workMatch?.tier).toBe("alias");
 			expect(workMatch?.entry.id).toBe("dict-work-loc");
-			expect(
-				matchDictionaryEntryWithIndex(workField, index, workdayAdapter, workEl)?.entry.id,
-			).toBe("dict-work-loc");
 
 			// Education location resolves to null and must NOT match top-level `location` alias
 			expect(workdayAdapter.resolveCanonicalKey(eduField, eduEl)).toBeNull();
-			expect(matchDictionaryEntry(eduField, entries, workdayAdapter, eduEl)).toBeNull();
 			expect(matchDictionaryEntryWithIndex(eduField, index, workdayAdapter, eduEl)).toBeNull();
 		}
 	});
