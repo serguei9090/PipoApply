@@ -8,7 +8,7 @@ See also [../README.md](../README.md), [../messaging/README.md](../messaging/REA
 
 ## Interface
 
-Barrel re-exports in `index.ts` expose the public API from `tabQueueEngine.ts` and `backgroundQueueOrchestrator.ts`:
+Barrel re-exports in `index.ts` expose the public API from `tabQueueEngine.ts`, `backgroundQueueOrchestrator.ts`, and `queuePreflight.ts`:
 
 - **Constants**
   - `tabQueueEngine.ts:QUEUE_ALARM_NAME` (`"pipoapply-queue-next"`)
