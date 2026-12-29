@@ -341,10 +341,22 @@ export function resolveWorkdayDateSegment(
 		element?.getAttribute("role")?.toLowerCase() === "spinbutton" ||
 		candidates.some((c) => Boolean(c && /datesection/i.test(c)));
 	if (isDateControl) {
-		const hint = `${field.ariaLabel} ${field.placeholder}`.trim().toLowerCase();
-		if (/^(?:month|mm)$/.test(hint)) return "month";
-		if (/^(?:day|dd)$/.test(hint)) return "day";
-		if (/^(?:year|yyyy)$/.test(hint)) return "year";
+		const detected = new Set<DateSegment>();
+		for (const hint of [field.ariaLabel, field.placeholder]) {
+			const trimmed = hint.trim().toLowerCase();
+			if (!trimmed) continue;
+			if (/^(?:month|mm)$/.test(trimmed)) {
+				detected.add("month");
+			} else if (/^(?:day|dd)$/.test(trimmed)) {
+				detected.add("day");
+			} else if (/^(?:year|yyyy)$/.test(trimmed)) {
+				detected.add("year");
+			}
+		}
+		if (detected.size === 1) {
+			const [only] = detected;
+			return only ?? null;
+		}
 	}
 
 	return null;
@@ -520,10 +532,11 @@ export const workdayAdapter: AtsAdapter = {
 		const isDateSectionControl = field.kind === "date" || isSplitDateSection;
 		if (isDateSectionControl) {
 			for (const ancestorToken of ancestor.tokens) {
-				const resolved = validateCanonicalKeyForField(
-					resolveWorkdayAutomationId(ancestorToken, sectionHint),
-					field,
-				);
+				const rawResolved = resolveWorkdayAutomationId(ancestorToken, sectionHint);
+				if (rawResolved === "noticePeriod" && isNumericSplitDateSubInput) {
+					return null;
+				}
+				const resolved = validateCanonicalKeyForField(rawResolved, field);
 				if (resolved) return resolved;
 			}
 

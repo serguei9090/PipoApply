@@ -40,6 +40,7 @@ export interface DictionaryViewProps {
 }
 
 const DUPLICATE_PREVIEW_MAX_CHARS = 80;
+const FILTER_ANNOUNCE_DEBOUNCE_MS = 300;
 
 function formatAnswerPreview(value: string): string {
 	const compact = value.replace(/\s+/g, " ").trim();
@@ -49,6 +50,7 @@ function formatAnswerPreview(value: string): string {
 
 export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryViewProps) {
 	const [query, setQuery] = useState("");
+	const [debouncedQuery, setDebouncedQuery] = useState("");
 	const [selectedType, setSelectedType] = useState<DictionaryFieldTypeFilter>("all");
 	const [sortBy, setSortBy] = useState<DictionarySortOption>("recent");
 	const [newLabel, setNewLabel] = useState("");
@@ -99,6 +101,15 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		}
 	}, [selectedType, activeTypeFilter]);
 
+	useEffect(() => {
+		const timerId = window.setTimeout(() => {
+			setDebouncedQuery(query);
+		}, FILTER_ANNOUNCE_DEBOUNCE_MS);
+		return () => {
+			window.clearTimeout(timerId);
+		};
+	}, [query]);
+
 	const filtered = useMemo(
 		() =>
 			filterAndSortDictionaryEntries(dictionary.entries, {
@@ -109,20 +120,44 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 		[dictionary.entries, query, activeTypeFilter, sortBy],
 	);
 
+	const debouncedFiltered = useMemo(
+		() =>
+			filterAndSortDictionaryEntries(dictionary.entries, {
+				query: debouncedQuery,
+				fieldType: activeTypeFilter,
+				sortBy,
+			}),
+		[dictionary.entries, debouncedQuery, activeTypeFilter, sortBy],
+	);
+
 	const hasActiveFilters = query.trim().length > 0 || activeTypeFilter !== "all";
+	const hasDebouncedActiveFilters = debouncedQuery.trim().length > 0 || activeTypeFilter !== "all";
 	const countSummary = formatDictionaryCountSummary(
 		filtered.length,
 		dictionary.entries.length,
 		hasActiveFilters,
 	);
+	const debouncedCountSummary = formatDictionaryCountSummary(
+		debouncedFiltered.length,
+		dictionary.entries.length,
+		hasDebouncedActiveFilters,
+	);
+	const liveFilterStatus =
+		dictionary.entries.length === 0
+			? ""
+			: debouncedFiltered.length === 0
+				? `${debouncedCountSummary}. No matches found.`
+				: debouncedCountSummary;
 
 	const handleClearSearch = () => {
 		setQuery("");
+		setDebouncedQuery("");
 		searchInputRef.current?.focus();
 	};
 
 	const handleClearFilters = () => {
 		setQuery("");
+		setDebouncedQuery("");
 		setSelectedType("all");
 	};
 
@@ -349,7 +384,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 						>
 							<div className="flex min-w-0 flex-1 items-start gap-2">
 								<TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-								<span className="min-w-0 break-words leading-relaxed">
+								<span className="min-w-0 wrap-break-word leading-relaxed">
 									An entry for &ldquo;{normalizedNewLabel}&rdquo; ({getFieldKindLabel(newType)})
 									already exists. Current answer:{" "}
 									<span className="font-medium">
@@ -440,12 +475,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 							))}
 						</fieldset>
 						<div className="flex items-center gap-3">
-							<LiveStatus
-								visuallyHidden={false}
-								politeness="polite"
-								message={countSummary}
-								className="text-xs text-ink-muted"
-							/>
+							<span className="text-xs text-ink-muted">{countSummary}</span>
 							{hasActiveFilters ? (
 								<button
 									type="button"
@@ -458,6 +488,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 						</div>
 					</div>
 				) : null}
+				<LiveStatus message={liveFilterStatus} politeness="polite" />
 			</section>
 
 			{filtered.length === 0 ? (

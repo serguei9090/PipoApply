@@ -8,20 +8,53 @@ export interface DiagnosticReportInput {
 	role?: string | null;
 }
 
+function stripFallbackUserinfo(trimmed: string): string {
+	const withoutQueryOrHash = trimmed.split(/[?#]/, 1)[0] ?? "";
+	if (!withoutQueryOrHash) return "N/A";
+
+	const authorityMatch = withoutQueryOrHash.match(/^([^/\\]*:\/\/|\/\/)([^/\\]*)(.*)$/);
+	if (authorityMatch) {
+		const prefix = authorityMatch[1] ?? "";
+		const authority = authorityMatch[2] ?? "";
+		const rest = authorityMatch[3] ?? "";
+		const atIndex = authority.lastIndexOf("@");
+		if (atIndex === -1) return withoutQueryOrHash;
+		const host = authority.slice(atIndex + 1);
+		return host ? `${prefix}${host}${rest}` : "N/A";
+	}
+
+	const sepIndex = withoutQueryOrHash.search(/[/\\]/);
+	const head = sepIndex === -1 ? withoutQueryOrHash : withoutQueryOrHash.slice(0, sepIndex);
+	const tail = sepIndex === -1 ? "" : withoutQueryOrHash.slice(sepIndex);
+	const atIndex = head.lastIndexOf("@");
+	if (atIndex !== -1) {
+		const host = head.slice(atIndex + 1);
+		return host ? `${host}${tail}` : "N/A";
+	}
+
+	return withoutQueryOrHash;
+}
+
 /**
- * Strips query parameters and URL fragments so personal tokens, tracking IDs,
- * or session parameters never leak into GitHub issue URLs or copied reports.
+ * Strips embedded credentials (username/password), query parameters, and URL
+ * fragments so personal tokens, HTTP Basic Auth credentials, tracking IDs, or
+ * session parameters never leak into GitHub issue URLs or copied reports.
  */
 export function sanitizeUrlForReport(rawUrl: string): string {
 	const trimmed = rawUrl.trim();
 	if (!trimmed) return "N/A";
 	try {
 		const parsed = new URL(trimmed);
+		if (!trimmed.includes("://") && !parsed.host) {
+			return stripFallbackUserinfo(trimmed);
+		}
+		parsed.username = "";
+		parsed.password = "";
 		parsed.search = "";
 		parsed.hash = "";
 		return parsed.toString();
 	} catch {
-		return trimmed.split(/[?#]/, 1)[0] || "N/A";
+		return stripFallbackUserinfo(trimmed);
 	}
 }
 
