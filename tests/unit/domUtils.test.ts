@@ -10,6 +10,8 @@ import {
 	closestAcrossShadows,
 	collectAncestorShadowRoots,
 	collectOpenShadowRoots,
+	createDeepDomScanContext,
+	createElementVisibilityCache,
 	escapeCssAttrValue,
 	escapeCssIdent,
 	findElementByIdInRoot,
@@ -1267,5 +1269,132 @@ describe("domUtils.observeShadowRoot & observeShadowRoots", () => {
 		expect(batchAttempted).toEqual([failingShadow, healthyShadow]);
 		expect(freshRoots.has(failingShadow)).toBe(true);
 		expect(freshRoots.has(healthyShadow)).toBe(true);
+	});
+});
+
+describe("domUtils per-scan ElementVisibilityCache", () => {
+	test("returns identical results to uncached isElementVisible across CSS display/visibility, aria-hidden, disabled fieldset, hidden file wrappers, and open Shadow DOM hosts", () => {
+		const { document } = createDoc(`
+			<html>
+				<head>
+					<style>
+						.css-none { display: none; }
+						.css-hidden { visibility: hidden; }
+					</style>
+				</head>
+				<body>
+					<form id="app-form">
+						<input id="visible-input" type="text" />
+						<div class="css-none"><input id="display-none-child" type="text" /></div>
+						<div class="css-hidden"><input id="vis-hidden-child" type="text" /></div>
+						<div aria-hidden="true"><input id="aria-hidden-child" type="text" /></div>
+						<fieldset disabled><input id="disabled-fs-child" type="text" /></fieldset>
+						<div class="upload-dropzone">
+							<button type="button">Upload Resume</button>
+							<div class="css-none">
+								<input id="wrapped-file" type="file" />
+							</div>
+						</div>
+						<div id="shadow-visible-host"></div>
+						<div id="shadow-hidden-host" class="css-none"></div>
+					</form>
+				</body>
+			</html>
+		`);
+
+		const visibleHost = document.getElementById("shadow-visible-host") as HTMLElement;
+		const visibleShadow = visibleHost.attachShadow({ mode: "open" });
+		visibleShadow.innerHTML = `<input id="shadow-visible-input" type="text" />`;
+		const shadowVisibleInput = visibleShadow.querySelector("#shadow-visible-input") as Element;
+
+		const hiddenHost = document.getElementById("shadow-hidden-host") as HTMLElement;
+		const hiddenShadow = hiddenHost.attachShadow({ mode: "open" });
+		hiddenShadow.innerHTML = `<input id="shadow-hidden-input" type="text" />`;
+		const shadowHiddenInput = hiddenShadow.querySelector("#shadow-hidden-input") as Element;
+
+		const targets: Element[] = [
+			document.getElementById("visible-input") as Element,
+			document.getElementById("display-none-child") as Element,
+			document.getElementById("vis-hidden-child") as Element,
+			document.getElementById("aria-hidden-child") as Element,
+			document.getElementById("disabled-fs-child") as Element,
+			document.getElementById("wrapped-file") as Element,
+			shadowVisibleInput,
+			shadowHiddenInput,
+		];
+
+		const optionVariants = [
+			{},
+			{ checkAriaHidden: false },
+			{ checkAncestorVisibility: false },
+			{ checkDisabledFieldset: true },
+			{ checkAncestors: false },
+			{
+				checkSelf: false,
+				checkAncestorVisibility: false,
+				checkDisabledFieldset: true,
+				allowHiddenFileWrapper: true,
+			},
+		];
+
+		const scanContext = createDeepDomScanContext(document);
+		expect(scanContext.visibilityCache).toBeDefined();
+		const cache = scanContext.visibilityCache;
+
+		for (const target of targets) {
+			for (const opts of optionVariants) {
+				const uncached = isElementVisible(target, opts);
+				const cachedFirst = isElementVisible(target, { ...opts, visibilityCache: cache });
+				const cachedSecond = isElementVisible(target, { ...opts, visibilityCache: cache });
+				expect(cachedFirst).toBe(uncached);
+				expect(cachedSecond).toBe(uncached);
+			}
+		}
+	});
+
+	test("memoizes ancestor style walks to O(F + D) while uncached calls still read live DOM mutations", () => {
+		const { window, document } = createDoc(`
+			<html>
+				<head><style>body { color: black; }</style></head>
+				<body>
+					<div id="d1"><div id="d2"><div id="d3"><div id="d4"><div id="d5">
+						<form id="deep-form">
+							${Array.from({ length: 20 }, (_, i) => `<input id="f-${i}" type="text" />`).join("")}
+						</form>
+					</div></div></div></div></div>
+				</body>
+			</html>
+		`);
+
+		const inputs = Array.from(document.querySelectorAll("#deep-form input"));
+		let styleCalls = 0;
+		const origGetComputedStyle = window.getComputedStyle.bind(window);
+		window.getComputedStyle = ((el: Element) => {
+			styleCalls += 1;
+			return origGetComputedStyle(el as unknown as Parameters<typeof origGetComputedStyle>[0]);
+		}) as unknown as typeof window.getComputedStyle;
+
+		// With per-scan cache: 20 inputs + 8 shared ancestors (form, d5..d1, body, html) = 28 calls (O(F + D))
+		// Without caching: 20 * 9 = 180 calls (O(F * D))
+		const cache = createElementVisibilityCache();
+		for (const input of inputs) {
+			expect(isElementVisible(input, { visibilityCache: cache })).toBe(true);
+		}
+		expect(styleCalls).toBe(28);
+
+		// Calling again with the same cache performs zero additional getComputedStyle calls
+		for (const input of inputs) {
+			expect(isElementVisible(input, { visibilityCache: cache })).toBe(true);
+		}
+		expect(styleCalls).toBe(28);
+
+		// Mutating DOM after the scan is immediately observed by uncached calls (live DOM)
+		const d3 = document.getElementById("d3") as HTMLElement;
+		d3.style.display = "none";
+		expect(isElementVisible(inputs[0] as Element)).toBe(false);
+		// A fresh scan cache also observes the mutation
+		expect(
+			isElementVisible(inputs[0] as Element, { visibilityCache: createElementVisibilityCache() }),
+		).toBe(false);
 	});
 });

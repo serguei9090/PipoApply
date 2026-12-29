@@ -1,3 +1,19 @@
+export interface ElementVisibilityCache {
+	readonly computedVisibility: WeakMap<Element, number>;
+	readonly hiddenNodes: Map<number, WeakMap<Element, boolean>>;
+	readonly ancestorChains: Map<number, WeakMap<Element, boolean>>;
+	readonly elementResults: Map<number, WeakMap<Element, boolean>>;
+}
+
+export function createElementVisibilityCache(): ElementVisibilityCache {
+	return {
+		computedVisibility: new WeakMap<Element, number>(),
+		hiddenNodes: new Map<number, WeakMap<Element, boolean>>(),
+		ancestorChains: new Map<number, WeakMap<Element, boolean>>(),
+		elementResults: new Map<number, WeakMap<Element, boolean>>(),
+	};
+}
+
 export interface ElementVisibilityOptions {
 	checkSelf?: boolean;
 	checkAncestors?: boolean;
@@ -5,6 +21,7 @@ export interface ElementVisibilityOptions {
 	checkAncestorVisibility?: boolean;
 	checkDisabledFieldset?: boolean;
 	allowHiddenFileWrapper?: boolean;
+	visibilityCache?: ElementVisibilityCache;
 }
 
 export const YESNO_GROUP_SELECTOR = '.ashby-application-form-input-yesno, [class*="yesno"]';
@@ -13,6 +30,7 @@ export const MAX_SHADOW_DOM_DEPTH = 8;
 
 export interface DeepDomScanContext {
 	readonly roots: readonly ParentNode[];
+	readonly visibilityCache?: ElementVisibilityCache;
 }
 
 export function createDeepDomScanContext(
@@ -21,6 +39,7 @@ export function createDeepDomScanContext(
 ): DeepDomScanContext {
 	return {
 		roots: [root, ...collectOpenShadowRoots(root, maxDepth)],
+		visibilityCache: createElementVisibilityCache(),
 	};
 }
 
@@ -932,52 +951,103 @@ function getSafeComputedStyle(node: Element): CSSStyleDeclaration | null {
 	}
 }
 
+const COMPUTED_DISPLAY_NONE = 1;
+const COMPUTED_VISIBILITY_HIDDEN = 2;
+
+function getPartitionedCache(
+	partitions: Map<number, WeakMap<Element, boolean>>,
+	key: number,
+): WeakMap<Element, boolean> {
+	let map = partitions.get(key);
+	if (!map) {
+		map = new WeakMap<Element, boolean>();
+		partitions.set(key, map);
+	}
+	return map;
+}
+
+function getComputedVisibilityFlags(node: Element, cache?: ElementVisibilityCache): number {
+	if (cache) {
+		const cached = cache.computedVisibility.get(node);
+		if (cached !== undefined) {
+			return cached;
+		}
+	}
+
+	const computed = getSafeComputedStyle(node);
+	let flags = 0;
+	if (computed) {
+		if (computed.display === "none") {
+			flags |= COMPUTED_DISPLAY_NONE;
+		}
+		if (computed.visibility === "hidden") {
+			flags |= COMPUTED_VISIBILITY_HIDDEN;
+		}
+	}
+
+	cache?.computedVisibility.set(node, flags);
+	return flags;
+}
+
 function isHiddenNode(
 	node: Element,
 	checkAriaHidden: boolean,
 	checkVisibility: boolean,
 	checkDisabledFieldset: boolean,
 	ignoreInheritedVisibility = false,
+	cache?: ElementVisibilityCache,
 ): boolean {
+	let hiddenCache: WeakMap<Element, boolean> | undefined;
+	if (cache) {
+		const key =
+			(checkAriaHidden ? 1 : 0) |
+			(checkVisibility ? 2 : 0) |
+			(checkDisabledFieldset ? 4 : 0) |
+			(ignoreInheritedVisibility ? 8 : 0);
+		hiddenCache = getPartitionedCache(cache.hiddenNodes, key);
+		const cached = hiddenCache.get(node);
+		if (cached !== undefined) {
+			return cached;
+		}
+	}
+
+	let hidden = false;
 	if (node.hasAttribute("hidden")) {
-		return true;
-	}
-	if (checkAriaHidden && node.getAttribute("aria-hidden") === "true") {
-		return true;
-	}
-	const style = (node as HTMLElement).style;
-	if (style?.display === "none") {
-		return true;
-	}
-	if (checkVisibility && style?.visibility === "hidden") {
-		return true;
-	}
-	if (
-		checkDisabledFieldset &&
-		node.tagName.toUpperCase() === "FIELDSET" &&
-		node.hasAttribute("disabled")
-	) {
-		return true;
-	}
-
-	const computed = getSafeComputedStyle(node);
-	if (computed) {
-		if (computed.display === "none") {
-			return true;
-		}
-		if (checkVisibility && computed.visibility === "hidden") {
-			if (!ignoreInheritedVisibility) {
-				return true;
-			}
-			const parent = getParentOrHost(node);
-			const parentComputed = parent ? getSafeComputedStyle(parent) : null;
-			if (!parentComputed || parentComputed.visibility !== "hidden") {
-				return true;
+		hidden = true;
+	} else if (checkAriaHidden && node.getAttribute("aria-hidden") === "true") {
+		hidden = true;
+	} else {
+		const style = (node as HTMLElement).style;
+		if (style?.display === "none") {
+			hidden = true;
+		} else if (checkVisibility && style?.visibility === "hidden") {
+			hidden = true;
+		} else if (
+			checkDisabledFieldset &&
+			node.tagName.toUpperCase() === "FIELDSET" &&
+			node.hasAttribute("disabled")
+		) {
+			hidden = true;
+		} else {
+			const computedFlags = getComputedVisibilityFlags(node, cache);
+			if ((computedFlags & COMPUTED_DISPLAY_NONE) !== 0) {
+				hidden = true;
+			} else if (checkVisibility && (computedFlags & COMPUTED_VISIBILITY_HIDDEN) !== 0) {
+				if (!ignoreInheritedVisibility) {
+					hidden = true;
+				} else {
+					const parent = getParentOrHost(node);
+					const parentFlags = parent ? getComputedVisibilityFlags(parent, cache) : 0;
+					if ((parentFlags & COMPUTED_VISIBILITY_HIDDEN) === 0) {
+						hidden = true;
+					}
+				}
 			}
 		}
 	}
 
-	return false;
+	hiddenCache?.set(node, hidden);
+	return hidden;
 }
 
 const STRUCTURAL_HIDDEN_ANCESTOR_TAGS = new Set([
@@ -1033,6 +1103,7 @@ function hasVisibleUploadContainerOrTrigger(
 	el: Element,
 	checkAncestorVisibility: boolean,
 	checkDisabledFieldset: boolean,
+	cache?: ElementVisibilityCache,
 ): boolean {
 	if (checkDisabledFieldset && hasDisabledFieldsetAncestor(el)) {
 		return false;
@@ -1047,7 +1118,14 @@ function hasVisibleUploadContainerOrTrigger(
 		if (tag === "BODY" || tag === "HTML") {
 			break;
 		}
-		const hidden = isHiddenNode(parent, true, checkAncestorVisibility, checkDisabledFieldset);
+		const hidden = isHiddenNode(
+			parent,
+			true,
+			checkAncestorVisibility,
+			checkDisabledFieldset,
+			false,
+			cache,
+		);
 		if (hidden) {
 			if (isInactiveStepOrStructuralAncestor(parent)) {
 				return false;
@@ -1065,6 +1143,7 @@ function hasVisibleUploadContainerOrTrigger(
 	const visibilityOpts: ElementVisibilityOptions = {
 		checkAncestorVisibility,
 		checkDisabledFieldset,
+		visibilityCache: cache,
 	};
 
 	if (visibleContainer && isElementVisible(visibleContainer, visibilityOpts)) {
@@ -1095,6 +1174,70 @@ function hasVisibleUploadContainerOrTrigger(
 	return false;
 }
 
+function areAncestorsVisible(
+	startAncestor: Element | null,
+	checkAriaHidden: boolean,
+	checkAncestorVisibility: boolean,
+	checkDisabledFieldset: boolean,
+	cache?: ElementVisibilityCache,
+): boolean {
+	if (!startAncestor) {
+		return true;
+	}
+
+	if (!cache) {
+		let current: Element | null = startAncestor;
+		while (current) {
+			if (isHiddenNode(current, checkAriaHidden, checkAncestorVisibility, checkDisabledFieldset)) {
+				return false;
+			}
+			current = getParentOrHost(current);
+		}
+		return true;
+	}
+
+	const chainKey =
+		(checkAriaHidden ? 1 : 0) | (checkAncestorVisibility ? 2 : 0) | (checkDisabledFieldset ? 4 : 0);
+	const chainCache = getPartitionedCache(cache.ancestorChains, chainKey);
+
+	const trail: Element[] = [];
+	let current: Element | null = startAncestor;
+	while (current) {
+		const cached = chainCache.get(current);
+		if (cached !== undefined) {
+			for (const visited of trail) {
+				chainCache.set(visited, cached);
+			}
+			return cached;
+		}
+
+		if (
+			isHiddenNode(
+				current,
+				checkAriaHidden,
+				checkAncestorVisibility,
+				checkDisabledFieldset,
+				false,
+				cache,
+			)
+		) {
+			chainCache.set(current, false);
+			for (const visited of trail) {
+				chainCache.set(visited, false);
+			}
+			return false;
+		}
+
+		trail.push(current);
+		current = getParentOrHost(current);
+	}
+
+	for (const visited of trail) {
+		chainCache.set(visited, true);
+	}
+	return true;
+}
+
 export function isElementVisible(el: Element, options: ElementVisibilityOptions = {}): boolean {
 	const {
 		checkSelf = true,
@@ -1103,8 +1246,26 @@ export function isElementVisible(el: Element, options: ElementVisibilityOptions 
 		checkAncestorVisibility = true,
 		checkDisabledFieldset = false,
 		allowHiddenFileWrapper = false,
+		visibilityCache,
 	} = options;
 
+	let resultCache: WeakMap<Element, boolean> | undefined;
+	if (visibilityCache) {
+		const resultKey =
+			(checkSelf ? 1 : 0) |
+			(checkAncestors ? 2 : 0) |
+			(checkAriaHidden ? 4 : 0) |
+			(checkAncestorVisibility ? 8 : 0) |
+			(checkDisabledFieldset ? 16 : 0) |
+			(allowHiddenFileWrapper ? 32 : 0);
+		resultCache = getPartitionedCache(visibilityCache.elementResults, resultKey);
+		const cached = resultCache.get(el);
+		if (cached !== undefined) {
+			return cached;
+		}
+	}
+
+	let visible = true;
 	if (
 		checkSelf &&
 		isHiddenNode(
@@ -1113,31 +1274,34 @@ export function isElementVisible(el: Element, options: ElementVisibilityOptions 
 			true,
 			checkDisabledFieldset,
 			!checkAncestors || !checkAncestorVisibility,
+			visibilityCache,
 		)
 	) {
-		return false;
-	}
-
-	if (!checkAncestors) {
-		return true;
-	}
-
-	let parent = getParentOrHost(el);
-	while (parent) {
-		if (isHiddenNode(parent, checkAriaHidden, checkAncestorVisibility, checkDisabledFieldset)) {
-			if (allowHiddenFileWrapper) {
-				return hasVisibleUploadContainerOrTrigger(
-					el,
-					checkAncestorVisibility,
-					checkDisabledFieldset,
-				);
-			}
-			return false;
+		visible = false;
+	} else if (checkAncestors) {
+		const parent = getParentOrHost(el);
+		if (
+			!areAncestorsVisible(
+				parent,
+				checkAriaHidden,
+				checkAncestorVisibility,
+				checkDisabledFieldset,
+				visibilityCache,
+			)
+		) {
+			visible = allowHiddenFileWrapper
+				? hasVisibleUploadContainerOrTrigger(
+						el,
+						checkAncestorVisibility,
+						checkDisabledFieldset,
+						visibilityCache,
+					)
+				: false;
 		}
-		parent = getParentOrHost(parent);
 	}
 
-	return true;
+	resultCache?.set(el, visible);
+	return visible;
 }
 
 export interface ClearScopedAttachmentChipOptions {

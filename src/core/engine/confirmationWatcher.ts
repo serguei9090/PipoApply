@@ -1,5 +1,6 @@
 import { FORM_CONTROL_SELECTOR } from "./domDistiller";
 import {
+	type ElementVisibilityCache,
 	MAX_SHADOW_DOM_DEPTH,
 	collectOpenShadowRoots,
 	createDeepDomScanContext,
@@ -26,8 +27,14 @@ export type ConfirmationWatcherCleanup = (() => void) & {
 };
 
 const DEFAULT_DEBOUNCE_MS = 250;
+const MAX_CONFIRMATION_SCAN_ELEMENTS = 120;
 
 const IGNORED_TEXT_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+
+const TARGETED_CONFIRMATION_CONTAINERS_SELECTOR =
+	'[role="banner"], [aria-live], h4, h5, h6, [class*="confirm" i], [class*="thank" i], [class*="success" i], [class*="banner" i], [id*="confirm" i], [id*="thank" i], [id*="success" i], [data-testid*="confirm" i], [data-testid*="thank" i], [data-testid*="success" i], [data-automation-id*="confirm" i], [data-automation-id*="thank" i]';
+
+const MAIN_CONFIRMATION_CONTAINERS_SELECTOR = 'main, [role="main"]';
 
 const URL_CONFIRMATION_PATTERNS: readonly RegExp[] = [
 	/\/confirmation\b/i,
@@ -46,10 +53,29 @@ const TEXT_CONFIRMATION_PATTERNS: readonly RegExp[] = [
 	/\byour\s+application\s+was\s+submitted\b/i,
 ];
 
-export function getVisibleText(root: Element | null, maxDepth = MAX_SHADOW_DOM_DEPTH): string {
+interface VisibleTextWalkOptions {
+	visibilityCache?: ElementVisibilityCache;
+	budget?: { remaining: number };
+	walkedRoots?: Set<Element>;
+}
+
+function getVisibleTextInternal(
+	root: Element | null,
+	maxDepth: number,
+	options?: VisibleTextWalkOptions,
+): string {
 	if (!root) return "";
 	if (IGNORED_TEXT_TAGS.has(root.tagName.toUpperCase())) return "";
-	if (!isElementVisible(root)) return "";
+	const visibilityCache = options?.visibilityCache;
+	const budget = options?.budget;
+	const walkedRoots = options?.walkedRoots;
+
+	if (walkedRoots?.has(root)) return "";
+	if (budget) {
+		if (budget.remaining <= 0) return "";
+		budget.remaining -= 1;
+	}
+	if (!isElementVisible(root, visibilityCache ? { visibilityCache } : undefined)) return "";
 
 	const parts: string[] = [];
 	const stack: Array<{ node: Node; depth: number }> = [];
@@ -86,7 +112,16 @@ export function getVisibleText(root: Element | null, maxDepth = MAX_SHADOW_DOM_D
 			if (IGNORED_TEXT_TAGS.has(tag)) {
 				continue;
 			}
-			if (!isElementVisible(el, { checkAncestors: false })) {
+			if (walkedRoots?.has(el)) {
+				continue;
+			}
+			if (budget) {
+				if (budget.remaining <= 0) {
+					break;
+				}
+				budget.remaining -= 1;
+			}
+			if (!isElementVisible(el, { checkAncestors: false, visibilityCache })) {
 				continue;
 			}
 			pushChildren(el, depth);
@@ -100,10 +135,25 @@ export function getVisibleText(root: Element | null, maxDepth = MAX_SHADOW_DOM_D
 		}
 	}
 
+	walkedRoots?.add(root);
 	return parts.join("").replace(/\s+/g, " ").trim();
 }
 
-function isVisibleEnabledControl(el: Element): boolean {
+export function getVisibleText(root: Element | null, maxDepth = MAX_SHADOW_DOM_DEPTH): string {
+	return getVisibleTextInternal(root, maxDepth);
+}
+
+function matchConfirmationText(text: string): string | null {
+	if (!text) return null;
+	for (const pattern of TEXT_CONFIRMATION_PATTERNS) {
+		if (pattern.test(text)) {
+			return pattern.source;
+		}
+	}
+	return null;
+}
+
+function isVisibleEnabledControl(el: Element, visibilityCache?: ElementVisibilityCache): boolean {
 	if (
 		el.hasAttribute("disabled") ||
 		(el as HTMLInputElement).disabled ||
@@ -112,13 +162,16 @@ function isVisibleEnabledControl(el: Element): boolean {
 		return false;
 	}
 
-	return isElementVisible(el, { checkDisabledFieldset: true });
+	return isElementVisible(el, { checkDisabledFieldset: true, visibilityCache });
 }
 
-function hasActiveForm(roots: readonly ParentNode[]): boolean {
+function hasActiveForm(
+	roots: readonly ParentNode[],
+	visibilityCache?: ElementVisibilityCache,
+): boolean {
 	const controls = querySelectorAllInRoots(roots, FORM_CONTROL_SELECTOR);
 	for (const control of controls) {
-		if (isVisibleEnabledControl(control)) {
+		if (isVisibleEnabledControl(control, visibilityCache)) {
 			return true;
 		}
 	}
@@ -136,27 +189,62 @@ export function detectConfirmation(url: string, doc: Document): ConfirmationSign
 		}
 	}
 
-	const { roots } = createDeepDomScanContext(doc, MAX_SHADOW_DOM_DEPTH);
+	const { roots, visibilityCache } = createDeepDomScanContext(doc, MAX_SHADOW_DOM_DEPTH);
 
 	// 2. Check prominent visible headings first (high precision)
 	const headings = querySelectorAllInRoots(roots, "h1, h2, h3, [role='alert'], [role='status']");
+	const walkedRoots = new Set<Element>();
 	for (const heading of headings) {
-		if (!isElementVisible(heading)) continue;
-		const text = getVisibleText(heading);
-		if (!text) continue;
-		for (const pattern of TEXT_CONFIRMATION_PATTERNS) {
-			if (pattern.test(text)) {
-				return { confirmed: true, reason: "heading", matchedPattern: pattern.source };
-			}
+		if (!isElementVisible(heading, { visibilityCache })) continue;
+		const text = getVisibleTextInternal(heading, MAX_SHADOW_DOM_DEPTH, {
+			visibilityCache,
+			walkedRoots,
+		});
+		const matchedPattern = matchConfirmationText(text);
+		if (matchedPattern) {
+			return { confirmed: true, reason: "heading", matchedPattern };
 		}
 	}
 
-	// 3. Check body text only when no active application form with visible enabled controls is present
-	if (!hasActiveForm(roots)) {
-		const bodyText = getVisibleText(doc.body);
-		for (const pattern of TEXT_CONFIRMATION_PATTERNS) {
-			if (pattern.test(bodyText)) {
-				return { confirmed: true, reason: "body", matchedPattern: pattern.source };
+	// 3. Check targeted confirmation containers, then a bounded body fallback when no active form is present
+	if (!hasActiveForm(roots, visibilityCache)) {
+		const budget = { remaining: MAX_CONFIRMATION_SCAN_ELEMENTS };
+		const walkOptions: VisibleTextWalkOptions = {
+			visibilityCache,
+			budget,
+			walkedRoots,
+		};
+
+		const targetedContainers = querySelectorAllInRoots(
+			roots,
+			TARGETED_CONFIRMATION_CONTAINERS_SELECTOR,
+		);
+		for (const container of targetedContainers) {
+			if (budget.remaining <= 0) break;
+			const text = getVisibleTextInternal(container, MAX_SHADOW_DOM_DEPTH, walkOptions);
+			const matchedPattern = matchConfirmationText(text);
+			if (matchedPattern) {
+				return { confirmed: true, reason: "body", matchedPattern };
+			}
+		}
+
+		if (budget.remaining > 0) {
+			const mainContainers = querySelectorAllInRoots(roots, MAIN_CONFIRMATION_CONTAINERS_SELECTOR);
+			for (const container of mainContainers) {
+				if (budget.remaining <= 0) break;
+				const text = getVisibleTextInternal(container, MAX_SHADOW_DOM_DEPTH, walkOptions);
+				const matchedPattern = matchConfirmationText(text);
+				if (matchedPattern) {
+					return { confirmed: true, reason: "body", matchedPattern };
+				}
+			}
+		}
+
+		if (budget.remaining > 0 && doc.body) {
+			const bodyText = getVisibleTextInternal(doc.body, MAX_SHADOW_DOM_DEPTH, walkOptions);
+			const matchedPattern = matchConfirmationText(bodyText);
+			if (matchedPattern) {
+				return { confirmed: true, reason: "body", matchedPattern };
 			}
 		}
 	}

@@ -1,4 +1,5 @@
 import {
+	type ElementVisibilityCache,
 	collectAncestorShadowRoots,
 	escapeCssAttrValue,
 	findElementByIdInRoot,
@@ -34,7 +35,10 @@ export interface CompositeComboboxDescriptor {
 	isBusy(doc?: Document | null): boolean;
 }
 
-function findCompositeInnerInput(el: Element): HTMLInputElement | null {
+function findCompositeInnerInput(
+	el: Element,
+	visibilityCache?: ElementVisibilityCache,
+): HTMLInputElement | null {
 	if (
 		el.tagName.toLowerCase() === "input" ||
 		el.getAttribute("role")?.toLowerCase() !== "combobox"
@@ -47,7 +51,13 @@ function findCompositeInnerInput(el: Element): HTMLInputElement | null {
 	if (candidates.length === 0) {
 		return null;
 	}
-	return candidates.find((candidate) => isElementVisible(candidate)) ?? candidates[0] ?? null;
+	return (
+		candidates.find((candidate) =>
+			isElementVisible(candidate, visibilityCache ? { visibilityCache } : undefined),
+		) ??
+		candidates[0] ??
+		null
+	);
 }
 
 function readPreferredAttribute(
@@ -106,8 +116,11 @@ function collectDedupedAttributeTokens(
 	return ids;
 }
 
-export function createCompositeComboboxDescriptor(el: Element): CompositeComboboxDescriptor {
-	const innerInput = findCompositeInnerInput(el);
+export function createCompositeComboboxDescriptor(
+	el: Element,
+	visibilityCache?: ElementVisibilityCache,
+): CompositeComboboxDescriptor {
+	const innerInput = findCompositeInnerInput(el, visibilityCache);
 	const elements: readonly Element[] = innerInput ? [el, innerInput] : [el];
 
 	const getControlledIds = (): string[] =>
