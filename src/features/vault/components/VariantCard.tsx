@@ -2,11 +2,11 @@ import {
 	Check,
 	CircleCheck,
 	Download,
+	Ellipsis,
 	Eye,
 	FilePlus2,
 	FileText,
 	LoaderCircle,
-	MoreHorizontal,
 	Paperclip,
 	Pencil,
 	RefreshCw,
@@ -198,7 +198,7 @@ function CardOverflowMenu({
 					{showBusySpinner ? (
 						<LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
 					) : (
-						<MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+						<Ellipsis className="h-4 w-4" aria-hidden="true" />
 					)}
 				</Button>
 			)}

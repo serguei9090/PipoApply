@@ -30,7 +30,7 @@
 	--color-success-text: #ffffff;
 
 	/* Semantic: Warning / Missing Required / Duplicate / Needs Check — Amber */
-	--color-warning: #b45309;
+	--color-warning: #92400e;
 	--color-warning-soft: #fffbeb;
 	--color-warning-border: #fde68a;
 
@@ -102,8 +102,8 @@
 	--color-danger-border: rgba(244, 63, 94, 0.35);
 	--color-danger-text: #020617;
 
-	--color-ai: #818cf8;
-	--color-ai-hover: #a5b4fc;
+	--color-ai: #a5b4fc;
+	--color-ai-hover: #c7d2fe;
 	--color-ai-soft: rgba(129, 140, 248, 0.16);
 	--color-ai-border: rgba(129, 140, 248, 0.35);
 	--color-ai-text: #020617;
@@ -151,8 +151,8 @@
 		--color-danger-border: rgba(244, 63, 94, 0.35);
 		--color-danger-text: #020617;
 
-		--color-ai: #818cf8;
-		--color-ai-hover: #a5b4fc;
+		--color-ai: #a5b4fc;
+		--color-ai-hover: #c7d2fe;
 		--color-ai-soft: rgba(129, 140, 248, 0.16);
 		--color-ai-border: rgba(129, 140, 248, 0.35);
 		--color-ai-text: #020617;

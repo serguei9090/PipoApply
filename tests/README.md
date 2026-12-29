@@ -30,6 +30,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `contentOverlay.test.ts` — `ContentOverlayController` dismiss/enabled state handling and `initContentScript` `showOverlay` setting synchronization with `SCAN_RESULT`.
 - `coverLetter.test.tsx` — Cover letter prompt builder (`buildCoverLetterMessages`) EEO exclusion/tone switching and client-side PDF 1.4 encoder (`coverLetterPdf`).
 - `customControlsAndShadowDom.test.ts` — Nested open Shadow DOM end-to-end distillation/fill/undo, generic `button[aria-haspopup='listbox']` comboboxes, and ARIA `role='radiogroup'` controls.
+- `dashboardHandoff.test.tsx` — Shared `dashboardHandoff` URL building/parsing/allowlist sanitization and single-tab reuse (`openOrFocusDashboard` with window-focus fallback), background `OPEN_DASHBOARD` sender guards and tab reuse, `ProfileForm.focusSection` highlight ring / `"Jumped from checklist"` cue / dismiss & edit clearing, `DashboardApp` `#profile?focus=<sectionId>` initial load + `hashchange` + dirty-profile guard preservation, and `SidePanelApp` `ProfileStrengthCard` `sectionId` forwarding.
 - `dashboardTriageStore.test.tsx` — Dashboard-scoped lifted triage store (`useDashboardTriageStore`) preserving Job Discovery filters, pagination, selection, and batch checkboxes across section switches with zero return-visit skeleton flash, background storage/resume rescore sync and selection pruning, History filter/selection persistence and deleted-entry cleanup, transient overlay resets, and `window.sessionStorage` persistence with silent in-memory fallback.
 - `dateSegmentAndMonthAlias.test.ts` — Shared `resolveGenericDateSegment` fallback across all 10 non-Workday adapters (preserving Workday precedence and full-date guardrails), month alias lookup and month-context matching in `optionMatcher`/`selectBestOption`/`fillCombobox`, and control-aware post-fill auditing for month dropdowns.
 - `destructiveGuards.test.tsx` — Confirmation dialogs (`ConfirmDialog`) for `JsonBackupPanel` imports and safe non-blocking profile merges in `OnboardingWizard`.
@@ -49,6 +50,7 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 - `jobDiscoveryAccessibility.test.tsx` — `Combobox`, `ToggleChip`, `ChipRemoveButton`, `CountrySelect`, and `JobDiscoveryView` ARIA semantics, keyboard navigation, and error toasts.
 - `jobDiscoveryPaidApisAndResumeSwitcher.test.tsx` — Embedded `AggregatorKeysPanel` inside `JobDiscoveryView` Sources card, live `chrome.storage.onChanged` key sync with `SettingsView`, inline Active Resume switcher with immediate rescoring, empty-resume `Open Resume Vault` buttons, and `DashboardApp` cross-section navigation.
 - `jobLifecycleAndDrawer.test.tsx` — Application lifecycle stages (`saved`, `offer`, etc.), one-click bookmarking, duplicate warnings, resume badges, and history detail drawer editing.
+- `liveStatusWorkflows.test.tsx` — Persistent polite/assertive `LiveStatus` announcements and isolated interactive containers across `ResumeUploadDropzone`, `DictionaryView`, `HistoryView`, `AiProvidersView`, `CoverLetterCard`, `ProfileForm`, `QuarantineRecovery`, and `OllamaCorsHelper`.
 - `markSubmitted.test.tsx` — Manual and detected application submission marking flows (`LOG_APPLICATION` and `UPDATE_APPLICATION_STATUS`) with error handling.
 - `multiCheckboxMatching.test.ts` — Delimited multi-value checkbox tokenization, EEO synonym matching, polarity conflict guards, and `fillForm` multi-checkbox sibling reconciliation across native `<fieldset>`, ARIA `role="group"`, and shared-`name` groups.
 - `mutationWatcher.test.ts` — Incremental Shadow DOM observation, `isPaused`/`flushPending` gating, and single-walk `computeFormStepSignature` regressions.
@@ -94,21 +96,21 @@ Automated test suites and static ATS HTML fixtures for PipoApply, split across t
 
 ### `tests/fixtures/`
 
-- `ashby.html` — Representative Ashby job application form markup.
+- `ashby.html` — Representative Ashby job application form markup including an `aria-pressed` Yes/No sponsorship toggle group (`.ashby-application-form-input-yesno`) and ARIA combobox.
 - `bamboohr.html` — Sanitized offline BambooHR job application form markup matching `BAMBOOHR_DOM_SELECTOR`.
 - `dropzone-uploads.html` — Sanitized custom dropzone and upload edge-case fixture covering hidden dropzone wrappers, drag-and-drop listeners, `snake_case` IDs, Workday `file-upload-input-ref` cover letters, remount-on-remove replacement, and disabled fieldset / inactive step exclusions.
 - `framework-sync.html` — Self-contained framework-sync fixture covering React/Vue controlled inputs (`_valueTracker` + blur validation), open Shadow DOM controls, ARIA 1.1 composite comboboxes, and portal async comboboxes.
 - `greenhouse.html` — Representative Greenhouse job application form markup.
 - `greenhouse-iframe.html` — Sanitized offline career page fixture combining a top-frame role search input (`#career-search`) with an embedded Greenhouse application iframe (`#grnhse_iframe` loading `/greenhouse.html`).
-- `icims.html` — Sanitized offline iCIMS job application form markup matching `ICIMS_DOM_SELECTOR`.
+- `icims.html` — Sanitized offline iCIMS job application wrapper embedding `#icims_content_iframe` (loading `.iCIMS_MainWrapper` from the local fixture server) matching `ICIMS_DOM_SELECTOR`.
 - `lever.html` — Representative Lever job application form markup.
 - `multi-checkbox.html` — Positive multi-checkbox fixture covering delimited multi-value skills selection (native `<fieldset>` and ARIA `role="group"`/`role="checkbox"`), EEO synonym checkbox groups (`Man` for `Male`, `African American` for `Black`), and clean sibling reconciliation.
 - `mygreenhouse.html` — Sanitized MyGreenhouse multi-pattern fixture captured from live job postings (disabled pre-filled email, preferred first name, React-Select ARIA comboboxes, cover-letter attach buttons, multi-checkboxes, consent checkboxes, and conditional follow-ups).
 - `rippling.html` — Sanitized offline Rippling job application form markup matching `RIPPLING_DOM_SELECTOR`, including a native `<select>` inside a `[data-testid*="select"]` wrapper and a React-Select combobox.
 - `shadow-dom.html` — Shadow-DOM-only fixture exercising nested open ShadowRoots, shadow host `required`/`aria-required` markers, light-DOM `<fieldset><legend>` wrapping a shadow checkbox, nested Shadow DOM ARIA `[role="radio"]` options, sibling ShadowRoot combobox portals, cross-shadow highlight clearing, late `attachShadow` step discovery, and Shadow DOM confirmation detection.
-- `smartrecruiters.html` — Sanitized offline SmartRecruiters job application form markup matching `SMARTRECRUITERS_DOM_SELECTOR`.
+- `smartrecruiters.html` — Sanitized offline SmartRecruiters job application form markup rendering `<oc-application-form>` and open ShadowRoot `<spl-input>` controls matching `SMARTRECRUITERS_DOM_SELECTOR`.
 - `taleo.html` — Sanitized offline Taleo job application form markup matching `TALEO_DOM_SELECTOR`.
-- `workable.html` — Sanitized Workable application form fixture captured from a live public posting (personal info, phone country selector, address, optional photo, repeater Add buttons, resume upload, custom text, and YES/NO radio groups).
+- `workable.html` — Sanitized Workable application form fixture captured from a live public posting (personal info, fillable `phone_country_code` select, address, optional photo, repeater Add buttons, resume upload, custom text, and YES/NO radio groups).
 - `workday.html` — Representative Workday job application form markup.
 
 ## Invariants

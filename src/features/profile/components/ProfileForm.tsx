@@ -7,6 +7,7 @@ import {
 	RotateCcw,
 	Save,
 	TriangleAlert,
+	X,
 } from "lucide-react";
 import {
 	type Ref,
@@ -24,12 +25,17 @@ import {
 	Card,
 	ChipRemoveButton,
 	Input,
+	LiveStatus,
 	Modal,
 	NullableBooleanField,
 	Select,
 	Toast,
 	type ToastVariant,
 } from "../../../components/ui";
+import {
+	type ProfileFocusSectionId,
+	sanitizeProfileFocusSectionId,
+} from "../../../core/navigation";
 import {
 	type ProfileStrengthSectionId,
 	calculateProfileStrength,
@@ -75,7 +81,16 @@ interface ToastState {
 	variant: ToastVariant;
 }
 
-const PROFILE_SECTION_ANCHORS: Partial<Record<ProfileStrengthSectionId, string>> = {
+export const PROFILE_SECTION_HIGHLIGHT_DURATION_MS = 6000;
+
+const PROFILE_LINK_KEYS: ReadonlySet<string> = new Set([
+	"linkedinUrl",
+	"githubUrl",
+	"portfolioUrl",
+	"websiteUrl",
+]);
+
+const PROFILE_SECTION_ANCHORS: Record<ProfileFocusSectionId, string> = {
 	contact: "profile-section-contact",
 	workAuthorization: "profile-section-work-authorization",
 	linksDefaults: "profile-section-links-defaults",
@@ -233,10 +248,15 @@ export function ProfileForm({
 	const [hasExternalUpdate, setHasExternalUpdate] = useState(false);
 	const [countryInput, setCountryInput] = useState("");
 	const [skillInput, setSkillInput] = useState("");
+	const [chipLiveMessage, setChipLiveMessage] = useState("");
+	const chipLiveMessageRef = useRef("");
+	const chipLiveTimerRef = useRef<number | null>(null);
 	const [undoResetToken, setUndoResetToken] = useState(0);
 	const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
 	const containerRef = useRef<HTMLFormElement>(null);
+	const [highlightedSection, setHighlightedSection] = useState<ProfileFocusSectionId | null>(null);
+	const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const linkedInInputRef = useRef<HTMLInputElement>(null);
 	const applyingLinkedInDiffRef = useRef(false);
 	const isMountedRef = useRef(true);
@@ -248,10 +268,33 @@ export function ProfileForm({
 	skillInputRef.current = skillInput;
 	const lastSyncedProfileRef = useRef<CandidateProfile>(profile);
 
+	const clearSectionHighlight = useCallback(() => {
+		if (highlightTimerRef.current !== null) {
+			clearTimeout(highlightTimerRef.current);
+			highlightTimerRef.current = null;
+		}
+		setHighlightedSection(null);
+	}, []);
+
+	const clearSectionHighlightIf = useCallback((sectionId: ProfileFocusSectionId) => {
+		setHighlightedSection((prev) => {
+			if (prev !== sectionId) return prev;
+			if (highlightTimerRef.current !== null) {
+				clearTimeout(highlightTimerRef.current);
+				highlightTimerRef.current = null;
+			}
+			return null;
+		});
+	}, []);
+
 	useEffect(() => {
 		isMountedRef.current = true;
 		return () => {
 			isMountedRef.current = false;
+			if (highlightTimerRef.current !== null) {
+				clearTimeout(highlightTimerRef.current);
+				highlightTimerRef.current = null;
+			}
 		};
 	}, []);
 
@@ -354,7 +397,14 @@ export function ProfileForm({
 	}, []);
 
 	const updatePersonal = (patch: Partial<PersonalInfo>) => {
-		clearFieldErrors(Object.keys(patch).map((key) => `personal.${key}`));
+		const keys = Object.keys(patch);
+		clearFieldErrors(keys.map((key) => `personal.${key}`));
+		if (keys.some((key) => PROFILE_LINK_KEYS.has(key))) {
+			clearSectionHighlightIf("linksDefaults");
+		}
+		if (keys.some((key) => !PROFILE_LINK_KEYS.has(key))) {
+			clearSectionHighlightIf("contact");
+		}
 		setDraft((prev) => {
 			const nextPersonal = { ...prev.personal, ...patch };
 			if (patch.firstName !== undefined || patch.lastName !== undefined) {
@@ -366,6 +416,7 @@ export function ProfileForm({
 
 	const updateWorkAuth = (patch: Partial<WorkAuthorization>) => {
 		clearFieldErrors(Object.keys(patch).map((key) => `workAuthorization.${key}`));
+		clearSectionHighlightIf("workAuthorization");
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: { ...prev.workAuthorization, ...patch },
@@ -374,6 +425,7 @@ export function ProfileForm({
 
 	const updateAppDefaults = (patch: Partial<ApplicationDefaults>) => {
 		clearFieldErrors(Object.keys(patch).map((key) => `applicationDefaults.${key}`));
+		clearSectionHighlightIf("linksDefaults");
 		setDraft((prev) => ({
 			...prev,
 			applicationDefaults: { ...prev.applicationDefaults, ...patch },
@@ -390,9 +442,41 @@ export function ProfileForm({
 		setHasExternalUpdate(false);
 	};
 
+	useEffect(() => {
+		return () => {
+			if (chipLiveTimerRef.current !== null) {
+				window.clearTimeout(chipLiveTimerRef.current);
+			}
+		};
+	}, []);
+
+	const announceChipStatus = (message: string) => {
+		if (chipLiveTimerRef.current !== null) {
+			window.clearTimeout(chipLiveTimerRef.current);
+			chipLiveTimerRef.current = null;
+		}
+		if (chipLiveMessageRef.current === message) {
+			chipLiveMessageRef.current = "";
+			setChipLiveMessage("");
+			chipLiveTimerRef.current = window.setTimeout(() => {
+				chipLiveMessageRef.current = message;
+				setChipLiveMessage(message);
+				chipLiveTimerRef.current = null;
+			}, 0);
+			return;
+		}
+		chipLiveMessageRef.current = message;
+		setChipLiveMessage(message);
+	};
+
 	const commitCountryInput = () => {
 		const raw = countryInputRef.current;
 		if (!raw.trim()) return;
+		clearSectionHighlightIf("workAuthorization");
+		const existing = draftRef.current.workAuthorization.authorizedCountries;
+		const existingKeys = new Set(existing.map((item) => item.trim().toLowerCase()));
+		const nextCountries = mergeUniqueTokens(existing, raw);
+		const added = nextCountries.filter((item) => !existingKeys.has(item.toLowerCase()));
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: {
@@ -401,9 +485,15 @@ export function ProfileForm({
 			},
 		}));
 		setCountryInput("");
+		if (added.length > 0) {
+			announceChipStatus(
+				`Added authorized ${added.length === 1 ? "country" : "countries"}: ${added.join(", ")}.`,
+			);
+		}
 	};
 
 	const removeAuthorizedCountry = (countryToRemove: string) => {
+		clearSectionHighlightIf("workAuthorization");
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: {
@@ -413,16 +503,24 @@ export function ProfileForm({
 				),
 			},
 		}));
+		announceChipStatus(`Removed authorized country: ${countryToRemove}.`);
 	};
 
 	const commitSkillInput = () => {
 		const raw = skillInputRef.current;
 		if (!raw.trim()) return;
+		const existing = draftRef.current.skills;
+		const existingKeys = new Set(existing.map((item) => item.trim().toLowerCase()));
+		const nextSkills = mergeUniqueTokens(existing, raw);
+		const added = nextSkills.filter((item) => !existingKeys.has(item.toLowerCase()));
 		setDraft((prev) => ({
 			...prev,
 			skills: mergeUniqueTokens(prev.skills, raw),
 		}));
 		setSkillInput("");
+		if (added.length > 0) {
+			announceChipStatus(`Added ${added.length === 1 ? "skill" : "skills"}: ${added.join(", ")}.`);
+		}
 	};
 
 	const removeSkill = (skillToRemove: string) => {
@@ -430,6 +528,7 @@ export function ProfileForm({
 			...prev,
 			skills: prev.skills.filter((skill) => skill !== skillToRemove),
 		}));
+		announceChipStatus(`Removed skill: ${skillToRemove}.`);
 	};
 
 	const handleKeepEditing = () => {
@@ -582,10 +681,21 @@ export function ProfileForm({
 	}, [focusFirstInvalidField, onSaved]);
 
 	const focusSection = useCallback((sectionId: ProfileStrengthSectionId) => {
-		const anchorId = PROFILE_SECTION_ANCHORS[sectionId];
-		if (!anchorId || !containerRef.current) return;
+		const safeSectionId = sanitizeProfileFocusSectionId(sectionId);
+		if (!safeSectionId || !containerRef.current) return;
+		const anchorId = PROFILE_SECTION_ANCHORS[safeSectionId];
 		const target = containerRef.current.querySelector<HTMLElement>(`#${anchorId}`);
 		if (!target) return;
+
+		if (highlightTimerRef.current !== null) {
+			clearTimeout(highlightTimerRef.current);
+			highlightTimerRef.current = null;
+		}
+		setHighlightedSection(safeSectionId);
+		highlightTimerRef.current = setTimeout(() => {
+			highlightTimerRef.current = null;
+			setHighlightedSection((prev) => (prev === safeSectionId ? null : prev));
+		}, PROFILE_SECTION_HIGHLIGHT_DURATION_MS);
 
 		const prefersReducedMotion =
 			typeof window !== "undefined" &&
@@ -600,7 +710,7 @@ export function ProfileForm({
 		}
 
 		const focusable = target.querySelector<HTMLElement>(
-			'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+			'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]):not([data-arrival-dismiss]), [tabindex]:not([tabindex="-1"])',
 		);
 		focusable?.focus();
 	}, []);
@@ -613,6 +723,41 @@ export function ProfileForm({
 		}),
 		[handleSave, focusSection],
 	);
+
+	const getHighlightCardProps = (sectionId: ProfileFocusSectionId) => {
+		const isHighlighted = highlightedSection === sectionId;
+		return {
+			"data-highlighted": isHighlighted ? "true" : undefined,
+			className: isHighlighted
+				? "scroll-mt-4 overflow-hidden border-2! border-brand! transition-colors duration-200 motion-reduce:transition-none"
+				: "scroll-mt-4 transition-colors duration-200 motion-reduce:transition-none",
+			headerClassName: isHighlighted
+				? "bg-brand-soft border-brand/25 transition-colors duration-200 motion-reduce:transition-none"
+				: "",
+		};
+	};
+
+	const renderArrivalCue = (sectionId: ProfileFocusSectionId) => {
+		if (highlightedSection !== sectionId) return null;
+		return (
+			<div
+				data-testid="profile-section-arrival-cue"
+				data-section={sectionId}
+				className="inline-flex items-center gap-1.5 rounded-[var(--radius-full)] border border-brand/30 bg-brand-soft px-2.5 py-1 text-xs font-medium text-brand"
+			>
+				<span>Jumped from checklist</span>
+				<button
+					type="button"
+					data-arrival-dismiss="true"
+					aria-label="Dismiss arrival cue"
+					onClick={clearSectionHighlight}
+					className="inline-flex h-4 w-4 items-center justify-center rounded-[var(--radius-full)] text-brand hover:bg-brand/15 transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+				>
+					<X className="h-3 w-3" aria-hidden="true" />
+				</button>
+			</div>
+		);
+	};
 
 	if (pendingLinkedInDiff) {
 		return (
@@ -761,9 +906,23 @@ export function ProfileForm({
 				/>
 			) : null}
 
+			<LiveStatus
+				message={
+					hasExternalUpdate
+						? "Profile data was updated in the background. Your unsaved edits are still intact."
+						: ""
+				}
+				politeness="polite"
+			/>
+			<LiveStatus message={chipLiveMessage} politeness="polite" />
+			<LiveStatus
+				message={isDirty ? "You have unsaved profile changes." : ""}
+				politeness="polite"
+			/>
+
 			{hasExternalUpdate ? (
-				<output
-					aria-live="polite"
+				<section
+					aria-label="Profile updated in background"
 					className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3.5 py-2.5 text-xs text-[var(--color-warning)]"
 				>
 					<div className="flex items-center gap-2 min-w-0">
@@ -785,7 +944,7 @@ export function ProfileForm({
 							Keep editing
 						</Button>
 					</div>
-				</output>
+				</section>
 			) : null}
 
 			{profile.variants.length === 0 ? (
@@ -818,8 +977,13 @@ export function ProfileForm({
 
 			<Card
 				id="profile-section-contact"
-				className="scroll-mt-4"
-				header={<h2 className="text-sm font-semibold text-ink">Personal Information</h2>}
+				{...getHighlightCardProps("contact")}
+				header={
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<h2 className="text-sm font-semibold text-ink">Personal Information</h2>
+						{renderArrivalCue("contact")}
+					</div>
+				}
 			>
 				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
 					<Input
@@ -934,15 +1098,18 @@ export function ProfileForm({
 
 			<Card
 				id="profile-section-work-authorization"
-				className="scroll-mt-4"
+				{...getHighlightCardProps("workAuthorization")}
 				header={
 					<div className="flex flex-wrap items-center justify-between gap-2">
 						<h2 className="text-sm font-semibold text-ink">Work Authorization & Preferences</h2>
-						{isNonUsCountry(draft.personal.country) ? (
-							<span className="text-xs font-medium text-ink-muted">
-								US fields optional for {draft.personal.country.trim()}
-							</span>
-						) : null}
+						<div className="flex flex-wrap items-center gap-2">
+							{isNonUsCountry(draft.personal.country) ? (
+								<span className="text-xs font-medium text-ink-muted">
+									US fields optional for {draft.personal.country.trim()}
+								</span>
+							) : null}
+							{renderArrivalCue("workAuthorization")}
+						</div>
 					</div>
 				}
 			>
@@ -1023,7 +1190,10 @@ export function ProfileForm({
 								<Input
 									label="Authorized Work Countries"
 									value={countryInput}
-									onChange={(e) => setCountryInput(e.target.value)}
+									onChange={(e) => {
+										clearSectionHighlightIf("workAuthorization");
+										setCountryInput(e.target.value);
+									}}
 									onBlur={commitCountryInput}
 									onKeyDown={(e) => {
 										if (e.key === "Enter") {
@@ -1066,8 +1236,13 @@ export function ProfileForm({
 
 			<Card
 				id="profile-section-links-defaults"
-				className="scroll-mt-4"
-				header={<h2 className="text-sm font-semibold text-ink">Links & Application Defaults</h2>}
+				{...getHighlightCardProps("linksDefaults")}
+				header={
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<h2 className="text-sm font-semibold text-ink">Links & Application Defaults</h2>
+						{renderArrivalCue("linksDefaults")}
+					</div>
+				}
 			>
 				<div className="space-y-4">
 					<div className="space-y-3 rounded-[var(--radius-md)] border border-brand/30 bg-brand-soft/20 p-3.5">
@@ -1171,16 +1346,36 @@ export function ProfileForm({
 				</div>
 			</Card>
 
-			<div id="profile-section-experience-education" className="scroll-mt-4 space-y-5">
+			<div
+				id="profile-section-experience-education"
+				data-highlighted={highlightedSection === "experienceEducation" ? "true" : undefined}
+				className={
+					highlightedSection === "experienceEducation"
+						? "scroll-mt-4 space-y-4 overflow-hidden rounded-[var(--radius-lg)] border-2 border-brand bg-brand-soft/20 p-3 transition-colors duration-200 motion-reduce:transition-none"
+						: "scroll-mt-4 space-y-5 transition-colors duration-200 motion-reduce:transition-none"
+				}
+			>
+				{highlightedSection === "experienceEducation" ? (
+					<div className="-mx-3 -mt-3 mb-1 flex flex-wrap items-center justify-between gap-2 border-b border-brand/25 bg-brand-soft px-4 py-2.5">
+						<span className="text-xs font-semibold text-ink">Experience &amp; Education</span>
+						{renderArrivalCue("experienceEducation")}
+					</div>
+				) : null}
 				<ExperienceList
 					items={draft.experience}
-					onChange={(experience) => setDraft((prev) => ({ ...prev, experience }))}
+					onChange={(experience) => {
+						clearSectionHighlightIf("experienceEducation");
+						setDraft((prev) => ({ ...prev, experience }));
+					}}
 					resetUndoToken={undoResetToken}
 				/>
 
 				<EducationList
 					items={draft.education}
-					onChange={(education) => setDraft((prev) => ({ ...prev, education }))}
+					onChange={(education) => {
+						clearSectionHighlightIf("experienceEducation");
+						setDraft((prev) => ({ ...prev, education }));
+					}}
 					resetUndoToken={undoResetToken}
 				/>
 			</div>
@@ -1239,10 +1434,7 @@ export function ProfileForm({
 			<EeoSection eeo={draft.eeo} onChange={(eeo) => setDraft((prev) => ({ ...prev, eeo }))} />
 
 			{isDirty ? (
-				<output
-					aria-live="polite"
-					className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-brand/40 bg-surface px-4 py-3 shadow-[var(--shadow-overlay)]"
-				>
+				<div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-brand/40 bg-surface px-4 py-3 shadow-[var(--shadow-overlay)]">
 					<span className="text-sm font-medium text-ink">You have unsaved profile changes.</span>
 					<div className="flex items-center gap-2">
 						<Button
@@ -1266,7 +1458,7 @@ export function ProfileForm({
 							{saving ? "Saving..." : "Save Profile"}
 						</Button>
 					</div>
-				</output>
+				</div>
 			) : null}
 
 			<ConfirmDialog

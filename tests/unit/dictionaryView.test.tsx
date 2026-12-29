@@ -1449,7 +1449,12 @@ describe("DictionaryView and DictionaryRow normalization, deduplication, and syn
 			if (searchInput) setInputValue(searchInput, "salary");
 		});
 		expect(container.textContent).toContain("No matches found");
-		expect(liveStatus?.textContent).toBe("Showing 0 of 4 saved answers");
+		expect(container.textContent).toContain("Showing 0 of 4 saved answers");
+		// Wait for debounced LiveStatus update (300ms)
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 350));
+		});
+		expect(liveStatus?.textContent).toBe("Showing 0 of 4 saved answers. No matches found.");
 
 		const clearButtons = Array.from(container.querySelectorAll("button")).filter(
 			(b) => b.textContent?.trim() === "Clear filters",
