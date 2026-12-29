@@ -126,7 +126,15 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		container.remove();
 		await localStore.clear();
 		await happyWindow.close();
-		Object.assign(globalThis, originalGlobals);
+
+		const g = globalThis as Record<string, unknown>;
+		for (const [key, value] of Object.entries(originalGlobals)) {
+			if (value === undefined) {
+				Reflect.deleteProperty(g, key);
+			} else {
+				g[key] = value;
+			}
+		}
 	});
 
 	it("Modal uses native showModal/close, handles cancel and backdrop clicks, removes outline-none, and restores focus", async () => {
