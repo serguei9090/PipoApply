@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { applyDocumentTheme, subscribeToSystemTheme } from "../../components/common";
-import { Button, Modal } from "../../components/ui";
+import { Button, Modal, useTransitionFocus } from "../../components/ui";
 import {
 	type ProfileStrengthSectionId,
 	calculateProfileStrength,
@@ -497,6 +497,8 @@ export function DashboardApp() {
 
 	const profileFormRef = useRef<ProfileFormHandle>(null);
 	const historyViewRef = useRef<HistoryViewHandle>(null);
+	const mainRef = useRef<HTMLElement>(null);
+	const skipUnsavedModalRestoreRef = useRef(false);
 	const settingsReloadSeqRef = useRef(0);
 	const activeSectionRef = useRef<NavSection>(activeSection);
 	const isProfileDirtyRef = useRef<boolean>(isProfileDirty);
@@ -504,6 +506,12 @@ export function DashboardApp() {
 	const savingBeforeNavRef = useRef<boolean>(savingBeforeNav);
 	const initialHashWasEmptyRef = useRef<boolean>(hasEmptyHash());
 	const hasAppliedInitialOnboardingRouteRef = useRef<boolean>(false);
+
+	const { requestFocus: requestMainFocus } = useTransitionFocus({
+		targetRef: mainRef,
+		transitionKey: activeSection,
+		preventScroll: true,
+	});
 
 	activeSectionRef.current = activeSection;
 	isProfileDirtyRef.current = isProfileDirty;
@@ -647,25 +655,36 @@ export function DashboardApp() {
 		}
 	};
 
-	const handleSelectSection = (nextSection: NavSection) => {
+	const handleSelectSection = (nextSection: NavSection, options?: { focusMain?: boolean }) => {
 		if (nextSection === activeSection || savingBeforeNav) return;
 		if (isActiveSectionDirty) {
+			skipUnsavedModalRestoreRef.current = false;
 			setPendingSection(nextSection);
 			return;
+		}
+		if (options?.focusMain) {
+			requestMainFocus();
 		}
 		navigateToSection(nextSection, "push");
 	};
 
+	const handleInViewNavigate = (nextSection: NavSection) => {
+		handleSelectSection(nextSection, { focusMain: true });
+	};
+
 	const handleStayOnSection = () => {
 		if (savingBeforeNav) return;
+		skipUnsavedModalRestoreRef.current = false;
 		setPendingSection(null);
 	};
 
 	const handleDiscardAndSwitch = () => {
 		if (savingBeforeNav || !pendingSection) return;
 		const target = pendingSection;
+		skipUnsavedModalRestoreRef.current = true;
 		setPendingSection(null);
 		clearDirtyForSection(activeSection);
+		requestMainFocus();
 		navigateToSection(target, "push");
 	};
 
@@ -683,10 +702,13 @@ export function DashboardApp() {
 						? ((await historyViewRef.current?.save()) ?? false)
 						: false;
 			if (saved) {
+				skipUnsavedModalRestoreRef.current = true;
 				setPendingSection(null);
 				clearDirtyForSection(sourceSection);
+				requestMainFocus();
 				navigateToSection(target, "push");
 			} else {
+				skipUnsavedModalRestoreRef.current = false;
 				setPendingSection(null);
 			}
 		} finally {
@@ -762,6 +784,7 @@ export function DashboardApp() {
 								setPendingProfileSectionId(sectionId);
 							} else {
 								setPendingProfileSectionId(null);
+								requestMainFocus();
 							}
 							navigateToSection(nextTarget, "push");
 						}}
@@ -779,7 +802,7 @@ export function DashboardApp() {
 										profileFormRef.current?.focusSection(sectionId);
 										return;
 									}
-									handleSelectSection(section);
+									handleInViewNavigate(section);
 								}}
 							/>
 						) : null}
@@ -788,7 +811,7 @@ export function DashboardApp() {
 							profile={profile}
 							onSaved={setProfile}
 							onDirtyChange={setIsProfileDirty}
-							onImportResume={() => handleSelectSection("vault")}
+							onImportResume={() => handleInViewNavigate("vault")}
 						/>
 					</div>
 				);
@@ -819,7 +842,7 @@ export function DashboardApp() {
 						onDataReloaded={handleDataReloaded}
 						quarantines={quarantines}
 						onQuarantinesChanged={loadQuarantines}
-						onNavigate={handleSelectSection}
+						onNavigate={handleInViewNavigate}
 					/>
 				);
 			case "ai":
@@ -831,12 +854,12 @@ export function DashboardApp() {
 						history={history}
 						store={triageStore.discovery}
 						onProfileChange={setProfile}
-						onNavigate={handleSelectSection}
+						onNavigate={handleInViewNavigate}
 					/>
 				);
 			case "queue":
 				return (
-					<TabQueueView profile={profile} settings={settings} onNavigate={handleSelectSection} />
+					<TabQueueView profile={profile} settings={settings} onNavigate={handleInViewNavigate} />
 				);
 		}
 	};
@@ -913,7 +936,11 @@ export function DashboardApp() {
 				</div>
 			</aside>
 
-			<main className="min-w-0 flex-1 px-4 py-4 md:px-6 md:py-6">
+			<main
+				ref={mainRef}
+				tabIndex={-1}
+				className="min-w-0 flex-1 px-4 py-4 md:px-6 md:py-6 focus:outline-none"
+			>
 				<div
 					className={`mx-auto ${
 						activeSection === "discovery"
@@ -927,7 +954,7 @@ export function DashboardApp() {
 						<QuarantineBanner
 							quarantines={quarantines}
 							onQuarantinesChanged={loadQuarantines}
-							onOpenSettings={() => handleSelectSection("settings")}
+							onOpenSettings={() => handleInViewNavigate("settings")}
 						/>
 					) : null}
 					{renderContent()}
@@ -938,6 +965,8 @@ export function DashboardApp() {
 				open={pendingSection !== null}
 				title={unsavedModalCopy.title}
 				onClose={handleStayOnSection}
+				fallbackFocusRef={mainRef}
+				shouldRestoreFocus={() => !skipUnsavedModalRestoreRef.current}
 				footer={
 					<>
 						<Button

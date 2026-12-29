@@ -1,6 +1,16 @@
 import { ArrowDown, ArrowUp, Info, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Input, LiveStatus, Switch, Textarea } from "../../../components/ui";
+import {
+	Badge,
+	Button,
+	Card,
+	Input,
+	LiveStatus,
+	Switch,
+	Textarea,
+	getAdjacentIndexAfterRemoval,
+	useRemovalFocus,
+} from "../../../components/ui";
 import type { ExperienceEntry } from "../../../core/schema";
 
 export interface ExperienceListProps {
@@ -64,6 +74,9 @@ export function ExperienceList({ items, onChange, resetUndoToken }: ExperienceLi
 	const lastResetTokenRef = useRef(resetUndoToken);
 	const titleInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
 	const moveButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const addButtonRef = useRef<HTMLButtonElement>(null);
+	const undoButtonRef = useRef<HTMLButtonElement>(null);
+	const { scheduleFocus: scheduleRemovalFocus } = useRemovalFocus();
 
 	useEffect(() => {
 		if (resetUndoToken !== lastResetTokenRef.current) {
@@ -145,8 +158,17 @@ export function ExperienceList({ items, onChange, resetUndoToken }: ExperienceLi
 			...target,
 			bullets: [...target.bullets],
 		};
+		const remaining = items.filter((item) => item.id !== id);
+		const adjacentIndex = getAdjacentIndexAfterRemoval(index, remaining.length);
+		const adjacentId = adjacentIndex !== null ? remaining[adjacentIndex]?.id : undefined;
+
 		setRemovedEntry({ entry: snapshot, index });
-		onChange(items.filter((item) => item.id !== id));
+		onChange(remaining);
+		scheduleRemovalFocus(() => [
+			undoButtonRef,
+			adjacentId ? titleInputRefs.current.get(adjacentId) : null,
+			addButtonRef,
+		]);
 
 		const name = formatExperienceSummary(target) || `Role #${index + 1}`;
 		setLiveMessage(`Removed ${name}. Use Undo to restore.`);
@@ -158,13 +180,22 @@ export function ExperienceList({ items, onChange, resetUndoToken }: ExperienceLi
 		const next = [...items];
 		next.splice(clampedIndex, 0, removedEntry.entry);
 		const name = formatExperienceSummary(removedEntry.entry) || `Role #${clampedIndex + 1}`;
+		const restoredId = removedEntry.entry.id;
 		setRemovedEntry(null);
+		setPendingFocus({ kind: "title", id: restoredId });
 		onChange(next);
 		setLiveMessage(`Restored ${name} to position ${clampedIndex + 1}.`);
 	};
 
 	const handleDismissUndo = () => {
+		const removedIndex = removedEntry?.index ?? 0;
+		const adjacentIndex = getAdjacentIndexAfterRemoval(removedIndex, items.length);
+		const adjacentId = adjacentIndex !== null ? items[adjacentIndex]?.id : undefined;
 		setRemovedEntry(null);
+		scheduleRemovalFocus(() => [
+			adjacentId ? titleInputRefs.current.get(adjacentId) : null,
+			addButtonRef,
+		]);
 	};
 
 	const renderRemovedBannerLabel = (removed: RemovedExperienceState) => {
@@ -210,6 +241,7 @@ export function ExperienceList({ items, onChange, resetUndoToken }: ExperienceLi
 						</p>
 					</div>
 					<Button
+						ref={addButtonRef}
 						variant="secondary"
 						size="sm"
 						className="shrink-0"
@@ -234,6 +266,7 @@ export function ExperienceList({ items, onChange, resetUndoToken }: ExperienceLi
 					</div>
 					<div className="flex shrink-0 items-center gap-1">
 						<Button
+							ref={undoButtonRef}
 							variant="ghost"
 							size="sm"
 							className="text-brand hover:text-brand-hover"

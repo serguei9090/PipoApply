@@ -29,6 +29,8 @@ import {
 	Select,
 	Toast,
 	type ToastVariant,
+	getAdjacentIndexAfterRemoval,
+	useRemovalFocus,
 } from "../../../components/ui";
 import {
 	type ProfileStrengthSectionId,
@@ -403,7 +405,18 @@ export function ProfileForm({
 		setCountryInput("");
 	};
 
+	const countryInputElRef = useRef<HTMLInputElement>(null);
+	const skillInputElRef = useRef<HTMLInputElement>(null);
+	const countryChipRemoveRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const skillChipRemoveRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const { scheduleFocus: scheduleChipFocus } = useRemovalFocus();
+
 	const removeAuthorizedCountry = (countryToRemove: string) => {
+		const currentCountries = draft.workAuthorization.authorizedCountries;
+		const removedIndex = currentCountries.indexOf(countryToRemove);
+		const remaining = currentCountries.filter((country) => country !== countryToRemove);
+		const adjacentIndex = getAdjacentIndexAfterRemoval(removedIndex, remaining.length);
+		const nextCountry = adjacentIndex !== null ? remaining[adjacentIndex] : null;
 		setDraft((prev) => ({
 			...prev,
 			workAuthorization: {
@@ -413,6 +426,10 @@ export function ProfileForm({
 				),
 			},
 		}));
+		scheduleChipFocus(() => [
+			nextCountry ? countryChipRemoveRefs.current.get(nextCountry) : null,
+			countryInputElRef,
+		]);
 	};
 
 	const commitSkillInput = () => {
@@ -426,10 +443,18 @@ export function ProfileForm({
 	};
 
 	const removeSkill = (skillToRemove: string) => {
+		const removedIndex = draft.skills.indexOf(skillToRemove);
+		const remaining = draft.skills.filter((skill) => skill !== skillToRemove);
+		const adjacentIndex = getAdjacentIndexAfterRemoval(removedIndex, remaining.length);
+		const nextSkill = adjacentIndex !== null ? remaining[adjacentIndex] : null;
 		setDraft((prev) => ({
 			...prev,
 			skills: prev.skills.filter((skill) => skill !== skillToRemove),
 		}));
+		scheduleChipFocus(() => [
+			nextSkill ? skillChipRemoveRefs.current.get(nextSkill) : null,
+			skillInputElRef,
+		]);
 	};
 
 	const handleKeepEditing = () => {
@@ -1010,6 +1035,7 @@ export function ProfileForm({
 						<div className="flex items-end gap-2">
 							<div className="min-w-0 flex-1">
 								<Input
+									ref={countryInputElRef}
 									label="Authorized Work Countries"
 									value={countryInput}
 									onChange={(e) => setCountryInput(e.target.value)}
@@ -1042,6 +1068,13 @@ export function ProfileForm({
 									>
 										<span>{country}</span>
 										<ChipRemoveButton
+											ref={(el) => {
+												if (el) {
+													countryChipRemoveRefs.current.set(country, el);
+												} else {
+													countryChipRemoveRefs.current.delete(country);
+												}
+											}}
 											aria-label={`Remove authorized country ${country}`}
 											onClick={() => removeAuthorizedCountry(country)}
 										/>
@@ -1175,6 +1208,7 @@ export function ProfileForm({
 					<div className="flex items-end gap-2">
 						<div className="min-w-0 flex-1">
 							<Input
+								ref={skillInputElRef}
 								label="Profile Skills"
 								value={skillInput}
 								onChange={(e) => setSkillInput(e.target.value)}
@@ -1207,6 +1241,13 @@ export function ProfileForm({
 								>
 									<span>{skill}</span>
 									<ChipRemoveButton
+										ref={(el) => {
+											if (el) {
+												skillChipRemoveRefs.current.set(skill, el);
+											} else {
+												skillChipRemoveRefs.current.delete(skill);
+											}
+										}}
 										aria-label={`Remove skill ${skill}`}
 										onClick={() => removeSkill(skill)}
 									/>

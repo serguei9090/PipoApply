@@ -1,6 +1,14 @@
 import { ArrowDown, ArrowUp, Info, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Input, LiveStatus } from "../../../components/ui";
+import {
+	Badge,
+	Button,
+	Card,
+	Input,
+	LiveStatus,
+	getAdjacentIndexAfterRemoval,
+	useRemovalFocus,
+} from "../../../components/ui";
 import type { EducationEntry } from "../../../core/schema";
 
 export interface EducationListProps {
@@ -43,6 +51,9 @@ export function EducationList({ items, onChange, resetUndoToken }: EducationList
 	const lastResetTokenRef = useRef(resetUndoToken);
 	const schoolInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
 	const moveButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const addButtonRef = useRef<HTMLButtonElement>(null);
+	const undoButtonRef = useRef<HTMLButtonElement>(null);
+	const { scheduleFocus: scheduleRemovalFocus } = useRemovalFocus();
 
 	useEffect(() => {
 		if (resetUndoToken !== lastResetTokenRef.current) {
@@ -118,8 +129,17 @@ export function EducationList({ items, onChange, resetUndoToken }: EducationList
 		const target = items[index];
 		if (!target) return;
 
+		const remaining = items.filter((item) => item.id !== id);
+		const adjacentIndex = getAdjacentIndexAfterRemoval(index, remaining.length);
+		const adjacentId = adjacentIndex !== null ? remaining[adjacentIndex]?.id : undefined;
+
 		setRemovedEntry({ entry: { ...target }, index });
-		onChange(items.filter((item) => item.id !== id));
+		onChange(remaining);
+		scheduleRemovalFocus(() => [
+			undoButtonRef,
+			adjacentId ? schoolInputRefs.current.get(adjacentId) : null,
+			addButtonRef,
+		]);
 
 		const name = target.school.trim() || `Education #${index + 1}`;
 		setLiveMessage(`Removed ${name}. Use Undo to restore.`);
@@ -131,13 +151,22 @@ export function EducationList({ items, onChange, resetUndoToken }: EducationList
 		const next = [...items];
 		next.splice(clampedIndex, 0, removedEntry.entry);
 		const name = removedEntry.entry.school.trim() || `Education #${clampedIndex + 1}`;
+		const restoredId = removedEntry.entry.id;
 		setRemovedEntry(null);
+		setPendingFocus({ kind: "school", id: restoredId });
 		onChange(next);
 		setLiveMessage(`Restored ${name} to position ${clampedIndex + 1}.`);
 	};
 
 	const handleDismissUndo = () => {
+		const removedIndex = removedEntry?.index ?? 0;
+		const adjacentIndex = getAdjacentIndexAfterRemoval(removedIndex, items.length);
+		const adjacentId = adjacentIndex !== null ? items[adjacentIndex]?.id : undefined;
 		setRemovedEntry(null);
+		scheduleRemovalFocus(() => [
+			adjacentId ? schoolInputRefs.current.get(adjacentId) : null,
+			addButtonRef,
+		]);
 	};
 
 	const renderRemovedBannerLabel = (removed: RemovedEducationState) => {
@@ -181,6 +210,7 @@ export function EducationList({ items, onChange, resetUndoToken }: EducationList
 						<p className="text-xs text-ink-muted">Degrees and academic credentials.</p>
 					</div>
 					<Button
+						ref={addButtonRef}
 						variant="secondary"
 						size="sm"
 						className="shrink-0"
@@ -205,6 +235,7 @@ export function EducationList({ items, onChange, resetUndoToken }: EducationList
 					</div>
 					<div className="flex shrink-0 items-center gap-1">
 						<Button
+							ref={undoButtonRef}
 							variant="ghost"
 							size="sm"
 							className="text-brand hover:text-brand-hover"

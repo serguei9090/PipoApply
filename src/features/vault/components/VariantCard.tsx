@@ -40,6 +40,7 @@ export interface VariantCardProps {
 	onRemoveCoverLetter?: (variantId: string) => void;
 	onPreviewCoverLetter?: (variant: ResumeVariant) => void;
 	onDownloadCoverLetter?: (variant: ResumeVariant) => void;
+	moreButtonRefCallback?: (el: HTMLButtonElement | null) => void;
 }
 
 interface OverflowMenuItem {
@@ -59,6 +60,7 @@ interface CardOverflowMenuProps {
 	disabled: boolean;
 	showBusySpinner?: boolean;
 	triggerRefOut?: RefObject<HTMLButtonElement | null>;
+	triggerRefCallback?: (el: HTMLButtonElement | null) => void;
 	items: OverflowMenuItem[];
 }
 
@@ -77,6 +79,7 @@ function CardOverflowMenu({
 	disabled,
 	showBusySpinner = false,
 	triggerRefOut,
+	triggerRefCallback,
 	items,
 }: CardOverflowMenuProps) {
 	const menuRef = useRef<HTMLDivElement>(null);
@@ -181,6 +184,7 @@ function CardOverflowMenu({
 						if (triggerRefOut) {
 							triggerRefOut.current = node;
 						}
+						triggerRefCallback?.(node);
 						if (typeof triggerProps.ref === "function") {
 							triggerProps.ref(node);
 						} else if (triggerProps.ref && "current" in triggerProps.ref) {
@@ -253,6 +257,7 @@ export function VariantCard({
 	onRemoveCoverLetter,
 	onPreviewCoverLetter,
 	onDownloadCoverLetter,
+	moreButtonRefCallback,
 }: VariantCardProps) {
 	const renameErrorId = useId();
 	const coverInputRef = useRef<HTMLInputElement>(null);
@@ -523,6 +528,7 @@ export function VariantCard({
 						disabled={isActionDisabled}
 						showBusySpinner={isActionDisabled}
 						triggerRefOut={moreButtonRef}
+						triggerRefCallback={moreButtonRefCallback}
 						items={resumeMenuItems}
 					/>
 				</div>

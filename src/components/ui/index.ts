@@ -51,6 +51,19 @@ export {
 	type PauseableTimerOptions,
 } from "./toastTimer";
 export { ToggleChip, type ToggleChipProps, type ToggleChipVariant } from "./ToggleChip";
+export {
+	type FocusCandidate,
+	type FocusElementOptions,
+	focusElementSafely,
+	focusFirstValidTarget,
+	getAdjacentIndexAfterRemoval,
+	type UseRemovalFocusOptions,
+	type UseRemovalFocusResult,
+	type UseTransitionFocusOptions,
+	type UseTransitionFocusResult,
+	useRemovalFocus,
+	useTransitionFocus,
+} from "./useFocusManagement";
 export { type UseNativeDialogOptions, useNativeDialog } from "./useNativeDialog";
 export {
 	type UsePauseableTimerControls,
