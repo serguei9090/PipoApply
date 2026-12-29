@@ -37,8 +37,17 @@
 				</div>
 
 				<div class="field">
+					<label for="phone_country_code">Phone country code *</label>
+					<select id="phone_country_code" name="phone_country_code" required>
+						<option value="">Select code</option>
+						<option value="+1">United States (+1)</option>
+						<option value="+44">United Kingdom (+44)</option>
+						<option value="+49">Germany (+49)</option>
+					</select>
+				</div>
+
+				<div class="field">
 					<label for="phone">Phone *</label>
-					<button type="button" aria-label="Change country for phone number, currently selected United States (+1)">+1</button>
 					<input id="phone" name="phone" type="tel" required />
 				</div>
 
