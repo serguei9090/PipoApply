@@ -12,6 +12,8 @@ Pure fetchers and local pipeline utilities for pulling job openings from public 
 ## Invariants
 
 - `boardFetchers.ts` skips any job item whose URL fails `isSafeHttpUrl` (`http:`/`https:` only), and `runAggregatorRefresh` / `mergeAndPruneJobs` drop non-HTTP(S) URLs before merging so malformed or stale cached entries cannot persist.
+- `assertValidWatchlistSlug` validates board slugs against `WATCHLIST_SLUG_REGEX` and throws before Greenhouse, Lever, and Ashby board requests (`fetchGreenhouseBoard`, `fetchLeverBoard`, `fetchAshbyBoard`).
+- `fetchAdzunaJobs` calls `normalizeAdzunaCountryCode` and throws on non-allowlisted country codes.
 - `shouldFetchSource` always enforces `PAID_API_COOLDOWN_MS` (12h) for paid APIs even when `force: true`.
 - `runAggregatorRefresh` pre-filters dismissed and duplicate raw jobs using the same precedence rules as `mergeAndPruneJobs` and builds a single `PreparedResumeIndex` per refresh before scoring via `toDiscoveredJob`.
 - `mergeAndPruneJobs` drops dismissed keys, prunes entries older than `JOB_RETENTION_TTL_MS` (14 days), and caps results at `MAX_CACHED_JOBS` (500).
@@ -22,4 +24,4 @@ Pure fetchers and local pipeline utilities for pulling job openings from public 
 
 ## Verification
 
-- Run `bun test tests/unit/aggregator.test.ts` and `bun run lint`.
+- Run `bun test tests/unit/aggregator.test.ts`, `bun run lint`, and `bun run check:docs`.
