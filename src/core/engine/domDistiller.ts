@@ -24,6 +24,7 @@ import {
 } from "./compositeCombobox";
 import {
 	type DeepDomScanContext,
+	type ElementVisibilityCache,
 	MAX_SHADOW_DOM_DEPTH,
 	YESNO_GROUP_SELECTOR,
 	buildDeepSelector,
@@ -114,11 +115,11 @@ const SSO_BUTTON_RE =
 
 const LOGIN_COPY_RE = /\b(sign\s*in|log\s*in|create\s+an\s+account|password|authenticate|sso)\b/i;
 
-function isGateElementVisible(el: Element): boolean {
+function isGateElementVisible(el: Element, visibilityCache?: ElementVisibilityCache): boolean {
 	if (el.tagName.toLowerCase() === "input" && el.getAttribute("type")?.toLowerCase() === "hidden") {
 		return false;
 	}
-	return isElementVisible(el);
+	return isElementVisible(el, visibilityCache ? { visibilityCache } : undefined);
 }
 
 function isInvisibleRecaptcha(el: Element): boolean {
@@ -137,7 +138,11 @@ function isInvisibleRecaptcha(el: Element): boolean {
 	return false;
 }
 
-function extractVisibleGateText(root: Element | null, maxDepth = MAX_SHADOW_DOM_DEPTH): string {
+function extractVisibleGateText(
+	root: Element | null,
+	maxDepth = MAX_SHADOW_DOM_DEPTH,
+	visibilityCache?: ElementVisibilityCache,
+): string {
 	if (!root) return "";
 	const chunks: string[] = [];
 	const walk = (node: Node, shadowDepth: number) => {
@@ -152,7 +157,7 @@ function extractVisibleGateText(root: Element | null, maxDepth = MAX_SHADOW_DOM_
 		if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") {
 			return;
 		}
-		if (!isElementVisible(el, { checkAncestors: false })) {
+		if (!isElementVisible(el, { checkAncestors: false, visibilityCache })) {
 			return;
 		}
 		if (shadowDepth < maxDepth) {
@@ -184,7 +189,8 @@ function isOtpLikeInput(el: Element): boolean {
 }
 
 function hasVisibleApplicationFields(doc: Document, scanContext?: DeepDomScanContext): boolean {
-	const roots = (scanContext ?? createDeepDomScanContext(doc)).roots;
+	const ctx = scanContext ?? createDeepDomScanContext(doc);
+	const { roots, visibilityCache } = ctx;
 	const controls = querySelectorAllInRoots(roots, "input, textarea, select");
 	let nonOtpVisibleInputs = 0;
 
@@ -205,7 +211,7 @@ function hasVisibleApplicationFields(doc: Document, scanContext?: DeepDomScanCon
 		) {
 			continue;
 		}
-		if (!isGateElementVisible(el)) continue;
+		if (!isGateElementVisible(el, visibilityCache)) continue;
 
 		if (tag === "textarea" || tag === "select" || type === "tel") {
 			return true;
@@ -227,7 +233,7 @@ export function detectCaptchaOrLoginWall(
 	scanContext?: DeepDomScanContext,
 ): GateDetectionResult {
 	const ctx = scanContext ?? createDeepDomScanContext(doc);
-	const { roots } = ctx;
+	const { roots, visibilityCache } = ctx;
 	const blockingReasons: string[] = [];
 	const advisoryReasons: string[] = [];
 
@@ -241,7 +247,7 @@ export function detectCaptchaOrLoginWall(
 	for (const el of recaptchaEls) {
 		if (isInvisibleRecaptcha(el)) {
 			hasAdvisoryRecaptcha = true;
-		} else if (isGateElementVisible(el)) {
+		} else if (isGateElementVisible(el, visibilityCache)) {
 			hasBlockingRecaptcha = true;
 		}
 	}
@@ -258,7 +264,7 @@ export function detectCaptchaOrLoginWall(
 	for (const el of hcaptchaEls) {
 		if (el.getAttribute("data-size")?.toLowerCase() === "invisible") {
 			hasAdvisoryHcaptcha = true;
-		} else if (isGateElementVisible(el)) {
+		} else if (isGateElementVisible(el, visibilityCache)) {
 			hasBlockingHcaptcha = true;
 		}
 	}
@@ -278,7 +284,7 @@ export function detectCaptchaOrLoginWall(
 	for (const el of turnstileWidgetEls) {
 		if (el.getAttribute("data-size")?.toLowerCase() === "invisible") {
 			hasAdvisoryTurnstile = true;
-		} else if (isGateElementVisible(el)) {
+		} else if (isGateElementVisible(el, visibilityCache)) {
 			hasBlockingTurnstile = true;
 		}
 	}
@@ -296,15 +302,26 @@ export function detectCaptchaOrLoginWall(
 	// Login wall detection
 	let hasLoginWall = false;
 	const hasFileInput = querySelectorAllInRoots(roots, 'input[type="file"]').some((el) =>
-		isControlVisible(el, true),
+		isControlVisible(el, true, visibilityCache),
 	);
 	const hasVisiblePasswordInput = querySelectorAllInRoots(roots, 'input[type="password"]').some(
-		(el) => !el.hasAttribute("disabled") && isGateElementVisible(el),
+		(el) => !el.hasAttribute("disabled") && isGateElementVisible(el, visibilityCache),
 	);
-	const visibleText = extractVisibleGateText(doc.body);
+
+	let cachedVisibleGateText: string | null = null;
+	const getVisibleGateText = (): string => {
+		if (cachedVisibleGateText === null) {
+			cachedVisibleGateText = extractVisibleGateText(
+				doc.body,
+				MAX_SHADOW_DOM_DEPTH,
+				visibilityCache,
+			);
+		}
+		return cachedVisibleGateText;
+	};
 
 	if (hasVisiblePasswordInput && !hasFileInput) {
-		if (/\b(sign\s*in|log\s*in|create\s+an\s+account|password)\b/i.test(visibleText)) {
+		if (/\b(sign\s*in|log\s*in|create\s+an\s+account|password)\b/i.test(getVisibleGateText())) {
 			hasLoginWall = true;
 			blockingReasons.push("login_wall");
 		}
@@ -312,25 +329,30 @@ export function detectCaptchaOrLoginWall(
 		const visibleInputs = querySelectorAllInRoots(
 			roots,
 			'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"])',
-		).filter((el) => !el.hasAttribute("disabled") && isGateElementVisible(el));
+		).filter((el) => !el.hasAttribute("disabled") && isGateElementVisible(el, visibilityCache));
 		const hasVisibleOtpInput = visibleInputs.some((el) => isOtpLikeInput(el));
-		const visibleActionEls = querySelectorAllInRoots(
-			roots,
-			'button, a, [role="button"], input[type="submit"]',
-		).filter((el) => !el.hasAttribute("disabled") && isGateElementVisible(el));
-		const hasPasswordlessOtpWall =
-			hasVisibleOtpInput ||
-			(PASSWORDLESS_TEXT_RE.test(visibleText) &&
-				(visibleInputs.length > 0 || visibleActionEls.length > 0));
-		const hasSsoWall =
-			LOGIN_COPY_RE.test(visibleText) &&
-			visibleActionEls.some((el) =>
-				SSO_BUTTON_RE.test(`${el.textContent ?? ""} ${el.getAttribute("aria-label") ?? ""}`),
-			);
-
-		if (hasPasswordlessOtpWall || hasSsoWall) {
+		if (hasVisibleOtpInput) {
 			hasLoginWall = true;
 			blockingReasons.push("passwordless_login_wall");
+		} else {
+			const visibleActionEls = querySelectorAllInRoots(
+				roots,
+				'button, a, [role="button"], input[type="submit"]',
+			).filter((el) => !el.hasAttribute("disabled") && isGateElementVisible(el, visibilityCache));
+			const hasPasswordlessOtpWall =
+				(visibleInputs.length > 0 || visibleActionEls.length > 0) &&
+				PASSWORDLESS_TEXT_RE.test(getVisibleGateText());
+			const hasSsoWall =
+				!hasPasswordlessOtpWall &&
+				visibleActionEls.some((el) =>
+					SSO_BUTTON_RE.test(`${el.textContent ?? ""} ${el.getAttribute("aria-label") ?? ""}`),
+				) &&
+				LOGIN_COPY_RE.test(getVisibleGateText());
+
+			if (hasPasswordlessOtpWall || hasSsoWall) {
+				hasLoginWall = true;
+				blockingReasons.push("passwordless_login_wall");
+			}
 		}
 	}
 
@@ -369,6 +391,7 @@ interface DomScanIndex {
 	labelForElement: Map<string, Element>;
 	radiosByName: Map<ParentNode, Map<string, HTMLInputElement[]>>;
 	hasStylesheets: boolean;
+	visibilityCache?: ElementVisibilityCache;
 }
 
 const SKIPPED_LABEL_CONTROL_TAGS = new Set(["INPUT", "SELECT", "TEXTAREA", "BUTTON"]);
@@ -421,7 +444,8 @@ function buildDomScanIndex(doc: Document, scanContext?: DeepDomScanContext): Dom
 	const radiosByName = new Map<ParentNode, Map<string, HTMLInputElement[]>>();
 	let hasStylesheets = false;
 
-	const roots = (scanContext ?? createDeepDomScanContext(doc)).roots;
+	const ctx = scanContext ?? createDeepDomScanContext(doc);
+	const roots = ctx.roots;
 	const visitedRoots = new Set<ParentNode>();
 
 	for (const currentRoot of roots) {
@@ -510,6 +534,7 @@ function buildDomScanIndex(doc: Document, scanContext?: DeepDomScanContext): Dom
 		labelForElement,
 		radiosByName,
 		hasStylesheets,
+		visibilityCache: ctx.visibilityCache,
 	};
 }
 
@@ -537,7 +562,11 @@ function isInsideShadowRoot(el: Element): boolean {
 	return Boolean(root && root.nodeType === 11 && "host" in root);
 }
 
-function isControlVisible(el: Element, isFileInput: boolean): boolean {
+function isControlVisible(
+	el: Element,
+	isFileInput: boolean,
+	visibilityCache?: ElementVisibilityCache,
+): boolean {
 	// File inputs are frequently visually hidden behind custom upload buttons or dropzone wrappers
 	// on ATS forms, so allow hidden dropzone wrappers when a visible upload container or trigger
 	// exists while still excluding disabled inputs, disabled fieldsets, and inactive form steps.
@@ -548,6 +577,7 @@ function isControlVisible(el: Element, isFileInput: boolean): boolean {
 			checkAncestorVisibility: false,
 			checkDisabledFieldset: true,
 			allowHiddenFileWrapper: true,
+			visibilityCache,
 		});
 	}
 	// Ashby Yes/No button groups frequently hide their backing checkbox (e.g. display: none)
@@ -564,6 +594,7 @@ function isControlVisible(el: Element, isFileInput: boolean): boolean {
 				!isElementVisible(yesnoGroup, {
 					checkAncestorVisibility: false,
 					checkDisabledFieldset: true,
+					visibilityCache,
 				})
 			) {
 				return false;
@@ -574,12 +605,20 @@ function isControlVisible(el: Element, isFileInput: boolean): boolean {
 					(btn) =>
 						!btn.hasAttribute("disabled") &&
 						btn.getAttribute("aria-disabled")?.toLowerCase() !== "true" &&
-						isElementVisible(btn, { checkAncestorVisibility: false, checkDisabledFieldset: true }),
+						isElementVisible(btn, {
+							checkAncestorVisibility: false,
+							checkDisabledFieldset: true,
+							visibilityCache,
+						}),
 				);
 			}
 		}
 	}
-	return isElementVisible(el, { checkAncestorVisibility: false, checkDisabledFieldset: true });
+	return isElementVisible(el, {
+		checkAncestorVisibility: false,
+		checkDisabledFieldset: true,
+		visibilityCache,
+	});
 }
 
 const REQUIRED_LABEL_CLASS_RE = /(?:^|_)required(?:_|$)/i;
@@ -653,7 +692,7 @@ function hasRequiredLabelIndicator(
 	}
 
 	const candidates = new Set<Element>();
-	const descriptor = createCompositeComboboxDescriptor(el);
+	const descriptor = createCompositeComboboxDescriptor(el, index?.visibilityCache);
 
 	for (const node of descriptor.getElements()) {
 		const inShadow = isInsideShadowRoot(node);
@@ -817,7 +856,7 @@ function resolveFieldLabel(el: Element, doc: Document, index?: DomScanIndex): st
 
 	// ARIA 1.1 composite combobox containers (e.g. <div role="combobox"><input ... /></div>)
 	// may delegate labelling to their inner text input.
-	const descriptor = createCompositeComboboxDescriptor(el);
+	const descriptor = createCompositeComboboxDescriptor(el, index?.visibilityCache);
 	if (descriptor.innerInput) {
 		const innerExplicitLabel = resolveExplicitFieldLabel(descriptor.innerInput, doc, index);
 		if (innerExplicitLabel) return innerExplicitLabel;
@@ -1181,7 +1220,12 @@ function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 	return null;
 }
 
-function extractOptions(el: Element, kind: FieldKind, doc: Document): string[] {
+function extractOptions(
+	el: Element,
+	kind: FieldKind,
+	doc: Document,
+	visibilityCache?: ElementVisibilityCache,
+): string[] {
 	if (kind === "select") {
 		return Array.from((el as HTMLSelectElement).options)
 			.map((opt) => opt.textContent?.trim() ?? opt.value)
@@ -1189,7 +1233,7 @@ function extractOptions(el: Element, kind: FieldKind, doc: Document): string[] {
 	}
 
 	if (kind === "combobox") {
-		const descriptor = createCompositeComboboxDescriptor(el);
+		const descriptor = createCompositeComboboxDescriptor(el, visibilityCache);
 		const controlledTargets = descriptor.getControlledElements(doc);
 		if (controlledTargets.length > 0) {
 			const options: string[] = [];
@@ -1232,6 +1276,7 @@ const COMBOBOX_VALUE_CHIP_SELECTOR =
 export interface ReadComboboxValueOptions {
 	fallbackToTextContent?: boolean;
 	filterInputPlaceholder?: boolean;
+	visibilityCache?: ElementVisibilityCache;
 }
 
 export interface ReadFieldValueOptions {
@@ -1240,6 +1285,7 @@ export interface ReadFieldValueOptions {
 	checkboxFormat?: "boolean" | "yesNo";
 	comboboxTextFallback?: boolean;
 	ignoreEmptySelectValue?: boolean;
+	visibilityCache?: ElementVisibilityCache;
 }
 
 export function isComboboxElement(el: Element): boolean {
@@ -1339,7 +1385,7 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 	}
 
 	const innerInput =
-		createCompositeComboboxDescriptor(combobox).innerInput ??
+		createCompositeComboboxDescriptor(combobox, options?.visibilityCache).innerInput ??
 		combobox.querySelector<HTMLInputElement>(COMPOSITE_COMBOBOX_INPUT_SELECTOR);
 	if (innerInput && typeof innerInput.value === "string") {
 		const val = innerInput.value.trim();
@@ -1530,7 +1576,10 @@ export function readFieldValue(el: Element, options?: ReadFieldValueOptions): st
 	const inputType = tag === "input" ? (el.getAttribute("type") ?? "text").toLowerCase() : "";
 
 	if (kind === "combobox" || (!kind && isComboboxElement(el))) {
-		return readComboboxValue(el, { fallbackToTextContent: comboboxTextFallback });
+		return readComboboxValue(el, {
+			fallbackToTextContent: comboboxTextFallback,
+			visibilityCache: options?.visibilityCache,
+		});
 	}
 
 	if (kind === "checkbox" || (!kind && (role === "checkbox" || inputType === "checkbox"))) {
@@ -1678,8 +1727,11 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 
 		const kind = inferFieldKind(el, adapter);
 		if (!kind) continue;
-		if (!isControlVisible(el, kind === "file")) continue;
-		const compositeDescriptor = kind === "combobox" ? createCompositeComboboxDescriptor(el) : null;
+		if (!isControlVisible(el, kind === "file", scanContext.visibilityCache)) continue;
+		const compositeDescriptor =
+			kind === "combobox"
+				? createCompositeComboboxDescriptor(el, scanContext.visibilityCache)
+				: null;
 		if (
 			compositeDescriptor
 				? compositeDescriptor.isDisabled()
@@ -1813,8 +1865,12 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		const parsedMaxLen = maxLenAttr ? Number.parseInt(maxLenAttr, 10) : Number.NaN;
 		const maxLength = Number.isFinite(parsedMaxLen) && parsedMaxLen > 0 ? parsedMaxLen : null;
 
-		const options = extractOptions(el, kind, doc);
-		const currentValue = readFieldValue(el, { kind, doc });
+		const options = extractOptions(el, kind, doc, scanContext.visibilityCache);
+		const currentValue = readFieldValue(el, {
+			kind,
+			doc,
+			visibilityCache: scanContext.visibilityCache,
+		});
 		const combinedText = `${label} ${name} ${id}`;
 		const isEeo = EEO_PATTERN.test(combinedText);
 		const isOpenEnded = kind === "textarea" || (!isEeo && OPEN_ENDED_PATTERN.test(label));

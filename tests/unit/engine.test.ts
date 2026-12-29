@@ -987,6 +987,75 @@ describe("confirmationWatcher", () => {
 		expect(feedbackSignal.confirmed).toBe(true);
 		expect(feedbackSignal.reason).toBe("url");
 	});
+
+	test("detectConfirmation inspects targeted confirmation containers and bounds getComputedStyle calls on large reactive non-form pages", async () => {
+		// Confirmation inside targeted containers (banner / main / h4) is detected even after large navigation headers
+		const bannerWin = new Window({ url: "https://jobs.example.com/status" });
+		bannerWin.document.write(`
+			<html>
+				<head><style>body { color: #111; }</style></head>
+				<body>
+					<header>
+						${Array.from({ length: 180 }, (_, i) => `<div class="nav-item"><span>Menu ${i}</span></div>`).join("")}
+					</header>
+					<div role="banner" class="confirmation-banner">
+						<p>We have received your application.</p>
+					</div>
+				</body>
+			</html>
+		`);
+		const bannerDoc = bannerWin.document as unknown as Document;
+		const bannerSignal = detectConfirmation("https://jobs.example.com/status", bannerDoc);
+		expect(bannerSignal.confirmed).toBe(true);
+		expect(bannerSignal.reason).toBe("body");
+
+		// Large non-form page with 400+ DOM nodes: repeated mutations stay strictly bounded in getComputedStyle calls
+		const largeWin = new Window({ url: "https://jobs.example.com/careers/role-123" });
+		largeWin.document.write(`
+			<html>
+				<head><style>body { color: #111; }</style></head>
+				<body>
+					<div id="jd-root">
+						${Array.from({ length: 400 }, (_, i) => `<div class="jd-block"><p>Role detail item ${i}</p></div>`).join("")}
+					</div>
+				</body>
+			</html>
+		`);
+		const largeDoc = largeWin.document as unknown as Document;
+		let styleCalls = 0;
+		const origLargeStyle = largeWin.getComputedStyle.bind(largeWin);
+		largeWin.getComputedStyle = ((el: Element) => {
+			styleCalls += 1;
+			return origLargeStyle(el as unknown as Parameters<typeof origLargeStyle>[0]);
+		}) as unknown as typeof largeWin.getComputedStyle;
+
+		const singleSignal = detectConfirmation("https://jobs.example.com/careers/role-123", largeDoc);
+		expect(singleSignal.confirmed).toBe(false);
+		// Bounded well below the 800+ elements in the page
+		expect(styleCalls).toBeLessThanOrEqual(150);
+
+		const perScanCalls = styleCalls;
+		styleCalls = 0;
+
+		// Repeated debounced mutations via watchForConfirmation remain bounded per evaluation
+		const stop = watchForConfirmation(
+			largeDoc,
+			() => "https://jobs.example.com/careers/role-123",
+			() => {},
+			{ debounceMs: 10 },
+		);
+		const initialCalls = styleCalls;
+		expect(initialCalls).toBeLessThanOrEqual(perScanCalls + 5);
+
+		styleCalls = 0;
+		const badge = largeDoc.createElement("span");
+		badge.textContent = "Updated 1s ago";
+		largeDoc.getElementById("jd-root")?.appendChild(badge);
+		await new Promise((r) => setTimeout(r, 35));
+		stop();
+
+		expect(styleCalls).toBeLessThanOrEqual(150);
+	});
 });
 
 describe("profile applicationDefaults & Greenhouse canonical mappings", () => {
