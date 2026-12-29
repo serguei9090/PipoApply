@@ -2770,161 +2770,135 @@ export function SidePanelApp() {
 				</main>
 			</Tabs>
 
-			{isQueueActiveOrPaused ? (
+			{isQueueActiveOrPaused || showStickyFooter ? (
 				<footer className="sticky bottom-0 border-t border-border bg-surface">
-					<div
-						data-testid="sidepanel-queue-strip"
-						className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--color-primary-soft)] px-3 py-2"
-					>
-						<div className="flex items-center gap-2">
-							<span className="text-xs font-semibold text-ink">
-								Queue {queueDisplayPosition} of {queueState.items.length}
-							</span>
-							<span
-								className={`inline-flex items-center gap-1 rounded-[var(--radius-full)] px-2 py-0.5 text-[11px] font-medium ${
-									queueState.status === "running"
-										? "bg-[var(--color-success-soft)] text-[var(--color-success)]"
-										: "bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
-								}`}
-							>
-								<span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
-								{queueState.status === "running" ? "Running" : "Paused"}
-							</span>
-						</div>
-						<div className="flex flex-wrap items-center gap-1.5">
-							{queueState.status === "running" ? (
-								<Button
-									type="button"
-									variant="secondary"
-									size="sm"
-									disabled={queueActionBusy}
-									leftIcon={<Pause className="h-3 w-3" />}
-									onClick={() => void handleQueueStripAction("pause")}
-								>
-									Pause
-								</Button>
-							) : (
-								<Button
-									type="button"
-									variant="secondary"
-									size="sm"
-									disabled={queueActionBusy}
-									leftIcon={<Play className="h-3 w-3" />}
-									onClick={() => void handleQueueStripAction("resume")}
-								>
-									Resume
-								</Button>
-							)}
-							<Button
-								type="button"
-								variant="secondary"
-								size="sm"
-								disabled={
-									queueActionBusy ||
-									!matchedQueueItem ||
-									matchedQueueItem.status === "submitted" ||
-									matchedQueueItem.status === "skipped"
-								}
-								leftIcon={<SkipForward className="h-3 w-3" />}
-								onClick={() => void handleQueueStripAction("skip")}
-							>
-								Skip
-							</Button>
-							<Button
-								type="button"
-								variant="secondary"
-								size="sm"
-								disabled={queueActionBusy || !nextQueueItem}
-								rightIcon={<ArrowRight className="h-3 w-3" />}
-								onClick={() => void handleQueueStripAction("next")}
-							>
-								Next
-							</Button>
-						</div>
-					</div>
-					<div className="space-y-1.5 px-3 py-2.5">
-						<div className="flex flex-wrap items-center justify-between gap-2">
+					{isQueueActiveOrPaused ? (
+						<div
+							data-testid="sidepanel-queue-strip"
+							className={`flex flex-wrap items-center justify-between gap-2 bg-[var(--color-primary-soft)] px-3 py-2${
+								showStickyFooter ? " border-b border-border" : ""
+							}`}
+						>
 							<div className="flex items-center gap-2">
-								<span className="text-xs text-ink-muted">Status:</span>
-								<StatusPill status={currentStatus} />
-							</div>
-							{matchedQueueItem ? (
-								<Button
-									variant="primary"
-									size="sm"
-									disabled={
-										markingSubmitted ||
-										!tabUrl ||
-										!isSafeHttpUrl(tabUrl) ||
-										currentStatus === "submitted"
-									}
-									rightIcon={<ArrowRight className="h-3.5 w-3.5" />}
-									onClick={handleMarkSubmitted}
-									className="ml-auto"
+								<span className="text-xs font-semibold text-ink">
+									Queue {queueDisplayPosition} of {queueState.items.length}
+								</span>
+								<span
+									className={`inline-flex items-center gap-1 rounded-[var(--radius-full)] px-2 py-0.5 text-[11px] font-medium ${
+										queueState.status === "running"
+											? "bg-[var(--color-success-soft)] text-[var(--color-success)]"
+											: "bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
+									}`}
 								>
-									{markingSubmitted ? "Marking..." : "Mark Submitted & Next"}
-								</Button>
-							) : (
+									<span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
+									{queueState.status === "running" ? "Running" : "Paused"}
+								</span>
+							</div>
+							<div className="flex flex-wrap items-center gap-1.5">
+								{queueState.status === "running" ? (
+									<Button
+										type="button"
+										variant="secondary"
+										size="sm"
+										disabled={queueActionBusy}
+										leftIcon={<Pause className="h-3 w-3" />}
+										onClick={() => void handleQueueStripAction("pause")}
+									>
+										Pause
+									</Button>
+								) : (
+									<Button
+										type="button"
+										variant="secondary"
+										size="sm"
+										disabled={queueActionBusy}
+										leftIcon={<Play className="h-3 w-3" />}
+										onClick={() => void handleQueueStripAction("resume")}
+									>
+										Resume
+									</Button>
+								)}
 								<Button
+									type="button"
 									variant="secondary"
 									size="sm"
 									disabled={
-										markingSubmitted ||
-										!tabUrl ||
-										!isSafeHttpUrl(tabUrl) ||
-										currentStatus === "submitted"
+										queueActionBusy ||
+										!matchedQueueItem ||
+										matchedQueueItem.status === "submitted" ||
+										matchedQueueItem.status === "skipped"
 									}
-									leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
-									onClick={handleMarkSubmitted}
-									className="ml-auto"
+									leftIcon={<SkipForward className="h-3 w-3" />}
+									onClick={() => void handleQueueStripAction("skip")}
 								>
-									{markingSubmitted ? "Marking..." : "Mark Submitted"}
+									Skip
 								</Button>
-							)}
+								<Button
+									type="button"
+									variant="secondary"
+									size="sm"
+									disabled={queueActionBusy || !nextQueueItem}
+									rightIcon={<ArrowRight className="h-3 w-3" />}
+									onClick={() => void handleQueueStripAction("next")}
+								>
+									Next
+								</Button>
+							</div>
 						</div>
-						<p className="text-[11px] text-ink-muted">
-							Toggle panel:{" "}
-							<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
-								Alt+Shift+P
-							</kbd>
-						</p>
-					</div>
-				</footer>
-			) : showStickyFooter ? (
-				<footer className="sticky bottom-0 space-y-1.5 border-t border-border bg-surface px-3 py-2.5">
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<div className="flex items-center gap-2">
-							<span className="text-xs text-ink-muted">Status:</span>
-							<StatusPill status={currentStatus} />
+					) : null}
+					{showStickyFooter ? (
+						<div className="space-y-1.5 px-3 py-2.5">
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<div className="flex items-center gap-2">
+									<span className="text-xs text-ink-muted">Status:</span>
+									<StatusPill status={currentStatus} />
+								</div>
+								{currentStatus === "submitted" ? (
+									<Badge
+										variant="success"
+										icon={<CircleCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+										className="ml-auto"
+										data-testid="footer-submitted-badge"
+									>
+										Submitted
+									</Badge>
+								) : isQueueActiveOrPaused && matchedQueueItem ? (
+									<Button
+										variant="primary"
+										size="sm"
+										disabled={markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl)}
+										leftIcon={nextQueueItem ? undefined : <CircleCheck className="h-3.5 w-3.5" />}
+										rightIcon={nextQueueItem ? <ArrowRight className="h-3.5 w-3.5" /> : undefined}
+										onClick={handleMarkSubmitted}
+										className="ml-auto"
+									>
+										{markingSubmitted
+											? "Marking..."
+											: nextQueueItem
+												? "Mark Submitted & Next"
+												: "Mark Submitted"}
+									</Button>
+								) : (
+									<Button
+										variant="secondary"
+										size="sm"
+										disabled={markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl)}
+										leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
+										onClick={handleMarkSubmitted}
+										className="ml-auto"
+									>
+										{markingSubmitted ? "Marking..." : "Mark Submitted"}
+									</Button>
+								)}
+							</div>
+							<p className="text-[11px] text-ink-muted">
+								Toggle panel:{" "}
+								<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
+									Alt+Shift+P
+								</kbd>
+							</p>
 						</div>
-						{currentStatus === "submitted" ? (
-							<Badge
-								variant="success"
-								icon={<CircleCheck className="h-3.5 w-3.5" aria-hidden="true" />}
-								className="ml-auto"
-								data-testid="footer-submitted-badge"
-							>
-								Submitted
-							</Badge>
-						) : (
-							<Button
-								variant="secondary"
-								size="sm"
-								disabled={markingSubmitted || !tabUrl || !isSafeHttpUrl(tabUrl)}
-								leftIcon={<CircleCheck className="h-3.5 w-3.5" />}
-								onClick={handleMarkSubmitted}
-								className="ml-auto"
-							>
-								{markingSubmitted ? "Marking..." : "Mark Submitted"}
-							</Button>
-						)}
-					</div>
-					<p className="text-[11px] text-ink-muted">
-						Toggle panel:{" "}
-						<kbd className="rounded border border-border bg-subtle px-1 py-0.5 font-mono text-[10px] text-ink-secondary">
-							Alt+Shift+P
-						</kbd>
-					</p>
+					) : null}
 				</footer>
 			) : null}
 		</div>
