@@ -65,7 +65,7 @@ import {
 	WATCHLIST_SLUG_REGEX,
 	type WatchlistPlatform,
 } from "../../../core/schema";
-import { STORAGE_KEYS, localStore } from "../../../core/storage";
+import { STORAGE_KEYS, localStore, syncStorageChange } from "../../../core/storage";
 import { normalizeCanonicalUrl } from "../../history/utils/historyDedup";
 import { AggregatorKeysPanel } from "../../settings/components/AggregatorKeysPanel";
 import {
@@ -518,6 +518,7 @@ export function JobDiscoveryView({
 		}
 		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
 			if (areaName !== "local") return;
+			const isActive = () => active;
 			if (STORAGE_KEYS.profile in changes) {
 				void Promise.all([localStore.getProfile(), localStore.getAggregatorCache()]).then(
 					async ([nextProfile, latestCache]) => {
@@ -528,75 +529,35 @@ export function JobDiscoveryView({
 					},
 				);
 			} else {
-				const cacheChange = changes[STORAGE_KEYS.aggregatorCache];
-				if (cacheChange) {
-					if (cacheChange.newValue !== undefined) {
-						const parsed = AggregatorCacheSchema.safeParse(cacheChange.newValue);
-						if (parsed.success && active) {
-							setLocalCache(parsed.data);
-						} else {
-							void localStore.getAggregatorCache().then((cached) => {
-								if (active) setLocalCache(cached);
-							});
-						}
-					} else {
-						void localStore.getAggregatorCache().then((cached) => {
-							if (active) setLocalCache(cached);
-						});
-					}
-				}
+				syncStorageChange({
+					change: changes[STORAGE_KEYS.aggregatorCache],
+					schema: AggregatorCacheSchema,
+					isActive,
+					onValue: setLocalCache,
+					loadFallback: () => localStore.getAggregatorCache(),
+				});
 			}
-			const configChange = changes[STORAGE_KEYS.aggregatorConfig];
-			if (configChange) {
-				if (configChange.newValue !== undefined) {
-					const parsed = AggregatorConfigSchema.safeParse(configChange.newValue);
-					if (parsed.success && active) {
-						setLocalConfig(parsed.data);
-					} else {
-						void localStore.getAggregatorConfig().then((cfg) => {
-							if (active) setLocalConfig(cfg);
-						});
-					}
-				} else {
-					void localStore.getAggregatorConfig().then((cfg) => {
-						if (active) setLocalConfig(cfg);
-					});
-				}
-			}
-			const historyChange = changes[STORAGE_KEYS.history];
-			if (historyChange && externalHistory === undefined) {
-				const applyHistory = (nextHistory: HistoryStore) => {
-					if (!active) return;
-					setLocalHistory(nextHistory);
-				};
-				if (historyChange.newValue !== undefined) {
-					const parsed = HistoryStoreSchema.safeParse(historyChange.newValue);
-					if (parsed.success) {
-						applyHistory(parsed.data);
-					} else {
-						void localStore.getHistory().then(applyHistory);
-					}
-				} else {
-					void localStore.getHistory().then(applyHistory);
-				}
-			}
-			const queueChange = changes[STORAGE_KEYS.queueState];
-			if (queueChange) {
-				const applyQueue = (queue: QueueState) => {
-					if (!active) return;
-					setLocalQueueState(queue);
-				};
-				if (queueChange.newValue !== undefined) {
-					const parsed = QueueStateSchema.safeParse(queueChange.newValue);
-					if (parsed.success) {
-						applyQueue(parsed.data);
-					} else {
-						void localStore.getQueueState().then(applyQueue);
-					}
-				} else {
-					void localStore.getQueueState().then(applyQueue);
-				}
-			}
+			syncStorageChange({
+				change: changes[STORAGE_KEYS.aggregatorConfig],
+				schema: AggregatorConfigSchema,
+				isActive,
+				onValue: setLocalConfig,
+				loadFallback: () => localStore.getAggregatorConfig(),
+			});
+			syncStorageChange({
+				change: externalHistory === undefined ? changes[STORAGE_KEYS.history] : undefined,
+				schema: HistoryStoreSchema,
+				isActive,
+				onValue: setLocalHistory,
+				loadFallback: () => localStore.getHistory(),
+			});
+			syncStorageChange({
+				change: changes[STORAGE_KEYS.queueState],
+				schema: QueueStateSchema,
+				isActive,
+				onValue: setLocalQueueState,
+				loadFallback: () => localStore.getQueueState(),
+			});
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => {

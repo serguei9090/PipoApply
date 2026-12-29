@@ -12,7 +12,7 @@ import {
 	TriangleAlert,
 	X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader, StatusPill } from "../../../components/common";
 import {
 	Badge,
@@ -35,7 +35,7 @@ import {
 	type QueueState,
 	QueueStateSchema,
 } from "../../../core/schema";
-import { STORAGE_KEYS, localStore } from "../../../core/storage";
+import { STORAGE_KEYS, localStore, syncStorageChange } from "../../../core/storage";
 
 const QUEUE_STATUS_CONFIG: Record<QueueState["status"], { label: string; variant: BadgeVariant }> =
 	{
@@ -234,6 +234,7 @@ export function TabQueueView({
 	settings: settingsProp,
 	onNavigate,
 }: TabQueueViewProps = {}) {
+	const urlHelpId = useId();
 	const [initialLoading, setInitialLoading] = useState(true);
 	const [state, setState] = useState<QueueState>(() => QueueStateSchema.parse({}));
 	const [loadedProfile, setLoadedProfile] = useState<CandidateProfile | null>(null);
@@ -298,47 +299,28 @@ export function TabQueueView({
 		}
 		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
 			if (areaName && areaName !== "local") return;
-			const queueChange = changes[STORAGE_KEYS.queueState];
-			if (queueChange) {
-				if (queueChange.newValue !== undefined) {
-					const parsed = QueueStateSchema.safeParse(queueChange.newValue);
-					if (parsed.success && active) {
-						setState(parsed.data);
-					} else {
-						void loadQueueState();
-					}
-				} else {
-					void loadQueueState();
-				}
-			}
-			const profileChange = hasExternalProfile ? undefined : changes[STORAGE_KEYS.profile];
-			if (profileChange) {
-				const parsed =
-					profileChange.newValue !== undefined
-						? CandidateProfileSchema.safeParse(profileChange.newValue)
-						: null;
-				if (parsed?.success && active) {
-					setLoadedProfile(parsed.data);
-				} else {
-					void localStore.getProfile().then((loaded) => {
-						if (active) setLoadedProfile(loaded);
-					});
-				}
-			}
-			const settingsChange = hasExternalSettings ? undefined : changes[STORAGE_KEYS.settings];
-			if (settingsChange) {
-				const parsed =
-					settingsChange.newValue !== undefined
-						? ExtensionSettingsSchema.safeParse(settingsChange.newValue)
-						: null;
-				if (parsed?.success && active) {
-					setLoadedSettings(parsed.data);
-				} else {
-					void localStore.getSettings().then((loaded) => {
-						if (active) setLoadedSettings(loaded);
-					});
-				}
-			}
+			const isActive = () => active;
+			syncStorageChange({
+				change: changes[STORAGE_KEYS.queueState],
+				schema: QueueStateSchema,
+				isActive,
+				onValue: setState,
+				onFallback: loadQueueState,
+			});
+			syncStorageChange({
+				change: hasExternalProfile ? undefined : changes[STORAGE_KEYS.profile],
+				schema: CandidateProfileSchema,
+				isActive,
+				onValue: setLoadedProfile,
+				loadFallback: () => localStore.getProfile(),
+			});
+			syncStorageChange({
+				change: hasExternalSettings ? undefined : changes[STORAGE_KEYS.settings],
+				schema: ExtensionSettingsSchema,
+				isActive,
+				onValue: setLoadedSettings,
+				loadFallback: () => localStore.getSettings(),
+			});
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => {
@@ -691,6 +673,7 @@ export function TabQueueView({
 						label="Job links (one per line)"
 						className="font-mono"
 						rows={4}
+						aria-describedby={urlHelpId}
 						placeholder={
 							"https://job-boards.greenhouse.io/acme/jobs/12345\nhttps://jobs.lever.co/example/67890"
 						}
@@ -698,7 +681,7 @@ export function TabQueueView({
 						onChange={(e) => setUrlInput(e.target.value)}
 					/>
 					<div className="flex flex-wrap items-center justify-between gap-2">
-						<span className="text-xs text-ink-muted">
+						<span id={urlHelpId} className="text-xs text-ink-muted">
 							Invalid lines and duplicate links are skipped automatically.
 						</span>
 						<Button
