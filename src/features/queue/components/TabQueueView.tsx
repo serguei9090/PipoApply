@@ -35,7 +35,7 @@ import {
 	type QueueState,
 	QueueStateSchema,
 } from "../../../core/schema";
-import { STORAGE_KEYS, localStore } from "../../../core/storage";
+import { STORAGE_KEYS, localStore, syncStorageChange } from "../../../core/storage";
 
 const QUEUE_STATUS_CONFIG: Record<QueueState["status"], { label: string; variant: BadgeVariant }> =
 	{
@@ -299,47 +299,28 @@ export function TabQueueView({
 		}
 		const listener = (changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => {
 			if (areaName && areaName !== "local") return;
-			const queueChange = changes[STORAGE_KEYS.queueState];
-			if (queueChange) {
-				if (queueChange.newValue !== undefined) {
-					const parsed = QueueStateSchema.safeParse(queueChange.newValue);
-					if (parsed.success && active) {
-						setState(parsed.data);
-					} else {
-						void loadQueueState();
-					}
-				} else {
-					void loadQueueState();
-				}
-			}
-			const profileChange = hasExternalProfile ? undefined : changes[STORAGE_KEYS.profile];
-			if (profileChange) {
-				const parsed =
-					profileChange.newValue !== undefined
-						? CandidateProfileSchema.safeParse(profileChange.newValue)
-						: null;
-				if (parsed?.success && active) {
-					setLoadedProfile(parsed.data);
-				} else {
-					void localStore.getProfile().then((loaded) => {
-						if (active) setLoadedProfile(loaded);
-					});
-				}
-			}
-			const settingsChange = hasExternalSettings ? undefined : changes[STORAGE_KEYS.settings];
-			if (settingsChange) {
-				const parsed =
-					settingsChange.newValue !== undefined
-						? ExtensionSettingsSchema.safeParse(settingsChange.newValue)
-						: null;
-				if (parsed?.success && active) {
-					setLoadedSettings(parsed.data);
-				} else {
-					void localStore.getSettings().then((loaded) => {
-						if (active) setLoadedSettings(loaded);
-					});
-				}
-			}
+			const isActive = () => active;
+			syncStorageChange({
+				change: changes[STORAGE_KEYS.queueState],
+				schema: QueueStateSchema,
+				isActive,
+				onValue: setState,
+				onFallback: loadQueueState,
+			});
+			syncStorageChange({
+				change: hasExternalProfile ? undefined : changes[STORAGE_KEYS.profile],
+				schema: CandidateProfileSchema,
+				isActive,
+				onValue: setLoadedProfile,
+				loadFallback: () => localStore.getProfile(),
+			});
+			syncStorageChange({
+				change: hasExternalSettings ? undefined : changes[STORAGE_KEYS.settings],
+				schema: ExtensionSettingsSchema,
+				isActive,
+				onValue: setLoadedSettings,
+				loadFallback: () => localStore.getSettings(),
+			});
 		};
 		chrome.storage.onChanged.addListener(listener);
 		return () => {
