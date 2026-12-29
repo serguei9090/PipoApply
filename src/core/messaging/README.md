@@ -20,7 +20,8 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:FillCompleteMessageSchema` / `FillCompleteMessage` (`FILL_COMPLETE`) — includes gate flags (`hasCaptcha`, `hasLoginWall`, `blockedByGate`, defaulting to `false`) and optional `gateOverridden`, `canUndo`, and `undoableFieldCount`
   - `protocol.ts:CancelFillMessageSchema` / `CancelFillMessage` (`CANCEL_FILL`)
   - `protocol.ts:UndoLastFillMessageSchema` / `UndoLastFillMessage` (`UNDO_LAST_FILL`)
-  - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`)
+  - `protocol.ts:ProfileStrengthSectionIdSchema` — Enum schema for `ProfileStrengthSectionId` (`"contact" | "resume" | "workAuthorization" | "experienceEducation" | "linksDefaults"`)
+  - `protocol.ts:OpenDashboardMessageSchema` / `OpenDashboardMessage` (`OPEN_DASHBOARD`) — accepts optional `section` and optional `sectionId` (`ProfileStrengthSectionIdSchema`) for Dashboard tab reuse and `#profile?focus=<sectionId>` deep-linking
   - `protocol.ts:FocusFieldMessageSchema` / `FocusFieldMessage` (`FOCUS_FIELD`)
   - `protocol.ts:FillSingleFieldMessageSchema` / `FillSingleFieldMessage` (`FILL_SINGLE_FIELD`) — includes optional `truncated` and `attentionReason` metadata for single-field truncation propagation
   - `protocol.ts:ReadFieldValueMessageSchema` / `ReadFieldValueMessage` (`READ_FIELD_VALUE`)
@@ -29,8 +30,8 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:AggregatorRescoreMessageSchema` (`AGGREGATOR_RESCORE`)
   - `protocol.ts:ShowStatusNoticeMessageSchema` (`SHOW_STATUS_NOTICE`)
   - `protocol.ts:SyncTabGateStateMessageSchema` / `SyncTabGateStateMessage` (`SYNC_TAB_GATE_STATE`) — includes optional `frameId` and `topFrameGate` for authoritative Side Panel gate synchronization
-  - `protocol.ts:GetTabCategoryOverridesMessageSchema` / `GetTabCategoryOverridesMessage` (`GET_TAB_CATEGORY_OVERRIDES`)
-  - `protocol.ts:SetTabCategoryOverridesMessageSchema` / `SetTabCategoryOverridesMessage` (`SET_TAB_CATEGORY_OVERRIDES`)
+  - `protocol.ts:GetTabCategoryOverridesMessageSchema` (`GET_TAB_CATEGORY_OVERRIDES`)
+  - `protocol.ts:SetTabCategoryOverridesMessageSchema` (`SET_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:SyncTabCategoryOverridesMessageSchema` / `SyncTabCategoryOverridesMessage` (`SYNC_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:RouteChangedMessageSchema` / `RouteChangedMessage` (`ROUTE_CHANGED`) — includes optional `isSameApplication` boolean computed from top-frame navigation URLs for same-application vs cross-job route reset coordination across top-level and child iframes
 - **Resume & Data Persistence**

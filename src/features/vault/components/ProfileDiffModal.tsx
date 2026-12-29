@@ -1,4 +1,4 @@
-import { ArrowLeft, Loader2 } from "lucide-react";
+import { ArrowLeft, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, Toast } from "../../../components/ui";
 import type {
@@ -173,7 +173,7 @@ export function ProfileDiffView({
 		? "Saving..."
 		: `Apply Selected Updates${selectedCount > 0 ? ` (${selectedCount})` : ""}`;
 	const applySpinner = saving ? (
-		<Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+		<LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
 	) : undefined;
 
 	return (
@@ -232,53 +232,56 @@ export function ProfileDiffView({
 						</div>
 					}
 				>
-					<div className="space-y-3">
-						{diff.personalDiffs.map((item) => {
-							const checked = selectedPersonal.has(item.key);
-							return (
-								<label
-									key={item.key}
-									className={`flex items-start gap-3 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 ${
-										saving ? "cursor-not-allowed opacity-75" : "cursor-pointer hover:bg-subtle/60"
-									}`}
-								>
-									<input
-										type="checkbox"
-										checked={checked}
-										disabled={saving}
-										onChange={() => togglePersonalKey(item.key)}
-										className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)] disabled:cursor-not-allowed disabled:opacity-60"
-									/>
-									<div className="min-w-0 flex-1 space-y-2">
-										<div className="flex items-center justify-between gap-2">
-											<span className="text-sm font-semibold text-ink">{item.label}</span>
-											<Badge variant={item.kind === "added" ? "success" : "warning"}>
-												{item.kind === "added" ? "New" : "Changed"}
-											</Badge>
-										</div>
-										<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-											<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
-												<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-													Current Profile
-												</span>
-												<p className="mt-1 break-words text-sm text-ink-secondary">
-													{item.currentValue || "—"}
-												</p>
+					<fieldset className="m-0 min-w-0 border-0 p-0">
+						<legend className="sr-only">Personal Information differences</legend>
+						<div className="space-y-3">
+							{diff.personalDiffs.map((item) => {
+								const checked = selectedPersonal.has(item.key);
+								return (
+									<label
+										key={item.key}
+										className={`flex items-start gap-3 rounded-[var(--radius-md)] border border-border bg-subtle/30 p-3 ${
+											saving ? "cursor-not-allowed opacity-75" : "cursor-pointer hover:bg-subtle/60"
+										}`}
+									>
+										<input
+											type="checkbox"
+											checked={checked}
+											disabled={saving}
+											onChange={() => togglePersonalKey(item.key)}
+											className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)] disabled:cursor-not-allowed disabled:opacity-60"
+										/>
+										<div className="min-w-0 flex-1 space-y-2">
+											<div className="flex items-center justify-between gap-2">
+												<span className="text-sm font-semibold text-ink">{item.label}</span>
+												<Badge variant={item.kind === "added" ? "success" : "warning"}>
+													{item.kind === "added" ? "New" : "Changed"}
+												</Badge>
 											</div>
-											<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
-												<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
-													{incomingLabel}
-												</span>
-												<p className="mt-1 break-words text-sm font-medium text-ink">
-													{item.incomingValue}
-												</p>
+											<div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+												<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
+													<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+														Current Profile
+													</span>
+													<p className="mt-1 break-words text-sm text-ink-secondary">
+														{item.currentValue || "—"}
+													</p>
+												</div>
+												<div className="rounded-[var(--radius-sm)] border border-border bg-surface p-2.5">
+													<span className="block text-[11px] font-medium uppercase tracking-wide text-ink-muted">
+														{incomingLabel}
+													</span>
+													<p className="mt-1 break-words text-sm font-medium text-ink">
+														{item.incomingValue}
+													</p>
+												</div>
 											</div>
 										</div>
-									</div>
-								</label>
-							);
-						})}
-					</div>
+									</label>
+								);
+							})}
+						</div>
+					</fieldset>
 				</Card>
 			) : null}
 
