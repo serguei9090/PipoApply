@@ -5,6 +5,7 @@ import type {
 	PersonalFieldKey,
 	ProfileDiffResult,
 	ProfileDiffSelection,
+	SectionDiffSummary,
 } from "../utils/profileDiff";
 
 export interface ProfileDiffViewProps {
@@ -78,6 +79,93 @@ function SectionPreviewColumn({
 				<p className="mt-2 text-sm text-ink-muted">{emptyMessage}</p>
 			) : null}
 		</div>
+	);
+}
+
+interface SectionDiffCardProps {
+	title: string;
+	itemUnit: string;
+	replaceLabel: string;
+	emptyMessage: string;
+	sectionDiff: SectionDiffSummary;
+	checked: boolean;
+	onCheckedChange: (checked: boolean) => void;
+	saving: boolean;
+	incomingLabel: string;
+	currentExpanded: boolean;
+	incomingExpanded: boolean;
+	onToggleCurrentExpand: () => void;
+	onToggleIncomingExpand: () => void;
+	currentKeyPrefix: string;
+	incomingKeyPrefix: string;
+}
+
+function SectionDiffCard({
+	title,
+	itemUnit,
+	replaceLabel,
+	emptyMessage,
+	sectionDiff,
+	checked,
+	onCheckedChange,
+	saving,
+	incomingLabel,
+	currentExpanded,
+	incomingExpanded,
+	onToggleCurrentExpand,
+	onToggleIncomingExpand,
+	currentKeyPrefix,
+	incomingKeyPrefix,
+}: SectionDiffCardProps) {
+	return (
+		<Card
+			header={
+				<div className="flex items-center justify-between gap-2">
+					<h2 className="text-sm font-semibold text-ink">{title}</h2>
+					<Badge variant={sectionDiff.currentCount === 0 ? "success" : "warning"}>
+						{sectionDiff.currentCount} → {sectionDiff.incomingCount} {itemUnit}
+					</Badge>
+				</div>
+			}
+		>
+			<div className="space-y-3">
+				<label
+					className={`inline-flex items-start gap-3 ${
+						saving ? "cursor-not-allowed opacity-75" : "cursor-pointer"
+					}`}
+				>
+					<input
+						type="checkbox"
+						checked={checked}
+						disabled={saving}
+						onChange={(e) => {
+							if (!saving) onCheckedChange(e.target.checked);
+						}}
+						className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)] disabled:cursor-not-allowed disabled:opacity-60"
+					/>
+					<span className="text-sm font-semibold text-ink">{replaceLabel}</span>
+				</label>
+				<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+					<SectionPreviewColumn
+						heading={`Current Profile (${sectionDiff.currentCount})`}
+						items={sectionDiff.currentPreview}
+						emptyMessage={emptyMessage}
+						expanded={currentExpanded}
+						onToggleExpand={onToggleCurrentExpand}
+						keyPrefix={currentKeyPrefix}
+						listTextClassName="text-ink-secondary"
+					/>
+					<SectionPreviewColumn
+						heading={`${incomingLabel} (${sectionDiff.incomingCount})`}
+						items={sectionDiff.incomingPreview}
+						expanded={incomingExpanded}
+						onToggleExpand={onToggleIncomingExpand}
+						keyPrefix={incomingKeyPrefix}
+						listTextClassName="font-medium text-ink"
+					/>
+				</div>
+			</div>
+		</Card>
 	);
 }
 
@@ -283,109 +371,43 @@ export function ProfileDiffView({
 			) : null}
 
 			{diff.experienceDiff.hasChanges ? (
-				<Card
-					header={
-						<div className="flex items-center justify-between gap-2">
-							<h2 className="text-sm font-semibold text-ink">Experience Section</h2>
-							<Badge variant={diff.experienceDiff.currentCount === 0 ? "success" : "warning"}>
-								{diff.experienceDiff.currentCount} → {diff.experienceDiff.incomingCount} roles
-							</Badge>
-						</div>
-					}
-				>
-					<div className="space-y-3">
-						<label
-							className={`inline-flex items-start gap-3 ${
-								saving ? "cursor-not-allowed opacity-75" : "cursor-pointer"
-							}`}
-						>
-							<input
-								type="checkbox"
-								checked={replaceExperience}
-								disabled={saving}
-								onChange={(e) => {
-									if (!saving) setReplaceExperience(e.target.checked);
-								}}
-								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)] disabled:cursor-not-allowed disabled:opacity-60"
-							/>
-							<span className="text-sm font-semibold text-ink">
-								Replace Master Profile Experience with parsed roles from {variantName}
-							</span>
-						</label>
-						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-							<SectionPreviewColumn
-								heading={`Current Profile (${diff.experienceDiff.currentCount})`}
-								items={diff.experienceDiff.currentPreview}
-								emptyMessage="No roles saved yet."
-								expanded={Boolean(expandedColumns["exp-current"])}
-								onToggleExpand={() => toggleColumnExpanded("exp-current")}
-								keyPrefix="cur-exp"
-								listTextClassName="text-ink-secondary"
-							/>
-							<SectionPreviewColumn
-								heading={`${incomingLabel} (${diff.experienceDiff.incomingCount})`}
-								items={diff.experienceDiff.incomingPreview}
-								expanded={Boolean(expandedColumns["exp-incoming"])}
-								onToggleExpand={() => toggleColumnExpanded("exp-incoming")}
-								keyPrefix="inc-exp"
-								listTextClassName="font-medium text-ink"
-							/>
-						</div>
-					</div>
-				</Card>
+				<SectionDiffCard
+					title="Experience Section"
+					itemUnit="roles"
+					replaceLabel={`Replace Master Profile Experience with parsed roles from ${variantName}`}
+					emptyMessage="No roles saved yet."
+					sectionDiff={diff.experienceDiff}
+					checked={replaceExperience}
+					onCheckedChange={setReplaceExperience}
+					saving={saving}
+					incomingLabel={incomingLabel}
+					currentExpanded={Boolean(expandedColumns["exp-current"])}
+					incomingExpanded={Boolean(expandedColumns["exp-incoming"])}
+					onToggleCurrentExpand={() => toggleColumnExpanded("exp-current")}
+					onToggleIncomingExpand={() => toggleColumnExpanded("exp-incoming")}
+					currentKeyPrefix="cur-exp"
+					incomingKeyPrefix="inc-exp"
+				/>
 			) : null}
 
 			{diff.educationDiff.hasChanges ? (
-				<Card
-					header={
-						<div className="flex items-center justify-between gap-2">
-							<h2 className="text-sm font-semibold text-ink">Education Section</h2>
-							<Badge variant={diff.educationDiff.currentCount === 0 ? "success" : "warning"}>
-								{diff.educationDiff.currentCount} → {diff.educationDiff.incomingCount} entries
-							</Badge>
-						</div>
-					}
-				>
-					<div className="space-y-3">
-						<label
-							className={`inline-flex items-start gap-3 ${
-								saving ? "cursor-not-allowed opacity-75" : "cursor-pointer"
-							}`}
-						>
-							<input
-								type="checkbox"
-								checked={replaceEducation}
-								disabled={saving}
-								onChange={(e) => {
-									if (!saving) setReplaceEducation(e.target.checked);
-								}}
-								className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-brand)] disabled:cursor-not-allowed disabled:opacity-60"
-							/>
-							<span className="text-sm font-semibold text-ink">
-								Replace Master Profile Education with parsed entries from {variantName}
-							</span>
-						</label>
-						<div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-							<SectionPreviewColumn
-								heading={`Current Profile (${diff.educationDiff.currentCount})`}
-								items={diff.educationDiff.currentPreview}
-								emptyMessage="No education saved yet."
-								expanded={Boolean(expandedColumns["edu-current"])}
-								onToggleExpand={() => toggleColumnExpanded("edu-current")}
-								keyPrefix="cur-edu"
-								listTextClassName="text-ink-secondary"
-							/>
-							<SectionPreviewColumn
-								heading={`${incomingLabel} (${diff.educationDiff.incomingCount})`}
-								items={diff.educationDiff.incomingPreview}
-								expanded={Boolean(expandedColumns["edu-incoming"])}
-								onToggleExpand={() => toggleColumnExpanded("edu-incoming")}
-								keyPrefix="inc-edu"
-								listTextClassName="font-medium text-ink"
-							/>
-						</div>
-					</div>
-				</Card>
+				<SectionDiffCard
+					title="Education Section"
+					itemUnit="entries"
+					replaceLabel={`Replace Master Profile Education with parsed entries from ${variantName}`}
+					emptyMessage="No education saved yet."
+					sectionDiff={diff.educationDiff}
+					checked={replaceEducation}
+					onCheckedChange={setReplaceEducation}
+					saving={saving}
+					incomingLabel={incomingLabel}
+					currentExpanded={Boolean(expandedColumns["edu-current"])}
+					incomingExpanded={Boolean(expandedColumns["edu-incoming"])}
+					onToggleCurrentExpand={() => toggleColumnExpanded("edu-current")}
+					onToggleIncomingExpand={() => toggleColumnExpanded("edu-incoming")}
+					currentKeyPrefix="cur-edu"
+					incomingKeyPrefix="inc-edu"
+				/>
 			) : null}
 
 			<div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
