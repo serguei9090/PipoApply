@@ -12,7 +12,7 @@ Domain feature module for managing extension appearance, autofill behavior flags
 - `components/QuarantineRecovery.tsx:STORAGE_KEY_LABELS`, `components/QuarantineRecovery.tsx:downloadQuarantineBackup`, `components/QuarantineRecovery.tsx:QuarantineBanner`, `components/QuarantineRecovery.tsx:QuarantineBannerProps`, `components/QuarantineRecovery.tsx:QuarantineRecoverySection`, `components/QuarantineRecovery.tsx:QuarantineRecoverySectionProps` — alert banner, recovery section, and backup download helpers for inspecting, downloading, and confirmation-gated permanent removal of quarantined storage snapshots with session download tracking and row busy states (`Downloading...`, `Removing...`).
 
 ## Invariants
-- Exported backups exclude API keys.
+- Exported JSON backups exclude API keys, and `downloadQuarantineBackup` (`localStore.exportQuarantineJson`) strips API keys for `settings` and `aggregatorConfig` (`Job Discovery Config`) quarantine backup downloads while announcing `(API keys stripped)` in status and card copy.
 - Destructive data erasure requires explicit confirmation and clears both `localStore` and IndexedDB `blobVault`.
 
 ## Side Effects
@@ -21,4 +21,5 @@ Domain feature module for managing extension appearance, autofill behavior flags
 ## Verification
 ```bash
 bun test
+bun run check:docs
 ```

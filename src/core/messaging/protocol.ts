@@ -330,9 +330,18 @@ export const UndoLastFillMessageSchema = z.object({
 	frameId: z.number().int().nonnegative().optional(),
 });
 
+export const ProfileStrengthSectionIdSchema = z.enum([
+	"contact",
+	"resume",
+	"workAuthorization",
+	"experienceEducation",
+	"linksDefaults",
+]);
+
 export const OpenDashboardMessageSchema = z.object({
 	type: z.literal("OPEN_DASHBOARD"),
 	section: z.string().optional(),
+	sectionId: ProfileStrengthSectionIdSchema.optional(),
 });
 
 export const RegisterCustomOriginScriptMessageSchema = z.object({
@@ -476,8 +485,6 @@ export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessage
 export type UndoLastFillMessage = z.infer<typeof UndoLastFillMessageSchema>;
 export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
 export type SyncTabGateStateMessage = z.infer<typeof SyncTabGateStateMessageSchema>;
-export type GetTabCategoryOverridesMessage = z.infer<typeof GetTabCategoryOverridesMessageSchema>;
-export type SetTabCategoryOverridesMessage = z.infer<typeof SetTabCategoryOverridesMessageSchema>;
 export type SyncTabCategoryOverridesMessage = z.infer<typeof SyncTabCategoryOverridesMessageSchema>;
 export type RouteChangedMessage = z.infer<typeof RouteChangedMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;

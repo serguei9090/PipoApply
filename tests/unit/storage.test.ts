@@ -1125,7 +1125,9 @@ describe("schema salvage and quarantine", () => {
 		expect(afterSecondError?.quarantinedAt).toBe(firstSnapshot?.quarantinedAt);
 	});
 
-	it("exports quarantined settings with apiKeys stripped by default and deletes snapshot on dismiss", async () => {
+	it("exports quarantined settings with apiKeys and endpoints stripped by default, preserves them with includeSecrets, and deletes snapshot on dismiss", async () => {
+		const endpointUrl =
+			"https://user:INERT_ENDPOINT_SECRET_MARKER@llm.internal.test/v1?api_key=INERT_QUERY_TOKEN_MARKER";
 		const backend = createMemoryStorageBackend({
 			settings: {
 				schemaVersion: SCHEMA_VERSION,
@@ -1133,6 +1135,9 @@ describe("schema salvage and quarantine", () => {
 				aiProvider: "openrouter",
 				apiKeys: {
 					openrouter: "sk-or-secret-999",
+				},
+				endpoints: {
+					"openai-compat": endpointUrl,
 				},
 			},
 		});
@@ -1149,23 +1154,74 @@ describe("schema salvage and quarantine", () => {
 		const sanitizedJson = await store.exportQuarantineJson("settings");
 		expect(sanitizedJson).not.toBeNull();
 		expect(sanitizedJson).not.toContain("sk-or-secret-999");
+		expect(sanitizedJson).not.toContain("INERT_ENDPOINT_SECRET_MARKER");
+		expect(sanitizedJson).not.toContain("INERT_QUERY_TOKEN_MARKER");
+		expect(sanitizedJson).not.toContain("llm.internal.test");
 
 		const parsedSanitized = JSON.parse(sanitizedJson ?? "{}") as {
-			rawPayload: { apiKeys: Record<string, string>; theme: string };
+			rawPayload: {
+				apiKeys: Record<string, string>;
+				endpoints: Record<string, string>;
+				theme: string;
+			};
 		};
 		expect(parsedSanitized.rawPayload.theme).toBe("invalid-theme");
 		expect(parsedSanitized.rawPayload.apiKeys).toEqual({});
+		expect(parsedSanitized.rawPayload.endpoints).toEqual({});
 
-		// Explicit opt-in can still include secrets if requested
+		// Stored quarantine snapshot must not be mutated by default export
+		const storedSnapshot = await store.getQuarantine("settings");
+		expect(
+			(storedSnapshot?.rawPayload as { endpoints?: Record<string, string> })?.endpoints?.[
+				"openai-compat"
+			],
+		).toBe(endpointUrl);
+
+		// Explicit opt-in can still include secrets and endpoints if requested
 		const rawWithSecrets = await store.exportQuarantineJson("settings", { includeSecrets: true });
 		expect(rawWithSecrets).toContain("sk-or-secret-999");
+		expect(rawWithSecrets).toContain("INERT_ENDPOINT_SECRET_MARKER");
+		expect(rawWithSecrets).toContain("INERT_QUERY_TOKEN_MARKER");
+		expect(rawWithSecrets).toContain("llm.internal.test");
 
 		await store.dismissQuarantine("settings");
 		expect(await store.getQuarantine("settings")).toBeNull();
 		expect(await store.listQuarantines()).toEqual([]);
 	});
 
-	it("exports quarantined aggregatorConfig with API keys stripped by default and preserves them with includeSecrets", async () => {
+	it("overwrites malformed non-object settings.endpoints with {} during default quarantine export", async () => {
+		const malformedCases: Array<Record<string, unknown>> = [
+			{
+				schemaVersion: SCHEMA_VERSION,
+				theme: "invalid-theme",
+				endpoints: "https://user:INERT_STRING_ENDPOINT_SECRET@internal.test/v1",
+			},
+			{
+				schemaVersion: SCHEMA_VERSION,
+				theme: "invalid-theme",
+				endpoints: ["https://user:INERT_ARRAY_ENDPOINT_SECRET@internal.test/v1"],
+			},
+		];
+
+		for (const rawSettings of malformedCases) {
+			const backend = createMemoryStorageBackend({ settings: rawSettings });
+			const store = createLocalStore(backend);
+			await store.getSettings();
+
+			const sanitizedJson = await store.exportQuarantineJson("settings");
+			expect(sanitizedJson).not.toBeNull();
+			expect(sanitizedJson).not.toContain("INERT_STRING_ENDPOINT_SECRET");
+			expect(sanitizedJson).not.toContain("INERT_ARRAY_ENDPOINT_SECRET");
+			expect(sanitizedJson).not.toContain("internal.test");
+
+			const parsed = JSON.parse(sanitizedJson ?? "{}") as {
+				rawPayload: { endpoints: Record<string, unknown> };
+			};
+			expect(parsed.rawPayload.endpoints).toEqual({});
+		}
+	});
+
+	it("exports quarantined aggregatorConfig with API keys stripped and unknown apiKeys fields dropped by default, while preserving them with includeSecrets", async () => {
 		const backend = createMemoryStorageBackend({
 			aggregatorConfig: {
 				schemaVersion: 1,
@@ -1177,6 +1233,8 @@ describe("schema salvage and quarantine", () => {
 					adzunaCountry: "us",
 					jsearchEnabled: true,
 					jsearchApiKey: "INERT-JSEARCH-API-KEY-MARKER",
+					legacySecretToken: "INERT-UNKNOWN-LEGACY-SECRET-MARKER",
+					customProviderKey: "INERT-UNKNOWN-CUSTOM-KEY-MARKER",
 				},
 			},
 		});
@@ -1189,18 +1247,15 @@ describe("schema salvage and quarantine", () => {
 		expect(sanitizedJson).not.toContain("INERT-ADZUNA-APP-ID-MARKER");
 		expect(sanitizedJson).not.toContain("INERT-ADZUNA-APP-KEY-MARKER");
 		expect(sanitizedJson).not.toContain("INERT-JSEARCH-API-KEY-MARKER");
+		expect(sanitizedJson).not.toContain("INERT-UNKNOWN-LEGACY-SECRET-MARKER");
+		expect(sanitizedJson).not.toContain("INERT-UNKNOWN-CUSTOM-KEY-MARKER");
+		expect(sanitizedJson).not.toContain("legacySecretToken");
+		expect(sanitizedJson).not.toContain("customProviderKey");
 
 		const parsedSanitized = JSON.parse(sanitizedJson ?? "{}") as {
 			rawPayload: {
 				autoRefreshHours: string;
-				apiKeys: {
-					adzunaEnabled: boolean;
-					adzunaAppId: string;
-					adzunaAppKey: string;
-					adzunaCountry: string;
-					jsearchEnabled: boolean;
-					jsearchApiKey: string;
-				};
+				apiKeys: Record<string, unknown>;
 			};
 		};
 		expect(parsedSanitized.rawPayload.autoRefreshHours).toBe("invalid-value");
@@ -1216,17 +1271,26 @@ describe("schema salvage and quarantine", () => {
 		// Stored quarantine snapshot must not be mutated by export
 		const storedSnapshot = await store.getQuarantine("aggregatorConfig");
 		expect(
-			(storedSnapshot?.rawPayload as { apiKeys?: { adzunaAppKey?: string } })?.apiKeys
-				?.adzunaAppKey,
+			(
+				storedSnapshot?.rawPayload as {
+					apiKeys?: { adzunaAppKey?: string; legacySecretToken?: string };
+				}
+			)?.apiKeys?.adzunaAppKey,
 		).toBe("INERT-ADZUNA-APP-KEY-MARKER");
+		expect(
+			(storedSnapshot?.rawPayload as { apiKeys?: { legacySecretToken?: string } })?.apiKeys
+				?.legacySecretToken,
+		).toBe("INERT-UNKNOWN-LEGACY-SECRET-MARKER");
 
-		// Explicit opt-in preserves secrets
+		// Explicit opt-in preserves secrets and unknown fields
 		const rawWithSecrets = await store.exportQuarantineJson("aggregatorConfig", {
 			includeSecrets: true,
 		});
 		expect(rawWithSecrets).toContain("INERT-ADZUNA-APP-ID-MARKER");
 		expect(rawWithSecrets).toContain("INERT-ADZUNA-APP-KEY-MARKER");
 		expect(rawWithSecrets).toContain("INERT-JSEARCH-API-KEY-MARKER");
+		expect(rawWithSecrets).toContain("INERT-UNKNOWN-LEGACY-SECRET-MARKER");
+		expect(rawWithSecrets).toContain("INERT-UNKNOWN-CUSTOM-KEY-MARKER");
 	});
 
 	it("replaces malformed or missing aggregatorConfig.apiKeys with {} during default quarantine export", async () => {
