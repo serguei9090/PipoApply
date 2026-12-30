@@ -112,6 +112,7 @@ export interface LastAutoSaveUndoRecord {
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
 const openSidePanelPorts = new Map<chrome.runtime.Port, number | null>();
 const lastKnownTabUrls = new Map<number, string>();
+const allFramesInjectedTabs = new Set<number>();
 let lastKnownTabUrlsStorageRef: unknown = null;
 const badgeCoordinator = createBadgeCoordinator();
 const tabQueueEngine = createTabQueueEngine({
@@ -797,6 +798,7 @@ function syncLastKnownTabUrlsCacheRef(): void {
 	const currentRef = typeof chrome !== "undefined" ? (chrome.storage?.session ?? null) : null;
 	if (currentRef !== lastKnownTabUrlsStorageRef) {
 		lastKnownTabUrls.clear();
+		allFramesInjectedTabs.clear();
 		lastKnownTabUrlsStorageRef = currentRef;
 	}
 }
@@ -911,6 +913,7 @@ async function readTabLifecycleSessionSnapshot(): Promise<TabLifecycleSessionSna
 }
 
 interface TabNavigationSessionMutationParams {
+	tabId: number;
 	tabKey: string;
 	hasSessionStorage: boolean;
 	snapshot: TabLifecycleSessionSnapshot;
@@ -927,6 +930,7 @@ interface TabNavigationCleanupResult {
 }
 
 async function persistTabNavigationSessionCleanup({
+	tabId,
 	tabKey,
 	hasSessionStorage,
 	snapshot,
@@ -934,6 +938,7 @@ async function persistTabNavigationSessionCleanup({
 	prevBaseUrl,
 	nextBaseUrl,
 }: TabNavigationSessionMutationParams): Promise<TabNavigationCleanupResult> {
+	allFramesInjectedTabs.delete(tabId);
 	const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
 	const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
 
@@ -1028,6 +1033,7 @@ export async function handleTabUpdatedEvent(
 			}
 
 			return persistTabNavigationSessionCleanup({
+				tabId,
 				tabKey,
 				hasSessionStorage,
 				snapshot,
@@ -1063,6 +1069,7 @@ export async function handleTabUpdatedEvent(
 			const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 			if (!isHashOnlyChange) {
 				return persistTabNavigationSessionCleanup({
+					tabId,
 					tabKey,
 					hasSessionStorage,
 					snapshot,
@@ -1106,6 +1113,7 @@ export async function handleTabRemovedEvent(tabId: number): Promise<void> {
 	await withTabSessionLock(tabId, async () => {
 		syncLastKnownTabUrlsCacheRef();
 		lastKnownTabUrls.delete(tabId);
+		allFramesInjectedTabs.delete(tabId);
 		if (typeof chrome === "undefined" || !chrome.storage?.session) {
 			return;
 		}
@@ -1280,6 +1288,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 		};
 	}
 
+	syncLastKnownTabUrlsCacheRef();
 	let frameIds = await discoverFrameIds(tabId);
 	const initialScanEntries = await Promise.all(
 		frameIds.map(async (frameId) => ({
@@ -1294,12 +1303,17 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 		.filter((entry) => entry.result === null)
 		.map((entry) => entry.frameId);
 
-	// If no frame responded or every responding frame reported zero fields
+	// If no frame responded, or on the first zero-field scan for this navigation
 	// (e.g. newly permitted custom domain or dynamically mounted child ATS iframe),
 	// inject content.js across all frames and re-scan once.
+	const hadInitialResponses = scanResults.length > 0;
 	const needsAllFramesInjection =
-		scanResults.length === 0 || scanResults.every((r) => r.summary.fieldCount === 0);
+		!hadInitialResponses ||
+		(!allFramesInjectedTabs.has(tabId) && scanResults.every((r) => r.summary.fieldCount === 0));
 	if (needsAllFramesInjection) {
+		if (hadInitialResponses) {
+			allFramesInjectedTabs.add(tabId);
+		}
 		try {
 			await chrome.scripting.executeScript({
 				target: { tabId, allFrames: true },
@@ -1310,6 +1324,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 				await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
 			).filter((s): s is SingleFrameScanResult => s !== null);
 			if (retryResults.length > 0) {
+				allFramesInjectedTabs.add(tabId);
 				scanResults = retryResults;
 			}
 		} catch {
