@@ -636,7 +636,7 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		expect(container.querySelector('button[aria-label="Rescan page"]')).toBeNull();
 	});
 
-	it("SidePanelApp keeps Swap on Page visible when hasAttachmentChip is true and swaps resume via ATTACH_GENERATED_FILE while Fill Page dispatches replaceDocuments: false", async () => {
+	it("SidePanelApp keeps Swap on Page visible when hasAttachmentChip is true and swaps resume via ATTACH_VAULT_RESUME while Fill Page dispatches replaceDocuments: false", async () => {
 		const { SidePanelApp } = await import("../../src/entrypoints/sidepanel/SidePanelApp");
 
 		localStore.getProfile = async () =>
@@ -709,16 +709,7 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 							},
 						};
 					}
-					if (msg.type === "GET_RESUME_FILE") {
-						return {
-							type: "RESUME_FILE_RESPONSE",
-							found: true,
-							fileName: "Ada_Staff_Resume.pdf",
-							mimeType: "application/pdf",
-							base64Chunks: ["JVBERi0xLjQK"],
-						};
-					}
-					if (msg.type === "ATTACH_GENERATED_FILE") {
+					if (msg.type === "ATTACH_VAULT_RESUME") {
 						return {
 							ok: true,
 							status: "attached",
@@ -761,20 +752,18 @@ describe("SidePanel hierarchy, collapsible ProfileStrengthCard, and Profile quic
 		await flushMicrotasks();
 
 		expect(sentMessages.filter((m) => m.type === "FILL_FRAME")).toHaveLength(0);
-		expect(sentMessages.find((m) => m.type === "GET_RESUME_FILE")).toEqual({
-			type: "GET_RESUME_FILE",
+		expect(sentMessages.filter((m) => m.type === "GET_RESUME_FILE")).toHaveLength(0);
+		expect(sentMessages.filter((m) => m.type === "ATTACH_GENERATED_FILE")).toHaveLength(0);
+		const swapMessages = sentMessages.filter((m) => m.type === "ATTACH_VAULT_RESUME");
+		expect(swapMessages).toHaveLength(1);
+		expect(swapMessages[0]).toEqual({
+			type: "ATTACH_VAULT_RESUME",
+			tabId: 22,
+			frameId: 0,
 			variantId: "v-staff",
 			kind: "resume",
 		});
-		expect(sentMessages.find((m) => m.type === "ATTACH_GENERATED_FILE")).toEqual({
-			type: "ATTACH_GENERATED_FILE",
-			tabId: 22,
-			frameId: 0,
-			targetKind: "resume",
-			fileName: "Ada_Staff_Resume.pdf",
-			mimeType: "application/pdf",
-			base64Chunks: ["JVBERi0xLjQK"],
-		});
+		expect("base64Chunks" in (swapMessages[0] ?? {})).toBe(false);
 
 		const fillPageBtn = Array.from(container.querySelectorAll("button")).find(
 			(b) => b.textContent?.trim() === "Fill Page",
