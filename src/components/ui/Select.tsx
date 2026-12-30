@@ -43,7 +43,7 @@ export function Select({
 				id={selectId}
 				aria-invalid={error ? true : undefined}
 				aria-describedby={describedBy}
-				className={`h-9 w-full rounded-[var(--radius-md)] border bg-surface px-2.5 text-sm text-ink transition-colors focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] disabled:bg-subtle disabled:opacity-60 ${
+				className={`min-h-9 py-1.5 w-full rounded-[var(--radius-md)] border bg-surface px-2.5 text-sm text-ink transition-colors focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] disabled:bg-subtle disabled:opacity-60 ${
 					error ? "border-[var(--color-danger)]" : "border-border-strong hover:border-ink-muted"
 				} ${className}`}
 				{...props}
