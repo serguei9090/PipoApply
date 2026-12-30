@@ -2764,7 +2764,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		}
 	});
 
-	it("gates list-header Restore dismissed behind ConfirmDialog, shows a 6000ms Undo toast, and merges concurrent dismissals on Undo", async () => {
+	it("gates list-header Restore dismissed behind ConfirmDialog, shows a persistent Undo toast, and merges concurrent dismissals on Undo", async () => {
 		const storageListeners: Array<
 			(changes: Record<string, chrome.storage.StorageChange>, areaName?: string) => void
 		> = [];
@@ -2867,7 +2867,7 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			await flushMicrotasks();
 
 			expect((await localStore.getAggregatorConfig()).dismissedJobKeys).toEqual([]);
-			expect(recordedTimeouts).toContain(6000);
+			expect(recordedTimeouts.filter((d) => d === 6000 || d === 3500)).toEqual([]);
 
 			// Simulate a concurrent dismissal arriving before Undo is clicked
 			const concurrentConfig = AggregatorConfigSchema.parse({
@@ -3696,6 +3696,136 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 			expect(container.textContent).toContain("Restored 1 dismissed job.");
 		} finally {
 			localStore.setAggregatorConfig = originalSetConfig;
+		}
+	});
+
+	it("renders a persistent Undo toast for Restore all dismissed jobs with no 6000ms timer, supports Undo, Dismiss notification button, and Escape", async () => {
+		const scheduledDelays: number[] = [];
+		const originalSetTimeout = happyWindow.setTimeout.bind(happyWindow);
+		happyWindow.setTimeout = ((fn: () => void, delay?: number) => {
+			scheduledDelays.push(delay ?? 0);
+			return originalSetTimeout(fn, delay);
+		}) as unknown as typeof happyWindow.setTimeout;
+
+		try {
+			const config = AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				dismissedJobKeys: ["j1", "j2"],
+			});
+			const cache = AggregatorCacheSchema.parse({
+				jobs: [
+					makeJob({ jobKey: "j1", title: "Staff Platform Engineer", company: "Stripe" }),
+					makeJob({ jobKey: "j2", title: "Principal Designer", company: "Linear" }),
+					makeJob({ jobKey: "j3", title: "Analytics Engineer", company: "Vercel" }),
+				],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			});
+
+			await localStore.setAggregatorConfig(config);
+			await localStore.setAggregatorCache(cache);
+
+			root = createRootFn(container);
+			await act(async () => {
+				root?.render(<JobDiscoveryView />);
+			});
+			await flushMicrotasks();
+
+			const confirmRestoreAll = async () => {
+				scheduledDelays.length = 0;
+				const restoreBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+					(b) => b.textContent?.includes("Restore dismissed ("),
+				);
+				expect(restoreBtn).toBeDefined();
+				await act(async () => {
+					restoreBtn?.click();
+				});
+				await flushMicrotasks();
+
+				const dialog = container.querySelector<HTMLDialogElement>("dialog");
+				expect(dialog?.textContent).toContain("Restore all dismissed jobs?");
+				const confirmBtn = Array.from(
+					dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+				).find((b) => b.textContent?.trim() === "Restore all");
+				expect(confirmBtn).toBeDefined();
+				await act(async () => {
+					confirmBtn?.click();
+				});
+				await flushMicrotasks();
+			};
+
+			const findRestoreToast = () =>
+				Array.from(container.querySelectorAll<HTMLElement>('[role="status"]')).find((el) =>
+					el.textContent?.includes("Restored 2 dismissed jobs."),
+				);
+
+			// 1. Confirm restore -> persistent Undo toast with no 6000ms (or 3500ms) timer; Undo re-dismisses and clears toast
+			await confirmRestoreAll();
+			expect(scheduledDelays.filter((d) => d === 6000 || d === 3500)).toEqual([]);
+			expect((await localStore.getAggregatorConfig()).dismissedJobKeys).toEqual([]);
+
+			const restoreToast1 = findRestoreToast();
+			expect(restoreToast1).toBeDefined();
+			const undoBtn = Array.from(
+				restoreToast1?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Undo");
+			expect(undoBtn).toBeDefined();
+
+			await act(async () => {
+				undoBtn?.click();
+			});
+			await flushMicrotasks();
+
+			expect((await localStore.getAggregatorConfig()).dismissedJobKeys).toEqual(["j1", "j2"]);
+			expect(findRestoreToast()).toBeUndefined();
+
+			// 2. Confirm restore again -> clicking "Dismiss notification" closes the toast
+			await confirmRestoreAll();
+			expect(scheduledDelays.filter((d) => d === 6000 || d === 3500)).toEqual([]);
+
+			const restoreToast2 = findRestoreToast();
+			expect(restoreToast2).toBeDefined();
+			const dismissToastBtn = restoreToast2?.querySelector<HTMLButtonElement>(
+				'button[aria-label="Dismiss notification"]',
+			);
+			expect(dismissToastBtn).toBeDefined();
+
+			await act(async () => {
+				dismissToastBtn?.click();
+			});
+			await flushMicrotasks();
+			expect(findRestoreToast()).toBeUndefined();
+
+			// 3. Re-dismiss both jobs, confirm restore again -> pressing Escape inside the toast dismisses it
+			for (const title of ["Staff Platform Engineer", "Principal Designer"]) {
+				const dismissJobBtn = container.querySelector<HTMLButtonElement>(
+					`button[aria-label="Dismiss ${title}"]`,
+				);
+				expect(dismissJobBtn).not.toBeNull();
+				await act(async () => {
+					dismissJobBtn?.click();
+				});
+				await flushMicrotasks();
+			}
+
+			await confirmRestoreAll();
+			expect(scheduledDelays.filter((d) => d === 6000 || d === 3500)).toEqual([]);
+
+			const restoreToast3 = findRestoreToast();
+			expect(restoreToast3).toBeDefined();
+			const undoBtn3 = Array.from(
+				restoreToast3?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+			).find((b) => b.textContent?.trim() === "Undo");
+			expect(undoBtn3).toBeDefined();
+
+			await act(async () => {
+				undoBtn3?.focus();
+				if (undoBtn3) dispatchKey(undoBtn3, "Escape");
+			});
+			await flushMicrotasks();
+			expect(findRestoreToast()).toBeUndefined();
+		} finally {
+			happyWindow.setTimeout = originalSetTimeout;
 		}
 	});
 });

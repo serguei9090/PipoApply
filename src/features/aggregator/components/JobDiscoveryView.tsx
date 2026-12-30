@@ -1473,7 +1473,6 @@ export function JobDiscoveryView({
 			setToast({
 				message,
 				variant: "success",
-				durationMs: 6000,
 				action: {
 					label: "Undo",
 					onClick: () => {
