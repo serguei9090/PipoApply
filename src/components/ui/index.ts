@@ -13,6 +13,7 @@ export {
 	type ChipRemoveButtonTone,
 } from "./ChipRemoveButton";
 export { Combobox, type ComboboxOption, type ComboboxProps } from "./Combobox";
+export { ExpandableText, type ExpandableTextProps } from "./ExpandableText";
 export { Input, type InputProps } from "./Input";
 export {
 	LiveStatus,

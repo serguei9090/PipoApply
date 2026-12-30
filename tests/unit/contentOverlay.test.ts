@@ -922,11 +922,11 @@ describe("Guided value-preview attention review in floating overlay", () => {
 		);
 		const reasonEl = card?.querySelector(".pipo-attention-reason");
 		expect(reasonEl?.textContent).toBe("Truncated to max length");
-		expect(reasonEl?.getAttribute("title")).toBe("Truncated to max length");
+		expect(reasonEl?.getAttribute("title")).toBeNull();
 
 		const previewEl = card?.querySelector('[data-testid="pipo-attention-preview"]');
 		expect(previewEl?.textContent).toBe("Filled: Yes — Authorized without sponsorship");
-		expect(previewEl?.getAttribute("title")).toBe("Filled: Yes — Authorized without sponsorship");
+		expect(previewEl?.getAttribute("title")).toBeNull();
 
 		const findBtn = (label: string) =>
 			Array.from(card?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(

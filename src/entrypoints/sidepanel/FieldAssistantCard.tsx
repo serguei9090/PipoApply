@@ -13,7 +13,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Badge, Button, Card } from "../../components/ui";
+import { Badge, Button, Card, ExpandableText } from "../../components/ui";
 import { isActionableAiError } from "../../core/ai";
 import {
 	STANDARD_PROFILE_LABEL_RE,
@@ -360,14 +360,14 @@ export function FieldAssistantCard({
 				</div>
 
 				{needsReview ? (
-					<p
-						className="text-[11px] text-ink-secondary line-clamp-2"
-						title={formatReviewValuePreview(field)}
-					>
-						{formatReviewValuePreview(field)} ({formatAttentionReason(field)})
-					</p>
+					<ExpandableText
+						text={`${formatReviewValuePreview(field)} (${formatAttentionReason(field)})`}
+						textClassName="text-[11px] text-ink-secondary"
+					/>
 				) : needsManual ? (
-					<p className="text-[11px] text-[var(--color-warning)]">{formatManualGuidance(field)}</p>
+					<p className="text-[11px] text-[var(--color-warning)] [overflow-wrap:anywhere]">
+						{formatManualGuidance(field)}
+					</p>
 				) : null}
 
 				{isCompanySpecific && (field.filled || wasDrafted) && !needsReview && !needsManual ? (

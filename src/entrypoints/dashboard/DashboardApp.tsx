@@ -1,5 +1,6 @@
 import {
 	BookOpen,
+	ChevronDown,
 	Compass,
 	FileText,
 	Globe,
@@ -12,7 +13,7 @@ import {
 	TriangleAlert,
 	User,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { applyDocumentTheme, subscribeToSystemTheme } from "../../components/common";
 import { Button, Modal, useTransitionFocus } from "../../components/ui";
 import {
@@ -672,6 +673,7 @@ export function DashboardApp() {
 	};
 
 	const handleSelectSection = (nextSection: NavSection, options?: { focusMain?: boolean }) => {
+		setMobileNavOpen(false);
 		if (nextSection === activeSection || savingBeforeNav) return;
 		if (isActiveSectionDirty) {
 			skipUnsavedModalRestoreRef.current = false;
@@ -899,6 +901,41 @@ export function DashboardApp() {
 
 	const isOnboardingCompleted = profile?.onboardingCompleted === true;
 	const mainNavItems = isOnboardingCompleted ? CORE_NAV_ITEMS : NAV_ITEMS;
+	const activeNavItem =
+		NAV_ITEMS.find((item) => item.id === activeSection) ?? CORE_NAV_ITEMS[0] ?? ONBOARDING_NAV_ITEM;
+	const mobileNavId = useId();
+	const [mobileNavOpen, setMobileNavOpen] = useState(false);
+	const mobileNavToggleRef = useRef<HTMLButtonElement>(null);
+	const asideRef = useRef<HTMLElement>(null);
+
+	useEffect(() => {
+		if (!mobileNavOpen) return;
+
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "Escape" || event.defaultPrevented) return;
+			if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) {
+				return;
+			}
+			event.preventDefault();
+			event.stopPropagation();
+			setMobileNavOpen(false);
+			mobileNavToggleRef.current?.focus();
+		};
+
+		const handleMouseDown = (event: MouseEvent) => {
+			if (asideRef.current && !asideRef.current.contains(event.target as Node)) {
+				setMobileNavOpen(false);
+			}
+		};
+
+		document.addEventListener("keydown", handleKeyDown, true);
+		document.addEventListener("mousedown", handleMouseDown);
+		return () => {
+			document.removeEventListener("keydown", handleKeyDown, true);
+			document.removeEventListener("mousedown", handleMouseDown);
+		};
+	}, [mobileNavOpen]);
+
 	const unsavedModalCopy =
 		activeSection === "history" ? UNSAVED_SECTION_COPY.history : UNSAVED_SECTION_COPY.profile;
 
@@ -915,21 +952,44 @@ export function DashboardApp() {
 			>
 				Skip to main content
 			</a>
-			<aside className="flex w-full shrink-0 flex-col border-b border-border bg-surface p-3 md:sticky md:top-0 md:h-screen md:w-[220px] md:border-r md:border-b-0">
-				<div className="mb-2 px-2 pt-1 md:mb-4">
+			<aside
+				ref={asideRef}
+				className="flex w-full shrink-0 flex-col border-b border-border bg-surface p-3 md:sticky md:top-0 md:h-screen md:w-[220px] md:border-r md:border-b-0"
+			>
+				<div className="flex items-center justify-between gap-2 px-1 py-0.5 md:mb-4 md:px-2 md:pt-1">
 					<div className="text-base font-bold tracking-tight text-brand">PipoApply</div>
+					<button
+						ref={mobileNavToggleRef}
+						type="button"
+						data-testid="dashboard-mobile-nav-toggle"
+						aria-expanded={mobileNavOpen}
+						aria-controls={mobileNavId}
+						aria-label={`Navigation menu, current section: ${activeNavItem.label}`}
+						onClick={() => setMobileNavOpen((prev) => !prev)}
+						className="inline-flex min-h-9 min-w-0 max-w-[65%] items-center gap-1.5 rounded-[var(--radius-md)] border border-border-strong bg-subtle px-2.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-canvas cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] md:hidden"
+					>
+						<span className="shrink-0" aria-hidden="true">
+							{activeNavItem.icon}
+						</span>
+						<span className="truncate">{activeNavItem.label}</span>
+						<ChevronDown
+							className={`h-3.5 w-3.5 shrink-0 text-ink-secondary transition-transform ${
+								mobileNavOpen ? "rotate-180" : ""
+							}`}
+							aria-hidden="true"
+						/>
+					</button>
 				</div>
 
-				<div className="relative flex min-w-0 flex-1 flex-col md:min-h-0">
-					<div
-						aria-hidden="true"
-						className="pointer-events-none absolute inset-y-0 left-0 z-10 w-2 bg-linear-to-r from-surface/70 to-transparent md:hidden"
-					/>
+				<div className="flex min-w-0 flex-1 flex-col md:min-h-0">
 					<nav
+						id={mobileNavId}
 						aria-label="Dashboard sections"
-						className="flex flex-1 gap-1 overflow-x-auto pb-1 pr-6 md:min-h-0 md:flex-col md:gap-0 md:overflow-x-visible md:overflow-y-auto md:pb-0 md:pr-0"
+						className={`${
+							mobileNavOpen ? "flex" : "hidden"
+						} mt-2 min-w-0 flex-1 flex-col gap-1 border-t border-border pt-2 md:mt-0 md:flex md:min-h-0 md:gap-0 md:overflow-y-auto md:border-t-0 md:pt-0`}
 					>
-						<div className="flex shrink-0 gap-1 md:flex-col md:gap-0 md:space-y-1 md:pb-3">
+						<div className="flex flex-col gap-1 md:gap-0 md:space-y-1 md:pb-3">
 							{mainNavItems.map((item) => {
 								const active = activeSection === item.id;
 								return (
@@ -938,14 +998,16 @@ export function DashboardApp() {
 										type="button"
 										aria-current={active ? "page" : undefined}
 										onClick={() => handleSelectSection(item.id)}
-										className={`flex shrink-0 items-center justify-between whitespace-nowrap rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] md:w-full ${
+										className={`flex w-full min-w-0 items-center justify-between rounded-[var(--radius-md)] px-2.5 py-2 text-left text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
 											active
 												? "bg-brand-soft text-brand"
 												: "text-ink-secondary hover:bg-subtle hover:text-ink"
 										}`}
 									>
-										<span className="flex items-center gap-2.5 truncate">
-											{item.icon}
+										<span className="flex min-w-0 items-center gap-2.5">
+											<span className="shrink-0" aria-hidden="true">
+												{item.icon}
+											</span>
 											<span className="truncate">{item.label}</span>
 										</span>
 									</button>
@@ -954,29 +1016,27 @@ export function DashboardApp() {
 						</div>
 
 						{isOnboardingCompleted ? (
-							<div className="ml-1 flex shrink-0 items-center border-l border-border pl-1.5 md:ml-0 md:mt-auto md:border-l-0 md:border-t md:border-border md:pl-0 md:pt-3">
+							<div className="mt-1 border-t border-border pt-2 md:mt-auto md:pt-3">
 								<button
 									type="button"
 									aria-current={activeSection === ONBOARDING_NAV_ITEM.id ? "page" : undefined}
 									onClick={() => handleSelectSection(ONBOARDING_NAV_ITEM.id)}
-									className={`flex shrink-0 items-center justify-between whitespace-nowrap rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] md:w-full ${
+									className={`flex w-full min-w-0 items-center justify-between rounded-[var(--radius-md)] px-2.5 py-2 text-left text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] ${
 										activeSection === ONBOARDING_NAV_ITEM.id
 											? "bg-brand-soft text-brand"
 											: "text-ink-secondary hover:bg-subtle hover:text-ink"
 									}`}
 								>
-									<span className="flex items-center gap-2.5 truncate">
-										{ONBOARDING_NAV_ITEM.icon}
+									<span className="flex min-w-0 items-center gap-2.5">
+										<span className="shrink-0" aria-hidden="true">
+											{ONBOARDING_NAV_ITEM.icon}
+										</span>
 										<span className="truncate">{ONBOARDING_NAV_ITEM.label}</span>
 									</span>
 								</button>
 							</div>
 						) : null}
 					</nav>
-					<div
-						aria-hidden="true"
-						className="pointer-events-none absolute inset-y-0 right-0 z-10 w-6 bg-linear-to-l from-surface to-transparent md:hidden"
-					/>
 				</div>
 			</aside>
 

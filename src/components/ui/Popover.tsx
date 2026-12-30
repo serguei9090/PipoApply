@@ -4,6 +4,7 @@ import {
 	type Ref,
 	useEffect,
 	useId,
+	useLayoutEffect,
 	useRef,
 } from "react";
 
@@ -41,8 +42,41 @@ export function Popover({
 	const panelId = useId();
 	const containerRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
+	const panelRef = useRef<HTMLDivElement>(null);
 	const onOpenChangeRef = useRef(onOpenChange);
 	onOpenChangeRef.current = onOpenChange;
+
+	const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+	useIsoLayoutEffect(() => {
+		const panel = panelRef.current;
+		if (!open || !panel) return;
+
+		const clampToViewport = () => {
+			if (!panelRef.current) return;
+			panelRef.current.style.transform = "";
+			const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+			if (viewportWidth <= 0) return;
+			const rect = panelRef.current.getBoundingClientRect();
+			if (rect.width <= 0) return;
+			const margin = 12;
+			let shiftX = 0;
+			if (rect.right > viewportWidth - margin) {
+				shiftX = Math.max(-(rect.left - margin), viewportWidth - margin - rect.right);
+			} else if (rect.left < margin) {
+				shiftX = margin - rect.left;
+			}
+			if (shiftX !== 0) {
+				panelRef.current.style.transform = `translateX(${Math.round(shiftX)}px)`;
+			}
+		};
+
+		clampToViewport();
+		window.addEventListener("resize", clampToViewport);
+		return () => {
+			window.removeEventListener("resize", clampToViewport);
+		};
+	}, [open, align]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -106,6 +140,7 @@ export function Popover({
 			})}
 			{open ? (
 				<div
+					ref={panelRef}
 					id={panelId}
 					onMouseDown={handlePanelMouseDown}
 					className={`absolute ${align === "start" ? "left-0" : "right-0"} top-full z-20 mt-1.5 rounded-[var(--radius-lg)] border border-border-strong bg-surface p-3 shadow-[var(--shadow-md)] ${panelClassName}`.trim()}
