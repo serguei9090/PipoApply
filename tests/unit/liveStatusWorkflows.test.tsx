@@ -580,12 +580,14 @@ describe("LiveStatus workflows and isolated interactive containers", () => {
 
 		root = createRootFn(container);
 		await act(async () => {
-			root?.render(<OllamaCorsHelper errorDetail="403 Forbidden from localhost:11434" />);
+			root?.render(<OllamaCorsHelper />);
 		});
 
 		const alertEl = container.querySelector('[role="alert"]');
 		expect(alertEl).not.toBeNull();
-		expect(alertEl?.textContent).toContain("403 Forbidden from localhost:11434");
+		expect(alertEl?.textContent).toContain(
+			"Ollama blocked extension origin (HTTP 403). CORS configuration is required.",
+		);
 		assertNoInteractiveControlsInLiveContainers(container);
 
 		const politeStatus = container.querySelector('[role="status"][aria-live="polite"]');

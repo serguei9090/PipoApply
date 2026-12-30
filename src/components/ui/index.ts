@@ -2,6 +2,12 @@ export { Badge, type BadgeProps, type BadgeVariant } from "./Badge";
 export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from "./Button";
 export { Card, type CardProps } from "./Card";
 export {
+	Checkbox,
+	type CheckboxAccent,
+	type CheckboxAlign,
+	type CheckboxProps,
+} from "./Checkbox";
+export {
 	ChipRemoveButton,
 	type ChipRemoveButtonProps,
 	type ChipRemoveButtonTone,

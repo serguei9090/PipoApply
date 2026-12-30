@@ -569,7 +569,10 @@ export function SidePanelApp() {
 				activeCategoryCount: activeCategoryCountRef.current,
 			});
 			setToast({ message: nextToast.message, variant: nextToast.variant });
-			if (nextToast.shouldReloadStores) {
+			const hasStorageChangeListener =
+				typeof chrome !== "undefined" &&
+				typeof chrome.storage?.onChanged?.addListener === "function";
+			if (nextToast.shouldReloadStores && !hasStorageChangeListener) {
 				void loadStores();
 			}
 		},
@@ -882,7 +885,16 @@ export function SidePanelApp() {
 			}
 		};
 
+		let pendingUrlScanTimer: ReturnType<typeof setTimeout> | null = null;
+		const clearPendingUrlScan = () => {
+			if (pendingUrlScanTimer !== null) {
+				clearTimeout(pendingUrlScanTimer);
+				pendingUrlScanTimer = null;
+			}
+		};
+
 		const onTabActivated = () => {
+			clearPendingUrlScan();
 			void scanActiveTab();
 		};
 
@@ -891,8 +903,22 @@ export function SidePanelApp() {
 			changeInfo: { status?: string; url?: string },
 			tab: chrome.tabs.Tab,
 		) => {
-			if (tab.active && (changeInfo.status === "complete" || typeof changeInfo.url === "string")) {
+			if (!tab.active) return;
+			if (changeInfo.status === "complete") {
+				clearPendingUrlScan();
 				void scanActiveTab();
+				return;
+			}
+			if (typeof changeInfo.url === "string") {
+				if (tab.status === "loading" || changeInfo.status === "loading") {
+					clearPendingUrlScan();
+					return;
+				}
+				clearPendingUrlScan();
+				pendingUrlScanTimer = setTimeout(() => {
+					pendingUrlScanTimer = null;
+					void scanActiveTab();
+				}, 100);
 			}
 		};
 
@@ -941,6 +967,7 @@ export function SidePanelApp() {
 		}
 
 		return () => {
+			clearPendingUrlScan();
 			chrome.runtime?.onMessage?.removeListener(onMessage);
 			chrome.storage?.onChanged?.removeListener(onStorageChanged);
 			chrome.tabs?.onActivated?.removeListener(onTabActivated);
@@ -2175,12 +2202,15 @@ export function SidePanelApp() {
 			</header>
 
 			<Tabs value={activeTab} onChange={setActiveTab} idPrefix="sidepanel">
-				<div className="border-b border-border bg-surface px-3 py-2">
+				<nav
+					aria-label="Side panel sections"
+					className="border-b border-border bg-surface px-3 py-2"
+				>
 					<TabList aria-label="Side panel view" className="grid-cols-2">
 						<Tab value="autofill">Autofill</Tab>
 						<Tab value="profile">Profile</Tab>
 					</TabList>
-				</div>
+				</nav>
 
 				<main
 					ref={sidepanelMainRef}

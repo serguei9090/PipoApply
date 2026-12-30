@@ -567,7 +567,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		expect(container.textContent).not.toContain("Alpha Corp");
 	});
 
-	it("deduplicates FILL_COMPLETE across broadcast and sendResponse, calls loadStores once, and refreshes scan.fields immediately", async () => {
+	it("deduplicates FILL_COMPLETE across broadcast and sendResponse, relies on onStorageChanged with zero extra loadStores calls, and refreshes scan.fields immediately", async () => {
 		const filledSummary = makeSummary(
 			"https://boards.greenhouse.io/alpha/jobs/101",
 			"Alpha Corp",
@@ -615,6 +615,9 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		await mountSidePanel();
 		expect(container.textContent).toContain("Needs Attention (1)");
 		const profileCallsBeforeFill = loadProfileCalls;
+		const dictionaryCallsBeforeFill = loadDictionaryCalls;
+		const historyCallsBeforeFill = loadHistoryCalls;
+		const settingsCallsBeforeFill = loadSettingsCalls;
 
 		const fillBtn = findButtonByText(container, "Fill Page");
 		await act(async () => {
@@ -627,8 +630,11 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		expect(toasts.length).toBe(1);
 		expect(toasts[0]?.textContent).toContain("Filled 1 of 1 fields.");
 
-		// loadStores() invoked exactly once
-		expect(loadProfileCalls).toBe(profileCallsBeforeFill + 1);
+		// Zero extra loadStores() reads when chrome.storage.onChanged is available
+		expect(loadProfileCalls).toBe(profileCallsBeforeFill);
+		expect(loadDictionaryCalls).toBe(dictionaryCallsBeforeFill);
+		expect(loadHistoryCalls).toBe(historyCallsBeforeFill);
+		expect(loadSettingsCalls).toBe(settingsCallsBeforeFill);
 
 		// scan.fields refreshed immediately so filled field left the primary missing list
 		expect(container.textContent).toContain("All Required Fields Filled");
@@ -1181,6 +1187,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 					active: true,
 				} as chrome.tabs.Tab);
 			}
+			await new Promise((resolve) => setTimeout(resolve, 140));
 		});
 		await flushMicrotasks();
 
@@ -1925,6 +1932,149 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		);
 		expect(container.textContent).toContain("Frame 42 Question");
 		expect(container.textContent).not.toContain("Sibling 99 Question");
+	});
+
+	it("coalesces back-to-back loading/url and complete onTabUpdated events into one SCAN_FRAME and debounces rapid SPA url updates", async () => {
+		let scanFrameCalls = 0;
+		customSendMessage = async (message: PipoMessage) => {
+			if (message.type === "SCAN_FRAME") {
+				scanFrameCalls += 1;
+				const targetId = message.tabId ?? activeTab.id;
+				const summary = scanByTabId.get(targetId);
+				return summary ? { type: "SCAN_RESULT", tabId: targetId, summary } : undefined;
+			}
+			return { ok: true };
+		};
+
+		await mountSidePanel();
+		expect(scanFrameCalls).toBe(1);
+
+		// Standard navigation: loading + url, url while still loading, then complete -> 1 scan total
+		const navUrl = "https://boards.greenhouse.io/alpha/jobs/102";
+		activeTab = { id: 101, url: navUrl };
+		scanFrameCalls = 0;
+		await act(async () => {
+			for (const listener of tabUpdatedListeners) {
+				listener(101, { status: "loading", url: navUrl }, {
+					id: 101,
+					url: navUrl,
+					active: true,
+					status: "loading",
+				} as chrome.tabs.Tab);
+				listener(101, { url: navUrl }, {
+					id: 101,
+					url: navUrl,
+					active: true,
+					status: "loading",
+				} as chrome.tabs.Tab);
+				listener(101, { status: "complete" }, {
+					id: 101,
+					url: navUrl,
+					active: true,
+					status: "complete",
+				} as chrome.tabs.Tab);
+			}
+		});
+		await flushMicrotasks();
+		expect(scanFrameCalls).toBe(1);
+
+		// Non-loading url followed immediately by complete cancels the pending debounce timer -> 1 scan
+		const navUrl2 = "https://boards.greenhouse.io/alpha/jobs/103";
+		activeTab = { id: 101, url: navUrl2 };
+		scanFrameCalls = 0;
+		await act(async () => {
+			for (const listener of tabUpdatedListeners) {
+				listener(101, { url: navUrl2 }, {
+					id: 101,
+					url: navUrl2,
+					active: true,
+				} as chrome.tabs.Tab);
+				listener(101, { status: "complete" }, {
+					id: 101,
+					url: navUrl2,
+					active: true,
+					status: "complete",
+				} as chrome.tabs.Tab);
+			}
+		});
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 140));
+		});
+		await flushMicrotasks();
+		expect(scanFrameCalls).toBe(1);
+
+		// Rapid SPA non-loading url updates coalesce into 1 debounced scan
+		scanFrameCalls = 0;
+		const spaUrl1 = "https://boards.greenhouse.io/alpha/jobs/103/step-1";
+		const spaUrl2 = "https://boards.greenhouse.io/alpha/jobs/103/step-2";
+		activeTab = { id: 101, url: spaUrl2 };
+		await act(async () => {
+			for (const listener of tabUpdatedListeners) {
+				listener(101, { url: spaUrl1 }, {
+					id: 101,
+					url: spaUrl1,
+					active: true,
+				} as chrome.tabs.Tab);
+				listener(101, { url: spaUrl2 }, {
+					id: 101,
+					url: spaUrl2,
+					active: true,
+				} as chrome.tabs.Tab);
+			}
+		});
+		expect(scanFrameCalls).toBe(0);
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 140));
+		});
+		await flushMicrotasks();
+		expect(scanFrameCalls).toBe(1);
+
+		// Pending SPA url scan timer is cancelled when switching tabs via onTabActivated
+		scanFrameCalls = 0;
+		await act(async () => {
+			for (const listener of tabUpdatedListeners) {
+				listener(101, { url: "https://boards.greenhouse.io/alpha/jobs/103/step-3" }, {
+					id: 101,
+					url: "https://boards.greenhouse.io/alpha/jobs/103/step-3",
+					active: true,
+				} as chrome.tabs.Tab);
+			}
+		});
+		await switchActiveTab(202, "https://boards.greenhouse.io/beta/jobs/202");
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 140));
+		});
+		await flushMicrotasks();
+		expect(scanFrameCalls).toBe(1);
+	});
+
+	it("falls back to loadStores on FILL_COMPLETE when chrome.storage.onChanged is absent", async () => {
+		const mockChrome = (globalThis as { chrome?: { storage?: unknown } }).chrome;
+		if (mockChrome) {
+			mockChrome.storage = undefined;
+		}
+
+		await mountSidePanel();
+		const profileCallsBeforeFill = loadProfileCalls;
+
+		await emitRuntimeMessage(
+			{
+				type: "FILL_COMPLETE",
+				tabId: 101,
+				fillRunId: "fill-run-fallback-1",
+				frameId: 0,
+				filledCount: 1,
+				totalCount: 1,
+				missingFields: [],
+				cancelled: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				blockedByGate: false,
+			},
+			{ tab: { id: 101 } as chrome.tabs.Tab },
+		);
+
+		expect(loadProfileCalls).toBe(profileCallsBeforeFill + 1);
 	});
 });
 

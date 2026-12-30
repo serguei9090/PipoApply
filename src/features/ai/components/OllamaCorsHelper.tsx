@@ -4,11 +4,7 @@ import { Badge, Button, Card, LiveStatus } from "../../../components/ui";
 
 export const OLLAMA_CORS_ENV = "OLLAMA_ORIGINS=chrome-extension://*";
 
-export interface OllamaCorsHelperProps {
-	errorDetail?: string;
-}
-
-export function OllamaCorsHelper({ errorDetail }: OllamaCorsHelperProps) {
+export function OllamaCorsHelper() {
 	const [copied, setCopied] = useState(false);
 	const [copyStatus, setCopyStatus] = useState("");
 	const copyStatusRef = useRef("");
@@ -66,9 +62,8 @@ export function OllamaCorsHelper({ errorDetail }: OllamaCorsHelperProps) {
 		}
 	};
 
-	const corsAlertMessage = errorDetail
-		? `Ollama blocked extension origin (HTTP 403): ${errorDetail}`
-		: "Ollama blocked extension origin (HTTP 403). CORS configuration is required.";
+	const corsAlertMessage =
+		"Ollama blocked extension origin (HTTP 403). CORS configuration is required.";
 
 	return (
 		<Card
@@ -92,9 +87,6 @@ export function OllamaCorsHelper({ errorDetail }: OllamaCorsHelperProps) {
 					Local Ollama rejects requests from Chrome extensions by default. Allow extension origins
 					by setting the environment variable below and restarting Ollama:
 				</p>
-				{errorDetail ? (
-					<p className="font-mono text-[11px] text-[var(--color-warning)]">{errorDetail}</p>
-				) : null}
 
 				<div className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-[var(--color-warning-border)] bg-surface px-3 py-2">
 					<code className="truncate font-mono text-xs text-ink">{OLLAMA_CORS_ENV}</code>
