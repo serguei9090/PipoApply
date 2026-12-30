@@ -578,18 +578,35 @@ describe("UI component dark-mode & AI parity", () => {
 			);
 		});
 
-		expect(container.querySelector("#local-badge")?.textContent).toContain("100% Local");
-		expect(container.querySelector("#ai-badge")?.textContent).toContain("AI Active: Gemini");
+		const localBadge = container.querySelector("#local-badge > span");
+		const aiBadge = container.querySelector("#ai-badge > span");
+		expect(localBadge?.textContent).toBe("100% Local");
+		expect(localBadge?.getAttribute("title")).toBeNull();
+		expect(localBadge?.getAttribute("aria-label")).toBeNull();
+		expect(localBadge?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
 
-		const compactLocal = container.querySelector("#compact-local span");
-		expect(compactLocal?.textContent).toBe("Local");
-		expect(compactLocal?.getAttribute("title")).toBe("100% Local");
-		expect(compactLocal?.getAttribute("aria-label")).toBe("100% Local");
+		expect(aiBadge?.textContent).toBe("AI Active: Gemini");
+		expect(aiBadge?.getAttribute("title")).toBeNull();
+		expect(aiBadge?.getAttribute("aria-label")).toBeNull();
+		expect(aiBadge?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
 
-		const compactOpenAi = container.querySelector("#compact-openai span");
-		expect(compactOpenAi?.textContent).toBe("AI: OpenAI");
-		expect(compactOpenAi?.getAttribute("title")).toBe("AI Active: OpenAI-Compat");
-		expect(compactOpenAi?.getAttribute("aria-label")).toBe("AI Active: OpenAI-Compat");
+		const compactLocal = container.querySelector("#compact-local > span");
+		expect(compactLocal?.getAttribute("title")).toBeNull();
+		expect(compactLocal?.getAttribute("aria-label")).toBeNull();
+		expect(compactLocal?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+		expect(compactLocal?.querySelector('span[aria-hidden="true"]')?.textContent).toBe("Local");
+		expect(compactLocal?.querySelector("span.sr-only")?.textContent).toBe("100% Local");
+
+		const compactOpenAi = container.querySelector("#compact-openai > span");
+		expect(compactOpenAi?.getAttribute("title")).toBeNull();
+		expect(compactOpenAi?.getAttribute("aria-label")).toBeNull();
+		expect(compactOpenAi?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+		expect(compactOpenAi?.querySelector('span[aria-hidden="true"]')?.textContent).toBe(
+			"AI: OpenAI",
+		);
+		expect(compactOpenAi?.querySelector("span.sr-only")?.textContent).toBe(
+			"AI Active: OpenAI-Compat",
+		);
 	});
 
 	it("FieldAssistantCard renders Ask Pipo and Redraft with Indigo AI button variant", async () => {
@@ -884,23 +901,27 @@ describe("UI component dark-mode & AI parity", () => {
 
 			const shell = container.firstElementChild;
 			const aside = container.querySelector("aside");
+			const mobileToggle = container.querySelector<HTMLButtonElement>(
+				'[data-testid="dashboard-mobile-nav-toggle"]',
+			);
 			const nav = container.querySelector('nav[aria-label="Dashboard sections"]');
 			const main = container.querySelector("main");
 			const skeleton = container.querySelector('[role="status"]');
 			const activeNav = nav?.querySelector('button[aria-current="page"]');
-			const leftFade = nav?.previousElementSibling;
-			const rightFade = nav?.nextElementSibling;
 
 			expect(shell?.className).toContain("flex-col");
 			expect(shell?.className).toContain("md:flex-row");
 			expect(aside?.className).toContain("md:w-[220px]");
-			expect(nav?.className).toContain("overflow-x-auto");
+			expect(mobileToggle).not.toBeNull();
+			expect(mobileToggle?.getAttribute("aria-expanded")).toBe("false");
+			expect(mobileToggle?.getAttribute("aria-controls")).toBe(nav?.id);
+			expect(nav?.className).not.toContain("overflow-x-auto");
+			expect(nav?.className).toContain("hidden");
+			expect(nav?.className).toContain("md:flex");
 			expect(nav?.className).toContain("md:min-h-0");
 			expect(nav?.className).toContain("md:overflow-y-auto");
-			expect(leftFade?.getAttribute("aria-hidden")).toBe("true");
-			expect(leftFade?.className).toContain("bg-linear-to-r");
-			expect(rightFade?.getAttribute("aria-hidden")).toBe("true");
-			expect(rightFade?.className).toContain("bg-linear-to-l");
+			expect(nav?.previousElementSibling).toBeNull();
+			expect(nav?.nextElementSibling).toBeNull();
 			expect(main?.className).toContain("px-4");
 			expect(main?.className).toContain("md:px-6");
 			expect(activeNav).not.toBeNull();

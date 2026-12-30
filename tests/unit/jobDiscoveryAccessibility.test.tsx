@@ -3091,6 +3091,73 @@ describe("Combobox, ToggleChip, ChipRemoveButton, CountrySelect, and JobDiscover
 		}
 	});
 
+	it("JobDiscoveryView displays inline validation error and focuses Board Slug input on empty watchlist submission", async () => {
+		await localStore.setAggregatorConfig(
+			AggregatorConfigSchema.parse({
+				...DEFAULT_AGGREGATOR_CONFIG,
+				watchlist: [],
+				activeSearchId: null,
+			}),
+		);
+		await localStore.setAggregatorCache(
+			AggregatorCacheSchema.parse({
+				jobs: [],
+				sourceMeta: {},
+				updatedAt: "2026-12-17T00:00:00Z",
+			}),
+		);
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<JobDiscoveryView />);
+		});
+		await flushMicrotasks();
+
+		// Open Sources & Watchlist panel
+		const sourcesToggle = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.includes("Sources (0 watchlist)"),
+		);
+		expect(sourcesToggle).toBeDefined();
+		await act(async () => {
+			sourcesToggle?.click();
+		});
+		await flushMicrotasks();
+
+		const slugInput = container.querySelector<HTMLInputElement>(
+			'input[placeholder="e.g. stripe, linear"]',
+		);
+		const addCompanyBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+			(b) => b.textContent?.trim() === "Add Company",
+		);
+		expect(slugInput).not.toBeNull();
+		expect(slugInput?.required).toBe(true);
+		expect(addCompanyBtn).toBeDefined();
+
+		// Submitting empty slug shows inline role="alert" error, marks aria-invalid/aria-describedby, and focuses input
+		addCompanyBtn?.focus();
+		await act(async () => {
+			addCompanyBtn?.click();
+		});
+		await flushMicrotasks();
+
+		expect(slugInput?.getAttribute("aria-invalid")).toBe("true");
+		const describedBy = slugInput?.getAttribute("aria-describedby") ?? "";
+		expect(describedBy.length).toBeGreaterThan(0);
+		const errorEl = document.getElementById(describedBy);
+		expect(errorEl).not.toBeNull();
+		expect(errorEl?.getAttribute("role")).toBe("alert");
+		expect(errorEl?.textContent).toBe("Enter a board slug before adding a company.");
+		expect(document.activeElement).toBe(slugInput);
+
+		// Typing into Board Slug clears the inline error
+		await act(async () => {
+			setNativeInputValue(slugInput as HTMLInputElement, "stripe");
+		});
+		await flushMicrotasks();
+		expect(slugInput?.getAttribute("aria-invalid")).toBeNull();
+		expect(document.getElementById(describedBy)).toBeNull();
+	});
+
 	it("shows a persistent Undo toast when removing a watchlist company, restores exact entry at original index without duplicates, preserves concurrent config edits, and clears stale banner when no other edits remain", async () => {
 		const initialConfig = AggregatorConfigSchema.parse({
 			enabledPublicSources: ["remotive", "arbeitnow"],

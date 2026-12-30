@@ -1,10 +1,10 @@
 import { X } from "lucide-react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 
 export type ChipRemoveButtonTone = "neutral" | "danger";
 
 export interface ChipRemoveButtonProps
-	extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "aria-label" | "children"> {
+	extends Omit<ComponentPropsWithRef<"button">, "type" | "aria-label" | "children"> {
 	"aria-label": string;
 	icon?: ReactNode;
 	tone?: ChipRemoveButtonTone;

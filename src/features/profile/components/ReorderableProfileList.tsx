@@ -1,6 +1,13 @@
 import { ArrowDown, ArrowUp, Info, Plus, Trash2, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, LiveStatus } from "../../../components/ui";
+import {
+	Badge,
+	Button,
+	Card,
+	LiveStatus,
+	getAdjacentIndexAfterRemoval,
+	useRemovalFocus,
+} from "../../../components/ui";
 
 export interface ReorderableProfileListFieldRenderProps<T> {
 	item: T;
@@ -77,6 +84,9 @@ export function ReorderableProfileList<T extends { id: string }>({
 	const lastResetTokenRef = useRef(resetUndoToken);
 	const primaryInputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
 	const moveButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const addButtonRef = useRef<HTMLButtonElement>(null);
+	const undoButtonRef = useRef<HTMLButtonElement>(null);
+	const { scheduleFocus: scheduleRemovalFocus } = useRemovalFocus();
 
 	useEffect(() => {
 		if (resetUndoToken !== lastResetTokenRef.current) {
@@ -144,8 +154,17 @@ export function ReorderableProfileList<T extends { id: string }>({
 		if (!target) return;
 
 		const snapshot = cloneItem ? cloneItem(target) : { ...target };
+		const remaining = items.filter((item) => item.id !== id);
+		const adjacentIndex = getAdjacentIndexAfterRemoval(index, remaining.length);
+		const adjacentId = adjacentIndex !== null ? remaining[adjacentIndex]?.id : undefined;
+
 		setRemovedEntry({ entry: snapshot, index });
-		onChange(items.filter((item) => item.id !== id));
+		onChange(remaining);
+		scheduleRemovalFocus(() => [
+			undoButtonRef,
+			adjacentId ? primaryInputRefs.current.get(adjacentId) : null,
+			addButtonRef,
+		]);
 
 		const name = getItemSummary(target).trim() || `${itemLabelPrefix} #${index + 1}`;
 		setLiveMessage(`Removed ${name}. Use Undo to restore.`);
@@ -158,13 +177,22 @@ export function ReorderableProfileList<T extends { id: string }>({
 		next.splice(clampedIndex, 0, removedEntry.entry);
 		const name =
 			getItemSummary(removedEntry.entry).trim() || `${itemLabelPrefix} #${clampedIndex + 1}`;
+		const restoredId = removedEntry.entry.id;
 		setRemovedEntry(null);
+		setPendingFocus({ kind: "primary", id: restoredId });
 		onChange(next);
 		setLiveMessage(`Restored ${name} to position ${clampedIndex + 1}.`);
 	};
 
 	const handleDismissUndo = () => {
+		const removedIndex = removedEntry?.index ?? 0;
+		const adjacentIndex = getAdjacentIndexAfterRemoval(removedIndex, items.length);
+		const adjacentId = adjacentIndex !== null ? items[adjacentIndex]?.id : undefined;
 		setRemovedEntry(null);
+		scheduleRemovalFocus(() => [
+			adjacentId ? primaryInputRefs.current.get(adjacentId) : null,
+			addButtonRef,
+		]);
 	};
 
 	return (
@@ -176,6 +204,7 @@ export function ReorderableProfileList<T extends { id: string }>({
 						<p className="text-xs text-ink-muted">{description}</p>
 					</div>
 					<Button
+						ref={addButtonRef}
 						variant="secondary"
 						size="sm"
 						className="shrink-0"
@@ -200,6 +229,7 @@ export function ReorderableProfileList<T extends { id: string }>({
 					</div>
 					<div className="flex shrink-0 items-center gap-1">
 						<Button
+							ref={undoButtonRef}
 							variant="ghost"
 							size="sm"
 							className="text-brand hover:text-brand-hover"

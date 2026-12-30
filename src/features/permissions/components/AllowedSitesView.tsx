@@ -1,7 +1,7 @@
 import { Globe, LoaderCircle, Lock, RotateCcw, Trash2, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
-import { Badge, Button, Card, Toast, type ToastVariant } from "../../../components/ui";
+import { Badge, Button, Card, Popover, Toast, type ToastVariant } from "../../../components/ui";
 import { unregisterCustomOriginScript } from "../../../core/permissions/dynamicScripts";
 import {
 	BUILTIN_ATS_PORTALS,
@@ -16,6 +16,7 @@ export function AllowedSitesView() {
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const [pendingRevokeOrigin, setPendingRevokeOrigin] = useState<string | null>(null);
 	const [revokingOrigin, setRevokingOrigin] = useState<string | null>(null);
+	const [openChipId, setOpenChipId] = useState<string | null>(null);
 	const loadSeqRef = useRef(0);
 	const revokingRef = useRef(false);
 	const isMountedRef = useRef(true);
@@ -159,11 +160,42 @@ export function AllowedSitesView() {
 					without requiring extra site permissions.
 				</p>
 				<div className="flex flex-wrap gap-2">
-					{BUILTIN_ATS_PORTALS.map((portal) => (
-						<Badge key={portal.platform} variant="primary" title={portal.patterns.join(", ")}>
-							{portal.label} ({portal.hosts.join(", ")})
-						</Badge>
-					))}
+					{BUILTIN_ATS_PORTALS.map((portal) => {
+						const chipId = `portal:${portal.platform}`;
+						return (
+							<Popover
+								key={portal.platform}
+								open={openChipId === chipId}
+								onOpenChange={(open) => setOpenChipId(open ? chipId : null)}
+								align="start"
+								className="max-w-full"
+								panelClassName="w-64 max-w-[calc(100vw-2rem)]"
+								trigger={(triggerProps) => (
+									<button
+										{...triggerProps}
+										type="button"
+										className="inline-flex max-w-full min-h-6 items-center rounded-[var(--radius-full)] text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+									>
+										<Badge variant="primary" wrap className="hover:brightness-95">
+											{portal.label} ({portal.hosts.join(", ")})
+										</Badge>
+									</button>
+								)}
+							>
+								<p className="text-xs font-semibold text-ink">{portal.label} match patterns</p>
+								<ul className="mt-1.5 space-y-1">
+									{portal.patterns.map((pattern) => (
+										<li
+											key={pattern}
+											className="rounded-[var(--radius-sm)] bg-subtle px-2 py-1 font-mono text-[11px] text-ink-secondary [overflow-wrap:anywhere]"
+										>
+											{pattern}
+										</li>
+									))}
+								</ul>
+							</Popover>
+						);
+					})}
 				</div>
 			</Card>
 
@@ -183,11 +215,35 @@ export function AllowedSitesView() {
 					parsing. These built-in connections stay enabled automatically.
 				</p>
 				<div className="flex flex-wrap gap-2">
-					{REQUIRED_AI_ORIGINS.map((origin) => (
-						<Badge key={origin.id} variant="neutral" title={origin.pattern}>
-							{origin.label}
-						</Badge>
-					))}
+					{REQUIRED_AI_ORIGINS.map((origin) => {
+						const chipId = `ai:${origin.id}`;
+						return (
+							<Popover
+								key={origin.id}
+								open={openChipId === chipId}
+								onOpenChange={(open) => setOpenChipId(open ? chipId : null)}
+								align="start"
+								className="max-w-full"
+								panelClassName="w-64 max-w-[calc(100vw-2rem)]"
+								trigger={(triggerProps) => (
+									<button
+										{...triggerProps}
+										type="button"
+										className="inline-flex max-w-full min-h-6 items-center rounded-[var(--radius-full)] text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+									>
+										<Badge variant="neutral" wrap className="hover:brightness-95">
+											{origin.label}
+										</Badge>
+									</button>
+								)}
+							>
+								<p className="text-xs font-semibold text-ink">{origin.label} match pattern</p>
+								<p className="mt-1.5 rounded-[var(--radius-sm)] bg-subtle px-2 py-1 font-mono text-[11px] text-ink-secondary [overflow-wrap:anywhere]">
+									{origin.pattern}
+								</p>
+							</Popover>
+						);
+					})}
 				</div>
 			</Card>
 

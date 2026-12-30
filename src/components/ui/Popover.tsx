@@ -4,6 +4,7 @@ import {
 	type Ref,
 	useEffect,
 	useId,
+	useLayoutEffect,
 	useRef,
 } from "react";
 
@@ -15,7 +16,7 @@ export type PopoverAlign = "start" | "end";
 export interface PopoverTriggerProps {
 	ref: Ref<HTMLButtonElement>;
 	"aria-expanded": boolean;
-	"aria-controls": string;
+	"aria-controls"?: string;
 	onClick: () => void;
 }
 
@@ -41,26 +42,49 @@ export function Popover({
 	const panelId = useId();
 	const containerRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
-	const pointerDownInsideRef = useRef(false);
+	const panelRef = useRef<HTMLDivElement>(null);
 	const onOpenChangeRef = useRef(onOpenChange);
 	onOpenChangeRef.current = onOpenChange;
+
+	const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+	useIsoLayoutEffect(() => {
+		const panel = panelRef.current;
+		if (!open || !panel) return;
+
+		const clampToViewport = () => {
+			if (!panelRef.current) return;
+			panelRef.current.style.transform = "";
+			const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+			if (viewportWidth <= 0) return;
+			const rect = panelRef.current.getBoundingClientRect();
+			if (rect.width <= 0) return;
+			const margin = 12;
+			let shiftX = 0;
+			if (rect.right > viewportWidth - margin) {
+				shiftX = Math.max(-(rect.left - margin), viewportWidth - margin - rect.right);
+			} else if (rect.left < margin) {
+				shiftX = margin - rect.left;
+			}
+			if (shiftX !== 0) {
+				panelRef.current.style.transform = `translateX(${Math.round(shiftX)}px)`;
+			}
+		};
+
+		clampToViewport();
+		window.addEventListener("resize", clampToViewport);
+		return () => {
+			window.removeEventListener("resize", clampToViewport);
+		};
+	}, [open, align]);
 
 	useEffect(() => {
 		if (!open) return;
 
 		const container = containerRef.current;
 
-		const handleContainerMouseDown = () => {
-			pointerDownInsideRef.current = true;
-		};
-
-		const clearPointerDownInside = () => {
-			pointerDownInsideRef.current = false;
-		};
-
 		const handleMouseDown = (event: MouseEvent) => {
 			if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-				pointerDownInsideRef.current = false;
 				onOpenChangeRef.current(false);
 			}
 		};
@@ -75,10 +99,7 @@ export function Popover({
 
 		const handleFocusOut = (event: FocusEvent) => {
 			const nextTarget = event.relatedTarget as Node | null;
-			if (nextTarget && containerRef.current?.contains(nextTarget)) {
-				return;
-			}
-			if (!nextTarget && pointerDownInsideRef.current) {
+			if (!nextTarget || containerRef.current?.contains(nextTarget)) {
 				return;
 			}
 			onOpenChangeRef.current(false);
@@ -86,28 +107,23 @@ export function Popover({
 
 		document.addEventListener("mousedown", handleMouseDown);
 		document.addEventListener("keydown", handleKeyDown, true);
-		container?.addEventListener("mousedown", handleContainerMouseDown, true);
 		container?.addEventListener("focusout", handleFocusOut);
-		window.addEventListener("mouseup", clearPointerDownInside);
-		window.addEventListener("blur", clearPointerDownInside);
 		return () => {
-			pointerDownInsideRef.current = false;
 			document.removeEventListener("mousedown", handleMouseDown);
 			document.removeEventListener("keydown", handleKeyDown, true);
-			container?.removeEventListener("mousedown", handleContainerMouseDown, true);
 			container?.removeEventListener("focusout", handleFocusOut);
-			window.removeEventListener("mouseup", clearPointerDownInside);
-			window.removeEventListener("blur", clearPointerDownInside);
 		};
 	}, [open]);
 
 	const handlePanelMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
 		const targetElement =
-			event.target instanceof Element
+			event.target instanceof HTMLElement
 				? event.target
-				: event.target instanceof Node
-					? event.target.parentElement
-					: null;
+				: typeof Element !== "undefined" && event.target instanceof Element
+					? event.target
+					: event.target instanceof Node
+						? event.target.parentElement
+						: null;
 		const interactiveTarget = targetElement?.closest(INTERACTIVE_PANEL_TARGET_SELECTOR);
 		if (!interactiveTarget || !event.currentTarget.contains(interactiveTarget)) {
 			event.preventDefault();
@@ -119,11 +135,12 @@ export function Popover({
 			{trigger({
 				ref: triggerRef,
 				"aria-expanded": open,
-				"aria-controls": panelId,
+				"aria-controls": open ? panelId : undefined,
 				onClick: () => onOpenChangeRef.current(!open),
 			})}
 			{open ? (
 				<div
+					ref={panelRef}
 					id={panelId}
 					onMouseDown={handlePanelMouseDown}
 					className={`absolute ${align === "start" ? "left-0" : "right-0"} top-full z-20 mt-1.5 rounded-[var(--radius-lg)] border border-border-strong bg-surface p-3 shadow-[var(--shadow-md)] ${panelClassName}`.trim()}
