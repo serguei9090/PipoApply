@@ -66,6 +66,7 @@ import {
 	type HandleScanResultContext,
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
+	type QueuePreflightBlockerKind,
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
 	evaluateQueueStartPreflight,
@@ -78,6 +79,7 @@ import {
 	type ExtensionSettings,
 	type FrameScanSummary,
 	type GateSeverity,
+	type QueueState,
 } from "../core/schema";
 import { STORAGE_KEYS, blobVault, localStore } from "../core/storage";
 import { rescoreCachedJobs, runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
@@ -1787,6 +1789,7 @@ export async function handleLogApplication(
 					(POST_SUBMIT_STATUSES.has(existing.status) &&
 						(incomingStatus === "saved" ||
 							incomingStatus === "filled" ||
+							incomingStatus === "submitted" ||
 							incomingStatus === "archived")) ||
 					(PROTECTED_FROM_BOOKMARK_DOWNGRADE.has(existing.status) &&
 						(incomingStatus === "saved" || incomingStatus === "archived")) ||
@@ -2589,6 +2592,33 @@ export const EXTENSION_ONLY_MESSAGE_TYPES: ReadonlySet<PipoMessage["type"]> = ne
 	"SAVE_DICTIONARY_ENTRY",
 ]);
 
+async function checkQueuePreflightGate(): Promise<
+	| { ok: true }
+	| {
+			ok: false;
+			blocked: true;
+			blocker: QueuePreflightBlockerKind | null;
+			error: string;
+			state: QueueState;
+	  }
+> {
+	const [profile, settings] = await Promise.all([
+		localStore.getProfile(),
+		localStore.getSettings(),
+	]);
+	const preflight = evaluateQueueStartPreflight({ profile, settings });
+	if (!preflight.canStart) {
+		return {
+			ok: false,
+			blocked: true,
+			blocker: preflight.blocker,
+			error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
+			state: await queueOrchestrator.getState(),
+		};
+	}
+	return { ok: true };
+}
+
 export function handleBackgroundMessage(
 	rawMessage: unknown,
 	sender: chrome.runtime.MessageSender,
@@ -2710,19 +2740,9 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_START": {
-					const [profile, settings] = await Promise.all([
-						localStore.getProfile(),
-						localStore.getSettings(),
-					]);
-					const preflight = evaluateQueueStartPreflight({ profile, settings });
-					if (!preflight.canStart) {
-						sendResponse({
-							ok: false,
-							blocked: true,
-							blocker: preflight.blocker,
-							error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
-							state: await queueOrchestrator.getState(),
-						});
+					const preflightGate = await checkQueuePreflightGate();
+					if (!preflightGate.ok) {
+						sendResponse(preflightGate);
 						break;
 					}
 					sendResponse({ ok: true, state: await queueOrchestrator.startQueue() });
@@ -2733,6 +2753,11 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_RESUME": {
+					const preflightGate = await checkQueuePreflightGate();
+					if (!preflightGate.ok) {
+						sendResponse(preflightGate);
+						break;
+					}
 					sendResponse({ ok: true, state: await queueOrchestrator.resumeQueue() });
 					break;
 				}
@@ -2745,7 +2770,26 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_RETRY_ITEM": {
-					sendResponse({ ok: true, state: await queueOrchestrator.retryItem(message.itemId) });
+					const [profile, settings] = await Promise.all([
+						localStore.getProfile(),
+						localStore.getSettings(),
+					]);
+					const preflight = evaluateQueueStartPreflight({ profile, settings });
+					const retryResult = await queueOrchestrator.retryItem(message.itemId, {
+						canStart: preflight.canStart,
+					});
+					sendResponse({
+						ok: true,
+						state: retryResult.state,
+						outcome: retryResult.outcome,
+						...(retryResult.outcome === "requeued_blocked"
+							? {
+									blocked: true,
+									blocker: preflight.blocker,
+									error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
+								}
+							: {}),
+					});
 					break;
 				}
 				case "QUEUE_SKIP_ITEM": {
@@ -2753,6 +2797,22 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_MARK_SUBMITTED": {
+					const currentQueueState = await queueOrchestrator.getState();
+					const targetItem = currentQueueState.items.find((item) => item.id === message.itemId);
+					if (targetItem) {
+						const profile = await localStore.getProfile();
+						await handleLogApplication({
+							type: "LOG_APPLICATION",
+							...(typeof targetItem.tabId === "number" ? { tabId: targetItem.tabId } : {}),
+							url: targetItem.url,
+							company: targetItem.company ?? "",
+							role: targetItem.role ?? "",
+							atsPlatform: targetItem.atsPlatform ?? "custom",
+							jobKey: "",
+							resumeVariantId: profile.activeVariantId ?? null,
+							status: "submitted",
+						});
+					}
 					sendResponse({
 						ok: true,
 						state: await queueOrchestrator.markItemSubmitted(message.itemId),

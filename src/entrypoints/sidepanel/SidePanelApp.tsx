@@ -17,6 +17,7 @@ import {
 	Square,
 	Sun,
 	SunMoon,
+	TriangleAlert,
 	Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -68,6 +69,7 @@ import { openOrFocusDashboard } from "../../core/navigation";
 import { isBuiltinAtsUrl } from "../../core/permissions/originRegistry";
 import { PROFILE_INCOMPLETE_NOTICE, evaluateFillReadiness } from "../../core/profile/fillReadiness";
 import type { ProfileStrengthSectionId } from "../../core/profile/profileStrength";
+import { evaluateQueueStartPreflight } from "../../core/queue";
 import {
 	type AutofillCategories,
 	type AutofillCategoryKey,
@@ -1858,6 +1860,10 @@ export function SidePanelApp() {
 	};
 
 	const isQueueActiveOrPaused = isQueueSessionActive(queueState);
+	const queuePreflight = useMemo(
+		() => evaluateQueueStartPreflight({ profile, settings }),
+		[profile, settings],
+	);
 	const matchedQueueTab = useMemo(
 		() =>
 			isQueueActiveOrPaused
@@ -1921,6 +1927,7 @@ export function SidePanelApp() {
 			} else if (action === "pause") {
 				await sendQueueAction({ type: "QUEUE_PAUSE" }, "Could not pause the queue.");
 			} else {
+				if (!queuePreflight.canStart) return;
 				await sendQueueAction({ type: "QUEUE_RESUME" }, "Could not resume the queue.");
 			}
 		} catch (err) {
@@ -2804,78 +2811,110 @@ export function SidePanelApp() {
 			{isQueueActiveOrPaused || showStickyFooter ? (
 				<footer className="sticky bottom-0 border-t border-border bg-surface">
 					{isQueueActiveOrPaused ? (
-						<div
-							data-testid="sidepanel-queue-strip"
-							className={`flex flex-wrap items-center justify-between gap-2 bg-[var(--color-primary-soft)] px-3 py-2${
-								showStickyFooter ? " border-b border-border" : ""
-							}`}
-						>
-							<div className="flex items-center gap-2">
-								<span className="text-xs font-semibold text-ink">
-									Queue {queueDisplayPosition} of {queueState.items.length}
-								</span>
-								<span
-									className={`inline-flex items-center gap-1 rounded-[var(--radius-full)] px-2 py-0.5 text-[11px] font-medium ${
-										queueState.status === "running"
-											? "bg-[var(--color-success-soft)] text-[var(--color-success)]"
-											: "bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
+						<>
+							<div
+								data-testid="sidepanel-queue-strip"
+								className={`flex flex-wrap items-center justify-between gap-2 bg-[var(--color-primary-soft)] px-3 py-2${
+									showStickyFooter ? " border-b border-border" : ""
+								}`}
+							>
+								<div className="flex items-center gap-2">
+									<span className="text-xs font-semibold text-ink">
+										Queue {queueDisplayPosition} of {queueState.items.length}
+									</span>
+									<span
+										className={`inline-flex items-center gap-1 rounded-[var(--radius-full)] px-2 py-0.5 text-[11px] font-medium ${
+											queueState.status === "running"
+												? "bg-[var(--color-success-soft)] text-[var(--color-success)]"
+												: "bg-[var(--color-warning-soft)] text-[var(--color-warning)]"
+										}`}
+									>
+										<span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
+										{queueState.status === "running" ? "Running" : "Paused"}
+									</span>
+								</div>
+								<div className="flex flex-wrap items-center gap-1.5">
+									{queueState.status === "running" ? (
+										<Button
+											type="button"
+											variant="secondary"
+											size="sm"
+											disabled={queueActionBusy}
+											leftIcon={<Pause className="h-3 w-3" />}
+											onClick={() => void handleQueueStripAction("pause")}
+										>
+											Pause
+										</Button>
+									) : (
+										<Button
+											type="button"
+											variant="secondary"
+											size="sm"
+											disabled={queueActionBusy || !queuePreflight.canStart}
+											leftIcon={<Play className="h-3 w-3" />}
+											onClick={() => void handleQueueStripAction("resume")}
+										>
+											Resume
+										</Button>
+									)}
+									<Button
+										type="button"
+										variant="secondary"
+										size="sm"
+										disabled={
+											queueActionBusy ||
+											!matchedQueueItem ||
+											matchedQueueItem.status === "submitted" ||
+											matchedQueueItem.status === "skipped"
+										}
+										leftIcon={<SkipForward className="h-3 w-3" />}
+										onClick={() => void handleQueueStripAction("skip")}
+									>
+										Skip
+									</Button>
+									<Button
+										type="button"
+										variant="secondary"
+										size="sm"
+										disabled={queueActionBusy || !nextQueueItem}
+										rightIcon={<ArrowRight className="h-3 w-3" />}
+										onClick={() => void handleQueueStripAction("next")}
+									>
+										Next
+									</Button>
+								</div>
+							</div>
+							{!queuePreflight.canStart && queuePreflight.targetSection ? (
+								<div
+									data-testid="sidepanel-queue-preflight-warning"
+									className={`flex items-center justify-between gap-2 border-t border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-3 py-2 text-xs text-[var(--color-warning)]${
+										showStickyFooter ? " border-b border-border" : ""
 									}`}
 								>
-									<span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
-									{queueState.status === "running" ? "Running" : "Paused"}
-								</span>
-							</div>
-							<div className="flex flex-wrap items-center gap-1.5">
-								{queueState.status === "running" ? (
-									<Button
+									<div className="flex min-w-0 items-center gap-1.5">
+										<TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+										<span className="min-w-0 truncate font-medium">
+											{queuePreflight.blocker === "profile_incomplete"
+												? "Profile incomplete"
+												: "Autofill blocked"}
+										</span>
+									</div>
+									<button
 										type="button"
-										variant="secondary"
-										size="sm"
-										disabled={queueActionBusy}
-										leftIcon={<Pause className="h-3 w-3" />}
-										onClick={() => void handleQueueStripAction("pause")}
+										onClick={() => {
+											if (queuePreflight.targetSection) {
+												handleOpenDashboard(queuePreflight.targetSection);
+											}
+										}}
+										className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 									>
-										Pause
-									</Button>
-								) : (
-									<Button
-										type="button"
-										variant="secondary"
-										size="sm"
-										disabled={queueActionBusy}
-										leftIcon={<Play className="h-3 w-3" />}
-										onClick={() => void handleQueueStripAction("resume")}
-									>
-										Resume
-									</Button>
-								)}
-								<Button
-									type="button"
-									variant="secondary"
-									size="sm"
-									disabled={
-										queueActionBusy ||
-										!matchedQueueItem ||
-										matchedQueueItem.status === "submitted" ||
-										matchedQueueItem.status === "skipped"
-									}
-									leftIcon={<SkipForward className="h-3 w-3" />}
-									onClick={() => void handleQueueStripAction("skip")}
-								>
-									Skip
-								</Button>
-								<Button
-									type="button"
-									variant="secondary"
-									size="sm"
-									disabled={queueActionBusy || !nextQueueItem}
-									rightIcon={<ArrowRight className="h-3 w-3" />}
-									onClick={() => void handleQueueStripAction("next")}
-								>
-									Next
-								</Button>
-							</div>
-						</div>
+										{queuePreflight.blocker === "profile_incomplete"
+											? "Complete Profile"
+											: "Open Settings"}
+									</button>
+								</div>
+							) : null}
+						</>
 					) : null}
 					{showStickyFooter ? (
 						<div className="space-y-1.5 px-3 py-2.5">
