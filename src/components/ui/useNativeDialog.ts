@@ -36,7 +36,9 @@ export function useNativeDialog({
 		if (!dialog) return;
 
 		const previousActive =
-			document.activeElement instanceof HTMLElement ? document.activeElement : null;
+			document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+				? document.activeElement
+				: null;
 
 		if (typeof dialog.showModal === "function") {
 			if (!dialog.open) {

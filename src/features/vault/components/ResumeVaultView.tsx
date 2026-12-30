@@ -1,7 +1,14 @@
 import { Download, FileText } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog, EmptyState, PageHeader } from "../../../components/common";
-import { Button, Modal, Switch, Toast, type ToastVariant } from "../../../components/ui";
+import {
+	Button,
+	Modal,
+	Switch,
+	Toast,
+	type ToastVariant,
+	getAdjacentIndexAfterRemoval,
+} from "../../../components/ui";
 import type { CandidateProfile, ExtensionSettings, ResumeVariant } from "../../../core/schema";
 import {
 	type ResumeBlobRecord,
@@ -122,6 +129,10 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const previewUrlRef = useRef<string | null>(null);
 	const previewSeqRef = useRef(0);
 	const mountedRef = useRef(true);
+	const uploadButtonRef = useRef<HTMLButtonElement>(null);
+	const variantMoreButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const deleteVariantFallbackRef = useRef<HTMLElement | null>(null);
+	const removeCoverLetterFallbackRef = useRef<HTMLElement | null>(null);
 	const [toast, setToast] = useState<{ message: string; variant: ToastVariant } | null>(null);
 	const {
 		pendingDiff,
@@ -656,6 +667,8 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const handleConfirmRemoveCoverLetter = async () => {
 		if (!pendingRemoveCoverLetter || mutationInFlightRef.current) return;
 		const target = pendingRemoveCoverLetter;
+		removeCoverLetterFallbackRef.current =
+			variantMoreButtonRefs.current.get(target.id) ?? uploadButtonRef.current;
 		mutationInFlightRef.current = true;
 		setActiveMutation({ kind: "remove-cover-letter", variantId: target.id });
 		try {
@@ -698,6 +711,13 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 	const handleConfirmDelete = async () => {
 		if (!pendingDelete || mutationInFlightRef.current) return;
 		const target = pendingDelete;
+		const deletedIndex = profile.variants.findIndex((v) => v.id === target.id);
+		const remainingForFocus = profile.variants.filter((v) => v.id !== target.id);
+		const adjacentIndex = getAdjacentIndexAfterRemoval(deletedIndex, remainingForFocus.length);
+		const adjacentVariant = adjacentIndex !== null ? remainingForFocus[adjacentIndex] : null;
+		deleteVariantFallbackRef.current =
+			(adjacentVariant ? variantMoreButtonRefs.current.get(adjacentVariant.id) : null) ??
+			uploadButtonRef.current;
 		mutationInFlightRef.current = true;
 		setActiveMutation({ kind: "delete-variant", variantId: target.id });
 		try {
@@ -782,6 +802,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 					enhanceWithAi={enhanceWithAi}
 					onEnhanceWithAiChange={setEnhanceWithAi}
 					onFileSelected={handleFileSelected}
+					uploadButtonRef={uploadButtonRef}
 				/>
 				<Switch
 					variant="card"
@@ -819,6 +840,13 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 							onRemoveCoverLetter={() => setPendingRemoveCoverLetter(variant)}
 							onPreviewCoverLetter={(v) => void handlePreviewCoverLetter(v)}
 							onDownloadCoverLetter={(v) => void handleDownloadCoverLetter(v)}
+							moreButtonRefCallback={(el) => {
+								if (el) {
+									variantMoreButtonRefs.current.set(variant.id, el);
+								} else {
+									variantMoreButtonRefs.current.delete(variant.id);
+								}
+							}}
 						/>
 					))}
 				</div>
@@ -837,6 +865,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				busy={activeMutation?.kind === "delete-variant"}
 				busyLabel="Deleting..."
 				confirmDisabled={activeMutation !== null}
+				fallbackFocusRef={deleteVariantFallbackRef}
 				onConfirm={() => void handleConfirmDelete()}
 				onCancel={() => {
 					if (!mutationInFlightRef.current) {
@@ -853,6 +882,7 @@ export function ResumeVaultView({ profile, settings, onProfileChange }: ResumeVa
 				busy={activeMutation?.kind === "remove-cover-letter"}
 				busyLabel="Removing..."
 				confirmDisabled={activeMutation !== null}
+				fallbackFocusRef={removeCoverLetterFallbackRef}
 				onConfirm={() => void handleConfirmRemoveCoverLetter()}
 				onCancel={() => {
 					if (!mutationInFlightRef.current) {

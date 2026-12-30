@@ -1,5 +1,5 @@
 import { ArrowLeft, LoaderCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type Ref, useEffect, useState } from "react";
 import { Badge, Button, Card, Checkbox, Toast } from "../../../components/ui";
 import type {
 	PersonalFieldKey,
@@ -21,6 +21,7 @@ export interface ProfileDiffViewProps {
 	saving?: boolean;
 	error?: string | null;
 	onDismissError?: () => void;
+	headingRef?: Ref<HTMLHeadingElement>;
 }
 
 const DEFAULT_PREVIEW_LIMIT = 3;
@@ -178,6 +179,7 @@ export function ProfileDiffView({
 	saving = false,
 	error = null,
 	onDismissError,
+	headingRef,
 }: ProfileDiffViewProps) {
 	const resolvedKeepCurrentLabel =
 		keepCurrentLabel ??
@@ -274,7 +276,13 @@ export function ProfileDiffView({
 					>
 						{backLabel}
 					</Button>
-					<h1 className="text-xl font-semibold text-ink">Review Master Profile Updates</h1>
+					<h1
+						ref={headingRef}
+						tabIndex={headingRef ? -1 : undefined}
+						className="text-xl font-semibold text-ink focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+					>
+						Review Master Profile Updates
+					</h1>
 					<p className="text-sm text-ink-secondary">
 						{subtitle ?? (
 							<>

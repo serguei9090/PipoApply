@@ -1,5 +1,5 @@
 import { FileUp, LoaderCircle, Sparkles } from "lucide-react";
-import { type DragEvent, useEffect, useId, useRef, useState } from "react";
+import { type DragEvent, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { Button, Checkbox, LiveStatus } from "../../../components/ui";
 
 export interface ResumeUploadDropzoneProps {
@@ -8,6 +8,7 @@ export interface ResumeUploadDropzoneProps {
 	enhanceWithAi?: boolean;
 	onEnhanceWithAiChange?: (next: boolean) => void;
 	onFileSelected: (file: File) => void;
+	uploadButtonRef?: RefObject<HTMLButtonElement | null>;
 }
 
 export function ResumeUploadDropzone({
@@ -16,6 +17,7 @@ export function ResumeUploadDropzone({
 	enhanceWithAi = false,
 	onEnhanceWithAiChange,
 	onFileSelected,
+	uploadButtonRef,
 }: ResumeUploadDropzoneProps) {
 	const idPrefix = useId();
 	const formatsId = `${idPrefix}-formats`;
@@ -102,6 +104,7 @@ export function ResumeUploadDropzone({
 			/>
 			<div className="mt-3 flex flex-col items-center gap-2.5">
 				<Button
+					ref={uploadButtonRef}
 					variant="secondary"
 					size="sm"
 					disabled={loading}

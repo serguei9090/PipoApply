@@ -1,4 +1,5 @@
 import {
+	type ComponentPropsWithRef,
 	type HTMLAttributes,
 	type KeyboardEvent,
 	type ReactNode,
@@ -123,7 +124,7 @@ export function TabList({ className = "", onKeyDown, children, ...props }: TabLi
 	);
 }
 
-export interface TabProps extends Omit<HTMLAttributes<HTMLButtonElement>, "role"> {
+export interface TabProps extends Omit<ComponentPropsWithRef<"button">, "role"> {
 	value: string;
 	disabled?: boolean;
 	children: ReactNode;
@@ -169,7 +170,7 @@ export function Tab({
 	);
 }
 
-export interface TabPanelProps extends Omit<HTMLAttributes<HTMLDivElement>, "role"> {
+export interface TabPanelProps extends Omit<ComponentPropsWithRef<"div">, "role"> {
 	value: string;
 	keepMounted?: boolean;
 	children: ReactNode;
