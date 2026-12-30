@@ -21,9 +21,16 @@ export interface DictionaryRowProps {
 	) => boolean | string | void | Promise<boolean | string> | Promise<void>;
 	onDelete: (entry: DictionaryEntry) => void;
 	disabled?: boolean;
+	editButtonRefCallback?: (el: HTMLButtonElement | null) => void;
 }
 
-export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: DictionaryRowProps) {
+export function DictionaryRow({
+	entry,
+	onSave,
+	onDelete,
+	disabled = false,
+	editButtonRefCallback,
+}: DictionaryRowProps) {
 	const [editing, setEditing] = useState(false);
 	const [submitting, setSubmitting] = useState(false);
 	const [expanded, setExpanded] = useState(false);
@@ -310,7 +317,10 @@ export function DictionaryRow({ entry, onSave, onDelete, disabled = false }: Dic
 			</div>
 			<div className="flex items-center gap-1 shrink-0">
 				<Button
-					ref={editButtonRef}
+					ref={(el) => {
+						editButtonRef.current = el;
+						editButtonRefCallback?.(el);
+					}}
 					variant="ghost"
 					size="sm"
 					aria-label={`Edit ${entry.normalizedLabel}`}

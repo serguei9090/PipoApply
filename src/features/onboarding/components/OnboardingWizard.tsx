@@ -19,6 +19,7 @@ import {
 	NullableBooleanField,
 	Toast,
 	type ToastVariant,
+	useTransitionFocus,
 } from "../../../components/ui";
 import {
 	formatProfileSaveError,
@@ -244,6 +245,29 @@ export function OnboardingWizard({
 	const requiresUsWorkAuth = !isNonUs;
 	const hasImportedResume = Boolean(importedSummary || draft.variants.length > 0);
 
+	const step1HeadingRef = useRef<HTMLHeadingElement>(null);
+	const step2HeadingRef = useRef<HTMLHeadingElement>(null);
+	const step3HeadingRef = useRef<HTMLHeadingElement>(null);
+	const diffHeadingRef = useRef<HTMLHeadingElement>(null);
+	const stepRef = useRef<WizardStep>(step);
+	stepRef.current = step;
+
+	const { requestFocus: requestStepFocus } = useTransitionFocus({
+		resolveTarget: () => {
+			if (stepRef.current === 1) return step1HeadingRef.current;
+			if (stepRef.current === 2) return step2HeadingRef.current;
+			return step3HeadingRef.current;
+		},
+		transitionKey: `${step}:${pendingDiff?.step ?? "wizard"}`,
+		preventScroll: true,
+	});
+
+	const { requestFocus: requestDiffFocus } = useTransitionFocus({
+		targetRef: diffHeadingRef,
+		transitionKey: pendingDiff?.step ?? "wizard",
+		preventScroll: true,
+	});
+
 	const clearValidationErrors = () => {
 		setValidationError(null);
 		setFieldErrors({});
@@ -253,6 +277,7 @@ export function OnboardingWizard({
 	const goToStep = (nextStep: WizardStep) => {
 		clearValidationErrors();
 		setStep(nextStep);
+		requestStepFocus();
 	};
 
 	const focusFirstInvalidStep2Control = useCallback((errors: Step2FieldErrors): boolean => {
@@ -561,12 +586,18 @@ export function OnboardingWizard({
 				backLabel="Back to Setup Wizard"
 				saving={savingProfileDiff}
 				error={profileDiffError}
+				headingRef={diffHeadingRef}
 				onDismissError={clearProfileDiffError}
 				onApply={(selection) => {
 					clearValidationErrors();
-					void handleApplyProfileDiff(selection);
+					void handleApplyProfileDiff(selection).then(() => {
+						requestStepFocus();
+					});
 				}}
-				onKeepCurrent={handleKeepCurrentProfile}
+				onKeepCurrent={() => {
+					requestStepFocus();
+					handleKeepCurrentProfile();
+				}}
 			/>
 		);
 	}
@@ -639,7 +670,11 @@ export function OnboardingWizard({
 					header={
 						<div className="flex items-center gap-2">
 							<FileText className="h-4 w-4 text-brand" />
-							<h2 className="text-sm font-semibold text-ink">
+							<h2
+								ref={step1HeadingRef}
+								tabIndex={-1}
+								className="text-sm font-semibold text-ink focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+							>
 								Step 1: Import your resume (100% offline)
 							</h2>
 						</div>
@@ -718,7 +753,11 @@ export function OnboardingWizard({
 						header={
 							<div className="flex items-center gap-2">
 								<UserCheck className="h-4 w-4 text-brand" />
-								<h2 className="text-sm font-semibold text-ink">
+								<h2
+									ref={step2HeadingRef}
+									tabIndex={-1}
+									className="text-sm font-semibold text-ink focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+								>
 									Step 2: Confirm contact info & work authorization
 								</h2>
 							</div>
@@ -953,7 +992,11 @@ export function OnboardingWizard({
 							<div className="space-y-1">
 								<div className="flex items-center gap-2">
 									<Sparkles className="h-4 w-4 text-brand" />
-									<h2 className="text-sm font-semibold text-ink">
+									<h2
+										ref={step3HeadingRef}
+										tabIndex={-1}
+										className="text-sm font-semibold text-ink focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
+									>
 										You&apos;re ready to start applying
 									</h2>
 								</div>
@@ -990,7 +1033,10 @@ export function OnboardingWizard({
 				variantName={pendingDiff?.variantName}
 				action={pendingDiff?.action}
 				onKeepCurrent={handleKeepCurrentProfile}
-				onReviewDifferences={startProfileDiffReview}
+				onReviewDifferences={() => {
+					requestDiffFocus();
+					startProfileDiffReview();
+				}}
 			/>
 		</div>
 	);

@@ -16,7 +16,7 @@ export type PopoverAlign = "start" | "end";
 export interface PopoverTriggerProps {
 	ref: Ref<HTMLButtonElement>;
 	"aria-expanded": boolean;
-	"aria-controls": string;
+	"aria-controls"?: string;
 	onClick: () => void;
 }
 
@@ -43,7 +43,6 @@ export function Popover({
 	const containerRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
-	const pointerDownInsideRef = useRef(false);
 	const onOpenChangeRef = useRef(onOpenChange);
 	onOpenChangeRef.current = onOpenChange;
 
@@ -84,17 +83,8 @@ export function Popover({
 
 		const container = containerRef.current;
 
-		const handleContainerMouseDown = () => {
-			pointerDownInsideRef.current = true;
-		};
-
-		const clearPointerDownInside = () => {
-			pointerDownInsideRef.current = false;
-		};
-
 		const handleMouseDown = (event: MouseEvent) => {
 			if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-				pointerDownInsideRef.current = false;
 				onOpenChangeRef.current(false);
 			}
 		};
@@ -109,10 +99,7 @@ export function Popover({
 
 		const handleFocusOut = (event: FocusEvent) => {
 			const nextTarget = event.relatedTarget as Node | null;
-			if (nextTarget && containerRef.current?.contains(nextTarget)) {
-				return;
-			}
-			if (!nextTarget && pointerDownInsideRef.current) {
+			if (!nextTarget || containerRef.current?.contains(nextTarget)) {
 				return;
 			}
 			onOpenChangeRef.current(false);
@@ -120,28 +107,23 @@ export function Popover({
 
 		document.addEventListener("mousedown", handleMouseDown);
 		document.addEventListener("keydown", handleKeyDown, true);
-		container?.addEventListener("mousedown", handleContainerMouseDown, true);
 		container?.addEventListener("focusout", handleFocusOut);
-		window.addEventListener("mouseup", clearPointerDownInside);
-		window.addEventListener("blur", clearPointerDownInside);
 		return () => {
-			pointerDownInsideRef.current = false;
 			document.removeEventListener("mousedown", handleMouseDown);
 			document.removeEventListener("keydown", handleKeyDown, true);
-			container?.removeEventListener("mousedown", handleContainerMouseDown, true);
 			container?.removeEventListener("focusout", handleFocusOut);
-			window.removeEventListener("mouseup", clearPointerDownInside);
-			window.removeEventListener("blur", clearPointerDownInside);
 		};
 	}, [open]);
 
 	const handlePanelMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
 		const targetElement =
-			event.target instanceof Element
+			event.target instanceof HTMLElement
 				? event.target
-				: event.target instanceof Node
-					? event.target.parentElement
-					: null;
+				: typeof Element !== "undefined" && event.target instanceof Element
+					? event.target
+					: event.target instanceof Node
+						? event.target.parentElement
+						: null;
 		const interactiveTarget = targetElement?.closest(INTERACTIVE_PANEL_TARGET_SELECTOR);
 		if (!interactiveTarget || !event.currentTarget.contains(interactiveTarget)) {
 			event.preventDefault();
@@ -153,7 +135,7 @@ export function Popover({
 			{trigger({
 				ref: triggerRef,
 				"aria-expanded": open,
-				"aria-controls": panelId,
+				"aria-controls": open ? panelId : undefined,
 				onClick: () => onOpenChangeRef.current(!open),
 			})}
 			{open ? (

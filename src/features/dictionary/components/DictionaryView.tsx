@@ -19,6 +19,7 @@ import {
 	Toast,
 	type ToastVariant,
 	ToggleChip,
+	getAdjacentIndexAfterRemoval,
 } from "../../../components/ui";
 import { normalizeLabel, upsertDictionaryEntry } from "../../../core/engine";
 import type { DictionaryEntry, DictionaryFieldType, DictionaryStore } from "../../../core/schema";
@@ -68,6 +69,8 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 	const newLabelInputRef = useRef<HTMLInputElement>(null);
 	const newAnswerInputRef = useRef<HTMLInputElement>(null);
 	const newAnswerTextareaRef = useRef<HTMLTextAreaElement>(null);
+	const rowEditButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const deleteFallbackRef = useRef<HTMLElement | null>(null);
 
 	const normalizedNewLabel = useMemo(() => normalizeLabel(newLabel), [newLabel]);
 	const punctuationOnlyNewLabelError =
@@ -278,6 +281,14 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 
 	const handleConfirmDelete = async () => {
 		if (!pendingDelete || isSavingRef.current) return;
+		const deletedIndex = filtered.findIndex((e) => e.id === pendingDelete.id);
+		const remainingFiltered = filtered.filter((e) => e.id !== pendingDelete.id);
+		const adjacentIndex = getAdjacentIndexAfterRemoval(deletedIndex, remainingFiltered.length);
+		const adjacentEntry = adjacentIndex !== null ? remainingFiltered[adjacentIndex] : null;
+		deleteFallbackRef.current =
+			(adjacentEntry ? rowEditButtonRefs.current.get(adjacentEntry.id) : null) ??
+			searchInputRef.current;
+
 		const next = dictionary.entries.filter((e) => e.id !== pendingDelete.id);
 		const ok = await persist(next, "Deleted dictionary entry.");
 		if (ok) {
@@ -332,7 +343,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 								/>
 							</div>
 						) : null}
-						<div className={isTextareaAdd ? "sm:col-span-3" : "sm:col-span-2"}>
+						<div className={isTextareaAdd ? "sm:col-span-4" : "sm:col-span-2"}>
 							<Select
 								label="Type"
 								value={newType}
@@ -345,20 +356,8 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 								disabled={isSaving}
 							/>
 						</div>
-						<div className="sm:col-span-1 sm:mt-5">
-							<Button
-								type="submit"
-								variant="primary"
-								size="md"
-								fullWidth
-								aria-label="Add dictionary entry"
-								disabled={isSaving}
-							>
-								<Plus className="h-4 w-4" />
-							</Button>
-						</div>
 						{isTextareaAdd ? (
-							<div className="sm:col-span-12">
+							<div className="sm:col-span-11">
 								<Textarea
 									ref={newAnswerTextareaRef}
 									label="Answer"
@@ -375,6 +374,18 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 								/>
 							</div>
 						) : null}
+						<div className={isTextareaAdd ? "sm:col-span-1 sm:self-end" : "sm:col-span-1 sm:mt-5"}>
+							<Button
+								type="submit"
+								variant="primary"
+								size="md"
+								fullWidth
+								aria-label="Add dictionary entry"
+								disabled={isSaving}
+							>
+								<Plus className="h-4 w-4" />
+							</Button>
+						</div>
 					</div>
 
 					{existingMatch ? (
@@ -517,6 +528,13 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 							onSave={handleUpdate}
 							onDelete={setPendingDelete}
 							disabled={isSaving}
+							editButtonRefCallback={(el) => {
+								if (el) {
+									rowEditButtonRefs.current.set(entry.id, el);
+								} else {
+									rowEditButtonRefs.current.delete(entry.id);
+								}
+							}}
 						/>
 					))}
 				</div>
@@ -528,6 +546,7 @@ export function DictionaryView({ dictionary, onDictionaryChange }: DictionaryVie
 				message={`Delete saved answer for "${pendingDelete?.normalizedLabel ?? ""}"?`}
 				confirmLabel="Delete"
 				confirmDisabled={isSaving}
+				fallbackFocusRef={deleteFallbackRef}
 				onConfirm={() => void handleConfirmDelete()}
 				onCancel={() => setPendingDelete(null)}
 			/>

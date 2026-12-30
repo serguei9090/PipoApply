@@ -1,5 +1,5 @@
 import { LoaderCircle } from "lucide-react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, type RefObject, useRef } from "react";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
 
@@ -13,6 +13,8 @@ export interface ConfirmDialogProps {
 	confirmDisabled?: boolean;
 	busy?: boolean;
 	busyLabel?: string;
+	fallbackFocusRef?: RefObject<HTMLElement | null>;
+	shouldRestoreFocus?: () => boolean;
 	onConfirm: () => void;
 	onCancel: () => void;
 }
@@ -27,6 +29,8 @@ export function ConfirmDialog({
 	confirmDisabled = false,
 	busy = false,
 	busyLabel,
+	fallbackFocusRef,
+	shouldRestoreFocus,
 	onConfirm,
 	onCancel,
 }: ConfirmDialogProps) {
@@ -38,6 +42,8 @@ export function ConfirmDialog({
 			title={title}
 			onClose={onCancel}
 			initialFocusRef={danger ? cancelButtonRef : undefined}
+			fallbackFocusRef={fallbackFocusRef}
+			shouldRestoreFocus={shouldRestoreFocus}
 			dismissDisabled={busy}
 			footer={
 				<>

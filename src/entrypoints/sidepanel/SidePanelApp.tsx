@@ -42,6 +42,7 @@ import {
 	Tabs,
 	Toast,
 	type ToastVariant,
+	useTransitionFocus,
 } from "../../components/ui";
 import type { CoverLetterTone } from "../../core/ai";
 import {
@@ -54,7 +55,6 @@ import {
 import type {
 	FillCompleteMessage,
 	PipoMessage,
-	ResumeFileResponse,
 	SyncTabGateStateMessage,
 } from "../../core/messaging/protocol";
 import {
@@ -427,6 +427,13 @@ export function SidePanelApp() {
 		variant: ToastVariant;
 	} | null>(null);
 	const [activeTab, setActiveTab] = useState<"autofill" | "profile">("autofill");
+	const sidepanelMainRef = useRef<HTMLElement>(null);
+	const profileTabPanelRef = useRef<HTMLDivElement>(null);
+	const { requestFocus: requestProfileTabFocus } = useTransitionFocus({
+		targetRef: profileTabPanelRef,
+		transitionKey: activeTab,
+		preventScroll: true,
+	});
 
 	const updateScan = useCallback((next: FrameScanSummary | null) => {
 		scanRef.current = next;
@@ -2080,39 +2087,16 @@ export function SidePanelApp() {
 			return;
 		}
 		const targetTabId = tabId;
+		const fallbackFileName = activeVariant?.fileName || "resume.pdf";
 		swappingResumeRef.current = true;
 		setSwappingResume(true);
 		try {
-			const resumeRes = (await chrome.runtime.sendMessage({
-				type: "GET_RESUME_FILE",
-				variantId: activeVariant?.id ?? null,
-				kind: "resume",
-			})) as ResumeFileResponse | undefined;
-
-			if (!resumeRes?.found || !resumeRes.base64Chunks?.length) {
-				if (activeTabIdRef.current === targetTabId) {
-					setToast({
-						message: resumeRes?.error ?? "Active resume file not found in local vault.",
-						variant: "danger",
-					});
-				}
-				return;
-			}
-
-			if (activeTabIdRef.current !== targetTabId) {
-				return;
-			}
-
-			const fileName = resumeRes.fileName || activeVariant?.fileName || "resume.pdf";
-			const mimeType = resumeRes.mimeType || activeVariant?.mimeType || "application/pdf";
 			const attachRes = (await chrome.runtime.sendMessage({
-				type: "ATTACH_GENERATED_FILE",
+				type: "ATTACH_VAULT_RESUME",
 				tabId: targetTabId,
 				...(typeof scan?.frameId === "number" ? { frameId: scan.frameId } : {}),
-				targetKind: "resume",
-				fileName,
-				mimeType,
-				base64Chunks: resumeRes.base64Chunks,
+				variantId: activeVariant?.id ?? null,
+				kind: "resume",
 			})) as
 				| {
 						ok?: boolean;
@@ -2128,14 +2112,14 @@ export function SidePanelApp() {
 
 			if (attachRes?.ok && attachRes.status === "attached") {
 				setToast({
-					message: `Attached ${attachRes.fileName ?? fileName} to the resume field.`,
+					message: `Attached ${attachRes.fileName ?? fallbackFileName} to the resume field.`,
 					variant: "success",
 				});
 				return;
 			}
 			if (attachRes?.ok && attachRes.status === "already_same") {
 				setToast({
-					message: `${attachRes.fileName ?? fileName} is already attached to the resume field.`,
+					message: `${attachRes.fileName ?? fallbackFileName} is already attached to the resume field.`,
 					variant: "info",
 				});
 				return;
@@ -2211,7 +2195,11 @@ export function SidePanelApp() {
 					</TabList>
 				</nav>
 
-				<main className="flex-1 space-y-3 overflow-y-auto p-3">
+				<main
+					ref={sidepanelMainRef}
+					tabIndex={-1}
+					className="flex-1 space-y-3 overflow-y-auto p-3 focus:outline-none"
+				>
 					{toast ? (
 						<Toast
 							message={toast.message}
@@ -2220,7 +2208,7 @@ export function SidePanelApp() {
 						/>
 					) : null}
 
-					<TabPanel value="profile" className="space-y-3">
+					<TabPanel ref={profileTabPanelRef} value="profile" className="space-y-3">
 						<QuickCopyProfileTab
 							profile={profile}
 							activeVariant={activeVariant}
@@ -2249,7 +2237,10 @@ export function SidePanelApp() {
 							onSaveJob={() => void handleSaveJob()}
 							onRescan={() => void scanActiveTab()}
 							onAllowSite={handleAllowSite}
-							onOpenProfile={() => setActiveTab("profile")}
+							onOpenProfile={() => {
+								requestProfileTabFocus();
+								setActiveTab("profile");
+							}}
 						/>
 
 						<GateAlertBanner
@@ -2746,6 +2737,7 @@ export function SidePanelApp() {
 										profile={profile}
 										compact
 										strengthOverride={profileStrength}
+										dismissFallbackFocusRef={sidepanelMainRef}
 										onNavigate={(section, sectionId) => handleOpenDashboard(section, sectionId)}
 									/>
 								) : null}
