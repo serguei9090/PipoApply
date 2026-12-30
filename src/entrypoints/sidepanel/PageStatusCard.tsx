@@ -245,9 +245,9 @@ export function PageStatusCard({
 					</div>
 
 					<div className="min-w-0">
-						<p className="text-sm font-semibold leading-snug text-ink wrap-break-word">
+						<h2 className="text-sm font-semibold leading-snug text-ink wrap-break-word">
 							{scan.role || "Job Application Page"}
-						</p>
+						</h2>
 						<p className="text-xs text-ink-secondary truncate">
 							{scan.company || displayUrl || "Open a job application page"}
 						</p>

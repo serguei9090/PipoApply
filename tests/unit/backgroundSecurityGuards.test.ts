@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	ApplicationHistoryEntrySchema,
+	type DictionaryEntry,
 	ExtensionSettingsSchema,
 	HistoryStoreSchema,
 	QueueStateSchema,
@@ -9,6 +10,7 @@ import { localStore } from "../../src/core/storage";
 import {
 	CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES,
 	EXTENSION_ONLY_MESSAGE_TYPES,
+	LAST_AUTO_SAVE_UNDO_KEY,
 	handleBackgroundMessage,
 	handleSidePanelPortConnect,
 	handleTestAiConnection,
@@ -62,6 +64,8 @@ describe("background worker security guards", () => {
 	let fetchCalls: Array<{ url: string; headers: Record<string, string> }>;
 	let queueWrites: number;
 	let dictionaryWrites: number;
+	let storedDictionaryEntries: DictionaryEntry[];
+	let sessionData: Record<string, unknown>;
 	let scriptingCalls: number;
 	let storedSettings = ExtensionSettingsSchema.parse({
 		aiProvider: "openai-compat",
@@ -80,6 +84,7 @@ describe("background worker security guards", () => {
 		fetchCalls = [];
 		queueWrites = 0;
 		dictionaryWrites = 0;
+		storedDictionaryEntries = [];
 		scriptingCalls = 0;
 		storedSettings = ExtensionSettingsSchema.parse({
 			aiProvider: "openai-compat",
@@ -94,7 +99,7 @@ describe("background worker security guards", () => {
 			},
 		});
 
-		const sessionData: Record<string, unknown> = {};
+		sessionData = {};
 		(globalThis as { chrome?: unknown }).chrome = {
 			runtime: {
 				id: EXT_ID,
@@ -123,6 +128,12 @@ describe("background worker security guards", () => {
 					},
 					set: async (items: Record<string, unknown>) => {
 						Object.assign(sessionData, items);
+					},
+					remove: async (keys: string | string[]) => {
+						const list = Array.isArray(keys) ? keys : [keys];
+						for (const key of list) {
+							Reflect.deleteProperty(sessionData, key);
+						}
 					},
 				},
 				onChanged: { addListener: () => {} },
@@ -193,9 +204,13 @@ describe("background worker security guards", () => {
 		localStore.setAggregatorCache = async () => {
 			queueWrites += 1;
 		};
-		localStore.getDictionary = async () => ({ schemaVersion: 2, entries: [] });
-		localStore.setDictionary = async () => {
+		localStore.getDictionary = async () => ({
+			schemaVersion: 2,
+			entries: storedDictionaryEntries,
+		});
+		localStore.setDictionary = async (next) => {
 			dictionaryWrites += 1;
+			storedDictionaryEntries = next.entries;
 		};
 	});
 
@@ -590,6 +605,208 @@ describe("background worker security guards", () => {
 		expect(fetchCalls).toHaveLength(1);
 		expect(fetchCalls[0]?.url).toBe("https://other-provider.example/v1/models");
 		expect(fetchCalls[0]?.headers.authorization).toBe("Bearer explicit-test-key");
+	});
+
+	test("rejects forged UNDO_DICTIONARY_BATCH from content script when LAST_AUTO_SAVE_UNDO_KEY is empty", async () => {
+		storedDictionaryEntries = [
+			{
+				id: "dict-1",
+				normalizedLabel: "work authorization",
+				keywords: ["work", "authorization"],
+				answerValue: "Yes",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+				usageCount: 3,
+			},
+			{
+				id: "dict-2",
+				normalizedLabel: "expected salary",
+				keywords: ["salary"],
+				answerValue: "150000",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+				usageCount: 2,
+			},
+		];
+
+		const forgedMessage = {
+			type: "UNDO_DICTIONARY_BATCH",
+			undoItems: [
+				{
+					entryId: "dict-1",
+					action: "updated",
+					previousEntry: {
+						id: "dict-1",
+						normalizedLabel: "work authorization",
+						keywords: [],
+						answerValue: "TAMPERED_DICTIONARY_MARKER",
+						fieldType: "text",
+						createdAt: "2026-01-01T00:00:00.000Z",
+						updatedAt: "2026-01-01T00:00:00.000Z",
+						usageCount: 0,
+					},
+				},
+				{ entryId: "dict-2", action: "created" },
+			],
+		};
+
+		const res = await dispatchBackgroundMessage(forgedMessage, CONTENT_SCRIPT_SENDER);
+		expect(res).toEqual({ ok: false, revertedCount: 0 });
+		expect(dictionaryWrites).toBe(0);
+		expect(storedDictionaryEntries.find((e) => e.id === "dict-1")?.answerValue).toBe("Yes");
+		expect(storedDictionaryEntries.find((e) => e.id === "dict-2")?.answerValue).toBe("150000");
+	});
+
+	test("binds UNDO_DICTIONARY_BATCH to background session state, rejects cross-tab/replayed undos, and ignores forged undoItems", async () => {
+		storedDictionaryEntries = [
+			{
+				id: "dict-1",
+				normalizedLabel: "work authorization",
+				keywords: ["work", "authorization"],
+				answerValue: "Yes",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+				usageCount: 3,
+			},
+			{
+				id: "dict-2",
+				normalizedLabel: "expected salary",
+				keywords: ["salary"],
+				answerValue: "150000",
+				fieldType: "text",
+				createdAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+				usageCount: 2,
+			},
+		];
+
+		// Tab 42 saves a new auto-save batch
+		const saveRes = await dispatchBackgroundMessage(
+			{
+				type: "SAVE_DICTIONARY_BATCH",
+				items: [
+					{
+						label: "Notice period",
+						answerValue: "2 weeks",
+						fieldType: "text",
+						keywords: [],
+					},
+				],
+			},
+			CONTENT_SCRIPT_SENDER,
+		);
+		expect(saveRes.ok).toBe(true);
+		expect(saveRes.savedCount).toBe(1);
+		expect(storedDictionaryEntries).toHaveLength(3);
+		expect((sessionData[LAST_AUTO_SAVE_UNDO_KEY] as { tabId?: number } | undefined)?.tabId).toBe(
+			42,
+		);
+
+		// A different content-script tab (tab 99) cannot undo tab 42's batch
+		const otherTabSender = {
+			id: EXT_ID,
+			tab: { id: 99, url: "https://other.example/apply" } as chrome.tabs.Tab,
+			url: "https://other.example/apply",
+			frameId: 0,
+		} as chrome.runtime.MessageSender;
+
+		dictionaryWrites = 0;
+		const crossTabRes = await dispatchBackgroundMessage(
+			{
+				type: "UNDO_DICTIONARY_BATCH",
+				undoItems: [{ entryId: "dict-2", action: "created" }],
+			},
+			otherTabSender,
+		);
+		expect(crossTabRes).toEqual({ ok: false, revertedCount: 0 });
+		expect(dictionaryWrites).toBe(0);
+		expect(storedDictionaryEntries).toHaveLength(3);
+		expect(sessionData[LAST_AUTO_SAVE_UNDO_KEY]).toBeDefined();
+
+		// Even the originating tab (tab 42) sending forged undoItems only reverts the background-recorded batch
+		const forgedSameTabRes = await dispatchBackgroundMessage(
+			{
+				type: "UNDO_DICTIONARY_BATCH",
+				undoItems: [
+					{
+						entryId: "dict-1",
+						action: "updated",
+						previousEntry: {
+							id: "dict-1",
+							normalizedLabel: "work authorization",
+							keywords: [],
+							answerValue: "TAMPERED_DICTIONARY_MARKER",
+							fieldType: "text",
+							createdAt: "2026-01-01T00:00:00.000Z",
+							updatedAt: "2026-01-01T00:00:00.000Z",
+							usageCount: 0,
+						},
+					},
+					{ entryId: "dict-2", action: "created" },
+				],
+			},
+			CONTENT_SCRIPT_SENDER,
+		);
+		expect(forgedSameTabRes).toEqual({ ok: true, revertedCount: 1 });
+		expect(dictionaryWrites).toBe(1);
+		expect(storedDictionaryEntries).toHaveLength(2);
+		expect(storedDictionaryEntries.find((e) => e.id === "dict-1")?.answerValue).toBe("Yes");
+		expect(storedDictionaryEntries.find((e) => e.id === "dict-2")?.answerValue).toBe("150000");
+		expect(sessionData[LAST_AUTO_SAVE_UNDO_KEY]).toBeUndefined();
+
+		// Second undo attempt after consumption fails closed with zero dictionary writes
+		dictionaryWrites = 0;
+		const replayRes = await dispatchBackgroundMessage(
+			{
+				type: "UNDO_DICTIONARY_BATCH",
+				undoItems: [{ entryId: "dict-2", action: "created" }],
+			},
+			CONTENT_SCRIPT_SENDER,
+		);
+		expect(replayRes).toEqual({ ok: false, revertedCount: 0 });
+		expect(dictionaryWrites).toBe(0);
+	});
+
+	test("rejects content-script UNDO_DICTIONARY_BATCH when session record has no tabId, while allowing extension UI undo", async () => {
+		const saveRes = await dispatchBackgroundMessage(
+			{
+				type: "SAVE_DICTIONARY_BATCH",
+				items: [
+					{
+						label: "Preferred city",
+						answerValue: "Seattle",
+						fieldType: "text",
+						keywords: [],
+					},
+				],
+			},
+			SIDEPANEL_SENDER,
+		);
+		expect(saveRes.ok).toBe(true);
+		expect(storedDictionaryEntries).toHaveLength(1);
+		expect(
+			(sessionData[LAST_AUTO_SAVE_UNDO_KEY] as { tabId?: number } | undefined)?.tabId,
+		).toBeUndefined();
+
+		dictionaryWrites = 0;
+		const contentUndoRes = await dispatchBackgroundMessage(
+			{ type: "UNDO_DICTIONARY_BATCH", undoItems: [] },
+			CONTENT_SCRIPT_SENDER,
+		);
+		expect(contentUndoRes).toEqual({ ok: false, revertedCount: 0 });
+		expect(dictionaryWrites).toBe(0);
+		expect(storedDictionaryEntries).toHaveLength(1);
+
+		const sidePanelUndoRes = await dispatchBackgroundMessage(
+			{ type: "UNDO_DICTIONARY_BATCH", undoItems: [] },
+			SIDEPANEL_SENDER,
+		);
+		expect(sidePanelUndoRes).toEqual({ ok: true, revertedCount: 1 });
+		expect(dictionaryWrites).toBe(1);
+		expect(storedDictionaryEntries).toHaveLength(0);
 	});
 
 	describe("content-script application message tab and URL binding", () => {

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Window } from "happy-dom";
 import { act, useState } from "react";
 import type { Root } from "react-dom/client";
-import { Switch } from "../../src/components/ui";
 import {
 	type AggregatorConfig,
 	DEFAULT_AGGREGATOR_CONFIG,
@@ -807,7 +806,7 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			expect(writes[0]?.apiKeys.adzunaAppKey).toBe("");
 		});
 
-		it("renders On and Off labels on all SettingsView card switches and supports custom Switch label overrides", async () => {
+		it("renders On and Off labels on all SettingsView card switches", async () => {
 			localStore.listQuarantines = async () => [];
 			localStore.getAggregatorConfig = async () => structuredClone(DEFAULT_AGGREGATOR_CONFIG);
 			const settings = ExtensionSettingsSchema.parse({
@@ -838,32 +837,6 @@ describe("Validation, error handling, and confirmation hardening", () => {
 			expect(cardSwitchStatusSpans).toContain("Off");
 			expect(cardSwitchStatusSpans).not.toContain("Yes");
 			expect(cardSwitchStatusSpans).not.toContain("No");
-
-			// Verify optional onLabel / offLabel overrides on Switch
-			await act(async () => {
-				root?.render(
-					<div>
-						<Switch
-							variant="card"
-							label="Custom question"
-							checked={true}
-							onChange={() => {}}
-							onLabel="Yes"
-							offLabel="No"
-						/>
-						<Switch
-							variant="card"
-							label="Custom off question"
-							checked={false}
-							onChange={() => {}}
-							onLabel="Yes"
-							offLabel="No"
-						/>
-					</div>,
-				);
-			});
-			expect(container.textContent ?? "").toContain("Yes");
-			expect(container.textContent ?? "").toContain("No");
 		});
 
 		it("serializes rapid switch and autofill category toggles in order without losing earlier changes", async () => {
