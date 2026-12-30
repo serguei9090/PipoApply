@@ -221,13 +221,25 @@ export function ProfileStrengthCard({
 							>
 								<div className="flex min-w-0 items-start gap-2">
 									{isNotApplicable ? (
-										<CircleMinus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
+										<CircleMinus
+											className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted"
+											aria-hidden="true"
+										/>
 									) : section.complete ? (
-										<CircleCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-success)]" />
+										<CircleCheck
+											className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-success)]"
+											aria-hidden="true"
+										/>
 									) : section.requiredForFill ? (
-										<CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-warning)]" />
+										<CircleAlert
+											className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--color-warning)]"
+											aria-hidden="true"
+										/>
 									) : (
-										<Circle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
+										<Circle
+											className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-muted"
+											aria-hidden="true"
+										/>
 									)}
 									<div className="min-w-0">
 										<div className="flex items-center gap-1.5">
@@ -241,6 +253,9 @@ export function ProfileStrengthCard({
 												}
 											>
 												{displayLabel}
+												{!isNotApplicable && section.complete ? (
+													<span className="sr-only">, Completed</span>
+												) : null}
 											</span>
 											{isNotApplicable ? (
 												<span className="text-[10px] font-medium uppercase tracking-wide text-ink-muted">

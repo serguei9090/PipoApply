@@ -1463,11 +1463,13 @@ describe("Job lifecycle stages, one-click bookmarking, manual Add Job, and detai
 			expect(saveNotesBtn.disabled).toBe(false);
 			expect(drawer.textContent).toContain("Unsaved changes");
 
-			// Clicking mobile backdrop while notes are unsaved opens Discard Unsaved Notes dialog
-			const backdrop = container.querySelector<HTMLElement>('[data-testid="side-drawer-backdrop"]');
-			expect(backdrop).not.toBeNull();
+			// Attempting to close drawer while notes are unsaved opens Discard Unsaved Notes dialog
+			const closeBtn = drawer.querySelector<HTMLButtonElement>(
+				'button[aria-label="Close detail drawer"]',
+			);
+			expect(closeBtn).not.toBeNull();
 			await act(async () => {
-				backdrop?.click();
+				closeBtn?.click();
 			});
 			const discardDialog = container.querySelector("dialog") as HTMLElement;
 			expect(discardDialog).not.toBeNull();
