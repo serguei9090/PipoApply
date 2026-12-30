@@ -2194,12 +2194,15 @@ export function SidePanelApp() {
 			</header>
 
 			<Tabs value={activeTab} onChange={setActiveTab} idPrefix="sidepanel">
-				<div className="border-b border-border bg-surface px-3 py-2">
+				<nav
+					aria-label="Side panel sections"
+					className="border-b border-border bg-surface px-3 py-2"
+				>
 					<TabList aria-label="Side panel view" className="grid-cols-2">
 						<Tab value="autofill">Autofill</Tab>
 						<Tab value="profile">Profile</Tab>
 					</TabList>
-				</div>
+				</nav>
 
 				<main className="flex-1 space-y-3 overflow-y-auto p-3">
 					{toast ? (
