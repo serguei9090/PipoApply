@@ -63,6 +63,11 @@
 	--radius-lg: 12px;
 	--radius-full: 9999px;
 	--z-overlay: 2147483640;
+
+	/* Scroll-safe offsets (WCAG 2.2 SC 2.4.11 / Technique C43) */
+	--scroll-offset-top: 0px;
+	--scroll-offset-bottom: 0px;
+	--scroll-offset-buffer: 16px;
 }
 
 [data-theme="dark"],
@@ -200,6 +205,46 @@ input,
 textarea,
 select {
 	caret-color: var(--color-primary);
+}
+
+/* Scroll-safe layout utilities (WCAG 2.2 SC 2.4.11 & SC 1.4.10) */
+:root {
+	scroll-padding-top: var(--scroll-offset-top, 0px);
+	scroll-padding-bottom: var(--scroll-offset-bottom, 0px);
+}
+
+.scroll-safe-container {
+	scroll-padding-top: var(--scroll-offset-top, 0px);
+	scroll-padding-bottom: var(--scroll-offset-bottom, 0px);
+}
+
+.sidepanel-shell {
+	height: 100vh;
+	height: 100dvh;
+	overflow: hidden;
+}
+
+.sticky-action-bar {
+	position: sticky;
+	bottom: 1rem;
+}
+
+@media (max-height: 480px) {
+	.sidepanel-shell {
+		height: auto;
+		min-height: 100vh;
+		min-height: 100dvh;
+		overflow: visible;
+	}
+
+	.sidepanel-main {
+		overflow-y: visible;
+	}
+
+	.sticky-action-bar {
+		position: static;
+		bottom: auto;
+	}
 }
 
 @media (prefers-reduced-motion: reduce) {

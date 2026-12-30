@@ -41,6 +41,7 @@ import {
 	Modal,
 	Popover,
 	Select,
+	StickyActionBar,
 	Switch,
 	Toast,
 	type ToastAction,
@@ -2319,57 +2320,55 @@ export function JobDiscoveryView({
 							) : null}
 						</div>
 
-						{selectedVisibleJobs.length > 0 ? (
-							<section
-								aria-label="Batch actions"
-								className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-border-strong bg-surface px-3.5 py-2.5 shadow-[var(--shadow-md)]"
-							>
-								<span className="text-xs font-semibold text-ink">
-									{selectedVisibleJobs.length} selected
-								</span>
-								<div className="flex items-center gap-1.5">
-									{selectedQueueableJobs.length > 0 ? (
-										<Button
-											variant="primary"
-											size="sm"
-											leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
-											onClick={() => void handleBatchSendToQueue()}
-										>
-											Send {selectedQueueableJobs.length} to Queue
-										</Button>
-									) : null}
-									{selectedHiddenJobs.length > 0 ? (
-										<Button
-											variant={selectedQueueableJobs.length === 0 ? "primary" : "secondary"}
-											size="sm"
-											leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
-											onClick={() =>
-												void handleRestoreJobs(
-													selectedHiddenJobs.map((j) => j.jobKey),
-													selectedHiddenJobs.length === 1
-														? selectedHiddenJobs[0]?.title
-														: undefined,
-												)
-											}
-										>
-											Restore {selectedHiddenJobs.length}
-										</Button>
-									) : null}
-									{selectedActiveJobs.length > 0 ? (
-										<Button
-											variant="secondary"
-											size="sm"
-											onClick={() => void handleDismissJobs(selectedActiveJobs)}
-										>
-											Dismiss
-										</Button>
-									) : null}
-									<Button variant="ghost" size="sm" onClick={() => setSelectedJobKeys(new Set())}>
-										Clear
+						<StickyActionBar
+							as="section"
+							aria-label="Batch actions"
+							visible={selectedVisibleJobs.length > 0}
+							className="z-10 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-border-strong bg-surface px-3.5 py-2.5 shadow-[var(--shadow-md)]"
+						>
+							<span className="text-xs font-semibold text-ink">
+								{selectedVisibleJobs.length} selected
+							</span>
+							<div className="flex items-center gap-1.5">
+								{selectedQueueableJobs.length > 0 ? (
+									<Button
+										variant="primary"
+										size="sm"
+										leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
+										onClick={() => void handleBatchSendToQueue()}
+									>
+										Send {selectedQueueableJobs.length} to Queue
 									</Button>
-								</div>
-							</section>
-						) : null}
+								) : null}
+								{selectedHiddenJobs.length > 0 ? (
+									<Button
+										variant={selectedQueueableJobs.length === 0 ? "primary" : "secondary"}
+										size="sm"
+										leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+										onClick={() =>
+											void handleRestoreJobs(
+												selectedHiddenJobs.map((j) => j.jobKey),
+												selectedHiddenJobs.length === 1 ? selectedHiddenJobs[0]?.title : undefined,
+											)
+										}
+									>
+										Restore {selectedHiddenJobs.length}
+									</Button>
+								) : null}
+								{selectedActiveJobs.length > 0 ? (
+									<Button
+										variant="secondary"
+										size="sm"
+										onClick={() => void handleDismissJobs(selectedActiveJobs)}
+									>
+										Dismiss
+									</Button>
+								) : null}
+								<Button variant="ghost" size="sm" onClick={() => setSelectedJobKeys(new Set())}>
+									Clear
+								</Button>
+							</div>
+						</StickyActionBar>
 					</div>
 
 					{sharedInspectorProps ? (

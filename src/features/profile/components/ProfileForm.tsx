@@ -29,6 +29,7 @@ import {
 	Modal,
 	NullableBooleanField,
 	Select,
+	StickyActionBar,
 	Toast,
 	type ToastVariant,
 	getAdjacentIndexAfterRemoval,
@@ -1440,33 +1441,34 @@ export function ProfileForm({
 
 			<EeoSection eeo={draft.eeo} onChange={(eeo) => setDraft((prev) => ({ ...prev, eeo }))} />
 
-			{isDirty ? (
-				<div className="sticky bottom-4 z-20 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-brand/40 bg-surface px-4 py-3 shadow-[var(--shadow-overlay)]">
-					<span className="text-sm font-medium text-ink">You have unsaved profile changes.</span>
-					<div className="flex items-center gap-2">
-						<Button
-							variant="secondary"
-							size="sm"
-							disabled={saving}
-							leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
-							onClick={() => setConfirmResetOpen(true)}
-						>
-							Reset
-						</Button>
-						<Button
-							variant="primary"
-							size="sm"
-							disabled={saving}
-							leftIcon={<Save className="h-3.5 w-3.5" />}
-							onClick={() => {
-								void handleSave();
-							}}
-						>
-							{saving ? "Saving..." : "Save Profile"}
-						</Button>
-					</div>
+			<StickyActionBar
+				visible={isDirty}
+				className="z-20 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-brand/40 bg-surface px-4 py-3 shadow-[var(--shadow-overlay)]"
+			>
+				<span className="text-sm font-medium text-ink">You have unsaved profile changes.</span>
+				<div className="flex items-center gap-2">
+					<Button
+						variant="secondary"
+						size="sm"
+						disabled={saving}
+						leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+						onClick={() => setConfirmResetOpen(true)}
+					>
+						Reset
+					</Button>
+					<Button
+						variant="primary"
+						size="sm"
+						disabled={saving}
+						leftIcon={<Save className="h-3.5 w-3.5" />}
+						onClick={() => {
+							void handleSave();
+						}}
+					>
+						{saving ? "Saving..." : "Save Profile"}
+					</Button>
 				</div>
-			) : null}
+			</StickyActionBar>
 
 			<ConfirmDialog
 				open={confirmResetOpen}
