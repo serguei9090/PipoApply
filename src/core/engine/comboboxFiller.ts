@@ -6,6 +6,7 @@ import { normalizeLabel, readComboboxRenderedValues, readComboboxValue } from ".
 import {
 	MAX_SHADOW_DOM_DEPTH,
 	closestAcrossShadows,
+	collectAncestorShadowRoots,
 	collectOpenShadowRoots,
 	getWindow,
 	isElementVisible,
@@ -53,29 +54,6 @@ const LOADING_OPTION_RE =
 const NO_RESULTS_OPTION_RE =
 	/^no\s+(?:options|results|matches)(?:\s+found)?(?:\s*(?:\.{1,3}|\u2026))?$/i;
 
-function collectAncestorShadowRootsForElement(el: Element): ShadowRoot[] {
-	const roots: ShadowRoot[] = [];
-	const visited = new Set<ShadowRoot>();
-	let current: Node | null = el;
-	let depth = 0;
-
-	while (current && depth < MAX_SHADOW_DOM_DEPTH) {
-		const rootNode: Node | null =
-			typeof current.getRootNode === "function" ? current.getRootNode() : null;
-		if (!rootNode || rootNode.nodeType !== 11 || !("host" in rootNode)) {
-			break;
-		}
-		const shadow = rootNode as ShadowRoot;
-		if (visited.has(shadow)) break;
-		visited.add(shadow);
-		roots.push(shadow);
-		depth += 1;
-		current = shadow.host ?? null;
-	}
-
-	return roots;
-}
-
 function observeComboboxNode(
 	observer: MutationObserver,
 	node: Node,
@@ -103,7 +81,7 @@ function observeComboboxDom(
 			observeComboboxNode(observer, shadow, observedRoots);
 		}
 	}
-	for (const ancestorShadow of collectAncestorShadowRootsForElement(el)) {
+	for (const ancestorShadow of collectAncestorShadowRoots(el)) {
 		observeComboboxNode(observer, ancestorShadow, observedRoots);
 	}
 }

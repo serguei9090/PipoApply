@@ -50,6 +50,7 @@ import {
 	getWindow,
 	hasScopedAttachmentChip,
 	isElementVisible,
+	observeShadowRoots,
 	queryDeepSelector,
 	queryDeepSelectorAll,
 	queryNamedRadios,
@@ -1289,22 +1290,6 @@ function createDomMutationWaiter(doc: Document): DomMutationWaiter | null {
 	let hasPendingMutation = false;
 	let pendingResolve: ((mutated: boolean) => void) | null = null;
 
-	const observeShadowRoot = (shadow: ShadowRoot) => {
-		if (observedRoots.has(shadow)) return;
-		observedRoots.add(shadow);
-		try {
-			observer.observe(shadow, RESCAN_OBSERVER_OPTIONS);
-		} catch {
-			// Ignore unobservable shadow roots
-		}
-	};
-
-	const observeShadowRoots = (shadows: readonly ShadowRoot[]) => {
-		for (const shadow of shadows) {
-			observeShadowRoot(shadow);
-		}
-	};
-
 	const observer = new ObserverCtor((mutations) => {
 		if (disconnected) return;
 
@@ -1313,7 +1298,12 @@ function createDomMutationWaiter(doc: Document): DomMutationWaiter | null {
 			for (let i = 0; i < record.addedNodes.length; i += 1) {
 				const node = record.addedNodes[i];
 				if (node && node.nodeType === 1) {
-					observeShadowRoots(collectOpenShadowRoots(node as Element, MAX_SHADOW_DOM_DEPTH));
+					observeShadowRoots(
+						observer,
+						collectOpenShadowRoots(node as Element, MAX_SHADOW_DOM_DEPTH),
+						observedRoots,
+						RESCAN_OBSERVER_OPTIONS,
+					);
 				}
 			}
 		}
@@ -1334,7 +1324,12 @@ function createDomMutationWaiter(doc: Document): DomMutationWaiter | null {
 		observer.disconnect();
 		return null;
 	}
-	observeShadowRoots(collectOpenShadowRoots(observeRoot, MAX_SHADOW_DOM_DEPTH));
+	observeShadowRoots(
+		observer,
+		collectOpenShadowRoots(observeRoot, MAX_SHADOW_DOM_DEPTH),
+		observedRoots,
+		RESCAN_OBSERVER_OPTIONS,
+	);
 
 	return {
 		waitForMutation(timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
