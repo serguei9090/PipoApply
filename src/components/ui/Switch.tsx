@@ -6,8 +6,6 @@ export interface SwitchProps {
 	label?: string;
 	description?: string;
 	variant?: "inline" | "card";
-	onLabel?: string;
-	offLabel?: string;
 	disabled?: boolean;
 	id?: string;
 	"aria-describedby"?: string;
@@ -19,8 +17,6 @@ export function Switch({
 	label,
 	description,
 	variant = "inline",
-	onLabel = "On",
-	offLabel = "Off",
 	disabled = false,
 	id,
 	"aria-describedby": ariaDescribedBy,
@@ -84,7 +80,7 @@ export function Switch({
 						aria-hidden="true"
 						className={`text-xs font-medium ${checked ? "text-brand" : "text-ink-muted"}`}
 					>
-						{checked ? onLabel : offLabel}
+						{checked ? "On" : "Off"}
 					</span>
 					{track}
 				</div>

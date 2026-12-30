@@ -6,9 +6,18 @@ export interface EmptyStateProps {
 	description?: string;
 	action?: ReactNode;
 	headingRef?: Ref<HTMLHeadingElement>;
+	headingLevel?: "h2" | "h3";
 }
 
-export function EmptyState({ icon, title, description, action, headingRef }: EmptyStateProps) {
+export function EmptyState({
+	icon,
+	title,
+	description,
+	action,
+	headingRef,
+	headingLevel = "h2",
+}: EmptyStateProps) {
+	const Heading = headingLevel;
 	return (
 		<div className="flex flex-col items-center justify-center rounded-[var(--radius-lg)] border border-dashed border-border-strong bg-surface/60 px-6 py-10 text-center">
 			{icon ? (
@@ -16,13 +25,13 @@ export function EmptyState({ icon, title, description, action, headingRef }: Emp
 					{icon}
 				</div>
 			) : null}
-			<h3
+			<Heading
 				ref={headingRef}
 				tabIndex={headingRef ? -1 : undefined}
 				className="rounded text-sm font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)]"
 			>
 				{title}
-			</h3>
+			</Heading>
 			{description ? (
 				<p className="mt-1 max-w-sm text-xs text-ink-secondary">{description}</p>
 			) : null}

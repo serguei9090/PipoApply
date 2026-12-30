@@ -562,10 +562,6 @@ function isInsideShadowRoot(el: Element): boolean {
 	return Boolean(root && root.nodeType === 11 && "host" in root);
 }
 
-export function buildUniqueSelector(el: Element, doc: Document): string {
-	return buildDeepSelector(el, doc);
-}
-
 function isControlVisible(
 	el: Element,
 	isFileInput: boolean,

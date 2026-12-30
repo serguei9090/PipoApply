@@ -5,12 +5,11 @@ Provides the UI for selecting, configuring, and testing optional BYOK or local L
 
 ## Interface
 - `index.ts:AiProvidersView`, `index.ts:AiProvidersViewProps`, `index.ts:AiTestConnectionResult` — barrel re-exports from `AiProvidersView.tsx`.
-- `index.ts:OllamaCorsHelper`, `index.ts:OllamaCorsHelperProps`, `index.ts:OLLAMA_CORS_ENV` — barrel re-exports from `OllamaCorsHelper.tsx`.
+- `index.ts:OllamaCorsHelper`, `index.ts:OLLAMA_CORS_ENV` — barrel re-exports from `OllamaCorsHelper.tsx`.
 - `AiProvidersView.tsx:AiProvidersView` — main provider selection and configuration view (`settings`, `onSettingsChange`, optional `onTestConnection`).
 - `AiProvidersView.tsx:AiProvidersViewProps` — props contract for `AiProvidersView`.
 - `AiProvidersView.tsx:AiTestConnectionResult` — connection test response shape (`ok`, `message?`, `error?`, `code?`, `status?`, `models?`).
 - `OllamaCorsHelper.tsx:OllamaCorsHelper` — warning card displaying OS-specific instructions to set `OLLAMA_ORIGINS=chrome-extension://*`.
-- `OllamaCorsHelper.tsx:OllamaCorsHelperProps` — optional `errorDetail?: string` prop.
 - `OllamaCorsHelper.tsx:OLLAMA_CORS_ENV` — constant `"OLLAMA_ORIGINS=chrome-extension://*"`.
 
 ## Invariants

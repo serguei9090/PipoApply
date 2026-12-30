@@ -390,19 +390,3 @@ export function matchDictionaryEntryWithIndex(
 		confidence: Number(bestScore.toFixed(3)),
 	};
 }
-
-/**
- * 3-tier deterministic match precedence:
- * 1. Exact normalizedLabel match (with fieldType compatibility)
- * 2. Adapter canonical alias match (with fieldType compatibility)
- * 3. Tokenized keyword overlap (with fieldType compatibility and entity mismatch guard)
- */
-export function matchDictionaryEntry(
-	field: DetectedField,
-	entries: readonly DictionaryEntry[],
-	adapter?: AtsAdapter,
-	element?: Element | null,
-): DictionaryMatchResult | null {
-	if (entries.length === 0 || field.kind === "file") return null;
-	return matchDictionaryEntryWithIndex(field, createDictionaryIndex(entries), adapter, element);
-}

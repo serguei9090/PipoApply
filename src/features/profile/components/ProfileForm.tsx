@@ -38,6 +38,10 @@ import {
 	sanitizeProfileFocusSectionId,
 } from "../../../core/navigation";
 import {
+	formatProfileSaveError,
+	mapZodErrorToProfileFieldErrors,
+} from "../../../core/profile/profileSaveErrors";
+import {
 	type ProfileStrengthSectionId,
 	calculateProfileStrength,
 	isNonUsCountry,
@@ -159,34 +163,6 @@ function validateProfileFields(profile: CandidateProfile): Record<string, string
 	return errors;
 }
 
-function toFriendlyZodIssueMessage(path: string, issue: ZodError["issues"][number]): string {
-	if (issue.code === "custom" && issue.message.trim().length > 0) {
-		return issue.message;
-	}
-	if (path === "personal.email") {
-		return "Enter a valid email address.";
-	}
-	if (
-		path === "personal.linkedinUrl" ||
-		path === "personal.githubUrl" ||
-		path === "personal.portfolioUrl" ||
-		path === "personal.websiteUrl"
-	) {
-		return "Enter a valid URL starting with http:// or https://.";
-	}
-	return "Enter a valid value for this field.";
-}
-
-function mapZodErrorToFieldErrors(error: ZodError): Record<string, string> {
-	const errors: Record<string, string> = {};
-	for (const issue of error.issues) {
-		const path = issue.path.map(String).join(".");
-		if (!path || errors[path]) continue;
-		errors[path] = toFriendlyZodIssueMessage(path, issue);
-	}
-	return errors;
-}
-
 function formatList(items: readonly string[]): string {
 	if (items.length <= 1) return items[0] ?? "";
 	if (items.length === 2) return `${items[0]} and ${items[1]}`;
@@ -206,25 +182,15 @@ function formatAutofillPausedWarning(profile: CandidateProfile): string | null {
 	return `Profile saved locally, but autofill is paused until ${formatList(missingFields)} ${verb} filled.`;
 }
 
-function formatSaveError(error: unknown): string {
-	if (error instanceof ZodError) {
-		return "Some profile fields are invalid. Please review the highlighted entries and try saving again.";
-	}
-	if (error instanceof Error && /quota/i.test(error.message)) {
-		return "Browser storage is full. Free up space and try saving your profile again.";
-	}
-	return "Couldn't save your profile. Your edits are still here — please try again.";
-}
-
 function formatLinkedInDiffSaveError(error: unknown): string {
 	if (error instanceof ZodError) {
-		const mapped = mapZodErrorToFieldErrors(error);
+		const mapped = mapZodErrorToProfileFieldErrors(error);
 		const firstMessage = Object.values(mapped)[0];
 		if (firstMessage) {
 			return `Could not save profile updates: ${firstMessage}`;
 		}
 	}
-	return formatSaveError(error);
+	return formatProfileSaveError(error);
 }
 
 export function ProfileForm({
@@ -668,13 +634,13 @@ export function ProfileForm({
 			return true;
 		} catch (error) {
 			if (error instanceof ZodError) {
-				const mapped = mapZodErrorToFieldErrors(error);
+				const mapped = mapZodErrorToProfileFieldErrors(error);
 				if (Object.keys(mapped).length > 0) {
 					setFieldErrors(mapped);
 					focusFirstInvalidField(mapped);
 				}
 			}
-			setToast({ message: formatSaveError(error), variant: "danger" });
+			setToast({ message: formatProfileSaveError(error), variant: "danger" });
 			return false;
 		} finally {
 			setSaving(false);
