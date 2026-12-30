@@ -8,7 +8,6 @@ Domain feature module for configuring optional BYOK and local LLM providers used
 - `components/index.ts:AiProvidersViewProps` — props interface for `AiProvidersView`.
 - `components/index.ts:AiTestConnectionResult` — typed result of a provider connectivity and model-discovery check.
 - `components/index.ts:OllamaCorsHelper` — CORS setup guidance component for local Ollama HTTP 403 errors.
-- `components/index.ts:OllamaCorsHelperProps` — props interface for `OllamaCorsHelper`.
 - `components/index.ts:OLLAMA_CORS_ENV` — environment variable string (`"OLLAMA_ORIGINS=chrome-extension://*"`).
 - `modelCatalogCache.ts:MODEL_CATALOG_CACHE_STORAGE_KEY`, `modelCatalogCache.ts:MODEL_CATALOG_CACHE_TTL_MS`, `modelCatalogCache.ts:ModelCatalogCacheEntry`, `modelCatalogCache.ts:CachedModelCatalogResult`, `modelCatalogCache.ts:getCachedModelCatalog`, `modelCatalogCache.ts:setCachedModelCatalog`, `modelCatalogCache.ts:invalidateProviderModelCatalog`, `modelCatalogCache.ts:clearModelCatalogCache`, `modelCatalogCache.ts:normalizeCatalogEndpoint`, `modelCatalogCache.ts:buildModelCatalogCacheKey` — session-scoped (`window.sessionStorage`) cache storing fetched model ID lists and timestamps keyed by provider ID and normalized endpoint URL.
 

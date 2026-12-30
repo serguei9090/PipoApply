@@ -7,6 +7,7 @@ import type { Root } from "react-dom/client";
 import { ConfirmDialog } from "../../src/components/common/ConfirmDialog";
 import { DataTable, type DataTableColumn } from "../../src/components/common/DataTable";
 import { Button } from "../../src/components/ui/Button";
+import { Checkbox } from "../../src/components/ui/Checkbox";
 import { Input } from "../../src/components/ui/Input";
 import { LiveStatus } from "../../src/components/ui/LiveStatus";
 import { Modal, getFocusableElements, trapFocusOnTab } from "../../src/components/ui/Modal";
@@ -3183,6 +3184,158 @@ describe("WCAG 2.2 accessibility primitives and view semantics", () => {
 		expect(modalTabEvent.defaultPrevented).toBe(true);
 		expect(document.activeElement).toBe(emptyDialog);
 		expect(dialogFocusCalls).toEqual([[]]);
+	});
+
+	it("Checkbox enforces a 24x24px minimum hit area around a 16x16px native checkbox with aria-label or visible label", async () => {
+		const changes: boolean[] = [];
+
+		function Harness() {
+			const [iconOnlyChecked, setIconOnlyChecked] = useState(false);
+			const [labeledChecked, setLabeledChecked] = useState(true);
+			return (
+				<div>
+					<Checkbox
+						id="cb-icon"
+						aria-label="Select Senior Engineer"
+						checked={iconOnlyChecked}
+						onChange={(e) => {
+							setIconOnlyChecked(e.target.checked);
+							changes.push(e.target.checked);
+						}}
+					/>
+					<Checkbox
+						id="cb-labeled"
+						label="Enhance with AI"
+						accent="ai"
+						checked={labeledChecked}
+						onChange={(e) => setLabeledChecked(e.target.checked)}
+					/>
+					<Checkbox
+						id="cb-disabled"
+						aria-label="Disabled option"
+						disabled
+						checked={false}
+						onChange={() => {}}
+					/>
+				</div>
+			);
+		}
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<Harness />);
+		});
+
+		const iconInput = container.querySelector<HTMLInputElement>("#cb-icon");
+		const iconLabel = iconInput?.closest("label");
+		expect(iconInput?.type).toBe("checkbox");
+		expect(iconInput?.getAttribute("aria-label")).toBe("Select Senior Engineer");
+		expect(iconInput?.className).toContain("h-4");
+		expect(iconInput?.className).toContain("w-4");
+		expect(iconInput?.className).toContain("focus-visible:outline-2");
+		expect(iconLabel?.getAttribute("for")).toBe("cb-icon");
+		expect(iconLabel?.className).toContain("min-h-6");
+		expect(iconLabel?.className).toContain("min-w-6");
+		expect(iconLabel?.className).toContain("p-1");
+
+		await act(async () => {
+			iconInput?.dispatchEvent(
+				new MouseEvent("click", { bubbles: true, cancelable: true, composed: true }),
+			);
+		});
+		expect(iconInput?.checked).toBe(true);
+		expect(changes).toEqual([true]);
+
+		const labeledInput = container.querySelector<HTMLInputElement>("#cb-labeled");
+		const labeledWrapper = labeledInput?.closest("label");
+		expect(labeledWrapper?.textContent).toContain("Enhance with AI");
+		expect(labeledWrapper?.className).toContain("min-h-6");
+		expect(labeledWrapper?.className).toContain("min-w-6");
+		expect(labeledInput?.className).toContain("accent-[var(--color-ai)]");
+
+		const disabledInput = container.querySelector<HTMLInputElement>("#cb-disabled");
+		const disabledWrapper = disabledInput?.closest("label");
+		expect(disabledInput?.disabled).toBe(true);
+		expect(disabledWrapper?.className).toContain("cursor-not-allowed");
+	});
+
+	it("Input and Select use fluid min-h-9 py-1.5 instead of fixed h-9 for 200% text resize", async () => {
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<div>
+					<Input id="fluid-input" label="Full Name" value="Jane Doe" onChange={() => {}} />
+					<Select
+						id="fluid-select"
+						label="Country"
+						value="US"
+						onChange={() => {}}
+						options={[{ value: "US", label: "United States" }]}
+					/>
+				</div>,
+			);
+		});
+
+		const inputEl = container.querySelector<HTMLInputElement>("#fluid-input");
+		const selectEl = container.querySelector<HTMLSelectElement>("#fluid-select");
+		expect(inputEl?.className).toContain("min-h-9");
+		expect(inputEl?.className).toContain("py-1.5");
+		expect(inputEl?.className).not.toMatch(/(^|\s)h-9(\s|$)/);
+
+		expect(selectEl?.className).toContain("min-h-9");
+		expect(selectEl?.className).toContain("py-1.5");
+		expect(selectEl?.className).not.toMatch(/(^|\s)h-9(\s|$)/);
+	});
+
+	it("DataTable sortable header buttons enforce min-h-6 min-w-6 for visible and headerVisuallyHidden columns", async () => {
+		interface Row {
+			id: string;
+			name: string;
+			rank: number;
+		}
+		const columns: DataTableColumn<Row>[] = [
+			{
+				key: "name",
+				header: "Company",
+				sortable: true,
+				sortValue: (r) => r.name,
+				render: (r) => r.name,
+			},
+			{
+				key: "rank",
+				header: "Rank",
+				headerVisuallyHidden: true,
+				sortable: true,
+				sortValue: (r) => r.rank,
+				render: (r) => r.rank,
+			},
+		];
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(
+				<DataTable
+					rows={[
+						{ id: "1", name: "Acme", rank: 1 },
+						{ id: "2", name: "Beta", rank: 2 },
+					]}
+					columns={columns}
+					getRowKey={(r) => r.id}
+				/>,
+			);
+		});
+
+		const sortButtons = Array.from(
+			container.querySelectorAll<HTMLButtonElement>("thead th button"),
+		);
+		expect(sortButtons).toHaveLength(2);
+		for (const btn of sortButtons) {
+			expect(btn.className).toContain("min-h-6");
+			expect(btn.className).toContain("min-w-6");
+			expect(btn.className).toContain("px-1");
+			expect(btn.className).toContain("py-1");
+		}
+		expect(sortButtons[1]?.querySelector(".sr-only")?.textContent).toBe("Rank");
 	});
 
 	it("OnboardingWizard and ProfileForm expose WCAG 1.3.5 autoComplete tokens and omit unexplained asterisks", async () => {

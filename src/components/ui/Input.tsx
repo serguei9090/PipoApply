@@ -62,7 +62,7 @@ export function Input({
 				value={value}
 				aria-invalid={error ? true : undefined}
 				aria-describedby={describedBy}
-				className={`h-9 w-full rounded-[var(--radius-md)] border bg-surface px-3 text-sm text-ink placeholder:text-ink-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] disabled:bg-subtle disabled:opacity-60 ${
+				className={`min-h-9 py-1.5 w-full rounded-[var(--radius-md)] border bg-surface px-3 text-sm text-ink placeholder:text-ink-muted transition-colors focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[var(--color-focus-ring)] disabled:bg-subtle disabled:opacity-60 ${
 					error ? "border-[var(--color-danger)]" : "border-border-strong hover:border-ink-muted"
 				} ${monospace ? "font-mono text-xs" : "font-sans"} ${className}`}
 				{...props}

@@ -21,6 +21,7 @@ import {
 	createTabQueueEngine,
 } from "../../src/core/queue";
 import {
+	CandidateProfileSchema,
 	DetectedFieldSchema,
 	ExtensionSettingsSchema,
 	type QueueState,
@@ -32,7 +33,10 @@ import {
 	createLocalStore,
 	createMemoryStorageBackend,
 } from "../../src/core/storage/localStore";
-import { TabQueueView } from "../../src/features/queue/components/TabQueueView";
+import {
+	TabQueueView,
+	type TabQueueViewProps,
+} from "../../src/features/queue/components/TabQueueView";
 
 interface MockChromeRecorder {
 	chromeApi: QueueChromeApi;
@@ -1134,7 +1138,9 @@ describe("queue recovery actions and guarded transitions", () => {
 		expect(afterSkip2.items[1]?.reason).toBe("");
 
 		// Retry skipped Item 2 -> resets to pending with cleared tabId
-		const afterRetry2 = await engine.retryItem(id2);
+		const retryResult2 = await engine.retryItem(id2);
+		expect(retryResult2.outcome).toBe("queued_running");
+		const afterRetry2 = retryResult2.state;
 		expect(afterRetry2.items[1]?.status).toBe("pending");
 		expect(afterRetry2.items[1]?.tabId).toBeNull();
 		expect(afterRetry2.items[1]?.reason).toBe("");
@@ -1530,9 +1536,40 @@ describe("queue recovery actions and guarded transitions", () => {
 				.filter(Boolean);
 		};
 
+		const readyProfile = CandidateProfileSchema.parse({
+			personal: {
+				firstName: "Alex",
+				lastName: "Morgan",
+				email: "alex@example.com",
+				country: "United States",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+			},
+			activeVariantId: "var-1",
+			variants: [
+				{
+					id: "var-1",
+					name: "Primary Resume",
+					fileName: "resume.pdf",
+					blobKey: "blob-1",
+					mimeType: "application/pdf",
+					sizeBytes: 1024,
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		const tabQueueProps: TabQueueViewProps = {
+			profile: readyProfile,
+			settings: ExtensionSettingsSchema.parse({}),
+		};
+
 		try {
 			await act(async () => {
-				root.render(createElement(TabQueueView));
+				root.render(createElement<TabQueueViewProps>(TabQueueView, tabQueueProps));
 				await new Promise((r) => setTimeout(r, 15));
 			});
 

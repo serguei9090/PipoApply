@@ -8,7 +8,6 @@ export interface NullableBooleanFieldProps {
 	required?: boolean;
 	error?: string;
 	disabled?: boolean;
-	allowUnset?: boolean;
 	id?: string;
 }
 
@@ -20,7 +19,6 @@ export function NullableBooleanField({
 	required = false,
 	error,
 	disabled = false,
-	allowUnset = true,
 	id,
 }: NullableBooleanFieldProps) {
 	const autoId = useId();
@@ -33,7 +31,7 @@ export function NullableBooleanField({
 			.join(" ") || undefined;
 
 	const options: Array<{ key: string; label: string; optionValue: boolean | null }> = [
-		...(allowUnset ? [{ key: "unset", label: "Not set", optionValue: null }] : []),
+		{ key: "unset", label: "Not set", optionValue: null },
 		{ key: "yes", label: "Yes", optionValue: true },
 		{ key: "no", label: "No", optionValue: false },
 	];

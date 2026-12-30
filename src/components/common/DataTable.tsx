@@ -86,7 +86,7 @@ function DataTableInner<T>({
 										<button
 											type="button"
 											onClick={() => handleSort(col.key)}
-											className={`group inline-flex items-center gap-1 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[var(--color-focus-ring)] rounded ${
+											className={`group -mx-1 -my-1 inline-flex min-h-6 min-w-6 items-center justify-center gap-1 rounded px-1 py-1 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus-ring)] ${
 												sortKey === col.key
 													? "text-brand font-semibold"
 													: "hover:text-ink focus-visible:text-ink"
