@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	ApplicationHistoryEntrySchema,
+	CandidateProfileSchema,
 	type DictionaryEntry,
 	ExtensionSettingsSchema,
 	HistoryStoreSchema,
 	QueueStateSchema,
 } from "../../src/core/schema";
-import { localStore } from "../../src/core/storage";
+import { blobVault, localStore } from "../../src/core/storage";
 import {
 	CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES,
 	EXTENSION_ONLY_MESSAGE_TYPES,
@@ -60,6 +61,8 @@ describe("background worker security guards", () => {
 	const origSetAggregatorCache = localStore.setAggregatorCache;
 	const origGetDictionary = localStore.getDictionary;
 	const origSetDictionary = localStore.setDictionary;
+	const origGetProfile = localStore.getProfile;
+	const origGetFilePayload = blobVault.getFilePayload;
 
 	let fetchCalls: Array<{ url: string; headers: Record<string, string> }>;
 	let queueWrites: number;
@@ -67,6 +70,7 @@ describe("background worker security guards", () => {
 	let storedDictionaryEntries: DictionaryEntry[];
 	let sessionData: Record<string, unknown>;
 	let scriptingCalls: number;
+	let tabsSendMessageCalls: Array<{ tabId: number; message: unknown; options?: unknown }>;
 	let storedSettings = ExtensionSettingsSchema.parse({
 		aiProvider: "openai-compat",
 		apiKeys: {
@@ -86,6 +90,7 @@ describe("background worker security guards", () => {
 		dictionaryWrites = 0;
 		storedDictionaryEntries = [];
 		scriptingCalls = 0;
+		tabsSendMessageCalls = [];
 		storedSettings = ExtensionSettingsSchema.parse({
 			aiProvider: "openai-compat",
 			apiKeys: {
@@ -114,7 +119,10 @@ describe("background worker security guards", () => {
 				query: async () => [],
 				get: async () => ({ id: 42, url: "https://untrusted.example/apply" }),
 				create: async () => ({ id: 99 }),
-				sendMessage: async () => ({ ok: true }),
+				sendMessage: async (tabId: number, message: unknown, options?: unknown) => {
+					tabsSendMessageCalls.push({ tabId, message, options });
+					return { ok: true, status: "attached", fileName: "Ada_Resume.pdf" };
+				},
 				onUpdated: { addListener: () => {} },
 				onRemoved: { addListener: () => {} },
 			},
@@ -212,6 +220,28 @@ describe("background worker security guards", () => {
 			dictionaryWrites += 1;
 			storedDictionaryEntries = next.entries;
 		};
+		localStore.getProfile = async () =>
+			CandidateProfileSchema.parse({
+				activeVariantId: "v-1",
+				variants: [
+					{
+						id: "v-1",
+						name: "Primary",
+						fileName: "Ada_Resume.pdf",
+						blobKey: "blob-v1",
+						createdAt: "2026-01-01T00:00:00Z",
+						updatedAt: "2026-01-01T00:00:00Z",
+					},
+				],
+			});
+		blobVault.getFilePayload = async (key: string) =>
+			key === "blob-v1"
+				? {
+						fileName: "Ada_Resume.pdf",
+						mimeType: "application/pdf",
+						base64Chunks: ["JVBERi0xLjQK"],
+					}
+				: null;
 	});
 
 	afterEach(() => {
@@ -223,6 +253,8 @@ describe("background worker security guards", () => {
 		localStore.setAggregatorCache = origSetAggregatorCache;
 		localStore.getDictionary = origGetDictionary;
 		localStore.setDictionary = origSetDictionary;
+		localStore.getProfile = origGetProfile;
+		blobVault.getFilePayload = origGetFilePayload;
 	});
 
 	test("CONTENT_SCRIPT_ALLOWED_MESSAGE_TYPES and EXTENSION_ONLY_MESSAGE_TYPES are explicit and disjoint", () => {
@@ -248,6 +280,7 @@ describe("background worker security guards", () => {
 				"AGGREGATOR_RESCORE",
 				"ASK_AI_COVER_LETTER",
 				"ATTACH_GENERATED_FILE",
+				"ATTACH_VAULT_RESUME",
 				"CANCEL_FILL",
 				"CONFIRM_FIELD_REVIEW",
 				"FILL_FRAME",
@@ -300,6 +333,7 @@ describe("background worker security guards", () => {
 			// Control: previously guarded
 			{ type: "SCAN_FRAME", tabId: 42 },
 			{ type: "SET_TAB_CATEGORY_OVERRIDES", tabId: 42, overrides: { documents: false } },
+			{ type: "ATTACH_VAULT_RESUME", tabId: 42, frameId: 0, variantId: "v-1", kind: "resume" },
 			// 19 privileged extension-UI-only handlers
 			{
 				type: "TEST_AI_CONNECTION",
@@ -350,6 +384,7 @@ describe("background worker security guards", () => {
 		expect(queueWrites).toBe(0);
 		expect(dictionaryWrites).toBe(0);
 		expect(scriptingCalls).toBe(0);
+		expect(tabsSendMessageCalls).toHaveLength(0);
 	});
 
 	test("fails closed when sender.url is missing while sender.tab is present", async () => {
@@ -431,6 +466,24 @@ describe("background worker security guards", () => {
 		);
 		expect(sidePanelDictRes.ok).toBe(true);
 		expect(dictionaryWrites).toBe(1);
+
+		const sidePanelAttachRes = await dispatchBackgroundMessage(
+			{ type: "ATTACH_VAULT_RESUME", tabId: 42, frameId: 0, variantId: "v-1", kind: "resume" },
+			SIDEPANEL_SENDER,
+		);
+		expect(sidePanelAttachRes.ok).toBe(true);
+		expect(sidePanelAttachRes.status).toBe("attached");
+		expect(tabsSendMessageCalls).toHaveLength(1);
+		expect(tabsSendMessageCalls[0]?.tabId).toBe(42);
+		expect(tabsSendMessageCalls[0]?.message).toMatchObject({
+			type: "ATTACH_GENERATED_FILE",
+			tabId: 42,
+			frameId: 0,
+			targetKind: "resume",
+			fileName: "Ada_Resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: ["JVBERi0xLjQK"],
+		});
 	});
 
 	test("handleSidePanelPortConnect rejects and disconnects content-script and foreign-extension ports", () => {

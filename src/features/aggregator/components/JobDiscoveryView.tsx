@@ -431,6 +431,7 @@ export function JobDiscoveryView({
 	const [newSlug, setNewSlug] = useState("");
 	const [newCompanyLabel, setNewCompanyLabel] = useState("");
 	const [watchlistSlugError, setWatchlistSlugError] = useState("");
+	const watchlistSlugInputRef = useRef<HTMLInputElement>(null);
 
 	// Saved search form state
 	const [showNewSearch, setShowNewSearch] = useState(false);
@@ -1079,11 +1080,16 @@ export function JobDiscoveryView({
 
 	const handleAddWatchlist = async () => {
 		const slug = newSlug.trim();
-		if (!slug) return;
+		if (!slug) {
+			setWatchlistSlugError("Enter a board slug before adding a company.");
+			watchlistSlugInputRef.current?.focus();
+			return;
+		}
 		if (!WATCHLIST_SLUG_REGEX.test(slug)) {
 			setWatchlistSlugError(
 				"Board slug must start with a letter or number and contain only letters, numbers, hyphens, or underscores.",
 			);
+			watchlistSlugInputRef.current?.focus();
 			return;
 		}
 		setWatchlistSlugError("");
@@ -1467,7 +1473,6 @@ export function JobDiscoveryView({
 			setToast({
 				message,
 				variant: "success",
-				durationMs: 6000,
 				action: {
 					label: "Undo",
 					onClick: () => {
@@ -1763,9 +1768,11 @@ export function JobDiscoveryView({
 										onChange={(e) => setNewPlatform(e.target.value as WatchlistPlatform)}
 									/>
 									<Input
+										ref={watchlistSlugInputRef}
 										label="Board Slug"
 										placeholder="e.g. stripe, linear"
 										value={newSlug}
+										required
 										error={watchlistSlugError || undefined}
 										onChange={(e) => {
 											setNewSlug(e.target.value);

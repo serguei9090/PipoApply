@@ -37,6 +37,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
 - **Resume & Data Persistence**
   - `protocol.ts:GetResumeFileMessageSchema` / `GetResumeFileMessage` (`GET_RESUME_FILE`) — includes `kind` (`"resume" | "cover_letter"`, default `"resume"`)
   - `protocol.ts:ResumeFileResponseSchema` / `ResumeFileResponse` (`RESUME_FILE_RESPONSE`)
+  - `protocol.ts:AttachVaultResumeMessageSchema` / `AttachVaultResumeMessage` (`ATTACH_VAULT_RESUME`) — loads the active or specified vault file once in the background worker and forwards a hydrated `ATTACH_GENERATED_FILE` message directly to the elected content script frame
   - `protocol.ts:SaveDictionaryEntryMessageSchema` / `SaveDictionaryEntryMessage` (`SAVE_DICTIONARY_ENTRY`)
   - `protocol.ts:DictionaryBatchItemSchema` / `DictionaryBatchItem`, `protocol.ts:SaveDictionaryBatchMessageSchema` / `SaveDictionaryBatchMessage` (`SAVE_DICTIONARY_BATCH`)
   - `protocol.ts:DictionaryBatchUndoItemSchema` / `DictionaryBatchUndoItem`, `protocol.ts:UndoDictionaryBatchMessageSchema` / `UndoDictionaryBatchMessage` (`UNDO_DICTIONARY_BATCH`)

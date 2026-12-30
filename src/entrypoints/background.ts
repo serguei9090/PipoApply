@@ -18,6 +18,7 @@ import {
 	type AskAiCoverLetterMessage,
 	type AskAiDraftMessage,
 	type AttachGeneratedFileMessage,
+	type AttachVaultResumeMessage,
 	type CancelFillMessage,
 	type ConfirmFieldReviewMessage,
 	type DictionaryBatchUndoItem,
@@ -66,6 +67,7 @@ import {
 	type HandleScanResultContext,
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
+	type QueuePreflightBlockerKind,
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
 	evaluateQueueStartPreflight,
@@ -78,6 +80,7 @@ import {
 	type ExtensionSettings,
 	type FrameScanSummary,
 	type GateSeverity,
+	type QueueState,
 } from "../core/schema";
 import { STORAGE_KEYS, blobVault, localStore } from "../core/storage";
 import { rescoreCachedJobs, runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
@@ -1503,6 +1506,66 @@ async function handleGetResumeFile(message: GetResumeFileMessage): Promise<Resum
 	}
 }
 
+export async function handleAttachVaultResume(message: AttachVaultResumeMessage): Promise<unknown> {
+	const profile = await localStore.getProfile();
+	const targetVariantId = message.variantId ?? profile.activeVariantId;
+	const variant =
+		profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+
+	const isCoverLetter = message.kind === "cover_letter";
+	const targetBlobKey = isCoverLetter ? variant?.coverLetterBlobKey : variant?.blobKey;
+
+	if (!variant || !targetBlobKey) {
+		return {
+			ok: false,
+			error: isCoverLetter
+				? "Active cover letter file not found in local vault."
+				: "Active resume file not found in local vault.",
+		};
+	}
+
+	try {
+		const payload = await blobVault.getFilePayload(targetBlobKey);
+		if (!payload || !payload.base64Chunks.length) {
+			return {
+				ok: false,
+				error: isCoverLetter
+					? "Cover letter PDF blob not found in local vault."
+					: "Resume PDF blob not found in local vault.",
+			};
+		}
+
+		const fileName =
+			payload.fileName ||
+			message.fileName ||
+			(isCoverLetter ? variant.coverLetterFileName : variant.fileName) ||
+			(isCoverLetter ? "cover-letter.pdf" : "resume.pdf");
+		const mimeType =
+			payload.mimeType ||
+			(isCoverLetter ? "application/pdf" : variant.mimeType) ||
+			"application/pdf";
+
+		const attachMessage: AttachGeneratedFileMessage = {
+			type: "ATTACH_GENERATED_FILE",
+			...(typeof message.tabId === "number" ? { tabId: message.tabId } : {}),
+			...(typeof message.frameId === "number" ? { frameId: message.frameId } : {}),
+			...(message.fieldId ? { fieldId: message.fieldId } : {}),
+			...(message.selector ? { selector: message.selector } : {}),
+			targetKind: message.kind,
+			fileName,
+			mimeType,
+			base64Chunks: payload.base64Chunks,
+		};
+
+		return forwardToElectedFrame(attachMessage);
+	} catch (err) {
+		return {
+			ok: false,
+			error: err instanceof Error ? err.message : "Failed to read resume PDF.",
+		};
+	}
+}
+
 async function handleSaveDictionaryEntry(
 	message: SaveDictionaryEntryMessage,
 ): Promise<{ ok: boolean; entry?: DictionaryEntry }> {
@@ -1787,6 +1850,7 @@ export async function handleLogApplication(
 					(POST_SUBMIT_STATUSES.has(existing.status) &&
 						(incomingStatus === "saved" ||
 							incomingStatus === "filled" ||
+							incomingStatus === "submitted" ||
 							incomingStatus === "archived")) ||
 					(PROTECTED_FROM_BOOKMARK_DOWNGRADE.has(existing.status) &&
 						(incomingStatus === "saved" || incomingStatus === "archived")) ||
@@ -2561,6 +2625,7 @@ export const EXTENSION_ONLY_MESSAGE_TYPES: ReadonlySet<PipoMessage["type"]> = ne
 	"FOCUS_FIELD",
 	"FILL_SINGLE_FIELD",
 	"ATTACH_GENERATED_FILE",
+	"ATTACH_VAULT_RESUME",
 	"READ_FIELD_VALUE",
 	"CONFIRM_FIELD_REVIEW",
 	"SET_TAB_CATEGORY_OVERRIDES",
@@ -2588,6 +2653,33 @@ export const EXTENSION_ONLY_MESSAGE_TYPES: ReadonlySet<PipoMessage["type"]> = ne
 	"AGGREGATOR_RESCORE",
 	"SAVE_DICTIONARY_ENTRY",
 ]);
+
+async function checkQueuePreflightGate(): Promise<
+	| { ok: true }
+	| {
+			ok: false;
+			blocked: true;
+			blocker: QueuePreflightBlockerKind | null;
+			error: string;
+			state: QueueState;
+	  }
+> {
+	const [profile, settings] = await Promise.all([
+		localStore.getProfile(),
+		localStore.getSettings(),
+	]);
+	const preflight = evaluateQueueStartPreflight({ profile, settings });
+	if (!preflight.canStart) {
+		return {
+			ok: false,
+			blocked: true,
+			blocker: preflight.blocker,
+			error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
+			state: await queueOrchestrator.getState(),
+		};
+	}
+	return { ok: true };
+}
 
 export function handleBackgroundMessage(
 	rawMessage: unknown,
@@ -2638,6 +2730,10 @@ export function handleBackgroundMessage(
 				case "READ_FIELD_VALUE":
 				case "CONFIRM_FIELD_REVIEW": {
 					sendResponse(await forwardToElectedFrame(message));
+					break;
+				}
+				case "ATTACH_VAULT_RESUME": {
+					sendResponse(await handleAttachVaultResume(message));
 					break;
 				}
 				case "OPEN_DASHBOARD": {
@@ -2710,19 +2806,9 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_START": {
-					const [profile, settings] = await Promise.all([
-						localStore.getProfile(),
-						localStore.getSettings(),
-					]);
-					const preflight = evaluateQueueStartPreflight({ profile, settings });
-					if (!preflight.canStart) {
-						sendResponse({
-							ok: false,
-							blocked: true,
-							blocker: preflight.blocker,
-							error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
-							state: await queueOrchestrator.getState(),
-						});
+					const preflightGate = await checkQueuePreflightGate();
+					if (!preflightGate.ok) {
+						sendResponse(preflightGate);
 						break;
 					}
 					sendResponse({ ok: true, state: await queueOrchestrator.startQueue() });
@@ -2733,6 +2819,11 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_RESUME": {
+					const preflightGate = await checkQueuePreflightGate();
+					if (!preflightGate.ok) {
+						sendResponse(preflightGate);
+						break;
+					}
 					sendResponse({ ok: true, state: await queueOrchestrator.resumeQueue() });
 					break;
 				}
@@ -2745,7 +2836,26 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_RETRY_ITEM": {
-					sendResponse({ ok: true, state: await queueOrchestrator.retryItem(message.itemId) });
+					const [profile, settings] = await Promise.all([
+						localStore.getProfile(),
+						localStore.getSettings(),
+					]);
+					const preflight = evaluateQueueStartPreflight({ profile, settings });
+					const retryResult = await queueOrchestrator.retryItem(message.itemId, {
+						canStart: preflight.canStart,
+					});
+					sendResponse({
+						ok: true,
+						state: retryResult.state,
+						outcome: retryResult.outcome,
+						...(retryResult.outcome === "requeued_blocked"
+							? {
+									blocked: true,
+									blocker: preflight.blocker,
+									error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
+								}
+							: {}),
+					});
 					break;
 				}
 				case "QUEUE_SKIP_ITEM": {
@@ -2753,6 +2863,22 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_MARK_SUBMITTED": {
+					const currentQueueState = await queueOrchestrator.getState();
+					const targetItem = currentQueueState.items.find((item) => item.id === message.itemId);
+					if (targetItem) {
+						const profile = await localStore.getProfile();
+						await handleLogApplication({
+							type: "LOG_APPLICATION",
+							...(typeof targetItem.tabId === "number" ? { tabId: targetItem.tabId } : {}),
+							url: targetItem.url,
+							company: targetItem.company ?? "",
+							role: targetItem.role ?? "",
+							atsPlatform: targetItem.atsPlatform ?? "custom",
+							jobKey: "",
+							resumeVariantId: profile.activeVariantId ?? null,
+							status: "submitted",
+						});
+					}
 					sendResponse({
 						ok: true,
 						state: await queueOrchestrator.markItemSubmitted(message.itemId),
