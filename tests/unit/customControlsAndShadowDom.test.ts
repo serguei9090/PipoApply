@@ -4,7 +4,7 @@ import {
 	FIELD_HIGHLIGHT_ATTR,
 	FIELD_HIGHLIGHT_STYLE_ID,
 	applyFieldHighlights,
-	buildUniqueSelector,
+	buildDeepSelector,
 	captureFieldSnapshot,
 	clearFieldHighlights,
 	computeFormStepSignature,
@@ -131,7 +131,7 @@ describe("SmartRecruiters OneClick open Shadow DOM end-to-end", () => {
 
 		// Selectors are plain >>>-delimited strings resolving back to the exact shadow elements
 		expect(firstField?.selector).toContain(" >>> ");
-		expect(buildUniqueSelector(firstInput, doc)).toBe(firstField?.selector ?? "");
+		expect(buildDeepSelector(firstInput, doc)).toBe(firstField?.selector ?? "");
 		expect(queryDeepSelector(doc, firstField?.selector ?? "")).toBe(firstInput);
 		expect(queryDeepSelector(doc, emailField?.selector ?? "")).toBe(emailInput);
 
@@ -650,7 +650,7 @@ describe("content.ts FILL_SINGLE_FIELD and READ_FIELD_VALUE on ARIA radiogroup a
 			expect(radioReadRes).toEqual({ ok: true, value: "Yes" });
 
 			// 3. Fill open Shadow DOM input via >>> selector
-			const shadowSelector = buildUniqueSelector(shadowInput, doc);
+			const shadowSelector = buildDeepSelector(shadowInput, doc);
 			expect(shadowSelector).toContain(" >>> ");
 			const shadowFillRes = (await dispatchMsg({
 				type: "FILL_SINGLE_FIELD",

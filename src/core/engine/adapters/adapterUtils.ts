@@ -264,11 +264,6 @@ const STANDARD_DOCUMENT_PROBES: readonly FilePayloadDescriptor[] = [
 	{ fileName: "resume.markdown", mimeType: "text/markdown" },
 ];
 
-export const PDF_DOCUMENT_PROBE: Readonly<FilePayloadDescriptor> = {
-	fileName: "resume.pdf",
-	mimeType: "application/pdf",
-};
-
 function extractFileExtension(fileName?: string): string {
 	if (!fileName) return "";
 	const trimmed = fileName.trim().toLowerCase();
